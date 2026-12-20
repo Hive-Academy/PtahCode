@@ -20,7 +20,9 @@ interface StoreHarness {
 
 function makeStore(): StoreHarness {
   const record = jest.fn();
-  const store = Object.create(SkillInvocationEventStore.prototype) as SkillInvocationEventStore;
+  const store = Object.create(
+    SkillInvocationEventStore.prototype,
+  ) as SkillInvocationEventStore;
   store.recordSkillEvent = record;
   return {
     record,
@@ -116,27 +118,32 @@ describe('SkillInvocationRecorder', () => {
       ['tool-use', true],
       ['subagent', false],
       ['slash-command', false],
-    ] as const)('records %s with isError=%s and no grade', (source, isError) => {
-      const { store, record } = makeStore();
-      const recorder = new SkillInvocationRecorder(makeLogger(), store);
+    ] as const)(
+      'records %s with isError=%s and no grade',
+      (source, isError) => {
+        const { store, record } = makeStore();
+        const recorder = new SkillInvocationRecorder(makeLogger(), store);
 
-      recorder.recordSkillEvent(input({ source, isError }));
+        recorder.recordSkillEvent(input({ source, isError }));
 
-      expect(record).toHaveBeenCalledWith(
-        expect.objectContaining({ source, succeeded: null, isError }),
-      );
-    });
+        expect(record).toHaveBeenCalledWith(
+          expect.objectContaining({ source, succeeded: null, isError }),
+        );
+      },
+    );
 
     it('maps the recorder API fields onto the store insert shape', () => {
       const { store, record } = makeStore();
       const recorder = new SkillInvocationRecorder(makeLogger(), store);
-      recorder.recordSkillEvent(input({
-        slug: 'caveman',
-        sessionId: 's9',
-        contextId: 'fp-9',
-        source: 'slash-command',
-        invokedAt: 4242,
-      }));
+      recorder.recordSkillEvent(
+        input({
+          slug: 'caveman',
+          sessionId: 's9',
+          contextId: 'fp-9',
+          source: 'slash-command',
+          invokedAt: 4242,
+        }),
+      );
       expect(record).toHaveBeenCalledWith({
         skillSlug: 'caveman',
         sessionId: 's9',

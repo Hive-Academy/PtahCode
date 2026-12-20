@@ -14,7 +14,8 @@ export interface RecordSkillEventInput {
   readonly contextId: string | null;
   readonly isError: boolean;
   readonly invokedAt: number;
-  readonly source: 'tool-use' | 'slash-command' | 'prompt-expansion' | 'subagent';
+  readonly source:
+    'tool-use' | 'slash-command' | 'prompt-expansion' | 'subagent';
   /** Subagent-source only; transcript-derived metrics (NULL when unavailable). */
   readonly metrics?: SubagentRunMetrics | null;
   /** Exact task attribution (TASK_YYYY_NNN) for subagent runs, else NULL. */

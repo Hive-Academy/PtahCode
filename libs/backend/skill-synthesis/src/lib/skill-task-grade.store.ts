@@ -9,7 +9,11 @@ import {
   type SqliteConnectionService,
   type SqliteDatabase,
 } from '@ptah-extension/persistence-sqlite';
-import { PHASE_KINDS, ROLE_PHASE_ALIASES, type PhaseKind } from '@ptah-extension/shared';
+import {
+  PHASE_KINDS,
+  ROLE_PHASE_ALIASES,
+  type PhaseKind,
+} from '@ptah-extension/shared';
 import type { SkillRegistryKind } from './skill-registry.store';
 import { RepositoryRootMatcher } from './attribution/repository-root-matcher';
 
@@ -89,7 +93,11 @@ const AttributionRowSchema = z.object({
   final_review: z.enum(['approved', 'rejected']).nullable(),
   workspace_root: z.string().nullable(),
   phase_kind: PhaseKindColumnSchema,
-  executor_kind: z.string().nullable().optional().transform((value) => value ?? null),
+  executor_kind: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((value) => value ?? null),
 });
 type RawAttribution = z.infer<typeof AttributionRowSchema>;
 const EventAttributionRowSchema = AttributionRowSchema.extend({
@@ -119,23 +127,36 @@ export function rolesForPhase(phaseKind: PhaseKind): string[] {
     .sort();
 }
 
-export function groupGradeAttributions(rows: readonly RawAttribution[]): GradeAttribution[] {
+export function groupGradeAttributions(
+  rows: readonly RawAttribution[],
+): GradeAttribution[] {
   const grouped = new Map<string, RawAttribution | null>();
   for (const row of rows) {
     const key = `${row.kind}:${row.slug}:${row.attribution_key}`;
     if (!grouped.has(key)) grouped.set(key, row);
     else {
       const previous = grouped.get(key);
-      if (!previous || !row.run_id || previous.session_id !== row.session_id) grouped.set(key, null);
+      if (!previous || !row.run_id || previous.session_id !== row.session_id)
+        grouped.set(key, null);
     }
   }
-  return [...grouped.values()].filter((row): row is RawAttribution => row !== null).map((row) => ({
-    kind: row.kind, slug: row.slug, runId: row.run_id, sessionId: row.session_id,
-    attributionKey: row.attribution_key, finalReview: row.final_review,
-    phaseKind: row.phase_kind, executorKind: row.executor_kind,
-    ...(row.kind === 'agent' && row.executor_kind !== null && row.phase_kind === null
-      ? { reason: 'no-phase' as const } : {}),
-  }));
+  return [...grouped.values()]
+    .filter((row): row is RawAttribution => row !== null)
+    .map((row) => ({
+      kind: row.kind,
+      slug: row.slug,
+      runId: row.run_id,
+      sessionId: row.session_id,
+      attributionKey: row.attribution_key,
+      finalReview: row.final_review,
+      phaseKind: row.phase_kind,
+      executorKind: row.executor_kind,
+      ...(row.kind === 'agent' &&
+      row.executor_kind !== null &&
+      row.phase_kind === null
+        ? { reason: 'no-phase' as const }
+        : {}),
+    }));
 }
 
 const AggregateRowSchema = z.object({ graded: z.number(), passed: z.number() });
@@ -158,7 +179,11 @@ const GradeRowSchema = z.object({
   graded_at: z.number(),
   findings_ref: z.string().nullable(),
   phase_kind: PhaseKindColumnSchema,
-  executor_kind: z.string().nullable().optional().transform((value) => value ?? null),
+  executor_kind: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((value) => value ?? null),
 });
 
 @injectable()
@@ -192,8 +217,13 @@ export class SkillTaskGradeStore {
     return this.upsertWithOwner(grade, null);
   }
 
-  private upsertWithOwner(grade: SkillTaskGrade, matchedOwner: string | null): boolean {
-    const result = this.db.prepare(`INSERT INTO skill_task_grades (
+  private upsertWithOwner(
+    grade: SkillTaskGrade,
+    matchedOwner: string | null,
+  ): boolean {
+    const result = this.db
+      .prepare(
+        `INSERT INTO skill_task_grades (
       task_id, subject_kind, subject_slug, attribution_key, run_id, verdict,
       source_file, source_digest, evidence_source, workspace_root, graded_at, findings_ref,
       phase_kind, executor_kind
@@ -211,12 +241,27 @@ export class SkillTaskGradeStore {
       findings_ref = excluded.findings_ref
     WHERE skill_task_grades.workspace_root IS NULL
       OR skill_task_grades.workspace_root = excluded.workspace_root
-      OR skill_task_grades.workspace_root = ?`).run(
-      grade.taskId, grade.subjectKind, grade.subjectSlug, grade.attributionKey,
-      grade.runId, grade.verdict, grade.sourceFile, grade.sourceDigest,
-      grade.evidenceSource, grade.workspaceRoot === null ? null : normalizeWorkspaceRoot(grade.workspaceRoot),
-      grade.gradedAt, grade.findingsRef, grade.phaseKind ?? null, grade.executorKind ?? null, matchedOwner,
-    );
+      OR skill_task_grades.workspace_root = ?`,
+      )
+      .run(
+        grade.taskId,
+        grade.subjectKind,
+        grade.subjectSlug,
+        grade.attributionKey,
+        grade.runId,
+        grade.verdict,
+        grade.sourceFile,
+        grade.sourceDigest,
+        grade.evidenceSource,
+        grade.workspaceRoot === null
+          ? null
+          : normalizeWorkspaceRoot(grade.workspaceRoot),
+        grade.gradedAt,
+        grade.findingsRef,
+        grade.phaseKind ?? null,
+        grade.executorKind ?? null,
+        matchedOwner,
+      );
     return result.changes > 0;
   }
 
@@ -230,18 +275,41 @@ export class SkillTaskGradeStore {
     if (grades.some((grade) => grade.taskId !== taskId)) {
       throw new Error('Grade task does not match the write task');
     }
-    const matcher = new RepositoryRootMatcher(repositoryRoots ?? [workspaceRoot]);
-    const findOwner = this.db.prepare(`SELECT workspace_root FROM skill_task_grades
+    const matcher = new RepositoryRootMatcher(
+      repositoryRoots ?? [workspaceRoot],
+    );
+    const findOwner = this.db
+      .prepare(`SELECT workspace_root FROM skill_task_grades
       WHERE task_id = ? AND subject_kind = ? AND subject_slug = ? AND attribution_key = ?`);
     const refused = new Set<string>();
     for (const grade of grades) {
-      const owner = findOwner.get(taskId, grade.subjectKind, grade.subjectSlug, grade.attributionKey);
-      const storedRoot = owner === undefined ? null : this.parseRow(GradeOwnerRowSchema, owner).workspace_root;
-      const matchedOwner = storedRoot !== null && matcher.match(storedRoot) !== null ? storedRoot : null;
-      if ((grade.workspaceRoot !== null && matcher.match(grade.workspaceRoot) === null)
-        || (storedRoot !== null && matchedOwner === null)
-        || !this.upsertWithOwner({ ...grade, workspaceRoot }, matchedOwner)) {
-        refused.add(JSON.stringify([grade.subjectKind, grade.subjectSlug, grade.attributionKey]));
+      const owner = findOwner.get(
+        taskId,
+        grade.subjectKind,
+        grade.subjectSlug,
+        grade.attributionKey,
+      );
+      const storedRoot =
+        owner === undefined
+          ? null
+          : this.parseRow(GradeOwnerRowSchema, owner).workspace_root;
+      const matchedOwner =
+        storedRoot !== null && matcher.match(storedRoot) !== null
+          ? storedRoot
+          : null;
+      if (
+        (grade.workspaceRoot !== null &&
+          matcher.match(grade.workspaceRoot) === null) ||
+        (storedRoot !== null && matchedOwner === null) ||
+        !this.upsertWithOwner({ ...grade, workspaceRoot }, matchedOwner)
+      ) {
+        refused.add(
+          JSON.stringify([
+            grade.subjectKind,
+            grade.subjectSlug,
+            grade.attributionKey,
+          ]),
+        );
       }
     }
     return refused.size;
@@ -262,12 +330,21 @@ export class SkillTaskGradeStore {
     workspaceRoot: string,
     repositoryRoots?: readonly string[],
   ): GradeAttribution[] {
-    const matcher = new RepositoryRootMatcher(repositoryRoots ?? [workspaceRoot]);
-    const inRepository = (root: string | null): boolean => root !== null && matcher.match(root) !== null;
-    const registeredAgents = new Set(this.db.prepare(`SELECT slug FROM skill_registry WHERE kind = 'agent'`)
-      .all().map((row) => this.parseRow(RegisteredAgentRowSchema, row).slug));
+    const matcher = new RepositoryRootMatcher(
+      repositoryRoots ?? [workspaceRoot],
+    );
+    const inRepository = (root: string | null): boolean =>
+      root !== null && matcher.match(root) !== null;
+    const registeredAgents = new Set(
+      this.db
+        .prepare(`SELECT slug FROM skill_registry WHERE kind = 'agent'`)
+        .all()
+        .map((row) => this.parseRow(RegisteredAgentRowSchema, row).slug),
+    );
     const linkedSessions = this.sessionsLinkedOnlyTo(taskId, inRepository);
-    const rows: RawAttribution[] = this.db.prepare(`WITH ev AS (
+    const rows: RawAttribution[] = this.db
+      .prepare(
+        `WITH ev AS (
       SELECT e.*,
         -- The lane recorder stores a subagent run as subagent:AGENT_ID, but the
         -- trigger wrote the BARE agent id until TASK_2026_2554, so joining
@@ -297,46 +374,84 @@ export class SkillTaskGradeStore {
         AND (e.task_id = ? OR (e.task_id IS NULL AND EXISTS (
           SELECT 1 FROM session_task_links s
           WHERE s.session_id = e.session_id AND s.task_id = ?
-         )))`).all(SUBAGENT_RUN_PREFIX, SUBAGENT_RUN_PREFIX, taskId, taskId)
-       .map((row) => this.parseRow(EventAttributionRowSchema, row))
-       .filter((row) => inRepository(row.workspace_root)
-         && (row.task_id !== null || (row.session_id !== null && linkedSessions.has(row.session_id)))
-         // A subagent is eligible through the SAME test the lane rows use below.
-         // `skill_registry` is filled from `mirror.listClones`
-         // (`SkillRegistryCatalogService.sync`), so it holds cloned plugin items
-         // only and never an authored agent: requiring a registry row here
-         // discarded every subagent event (TASK_2026_2554).
-         && (row.kind !== 'agent'
-           || registeredAgents.has(row.slug)
-           || taskKindForRole(row.slug) !== null))
-       .map((row) => inRepository(row.lane_workspace_root)
-         ? row : { ...row, final_review: null, phase_kind: null, executor_kind: null });
-    const laneRows = this.db.prepare(`SELECT 'agent' AS kind, role AS slug,
+         )))`,
+      )
+      .all(SUBAGENT_RUN_PREFIX, SUBAGENT_RUN_PREFIX, taskId, taskId)
+      .map((row) => this.parseRow(EventAttributionRowSchema, row))
+      .filter(
+        (row) =>
+          inRepository(row.workspace_root) &&
+          (row.task_id !== null ||
+            (row.session_id !== null && linkedSessions.has(row.session_id))) &&
+          // A subagent is eligible through the SAME test the lane rows use below.
+          // `skill_registry` is filled from `mirror.listClones`
+          // (`SkillRegistryCatalogService.sync`), so it holds cloned plugin items
+          // only and never an authored agent: requiring a registry row here
+          // discarded every subagent event (TASK_2026_2554).
+          (row.kind !== 'agent' ||
+            registeredAgents.has(row.slug) ||
+            taskKindForRole(row.slug) !== null),
+      )
+      .map((row) =>
+        inRepository(row.lane_workspace_root)
+          ? row
+          : {
+              ...row,
+              final_review: null,
+              phase_kind: null,
+              executor_kind: null,
+            },
+      );
+    const laneRows = this.db
+      .prepare(
+        `SELECT 'agent' AS kind, role AS slug,
       run_id, subagent_session_id AS session_id, 'run:' || run_id AS attribution_key,
       final_review, workspace_root, phase_kind, executor_kind FROM lane_outcome_records
       WHERE task_id = ? AND role IS NOT NULL AND role <> ''
-         AND executor_kind IN ('subagent', 'cli', 'ptah-cli')`).all(taskId)
-       .map((row) => this.parseRow(AttributionRowSchema, row))
-       .filter((row) => inRepository(row.workspace_root)
-         && (registeredAgents.has(row.slug) || taskKindForRole(row.slug) !== null));
+         AND executor_kind IN ('subagent', 'cli', 'ptah-cli')`,
+      )
+      .all(taskId)
+      .map((row) => this.parseRow(AttributionRowSchema, row))
+      .filter(
+        (row) =>
+          inRepository(row.workspace_root) &&
+          (registeredAgents.has(row.slug) ||
+            taskKindForRole(row.slug) !== null),
+      );
     for (const row of laneRows) {
-      if (!rows.some((event) => event.kind === row.kind && event.slug === row.slug && event.run_id === row.run_id)) rows.push(row);
+      if (
+        !rows.some(
+          (event) =>
+            event.kind === row.kind &&
+            event.slug === row.slug &&
+            event.run_id === row.run_id,
+        )
+      )
+        rows.push(row);
     }
     // Phase rows: every executor kind. An unknown phase kind reads as null and is dropped.
     // A taskless row is attributed through its parent session link, matched in code so
-     // the lane and its session link both belong to the repository.
-     const phaseRows = this.db.prepare(`SELECT 'phase' AS kind, phase_kind AS slug,
+    // the lane and its session link both belong to the repository.
+    const phaseRows = this.db
+      .prepare(
+        `SELECT 'phase' AS kind, phase_kind AS slug,
       run_id, subagent_session_id AS session_id, 'run:' || run_id AS attribution_key,
       final_review, workspace_root, phase_kind, executor_kind,
       CASE WHEN task_id IS NULL THEN parent_session_id ELSE NULL END AS fallback_session_id
       FROM lane_outcome_records
       WHERE (task_id = ? OR (task_id IS NULL AND parent_session_id IS NOT NULL
         AND parent_session_id IN (SELECT session_id FROM session_task_links WHERE task_id = ?)))
-        AND phase_kind IS NOT NULL AND phase_kind <> ''`).all(taskId, taskId)
+        AND phase_kind IS NOT NULL AND phase_kind <> ''`,
+      )
+      .all(taskId, taskId)
       .map((row) => this.parseRow(PhaseAttributionRowSchema, row))
-      .filter((row) => row.phase_kind !== null
-         && inRepository(row.workspace_root)
-        && (row.fallback_session_id === null || linkedSessions.has(row.fallback_session_id)));
+      .filter(
+        (row) =>
+          row.phase_kind !== null &&
+          inRepository(row.workspace_root) &&
+          (row.fallback_session_id === null ||
+            linkedSessions.has(row.fallback_session_id)),
+      );
     rows.push(...phaseRows);
     return groupGradeAttributions(rows);
   }
@@ -344,48 +459,107 @@ export class SkillTaskGradeStore {
   /**
    * Session ids whose task links in the repository name only `taskId`.
    */
-  private sessionsLinkedOnlyTo(taskId: string, inRepository: (root: string | null) => boolean): Set<string> {
-    const links = this.db.prepare(`SELECT workspace_root, session_id, task_id FROM session_task_links
-      WHERE session_id IN (SELECT session_id FROM session_task_links WHERE task_id = ?)`).all(taskId)
+  private sessionsLinkedOnlyTo(
+    taskId: string,
+    inRepository: (root: string | null) => boolean,
+  ): Set<string> {
+    const links = this.db
+      .prepare(
+        `SELECT workspace_root, session_id, task_id FROM session_task_links
+      WHERE session_id IN (SELECT session_id FROM session_task_links WHERE task_id = ?)`,
+      )
+      .all(taskId)
       .map((row) => this.parseRow(SessionLinkRowSchema, row))
       .filter((row) => inRepository(row.workspace_root));
-    const linked = new Set(links.filter((row) => row.task_id === taskId).map((row) => row.session_id));
-    for (const row of links) if (row.task_id !== null && row.task_id !== taskId) linked.delete(row.session_id);
+    const linked = new Set(
+      links
+        .filter((row) => row.task_id === taskId)
+        .map((row) => row.session_id),
+    );
+    for (const row of links)
+      if (row.task_id !== null && row.task_id !== taskId)
+        linked.delete(row.session_id);
     return linked;
   }
 
   /** Digest the facts that can change a task's grades, independent of query order. */
-  attributionFingerprint(taskId: string, workspaceRoot: string, repositoryRoots?: readonly string[]): string {
-    const rows = this.findAttributions(taskId, workspaceRoot, repositoryRoots).map((row) => JSON.stringify([
-      row.kind, row.slug, row.attributionKey, row.runId, row.sessionId,
-      row.finalReview, row.phaseKind, row.executorKind,
-    ]));
+  attributionFingerprint(
+    taskId: string,
+    workspaceRoot: string,
+    repositoryRoots?: readonly string[],
+  ): string {
+    const rows = this.findAttributions(
+      taskId,
+      workspaceRoot,
+      repositoryRoots,
+    ).map((row) =>
+      JSON.stringify([
+        row.kind,
+        row.slug,
+        row.attributionKey,
+        row.runId,
+        row.sessionId,
+        row.finalReview,
+        row.phaseKind,
+        row.executorKind,
+      ]),
+    );
     rows.sort();
     return createHash('sha256').update(JSON.stringify(rows)).digest('hex');
   }
 
-  removeAbsent(taskId: string, workspaceRoot: string, keys: readonly string[]): number {
+  removeAbsent(
+    taskId: string,
+    workspaceRoot: string,
+    keys: readonly string[],
+  ): number {
     // An empty keep-list means all current attributions were skipped; remove stale non-spec grades.
     const normalizedRoot = normalizeWorkspaceRoot(workspaceRoot);
-    const rows = this.db.prepare(`SELECT subject_kind, subject_slug, attribution_key FROM skill_task_grades
-      WHERE task_id = ? AND workspace_root = ? AND evidence_source NOT LIKE 'spec:%'`).all(taskId, normalizedRoot)
+    const rows = this.db
+      .prepare(
+        `SELECT subject_kind, subject_slug, attribution_key FROM skill_task_grades
+      WHERE task_id = ? AND workspace_root = ? AND evidence_source NOT LIKE 'spec:%'`,
+      )
+      .all(taskId, normalizedRoot)
       .map((row) => this.parseRow(PruneRowSchema, row));
     const keep = new Set(keys);
     const remove = this.db.prepare(`DELETE FROM skill_task_grades
       WHERE task_id = ? AND workspace_root = ? AND subject_kind = ? AND subject_slug = ? AND attribution_key = ?
         AND evidence_source NOT LIKE 'spec:%'`);
     let removed = 0;
-    for (const row of rows) if (!keep.has(`${row.subject_kind}:${row.subject_slug}:${row.attribution_key}`))
-      removed += remove.run(taskId, normalizedRoot, row.subject_kind, row.subject_slug, row.attribution_key).changes;
+    for (const row of rows)
+      if (
+        !keep.has(
+          `${row.subject_kind}:${row.subject_slug}:${row.attribution_key}`,
+        )
+      )
+        removed += remove.run(
+          taskId,
+          normalizedRoot,
+          row.subject_kind,
+          row.subject_slug,
+          row.attribution_key,
+        ).changes;
     return removed;
   }
 
   /** True when a grade exists for the task and slug; scoped to one workspace when a root is given. */
-  hasGradeForTask(taskId: string, slug: string, kind?: GradeSubjectKind, workspaceRoot?: string): boolean {
-    const root = workspaceRoot === undefined ? null : normalizeWorkspaceRoot(workspaceRoot);
-    const row = this.db.prepare(`SELECT 1 FROM skill_task_grades
+  hasGradeForTask(
+    taskId: string,
+    slug: string,
+    kind?: GradeSubjectKind,
+    workspaceRoot?: string,
+  ): boolean {
+    const root =
+      workspaceRoot === undefined
+        ? null
+        : normalizeWorkspaceRoot(workspaceRoot);
+    const row = this.db
+      .prepare(
+        `SELECT 1 FROM skill_task_grades
       WHERE task_id = ? AND subject_slug = ? AND (? IS NULL OR subject_kind = ?)
-        AND (? IS NULL OR workspace_root = ?) LIMIT 1`)
+        AND (? IS NULL OR workspace_root = ?) LIMIT 1`,
+      )
       .get(taskId, slug, kind ?? null, kind ?? null, root, root);
     return row !== undefined;
   }
@@ -422,32 +596,52 @@ export class SkillTaskGradeStore {
             AND g2.attribution_key = 'run:subagent:' || substr(g.attribution_key, 5))`);
     const result: PhaseGradeAggregate[] = [];
     for (const phaseKind of PHASE_KINDS) {
-      const row = this.parseRow(AggregateRowSchema, current.get(phaseKind, normalizedRoot));
-      result.push(toPhaseAggregate(phaseKind, false, [], row.graded, row.passed));
+      const row = this.parseRow(
+        AggregateRowSchema,
+        current.get(phaseKind, normalizedRoot),
+      );
+      result.push(
+        toPhaseAggregate(phaseKind, false, [], row.graded, row.passed),
+      );
       let graded = 0;
       let passed = 0;
       const aliasedRoles: string[] = [];
       for (const role of rolesForPhase(phaseKind)) {
-        const roleRow = this.parseRow(AggregateRowSchema, legacy.get(role, normalizedRoot));
+        const roleRow = this.parseRow(
+          AggregateRowSchema,
+          legacy.get(role, normalizedRoot),
+        );
         if (roleRow.graded === 0) continue;
         aliasedRoles.push(role);
         graded += roleRow.graded;
         passed += roleRow.passed;
       }
-      if (graded > 0) result.push(toPhaseAggregate(phaseKind, true, aliasedRoles, graded, passed));
+      if (graded > 0)
+        result.push(
+          toPhaseAggregate(phaseKind, true, aliasedRoles, graded, passed),
+        );
     }
     return result;
   }
 
-  getAggregates(kind: GradeSubjectKind, slugs: readonly string[], workspaceRoot: string | null): Map<string, SkillTaskGradeAggregate> {
+  getAggregates(
+    kind: GradeSubjectKind,
+    slugs: readonly string[],
+    workspaceRoot: string | null,
+  ): Map<string, SkillTaskGradeAggregate> {
     const result = new Map<string, SkillTaskGradeAggregate>();
-    const normalizedRoot = workspaceRoot ? normalizeWorkspaceRoot(workspaceRoot) : null;
+    const normalizedRoot = workspaceRoot
+      ? normalizeWorkspaceRoot(workspaceRoot)
+      : null;
     const stmt = this.db.prepare(`SELECT COUNT(*) AS graded,
       COALESCE(SUM(CASE WHEN verdict = 'pass' THEN 1 ELSE 0 END), 0) AS passed
       FROM skill_task_grades INDEXED BY idx_skill_task_grades_subject
       WHERE subject_kind = ? AND subject_slug = ? AND workspace_root = ?`);
     for (const slug of slugs) {
-      const row = this.parseRow(AggregateRowSchema, stmt.get(kind, slug, normalizedRoot));
+      const row = this.parseRow(
+        AggregateRowSchema,
+        stmt.get(kind, slug, normalizedRoot),
+      );
       result.set(slug, {
         graded: row.graded,
         passed: row.passed,
@@ -457,12 +651,23 @@ export class SkillTaskGradeStore {
     return result;
   }
 
-  listRecent(kind: GradeSubjectKind, slug: string, limit: number, workspaceRoot: string | null): SkillTaskGrade[] {
-    const normalizedRoot = workspaceRoot ? normalizeWorkspaceRoot(workspaceRoot) : null;
-    const rows = this.db.prepare(`SELECT * FROM skill_task_grades
+  listRecent(
+    kind: GradeSubjectKind,
+    slug: string,
+    limit: number,
+    workspaceRoot: string | null,
+  ): SkillTaskGrade[] {
+    const normalizedRoot = workspaceRoot
+      ? normalizeWorkspaceRoot(workspaceRoot)
+      : null;
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM skill_task_grades
       INDEXED BY idx_skill_task_grades_subject
       WHERE subject_kind = ? AND subject_slug = ? AND workspace_root = ?
-      ORDER BY graded_at DESC LIMIT ?`).all(kind, slug, normalizedRoot, limit)
+      ORDER BY graded_at DESC LIMIT ?`,
+      )
+      .all(kind, slug, normalizedRoot, limit)
       .map((row) => this.parseRow(GradeRowSchema, row));
     return rows.map((row) => ({
       taskId: row.task_id,
@@ -490,5 +695,12 @@ function toPhaseAggregate(
   graded: number,
   passed: number,
 ): PhaseGradeAggregate {
-  return { phaseKind, legacy, aliasedRoles, graded, passed, successRate: graded > 0 ? passed / graded : null };
+  return {
+    phaseKind,
+    legacy,
+    aliasedRoles,
+    graded,
+    passed,
+    successRate: graded > 0 ? passed / graded : null,
+  };
 }

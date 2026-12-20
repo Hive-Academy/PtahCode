@@ -34,11 +34,21 @@ import {
   type IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
 import { BATCHES_FILE, CARRIER_FILE } from '@ptah-extension/shared';
-import { resolveCompletion, type LedgerState } from './completion/resolve-completion';
-import type { MergedLedgerRead, TaskCompletionLedger } from './completion/task-completion-ledger.port';
+import {
+  resolveCompletion,
+  type LedgerState,
+} from './completion/resolve-completion';
+import type {
+  MergedLedgerRead,
+  TaskCompletionLedger,
+} from './completion/task-completion-ledger.port';
 import { SKILL_SYNTHESIS_TOKENS } from './di/tokens';
 import { SkillInvocationEventStore } from './skill-invocation-event.store';
-import { SkillTaskGradeStore, type GradeAttribution, type SkillTaskGrade } from './skill-task-grade.store';
+import {
+  SkillTaskGradeStore,
+  type GradeAttribution,
+  type SkillTaskGrade,
+} from './skill-task-grade.store';
 import {
   extractSpec,
   HARVEST_MARKER_FILE,
@@ -92,7 +102,12 @@ export interface HarvestResult {
 
 /** What {@link SpecHarvesterService.harvestTask} reports for one task folder. */
 export interface TaskHarvestResult {
-  readonly outcome: 'harvested' | 'already-harvested' | 'no-carrier' | 'harvest-failed' | 'not-completed';
+  readonly outcome:
+    | 'harvested'
+    | 'already-harvested'
+    | 'no-carrier'
+    | 'harvest-failed'
+    | 'not-completed';
   /** Invocation events reconciled by this call; a count, never text. */
   readonly reconciled: number;
   /**
@@ -118,7 +133,9 @@ type SpecHarvestExit =
    */
   | 'skipped-retired';
 
-const TASK_OUTCOME_BY_EXIT: Readonly<Record<SpecHarvestExit, TaskHarvestResult['outcome']>> = {
+const TASK_OUTCOME_BY_EXIT: Readonly<
+  Record<SpecHarvestExit, TaskHarvestResult['outcome']>
+> = {
   'already-harvested': 'already-harvested',
   harvested: 'harvested',
   'grades-held': 'harvest-failed',
@@ -156,7 +173,10 @@ const HarvestMarkerSchema = z.object({
   reconciledCount: z.number(),
   version: z.number().optional(),
   artifactDigest: z.string().optional(),
-  attributionDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  attributionDigest: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
 });
 
 /**
@@ -169,24 +189,37 @@ const MARKER_VERSION = 3;
  * The reviews sharing the newest `modifiedAt`, in their original order. One
  * entry unless several reviews were written in the same millisecond.
  */
-function latestReviews(reviews: readonly SpecReviewVerdict[]): SpecReviewVerdict[] {
+function latestReviews(
+  reviews: readonly SpecReviewVerdict[],
+): SpecReviewVerdict[] {
   if (reviews.length === 0) return [];
   const latestAt = Math.max(...reviews.map((review) => review.modifiedAt));
   return reviews.filter((review) => review.modifiedAt === latestAt);
 }
 
 function matchesCliReview(
-  review: SpecReviewVerdict, attribution: GradeAttribution, attributions: readonly GradeAttribution[],
+  review: SpecReviewVerdict,
+  attribution: GradeAttribution,
+  attributions: readonly GradeAttribution[],
 ): boolean {
   if (review.runId !== null) return review.runId === attribution.runId;
-  if (review.sessionId === null || review.sessionId !== attribution.sessionId) return false;
-  return attributions.filter((candidate) => candidate.kind === attribution.kind
-    && candidate.sessionId === review.sessionId).length === 1;
+  if (review.sessionId === null || review.sessionId !== attribution.sessionId)
+    return false;
+  return (
+    attributions.filter(
+      (candidate) =>
+        candidate.kind === attribution.kind &&
+        candidate.sessionId === review.sessionId,
+    ).length === 1
+  );
 }
 
 @injectable()
 export class SpecHarvesterService implements SpecFindingsPort {
-  private readonly gradeFailures = new Map<string, { digest: string; attempts: number }>();
+  private readonly gradeFailures = new Map<
+    string,
+    { digest: string; attempts: number }
+  >();
   private readonly skipCache = new SpecSkipCache();
   /** Last skipped set warned about, per specs root. */
   private readonly lastSkippedByRoot = new Map<string, string>();
@@ -212,12 +245,17 @@ export class SpecHarvesterService implements SpecFindingsPort {
    * flip an event twice. Grades and the marker are written only when the
    * marker is missing, from an older version, or has a different digest.
    */
-  async harvest(workspaceRoot?: string, options: HarvestOptions = {}): Promise<HarvestResult> {
+  async harvest(
+    workspaceRoot?: string,
+    options: HarvestOptions = {},
+  ): Promise<HarvestResult> {
     const requestedRoot = workspaceRoot ?? this.resolveWorkspaceRoot();
     const root = this.resolveSpecsRoot(requestedRoot);
     const workspace = normalizeWorkspaceRoot(join(root, '..', '..'));
     const { state, read } = await this.readLedger(requestedRoot);
-    const { specs, skippedFolders } = await this.readSpecs(root, { warnOnSkipped: true });
+    const { specs, skippedFolders } = await this.readSpecs(root, {
+      warnOnSkipped: true,
+    });
     let harvested = 0;
     let reconciled = 0;
     let pending = 0;
@@ -228,7 +266,9 @@ export class SpecHarvesterService implements SpecFindingsPort {
     let reviewsUnparsed = 0;
     const reasons: Record<string, number> = {};
     const failedTaskIds: string[] = [];
-    const countReason = (reason: string, count = 1): void => { reasons[reason] = (reasons[reason] ?? 0) + count; };
+    const countReason = (reason: string, count = 1): void => {
+      reasons[reason] = (reasons[reason] ?? 0) + count;
+    };
     if (state !== 'ok') countReason('close-out-store-unavailable');
     const now = Date.now();
 
@@ -243,38 +283,62 @@ export class SpecHarvesterService implements SpecFindingsPort {
         unrecoverable += 1;
         failedTaskIds.push(spec.taskId);
         countReason('invalid-merged-record');
-        this.logger.warn('[spec-harvester] merged record has no PR URL', { taskId: spec.taskId });
+        this.logger.warn('[spec-harvester] merged record has no PR URL', {
+          taskId: spec.taskId,
+        });
         continue;
       }
       if (resolution.source === 'close-out-store') completedFromStore += 1;
       if (resolution.note) countReason(resolution.note);
       reviewsWithoutVerdict += spec.reviewsWithoutVerdict;
       reviewsUnparsed += spec.reviewsUnparsed;
-      if (spec.reviewOutcome !== 'succeeded' && spec.reviewOutcome !== 'failed') countReason(spec.reviewOutcome);
+      if (spec.reviewOutcome !== 'succeeded' && spec.reviewOutcome !== 'failed')
+        countReason(spec.reviewOutcome);
       try {
-        const result = await this.harvestCompletedSpec(spec, workspace, now, read?.repositoryRoots, merged !== null, state, countReason);
+        const result = await this.harvestCompletedSpec(
+          spec,
+          workspace,
+          now,
+          read?.repositoryRoots,
+          merged !== null,
+          state,
+          countReason,
+        );
         reconciled += result.reconciled;
         if (result.exit === 'already-harvested') alreadyHarvested += 1;
         // Retired specs are neither harvested nor failed; the reason count keeps
         // them visible in the run's `reasons`.
         if (result.exit === 'skipped-retired') countReason('skipped-retired');
-        if (TASK_OUTCOME_BY_EXIT[result.exit] === 'harvest-failed') failedTaskIds.push(spec.taskId);
+        if (TASK_OUTCOME_BY_EXIT[result.exit] === 'harvest-failed')
+          failedTaskIds.push(spec.taskId);
         // Bulk harvest counts grade writes even if writing the marker failed.
-        if (result.exit === 'harvested' || result.exit === 'marker-failed') harvested += 1;
+        if (result.exit === 'harvested' || result.exit === 'marker-failed')
+          harvested += 1;
       } catch (error: unknown) {
         // degradation-audit: reported - retain the task id and continue scanning.
         countReason('harvest-failed');
         failedTaskIds.push(spec.taskId);
         this.logger.warn('[spec-harvester] task harvest failed', {
-          taskId: spec.taskId, reason: error instanceof Error ? error.name : 'unknown',
+          taskId: spec.taskId,
+          reason: error instanceof Error ? error.name : 'unknown',
         });
       }
     }
 
     const result: HarvestResult = {
-      scanned: specs.length, harvested, reconciled, pending, skippedFolders, alreadyHarvested,
-      completedFromStore, storeAvailable: state === 'ok', unrecoverable, reviewsWithoutVerdict, reviewsUnparsed,
-      reasons, failedTaskIds,
+      scanned: specs.length,
+      harvested,
+      reconciled,
+      pending,
+      skippedFolders,
+      alreadyHarvested,
+      completedFromStore,
+      storeAvailable: state === 'ok',
+      unrecoverable,
+      reviewsWithoutVerdict,
+      reviewsUnparsed,
+      reasons,
+      failedTaskIds,
     };
     this.logger.info('[spec-harvester] harvest complete', {
       trigger: options.trigger ?? 'unspecified',
@@ -310,20 +374,34 @@ export class SpecHarvesterService implements SpecFindingsPort {
    * invocation events reconciled by this call; the store's `reconciled_at`
    * guard keeps a second harvest from reconciling any event twice.
    */
-  async harvestTask(workspaceRoot: string, taskId: string): Promise<TaskHarvestResult> {
+  async harvestTask(
+    workspaceRoot: string,
+    taskId: string,
+  ): Promise<TaskHarvestResult> {
     if (!isAbsolute(workspaceRoot)) {
-      this.logger.warn('[spec-harvester] task harvest refused: workspace root is not absolute');
+      this.logger.warn(
+        '[spec-harvester] task harvest refused: workspace root is not absolute',
+      );
       return { outcome: 'harvest-failed', reconciled: 0, graded: 0 };
     }
     // One path segment: the folder name itself, never a path into or out of the specs root.
-    if (taskId.length === 0 || taskId === '.' || taskId === '..' || /[/\\\0]/.test(taskId)) {
-      this.logger.warn('[spec-harvester] task harvest refused: task id is not a single path segment');
+    if (
+      taskId.length === 0 ||
+      taskId === '.' ||
+      taskId === '..' ||
+      /[/\\\0]/.test(taskId)
+    ) {
+      this.logger.warn(
+        '[spec-harvester] task harvest refused: task id is not a single path segment',
+      );
       return { outcome: 'harvest-failed', reconciled: 0, graded: 0 };
     }
     const root = this.resolveSpecsRoot(workspaceRoot);
     const rootState = await this.specsRootState(root);
-    if (rootState === 'missing') return { outcome: 'no-carrier', reconciled: 0, graded: 0 };
-    if (rootState === 'outside') return { outcome: 'harvest-failed', reconciled: 0, graded: 0 };
+    if (rootState === 'missing')
+      return { outcome: 'no-carrier', reconciled: 0, graded: 0 };
+    if (rootState === 'outside')
+      return { outcome: 'harvest-failed', reconciled: 0, graded: 0 };
     // `extractSpec` applies the same real-path containment to the one folder.
     const spec = await extractSpec(join(root, taskId), root);
     if (!spec) return { outcome: 'no-carrier', reconciled: 0, graded: 0 };
@@ -331,9 +409,12 @@ export class SpecHarvesterService implements SpecFindingsPort {
     const merged = read?.merged.get(spec.taskId) ?? null;
     const resolution = resolveCompletion(spec.taskStatus, merged, state);
     const reasons: Record<string, number> = {};
-    const countReason = (reason: string, count = 1): void => { reasons[reason] = (reasons[reason] ?? 0) + count; };
+    const countReason = (reason: string, count = 1): void => {
+      reasons[reason] = (reasons[reason] ?? 0) + count;
+    };
     if (state !== 'ok') countReason('close-out-store-unavailable');
-    if (resolution.note === 'carrier-cancelled-but-merged') countReason(resolution.note);
+    if (resolution.note === 'carrier-cancelled-but-merged')
+      countReason(resolution.note);
     const workspace = normalizeWorkspaceRoot(join(root, '..', '..'));
     let outcome: TaskHarvestResult['outcome'] = 'not-completed';
     let reconciled = 0;
@@ -344,7 +425,13 @@ export class SpecHarvesterService implements SpecFindingsPort {
     } else if (resolution.completed) {
       try {
         const result = await this.harvestCompletedSpec(
-          spec, workspace, Date.now(), read?.repositoryRoots, merged !== null, state, countReason,
+          spec,
+          workspace,
+          Date.now(),
+          read?.repositoryRoots,
+          merged !== null,
+          state,
+          countReason,
         );
         outcome = TASK_OUTCOME_BY_EXIT[result.exit];
         reconciled = result.reconciled;
@@ -354,7 +441,8 @@ export class SpecHarvesterService implements SpecFindingsPort {
         countReason('harvest-failed');
         outcome = 'harvest-failed';
         this.logger.warn('[spec-harvester] task harvest failed', {
-          taskId: spec.taskId, reason: error instanceof Error ? error.name : 'unknown',
+          taskId: spec.taskId,
+          reason: error instanceof Error ? error.name : 'unknown',
         });
       }
     }
@@ -402,22 +490,29 @@ export class SpecHarvesterService implements SpecFindingsPort {
         return { exit: 'skipped-retired', reconciled: 0, graded: 0 };
       }
       await this.writeMarker(
-        spec, now, current ? marker?.reconciledCount ?? 0 : 0,
+        spec,
+        now,
+        current ? (marker?.reconciledCount ?? 0) : 0,
       );
       return { exit: 'skipped-retired', reconciled: 0, graded: 0 };
     }
     const workVerdict = taskVerdict(spec.reviews);
-    const verdict = spec.taskStatus === 'cancelled' && (!merged || workVerdict !== 'succeeded')
-      ? 'failed'
-      : workVerdict;
-    const count = verdict === null ? 0 : this.events.reconcileTaskEvents({
-      taskId: spec.taskId,
-      workspaceRoot: workspace,
-      succeeded: verdict === 'succeeded',
-      verdictSource: `spec:${spec.taskId}`,
-      reconciledAt: now,
-      ...(repositoryRoots === undefined ? {} : { repositoryRoots }),
-    });
+    const verdict =
+      spec.taskStatus === 'cancelled' &&
+      (!merged || workVerdict !== 'succeeded')
+        ? 'failed'
+        : workVerdict;
+    const count =
+      verdict === null
+        ? 0
+        : this.events.reconcileTaskEvents({
+            taskId: spec.taskId,
+            workspaceRoot: workspace,
+            succeeded: verdict === 'succeeded',
+            verdictSource: `spec:${spec.taskId}`,
+            reconciledAt: now,
+            ...(repositoryRoots === undefined ? {} : { repositoryRoots }),
+          });
     if (this.grades && ledgerState === 'unavailable') {
       return { exit: 'grades-failed', reconciled: count, graded: 0 };
     }
@@ -426,15 +521,26 @@ export class SpecHarvesterService implements SpecFindingsPort {
     let attributionDigest: string | undefined;
     if (this.grades) {
       try {
-        attributionDigest = this.grades.attributionFingerprint(spec.taskId, workspace, repositoryRoots);
+        attributionDigest = this.grades.attributionFingerprint(
+          spec.taskId,
+          workspace,
+          repositoryRoots,
+        );
       } catch {
         // degradation-audit: reported - logged at warn; artifact-only matching keeps harvesting available.
-        this.logger.warn('[spec-harvester] attribution fingerprint unavailable', { taskId: spec.taskId });
+        this.logger.warn(
+          '[spec-harvester] attribution fingerprint unavailable',
+          { taskId: spec.taskId },
+        );
       }
     }
     const retryDigest = `${spec.artifactDigest}:${attributionDigest ?? ''}`;
-    if (current && marker?.artifactDigest === spec.artifactDigest
-      && (attributionDigest === undefined || marker.attributionDigest === attributionDigest)) {
+    if (
+      current &&
+      marker?.artifactDigest === spec.artifactDigest &&
+      (attributionDigest === undefined ||
+        marker.attributionDigest === attributionDigest)
+    ) {
       return { exit: 'already-harvested', reconciled: count, graded: 0 };
     }
     let graded = 0;
@@ -443,7 +549,13 @@ export class SpecHarvesterService implements SpecFindingsPort {
       if (failure?.digest === retryDigest && failure.attempts >= 3) {
         return { exit: 'grades-held', reconciled: count, graded: 0 };
       }
-      const result = this.writeGrades(spec, workspace, now, repositoryRoots, countReason);
+      const result = this.writeGrades(
+        spec,
+        workspace,
+        now,
+        repositoryRoots,
+        countReason,
+      );
       graded = result.graded;
       if (result.status === 'refused')
         return { exit: 'grades-failed', reconciled: count, graded };
@@ -456,76 +568,179 @@ export class SpecHarvesterService implements SpecFindingsPort {
       }
       this.gradeFailures.delete(spec.dir);
     }
-    const written = await this.writeMarker(spec, now, (current ? marker?.reconciledCount ?? 0 : 0) + count, attributionDigest);
-    return { exit: written ? 'harvested' : 'marker-failed', reconciled: count, graded };
+    const written = await this.writeMarker(
+      spec,
+      now,
+      (current ? (marker?.reconciledCount ?? 0) : 0) + count,
+      attributionDigest,
+    );
+    return {
+      exit: written ? 'harvested' : 'marker-failed',
+      reconciled: count,
+      graded,
+    };
   }
 
   private writeGrades(
-    spec: HarvestedSpec, workspaceRoot: string, now: number,
-    repositoryRoots: readonly string[] | undefined, countReason: (reason: string, count?: number) => void,
+    spec: HarvestedSpec,
+    workspaceRoot: string,
+    now: number,
+    repositoryRoots: readonly string[] | undefined,
+    countReason: (reason: string, count?: number) => void,
   ): { status: 'written' | 'refused' | 'failed'; graded: number } {
     if (!this.grades) return { status: 'written', graded: 0 };
     try {
-      const attributions = this.grades.findAttributions(spec.taskId, workspaceRoot, repositoryRoots);
+      const attributions = this.grades.findAttributions(
+        spec.taskId,
+        workspaceRoot,
+        repositoryRoots,
+      );
       if (attributions.length === 0) countReason('no-attributions');
       if (attributions.length === 0 && spec.batches.length > 0) {
-        this.logger.warn('[spec-harvester] no grade attributions for spec batches', {
-          taskId: spec.taskId, batchCount: spec.batches.length, attributionCount: 0,
-        });
+        this.logger.warn(
+          '[spec-harvester] no grade attributions for spec batches',
+          {
+            taskId: spec.taskId,
+            batchCount: spec.batches.length,
+            attributionCount: 0,
+          },
+        );
       }
       const grades: SkillTaskGrade[] = [];
       for (const attribution of attributions) {
         if (attribution.reason) countReason(attribution.reason);
-        const cli = attribution.executorKind === 'cli' || attribution.executorKind === 'ptah-cli';
-        const siblings = attributions.filter((candidate) => candidate.kind === attribution.kind && candidate.slug === attribution.slug);
-        const batch = !cli && attribution.kind === 'agent' && siblings.length === 1
-          ? spec.batches.find((item) => item.slug === attribution.slug) : undefined;
+        const cli =
+          attribution.executorKind === 'cli' ||
+          attribution.executorKind === 'ptah-cli';
+        const siblings = attributions.filter(
+          (candidate) =>
+            candidate.kind === attribution.kind &&
+            candidate.slug === attribution.slug,
+        );
+        const batch =
+          !cli && attribution.kind === 'agent' && siblings.length === 1
+            ? spec.batches.find((item) => item.slug === attribution.slug)
+            : undefined;
         // Planning-document reviews never grade work on any branch (as in taskVerdict).
-        const matching = spec.reviews.filter((review) => !isDocumentReview(review.file) && (cli
-          ? matchesCliReview(review, attribution, attributions)
-          : (
-          (review.runId !== null && review.runId === attribution.runId) ||
-          (review.runId === null && review.sessionId !== null && review.sessionId === attribution.sessionId && siblings.length === 1) ||
-          (review.runId === null && review.sessionId === null && siblings.length === 1 && attribution.kind === 'agent'))));
+        const matching = spec.reviews.filter(
+          (review) =>
+            !isDocumentReview(review.file) &&
+            (cli
+              ? matchesCliReview(review, attribution, attributions)
+              : (review.runId !== null && review.runId === attribution.runId) ||
+                (review.runId === null &&
+                  review.sessionId !== null &&
+                  review.sessionId === attribution.sessionId &&
+                  siblings.length === 1) ||
+                (review.runId === null &&
+                  review.sessionId === null &&
+                  siblings.length === 1 &&
+                  attribution.kind === 'agent')),
+        );
         const selected = latestWorkReviewRounds(matching);
-        const laneVerdict = attribution.finalReview === 'approved' ? 'pass' : attribution.finalReview === 'rejected' ? 'fail' : null;
-        if (!cli && !batch && !laneVerdict && new Set(selected.map((review) => review.verdict)).size > 1) {
-          this.logger.warn('[spec-harvester] conflicting review verdicts', { taskId: spec.taskId, slug: attribution.slug.slice(0, 80) });
+        const laneVerdict =
+          attribution.finalReview === 'approved'
+            ? 'pass'
+            : attribution.finalReview === 'rejected'
+              ? 'fail'
+              : null;
+        if (
+          !cli &&
+          !batch &&
+          !laneVerdict &&
+          new Set(selected.map((review) => review.verdict)).size > 1
+        ) {
+          this.logger.warn('[spec-harvester] conflicting review verdicts', {
+            taskId: spec.taskId,
+            slug: attribution.slug.slice(0, 80),
+          });
           continue;
         }
         const cliOutcome = cli ? taskVerdict(matching) : null;
-        const cliVerdict = cliOutcome === 'succeeded' ? 'pass' : cliOutcome === 'failed' ? 'fail' : null;
-        const cliSources = selected.filter((item) => item.verdict === cliVerdict);
-        const review = cli ? (cliVerdict && cliSources.length === 1 ? cliSources[0] : undefined) : latestReviews(selected).at(-1);
-        const verdict = batch ? (batch.status === 'COMPLETE' ? 'pass' : 'fail') : laneVerdict ?? (cli ? cliVerdict : review?.verdict);
+        const cliVerdict =
+          cliOutcome === 'succeeded'
+            ? 'pass'
+            : cliOutcome === 'failed'
+              ? 'fail'
+              : null;
+        const cliSources = selected.filter(
+          (item) => item.verdict === cliVerdict,
+        );
+        const review = cli
+          ? cliVerdict && cliSources.length === 1
+            ? cliSources[0]
+            : undefined
+          : latestReviews(selected).at(-1);
+        const verdict = batch
+          ? batch.status === 'COMPLETE'
+            ? 'pass'
+            : 'fail'
+          : (laneVerdict ?? (cli ? cliVerdict : review?.verdict));
         if (!verdict) continue;
         grades.push({
-          taskId: spec.taskId, subjectKind: attribution.kind, subjectSlug: attribution.slug,
-          attributionKey: attribution.attributionKey, runId: attribution.runId, verdict,
-          sourceFile: batch ? BATCHES_FILE : laneVerdict ? 'lane_outcome_records' : review?.file ?? null,
-          sourceDigest: spec.artifactDigest, evidenceSource: batch ? 'batch' : laneVerdict ? 'lane-final-review' : 'task-review',
-          workspaceRoot, gradedAt: now, findingsRef: review ? `${spec.taskId}/${review.file}` : null,
-          phaseKind: attribution.phaseKind ?? null, executorKind: attribution.executorKind ?? null,
+          taskId: spec.taskId,
+          subjectKind: attribution.kind,
+          subjectSlug: attribution.slug,
+          attributionKey: attribution.attributionKey,
+          runId: attribution.runId,
+          verdict,
+          sourceFile: batch
+            ? BATCHES_FILE
+            : laneVerdict
+              ? 'lane_outcome_records'
+              : (review?.file ?? null),
+          sourceDigest: spec.artifactDigest,
+          evidenceSource: batch
+            ? 'batch'
+            : laneVerdict
+              ? 'lane-final-review'
+              : 'task-review',
+          workspaceRoot,
+          gradedAt: now,
+          findingsRef: review ? `${spec.taskId}/${review.file}` : null,
+          phaseKind: attribution.phaseKind ?? null,
+          executorKind: attribution.executorKind ?? null,
         });
       }
-      const refused = grades.length === 0 ? 0 : this.grades.writeGrades(spec.taskId, workspaceRoot, grades, repositoryRoots);
+      const refused =
+        grades.length === 0
+          ? 0
+          : this.grades.writeGrades(
+              spec.taskId,
+              workspaceRoot,
+              grades,
+              repositoryRoots,
+            );
       if (refused > 0) {
         countReason('cross-repo-key-collision', refused);
-        this.logger.warn('[spec-harvester] grade key owned by another workspace', { taskId: spec.taskId, refused });
+        this.logger.warn(
+          '[spec-harvester] grade key owned by another workspace',
+          { taskId: spec.taskId, refused },
+        );
         return { status: 'refused', graded: grades.length - refused };
       }
-      const keep = grades.map((grade) => `${grade.subjectKind}:${grade.subjectSlug}:${grade.attributionKey}`);
-      const removed = this.grades.removeAbsent(spec.taskId, workspaceRoot, keep);
+      const keep = grades.map(
+        (grade) =>
+          `${grade.subjectKind}:${grade.subjectSlug}:${grade.attributionKey}`,
+      );
+      const removed = this.grades.removeAbsent(
+        spec.taskId,
+        workspaceRoot,
+        keep,
+      );
       if (removed > 0) {
         this.logger.info('[spec-harvester] pruned stale grades', {
-          taskId: spec.taskId, removed, kept: keep.length,
+          taskId: spec.taskId,
+          removed,
+          kept: keep.length,
         });
       }
       return { status: 'written', graded: grades.length };
     } catch (error: unknown) {
       // degradation-audit: reported - logged at warn; the digest is retried on the next harvest.
       this.logger.warn('[spec-harvester] grade write unavailable', {
-        taskId: spec.taskId, reason: error instanceof Error ? error.name : 'unknown',
+        taskId: spec.taskId,
+        reason: error instanceof Error ? error.name : 'unknown',
       });
       return { status: 'failed', graded: 0 };
     }
@@ -608,7 +823,10 @@ export class SpecHarvesterService implements SpecFindingsPort {
   }
 
   /** SpecFindingsPort — graded review findings for a slug's most recent specs. */
-  async getRecentFindings(slug: string, kind?: SkillRegistryKind): Promise<string | null> {
+  async getRecentFindings(
+    slug: string,
+    kind?: SkillRegistryKind,
+  ): Promise<string | null> {
     if (!slug) return null;
     let root: string;
     try {
@@ -625,7 +843,8 @@ export class SpecHarvesterService implements SpecFindingsPort {
           spec.completed &&
           spec.reviewFindings.length > 0 &&
           (spec.batches.some((b) => b.slug === slug) ||
-            (this.grades?.hasGradeForTask(spec.taskId, slug, kind, workspace) ?? false)),
+            (this.grades?.hasGradeForTask(spec.taskId, slug, kind, workspace) ??
+              false)),
       )
       .sort((a, b) => b.windowEnd - a.windowEnd)
       .slice(0, MAX_FINDING_SPECS);
@@ -656,7 +875,8 @@ export class SpecHarvesterService implements SpecFindingsPort {
     root: string,
     options: { warnOnSkipped?: boolean } = {},
   ): Promise<{ specs: HarvestedSpec[]; skippedFolders: number }> {
-    if ((await this.specsRootState(root)) !== 'contained') return { specs: [], skippedFolders: 0 };
+    if ((await this.specsRootState(root)) !== 'contained')
+      return { specs: [], skippedFolders: 0 };
     let entries: string[];
     try {
       entries = await readdir(root);
@@ -707,14 +927,22 @@ export class SpecHarvesterService implements SpecFindingsPort {
    * workspace does not resolve, `outside` (warned) when it resolves outside
    * the workspace, `contained` otherwise.
    */
-  private async specsRootState(root: string): Promise<'missing' | 'outside' | 'contained'> {
+  private async specsRootState(
+    root: string,
+  ): Promise<'missing' | 'outside' | 'contained'> {
     // degradation-audit: optional-capability - a workspace without .ptah/specs has no specs to read.
     const actualRoot = await realpath(root).catch(() => null);
     // degradation-audit: optional-capability - an unresolvable workspace root means no specs to read.
-    const actualWorkspace = await realpath(join(root, '..', '..')).catch(() => null);
+    const actualWorkspace = await realpath(join(root, '..', '..')).catch(
+      () => null,
+    );
     if (!actualRoot || !actualWorkspace) return 'missing';
     const rootWithinWorkspace = relative(actualWorkspace, actualRoot);
-    if (!rootWithinWorkspace || rootWithinWorkspace.startsWith('..') || isAbsolute(rootWithinWorkspace)) {
+    if (
+      !rootWithinWorkspace ||
+      rootWithinWorkspace.startsWith('..') ||
+      isAbsolute(rootWithinWorkspace)
+    ) {
       this.logger.warn('[spec-harvester] spec root resolves outside workspace');
       return 'outside';
     }
@@ -738,8 +966,14 @@ export class SpecHarvesterService implements SpecFindingsPort {
     };
     try {
       const target = join(spec.dir, HARVEST_MARKER_FILE);
-      const temp = join(spec.dir, `.harvested-${process.pid}-${Date.now()}.tmp`);
-      await writeFile(temp, JSON.stringify(marker, null, 2), { encoding: 'utf8', flag: 'wx' });
+      const temp = join(
+        spec.dir,
+        `.harvested-${process.pid}-${Date.now()}.tmp`,
+      );
+      await writeFile(temp, JSON.stringify(marker, null, 2), {
+        encoding: 'utf8',
+        flag: 'wx',
+      });
       await rename(temp, target);
       return true;
     } catch (error: unknown) {
@@ -759,7 +993,8 @@ export class SpecHarvesterService implements SpecFindingsPort {
       if (!info.isFile() || info.size > 4096) return null;
       const actual = await realpath(path);
       const relativePath = relative(await realpath(dir), actual);
-      if (relativePath.startsWith('..') || isAbsolute(relativePath)) return null;
+      if (relativePath.startsWith('..') || isAbsolute(relativePath))
+        return null;
       const handle = await open(path, 'r');
       let raw: string;
       try {
@@ -775,7 +1010,9 @@ export class SpecHarvesterService implements SpecFindingsPort {
       if (!parsed.success) return null;
       const data = parsed.data;
       return {
-        taskId: data.taskId, harvestedAt: data.harvestedAt, reconciledCount: data.reconciledCount,
+        taskId: data.taskId,
+        harvestedAt: data.harvestedAt,
+        reconciledCount: data.reconciledCount,
         version: data.version ?? 0,
         artifactDigest: data.artifactDigest ?? '',
         attributionDigest: data.attributionDigest,

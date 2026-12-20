@@ -20,7 +20,14 @@
  */
 import { lstat, open, readdir, realpath, stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { basename, dirname, join, relative, resolve, isAbsolute } from 'node:path';
+import {
+  basename,
+  dirname,
+  join,
+  relative,
+  resolve,
+  isAbsolute,
+} from 'node:path';
 import { parseTaskFile } from '@ptah-extension/task-specs';
 import {
   BATCHES_FILE,
@@ -106,12 +113,16 @@ const MAX_FINDINGS_CHARS = 6000;
 const MAX_ARTIFACT_BYTES = 256 * 1024;
 const MAX_ARTIFACTS = 64;
 
-const APPROVAL = /^(?:approved? with notes|pass with notes|ready for done|approved?|pass(?:ed)?|complete|success|ready)(?=$|[ .(])/;
-const REVISION = /^(?:approved? (?:with (?:changes|fixes|defects?|minors?|minor changes)|after fixes)|needs revision|changes (?:required|requested|needed)|request changes|needs work|conditional|revise|changes)(?=$|[ .(])/;
+const APPROVAL =
+  /^(?:approved? with notes|pass with notes|ready for done|approved?|pass(?:ed)?|complete|success|ready)(?=$|[ .(])/;
+const REVISION =
+  /^(?:approved? (?:with (?:changes|fixes|defects?|minors?|minor changes)|after fixes)|needs revision|changes (?:required|requested|needed)|request changes|needs work|conditional|revise|changes)(?=$|[ .(])/;
 const REJECTION = /^(?:reject(?:ed)?|fail(?:ed)?|blocked|blocker)(?=$|[ .(])/;
 const LEADING_SCORE = /^(?:score:\s*)?\d+(?:\.\d+)?\s*\/\s*\d+\s*[.—–·:-]\s*/i;
-const TRAILING_SCORE = /\s*[.—–·-]\s*(?:score:\s*)?\d+(?:\.\d+)?\s*\/\s*\d+(?=$|[.\s])/i;
-const HEADING = /^#{1,6}\s+(?:\d+\.\s+)?(?:(?:final|score and)\s+)?(?:verdict|review status|status)$/i;
+const TRAILING_SCORE =
+  /\s*[.—–·-]\s*(?:score:\s*)?\d+(?:\.\d+)?\s*\/\s*\d+(?=$|[.\s])/i;
+const HEADING =
+  /^#{1,6}\s+(?:\d+\.\s+)?(?:(?:final|score and)\s+)?(?:verdict|review status|status)$/i;
 
 function verdictValue(value: string, labelled: boolean): ReviewVerdict {
   const phrase = value
@@ -131,8 +142,10 @@ function verdictValue(value: string, labelled: boolean): ReviewVerdict {
     const match = pattern.exec(phrase);
     if (!match) continue;
     const tail = phrase.slice(match[0].length);
-    if (!tail || (labelled && /^(?:[.]|\s*\(| after the fix\b)/.test(tail))) return verdict;
-    if (labelled && verdict === 'revise' && match[0] !== 'changes') return verdict;
+    if (!tail || (labelled && /^(?:[.]|\s*\(| after the fix\b)/.test(tail)))
+      return verdict;
+    if (labelled && verdict === 'revise' && match[0] !== 'changes')
+      return verdict;
   }
   return null;
 }
@@ -141,7 +154,8 @@ function reviewJson(text: string): Record<string, unknown> | null {
   try {
     const value: unknown = JSON.parse(text);
     return value && typeof value === 'object' && !Array.isArray(value)
-      ? value as Record<string, unknown> : null;
+      ? (value as Record<string, unknown>)
+      : null;
   } catch {
     // degradation-audit: optional-capability - malformed review JSON has no verdict.
     return null;
@@ -149,9 +163,21 @@ function reviewJson(text: string): Record<string, unknown> | null {
 }
 
 function jsonVerdict(data: Record<string, unknown>): ReviewVerdict {
-  const value = data['finalVerdict'] ?? data['final_verdict'] ?? data['verdict'] ?? data['status'];
-  const verdict = typeof value === 'string' ? verdictValue(value.trim(), false) : null;
-  return verdict ?? (typeof data['pass'] === 'boolean' ? (data['pass'] ? 'approve' : 'reject') : null);
+  const value =
+    data['finalVerdict'] ??
+    data['final_verdict'] ??
+    data['verdict'] ??
+    data['status'];
+  const verdict =
+    typeof value === 'string' ? verdictValue(value.trim(), false) : null;
+  return (
+    verdict ??
+    (typeof data['pass'] === 'boolean'
+      ? data['pass']
+        ? 'approve'
+        : 'reject'
+      : null)
+  );
 }
 
 /** Parse explicit verdict forms in the first and last 40 lines of a review. */
@@ -169,7 +195,8 @@ export function parseVerdict(text: string): ReviewVerdict {
     const marker = /^\s*(\x60{3,}|~{3,})/.exec(raw)?.[1];
     if (marker) {
       if (!fence) fence = marker;
-      else if (marker.startsWith(fence) && raw.trim() === marker) fence = undefined;
+      else if (marker.startsWith(fence) && raw.trim() === marker)
+        fence = undefined;
       heading = false;
       continue;
     }
@@ -177,33 +204,51 @@ export function parseVerdict(text: string): ReviewVerdict {
       heading = false;
       continue;
     }
-    const line = raw.replace(/^\s*[-*+]\s+/, '').replace(/\*\*|\x60/g, '').trim();
+    const line = raw
+      .replace(/^\s*[-*+]\s+/, '')
+      .replace(/\*\*|\x60/g, '')
+      .trim();
     if (!line) continue;
     const body = line.replace(/^#{1,6}\s+/, '').replace(LEADING_SCORE, '');
-    const field = /^(?:final\s+)?(?:verdict|review status|status|recommendation)\s*:\s*(.+)$/i.exec(body)
-      ?? /^\*\*\s*(?:final\s+)?verdict\s+(.+?)\*\*\s*$/i.exec(raw.trim())
-      ?? /^\|\s*assessment\s*\|\s*([^|]+)\|/i.exec(body);
+    const field =
+      /^(?:final\s+)?(?:verdict|review status|status|recommendation)\s*:\s*(.+)$/i.exec(
+        body,
+      ) ??
+      /^\*\*\s*(?:final\s+)?verdict\s+(.+?)\*\*\s*$/i.exec(raw.trim()) ??
+      /^\|\s*assessment\s*\|\s*([^|]+)\|/i.exec(body);
     if (field) {
-      explicit = verdictValue(field[1].replace(/\*\*|\x60/g, '').trim(), true) ?? explicit;
+      explicit =
+        verdictValue(field[1].replace(/\*\*|\x60/g, '').trim(), true) ??
+        explicit;
     } else if (heading && !line.startsWith('#')) {
       explicit = verdictValue(body, true) ?? explicit;
     } else if (!line.startsWith('#')) {
       const score = TRAILING_SCORE.exec(line);
-      bare = verdictValue(score ? line.slice(0, score.index) : line, false) ?? bare;
+      bare =
+        verdictValue(score ? line.slice(0, score.index) : line, false) ?? bare;
     }
     heading = HEADING.test(line);
   }
   return explicit ?? bare;
 }
 
-function stringField(value: Record<string, unknown>, ...keys: string[]): string | null {
-  for (const key of keys) if (typeof value[key] === 'string' && value[key]) return value[key] as string;
+function stringField(
+  value: Record<string, unknown>,
+  ...keys: string[]
+): string | null {
+  for (const key of keys)
+    if (typeof value[key] === 'string' && value[key])
+      return value[key] as string;
   return null;
 }
 
-function reviewTaskId(content: string, data?: Record<string, unknown>): string | null {
-  return data ? stringField(data, 'taskId', 'task_id')
-    : /^\s*task[_ -]?id\s*:\s*(TASK_[\w-]+)/im.exec(content)?.[1] ?? null;
+function reviewTaskId(
+  content: string,
+  data?: Record<string, unknown>,
+): string | null {
+  return data
+    ? stringField(data, 'taskId', 'task_id')
+    : (/^\s*task[_ -]?id\s*:\s*(TASK_[\w-]+)/im.exec(content)?.[1] ?? null);
 }
 
 export function parseReviewVerdict(
@@ -212,7 +257,9 @@ export function parseReviewVerdict(
   digest: string,
   modifiedAt: number,
 ): SpecReviewVerdict | null {
-  const data = file.toLowerCase().endsWith('.json') ? reviewJson(content) : undefined;
+  const data = file.toLowerCase().endsWith('.json')
+    ? reviewJson(content)
+    : undefined;
   return reviewRecord(file, content, digest, modifiedAt, data);
 }
 
@@ -223,25 +270,40 @@ function reviewRecord(
   modifiedAt: number,
   data: Record<string, unknown> | null | undefined,
 ): SpecReviewVerdict | null {
-  const parsed = data === undefined ? parseVerdict(content) : data && jsonVerdict(data);
+  const parsed =
+    data === undefined ? parseVerdict(content) : data && jsonVerdict(data);
   if (!parsed) return null;
-  const verdict = parsed === 'approve' ? 'pass' : parsed === 'reject' ? 'fail' : null;
+  const verdict =
+    parsed === 'approve' ? 'pass' : parsed === 'reject' ? 'fail' : null;
   if (data) {
     const rawBatch = data['batch'] ?? data['batchNumber'];
     return {
-      file, digest, verdict, modifiedAt,
+      file,
+      digest,
+      verdict,
+      modifiedAt,
       taskId: reviewTaskId(content, data),
       runId: stringField(data, 'runId', 'run_id'),
       sessionId: stringField(data, 'sessionId', 'session_id'),
-      batch: typeof rawBatch === 'number' && Number.isSafeInteger(rawBatch) ? rawBatch : null,
+      batch:
+        typeof rawBatch === 'number' && Number.isSafeInteger(rawBatch)
+          ? rawBatch
+          : null,
     };
   }
   const batchText = /^\s*batch\s*:\s*(\d+)/im.exec(content)?.[1];
   return {
-    file, digest, verdict, modifiedAt,
+    file,
+    digest,
+    verdict,
+    modifiedAt,
     runId: /^\s*run[_ -]?id\s*:\s*([\w:-]+)/im.exec(content)?.[1] ?? null,
-    sessionId: /^\s*session[_ -]?id\s*:\s*([\w:-]+)/im.exec(content)?.[1] ?? null,
-    batch: batchText && Number.isSafeInteger(Number(batchText)) ? Number(batchText) : null,
+    sessionId:
+      /^\s*session[_ -]?id\s*:\s*([\w:-]+)/im.exec(content)?.[1] ?? null,
+    batch:
+      batchText && Number.isSafeInteger(Number(batchText))
+        ? Number(batchText)
+        : null,
     taskId: reviewTaskId(content),
   };
 }
@@ -252,7 +314,9 @@ function reviewRecord(
  */
 export function isDocumentReview(file: string): boolean {
   const subjectEnd = file.search(/-(?:re-?review|review)\b/i);
-  return subjectEnd > 0 && DOCUMENT_REVIEW_PATTERN.test(file.slice(0, subjectEnd));
+  return (
+    subjectEnd > 0 && DOCUMENT_REVIEW_PATTERN.test(file.slice(0, subjectEnd))
+  );
 }
 
 function reviewArtifactPriority(file: string): number {
@@ -262,23 +326,37 @@ function reviewArtifactPriority(file: string): number {
 
 function reviewRound(file: string): { chain: string; rank: number } {
   const stem = file.toLowerCase().replace(/\.(?:md|json)$/, '');
-  const suffix = /(?:(?:-re-?review)?(?:-(?:round-?|delta|r|v)?(\d+)|\.[br](\d+)[a-z]?)|-(final|fix(?:es)?|re-?review))$/.exec(stem);
+  const suffix =
+    /(?:(?:-re-?review)?(?:-(?:round-?|delta|r|v)?(\d+)|\.[br](\d+)[a-z]?)|-(final|fix(?:es)?|re-?review))$/.exec(
+      stem,
+    );
   if (!suffix) return { chain: stem, rank: 0 };
   const base = stem.slice(0, suffix.index);
-  const chain = /^-re-?review/.test(suffix[0]) && !/(?:^|-)review(?:-|$)/.test(base)
-    ? base + '-review' : base;
-  const rank = suffix[3] === 'final' ? Infinity
-    : suffix[3] ? Number.MAX_SAFE_INTEGER
-    : Math.min(Number(suffix[1] ?? suffix[2]), Number.MAX_SAFE_INTEGER - 1);
+  const chain =
+    /^-re-?review/.test(suffix[0]) && !/(?:^|-)review(?:-|$)/.test(base)
+      ? base + '-review'
+      : base;
+  const rank =
+    suffix[3] === 'final'
+      ? Infinity
+      : suffix[3]
+        ? Number.MAX_SAFE_INTEGER
+        : Math.min(Number(suffix[1] ?? suffix[2]), Number.MAX_SAFE_INTEGER - 1);
   return { chain, rank: Math.max(1, rank) };
 }
 
-type WorkOutcome = TaskVerdict | 'conflicting-verdicts' | 'revise-unresolved' | 'no-verdict';
+type WorkOutcome =
+  TaskVerdict | 'conflicting-verdicts' | 'revise-unresolved' | 'no-verdict';
 
-function winningReviewChains(reviews: readonly SpecReviewVerdict[]): Map<string, { rank: number; reviews: SpecReviewVerdict[] }> {
+function winningReviewChains(
+  reviews: readonly SpecReviewVerdict[],
+): Map<string, { rank: number; reviews: SpecReviewVerdict[] }> {
   const work = reviews.filter((review) => !isDocumentReview(review.file));
   const final = work.filter((review) => !/^judge-round-/i.test(review.file));
-  const chains = new Map<string, { rank: number; reviews: SpecReviewVerdict[] }>();
+  const chains = new Map<
+    string,
+    { rank: number; reviews: SpecReviewVerdict[] }
+  >();
   for (const review of final.length ? final : work) {
     const { chain, rank } = reviewRound(review.file);
     const current = chains.get(chain);
@@ -291,8 +369,12 @@ function winningReviewChains(reviews: readonly SpecReviewVerdict[]): Map<string,
   return chains;
 }
 
-export function latestWorkReviewRounds(reviews: readonly SpecReviewVerdict[]): SpecReviewVerdict[] {
-  return [...winningReviewChains(reviews).values()].flatMap((chain) => chain.reviews);
+export function latestWorkReviewRounds(
+  reviews: readonly SpecReviewVerdict[],
+): SpecReviewVerdict[] {
+  return [...winningReviewChains(reviews).values()].flatMap(
+    (chain) => chain.reviews,
+  );
 }
 
 function workOutcome(reviews: readonly SpecReviewVerdict[]): WorkOutcome {
@@ -301,18 +383,30 @@ function workOutcome(reviews: readonly SpecReviewVerdict[]): WorkOutcome {
   const latest = [...chains.values()].map(({ reviews: winners }) => ({
     verdicts: new Set(winners.map((review) => review.verdict)),
   }));
-  if (latest.some(({ verdicts }) => verdicts.size === 1 && verdicts.has('fail'))) return 'failed';
-  if (latest.some(({ verdicts }) => verdicts.size > 1)) return 'conflicting-verdicts';
+  if (
+    latest.some(({ verdicts }) => verdicts.size === 1 && verdicts.has('fail'))
+  )
+    return 'failed';
+  if (latest.some(({ verdicts }) => verdicts.size > 1))
+    return 'conflicting-verdicts';
   const revised = latest.filter(({ verdicts }) => verdicts.has(null));
   if (!revised.length) return 'succeeded';
-  return revised.length === latest.length ? 'revise-unresolved' : 'conflicting-verdicts';
+  return revised.length === latest.length
+    ? 'revise-unresolved'
+    : 'conflicting-verdicts';
 }
 
 /** Resolve work review chains, with carrier handling for existing callers. */
-export function taskVerdict(reviews: readonly SpecReviewVerdict[]): TaskVerdict | null;
-export function taskVerdict(spec: Pick<HarvestedSpec, 'taskStatus' | 'reviews'>): TaskVerdict | null;
 export function taskVerdict(
-  input: readonly SpecReviewVerdict[] | Pick<HarvestedSpec, 'taskStatus' | 'reviews'>,
+  reviews: readonly SpecReviewVerdict[],
+): TaskVerdict | null;
+export function taskVerdict(
+  spec: Pick<HarvestedSpec, 'taskStatus' | 'reviews'>,
+): TaskVerdict | null;
+export function taskVerdict(
+  input:
+    | readonly SpecReviewVerdict[]
+    | Pick<HarvestedSpec, 'taskStatus' | 'reviews'>,
 ): TaskVerdict | null {
   if ('taskStatus' in input) {
     if (input.taskStatus === 'cancelled') return 'failed';
@@ -335,8 +429,11 @@ export function retiredMark(
   task: Pick<TaskSpecSummary, 'labels' | 'archived' | 'supersededBy'>,
 ): boolean {
   if (task.archived === true) return true;
-  if (task.labels.some((label) => labelKey(label) === ARCHIVED_LABEL)) return true;
-  return typeof task.supersededBy === 'string' && task.supersededBy.trim().length > 0;
+  if (task.labels.some((label) => labelKey(label) === ARCHIVED_LABEL))
+    return true;
+  return (
+    typeof task.supersededBy === 'string' && task.supersededBy.trim().length > 0
+  );
 }
 
 /**
@@ -393,7 +490,9 @@ async function readFileSafe(path: string): Promise<string | null> {
     try {
       const buffer = Buffer.alloc(MAX_ARTIFACT_BYTES + 1);
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-      return bytesRead > MAX_ARTIFACT_BYTES ? null : buffer.subarray(0, bytesRead).toString('utf8');
+      return bytesRead > MAX_ARTIFACT_BYTES
+        ? null
+        : buffer.subarray(0, bytesRead).toString('utf8');
     } finally {
       await handle.close();
     }
@@ -421,7 +520,10 @@ async function fileExists(path: string): Promise<boolean> {
  * a carrier are skipped, never inferred). `completed` is derived solely from the
  * frontmatter `status` (`done` / `cancelled`).
  */
-export async function extractSpec(dir: string, specsRoot = dirname(dir)): Promise<HarvestedSpec | null> {
+export async function extractSpec(
+  dir: string,
+  specsRoot = dirname(dir),
+): Promise<HarvestedSpec | null> {
   const taskId = basename(dir);
   if (!/^TASK_[A-Za-z0-9_-]+$/.test(taskId)) return null;
   // degradation-audit: optional-capability - a missing specs root means no spec to harvest.
@@ -430,7 +532,13 @@ export async function extractSpec(dir: string, specsRoot = dirname(dir)): Promis
   const actual = await realpath(dir).catch(() => null);
   if (!root || !actual) return null;
   const inside = relative(root, actual);
-  if (!inside || inside.startsWith('..') || isAbsolute(inside) || resolve(root, taskId) !== resolve(dir)) return null;
+  if (
+    !inside ||
+    inside.startsWith('..') ||
+    isAbsolute(inside) ||
+    resolve(root, taskId) !== resolve(dir)
+  )
+    return null;
   const diagnostics: string[] = [];
   const digest = createHash('sha256');
   const safeRead = async (file: string): Promise<string | null> => {
@@ -438,16 +546,26 @@ export async function extractSpec(dir: string, specsRoot = dirname(dir)): Promis
     // degradation-audit: optional-capability - an absent artifact is normal; the caller skips it.
     const target = await realpath(path).catch(() => null);
     if (!target) return null;
-    if (relative(actual, target).startsWith('..') || isAbsolute(relative(actual, target))) {
+    if (
+      relative(actual, target).startsWith('..') ||
+      isAbsolute(relative(actual, target))
+    ) {
       diagnostics.push(`${file}: path outside task folder`);
       return null;
     }
     // degradation-audit: reported - an unreadable artifact is recorded in the spec diagnostics.
     const info = await stat(path).catch(() => null);
-    if (!info?.isFile() || info.size > MAX_ARTIFACT_BYTES) { diagnostics.push(`${file}: unreadable or oversized`); return null; }
+    if (!info?.isFile() || info.size > MAX_ARTIFACT_BYTES) {
+      diagnostics.push(`${file}: unreadable or oversized`);
+      return null;
+    }
     const content = await readFileSafe(path);
-    if (content !== null) { digest.update(file); digest.update('\0'); digest.update(content); digest.update('\0'); }
-    else diagnostics.push(`${file}: unreadable or oversized`);
+    if (content !== null) {
+      digest.update(file);
+      digest.update('\0');
+      digest.update(content);
+      digest.update('\0');
+    } else diagnostics.push(`${file}: unreadable or oversized`);
     return content;
   };
 
@@ -462,8 +580,7 @@ export async function extractSpec(dir: string, specsRoot = dirname(dir)): Promis
 
   // `batches.md` first, then its legacy name. PERMANENT fallback — never warn.
   const batchesMd =
-    (await safeRead(BATCHES_FILE)) ??
-    (await safeRead(LEGACY_BATCHES_FILE));
+    (await safeRead(BATCHES_FILE)) ?? (await safeRead(LEGACY_BATCHES_FILE));
   const harvested = await fileExists(join(dir, HARVEST_MARKER_FILE));
   const batches = batchesMd ? parseBatchVerdicts(batchesMd) : [];
 
@@ -472,12 +589,18 @@ export async function extractSpec(dir: string, specsRoot = dirname(dir)): Promis
   let reviewsWithoutVerdict = 0;
   let reviewsUnparsed = 0;
   const entries = await readdir(dir).catch(() => [] as string[]);
-  const discovered = entries.filter((name) => REVIEW_FILE_PATTERN.test(name) && !FIX_REPORT_PATTERN.test(name));
-  const reviewFiles = discovered.sort((a, b) =>
-    reviewArtifactPriority(a) - reviewArtifactPriority(b) ||
-    (a < b ? -1 : a > b ? 1 : 0),
-  ).slice(0, MAX_ARTIFACTS);
-  if (discovered.length > MAX_ARTIFACTS) diagnostics.push('review artifact count exceeds limit');
+  const discovered = entries.filter(
+    (name) => REVIEW_FILE_PATTERN.test(name) && !FIX_REPORT_PATTERN.test(name),
+  );
+  const reviewFiles = discovered
+    .sort(
+      (a, b) =>
+        reviewArtifactPriority(a) - reviewArtifactPriority(b) ||
+        (a < b ? -1 : a > b ? 1 : 0),
+    )
+    .slice(0, MAX_ARTIFACTS);
+  if (discovered.length > MAX_ARTIFACTS)
+    diagnostics.push('review artifact count exceeds limit');
   for (const file of reviewFiles) {
     const content = await safeRead(file);
     if (content === null) {
@@ -489,17 +612,27 @@ export async function extractSpec(dir: string, specsRoot = dirname(dir)): Promis
       diagnostics.push(`${file}: empty review`);
       continue;
     }
-    const data = file.toLowerCase().endsWith('.json') ? reviewJson(content) : undefined;
+    const data = file.toLowerCase().endsWith('.json')
+      ? reviewJson(content)
+      : undefined;
     if (data === null) {
       reviewsUnparsed++;
       continue;
     }
     // degradation-audit: reported - a missing mtime is recorded for diagnostics only.
-    const modifiedAt = await lstat(join(dir, file)).then((info) => info.mtimeMs).catch(() => {
-      diagnostics.push(`${file}: modification time unavailable`);
-      return 0;
-    });
-    const review = reviewRecord(file, content, createHash('sha256').update(content).digest('hex'), modifiedAt, data);
+    const modifiedAt = await lstat(join(dir, file))
+      .then((info) => info.mtimeMs)
+      .catch(() => {
+        diagnostics.push(`${file}: modification time unavailable`);
+        return 0;
+      });
+    const review = reviewRecord(
+      file,
+      content,
+      createHash('sha256').update(content).digest('hex'),
+      modifiedAt,
+      data,
+    );
     const declaredTaskId = review ? review.taskId : reviewTaskId(content, data);
     if (declaredTaskId && declaredTaskId !== taskId) {
       reviewsUnparsed++;
