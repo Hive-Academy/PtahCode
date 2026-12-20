@@ -1983,20 +1983,32 @@ export class MemoryTriggerService {
    * recovered session gets exactly one attempt per boot, so the live path's
    * own {@link MAX_FAILED_PASS_RETRIES} counter — `failedPasses`, cleared on
    * every restart — can never accumulate across boots and would otherwise
-   * retry a session that can never succeed forever. Instead, this classifies
-   * the pass's own exit through {@link classifyBacklogFailure}: a permanent
-   * cause (no capture owner, or no transcript at all) ends at once; a
-   * transient cause (network, timeout, provider limit, or any other error
-   * the pass cannot name) keeps the row, but only until
-   * {@link BACKLOG_RECOVERY_TRANSIENT_MAX_AGE_MS} measured from the row's own
-   * oldest capture time — not from the first attempt, so the limit survives
-   * a restart too. `lastBacklogAttemptAt` only paces retries WITHIN one
-   * running process (the boot-scan scheduler can re-arm on its own idle
-   * back-off while the app stays open); it is not a substitute for the age
-   * limit and is expected to reset on every restart. It is bounded to
-   * {@link BACKLOG_RECOVERY_BATCH} sessions per call and gated by the same
-   * hourly rate limiter every trigger shares, so it cannot starve that
-   * budget — it only spends what the boot scan above left unused.
+   * retry a session that can never succeed forever. Instead, every
+   * non-`'ran'` exit (network, timeout, provider limit, no capture owner, no
+   * transcript, or any other error the pass cannot name) keeps the row, but
+   * only until {@link BACKLOG_RECOVERY_TRANSIENT_MAX_AGE_MS} measured from
+   * the row's own oldest capture time — not from the first attempt, so the
+   * limit survives a restart too.
+   *
+   * Nothing ends sooner, including "no transcript" and "no capture owner":
+   * {@link ITranscriptReader.read}'s failure is a bare `Error`, with nothing
+   * in {@link CuratePassExit} that tells a session whose transcript file is
+   * genuinely gone apart from one whose transcript is merely not written
+   * yet (a very new session, or a slow host flush) or a transient read
+   * error (`EACCES`, a network-mounted filesystem). The same is true of
+   * `resolveCaptureOwner` returning `null`: every path that produces it —
+   * a rekey hold, a thrown {@link MemoryOwnershipError}, or an untyped
+   * throw from the bound resolver — is a condition that can clear on a
+   * later attempt. Ending either one immediately would risk discarding a
+   * session's observations for good over a timing race, which is the
+   * defect this recovery pass exists to fix. `lastBacklogAttemptAt` only
+   * paces retries WITHIN one running process (the boot-scan scheduler can
+   * re-arm on its own idle back-off while the app stays open); it is not a
+   * substitute for the age limit and is expected to reset on every restart.
+   * It is bounded to {@link BACKLOG_RECOVERY_BATCH} sessions per call and
+   * gated by the same hourly rate limiter every trigger shares, so it
+   * cannot starve that budget — it only spends what the boot scan above
+   * left unused.
    */
   private async runBacklogRecovery(root: string): Promise<void> {
     if (!this.readMemoryEnabled()) return;
@@ -2058,13 +2070,11 @@ export class MemoryTriggerService {
         this.lastBacklogAttemptAt.delete(candidate.sessionId);
         continue;
       }
-      const classification = this.classifyBacklogFailure(exit);
       const expired =
-        classification === 'transient' &&
         now - candidate.oldestCapturedAt >=
-          BACKLOG_RECOVERY_TRANSIENT_MAX_AGE_MS;
-      if (classification === 'permanent' || expired) {
-        this.giveUpBacklogSession(candidate.sessionId, classification, exit);
+        BACKLOG_RECOVERY_TRANSIENT_MAX_AGE_MS;
+      if (expired) {
+        this.giveUpBacklogSession(candidate.sessionId, exit);
         givenUp++;
       }
     }
@@ -2091,40 +2101,20 @@ export class MemoryTriggerService {
   }
 
   /**
-   * Sort a failed or stalled backlog-recovery exit into a cause
-   * {@link runBacklogRecovery} can act on (TASK_2026_2561 review, decision on
-   * termination). The codebase names exactly one reliably permanent cause —
-   * `transcript === 'read-failed'` on a `'failed'` exit, which covers both
-   * "no capture owner" ({@link deferPass}'s early return) and "the
-   * transcript could not be read" — so that is the only one treated as
-   * permanent. Every other cause, INCLUDING one the curator cannot name
-   * (`reason` is `null` or unrecognised), is transient: it may resolve on
-   * its own, so {@link runBacklogRecovery} ages it out instead of ending it
-   * on the first attempt.
-   */
-  private classifyBacklogFailure(
-    exit: CuratePassExit,
-  ): 'permanent' | 'transient' {
-    if (exit.exit === 'failed' && exit.transcript === 'read-failed') {
-      return 'permanent';
-    }
-    return 'transient';
-  }
-
-  /**
-   * Stop retrying a backlog-recovery candidate and mark its rows processed,
-   * so {@link listDeferredSessions} never selects it again (TASK_2026_2561
-   * review). Never deletes a row. Drains again rather than reusing the
-   * pass's own drain because {@link CuratePassExit} carries no row ids by
-   * design (TASK_2026_2561, finding A keeps provenance on `sourceMessageIds`
-   * instead); the rows are still exactly the ones `exit` just failed on,
-   * since nothing else marks a backlog candidate's rows between the two
-   * reads. Ordinary scope only, like {@link listDeferredSessions} itself —
-   * a backlog-recovery candidate is never bot-owned.
+   * Stop retrying a backlog-recovery candidate past
+   * {@link BACKLOG_RECOVERY_TRANSIENT_MAX_AGE_MS} and mark its rows
+   * processed, so {@link listDeferredSessions} never selects it again
+   * (TASK_2026_2561 review). Never deletes a row. Drains again rather than
+   * reusing the pass's own drain because {@link CuratePassExit} carries no
+   * row ids by design (TASK_2026_2561, finding A keeps provenance on
+   * `sourceMessageIds` instead); the rows are still exactly the ones `exit`
+   * just failed on, since nothing else marks a backlog candidate's rows
+   * between the two reads. Ordinary scope only, like
+   * {@link listDeferredSessions} itself — a backlog-recovery candidate is
+   * never bot-owned.
    */
   private giveUpBacklogSession(
     sessionId: string,
-    reason: 'permanent' | 'transient',
     exit: Extract<CuratePassExit, { exit: 'failed' | 'stalled' | 'threw' }>,
   ): void {
     this.lastBacklogAttemptAt.delete(sessionId);
@@ -2135,10 +2125,9 @@ export class MemoryTriggerService {
       this.observationQueue.markProcessed(ids);
     }
     this.logger.warn(
-      '[memory-curator] backlog-recovery session given up; observations marked processed uncurated',
+      '[memory-curator] backlog-recovery session given up after the transient age limit; observations marked processed uncurated',
       {
         sessionId,
-        reason,
         curatorReason: exit.exit === 'threw' ? null : (exit.reason ?? null),
         observations: ids.length,
       },

@@ -4799,7 +4799,10 @@ describe('MemoryTriggerService — backlog recovery (TASK_2026_2561, finding B)'
     return freshCurate;
   }
 
-  it('ends at once, with no model call, when the capture owner cannot be resolved (permanent failure, TASK_2026_2561 review)', async () => {
+  it('keeps retrying while the capture owner cannot be resolved, instead of treating it as permanent (TASK_2026_2561 review)', async () => {
+    // A thrown resolver is not provably permanent: an owner that cannot be
+    // resolved today (a resolver hiccup, a session too new to register) can
+    // resolve on the very next boot, so this must not end at the first try.
     const queue = makeObservationQueue();
     const rateLimiter = new CuratorRateLimitService(makeLogger());
     const workspace = makeWorkspace({ 'memory.triggers.maxCuratesPerHour': 100 });
@@ -4831,12 +4834,61 @@ describe('MemoryTriggerService — backlog recovery (TASK_2026_2561, finding B)'
       }
     ).runBootScan(new AbortController().signal, 1);
 
-    // A permanent cause ends before the model is ever called.
+    // No model call either way (the owner check precedes it), but the row
+    // stays unprocessed: kept for the next boot, not given up on.
+    expect(curate).not.toHaveBeenCalled();
+    expect(queue.markProcessed).not.toHaveBeenCalled();
+
+    // A restart retries it again, exactly like any other transient cause.
+    const freshCurate = await rebootOver(
+      { queue, rateLimiter, workspace },
+      2,
+      throwingResolver,
+    );
+    expect(freshCurate).not.toHaveBeenCalled();
+    expect(queue.markProcessed).not.toHaveBeenCalled();
+  });
+
+  it('ends a session whose capture owner never resolves once its row passes the age limit (TASK_2026_2561 review)', async () => {
+    const queue = makeObservationQueue();
+    const rateLimiter = new CuratorRateLimitService(makeLogger());
+    const workspace = makeWorkspace({ 'memory.triggers.maxCuratesPerHour': 100 });
+    queue.store.enqueue({
+      sessionId: 'ended-1',
+      workspaceRoot: '/ws',
+      kind: 'tool-use',
+      toolName: 'Read',
+    });
+    const rows = queue.rowsBySession.get('ended-1');
+    if (!rows) throw new Error('row missing');
+    (rows[0] as unknown as { capturedAt: number }).capturedAt =
+      Date.now() - BACKLOG_RECOVERY_TRANSIENT_MAX_AGE_MS - 1_000;
+    const throwingResolver: IMemoryOwnerResolver = {
+      resolveForSession: jest.fn(() => {
+        throw new Error('owner lookup unavailable');
+      }),
+    };
+    const built = buildService({
+      observationQueue: queue,
+      rateLimiter,
+      workspace,
+      ownerResolver: throwingResolver,
+    });
+    jest
+      .spyOn(BootScanRunner.prototype, 'run')
+      .mockResolvedValue(EMPTY_BOOT_RESULT);
+    const curate = built.curator.curate as jest.Mock;
+
+    await (
+      built.service as unknown as {
+        runBootScan(signal: AbortSignal, generation: number): Promise<void>;
+      }
+    ).runBootScan(new AbortController().signal, 1);
+
     expect(curate).not.toHaveBeenCalled();
     expect(queue.markProcessed).toHaveBeenCalledWith([1]);
 
-    // Durable, not in-memory: a fresh process over the same queue finds no
-    // candidate at all, since the row is already marked processed.
+    // No endless loop: a later restart finds nothing left to retry.
     const freshCurate = await rebootOver(
       { queue, rateLimiter, workspace },
       2,
@@ -4994,6 +5046,37 @@ describe('MemoryTriggerService — backlog recovery (TASK_2026_2561, finding B)'
     await runBoot(h);
     expect(h.curate).toHaveBeenCalledTimes(1);
     expect(BACKLOG_RECOVERY_MIN_RETRY_DELAY_MS).toBeGreaterThan(0);
+  });
+
+  it('treats a missing sign-in as transient, not permanent, and does not call the model again in a tight loop while signed out (TASK_2026_2561 review)', async () => {
+    const h = harness();
+    h.queue.store.enqueue({
+      sessionId: 'ended-1',
+      workspaceRoot: '/ws',
+      kind: 'tool-use',
+      toolName: 'Read',
+    });
+    (h.curate as jest.Mock).mockResolvedValue({
+      outcome: 'failed',
+      extracted: 0,
+      merged: 0,
+      created: 0,
+      skipped: 0,
+      reason: 'auth-required',
+    });
+
+    await runBoot(h);
+
+    // A missing sign-in is not permanent: the user can sign in again within
+    // the age limit, so the row is kept, not given up on the first attempt.
+    expect(h.curate).toHaveBeenCalledTimes(1);
+    expect(h.queue.markProcessed).not.toHaveBeenCalled();
+
+    // The boot-scan scheduler re-arming while the user stays signed out must
+    // not hammer the provider with repeated calls in the same process.
+    await runBoot(h);
+    expect(h.curate).toHaveBeenCalledTimes(1);
+    expect(h.queue.markProcessed).not.toHaveBeenCalled();
   });
 
   it('skips every candidate without reading a transcript while the network back-off holds (TASK_2026_2561 review)', async () => {
