@@ -129,7 +129,12 @@ const CAPTURING_STATES: readonly CommandMicState[] = [
 ];
 
 function sameGroup(a: SpeechGroup, b: SpeechGroup | null): boolean {
-  return b !== null && a.key === b.key && a.epoch === b.epoch;
+  return (
+    b !== null &&
+    a.key === b.key &&
+    a.epoch === b.epoch &&
+    a.attempt === b.attempt
+  );
 }
 
 function slotKey(id: ClipSlotId): string {
@@ -628,6 +633,11 @@ export class CommandVoiceLoop {
     // under this new attempt id (not a second record), so if this retry
     // itself fails, the same record becomes `'failed'` again and the next
     // Retry click can still find it; if it succeeds, it leaves the map.
+    // Only the old attempt's still-queued sentences are dropped: one of
+    // them already playing keeps playing to its own end, with no overlap
+    // from the retry's own speech (TASK_2026_2553_03d0 CodeRabbit #1961
+    // finding 1).
+    this.playback.discardQueued(target.attempt);
     const group = this.nextGroup('reply:retry');
     this.submitReply(
       target.record.text,

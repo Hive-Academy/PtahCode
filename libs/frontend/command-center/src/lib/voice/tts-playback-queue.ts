@@ -195,6 +195,29 @@ export class TtsPlaybackQueue {
     this.discard((entry) => this.isStale(entry.sentence.group));
   }
 
+  /**
+   * Drops only the still-queued sentences of one attempt, synthesizing or
+   * not; a sentence of it already playing keeps playing to its own end, with
+   * no overlap from what replaces it. Unlike `invalidate`, this never raises
+   * the key's stale threshold, so a later sentence of a newer attempt under
+   * the same key is never touched.
+   */
+  public discardQueued(attempt: number): void {
+    const dropped = this.pending.filter(
+      (entry) => entry.sentence.group.attempt === attempt,
+    );
+    if (dropped.length === 0) return;
+    this.pending = this.pending.filter(
+      (entry) => entry.sentence.group.attempt !== attempt,
+    );
+    for (const entry of dropped) {
+      entry.removed = true;
+      entry.blob = undefined;
+    }
+    for (const entry of dropped)
+      this.onState({ state: 'discarded', sentence: entry.sentence });
+  }
+
   /** Drops the rest of the current group. The user's pause ends with it. */
   public skipCurrent(): void {
     const group =
