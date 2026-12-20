@@ -132,7 +132,7 @@ describe('embedder worker load attempts', () => {
     expect(pipeline.mock.calls[0][2].session_options.intraOpNumThreads).toBe(MAX_EMBEDDER_THREADS);
   });
 
-  it('serializes both models and interleaves interactive calls between intact batches', async () => {
+  it('serializes both models and lets a search go between two texts of a background page', async () => {
     const { send, posted, pipeline } = await startWorker();
     const { gate, release } = barrier();
     const order: string[] = [];
@@ -148,7 +148,7 @@ describe('embedder worker load attempts', () => {
         return { logits: { data: [1] } };
       },
     });
-    const texts = Array.from({ length: 33 }, (_, i) => String(i));
+    const texts = ['0', '1'];
     send({ ...query, id: 2, texts, interactive: false });
     await jest.advanceTimersByTimeAsync(0);
     send({ ...query, id: 3, texts: ['doc'], interactive: false });
@@ -158,17 +158,15 @@ describe('embedder worker load attempts', () => {
     expect(order).toEqual(['0']);
     release();
     await jest.advanceTimersByTimeAsync(0);
-    expect(order).toEqual(['0', 'query', 'rank', 'doc', '32']);
-    expect(run).toHaveBeenNthCalledWith(1, texts.slice(0, 32), {
+    expect(order).toEqual(['0', 'query', 'rank', 'doc', '1']);
+    // One text per call: its vector never depends on its neighbours.
+    expect(run).toHaveBeenNthCalledWith(1, ['0'], {
       pooling: 'cls',
       normalize: true,
     });
     const response = posted.find((msg) => 'id' in msg && msg.id === 2);
     if (!response || !('vectors' in response)) throw new Error('no vectors');
-    expect(response.vectors.map((row) => row[0])).toEqual([
-      ...Array(32).fill(0),
-      32,
-    ]);
+    expect(response.vectors.map((row) => row[0])).toEqual([0, 1]);
   });
 
   it('cancels queued work and a load before releasing the running pipeline', async () => {
@@ -177,14 +175,14 @@ describe('embedder worker load attempts', () => {
     const run = Object.assign(
       jest.fn(async () => {
         await gate;
-        return { data: new Float32Array(768 * 32) };
+        return { data: new Float32Array(768) };
       }),
       { dispose: jest.fn() },
     );
     pipeline
       .mockResolvedValueOnce(run)
       .mockReturnValueOnce(new Promise(() => undefined));
-    send({ ...query, texts: Array(33).fill('doc'), interactive: false });
+    send({ ...query, texts: ['doc', 'doc'], interactive: false });
     await jest.advanceTimersByTimeAsync(0);
     send({ ...query, id: 2 });
     send(rank);

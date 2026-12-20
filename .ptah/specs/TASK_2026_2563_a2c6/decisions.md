@@ -22,3 +22,9 @@
 
 - D16: all three Minor findings of `code-logic-review.md` are fixed: the burst counts only interactive units that overtake waiting background work, a reclaimed job does not emit `preparing`, and the worker caps the thread count with the shared `MAX_EMBEDDER_THREADS`.
 - D17: the planned checkpoint-storage redesign (PR 2) is replaced by the small fix in TASK_2026_2566_3b93. The cause was lanes without a parent session. Measure again before any storage redesign.
+- D18: stale (cancelled or expired) background units do not count toward the interactive burst (`code-logic-review-fixes.md`, finding 1).
+- D19, replaces the "batch size stays 32" rule of the plan: the worker embeds ONE text per pipeline call. Trigger: a measurement in a real Electron utility process under machine load 63 to 74 showed that a search waited 7 to 10 s behind one batch of 32. Evidence (`bench/layout.mjs`, 512 code texts):
+  - Two batches of 32 with different neighbours already differ as much (min 0.9419, median 0.9787) as 32 differs from 1 (min 0.9375, median 0.9778). Keeping 32 therefore protected nothing.
+  - Top-10 overlap with a single-text index: batch 32 0.794, batch 8 0.807, a half 8 / half 32 index 0.801. A mixed index is not worse, so `formatRevision` stays and no rebuild is forced.
+  - Research-1 (quiet machine): batch 1 80.2 texts/s at 0.050 CPU s and 608 MiB, batch 32 73.8 at 0.054 and 787 MiB, call time 12 ms against 406 ms.
+  - A page of the re-embed job stays 32 texts; only the model call changes.

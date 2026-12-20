@@ -12,6 +12,14 @@ interface Unit {
 
 const MAX_INTERACTIVE_BURST = 4;
 
+/** Why a unit that has not started must not run, if there is a reason. */
+function staleReason(request: InferenceRequest): string | undefined {
+  if (request.cancelled()) return 'Inference cancelled';
+  return request.expiresAtMs !== undefined && Date.now() >= request.expiresAtMs
+    ? 'Inference deadline exceeded'
+    : undefined;
+}
+
 export class InferenceQueue {
   private readonly interactive: Unit[] = [];
   private readonly background: Unit[] = [];
@@ -51,20 +59,16 @@ export class InferenceQueue {
         : this.interactive.shift() ?? this.background.shift();
       if (!unit) return;
       const { request } = unit;
-      if (request.cancelled()) {
-        unit.reject(new Error('Inference cancelled'));
+      const stale = staleReason(request);
+      if (stale) {
+        unit.reject(new Error(stale));
         continue;
       }
-      if (
-        request.expiresAtMs !== undefined &&
-        Date.now() >= request.expiresAtMs
-      ) {
-        unit.reject(new Error('Inference deadline exceeded'));
-        continue;
-      }
-      // Only interactive units that overtake waiting background work count.
-      this.burst =
-        request.interactive && this.background.length ? this.burst + 1 : 0;
+      // Only interactive units that overtake live background work count.
+      const overtakes =
+        request.interactive &&
+        this.background.some((waiting) => !staleReason(waiting.request));
+      this.burst = overtakes ? this.burst + 1 : 0;
       this.active = unit
         .run()
         .catch(unit.reject)

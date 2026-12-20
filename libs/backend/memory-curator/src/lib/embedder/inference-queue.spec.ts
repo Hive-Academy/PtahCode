@@ -34,6 +34,35 @@ describe('InferenceQueue', () => {
     expect(order).toEqual(['running', 'search', 'b']);
   });
 
+  it.each([{ cancelled: () => true }, { expiresAtMs: 0 }])(
+    'does not count searches that only pass a stale background unit',
+    async (stale) => {
+      const queue = new InferenceQueue();
+      const order: string[] = [];
+      let late: Promise<unknown> = Promise.resolve();
+      const submit = (name: string) =>
+        queue.enqueue(name === 'b' ? background : interactive, async () => {
+          order.push(name);
+          await Promise.resolve();
+          if (name === 's4') late = Promise.all([submit('b'), submit('last')]);
+        });
+      const running = submit('running');
+      let cancelled = false;
+      const dead = queue.enqueue(
+        { ...background, ...stale, cancelled: () => cancelled && !!stale.cancelled },
+        async () => order.push('dead'),
+      );
+      cancelled = true;
+      await Promise.all([
+        running,
+        expect(dead).rejects.toThrow(/cancelled|deadline/),
+        ...['s1', 's2', 's3', 's4'].map(submit),
+      ]);
+      await late;
+      expect(order).toEqual(['running', 's1', 's2', 's3', 's4', 'last', 'b']);
+    },
+  );
+
   it('continues after failure and skips stale units without counting them', async () => {
     const queue = new InferenceQueue();
     const order: string[] = [];

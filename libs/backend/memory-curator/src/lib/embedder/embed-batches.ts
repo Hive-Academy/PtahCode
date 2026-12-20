@@ -9,8 +9,14 @@
 
 import { LOCAL_INFERENCE } from './embedder-worker-protocol';
 
-/** Texts per pipeline call. Symbol texts are short, so padding stays cheap. */
-export const EMBED_BATCH_SIZE = 32;
+/**
+ * Texts per pipeline call. One, because the q8 model quantizes each call as a
+ * whole: a text's vector depends on its batch neighbours and their padding, so
+ * a batch only adds noise against the single-text query vectors. It costs the
+ * same CPU per text as 32, and a waiting search waits for one text, not for 32
+ * (TASK_2026_2563_a2c6, bench/layout.mjs and research-1).
+ */
+export const EMBED_BATCH_SIZE = 1;
 
 /** The slice of a transformers.js `Tensor` this split reads. */
 export interface FeatureTensor {
