@@ -3,7 +3,7 @@ import { container } from 'tsyringe';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -193,11 +193,12 @@ describe('enqueueLaneCompletionOutcome', () => {
       host.resolve(TOKENS.AGENT_PROCESS_MANAGER);
       host.resolve(TOKENS.AGENT_PROCESS_MANAGER);
       expect(events.listenerCount('agent:lane-run-started')).toBe(1);
-      // Written, and its mtime fixed, well before the run starts below: a
-      // real delay clears the baseline race window's own tolerance for
-      // filesystem clock skew.
+      // hostVersion() still reads this file, but its mtime is pinned well
+      // before the run starts: a real delay here would still race the
+      // baseline snapshot's own clock-skew tolerance under load.
       writeFileSync(join(root, 'package.json'), JSON.stringify({ version: '1.2.3' }));
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      const longAgo = new Date(Date.now() - 60_000);
+      utimesSync(join(root, 'package.json'), longAgo, longAgo);
       execFileSync('git', ['init', '-q'], { cwd: root });
       execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.org',
         '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'start'], { cwd: root });
