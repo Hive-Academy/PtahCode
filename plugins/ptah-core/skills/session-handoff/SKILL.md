@@ -69,7 +69,7 @@ Do no further work here.
 
 ## Successor: accept the handoff
 
-Read the supplied HANDOFF.md and continue its Next steps. A successor child needs no acknowledgement. A top-level successor calls `ptah_session_handoff_ack` with the recorded predecessorSessionId and handoffPath. A `retryable-failure` includes a transient cause: retry at most twice more, a few seconds apart. A `refused` includes a cause requiring user action: do not retry; tell the user the reason and ask them to resolve it or close the old tab manually. On `closed` or `already-closed`, continue normally.
+Read the supplied HANDOFF.md and continue its Next steps. A successor child needs no acknowledgement. A top-level successor finds a `<system-reminder>` block in its own first prompt, written by the host and never shown to the user, naming `predecessorSessionId` and `handoffPath`. Call `ptah_session_handoff_ack` with those exact values. A `retryable-failure` includes a transient cause: retry at most twice more, a few seconds apart. A `refused` includes a cause requiring user action: do not retry; tell the user the reason and ask them to resolve it or close the old tab manually. On `closed` or `already-closed`, continue normally.
 
 ## Fallback
 
