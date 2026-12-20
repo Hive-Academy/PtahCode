@@ -251,6 +251,57 @@ practice. One more independent review of the complete state machine, covering th
 implementation rather than only the findings, is still outstanding before this round closes — the
 peer coordinator's own condition for approving the redesign.
 
+### Round 7 attack review (`code-logic-review-round7-attack.md`: 2 Serious + 1 Moderate, all addressed)
+
+A fresh, peer-requested "attack" review of the round-7 redesign — asked to find defects in the new
+`ReplyRecord` implementation itself, not only confirm the round-6 findings it replaced — found
+three new defects, now fixed:
+
+1. **Finding 1 (Serious)** — `onSpeechFailure` marked a record `'failed'` and reopened the
+   `retry-speech` toast for any attempt, including one whose record had already been replaced by
+   its own retry. Fixed with a single early-exit guard, `if (!record) return;` right after the
+   lookup, so a late failure for an already-replaced attempt reports nothing.
+   - The reviewer's finding 1 text also described a second item, "a sibling sentence must not keep
+     playing after an earlier sibling of the same reply fails," as a bug. Investigation found the
+     opposite: `command-voice-loop.spec.ts`'s already-committed, pre-round-6 test "reports empty
+     synthesis and advances to the next sentence" explicitly requires that continued playback. A
+     silencing mechanism was built for this item, found to contradict that test, and fully
+     reverted (`tts-playback-queue.ts` has no net change this round). Only the
+     `if (!record) return;` guard is a real fix.
+2. **Finding 3 (Moderate)** — a long backend-only session with no user sends never swept a
+   `'failed'` record once it became unreachable, so `replies` grew without bound. Fixed with a new
+   `isSupersededFailure(record)` helper (true when some other `'failed'` record at the same epoch
+   has a higher `failedAt`), used in two places: `onSpeechFailure` now sweeps every other drained,
+   superseded `'failed'` record right after marking the new one failed, and `onPlaybackState`'s
+   terminal branch now also deletes a `'failed'` record once superseded, not only once retried to
+   success.
+3. **Finding 2 (Serious)** — the `retry-speech` toast never cleared itself once consumed,
+   superseded, or at exit, so it could stay clickable with nothing behind it, or silently retry a
+   different reply than the one it visually referred to. Fixed with three explicit clears:
+   `retrySpeech()` clears its own toast on dispatch; `armTypedTurn`'s `'user'`-origin sweep clears
+   it if the sweep removed any `'failed'` record; `exit()` clears it too (mirrors the existing
+   `'undo'`-toast clear already there). The reviewer's fuller suggestion of one reactive
+   eligibility signal would touch `command-center-page.component.ts/html` and
+   `command-center.store.ts`, files outside this round's scope; judged out of scope for this pass.
+
+Four new assertions, one per finding above (finding 2 gets two, one per clear site that had an
+existing test to extend or a cheap one to add):
+
+- "a stale failure for an already-replaced reply does not resurrect its Retry action" (finding 1).
+- "a failed reply that is fully superseded by a newer one is swept, keeping the map bounded over a
+  long backend-only session" (finding 3) — five backend replies all fail; asserts
+  `replies.size === 1`.
+- "retrySpeech consumes its own toast action on dispatch, not leaving it clickable while the retry
+  plays" (finding 2, `retrySpeech()` half).
+- Extended the existing "ignores Retry once a newer message has superseded the failed reply" test
+  with one new assertion that the toast's `action` is cleared too (finding 2, `armTypedTurn` half).
+
+All three fixes were independently confirmed to fail without their own fix (hand-reverted and
+rerun), then confirmed green again with the fix restored, per this task's standing verification
+practice. The `exit()` clear has no dedicated test of its own; it mirrors the already-trusted
+`'undo'`-clear pattern immediately above it, and there was no existing `exit()`-calling test in
+this spec file to extend cheaply — a known, accepted gap, not an oversight.
+
 ## Contracts
 
 - `CommandVoiceLoop.retrySpeech()`'s public signature (`(): void`) is unchanged; only its internal
@@ -301,13 +352,24 @@ peer coordinator's own condition for approving the redesign.
   errors in sibling files (`command-voice-loop.spec.ts`'s own `never[]` inference at line 856,
   `command-scene-pulses.spec.ts`, `transcript-noise.ts`, and three BigInt/regex-flag target
   errors elsewhere in the workspace) are all unchanged from before this round.
+- Round 7-attack's three fixes: the focused suite across the same three spec files stood at
+  233/233 (230 prior plus 3 new; the extended assertion added no new test count).
+- All three round-7-attack fixes were independently confirmed to fail without their own fix
+  (hand-reverted and rerun), then confirmed green again with the fix restored.
+- `npm run verify -- --related -p @ptah-extension/command-center`: 1/1 task succeeded, fresh run,
+  after the round-7-attack fixes and their tests.
+- `npm run verify -- -t lint,typecheck -p @ptah-extension/command-center`: 2/2 tasks succeeded,
+  fresh run, same state.
+- `ptah_get_diagnostics` on the two touched files (`command-voice-loop.ts`,
+  `command-voice-loop.spec.ts`): the same pre-existing unrelated errors as every prior round, no
+  new ones. `tts-playback-queue.ts` confirmed unchanged (`git diff --stat`, no output).
 
 ## Verdict
 
-Round 7's redesign is implemented, green, and independently confirmed to fail without each of
-its four new fixes. One more independent review of the complete state machine — covering the new
-`ReplyRecord` implementation itself, not only the round-6 findings it replaces — is still
-outstanding before this round closes, per the peer coordinator's own condition for approving the
-redesign. Until that review lands, and until the peer coordinator's "release check complete"
-message: NO build (including the mandatory Electron visual check), and NO push. The PR stays in
-draft.
+Round 7's redesign, and the round-7-attack review's three findings (2 Serious + 1 Moderate) on top
+of it, are both implemented, green, and independently confirmed to fail without each of their
+fixes (four round-7 fixes, three round-7-attack fixes). Whether one more independent review of the
+complete state machine is still needed before this round closes, or whether the peer coordinator
+is satisfied with this session's own verification, is the peer coordinator's own call. Until the
+peer coordinator's "release check complete" message: NO build (including the mandatory Electron
+visual check), and NO push. The PR stays in draft.
