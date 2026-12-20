@@ -10,6 +10,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   FILE_BASED_SETTINGS_DEFAULTS,
+  GATEWAY_ROUTING_ID_PREFIX,
   PtahFileSettingsManager,
   type ISecretStorage,
   type McpCallerBinding,
@@ -421,6 +422,49 @@ describe('rights', () => {
   );
 });
 
+describe('messaging gateway', () => {
+  // Also with `browserApproval`, which the host does not give to a gateway turn.
+  const GATEWAY: McpCallerBinding = {
+    ...MAIN,
+    sessionId: `${GATEWAY_ROUTING_ID_PREFIX}conversation-1`,
+  };
+
+  it.each([
+    ['the default rights', {}, 'session-kind-max-capability'],
+    [
+      'rights that need an approval',
+      {
+        'browser.access.unattended.maxCapability': 'act-evaluate',
+        'browser.approval.unattended.clickType': 'always',
+        'browser.approval.unattended.evaluate': 'always',
+      },
+      'approval-required-no-person',
+    ],
+  ])('cannot act in the real profile with %s', async (_name, rights, rule) => {
+    const t = await setup({
+      settings: { 'browser.access.unattended.profile': 'work', ...rights },
+    });
+    await t.open();
+    const actions: (() => Promise<{ error?: string }>)[] = [
+      () => t.browser.click({ selector: 'a' }),
+      () => t.browser.type({ selector: 'a', text: 'x' }),
+      () => t.browser.evaluate({ expression: '1' }),
+    ];
+    for (const action of actions) {
+      expect((await t.as(GATEWAY, action)).error).toContain(rule);
+      expect(t.auditLines().at(-1)).toMatchObject({
+        decision: 'denied',
+        rule,
+        sessionKind: 'unattended',
+        sessionId: GATEWAY.sessionId,
+      });
+    }
+    expect(t.person).not.toHaveBeenCalled();
+    expect(acted(t.chrome)).toEqual([]);
+    expect(acted(t.sandbox)).toEqual([]);
+  });
+});
+
 describe('approval', () => {
   it.each<BrowserApprovalOutcome>(['rejected', 'unavailable'])(
     'does not act when the answer is %s',
@@ -444,6 +488,11 @@ describe('approval', () => {
     [
       'another listed origin',
       'https://github.com/acme',
+      'page-changed-before-action',
+    ],
+    [
+      'another page of the same site',
+      `${APP}/transfer`,
       'page-changed-before-action',
     ],
   ])('does not act when the page moved to %s', async (_name, url, rule) => {

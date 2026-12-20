@@ -107,7 +107,11 @@ export class BrowserProfileGate {
             ? call.targetUrl
             : await sessions.holdPage(granted.profileId),
         ),
-        { access: granted, origin: grant.origin },
+        {
+          access: granted,
+          origin: grant.origin,
+          approvedUrl: grant.approvedUrl,
+        },
         caller,
       );
       if (refusal) throw new Error(refusal.message);

@@ -1224,7 +1224,7 @@ export class ChromeLauncherBrowserCapabilities implements IBrowserCapabilities {
     const page = this.client?.Page as
       | {
           getFrameTree?: () => Promise<{
-            frameTree?: { frame?: { url?: unknown } };
+            frameTree?: { frame?: { url?: unknown; urlFragment?: unknown } };
           }>;
         }
       | undefined;
@@ -1232,8 +1232,11 @@ export class ChromeLauncherBrowserCapabilities implements IBrowserCapabilities {
       return undefined;
     }
     const tree = await page.getFrameTree();
-    const url = tree?.frameTree?.frame?.url;
-    return typeof url === 'string' ? url : undefined;
+    const frame = tree?.frameTree?.frame;
+    if (typeof frame?.url !== 'string') return undefined;
+    // Chrome reports the fragment apart; with it this is `location.href`.
+    const { url, urlFragment } = frame;
+    return typeof urlFragment === 'string' ? url + urlFragment : url;
   }
 
   private async blankEscapedPage(): Promise<void> {
