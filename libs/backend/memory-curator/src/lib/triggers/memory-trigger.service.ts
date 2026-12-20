@@ -113,11 +113,13 @@ const BACKLOG_RECOVERY_QUERY_LIMIT = BACKLOG_RECOVERY_BATCH * 4;
 export const BACKLOG_RECOVERY_MIN_RETRY_DELAY_MS = 60 * 60 * 1000;
 
 /**
- * How long a transient backlog-recovery failure keeps its rows before it
- * ends anyway, with a recorded reason (TASK_2026_2561 review). Measured from
- * the deferred rows' own oldest capture time, not from the first attempt, so
- * the limit is the same whether the app ran continuously or was restarted
- * many times in between.
+ * How long a backlog candidate's own oldest unprocessed row may be before it
+ * stops being read at all (TASK_2026_2561 review, second round). This never
+ * marks or ends a row by itself; it only bounds how far back
+ * {@link MemoryTriggerService.runBacklogRecovery}'s selection query looks.
+ * Measured from the deferred rows' own oldest capture time, not from the
+ * first attempt, so the limit is the same whether the app ran continuously
+ * or was restarted many times in between.
  */
 export const BACKLOG_RECOVERY_TRANSIENT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -1632,6 +1634,30 @@ export class MemoryTriggerService {
         };
       }
       if (stats.outcome === 'failed') {
+        // A backlog-recovery pass never routes through this per-session
+        // counter (TASK_2026_2561 review, third round): `lastBacklogAttemptAt`
+        // already paces it an hour apart while the app stays open, so
+        // without this, four such attempts (about four hours) would reach
+        // `MAX_FAILED_PASS_RETRIES` and fall through to `markProcessed`
+        // below — marking a transient failure's rows processed uncurated by
+        // attempt count alone, which is exactly what the SQL-level age bound
+        // above exists to prevent. A live pass keeps its own counter
+        // unchanged; only `source === 'boot'` is exempt here.
+        if (source === 'boot') {
+          if (detachedEpisode) {
+            this.episodes.reattach(sessionId, detachedEpisode);
+          }
+          this.logger.warn(
+            '[memory-curator] curation pass failed; observations kept for a retry',
+            { sessionId, source, observations: drainedRows.length },
+          );
+          return {
+            exit: 'failed',
+            reason: stats.reason ?? null,
+            observations: 'kept',
+            transcript: transcriptRead,
+          };
+        }
         const failures = (this.failedPasses.get(sessionId) ?? 0) + 1;
         if (failures <= MAX_FAILED_PASS_RETRIES) {
           this.failedPasses.set(sessionId, failures);
@@ -2044,15 +2070,19 @@ export class MemoryTriggerService {
    * without this, a session whose last live pass stalled or failed never
    * drains again, however many boots follow.
    *
-   * This calls {@link runCuratePass} directly, not {@link invokeCurate}: a
-   * recovered session gets exactly one attempt per boot, so the live path's
-   * own {@link MAX_FAILED_PASS_RETRIES} counter — `failedPasses`, cleared on
-   * every restart — can never accumulate across boots and would otherwise
-   * retry a session that can never succeed forever. Every non-`'ran'` exit
+   * This calls {@link runCuratePass} directly, not {@link invokeCurate}, and
+   * {@link runCuratePass} exempts `source === 'boot'` from the live path's
+   * own {@link MAX_FAILED_PASS_RETRIES} counter (`failedPasses`) entirely
+   * (TASK_2026_2561 review, third round): `lastBacklogAttemptAt` paces
+   * retries an hour apart WITHIN one running process, so without this
+   * exemption, four paced attempts would reach the ceiling and fall through
+   * to `markProcessed` by attempt count alone — the exact outcome the
+   * SQL-level age bound below exists to prevent. Every non-`'ran'` exit
    * (network, timeout, provider limit, no capture owner, no transcript, or
    * any other error the pass cannot name) leaves the row exactly as it was —
-   * no mark, no row-age-based give-up (TASK_2026_2561 review, second round):
-   * a row's own age never by itself ends it or marks it processed. Instead,
+   * no mark, no row-age-based give-up, no retry-count-based mark either
+   * (TASK_2026_2561 review, second and third rounds): a row's own age or
+   * attempt count never by itself ends it or marks it processed. Instead,
    * a candidate whose oldest row is older than
    * `max(cutoff, now - `{@link BACKLOG_RECOVERY_TRANSIENT_MAX_AGE_MS}`)` is
    * never read in the first place (see the SQL-level lower bound below), so
@@ -2175,19 +2205,17 @@ export class MemoryTriggerService {
         'boot',
         null,
       );
-      if (
-        exit.exit === 'ran' ||
-        (exit.exit === 'failed' && exit.observations === 'marked-uncurated')
-      ) {
-        // A clean run, or the live path's own per-start retry ceiling
-        // already marked the rows processed (`MAX_FAILED_PASS_RETRIES`,
-        // kept intentionally — see the method doc): nothing left to decide.
+      if (exit.exit === 'ran') {
+        // A clean run: nothing left to decide.
         this.lastBacklogAttemptAt.delete(candidate.sessionId);
       }
       // Any other exit (network, timeout, provider limit, no capture owner,
-      // no transcript, unnamed error) leaves the row exactly as it was: no
-      // mark, no row-age-based give-up. See the lower bound above for how a
-      // session that keeps failing eventually stops being read instead.
+      // no transcript, curator-failed, unnamed error) leaves the row exactly
+      // as it was: no mark, no row-age-based give-up, and no retry-count
+      // mark either — `runCuratePass` never reaches `markProcessed` for a
+      // `'boot'` pass that failed (see its own doc comment). See the lower
+      // bound above for how a session that keeps failing eventually stops
+      // being read instead.
     }
     if (dispatched > 0 || skippedLive > 0 || skippedCoolingDown > 0 || budgetExhausted) {
       this.curator.pushEvent({

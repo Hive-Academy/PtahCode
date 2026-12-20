@@ -5450,6 +5450,105 @@ describe('MemoryTriggerService — backlog recovery (TASK_2026_2561, finding B)'
     expect(h.queue.markProcessed).not.toHaveBeenCalled();
   });
 
+  it('never marks a row processed from accumulated retry attempts, however many paced recovery passes run in one process, and still marks on success (TASK_2026_2561 review, retry-counter exemption)', async () => {
+    // The gate's finding: `lastBacklogAttemptAt` only paces attempts an hour
+    // apart WITHIN one running process; it does not reset the per-session
+    // `failedPasses` counter `runCuratePass` keeps for the live path. Without
+    // this fix, MAX_FAILED_PASS_RETRIES + 1 such paced attempts would fall
+    // through to `markProcessed` by attempt count alone, even though every
+    // row here is fresh (2 days old) and no age rule can fire.
+    const queue = makeObservationQueue();
+    const rateLimiter = new CuratorRateLimitService(makeLogger());
+    const workspace = makeWorkspace({
+      'memory.triggers.maxCuratesPerHour': 100,
+      'memory.triggers.idleMs': 0,
+      'memory.triggers.turnThreshold': 1,
+    });
+    const built = buildService({ observationQueue: queue, rateLimiter, workspace });
+    jest
+      .spyOn(BootScanRunner.prototype, 'run')
+      .mockResolvedValue(EMPTY_BOOT_RESULT);
+    const curate = built.curator.curate as jest.Mock;
+    queue.store.enqueue({
+      sessionId: 'ended-1',
+      workspaceRoot: '/ws',
+      kind: 'tool-use',
+      toolName: 'Read',
+    });
+    curate.mockResolvedValue({
+      outcome: 'failed',
+      extracted: 0,
+      merged: 0,
+      created: 0,
+      skipped: 0,
+      reason: 'auth-required',
+    });
+    const runBoot = async (): Promise<void> => {
+      await (
+        built.service as unknown as {
+          runBootScan(signal: AbortSignal, generation: number): Promise<void>;
+        }
+      ).runBootScan(new AbortController().signal, 1);
+    };
+
+    // One more than MAX_FAILED_PASS_RETRIES (3) paced recovery failures in
+    // this one process: with the old, unfixed code this would already have
+    // marked the row processed on the last call. The first boot establishes
+    // the cutoff at the row's own capture time, so it must run unpaced; only
+    // the later, paced re-attempts advance the clock.
+    await runBoot();
+    for (let i = 1; i < MAX_FAILED_PASS_RETRIES + 1; i++) {
+      jest.advanceTimersByTime(BACKLOG_RECOVERY_MIN_RETRY_DELAY_MS);
+      await runBoot();
+    }
+    expect(curate).toHaveBeenCalledTimes(MAX_FAILED_PASS_RETRIES + 1);
+    expect(queue.markProcessed).not.toHaveBeenCalled();
+
+    // A pass that finally succeeds marks the row normally — recovery is not
+    // disabled for this session, only exempt from the retry-count mark.
+    curate.mockResolvedValueOnce({
+      outcome: 'ran',
+      extracted: 1,
+      merged: 0,
+      created: 1,
+      skipped: 0,
+    });
+    jest.advanceTimersByTime(BACKLOG_RECOVERY_MIN_RETRY_DELAY_MS);
+    await runBoot();
+    expect(queue.markProcessed).toHaveBeenCalledWith([1]);
+
+    // A live pass for a DIFFERENT, ordinary session still gets its full
+    // number of retries: the exemption above never touched `failedPasses`
+    // for anything, so the live path's own ceiling is exactly as before.
+    built.service.start();
+    queue.markProcessed.mockClear();
+    curate.mockResolvedValue({
+      outcome: 'failed',
+      extracted: 0,
+      merged: 0,
+      created: 0,
+      skipped: 0,
+    });
+    let t = Date.now();
+    const livePass = async (): Promise<void> => {
+      t += 5001;
+      jest.setSystemTime(new Date(t));
+      built.stop.fire(
+        stopPayload({
+          sessionId: 'live-retry-1',
+          workspaceRoot: '/ws',
+          lastAssistantMessage: `turn at ${t}`,
+        }),
+      );
+      for (let i = 0; i < 16; i++) await Promise.resolve();
+    };
+    for (let i = 0; i < MAX_FAILED_PASS_RETRIES; i++) await livePass();
+    expect(queue.markProcessed).not.toHaveBeenCalled();
+    await livePass();
+    expect(queue.markProcessed).toHaveBeenCalledTimes(1);
+    built.service.stop();
+  });
+
   it('writes an already-succeeded draft only once across three separate boots, even though a later draft in the same pass keeps failing (no duplicate memories, TASK_2026_2561 review)', async () => {
     // The real user effect of the memory-curator.service.spec.ts fix: a
     // pass that writes draft 1 and loses draft 2 to a per-draft refusal
