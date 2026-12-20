@@ -105,6 +105,31 @@ maybe('SkillTaskGradeStore', () => {
     } finally { db.close(); }
   });
 
+  // TASK_2026_2554: `skill_registry` is filled from `mirror.listClones`, so it
+  // holds cloned plugin items only and never an authored agent. Requiring a
+  // registry row for a subagent event discarded all 291 of them in production.
+  it('admits a subagent event for a known role with no registry row, and still drops an unknown role', () => {
+    const { db, store } = setup();
+    try {
+      setupAttributionTables(db);
+      db.exec('DELETE FROM skill_registry');
+      const root = '/workspace';
+      const insertEvent = db.prepare(`INSERT INTO skill_invocation_events
+        VALUES (?, 'subagent', ?, ?, ?, ?, ?)`);
+      // `code-logic-reviewer` maps through `phaseKindForRole`; `mystery-agent`
+      // maps to nothing and must stay out.
+      insertEvent.run('known', 'code-logic-reviewer', 'known-run', 'session', root, grade.taskId);
+      insertEvent.run('unknown', 'mystery-agent', 'unknown-run', 'session', root, grade.taskId);
+
+      const found = store.findAttributions(grade.taskId, root);
+
+      expect(found).toEqual([
+        expect.objectContaining({ kind: 'agent', slug: 'code-logic-reviewer' }),
+      ]);
+      expect(found.map((row) => row.slug)).not.toContain('mystery-agent');
+    } finally { db.close(); }
+  });
+
   it('admits mapped and exact registered lane roles and preserves lane executor and phase metadata', () => {
     const { db, store } = setup();
     try {

@@ -227,9 +227,49 @@ describe('TaskCloseOutService', () => {
     },
   );
 
+  // TASK_2026_2554: the step reported `ok` 46 times out of 46 while the store
+  // held 12 grades in total. A harvest that records nothing is a skip with a
+  // count, never a success.
+  it.each([
+    ['nothing recorded', { outcome: 'harvested', reconciled: 0, graded: 0 },
+      { state: 'skipped', reason: 'no-grade-evidence', detail: 'graded=0 reconciled=0' }],
+    ['a port that reports no count', { outcome: 'harvested' },
+      { state: 'skipped', reason: 'no-grade-evidence', detail: 'graded=0 reconciled=0' }],
+    ['a grade written', { outcome: 'harvested', reconciled: 0, graded: 3 },
+      { state: 'ok', reason: null, detail: 'graded=3 reconciled=0' }],
+    ['only a reconcile', { outcome: 'harvested', reconciled: 5, graded: 0 },
+      { state: 'ok', reason: null, detail: 'graded=0 reconciled=5' }],
+    // An earlier pass already graded this spec, so the marker matches and this
+    // call writes nothing. Its zero counts mean "not written here", never "no
+    // evidence": reporting a skip would be a NEW false zero, and `skipped` is
+    // terminal, so the wrong row would stay.
+    ['a spec an earlier pass already graded',
+      { outcome: 'already-harvested', reconciled: 0, graded: 0 },
+      { state: 'ok', reason: 'already-harvested', detail: 'graded=0 reconciled=0' }],
+  ])('reports the learning step counts for %s', async (_name, harvest, expected) => {
+    const store = new Store();
+    const service = new TaskCloseOutService(
+      store,
+      { curateEndedSession: jest.fn() },
+      { harvestTask: jest.fn().mockResolvedValue(harvest) },
+      {
+        inspectTaskWorktree: jest.fn(),
+        removeWorktree: jest.fn(),
+        deleteBranch: jest.fn(),
+      },
+      logger(),
+    );
+
+    const run = await service.run(input);
+
+    expect(run.steps.find((step) => step.step === 'learning')).toMatchObject(
+      expected,
+    );
+  });
+
   it('skips worktree and branch as a clean no-op for an unlinked (evidence-only) run, never probing disk', async () => {
     const store = new Store();
-    const harvestTask = jest.fn().mockResolvedValue({ outcome: 'harvested' });
+    const harvestTask = jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 });
     const inspectTaskWorktree = jest.fn();
     const removeWorktree = jest.fn();
     const deleteBranch = jest.fn();
@@ -274,7 +314,7 @@ describe('TaskCloseOutService', () => {
     'bypasses the readiness backoff and respects cleanup opt-in %s',
     async (optedIn) => {
       const store = new Store();
-      const harvestTask = jest.fn().mockResolvedValue({ outcome: 'harvested' });
+      const harvestTask = jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 });
       const inspectTaskWorktree = jest
         .fn()
         .mockResolvedValue({ kind: 'already-removed' });
@@ -366,7 +406,7 @@ describe('TaskCloseOutService', () => {
     const harvestTask = jest
       .fn()
       .mockResolvedValueOnce({ outcome: 'harvest-failed' })
-      .mockResolvedValueOnce({ outcome: 'harvested' });
+      .mockResolvedValueOnce({ outcome: 'harvested', reconciled: 2, graded: 1 });
     const inspectTaskWorktree = jest
       .fn()
       .mockResolvedValue({ kind: 'already-removed' });
@@ -484,7 +524,7 @@ describe('TaskCloseOutService', () => {
     const now = jest.spyOn(Date, 'now').mockReturnValue(0);
     try {
       const store = new Store();
-      const harvestTask = jest.fn().mockResolvedValue({ outcome: 'harvested' });
+      const harvestTask = jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 });
       const service = new TaskCloseOutService(
         store,
         { curateEndedSession: jest.fn() },
@@ -591,7 +631,7 @@ describe('TaskCloseOutService', () => {
     const store = new Store();
     store.getOrCreateCloseOut(input);
     const log = logger();
-    const harvestTask = jest.fn().mockResolvedValue({ outcome: 'harvested' });
+    const harvestTask = jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 });
     const service = new TaskCloseOutService(
       store,
       { curateEndedSession: jest.fn() },
@@ -635,7 +675,7 @@ describe('TaskCloseOutService', () => {
     const service = new TaskCloseOutService(
       store,
       { curateEndedSession: jest.fn() },
-      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested' }) },
+      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }) },
       {
         inspectTaskWorktree: jest.fn(),
         removeWorktree: jest.fn(),
@@ -673,7 +713,7 @@ describe('TaskCloseOutService', () => {
       harvestTask: jest
         .fn()
         .mockResolvedValueOnce({ outcome: 'not-completed' })
-        .mockResolvedValue({ outcome: 'harvested' }),
+        .mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }),
     };
     const service = new TaskCloseOutService(
       store,
@@ -720,7 +760,7 @@ describe('TaskCloseOutService', () => {
     const service = new TaskCloseOutService(
       store,
       { curateEndedSession: jest.fn() },
-      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested' }) },
+      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }) },
       cleanup,
       logger(),
     );
@@ -740,7 +780,7 @@ describe('TaskCloseOutService', () => {
     const harvest = {
       harvestTask: jest
         .fn()
-        .mockResolvedValue({ outcome: 'harvested', reconciled: 1 }),
+        .mockResolvedValue({ outcome: 'harvested', reconciled: 1, graded: 1 }),
     } as HarvestPort;
     const inspection = {
       canonicalPath: '/repo/task',
@@ -864,7 +904,7 @@ describe('TaskCloseOutService', () => {
     const harvest = {
       harvestTask: jest
         .fn()
-        .mockResolvedValue({ outcome: 'harvested', reconciled: 1 }),
+        .mockResolvedValue({ outcome: 'harvested', reconciled: 1, graded: 1 }),
     } as HarvestPort;
     const service = new TaskCloseOutService(
       store,
@@ -913,7 +953,7 @@ describe('TaskCloseOutService', () => {
     const service = new TaskCloseOutService(
       store,
       { curateEndedSession: jest.fn() },
-      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested' }) },
+      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }) },
       cleanup,
       logger(),
     );
@@ -930,7 +970,7 @@ describe('TaskCloseOutService', () => {
   it('journals a failed removal after unlink and deletes the branch only after a safe manual retry', async () => {
     const store = new Store();
     const harvest = {
-      harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested' }),
+      harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }),
     };
     const reason = 'Dependency link removed, but Git worktree removal failed';
     const cleanup: GitCleanupPort = {
@@ -995,7 +1035,7 @@ describe('TaskCloseOutService', () => {
     const service = new TaskCloseOutService(
       store,
       { curateEndedSession: jest.fn() },
-      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested' }) },
+      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }) },
       cleanup,
       logger(),
     );
@@ -1051,7 +1091,7 @@ describe('TaskCloseOutService', () => {
     const service = new TaskCloseOutService(
       store,
       curation,
-      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested' }) },
+      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }) },
       {
         inspectTaskWorktree: jest.fn(),
         removeWorktree: jest.fn(),
@@ -1072,7 +1112,7 @@ describe('TaskCloseOutService', () => {
     const service = new TaskCloseOutService(
       store,
       { curateEndedSession: jest.fn() },
-      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested' }) },
+      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }) },
       {
         inspectTaskWorktree: jest.fn(),
         removeWorktree: jest.fn(),
@@ -1103,7 +1143,7 @@ describe('TaskCloseOutService', () => {
     const service = new TaskCloseOutService(
       store,
       { curateEndedSession: jest.fn() },
-      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested' }) },
+      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }) },
       {
         inspectTaskWorktree: jest.fn(),
         removeWorktree: jest.fn(),
@@ -1168,7 +1208,7 @@ describe('TaskCloseOutService', () => {
     const service = new TaskCloseOutService(
       store,
       { curateEndedSession: jest.fn() },
-      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested' }) },
+      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }) },
       {
         inspectTaskWorktree: jest.fn(),
         removeWorktree: jest.fn(),
@@ -1194,7 +1234,7 @@ describe('TaskCloseOutService', () => {
     const service = new TaskCloseOutService(
       store,
       { curateEndedSession: jest.fn() },
-      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested' }) },
+      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }) },
       {
         inspectTaskWorktree: jest.fn(),
         removeWorktree: jest.fn(),
@@ -1235,7 +1275,7 @@ describe('TaskCloseOutService', () => {
       new TaskCloseOutService(
         store,
         { curateEndedSession: jest.fn() },
-        { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested' }) },
+        { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }) },
         {
           inspectTaskWorktree: jest.fn(),
           removeWorktree: jest.fn(),

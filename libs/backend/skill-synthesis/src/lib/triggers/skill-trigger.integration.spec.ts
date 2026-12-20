@@ -92,7 +92,8 @@ describe('SkillTriggerService retained hook integration', () => {
     h.postToolUseRegistry.notifyAll({
       toolUseId: 'toolu-test',
       toolName: 'Skill',
-      toolInput: { command: '/review' },
+      // The real payload shape; see skill-trigger.service.ts extractSkillSlug.
+      toolInput: { skill: 'orchestration' },
       toolOutput: '',
       exitCode: 0,
       success: true,
@@ -115,7 +116,7 @@ describe('SkillTriggerService retained hook integration', () => {
 
     expect(h.recordSkillEvent).toHaveBeenCalledWith(
       expect.objectContaining({
-        slug: 'review',
+        slug: 'orchestration',
         source: 'tool-use',
         isError: false,
       }),
