@@ -878,6 +878,23 @@ describe('assembleGateResult trace and explanations', () => {
     };
     expect(resolvePhase(planned, { ...context, requested: new Set(['build']) })).toMatchObject({ cause: 'payload-too-large' });
     expect(resolvePhase(planned, { ...context, requested: new Set() })).toMatchObject({ cause: 'no-question' });
+    const failed = {
+      ...context.outcome, succeeded: false, requestCause: 'timeout' as const,
+      offered: new Map([['other', []]]),
+    };
+    expect(resolvePhase(planned, { ...context, outcome: failed, requested: new Set(['build']) })).toMatchObject({ cause: 'payload-too-large' });
+    // A deadline abort keeps no offered list, so its cause stays on each phase.
+    expect(resolvePhase(planned, {
+      ...context, outcome: { ...failed, requestCause: 'deadline' as const, offered: new Map() },
+      requested: new Set(['build']),
+    })).toMatchObject({ cause: 'deadline' });
+    expect(resolvePhase(planned, { ...context, outcome: failed, requested: new Set() })).toMatchObject({ cause: 'no-question' });
+    expect(resolvePhase(planned, {
+      ...context, outcome: { ...failed, offered: new Map([['build', []]]) }, requested: new Set(['build']),
+    })).toMatchObject({ cause: 'timeout' });
+    expect(resolvePhase(planned, {
+      ...context, outcome: { ...failed, sent: false }, requested: new Set(['build']),
+    })).toMatchObject({ cause: 'timeout' });
     expect(resolvePhase(planned, { ...context, mode: 'ranking', outcome: null, budgetSpent: true })).toMatchObject({ cause: 'question-limit' });
   });
 

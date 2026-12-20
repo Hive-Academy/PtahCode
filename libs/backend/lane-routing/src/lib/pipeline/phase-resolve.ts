@@ -60,13 +60,18 @@ export function resolvePhase(
   }
   const outcome = context.outcome;
   if (outcome.questionCap?.has(plan.phaseId)) return fallback('question-cap');
-  if (!outcome.sent || outcome.requestCause !== null) {
+  if (!outcome.sent) return fallback(outcome.requestCause);
+  // A deadline abort keeps no offered list, so its cause applies to every phase.
+  // Only RouteDecideService.requestWithinDeadline gives a sent outcome with no offered list.
+  if (outcome.requestCause !== null && outcome.offered.size === 0) {
     return fallback(outcome.requestCause);
   }
   if (!outcome.offered.has(plan.phaseId)) {
+    // The request did not hold this phase, so a failure of the request is not its cause.
     // A new plan after the pass can need a question that the pass never had.
     return fallback(context.requested?.has(plan.phaseId) === false ? 'no-question' : 'payload-too-large');
   }
+  if (outcome.requestCause !== null) return fallback(outcome.requestCause);
   const validation = outcome.answers.get(plan.phaseId);
   const options = outcome.offered.get(plan.phaseId) ?? [];
   if (
