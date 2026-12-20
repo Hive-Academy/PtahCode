@@ -299,7 +299,10 @@ export class CommandVoiceLoop {
     // A non-reply failure (e.g. a pending-prompt status message) has nothing
     // for Retry to act on, so its toast must not offer the action
     // (TASK_2026_2553_03d0 round 6 finding 4).
-    this.reportSpeechFailure(stage === 'synthesis' ? 'tts' : 'playback', isReply);
+    this.reportSpeechFailure(
+      stage === 'synthesis' ? 'tts' : 'playback',
+      isReply,
+    );
   }
 
   private onPlaybackState(event: SentencePlaybackEvent): void {
@@ -419,7 +422,10 @@ export class CommandVoiceLoop {
     return this.options.now?.() ?? performance.now();
   }
 
-  private reportSpeechFailure(kind: 'tts' | 'playback', showRetry: boolean): void {
+  private reportSpeechFailure(
+    kind: 'tts' | 'playback',
+    showRetry: boolean,
+  ): void {
     const message =
       kind === 'tts'
         ? 'Speech synthesis failed. Text is still available; retry voice when ready.'
@@ -614,7 +620,8 @@ export class CommandVoiceLoop {
     // The action is consumed on dispatch, not left clickable while this
     // retry is itself in flight or after it succeeds (TASK_2026_2553_03d0
     // round 7 finding 2).
-    if (this.store.toast()?.action === 'retry-speech') this.store.setToast(null);
+    if (this.store.toast()?.action === 'retry-speech')
+      this.store.setToast(null);
     // Its own key (R2): bumping it only ever invalidates an earlier retry,
     // never the live 'reply' group, so retrying an old backend completion
     // can never cancel a newer reply already speaking under 'reply'. Re-keyed
@@ -845,7 +852,8 @@ export class CommandVoiceLoop {
         // sentence's own synthesis pins Retry to it instead of leaving a
         // stale, unrelated earlier pin in place (round 5b #3), and it only
         // creates a record once actually enqueued (round 6 finding 2).
-        if (spoken) this.submitReply(spoken, group, group.epoch, 'active', null);
+        if (spoken)
+          this.submitReply(spoken, group, group.epoch, 'active', null);
       }
     }
     this.finishTurn();
@@ -1485,7 +1493,10 @@ export class CommandVoiceLoop {
   }
 
   /** Opens the submit window around the real network call, so a clip that arrives mid-send parks instead of starting a second draft. */
-  private sendNow(text: string, source: DraftSource): Promise<SubmitDraftResult> {
+  private sendNow(
+    text: string,
+    source: DraftSource,
+  ): Promise<SubmitDraftResult> {
     this.submitWindowOwnerGeneration = this.draft.snapshot().generation;
     this.submitWindow.open();
     return this.options.submitDraft(text, source);
@@ -1645,7 +1656,8 @@ export class CommandVoiceLoop {
     if (this.store.toast()?.action === 'undo') this.store.setToast(null);
     // Nothing is left for Retry to act on once the map above is cleared
     // (TASK_2026_2553_03d0 round 7 finding 2).
-    if (this.store.toast()?.action === 'retry-speech') this.store.setToast(null);
+    if (this.store.toast()?.action === 'retry-speech')
+      this.store.setToast(null);
     this.playback.clear();
     if (this.outputMuted) this.toggleOutputMute();
     this.cutCaption();

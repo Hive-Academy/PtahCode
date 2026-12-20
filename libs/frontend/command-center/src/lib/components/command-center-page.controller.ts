@@ -16,7 +16,10 @@ import {
 } from '../model/command-center.store';
 import { CommandCenterSessionCoordinator } from '../model/session-coordinator';
 import type { DraftSource } from '../model/narration-draft';
-import type { CommandVoiceLoop, SubmitDraftResult } from '../voice/command-voice-loop';
+import type {
+  CommandVoiceLoop,
+  SubmitDraftResult,
+} from '../voice/command-voice-loop';
 import { CommandCenterVoiceService } from '../voice/command-center-voice.service';
 import {
   shownSessionStatus,

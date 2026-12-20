@@ -27,7 +27,8 @@ import {
 import { CommandCenterProjectionSource } from './command-center-projection.source';
 import { CommandOverlayComponent } from './command-overlay.component';
 
-const flushMicrotasks = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const flushMicrotasks = () =>
+  new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 describe('CommandCenterPageController', () => {
   const clockNow = signal(1_000);
@@ -84,7 +85,12 @@ describe('CommandCenterPageController', () => {
     }[]
   >([]);
   const handlePermissionResponse = jest.fn();
-  const voiceSessions = { registerControls: () => () => undefined, publishPresence: jest.fn(), activate: jest.fn(), deactivate: jest.fn() };
+  const voiceSessions = {
+    registerControls: () => () => undefined,
+    publishPresence: jest.fn(),
+    activate: jest.fn(),
+    deactivate: jest.fn(),
+  };
   const rpc = { call: jest.fn() };
   const theme = { isDarkMode: signal(true), toggleTheme: jest.fn() };
   const questionRequests = signal<
@@ -851,13 +857,11 @@ describe('CommandCenterPageController', () => {
   it('never restores a draft whose send is already in flight and later succeeds, even though the mic state alone cannot tell (PtahCode review: End voice restores a draft whose send is accepted)', async () => {
     page.voice.editDraft('being sent');
     let resolveSubmit!: (result: 'sent') => void;
-    jest
-      .spyOn(service, 'submitDraft')
-      .mockReturnValue(
-        new Promise((resolve) => {
-          resolveSubmit = resolve;
-        }),
-      );
+    jest.spyOn(service, 'submitDraft').mockReturnValue(
+      new Promise((resolve) => {
+        resolveSubmit = resolve;
+      }),
+    );
     const finishing = page.voice.finishDraft();
     await flushMicrotasks();
     expect(page.store.micState()).toBe('sending');
@@ -871,13 +875,11 @@ describe('CommandCenterPageController', () => {
   it('restores a typed draft after ending voice when the pending send ends up failing (PtahCode review: ending voice drops the draft if the pending send fails)', async () => {
     page.voice.editDraft('typed while send is in flight');
     let resolveSubmit!: (result: 'failed') => void;
-    jest
-      .spyOn(service, 'submitDraft')
-      .mockReturnValue(
-        new Promise((resolve) => {
-          resolveSubmit = resolve;
-        }),
-      );
+    jest.spyOn(service, 'submitDraft').mockReturnValue(
+      new Promise((resolve) => {
+        resolveSubmit = resolve;
+      }),
+    );
     const finishing = page.voice.finishDraft();
     await flushMicrotasks();
     expect(page.store.micState()).toBe('sending');
@@ -1366,7 +1368,9 @@ describe('CommandCenterPageController', () => {
       TestBed.tick();
       const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
       expect(await page.sendCommand('Summarize')).toBe(true);
-      lastTerminalPulseByTab.set(new Map([['root-tab', pulse(1, 'Typed reply')]]));
+      lastTerminalPulseByTab.set(
+        new Map([['root-tab', pulse(1, 'Typed reply')]]),
+      );
       TestBed.tick();
       TestBed.tick();
       expect(boundary).toHaveBeenCalledTimes(1);
@@ -1396,7 +1400,9 @@ describe('CommandCenterPageController', () => {
       ]);
       TestBed.tick();
       expect(page.answerOrdinaryQuestion('q1', 'main')).toBe(true);
-      lastTerminalPulseByTab.set(new Map([['root-tab', pulse(1, 'Using main.')]]));
+      lastTerminalPulseByTab.set(
+        new Map([['root-tab', pulse(1, 'Using main.')]]),
+      );
       TestBed.tick();
       expect(boundary).toHaveBeenCalledTimes(1);
       expect(boundary).toHaveBeenCalledWith('Using main.', expect.any(Number));
@@ -1410,7 +1416,12 @@ describe('CommandCenterPageController', () => {
       TestBed.tick();
       const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
       permissionRequests.set([
-        { id: 'p1', tabId: 'root-tab', toolName: 'Bash', description: 'Run command' },
+        {
+          id: 'p1',
+          tabId: 'root-tab',
+          toolName: 'Bash',
+          description: 'Run command',
+        },
       ]);
       TestBed.tick();
       expect(page.answerPermission('p1', 'Approve')).toBe(true);
@@ -1488,9 +1499,7 @@ describe('CommandCenterPageController', () => {
       );
       const pending = page.sendCommand('Start the task');
       // The reply's terminal pulse races ahead of the still-pending send RPC.
-      lastTerminalPulseByTab.set(
-        new Map([['root-tab', pulse(1, 'Started.')]]),
-      );
+      lastTerminalPulseByTab.set(new Map([['root-tab', pulse(1, 'Started.')]]));
       TestBed.tick();
       expect(boundary).not.toHaveBeenCalled();
       finishSend?.(true);
@@ -1510,7 +1519,7 @@ describe('CommandCenterPageController', () => {
       );
     });
 
-    it('does not speak a tab\'s old finished reply when push-to-talk sends before any tab is marked', async () => {
+    it("does not speak a tab's old finished reply when push-to-talk sends before any tab is marked", async () => {
       // No tab marked yet, but a workspace is open: a send can still be accepted.
       page.store.setSession(null, null, '/workspace');
       page.store.setVoiceActive(true);

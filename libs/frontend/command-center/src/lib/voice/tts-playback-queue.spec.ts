@@ -53,7 +53,9 @@ describe('TtsPlaybackQueue', () => {
     events = [];
     urlCount = 0;
     deferPlay = false;
-    url.createObjectURL = jest.fn().mockImplementation(() => `clip-${urlCount++}`);
+    url.createObjectURL = jest
+      .fn()
+      .mockImplementation(() => `clip-${urlCount++}`);
     url.revokeObjectURL = jest.fn();
   });
 

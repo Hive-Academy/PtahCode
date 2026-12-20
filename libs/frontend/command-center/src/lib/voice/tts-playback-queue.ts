@@ -118,7 +118,9 @@ export class TtsPlaybackQueue {
   /** True while any entry, active or pending, still carries this attempt id. */
   public hasAttempt(attempt: number): boolean {
     if (this.active?.entry.sentence.group.attempt === attempt) return true;
-    return this.pending.some((entry) => entry.sentence.group.attempt === attempt);
+    return this.pending.some(
+      (entry) => entry.sentence.group.attempt === attempt,
+    );
   }
 
   public enqueue(sentence: SpeechSentence): void {

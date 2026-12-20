@@ -63,10 +63,7 @@ describe('Command Center voice loop integration', () => {
     await page.open();
     page.coordinator.chooseCurrentTab();
     await page.stopWork();
-    expect(rpc.call).not.toHaveBeenCalledWith(
-      'chat:abort',
-      expect.anything(),
-    );
+    expect(rpc.call).not.toHaveBeenCalledWith('chat:abort', expect.anything());
     fixture.destroy();
   });
 

@@ -1052,8 +1052,15 @@ describe('CommandVoiceLoop', () => {
     for (const [, record] of h.loop['replies']) {
       if (record.epoch !== epoch) continue;
       if (record.status === 'retrying') return null;
-      if (record.status === 'failed' && (!target || record.failedAt > target.failedAt))
-        target = { failedAt: record.failedAt, text: record.text, epoch: record.epoch };
+      if (
+        record.status === 'failed' &&
+        (!target || record.failedAt > target.failedAt)
+      )
+        target = {
+          failedAt: record.failedAt,
+          text: record.text,
+          epoch: record.epoch,
+        };
     }
     return target && { text: target.text, epoch: target.epoch };
   }
@@ -1120,12 +1127,13 @@ describe('CommandVoiceLoop', () => {
       expect(h.store.voiceError()).toBe(errorBeforeSupersession);
       expect(h.audio.play).not.toHaveBeenCalled();
       expect(
-        h.rpc.call.mock.calls.filter(([method]) => method === 'voice:synthesize')
-          .length,
+        h.rpc.call.mock.calls.filter(
+          ([method]) => method === 'voice:synthesize',
+        ).length,
       ).toBe(1);
     });
 
-    it('lets the user\'s reply finish before a backend completion plays (TASK_2026_2553_03d0 defect 2 #1)', async () => {
+    it("lets the user's reply finish before a backend completion plays (TASK_2026_2553_03d0 defect 2 #1)", async () => {
       const h = createHarness('hands-free');
       await h.loop.start();
       await speakReply(h, 'Reply A.');
@@ -1191,7 +1199,7 @@ describe('CommandVoiceLoop', () => {
       expect(h.audio.play).toHaveBeenCalledTimes(2);
     });
 
-    it('a backend completion and its retry never cancel the user\'s own reply already playing (TASK_2026_2553_03d0 defect 2 #6)', async () => {
+    it("a backend completion and its retry never cancel the user's own reply already playing (TASK_2026_2553_03d0 defect 2 #6)", async () => {
       const h = createHarness('hands-free');
       await h.loop.start();
       await speakReply(h, 'The first reply.');
@@ -1228,8 +1236,9 @@ describe('CommandVoiceLoop', () => {
       expect(h.audio.play).toHaveBeenCalledTimes(1);
       expect(h.loop['playback']['active']).toBe(activeBefore);
       expect(
-        h.rpc.call.mock.calls.filter(([method]) => method === 'voice:synthesize')
-          .length,
+        h.rpc.call.mock.calls.filter(
+          ([method]) => method === 'voice:synthesize',
+        ).length,
       ).toBe(synthesizeCallsBefore + 1);
     });
 
@@ -1713,7 +1722,7 @@ describe('CommandVoiceLoop', () => {
       expect(retryTargetOf(h)).toEqual({ text: 'Reply D.', epoch: 0 });
     });
 
-    it('a second Retry click before the first click\'s own retry resolves does nothing, even with another failed reply waiting (TASK_2026_2553_03d0 round 6 finding 1)', async () => {
+    it("a second Retry click before the first click's own retry resolves does nothing, even with another failed reply waiting (TASK_2026_2553_03d0 round 6 finding 1)", async () => {
       const h = createHarness('hands-free');
       await h.loop.start();
 
@@ -1775,8 +1784,9 @@ describe('CommandVoiceLoop', () => {
       h.loop.retrySpeech();
       await flush();
       expect(
-        h.rpc.call.mock.calls.filter(([method]) => method === 'voice:synthesize')
-          .length,
+        h.rpc.call.mock.calls.filter(
+          ([method]) => method === 'voice:synthesize',
+        ).length,
       ).toBe(synthesizeCallsBefore);
 
       retry.resolve({
@@ -2375,7 +2385,7 @@ describe('CommandVoiceLoop', () => {
       expect(h.store.draft().text).toBe('Run the tests then lint the lib');
     });
 
-    it('does not close a later send\'s submit window from a retired send\'s own release (TASK_2026_2553_03d0 round 3 #1)', async () => {
+    it("does not close a later send's submit window from a retired send's own release (TASK_2026_2553_03d0 round 3 #1)", async () => {
       const h = createHarness('hands-free');
       await h.loop.start();
       const sendA = deferred<SubmitDraftResult>();
@@ -2393,7 +2403,8 @@ describe('CommandVoiceLoop', () => {
 
       // A new send, B, reopens the SAME SubmitWindow instance for its own,
       // newer generation and parks a clip while it is in flight.
-      h.loop['submitWindowOwnerGeneration'] = h.loop['draft'].snapshot().generation;
+      h.loop['submitWindowOwnerGeneration'] =
+        h.loop['draft'].snapshot().generation;
       h.loop['submitWindow'].open();
       h.loop['onCaptureClip'](clip('b'), h.loop['captureEpoch']);
       expect(h.loop['submitWindow']['parked']).toHaveLength(1);

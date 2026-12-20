@@ -25,10 +25,7 @@ import { CommandCenterStore } from '../model/command-center.store';
 import { summarizeVoiceProviders } from '../model/voice-provider-summary';
 import { CommandCenterSessionCoordinator } from '../model/session-coordinator';
 import type { DraftSource } from '../model/narration-draft';
-import {
-  CommandVoiceLoop,
-  type SubmitDraftResult,
-} from './command-voice-loop';
+import { CommandVoiceLoop, type SubmitDraftResult } from './command-voice-loop';
 import { replyExcerpt } from './spoken-text';
 import {
   CommandCenterQuestionProvider,
@@ -65,7 +62,9 @@ export class CommandCenterVoiceService {
     const tabId = this.store.markedTabId();
     return (
       !!tabId &&
-      this.tabs.tabs().some((tab) => tab.id === tabId && tab.status === 'streaming')
+      this.tabs
+        .tabs()
+        .some((tab) => tab.id === tabId && tab.status === 'streaming')
     );
   }
   /**
@@ -236,10 +235,12 @@ export class CommandCenterVoiceService {
         previousWorkspace !== null && workspace !== previousWorkspace;
       previousWorkspace = workspace;
       // A fresh tab gains its first session id on send. Only a bound id can change.
-      const rebound = previousSessionId && previousSessionId !== sessionId && this.active();
+      const rebound =
+        previousSessionId && previousSessionId !== sessionId && this.active();
       if (
         switchedWorkspace ||
-        (this.previousMarkedTabId && (tabId !== this.previousMarkedTabId || rebound))
+        (this.previousMarkedTabId &&
+          (tabId !== this.previousMarkedTabId || rebound))
       ) {
         this.deliveredPulseSeq = 0;
         untracked(() => void this.endVoice());
@@ -396,8 +397,10 @@ export class CommandCenterVoiceService {
     }
     const state = this.store.voiceState();
     this.voiceSessions.publishPresence({
-      state: state === 'listening' || state === 'speaking' || state === 'thinking'
-        ? state : 'idle',
+      state:
+        state === 'listening' || state === 'speaking' || state === 'thinking'
+          ? state
+          : 'idle',
       micOpen: this.store.captureOpen(),
       muted: this.store.muted(),
     });
@@ -425,8 +428,8 @@ export class CommandCenterVoiceService {
       this.active() &&
       marked &&
       this.store.workspace() === this.tabs.activeWorkspacePath
-      ? marked
-      : await this.workspaceBinding.open();
+        ? marked
+        : await this.workspaceBinding.open();
     try {
       const response = await this.rpc.call(
         'voice:getProviderConfig',
@@ -435,7 +438,8 @@ export class CommandCenterVoiceService {
       );
       if (response.success && response.data?.ok)
         this.store.setProvider(summarizeVoiceProviders(response.data.config));
-      else if (!this.active()) this.store.setProvider(summarizeVoiceProviders(null));
+      else if (!this.active())
+        this.store.setProvider(summarizeVoiceProviders(null));
     } catch {
       // degradation-audit: reported — retain confirmed readiness during an active session.
       if (!this.active()) this.store.setProvider(summarizeVoiceProviders(null));
@@ -595,12 +599,18 @@ export class CommandCenterVoiceService {
     const tabId = this.previousMarkedTabId ?? this.store.markedTabId();
     if (tabId) this.voiceSessions.deactivate(tabId);
     this.clearArmedTurns();
-    const ending = this.voice.exit().catch(() => {
-      // degradation-audit: reported — capture shutdown failure is surfaced in the dock.
-      this.store.setToast({ message: 'Could not stop voice capture.', tone: 'error' });
-    }).finally(() => {
-      if (this.ending === ending) this.ending = null;
-    });
+    const ending = this.voice
+      .exit()
+      .catch(() => {
+        // degradation-audit: reported — capture shutdown failure is surfaced in the dock.
+        this.store.setToast({
+          message: 'Could not stop voice capture.',
+          tone: 'error',
+        });
+      })
+      .finally(() => {
+        if (this.ending === ending) this.ending = null;
+      });
     this.ending = ending;
     this.holdTab(null);
     this.voiceSessions.publishPresence(null);
@@ -624,7 +634,8 @@ export class CommandCenterVoiceService {
   /** Marks the marked tab's current pulse as already seen, so activating voice does not retroactively speak a reply that finished before it. */
   private baselinePulseSeq(): void {
     const currentSeq = this.currentPulseSeq();
-    if (currentSeq > this.deliveredPulseSeq) this.deliveredPulseSeq = currentSeq;
+    if (currentSeq > this.deliveredPulseSeq)
+      this.deliveredPulseSeq = currentSeq;
   }
 
   private replySource(pulse: TerminalTurnPulse): CommandCenterSpokenSource {
