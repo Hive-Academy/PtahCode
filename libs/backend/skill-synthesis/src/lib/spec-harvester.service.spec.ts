@@ -1645,6 +1645,52 @@ describe('SpecHarvesterService', () => {
     );
   });
 
+  it('still grades when the unresolved slug counter throws', async () => {
+    const grades = {
+      findAttributions: jest.fn().mockReturnValue([
+        {
+          kind: 'agent',
+          slug: 'backend-developer',
+          runId: 'run-1',
+          sessionId: 'session-1',
+          attributionKey: 'run:run-1',
+          finalReview: 'approved',
+        },
+      ]),
+      attributionFingerprint: jest.fn().mockReturnValue('a'.repeat(64)),
+      writeGrades: writtenAll(),
+      removeAbsent: jest.fn().mockReturnValue(0),
+      // A diagnostic count must never hold a task or cost it its grades.
+      countUnresolvedSkillSlugs: jest.fn(() => {
+        throw new Error('no such column');
+      }),
+      hasGradeForTask: jest.fn(),
+    };
+    const logger = makeLogger();
+    svc = new SpecHarvesterService(
+      logger as never,
+      { getWorkspaceRoot: () => root } as never,
+      store as never,
+      grades as never,
+    );
+    await writeSpec('TASK_2026_334', {
+      status: 'done',
+      review: 'Verdict: APPROVED\nRun ID: run-1',
+    });
+
+    await expect(svc.harvestTask(root, 'TASK_2026_334')).resolves.toMatchObject(
+      {
+        outcome: 'harvested',
+        graded: 1,
+      },
+    );
+    expect(grades.writeGrades).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledWith(
+      '[spec-harvester] unresolved slug count unavailable',
+      expect.objectContaining({ taskId: 'TASK_2026_334' }),
+    );
+  });
+
   // ─── Task 3.2: degradation — runtime without `.ptah/specs` ─────────────────
   it('reconciles nothing and does not throw when `.ptah/specs` is absent', async () => {
     const bare = await mkdtemp(join(tmpdir(), 'spec-harvest-bare-'));

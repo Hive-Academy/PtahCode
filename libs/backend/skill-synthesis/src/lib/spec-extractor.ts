@@ -500,24 +500,54 @@ export function parseBatchVerdicts(tasksMd: string): SpecBatchVerdict[] {
   return verdicts;
 }
 
-async function readFileSafe(path: string): Promise<string | null> {
+/**
+ * Why one artifact produced no text. An absent or oversized artifact is a
+ * PERMANENT, normal outcome, while `unreadable` is a transient I/O failure that
+ * leaves the review set incomplete. The harvester prunes grades against that
+ * set, so the two must never collapse into one "no artifact" answer
+ * (TASK_2026_2569 A).
+ */
+type ArtifactRead =
+  | { readonly kind: 'ok'; readonly content: string }
+  | { readonly kind: 'absent' }
+  /** Larger than the cap. Permanent, so it must never block a harvest. */
+  | { readonly kind: 'oversized' }
+  /** A symlink that leaves the task folder. Permanent and deliberate. */
+  | { readonly kind: 'excluded' }
+  | { readonly kind: 'unreadable' };
+
+/** Classify a filesystem rejection: an absent path is normal, anything else is not. */
+function readFailure(error: unknown): ArtifactRead {
+  return errorCode(error) === 'ENOENT'
+    ? { kind: 'absent' }
+    : { kind: 'unreadable' };
+}
+
+async function readFileSafe(path: string): Promise<ArtifactRead> {
+  let info: Awaited<ReturnType<typeof stat>>;
   try {
-    const info = await stat(path);
-    if (!info.isFile() || info.size > MAX_ARTIFACT_BYTES) return null;
+    info = await stat(path);
+  } catch (error: unknown) {
+    return readFailure(error);
+  }
+  if (!info.isFile()) return { kind: 'absent' };
+  if (info.size > MAX_ARTIFACT_BYTES) return { kind: 'oversized' };
+  try {
     const handle = await open(path, 'r');
     try {
       const buffer = Buffer.alloc(MAX_ARTIFACT_BYTES + 1);
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
       return bytesRead > MAX_ARTIFACT_BYTES
-        ? null
-        : buffer.subarray(0, bytesRead).toString('utf8');
+        ? { kind: 'oversized' }
+        : {
+            kind: 'ok',
+            content: buffer.subarray(0, bytesRead).toString('utf8'),
+          };
     } finally {
       await handle.close();
     }
-  } catch {
-    // degradation-audit: optional-capability - Spec files include optional
-    // reviews and legacy batches; null consistently means no readable artifact.
-    return null;
+  } catch (error: unknown) {
+    return readFailure(error);
   }
 }
 
@@ -559,35 +589,43 @@ export async function extractSpec(
     return null;
   const diagnostics: string[] = [];
   const digest = createHash('sha256');
-  const safeRead = async (file: string): Promise<string | null> => {
+  const safeRead = async (file: string): Promise<ArtifactRead> => {
     const path = join(dir, file);
-    // degradation-audit: optional-capability - an absent artifact is normal; the caller skips it.
-    const target = await realpath(path).catch(() => null);
-    if (!target) return null;
+    // degradation-audit: reported - an absent artifact is normal; any other
+    // failure is carried to the caller as `unreadable`.
+    const target = await realpath(path).then(
+      (value) => value,
+      (error: unknown) => readFailure(error),
+    );
+    if (typeof target !== 'string') {
+      if (target.kind === 'unreadable') diagnostics.push(`${file}: unreadable`);
+      return target;
+    }
     if (
       relative(actual, target).startsWith('..') ||
       isAbsolute(relative(actual, target))
     ) {
       diagnostics.push(`${file}: path outside task folder`);
-      return null;
+      return { kind: 'excluded' };
     }
-    // degradation-audit: reported - an unreadable artifact is recorded in the spec diagnostics.
-    const info = await stat(path).catch(() => null);
-    if (!info?.isFile() || info.size > MAX_ARTIFACT_BYTES) {
-      diagnostics.push(`${file}: unreadable or oversized`);
-      return null;
-    }
-    const content = await readFileSafe(path);
-    if (content !== null) {
+    const result = await readFileSafe(path);
+    if (result.kind === 'ok') {
       digest.update(file);
       digest.update('\0');
-      digest.update(content);
+      digest.update(result.content);
       digest.update('\0');
-    } else diagnostics.push(`${file}: unreadable or oversized`);
-    return content;
+    } else if (result.kind !== 'absent') {
+      diagnostics.push(`${file}: ${result.kind}`);
+    }
+    return result;
+  };
+  /** The text of an artifact, or `null` for every non-`ok` outcome. */
+  const readText = async (file: string): Promise<string | null> => {
+    const result = await safeRead(file);
+    return result.kind === 'ok' ? result.content : null;
   };
 
-  const taskMd = await safeRead(CARRIER_FILE);
+  const taskMd = await readText(CARRIER_FILE);
   if (taskMd === null) return null; // no carrier — folder skipped
 
   const parsed = parseTaskFile(taskId, taskMd);
@@ -598,7 +636,7 @@ export async function extractSpec(
 
   // `batches.md` first, then its legacy name. PERMANENT fallback — never warn.
   const batchesMd =
-    (await safeRead(BATCHES_FILE)) ?? (await safeRead(LEGACY_BATCHES_FILE));
+    (await readText(BATCHES_FILE)) ?? (await readText(LEGACY_BATCHES_FILE));
   const harvested = await fileExists(join(dir, HARVEST_MARKER_FILE));
   const batches = batchesMd ? parseBatchVerdicts(batchesMd) : [];
 
@@ -630,11 +668,17 @@ export async function extractSpec(
   if (discovered.length > MAX_ARTIFACTS)
     diagnostics.push('review artifact count exceeds limit');
   for (const file of reviewFiles) {
-    const content = await safeRead(file);
-    if (content === null) {
+    const read = await safeRead(file);
+    if (read.kind !== 'ok') {
+      // A LISTED review that cannot be read leaves the set incomplete, exactly
+      // like a failed listing: its grade would drop out of the keep-list and
+      // `removeAbsent` would delete it. `oversized` and `excluded` are
+      // permanent, so they must never block the harvest for good.
+      if (read.kind === 'unreadable') scanFailed = true;
       reviewsUnparsed++;
       continue;
     }
+    const content = read.content;
     if (!content.trim()) {
       reviewsUnparsed++;
       diagnostics.push(`${file}: empty review`);

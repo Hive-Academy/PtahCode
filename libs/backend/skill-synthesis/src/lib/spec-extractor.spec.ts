@@ -810,10 +810,13 @@ describe('extractSpec', () => {
     expect(spec?.reviews).toEqual([]);
     expect(spec?.reviewOutcome).toBe('no-verdict');
     expect(spec?.diagnostics).toEqual([
-      'review-2.md: unreadable or oversized',
+      'review-2.md: oversized',
       'review-3.md: task id mismatch',
       'review.md: empty review',
     ]);
+    // Oversized is PERMANENT, so it must never make the scan look incomplete:
+    // that would block this task's harvest for good (TASK_2026_2569 A).
+    expect(spec?.scanFailed).toBe(false);
   });
 
   it('keeps the survey review-fixes artifact even when it has no verdict', async () => {

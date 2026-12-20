@@ -33,25 +33,33 @@ const SKILL_SLUG = 'angular-component';
 const opener = resolveOpener();
 const maybe = opener ? describe : describe.skip;
 
-/** Fail `readdir` for exactly the paths put in this set; pass everything else through. */
+/** Fail these exact paths with these codes; pass every other path through. */
 const mockReaddirFailures = new Map<string, string>();
+const mockOpenFailures = new Map<string, string>();
 
 jest.mock('node:fs/promises', () => {
   const actual =
     jest.requireActual<typeof import('node:fs/promises')>('node:fs/promises');
+  const fail = (code: string, what: string): never => {
+    const error: NodeJS.ErrnoException = new Error(
+      `${code}: simulated ${what}`,
+    );
+    error.code = code;
+    throw error;
+  };
   return {
     ...actual,
     readdir: jest.fn(async (path: unknown, ...rest: unknown[]) => {
       const code =
         typeof path === 'string' ? mockReaddirFailures.get(path) : undefined;
-      if (code !== undefined) {
-        const error: NodeJS.ErrnoException = new Error(
-          `${code}: simulated listing failure`,
-        );
-        error.code = code;
-        throw error;
-      }
+      if (code !== undefined) fail(code, 'listing failure');
       return (actual.readdir as (...args: unknown[]) => unknown)(path, ...rest);
+    }),
+    open: jest.fn(async (path: unknown, ...rest: unknown[]) => {
+      const code =
+        typeof path === 'string' ? mockOpenFailures.get(path) : undefined;
+      if (code !== undefined) fail(code, 'read failure');
+      return (actual.open as (...args: unknown[]) => unknown)(path, ...rest);
     }),
   };
 });
@@ -160,6 +168,7 @@ maybe('a failed review listing never prunes grades', () => {
 
   beforeEach(async () => {
     mockReaddirFailures.clear();
+    mockOpenFailures.clear();
     root = await mkdtemp(join(tmpdir(), 'grade-scan-safety-'));
     specsRoot = join(root, '.ptah', 'specs');
     await mkdir(specsRoot, { recursive: true });
@@ -177,6 +186,7 @@ maybe('a failed review listing never prunes grades', () => {
 
   afterEach(async () => {
     mockReaddirFailures.clear();
+    mockOpenFailures.clear();
     db.close();
     await rm(root, { recursive: true, force: true });
   });
@@ -218,6 +228,108 @@ maybe('a failed review listing never prunes grades', () => {
       },
     ]);
     expect(result).toMatchObject({ outcome: 'harvest-failed' });
+  });
+
+  it('keeps the grade when a LISTED review file cannot be read', async () => {
+    await expect(svc.harvestTask(root, TASK_ID)).resolves.toMatchObject({
+      outcome: 'harvested',
+      graded: 1,
+    });
+
+    // The listing succeeds and still names the review, but reading it fails.
+    // The review then drops out of the set, the keep-list is short, and the
+    // prune deletes its grade: the same loss as a failed listing, one level
+    // down (found in review of TASK_2026_2569 A).
+    mockOpenFailures.set(join(dir, 'code-logic-review.md'), 'EACCES');
+
+    const result = await svc.harvestTask(root, TASK_ID);
+
+    expect(gradeRows()).toEqual([
+      {
+        subject_slug: SKILL_SLUG,
+        verdict: 'pass',
+        evidence_source: 'task-review',
+      },
+    ]);
+    expect(result).toMatchObject({ outcome: 'harvest-failed' });
+  });
+
+  it('prunes as before when the task folder itself is gone', async () => {
+    await expect(svc.harvestTask(root, TASK_ID)).resolves.toMatchObject({
+      outcome: 'harvested',
+      graded: 1,
+    });
+
+    // DECIDED BEHAVIOR, recorded here so a later change is deliberate: an
+    // absent directory is not a scan failure. The carrier was read from it, so
+    // ENOENT means it was removed, and its reviews are gone with it.
+    mockReaddirFailures.set(dir, 'ENOENT');
+
+    const result = await svc.harvestTask(root, TASK_ID);
+
+    expect(result).toMatchObject({ outcome: 'harvested' });
+    expect(gradeRows()).toEqual([]);
+  });
+
+  it('never prunes a valid row after a failed or refused grade write', async () => {
+    await expect(svc.harvestTask(root, TASK_ID)).resolves.toMatchObject({
+      outcome: 'harvested',
+      graded: 1,
+    });
+
+    // The REAL store, with only the write replaced. `removeAbsent` and the rows
+    // are real, so a prune here would really delete the row below.
+    const writeOutcome = jest.fn();
+    const store2 = {
+      findAttributions: (
+        ...args: Parameters<SkillTaskGradeStore['findAttributions']>
+      ) => store.findAttributions(...args),
+      attributionFingerprint: (
+        ...args: Parameters<SkillTaskGradeStore['attributionFingerprint']>
+      ) => store.attributionFingerprint(...args),
+      countUnresolvedSkillSlugs: (
+        ...args: Parameters<SkillTaskGradeStore['countUnresolvedSkillSlugs']>
+      ) => store.countUnresolvedSkillSlugs(...args),
+      removeAbsent: (
+        ...args: Parameters<SkillTaskGradeStore['removeAbsent']>
+      ) => store.removeAbsent(...args),
+      hasGradeForTask: (
+        ...args: Parameters<SkillTaskGradeStore['hasGradeForTask']>
+      ) => store.hasGradeForTask(...args),
+      writeGrades: writeOutcome,
+    };
+    const svc2 = new SpecHarvesterService(
+      makeLogger() as never,
+      { getWorkspaceRoot: () => root } as never,
+      { reconcileTaskEvents: jest.fn().mockReturnValue(1) } as never,
+      store2 as never,
+    );
+
+    for (const outcome of [
+      { written: [], refused: 0, failure: 'SqliteError' },
+      { written: [], refused: 1, failure: null },
+    ]) {
+      writeOutcome.mockReturnValue(outcome);
+      // A fresh review file each round changes the artifact digest, so the
+      // marker never short-circuits the harvest.
+      await writeFile(
+        join(dir, 'code-logic-review.md'),
+        `Verdict: APPROVED\nSession ID: ${SESSION_ID}\n${JSON.stringify(outcome)}\n`,
+        'utf8',
+      );
+
+      await expect(svc2.harvestTask(root, TASK_ID)).resolves.toMatchObject({
+        outcome: 'harvest-failed',
+      });
+      // The key is absent from `written` in both rounds, and the row survives.
+      expect(gradeRows()).toEqual([
+        {
+          subject_slug: SKILL_SLUG,
+          verdict: 'pass',
+          evidence_source: 'task-review',
+        },
+      ]);
+    }
   });
 
   it('reports the failed task and writes no marker for it', async () => {

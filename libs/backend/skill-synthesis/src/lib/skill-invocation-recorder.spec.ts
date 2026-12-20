@@ -286,6 +286,28 @@ describe('SkillInvocationRecorder', () => {
       expect(record).toHaveBeenCalledTimes(1);
     });
 
+    it('keys a subagent run by its run id, with or without a toolUseId', () => {
+      const { store, record } = makeStore();
+      const recorder = new SkillInvocationRecorder(makeLogger(), store);
+
+      // One run, reported twice: once with a toolUseId and once without. The
+      // run id must win both times, so the run is counted once. Without that
+      // order, the two reports would take different keys and record twice.
+      recorder.recordSkillEvent(
+        input({
+          source: 'subagent',
+          runId: 'subagent:a',
+          toolUseId: 'call-1',
+          invokedAt: 1000,
+        }),
+      );
+      recorder.recordSkillEvent(
+        input({ source: 'subagent', runId: 'subagent:a', invokedAt: 9000 }),
+      );
+
+      expect(record).toHaveBeenCalledTimes(1);
+    });
+
     it('lets a retry through after the insert threw', () => {
       const { store, record } = makeStore();
       record.mockImplementationOnce(() => {

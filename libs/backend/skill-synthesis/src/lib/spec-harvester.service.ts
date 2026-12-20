@@ -629,11 +629,23 @@ export class SpecHarvesterService implements SpecFindingsPort {
       // A qualified `plugin:name` slug matches no registry row, so its event is
       // excluded and another attribution hides the loss. Report it; resolving
       // the alias would risk crediting a different skill (TASK_2026_2569 C).
-      const unresolved = this.grades.countUnresolvedSkillSlugs(
-        spec.taskId,
-        workspaceRoot,
-        repositoryRoots,
-      );
+      // A diagnostic counter must NEVER block grading, so its own failure stays
+      // local instead of reaching the catch below, which would hold the task
+      // after three attempts and write no grade at all.
+      let unresolved = 0;
+      try {
+        unresolved = this.grades.countUnresolvedSkillSlugs(
+          spec.taskId,
+          workspaceRoot,
+          repositoryRoots,
+        );
+      } catch (error: unknown) {
+        // degradation-audit: reported - a count only; grading continues.
+        this.logger.warn('[spec-harvester] unresolved slug count unavailable', {
+          taskId: spec.taskId,
+          reason: error instanceof Error ? error.name : 'unknown',
+        });
+      }
       if (unresolved > 0) countReason('unresolved-skill-slug', unresolved);
       if (attributions.length === 0 && spec.batches.length > 0) {
         this.logger.warn(
