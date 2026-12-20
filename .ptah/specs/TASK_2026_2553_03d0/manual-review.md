@@ -364,12 +364,61 @@ this spec file to extend cheaply — a known, accepted gap, not an oversight.
   `command-voice-loop.spec.ts`): the same pre-existing unrelated errors as every prior round, no
   new ones. `tts-playback-queue.ts` confirmed unchanged (`git diff --stat`, no output).
 
+### Round 7 attack recheck (final independent review, `code-logic-review-round7-attack-recheck.md`)
+
+Per the peer coordinator's own condition, a fresh, independent reviewer (a different model family
+from the implementing/coordinating session, read-only, scoped to only the diff
+`1c117cc205..6b0b256967` and the methods it touches) rechecked the three round-7-attack fixes
+directly, not by re-trusting this session's own verification. **Verdict: CLOSE** — no Serious or
+Blocking finding:
+
+- The `if (!record) return;` guard in `onSpeechFailure` cannot hide a failure of a still-live
+  reply: insertion happens synchronously on submission, before any await that could resolve to a
+  failure, so every attempt that can still fail already has its record by the time it does.
+- `isSupersededFailure` cannot evict a record that Retry still needs or that still has sentences
+  in progress: both call sites require the record's own queue to have drained first, and Retry's
+  own target selection only ever considers the live epoch's highest-ranked `'failed'` record,
+  which supersession by definition cannot be.
+- None of the three toast-clear sites (`retrySpeech()`, `armTypedTurn`'s `'user'` sweep, `exit()`)
+  can clear a toast that belongs to a different, newer failure: toast ownership follows the
+  synchronous order of which reply failed most recently, with no await between a failure posting
+  its toast and a later failure superseding it.
+- The silencing-mechanism revert (round 7 finding 1's second claim) is confirmed correct: the
+  queue diff is exactly empty, and reverting it preserves already-committed, tested continuation
+  behavior. The reviewer flagged, as a separate and correctly-scoped observation, that the
+  question of what Retry replays *after* a sibling's failure (the whole saved reply, not just the
+  failed sentence) is a real product question the continuation test does not itself settle —
+  tracked as a follow-up below, not a defect in this diff.
+
+Three optional, non-blocking follow-ups were recorded, per the peer's instruction to log rather
+than fix unless the fix is small and safe (none of these three qualify as small and safe — each
+touches an open product decision about what Retry should mean, not a one-line correction):
+
+1. **Moderate** — `retrySpeech()` resends the whole saved reply under a new `'reply:retry'` key
+   without canceling a still-pending sibling sentence of the original attempt, so a listener can
+   hear the un-failed sibling, then the retry, in a confusing order (e.g. A2 plays, then the retry
+   replays A1 followed by A2 again). Consistent with today's "Retry resends the whole reply, not
+   just the failed sentence" contract; worth an explicit product decision and a combined-sequence
+   test, not an in-place fix.
+2. **Minor** — a specific interleaving (fail A1, keep A2 pending, fail B at the same epoch, retry
+   B before A2 ends, then let A2 finish) can leave A's record reachable by direct queue callback
+   with no toast of its own, once A2's own queue drains. Does not reproduce unbounded map growth;
+   a bounded edge case of an already-bounded fix.
+3. **Minor** — an existing round-6 "second Retry click" test (`S:1716–1779`) happens to pass by
+   deleting its alternative candidate B (B's own queue already drained before A fails), rather than
+   by exercising the distinction the test's own comments describe. Suggested as a test
+   strengthening, not a behavior change.
+
+Both reviews (this session's own verification, and the independent recheck) agree: the three
+round-7-attack fixes are correct and complete. This closes the round-7-attack review, per the
+peer coordinator's own "last planned review round" condition.
+
 ## Verdict
 
 Round 7's redesign, and the round-7-attack review's three findings (2 Serious + 1 Moderate) on top
-of it, are both implemented, green, and independently confirmed to fail without each of their
-fixes (four round-7 fixes, three round-7-attack fixes). Whether one more independent review of the
-complete state machine is still needed before this round closes, or whether the peer coordinator
-is satisfied with this session's own verification, is the peer coordinator's own call. Until the
-peer coordinator's "release check complete" message: NO build (including the mandatory Electron
-visual check), and NO push. The PR stays in draft.
+of it, are both implemented, green, independently confirmed to fail without each of their fixes
+(four round-7 fixes, three round-7-attack fixes), and independently rechecked by a fresh reviewer
+with a CLOSE verdict and no Serious or Blocking finding. The three optional follow-ups above are
+left for a future round or PR, not this one. Until the peer coordinator's "release check complete"
+message: NO build (including the mandatory Electron visual check), NO push, and NO `npm run
+verify` (any form, including `--related` and `-t`). The PR stays in draft.
