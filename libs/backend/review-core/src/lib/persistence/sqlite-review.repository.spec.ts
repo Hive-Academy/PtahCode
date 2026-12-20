@@ -342,12 +342,23 @@ describe('SqliteReviewRepository', () => {
       await repository.claimNext('owner', at(1), at(5));
       await repository.saveStage({ attemptId: attempt.attemptId, stage: 'checks', ordinal: 0, state: 'running', startedAt: at(1), endedAt: null,
         outcome: null, errorSummary: null, artifactHash: null, artifactPath: null });
-      expect(await repository.reconcileExpiredLeases(at(6))).toBe(1);
+      expect(await repository.reconcileExpiredLeases(at(6))).toMatchObject([{ attemptId: attempt.attemptId, disposition: 'requeued' }]);
       expect((await repository.getStages(attempt.attemptId))[0].state).toBe('interrupted');
       expect(await repository.enqueueDiscovered(head(1, 'a'), at(7))).toEqual(attempt);
       expect((await repository.getAttempt(attempt.attemptId))?.state).toBe('queued');
       expect((await repository.claimNext('new-owner', at(8), at(100)))?.attemptId).toBe(attempt.attemptId);
-      expect(await repository.reconcileExpiredLeases(at(9))).toBe(0);
+      expect(await repository.reconcileExpiredLeases(at(9))).toEqual([]);
+    } finally { db.close(); }
+  });
+
+  it('cancels an expired lease whose head is no longer eligible', async () => {
+    const { db, repository } = setup();
+    try {
+      const attempt = await repository.enqueueDiscovered(head(1, 'a'), at(0));
+      requireClaim(await repository.claimNext('owner', at(1), at(5)));
+      db.prepare("UPDATE review_heads SET state = 'superseded'").run();
+      expect(await repository.reconcileExpiredLeases(at(6))).toMatchObject([{ attemptId: attempt.attemptId, disposition: 'cancelled' }]);
+      expect((await repository.getAttempt(attempt.attemptId))?.state).toBe('cancelled');
     } finally { db.close(); }
   });
 
@@ -397,7 +408,7 @@ describe('SqliteReviewRepository', () => {
         VALUES ('hive-academy/ptahcode', 1, ?, 'active', 2)`).run(head(1, 'b').headSha);
       db.prepare('UPDATE review_attempts SET target_head_sha = ?, target_generation = 1').run(head(1, 'b').headSha);
       expect(await repository.release(original.attemptId, old.lease.owner, 'succeeded', at(3), { generation: 0 })).toBe(false);
-      expect(await repository.reconcileExpiredLeases(at(10))).toBe(1);
+      expect(await repository.reconcileExpiredLeases(at(10))).toMatchObject([{ attemptId: original.attemptId, disposition: 'requeued' }]);
       const current = requireClaim(await repository.claimNext('same-host', at(11), at(100)));
       expect(current).toMatchObject({ attemptId: original.attemptId, firstQueuedAt: at(0), generation: 1, headSha: head(1, 'b').headSha });
       expect(current.lease.owner).not.toBe(old.lease.owner);

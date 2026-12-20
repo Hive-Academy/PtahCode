@@ -7,7 +7,7 @@ import { PERSISTENCE_TOKENS, SqliteConnectionService } from '@ptah-extension/per
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import type {
   IReviewMentionQueueRepository, ReviewMentionDecision, ReviewMentionDecisionResult, ReviewMentionScanState,
-  ReviewQueueAttempt, ReviewQueueClaim, ReviewQueueHead, ReviewReleaseStatus, ReviewReleaseOptions,
+  ReviewQueueAttempt, ReviewQueueClaim, ReviewQueueHead, ReviewReconciledAttempt, ReviewReleaseStatus, ReviewReleaseOptions,
   ReviewRequeueOptions, ReviewRequeueResult,
 } from '../review-queue.service';
 import type { IReviewRepository, ReviewAttemptRecord, ReviewStageRecord, ReviewStatusSyncRecord } from './review-repository.interface';
@@ -521,13 +521,14 @@ export class SqliteReviewRepository implements IReviewRepository, IReviewMention
       .run(count, dueAt, attemptId);
   }
 
-  async reconcileExpiredLeases(now: string): Promise<number> {
+  async reconcileExpiredLeases(now: string): Promise<ReviewReconciledAttempt[]> {
     const db = this.sqlite.db;
     const at = ms(now);
     return db.transaction(() => {
       db.prepare(`UPDATE review_stages SET state = 'interrupted', ended_at = ?, error_summary = 'Lease expired'
         WHERE state = 'running' AND attempt_id IN (SELECT attempt_id FROM review_attempts WHERE state = 'running' AND lease_expires_at <= ?)`).run(at, at);
       const expired = db.prepare(`${SELECT_ATTEMPT} WHERE a.state = 'running' AND a.lease_expires_at <= ?`).all(at);
+      const reconciled: ReviewReconciledAttempt[] = [];
       for (const row of expired) {
         const attempt = attemptRow.parse(row);
         const target = attempt.target_head_sha ?? attempt.head_sha;
@@ -537,14 +538,16 @@ export class SqliteReviewRepository implements IReviewRepository, IReviewMention
         if (!eligible) {
           db.prepare(`UPDATE review_attempts SET state = 'cancelled', result_status = 'superseded', ended_at = ?,
             lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL WHERE attempt_id = ?`).run(at, attempt.attempt_id);
+          reconciled.push({ ...this.queueAttempt(row), disposition: 'cancelled' });
           continue;
         }
         db.prepare(`UPDATE review_attempts SET state = 'queued', started_at = NULL, ended_at = NULL,
           lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL WHERE attempt_id = ?`).run(attempt.attempt_id);
         if (attempt.target_generation > attempt.generation) this.applyQueuedTarget(attempt, target, at);
+        reconciled.push({ ...this.queueAttempt(row), disposition: 'requeued' });
       }
-      if (expired.length) this.logger.info(`Reconciled ${expired.length} expired review leases`);
-      return expired.length;
+      if (reconciled.length) this.logger.info(`Reconciled ${reconciled.length} expired review leases`);
+      return reconciled;
     })();
   }
 

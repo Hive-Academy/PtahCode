@@ -221,6 +221,47 @@ describe('ReviewStatusCoordinatorService', () => {
     expect(f.logger.error).toHaveBeenCalledWith('Review progress comment failed', expect.any(Error));
   });
 
+  it("does not let a superseded attempt overwrite a newer attempt's progress comment", async () => {
+    const f = fixture();
+    f.repository.getCurrentAttemptId.mockResolvedValueOnce('new').mockResolvedValueOnce('newer');
+    await f.service.finished(attempt, 'failed', []);
+    expect(f.port.updateProgressComment).not.toHaveBeenCalled();
+  });
+
+  it('cancels a lease-reconciled attempt as a non-blocking success and clears its progress comment', async () => {
+    const f = fixture();
+    await f.service.cancelled(attempt);
+    expect(f.port.upsertStatus).toHaveBeenCalledWith(
+      expect.objectContaining({ state: 'completed', conclusion: 'success' }), null);
+    expect(f.port.updateProgressComment).toHaveBeenCalledWith(
+      expect.objectContaining({ repo: attempt.repo, prNumber: attempt.prNumber, headSha: attempt.headSha }),
+      'Review cancelled; a newer attempt replaced it, or none is eligible; not blocking');
+  });
+
+  it("does not let a superseded attempt overwrite a newer attempt's progress comment when cancelling it", async () => {
+    const f = fixture();
+    f.repository.getCurrentAttemptId.mockResolvedValueOnce('new').mockResolvedValueOnce('newer');
+    await f.service.cancelled(attempt);
+    expect(f.port.updateProgressComment).not.toHaveBeenCalled();
+  });
+
+  it('marks a lease-reclaimed attempt pending and replaces its stale progress text', async () => {
+    const f = fixture();
+    await f.service.leaseReclaimed(attempt);
+    expect(f.port.upsertStatus).toHaveBeenCalledWith(expect.objectContaining({ state: 'queued',
+      description: 'Review paused (lease expired after an interrupted run); automatic retry queued' }), null);
+    expect(f.port.updateProgressComment).toHaveBeenCalledWith(
+      expect.objectContaining({ repo: attempt.repo, prNumber: attempt.prNumber, headSha: attempt.headSha }),
+      'Review paused (lease expired after an interrupted run); automatic retry queued');
+  });
+
+  it('skips a dry run for both reconciliation notifications', async () => {
+    const f = fixture();
+    await f.service.cancelled({ ...attempt, dryRun: true });
+    await f.service.leaseReclaimed({ ...attempt, dryRun: true });
+    expect(f.port.upsertStatus).not.toHaveBeenCalled();
+  });
+
   describe('GitHub refuses the status write', () => {
     const refusal = (code: string, retryAt?: Date) =>
       Object.assign(new Error(`GitHub refused: ${code}`), { code, ...(retryAt ? { retryAt } : {}) });

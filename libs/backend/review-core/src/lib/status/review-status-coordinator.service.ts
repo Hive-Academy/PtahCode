@@ -76,12 +76,28 @@ export class ReviewStatusCoordinatorService {
     // replaced the "Reviewing…" comment with the real walkthrough. Every other outcome ended
     // the attempt before publication ran, so that comment is left stale unless cleared here.
     const published = outcome === 'complete' || (outcome === 'partial' && coverage?.published === true);
-    if (!published) {
-      try {
-        await this.port.updateProgressComment?.({ repo: attempt.repo, prNumber: attempt.prNumber,
-          headSha: attempt.headSha, attemptId: attempt.attemptId, machineId: this.machineId }, conclusion.description);
-      } catch { this.logger.error('Review progress comment failed', new Error('Review progress comment failed')); }
-    }
+    if (!published) await this.clearStaleProgress(attempt, conclusion.description);
+  }
+
+  /**
+   * A lease-reconciliation pass, not a live orchestrator, decided this attempt is no longer
+   * eligible to run (its head moved on, or the PR closed). No ReviewOutcome applies here.
+   */
+  async cancelled(attempt: ReviewQueueAttempt): Promise<void> {
+    if (attempt.dryRun) return;
+    const description = 'Review cancelled; a newer attempt replaced it, or none is eligible; not blocking';
+    await this.update(attempt, 'success', description);
+    await this.clearStaleProgress(attempt, description);
+  }
+
+  /**
+   * A lease-reconciliation pass put the attempt back in the queue after its owner stopped
+   * renewing the lease (crash, restart, or a host that will not come back). The commit status
+   * stays 'pending', so publish() already replaces the stale "Reviewing…" comment.
+   */
+  async leaseReclaimed(attempt: ReviewQueueAttempt): Promise<void> {
+    if (attempt.dryRun) return;
+    await this.update(attempt, 'pending', `${PAUSED_PREFIX} (lease expired after an interrupted run); automatic retry queued`);
   }
 
   async retryDue(): Promise<void> {
@@ -170,6 +186,28 @@ export class ReviewStatusCoordinatorService {
   private async matchesGeneration(attemptId: string, generation: number, headSha: string): Promise<boolean> {
     const current = await this.repository.getAttempt(attemptId);
     return current !== null && (current.generation ?? 0) === generation && current.headSha === headSha;
+  }
+
+  /** True while the PR still tracks this exact attempt; false once a newer one has taken over. */
+  private async isCurrentAttempt(attempt: ReviewQueueAttempt): Promise<boolean> {
+    const generation = attempt.generation ?? 0;
+    if (!await this.matchesGeneration(attempt.attemptId, generation, attempt.headSha)) return false;
+    return await this.repository.getCurrentAttemptId(attempt.repo, attempt.prNumber, attempt.headSha) === attempt.attemptId;
+  }
+
+  /**
+   * Writes the final progress-comment text, guarded against a superseded attempt: a generation
+   * or head change already means a newer attempt owns the comment, so an older one must not
+   * overwrite it.
+   */
+  private async clearStaleProgress(attempt: ReviewQueueAttempt, description: string): Promise<void> {
+    await this.serialize(attempt.repo, attempt.prNumber, async () => {
+      if (!await this.isCurrentAttempt(attempt)) return;
+      try {
+        await this.port.updateProgressComment?.({ repo: attempt.repo, prNumber: attempt.prNumber,
+          headSha: attempt.headSha, attemptId: attempt.attemptId, machineId: this.machineId }, description);
+      } catch { this.logger.error('Review progress comment failed', new Error('Review progress comment failed')); }
+    });
   }
 
   /** Publishes one status row. Call it only from a serialized section. */

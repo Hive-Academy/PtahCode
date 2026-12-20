@@ -338,7 +338,7 @@ describe('ReviewQueryRepository', () => {
         await laneRun(repository, id, LENS, 'codex', run(10));
         // The process dies after begin: no save, no in-process close.
         await repository.beginStageLaneRun(id, LENS, 0);
-        expect(await repository.reconcileExpiredLeases(at(6))).toBe(1);
+        expect(await repository.reconcileExpiredLeases(at(6))).toHaveLength(1);
         const result = await query.getRun(id);
         expect(result?.stages).toEqual([expect.objectContaining({ name: 'lenses', status: 'interrupted', lane: 'codex' })]);
         expect(result?.stages[0].usage).toEqual({ inputTokens: 10, outputTokens: 5, cacheReadTokens: null, cacheWriteTokens: null,
