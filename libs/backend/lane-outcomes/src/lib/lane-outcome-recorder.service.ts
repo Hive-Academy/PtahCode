@@ -218,18 +218,21 @@ export class LaneOutcomeRecorder {
 
   private beginRun(info: LaneStart, platform: Pick<IPlatformInfo, 'extensionPath' | 'globalStoragePath'>, key: string) {
     const cwd = info.workingDirectory;
+    // The earliest this turn could write: captured before any async capture
+    // work starts, so a write landing before the baseline snapshot finishes
+    // reading the worktree is never mistaken for pre-existing, untouched state.
+    const startedAtMs = Date.now();
     const registration = this.active.register(cwd, key, info.phaseKind ?? phaseKindForTaskKind(info.taskKind ?? null));
     const version = hostVersion(platform.extensionPath);
     // Per-turn diffs use the starting HEAD, independent of the task's branch point.
     const head = this.tracker.head(cwd);
     const base = head.then(headSha => this.tracker.baseCommit(cwd, headSha));
-    const start = head.then(async headSha => ({
-      headSha, snapshot: await this.tracker.snapshot(cwd, headSha),
-    }));
+    const start = head.then(headSha => this.tracker.snapshot(cwd, headSha));
     const capture = async () => {
-      const { headSha, snapshot } = await start;
+      const headSha = await head;
+      const snapshot = await start;
       const end = await this.tracker.snapshot(cwd, headSha).finally(registration.unregister);
-      return { headSha, changes: this.tracker.diff(snapshot, end) };
+      return { headSha, changes: this.tracker.diff(snapshot, end, { startedAtMs }) };
     };
     let captured: ReturnType<typeof capture> | undefined;
     const settle = () => captured ??= capture();

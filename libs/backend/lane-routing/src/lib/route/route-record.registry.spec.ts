@@ -31,7 +31,7 @@ describe('RouteRecordRegistry', () => {
     registry.store('gate', [{ ...chosen, candidates }, review], null);
     registry.store('rerank', [{ ...review, phaseId: 'implement' }], null);
     const empty = {
-      model: 'lane-default', effort: null, contextTokens: null, machineCapabilities: [],
+      model: 'lane-default', effort: null, contextTokens: null, machineCapabilities: null,
       limitState: null, usedPct: null, hoursToReset: null, billing: null,
     };
     const winner = { ...empty, lane: 'codex', model: chosen.model, effort: chosen.effort, score: 75 };
@@ -43,6 +43,15 @@ describe('RouteRecordRegistry', () => {
       decidedAt: expect.any(Number), chosenIndex: 0, candidates: [winner],
     });
     expect(registry.spawnFacts('rerank', 'implement')?.decisionSnapshot?.chosenIndex).toBe(0);
+  });
+
+  it('keeps the whole snapshot for a supported bracketed model id', () => {
+    const registry = new RouteRecordRegistry();
+    const candidates: NonNullable<ChosenEntry['candidates']> = [
+      { candidate: 'codex', displayName: 'Private label', disposition: 'chosen', total: 75 },
+    ];
+    registry.store('gate', [{ ...chosen, model: 'claude-opus-5[1m]', candidates }], null);
+    expect(registry.spawnFacts('gate', 'implement')?.decisionSnapshot).not.toBeNull();
   });
 
   it('preserves the gate winner when a different executor is allowed as an override', () => {

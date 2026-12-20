@@ -62,7 +62,12 @@ function completionFacts(
 ) {
   const route = info.routeFacts;
   const snapshot = route?.decisionSnapshot;
-  const chosen = snapshot?.candidates[snapshot.chosenIndex];
+  // An authorized pin override changes `route.laneId` but keeps the
+  // snapshot taken for the original ranking: `chosenIndex` can point at a
+  // different lane's candidate now. Match on the lane that actually ran.
+  const chosen = snapshot && route
+    ? snapshot.candidates.find(candidate => candidate.lane === route.laneId) ?? null
+    : null;
   const reported: (NonNullable<AgentProcessInfo['reportedSession']> & ReportedRunFacts) | undefined =
     info.reportedSession;
   const capabilities = chosen ? chosen.machineCapabilities

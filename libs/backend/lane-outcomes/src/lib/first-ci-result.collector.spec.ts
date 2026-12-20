@@ -97,7 +97,6 @@ const later = {
   run_started_at: time('22:59:30'),
   conclusion: 'success',
 };
-const heads = new Set([first.head_sha, later.head_sha]);
 const listing = (...runs: unknown[]) => ({
   total_count: runs.length,
   workflow_runs: runs,
@@ -116,7 +115,7 @@ it('freezes attempt one even when the listing puts a later commit before its ret
     .mockResolvedValueOnce(listing(later, second))
     .mockResolvedValueOnce(first)
     .mockResolvedValueOnce(second);
-  expect(await collectFirstCiResult(api, 5, 'feat/test', heads)).toEqual(ci);
+  expect(await collectFirstCiResult(api, 5, 'feat/test')).toEqual(ci);
   expect(api.mock.calls.map((args) => args[0])).toEqual([
     'actions/runs?event=pull_request&branch=feat%2Ftest&per_page=100&page=1',
     'actions/runs/10/attempts/1',
@@ -131,7 +130,7 @@ it('uses the first differing completed retry even when it is attempt three', asy
     .mockResolvedValueOnce(first)
     .mockResolvedValueOnce({ ...second, conclusion: 'failure' })
     .mockResolvedValueOnce(third);
-  expect(await collectFirstCiResult(api, 5, 'feat', heads)).toEqual(ci);
+  expect(await collectFirstCiResult(api, 5, 'feat')).toEqual(ci);
 });
 it.each([
   ['failure', 'completed', 'fail'],
@@ -144,7 +143,7 @@ it.each([
       .fn()
       .mockResolvedValueOnce(listing(later, first))
       .mockResolvedValueOnce({ ...first, conclusion, status });
-    expect(await collectFirstCiResult(api, 5, 'feat', heads)).toEqual({
+    expect(await collectFirstCiResult(api, 5, 'feat')).toEqual({
       ...ci,
       firstCiResult: result,
       firstCiCompletedAt: status === 'completed' ? ci.firstCiCompletedAt : null,
@@ -163,7 +162,25 @@ it('leaves every CI field null for unrelated events, workflows and PRs', async (
         { ...first, id: 14, pull_requests: [], head_sha: 'other' },
       ),
     );
-  expect(await collectFirstCiResult(api, 5, 'feat', heads)).toEqual({
+  expect(await collectFirstCiResult(api, 5, 'feat')).toEqual({
+    firstCiCommit: null,
+    firstCiResult: null,
+    firstCiStartedAt: null,
+    firstCiCompletedAt: null,
+    firstCiContradictedAt: null,
+  });
+});
+it('never accepts an unlinked run on a shared head SHA, even one this PR once had', async () => {
+  // A branch name can be reused across PRs. An unlinked run (no
+  // `pull_requests` entry) whose head SHA happens to equal one of this PR's
+  // own commits must still stay unknown, not be attributed to this PR: that
+  // SHA could belong to an older, unrelated PR that reused the branch name.
+  const api = jest
+    .fn()
+    .mockResolvedValueOnce(
+      listing({ ...first, id: 15, pull_requests: [] }),
+    );
+  expect(await collectFirstCiResult(api, 5, 'feat')).toEqual({
     firstCiCommit: null,
     firstCiResult: null,
     firstCiStartedAt: null,
@@ -195,7 +212,7 @@ it.each(['complete', 'truncated', 'failed'])(
     });
     const facts = await collectPrFacts(api, 5, 'feat');
     const changes = changeFacts(facts.files, [
-      { started: 0, ended: 1, paths: ['1.ts'] },
+      { started: 0, ended: 1, paths: ['1.ts'], overlapped: false },
     ]);
     expect(changes).toEqual(
       mode === 'complete'
@@ -231,7 +248,7 @@ it('excludes generated trees and locks, includes configuration, and distinguishe
     'coverage/foo.ts',
     '.ptah/specs/x.ts',
   ].map(file);
-  const a = { started: 1, ended: 3, paths: ['a.sh', 'a.sh'] };
+  const a = { started: 1, ended: 3, paths: ['a.sh', 'a.sh'], overlapped: false };
   expect(changeFacts(files, [a])).toMatchObject({
     rework: 0,
     unclaimedShare: 0.8,
@@ -245,6 +262,23 @@ it('excludes generated trees and locks, includes configuration, and distinguishe
     1,
   );
   expect(changeFacts([file('README.md')], [a]).unclaimedShare).toBeNull();
+});
+it('stores unclaimedShare as null when any contributing run overlapped or has unknown overlap', () => {
+  const files = [file('a.sh')];
+  const a = { started: 1, ended: 3, paths: ['a.sh'], overlapped: false as boolean | null };
+  expect(changeFacts(files, [a]).unclaimedShare).toBe(0);
+  expect(changeFacts(files, [{ ...a, overlapped: true }]).unclaimedShare).toBeNull();
+  expect(changeFacts(files, [{ ...a, overlapped: null }]).unclaimedShare).toBeNull();
+  expect(
+    changeFacts(files, [a, { ...a, overlapped: true }]).unclaimedShare,
+  ).toBeNull();
+});
+it('stores rework as null when any contributing run overlapped or has unknown overlap', () => {
+  const files = [file('a.sh')];
+  const a = { started: 1, ended: 3, paths: ['a.sh'], overlapped: false as boolean | null };
+  expect(changeFacts(files, [a]).rework).toBe(0);
+  expect(changeFacts(files, [{ ...a, overlapped: true }]).rework).toBeNull();
+  expect(changeFacts(files, [{ ...a, overlapped: null }]).rework).toBeNull();
 });
 
 const Database = require('better-sqlite3') as new (
@@ -266,12 +300,13 @@ describe('transactional PR backfill', () => {
       run_id TEXT PRIMARY KEY,task_id TEXT,workspace_root TEXT,parent_session_id TEXT,subagent_session_id TEXT,
       phase_kind TEXT,started_at INTEGER,ended_at INTEGER,pr_key TEXT,first_ci_result TEXT,first_ci_commit TEXT,
       first_ci_started_at INTEGER,first_ci_completed_at INTEGER,first_ci_contradicted_at INTEGER,
-      unclaimed_share REAL,files_changed INTEGER,lines_changed INTEGER,rework INTEGER,updated_at INTEGER);
-      INSERT INTO lane_outcome_records(run_id,task_id,workspace_root,parent_session_id,phase_kind,started_at,ended_at) VALUES
-      ('a','task','/repo/tree',NULL,'implement',1,2),
-      ('b','task','/repo/tree/sub',NULL,'review',3,5),
-      ('c',NULL,'/repo/tree','parent','tests',6,7),
-      ('d','task','/other/tree',NULL,'implement',1,2);`);
+      unclaimed_share REAL,files_changed INTEGER,lines_changed INTEGER,rework INTEGER,updated_at INTEGER,
+      overlapped INTEGER);
+      INSERT INTO lane_outcome_records(run_id,task_id,workspace_root,parent_session_id,phase_kind,started_at,ended_at,overlapped) VALUES
+      ('a','task','/repo/tree',NULL,'implement',1,2,0),
+      ('b','task','/repo/tree/sub',NULL,'review',3,5,NULL),
+      ('c',NULL,'/repo/tree','parent','tests',6,7,NULL),
+      ('d','task','/other/tree',NULL,'implement',1,2,0);`);
   });
   afterEach(() => db.close());
   const values = () =>
@@ -295,7 +330,7 @@ describe('transactional PR backfill', () => {
       },
     ]);
     db.exec(
-      "INSERT INTO lane_outcome_records(run_id,task_id,workspace_root,phase_kind,started_at,ended_at) VALUES ('e','task','/repo/tree','implement',8,9)",
+      "INSERT INTO lane_outcome_records(run_id,task_id,workspace_root,phase_kind,started_at,ended_at,overlapped) VALUES ('e','task','/repo/tree','implement',8,9,0)",
     );
     expect(
       writePrFacts(
@@ -314,6 +349,20 @@ describe('transactional PR backfill', () => {
         .all(),
     ).toEqual([{ run_id: 'd' }]);
   });
+  it('stores unclaimedShare as null through the real store when the stored overlapped column is true', () => {
+    db.exec("UPDATE lane_outcome_records SET overlapped=1 WHERE run_id='a'");
+    expect(writePrFacts(db, scope, facts, jest.fn(() => ['a.ts']))).toBe(true);
+    expect(values()).toEqual([
+      expect.objectContaining({ unclaimed_share: null }),
+    ]);
+  });
+  it('stores unclaimedShare as null through the real store when the stored overlapped column is unknown', () => {
+    db.exec("UPDATE lane_outcome_records SET overlapped=NULL WHERE run_id='a'");
+    expect(writePrFacts(db, scope, facts, jest.fn(() => ['a.ts']))).toBe(true);
+    expect(values()).toEqual([
+      expect.objectContaining({ unclaimed_share: null }),
+    ]);
+  });
   it('does not treat a sibling path that merely shares the worktree prefix as inside it', () => {
     // "/repo/tree-2" is a literal string prefix of "/repo/tree" plus a
     // trailing character, not a true subdirectory: it must stay excluded,
@@ -325,6 +374,28 @@ describe('transactional PR backfill', () => {
     expect(
       db.prepare('SELECT pr_key FROM lane_outcome_records WHERE run_id=?').get('f'),
     ).toEqual({ pr_key: null });
+  });
+  it('treats an unresolved ".." segment in a stored root as unknown, not inside', () => {
+    // "/repo/tree/../escaped" lexically starts with "/repo/tree/" but
+    // resolves to "/repo/escaped", outside the worktree. normalized() never
+    // resolves ".."; the whole backfill must stay unknown rather than trust it.
+    db.exec(
+      "INSERT INTO lane_outcome_records(run_id,task_id,workspace_root,phase_kind,started_at,ended_at) VALUES ('g','task','/repo/tree/../escaped','implement',1,2)",
+    );
+    expect(writePrFacts(db, scope, facts, jest.fn(() => ['a.ts']))).toBe(false);
+    expect(values()).toEqual([]);
+  });
+  it('does not reject a dotted directory name that is not a "." or ".." segment', () => {
+    // ".claude-worktrees" is the normal location of task worktrees: the
+    // check must compare whole path segments, never a substring, or every
+    // task worktree would wrongly become unknown.
+    db.exec(
+      "INSERT INTO lane_outcome_records(run_id,task_id,workspace_root,phase_kind,started_at,ended_at) VALUES ('h','task','/repo/tree/.claude-worktrees/wt','implement',1,2)",
+    );
+    expect(writePrFacts(db, scope, facts, jest.fn(() => ['a.ts']))).toBe(true);
+    expect(
+      db.prepare('SELECT pr_key FROM lane_outcome_records WHERE run_id=?').get('h'),
+    ).toEqual({ pr_key: scope.prKey });
   });
   it('refuses an unlinked run anywhere in the worktree', () => {
     db.exec(
@@ -361,6 +432,38 @@ describe('transactional PR backfill', () => {
           rework: null,
         },
       ]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+  it('logs instead of silently dropping enrichment when the run set changes during the drain', async () => {
+    const request = { ...scope, repo: 'org/repo', prNumber: 5, branch: 'feat' };
+    const api = jest
+      .fn()
+      .mockResolvedValueOnce({ ...metadata, changed_files: 1 })
+      .mockResolvedValueOnce([file('a.ts')])
+      .mockResolvedValueOnce([{ sha: first.head_sha }])
+      .mockResolvedValueOnce(listing(first))
+      .mockResolvedValueOnce(first);
+    let calls = 0;
+    const drain = jest.fn().mockImplementation(async () => {
+      calls++;
+      // A late lane completion lands after the run set was already
+      // captured for the final write: that write must not silently finish
+      // as if nothing changed.
+      if (calls === 3) {
+        db.exec(
+          "INSERT INTO lane_outcome_records(run_id,task_id,workspace_root,phase_kind,started_at,ended_at,overlapped) VALUES ('late','task','/repo/tree','implement',10,11,0)",
+        );
+      }
+      return true;
+    });
+    const log = jest.fn();
+    const dir = await mkdtemp(join(tmpdir(), 'pr-outcomes-late-'));
+    try {
+      await backfillPrFacts(db, dir, request, drain, api, log);
+      expect(log).toHaveBeenCalledWith('the run set changed while evidence was being read');
+      expect(values()).toEqual([]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

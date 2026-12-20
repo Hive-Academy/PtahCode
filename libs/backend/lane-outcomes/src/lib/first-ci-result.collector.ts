@@ -120,7 +120,6 @@ export async function collectFirstCiResult(
   api: GithubApi,
   pr: number,
   branch: string,
-  heads: ReadonlySet<string>,
 ) {
   const candidates: Run[] = [];
   const seen = new Set<number>();
@@ -135,13 +134,13 @@ export async function collectFirstCiResult(
     for (const run of data.workflow_runs) {
       seen.add(run.id);
       if (run.name !== 'CI' || run.event !== 'pull_request') continue;
-      // Explicit linkage also finds superseded heads after a force push.
-      if (
-        run.pull_requests.length
-          ? run.pull_requests.some((p) => p.number === pr)
-          : heads.has(run.head_sha)
-      )
-        candidates.push(run);
+      // Accept a run only on GitHub's own explicit PR linkage. A branch name
+      // can be reused across PRs (delete and recreate, or a new PR off the
+      // same commits), so a run with no linkage that merely shares a head SHA
+      // with one of this PR's own commits is not surely this PR's own run:
+      // matching it that way risks attributing a different PR's CI result.
+      // Unknown is acceptable here; a wrong attribution is not.
+      if (run.pull_requests.some((p) => p.number === pr)) candidates.push(run);
     }
     if (seen.size === data.total_count) break;
     if (page >= 10 || data.workflow_runs.length < 100)
@@ -235,9 +234,9 @@ export async function collectPrFacts(
   const ci = await (async () => {
     // GitHub's "list commits on a pull request" endpoint returns at most 250 commits no
     // matter how it is paged, so a merged PR past that can never pass the exact-count check
-    // below. Skip the pager for it: collectFirstCiResult's primary match (the run's own
-    // `pull_requests` linkage) needs no commit history, only its force-push fallback does.
-    if (metadata.commits > 250) return collectFirstCiResult(api, pr, branch, new Set());
+    // below. Skip the pager for it: collectFirstCiResult matches only on GitHub's own
+    // explicit `pull_requests` linkage, which needs no commit history.
+    if (metadata.commits > 250) return collectFirstCiResult(api, pr, branch);
     const commits = await listPages(
       api,
       `${path}/commits`,
@@ -247,7 +246,7 @@ export async function collectPrFacts(
     const heads = new Set(commits.map((c) => c.sha));
     if (heads.size !== metadata.commits || !heads.has(metadata.head.sha))
       return emptyCi;
-    return collectFirstCiResult(api, pr, branch, heads);
+    return collectFirstCiResult(api, pr, branch);
   })().catch(() => emptyCi);
   return { files, ci };
 }
@@ -261,10 +260,16 @@ type RunFiles = {
   started: number | null;
   ended: number;
   paths: readonly string[] | null;
+  overlapped: boolean | null;
 };
 export function changeFacts(files: FileChange[] | null, runs: RunFiles[]) {
   const touched = new Map<string, RunFiles[]>();
-  let uncertain = !runs.length || runs.some((r) => r.paths === null);
+  // A run whose own worktree overlapped another lane's (or might have,
+  // overlapped unknown) can report paths touched by that other run. Any
+  // conclusion drawn by comparing paths across runs, including rework, is
+  // then unreliable too.
+  let uncertain =
+    !runs.length || runs.some((r) => r.paths === null || r.overlapped !== false);
   let repeated = false;
   for (const run of runs) {
     for (const path of new Set(run.paths)) {
@@ -289,7 +294,9 @@ export function changeFacts(files: FileChange[] | null, runs: RunFiles[]) {
     linesChanged:
       files?.reduce((sum, f) => sum + f.additions + f.deletions, 0) ?? null,
     unclaimedShare:
-      code?.length && runs.length && runs.every((r) => r.paths !== null)
+      code?.length &&
+      runs.length &&
+      runs.every((r) => r.paths !== null && r.overlapped === false)
         ? code.filter((f) => !touched.has(f.filename)).length / code.length
         : null,
     // Analysis only. Even an entirely normal sequential batch can trigger
@@ -321,6 +328,7 @@ type Outcome = {
   first_ci_started_at: number | null;
   first_ci_completed_at: number | null;
   first_ci_contradicted_at: number | null;
+  overlapped: number | null;
 };
 
 function normalized(path: string) {
@@ -337,7 +345,8 @@ function scopedRuns(db: SqliteDatabase, scope: PrScope) {
     .prepare(
       `SELECT run_id, task_id, workspace_root, parent_session_id,
     subagent_session_id, phase_kind, pr_key, started_at, ended_at, first_ci_result,
-    first_ci_commit, first_ci_started_at, first_ci_completed_at, first_ci_contradicted_at
+    first_ci_commit, first_ci_started_at, first_ci_completed_at, first_ci_contradicted_at,
+    overlapped
     FROM lane_outcome_records
     WHERE pr_key = ? OR task_id = ?
       OR parent_session_id IN (SELECT value FROM json_each(?))
@@ -359,6 +368,12 @@ function scopedRuns(db: SqliteDatabase, scope: PrScope) {
   for (const row of rows) {
     const path = normalized(row.workspace_root ?? '');
     const inside = path === root || path.startsWith(root + '/');
+    // normalized() never resolves `.`/`..`: a stored root like `${root}/../x`
+    // would lexically pass as inside while actually escaping it. Treat the
+    // whole scope as unknown rather than trust an unresolved path.
+    if (inside && path.split('/').some((segment) => segment === '.' || segment === '..')) {
+      return [];
+    }
     const session =
       sessions.has(row.parent_session_id ?? '') ||
       sessions.has(row.subagent_session_id ?? '');
@@ -445,6 +460,7 @@ export function writePrFacts(
         started: row.started_at,
         ended: row.ended_at,
         paths: readPaths(row.run_id),
+        overlapped: row.overlapped === 1 ? true : row.overlapped === 0 ? false : null,
       })),
     );
     // Preserve a previously frozen observation on retries, including an
@@ -529,5 +545,6 @@ export async function backfillPrFacts(
     ),
   );
   if (!(await drain())) return log('lane writes did not drain after reading changed-file paths');
-  writePrFacts(db, scope, facts, (id) => paths.get(id) ?? null, new Set(ids));
+  if (!writePrFacts(db, scope, facts, (id) => paths.get(id) ?? null, new Set(ids)))
+    return log('the run set changed while evidence was being read');
 }

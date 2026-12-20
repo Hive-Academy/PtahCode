@@ -107,7 +107,11 @@ describe('enqueueLaneCompletionOutcome', () => {
     });
   });
 
-  it('retains the original decision even when a different lane executed', async () => {
+  it('retains the original decision but takes capabilities from the lane that actually executed', async () => {
+    // `chosenIndex` points at "codex", the candidate ranking originally
+    // favored. An authorized pin override can still run a different lane
+    // (laneId "claude" below) while keeping this same snapshot: capabilities
+    // must come from "claude"'s own candidate, never "codex"'s.
     const decisionSnapshot = {
       decidedAt: 123, chosenIndex: 1,
       candidates: ['claude', 'codex'].map(lane => ({
@@ -120,13 +124,34 @@ describe('enqueueLaneCompletionOutcome', () => {
       const facts = { ...routeFacts, source, decisionSnapshot, ...(source === 'pin' ? { pinOverride: true as const } : {}) };
       expect(await writeOutcome({ routeFacts: facts, taskKind: 'implement' }, { plannedTokens: 123 })).toMatchObject({
         routeId: 'route-1', phaseId: 'phase-1', laneId: 'claude', decisionSnapshot, routingSource: source,
-        phaseKindOrigin: 'host', machineCapabilities: ['browser'], machineCapabilitiesOrigin: 'host',
+        phaseKindOrigin: 'host', machineCapabilities: null, machineCapabilitiesOrigin: null,
         // plannedTokens never comes from the chosen candidate's contextTokens (that is context-window
         // capacity, not a plan): only a value the agent itself reported counts.
         plannedTokens: 123, plannedTokensOrigin: 'agent', userVerifiedPin: source === 'pin' ? null : false,
       });
     }
     expect(await writeOutcome({})).toMatchObject({ decisionSnapshot: null, routeId: null, phaseId: null });
+  });
+
+  it('falls back to reported evidence when the executed lane has no matching candidate', async () => {
+    const decisionSnapshot = {
+      decidedAt: 123, chosenIndex: 0,
+      candidates: [{
+        lane: 'codex', model: 'm', effort: null, contextTokens: 8192,
+        machineCapabilities: ['browser'],
+        limitState: null, usedPct: null, hoursToReset: null, billing: null,
+      }],
+    };
+    const facts = { ...routeFacts, laneId: 'claude', decisionSnapshot };
+    expect(
+      await writeOutcome(
+        { routeFacts: facts },
+        { machineCapabilities: ['browser'] },
+      ),
+    ).toMatchObject({
+      laneId: 'claude', decisionSnapshot,
+      machineCapabilities: ['browser'], machineCapabilitiesOrigin: 'agent',
+    });
   });
 
   it('attributes only reported facts to the agent and leaves missing facts unknown', async () => {
@@ -168,6 +193,11 @@ describe('enqueueLaneCompletionOutcome', () => {
       host.resolve(TOKENS.AGENT_PROCESS_MANAGER);
       host.resolve(TOKENS.AGENT_PROCESS_MANAGER);
       expect(events.listenerCount('agent:lane-run-started')).toBe(1);
+      // Written, and its mtime fixed, well before the run starts below: a
+      // real delay clears the baseline race window's own tolerance for
+      // filesystem clock skew.
+      writeFileSync(join(root, 'package.json'), JSON.stringify({ version: '1.2.3' }));
+      await new Promise((resolve) => setTimeout(resolve, 300));
       execFileSync('git', ['init', '-q'], { cwd: root });
       execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.org',
         '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'start'], { cwd: root });
@@ -177,7 +207,6 @@ describe('enqueueLaneCompletionOutcome', () => {
       execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.org',
         '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'task'], { cwd: root });
       const headSha = head();
-      writeFileSync(join(root, 'package.json'), JSON.stringify({ version: '1.2.3' }));
       const agents = [info, { ...info, agentId: AgentId.create() }].map(agent => ({ ...agent, workingDirectory: root }));
       events.emit('agent:lane-run-started', {
         agentId: agents[0].agentId, turnSeq: 1, workingDirectory: root,

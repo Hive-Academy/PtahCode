@@ -40,6 +40,16 @@ describe('outcome schemas', () => {
     expect(OutcomeDecisionSnapshotSchema.safeParse({ ...trace, explanation: 'why' }).success).toBe(false);
   });
 
+  it('accepts a supported bracketed model id', () => {
+    const candidate = {
+      lane: 'lane', model: 'claude-opus-5[1m]', effort: null, contextTokens: null,
+      machineCapabilities: null, limitState: null,
+      usedPct: null, hoursToReset: null, billing: null,
+    };
+    const trace = { decidedAt: 100, chosenIndex: 0, candidates: [candidate] };
+    expect(OutcomeDecisionSnapshotSchema.safeParse(trace).success).toBe(true);
+  });
+
   it('accepts only exact report targets and bounded paths', () => {
     expect(
       OutcomeReportArgsSchema.safeParse({

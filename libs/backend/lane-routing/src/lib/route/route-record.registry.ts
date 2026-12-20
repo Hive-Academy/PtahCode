@@ -172,7 +172,10 @@ function decisionSnapshot(
     const item = rank?.candidate ?? inventory.get(lane);
     const facts = item?.kind === 'lane' ? item.facts : undefined;
     const reset = facts?.window?.resetsAt;
-    const capabilities = capabilitiesFromTools(tools?.get(lane) ?? []);
+    // A lane this phase never enumerated tools for has unknown capabilities,
+    // not zero: `?? []` would turn "never looked" into "found none".
+    const toolNames = tools?.get(lane);
+    const capabilities = toolNames ? capabilitiesFromTools(toolNames) : null;
     const model = index === chosenIndex ? entry.model
       : rank?.scored.model ?? gathered?.models.get(lane)?.configuredModel?.id ?? LANE_DEFAULT_MODEL;
     const provider = gathered?.providersByLane?.get(lane);
@@ -181,7 +184,9 @@ function decisionSnapshot(
       lane, model,
       effort: index === chosenIndex ? entry.effort : rank?.scored.effort ?? null,
       contextTokens: capacity || null,
-      machineCapabilities: MACHINE_CAPABILITIES.filter(value => capabilities.has(value)).sort(),
+      machineCapabilities: capabilities
+        ? MACHINE_CAPABILITIES.filter(value => capabilities.has(value)).sort()
+        : null,
       limitState: item?.kind === 'lane' ? item.limitState : null,
       usedPct: facts?.window?.usedPct ?? null,
       hoursToReset: reset == null ? null : Math.max(0, reset - decidedAt) / 3_600_000,
@@ -189,8 +194,11 @@ function decisionSnapshot(
       ...(total === null ? {} : { score: total }),
     };
   });
-  // Match the shared record's identifier contract before any facts leave routing.
-  const identifier = /^[\w.:@+/~-]{1,200}$/;
+  // Match the shared record's identifier contract before any facts leave
+  // routing, including the `[1m]` suffix a supported model id can carry
+  // (child-model-tier.ts): rejecting it here would lose the whole snapshot,
+  // not just that one field.
+  const identifier = /^[\w.:@+/~[\]-]{1,200}$/;
   if (candidates.some(row => !identifier.test(row.lane) || !identifier.test(row.model) ||
     (row.effort !== null && !identifier.test(row.effort)))) return null;
   return { decidedAt, chosenIndex, candidates };

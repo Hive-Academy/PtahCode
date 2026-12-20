@@ -4,15 +4,30 @@ import { lstat, readFile, readlink, realpath } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 
-const execute = promisify(execFile);
 const sha = /^[0-9a-f]{40}$/;
 const maxBytes = 32 * 1024 * 1024;
+// Headroom for a filesystem mtime clock lagging the process clock by a few
+// milliseconds, not for a file genuinely written moments before the run.
+// Must only ever widen the window (more unknown, never more known).
+const fineToleranceMs = 20;
+// A filesystem that stores only whole seconds can report an mtime up to a
+// second earlier than the true write time; 20 ms would miss that entirely.
+const coarseToleranceMs = 1000;
+
+function toleranceFor(mtimeMs: number): number {
+  return mtimeMs % 1000 === 0 ? coarseToleranceMs : fineToleranceMs;
+}
 
 // execFile already rejects on a non-zero exit code. A warning on stderr
 // (e.g. a rename-detection limit) is not a failed capture: judge success by
 // exit code alone, never by whether stderr is non-empty.
+//
+// promisify(execFile) is built here, at the call site, not at module load: a
+// caller that mocks node:child_process without exporting execFile (e.g. a
+// spec exercising an unrelated module that merely imports this file
+// transitively) must not crash on require() before any test even runs.
 async function git(cwd: string, args: string[]): Promise<string> {
-  const { stdout } = await execute('git', ['--no-optional-locks', ...args], {
+  const { stdout } = await promisify(execFile)('git', ['--no-optional-locks', ...args], {
     cwd, windowsHide: true, timeout: 10000, maxBuffer: maxBytes, encoding: 'buffer',
   });
   return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(stdout);
@@ -37,6 +52,10 @@ interface FileState {
   readonly hash: string | null;
   readonly lines: number | null;
   readonly lineHashes?: readonly string[];
+  // Last-modified time of the entry: the file's own mtime, or for a
+  // deletion, its containing directory's. Null only when neither stat
+  // could be read.
+  readonly mtimeMs: number | null;
 }
 
 // Keep only digests, never the contents of dirty files. Bound both memory
@@ -107,12 +126,23 @@ async function fileState(root: string, path: string, lines?: number | null): Pro
   }
   const bytes = stat.isSymbolicLink() ? await readlink(file, { encoding: 'buffer' }) : await readFile(file);
   const hash = createHash('sha256').update(String(stat.mode & 0o170100)).update(bytes).digest('hex');
-  if (lines !== undefined) return { hash, lines, lineHashes: lineHashes(bytes) };
-  if (bytes.includes(0)) return { hash, lines: null };
+  if (lines !== undefined) return { hash, lines, lineHashes: lineHashes(bytes), mtimeMs: stat.mtimeMs };
+  if (bytes.includes(0)) return { hash, lines: null, mtimeMs: stat.mtimeMs };
   let count = 0;
   for (const byte of bytes) if (byte === 10) count++;
   if (bytes.length && bytes[bytes.length - 1] !== 10) count++;
-  return { hash, lines: count, lineHashes: lineHashes(bytes) };
+  return { hash, lines: count, lineHashes: lineHashes(bytes), mtimeMs: stat.mtimeMs };
+}
+
+// A deleted path has no mtime of its own: its containing directory's mtime
+// is the closest available signal for when the deletion happened.
+async function deletionMtime(root: string, path: string): Promise<number | null> {
+  try {
+    return (await lstat(join(root, dirname(path)))).mtimeMs;
+  } catch {
+    // degradation-audit: optional-capability — an unreadable directory makes the deletion's timing unknown, never safe to assume as settled.
+    return null;
+  }
 }
 
 /**
@@ -178,11 +208,17 @@ export class WorktreeChangeTracker {
         let path = match[3];
         if (!path) {
           // Rename numstat carries old and new names separately. Count the edit once.
-          files.set(safePath(raw[cursor++]), { hash: null, lines: 0 });
+          const oldPath = safePath(raw[cursor++]);
+          files.set(oldPath, { hash: null, lines: 0, mtimeMs: await deletionMtime(root, oldPath) });
           path = raw[cursor++];
         }
         safePath(path);
-        files.set(path, deleted.has(path) ? { hash: null, lines } : await fileState(root, path, lines));
+        files.set(
+          path,
+          deleted.has(path)
+            ? { hash: null, lines, mtimeMs: await deletionMtime(root, path) }
+            : await fileState(root, path, lines),
+        );
         expected--;
       }
       if (expected !== 0) return null;
@@ -196,8 +232,28 @@ export class WorktreeChangeTracker {
     }
   }
 
-  diff(start: Snapshot | null, end: Snapshot | null): WorktreeChanges {
+  diff(
+    start: Snapshot | null,
+    end: Snapshot | null,
+    baseline: { readonly startedAtMs: number },
+  ): WorktreeChanges {
     if (!start || !end || start.baseSha !== end.baseSha || start.root !== end.root) return unknown;
+    // Admission can start writing before this run's own baseline finishes
+    // reading the worktree, so a race-window edit already looks like
+    // pre-run state there. Read from the baseline's own files, never from
+    // the end snapshot: an end-of-run mtime shows only the last write and
+    // would hide an earlier edit that landed inside the race window and
+    // was then edited again, or reverted, later (both stay fully observed
+    // and known once the baseline has actually been read). A path the
+    // baseline never recorded cannot have raced it. A missing mtime (a
+    // path the run deleted before the baseline could read it, whose
+    // directory stat also failed) cannot be cleared either way.
+    for (const state of start.files.values()) {
+      const mtime = state.mtimeMs;
+      if (mtime === null || mtime >= baseline.startedAtMs - toleranceFor(mtime)) {
+        return unknown;
+      }
+    }
     const paths: string[] = [];
     let linesChanged: number | null = 0;
     for (const path of new Set([...start.files.keys(), ...end.files.keys()])) {

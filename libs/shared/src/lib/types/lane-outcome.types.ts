@@ -113,7 +113,7 @@ export interface OutcomeDecisionCandidate {
   readonly model: string;
   readonly effort: string | null;
   readonly contextTokens: number | null;
-  readonly machineCapabilities: readonly string[];
+  readonly machineCapabilities: readonly string[] | null;
   readonly limitState: string | null;
   readonly usedPct: number | null;
   readonly hoursToReset: number | null;

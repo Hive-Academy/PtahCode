@@ -57,7 +57,8 @@ const outcomeEffort = z
   .max(MAX_OUTCOME_EFFORT_LENGTH)
   .nullable()
   .default(null);
-const identifier = z.string().min(1).max(200).regex(/^[\w.:@+/~-]+$/);
+// Allows the `[1m]` suffix a supported model id can carry (child-model-tier.ts).
+const identifier = z.string().min(1).max(200).regex(/^[\w.:@+/~[\]-]+$/);
 const capabilities = z.array(z.enum(MACHINE_CAPABILITIES));
 const epochMs = z.number().int().finite().positive();
 const candidate = z.object({
@@ -65,7 +66,7 @@ const candidate = z.object({
   model: identifier,
   effort: identifier.nullable(),
   contextTokens: nonnegative.int().nullable(),
-  machineCapabilities: capabilities,
+  machineCapabilities: capabilities.nullable(),
   limitState: identifier.nullable(),
   usedPct: nonnegative.nullable(),
   hoursToReset: nonnegative.nullable(),
