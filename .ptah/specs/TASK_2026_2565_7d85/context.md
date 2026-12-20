@@ -11,17 +11,20 @@ after the 2026-12-21 release.
 
 | File | Contents |
 |---|---|
-| [task-description.md](./task-description.md) | Scope, the 8 approved behaviours, 27 acceptance criteria + 3 regression criteria, constraints, dependencies, open questions |
+| [task-description.md](./task-description.md) | Scope, the 8 approved behaviours, 34 acceptance criteria + 3 regression criteria, constraints, the settled product decisions, dependencies |
+| [mockups/voice-input.html](./mockups/voice-input.html) | Self-contained, offline mockup page the product owner decides the look from: the Command Center dock as reference, then off, listening, transcribing, speaking, muted, error and "second session takes over", each in both themes, with invented sample text |
 | [design-spec.md](./design-spec.md) | The design: shared library and Nx boundaries, the voice owner and handover, the voice-first stage beside the Command Center dock, every state mocked in both themes, the narration channel and its hiding, dictation paths, failure/a11y/layout, privacy, the coalescing dependency, the test surface |
 | [implementation-plan.md](./implementation-plan.md) | Seven PR-sized batches with tests, sequencing, risks, rollback |
 
 ## The four findings that shaped the design
 
-1. **Nx boundaries force one library, not two.** `eslint.config.mjs:394-397` limits `type:ui` to
-   `type:ui` + `type:util`, and `type:core` cannot be reached from `type:ui`. Since the voice UI
-   components consume the engine's state types and the engine needs `@ptah-extension/core`, only
-   a single `type:feature` library satisfies every edge. Hence `libs/frontend/voice`
-   (`@ptah-extension/voice`), tagged `["scope:webview","type:feature","platform:angular"]`.
+1. **One shared library, chosen as a coupling trade-off.** `eslint.config.mjs:394-397` limits
+   `type:ui` to `type:ui` + `type:util`. A finer three-library split (ui / data-access / feature)
+   would still be legal; the review was right that boundaries do not *force* a single library.
+   It is chosen anyway: the voice UI components and the engine share state types closely enough
+   that splitting them would mean a util-only type library plus two extra build targets for no
+   gain. Hence `libs/frontend/live-voice` (`@ptah-extension/live-voice`), tagged
+   `["scope:webview","type:feature","platform:angular"]`. design-spec §1.1 records the trade.
 
 2. **No runtime chat supports accepts a mid-session system prompt.** Verified for `claude-sdk`,
    `codex-app-server`, ACP `provider-session` and Ptah CLI (only `pi` can, per turn). Since the
@@ -61,6 +64,24 @@ after the 2026-12-21 release.
    `<system-reminder>` block with literal tags defused (`:1137-1168`) — covering the bubble,
    reload, titles, previews and queued messages. Narration stops with one explicit `stop` turn,
    because not-appending alone leaves the instruction in the model's earlier context.
+
+## Revision 4 — the product owner's confirmations
+
+All three were confirmed under the user's delegation on 2026-12-20, and are recorded in
+`task-description.md` §7:
+
+1. **Remove the dictate button and ship Mute.** With Mute on, the voice input does dictation only
+   and sends no narration instruction; Mute is remembered for the app run. **Every help text or
+   shortcut that named the old button is updated** — the sweep is closed and listed in design-spec
+   §6.3 (one docs sentence and one test; the lane composers keep the component and its labels; no
+   shortcut ever named it). AC-29 and batch B3 carry it.
+2. **The token cost is acceptable** as stated in design-spec §5.3.
+3. **Fall back to the written reply**, and show a one-line notice after three consecutive replies
+   with no spoken block. **Voice is never disabled for a provider** (AC-13, design-spec §5.5).
+
+The mockup page was built and published for the look decision. It is offline and self-contained,
+renders both themes from the real `tailwind.config.js` tokens, and uses invented sample text only
+(workspace `aurora-notes`, branch `feat/reminders`).
 
 ## Process notes
 

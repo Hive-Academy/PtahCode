@@ -122,7 +122,9 @@ Out of scope (stated, not deferred by accident):
   announced to the user if a provider cannot apply it, and never rewrites turns already sent.
 - **AC-13** For every provider type a chat session supports, the design states how the
   instruction is delivered or that it is not supported; an unsupported provider falls back to
-  spoken-text conversion and says so in the UI rather than failing silently.
+  spoken-text conversion and says so in the UI rather than failing silently. After **three
+  consecutive** voice replies with no spoken block, the stage detail shows a one-line notice
+  explaining that the reply itself is being read. Voice is never disabled for a provider.
 
 ### Voice composer — no lost chat function
 
@@ -137,6 +139,17 @@ Out of scope (stated, not deferred by accident):
   reports its state with `aria-pressed`, mutes replies without closing the microphone, is
   remembered for the app run, and suppresses the narration instruction while on. This is the
   supported way to dictate without spoken replies.
+- **AC-29** No user-facing text or shortcut still points at the removed main-composer dictate
+  button. The sweep set is closed and listed in design-spec §6.3: the docs sentence in
+  `apps/ptah-docs/src/content/docs/settings/search-and-voice.md:19` ("The chat microphone ...")
+  names the voice stage instead; the main-composer test
+  `chat-input.streaming-fold.spec.ts:573` ("puts the Dictate transcript into the draft") is
+  retargeted at the stage; the `Dictate` / `Stop recording` / `Transcribing...` labels and
+  `composer-voice-button.component.spec.ts` **stay as they are**, because the component still
+  serves the lane and sub-agent-lane composers. No keyboard shortcut, menu accelerator or
+  command-palette entry named the button, so nothing there changes; the only new binding is
+  `Ctrl/Cmd+Shift+Space` for the stage. A repeat of the sweep greps at the end of B3 must return
+  the same closed set.
 - **AC-15** With live voice on, the composer keeps **every** existing function, each verified by
   its own test: queued sends while streaming, attachments (pick, drag, paste), the attachment
   tray, `/` slash commands, `@` file suggestions, model selection, effort selection, the
@@ -221,7 +234,8 @@ Out of scope (stated, not deferred by accident):
 
 ## 7. Product decisions (2026-12-20)
 
-These were open questions in revision 1. They are now answered and are **not to be reopened**.
+These were open questions in revision 1. They are **confirmed by the product owner under the
+user's delegation (2026-12-20)** and are **not to be reopened**.
 
 1. **Narration without a spoken block** falls back to the spoken-text conversion of the written
    reply. This is the normal supported path, not a degradation; `toSpokenText(text, 'reply')`
@@ -234,7 +248,13 @@ These were open questions in revision 1. They are now answered and are **not to 
    on a `full` turn, **33** on every other turn, **22** once for the `stop` turn, plus **40–80
    output tokens** per reply for the block itself. A typical 20-turn voice session is ~854 input
    and ~1,200 output tokens, about 100 tokens per turn. Muted turns cost nothing
-   (design-spec §5.3).
+   (design-spec §5.3). Confirmed: the cost is acceptable.
+4. **A notice after three replies without a spoken block.** The fallback stays silent for the
+   first two; after three consecutive block-less voice replies the stage detail shows the
+   one-line notice of design-spec §5.5. Voice is **never** disabled for a provider (AC-13).
+5. **The dictate button is removed and Mute ships.** With Mute on the voice input does dictation
+   only and **no narration instruction is sent**. Mute is remembered for the app run. Every help
+   text or shortcut that named the old button is updated (AC-29, design-spec §6.3).
 
 ## 8. Dependencies on other in-flight work
 

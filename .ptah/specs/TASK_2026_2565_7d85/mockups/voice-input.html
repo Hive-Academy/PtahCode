@@ -1,0 +1,566 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Live voice in chat — input states (TASK_2026_2565_7d85)</title>
+<style>
+/* ──────────────────────────────────────────────────────────────────────────
+   Tokens copied from the real renderer, not invented:
+     apps/ptah-extension-webview/tailwind.config.js  (ptah-glass, anubis-light)
+     apps/ptah-extension-webview/src/styles.css:157-173 (--ptah-state-you/-tint)
+   Sample CONTENT (workspace, branch, dictated words, spoken line) is invented.
+   ────────────────────────────────────────────────────────────────────────── */
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:#0e0f12;color:#e8e8ea;
+  font:14px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+h1{font-size:22px;margin:0 0 6px;letter-spacing:-.01em}
+h2{font-size:16px;margin:0;letter-spacing:-.005em}
+h3{font-size:12.5px;margin:0;font-weight:600;letter-spacing:.04em;text-transform:uppercase;opacity:.62}
+p{margin:0 0 10px}
+code{font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;
+  background:#1c1e23;padding:1px 5px;border-radius:4px}
+a{color:#efd48c}
+.page{max-width:1500px;margin:0 auto;padding:28px 22px 80px}
+.lede{max-width:880px;color:#b9bbc2;margin-bottom:22px}
+.lede strong{color:#e8e8ea}
+
+.bar{position:sticky;top:0;z-index:20;background:rgba(14,15,18,.93);
+  backdrop-filter:blur(8px);border-bottom:1px solid #26282e;margin-bottom:22px}
+.bar-in{max-width:1500px;margin:0 auto;padding:9px 22px;display:flex;gap:7px;
+  flex-wrap:wrap;align-items:center}
+.bar a{color:#b9bbc2;text-decoration:none;font-size:12.5px;padding:4px 9px;
+  border:1px solid #2c2f36;border-radius:999px;white-space:nowrap}
+.bar a:hover{color:#efd48c;border-color:#5a4a1e;background:#1a1812}
+
+section{margin:0 0 34px;scroll-margin-top:60px}
+.sec-head{display:flex;align-items:baseline;gap:11px;flex-wrap:wrap;margin-bottom:5px}
+.pill{font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid #2f323a;
+  color:#9a9ca4;white-space:nowrap}
+.note{color:#9a9ca4;font-size:12.5px;max-width:980px;margin:4px 0 14px}
+
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+@media (max-width:1000px){.pair{grid-template-columns:1fr}}
+.frame{border:1px solid #26282e;border-radius:12px;overflow:hidden;background:#141519}
+.frame-top{display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:6px 11px;border-bottom:1px solid #26282e;background:#17181c}
+.frame-name{font-size:11.5px;color:#9a9ca4;letter-spacing:.03em}
+.frame-body{padding:17px}
+
+/* ── theme scopes ───────────────────────────────────────────────────────── */
+.t{--radius-box:1.5rem;--radius-btn:9999px}
+.t.dark{
+  --b1:#17191d; --b2:#202329; --b3:#2a2e35; --bc:#f2f2f1;
+  --bc-muted:#9ea1a9;
+  --ink-run:#93bdff; --ink-need:#ffb066; --ink-err:#ff9696; --ink-idle:#dcdee3;
+  --you:#efd48c; --tint:16%;
+  --info:#6aa6ff; --warning:#ff9f45; --error:#ff6b6b;
+  --radius-box:1.5rem; --radius-btn:9999px;
+}
+.t.light{
+  --b1:oklch(97.788% 0.004 56.375);
+  --b2:oklch(93.982% 0.007 61.449);
+  --b3:oklch(91.586% 0.006 53.44);
+  --bc:oklch(23.574% 0.066 313.189);
+  --bc-muted:#6b6570;
+  --ink-run:#2a56c6; --ink-need:#8f5200; --ink-err:#b4232a; --ink-idle:#6b6570;
+  --you:#75570a; --tint:8%;
+  --info:oklch(68% 0.169 237.323); --warning:oklch(72% 0.18 55); --error:oklch(64% 0.246 16.439);
+  --radius-box:0.75rem; --radius-btn:0.375rem;
+}
+.t{background:var(--b1);color:var(--bc);padding:15px;border-radius:9px}
+.t svg{width:14px;height:14px;flex:none}
+
+/* ── session header (hosts the live-voice toggle) ───────────────────────── */
+.sess{display:flex;align-items:center;gap:8px;padding:0 3px 11px;
+  border-bottom:1px solid var(--b3);margin-bottom:13px}
+.sess-name{font-size:13px;font-weight:600;flex:1;min-width:0;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.sess-sub{font-size:11.5px;color:var(--bc-muted);flex-shrink:0}
+
+/* ── composer card ──────────────────────────────────────────────────────── */
+.card{border:1px solid var(--b3);background:var(--b2);border-radius:14px;overflow:hidden}
+.card[data-composer-layout="voice-first"]{border-color:color-mix(in srgb,var(--you) 42%,var(--b3))}
+.strip{display:flex;align-items:center;gap:14px;height:38px;padding:0 12px;
+  border-bottom:1px solid var(--b3);font-size:11.5px;color:var(--bc-muted)}
+.strip span{display:inline-flex;align-items:center;gap:5px;min-width:0}
+.strip .mono{font:11.5px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace}
+
+/* voice stage */
+.stage{display:flex;flex-direction:column;align-items:center;gap:9px;
+  padding:15px 12px 12px}
+.caption{display:flex;align-items:center;gap:7px;max-width:100%;
+  font-size:12.5px;color:var(--bc-muted);font-style:italic}
+.caption b{font-style:normal;color:var(--ink-run);flex-shrink:0}
+.statusline{text-align:center;font-size:12.5px;line-height:1.45;max-width:330px}
+.statusline .word{font-weight:650}
+.statusline .detail{color:var(--bc-muted)}
+.stage-controls{display:flex;align-items:center;justify-content:space-between;
+  width:100%;max-width:330px;gap:8px;margin-top:1px}
+.grp{display:flex;align-items:center;gap:4px}
+
+/* orb */
+.orb{position:relative;width:var(--orb,72px);height:var(--orb,72px);flex:none;
+  display:grid;place-items:center}
+.orb .core{position:absolute;inset:0;border-radius:999px;display:grid;place-items:center;
+  border:1.5px solid color-mix(in srgb,var(--ink) 55%,transparent);
+  background:color-mix(in srgb,var(--ink) var(--tint),var(--b2));color:var(--ink)}
+.orb .ring{position:absolute;inset:0;border-radius:999px;
+  border:1.5px solid color-mix(in srgb,var(--ink) 40%,transparent)}
+.t .orb svg{width:38%;height:38%}
+.orb[data-state="idle"] .core{animation:breathe 4.2s ease-in-out infinite}
+.orb[data-state="listening"] .ring{animation:ripple 1.9s ease-out infinite}
+.orb[data-state="listening"] .ring.r2{animation-delay:.65s}
+.orb[data-state="listening"] .core{box-shadow:0 0 0 4px color-mix(in srgb,var(--ink) 16%,transparent)}
+.orb[data-state="transcribing"] .ring{border-style:solid;
+  border-color:color-mix(in srgb,var(--ink) 65%,transparent) transparent transparent transparent;
+  animation:spin 1.05s linear infinite}
+.orb[data-state="error"] .ring,.orb[data-state="setup"] .ring{border-style:dashed}
+.orb[data-state="needs"] .core{animation:nudge 1.6s ease-in-out infinite}
+.orb[data-state="working"] .ring{border-style:dashed;animation:spin 7s linear infinite}
+@keyframes breathe{0%,100%{transform:scale(1);opacity:.92}50%{transform:scale(1.035);opacity:1}}
+@keyframes ripple{0%{transform:scale(1);opacity:.75}100%{transform:scale(1.55);opacity:0}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes nudge{0%,100%{transform:translateX(0)}25%{transform:translateX(-2px)}75%{transform:translateX(2px)}}
+.eq{display:flex;align-items:flex-end;gap:3px;height:38%}
+.eq i{display:block;width:3.5px;border-radius:2px;background:var(--ink);
+  animation:eqb .9s ease-in-out infinite}
+.eq i:nth-child(1){height:40%;animation-delay:0s}
+.eq i:nth-child(2){height:78%;animation-delay:.12s}
+.eq i:nth-child(3){height:55%;animation-delay:.24s}
+.eq i:nth-child(4){height:92%;animation-delay:.36s}
+.eq i:nth-child(5){height:48%;animation-delay:.48s}
+@keyframes eqb{0%,100%{transform:scaleY(.55)}50%{transform:scaleY(1)}}
+.orb[data-held] .eq i,.orb[data-held] .ring{animation-play-state:paused}
+
+/* transcript / draft */
+.draft{border-top:1px solid var(--b3);padding:11px 13px;min-height:52px;
+  font-size:13px;line-height:1.6}
+.draft.empty{color:var(--bc-muted)}
+.caret{display:inline-block;width:1.5px;height:1.05em;vertical-align:-2px;
+  background:var(--you);animation:blink 1.08s step-end infinite}
+@keyframes blink{50%{opacity:0}}
+
+/* toolbar */
+.tb{display:flex;align-items:center;gap:6px;padding:8px 10px 9px;border-top:1px solid var(--b3)}
+.tb-end{margin-left:auto;display:flex;align-items:center;gap:6px}
+.chip{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 8px;
+  border-radius:7px;font-size:11.5px;color:var(--bc-muted);border:1px solid transparent}
+.chip.bd{border-color:var(--b3)}
+.ib{width:27px;height:27px;flex:none;border-radius:7px;display:grid;place-items:center;
+  color:var(--bc-muted);border:1px solid transparent;background:transparent}
+.ib.on{color:var(--you);background:color-mix(in srgb,var(--you) var(--tint),transparent);
+  border-color:color-mix(in srgb,var(--you) 38%,transparent)}
+.ib.danger{color:var(--error);background:color-mix(in srgb,var(--error) 14%,transparent)}
+.ib svg{width:15px;height:15px}
+.send{width:27px;height:27px;border-radius:999px;display:grid;place-items:center;
+  background:var(--bc);color:var(--b1);flex:none}
+.send svg{width:15px;height:15px}
+.stop{width:27px;height:27px;border-radius:999px;display:grid;place-items:center;
+  background:color-mix(in srgb,var(--error) 16%,transparent);color:var(--error);flex:none}
+.stop svg{width:13px;height:13px}
+
+/* alert row */
+.alert{display:flex;align-items:center;gap:9px;padding:8px 12px;font-size:12.5px;
+  border-top:1px solid var(--b3)}
+.alert.err{color:var(--ink-err);background:color-mix(in srgb,var(--error) 9%,transparent)}
+.alert.warn{color:var(--ink-need);background:color-mix(in srgb,var(--warning) 9%,transparent)}
+.alert .act{margin-left:auto;font-size:11.5px;padding:3px 9px;border-radius:6px;
+  border:1px solid currentColor;white-space:nowrap}
+
+/* status line under the card */
+.under{display:flex;align-items:center;gap:9px;padding:7px 4px 0;font-size:11.5px;
+  color:var(--bc-muted)}
+.under .right{margin-left:auto}
+
+/* ── Command Center dock ────────────────────────────────────────────────── */
+.dock{border:1px solid var(--b3);background:var(--b2);border-radius:16px;
+  padding:9px 11px 11px;position:relative}
+.dock-corners{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.dock-div{width:1px;height:17px;background:var(--b3);flex:none}
+.seg{display:inline-flex;border:1px solid var(--b3);border-radius:7px;overflow:hidden}
+.seg span{font-size:11px;padding:4px 7px;color:var(--bc-muted)}
+.seg span.sel{background:color-mix(in srgb,var(--you) var(--tint),transparent);
+  color:var(--you)}
+.dock-main{display:flex;flex-direction:column;align-items:center;gap:9px;padding:11px 0 9px}
+.dock-side{display:flex;align-items:center;justify-content:space-between;width:100%;
+  max-width:430px;gap:10px}
+.dock-draft{border:1px solid var(--b3);border-radius:9px;padding:8px 11px;font-size:12.5px;
+  color:var(--bc-muted);display:flex;align-items:center;gap:9px}
+.dock-draft .snd{margin-left:auto;font-size:11px;padding:3px 10px;border-radius:999px;
+  background:var(--bc);color:var(--b1)}
+
+/* ── takeover ───────────────────────────────────────────────────────────── */
+.split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px}
+.pane-tag{font-size:11px;color:var(--bc-muted);padding:0 3px 6px;display:flex;
+  align-items:center;gap:6px}
+.pane-tag .dot{width:7px;height:7px;border-radius:999px;background:var(--you);flex:none}
+.arrowrow{display:flex;align-items:center;justify-content:center;gap:13px;
+  margin:13px 0;color:#9a9ca4;font-size:12.5px}
+.arrowrow .ar{font-size:19px;color:#efd48c}
+.sidebar{display:flex;gap:7px;padding:8px 3px 0;font-size:11.5px;color:var(--bc-muted)}
+.sidebar b{display:inline-flex;align-items:center;gap:4px;font-weight:500;
+  padding:2px 7px;border-radius:6px;border:1px solid var(--b3)}
+.sidebar b.own{color:var(--you);border-color:color-mix(in srgb,var(--you) 38%,transparent);
+  background:color-mix(in srgb,var(--you) var(--tint),transparent)}
+
+.legend{display:grid;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));gap:9px;
+  margin:12px 0 0}
+.legend div{border:1px solid #26282e;border-radius:9px;padding:9px 11px;font-size:12px;
+  color:#b9bbc2;background:#141519}
+.legend b{color:#e8e8ea;display:block;margin-bottom:2px;font-size:12.5px}
+.sw{display:inline-block;width:11px;height:11px;border-radius:3px;vertical-align:-1px;
+  margin-right:5px}
+
+footer{margin-top:40px;padding-top:18px;border-top:1px solid #26282e;color:#80838b;
+  font-size:12px}
+
+@media (prefers-reduced-motion:reduce){
+  *{animation:none!important}
+  .orb[data-state="listening"] .ring{opacity:.5}
+}
+</style>
+</head>
+<body>
+
+<nav class="bar"><div class="bar-in">
+  <a href="#ref">Command Center (reference)</a>
+  <a href="#off">Off</a>
+  <a href="#listening">Listening</a>
+  <a href="#transcribing">Transcribing</a>
+  <a href="#speaking">Speaking</a>
+  <a href="#muted">Muted</a>
+  <a href="#error">Error</a>
+  <a href="#takeover">Second session takes over</a>
+</div></nav>
+
+<div class="page">
+
+<h1>Live voice in chat — what the input looks like</h1>
+<p class="lede">
+  TASK_2026_2565_7d85. <strong>Design only — nothing here is built yet.</strong> When live voice is
+  on, the chat composer does not gain a row: the <strong>middle of the card changes state</strong>
+  into a voice-first stage with a main microphone control, live state, the transcript and speech
+  controls, modelled on the Command Center input and reusing its components. The top strip, the
+  draft, the whole toolbar and the status line stay exactly where they are, which is what keeps
+  every chat function.
+  Colours, radii and state inks are the real renderer tokens; <strong>all sample content is
+  invented</strong>.
+</p>
+
+<div class="legend">
+  <div><b><span class="sw" style="background:#efd48c"></span>you — gold</b>
+    Your turn: listening, transcribing, a ready draft.</div>
+  <div><b><span class="sw" style="background:#93bdff"></span>run — info</b>
+    Ptah's turn: speaking, working.</div>
+  <div><b><span class="sw" style="background:#ffb066"></span>need — warning</b>
+    Needs you, or voice not set up.</div>
+  <div><b><span class="sw" style="background:#ff9696"></span>err — error</b>
+    Microphone or provider failure.</div>
+</div>
+<p class="note" style="margin-top:12px">
+  Light theme uses an 8% tint where dark uses 16% (<code>--ptah-state-tint</code>), which is why
+  dark reads as a filled chip and light as a tinted outline. That single token is the whole
+  two-theme story — there is no second set of classes.
+</p>
+
+<!-- icon sprite -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<g id="i-mic"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M5 11a7 7 0 0 0 14 0M12 19v3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></g>
+<g id="i-micoff"><path d="M3 3l18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M9 9v3a3 3 0 0 0 5 2.1M15 10V5a3 3 0 0 0-5.6-1.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M5 11a7 7 0 0 0 10.9 5.8M19 11v1M12 19v3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></g>
+<g id="i-audio"><path d="M2 12h2M6 8v8M10 5v14M14 8v8M18 10v4M22 12h0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></g>
+<g id="i-text"><path d="M12 4v16M8 4h8M8 20h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></g>
+<g id="i-q"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9.5 9.5a2.6 2.6 0 1 1 3.2 2.5c-.5.2-.7.6-.7 1.1v.4M12 17h.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></g>
+<g id="i-kbd"><rect x="2" y="6" width="20" height="12" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></g>
+<g id="i-pause"><path d="M9 5v14M15 5v14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></g>
+<g id="i-skip"><path d="M5 5l9 7-9 7zM19 5v14" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></g>
+<g id="i-vol"><path d="M4 9v6h4l5 4V5L8 9H4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M17 9a4 4 0 0 1 0 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></g>
+<g id="i-volx"><path d="M4 9v6h4l5 4V5L8 9H4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M17 10l4 4M21 10l-4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></g>
+<g id="i-plus"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></g>
+<g id="i-up"><path d="M12 19V5M6 11l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>
+<g id="i-sq"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></g>
+<g id="i-folder"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></g>
+<g id="i-branch"><circle cx="6" cy="6" r="2.4" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="6" cy="18" r="2.4" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="18" cy="8" r="2.4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M6 8.4v7.2M8.4 7.4c5 .6 7.2 1.2 7.4 4.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></g>
+<g id="i-act"><path d="M3 12h4l3 8 4-16 3 8h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>
+<g id="i-clip"><path d="M20 11l-8.5 8.5a5 5 0 0 1-7-7L13 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>
+<g id="i-x"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></g>
+<g id="i-warn"><path d="M12 3l9 16H3z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M12 9v4M12 16h.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></g>
+</defs></svg>
+
+<div id="out"></div>
+
+<footer>
+  Static design mockup for TASK_2026_2565_7d85, rendered offline with no network requests.
+  Tokens: <code>tailwind.config.js</code> (ptah-glass, anubis-light) and
+  <code>styles.css:157-173</code>. State words and details are the real
+  <code>orbStateOf</code> strings from <code>command-orb-state.ts</code>; workspace, branch,
+  dictated words and the spoken line are invented samples.
+</footer>
+</div>
+
+<script>
+const ic = (n, cls) => `<svg class="${cls||''}" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+
+/* ── the voice orb ──────────────────────────────────────────────────────── */
+function orb(s, size){
+  const inks = {you:'var(--you)', run:'var(--ink-run)', need:'var(--ink-need)',
+                err:'var(--ink-err)', idle:'var(--ink-idle)'};
+  const inner = s.state === 'speaking'
+    ? '<span class="eq"><i></i><i></i><i></i><i></i><i></i></span>'
+    : ic(s.glyph);
+  const rings = s.state === 'listening'
+    ? '<span class="ring"></span><span class="ring r2"></span>'
+    : '<span class="ring"></span>';
+  return `<div class="orb" data-state="${s.state}" ${s.held?'data-held':''}
+    style="--orb:${size}px;--ink:${inks[s.ink]}">
+    ${rings}<span class="core">${inner}</span></div>`;
+}
+
+/* ── speech-control group; mute is ALWAYS visible in chat ───────────────── */
+function speech(muted){
+  return `<div class="grp">
+    <span class="ib" title="Pause Ptah's voice">${ic('pause')}</span>
+    <span class="ib" title="Skip this sentence">${ic('skip')}</span>
+    <span class="ib ${muted?'on':''}" title="${muted ? "Unmute Ptah&rsquo;s voice" : "Mute Ptah&rsquo;s voice"}"
+      >${ic(muted?'volx':'vol')}</span>
+  </div>`;
+}
+
+/* ── the chat composer card ─────────────────────────────────────────────── */
+function card(s, opts){
+  opts = opts || {};
+  const narrow = opts.narrow;
+  const voice = !!s.orb;
+  const stage = voice ? `
+    <div class="stage">
+      ${s.caption ? `<div class="caption"><b>${ic('audio')}</b><span>&ldquo;${s.caption}&rdquo;</span></div>` : ''}
+      ${orb(s.orb, narrow ? 56 : 72)}
+      <div class="statusline">
+        <span class="word" style="color:${({you:'var(--you)',run:'var(--ink-run)',need:'var(--ink-need)',err:'var(--ink-err)',idle:'var(--ink-idle)'})[s.orb.ink]}">${s.word}</span>
+        ${s.detail ? `<span class="detail"> ${s.detail}</span>` : ''}
+      </div>
+      <div class="stage-controls">
+        ${s.hideSpeech ? '<span class="grp"></span>' : speech(s.muted)}
+        <span class="ib" title="Type a message">${ic('kbd')}</span>
+      </div>
+    </div>` : '';
+
+  const draft = s.draft
+    ? `<div class="draft">${s.draft}<span class="caret"></span></div>`
+    : `<div class="draft empty">Ask the orchestrator to plan, build or review&hellip;</div>`;
+
+  const alert = s.alert
+    ? `<div class="alert ${s.alert.tone}">${ic('warn')}<span>${s.alert.msg}</span>
+       <span class="act">${s.alert.action}</span></div>` : '';
+
+  return `
+  <div class="sess">
+    <span class="sess-name">Reminder chip on the note header</span>
+    <span class="sess-sub">${voice ? 'live voice on' : ''}</span>
+    <span class="ib ${voice?'on':''}" title="${voice?'Turn off live voice':'Turn on live voice'}"
+      >${ic(voice ? 'audio' : 'mic')}</span>
+    ${voice ? `<span class="ib" title="End voice">${ic('micoff')}</span>` : ''}
+  </div>
+  <div class="card" ${voice?'data-composer-layout="voice-first"':''}>
+    <div class="strip">
+      <span>${ic('folder')}<span>aurora-notes</span></span>
+      <span>${ic('branch')}<span class="mono">feat/reminders</span></span>
+    </div>
+    ${stage}
+    ${draft}
+    <div class="tb">
+      <span class="ib" title="Add attachments">${ic('plus')}</span>
+      <span class="chip bd">${ic('act')} Auto</span>
+      <span class="tb-end">
+        <span class="chip">Opus 5 &middot; high</span>
+        ${s.streaming ? `<span class="stop" title="Stop generating">${ic('sq')}</span>` : ''}
+        <span class="send" title="Send message">${ic('up')}</span>
+      </span>
+    </div>
+    ${alert}
+  </div>
+  <div class="under"><span>${ic('clip')} 3 MCP</span><span class="right">via API key</span></div>`;
+}
+
+/* ── the Command Center dock, for comparison ────────────────────────────── */
+function dock(s){
+  return `
+  <div class="dock" data-dock-layout="voice-first">
+    <div class="dock-corners">
+      <span class="ib" title="Type a message">${ic('kbd')}</span>
+      <span class="grp">
+        <span class="ib" title="Ask Ptah for status">${ic('act')}</span>
+        <span class="ib" title="Add attachments">${ic('clip')}</span>
+        <span class="dock-div"></span>
+        <span class="seg"><span class="sel">Tap</span><span>Hold</span><span>Hands-free</span></span>
+        <span class="dock-div"></span>
+        <span class="ib" title="End voice">${ic('micoff')}</span>
+        <span class="ib" title="Close session">${ic('x')}</span>
+      </span>
+    </div>
+    <div class="dock-main">
+      ${s.caption ? `<div class="caption"><b>${ic('audio')}</b><span>&ldquo;${s.caption}&rdquo;</span></div>` : ''}
+      ${orb(s.orb, 112)}
+      <div class="statusline">
+        <span class="word" style="color:${({you:'var(--you)',run:'var(--ink-run)',need:'var(--ink-need)',err:'var(--ink-err)',idle:'var(--ink-idle)'})[s.orb.ink]}">${s.word}</span>
+        <span class="detail"> ${s.detail}</span>
+      </div>
+      <div class="dock-side">
+        ${speech(false)}
+        <span class="chip bd">${ic('sq')} Stop work</span>
+      </div>
+    </div>
+    <div class="dock-draft">${ic('kbd')}<span>Type here&hellip;</span>
+      <span class="snd">Send</span></div>
+  </div>`;
+}
+
+/* ── states ─────────────────────────────────────────────────────────────── */
+const LISTENING = {
+  word:'Listening', detail:'Tap again when you are done',
+  orb:{state:'listening', ink:'you', glyph:'mic'},
+  draft:'add a reminder chip to the note header'
+};
+
+const STATES = [
+  { id:'off', title:'Off — the normal chat input', badge:'no voice stage',
+    note:'Identical to today, with one change: the dictate button is gone from the toolbar. '
+       + 'No voice stage, no <code>data-composer-layout</code> attribute. The header toggle is the '
+       + 'only new affordance.',
+    s:{ word:'', detail:'', orb:null } },
+
+  { id:'listening', title:'Listening', badge:'ink: you',
+    note:'The orb is the main microphone control. Its ripple and halo track the real input level, '
+       + 'so the stage shows that the microphone is actually hearing you. Dictated words land in '
+       + 'the draft below, editable before sending.',
+    s:LISTENING },
+
+  { id:'transcribing', title:'Transcribing', badge:'aria-busy',
+    note:'The orb is busy, not disabled in the DOM sense — <code>aria-disabled</code>, so it keeps '
+       + 'its tab stop and name. Send stays enabled: it waits for the clip to settle, it never '
+       + 'races it.',
+    s:{ word:'Transcribing', detail:'Turning your words into text',
+        orb:{state:'transcribing', ink:'you', glyph:'text'},
+        draft:'add a reminder chip to the note header' } },
+
+  { id:'speaking', title:'Speaking', badge:'ink: run',
+    note:'The caption line appears only here — this is the visible speaking state. Pause is the '
+       + 'stop-speech control and is distinct from the toolbar\u2019s Stop, which ends the turn. '
+       + 'Both are visible at once and never share a target.',
+    s:{ word:'Ptah is speaking', detail:'Tap to talk. Ptah holds its voice',
+        caption:'Added the reminder chip and the tests pass.',
+        orb:{state:'speaking', ink:'run', glyph:'audio'},
+        streaming:true } },
+
+  { id:'muted', title:'Muted — dictation only', badge:'confirmed behaviour',
+    note:'The product-confirmed way to dictate without spoken replies. The mute control lives '
+       + '<strong>inside the voice input</strong>, stays visible, shows its state, and is '
+       + 'remembered for the app run. While muted no narration instruction is sent, so '
+       + 'dictation-only costs no extra tokens. The microphone stays open — mute is about '
+       + 'Ptah\u2019s replies, never your voice.',
+    s:{ word:'Ready', detail:'Ptah\u2019s voice is muted. Tap or Ctrl+Shift+Space to talk',
+        orb:{state:'idle', ink:'idle', glyph:'mic'}, muted:true } },
+
+  { id:'error', title:'Error — microphone blocked', badge:'ink: err',
+    note:'The draft is kept and the voice owner is released cleanly. The same row covers device '
+       + 'loss (Retry microphone), a failed send (Retry send) and no provider configured '
+       + '(Voice not set up), reusing the dock\u2019s existing alert contract.',
+    s:{ word:'Microphone blocked', detail:'Tap to open Voice settings',
+        orb:{state:'error', ink:'err', glyph:'micoff'},
+        draft:'add a reminder chip to the note header',
+        hideSpeech:true,
+        alert:{tone:'err', msg:'Microphone blocked', action:'Open Voice settings'} } }
+];
+
+/* ── render ─────────────────────────────────────────────────────────────── */
+const themes = [['dark','Dark — ptah-glass'], ['light','Light — anubis-light']];
+let html = '';
+
+/* reference: the Command Center input, unchanged */
+html += `<section id="ref">
+  <div class="sec-head"><h2>Reference — the Command Center input today</h2>
+    <span class="pill">unchanged by this task</span></div>
+  <p class="note">Shown first so every chat state below can be compared against it. This is the
+    existing dock: corner toolbars, a centred orb, one status line, the speech-control group, and
+    a collapsed draft. The chat stage reuses these same components.</p>
+  <div class="pair">` +
+  themes.map(([t,name]) => `<div class="frame"><div class="frame-top">
+      <span class="frame-name">${name}</span><span class="frame-name">Command Center</span></div>
+    <div class="frame-body"><div class="t ${t}">${dock({
+      word:'Ptah is speaking', detail:'Tap to talk. Ptah holds its voice',
+      caption:'Added the reminder chip and the tests pass.',
+      orb:{state:'speaking', ink:'run', glyph:'audio'}})}</div></div></div>`).join('') +
+  `</div></section>`;
+
+/* the chat states */
+for (const st of STATES){
+  html += `<section id="${st.id}">
+    <div class="sec-head"><h2>${st.title}</h2><span class="pill">${st.badge}</span>
+      <span class="pill">chat composer</span></div>
+    <p class="note">${st.note}</p>
+    <div class="pair">` +
+    themes.map(([t,name]) => `<div class="frame"><div class="frame-top">
+        <span class="frame-name">${name}</span>
+        <span class="frame-name">${st.id}</span></div>
+      <div class="frame-body"><div class="t ${t}">${card(st.s)}</div></div></div>`).join('') +
+    `</div></section>`;
+}
+
+/* takeover */
+const paneB = {
+  word:'Listening', detail:'Tap again when you are done',
+  orb:{state:'listening', ink:'you', glyph:'mic'}, draft:''
+};
+const paneAafter = { word:'', detail:'', orb:null,
+  draft:'add a reminder chip to the note header' };
+const paneAbefore = { word:'Ptah is speaking', detail:'Tap to talk. Ptah holds its voice',
+  caption:'Added the reminder chip and the tests pass.',
+  orb:{state:'speaking', ink:'run', glyph:'audio'},
+  draft:'add a reminder chip to the note header' };
+const paneBbefore = { word:'', detail:'', orb:null };
+
+function splitView(t, a, b, aOwns){
+  return `<div class="t ${t}">
+    <div class="split">
+      <div><div class="pane-tag">${aOwns?'<span class="dot"></span>':''}Session A — Reminder chip</div>
+        ${card(a, {narrow:true})}</div>
+      <div><div class="pane-tag">${!aOwns?'<span class="dot"></span>':''}Session B — Export to Markdown</div>
+        ${card(b, {narrow:true})}</div>
+    </div>
+    <div class="sidebar">Sidebar:
+      <b class="${aOwns?'own':''}">${aOwns?ic('audio'):''} A</b>
+      <b class="${!aOwns?'own':''}">${!aOwns?ic('audio'):''} B</b>
+    </div>
+  </div>`;
+}
+
+html += `<section id="takeover">
+  <div class="sec-head"><h2>A second session takes over</h2>
+    <span class="pill">one owner app-wide</span></div>
+  <p class="note">Split view. Session A owns the voice and is speaking; the user turns live voice on
+    in session B. B&rsquo;s claim settles <strong>before</strong> its microphone opens, so A&rsquo;s
+    speech is cut, its stage collapses back to the plain input and its sidebar icon clears — and
+    <strong>A&rsquo;s half-dictated draft stays in A&rsquo;s input as editable text</strong>, never
+    sent and never dropped. The two never speak together.</p>
+  <div class="frame"><div class="frame-top"><span class="frame-name">Dark — ptah-glass</span>
+    <span class="frame-name">before &rarr; after</span></div><div class="frame-body">
+    ${splitView('dark', paneAbefore, paneBbefore, true)}
+    <div class="arrowrow"><span>B&rsquo;s toggle is pressed</span><span class="ar">&darr;</span>
+      <span>A releases, then B captures</span></div>
+    ${splitView('dark', paneAafter, paneB, false)}
+  </div></div>
+  <div class="frame" style="margin-top:16px"><div class="frame-top">
+    <span class="frame-name">Light — anubis-light</span>
+    <span class="frame-name">before &rarr; after</span></div><div class="frame-body">
+    ${splitView('light', paneAbefore, paneBbefore, true)}
+    <div class="arrowrow"><span>B&rsquo;s toggle is pressed</span><span class="ar">&darr;</span>
+      <span>A releases, then B captures</span></div>
+    ${splitView('light', paneAafter, paneB, false)}
+  </div></div>
+</section>`;
+
+document.getElementById('out').innerHTML = html;
+</script>
+</body>
+</html>

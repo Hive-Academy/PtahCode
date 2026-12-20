@@ -172,8 +172,20 @@ composer and **present** in the lane and sub-agent-lane composers (AC-R2);
 `chat-input.component.spec.ts`, `chat-input.command-center-lock.spec.ts` and
 `chat-input.streaming-fold.spec.ts` pass with only the `chat-voice-btn` assertions removed.
 
+Help-text sweep (product decision 5, AC-29, design-spec §6.3), in this same PR because it is the
+PR that removes the button: reword `apps/ptah-docs/src/content/docs/settings/search-and-voice.md:19`
+so it names the voice input of a chat session and the Command Center instead of "the chat
+microphone"; retarget or replace `chat-input.streaming-fold.spec.ts:573-585` ("puts the Dictate
+transcript into the draft"); leave the `Dictate` / `Stop recording` labels and
+`composer-voice-button.component.spec.ts` alone, since the component still serves the lane
+composers. No shortcut, accelerator or palette entry named the button, so none changes here. As the
+batch's last step re-run the six greps of §6.3 (`Dictate`, `dictate`, `dictation`, `chat-voice-btn`,
+`Stop recording`, `microphone`) over `apps/`, `docs/` and `libs/`; a hit outside the §6.3 table
+blocks the PR.
+
 Verify: `--related -p chat,live-voice`; `-t lint,typecheck -p chat,live-voice`;
-`-t typecheck-templates -p ptah-extension-webview`; **scoped visual check, both themes**.
+`-t typecheck-templates -p ptah-extension-webview`; **scoped visual check, both themes**. The docs
+app is content-only here, so no docs build is run.
 
 ---
 

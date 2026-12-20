@@ -1113,6 +1113,31 @@ therefore checks `voiceOwner.owner()` and, while a live voice session is held, i
 tooltip "Live voice is on in another session". It does not claim ownership; it simply refuses.
 That keeps those composers out of scope (B8) while closing the hole, and it is tested.
 
+### 6.3 Help text and shortcuts that name the old button — closed sweep
+
+Product decision 5 requires that nothing user-facing still points at the removed button. The sweep
+was run over `apps/`, `docs/` and `libs/` for `Dictate`, `dictate`, `dictation`, `chat-voice-btn`,
+`Stop recording` and `microphone`. The result is small and closed:
+
+| Reference | file:line | Change |
+|---|---|---|
+| Docs: "The chat microphone and the voice notes of the messaging gateway use these engines." | `apps/ptah-docs/src/content/docs/settings/search-and-voice.md:19` | **Reworded** in B3 to name the voice input of a chat session and the Command Center, not a composer button. |
+| Test: `it('puts the Dictate transcript into the draft')` driving `chat-voice-btn` in the main composer | `chat-input.streaming-fold.spec.ts:573-585` | **Retargeted** at the voice stage orb, or deleted and replaced by the stage dictation test of B3. |
+| Labels `'Dictate'` / `'Stop recording'` / `'Transcribing...'` | `composer-voice-button.component.ts:83-86` | **Unchanged.** The component still renders in the lane and sub-agent-lane composers (§6, paths 2 and 3). |
+| `composer-voice-button.component.spec.ts:72-86` | same | **Unchanged**, for the same reason. The component's own contract is still exercised. |
+| "Cleans up voice-dictated prompts before they are submitted." | `provider-consumer-rows.ts:299` | **Unchanged.** It describes prompt cleanup, which applies to the stage transcript too. |
+| `/** Insert a dictated transcript at the caret ... */` | `composer-input.controller.ts:310` | **Unchanged.** Internal comment, still accurate: the stage writes through the same controller. |
+| Docs tab table row "Voice \| Voice control" | `getting-started/first-launch.md:35` | **Unchanged.** It describes the Command Center tab, not the composer. |
+
+No keyboard shortcut, menu accelerator or command-palette entry ever named the button:
+`keyboard-shortcuts.service.ts` holds only tab operations, there is no `globalShortcut`
+registration and no menu item for dictation (§6, path 4). So the sweep adds no shortcut edits; the
+only new binding is `Ctrl/Cmd+Shift+Space` for the stage orb, introduced in B4.
+
+Onboarding and settings screens carry no copy naming the button — the only settings copy is the
+provider row above. B3 re-runs the six greps as its last step; a new hit outside this table blocks
+the batch.
+
 ---
 
 ## 7. Failure, access and layout
