@@ -1893,6 +1893,12 @@ describe('ChromeLauncherBrowserCapabilities', () => {
       expect(launches()).toBe(0);
       await start();
       expect(await caps.getCurrentUrl()).toBe('https://example.com/');
+      cdp.Page.getFrameTree.mockResolvedValueOnce({
+        frameTree: {
+          frame: { url: 'https://example.com/', urlFragment: '#inbox' },
+        },
+      });
+      expect(await caps.getCurrentUrl()).toBe('https://example.com/#inbox');
       cdp.Page.getFrameTree.mockRejectedValueOnce(new Error('gone'));
       expect(await caps.getCurrentUrl()).toBeUndefined();
     });

@@ -6,6 +6,7 @@ import {
   BrowserPolicyGuard,
   type BrowserApprovalOutcome,
   type BrowserApprovalRequest,
+  type BrowserAuthorizeRequest,
 } from './browser-policy-guard';
 import { policyFingerprint } from './browser-policy-settings';
 
@@ -500,26 +501,71 @@ describe('BrowserPolicyGuard.recordCredentialFieldRefused', () => {
 describe('BrowserPolicyGuard.recheck', () => {
   const MAIN = { binding: PERSON, kind: 'main' as const };
 
-  async function granted() {
-    const context = await setup();
-    const grant = await context.guard.authorize(CLICK);
+  async function granted(
+    changes: Record<string, unknown> = {},
+    request: BrowserAuthorizeRequest = CLICK,
+  ) {
+    const context = await setup(changes);
+    const grant = await context.guard.authorize(request);
     if (!grant.allowed || grant.access.mode !== 'profile') {
       throw new Error('expected a grant');
     }
     context.audit.append.mockClear();
     return {
       ...context,
-      grant: { access: grant.access, origin: grant.origin },
+      grant: {
+        access: grant.access,
+        origin: grant.origin,
+        approvedUrl: grant.approvedUrl,
+      },
     };
   }
 
   it('lets the action run while nothing changed', async () => {
     const { guard, grant } = await granted();
     expect(guard.recheck(CLICK, grant, MAIN)).toBeUndefined();
-    expect(
-      guard.recheck({ ...CLICK, url: 'https://act.com/other' }, grant, MAIN),
-    ).toBeUndefined();
   });
+
+  it.each([
+    ['path', 'https://act.com/other'],
+    ['query', 'https://act.com/page?secret=2'],
+    ['fragment', 'https://act.com/page?secret=1#transfer'],
+  ])(
+    'ends an approval for one call when the %s changed',
+    async (_name, url) => {
+      const { guard, grant, audit } = await granted();
+      expect(guard.recheck({ ...CLICK, url }, grant, MAIN)).toMatchObject({
+        rule: 'page-changed-before-action',
+      });
+      expect(audit.append).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('ends an approval for a script in the same way', async () => {
+    const script = {
+      tool: 'evaluate',
+      url: 'https://eval.com/read',
+      detail: { expression: '1' },
+    } as const;
+    const { guard, grant } = await granted({}, script);
+    expect(guard.recheck(script, grant, MAIN)).toBeUndefined();
+    expect(
+      guard.recheck({ ...script, url: 'https://eval.com/pay' }, grant, MAIN),
+    ).toMatchObject({ rule: 'page-changed-before-action' });
+  });
+
+  it.each(['first-per-origin', 'never'])(
+    'keeps the whole site for the "%s" approval that the user selected',
+    async (clickType) => {
+      const { guard, grant } = await granted({
+        'browser.approval.main.clickType': clickType,
+      });
+      expect(grant.approvedUrl).toBeUndefined();
+      expect(
+        guard.recheck({ ...CLICK, url: 'https://act.com/other' }, grant, MAIN),
+      ).toBeUndefined();
+    },
+  );
 
   it.each([
     [

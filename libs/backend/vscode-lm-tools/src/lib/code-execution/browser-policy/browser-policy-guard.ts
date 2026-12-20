@@ -77,6 +77,11 @@ export type BrowserAuthorization =
        * open, so the driver must compare it with the live page before it acts.
        */
       readonly origin: string | undefined;
+      /**
+       * Set when a person approved this one call: the approval is for this exact
+       * page address. Absent for a right that covers the whole site.
+       */
+      readonly approvedUrl?: string;
     }
   | {
       readonly allowed: false;
@@ -131,7 +136,7 @@ const HINTS: Readonly<Record<BrowserGuardDenyRule, string>> = {
   'policy-changed-during-approval':
     'The browser settings changed while this call was waiting.',
   'page-changed-before-action':
-    'The page moved to another origin while this call was waiting. Read the page again.',
+    'The page changed while this call was waiting. Read the page again.',
   cancelled: 'The call was cancelled.',
   'audit-log-unavailable':
     'The audit log cannot be written, so no action is allowed.',
@@ -199,6 +204,7 @@ export class BrowserPolicyGuard {
     granted: {
       readonly access: BrowserProfileAccess;
       readonly origin: string | undefined;
+      readonly approvedUrl?: string;
     },
     caller: BrowserCaller,
   ): BrowserRefusal | undefined {
@@ -223,7 +229,11 @@ export class BrowserPolicyGuard {
     const decision = engine.decide({ kind: caller.kind, tool, url, state });
     if (!decision.allowed) return this.denied(call, latest, decision.rule);
     const origin = url === undefined ? undefined : originOf(url);
-    return origin === granted.origin
+    // The full address, also the fragment: many sites select the page in it.
+    const samePage =
+      origin === granted.origin &&
+      (granted.approvedUrl === undefined || url === granted.approvedUrl);
+    return samePage
       ? undefined
       : this.denied(call, latest, 'page-changed-before-action');
   }
@@ -362,14 +372,19 @@ export class BrowserPolicyGuard {
       );
       return deny('audit-log-unavailable');
     }
+    if (approval.audit.decision !== 'approved') {
+      return { allowed: true, access: current, origin };
+    }
+    // The card promised the whole site only if the user had selected that scope.
     if (
-      approval.audit.decision === 'approved' &&
       TOOL_CAPABILITY[tool] === 'act' &&
+      access.approval.clickType === 'first-per-origin' &&
       current.approval.clickType === 'first-per-origin'
     ) {
       this.remember(rememberKey);
+      return { allowed: true, access: current, origin };
     }
-    return { allowed: true, access: current, origin };
+    return { allowed: true, access: current, origin, approvedUrl: url };
   }
 
   private async approve(
