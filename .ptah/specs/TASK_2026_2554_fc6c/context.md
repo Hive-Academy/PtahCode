@@ -154,6 +154,125 @@ The remaining work of THIS task is only bringing pull request #1948 to READY.
 - CI on the new head was still running when this was written. The pull request is NOT
   ready until those checks pass.
 
+## Pull request #1957 replaces #1948
+
+#1948 reached green CI on head `7e01375a71`: every test shard, every Electron E2E shard,
+`typecheck`, `docs-build`, `git-real-git` on three systems and `check-home-paths` pass. The
+only non-pass is `PtahCode Review`, which reports "Review partial: 3 of 4 lenses ran". The one
+earlier failure, `hunk-widget-mouse.spec.ts:85`, passed on re-run. It is a 30-second
+asynchronous wait in the git diff UI and no renderer file changed in this branch.
+
+#1948 cannot merge, because the repository does not allow squash merges and its branch
+history is not clean enough to publish commit by commit. The Command Center session therefore
+ordered a replacement with one commit.
+
+- Replacement: https://github.com/Hive-Academy/PtahCode/pull/1957
+- Branch `fix/skills-learning-loop-v2`, head `43b72f1fbcb158f2128a99f86993082366db71f0`,
+  one commit, created by the CI fix session before the cancel message arrived. No second
+  replacement was made.
+- Equality proof: `git diff origin/main...43b72f1fb` and #1948's diff against its merge-base
+  are byte-identical. Both are 1865 lines over 15 files with sha256
+  `a56bfc9ae9d6937f80319bb4bd3ce561d726b6cea888d7da56a4843193acba78`.
+- `scripts/check-home-paths.mjs` on all 15 changed files: EXIT=0. The commit patch and
+  message carry no home path and no address.
+- Unresolved review threads: none.
+- The independent review of #1948 is now recorded in the #1957 description, because #1948
+  never stated it.
+
+### Decision of the Command Center session, 2026-12-20
+
+1. The #1957 description must not describe the private data, the early commit or the home
+   path. Done: the first bullet now reads only "Replaces #1948 with one commit on current
+   `main`".
+2. Close #1948 ONLY after #1957 merges, with the comment "Superseded by #1957". Do not delete
+   the branch and do not name the reason.
+3. The old commit stays readable on GitHub. The goal is to keep it out of `main`'s history
+   and not to point readers to it. Only the user can ask GitHub to purge it.
+
+Release is about 20:30 UTC on 2026-12-20. #1957 must be READY by 18:30 UTC.
+
+## F7: the subagent run id never joined its lane row
+
+Found by an independent review of #1957 and confirmed against the live database before any
+code changed. The run id is a contract between two libraries, and the two sides disagreed.
+
+- `lane-outcome-recorder.service.ts:112` stores a subagent run as `subagentRunId(agentId)`,
+  which `subagent-join.ts:8-9` builds as `subagent:<agentId>`.
+- `skill-trigger.service.ts` stored the BARE `payload.agentId` for the same run.
+- `skill-task-grade.store.ts` joined `l.run_id = e.run_id`, so the two never matched, and
+  the same run produced two different attribution keys: `run:<agentId>` from the event and
+  `run:subagent:<agentId>` from the lane row. The duplicate test at line 302 compares
+  `event.run_id === row.run_id`, so it never suppressed the second row either.
+
+Measured on the live database, not inferred:
+
+| Measure | Count |
+| --- | --- |
+| Subagent events with a bare run id | 359 (0 prefixed, 0 null) |
+| Lane subagent rows, all prefixed | 521 (0 bare) |
+| Rows the join matched as written | 0 |
+| Rows the join matches with the prefix applied | 359 |
+
+So every subagent skill event ever recorded was ungraded. This defeated the purpose of the
+pull request, which is correct attribution.
+
+### The fix
+
+1. Write site: `skill-trigger.service.ts` now calls the one shared helper,
+   `subagentRunId(payload.agentId)`. `skill-synthesis` already imported
+   `@ptah-extension/lane-outcomes` in the same file, and both projects are
+   `scope:extension` and `type:feature`, so this adds no dependency edge.
+2. Read site: the event query normalizes a `subagent` row to the lane form before the join
+   and before the attribution key, so OLD rows with the bare id and NEW rows with the
+   prefixed id both join and build the SAME key. `instr(x, p) <> 1` tests "does not start
+   with" without giving the prefix any wildcard meaning.
+
+### What happens to rows that already have the bare id
+
+Old rows are never rewritten, per the user's instruction.
+
+- The 359 existing subagent events keep the bare id and now join through the read-side
+  normalization. Nothing is lost.
+- `skill_task_grades` holds 5 `agent` rows: 3 already use the prefixed key and 2 use the
+  bare key. Those 2 keep their key. A future re-harvest of exactly those two tasks would add
+  a prefixed row beside the bare one, because `writeGrades` keys ownership on
+  `attribution_key`. The harvest marker makes a re-harvest of an old task unlikely, and the
+  effect is bounded to those 2 rows.
+- The 5 `phase` rows with a bare key are NOT affected. Only `source = 'subagent'` events are
+  normalized, and phase rows come straight from the lane table.
+
+### Test
+
+`subagent-grade-join.integration.spec.ts` drives the REAL `reportedSubagentStopRow` from
+`lane-outcomes` and the REAL `SkillTriggerService`, then reads with the REAL
+`SkillTaskGradeStore`. It never hand-writes the prefix on either side, so it fails when
+either producer stops using the shared helper. Verified to FAIL on the bare write site and
+to pass with the fix.
+
+### A regression the fix itself caused, found by review
+
+Changing the write site broke the OTHER consumer of `skill_invocation_events.run_id`.
+`skill-telemetry-seam.adapter.ts` stripped `subagent:` from the lane run ids, queried
+`run_id IN (<bare ids>)` and then grouped on the bare key. Every event written in the new
+prefixed form therefore matched nothing, and `lane-outcome-reader.service.ts:165` marked the
+lane `telemetryJoin = 'unmatched'`, losing tokens, cost, duration, `taskId` and the
+`isError` flag that `applySubagentJoin` turns into a `failed` or `crash` verdict. The grade
+join was fixed and the telemetry join was broken in the same change.
+
+The seam now probes BOTH spellings and maps each returned row back to the id the caller
+asked for. A new case in `skill-telemetry-seam.adapter.spec.ts` stores one legacy bare row
+and one prefixed row and requires both to match; it was verified to fail when the probe is
+narrowed back to the bare form alone.
+
+Two further review points: an empty `run_id` is now excluded from normalization, and the
+orphaned bare-key grade rows are recorded above as an accepted limit rather than migrated,
+because old rows are not rewritten.
+
+Three existing specs asserted the bare run id or key. They encoded the defect, so they were
+corrected, not fitted: one fixture also paired a `subagent` event with a bare CLI lane run
+id, a shape production never produces (0 of 521 lane subagent rows are bare).
+
 ## Status
 
-Phase 1 map written and independently reviewed. Phase 2 started: PR 1 is open as #1948.
+Phase 1 map written and independently reviewed. Phase 2 started: PR 1 is open as #1957,
+which replaces #1948.

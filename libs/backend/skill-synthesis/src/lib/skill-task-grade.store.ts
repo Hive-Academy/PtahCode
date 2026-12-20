@@ -3,7 +3,7 @@ import { inject, injectable } from 'tsyringe';
 import { z } from 'zod';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { normalizeWorkspaceRoot } from '@ptah-extension/platform-core';
-import { taskKindForRole } from '@ptah-extension/lane-outcomes';
+import { subagentRunId, taskKindForRole } from '@ptah-extension/lane-outcomes';
 import {
   PERSISTENCE_TOKENS,
   type SqliteConnectionService,
@@ -12,6 +12,12 @@ import {
 import { PHASE_KINDS, ROLE_PHASE_ALIASES, type PhaseKind } from '@ptah-extension/shared';
 import type { SkillRegistryKind } from './skill-registry.store';
 import { RepositoryRootMatcher } from './attribution/repository-root-matcher';
+
+/**
+ * Prefix the lane recorder puts on a subagent run id, taken from the one shared
+ * helper so this store and the recorder cannot drift apart.
+ */
+const SUBAGENT_RUN_PREFIX = subagentRunId('');
 
 /**
  * Subject kind of a grade. `phase` grades (migration 0075) key on the phase
@@ -261,14 +267,28 @@ export class SkillTaskGradeStore {
     const registeredAgents = new Set(this.db.prepare(`SELECT slug FROM skill_registry WHERE kind = 'agent'`)
       .all().map((row) => this.parseRow(RegisteredAgentRowSchema, row).slug));
     const linkedSessions = this.sessionsLinkedOnlyTo(taskId, inRepository);
-    const rows: RawAttribution[] = this.db.prepare(`SELECT
+    const rows: RawAttribution[] = this.db.prepare(`WITH ev AS (
+      SELECT e.*,
+        -- The lane recorder stores a subagent run as subagent:AGENT_ID, but the
+        -- trigger wrote the BARE agent id until TASK_2026_2554, so joining
+        -- l.run_id to e.run_id matched nothing and every subagent event stayed
+        -- ungraded. The writer is fixed, and old rows are never rewritten, so both
+        -- forms exist side by side: normalize to the lane form here so old and new
+        -- rows join AND build the same attribution key. instr(x, p) <> 1 is
+        -- "does not start with" and, unlike LIKE, carries no wildcard meaning.
+        CASE WHEN e.source = 'subagent' AND e.run_id IS NOT NULL AND e.run_id <> ''
+                  AND instr(e.run_id, ?) <> 1
+             THEN ? || e.run_id ELSE e.run_id END AS run_id_joined
+        FROM skill_invocation_events e
+      )
+      SELECT
       CASE WHEN e.source = 'subagent' THEN 'agent'
            WHEN e.source = 'slash-command' THEN 'command' ELSE 'skill' END AS kind,
-      e.skill_slug AS slug, e.run_id, e.session_id,
-      CASE WHEN e.run_id IS NOT NULL THEN 'run:' || e.run_id ELSE 'event:' || e.id END AS attribution_key,
+      e.skill_slug AS slug, e.run_id_joined AS run_id, e.session_id,
+      CASE WHEN e.run_id_joined IS NOT NULL THEN 'run:' || e.run_id_joined ELSE 'event:' || e.id END AS attribution_key,
        l.final_review, e.workspace_root, e.task_id, l.phase_kind, l.executor_kind, l.workspace_root AS lane_workspace_root
-      FROM skill_invocation_events e
-      LEFT JOIN lane_outcome_records l ON l.run_id = e.run_id
+      FROM ev e
+      LEFT JOIN lane_outcome_records l ON l.run_id = e.run_id_joined
       WHERE e.source IN ('subagent', 'tool-use', 'slash-command')
         AND e.skill_slug <> ''
         AND (e.source = 'subagent' OR EXISTS (SELECT 1 FROM skill_registry registry
@@ -277,7 +297,8 @@ export class SkillTaskGradeStore {
         AND (e.task_id = ? OR (e.task_id IS NULL AND EXISTS (
           SELECT 1 FROM session_task_links s
           WHERE s.session_id = e.session_id AND s.task_id = ?
-         )))`).all(taskId, taskId).map((row) => this.parseRow(EventAttributionRowSchema, row))
+         )))`).all(SUBAGENT_RUN_PREFIX, SUBAGENT_RUN_PREFIX, taskId, taskId)
+       .map((row) => this.parseRow(EventAttributionRowSchema, row))
        .filter((row) => inRepository(row.workspace_root)
          && (row.task_id !== null || (row.session_id !== null && linkedSessions.has(row.session_id)))
          // A subagent is eligible through the SAME test the lane rows use below.

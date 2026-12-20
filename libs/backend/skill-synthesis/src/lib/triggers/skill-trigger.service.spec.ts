@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { subagentRunId } from '@ptah-extension/lane-outcomes';
 import { SkillTriggerService } from './skill-trigger.service';
 import { StopCallbackRegistry, type PostToolUsePayload, type SubagentStopPayload, type UserPromptExpansionPayload } from '@ptah-extension/agent-sdk';
 
@@ -87,7 +88,8 @@ describe('SkillTriggerService retained hooks', () => {
     } as never);
     for (let i = 0; i < 8; i++) await Promise.resolve();
     expect(h.recorder.recordSkillEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ slug: 'reviewer', runId: 'run', source: 'subagent' }),
+      // The run id must be the shared lane form, or it never joins its lane row.
+      expect.objectContaining({ slug: 'reviewer', runId: subagentRunId('run'), source: 'subagent' }),
     );
     h.service.stop();
   });

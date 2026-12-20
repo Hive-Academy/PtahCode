@@ -11,6 +11,7 @@ import {
   type UserPromptExpansionCallbackRegistry,
   type UserPromptExpansionPayload,
 } from '@ptah-extension/agent-sdk';
+import { subagentRunId } from '@ptah-extension/lane-outcomes';
 import { deriveWorkspaceFingerprint } from '@ptah-extension/memory-curator';
 import { SKILL_SYNTHESIS_TOKENS } from '../di/tokens';
 import { SkillInvocationRecorder } from '../skill-invocation-recorder';
@@ -85,7 +86,11 @@ export class SkillTriggerService {
         isError: false,
         invokedAt: payload.timestamp,
         source: 'subagent',
-        runId: payload.agentId,
+        // The lane recorder writes this run as `subagentRunId(agentId)`
+        // (`lane-outcome-recorder.service.ts`), so the bare agent id never
+        // joined to its lane row and every subagent event stayed ungraded
+        // (TASK_2026_2554). Use the one shared helper on both sides.
+        runId: subagentRunId(payload.agentId),
         transcriptPath: payload.transcriptPath,
       });
     }
