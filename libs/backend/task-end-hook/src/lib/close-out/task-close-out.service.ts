@@ -23,6 +23,24 @@ import type {
   GitCleanupResult,
 } from '../ports/git-cleanup.port';
 import type { SessionClosePort } from '../ports/session-close.port';
+import {
+  PERSISTENCE_TOKENS,
+  type SqliteConnectionService,
+  type SqliteDatabase,
+} from '@ptah-extension/persistence-sqlite';
+import {
+  PLATFORM_TOKENS,
+  type IPlatformInfo,
+  type IStateStorage,
+} from '@ptah-extension/platform-core';
+import {
+  LANE_OUTCOME_PIPELINE,
+  LANE_OUTCOME_TOKENS,
+  OUTCOME_JOURNAL_KEY,
+  type LaneOutcomeRecorder,
+  type OutcomeWritePipeline,
+  type JournalValue,
+} from '@ptah-extension/lane-outcomes';
 
 // The task scanner admits non-hidden folders. Keep the ID within one path segment.
 export const closeOutTaskIdSchema = z
@@ -61,14 +79,44 @@ const requestSchema = z.object({
 const LEARNING_RECHECK_MS = 5 * 60_000;
 
 export type TaskCloseOutRequest = z.infer<typeof requestSchema>;
+
+type BackfillPrFacts = (
+  db: SqliteDatabase,
+  storage: string,
+  scope: TaskCloseOutRequest & { repo: string; prKey: string },
+  drain: () => Promise<boolean>,
+  api: undefined,
+  log: (reason: string) => void,
+) => Promise<void>;
+
+function pullRequest(request: TaskCloseOutRequest) {
+  if (!request.linked || !request.merged) return null;
+  const url = new URL(request.prUrl);
+  const match = /^\/([\w-]+\/[\w.-]+)\/pull\/(\d+)\/?$/.exec(url.pathname);
+  if (
+    url.origin !== 'https://github.com' ||
+    !match ||
+    Number(match[2]) !== request.prNumber
+  )
+    return null;
+  return { repo: match[1], prKey: `${match[1]}#${request.prNumber}` };
+}
 export type CloseOutStartResult = CloseOutLookup;
 type StepResult = {
   readonly state: 'ok' | 'failed' | 'refused' | 'skipped';
   readonly reason: string | null;
+  /**
+   * Counts only, never free text: what the step actually recorded. An `ok`
+   * with no detail hid a harvest that wrote nothing 46 times out of 46
+   * (TASK_2026_2554), so a step that can produce nothing MUST report its
+   * count here.
+   */
+  readonly detail?: string | null;
 };
 
 @injectable()
 export class TaskCloseOutService {
+  private readonly backfills = new Map<string, Promise<void>>();
   private readonly active = new Map<string, Promise<CloseOutRunRecord>>();
   private readonly conflictWarnings = new Set<string>();
   private readonly learningRecheckAfter = new Map<string, number>();
@@ -89,6 +137,18 @@ export class TaskCloseOutService {
     >,
     @inject(TASK_END_TOKENS.SESSION_CLOSE_PORT, { isOptional: true })
     private readonly sessionCloser?: SessionClosePort,
+    @inject(Symbol.for('PtahLanePrBackfill'), { isOptional: true })
+    private readonly backfillPrFacts?: BackfillPrFacts,
+    @inject(PERSISTENCE_TOKENS.SQLITE_CONNECTION, { isOptional: true })
+    private readonly connection?: SqliteConnectionService,
+    @inject(PLATFORM_TOKENS.PLATFORM_INFO, { isOptional: true })
+    private readonly platform?: IPlatformInfo,
+    @inject(PLATFORM_TOKENS.STATE_STORAGE, { isOptional: true })
+    private readonly storage?: IStateStorage,
+    @inject(LANE_OUTCOME_TOKENS.RECORDER, { isOptional: true })
+    private readonly recorder?: LaneOutcomeRecorder,
+    @inject(LANE_OUTCOME_PIPELINE, { isOptional: true })
+    private readonly pipeline?: OutcomeWritePipeline,
   ) {}
 
   async run(input: TaskCloseOutRequest): Promise<CloseOutRunRecord> {
@@ -106,9 +166,13 @@ export class TaskCloseOutService {
     const { record } = result;
     if (result.kind === 'conflict' || this.active.has(record.runId))
       return result;
-    const work = Promise.resolve().then(() =>
-      this.execute(record.runId, request, manual),
-    );
+    const work = Promise.resolve().then(async () => {
+      // Work from mainRoot and durable evidence. Cleanup need not wait for GitHub.
+      const facts = this.backfills.get(record.runId);
+      const completed = await this.execute(record.runId, request, manual);
+      await facts;
+      return completed;
+    });
     this.track(record.runId, work);
     void work.catch((error: unknown) => {
       this.logger.error(
@@ -119,7 +183,7 @@ export class TaskCloseOutService {
     return result;
   }
 
-  /** Persist the merge identity without starting close-out steps. */
+  /** Persist the merge and enrich lane outcomes without restarting cleanup. */
   recordMerge(request: TaskCloseOutRequest): CloseOutStartResult {
     const alreadyRecorded = Boolean(
       this.store.getCloseOutForTask(request.repoId, request.taskId),
@@ -139,7 +203,72 @@ export class TaskCloseOutService {
     if (!alreadyRecorded) {
       this.index?.notifyStatusOverlayChanged(record.mainRoot, [record.taskId]);
     }
+    // Both manual close-out and automatic scans converge here. Abandoned
+    // work is absent because only merged PRs reach this point.
+    this.backfillOutcomes(request, record);
     return result;
+  }
+
+  private async drainLaneWrites() {
+    if (!this.recorder || !this.pipeline || !this.storage) return false;
+    await this.recorder.drainLaneCaptures();
+    // A flush drains a bounded batch. Never infer completeness from one call.
+    let pending = Infinity;
+    while (pending > 0) {
+      await this.pipeline.flush();
+      const journal =
+        this.storage.get<JournalValue<unknown>>(OUTCOME_JOURNAL_KEY);
+      if (!journal || journal.entries.length >= pending) return false;
+      pending = journal.entries.length;
+    }
+    return true;
+  }
+
+  private async collectOutcomes(request: TaskCloseOutRequest) {
+    const pr = pullRequest(request);
+    const storage = this.platform?.globalStoragePath;
+    // Key-value and in-memory stores expose no multi-row transaction. Absent
+    // wiring (no PR, no backfill port) is a host configuration state, not a
+    // failure: the warning below is for a backfill that started and stalled.
+    if (!pr || !storage || !this.connection?.isOpen || !this.backfillPrFacts)
+      return;
+    await this.backfillPrFacts(
+      this.connection.db,
+      storage,
+      { ...request, ...pr },
+      () => this.drainLaneWrites(),
+      undefined,
+      (reason) => this.logger.warn('[task-close-out] PR outcome enrichment incomplete', { reason }),
+    );
+  }
+
+  /** A later scan can find siblings that were not yet durable at merge time. */
+  private backfillOutcomes(
+    request: TaskCloseOutRequest,
+    record: CloseOutRunRecord,
+  ): void {
+    if (
+      !request.linked ||
+      !record.linked ||
+      record.identityConflict ||
+      record.repoId !== request.repoId ||
+      record.taskId !== request.taskId ||
+      record.mainRoot !== request.mainRoot ||
+      record.worktreePath !== request.worktreePath ||
+      record.branch !== request.branch ||
+      record.prNumber !== request.prNumber ||
+      record.prUrl !== request.prUrl
+    )
+      return;
+    if (this.backfills.has(record.runId)) return;
+    const work = this.collectOutcomes(request)
+      .catch((error: unknown) => {
+        this.logger.warn('[task-close-out] PR outcome enrichment unavailable', {
+          reason: error instanceof Error ? error.message : String(error),
+        });
+      })
+      .finally(() => this.backfills.delete(record.runId));
+    this.backfills.set(record.runId, work);
   }
 
   status(runId: string): CloseOutRunRecord | null {
@@ -386,14 +515,36 @@ export class TaskCloseOutService {
       'learning',
       async () => {
         const result = await this.harvest.harvestTask(mainRoot, taskId);
-        if (
-          result.outcome === 'harvested' ||
-          result.outcome === 'already-harvested'
-        )
-          return { state: 'ok', reason: null };
+        // Counts only. `harvested` with nothing recorded is the honest common
+        // case and must not read as a success: it becomes `skipped` with
+        // `no-grade-evidence` so a silent zero is visible (TASK_2026_2554).
+        // A port that reports no count is treated as nothing recorded, never
+        // as a success: a silent zero is exactly what this step used to hide.
+        const graded = result.graded ?? 0;
+        const reconciled = result.reconciled ?? 0;
+        const detail = `graded=${graded} reconciled=${reconciled}`;
+        // `already-harvested` is NOT a silent zero. It means the marker
+        // already matches the artifacts, so the grading happened in an earlier
+        // pass — the bulk or automatic harvester, or a retry whose first
+        // attempt wrote the marker and then failed. That exit returns
+        // `graded: 0` by construction, because THIS call wrote nothing, not
+        // because nothing exists. Folding it into the zero test below would
+        // replace the old silent zero with a new false one, and `skipped` is
+        // terminal, so the wrong row would stay (TASK_2026_2554).
+        if (result.outcome === 'already-harvested')
+          return { state: 'ok', reason: 'already-harvested', detail };
+        if (result.outcome === 'harvested') {
+          if (graded === 0 && reconciled === 0)
+            return {
+              state: 'skipped',
+              reason: 'no-grade-evidence',
+              detail,
+            };
+          return { state: 'ok', reason: null, detail };
+        }
         if (result.outcome === 'not-completed')
-          return { state: 'failed', reason: 'task-not-completed' };
-        return { state: 'failed', reason: result.outcome };
+          return { state: 'failed', reason: 'task-not-completed', detail };
+        return { state: 'failed', reason: result.outcome, detail };
       },
       false,
       manual,
@@ -501,7 +652,13 @@ export class TaskCloseOutService {
       );
       result = { state: 'failed', reason: 'dependency-failed' };
     }
-    this.store.finishCloseOutStep(runId, name, result.state, result.reason);
+    this.store.finishCloseOutStep(
+      runId,
+      name,
+      result.state,
+      result.reason,
+      result.detail ?? null,
+    );
   }
 
   private canStartStep(

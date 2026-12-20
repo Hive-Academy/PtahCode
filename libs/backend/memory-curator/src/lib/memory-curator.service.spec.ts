@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import * as os from 'node:os';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type {
   ITracer,
@@ -3045,6 +3046,113 @@ describe('MemoryCuratorService — bot access passthrough (bots phase 2a, B5b)',
       expect(mocks.insertMemoryWithChunks.mock.calls[0]).toHaveLength(2);
     });
 
+    it('forwards the caller\'s sourceMessageIds to every inserted memory (TASK_2026_2561, finding A)', async () => {
+      const mocks = mockStore();
+      collect.mockResolvedValue(candidateSet([]));
+      const resolve = jest.fn().mockResolvedValue([draft]);
+
+      await buildWith(mocks.store, llmResolving(resolve)).curate({
+        sessionId: 's-ordinary',
+        workspaceRoot: '/ws',
+        transcript: TRANSCRIPT,
+        sourceMessageIds: ['1', '2'],
+      });
+
+      expect(mocks.insertMemoryWithChunks.mock.calls[0][0]).toMatchObject({
+        sourceMessageIds: ['1', '2'],
+      });
+    });
+
+    it('redacts a credential and masks the home directory before inserting (TASK_2026_2561, finding D)', async () => {
+      const mocks = mockStore();
+      collect.mockResolvedValue(candidateSet([]));
+      const home = os.homedir();
+      const resolve = jest.fn().mockResolvedValue([
+        {
+          ...draft,
+          content: `token=sk-abcdefghijklmnopqrstuvwx lives under ${home}/.config/Ptah/secrets.json`,
+        },
+      ]);
+
+      await buildWith(mocks.store, llmResolving(resolve)).curate({
+        sessionId: 's-ordinary',
+        workspaceRoot: '/ws',
+        transcript: TRANSCRIPT,
+      });
+
+      const inserted = mocks.insertMemoryWithChunks.mock.calls[0][0] as {
+        content: string;
+      };
+      expect(inserted.content).not.toContain(home);
+      expect(inserted.content).toContain('~/.config/Ptah/secrets.json');
+      expect(inserted.content).not.toMatch(/sk-[A-Za-z0-9_-]{16,}/);
+    });
+
+    it('drops a files entry outside the workspace root and relativizes one inside it (TASK_2026_2561, finding D)', async () => {
+      const mocks = mockStore();
+      collect.mockResolvedValue(candidateSet([]));
+      const home = os.homedir();
+      const resolve = jest.fn().mockResolvedValue([
+        {
+          ...draft,
+          files: [`${home}/.ssh/id_rsa`, '/ws/src/app.ts', 'src/relative.ts'],
+        },
+      ]);
+
+      await buildWith(mocks.store, llmResolving(resolve)).curate({
+        sessionId: 's-ordinary',
+        workspaceRoot: '/ws',
+        transcript: TRANSCRIPT,
+      });
+
+      const inserted = mocks.insertMemoryWithChunks.mock.calls[0][0] as {
+        files: readonly string[];
+      };
+      expect(inserted.files).toEqual(['src/app.ts', 'src/relative.ts']);
+    });
+
+    it('redacts a credential and masks the home directory in request/investigated/learned/completed/nextSteps too (TASK_2026_2561 review)', async () => {
+      const mocks = mockStore();
+      collect.mockResolvedValue(candidateSet([]));
+      const home = os.homedir();
+      const resolve = jest.fn().mockResolvedValue([
+        {
+          ...draft,
+          request: `check ${home}/.config/Ptah/secrets.json`,
+          investigated: `grepped for token=sk-abcdefghijklmnopqrstuvwx`,
+          learned: `the key lives at ${home}/.ssh/id_rsa`,
+          completed: `rotated token=sk-abcdefghijklmnopqrstuvwx`,
+          nextSteps: `remove ${home}/.ssh/id_rsa from history`,
+        },
+      ]);
+
+      await buildWith(mocks.store, llmResolving(resolve)).curate({
+        sessionId: 's-ordinary',
+        workspaceRoot: '/ws',
+        transcript: TRANSCRIPT,
+      });
+
+      const inserted = mocks.insertMemoryWithChunks.mock.calls[0][0] as {
+        request: string;
+        investigated: string;
+        learned: string;
+        completed: string;
+        nextSteps: string;
+      };
+      for (const field of [
+        inserted.request,
+        inserted.investigated,
+        inserted.learned,
+        inserted.completed,
+        inserted.nextSteps,
+      ]) {
+        expect(field).not.toContain(home);
+        expect(field).not.toMatch(/sk-[A-Za-z0-9_-]{16,}/);
+      }
+      expect(inserted.request).toContain('~/.config/Ptah/secrets.json');
+      expect(inserted.learned).toContain('~/.ssh/id_rsa');
+    });
+
     it('passes the partition and the access as the trailing store arguments on a bot pass', async () => {
       const mocks = mockStore();
       const access = ownedAccess();
@@ -3063,6 +3171,81 @@ describe('MemoryCuratorService — bot access passthrough (bots phase 2a, B5b)',
       expect(mocks.getMergeTarget.mock.calls[0][2]).toBe(access.partition);
       expect(mocks.appendChunks.mock.calls[0][3]).toBe(access);
       expect(mocks.insertMemoryWithChunks.mock.calls[0][2]).toBe(access);
+    });
+
+    it('keeps an already-written ordinary draft when a later draft in the same pass is refused, instead of discarding the whole pass (TASK_2026_2561 review, duplicate-memory finding)', async () => {
+      // An ordinary write's only MemoryOwnershipError is OWNER_CONTEXT_MISSING
+      // (unexpected bot provenance) — not a liveness problem the way a bot
+      // write's refusal is. Re-throwing it here, as a bot refusal does,
+      // propagated out of `curate()` and made the WHOLE pass a deferral:
+      // the caller (`runCuratePass`) then kept every drained row, including
+      // the one the already-committed draft 1 came from, for a retry. Under
+      // the backlog-recovery age limit that retry can repeat for up to 7
+      // days, re-extracting and re-inserting the SAME draft 1 on every
+      // attempt — a duplicate-memory bug, not merely a lost-draft cost.
+      const mocks = mockStore();
+      collect.mockResolvedValue(candidateSet([]));
+      mocks.insertMemoryWithChunks
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(
+          new MemoryOwnershipError(
+            'OWNER_CONTEXT_MISSING',
+            'session gained bot provenance mid-pass',
+          ),
+        );
+      const resolve = jest.fn().mockResolvedValue([
+        { ...draft, subject: 'draft-1' },
+        { ...draft, subject: 'draft-2' },
+      ]);
+
+      const stats = await buildWith(mocks.store, llmResolving(resolve)).curate({
+        sessionId: 's-ordinary',
+        workspaceRoot: '/ws',
+        transcript: TRANSCRIPT,
+      });
+
+      // The pass completes and reports what happened; it does not reject.
+      expect(stats).toEqual(
+        expect.objectContaining({ outcome: 'ran', created: 1, skipped: 1 }),
+      );
+      expect(mocks.insertMemoryWithChunks).toHaveBeenCalledTimes(2);
+      expect(
+        (mocks.insertMemoryWithChunks.mock.calls[0][0] as { subject: string })
+          .subject,
+      ).toBe('draft-1');
+    });
+
+    it('still rejects the ownership refusal when it fires on the first draft, with nothing committed to protect (CodeRabbit review)', async () => {
+      // The opposite case from the test above: here NOTHING has committed
+      // yet when the refusal fires, so there is no already-written draft to
+      // protect by swallowing it. Swallowing it anyway would still report
+      // `outcome: 'ran'` with every draft skipped and zero created — the
+      // caller would then mark the whole drained batch processed although
+      // nothing was ever written.
+      const mocks = mockStore();
+      collect.mockResolvedValue(candidateSet([]));
+      mocks.insertMemoryWithChunks.mockRejectedValue(
+        new MemoryOwnershipError(
+          'OWNER_CONTEXT_MISSING',
+          'session gained bot provenance mid-pass',
+        ),
+      );
+      const resolve = jest.fn().mockResolvedValue([
+        { ...draft, subject: 'draft-1' },
+        { ...draft, subject: 'draft-2' },
+      ]);
+
+      const code = await ownershipCode(
+        buildWith(mocks.store, llmResolving(resolve)).curate({
+          sessionId: 's-ordinary-none-committed',
+          workspaceRoot: '/ws',
+          transcript: TRANSCRIPT,
+        }),
+      );
+
+      expect(code).toBe('OWNER_CONTEXT_MISSING');
+      // The throw stops the loop immediately: draft 2 is never attempted.
+      expect(mocks.insertMemoryWithChunks).toHaveBeenCalledTimes(1);
     });
 
     it('does not coalesce a bot pass with an ordinary pass of the same session', async () => {

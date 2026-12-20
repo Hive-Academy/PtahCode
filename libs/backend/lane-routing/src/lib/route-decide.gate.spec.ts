@@ -350,8 +350,10 @@ describe('Decision Brief wire (R1, R20.3)', () => {
         facts: run.service.spawnFacts(decided.routeId, phaseId),
         context: run.service.spawnContext(decided.routeId, phaseId),
       }));
-      // Route ids are random per call; compare everything else.
-      const normalise = <T>(value: T): T => JSON.parse(JSON.stringify(value).split(decided.routeId).join('ROUTE'));
+      // Each decision has its own id and timestamp.
+      const normalise = <T>(value: T): T => JSON.parse(
+        JSON.stringify(value, (key, item) => key === 'decidedAt' ? 0 : item).split(decided.routeId).join('ROUTE'),
+      );
       return { brief: normalise(decided), records: normalise(records) };
     };
     const plain = await decideOnce();
@@ -2702,6 +2704,11 @@ describe('performance-backed gate routing', () => {
     expect(missing?.status).toBe('unavailable');
 
     expect(service.spawnFacts('route-facts-1', 'build')).toEqual({
+      decisionSnapshot: {
+        decidedAt: expect.any(Number),
+        chosenIndex: build.candidates?.findIndex(row => row.disposition === 'chosen'),
+        candidates: build.candidates?.map(row => expect.objectContaining({ lane: row.candidate })),
+      },
       routeId: 'route-facts-1',
       phaseId: 'build',
       laneId: build.executor.id,
@@ -2713,6 +2720,11 @@ describe('performance-backed gate routing', () => {
       calibration: { taskType: 'FEATURE', depth: 'Full', proposalTaskType: null, proposalDepth: null, proposalConfidence: null },
     });
     expect(service.spawnFacts('route-facts-1', 'pinned')).toEqual({
+      decisionSnapshot: {
+        decidedAt: expect.any(Number),
+        chosenIndex: pinned.candidates?.findIndex(row => row.disposition === 'chosen'),
+        candidates: pinned.candidates?.map(row => expect.objectContaining({ lane: row.candidate })),
+      },
       routeId: 'route-facts-1',
       phaseId: 'pinned',
       laneId: 'codex',
@@ -2725,6 +2737,13 @@ describe('performance-backed gate routing', () => {
     });
     expect(service.spawnFacts('route-facts-1', 'missing')).toBeNull();
     expect(service.spawnFacts('route-unknown', 'build')).toBeNull();
+  });
+
+  it('does not invent a trace for a synthetic spawn pin', async () => {
+    const run = harness({ rows: SIX_LANES, rotate: false });
+    const result = await run.service.rankForSpawn({ task: 'Implement feature', pin: 'codex' }, run.source);
+    if (result.kind === 'unavailable') throw new Error(result.reason);
+    expect(result.facts.decisionSnapshot).toBeNull();
   });
 
   it('reads performanceRouting.isEnabled once per decide call', async () => {

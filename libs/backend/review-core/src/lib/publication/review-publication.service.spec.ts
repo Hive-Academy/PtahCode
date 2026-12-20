@@ -221,4 +221,21 @@ describe('ReviewPublicationService regression', () => {
     expect(publish.mock.calls[0][0].candidates).toHaveLength(0);
     expect(publish.mock.calls[0][0].overview).toContain('held locally');
   });
+  it('publishes a finding whose verifier had no lane budget as not independently verified', async () => {
+    const major = { ...finding, title: 'Unchecked major defect', confidence: 0.99 };
+    const unverified = (item: typeof finding, reason: string): VerificationResult =>
+      ({ lens: item.lens, finding: item, verification: 'unavailable', result: { status: 'partial', reason } });
+    await service().publish(claim, 'Walkthrough', diff, [unverified(major, 'budget'),
+      unverified({ ...finding, title: 'Low confidence guess', confidence: 0.2 }, 'budget'),
+      unverified({ ...finding, title: 'Verifier crashed' }, 'lane-failed')], settings, null, []);
+    const request = publish.mock.calls[0][0];
+    // Never an inline comment: it has no verifier identity, so it cannot be tracked as a verified finding.
+    expect(request.candidates).toHaveLength(0);
+    expect(request.overview).toContain('0 verified findings; 1 not independently verified; 2 held locally.');
+    expect(request.overview).toContain('### Not independently verified (1)');
+    expect(request.overview).toContain('Unchecked major defect');
+    expect(request.overview).toContain('lane budget for this pull request ran out');
+    expect(request.overview).not.toContain('Low confidence guess');
+    expect(request.overview).not.toContain('Verifier crashed');
+  });
 });

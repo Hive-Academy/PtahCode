@@ -39,6 +39,8 @@ import {
   MEMORY_TRIGGER_SECTION,
 } from './triggers/memory-trigger-config';
 import { MemoryStore } from './memory.store';
+import { redactSecrets } from './triggers/redact-secrets';
+import { maskHomeDirectory, sanitizeMemoryFiles } from './redact-memory-paths';
 import { baseSalience } from './salience-ranking';
 import type {
   ICuratorLLM,
@@ -165,6 +167,14 @@ type CurateInput = CuratorCallOptions & {
    * `false` defers the pass as `stalled`.
    */
   captureOwnerHolds?: () => boolean;
+  /**
+   * The `observation_queue` row ids this pass's transcript was drained from
+   * (TASK_2026_2561, finding A). Forwarded verbatim to every memory this
+   * pass inserts, as `MemoryInsert.sourceMessageIds`. Omitted when the
+   * transcript was not drained from the queue (e.g. the boot scan's
+   * jsonl-only path), leaving provenance on those rows unknown, not absent.
+   */
+  sourceMessageIds?: readonly string[];
 };
 
 /** The deferral detail of a pass stopped before its first window. */
@@ -799,11 +809,29 @@ export class MemoryCuratorService {
     // an active row in this pass's exact workspace. Anything else is inserted
     // as new rather than appended to a row the pass had no business touching.
     const candidateIds = new Set(related.map((c) => c.id));
+    // The same guard as `content`: these are model-authored free text too,
+    // stored in their own columns and retrievable by a future, unrelated
+    // session (TASK_2026_2561, finding D field coverage).
+    const redactField = (value: string | null | undefined): string | null =>
+      value ? maskHomeDirectory(redactSecrets(value)) : null;
     let merged = 0;
     let created = 0;
     let skipped = 0;
     for (const r of resolved) {
       try {
+        // Finding D (TASK_2026_2561): this is the curator's own committed
+        // output — the one place free-text content and file paths an LLM
+        // drafted from the transcript become a stored memory. Guarded here,
+        // not in `MemoryStore.buildInsertRow`, so the seed-write path's
+        // hash-fingerprint prefix (a 64-char hex run) is never mistaken for
+        // a credential and mangled.
+        const content = maskHomeDirectory(redactSecrets(r.content));
+        const files = sanitizeMemoryFiles(r.files ?? [], input.workspaceRoot ?? null);
+        const request = redactField(r.request);
+        const investigated = redactField(r.investigated);
+        const learned = redactField(r.learned);
+        const completed = redactField(r.completed);
+        const nextSteps = redactField(r.nextSteps);
         if (r.mergeTargetId) {
           const target = eligibleMergeTarget(
             this.store,
@@ -821,13 +849,14 @@ export class MemoryCuratorService {
               [
                 {
                   ord: 0,
-                  text: r.content,
-                  tokenCount: this.estimateTokens(r.content),
+                  text: content,
+                  tokenCount: this.estimateTokens(content),
                 },
               ],
               {
                 workspaceRoot: input.workspaceRoot ?? null,
                 sessionId: input.sessionId,
+                sourceMessageIds: input.sourceMessageIds,
               },
               ...accessArg,
             );
@@ -855,33 +884,61 @@ export class MemoryCuratorService {
             tier,
             kind: r.kind,
             subject: r.subject,
-            content: r.content,
+            content,
             salience: memorySalience,
-            request: r.request ?? null,
-            investigated: r.investigated ?? null,
-            learned: r.learned ?? null,
-            completed: r.completed ?? null,
-            nextSteps: r.nextSteps ?? null,
+            request,
+            investigated,
+            learned,
+            completed,
+            nextSteps,
             type: r.type,
             concepts: r.concepts,
-            files: r.files,
+            files,
+            sourceMessageIds: input.sourceMessageIds,
           },
           [
             {
               ord: 0,
-              text: r.content,
-              tokenCount: this.estimateTokens(r.content),
+              text: content,
+              tokenCount: this.estimateTokens(content),
             },
           ],
           ...accessArg,
         );
         created++;
       } catch (err) {
-        // An ownership refusal (owner no longer live, root rule) is not a
-        // per-draft failure: it stops the pass and propagates, so the caller
-        // defers instead of marking the session processed. Rows committed
-        // before it stay; nothing commits after it.
-        if (err instanceof MemoryOwnershipError) throw err;
+        // A BOT write's ownership refusal (owner no longer live, root rule)
+        // is not a per-draft failure: it stops the pass and propagates, so
+        // the caller defers instead of marking the session processed. Rows
+        // committed before it stay; nothing commits after it — writing
+        // further drafts under a provably dead actor would be unsafe.
+        //
+        // An ORDINARY write's only such refusal (`OWNER_CONTEXT_MISSING`: the
+        // session gained bot provenance mid-pass) is not a liveness problem,
+        // so re-throwing it here used to be the one path through this loop
+        // that discarded the WHOLE pass — including an already-committed
+        // draft's own insert — as a deferral. The caller then kept every
+        // drained row for a retry, re-extracting and re-inserting that same
+        // already-written draft on every attempt for as long as the retry
+        // continued (TASK_2026_2561 review, duplicate-memory finding — up to
+        // 7 days under the backlog-recovery age limit). Treated like any
+        // other per-draft failure instead: the cost is that this one draft
+        // is lost, not retried; every other draft in the pass still writes.
+        // Narrowed to that one code, not every `MemoryOwnershipError` on an
+        // ordinary write: a future refusal code this reasoning does not
+        // cover must still propagate, not be swallowed silently. And even
+        // that one code still propagates when nothing in this pass has
+        // committed yet (`created === 0 && merged === 0`, CodeRabbit review):
+        // with no sibling draft to protect, swallowing it here would mark
+        // the whole drained batch processed with nothing written.
+        if (
+          err instanceof MemoryOwnershipError &&
+          (input.access !== undefined ||
+            err.code !== 'OWNER_CONTEXT_MISSING' ||
+            (created === 0 && merged === 0))
+        ) {
+          throw err;
+        }
         skipped++;
         this.logger.warn('[memory-curator] failed to persist resolved draft', {
           subject: r.subject,

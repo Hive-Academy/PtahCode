@@ -2,6 +2,8 @@ import { basename } from 'path';
 import {
   providerSessionUsagePrice,
   LANE_DEFAULT_MODEL,
+  MACHINE_CAPABILITIES,
+  PHASE_KINDS,
   MAX_OUTCOME_EFFORT_LENGTH,
   laneFamilyOf,
   normalizeWorkspaceRoot,
@@ -46,6 +48,57 @@ function derivePhaseKind(info: AgentProcessInfo) {
   return phaseKindFromAgentInfo(info) ?? phaseKindForTaskKind(info.taskKind ?? null);
 }
 
+/** Optional provider evidence. Never infer plans from actual input/output usage. */
+interface ReportedRunFacts {
+  readonly machineCapabilities?: readonly string[];
+  readonly plannedTokens?: number;
+  readonly phaseKind?: AgentProcessInfo['phaseKind'];
+}
+
+function completionFacts(
+  info: AgentProcessInfo & ReportedRunFacts,
+  signal: LaneCompletionSignal & ReportedRunFacts,
+  usage: CliOutputSegment['usage'],
+) {
+  const route = info.routeFacts;
+  const snapshot = route?.decisionSnapshot;
+  // An authorized pin override changes `route.laneId` but keeps the
+  // snapshot taken for the original ranking: `chosenIndex` can point at a
+  // different lane's candidate now. Match on the lane that actually ran.
+  const chosen = snapshot && route
+    ? snapshot.candidates.find(candidate => candidate.lane === route.laneId) ?? null
+    : null;
+  const reported: (NonNullable<AgentProcessInfo['reportedSession']> & ReportedRunFacts) | undefined =
+    info.reportedSession;
+  const capabilities = chosen ? chosen.machineCapabilities
+    : signal.machineCapabilities ?? reported?.machineCapabilities ?? info.machineCapabilities;
+  const known = MACHINE_CAPABILITIES.filter(value => Array.isArray(capabilities) && capabilities.includes(value)).sort();
+  const origin = chosen ? 'host' as const : 'agent' as const;
+  // `planned_tokens` is a size planned before the run starts (leak rule in the learning-set
+  // contract). The chosen candidate's `contextTokens` is the model's context-window capacity,
+  // and `usage.contextTokens` is observed after the run: neither is a plan. Only a value the
+  // agent itself reported counts, so this column has no host origin today.
+  const tokens = signal.plannedTokens ?? reported?.plannedTokens ?? info.plannedTokens;
+  const plannedTokens = typeof tokens === 'number' && Number.isSafeInteger(tokens) && tokens > 0 ? tokens : null;
+  const plannedTokensOrigin = plannedTokens === null ? null : 'agent' as const;
+  // AgentProcessInfo.phaseKind is stamped from the spawn request by the host.
+  const hostPhase = derivePhaseKind(info);
+  const reportedPhase = signal.phaseKind ?? reported?.phaseKind;
+  const phaseKind = hostPhase ?? PHASE_KINDS.find(value => value === reportedPhase) ?? null;
+  const verified = route && 'userVerifiedPin' in route ? route.userVerifiedPin : null;
+  return {
+    phaseKind,
+    phaseKindOrigin: hostPhase ? 'host' as const : phaseKind ? 'agent' as const : null,
+    machineCapabilities: known.length ? known : null,
+    machineCapabilitiesOrigin: known.length ? origin : null,
+    plannedTokens,
+    plannedTokensOrigin,
+    userVerifiedPin: route?.source === 'pin'
+      ? typeof verified === 'boolean' ? verified : null
+      : route ? false : null,
+  };
+}
+
 /** Synchronous enqueue. Store I/O belongs to the recorder's later drain. */
 export function enqueueLaneCompletionOutcome(
   recorderForCompletion: () => Pick<
@@ -53,9 +106,9 @@ export function enqueueLaneCompletionOutcome(
     'recordLaneCompletion'
   > | null,
   logger: Logger,
-  info: AgentProcessInfo & { readonly routeFacts?: TrustedSpawnRouteFacts },
+  info: AgentProcessInfo & ReportedRunFacts & { readonly routeFacts?: TrustedSpawnRouteFacts },
   runId: string,
-  signal: LaneCompletionSignal,
+  signal: LaneCompletionSignal & ReportedRunFacts,
   failureEvidence: Pick<
     LaneFailureClassInput,
     'authMatched' | 'rateLimited' | 'infrastructureMatched'
@@ -77,10 +130,6 @@ export function enqueueLaneCompletionOutcome(
     }
     const { reportedSession, spawnEffort, routeFacts } = info;
     const calibration = routeFacts?.calibration;
-    const pinOverride = routeFacts?.source === 'pin' &&
-      routeFacts.pinOverride && routeFacts.spawnRoutingPolicy !== 'off'
-      ? routeFacts
-      : undefined;
     const resolvedModel = normalizeOutcomeValue(
       reportedSession ? reportedSession.model : info.observedModel,
       MAX_OUTCOME_MODEL_LENGTH,
@@ -122,8 +171,9 @@ export function enqueueLaneCompletionOutcome(
       resolvedEffortProvenance: resolvedEffort === null ? 'unknown' : 'native',
       routedModel: normalizeOutcomeValue(concreteRoutedModel(routeFacts?.model), MAX_OUTCOME_MODEL_LENGTH),
       routedEffort: normalizeOutcomeValue(routeFacts?.routedEffort, MAX_OUTCOME_EFFORT_LENGTH),
-      routeId: pinOverride?.routeId ?? null,
-      phaseId: pinOverride?.phaseId ?? null,
+      routeId: routeFacts?.routeId ?? null,
+      phaseId: routeFacts?.phaseId ?? null,
+      decisionSnapshot: routeFacts?.decisionSnapshot ?? null,
       decisionModel: normalizeOutcomeValue(routeFacts?.decisionModel, 128),
       calibrationTaskType: normalizeOutcomeValue(calibration?.taskType, 128),
       calibrationDepth: normalizeOutcomeValue(calibration?.depth, 128),
@@ -133,7 +183,7 @@ export function enqueueLaneCompletionOutcome(
       calibrationProposalConfidence: calibration?.proposalConfidence ?? null,
       role: info.role ?? null,
       taskKind: info.taskKind ?? null,
-      phaseKind: derivePhaseKind(info),
+      ...completionFacts(info, signal, usage),
       taskId: info.taskFolder ? basename(info.taskFolder) : null,
       // Outcome rows predate the `stopped` verdict: a caller stop stays a
       // `failed` row whose status is `stopped`.
@@ -163,7 +213,7 @@ export function enqueueLaneCompletionOutcome(
       status: info.status,
       failureKind: info.failureKind ?? null,
       exitCode: info.exitCode ?? null,
-    }, { brief: info.task });
+    }, { brief: info.task, turnSeq: info.turnSeq });
   } catch (error: unknown) {
     logger.warn('[LaneCompletionNotifier] Outcome enqueue failed', {
       runId,

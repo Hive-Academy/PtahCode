@@ -32,6 +32,14 @@ describe('reviewStatusConclusion', () => {
   it('keeps the old partial text without coverage', () => {
     expect(reviewStatusConclusion('partial', []).description).toBe('Review partial; public result unavailable');
   });
+  it('names the stage an interrupted attempt did not finish, so it never reads as a pass', () => {
+    expect(reviewStatusConclusion('partial', [], { completedLenses: 4, totalLenses: 4, published: false,
+      interruption: { reason: 'deadline', stage: 'publication' } }))
+      .toEqual({ state: 'error', description: 'Review stopped at publication (time limit reached): 4 of 4 lenses ran; public result unavailable' });
+    expect(reviewStatusConclusion('partial', [], { completedLenses: 0, totalLenses: 4, published: false,
+      interruption: { reason: 'lease-lost', stage: 'context' } }).description)
+      .toBe('Review stopped at context (queue lease lost): no lens ran');
+  });
   it('reports fatal failure', () => {
     expect(reviewStatusConclusion('failed', []).state).toBe('failure');
   });
