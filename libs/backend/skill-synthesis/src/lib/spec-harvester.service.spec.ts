@@ -90,6 +90,32 @@ function makeLogger() {
   };
 }
 
+/**
+ * A clean `writeGrades`: every key the harvester passed comes back as written.
+ * The mock ECHOES those keys instead of returning a fixed list, so a prune that
+ * reaches a key the run never wrote still fails a test (TASK_2026_2569 D).
+ */
+function writtenAll() {
+  return jest.fn(
+    (
+      _taskId: string,
+      _workspaceRoot: string,
+      grades: readonly {
+        subjectKind: string;
+        subjectSlug: string;
+        attributionKey: string;
+      }[],
+    ) => ({
+      written: grades.map(
+        (grade) =>
+          `${grade.subjectKind}:${grade.subjectSlug}:${grade.attributionKey}`,
+      ),
+      refused: 0,
+      failure: null,
+    }),
+  );
+}
+
 async function fileExists(path: string): Promise<boolean> {
   try {
     await stat(path);
@@ -278,8 +304,9 @@ describe('SpecHarvesterService', () => {
           },
         ]),
         attributionFingerprint: jest.fn().mockReturnValue('a'.repeat(64)),
-        writeGrades: jest.fn().mockReturnValue(0),
+        writeGrades: writtenAll(),
         removeAbsent: jest.fn().mockReturnValue(0),
+        countUnresolvedSkillSlugs: jest.fn().mockReturnValue(0),
       };
       svc = new SpecHarvesterService(
         makeLogger() as never,
@@ -323,8 +350,16 @@ describe('SpecHarvesterService', () => {
         },
       ]),
       attributionFingerprint: jest.fn().mockReturnValue('a'.repeat(64)),
-      writeGrades: jest.fn().mockReturnValueOnce(1).mockReturnValue(0),
+      writeGrades: jest
+        .fn()
+        .mockReturnValueOnce({ written: [], refused: 1, failure: null })
+        .mockReturnValue({
+          written: ['agent:backend-developer:run:run-1'],
+          refused: 0,
+          failure: null,
+        }),
       removeAbsent: jest.fn().mockReturnValue(0),
+      countUnresolvedSkillSlugs: jest.fn().mockReturnValue(0),
     };
     svc = new SpecHarvesterService(
       makeLogger() as never,
@@ -356,6 +391,7 @@ describe('SpecHarvesterService', () => {
         .mockReturnValueOnce('a'.repeat(64))
         .mockReturnValue('b'.repeat(64)),
       removeAbsent: jest.fn().mockReturnValue(0),
+      countUnresolvedSkillSlugs: jest.fn().mockReturnValue(0),
     };
     svc = new SpecHarvesterService(
       makeLogger() as never,
@@ -411,8 +447,9 @@ describe('SpecHarvesterService', () => {
         },
       ]),
       attributionFingerprint: jest.fn().mockReturnValue('a'.repeat(64)),
-      writeGrades: jest.fn().mockReturnValue(0),
+      writeGrades: writtenAll(),
       removeAbsent: jest.fn().mockReturnValue(0),
+      countUnresolvedSkillSlugs: jest.fn().mockReturnValue(0),
     };
     svc = new SpecHarvesterService(
       makeLogger() as never,
@@ -562,8 +599,9 @@ describe('SpecHarvesterService', () => {
               : [attribution],
           ),
         attributionFingerprint: jest.fn().mockReturnValue('a'.repeat(64)),
-        writeGrades: jest.fn().mockReturnValue(0),
+        writeGrades: writtenAll(),
         removeAbsent: jest.fn().mockReturnValue(0),
+        countUnresolvedSkillSlugs: jest.fn().mockReturnValue(0),
       };
       svc = new SpecHarvesterService(
         makeLogger() as never,
@@ -620,6 +658,7 @@ describe('SpecHarvesterService', () => {
       attributionFingerprint: jest.fn().mockReturnValue('a'.repeat(64)),
       writeGrades: jest.fn(),
       removeAbsent: jest.fn().mockReturnValue(0),
+      countUnresolvedSkillSlugs: jest.fn().mockReturnValue(0),
     };
     svc = new SpecHarvesterService(
       makeLogger() as never,
@@ -772,8 +811,10 @@ describe('SpecHarvesterService', () => {
           finalReview: null,
         },
       ]),
-      writeGrades: jest.fn().mockReturnValue(0),
+      attributionFingerprint: jest.fn().mockReturnValue('a'.repeat(64)),
+      writeGrades: writtenAll(),
       removeAbsent: jest.fn().mockReturnValue(0),
+      countUnresolvedSkillSlugs: jest.fn().mockReturnValue(0),
       hasGradeForTask: jest.fn().mockReturnValue(false),
     };
     svc = new SpecHarvesterService(
@@ -837,8 +878,10 @@ describe('SpecHarvesterService', () => {
           finalReview: null,
         },
       ]),
-      writeGrades: jest.fn().mockReturnValue(0),
+      attributionFingerprint: jest.fn().mockReturnValue('a'.repeat(64)),
+      writeGrades: writtenAll(),
       removeAbsent: jest.fn().mockReturnValue(0),
+      countUnresolvedSkillSlugs: jest.fn().mockReturnValue(0),
       hasGradeForTask: jest.fn(),
     };
     svc = new SpecHarvesterService(
@@ -906,8 +949,10 @@ describe('SpecHarvesterService', () => {
           finalReview: null,
         },
       ]),
-      writeGrades: jest.fn().mockReturnValue(0),
+      attributionFingerprint: jest.fn().mockReturnValue('a'.repeat(64)),
+      writeGrades: writtenAll(),
       removeAbsent: jest.fn().mockReturnValue(0),
+      countUnresolvedSkillSlugs: jest.fn().mockReturnValue(0),
       hasGradeForTask: jest.fn(),
     };
     const logger = makeLogger();
@@ -1065,8 +1110,10 @@ describe('SpecHarvesterService', () => {
           finalReview: 'approved',
         },
       ]),
-      writeGrades: jest.fn().mockReturnValue(0),
+      attributionFingerprint: jest.fn().mockReturnValue('a'.repeat(64)),
+      writeGrades: writtenAll(),
       removeAbsent: jest.fn().mockReturnValue(0),
+      countUnresolvedSkillSlugs: jest.fn().mockReturnValue(0),
       hasGradeForTask: jest.fn(),
     };
     svc = new SpecHarvesterService(
@@ -1103,8 +1150,10 @@ describe('SpecHarvesterService', () => {
   it('warns once when a batched spec has no grade attributions and still marks it harvested', async () => {
     const grades = {
       findAttributions: jest.fn().mockReturnValue([]),
-      writeGrades: jest.fn().mockReturnValue(0),
+      attributionFingerprint: jest.fn().mockReturnValue('a'.repeat(64)),
+      writeGrades: writtenAll(),
       removeAbsent: jest.fn().mockReturnValue(0),
+      countUnresolvedSkillSlugs: jest.fn().mockReturnValue(0),
       hasGradeForTask: jest.fn(),
     };
     const logger = makeLogger();
@@ -1142,8 +1191,10 @@ describe('SpecHarvesterService', () => {
       };
       const grades = {
         findAttributions: jest.fn().mockReturnValue([attribution]),
-        writeGrades: jest.fn().mockReturnValue(0),
+        attributionFingerprint: jest.fn().mockReturnValue('a'.repeat(64)),
+        writeGrades: writtenAll(),
         removeAbsent: jest.fn().mockReturnValue(0),
+        countUnresolvedSkillSlugs: jest.fn().mockReturnValue(0),
         hasGradeForTask: jest.fn(),
       };
       if (failure === 'attribution')
@@ -1186,10 +1237,12 @@ describe('SpecHarvesterService', () => {
           finalReview: 'approved',
         },
       ]),
+      attributionFingerprint: jest.fn().mockReturnValue('a'.repeat(64)),
       writeGrades: jest.fn(() => {
         throw new Error('unavailable');
       }),
       removeAbsent: jest.fn().mockReturnValue(0),
+      countUnresolvedSkillSlugs: jest.fn().mockReturnValue(0),
       hasGradeForTask: jest.fn(),
     };
     const logger = makeLogger();
@@ -1255,8 +1308,10 @@ describe('SpecHarvesterService', () => {
   it('skips reconcile and grade for a retired cancelled carrier but writes the marker (0e.6)', async () => {
     const grades = {
       findAttributions: jest.fn().mockReturnValue([]),
-      writeGrades: jest.fn().mockReturnValue(0),
+      attributionFingerprint: jest.fn().mockReturnValue('a'.repeat(64)),
+      writeGrades: writtenAll(),
       removeAbsent: jest.fn().mockReturnValue(0),
+      countUnresolvedSkillSlugs: jest.fn().mockReturnValue(0),
       hasGradeForTask: jest.fn().mockReturnValue(false),
     };
     svc = new SpecHarvesterService(
@@ -1294,8 +1349,10 @@ describe('SpecHarvesterService', () => {
   it('skips reconcile and grade for a strong-merged retired cancelled carrier (U-P4-1, 0e.6)', async () => {
     const grades = {
       findAttributions: jest.fn().mockReturnValue([]),
-      writeGrades: jest.fn().mockReturnValue(0),
+      attributionFingerprint: jest.fn().mockReturnValue('a'.repeat(64)),
+      writeGrades: writtenAll(),
       removeAbsent: jest.fn().mockReturnValue(0),
+      countUnresolvedSkillSlugs: jest.fn().mockReturnValue(0),
       hasGradeForTask: jest.fn().mockReturnValue(false),
     };
     svc = new SpecHarvesterService(
@@ -1440,8 +1497,12 @@ describe('SpecHarvesterService', () => {
           finalReview: 'approved',
         },
       ]),
-      writeGrades: jest.fn().mockReturnValue(1),
+      attributionFingerprint: jest.fn().mockReturnValue('a'.repeat(64)),
+      writeGrades: jest
+        .fn()
+        .mockReturnValue({ written: [], refused: 1, failure: null }),
       removeAbsent: jest.fn().mockReturnValue(0),
+      countUnresolvedSkillSlugs: jest.fn().mockReturnValue(0),
       hasGradeForTask: jest.fn(),
     };
     const logger = makeLogger();
@@ -1461,6 +1522,127 @@ describe('SpecHarvesterService', () => {
       },
     );
     expect(grades.removeAbsent).not.toHaveBeenCalled();
+  });
+
+  it('reports a retryable failure when the attribution fingerprint fails', async () => {
+    const grades = {
+      findAttributions: jest.fn().mockReturnValue([
+        {
+          kind: 'agent',
+          slug: 'backend-developer',
+          runId: 'run-1',
+          sessionId: 'session-1',
+          attributionKey: 'run:run-1',
+          finalReview: 'approved',
+        },
+      ]),
+      attributionFingerprint: jest.fn(() => {
+        throw new Error('db closed');
+      }),
+      writeGrades: writtenAll(),
+      removeAbsent: jest.fn().mockReturnValue(0),
+      countUnresolvedSkillSlugs: jest.fn().mockReturnValue(0),
+      hasGradeForTask: jest.fn(),
+    };
+    const logger = makeLogger();
+    svc = new SpecHarvesterService(
+      logger as never,
+      { getWorkspaceRoot: () => root } as never,
+      store as never,
+      grades as never,
+    );
+    const dir = await writeSpec('TASK_2026_331', {
+      status: 'done',
+      review: 'Verdict: APPROVED\nRun ID: run-1',
+    });
+
+    // Artifact-only matching used to keep the run "successful", so close-out
+    // treated a real database failure as terminally fine (TASK_2026_2569 B).
+    await expect(svc.harvestTask(root, 'TASK_2026_331')).resolves.toMatchObject(
+      {
+        outcome: 'harvest-failed',
+        reasons: expect.objectContaining({
+          'attribution-fingerprint-failed': 1,
+        }),
+      },
+    );
+    expect(grades.writeGrades).not.toHaveBeenCalled();
+    expect(grades.removeAbsent).not.toHaveBeenCalled();
+    expect(await fileExists(join(dir, HARVEST_MARKER_FILE))).toBe(false);
+  });
+
+  it('never prunes after an incomplete grade write and reports what persisted', async () => {
+    const grades = {
+      findAttributions: jest.fn().mockReturnValue([
+        {
+          kind: 'agent',
+          slug: 'backend-developer',
+          runId: 'run-1',
+          sessionId: 'session-1',
+          attributionKey: 'run:run-1',
+          finalReview: 'approved',
+        },
+      ]),
+      attributionFingerprint: jest.fn().mockReturnValue('a'.repeat(64)),
+      // One row persisted, then an upsert threw: the run must report that one
+      // row, not zero, and must not prune (TASK_2026_2569 D).
+      writeGrades: jest.fn().mockReturnValue({
+        written: ['agent:backend-developer:run:run-1'],
+        refused: 0,
+        failure: 'SqliteError',
+      }),
+      removeAbsent: jest.fn().mockReturnValue(0),
+      countUnresolvedSkillSlugs: jest.fn().mockReturnValue(0),
+      hasGradeForTask: jest.fn(),
+    };
+    svc = new SpecHarvesterService(
+      makeLogger() as never,
+      { getWorkspaceRoot: () => root } as never,
+      store as never,
+      grades as never,
+    );
+    const dir = await writeSpec('TASK_2026_332', {
+      status: 'done',
+      review: 'Verdict: APPROVED\nRun ID: run-1',
+    });
+
+    await expect(svc.harvestTask(root, 'TASK_2026_332')).resolves.toMatchObject(
+      {
+        outcome: 'harvest-failed',
+        graded: 1,
+        reasons: expect.objectContaining({ 'grade-write-incomplete': 1 }),
+      },
+    );
+    expect(grades.removeAbsent).not.toHaveBeenCalled();
+    expect(await fileExists(join(dir, HARVEST_MARKER_FILE))).toBe(false);
+  });
+
+  it('counts a qualified skill slug that matches no registry row', async () => {
+    const grades = {
+      findAttributions: jest.fn().mockReturnValue([]),
+      attributionFingerprint: jest.fn().mockReturnValue('a'.repeat(64)),
+      writeGrades: writtenAll(),
+      removeAbsent: jest.fn().mockReturnValue(0),
+      countUnresolvedSkillSlugs: jest.fn().mockReturnValue(2),
+      hasGradeForTask: jest.fn(),
+    };
+    svc = new SpecHarvesterService(
+      makeLogger() as never,
+      { getWorkspaceRoot: () => root } as never,
+      store as never,
+      grades as never,
+    );
+    await writeSpec('TASK_2026_333', {
+      status: 'done',
+      review: 'Verdict: APPROVED',
+    });
+
+    // The exclusion stays; only its visibility changes (TASK_2026_2569 C).
+    await expect(svc.harvestTask(root, 'TASK_2026_333')).resolves.toMatchObject(
+      {
+        reasons: expect.objectContaining({ 'unresolved-skill-slug': 2 }),
+      },
+    );
   });
 
   // ─── Task 3.2: degradation — runtime without `.ptah/specs` ─────────────────
@@ -1535,8 +1717,9 @@ describe('SpecHarvesterService', () => {
 
   it('looks up grades for findings in the current workspace only', async () => {
     const grades = {
+      attributionFingerprint: jest.fn().mockReturnValue('a'.repeat(64)),
       findAttributions: jest.fn(),
-      writeGrades: jest.fn().mockReturnValue(0),
+      writeGrades: writtenAll(),
       removeAbsent: jest.fn(),
       hasGradeForTask: jest.fn().mockReturnValue(true),
     };

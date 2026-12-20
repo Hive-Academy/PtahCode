@@ -332,9 +332,10 @@ maybe('SkillTaskGradeStore', () => {
         phaseKind: row.phaseKind,
         executorKind: row.executorKind,
       }));
+      // Every key is written, and a repeated key is reported once per grade.
       expect(
         store.writeGrades(grade.taskId, root, [...grades, ...grades]),
-      ).toBe(0);
+      ).toMatchObject({ refused: 0, failure: null });
       expect(db.prepare('SELECT * FROM skill_task_grades').all()).toHaveLength(
         3,
       );
@@ -453,6 +454,8 @@ maybe('SkillTaskGradeStore', () => {
         workspaceRoot: main,
         verdict: 'fail' as const,
       };
+      // The refused key is counted once, and only the adopted key is reported
+      // as written, so the caller can never prune against a foreign row.
       expect(
         store.writeGrades(
           grade.taskId,
@@ -460,7 +463,7 @@ maybe('SkillTaskGradeStore', () => {
           [refused, refused, { ...existing, verdict: 'fail' }],
           [main, worktree],
         ),
-      ).toBe(1);
+      ).toEqual({ written: ['agent:writer:run:2'], refused: 1, failure: null });
       expect(store.listRecent('agent', 'writer', 5, foreign)).toMatchObject([
         { attributionKey: 'run:1', verdict: 'pass' },
       ]);
@@ -472,6 +475,91 @@ maybe('SkillTaskGradeStore', () => {
       db.close();
     }
   });
+
+  it('counts a qualified skill slug that no registry row resolves', () => {
+    const { db, store } = setup();
+    try {
+      setupAttributionTables(db);
+      const root = join(process.cwd(), 'main');
+      const insert = db.prepare(`INSERT INTO skill_invocation_events
+        (id, source, skill_slug, run_id, session_id, workspace_root, task_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`);
+      // Two qualified slugs that the registry cannot match, one of them twice,
+      // plus a bare slug that it can. Only the qualified pair is unresolved.
+      insert.run(
+        'e1',
+        'tool-use',
+        'plugin:deploy',
+        null,
+        's1',
+        root,
+        grade.taskId,
+      );
+      insert.run(
+        'e2',
+        'tool-use',
+        'plugin:deploy',
+        null,
+        's1',
+        root,
+        grade.taskId,
+      );
+      insert.run(
+        'e3',
+        'tool-use',
+        'other:build',
+        null,
+        's1',
+        root,
+        grade.taskId,
+      );
+      insert.run(
+        'e4',
+        'tool-use',
+        'deep-research',
+        null,
+        's1',
+        root,
+        grade.taskId,
+      );
+      db.prepare('INSERT INTO skill_registry (slug, kind) VALUES (?, ?)').run(
+        'deep-research',
+        'skill',
+      );
+
+      expect(store.countUnresolvedSkillSlugs(grade.taskId, root)).toBe(2);
+      // The exclusion itself is unchanged: no alias is resolved here.
+      expect(store.findAttributions(grade.taskId, root)).toEqual([
+        expect.objectContaining({ slug: 'deep-research' }),
+      ]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('reports the rows already written when a later upsert throws', () => {
+    const { db, store } = setup();
+    try {
+      const root = join(process.cwd(), 'main');
+      const first = { ...grade, workspaceRoot: root, attributionKey: 'run:1' };
+      // A binding failure on the SECOND grade. The count used to be the number
+      // of refused keys alone, so the call reported a failure with no written
+      // count even though the first row had persisted (TASK_2026_2569 D).
+      const broken = { ...first, attributionKey: { bad: true } as never };
+
+      const result = store.writeGrades(grade.taskId, root, [first, broken]);
+
+      expect(result.written).toEqual(['agent:writer:run:1']);
+      expect(result.failure).not.toBeNull();
+      // The first row really is in the table, so reporting zero would be a lie.
+      expect(store.listRecent('agent', 'writer', 5, root)).toMatchObject([
+        { attributionKey: 'run:1' },
+      ]);
+    } finally {
+      db.close();
+    }
+  });
+
   it('matches trailing-separator roots and excludes a different workspace', () => {
     const { db, store } = setup();
     try {

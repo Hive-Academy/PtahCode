@@ -126,6 +126,12 @@ type SpecHarvestExit =
   | 'grades-held'
   | 'grades-failed'
   | 'marker-failed'
+  /**
+   * The review listing failed, so the spec's review set is incomplete. Nothing
+   * is reconciled, graded, pruned or marked: an incomplete set would delete
+   * recorded grades and then record a terminal state (TASK_2026_2569 A).
+   */
+  | 'scan-failed'
   | 'harvested'
   /**
    * A retired `cancelled` carrier: the mark (TASK_2026_2412 0e.6) suppresses
@@ -141,6 +147,7 @@ const TASK_OUTCOME_BY_EXIT: Readonly<
   'grades-held': 'harvest-failed',
   'grades-failed': 'harvest-failed',
   'marker-failed': 'harvest-failed',
+  'scan-failed': 'harvest-failed',
   // Retirement is not a verdict on the work: the task is simply not graded.
   'skipped-retired': 'not-completed',
 };
@@ -478,6 +485,21 @@ export class SpecHarvesterService implements SpecFindingsPort {
     /** Grades written by this spec; `0` is normal and must stay visible. */
     readonly graded: number;
   }> {
+    if (spec.scanFailed) {
+      // FIRST, before reconciliation, grading, pruning and the marker. An
+      // incomplete review set makes every one of those wrong: the prune deletes
+      // review grades that still have evidence on disk, and the marker records
+      // the reduced artifact digest as the harvested truth. Failing here keeps
+      // the task in `failedTaskIds` so the next run retries it.
+      countReason('review-scan-failed');
+      this.logger.warn(
+        '[spec-harvester] review scan failed; no prune or marker',
+        {
+          taskId: spec.taskId,
+        },
+      );
+      return { exit: 'scan-failed', reconciled: 0, graded: 0 };
+    }
     if (spec.retired && spec.taskStatus === 'cancelled') {
       // 0e.6: a retired carrier is not a failed one. Scoring it `failed` would
       // call reconcileTaskEvents with `succeeded: false` and write a failed
@@ -526,12 +548,20 @@ export class SpecHarvesterService implements SpecFindingsPort {
           workspace,
           repositoryRoots,
         );
-      } catch {
-        // degradation-audit: reported - logged at warn; artifact-only matching keeps harvesting available.
+      } catch (error: unknown) {
+        // degradation-audit: reported - a RETRYABLE failure, never a success.
+        // Falling back to artifact-only matching hid a real database failure:
+        // the artifact marker still matched, grading was bypassed, and the run
+        // reported success, so close-out never retried (TASK_2026_2569 B).
+        countReason('attribution-fingerprint-failed');
         this.logger.warn(
           '[spec-harvester] attribution fingerprint unavailable',
-          { taskId: spec.taskId },
+          {
+            taskId: spec.taskId,
+            reason: error instanceof Error ? error.name : 'unknown',
+          },
         );
+        return { exit: 'grades-failed', reconciled: count, graded: 0 };
       }
     }
     const retryDigest = `${spec.artifactDigest}:${attributionDigest ?? ''}`;
@@ -596,6 +626,15 @@ export class SpecHarvesterService implements SpecFindingsPort {
         repositoryRoots,
       );
       if (attributions.length === 0) countReason('no-attributions');
+      // A qualified `plugin:name` slug matches no registry row, so its event is
+      // excluded and another attribution hides the loss. Report it; resolving
+      // the alias would risk crediting a different skill (TASK_2026_2569 C).
+      const unresolved = this.grades.countUnresolvedSkillSlugs(
+        spec.taskId,
+        workspaceRoot,
+        repositoryRoots,
+      );
+      if (unresolved > 0) countReason('unresolved-skill-slug', unresolved);
       if (attributions.length === 0 && spec.batches.length > 0) {
         this.logger.warn(
           '[spec-harvester] no grade attributions for spec batches',
@@ -702,40 +741,50 @@ export class SpecHarvesterService implements SpecFindingsPort {
           executorKind: attribution.executorKind ?? null,
         });
       }
-      const refused =
+      const write =
         grades.length === 0
-          ? 0
+          ? { written: [] as readonly string[], refused: 0, failure: null }
           : this.grades.writeGrades(
               spec.taskId,
               workspaceRoot,
               grades,
               repositoryRoots,
             );
-      if (refused > 0) {
-        countReason('cross-repo-key-collision', refused);
+      // An incomplete write must not prune: the rows it did not reach are not
+      // stale, they were never attempted (TASK_2026_2569 D).
+      if (write.failure !== null) {
+        countReason('grade-write-incomplete');
+        this.logger.warn('[spec-harvester] grade write incomplete', {
+          taskId: spec.taskId,
+          reason: write.failure,
+          written: write.written.length,
+        });
+        return { status: 'failed', graded: write.written.length };
+      }
+      if (write.refused > 0) {
+        countReason('cross-repo-key-collision', write.refused);
         this.logger.warn(
           '[spec-harvester] grade key owned by another workspace',
-          { taskId: spec.taskId, refused },
+          {
+            taskId: spec.taskId,
+            refused: write.refused,
+          },
         );
-        return { status: 'refused', graded: grades.length - refused };
+        return { status: 'refused', graded: write.written.length };
       }
-      const keep = grades.map(
-        (grade) =>
-          `${grade.subjectKind}:${grade.subjectSlug}:${grade.attributionKey}`,
-      );
       const removed = this.grades.removeAbsent(
         spec.taskId,
         workspaceRoot,
-        keep,
+        write.written,
       );
       if (removed > 0) {
         this.logger.info('[spec-harvester] pruned stale grades', {
           taskId: spec.taskId,
           removed,
-          kept: keep.length,
+          kept: write.written.length,
         });
       }
-      return { status: 'written', graded: grades.length };
+      return { status: 'written', graded: write.written.length };
     } catch (error: unknown) {
       // degradation-audit: reported - logged at warn; the digest is retried on the next harvest.
       this.logger.warn('[spec-harvester] grade write unavailable', {

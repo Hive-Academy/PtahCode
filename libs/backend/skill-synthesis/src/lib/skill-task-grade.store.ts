@@ -65,6 +65,22 @@ export interface SkillTaskGradeAggregate {
   readonly successRate: number | null;
 }
 
+/** What one {@link SkillTaskGradeStore.writeGrades} call actually persisted. */
+export interface GradeWriteResult {
+  /**
+   * Keep-keys (`kind:slug:attributionKey`) this call confirmed persisted. The
+   * caller prunes against these and nothing else.
+   */
+  readonly written: readonly string[];
+  /** Keys refused because another workspace owns the stored row. */
+  readonly refused: number;
+  /**
+   * The error name when an upsert threw. The write is INCOMPLETE, so the caller
+   * must report a retryable failure and must not prune.
+   */
+  readonly failure: string | null;
+}
+
 export interface GradeAttribution {
   readonly kind: GradeSubjectKind;
   readonly slug: string;
@@ -112,6 +128,12 @@ const PhaseAttributionRowSchema = AttributionRowSchema.extend({
 const SessionLinkRowSchema = z.object({
   workspace_root: z.string().nullable(),
   session_id: z.string(),
+  task_id: z.string().nullable(),
+});
+const UnresolvedSlugRowSchema = z.object({
+  slug: z.string(),
+  workspace_root: z.string().nullable(),
+  session_id: z.string().nullable(),
   task_id: z.string().nullable(),
 });
 
@@ -265,13 +287,22 @@ export class SkillTaskGradeStore {
     return result.changes > 0;
   }
 
-  /** Write grades under the task workspace and return the number of refused keys. */
+  /**
+   * Write grades under the task workspace and report what actually persisted.
+   *
+   * The count used to be the number of REFUSED keys alone, so a throwing upsert
+   * reported a failure with no written count even though earlier inserts had
+   * already persisted, and the caller pruned against keys it did not own
+   * (TASK_2026_2569 D). `written` carries only the keys this call confirmed, in
+   * the `kind:slug:attributionKey` form {@link removeAbsent} compares, so the
+   * prune can never reach a key the run does not own.
+   */
   writeGrades(
     taskId: string,
     workspaceRoot: string,
     grades: readonly SkillTaskGrade[],
     repositoryRoots?: readonly string[],
-  ): number {
+  ): GradeWriteResult {
     if (grades.some((grade) => grade.taskId !== taskId)) {
       throw new Error('Grade task does not match the write task');
     }
@@ -282,37 +313,56 @@ export class SkillTaskGradeStore {
       .prepare(`SELECT workspace_root FROM skill_task_grades
       WHERE task_id = ? AND subject_kind = ? AND subject_slug = ? AND attribution_key = ?`);
     const refused = new Set<string>();
+    const written: string[] = [];
     for (const grade of grades) {
-      const owner = findOwner.get(
-        taskId,
-        grade.subjectKind,
-        grade.subjectSlug,
-        grade.attributionKey,
-      );
-      const storedRoot =
-        owner === undefined
-          ? null
-          : this.parseRow(GradeOwnerRowSchema, owner).workspace_root;
-      const matchedOwner =
-        storedRoot !== null && matcher.match(storedRoot) !== null
-          ? storedRoot
-          : null;
-      if (
-        (grade.workspaceRoot !== null &&
-          matcher.match(grade.workspaceRoot) === null) ||
-        (storedRoot !== null && matchedOwner === null) ||
-        !this.upsertWithOwner({ ...grade, workspaceRoot }, matchedOwner)
-      ) {
-        refused.add(
-          JSON.stringify([
-            grade.subjectKind,
-            grade.subjectSlug,
-            grade.attributionKey,
-          ]),
+      const key = `${grade.subjectKind}:${grade.subjectSlug}:${grade.attributionKey}`;
+      try {
+        const owner = findOwner.get(
+          taskId,
+          grade.subjectKind,
+          grade.subjectSlug,
+          grade.attributionKey,
         );
+        const storedRoot =
+          owner === undefined
+            ? null
+            : this.parseRow(GradeOwnerRowSchema, owner).workspace_root;
+        const matchedOwner =
+          storedRoot !== null && matcher.match(storedRoot) !== null
+            ? storedRoot
+            : null;
+        if (
+          (grade.workspaceRoot !== null &&
+            matcher.match(grade.workspaceRoot) === null) ||
+          (storedRoot !== null && matchedOwner === null) ||
+          !this.upsertWithOwner({ ...grade, workspaceRoot }, matchedOwner)
+        ) {
+          refused.add(
+            JSON.stringify([
+              grade.subjectKind,
+              grade.subjectSlug,
+              grade.attributionKey,
+            ]),
+          );
+          continue;
+        }
+        written.push(key);
+      } catch (error: unknown) {
+        // The rows written before this point stay reported, so the caller can
+        // state what persisted instead of claiming zero. The write is
+        // incomplete, so the caller must NOT prune.
+        this.logger.warn('[skill-synthesis] grade upsert failed', {
+          taskId,
+          reason: error instanceof Error ? error.name : 'unknown',
+        });
+        return {
+          written,
+          refused: refused.size,
+          failure: error instanceof Error ? error.name : 'unknown',
+        };
       }
     }
-    return refused.size;
+    return { written, refused: refused.size, failure: null };
   }
 
   /**
@@ -454,6 +504,55 @@ export class SkillTaskGradeStore {
       );
     rows.push(...phaseRows);
     return groupGradeAttributions(rows);
+  }
+
+  /**
+   * Distinct qualified skill slugs of this task whose name matches no registry
+   * row, so {@link findAttributions} excludes them.
+   *
+   * A namespaced `plugin:name` slug is stored verbatim, while the registry holds
+   * the bare slug, so the join can never match and the event is dropped without
+   * a trace. Another attribution then masks the loss, because the harvester
+   * counts "no attributions" only when the whole set is empty.
+   *
+   * This REPORTS the loss and nothing else. It resolves no alias: stripping the
+   * prefix can credit a different skill (TASK_2026_2569 C).
+   */
+  countUnresolvedSkillSlugs(
+    taskId: string,
+    workspaceRoot: string,
+    repositoryRoots?: readonly string[],
+  ): number {
+    const matcher = new RepositoryRootMatcher(
+      repositoryRoots ?? [workspaceRoot],
+    );
+    const inRepository = (root: string | null): boolean =>
+      root !== null && matcher.match(root) !== null;
+    const linkedSessions = this.sessionsLinkedOnlyTo(taskId, inRepository);
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT e.skill_slug AS slug, e.workspace_root, e.session_id, e.task_id
+      FROM skill_invocation_events e
+      WHERE e.source IN ('tool-use', 'slash-command')
+        AND e.skill_slug <> ''
+        AND instr(e.skill_slug, ':') > 0
+        AND NOT EXISTS (SELECT 1 FROM skill_registry registry
+          WHERE registry.slug = e.skill_slug AND registry.kind =
+            CASE WHEN e.source = 'slash-command' THEN 'command' ELSE 'skill' END)
+        AND (e.task_id = ? OR (e.task_id IS NULL AND EXISTS (
+          SELECT 1 FROM session_task_links s
+          WHERE s.session_id = e.session_id AND s.task_id = ?
+         )))`,
+      )
+      .all(taskId, taskId)
+      .map((row) => this.parseRow(UnresolvedSlugRowSchema, row))
+      .filter(
+        (row) =>
+          inRepository(row.workspace_root) &&
+          (row.task_id !== null ||
+            (row.session_id !== null && linkedSessions.has(row.session_id))),
+      );
+    return new Set(rows.map((row) => row.slug)).size;
   }
 
   /**

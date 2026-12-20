@@ -118,6 +118,7 @@ export class SkillTriggerService {
           isError: !payload.success,
           invokedAt: payload.timestamp,
           source: 'tool-use',
+          toolUseId: payload.toolUseId,
         });
     } else if (payload.toolName === 'Task') {
       const slug = this.extractSubagentType(payload.toolInput);
@@ -129,6 +130,7 @@ export class SkillTriggerService {
           isError: !payload.success,
           invokedAt: payload.timestamp,
           source: 'subagent',
+          toolUseId: payload.toolUseId,
         });
     }
   }
@@ -157,6 +159,8 @@ export class SkillTriggerService {
     invokedAt: number;
     source: 'tool-use' | 'slash-command' | 'prompt-expansion' | 'subagent';
     runId?: string;
+    /** The hook's `toolUseId`, forwarded so the recorder can key one exact call. */
+    toolUseId?: string;
     /**
      * Subagent transcript path (SubagentStop only). When present, per-invocation
      * metrics + exact task_id are derived here â€” off the hot path. Extraction
@@ -201,6 +205,7 @@ export class SkillTriggerService {
       this.recorder.recordSkillEvent({
         slug: input.slug,
         runId: input.runId ?? null,
+        toolUseId: input.toolUseId ?? null,
         sessionId: input.sessionId,
         workspaceRoot: input.workspaceRoot,
         contextId,

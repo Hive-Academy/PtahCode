@@ -223,9 +223,14 @@ maybe('subagent skill event joins its lane result', () => {
         phaseKind: row.phaseKind,
         executorKind: row.executorKind,
       }));
-      // `writeGrades` returns the number of REFUSED keys, so 0 is a clean write.
-      expect(store.writeGrades(TASK_ID, ROOT, grades)).toBe(0);
-      expect(store.writeGrades(TASK_ID, ROOT, grades)).toBe(0);
+      // A clean write reports its own keys and refuses nothing.
+      const expected = {
+        written: [`agent:${ROLE}:run:${laneRow.runId}`],
+        refused: 0,
+        failure: null,
+      };
+      expect(store.writeGrades(TASK_ID, ROOT, grades)).toEqual(expected);
+      expect(store.writeGrades(TASK_ID, ROOT, grades)).toEqual(expected);
       expect(db.prepare('SELECT * FROM skill_task_grades').all()).toHaveLength(
         1,
       );

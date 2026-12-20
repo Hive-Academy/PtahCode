@@ -69,6 +69,15 @@ export interface HarvestedSpec {
   readonly diagnostics: readonly string[];
   readonly reviewsWithoutVerdict: number;
   readonly reviewsUnparsed: number;
+  /**
+   * The review listing failed, so `reviews` is INCOMPLETE and must not be read
+   * as "this task has no reviews". The harvester prunes grades against that
+   * list, so an incomplete listing would delete recorded grades
+   * (TASK_2026_2569 A). A truly absent folder is not a failure: the carrier was
+   * already read from this directory, so an absent directory means it was
+   * removed between the two reads and has no reviews to lose.
+   */
+  readonly scanFailed: boolean;
   readonly reviewOutcome: WorkOutcome;
 }
 
@@ -261,6 +270,15 @@ export function parseReviewVerdict(
     ? reviewJson(content)
     : undefined;
   return reviewRecord(file, content, digest, modifiedAt, data);
+}
+
+/** The `errno` code of a filesystem rejection, when it carries one. */
+function errorCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null || !('code' in error)) {
+    return undefined;
+  }
+  const { code } = error as { code?: unknown };
+  return typeof code === 'string' ? code : undefined;
 }
 
 function reviewRecord(
@@ -588,7 +606,17 @@ export async function extractSpec(
   const reviews: SpecReviewVerdict[] = [];
   let reviewsWithoutVerdict = 0;
   let reviewsUnparsed = 0;
-  const entries = await readdir(dir).catch(() => [] as string[]);
+  let scanFailed = false;
+  const entries = await readdir(dir).catch((error: unknown) => {
+    // degradation-audit: reported - the failure is carried to the harvester,
+    // which stops before it prunes or marks anything (TASK_2026_2569 A).
+    const code = errorCode(error);
+    if (code !== 'ENOENT') {
+      scanFailed = true;
+      diagnostics.push(`review scan failed: ${code ?? 'unknown'}`);
+    }
+    return [] as string[];
+  });
   const discovered = entries.filter(
     (name) => REVIEW_FILE_PATTERN.test(name) && !FIX_REPORT_PATTERN.test(name),
   );
@@ -664,6 +692,7 @@ export async function extractSpec(
     reviews,
     reviewsWithoutVerdict,
     reviewsUnparsed,
+    scanFailed,
     reviewOutcome: workOutcome(reviews),
     diagnostics: diagnostics.slice(0, 8),
   };

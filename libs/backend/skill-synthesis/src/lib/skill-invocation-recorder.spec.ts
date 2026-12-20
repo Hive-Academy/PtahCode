@@ -255,6 +255,57 @@ describe('SkillInvocationRecorder', () => {
     });
   });
 
+  describe('duplicate suppression never discards a distinct call or a retry', () => {
+    it('keeps two distinct tool calls that share one time bucket', () => {
+      const { store, record } = makeStore();
+      const recorder = new SkillInvocationRecorder(makeLogger(), store);
+
+      // Same slug, same session, same 2s bucket, but two DIFFERENT tool calls.
+      // The bucket key alone merged them into one event (TASK_2026_2569 E).
+      recorder.recordSkillEvent(
+        input({ toolUseId: 'call-1', invokedAt: 1000 }),
+      );
+      recorder.recordSkillEvent(
+        input({ toolUseId: 'call-2', invokedAt: 1200 }),
+      );
+
+      expect(record).toHaveBeenCalledTimes(2);
+    });
+
+    it('still suppresses a repeat of the same tool call', () => {
+      const { store, record } = makeStore();
+      const recorder = new SkillInvocationRecorder(makeLogger(), store);
+
+      recorder.recordSkillEvent(
+        input({ toolUseId: 'call-1', invokedAt: 1000 }),
+      );
+      recorder.recordSkillEvent(
+        input({ toolUseId: 'call-1', invokedAt: 9000 }),
+      );
+
+      expect(record).toHaveBeenCalledTimes(1);
+    });
+
+    it('lets a retry through after the insert threw', () => {
+      const { store, record } = makeStore();
+      record.mockImplementationOnce(() => {
+        throw new Error('db locked');
+      });
+      const recorder = new SkillInvocationRecorder(makeLogger(), store);
+
+      // The key was remembered BEFORE the insert, so the failed call kept its
+      // own retry out of the store for good (TASK_2026_2569 E).
+      recorder.recordSkillEvent(
+        input({ toolUseId: 'call-1', invokedAt: 1000 }),
+      );
+      recorder.recordSkillEvent(
+        input({ toolUseId: 'call-1', invokedAt: 1100 }),
+      );
+
+      expect(record).toHaveBeenCalledTimes(2);
+    });
+  });
+
   describe('error handling', () => {
     it('swallows a store throw and logs a warning', () => {
       const logger = makeLogger();
