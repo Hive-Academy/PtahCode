@@ -4,11 +4,26 @@ Task: TASK_2026_2565_7d85. Host: Electron first (renderer `apps/ptah-extension-w
 Scope: `libs/frontend/chat` (composer), `libs/frontend/chat-state` (owner), a new
 `libs/frontend/live-voice`, and the consequent changes in `libs/frontend/command-center`.
 
-Revision 2: incorporates an independent document review (`document-review.md`, verdict REVISE).
-Every Blocking and Serious finding was re-verified against the source and is corrected here.
-The three changes that alter the design rather than sharpen it: the extraction is **not** a pure
-move (§1.4), the ownership claim must happen **before** the microphone opens (§2.3), and the
-narration instruction is stamped **at dequeue**, not at queue time (§5.2).
+Revision 2 incorporated an independent document review (`document-review.md`, verdict REVISE);
+every Blocking and Serious finding was re-verified against the source. Three of its corrections
+alter the design rather than sharpen it: the extraction is **not** a pure move (§1.4), the
+ownership claim must happen **before** the microphone opens (§2.3), and the narration instruction
+is stamped **at dequeue**, not at queue time (§5.2).
+
+**Revision 3** applies three product inputs (2026-12-20):
+
+1. **The card becomes voice-first, not one extra row.** One extra row did not meet "very similar to
+   the Command Center input". The middle of the card is now a voice stage with a centred orb as the
+   main microphone control, a caption line, the status line and the speech controls — shown side by
+   side with the dock in §3.2, and mocked per state in §4.
+2. **Two product answers, now settled, not asked again.** A reply with no spoken block falls back
+   to the spoken-text conversion of the written reply (§5.5). Dictation without spoken replies
+   stays possible through a mute control for replies **inside the voice input** (§4.10, §6.1). The
+   per-turn token cost is given as a number in §5.3.
+3. **The instruction must be hidden everywhere, and must stop.** §5.2 adopts PR #1953's two-layer
+   mechanism — a clean-text/backend-text split plus the `<system-reminder>` wrapper with defusing —
+   and covers the chat bubble, reload, titles, previews and queued messages, then specifies the
+   single `stop` turn that ends narration when the user turns the sound off.
 
 Design system applied: the existing Ptah renderer system. **No new tokens.** Sources:
 
@@ -34,8 +49,9 @@ Center and any normal chat session both claim through one code path, **before** 
 microphone. The voice engine and the presentational voice components move into a new
 `libs/frontend/live-voice`, after a refactor that parameterises the engine onto a surface port.
 The chat composer is not replaced: the same card gains a `voiceMode` input that inserts one
-**voice bar** row above the textarea — a small orb, a status line and the speech controls — and
-loses the dictate button. Every other composer control stays where it is, so no chat function can
+**voice-first stage** in place of the textarea — a centred orb as the main microphone control, a
+caption line, a status line and the Command Center's own speech controls — and loses the dictate
+button, while keeping its toolbar and every chat function. Every other composer control stays where it is, so no chat function can
 be lost by construction. Reply narration reaches the model through the **per-turn prompt text**
 in a `<system-reminder>` block, the only channel that works on every runtime chat supports.
 
@@ -363,38 +379,80 @@ renders voice in the active state (AC-22).
 
 ---
 
-## 3. The voice bar — the chat composer in voice mode
+## 3. The voice stage — the chat composer in voice mode
 
-### 3.1 Approach: one card, one extra row
+### 3.1 Approach: one card, two layouts
 
-The chat composer is **not** replaced by a Command-Center-style dock. The dock is voice-first with
-typing collapsed inside it; a chat session is typing-first with voice added. Replacing the card
-with a parallel component is how chat functions get lost — queued sends, slash commands, `@`
-suggestions, attachments, the approval chip, the MCP chip, peer send, the streaming fold, draft
-restore and the Command Center hold are all wired into that one card and its 68 kB of specs.
+**Same component, same card, same toolbar — a different middle.** The structural decision from
+revision 2 holds (one card, so no chat function can be lost), but the earlier "one extra row" did
+not meet the product requirement that the input become *very similar* to the Command Center's when
+the sound is on. Revision 3 replaces the thin bar with a **voice-first stage** occupying the same
+space the textarea occupies today.
 
-`ChatInputComponent` gains `voiceMode()`. In voice mode the card inserts **one row** between the
-top strip and the textarea; the dictate button is gone in both modes.
+`ChatInputComponent` gains `voiceMode()`, and the card carries
+`[attr.data-composer-layout]="voiceMode() ? 'voice-first' : null"` — deliberately the same
+attribute name and value the dock already uses
+(`command-dock.component.ts:133`, `data-dock-layout="voice-first"`).
 
-```
-VOICE OFF (today, minus the mic button)        VOICE ON (one extra row)
-┌────────────────────────────────────┐         ┌────────────────────────────────────┐
-│ 📁 PtahCode   ⑂ feat/chat-live-voice│         │ 📁 PtahCode   ⑂ feat/chat-live-voice│
-├────────────────────────────────────┤         ├────────────────────────────────────┤
-│                                    │         │ (●) Listening · Tap again when you │ ← voice bar
-│ Ask the orchestrator to plan,      │         │     are done      ‖  »  🔊   End   │
-│ build or review...                 │         ├────────────────────────────────────┤
-│                                    │         │ Ask the orchestrator...            │
-├────────────────────────────────────┤         ├────────────────────────────────────┤
-│ ＋ ⚡Auto      Opus 5 · high   ■  ↑ │         │ ＋ ⚡Auto      Opus 5 · high   ■  ↑ │
-└────────────────────────────────────┘         └────────────────────────────────────┘
-  ⚙ MCP  ↪ peer            via API              ⚙ MCP  ↪ peer            via API
-```
+What changes between the two layouts:
 
-Toolbar order is unchanged apart from the removed mic; the comment at `:362-363` becomes
+| Region | Voice off | Voice on |
+|---|---|---|
+| Top strip (workspace, branch) | as today | unchanged |
+| **Middle** | the textarea | **voice stage**: caption line, orb, status line, speech controls, typing toggle |
+| Draft | the textarea itself | the textarea, below the stage, doubling as the live transcript (§3.4) |
+| Toolbar | `+`, approval chip, model/effort, stop, send | **unchanged**, minus the dictate button |
+| Status line (MCP, peer, auth) | as today | unchanged |
+
+Toolbar order after the removed mic; the comment at `:362-363` becomes
 `+ -> approval chip -> spacer -> model / effort group -> stop / send`.
 
-### 3.2 Where the toggle lives
+### 3.2 Side by side with the Command Center dock
+
+The dock's own structure (`command-dock.component.ts:132-195`): two corner toolbars, then a
+`dock-main` of caption / centre (orb + status) / side (speech controls + stop work), then the
+attachment tray, the collapsible draft composer and the alert row.
+
+```
+COMMAND CENTER DOCK (today, unchanged)            CHAT CARD, VOICE ON (this design)
+┌─ data-dock-layout="voice-first" ────────────┐   ┌─ data-composer-layout="voice-first" ───────┐
+│ [⌨]              [◴][📎]│[tap|hold|free]│[⏻][✕]│  │ 📁 PtahCode   ⑂ feat/chat-live-voice       │
+│                                              │   ├────────────────────────────────────────────┤
+│  ♪ "Three tests fail in the owner spec."     │   │  ♪ "Three tests fail in the owner spec."   │
+│                   caption strip              │   │                caption line                │
+│                                              │   │                                            │
+│              (     ORB     )                 │   │           (   ORB   )                      │
+│                  112 px                      │   │              72 px                         │
+│                                              │   │                                            │
+│        Listening  Tap again when you         │   │     Listening  Tap again when you are done │
+│                   are done                   │   │                                            │
+│                                              │   │  [‖] [»] [🔇]                        [⌨]   │
+│  [‖][»][🔇]                   [■ Stop work]  │   ├────────────────────────────────────────────┤
+├──────────────────────────────────────────────┤   │  three tests fail in the owner spec▌       │
+│  attachment tray                             │   │                 live transcript / draft    │
+│  ┌ draft composer (collapsed) ─────────────┐ │   ├────────────────────────────────────────────┤
+│  │ type here…                   [Send]     │ │   │ ＋ ⚡Auto    Opus 5 · high    ■ Stop   ↑    │
+│  └──────────────────────────────────────────┘ │  └────────────────────────────────────────────┘
+│  ⚠ alert row                                 │     ⚙ MCP  ↪ peer                     via API
+└──────────────────────────────────────────────┘     ⚠ alert row (same component)
+```
+
+What is the same: the `voice-first` layout attribute, the centred orb as the single main
+microphone control, the caption line above it, the one `role="status"` word-plus-detail line below
+it, the Pause / Skip / Mute group, the keyboard toggle, the attachment tray and the alert row —
+all the same components from `@ptah-extension/live-voice`.
+
+What is deliberately different, and why:
+
+| Difference | Reason |
+|---|---|
+| Orb is 72 px (`md`), not 112 px (`lg`) | The chat card shares a pane with the transcript; the dock owns a full page. |
+| No mic-mode group (`tap / hold / free`) | Chat is tap-only in v1 (§3.4). |
+| No "Stop work" / "Close session" in the stage | Chat already has Stop and its own session controls in the toolbar; duplicating them would give two stop targets. |
+| The draft is **always visible**, not collapsed behind the keyboard button | In chat the draft is also the live dictation transcript, which the user must see. The keyboard button focuses it rather than revealing it. |
+| The chat toolbar (`+`, approval chip, model, effort, Stop, Send) stays under the stage | This is what guarantees no chat function is lost. The dock has no equivalent. |
+
+### 3.3 Where the toggle lives
 
 Not in the toolbar — it is already at its width budget at 400 px. The toggle goes in the session
 header as one `ptahIconButton` with `aria-pressed`:
@@ -405,36 +463,42 @@ header as one `ptahIconButton` with `aria-pressed`:
 - not set up: `MicOff`, muted ink, `aria-disabled`, `Live voice — not set up`; activating opens
   Voice settings (AC-19)
 
-### 3.3 Voice bar anatomy
+### 3.4 Voice stage anatomy
 
 ```
- ┌──────────────────────────────────────────────────────────────┐
- │  (●)   Listening   Tap again when you are done  ‖  »  🔊  End│
- │   │        │           │                         │  │   │   │
- │   │        │           └ orb.detail              │  │   │   └ End voice
- │   │        └ orb.word, in state ink              │  │   └ Mute (always visible in chat)
- │   └ ptah-voice-orb size="sm", 32 px              │  └ Skip sentence
- │                                                  └ Pause / Resume speech
- └──────────────────────────────────────────────────────────────┘
+ ┌─ .ptah-voice-stage ────────────────────────────────────────────┐
+ │  ♪  "Three tests fail in the owner spec."                      │ ← caption line
+ │                                                                │   (only while speaking)
+ │                      (   ORB   )                               │ ← main microphone control
+ │                        72 px                                   │   ptah-voice-orb size="md"
+ │                                                                │
+ │           Listening   Tap again when you are done              │ ← role="status", one region
+ │                                                                │
+ │   [ ‖ ] [ » ] [ 🔇 ]                              [ ⌨ ]        │ ← speech controls | typing
+ └────────────────────────────────────────────────────────────────┘
+ ┌─ draft / live transcript ──────────────────────────────────────┐
+ │  three tests fail in the owner spec▌                           │ ← the same textarea
+ └────────────────────────────────────────────────────────────────┘
 ```
 
 | Element | Component | Notes |
 |---|---|---|
-| Orb | `ptah-voice-orb` with a new `size` input (`sm` 32 px; default `lg` 112 px, so the Command Center is untouched) | Same `[attr.data-state]` / `[attr.data-ink]` / `--ink` / `--lvl` contract. |
+| Caption line | `ptah-voice-caption-strip` | Rendered **only** while Ptah speaks, showing the sentence being spoken. Revision 2 dropped it on the grounds that the reply is already in the transcript; the product requirement for a visible speaking state brings it back, and it is the component the dock already uses. Visual layer `aria-hidden`, with the separate sr-only announcer and its 400 ms debounce. |
+| Orb | `ptah-voice-orb`, new `size` input `sm` 32 px / **`md` 72 px** / `lg` 112 px (default `lg`, so the Command Center is untouched) | The single main microphone control: tap to talk, tap again to finish. Same `[attr.data-state]` / `[attr.data-ink]` / `--ink` / `--lvl` contract, so the level meter, ripple and EQ bars all work unchanged. |
 | Status word + detail | one `role="status" aria-live="polite"` region | Exactly `orbStateOf`'s `word` and `detail` (§4). |
-| Pause / Skip / Mute | `ptah-voice-output-controls`, with mute **always rendered** in chat | `aria-keyshortcuts` `Control+Shift+Period / S / M` kept. |
-| End voice | `ptahIconButton` `MicOff` | Releases the owner. |
-| Alert row | `dockAlertOf` output, `role="alert" aria-live="assertive"` | Same tone / message / action contract as the dock. |
-| Caption strip | **not** rendered in chat — the reply is already in the transcript | Only the sr-only announcer is kept, with its debounce. |
+| Pause / Skip / Mute | `ptah-voice-output-controls`, mute **always rendered** in chat | `aria-keyshortcuts` `Control+Shift+Period / S / M`. Mute is the product-mandated "dictation without spoken replies" control (§6.1). |
+| Typing toggle | `ptahIconButton` `Keyboard`, mirroring `dock-type` (`command-dock.component.ts:136-141`) | In chat it **focuses** the draft rather than revealing it, since the draft is always visible. Keeps `aria-controls` pointing at the draft. |
+| Live transcript / draft | the existing textarea | Dictated clips fill it as they settle, so the user watches their words arrive and can edit before sending (§3.8). |
+| End voice | `ptahIconButton` `MicOff`, in the session header beside the toggle | Releases the owner. Not in the stage, to keep the stage's two button groups unambiguous. |
+| Alert row | `dockAlertOf` output in `ptah-alert`, `live="assertive"` | Same component and the same tone / message / action contract as `dock-alert`. |
 
-**Microphone mode: chat is tap-only in v1** (review finding 7). There is no mode control. Reasons:
-hands-free auto-submits on a pause (`command-voice-loop.ts:1032`), which contradicts AC-17's
-"edit before sending"; push-to-talk's hint is "Hold the orb or Space to talk"
-(`command-orb-state.ts:120`) and §7 forbids a bare-`Space` binding next to a textarea. The store
-default is already `tap` (`command-center.store.ts:148`), so nothing is forced. Adding the mode
-group later is additive and does not change this design.
+**Microphone mode: chat is tap-only in v1** (review finding 7). No mode control. Hands-free
+auto-submits on a pause (`command-voice-loop.ts:1032`), contradicting AC-17's "edit before
+sending"; push-to-talk's hint is "Hold the orb or Space to talk" (`command-orb-state.ts:120`) and
+§7 forbids a bare-`Space` binding next to a textarea. The store default is already `tap`
+(`command-center.store.ts:148`). Adding the group later is additive.
 
-### 3.4 Every chat function in voice mode (AC-15, AC-16)
+### 3.5 Every chat function in voice mode (AC-15, AC-16)
 
 | Function | Behaviour with voice on |
 |---|---|
@@ -452,24 +516,32 @@ group later is additive and does not change this design.
 | Permission cards | Unchanged and keyboard-answerable. A voice send with an approval pending is refused with the draft kept; the orb shows `needs` — note its precedence (§4.1): `needs` outranks `speaking` but **not** `listening`, so a user mid-sentence is never interrupted by a card. |
 | Questions | Same guard. An ordinary question is answerable by voice through the existing `answerOrdinaryQuestion` path; an unsupported one refuses the send and points at the card. |
 
-### 3.5 The streaming fold
+### 3.6 The streaming fold
 
 Review finding 13: the full card collapses to `0fr` with `overflow: clip`
-(`chat-input.component.css:53-85`) while the compact bar shows, so a naive voice bar would put
+(`chat-input.component.css:53-85`) while the compact bar shows, so a naive voice stage would put
 dictation into a hidden textarea and duplicate the live region.
 
 Rules:
 
-1. **Exactly one `role="status"` region exists at a time.** While folded, the card's voice bar is
+1. **Exactly one `role="status"` region exists at a time.** While folded, the card's voice stage is
    inside the `inert` subtree and its region is removed; the compact bar renders the only one.
-2. The compact bar shows a 24 px orb plus `orb.word`, and the Pause control — enough to see that
-   Ptah is speaking and to stop it without expanding.
+2. The compact bar shows a 24 px orb (`size="sm"`) plus `orb.word`, and the Pause control — enough
+   to see that Ptah is speaking and to stop it without expanding.
 3. **Dictation auto-expands the fold.** Starting to talk, or a transcript arriving, calls the same
    expand path as `composer-type-to-expand`, so the draft is always visible while it is being
    built. A voice send from the collapsed state expands first, then sends.
-4. Mute, Skip and End voice live only on the expanded bar; the compact bar's orb expands on click.
+4. Skip, Mute and the typing toggle live only on the expanded stage; the compact bar's orb expands
+   on click.
 
-### 3.6 Draft reconciliation — the textarea and `NarrationDraft`
+```
+FOLDED (streaming, composer idle)
+ ┌──────────────────────────────────────────────────┐
+ │ (◦) Ptah is speaking            ‖      [expand ▲]│
+ └──────────────────────────────────────────────────┘
+```
+
+### 3.7 Draft reconciliation — the textarea and `NarrationDraft`
 
 Review finding 6: "the same draft" was hand-waved. `NarrationDraft`
 (`narration-draft.ts:1-7,107`) is a segment list with invisible clip slots for pending and failed
@@ -486,25 +558,28 @@ clips; the chat textarea is a plain string with per-tab save and restore.
 | Send-button enablement | Enabled whenever `draft.text().trim()` is non-empty **or** a clip is pending. It never sends an empty draft; a draft that settles to empty shows "Nothing to send yet" and sends zero messages. |
 | Saved draft without slots | Restores as a single user-text segment. Slots are never persisted. |
 
-### 3.7 Narrow widths and reduced motion
+### 3.8 Narrow widths and reduced motion
 
-The voice bar is inside `.ptah-composer`, already an inline-size container
-(`chat-input.component.css:12-15`):
+The voice stage is inside `.ptah-composer`, already an inline-size container
+(`chat-input.component.css:12-15`). The stage is centred and therefore degrades by shrinking the
+orb and dropping the detail text, never by wrapping:
 
 ```css
 @container ptah-composer (max-width: 639px) {
-  .ptah-voice-bar-detail { display: none; }           /* keep the state word */
+  .ptah-voice-stage { --ptah-orb-size: 56px; }        /* md -> between md and sm */
+  .ptah-voice-stage-detail { display: none; }         /* keep the state word */
 }
 @container ptah-composer (max-width: 400px) {
-  .ptah-voice-bar { flex-wrap: wrap; row-gap: 0.25rem; }
-  .ptah-voice-bar-end { margin-left: auto; }          /* controls wrap to their own row */
-  .ptah-voice-bar-endvoice .ptah-composer-label { display: none; }
+  .ptah-voice-stage { --ptah-orb-size: 44px; row-gap: 0.25rem; }
+  .ptah-voice-stage-caption { display: none; }        /* the reply is in the transcript above */
+  .ptah-voice-stage-controls { justify-content: space-between; width: 100%; }
 }
-@media (prefers-reduced-motion: reduce) { .ptah-voice-bar .orb { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .ptah-voice-stage .orb { animation: none; } }
 ```
 
-The orb's own reduced-motion fallbacks already exist (`command-voice-orb.component.ts:106-114`)
-and move with it.
+At 400 px the stage is orb + state word + three speech controls + the typing toggle, which fits one
+row of 28 px targets inside a 400 px pane. The orb's own reduced-motion fallbacks already exist
+(`command-voice-orb.component.ts:106-114`) and move with it.
 
 ---
 
@@ -547,55 +622,90 @@ All copy below is the **actual** `orbStateOf` output for tap mode, quoted from
 
 ### 4.2 `idle` — Ready
 
+The full card, both themes. Later states show the stage only, since the card frame does not change.
+
 ```
-DARK                                             LIGHT
- header:                      [🔊 gold]          header:                      [🔊 gold]
- │ ( ◦ ) Ready  Tap or Ctrl+Shift+Space to talk │ │ ( ◦ ) Ready  Tap or Ctrl+Shift+Space to talk │
- │                        ‖  »  🔊   End        │ │                        ‖  »  🔊   End        │
- data-state="idle" data-ink="idle"               same attributes
- slow breathe; tint 16% of base-content          tint 8% — a pale outline
- word "Ready" near-white                        word "Ready" near-black
+DARK (ptah-glass)                                 LIGHT (anubis-light)
+ header:                           [🔊 gold]       header:                           [🔊 gold]
+┌──────────────────────────────────────────────┐  ┌──────────────────────────────────────────────┐
+│ 📁 PtahCode   ⑂ feat/chat-live-voice          │  │ 📁 PtahCode   ⑂ feat/chat-live-voice          │
+├──────────────────────────────────────────────┤  ├──────────────────────────────────────────────┤
+│                                              │  │                                              │
+│                  (   ◦   )                   │  │                  (   ◦   )                   │
+│                                              │  │                                              │
+│        Ready  Tap or Ctrl+Shift+Space to talk│  │        Ready  Tap or Ctrl+Shift+Space to talk│
+│                                              │  │                                              │
+│  [‖] [»] [🔊]                          [⌨]   │  │  [‖] [»] [🔊]                          [⌨]   │
+├──────────────────────────────────────────────┤  ├──────────────────────────────────────────────┤
+│ Ask the orchestrator...                      │  │ Ask the orchestrator...                      │
+├──────────────────────────────────────────────┤  ├──────────────────────────────────────────────┤
+│ ＋ ⚡Auto        Opus 5 · high          ■  ↑  │  │ ＋ ⚡Auto        Opus 5 · high          ■  ↑  │
+└──────────────────────────────────────────────┘  └──────────────────────────────────────────────┘
+ ⚙ MCP  ↪ peer                        via API      ⚙ MCP  ↪ peer                        via API
+
+ orb  data-state="idle" data-ink="idle"            same attributes
+      slow breathe, tint 16% of base-content            tint 8% — a pale outline
+ word "Ready" near-white                           word "Ready" near-black
+ card bg-base-200 / border-base-300                same utilities, light theme values
+ no caption line (nothing is being spoken)         same
 ```
 
 ### 4.3 `listening`
 
 ```
- │ (((●))) Listening  Tap again when you are done │   both themes, ink `you`
- data-state="listening" data-ink="you"
- gold ripple; box-shadow radius tracks --lvl (live input level)
- narration-paused variant detail:
-   "Paused. Keep talking, or tap when you are done"
+│                                              │   both themes, ink `you`
+│                 (((  ●  )))                  │   data-state="listening" data-ink="you"
+│                                              │   gold ripple; box-shadow radius tracks --lvl
+│      Listening  Tap again when you are done  │   (the live input level), so the stage shows
+│                                              │   that the microphone is really hearing you
+│  [‖] [»] [🔊]                          [⌨]   │
+├──────────────────────────────────────────────┤
+│ three tests fail in the owner spec▌          │ ← words arrive here as clips settle
 ```
 
+`narration-paused` variant detail: "Paused. Keep talking, or tap when you are done".
 Under reduced motion the ripple becomes a static ring and `--lvl` drives opacity only.
 
 ### 4.4 `transcribing`
 
 ```
- │ ( ⟳ ) Transcribing  Turning your words into text │   ink `you`
- data-state="transcribing", aria-busy="true", aria-disabled="true"
+│                  (   ⟳   )                   │   ink `you`, data-state="transcribing"
+│                                              │   spinning arc
+│      Transcribing  Turning your words into   │   aria-busy="true", aria-disabled="true"
+│                    text                      │
+│  [‖] [»] [🔊]                          [⌨]   │
+├──────────────────────────────────────────────┤
+│ three tests fail in the owner spec▌          │ ← kept, editable
 ```
 
 `aria-disabled`, not `disabled`, so the orb keeps its tab stop and accessible name. Send stays
-enabled; it waits for the clip (§3.6), it never races it.
+enabled; it waits for the clip (§3.7), it never races it.
 
 ### 4.5 `speaking` (and `held`)
 
+The caption line appears here — this is the visible speaking state.
+
 ```
- │ ( ▮▯▮ ) Ptah is speaking  Tap to talk. Ptah holds its voice │   ink `run`
- data-state="speaking" data-ink="run";  EQ bars animate
- held:  [attr.data-held] set, animations freeze,
-        word "Voice paused",  ‖ becomes ▶
- while work runs with agents, the detail becomes e.g. "2 agents still working"
- Pause ‖ is the stop-speech control (AC-6)
+│  ♪  "Three tests fail in the owner spec."    │ ← caption line, the sentence being spoken
+│                                              │
+│                  ( ▮ ▯ ▮ )                   │   ink `run`, data-state="speaking"
+│                                              │   EQ bars animate
+│   Ptah is speaking  Tap to talk. Ptah holds  │
+│                     its voice                │
+│  [‖] [»] [🔊]                          [⌨]   │   ‖ is the stop-speech control (AC-6)
 ```
+
+`held`: `[attr.data-held]` set, animations freeze, the word becomes "Voice paused" and `‖`
+becomes `▶`. While work runs with agents the detail becomes e.g. "2 agents still working".
+In light theme the EQ bars use the same info ink at 8 % tint, so they read as outlined bars.
 
 ### 4.6 `working`
 
 ```
- │ ( ◴ ) Working  Tap to add a follow-up │   ink `run`
- data-state="working";  dashed ring + satellites
- with agents, detail e.g. "2 agents. Tap to add a follow-up"
+│                  (   ◴   )                   │   ink `run`, data-state="working"
+│                                              │   dashed ring + satellites
+│        Working  Tap to add a follow-up       │   with agents: "2 agents. Tap to add a follow-up"
+│  [‖] [»] [🔊]                          [⌨]   │
 ```
 
 This is the state a chat session is in for most of every turn, so it is not optional.
@@ -603,21 +713,27 @@ This is the state a chat session is in for most of every turn, so it is not opti
 ### 4.7 `needs` — Ptah needs you
 
 ```
- │ ( ? ) Ptah needs you  A request waits for approval. Tap to go to it │   ink `need`
- │ ( ? ) Ptah needs you  1 question waiting. Tap to answer             │
- data-state="needs";  gentle nudge animation
+│                  (   ?   )                   │   ink `need`, data-state="needs"
+│                                              │   gentle nudge animation
+│   Ptah needs you  A request waits for        │   or: "1 question waiting. Tap to answer"
+│                   approval. Tap to go to it  │
+│  [‖] [»] [🔊]                          [⌨]   │
 ```
 
-Precedence matters here (§4.1): this outranks `speaking` and `working`, so a permission card
-flips the orb while speech continues — but it does **not** outrank `listening`, so a user
-mid-sentence is never interrupted.
+Precedence (§4.1): this outranks `speaking` and `working`, so a permission card flips the orb
+while speech continues — but it does **not** outrank `listening`, so a user mid-sentence is never
+interrupted.
 
 ### 4.8 `setup` — voice not set up
 
 ```
- │ ( ⊘ ) Voice not set up  Tap to open Voice settings │   ink `need`, glyph mic-off
- data-state="setup";  dashed ring, no animation
- alert row: [Open Voice settings]
+│                  (   ⊘   )                   │   ink `need`, glyph mic-off
+│                                              │   data-state="setup", dashed ring, no animation
+│   Voice not set up  Tap to open Voice        │
+│                     settings                 │
+│  (speech controls hidden — nothing to control)│
+├──────────────────────────────────────────────┤
+│ ⚠ Voice not set up      [Open Voice settings]│   role="alert"
 ```
 
 Reached whenever `!provider.transcription || !provider.synthesis`. The toggle never opens the
@@ -626,50 +742,65 @@ microphone in this state (AC-19).
 ### 4.9 `error`
 
 ```
- │ ( ⊘ ) Microphone blocked  Tap to open Voice settings │   ink `err`
- ├──────────────────────────────────────────────────────┤
- │ ⚠ Microphone blocked                [Open Voice settings]│  role="alert" assertive
- data-state="error";  dashed ring, no animation
+│                  (   ⊘   )                   │   ink `err`, data-state="error"
+│                                              │   dashed ring, no animation
+│   Microphone blocked  Tap to open Voice      │
+│                       settings               │
+├──────────────────────────────────────────────┤
+│ ⚠ Microphone blocked    [Open Voice settings]│   role="alert" aria-live="assertive"
+├──────────────────────────────────────────────┤
+│ three tests fail in the owner spec▌          │ ← draft kept
 ```
 
 Variants, all existing `dockAlertOf` output: mic denied → Open Voice settings; device or worklet
 failure → "Microphone unavailable" / Retry microphone; send failed → "Not sent" / Retry send. In
 every variant the draft is kept and the owner released cleanly (AC-18).
 
-### 4.10 Muted
+### 4.10 Muted — dictation without spoken replies
 
-Muted is `idle` with a different detail:
+Muted is `idle` with a different detail. This is the product-mandated dictation-only mode (§6.1),
+so the mute control is **always visible** in chat and shows its state.
 
 ```
- │ ( ◦ ) Ready  Ptah's voice is muted. Tap or Ctrl+Shift+Space to talk │
- │                        ‖  »  🔇   End                               │
- data-state="idle" data-ink="idle"
+DARK                                              LIGHT
+│                  (   ◦   )                   │  │                  (   ◦   )                   │
+│                                              │  │                                              │
+│   Ready  Ptah's voice is muted. Tap or       │  │   Ready  Ptah's voice is muted. Tap or       │
+│          Ctrl+Shift+Space to talk            │  │          Ctrl+Shift+Space to talk            │
+│                                              │  │                                              │
+│  [‖] [»] [🔇 on]                       [⌨]   │  │  [‖] [»] [🔇 on]                       [⌨]   │
+                                                 
+ mute button aria-pressed="true",                 same, ink at 8 % tint
+ ink `you`, tint 16 %                             
+ no caption line — nothing is spoken              same
 ```
 
-Review finding 17 caught a contradiction in the previous revision, resolved here in favour of the
-prose: **chat keeps the mute control visible.** The Command Center hides the whole output group
-when muted (`command-voice-output-controls.component.ts:8,10-16,60`), which leaves no visible way
-back; since mute is this design's answer to "dictate without spoken replies" (§6.1), chat renders
-it always. This is a chat-only addition and does not change the Command Center (B8).
+The Command Center hides the whole output group when muted
+(`command-voice-output-controls.component.ts:8,10-16,60`), which leaves no visible way back. Chat
+renders it always and marks it pressed. This is a chat-only addition and does not change the
+Command Center (B8).
 
 ### 4.11 Composer scenario — voice off
 
 ```
-DARK                                             LIGHT
- header:                      [🎤 muted ink]     header:                      [🎤 muted ink]
- ┌──────────────────────────────────┐            ┌──────────────────────────────────┐
- │ 📁 PtahCode   ⑂ feat/chat-live…  │            │ 📁 PtahCode   ⑂ feat/chat-live…  │
- ├──────────────────────────────────┤            ├──────────────────────────────────┤
- │ Ask the orchestrator to plan,    │            │ Ask the orchestrator to plan,    │
- │ build or review...               │            │ build or review...               │
- ├──────────────────────────────────┤            ├──────────────────────────────────┤
- │ ＋ ⚡Auto     Opus 5 · high    ↑ │            │ ＋ ⚡Auto     Opus 5 · high    ↑ │
- └──────────────────────────────────┘            └──────────────────────────────────┘
- card bg-base-200 / border-base-300              same utilities, light theme values
+DARK                                              LIGHT
+ header:                      [🎤 muted ink]      header:                      [🎤 muted ink]
+┌──────────────────────────────────────────────┐  ┌──────────────────────────────────────────────┐
+│ 📁 PtahCode   ⑂ feat/chat-live-voice          │  │ 📁 PtahCode   ⑂ feat/chat-live-voice          │
+├──────────────────────────────────────────────┤  ├──────────────────────────────────────────────┤
+│ Ask the orchestrator to plan, build or       │  │ Ask the orchestrator to plan, build or       │
+│ review...                                    │  │ review...                                    │
+│                                              │  │                                              │
+├──────────────────────────────────────────────┤  ├──────────────────────────────────────────────┤
+│ ＋ ⚡Auto        Opus 5 · high          ■  ↑  │  │ ＋ ⚡Auto        Opus 5 · high          ■  ↑  │
+└──────────────────────────────────────────────┘  └──────────────────────────────────────────────┘
+ ⚙ MCP  ↪ peer                        via API      ⚙ MCP  ↪ peer                        via API
+
+ no voice stage, no caption, no data-state        same
+ no `data-composer-layout` attribute              same
 ```
 
-No voice bar, no `data-state` anywhere. Identical to today except the mic button is absent from
-the toolbar (AC-14).
+Identical to today except the mic button is absent from the toolbar (AC-14).
 
 ### 4.12 Composer scenario — a second session takes over
 
@@ -677,25 +808,31 @@ Two panes in split view. Session A owns the voice and is speaking; the user turn
 session B.
 
 ```
-BEFORE                                           AFTER (one frame later)
-┌─ A (owner) ────────┐┌─ B ────────────────┐    ┌─ A ────────────────┐┌─ B (owner) ────────┐
-│ header      [🔊]   ││ header      [🎤]   │    │ header      [🎤]   ││ header      [🔊]   │
-│ (▮▯▮) Ptah is      ││                    │    │                    ││ (((●))) Listening  │
-│       speaking     ││ Ask the            │    │ Ask the            ││  Tap again when    │
-│       ‖ » 🔊 End   ││ orchestrator...    │    │ orchestrator...    ││  you are done      │
-│ Ask the            ││                    │    │ (voice bar gone)   ││  ‖ » 🔊  End       │
-│ orchestrator...    ││ ＋  Opus 5    ↑    │    │ ＋  Opus 5    ↑    ││ ＋  Opus 5    ↑    │
-└────────────────────┘└────────────────────┘    └────────────────────┘└────────────────────┘
- sidebar:  A 🔊   B                              sidebar:  A      B 🔊
- titlebar: 🔊 Session A — Speaking                titlebar: 🔊 Session B — Listening
+BEFORE                                            AFTER (one frame later)
+┌─ A (owner) ─────────┐┌─ B ─────────────────┐   ┌─ A ─────────────────┐┌─ B (owner) ─────────┐
+│ header       [🔊]   ││ header       [🎤]   │   │ header       [🎤]   ││ header       [🔊]   │
+│ ♪ "Three tests..."  ││                     │   │                     ││                     │
+│                     ││ Ask the             │   │ Ask the             ││      ((( ● )))      │
+│      ( ▮ ▯ ▮ )      ││ orchestrator...     │   │ orchestrator...     ││                     │
+│                     ││                     │   │                     ││ Listening  Tap again│
+│ Ptah is speaking    ││                     │   │ (voice stage gone)  ││ when you are done   │
+│ [‖] [»] [🔊]   [⌨]  ││                     │   │                     ││ [‖] [»] [🔊]   [⌨]  │
+├─────────────────────┤│                     │   ├─────────────────────┤├─────────────────────┤
+│ three tests fail▌   ││                     │   │ three tests fail▌   ││                     │
+├─────────────────────┤├─────────────────────┤   ├─────────────────────┤├─────────────────────┤
+│ ＋  Opus 5      ■ ↑ ││ ＋  Opus 5      ■ ↑ │   │ ＋  Opus 5      ■ ↑ ││ ＋  Opus 5      ■ ↑ │
+└─────────────────────┘└─────────────────────┘   └─────────────────────┘└─────────────────────┘
+ sidebar:  A 🔊   B                               sidebar:  A      B 🔊
+ titlebar: 🔊 Session A — Speaking                 titlebar: 🔊 Session B — Listening
 ```
 
-Order of events: B's claim runs `beforeOpenCapture` (§2.3) **before** touching its microphone;
-A's `release('preempted')` cuts the speech, detaches the stream and chunker, bumps the epoch and
-closes the capture (§2.4); only then does B receive its token and open the microphone. A's voice
-bar disappears, its toggle returns to muted `Mic` ink, its sidebar icon clears; A's half-dictated
-draft stays in A's textarea as editable text. A announces "Live voice moved to session B"
-politely; B announces "Listening, microphone open".
+Order of events: B's claim runs `beforeOpenCapture` (§2.3) **before** touching its microphone; A's
+`release('preempted')` cuts the speech, detaches the stream and chunker, bumps the epoch and closes
+the capture (§2.4); only then does B receive its token and open the microphone. A's voice stage
+collapses back to the plain textarea, its toggle returns to muted `Mic` ink, its sidebar icon
+clears — and **A's half-dictated draft stays in A's textarea as editable text**, visible in the
+mockup above. A announces "Live voice moved to session B" politely; B announces "Listening,
+microphone open".
 
 Both themes share the structure; only the ink values differ per §4.1.
 
@@ -740,66 +877,140 @@ does this: `withCommandCenterStatus` (`message-sender.service.ts:1151-1162`) app
 `<system-reminder>` block, and `acpInstructionsPrefix` wraps instructions in
 `<ptah-session-instructions>`.
 
-Review finding 9: the wrapper is **mandatory**, not incidental. `withSpokenFormat` uses the same
-`<system-reminder>` tag and the same defusing of literal tags
-(`.replace(/<(\/?)system-reminder>/gi, '<$1system_reminder>')`), because the user's own bubble
-strips exactly that tag and nothing else
-(`organisms/message-bubble.component.ts:476-487`,
-`raw.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '')`). Any other wrapper would show
-the instruction in the user's message, in history reload, in tab names and in summaries.
+Review finding 9, and the product's third input: the wrapper is **mandatory**, and the hiding must
+hold in the chat, after a reload, and in titles, previews and queued messages. The mechanism is
+taken from **PR #1953** (`fix/handoff-predecessor-id`, open), which solved exactly this problem for
+the session-handoff predecessor id.
+
+#### What PR #1953 does, and what this reuses
+
+`SessionHandoffService` (`libs/backend/cli-agent-runtime/src/lib/session-children/session-handoff.service.ts:1137-1168`)
+appends a host-authored block to the prompt and defuses lookalikes first:
 
 ```ts
-/** Appended to each user message while live voice owns this tab and is not muted. */
-function withSpokenFormat(prompt: string, phase: 'full' | 'reminder'): string;
+const defuse = (text: string): string =>
+  text.replace(/<(\/?)system-reminder>/gi, '<$1system_reminder>');
+return `${defuse(prompt)}\n\n<system-reminder>\n` +
+  'First call ptah_session_handoff_ack with the predecessorSessionId and ' +
+  `predecessorSessionId: ${defuse(predecessorSessionId)}\n` +
+  `handoffPath: ${defuse(handoffPath)}\n` +
+  '</system-reminder>';
+```
+
+and — the load-bearing half — it keeps the **clean** text in a separate field,
+`displayPrompt: request.prompt` (`:1072`), so the augmented text never reaches the bubble at all.
+The PR body states the invariant directly: *"It never appears in the synthetic chat bubble
+(`displayPrompt` stays the original prompt) and is stripped from the live/replayed bubble by the
+existing generic `<system-reminder>` stripping."*
+
+So the mechanism is **two layers**, and this design adopts both:
+
+| Layer | What it does | Why both |
+|---|---|---|
+| **1. Clean-text split** | The message is **stored and displayed** from the clean prompt; only the value handed to the backend carries the block. | This is what makes reload, titles and previews correct — they read persisted content, which never contained the block. |
+| **2. `<system-reminder>` + defusing** | The block uses the one tag the bubble already strips (`organisms/message-bubble.component.ts:476-487`, `raw.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '')`), and any lookalike in the user's own text is defused hyphen → underscore first. | Defence in depth, and it keeps a genuine user-written lookalike visible instead of silently stripped. |
+
+`displayPrompt` exists today only on `AgentSessionStartConfig`
+(`libs/shared/src/lib/types/messages/agent-session.ts:43`) and the handoff type
+(`session-handoff.ts:24`) — **not** on the normal chat send path, where `rawContent` is stored
+verbatim (`message-sender.service.ts:874`, `:1321`). B5 therefore applies the same split to chat:
+the optimistic message and its persisted `rawContent` are written from the clean prompt, while the
+augmented string goes only into the RPC payload. One value, two destinations — no new field on the
+message type, no migration.
+
+#### Coverage, surface by surface
+
+| Surface | Covered by | Note |
+|---|---|---|
+| The live chat bubble | Layers 1 + 2 | It was never in the stored content; the generic strip is the backstop. |
+| **After a reload** | Layer 1 | Reload reads persisted `rawContent`, which is the clean prompt. This is the surface a strip-only design would fail. |
+| Tab titles and session names | Layer 1 | Derived from stored content. |
+| Message previews and summaries | Layer 1, plus `message-summary.utils.ts:88` already strips | |
+| **Queued messages** | Layer 1 + stamping at dequeue | The queue stores the clean text and the block is added when the entry is actually dispatched, so a queue preview can never show it. |
+| Copy, report-response, recaps, remote transcript, gateway | `stripSpokenBlock`'s nine existing call sites (§5.4) | Those hide the model's *reply* block, a separate concern. |
+
+```ts
+/** The backend prompt while live voice owns this tab and is unmuted. The caller stores `prompt`. */
+function withSpokenFormat(prompt: string, phase: 'full' | 'reminder' | 'stop'): string;
 ```
 
 Applied in the send paths that build user content — `chat:start` (`:886-912`),
 `runContinueConversation` (`:1335-1351`), `submitQueuedFollowUp` (`:1084-1099`).
 
-**Gating, corrected for the three cases review finding 8 raised:**
+#### Gating
 
 | Case | Rule |
 |---|---|
-| Queued sends | Queued follow-ups reach the backend at queue time (`:1049-1061`, `queueIntent: 'next-turn'`). The instruction is therefore stamped **at dequeue**, from the owner state at that moment — not at queue time. A message queued while voice was on and delivered after it moved elsewhere carries no instruction, so AC-10 holds. |
-| System-originated sends | `submitQueuedFollowUp` is also called by the automatic budget advisory (`follow-up-queue.service.ts:598`). Those sends are **excluded** by origin, so a system message is never a voice turn. |
-| Queue re-submission | Entries are re-submitted (`follow-up-queue.service.ts:1383`). A per-turn counter would double-count, so the phase is **not** counter-based. |
-| Rewind / edit-resend | Rewind can delete the turn that carried `full`. |
-| Muted | While muted, no instruction is sent at all (review finding 19): `speaksReplies` is already false when muted (`command-voice-loop.ts:377-378`), so the block would be written and never heard. |
+| Queued sends | Queued follow-ups reach the backend at queue time (`:1049-1061`, `queueIntent: 'next-turn'`). The block is stamped **at dequeue**, from the owner state at that moment. A message queued while voice was on and delivered after it moved elsewhere carries nothing, so AC-10 holds. |
+| System-originated sends | `submitQueuedFollowUp` is also called by the automatic budget advisory (`follow-up-queue.service.ts:598`). Excluded by origin, so a system message is never a voice turn. |
+| Queue re-submission | Entries are re-submitted (`follow-up-queue.service.ts:1383`), so the phase is **not** counter-based. |
+| Rewind / edit-resend | Rewind can delete the turn that carried `full`; the phase rule below self-corrects. |
+| Muted | No instruction at all: `speaksReplies` is already false when muted (`command-voice-loop.ts:377-378`), so the block would be written and never heard. |
 
-**Phase is derived from the retained transcript, not from a counter:** `full` is sent when no
-`full` block survives in the retained history (first voice turn, after a rewind that removed it,
-after a compaction), `reminder` otherwise. That is self-correcting and immune to re-submission and
-rewind alike. The compaction signal is `compaction-lifecycle.service.ts`; B5 cites the exact
-member it subscribes to.
+**Phase is derived from the retained transcript, not from a counter:** `full` when no `full` block
+survives in retained history (first voice turn, after a rewind that removed it, after a
+compaction), `reminder` otherwise. Self-correcting, and immune to re-submission and rewind alike.
+The compaction signal is `compaction-lifecycle.service.ts`; B5 cites the exact member it
+subscribes to.
 
-**Added** on the first send after the toggle goes on; **removed** by simply not appending on the
-next send after it goes off. Nothing is undone, no turn is rewritten, and a half-finished turn
-keeps what it was sent with (AC-12). On an *inactive* session the instruction also rides the
-resume `systemPrompt` as a free optimisation; the per-turn channel is what the design relies on,
-so that branch is optional.
+#### How the instruction stops when live voice is turned off
+
+Not appending is necessary but **not sufficient**. Because the channel is the prompt text, earlier
+turns in the model's own context still contain the instruction, so a model will often keep writing
+spoken blocks for several turns after the user turns the sound off. Three things handle it:
+
+1. **One explicit stop turn.** The first send after live voice goes off carries
+   `phase: 'stop'` — a single line, "Live voice is off. Stop writing the spoken block." — in the
+   same `<system-reminder>` wrapper. Exactly one turn, then nothing.
+2. **Nothing further is appended** from the next turn on. No turn already sent is rewritten, and a
+   turn in flight keeps what it was sent with (AC-12).
+3. **Stragglers stay hidden anyway.** `stripSpokenBlock` is unconditional — it does not consult
+   voice state — so a block written after the stop turn is still hidden on every surface that
+   strips, and the settled transcript still drops it as an HTML comment. The user never sees a
+   stray block; worst case they pay a few output tokens for one.
+
+Turning voice **on** needs no such turn: `full` is sent on the first send, which is the signal.
+
+On an *inactive* session the instruction also rides the resume `systemPrompt` as a free
+optimisation; the per-turn channel is what the design relies on, so that branch is optional.
 
 ### 5.3 The instruction text, and its token cost
 
-The Command Center literal (`command-center-persona.ts:7-10`) is ~531 characters ≈ **125–135
-tokens**. Review finding 10: it is not reusable verbatim. It says "like a manager talking to the
-user" and "say what is running, done or failed", which is Command Center framing, and "Start EVERY
-reply" is ambiguous in a tool-heavy chat turn with several text segments — a block per segment
-would be spoken repeatedly.
+Review finding 10: the Command Center literal (`command-center-persona.ts:7-10`, ~531 characters)
+is not reusable verbatim — "like a manager talking to the user" is Command Center framing, and
+"Start EVERY reply" is ambiguous in a tool-heavy chat turn with several text segments, where a
+block per segment would be spoken repeatedly.
 
-A chat variant is authored in B5. It keeps the Command Center's hard constraints (no URLs, paths,
-hashes, IDs, code, tables or Markdown; never `--` or `-->`; match the user's language) and
-changes two things: the persona framing, and **"exactly one block per turn, in the first text
-segment"**.
+The chat variant, as specified for B5 (479 characters):
 
-| Phase | When | Cost |
+> Start this reply with exactly one invisible spoken block, in the first text segment only, in this
+> format: `<!-- spoken: ... -->`. Write 1-4 short, natural sentences a person can listen to. Match
+> the language of the user's last message. Give the answer or outcome first, then say what is
+> running, done or failed. Inside the block use no URLs, file paths, commit hashes, IDs, code,
+> inline code, tables or Markdown, and never "--" or "-->". Put the full written reply after the
+> block.
+
+`reminder`: "Keep starting each reply with the one invisible spoken block, in the first text
+segment only." (93 characters).
+`stop`: "Live voice is off. Stop writing the spoken block." (49 characters).
+
+**Per-turn token cost**, measured from those strings plus the 39-character
+`<system-reminder>` wrapper, at 4 characters per token:
+
+| Phase | Characters incl. wrapper | **Input tokens per turn** |
 |---|---|---|
-| `full` | no `full` survives in retained history: first voice turn, after a rewind that removed it, after a compaction | ~130 tokens |
-| `reminder` | otherwise | ~15 tokens |
+| `full` | 518 | **130** |
+| `reminder` | 132 | **33** |
+| `stop` | 88 | **22**, once |
 
-A 20-turn voice session costs roughly 2 × 130 + 18 × 15 ≈ **530 input tokens**, against ~2 600 for
-naive repetition. Output cost is separate and unavoidable: the block is real output, 1–4 short
-sentences, ~40–80 tokens per reply, and it **is** counted in token accounting —
-`stripSpokenBlock` is deliberately not applied to the usage path. Open question 2.
+Output cost, separate and unavoidable: the spoken block is real output the model writes, 1–4 short
+sentences, **40–80 tokens per reply**, and it **is** counted in token accounting —
+`stripSpokenBlock` is deliberately not applied to the usage path.
+
+**A typical 20-turn voice session**: 2 × 130 (first turn plus one compaction) + 18 × 33 = **854
+input tokens**, plus 20 × ~60 = **~1,200 output tokens** — about **2,050 tokens**, or roughly 100
+per turn. Naive repetition of the full block every turn would cost 2,600 input tokens instead of
+854. Muted turns cost nothing, so dictation-only mode is free.
 
 ### 5.4 Hiding the block (AC-11)
 
@@ -825,18 +1036,27 @@ the model is told not to fence it — but it is the documented behaviour, not a 
 The fallback when a reply has no block is the existing `toSpokenText(text, 'reply')`
 (`spoken-text.ts:266-281`), which derives the first speakable paragraph. No new fallback code.
 
-### 5.5 Providers that cannot comply
+### 5.5 When a reply has no spoken block — settled
 
-Every runtime can receive the per-turn prompt text — **but note the limit of that claim** (review
-finding 20): it is evidenced for `claude-sdk` and `codex-app-server` by the citations in §5.1, and
-for ACP and Ptah CLI by the same prompt-text path those adapters already carry
+**Product decision (2026-12-20): narration without a spoken block falls back to the spoken-text
+conversion of the written reply.** This is no longer an open question. The fallback already exists
+and needs no new code: `toSpokenText(text, 'reply')` (`spoken-text.ts:266-281`) derives the first
+speakable paragraph from the written reply when `firstSpokenComment` finds nothing.
+
+The fallback is therefore the **normal, supported path**, not a degradation, and it applies
+per reply — a session can mix blocked and blockless replies with no state to track.
+
+Scope note on provider coverage (review finding 20): every runtime can receive the per-turn prompt
+text; that is evidenced for `claude-sdk` and `codex-app-server` by the citations in §5.1, and for
+ACP and Ptah CLI by the same prompt-text path those adapters already carry
 `withCommandCenterStatus` over. It is **not** verified that each adapter forwards a trailing
 `<system-reminder>` block byte-for-byte, and **model compliance is not verified for any provider**.
-B5 adds an adapter-level test per runtime, and compliance is open question 3.
+B5 adds an adapter-level test per runtime. Because the fallback is now the decided behaviour,
+non-compliance is not a blocker: a model that never writes a block simply gets read aloud.
 
-A session whose last three voice replies contained no spoken block falls back to `toSpokenText` of
-the written reply and shows a one-line notice in the voice bar detail: "This model isn't writing
-spoken summaries — reading the reply instead." Voice keeps working; it is not disabled (AC-13).
+A session whose last three voice replies contained no block shows a one-line notice in the stage
+detail — "This model isn't writing spoken summaries — reading the reply instead." — so the user
+knows why the voice sounds more verbose. Voice keeps working and is never disabled (AC-13).
 
 ---
 
@@ -844,10 +1064,10 @@ spoken summaries — reading the reply instead." Voice keeps working; it is not 
 
 | # | Path today | file:line | After |
 |---|---|---|---|
-| 1 | Main chat composer mic button | `chat-input.component.ts:396-400` → `composer-voice-button.component.ts:97` → `VoiceInputService` → `voice:transcribe` | **Removed** (B6). Dictation moves into the voice bar's orb, on the `PcmCapture` + VAD stack. |
+| 1 | Main chat composer mic button | `chat-input.component.ts:396-400` → `composer-voice-button.component.ts:97` → `VoiceInputService` → `voice:transcribe` | **Removed** (B6). Dictation moves into the voice stage's orb, on the `PcmCapture` + VAD stack. |
 | 2 | Lane composer mic button | `lane-composer.component.html:225-228` | Button **kept** (out of scope, B8) but **gated**: see §6.2. |
 | 3 | Sub-agent lane composer mic button | `subagent-lane-composer.component.ts:155-158` | Same. |
-| 4 | Keyboard shortcut for chat dictation | — **none exists** (`keyboard-shortcuts.service.ts` has no voice entry; no `globalShortcut`; no menu accelerator) | New: `Ctrl/Cmd+Shift+Space` acts on the voice bar orb when a chat session owns the voice, through the relocated `resolveDockKeydown`, so the two surfaces never bind the key twice. |
+| 4 | Keyboard shortcut for chat dictation | — **none exists** (`keyboard-shortcuts.service.ts` has no voice entry; no `globalShortcut`; no menu accelerator) | New: `Ctrl/Cmd+Shift+Space` acts on the voice stage orb when a chat session owns the voice, through the relocated `resolveDockKeydown`, so the two surfaces never bind the key twice. |
 | 5 | RPC `voice:transcribe` | `voice-rpc.handlers.ts:206-209` | **Unchanged.** Both stacks already share it. |
 | 6 | Messaging-gateway voice notes | `gateway.service.ts:937` | **Unchanged.** Not a UI path. |
 | 7 | Command Center orb, mic modes, End voice | `command-voice-orb.component.ts`, `command-dock.component.ts:155-161` | User-visible behaviour unchanged; moved library and the §2.3 claim hook. |
@@ -857,27 +1077,32 @@ spoken summaries — reading the reply instead." Voice keeps working; it is not 
 `VoiceInputService` and `ComposerVoiceButtonComponent` **stay in `libs/frontend/chat`** because
 paths 2 and 3 still use them. Only the main composer stops rendering the button.
 
-### 6.1 Flagged loss — dictation without spoken replies
+### 6.1 Dictation without spoken replies — settled
 
-**This is a real loss.** Today the main chat mic is text-only by construction: `VoiceInputService`
-calls only `voice:transcribe` and never `voice:synthesize` (`voice-input.service.ts:191`). After
-B6 a user who wants to dictate a long prompt and read the reply must turn on a feature whose
-purpose is spoken replies.
+Today the main chat mic is text-only by construction: `VoiceInputService` calls only
+`voice:transcribe` and never `voice:synthesize` (`voice-input.service.ts:191`). Removing the button
+would remove that use.
 
-Mitigation, and the reason §4.10 keeps a visible mute toggle:
+**Product decision (2026-12-20): dictation without spoken replies stays possible, through a mute
+control for replies inside the voice input.** This is settled, and it is what §3.4 and §4.10
+specify:
 
-1. Live voice ships with Mute, already implemented (`command-voice-loop.ts:143,408-410`), reachable
-   by `Ctrl/Cmd+Shift+M`, the voice bar and the titlebar chip.
-2. Mute is **remembered for the app run**. Today `exit()` un-mutes (`command-voice-loop.ts:1289`),
-   so a muted user is re-surprised every session; chat keeps the flag across claims within one app
-   run.
-3. While muted, **no narration instruction is sent** (§5.2), so dictation-only costs no tokens.
-   This closes what the previous revision called an unavoidable residual cost.
-4. The toggle's muted tooltip reads `Live voice — dictation only (muted)`, so the mode is
-   discoverable.
+1. The **mute control lives in the voice stage itself** — in the `ptah-voice-output-controls`
+   group, always rendered in chat and marked `aria-pressed` when on, so the mode is visible rather
+   than remembered folklore. It mutes Ptah's replies, never the microphone
+   (`command-center.store.ts:21`).
+2. Muting is already implemented (`command-voice-loop.ts:143,408-410`) and reachable three ways:
+   the stage button, `Ctrl/Cmd+Shift+M`, and the titlebar chip.
+3. Mute is **remembered for the app run**. Today `exit()` un-mutes
+   (`command-voice-loop.ts:1289`), which would re-surprise the user every session; chat keeps the
+   flag across claims within one app run, so "dictate, don't speak" is set once.
+4. While muted, **no narration instruction is sent** (§5.2), so dictation-only costs zero extra
+   input tokens and provokes no spoken block.
+5. The toggle's muted tooltip reads `Live voice — dictation only (muted)`.
 
-Residual cost even with the mitigation: dictating still takes the app-wide voice, so it stops
-another session's speech. **Open question 1.**
+One consequence that remains true and is accepted, not open: dictating still takes the app-wide
+voice, so starting dictation in one session stops another session's speech. That follows directly
+from the approved single-owner rule (B2) and is the intended trade.
 
 ### 6.2 The legacy capture paths must not bypass the owner
 
@@ -901,12 +1126,12 @@ That keeps those composers out of scope (B8) while closing the hole, and it is t
 | Synthesis failure | `VoiceProviderError` → `onSpeechFailure` → error state; **voice stays on** and the reply is read on screen (AC-20). No retry, no provider substitution — matching the backend, which does neither (`voice-rpc.handlers.ts:326-352`). |
 | Assets unavailable | `VOICE_ASSETS_UNAVAILABLE` + `VOICE_ASSETS_REMEDIATION` as the alert's message and action. |
 | Release fails or hangs | §2.4: 1.5 s timeout then force-revoke; live voice is never wedged. |
-| Keyboard | Every control has a tab stop and a visible 2 px focus ring. `Ctrl/Cmd+Shift+Space` orb, `+.` pause, `+S` skip, `+M` mute, each advertised with `aria-keyshortcuts`. `Escape` cancels an in-progress voice draft. **Bare `Space` push-to-talk is not bound in chat** — unsafe next to a textarea, and the reason chat is tap-only (§3.3). |
-| Screen reader | Exactly one `role="status" aria-live="polite"` region at a time (§3.5); alerts assertive; the sr-only announcer keeps the caption strip's 400 ms debounce and queue-while-mic-open behaviour (`command-caption-strip.component.ts:24-27,147-190`) so screen-reader speech is not transcribed back into the draft. |
-| Narrow widths | §3.7. Verified at 400 px, 639 px and in a stacked split (`splitStacked` below 1440 px). |
+| Keyboard | Every control has a tab stop and a visible 2 px focus ring. `Ctrl/Cmd+Shift+Space` orb, `+.` pause, `+S` skip, `+M` mute, each advertised with `aria-keyshortcuts`. `Escape` cancels an in-progress voice draft. **Bare `Space` push-to-talk is not bound in chat** — unsafe next to a textarea, and the reason chat is tap-only (§3.4). |
+| Screen reader | Exactly one `role="status" aria-live="polite"` region at a time (§3.6); alerts assertive; the sr-only announcer keeps the caption strip's 400 ms debounce and queue-while-mic-open behaviour (`command-caption-strip.component.ts:24-27,147-190`) so screen-reader speech is not transcribed back into the draft. |
+| Narrow widths | §3.8. Verified at 400 px, 639 px and in a stacked split (`splitStacked` below 1440 px). |
 | Split view | §2.6. Only the owning pane is active (AC-22). |
 | Both themes | §4.1; one tint token carries the difference. |
-| Reduced motion | §3.7 plus the orb's existing fallbacks. |
+| Reduced motion | §3.8 plus the orb's existing fallbacks. |
 
 ---
 
@@ -946,8 +1171,15 @@ neither covered a mixed configuration. Corrected:
 
 ## 9. Interaction with voice reply coalescing
 
-`feat/voice-reply-coalescing` (TASK_2026_2553_03d0) has **uncommitted work** and must merge to
-`main` before this task's B1a starts. Read-only inspection of that branch:
+**Status (2026-12-20): its owner is finishing PR 1 for the release, and PR 1 merges first.** That
+is confirmed and this task does not touch the branch. No pull request exists for
+`feat/voice-reply-coalescing` yet (`gh pr list --head feat/voice-reply-coalescing` is empty), so
+the series is being split: **B1a is gated on PR 1 being merged**, and if later PRs of that series
+also touch `command-voice-loop.ts`, B1a waits for the last one that does — the coordinating session
+confirms that with the branch owner before starting B1a rather than assuming PR 1 is the whole
+change.
+
+Read-only inspection of that branch:
 
 - Branch diff vs `main`: `command-voice-loop.ts` +123/−45, `command-center-voice.service.ts` +27,
   `command-center.store.ts` +8, plus ~400 lines of spec changes across
@@ -996,15 +1228,19 @@ test, since chat is now a first-class voice surface rather than the fallback.
 | Restart | unit | Nothing voice-related in `localStorage`, the tab envelope or settings; `owner()` null on construction. |
 | Loop lifetime | unit | Speech continues across a tab switch; the registry keeps one loop; dispose on release, tab close and `pagehide`. |
 | Instruction gating | unit | Appended only while this tab owns voice and is unmuted; stamped at **dequeue** for queued sends; excluded for system-originated sends; unaffected by queue re-submission; `full` restored after a rewind that removed it and after a compaction. |
-| Instruction wrapper | component | Wrapped in `<system-reminder>`; literal tags defused; absent from the user's bubble, from history reload, from tab names and from summaries. |
+| Instruction wrapper | component | Wrapped in `<system-reminder>`; literal tags defused; a user-written lookalike survives while the real block is stripped. |
+| Instruction hiding | component | The persisted `rawContent` is the clean prompt, so the block is absent from the live bubble, **after a reload**, from tab titles, from message previews and summaries, and from a queued entry's preview. One test per surface. |
+| Instruction stop | unit | The first send after voice goes off carries `phase: 'stop'` exactly once; no send after that carries anything; a straggler block written later is still hidden. |
 | Adapter delivery | unit, per runtime | The trailing block reaches `claude-sdk`, `codex-app-server`, ACP and Ptah CLI prompt payloads intact. |
 | Hiding | component | A chat reply with a block renders without it; copy, summary and recap exclude it; the streaming tail excludes a partial block. |
 | Fallback | unit | No block → `toSpokenText(text,'reply')`; three blockless replies show the notice and voice stays on. |
 | Composer parity | component | One test per row of §3.4 — all 14 functions in voice mode. |
 | Draft reconciliation | component | Every rule of §3.6, including send-during-transcribing through `SubmitWindow` and a restored slot-less draft. |
 | Guards | component | A voice send with a pending approval or an unsupported question is refused with the draft kept; `needs` does not outrank `listening`. |
-| Fold | component | Dictation auto-expands; exactly one live region; the compact bar's orb and Pause work. |
-| States | component | The eight `orbStateOf` states (§4.2–4.9) render the documented `data-state` / `data-ink` / glyph / word, and precedence holds. The two composer scenarios (§4.11, §4.12) are asserted on markup, not on `data-state`. |
+| Fold | component | Dictation auto-expands; exactly one live region in either fold state; the compact bar's 24 px orb and Pause work. |
+| States | component | The eight `orbStateOf` states (§4.2–4.9) render the documented `data-state` / `data-ink` / glyph / word, and precedence holds. Muted (§4.10) renders `aria-pressed` on a visible mute button. The two composer scenarios (§4.11, §4.12) are asserted on markup, not on `data-state`. |
+| Voice-first layout | component | With voice on the card carries `data-composer-layout="voice-first"`, renders the orb, status line and speech controls, and keeps the full toolbar; with voice off neither the attribute nor the stage exists. |
+| Caption line | component | Rendered only while speaking, `aria-hidden` on the visual layer, with the separate debounced sr-only announcer. |
 | Legacy bypass | component | The lane and sub-agent-lane buttons are disabled while a live voice session is held, and work normally otherwise (AC-R2). |
 | Layout | component | 400 px, 639 px, stacked split: no wrap off-screen. |
 | A11y | component | Names, roles, live regions, `aria-keyshortcuts`, focus return; announcer debounce while the mic is open. |

@@ -64,3 +64,18 @@ coalescing diff stat, the B3→B4 / B5 ∥ B6 / B7 sequencing, and the absence o
 Nothing was disputed. One reviewer framing was sharpened rather than accepted verbatim: finding
 15 concludes the chosen split is *wrong*; the verification shows it is *under-argued*, and §1.1
 now argues it on coupling grounds instead of a legality claim that does not hold.
+
+## Superseded by revision 3
+
+Three of the corrections above were re-opened by product input on 2026-12-20, after this review.
+Where they conflict, revision 3 wins:
+
+| Review finding | Revision 2 correction | Revision 3 |
+|---|---|---|
+| 16 (state mockups), and the whole "one extra row" structure the mockups assumed | Thin voice bar, mockups of the bar | The card's middle becomes a **voice-first stage** (orb, caption, status, speech controls, transcript). The eight real `orbStateOf` states and their precedence — this finding's actual substance — are kept and are now mocked as full cards. |
+| The §3.3 decision to drop the caption strip in chat | "Not rendered in chat — the reply is already in the transcript" | **Reversed.** The product requires a visible speaking state, so `ptah-voice-caption-strip` is rendered while Ptah speaks. The reasoning was sound but was overruled by the requirement. |
+| 9 (instruction wrapper) | `<system-reminder>` wrapper plus defusing | **Extended**, not replaced: the wrapper stays, and PR #1953's clean-text/backend-text split is added as the primary layer, because a strip-only design fails after a reload. The finding was right and did not go far enough. |
+
+Findings 17 and 19 were strengthened rather than superseded: the always-visible mute control is now
+a product requirement (AC-28), not just a resolution of a self-contradiction, and suppressing the
+instruction while muted is what makes dictation-only cost nothing.

@@ -31,8 +31,8 @@ In scope:
 - A session-level indicator and a per-session tab icon.
 - Hidden spoken-block narration for chat replies, with the existing spoken-text conversion as
   the fallback.
-- Replacing the chat composer's dictate button with a voice-mode composer modelled on the
-  Command Center dock.
+- Replacing the chat composer's dictate button with a voice-first layout of the same composer
+  card, modelled on the Command Center dock and reusing its voice components.
 - Extracting the reusable voice engine and voice UI into one shared library.
 
 Out of scope (stated, not deferred by accident):
@@ -57,7 +57,7 @@ Out of scope (stated, not deferred by accident):
 | B4 | The selected session keeps speaking while the user views another tab. After an app restart, live voice is off. |
 | B5 | Reply narration uses a short hidden spoken block, as the Command Center does. With no block, the existing spoken-text conversion of the written reply is the fallback. The block stays hidden on every surface. The instruction reaches the model only while live voice is on for that session. |
 | B6 | The dictate button is removed from the chat input. |
-| B7 | With the sound on, the chat input becomes an input very similar to the Command Center one, with its microphone and speech controls. With it off, the normal chat input shows. |
+| B7 | With the sound on, the chat input becomes an input very similar to the Command Center one, with its microphone and speech controls. With it off, the normal chat input shows. Satisfied by the voice-first stage of design-spec §3.2 and §3.4, not by an added row. |
 | B8 | Chat is the starting point. The Command Center is not redesigned. |
 
 ## 4. Acceptance criteria
@@ -106,9 +106,15 @@ Out of scope (stated, not deferred by accident):
   dequeue, not at queue time, so a message queued with voice on and delivered after a handover
   carries no instruction. System-originated sends, such as the automatic budget advisory, never
   carry it.
-- **AC-10a** The instruction is wrapped in the same `<system-reminder>` block the existing
-  status-context channel uses, with literal tags defused, so it never appears in the user's own
-  message bubble, in a history reload, in a tab name or in a message summary.
+- **AC-10a** The instruction is hidden by the two-layer mechanism PR #1953 established: the
+  message is **stored and displayed from the clean prompt**, and the backend value is wrapped in a
+  `<system-reminder>` block with literal lookalike tags defused. It must be absent from the live
+  chat bubble, **after a reload**, from tab titles and session names, from message previews and
+  summaries, and from a queued entry's preview. A user-written lookalike tag stays visible.
+- **AC-10b** Turning live voice off stops the narration. The first send afterwards carries a single
+  stop line telling the model to stop writing the block; no send after that carries anything. Any
+  block a model still writes is hidden regardless, because the stripping does not consult voice
+  state.
 - **AC-11** A reply that contains a spoken block has that block spoken and the block removed
   from every rendered, copied, exported, searched and token-counted surface. A reply with no
   block falls back to the spoken-text conversion of the written reply.
@@ -121,7 +127,16 @@ Out of scope (stated, not deferred by accident):
 ### Voice composer — no lost chat function
 
 - **AC-14** With live voice off, the chat composer renders exactly as it does today, minus the
-  dictate button.
+  dictate button, and carries no voice-layout attribute and no voice stage.
+- **AC-14a** With live voice on, the card becomes **visibly similar to the Command Center input**:
+  the middle of the card is a voice stage carrying a centred orb as the single main microphone
+  control, a caption line while Ptah speaks, one status line reporting listening and speaking
+  state, the live transcript of what the user dictated, and the same Pause / Skip / Mute speech
+  controls the Command Center dock uses — reusing those components, not reimplementing them.
+- **AC-28** The mute control for replies lives **inside the voice input**, is always visible,
+  reports its state with `aria-pressed`, mutes replies without closing the microphone, is
+  remembered for the app run, and suppresses the narration instruction while on. This is the
+  supported way to dictate without spoken replies.
 - **AC-15** With live voice on, the composer keeps **every** existing function, each verified by
   its own test: queued sends while streaming, attachments (pick, drag, paste), the attachment
   tray, `/` slash commands, `@` file suggestions, model selection, effort selection, the
@@ -200,27 +215,34 @@ Out of scope (stated, not deferred by accident):
   the mandatory visual check for the UI batches.
 - The repository is public. No private data in any task file.
 
-## 6. Dependencies
+## 6. Merged work relied upon
 
-- **Blocking:** `feat/voice-reply-coalescing` (TASK_2026_2553_03d0) must merge to `main` before
-  the extraction batch starts. It rewrites `command-voice-loop.ts` group keys, `runFinish` and
-  `submitDraft` and `command-center-voice.service.ts`, which are the exact files this task
-  moves. Rationale and the full conflict list are in design-spec §9.
-- Merged and relied upon: `feat/voice-two-way-layer` (PR #1940).
+- `feat/voice-two-way-layer` (PR #1940, merged 2026-12-20). In-flight dependencies are in §8.
 
-## 7. Open questions for the product owner
+## 7. Product decisions (2026-12-20)
 
-Carried to the report; recorded here so the answers land in the task folder.
+These were open questions in revision 1. They are now answered and are **not to be reopened**.
 
-1. **Dictation without spoken replies.** Removing the dictate button (B6) removes today's only
-   text-only dictation path in main chat. Default answer assumed: live voice ships with Mute,
-   and the mute state is remembered for the app run, so "dictate, don't speak" is voice-on +
-   muted. Confirm, or keep a plain dictate button when live voice is off.
-2. **Narration cost per turn.** The spoken-block instruction is added to every turn of a voice
-   session. Confirm the per-turn token cost in design-spec §5 is acceptable, or ask for the
-   shorter variant.
-3. **Models that ignore the instruction.** No runtime accepts a mid-session system prompt, so the
-   instruction rides the per-turn prompt text for every provider — but **model compliance is
-   unverified** for all of them. Confirm the fallback (spoken-text conversion of the written
-   reply, with a one-line notice after three blockless replies) rather than refusing to enable
-   voice for a provider that turns out not to comply.
+1. **Narration without a spoken block** falls back to the spoken-text conversion of the written
+   reply. This is the normal supported path, not a degradation; `toSpokenText(text, 'reply')`
+   already implements it. Model non-compliance is therefore not a blocker (AC-13, design-spec §5.5).
+2. **Dictation without spoken replies stays possible**, through a mute control for replies
+   **inside the voice input** — always visible in the voice stage, `aria-pressed` when on,
+   remembered for the app run, and sending no narration instruction while muted
+   (AC-28, design-spec §4.10 and §6.1).
+3. **The per-turn token cost is stated as a number**, not left as a question: **130 input tokens**
+   on a `full` turn, **33** on every other turn, **22** once for the `stop` turn, plus **40–80
+   output tokens** per reply for the block itself. A typical 20-turn voice session is ~854 input
+   and ~1,200 output tokens, about 100 tokens per turn. Muted turns cost nothing
+   (design-spec §5.3).
+
+## 8. Dependencies on other in-flight work
+
+- **Blocking:** `feat/voice-reply-coalescing` (TASK_2026_2553_03d0). Its owner is finishing **PR 1**
+  for the release and **PR 1 merges first**. The batch that refactors the engine waits for it
+  (design-spec §9).
+- **Mechanism reused:** **PR #1953** (`fix/handoff-predecessor-id`, open) establishes the hidden
+  host-tag pattern — a clean-text/backend-text split plus a `<system-reminder>` block with literal
+  tags defused. The narration instruction reuses it (AC-10a). The pattern can be copied before that
+  PR merges, since `<system-reminder>` and the bubble's stripping already exist on `main`; only the
+  convention is borrowed.

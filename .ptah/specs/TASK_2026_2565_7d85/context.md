@@ -12,7 +12,7 @@ after the 2026-12-21 release.
 | File | Contents |
 |---|---|
 | [task-description.md](./task-description.md) | Scope, the 8 approved behaviours, 27 acceptance criteria + 3 regression criteria, constraints, dependencies, open questions |
-| [design-spec.md](./design-spec.md) | The design: shared library and Nx boundaries, the voice owner and handover, the voice bar, 8 states mocked in both themes, the narration channel, dictation paths, failure/a11y/layout, privacy, the coalescing dependency, the test surface |
+| [design-spec.md](./design-spec.md) | The design: shared library and Nx boundaries, the voice owner and handover, the voice-first stage beside the Command Center dock, every state mocked in both themes, the narration channel and its hiding, dictation paths, failure/a11y/layout, privacy, the coalescing dependency, the test surface |
 | [implementation-plan.md](./implementation-plan.md) | Seven PR-sized batches with tests, sequencing, risks, rollback |
 
 ## The four findings that shaped the design
@@ -30,20 +30,37 @@ after the 2026-12-21 release.
    (`message-sender.service.ts:1151-1162`) and `acpInstructionsPrefix` already use.
 
 3. **The composer already has a fold mechanism and 68 kB of specs.** Replacing the card with a
-   parallel voice composer is how chat functions get lost. The design adds one row to the same
-   card instead, so no function can be lost by construction.
+   parallel voice composer is how chat functions get lost. The design keeps one card and swaps its
+   middle for a voice-first stage, keeping the toolbar intact, so no function can be lost by
+   construction.
 
 4. **`feat/voice-reply-coalescing` rewrites the exact files this task moves** and changes the
-   speech-group invalidation primitive the handover depends on. It must merge to `main` first.
-   That branch was inspected read-only and not edited.
+   speech-group invalidation primitive the handover depends on. Its **PR 1 merges first**; its
+   owner is finishing it for the release. That branch was inspected read-only and not edited.
 
-## Open questions for the product owner
+## Product decisions (2026-12-20) — nothing is open
 
-1. Removing the dictate button removes today's only text-only dictation path in main chat.
-   Assumed answer: ship Mute, remembered for the app run, as the "dictate, don't speak" mode.
-2. Confirm the per-turn narration token cost (two-phase: ~130 tokens, then ~15).
-3. Confirm the fallback for a model that ignores the spoken-block instruction (read the written
-   reply, show a notice) rather than disabling voice for it.
+1. **A reply with no spoken block** falls back to the spoken-text conversion of the written reply.
+   The normal supported path, already implemented by `toSpokenText(text, 'reply')`.
+2. **Dictation without spoken replies stays possible**, through an always-visible mute control for
+   replies *inside the voice input*, remembered for the app run, which also suppresses the
+   narration instruction.
+3. **The per-turn token cost is a number**, not a question: 130 input tokens on a `full` turn, 33
+   on every other turn, 22 once to stop, plus 40–80 output tokens per reply. ~100 tokens per turn
+   across a typical session; zero while muted.
+
+## Revision 3 — three product inputs
+
+1. One extra row did not meet "very similar to the Command Center input". The card's middle is now
+   a **voice-first stage**: centred orb as the main microphone control, caption line, status line,
+   speech controls, live transcript — with the chat toolbar unchanged beneath it, which is still
+   what guarantees no chat function is lost. design-spec §3.2 shows it beside the dock.
+2. The two answers above are recorded as decisions in `task-description.md` §7.
+3. The instruction is hidden with **PR #1953's** two-layer mechanism — the clean-text/backend-text
+   split (`displayPrompt: request.prompt`, `session-handoff.service.ts:1072`) plus the
+   `<system-reminder>` block with literal tags defused (`:1137-1168`) — covering the bubble,
+   reload, titles, previews and queued messages. Narration stops with one explicit `stop` turn,
+   because not-appending alone leaves the instruction in the model's earlier context.
 
 ## Process notes
 

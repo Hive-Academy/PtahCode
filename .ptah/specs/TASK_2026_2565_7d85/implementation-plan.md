@@ -8,12 +8,16 @@ Revision 2 after the independent review (`document-review.md`): B1 is split into
 move, the visual check runs per template batch, and the user-facing toggle is flag-gated until the
 safety work lands.
 
+Revision 3 after three product inputs: B3 builds the **voice-first stage** rather than a thin bar,
+B5 adopts **PR #1953's** hiding mechanism and adds the `stop` turn, and the two settled product
+answers removed G2's questions.
+
 ## 0. Gate before any code
 
 | Gate | Condition |
 |---|---|
-| G1 | `feat/voice-reply-coalescing` (TASK_2026_2553_03d0) is merged to `main`. design-spec §9. **Blocking for B1a.** |
-| G2 | Open questions 1–3 in `task-description.md` §7 are answered. Q1 changes B3's scope, Q2 changes B5's instruction sizing, Q3 changes B5's fallback. |
+| G1 | `feat/voice-reply-coalescing` (TASK_2026_2553_03d0) **PR 1** is merged to `main` — its owner is finishing it for the release. design-spec §9. **Blocking for B1a.** Before starting B1a, confirm with the branch owner whether a later PR of that series also touches `command-voice-loop.ts`; if so, wait for the last one that does. |
+| G2 | ~~Open questions~~ **Answered** — `task-description.md` §7 records the three product decisions, so nothing is pending here. |
 | G3 | Local `main` is current and this worktree is rebased on it. |
 
 Per CLAUDE.md, every batch:
@@ -128,7 +132,7 @@ Verify: `npm run verify -- --related -p chat-state,command-center,live-voice,cha
 
 ---
 
-## B3 — Chat voice surface and the voice bar, behind a flag
+## B3 — Chat voice surface and the voice-first stage, behind a flag
 
 One PR. Depends on B1b and B2. **The toggle ships disabled behind a flag** and is enabled in B7
 (review finding 11), so `main` never carries a window in which the microphone is reachable without
@@ -141,22 +145,31 @@ switch would stop the speech). The composer binds by tab id; it never constructs
 resolution uses the composer's real idiom, `this._sessionContext?.() ?? this.tabManager.activeTabId()`,
 because the main chat panel provides no `SESSION_CONTEXT`.
 
-Session header: the toggle of design-spec §3.2, four states, `aria-pressed`, Electron-only,
-refused with `send-locked` while the Command Center holds the session's send lock.
+Session header: the toggle of design-spec §3.3, four states, `aria-pressed`, Electron-only,
+refused with `send-locked` while the Command Center holds the session's send lock. End voice sits
+beside it.
 
-Composer: `voiceMode()`; the voice bar row (orb `size="sm"`, one status region, End voice, the
-`dockAlertOf` alert row); the sr-only announcer; `ptah-composer-voice-button` **removed from this
-template only**; the toolbar comment at `:362-363` updated. `voice-orb` gains its `size` input,
-default `lg`, so the Command Center is untouched. Chat is **tap mode only**; no mode control.
-Draft reconciliation per design-spec §3.6, including send-during-transcribing through
-`SubmitWindow`.
+Composer: `voiceMode()` plus `[attr.data-composer-layout]="voiceMode() ? 'voice-first' : null"`,
+and the **voice stage** of design-spec §3.4 in place of the textarea's position — caption line
+(`ptah-voice-caption-strip`, rendered only while speaking), centred orb (`size="md"`, 72 px), one
+`role="status"` word-and-detail region, the speech-control group and the typing toggle — with the
+textarea below it as the live transcript, the toolbar unchanged beneath that, and the
+`dockAlertOf` alert row in `ptah-alert`. The sr-only announcer keeps its debounce.
+`ptah-composer-voice-button` is **removed from this template only**; the toolbar comment at
+`:362-363` is updated. `voice-orb` gains its `size` input (`sm` / `md` / `lg`, default `lg`), so
+the Command Center is untouched. Chat is **tap mode only**; no mode control. Draft reconciliation
+per design-spec §3.7, including send-during-transcribing through `SubmitWindow`.
 
-Tests: toggle states and Electron-only rendering; a chat claim evicts a Command Center owner and the
-reverse; the voice bar renders only for the owning tab (two `SESSION_CONTEXT` injectors for the
-split-view case); **speech continues across a tab switch** and the registry keeps one loop; every
-rule of §3.6 including a restored slot-less draft; a send never races a pending transcription; the
-mic button is absent from the main composer and **present** in the lane and sub-agent-lane
-composers (AC-R2); `chat-input.component.spec.ts`, `chat-input.command-center-lock.spec.ts` and
+Tests: toggle states and Electron-only rendering; **with voice on the card carries
+`data-composer-layout="voice-first"` and renders the orb, caption line, status region and speech
+controls while keeping the full toolbar; with voice off neither the attribute nor the stage
+exists** (AC-14, AC-14a); the caption line renders only while speaking and its visual layer is
+`aria-hidden`; a chat claim evicts a Command Center owner and the reverse; the stage renders only
+for the owning tab (two `SESSION_CONTEXT` injectors for the split-view case); **speech continues
+across a tab switch** and the registry keeps one loop; every rule of §3.7 including a restored
+slot-less draft; a send never races a pending transcription; the mic button is absent from the main
+composer and **present** in the lane and sub-agent-lane composers (AC-R2);
+`chat-input.component.spec.ts`, `chat-input.command-center-lock.spec.ts` and
 `chat-input.streaming-fold.spec.ts` pass with only the `chat-voice-btn` assertions removed.
 
 Verify: `--related -p chat,live-voice`; `-t lint,typecheck -p chat,live-voice`;
@@ -168,18 +181,21 @@ Verify: `--related -p chat,live-voice`; `-t lint,typecheck -p chat,live-voice`;
 
 One PR. Touches `chat-input.component.ts` again, so it follows B3 rather than running beside it.
 
-Add `ptah-voice-output-controls` with the **always-visible** mute toggle (design-spec §4.10); keep
-the mute flag across claims for the app run (today `exit()` un-mutes); carry the voice state into
-`ptah-composer-compact-bar` with a 24 px orb and Pause; **auto-expand the fold on dictation or a
-voice send**, and render exactly one live region (design-spec §3.5); bind
+Wire `ptah-voice-output-controls` in the stage with the **always-visible, `aria-pressed` mute
+toggle** — the product-mandated dictation-without-spoken-replies control (AC-28, design-spec §4.10,
+§6.1); keep the mute flag across claims for the app run (today `exit()` un-mutes); carry the voice
+state into `ptah-composer-compact-bar` with a 24 px orb (`size="sm"`) and Pause; **auto-expand the
+fold on dictation or a voice send**, and render exactly one live region (design-spec §3.6); bind
 `Ctrl/Cmd+Shift+Space`, `+.`, `+S`, `+M` and `Escape` through the relocated `resolveDockKeydown`,
 with **no bare-`Space` push-to-talk**.
 
 Tests: Pause stops speech without closing the mic or ending voice (AC-6); Stop and Pause never share
-a target and are both reachable while streaming; mute survives a claim handover within one app run
-and resets on a fresh service; dictation while folded auto-expands and the draft is visible; exactly
-one `role="status"` region in both fold states; each shortcut fires and is advertised by
-`aria-keyshortcuts`; `Escape` cancels without sending.
+a target and are both reachable while streaming; **the mute control is visible in every state,
+reports `aria-pressed`, keeps the microphone open, and survives a claim handover within one app
+run** while resetting on a fresh service (AC-28); the muted state shows no caption line; dictation
+while folded auto-expands and the draft is visible; exactly one `role="status"` region in both fold
+states; each shortcut fires and is advertised by `aria-keyshortcuts`; `Escape` cancels without
+sending; the 400 px and 639 px stage rules shrink the orb and drop the detail without wrapping.
 
 Verify: as B3, including the visual check.
 
@@ -189,34 +205,51 @@ Verify: as B3, including the visual check.
 
 One PR. Depends on B2. Mostly file-disjoint from B3/B4 (`message-sender.service.ts`,
 `command-center-persona.ts`, transcript specs) — but **not fully**: the blockless-reply notice
-renders in the voice bar, so that one piece lands in B4's files and is sequenced after it (review
+renders in the voice stage, so that one piece lands in B4's files and is sequenced after it (review
 finding 26).
 
-Author a **chat variant** of the spoken format in `command-center-persona.ts` (design-spec §5.3):
-the Command Center's hard constraints kept, its manager framing dropped, and "exactly one block per
-turn, in the first text segment" added. Keep `COMMAND_CENTER_SPOKEN_FORMAT` as-is for the
-Command Center. Add `withSpokenFormat(prompt, phase)` beside `withCommandCenterStatus`
-(`:1151-1162`), using the **same `<system-reminder>` wrapper and the same literal-tag defusing**,
-because the bubble strips exactly that tag (`organisms/message-bubble.component.ts:476-487`).
-Apply it in `chat:start` (`:886-912`), `runContinueConversation` (`:1335-1351`) and
-`submitQueuedFollowUp` (`:1084-1099`).
+**Read PR #1953 (`fix/handoff-predecessor-id`) before starting**, specifically
+`session-handoff.service.ts:1072` (`displayPrompt: request.prompt`) and `:1137-1168` (the
+`defuse` helper and the appended block). That is the mechanism this batch reuses.
+
+Author the **chat variant** of the spoken format in `command-center-persona.ts` with the text given
+verbatim in design-spec §5.3 — the Command Center's hard constraints kept, its manager framing
+dropped, "exactly one block per turn, in the first text segment" added — plus the `reminder` and
+`stop` lines. Keep `COMMAND_CENTER_SPOKEN_FORMAT` unchanged for the Command Center.
+
+Add `withSpokenFormat(prompt, phase)` beside `withCommandCenterStatus` (`:1151-1162`) with the
+same `<system-reminder>` wrapper and the same literal-tag defusing. Apply it in `chat:start`
+(`:886-912`), `runContinueConversation` (`:1335-1351`) and `submitQueuedFollowUp`
+(`:1084-1099`) — and **apply the clean-text split**: the optimistic message and the persisted
+`rawContent` (`:874`, `:1321`) are written from the clean prompt while only the RPC payload carries
+the augmented string. One value, two destinations; no new field on the message type.
 
 Gating per design-spec §5.2: stamped **at dequeue**, not at queue time; **excluded** for
 system-originated sends (the budget advisory, `follow-up-queue.service.ts:598`); **not** sent while
 muted; phase **derived from the retained transcript**, not a counter, so queue re-submission
-(`:1383`) and rewind are both handled. Cite the exact `compaction-lifecycle.service.ts` member the
-`full` reset subscribes to.
+(`:1383`) and rewind are both handled; and a single `phase: 'stop'` turn on the first send after
+live voice goes off. Cite the exact `compaction-lifecycle.service.ts` member the `full` reset
+subscribes to.
 
-Tests: appended only while this tab owns voice and is unmuted; absent on the next send after the
-toggle goes off and absent for a non-voice session (AC-10); stamped at dequeue, so a message queued
-with voice on and delivered after a handover carries nothing; system-originated sends excluded;
-queue re-submission does not double-count; `full` restored after a rewind that removed it and after
-a compaction; the block is wrapped, defused, and absent from the user's bubble, history reload, tab
-names and summaries; **one adapter-level test per runtime** that the trailing block reaches the
-prompt payload intact (`claude-sdk`, `codex-app-server`, ACP, Ptah CLI); a reply with a block
-renders, copies, summarises and recaps without it; a blockless reply speaks
-`toSpokenText(text,'reply')` and three in a row show the notice; the coalescing durable-write path
-of design-spec §9.
+Tests: appended only while this tab owns voice and is unmuted; absent for a non-voice session
+(AC-10); stamped at dequeue, so a message queued with voice on and delivered after a handover
+carries nothing; system-originated sends excluded; queue re-submission does not double-count;
+`full` restored after a rewind that removed it and after a compaction.
+
+**Hiding, one test per surface (AC-10a):** the persisted `rawContent` is the clean prompt, so the
+block is absent from the live bubble, **after a reload**, from tab titles and session names, from
+message previews and summaries, and from a queued entry's preview; a user-written lookalike tag
+survives while the real block is stripped; a literal `</system-reminder>` in the user's own text
+cannot truncate the block early.
+
+**Stop, per AC-10b:** the first send after voice goes off carries `phase: 'stop'` exactly once;
+nothing after that; a straggler block written later is still hidden.
+
+Also: **one adapter-level test per runtime** that the trailing block reaches the prompt payload
+intact (`claude-sdk`, `codex-app-server`, ACP, Ptah CLI); a reply with a block renders, copies,
+summarises and recaps without it; a blockless reply speaks `toSpokenText(text,'reply')` as the
+**supported fallback** and three in a row show the notice; the coalescing durable-write path of
+design-spec §9.
 
 Verify: `--related -p chat,chat-state,shared` then `-t lint,typecheck` on the same.
 
@@ -260,8 +293,9 @@ motion removes the animations.
 
 **Mandatory Electron visual check** under the verify lock, scenarios for the changed surface only:
 `node scripts/verify.mjs --exec --task voice-visual -- <scenario command>`. Capture the eight
-`orbStateOf` states (design-spec §4.2–4.9) plus the two composer scenarios (§4.11, §4.12) in
-`ptah-glass` and `anubis-light`. Curated before-and-after images in a PR comment; PNGs under
+`orbStateOf` states (design-spec §4.2–4.9), muted (§4.10) and the two composer scenarios (§4.11,
+§4.12) in `ptah-glass` and `anubis-light`, **and one chat-stage / Command-Center-dock pair** so the
+"very similar" requirement (B7, AC-14a) can be judged against the dock rather than asserted. Curated before-and-after images in a PR comment; PNGs under
 `.ptah/specs/**` stay git-ignored and are never force-added. Never the full e2e suite.
 
 Verify: `--related -p chat,live-voice,chat-ui`; `-t lint,typecheck`;
@@ -289,11 +323,13 @@ never start a check on a project while a lane is editing that project's files.
 | B1a's refactor silently changes loop behaviour | Bounded diff (receiver rename only, no control-flow change) and unchanged spec assertions; a changed assertion is a rejection |
 | B1b's diff is large enough to hide a logic change | It is a move: `git diff -M`, moved specs unmodified |
 | The claim hook regresses Command Center capture | B1a tests it directly; a lost claim must open no microphone and change no state |
+| The stage does not read as "very similar" to the dock | B7's visual check captures a chat/dock pair side by side for a human judgement, not a self-assessment |
+| The instruction leaks into a bubble or a title | B5 has one hiding test per surface, including after a reload, which is the surface a strip-only design fails |
 | A release hangs and wedges live voice | 1.5 s timeout and force-revoke, tested |
 | Coalescing merges late | B1a is the only blocked batch; nothing starts until the feature is released anyway |
-| A model ignores the instruction | §5.5 fallback plus a visible notice; voice is never disabled. Compliance is unverified — open question 3 |
-| Per-turn token cost | Two-phase sizing, skipped while muted; open question 2 |
-| Losing text-only dictation | §6.1: visible mute, remembered for the app run, no instruction while muted; open question 1 |
+| A model ignores the instruction | §5.5 fallback is the **decided** behaviour: read the written reply, notice after three. Compliance is unverified, but non-compliance is not a blocker |
+| Per-turn token cost | Measured: 130 / 33 / 22 input tokens by phase, skipped entirely while muted (design-spec §5.3) |
+| Losing text-only dictation | Settled: a visible mute control inside the voice input, remembered for the app run, no instruction while muted (AC-28) |
 | Microphone reachable before the safety work | B3 ships behind a flag; B7 enables it |
 
 ## Rollback
