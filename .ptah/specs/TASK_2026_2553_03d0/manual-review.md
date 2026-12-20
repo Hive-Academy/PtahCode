@@ -571,6 +571,49 @@ Full focused suite green again (`command-voice-loop.spec.ts` 131/131, `pcm-captu
 clean. No template, style or rendered-state file changed, so no visual check is needed this round
 either.
 
+### Peer coordinator catch: `c2f98382be` itself traded one regression for another
+
+`c2f98382be` was pushed (head `7695c4c564`) before the peer coordinator's review of it landed. The
+peer coordinator then caught a real regression in that very commit: deleting `clipOverGroup`'s
+entry unconditionally, at the top of `transcribe()`, fixed finding 3 above but broke the opposite
+case — a clip recorded while a reply was genuinely playing, whose own transcription then failed,
+no longer kept its onset context for the Retry that follows, since the entry was already gone
+after the first (failed) attempt. A retry of such a clip could then accept the agent's own voice,
+heard again, as if it were a real command. Confirmed against `main`: there, the lookup and delete
+ran only on the success path, so a failed clip's entry survived for its own retry — the property
+`c2f98382be` had removed.
+
+Fixed, per the peer coordinator's own direction, by closing the echo window at both ends instead of
+deleting early: the lookup and delete move back to the success path only (as on `main`), and a new
+`clipEnd` (the real time the utterance's own capture ended, alongside the existing onset-estimated
+`clipStart`) is stored with the entry. The `recentSpoken` filter's existing candidacy test now
+also requires `entry.startedAt <= over.clipEnd + ECHO_TAIL_TOLERANCE_MS` — closing the window's
+upper end so a reply that only starts well after this clip's own recording ended cannot match it,
+however long the clip itself later sits retained for Retry. A clip's own real echo (recorded while
+a reply was playing, or interrupted by one shortly after) still starts within its own window, so it
+is unaffected.
+
+Proved with three tests in the `'barge-in'` describe block, each confirmed red against the specific
+defect it covers (the first two against `c2f98382be`'s own code, the third is a standing invariant,
+true on both `main` and every fix since):
+- "does not erase a retried clip's own genuine transcript just because an unrelated reply said the
+  same words around the same time" — finding 3's own scenario, re-verified under the new fix: red
+  without the `clipEnd` bound specifically (the deletion-timing fix on its own is not enough, since
+  the unrelated reply still matches via the sequence or "still playing" tests without it).
+- "a clip recorded while a reply was playing still filters its own echo after a failed
+  transcription and Retry" — the peer coordinator's own regression: a clip recorded mid-reply fails,
+  is retained, and Retry's own transcript (an echo of that same reply) must still be filtered. Red
+  against `c2f98382be` (the entry was already gone by the time Retry ran); green with the fix.
+- "removes a clip's onset-context entry once its own transcription succeeds, so the map does not
+  keep growing" — a direct `clipOverGroup.has(...)` check before and after a successful
+  transcription, guarding the WeakMap's own hygiene regardless of which fix is in place.
+
+Full focused suite green again (`command-voice-loop.spec.ts` 133/133, `pcm-capture.spec.ts`,
+`tts-playback-queue.spec.ts`, `vad.spec.ts` — 175/175 across the voice folder), `npm run verify
+-- --related -p command-center` and `-t lint,typecheck -p command-center` both green, privacy scan
+clean. No template, style or rendered-state file changed, so no visual check is needed this round
+either.
+
 ## Verdict
 
 Round 7's redesign, and the round-7-attack review's three findings (2 Serious + 1 Moderate) on top
@@ -601,7 +644,10 @@ returned two further Serious findings, both fixed in a new commit (`a40cd6491c`,
 after test. A second, narrower independent review of the full new diff (`0af4b40b3d..a40cd6491c`)
 then returned one more Serious finding — a regression introduced by that very round's own fix —
 fixed in a further commit (`c2f98382be`, see "Second independent review of the full diff" above),
-again with its own red-before/green-after test. Per the peer coordinator's own instruction, only a
-regression against `main`, or a fault in the new code, stops the push; both rounds' findings were
-exactly that, and both are now fixed, so the push is no longer held. PR #1961 is open against
-`main` (not merged — that stays the user's own call).
+again with its own red-before/green-after test. `c2f98382be` was pushed (head `7695c4c564`)
+before the peer coordinator's own review of it had landed; that review then caught a real
+regression traded in by `c2f98382be` itself (see "Peer coordinator catch" above), fixed in a
+further commit on top, with its own three red-before/green-after tests, and pushed again. Per the
+peer coordinator's own instruction, only a regression against `main`, or a fault in the new code,
+stops the push; every round's finding was exactly that, and every one is now fixed. PR #1961 is
+open against `main` (not merged — that stays the user's own call).
