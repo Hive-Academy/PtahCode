@@ -522,14 +522,53 @@ export class SpecHarvesterService implements SpecFindingsPort {
       );
       return { exit: 'skipped-retired', reconciled: 0, graded: 0 };
     }
+    if (spec.reviewListingBlocked !== null) {
+      countReason(`review-listing-blocked:${spec.reviewListingBlocked}`);
+      this.logger.warn(
+        '[spec-harvester] review listing unreadable; no review verdict',
+        { taskId: spec.taskId, code: spec.reviewListingBlocked },
+      );
+    }
+    if (spec.blockedReviewChains.length > 0) {
+      // The file name and the kind are in the reason KEY, not only in the
+      // capped diagnostics, so nothing can hide which artifact withheld the
+      // verdict. Every name is relative to the task folder.
+      countReason('review-chain-blocked', spec.blockedReviewChains.length);
+      for (const blocked of spec.blockedReviewChains) {
+        countReason(`review-chain-blocked:${blocked.file}:${blocked.kind}`);
+      }
+      this.logger.warn(
+        '[spec-harvester] review chain undecided; verdict withheld',
+        {
+          taskId: spec.taskId,
+          blocked: spec.blockedReviewChains.map(
+            (chain) => `${chain.file}:${chain.kind}`,
+          ),
+        },
+      );
+    }
     const workVerdict = taskVerdict(spec.reviews);
-    const verdict =
-      spec.taskStatus === 'cancelled' &&
-      (!merged || workVerdict !== 'succeeded')
+    // A cancelled task that never merged is failed whatever the reviews say, so
+    // that verdict alone does not depend on them. Every other verdict reads the
+    // review set, and a set with a blocked chain or an unreadable listing can
+    // not prove the absence of a `succeeded` verdict: writing `failed` from it
+    // records a result that was never read (TASK_2026_2569 A, found in the
+    // independent review). The reviews of a blocked chain are already out of
+    // `spec.reviews`, so no stale verdict can reach this point.
+    const cancelledWithoutMerge = spec.taskStatus === 'cancelled' && !merged;
+    const verdict = cancelledWithoutMerge
+      ? 'failed'
+      : spec.taskStatus === 'cancelled' && workVerdict !== 'succeeded'
         ? 'failed'
         : workVerdict;
+    const withheld =
+      verdict !== null &&
+      !cancelledWithoutMerge &&
+      (spec.reviewListingBlocked !== null ||
+        spec.blockedReviewChains.length > 0);
+    if (withheld) countReason('reconcile-skipped-incomplete-reviews');
     const count =
-      verdict === null
+      verdict === null || withheld
         ? 0
         : this.events.reconcileTaskEvents({
             taskId: spec.taskId,

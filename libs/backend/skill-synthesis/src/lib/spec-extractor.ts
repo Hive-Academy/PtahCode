@@ -90,7 +90,31 @@ export interface HarvestedSpec {
    * it are stale (TASK_2026_2569 A).
    */
   readonly reviewsIncomplete: boolean;
+  /**
+   * Review chains whose verdict is withheld because a listed file of the same
+   * or a higher rank was never read. Their reviews are NOT in `reviews`, so no
+   * stale verdict reaches the task events or the grade rows. Each entry names
+   * the file and the kind of failure, so a caller can count and log a reason
+   * that identifies the artifact (TASK_2026_2569 A).
+   */
+  readonly blockedReviewChains: readonly BlockedReviewChain[];
+  /**
+   * The error code of a permanent review LISTING failure, or `null`. The names
+   * of the unread files are then unknown, so every review-based verdict of the
+   * task is withheld and `reviews` is empty.
+   */
+  readonly reviewListingBlocked: string | null;
   readonly reviewOutcome: WorkOutcome;
+}
+
+/** A review chain whose verdict is withheld, and the file that withheld it. */
+export interface BlockedReviewChain {
+  /** The chain key, as {@link latestWorkReviewRounds} derives it. */
+  readonly chain: string;
+  /** The unread file, relative to the task folder. Never an absolute path. */
+  readonly file: string;
+  /** `absent`, `oversized`, `excluded`, `unreadable-permanent` or `truncated`. */
+  readonly kind: string;
 }
 
 export interface SpecReviewVerdict {
@@ -407,6 +431,84 @@ export function latestWorkReviewRounds(
   );
 }
 
+/** A listed review whose verdict never arrived, and the reason. */
+interface UnreadReview {
+  readonly file: string;
+  readonly kind: string;
+}
+
+/** True for a tribunal judge round, which only decides when no final review does. */
+const isJudgeRound = (file: string): boolean => /^judge-round-/i.test(file);
+
+/** A work review that can decide a chain on its own. */
+const decidesTheWork = (file: string): boolean =>
+  !isDocumentReview(file) && !isJudgeRound(file);
+
+/**
+ * Withhold the verdict of every chain that an unread file could still change.
+ *
+ * {@link winningReviewChains} keeps only the highest rank PRESENT in the set,
+ * so a newer round that was never read is simply not there and an older round
+ * wins its chain. The stale verdict then reaches `reconcileTaskEvents` through
+ * {@link taskVerdict} AND the grade rows through `review.verdict`, so it is
+ * written to durable data (found in the independent review of TASK_2026_2569 A).
+ *
+ * A chain is blocked when an unread file of the SAME or a higher rank belongs
+ * to it. The same rank counts, because an equal sibling can carry the opposite
+ * verdict. When the listing itself failed, every review-based verdict of the
+ * task is blocked, because the unread names are then unknown. A judge round
+ * never wins only because a final review was not read. Document reviews never
+ * decide the work verdict, so an unread one blocks nothing.
+ *
+ * The blocked reviews are dropped from the set instead of being flagged, so
+ * every consumer of `reviews` is covered by construction. Chains with a
+ * complete set keep their verdict and their grades; the rows of a blocked
+ * chain survive because `reviewsIncomplete` always skips the prune.
+ */
+function blockUndecidedChains(
+  reviews: readonly SpecReviewVerdict[],
+  unread: readonly UnreadReview[],
+  listingBlocked: string | null,
+): {
+  readonly reviews: readonly SpecReviewVerdict[];
+  readonly blocked: readonly BlockedReviewChain[];
+} {
+  if (listingBlocked !== null) return { reviews: [], blocked: [] };
+  if (unread.length === 0) return { reviews, blocked: [] };
+  const bestRead = new Map<string, number>();
+  for (const review of reviews) {
+    if (isDocumentReview(review.file)) continue;
+    const { chain, rank } = reviewRound(review.file);
+    bestRead.set(chain, Math.max(bestRead.get(chain) ?? -1, rank));
+  }
+  const blocked: BlockedReviewChain[] = [];
+  const blockedChains = new Set<string>();
+  for (const entry of unread) {
+    if (isDocumentReview(entry.file)) continue;
+    const { chain, rank } = reviewRound(entry.file);
+    // No read review in the chain gives `-1`, so an unread file alone in its
+    // chain blocks it: its verdict could decide the task by itself.
+    if (rank < (bestRead.get(chain) ?? -1)) continue;
+    // One entry per CHAIN, named after the first file that blocked it, so the
+    // artifact cap cannot flood the caller's reasons with one key per file.
+    if (blockedChains.has(chain)) continue;
+    blocked.push({ chain, file: entry.file, kind: entry.kind });
+    blockedChains.add(chain);
+  }
+  let kept = reviews.filter(
+    (review) => !blockedChains.has(reviewRound(review.file).chain),
+  );
+  // The judge fallback must not win because a final review was not read. Every
+  // such file already blocked its own chain above, so no reason is added here.
+  if (
+    !kept.some((review) => decidesTheWork(review.file)) &&
+    unread.some((entry) => decidesTheWork(entry.file))
+  ) {
+    kept = kept.filter((review) => isDocumentReview(review.file));
+  }
+  return { reviews: kept, blocked };
+}
+
 function workOutcome(reviews: readonly SpecReviewVerdict[]): WorkOutcome {
   const chains = winningReviewChains(reviews);
   if (!chains.size) return 'no-verdict';
@@ -678,6 +780,13 @@ export async function extractSpec(
   let reviewsUnparsed = 0;
   let scanFailed = false;
   let reviewsIncomplete = false;
+  /** Listed review files whose verdict never arrived, with the reason. */
+  const unreadReviews: UnreadReview[] = [];
+  /**
+   * The error code of a PERMANENT listing failure. The names of the unread
+   * files are then unknown, so no chain can be proved complete.
+   */
+  let reviewListingBlocked: string | null = null;
 
   // `batches.md` is the second verdict source, so it needs the same care as a
   // review. An absent file is normal and no batch has a verdict. Any other
@@ -709,6 +818,7 @@ export async function extractSpec(
     if (code === 'ENOENT') return [] as string[];
     if (code !== undefined && PERMANENT_READ_CODES.has(code)) {
       reviewsIncomplete = true;
+      reviewListingBlocked = code;
       diagnostics.push(`review scan blocked: ${code}`);
     } else {
       scanFailed = true;
@@ -729,6 +839,12 @@ export async function extractSpec(
   if (discovered.length > MAX_ARTIFACTS) {
     reviewsIncomplete = true;
     diagnostics.push('review artifact count exceeds limit');
+    // A CUT file is an unread review like any other: its round can be newer
+    // than every round that was kept, so its chain stays undecided.
+    const kept = new Set(reviewFiles);
+    for (const file of discovered) {
+      if (!kept.has(file)) unreadReviews.push({ file, kind: 'truncated' });
+    }
   }
   for (const file of reviewFiles) {
     const read = await safeRead(file);
@@ -738,8 +854,17 @@ export async function extractSpec(
       // `removeAbsent` would delete it. A transient failure stops the harvest
       // and retries; a permanent one lets the harvest finish and only blocks
       // the prune, because retrying it forever would never grade the task.
+      //
+      // `absent` is INCLUDED here, unlike an artifact that was never listed:
+      // `readdir` named this file, so a dangling symlink (`realpath` fails with
+      // ENOENT) or a file removed between the listing and the read is a
+      // MISSING verdict, not an absent one. It set no flag at all, so the
+      // prune deleted a valid row (found in the independent review of A).
       if (read.kind === 'unreadable') scanFailed = true;
-      else if (read.kind !== 'absent') reviewsIncomplete = true;
+      else {
+        reviewsIncomplete = true;
+        unreadReviews.push({ file, kind: read.kind });
+      }
       reviewsUnparsed++;
       continue;
     }
@@ -786,6 +911,15 @@ export async function extractSpec(
 
   const { windowStart, windowEnd } = await readWindow(dir);
 
+  // Drop every chain that an unread file could still decide, so no consumer of
+  // `reviews` can write a stale verdict (TASK_2026_2569 A).
+  const trusted = blockUndecidedChains(
+    reviews,
+    unreadReviews,
+    reviewListingBlocked,
+  );
+  if (trusted.blocked.length > 0) reviewsIncomplete = true;
+
   return {
     taskId,
     dir,
@@ -798,12 +932,14 @@ export async function extractSpec(
     windowStart,
     windowEnd,
     artifactDigest: digest.digest('hex'),
-    reviews,
+    reviews: trusted.reviews,
     reviewsWithoutVerdict,
     reviewsUnparsed,
     scanFailed,
     reviewsIncomplete,
-    reviewOutcome: workOutcome(reviews),
+    blockedReviewChains: trusted.blocked,
+    reviewListingBlocked,
+    reviewOutcome: workOutcome(trusted.reviews),
     diagnostics: diagnostics.slice(0, 8),
   };
 }

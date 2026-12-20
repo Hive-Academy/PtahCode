@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { normalizeWorkspaceRoot } from '@ptah-extension/platform-core';
@@ -537,5 +537,386 @@ maybe('a failed review listing never prunes grades', () => {
     await expect(readdir(dir)).resolves.toEqual(
       expect.not.arrayContaining(['.harvested.json']),
     );
+  });
+});
+
+/**
+ * A verdict must never be written from a review set that is KNOWN to be
+ * incomplete. Keeping the grades of an incomplete set (above) is only half of
+ * the rule: the other half is that the verdict itself must be withheld, because
+ * `winningReviewChains` keeps only the highest rank PRESENT in the set. A newer
+ * round that was never read is simply not there, so an older round wins its
+ * chain and its stale verdict is written to `reconcileTaskEvents` and to the
+ * grade rows (found in the independent review of TASK_2026_2569 A).
+ *
+ * Three losses are covered here:
+ *  - a LISTED review that reads as `absent` (a dangling symlink, or a file
+ *    deleted between the listing and the read) set no flag at all;
+ *  - a permanent LISTING failure wrote `succeeded: false` for a cancelled and
+ *    merged task, on evidence that was never read;
+ *  - an unread round of the same or a higher rank let an older round win.
+ */
+maybe('a verdict is never written from an incomplete review set', () => {
+  let root: string;
+  let specsRoot: string;
+  let dir: string;
+  let db: TestDatabase;
+  let store: SkillTaskGradeStore;
+  let reconcile: jest.Mock;
+
+  /** The harvester, with `taskIds` recorded as merged in the close-out store. */
+  function harvester(taskIds: readonly string[] = []): SpecHarvesterService {
+    const ledger = {
+      readMerged: jest.fn().mockResolvedValue({
+        kind: 'ok',
+        repoKey: 'test-repo',
+        repositoryRoots: [normalizeWorkspaceRoot(root)],
+        memoryRoot: null,
+        merged: new Map(
+          taskIds.map((taskId, i) => [
+            taskId,
+            { prNumber: i + 1, prUrl: `https://example.test/pull/${i + 1}` },
+          ]),
+        ),
+      }),
+      requestRescan: jest.fn(),
+    };
+    return new SpecHarvesterService(
+      makeLogger() as never,
+      { getWorkspaceRoot: () => root } as never,
+      { reconcileTaskEvents: reconcile } as never,
+      store as never,
+      ledger as never,
+    );
+  }
+
+  beforeEach(async () => {
+    mockReaddirFailures.clear();
+    mockOpenFailures.clear();
+    root = await mkdtemp(join(tmpdir(), 'grade-verdict-safety-'));
+    specsRoot = join(root, '.ptah', 'specs');
+    await mkdir(specsRoot, { recursive: true });
+    dir = await writeSpec(specsRoot);
+    const setup = setupDatabase(normalizeWorkspaceRoot(root));
+    db = setup.db;
+    store = setup.store;
+    reconcile = jest.fn().mockReturnValue(1);
+  });
+
+  afterEach(async () => {
+    mockReaddirFailures.clear();
+    mockOpenFailures.clear();
+    db.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  function gradeRows(): readonly unknown[] {
+    return db
+      .prepare(
+        'SELECT subject_slug, verdict, evidence_source FROM skill_task_grades',
+      )
+      .all();
+  }
+
+  /** Every `succeeded` value written to the task events, in call order. */
+  function reconciledVerdicts(): readonly boolean[] {
+    return reconcile.mock.calls.map(
+      (call) => (call[0] as { succeeded: boolean }).succeeded,
+    );
+  }
+
+  async function writeCarrier(status: 'done' | 'cancelled'): Promise<void> {
+    await writeFile(
+      join(dir, 'task.md'),
+      `---
+id: ${TASK_ID}
+status: ${status}
+type: FEATURE
+title: Example task ${TASK_ID}
+created: 2026-07-14T10:00:00.000Z
+updated: 2026-07-14T10:00:00.000Z
+---
+
+## Description
+
+Example body for ${TASK_ID}.
+`,
+      'utf8',
+    );
+  }
+
+  it('keeps the grade when a listed review is a dangling symlink', async () => {
+    const svc = harvester();
+    await expect(svc.harvestTask(root, TASK_ID)).resolves.toMatchObject({
+      outcome: 'harvested',
+      graded: 1,
+    });
+    expect(gradeRows()).toHaveLength(1);
+
+    // `readdir` still lists the name, so the file is NOT absent from the set:
+    // it is a listed review whose verdict never arrived. `realpath` fails with
+    // ENOENT on the dangling link, which the extractor maps to `absent`, and an
+    // `absent` LISTED review set neither flag, so the prune deleted the row.
+    const review = join(dir, 'code-logic-review.md');
+    await rm(review);
+    await symlink(join(dir, 'no-such-target.md'), review);
+
+    const result = await svc.harvestTask(root, TASK_ID);
+
+    // The surviving row is the point of this test, so it is asserted first.
+    expect(gradeRows()).toEqual([
+      {
+        subject_slug: SKILL_SLUG,
+        verdict: 'pass',
+        evidence_source: 'task-review',
+      },
+    ]);
+    expect(result).toMatchObject({
+      outcome: 'harvested',
+      reasons: expect.objectContaining({
+        'prune-skipped-incomplete-reviews': 1,
+      }),
+    });
+  });
+
+  it('writes no verdict for a cancelled and merged task whose listing is unreadable', async () => {
+    await writeCarrier('cancelled');
+    // A permanent listing failure no longer stops the harvest, so the cancelled
+    // branch reached `reconcileTaskEvents` with `succeeded: false` on reviews
+    // that were never read. The reviews could have said `succeeded`.
+    mockReaddirFailures.set(dir, 'EACCES');
+
+    const result = await harvester([TASK_ID]).harvestTask(root, TASK_ID);
+
+    expect(reconciledVerdicts()).toEqual([]);
+    expect(result).toMatchObject({
+      reasons: expect.objectContaining({
+        'reconcile-skipped-incomplete-reviews': 1,
+      }),
+    });
+  });
+
+  it('still reconciles a cancelled task that never merged', async () => {
+    await writeCarrier('cancelled');
+    mockReaddirFailures.set(dir, 'EACCES');
+
+    // DECIDED BEHAVIOR: without a merge the verdict does not depend on the
+    // reviews at all, so an unreadable review set cannot make it wrong.
+    const result = await harvester().harvestTask(root, TASK_ID);
+
+    expect(reconciledVerdicts()).toEqual([false]);
+    expect(result).toMatchObject({ outcome: 'harvested' });
+  });
+
+  it('blocks the chain when a HIGHER round was not read', async () => {
+    await writeFile(
+      join(dir, 'code-logic-review-round-2.md'),
+      `Verdict: APPROVED\nSession ID: ${SESSION_ID}\n`,
+      'utf8',
+    );
+    mockOpenFailures.set(join(dir, 'code-logic-review-round-2.md'), 'EACCES');
+
+    const result = await harvester().harvestTask(root, TASK_ID);
+
+    // Round 1 approved, round 2 is unknown, so NO verdict is written: not to
+    // the task events and not to the grade rows.
+    expect({ rows: gradeRows(), verdicts: reconciledVerdicts() }).toEqual({
+      rows: [],
+      verdicts: [],
+    });
+    // The reason names the file and the kind, so the capped diagnostics cannot
+    // hide which artifact withheld the verdict.
+    expect(result).toMatchObject({
+      reasons: expect.objectContaining({
+        'review-chain-blocked:code-logic-review-round-2.md:unreadable-permanent': 1,
+      }),
+    });
+  });
+
+  it('blocks the chain when an EQUAL round was not read', async () => {
+    await writeFile(
+      join(dir, 'code-logic-review-round-2.md'),
+      `Verdict: APPROVED\nSession ID: ${SESSION_ID}\n`,
+      'utf8',
+    );
+    await writeFile(
+      join(dir, 'code-logic-review.r2.md'),
+      `Verdict: CHANGES REQUESTED\nSession ID: ${SESSION_ID}\n`,
+      'utf8',
+    );
+    // The unread sibling has the SAME rank as the round that did read, and it
+    // can carry the opposite verdict, so the chain is still undecided.
+    mockOpenFailures.set(join(dir, 'code-logic-review.r2.md'), 'ELOOP');
+
+    const result = await harvester().harvestTask(root, TASK_ID);
+
+    expect({ rows: gradeRows(), verdicts: reconciledVerdicts() }).toEqual({
+      rows: [],
+      verdicts: [],
+    });
+    expect(result).toMatchObject({
+      reasons: expect.objectContaining({
+        'review-chain-blocked:code-logic-review.r2.md:unreadable-permanent': 1,
+      }),
+    });
+  });
+
+  it('does NOT block the chain when only an OLDER round was not read', async () => {
+    await writeFile(
+      join(dir, 'code-logic-review-round-2.md'),
+      `Verdict: APPROVED\nSession ID: ${SESSION_ID}\n`,
+      'utf8',
+    );
+    // The newest round read, so the older unread one cannot change the winner.
+    mockOpenFailures.set(join(dir, 'code-logic-review.md'), 'EACCES');
+
+    const result = await harvester().harvestTask(root, TASK_ID);
+
+    expect({
+      slugs: db.prepare('SELECT subject_slug FROM skill_task_grades').all(),
+      verdicts: reconciledVerdicts(),
+    }).toEqual({ slugs: [{ subject_slug: SKILL_SLUG }], verdicts: [true] });
+    expect(result).toMatchObject({ outcome: 'harvested', graded: 1 });
+  });
+
+  it('blocks every review verdict when the listing itself failed', async () => {
+    mockReaddirFailures.set(dir, 'EACCES');
+
+    // The names of the unread files are unknown, so no chain can be proved
+    // complete and no review-based verdict can be trusted.
+    const result = await harvester().harvestTask(root, TASK_ID);
+
+    expect({ rows: gradeRows(), verdicts: reconciledVerdicts() }).toEqual({
+      rows: [],
+      verdicts: [],
+    });
+    expect(result).toMatchObject({
+      reasons: expect.objectContaining({
+        'review-listing-blocked:EACCES': 1,
+      }),
+    });
+  });
+
+  it('blocks the chain when the newer round is oversized', async () => {
+    await writeFile(
+      join(dir, 'code-logic-review-round-2.md'),
+      `Verdict: APPROVED\nSession ID: ${SESSION_ID}\n`.padEnd(
+        256 * 1024 + 1,
+        '.',
+      ),
+      'utf8',
+    );
+
+    const result = await harvester().harvestTask(root, TASK_ID);
+
+    expect({ rows: gradeRows(), verdicts: reconciledVerdicts() }).toEqual({
+      rows: [],
+      verdicts: [],
+    });
+    expect(result).toMatchObject({
+      reasons: expect.objectContaining({
+        'review-chain-blocked:code-logic-review-round-2.md:oversized': 1,
+      }),
+    });
+  });
+
+  it('blocks a judge round from winning because a final review was not read', async () => {
+    await writeFile(
+      join(dir, 'judge-round-1.json'),
+      JSON.stringify({ verdict: 'APPROVED', sessionId: SESSION_ID }),
+      'utf8',
+    );
+    // Every FINAL review is unreadable, so the judge round is the only verdict
+    // left in the set. It must not win by default.
+    mockOpenFailures.set(join(dir, 'code-logic-review.md'), 'EACCES');
+
+    const result = await harvester().harvestTask(root, TASK_ID);
+
+    expect({ rows: gradeRows(), verdicts: reconciledVerdicts() }).toEqual({
+      rows: [],
+      verdicts: [],
+    });
+    expect(result).toMatchObject({
+      reasons: expect.objectContaining({
+        'review-chain-blocked:code-logic-review.md:unreadable-permanent': 1,
+      }),
+    });
+  });
+
+  it('blocks the chain when the newer round leaves the task folder', async () => {
+    // A symlink that resolves OUTSIDE the task folder is excluded on purpose,
+    // so its verdict is unknown and the older round must not win.
+    await writeFile(
+      join(root, 'outside-review.md'),
+      `Verdict: CHANGES REQUESTED\nSession ID: ${SESSION_ID}\n`,
+      'utf8',
+    );
+    await symlink(
+      join(root, 'outside-review.md'),
+      join(dir, 'code-logic-review-round-2.md'),
+    );
+
+    const result = await harvester().harvestTask(root, TASK_ID);
+
+    expect({ rows: gradeRows(), verdicts: reconciledVerdicts() }).toEqual({
+      rows: [],
+      verdicts: [],
+    });
+    expect(result).toMatchObject({
+      reasons: expect.objectContaining({
+        'review-chain-blocked:code-logic-review-round-2.md:excluded': 1,
+      }),
+    });
+  });
+
+  it('blocks the chain when the artifact limit cut a round', async () => {
+    // More review rounds than the 64-artifact cap. The cap keeps the lexically
+    // first names, so a later round is cut while an earlier one is kept.
+    for (let i = 1; i <= 70; i += 1) {
+      await writeFile(
+        join(dir, `code-logic-review-round-${i}.md`),
+        `Verdict: APPROVED\nSession ID: ${SESSION_ID}\n`,
+        'utf8',
+      );
+    }
+
+    const result = await harvester().harvestTask(root, TASK_ID);
+
+    const blocked = Object.keys(result.reasons ?? {}).filter((reason) =>
+      reason.endsWith(':truncated'),
+    );
+    expect({
+      verdicts: reconciledVerdicts(),
+      named: blocked.length > 0,
+    }).toEqual({ verdicts: [], named: true });
+    expect(gradeRows()).toEqual([]);
+  });
+
+  it('harvests again once a permanently unreadable review becomes readable', async () => {
+    const svc = harvester();
+    mockOpenFailures.set(join(dir, 'code-logic-review.md'), 'EPERM');
+
+    await expect(svc.harvestTask(root, TASK_ID)).resolves.toMatchObject({
+      reasons: expect.objectContaining({
+        'prune-skipped-incomplete-reviews': 1,
+      }),
+    });
+
+    // The digest takes only `ok` reads, so the recovered file changes it and
+    // `already-harvested` cannot hide the retry.
+    mockOpenFailures.clear();
+    const result = await svc.harvestTask(root, TASK_ID);
+
+    expect({ rows: gradeRows(), verdicts: reconciledVerdicts() }).toEqual({
+      rows: [
+        {
+          subject_slug: SKILL_SLUG,
+          verdict: 'pass',
+          evidence_source: 'task-review',
+        },
+      ],
+      verdicts: [true],
+    });
+    expect(result).toMatchObject({ outcome: 'harvested', graded: 1 });
   });
 });
