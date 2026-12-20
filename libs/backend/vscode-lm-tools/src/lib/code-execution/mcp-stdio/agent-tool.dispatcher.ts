@@ -33,8 +33,10 @@ import {
   publicSpawnRouting,
   resolveSpawnRoute,
   SpawnRouteRefusal,
+  droppedPinIsNowNamed,
   spawnRouteContext,
 } from '../mcp-core/spawn-route-resolver';
+import { markTransportDispatch } from '../namespace-builders/agent-namespace.builder';
 import { auditSpawnRefusal, auditSpawnStart, owningSpawnWorkspace } from '../mcp-core/spawn-bypass-audit';
 import { z } from 'zod';
 import type { EvaluatedSpawnGate } from '../mcp-core/agent-spawn-limit-gate';
@@ -49,6 +51,7 @@ import type {
 import type { PtahAPI } from '../types';
 import {
   formatAgentSpawn,
+  formatIgnoredPinWarning,
   formatAgentStatus,
   formatAgentMessage,
   formatAgentReport,
@@ -344,11 +347,15 @@ export class AgentToolDispatcher {
     }
   }
 
+  private routeOwner(): string | undefined {
+    return this.callerAgentId?.trim() || this.callerSessionId?.trim() || undefined;
+  }
+
   private async handleRouteDecide(
     request: MCPRequest,
     args: unknown,
   ): Promise<MCPResponse> {
-    const sessionKey = this.callerSessionId?.trim() || undefined;
+    const sessionKey = this.routeOwner();
     const reply = await handleRouteToolCall(
       args,
       this.ptahAPI.route,
@@ -468,8 +475,9 @@ export class AgentToolDispatcher {
     }
     const p = parsed.data;
     const callerSessionId = this.callerSessionId?.trim() || undefined;
+    const routeOwner = this.routeOwner();
     const auditContext = {
-      sessionId: callerSessionId,
+      sessionId: routeOwner,
       workspaceRoot: () => {
         const cwd = this.spoolRoot();
         return owningSpawnWorkspace(cwd, this.getWorkspaceFolders?.() ?? [cwd]);
@@ -485,6 +493,7 @@ export class AgentToolDispatcher {
     });
     // A named lane is checked before the spawn (bounded by SPAWN_GATE_WAIT_MS);
     // an auto-detected one bounds the lookup after `agent.spawn` settled.
+    let resolvedTier: typeof p.modelTier;
     let target: ReturnType<typeof spawnRequestTarget>;
     const replyStartedAt = Date.now();
     let replyGate: EvaluatedSpawnGate | undefined;
@@ -504,13 +513,14 @@ export class AgentToolDispatcher {
             route: this.ptahAPI.route ?? {},
             resumeRecord: this.ptahAPI.agent.resumeRecord,
             spawnLimitModel: this.ptahAPI.agent.spawnLimitModel,
-            callerSessionId,
+            callerSessionId: routeOwner,
             transport: 'stdio',
             debug: (message) => this.logger.debug(message),
           });
           const { spawnArgs: p, routing, routingBypass, routingWarnings, refusal, audit } = resolution;
           if (refusal) throw new SpawnRouteRefusal(refusal, audit);
           target = spawnRequestTarget(p);
+          resolvedTier = p.modelTier;
           const spawnRequest = {
             task: p.task,
             cli: p.cli,
@@ -557,11 +567,15 @@ export class AgentToolDispatcher {
                 { model, alternative: routing?.alternative },
               );
               if (gate.refusal) throw new StdioSpawnGateRefusal(gate.refusal);
+              markTransportDispatch(
+                ticket ? this.ptahAPI.agent.executeSpawn : this.ptahAPI.agent.spawn,
+                this.ptahAPI.route, routeOwner, spawnRequest,
+              );
               const spawned = await (ticket
                 ? this.ptahAPI.agent.executeSpawn(ticket, spawnRequest, force)
                 : this.ptahAPI.agent.spawn(spawnRequest, force));
               if (spawned.status === 'running') {
-                auditSpawnStart(this.ptahAPI.route, auditContext, audit, spawned.agentId, spawned.ptahCliId ?? spawned.cli);
+                auditSpawnStart(this.ptahAPI.route, auditContext, audit, spawned.agentId, spawned.ptahCliId ?? spawned.cli, routingWarnings);
               }
               return {
                 ...spawned,
@@ -599,6 +613,7 @@ export class AgentToolDispatcher {
           return spawned;
         },
         (spawned) =>
+          !droppedPinIsNowNamed(parsed.data, spawned, this.ptahAPI.route, routeOwner) &&
           isSpawnReplayValid(
             spawned.agentId,
             (id) => this.ptahAPI.agent.status(id),
@@ -621,6 +636,7 @@ export class AgentToolDispatcher {
             'An identical agent_spawn call started this lane less than 120 s ago, so no second lane was started. ' +
             'Use agent_status / agent_read with this agent ID. ' +
             'To start another identical lane on purpose, pass force: true or a distinct idempotencyKey.' +
+            formatIgnoredPinWarning(result) +
             (callerSessionId
               ? ''
               : '\nExternal completion: check the next tool result for a Completion ID block, or re-check with agent_status / agent_read at most 5 times, each at least 60 s apart.'),
@@ -647,7 +663,7 @@ export class AgentToolDispatcher {
         formatAgentSpawn(
           result,
           {
-            modelTier: result.ptahCliId ? (p.modelTier ?? 'sonnet') : undefined,
+            modelTier: result.ptahCliId ? (resolvedTier ?? 'sonnet') : undefined,
             forced,
           },
           settledAgentLimits(limits),

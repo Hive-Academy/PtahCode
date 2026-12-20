@@ -23,6 +23,8 @@ export interface InboundMessage {
   readonly externalMsgId: string;
   /** Original textual body (transcribed text already substituted for voice). */
   readonly body: string;
+  /** Verified human text. An empty string is valid; absence means authorship is unproven. */
+  readonly userAuthoredText?: string;
   /** Absolute path to a voice file if the message was voice-only. */
   readonly voicePath?: string;
   /** Convenience composite: `${platform}:${externalChatId}`. */
@@ -50,10 +52,7 @@ export type InboundListener = (msg: InboundMessage) => void | Promise<void>;
  * destroy and re-login (TASK_2026_271 #3/#4).
  */
 export type AdapterConnectionState =
-  | 'connected'
-  | 'reconnecting'
-  | 'disconnected'
-  | 'invalidated';
+  'connected' | 'reconnecting' | 'disconnected' | 'invalidated';
 
 export interface AdapterConnectionEvent {
   readonly state: AdapterConnectionState;

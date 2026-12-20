@@ -476,6 +476,9 @@ export function registerPhase2Libraries(
     },
   });
   registerLaneRoutingServices(container, logger);
+  if (container.isRegistered(LANE_ROUTING_TOKENS.USER_LANE_PIN_REGISTRY, true)) {
+    container.registerInstance(Symbol.for('LaneRoutingUserPinRecording'), true);
+  }
   registerLaneOutcomeServices(container, logger);
   container.register(LANE_ROUTING_TOKENS.LANE_OUTCOME_READER, {
     useToken: LANE_OUTCOME_TOKENS.READER,
