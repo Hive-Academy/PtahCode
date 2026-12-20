@@ -314,6 +314,18 @@ describe('transactional PR backfill', () => {
         .all(),
     ).toEqual([{ run_id: 'd' }]);
   });
+  it('does not treat a sibling path that merely shares the worktree prefix as inside it', () => {
+    // "/repo/tree-2" is a literal string prefix of "/repo/tree" plus a
+    // trailing character, not a true subdirectory: it must stay excluded,
+    // not join on the boundary-free instr() prefilter.
+    db.exec(
+      "INSERT INTO lane_outcome_records(run_id,task_id,workspace_root,phase_kind,started_at,ended_at) VALUES ('f','other-task','/repo/tree-2/sub','implement',1,2)",
+    );
+    expect(writePrFacts(db, scope, facts, jest.fn(() => ['a.ts']))).toBe(true);
+    expect(
+      db.prepare('SELECT pr_key FROM lane_outcome_records WHERE run_id=?').get('f'),
+    ).toEqual({ pr_key: null });
+  });
   it('refuses an unlinked run anywhere in the worktree', () => {
     db.exec(
       "UPDATE lane_outcome_records SET parent_session_id=NULL WHERE run_id='c'",

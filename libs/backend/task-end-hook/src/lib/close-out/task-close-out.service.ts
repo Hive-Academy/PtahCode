@@ -85,6 +85,8 @@ type BackfillPrFacts = (
   storage: string,
   scope: TaskCloseOutRequest & { repo: string; prKey: string },
   drain: () => Promise<boolean>,
+  api: undefined,
+  log: (reason: string) => void,
 ) => Promise<void>;
 
 function pullRequest(request: TaskCloseOutRequest) {
@@ -218,7 +220,9 @@ export class TaskCloseOutService {
   private async collectOutcomes(request: TaskCloseOutRequest) {
     const pr = pullRequest(request);
     const storage = this.platform?.globalStoragePath;
-    // Key-value and in-memory stores expose no multi-row transaction.
+    // Key-value and in-memory stores expose no multi-row transaction. Absent
+    // wiring (no PR, no backfill port) is a host configuration state, not a
+    // failure: the warning below is for a backfill that started and stalled.
     if (!pr || !storage || !this.connection?.isOpen || !this.backfillPrFacts)
       return;
     await this.backfillPrFacts(
@@ -226,6 +230,8 @@ export class TaskCloseOutService {
       storage,
       { ...request, ...pr },
       () => this.drainLaneWrites(),
+      undefined,
+      (reason) => this.logger.warn('[task-close-out] PR outcome enrichment incomplete', { reason }),
     );
   }
 
@@ -249,8 +255,10 @@ export class TaskCloseOutService {
       return;
     if (this.backfills.has(record.runId)) return;
     const work = this.collectOutcomes(request)
-      .catch(() => {
-        this.logger.warn('[task-close-out] PR outcome enrichment unavailable');
+      .catch((error: unknown) => {
+        this.logger.warn('[task-close-out] PR outcome enrichment unavailable', {
+          reason: error instanceof Error ? error.message : String(error),
+        });
       })
       .finally(() => this.backfills.delete(record.runId));
     this.backfills.set(record.runId, work);

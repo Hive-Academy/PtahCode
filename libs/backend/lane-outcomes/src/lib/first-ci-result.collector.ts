@@ -341,6 +341,7 @@ function scopedRuns(db: SqliteDatabase, scope: PrScope) {
     WHERE pr_key = ? OR task_id = ?
       OR parent_session_id IN (SELECT value FROM json_each(?))
       OR subagent_session_id IN (SELECT value FROM json_each(?))
+      OR lower(replace(workspace_root, char(92), '/')) = lower(?)
       OR instr(lower(replace(workspace_root, char(92), '/')), lower(?)) = 1`,
     )
     .all(
@@ -349,6 +350,9 @@ function scopedRuns(db: SqliteDatabase, scope: PrScope) {
       JSON.stringify(scope.sessionIds),
       JSON.stringify(scope.sessionIds),
       root,
+      // A bare prefix would match "/work/task-2" against root "/work/task": require
+      // the path separator boundary the JS `inside` check below already enforces.
+      `${root}/`,
     ) as Outcome[];
   const selected: Outcome[] = [];
   for (const row of rows) {
@@ -511,16 +515,18 @@ export async function backfillPrFacts(
   scope: PrScope & { repo: string; prNumber: number; branch: string },
   drain: () => Promise<boolean>,
   api: GithubApi = githubApi(scope.mainRoot, scope.repo),
+  log: (reason: string) => void = () => undefined,
 ) {
-  if (!(await drain()) || !scopedRunIds(db, scope).length) return;
+  if (!(await drain())) return log('lane writes did not drain in time');
+  if (!scopedRunIds(db, scope).length) return log('no lane run is linked to this PR yet');
   const facts = await collectPrFacts(api, scope.prNumber, scope.branch);
-  if (!(await drain())) return;
+  if (!(await drain())) return log('lane writes did not drain after reading GitHub facts');
   const ids = scopedRunIds(db, scope);
   const paths = new Map(
     await Promise.all(
       ids.map(async (id) => [id, await readRunPaths(storage, id)] as const),
     ),
   );
-  if (!(await drain())) return;
+  if (!(await drain())) return log('lane writes did not drain after reading changed-file paths');
   writePrFacts(db, scope, facts, (id) => paths.get(id) ?? null, new Set(ids));
 }

@@ -361,3 +361,30 @@ the first push, move only this branch's own commits onto a fresh branch created 
 feat/lane-run-scoring`, or cherry-pick), and verify no commit of `feat/unskippable-lane-routing`
 remains in the resulting history (`git log --oneline origin/main..HEAD` should show only this
 task's own commits). Do not push before this is done and verified.
+
+## F3 (`skills_delivered`) — deferred to a follow-up task (2026-12-20)
+
+Per Command Center decision #2 (finish F3 only if the delivered-skill list is already available
+at lane start and the change is small; otherwise ship null + file a follow-up). Checked: the
+list is available at spawn time as `resolvedSkills` (`{name, text}[]`) in
+`agent-namespace.builder.ts` (`executeNamespaceSpawn`), which already derives
+`skillDelivery: 'inline'` for the tool's own return value at two call sites (around lines 1038
+and 1138) — but only on that return value, never onto the long-lived `AgentProcessInfo` record.
+Both spawn-construction methods in `agent-process-manager.service.ts`
+(`doSpawnSdk` and `spawnFromSdkHandle`) build `AgentProcessInfo` field-by-field from a typed
+`request`/`meta` object with no `skillDelivery`/`skillsDelivered` field today — neither spreads
+the caller's object, so nothing passes through silently. Wiring F3 through needs: a new field on
+the shared `AgentProcessInfo` type; both `agent-namespace.builder.ts` call sites to carry the
+resolved skill names into the spawn request; both `doSpawnSdk` and `spawnFromSdkHandle` to map
+the field into `info`; and `lane-completion-outcome.ts` to read it at completion and add it to
+`recordLaneCompletion`'s input — four production files across three Nx projects
+(`shared`, `vscode-lm-tools`, `cli-agent-runtime`, `lane-outcomes`), each with its own tests.
+This is not the "a few lines" scope decision #2 allows under today's deadline.
+
+**Decision: ship `skills_delivered` and `skill_delivery` as null for this PR (columns already
+exist from migration 0103; null means "not recorded", never read as empty).** Follow-up task:
+thread the spawn-time `resolvedSkills` list through `AgentProcessInfo` into
+`lane-completion-outcome.ts` so a lane's completion row records which skills it actually
+received, touching `agent-process.types.ts`, `agent-namespace.builder.ts`,
+`agent-process-manager.service.ts` (`doSpawnSdk` + `spawnFromSdkHandle`), and
+`lane-completion-outcome.ts`.

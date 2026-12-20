@@ -14,11 +14,11 @@ describe('ActiveWorktreeRegistry', () => {
     expect(registry.register('/repo', 'one', null).overlapped).toBe(false);
   });
 
-  it('ignores reviews and separate worktrees', () => {
+  it('leaves a review run unjoined and its own coverage unknown', () => {
     const registry = new ActiveWorktreeRegistry();
     const first = registry.register('/repo', 'one', 'batch');
     for (const kind of ['review', 'document-review', 'visual-review'] as const) {
-      expect(registry.register('/repo', kind, kind).overlapped).toBe(false);
+      expect(registry.register('/repo', kind, kind).overlapped).toBeNull();
     }
     expect(registry.register('/other', 'two', 'implement').overlapped).toBe(false);
     expect(first.overlapped).toBe(false);

@@ -248,6 +248,8 @@ describe('TaskCloseOutService', () => {
         worktreePath: input.worktreePath,
       }),
       expect.any(Function),
+      undefined,
+      expect.any(Function),
     );
     await expect(backfill.mock.results[0].value).resolves.toBeUndefined();
     expect(drainLaneCaptures).toHaveBeenCalledTimes(1);
@@ -277,6 +279,7 @@ describe('TaskCloseOutService', () => {
     await expect(service.run(input)).resolves.toMatchObject({ prNumber: 12 });
     expect(log.warn).toHaveBeenCalledWith(
       '[task-close-out] PR outcome enrichment unavailable',
+      { reason: 'offline' },
     );
     await host.dispose();
   });

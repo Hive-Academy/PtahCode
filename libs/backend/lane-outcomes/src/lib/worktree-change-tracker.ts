@@ -8,11 +8,13 @@ const execute = promisify(execFile);
 const sha = /^[0-9a-f]{40}$/;
 const maxBytes = 32 * 1024 * 1024;
 
+// execFile already rejects on a non-zero exit code. A warning on stderr
+// (e.g. a rename-detection limit) is not a failed capture: judge success by
+// exit code alone, never by whether stderr is non-empty.
 async function git(cwd: string, args: string[]): Promise<string> {
-  const { stdout, stderr } = await execute('git', ['--no-optional-locks', ...args], {
+  const { stdout } = await execute('git', ['--no-optional-locks', ...args], {
     cwd, windowsHide: true, timeout: 10000, maxBuffer: maxBytes, encoding: 'buffer',
   });
-  if (stderr.length) throw new Error('Incomplete Git capture');
   return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(stdout);
 }
 
