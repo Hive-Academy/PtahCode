@@ -30,6 +30,12 @@ export const FALLBACK_CAUSES = [
   'model-cold',
   'model-busy',
   'question-cap',
+  /** The request held no question for the phase, for example with one option left. */
+  'no-question',
+  /** The model chose an executor of the family that wrote the work. */
+  'author-conflict',
+  /** The model answered, but its weighted choice did not beat the ranking. */
+  'ranking-held',
 ] as const;
 export const EXCLUSION_RULES = [
   'at-limit',

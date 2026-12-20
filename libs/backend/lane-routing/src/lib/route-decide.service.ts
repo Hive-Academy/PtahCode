@@ -1317,6 +1317,8 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     const cap = isSystemOne ? DECISION_QUESTIONS_PER_CALL : QUESTIONS_PER_REQUEST;
     const send = sendable.slice(0, cap);
     const capped = new Set(sendable.slice(cap).map((plan) => plan.phaseId));
+    // A spent request budget is a limit. It does not mean that no model is in use.
+    const unfunded = mode === 'ranking' && callerMode === 'model';
     let outcome: ModelRequestOutcome | null = null;
     if (
       mode === 'model' &&
@@ -1345,7 +1347,11 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       context: {
         mode,
         blockedCause: caller.kind === 'blocked' ? caller.cause : null,
-        limited: isSystemOne ? new Set() : capped,
+        limited: unfunded
+          ? new Set(plans.filter(isSendable).map((plan) => plan.phaseId))
+          : isSystemOne ? new Set() : capped,
+        budgetSpent: unfunded,
+        requested: new Set(send.map((plan) => plan.phaseId)),
         outcome,
       },
     };
