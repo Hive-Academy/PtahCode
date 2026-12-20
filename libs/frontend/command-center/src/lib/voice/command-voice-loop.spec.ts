@@ -1045,8 +1045,21 @@ describe('CommandVoiceLoop', () => {
     await flush();
   }
 
+  /** What `retrySpeech()` would act on right now, mirroring its own selection exactly. */
+  function retryTargetOf(h: Harness): { text: string; epoch: number } | null {
+    const epoch = h.loop['replyEpoch']();
+    let target: { failedAt: number; text: string; epoch: number } | null = null;
+    for (const [, record] of h.loop['replies']) {
+      if (record.epoch !== epoch) continue;
+      if (record.status === 'retrying') return null;
+      if (record.status === 'failed' && (!target || record.failedAt > target.failedAt))
+        target = { failedAt: record.failedAt, text: record.text, epoch: record.epoch };
+    }
+    return target && { text: target.text, epoch: target.epoch };
+  }
+
   describe('output control (R-P1b-4)', () => {
-    it('plays every spoken sentence in order and retries the same reply', async () => {
+    it('plays every spoken sentence in order', async () => {
       const h = createHarness('hands-free');
       await h.loop.start();
       const sentences = Array.from(
@@ -1060,28 +1073,19 @@ describe('CommandVoiceLoop', () => {
         h,
         `<!-- spoken: ${body} -->\n${'Written details. '.repeat(100)}`,
       );
-      for (let attempt = 1; attempt <= 2; attempt++) {
-        if (attempt === 2) {
-          h.loop.retrySpeech();
-          await flush();
-          await flush();
-        }
-        for (const sentence of sentences) {
-          expect(h.store.caption()?.text).toBe(sentence);
-          const ended = h.audio.ended.shift();
-          expect(ended).toBeDefined();
-          ended?.();
-          await flush();
-          await flush();
-        }
-        const requests = h.rpc.call.mock.calls
-          .filter(([method]) => method === 'voice:synthesize')
-          .map(([, params]) => (params as { text: string }).text);
-        expect(requests.join(' ')).toBe(
-          Array<string>(attempt).fill(body).join(' '),
-        );
-        expect(h.audio.play).toHaveBeenCalledTimes(sentences.length * attempt);
+      for (const sentence of sentences) {
+        expect(h.store.caption()?.text).toBe(sentence);
+        const ended = h.audio.ended.shift();
+        expect(ended).toBeDefined();
+        ended?.();
+        await flush();
+        await flush();
       }
+      const requests = h.rpc.call.mock.calls
+        .filter(([method]) => method === 'voice:synthesize')
+        .map(([, params]) => (params as { text: string }).text);
+      expect(requests.join(' ')).toBe(body);
+      expect(h.audio.play).toHaveBeenCalledTimes(sentences.length);
     });
 
     it('ignores Retry once a newer message has superseded the failed reply (TASK_2026_2553_03d0 #2 / R2 review §4)', async () => {
@@ -1096,20 +1100,21 @@ describe('CommandVoiceLoop', () => {
       expect(h.audio.play).not.toHaveBeenCalled();
 
       // A newer confirmed send moves past the epoch this reply was valid
-      // under: Retry must not let a superseded reply start after all.
+      // under: its now-superseded record is swept immediately
+      // (TASK_2026_2553_03d0 round 6 finding 3), so Retry has no target at
+      // all and must not let a superseded reply start after all.
+      const errorBeforeSupersession = h.store.voiceError();
       h.loop.armTypedTurn(undefined, { origin: 'user' });
+      expect(h.loop['replies'].size).toBe(0);
 
       h.loop.retrySpeech();
       await flush();
       await flush();
 
-      // A blocked Retry replaces the stale "synthesis failed" error with why
-      // nothing played, instead of clearing it and leaving no explanation
-      // (TASK_2026_2553_03d0 defect 2 #5).
-      expect(h.store.voiceError()).not.toBeNull();
-      expect(h.store.voiceError()?.message).toBe(
-        'A newer message replaced this reply before it could play.',
-      );
+      // A blocked Retry has no target to act on, so the click is a silent
+      // no-op: it must not clear the stale "synthesis failed" error (there
+      // is nothing to explain its own absence of effect) or play anything.
+      expect(h.store.voiceError()).toBe(errorBeforeSupersession);
       expect(h.audio.play).not.toHaveBeenCalled();
       expect(
         h.rpc.call.mock.calls.filter(([method]) => method === 'voice:synthesize')
@@ -1428,7 +1433,7 @@ describe('CommandVoiceLoop', () => {
       // A's own pin survived despite 6 later replies piling up behind it
       // while its synthesis was still in flight — the old fixed-size cap
       // would have evicted it (oldest-by-insertion), leaving this null.
-      expect(h.loop['failedReply']).toEqual({ text: 'Reply A.', epoch: 0 });
+      expect(retryTargetOf(h)).toEqual({ text: 'Reply A.', epoch: 0 });
 
       const synthesizeCallsBefore = h.rpc.call.mock.calls.filter(
         ([method]) => method === 'voice:synthesize',
@@ -1563,11 +1568,11 @@ describe('CommandVoiceLoop', () => {
       });
       await speakBackendReply(h, 'Reply A.');
       expect(h.store.voiceError()?.kind).toBe('tts');
-      expect(h.loop['failedReply']).not.toBeNull();
+      expect(retryTargetOf(h)).not.toBeNull();
 
       await h.loop.exit();
-      expect(h.loop['failedReply']).toBeNull();
-      expect(h.loop['pendingReplyText'].size).toBe(0);
+      expect(retryTargetOf(h)).toBeNull();
+      expect(h.loop['replies'].size).toBe(0);
     });
 
     it('a second, later sentence of the same reply can still re-pin Retry after an unrelated reply failed in between (TASK_2026_2553_03d0 round 5c #1)', async () => {
@@ -1621,7 +1626,7 @@ describe('CommandVoiceLoop', () => {
       });
       await flush();
       await flush();
-      expect(h.loop['failedReply']).toEqual({
+      expect(retryTargetOf(h)).toEqual({
         text: 'Reply A first. Reply A second.',
         epoch: 0,
       });
@@ -1635,7 +1640,7 @@ describe('CommandVoiceLoop', () => {
       });
       await flush();
       await flush();
-      expect(h.loop['failedReply']).toEqual({ text: 'Reply B.', epoch: 0 });
+      expect(retryTargetOf(h)).toEqual({ text: 'Reply B.', epoch: 0 });
 
       // A's second sentence fails last. This is the regression: the old
       // code deleted A's pendingReplyText entry the moment A1 failed, so
@@ -1649,7 +1654,7 @@ describe('CommandVoiceLoop', () => {
       });
       await flush();
       await flush();
-      expect(h.loop['failedReply']).toEqual({
+      expect(retryTargetOf(h)).toEqual({
         text: 'Reply A first. Reply A second.',
         epoch: 0,
       });
@@ -1691,7 +1696,7 @@ describe('CommandVoiceLoop', () => {
       // leaking an entry nothing would ever clean up (the queue never
       // reaches the terminal event that would otherwise settle it, because
       // it was never enqueued in the first place).
-      expect(h.loop['pendingReplyText'].size).toBe(0);
+      expect(h.loop['replies'].size).toBe(0);
 
       h.loop.toggleOutputMute();
       h.rpc.call.mockResolvedValueOnce({
@@ -1702,7 +1707,165 @@ describe('CommandVoiceLoop', () => {
       // Unmuted: this one really is enqueued and fails, so it is correctly
       // expected to have pinned Retry to it.
       expect(h.store.voiceError()?.kind).toBe('tts');
-      expect(h.loop['failedReply']).toEqual({ text: 'Reply D.', epoch: 0 });
+      expect(retryTargetOf(h)).toEqual({ text: 'Reply D.', epoch: 0 });
+    });
+
+    it('a second Retry click before the first click\'s own retry resolves does nothing, even with another failed reply waiting (TASK_2026_2553_03d0 round 6 finding 1)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+
+      const synthA = deferred<{
+        success: true;
+        data: { ok: true; audioBase64: string; mimeType: string };
+      }>();
+      const synthB = deferred<{
+        success: true;
+        data: { ok: true; audioBase64: string; mimeType: string };
+      }>();
+      h.rpc.call.mockImplementationOnce((method: string) =>
+        method === 'voice:synthesize'
+          ? synthA.promise
+          : Promise.resolve({ success: false }),
+      );
+      await speakBackendReply(h, 'Reply A.');
+      h.rpc.call.mockImplementationOnce((method: string) =>
+        method === 'voice:synthesize'
+          ? synthB.promise
+          : Promise.resolve({ success: false }),
+      );
+      await speakBackendReply(h, 'Reply B.');
+
+      // B fails first, so Retry pins to B.
+      synthB.resolve({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await flush();
+      await flush();
+      expect(retryTargetOf(h)).toEqual({ text: 'Reply B.', epoch: 0 });
+
+      // A fails last, so the most recent failure moves the pin to A. B's own
+      // record stays in the map as 'failed' — it has not been retried yet.
+      synthA.resolve({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await flush();
+      await flush();
+      expect(retryTargetOf(h)).toEqual({ text: 'Reply A.', epoch: 0 });
+
+      const retry = deferred<{
+        success: true;
+        data: { ok: true; audioBase64: string; mimeType: string };
+      }>();
+      h.rpc.call.mockImplementationOnce(() => retry.promise);
+      h.loop.retrySpeech();
+      await flush();
+
+      // Clicked again while A's own retry is still in flight. B's record is
+      // still sitting in the map as 'failed', so a selection rule that only
+      // skips the 'retrying' record (instead of disabling the action
+      // outright) would fall through to B and speak the wrong reply.
+      const synthesizeCallsBefore = h.rpc.call.mock.calls.filter(
+        ([method]) => method === 'voice:synthesize',
+      ).length;
+      h.loop.retrySpeech();
+      await flush();
+      expect(
+        h.rpc.call.mock.calls.filter(([method]) => method === 'voice:synthesize')
+          .length,
+      ).toBe(synthesizeCallsBefore);
+
+      retry.resolve({
+        success: true,
+        data: { ok: true, audioBase64: 'AA==', mimeType: 'audio/mpeg' },
+      });
+      await flush();
+      await flush();
+
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+      expect(h.store.caption()?.text).toBe('Reply A.');
+    });
+
+    it('a reply whose sentences never actually enqueue never creates a retryable record (TASK_2026_2553_03d0 round 6 finding 2)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      // Stands in for a reply whose text sanitizes down to zero sentences
+      // (e.g. a markdown line the chunker's own structure handling drops
+      // entirely): the trigger is a chunker/markdown interaction, not a
+      // loop concern, so this exercises the loop's own contract directly —
+      // a record may only ever exist for an attempt that actually enqueued
+      // something.
+      h.loop['enqueueSpoken'] = jest.fn().mockReturnValue(0);
+      await speakBackendReply(h, 'Reply A.');
+      expect(h.loop['replies'].size).toBe(0);
+    });
+
+    it('a failed prompt never offers a Retry action for an unrelated reply (TASK_2026_2553_03d0 round 6 finding 4)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      // An unrelated earlier reply failure is still showing its own Retry.
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await speakBackendReply(h, 'Reply A.');
+      expect(h.store.toast()?.action).toBe('retry-speech');
+
+      // A pending-prompt status message now also fails to synthesize.
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      h.loop.onPendingPrompt('Approve the plan?');
+      await flush();
+      await flush();
+
+      // The toast still reports this failure, but there is no reply record
+      // behind it for Retry to act on, so it must not borrow the unrelated
+      // earlier reply's action.
+      expect(h.store.toast()?.message).toContain('Speech synthesis failed');
+      expect(h.store.toast()?.action).toBeUndefined();
+    });
+
+    it("raises both the retry's and the reply's thresholds before pumping once, so a ready backend reply cannot slip in a stale play (TASK_2026_2553_03d0 round 6 finding 5)", async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await speakReply(h, 'The build failed.');
+      expect(h.store.voiceError()?.kind).toBe('tts');
+
+      // Retry A under its own 'reply:retry' key; it starts playing.
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: 'AA==', mimeType: 'audio/mpeg' },
+      });
+      h.loop.retrySpeech();
+      await flush();
+      await flush();
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+
+      // B, a backend reply, finishes synthesizing and waits right behind
+      // the active retry under the shared 'reply' key.
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: 'AA==', mimeType: 'audio/mpeg' },
+      });
+      await speakBackendReply(h, 'Reply B.');
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+
+      const invalidateMany = jest.spyOn(h.loop['playback'], 'invalidateMany');
+      h.loop.armTypedTurn(undefined, { origin: 'user' });
+      await flush();
+
+      // Both groups are invalidated in the same batched call: B never gets
+      // a chance to play() even once before being discarded as stale.
+      expect(invalidateMany).toHaveBeenCalledTimes(1);
+      expect(invalidateMany.mock.calls[0][0]).toHaveLength(2);
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
     });
 
     it('reports empty synthesis and advances to the next sentence', async () => {

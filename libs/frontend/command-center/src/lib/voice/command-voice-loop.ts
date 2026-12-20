@@ -87,6 +87,22 @@ interface CancelledDraft {
   readonly expiresAt: number;
 }
 
+interface ReplyRecord {
+  readonly text: string;
+  /** The 'reply' group epoch this reply is valid under, kept across a retry's own re-key. */
+  readonly epoch: number;
+  status: 'active' | 'failed' | 'retrying';
+  /**
+   * Set to a fresh, ever-increasing value each time this record becomes
+   * `'failed'`. "The most recent failure owns Retry" means the most recent
+   * failure *event*, not the highest attempt id: two attempts can fail out
+   * of their own creation order (`MAX_IN_FLIGHT` lets a later attempt's
+   * sentence settle before an earlier one's), so Retry's selection compares
+   * this, not `attempt` (TASK_2026_2553_03d0 round 5c, re-confirmed round 6).
+   */
+  failedAt: number;
+}
+
 /** Spec section 4: the agent line lingers after its audio ends, the user line after its send. */
 const AGENT_CAPTION_LINGER_MS = 1200;
 const USER_CAPTION_LINGER_MS = 800;
@@ -155,7 +171,6 @@ export class CommandVoiceLoop {
   private nextAttempt = 0;
   private nextSentenceId = 0;
   private readonly sentenceOrigins = new Map<number, number>();
-  private readonly synthFailedIds = new Set<number>();
   private pendingSendOrigin: number | null = null;
   private awaitingBoundary = false;
   private awaitingTurnToken: number | null = null;
@@ -167,22 +182,18 @@ export class CommandVoiceLoop {
   private nextTurnToken = 0;
   private readonly queuedTurns: QueuedTurn[] = [];
   private firstReplyAfterStart = true;
-  private lastReply = '';
-  /** The 'reply' group epoch `lastReply` was spoken under; null once retired. */
-  private lastReplyEpoch: number | null = null;
-  /** The reply Retry resynthesizes while it stays set: a failure pins it to the specific
-   *  reply that actually failed (by its unique attempt id), immune to a later, unrelated
-   *  reply's own success (TASK_2026_2553_03d0 round 5 #2). `null` once released by a
-   *  Retry click, so a plain, failure-free "repeat the last reply" (`lastReply` above)
-   *  resumes being what Retry acts on. */
-  private failedReply: { text: string; epoch: number } | null = null;
-  /** Spoken reply text kept per attempt id until it is either superseded or forgotten
-   *  (bounded like `recentSpoken`), so a failure can look up the text it belongs to even
-   *  after a later, unrelated reply's boundary has run. */
-  private readonly pendingReplyText = new Map<
-    number,
-    { text: string; epoch: number }
-  >();
+  /**
+   * One record per reply currently reachable by Retry, keyed by its current attempt id
+   * (TASK_2026_2553_03d0 round 6). `'active'` while still in the queue with no failure seen
+   * yet; `'failed'` once a sentence of it fails, kept until it is retried to success, retried
+   * to a new failure (re-keyed under the new attempt), superseded by a newer user send, or the
+   * loop exits; `'retrying'` while its own retry attempt is in flight, during which Retry has
+   * no target at all. A record exists only once at least one sentence of it was actually
+   * enqueued; a reply that chunks to nothing, or that mute/inactivity drops before enqueuing,
+   * never gets one.
+   */
+  private readonly replies = new Map<number, ReplyRecord>();
+  private nextFailureSeq = 0;
   private captionTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly latencyMarks: VoiceLatencyMark[] = [];
   private autoFinishTimer: ReturnType<typeof setTimeout> | null = null;
@@ -221,7 +232,7 @@ export class CommandVoiceLoop {
     this.playback = new TtsPlaybackQueue(
       (text, sentence) => this.synthesize(text, sentence),
       options.audioFactory ?? browserAudioFactory,
-      (_text, _error, sentence) => this.onSpeechFailure(sentence),
+      (_text, _error, sentence, stage) => this.onSpeechFailure(sentence, stage),
       (event) => this.onPlaybackState(event),
     );
   }
@@ -230,47 +241,48 @@ export class CommandVoiceLoop {
 
   private async synthesize(
     text: string,
-    sentence: SpeechSentence,
+    _sentence: SpeechSentence,
   ): Promise<Blob> {
-    try {
-      const result = await this.rpc.call(
-        'voice:synthesize',
-        { text },
-        { timeout: 30_000 },
-      );
-      if (!result.success || !result.data?.ok)
-        throw new Error('Speech unavailable');
-      const { audioBase64, mimeType } = result.data;
-      const binary = atob(audioBase64);
-      if (!binary.length) throw new Error('Empty speech audio');
-      const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
-      return new Blob([bytes], { type: mimeType });
-    } catch (error: unknown) {
-      // degradation-audit: reported — the queue calls onFailure, which shows the retry toast
-      this.synthFailedIds.add(sentence.id);
-      throw error;
-    }
+    const result = await this.rpc.call(
+      'voice:synthesize',
+      { text },
+      { timeout: 30_000 },
+    );
+    if (!result.success || !result.data?.ok)
+      throw new Error('Speech unavailable');
+    const { audioBase64, mimeType } = result.data;
+    const binary = atob(audioBase64);
+    if (!binary.length) throw new Error('Empty speech audio');
+    const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+    return new Blob([bytes], { type: mimeType });
   }
 
-  private onSpeechFailure(sentence: SpeechSentence): void {
-    const synthesis = this.synthFailedIds.delete(sentence.id);
+  private onSpeechFailure(
+    sentence: SpeechSentence,
+    stage: 'synthesis' | 'playback',
+  ): void {
     // Identifies the specific reply that failed by its unique attempt id, not
     // by the shared 'reply' epoch several backend replies can share, so a
     // later, unrelated reply's own boundary cannot clobber what Retry acts on
-    // (TASK_2026_2553_03d0 round 5 #2).
-    // Left in `pendingReplyText` rather than deleted here: a multi-sentence
-    // reply shares one attempt across several sentences, and a later
-    // sentence of this same attempt can still fail after this one does, so
-    // it must still find this text too (TASK_2026_2553_03d0 round 5c).
-    // `onPlaybackState`'s terminal branch deletes it once nothing of this
-    // attempt is left anywhere in the queue.
+    // (TASK_2026_2553_03d0 round 5 #2). Left as `'failed'` rather than
+    // deleted here: a multi-sentence reply shares one attempt across several
+    // sentences, and a later sentence of this same attempt can still fail
+    // after this one does (round 5c). `onPlaybackState`'s terminal branch
+    // deletes the record once nothing of this attempt is left in the queue.
     const { key, attempt } = sentence.group;
-    if (key === 'reply' || key === 'reply:retry') {
-      const saved = this.pendingReplyText.get(attempt);
-      if (saved) this.failedReply = saved;
+    const isReply = key === 'reply' || key === 'reply:retry';
+    if (isReply) {
+      const record = this.replies.get(attempt);
+      if (record) {
+        record.status = 'failed';
+        record.failedAt = ++this.nextFailureSeq;
+      }
     }
     if (!this.active || this.outputMuted) return;
-    this.reportSpeechFailure(synthesis ? 'tts' : 'playback');
+    // A non-reply failure (e.g. a pending-prompt status message) has nothing
+    // for Retry to act on, so its toast must not offer the action
+    // (TASK_2026_2553_03d0 round 6 finding 4).
+    this.reportSpeechFailure(stage === 'synthesis' ? 'tts' : 'playback', isReply);
   }
 
   private onPlaybackState(event: SentencePlaybackEvent): void {
@@ -294,16 +306,17 @@ export class CommandVoiceLoop {
         this.showCaption('held', sentence.text);
     } else {
       this.sentenceOrigins.delete(sentence.id);
-      this.synthFailedIds.delete(sentence.id);
       // Nothing of this attempt is left anywhere in the queue (active or
       // pending): a multi-sentence reply shares one attempt across several
-      // sentences, so this only fires once the last of them has settled.
+      // sentences, so this only fires once the last of them has settled. A
+      // record that never failed leaves immediately; a `'failed'` one stays
+      // for Retry (TASK_2026_2553_03d0 round 6).
       const { key, attempt } = sentence.group;
-      if (
-        (key === 'reply' || key === 'reply:retry') &&
-        !this.playback.hasAttempt(attempt)
-      )
-        this.pendingReplyText.delete(attempt);
+      if (key === 'reply' || key === 'reply:retry') {
+        const record = this.replies.get(attempt);
+        if (!this.playback.hasAttempt(attempt) && record?.status !== 'failed')
+          this.replies.delete(attempt);
+      }
       if (!this.playback.hasPending) {
         const caption = this.store.caption();
         if (caption && caption.role !== 'user')
@@ -324,24 +337,28 @@ export class CommandVoiceLoop {
   }
 
   /**
-   * Keeps a reply's text reachable by its attempt id for as long as any
-   * sentence of that attempt remains in the queue, whether it eventually
-   * fails or not. `onPlaybackState`'s terminal branch is the sole place
-   * that deletes an entry, once `TtsPlaybackQueue.hasAttempt` reports
-   * nothing of that attempt is left anywhere — `onSpeechFailure` reads an
-   * entry but leaves it in place, since a multi-sentence reply shares one
-   * attempt across several sentences and a later one can still fail after
-   * an earlier one already did (TASK_2026_2553_03d0 round 5c #1). Unlike
-   * `recentSpoken`, this is not size-capped: a fixed-size cap could evict an
-   * entry whose synthesis is still in flight (TASK_2026_2553_03d0 round 5b
-   * #1), so only an actual lifecycle event may remove one.
+   * Enqueues a reply or status message and, only if at least one sentence was
+   * actually enqueued, creates or re-keys its `ReplyRecord` (TASK_2026_2553_03d0
+   * round 6). `replace`, when given, removes that other attempt's record first
+   * — used by a retry to re-key the failed record it is retrying under its own
+   * new attempt id, so the same record (not a second one) ends up `'failed'`
+   * again if this retry itself fails, and leaves the map the moment it does
+   * not. Unlike `recentSpoken`, the map is not size-capped: a fixed-size cap
+   * could evict a record whose synthesis is still in flight (round 5b #1), so
+   * only an actual lifecycle event may remove one.
    */
-  private rememberReplyText(
-    attempt: number,
+  private submitReply(
     text: string,
+    group: SpeechGroup,
     epoch: number,
+    status: 'active' | 'retrying',
+    origin: number | null,
+    replace?: number,
   ): void {
-    this.pendingReplyText.set(attempt, { text, epoch });
+    const enqueued = this.enqueueSpoken(text, group, origin);
+    if (replace !== undefined) this.replies.delete(replace);
+    if (enqueued > 0)
+      this.replies.set(group.attempt, { text, epoch, status, failedAt: 0 });
   }
 
   /** Applies a new hands-free endpoint; the next utterance end uses it. */
@@ -382,13 +399,17 @@ export class CommandVoiceLoop {
     return this.options.now?.() ?? performance.now();
   }
 
-  private reportSpeechFailure(kind: 'tts' | 'playback'): void {
+  private reportSpeechFailure(kind: 'tts' | 'playback', showRetry: boolean): void {
     const message =
       kind === 'tts'
         ? 'Speech synthesis failed. Text is still available; retry voice when ready.'
         : 'Speech playback failed. Text is still available; retry voice when ready.';
     this.store.setVoiceError({ kind, message });
-    this.store.setToast({ message, tone: 'error', action: 'retry-speech' });
+    this.store.setToast(
+      showRetry
+        ? { message, tone: 'error', action: 'retry-speech' }
+        : { message, tone: 'error' },
+    );
   }
 
   private showCaption(role: 'user' | 'agent' | 'held', text: string): void {
@@ -429,22 +450,30 @@ export class CommandVoiceLoop {
     return { key, epoch, attempt };
   }
 
-  /** Enqueues already-spoken text sentence by sentence; the first carries the latency origin. */
+  /**
+   * Enqueues already-spoken text sentence by sentence; the first carries the
+   * latency origin. Returns how many sentences were actually enqueued, so a
+   * caller that needs to know whether anything will really be heard (e.g.
+   * `submitReply`) does not have to chunk the text a second time.
+   */
   private enqueueSpoken(
     spoken: string,
     group: SpeechGroup,
     origin: number | null = null,
-  ): void {
-    if (!spoken || !this.active || this.outputMuted) return;
+  ): number {
+    if (!spoken || !this.active || this.outputMuted) return 0;
     const chunker = new SentenceChunker();
     let first = true;
+    let count = 0;
     for (const text of [...chunker.push(spoken), ...chunker.flush()]) {
       const id = ++this.nextSentenceId;
       if (first && origin !== null) this.sentenceOrigins.set(id, origin);
       first = false;
       this.playback.enqueue({ id, group, text });
+      count++;
     }
     this.updateOutputState();
+    return count;
   }
 
   private speakStatus(text: string, key: string): void {
@@ -531,27 +560,30 @@ export class CommandVoiceLoop {
   }
 
   public retrySpeech(): void {
-    // A failure pins this to the reply that actually failed (by its unique
-    // attempt id), immune to any later, unrelated reply's own success
-    // (TASK_2026_2553_03d0 round 5 #2); otherwise Retry just repeats
-    // whatever was last spoken, failure or not, as it always has.
-    const target =
-      this.failedReply ??
-      (this.lastReply
-        ? { text: this.lastReply, epoch: this.lastReplyEpoch as number }
-        : null);
-    if (!target || !target.text) return;
-    // A newer confirmed user send has moved past the epoch this reply was
-    // valid under: retrying it would let a superseded reply start after all
-    // (R2). Checked before clearing the error, so a blocked Retry leaves the
-    // user with a reason instead of a cleared banner and nothing playing.
-    if (target.epoch !== this.replyEpoch()) {
-      this.store.setVoiceError({
-        kind: 'chat',
-        message: 'A newer message replaced this reply before it could play.',
-      });
-      return;
+    // The target is the `'failed'` record at the live 'reply' epoch with the
+    // most recent `failedAt` — the most recent failure *event*, not the
+    // highest attempt id, since attempts can fail out of their own creation
+    // order (TASK_2026_2553_03d0 round 5c, round 6). A superseded or
+    // already-retried record is never a candidate, so there is no fallback
+    // to "whatever was last spoken" (round 6 findings 1–2). While any record
+    // of this epoch is `'retrying'`, Retry has no target at all: a second
+    // click before the first click's own retry resolves must not cancel it
+    // and speak something else instead (round 6 finding 1).
+    let target: { attempt: number; record: ReplyRecord } | null = null;
+    const epoch = this.replyEpoch();
+    for (const [attempt, record] of this.replies) {
+      if (record.epoch !== epoch) continue;
+      if (record.status === 'retrying') {
+        target = null;
+        break;
+      }
+      if (
+        record.status === 'failed' &&
+        (!target || record.failedAt > target.record.failedAt)
+      )
+        target = { attempt, record };
     }
+    if (!target) return;
     // Mirrors `enqueueSpoken`'s own guard: a retry that cannot actually
     // speak must not clear the error or release the pin either, or a muted
     // click would silently lose track of what to retry (TASK_2026_2553_03d0
@@ -559,18 +591,21 @@ export class CommandVoiceLoop {
     // same reply, not fall back to whatever was last spoken.
     if (!this.active || this.outputMuted) return;
     this.store.setVoiceError(null);
-    // Releases the pin: a plain "repeat the last reply" resumes once this
-    // retry succeeds; if it fails instead, its own fresh attempt id below
-    // re-pins Retry to it via onSpeechFailure, same as any other failure.
-    this.failedReply = null;
     // Its own key (R2): bumping it only ever invalidates an earlier retry,
     // never the live 'reply' group, so retrying an old backend completion
-    // can never cancel a newer reply already speaking under 'reply'. Its text
-    // is remembered under its own fresh attempt id too, so if this retry
-    // itself fails, the next Retry click can still find and resynthesize it.
+    // can never cancel a newer reply already speaking under 'reply'. Re-keyed
+    // under this new attempt id (not a second record), so if this retry
+    // itself fails, the same record becomes `'failed'` again and the next
+    // Retry click can still find it; if it succeeds, it leaves the map.
     const group = this.nextGroup('reply:retry');
-    this.rememberReplyText(group.attempt, target.text, target.epoch);
-    this.enqueueSpoken(target.text, group);
+    this.submitReply(
+      target.record.text,
+      group,
+      target.record.epoch,
+      'retrying',
+      null,
+      target.attempt,
+    );
   }
 
   public onPendingPrompt(summary: string): void {
@@ -603,21 +638,16 @@ export class CommandVoiceLoop {
     const attempt = ++this.nextAttempt;
     if (context.origin === 'user') {
       // A retry plays under its own 'reply:retry' key (R2), so the 'reply'
-      // bump below would not reach it on its own: invalidate it first,
-      // before that bump pumps the queue, so a ready retry cannot slip in a
-      // play() between the two invalidations. Both invalidations use this
-      // arm's own `attempt` minus one as the threshold, not `attempt` itself
-      // — that belongs to the new reply about to be armed and must survive
-      // — so every reply reserved before this moment is dropped, however
-      // many 'backend' arms shared the baseline epoch, and the new one
-      // escapes it.
+      // bump below would not reach it on its own: both groups are
+      // invalidated together, in one batch, before either one pumps the
+      // queue, so a ready retry or a ready backend reply cannot slip in a
+      // play() between the two thresholds being raised (TASK_2026_2553_03d0
+      // round 6 finding 5). Both use this arm's own `attempt` minus one as
+      // the threshold, not `attempt` itself — that belongs to the new reply
+      // about to be armed and must survive — so every reply reserved before
+      // this moment is dropped, however many 'backend' arms shared the
+      // baseline epoch, and the new one escapes it.
       const retryEpoch = this.groupEpochs.get('reply:retry');
-      if (retryEpoch !== undefined)
-        this.playback.invalidate({
-          key: 'reply:retry',
-          epoch: retryEpoch,
-          attempt: attempt - 1,
-        });
       // Reserved now, at the confirmed-arm moment, not at dispatch: a send
       // that is later refused or fails never arms, so it never invalidates
       // an older, still-valid reply (R2's own admission must still succeed
@@ -629,11 +659,23 @@ export class CommandVoiceLoop {
       const previous = this.replyEpoch();
       epoch = previous + 1;
       this.groupEpochs.set('reply', epoch);
-      this.playback.invalidate({
-        key: 'reply',
-        epoch: previous,
-        attempt: attempt - 1,
-      });
+      this.playback.invalidateMany(
+        retryEpoch === undefined
+          ? [{ key: 'reply', epoch: previous, attempt: attempt - 1 }]
+          : [
+              { key: 'reply', epoch: previous, attempt: attempt - 1 },
+              { key: 'reply:retry', epoch: retryEpoch, attempt: attempt - 1 },
+            ],
+      );
+      // A `'failed'` record sitting outside the live queue never generates
+      // its own discard callback, so a superseded one is swept here; an
+      // `'active'` or `'retrying'` record of a stale epoch is still in the
+      // queue and was just deleted by the invalidation above, through the
+      // normal terminal path (TASK_2026_2553_03d0 round 6 finding 3).
+      for (const [staleAttempt, record] of this.replies) {
+        if (record.status === 'failed' && record.epoch <= previous)
+          this.replies.delete(staleAttempt);
+      }
     } else {
       epoch = this.replyEpoch();
     }
@@ -709,30 +751,25 @@ export class CommandVoiceLoop {
     if (this.store.voiceError()?.kind === 'chat')
       this.store.setVoiceError(null);
     if (speak) {
-      this.lastReply = toSpokenText(assistantText, 'reply');
-      this.lastReplyEpoch = this.currentReplyEpoch;
+      const spokenText = toSpokenText(assistantText, 'reply');
       const group = this.replyGroupForTurn();
       if (group) {
-        // The text actually enqueued below, fallback included: saving
-        // `this.lastReply` itself would remember an empty string whenever
-        // there is no spoken content, so a failure of the fallback sentence
-        // would pin Retry to '' and it would silently do nothing
+        // The text actually enqueued below, fallback included: pinning
+        // `spokenText` itself would remember an empty string whenever there
+        // is no spoken content, so a failure of the fallback sentence would
+        // pin Retry to '' and it would silently do nothing
         // (TASK_2026_2553_03d0 round 5b #3).
         const spokenOrFallback =
-          this.lastReply || 'The turn finished without a spoken reply.';
-        // Keyed by this reply's own attempt id too, so a later, unrelated
-        // reply's boundary can never make a pinned Retry act on the wrong
-        // text (TASK_2026_2553_03d0 round 5 #2). Only when this will
-        // actually be enqueued below (mirrors `enqueueSpoken`'s own guard):
-        // a muted or inactive turn enqueues nothing and so never reaches the
-        // terminal event that would otherwise clean this entry up, leaking
-        // it until `exit()` (TASK_2026_2553_03d0 round 5c).
-        if (this.active && !this.outputMuted)
-          this.rememberReplyText(group.attempt, spokenOrFallback, group.epoch);
-        this.enqueueSpoken(
+          spokenText || 'The turn finished without a spoken reply.';
+        // `submitReply` only creates a record once this is actually
+        // enqueued (TASK_2026_2553_03d0 round 6 finding 2): a muted or
+        // inactive turn enqueues nothing, so it never leaks one.
+        this.submitReply(
           spokenOrFallback,
           group,
-          this.lastReply ? this.currentReplyOrigin : null,
+          group.epoch,
+          'active',
+          spokenText ? this.currentReplyOrigin : null,
         );
       }
     }
@@ -754,16 +791,11 @@ export class CommandVoiceLoop {
       const group = this.replyGroupForTurn();
       if (group) {
         const spoken = toSpokenText(message, 'status');
-        if (spoken) {
-          // Remembered too, so a failure of this status sentence's own
-          // synthesis pins Retry to it instead of leaving a stale, unrelated
-          // earlier pin in place (TASK_2026_2553_03d0 round 5b #3). Only
-          // when this will actually be enqueued (TASK_2026_2553_03d0 round
-          // 5c), same reasoning as `onTurnBoundary`.
-          if (this.active && !this.outputMuted)
-            this.rememberReplyText(group.attempt, spoken, group.epoch);
-          this.enqueueSpoken(spoken, group);
-        }
+        // Submitted the same way a reply is, so a failure of this status
+        // sentence's own synthesis pins Retry to it instead of leaving a
+        // stale, unrelated earlier pin in place (round 5b #3), and it only
+        // creates a record once actually enqueued (round 6 finding 2).
+        if (spoken) this.submitReply(spoken, group, group.epoch, 'active', null);
       }
     }
     this.finishTurn();
@@ -1552,8 +1584,7 @@ export class CommandVoiceLoop {
     // one (TASK_2026_2553_03d0 round 5b #4); an ordinary turn-to-turn
     // transition must not clear these, so this lives here, not in
     // `resetTurnState()`.
-    this.pendingReplyText.clear();
-    this.failedReply = null;
+    this.replies.clear();
     this.draft.reset();
     this.retainedClips.clear();
     this.submitWindow.discard();
@@ -1579,6 +1610,5 @@ export class CommandVoiceLoop {
     this.pendingSendOrigin = null;
     this.queuedTurns.length = 0;
     this.sentenceOrigins.clear();
-    this.synthFailedIds.clear();
   }
 }

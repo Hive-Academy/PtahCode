@@ -39,6 +39,7 @@ export type PlaybackFailure = (
   text: string,
   error: unknown,
   sentence: SpeechSentence,
+  stage: 'synthesis' | 'playback',
 ) => void;
 export type SentencePlaybackListener = (event: SentencePlaybackEvent) => void;
 
@@ -175,9 +176,20 @@ export class TtsPlaybackQueue {
    * ones still synthesizing, held or paused, and refuses them if enqueued later.
    */
   public invalidate(group: SpeechGroup): void {
-    const previous = this.staleThrough.get(group.key);
-    if (previous === undefined || group.attempt > previous)
-      this.staleThrough.set(group.key, group.attempt);
+    this.invalidateMany([group]);
+  }
+
+  /**
+   * Raises every group's threshold before discarding once, so a group invalidated later in
+   * the list cannot have one of its sentences start playing from this same discard's own pump
+   * (TASK_2026_2553_03d0 round 6 finding 5).
+   */
+  public invalidateMany(groups: SpeechGroup[]): void {
+    for (const group of groups) {
+      const previous = this.staleThrough.get(group.key);
+      if (previous === undefined || group.attempt > previous)
+        this.staleThrough.set(group.key, group.attempt);
+    }
     this.discard((entry) => this.isStale(entry.sentence.group));
   }
 
@@ -295,7 +307,7 @@ export class TtsPlaybackQueue {
         entry.removed = true;
         this.pending = this.pending.filter((other) => other !== entry);
         this.endPauseWhenIdle();
-        this.onFailure(entry.sentence.text, error, entry.sentence);
+        this.onFailure(entry.sentence.text, error, entry.sentence, 'synthesis');
         this.onState({ state: 'discarded', sentence: entry.sentence });
       }
     } finally {
@@ -338,7 +350,12 @@ export class TtsPlaybackQueue {
 
   private fail(attempt: Attempt, error: unknown): void {
     if (this.active !== attempt) return;
-    this.onFailure(attempt.entry.sentence.text, error, attempt.entry.sentence);
+    this.onFailure(
+      attempt.entry.sentence.text,
+      error,
+      attempt.entry.sentence,
+      'playback',
+    );
     this.finish(attempt, 'discarded');
   }
 

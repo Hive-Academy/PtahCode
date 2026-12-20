@@ -571,6 +571,7 @@ describe('TtsPlaybackQueue', () => {
       'sentence 1',
       expect.any(Error),
       sentence(1),
+      'synthesis',
     );
     expect(events).toEqual([
       ['discarded', 1],
@@ -596,6 +597,7 @@ describe('TtsPlaybackQueue', () => {
       'Full response remains visible',
       expect.any(Error),
       expect.objectContaining({ id: 1 }),
+      'playback',
     );
     expect(url.revokeObjectURL).toHaveBeenCalled();
     expect(events).toEqual([['discarded', 1]]);
@@ -620,6 +622,7 @@ describe('TtsPlaybackQueue', () => {
       'one clip',
       expect.any(Error),
       expect.objectContaining({ id: 1 }),
+      'playback',
     );
   });
 
@@ -649,6 +652,7 @@ describe('TtsPlaybackQueue', () => {
       'first',
       expect.any(Error),
       expect.objectContaining({ id: 1 }),
+      'playback',
     );
     expect(calls).toBe(2);
   });
