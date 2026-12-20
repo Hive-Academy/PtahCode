@@ -212,10 +212,11 @@ maybe('a failed review listing never prunes grades', () => {
       },
     ]);
 
-    // The listing now fails. Without the fix the harvest sees no reviews, builds
-    // an empty keep-list and DELETES the row above while reporting a terminal
-    // state. With the fix the harvest fails and the row survives untouched.
-    mockReaddirFailures.set(dir, 'EACCES');
+    // The listing now fails transiently. Without the fix the harvest sees no
+    // reviews, builds an empty keep-list and DELETES the row above while
+    // reporting a terminal state. With the fix the harvest fails and the row
+    // survives untouched.
+    mockReaddirFailures.set(dir, 'EIO');
 
     const result = await svc.harvestTask(root, TASK_ID);
 
@@ -240,7 +241,7 @@ maybe('a failed review listing never prunes grades', () => {
     // The review then drops out of the set, the keep-list is short, and the
     // prune deletes its grade: the same loss as a failed listing, one level
     // down (found in review of TASK_2026_2569 A).
-    mockOpenFailures.set(join(dir, 'code-logic-review.md'), 'EACCES');
+    mockOpenFailures.set(join(dir, 'code-logic-review.md'), 'EIO');
 
     const result = await svc.harvestTask(root, TASK_ID);
 
@@ -253,6 +254,46 @@ maybe('a failed review listing never prunes grades', () => {
     ]);
     expect(result).toMatchObject({ outcome: 'harvest-failed' });
   });
+
+  // A PERMANENT failure must not block the task for ever. Retrying EACCES or
+  // ELOOP on every run would never grade the task again, so the harvest
+  // proceeds, keeps what it read and skips only the prune (found in review of
+  // TASK_2026_2569 A).
+  it.each([
+    ['the whole listing', () => mockReaddirFailures.set(dir, 'EACCES')],
+    [
+      'one listed review',
+      () => mockOpenFailures.set(join(dir, 'code-logic-review.md'), 'ELOOP'),
+    ],
+  ])(
+    'settles and keeps the grade when %s is permanently unreadable',
+    async (_case, blockTheRead) => {
+      await expect(svc.harvestTask(root, TASK_ID)).resolves.toMatchObject({
+        outcome: 'harvested',
+        graded: 1,
+      });
+
+      blockTheRead();
+
+      const result = await svc.harvestTask(root, TASK_ID);
+
+      // The row survives, which is the point of the test.
+      expect(gradeRows()).toEqual([
+        {
+          subject_slug: SKILL_SLUG,
+          verdict: 'pass',
+          evidence_source: 'task-review',
+        },
+      ]);
+      // And the task settles instead of failing on every future run.
+      expect(result).toMatchObject({
+        outcome: 'harvested',
+        reasons: expect.objectContaining({
+          'prune-skipped-incomplete-reviews': 1,
+        }),
+      });
+    },
+  );
 
   it('prunes as before when the task folder itself is gone', async () => {
     await expect(svc.harvestTask(root, TASK_ID)).resolves.toMatchObject({
@@ -387,8 +428,94 @@ maybe('a failed review listing never prunes grades', () => {
     expect(result).toMatchObject({
       outcome: 'harvested',
       reasons: expect.objectContaining({
-        'prune-skipped-truncated-reviews': 1,
+        'prune-skipped-incomplete-reviews': 1,
       }),
+    });
+  });
+
+  /**
+   * `batches.md` is the second verdict source, and an unread one reads as "no
+   * batch has a verdict". A grade whose only evidence is a batch then falls out
+   * of the keep-list and the prune DELETES it, exactly as an unread review does
+   * (found in review of TASK_2026_2569 A).
+   */
+  describe('when batches.md is the only verdict source', () => {
+    const LANE_ROLE = 'backend-developer';
+
+    beforeEach(async () => {
+      db.prepare(
+        `INSERT INTO lane_outcome_records
+          (run_id, subagent_session_id, parent_session_id, final_review,
+           task_id, workspace_root, role, executor_kind, phase_kind)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        'lane-1',
+        'lane-session-1',
+        null,
+        // No lane verdict and no matching review: the batch is the ONLY source.
+        null,
+        TASK_ID,
+        normalizeWorkspaceRoot(root),
+        LANE_ROLE,
+        'subagent',
+        null,
+      );
+      await writeFile(
+        join(dir, 'batches.md'),
+        `## Batch 1 - COMPLETE\n\n**Recommended Executor**: ${LANE_ROLE}\n`,
+        'utf8',
+      );
+      await expect(svc.harvestTask(root, TASK_ID)).resolves.toMatchObject({
+        outcome: 'harvested',
+        graded: 2,
+      });
+      expect(
+        db
+          .prepare(
+            'SELECT subject_slug, evidence_source FROM skill_task_grades ORDER BY subject_slug',
+          )
+          .all(),
+      ).toEqual([
+        { subject_slug: SKILL_SLUG, evidence_source: 'task-review' },
+        { subject_slug: LANE_ROLE, evidence_source: 'batch' },
+      ]);
+    });
+
+    function slugs(): readonly unknown[] {
+      return db
+        .prepare(
+          'SELECT subject_slug FROM skill_task_grades ORDER BY subject_slug',
+        )
+        .all();
+    }
+
+    it('fails and keeps the batch grade on a transient read failure', async () => {
+      mockOpenFailures.set(join(dir, 'batches.md'), 'EIO');
+
+      const result = await svc.harvestTask(root, TASK_ID);
+
+      expect(slugs()).toEqual([
+        { subject_slug: SKILL_SLUG },
+        { subject_slug: LANE_ROLE },
+      ]);
+      expect(result).toMatchObject({ outcome: 'harvest-failed' });
+    });
+
+    it('settles and keeps the batch grade on a permanent read failure', async () => {
+      mockOpenFailures.set(join(dir, 'batches.md'), 'EACCES');
+
+      const result = await svc.harvestTask(root, TASK_ID);
+
+      expect(slugs()).toEqual([
+        { subject_slug: SKILL_SLUG },
+        { subject_slug: LANE_ROLE },
+      ]);
+      expect(result).toMatchObject({
+        outcome: 'harvested',
+        reasons: expect.objectContaining({
+          'prune-skipped-incomplete-reviews': 1,
+        }),
+      });
     });
   });
 

@@ -70,22 +70,26 @@ export interface HarvestedSpec {
   readonly reviewsWithoutVerdict: number;
   readonly reviewsUnparsed: number;
   /**
-   * The review listing failed, so `reviews` is INCOMPLETE and must not be read
-   * as "this task has no reviews". The harvester prunes grades against that
-   * list, so an incomplete listing would delete recorded grades
-   * (TASK_2026_2569 A). A truly absent folder is not a failure: the carrier was
-   * already read from this directory, so an absent directory means it was
-   * removed between the two reads and has no reviews to lose.
+   * A TRANSIENT failure left the verdict evidence incomplete, so `reviews` or
+   * `batches` must not be read as "this task has none". The harvester prunes
+   * grades against both, so an incomplete set would delete recorded grades
+   * (TASK_2026_2569 A). The next run can succeed, so the harvest stops and
+   * retries. A truly absent folder or file is not a failure: the carrier was
+   * already read from this directory, so an absent artifact means it was
+   * removed and has no verdict to lose.
    */
   readonly scanFailed: boolean;
   /**
-   * More review files exist than the artifact cap, so `reviews` holds only the
-   * highest-priority ones. The set is INCOMPLETE but every entry in it is
-   * valid, so the harvest still grades what it read and still writes its
-   * marker; only the prune is skipped, because a truncated list is not
-   * evidence that the missing grades are stale (TASK_2026_2569 A).
+   * The verdict evidence is INCOMPLETE, but every entry in it is valid and no
+   * retry can complete it: the list was cut at the artifact cap, or a listed
+   * review, or `batches.md`, is permanently unreadable, oversized or excluded.
+   *
+   * The harvest still grades what it read and still writes its marker, so the
+   * task settles instead of failing on every future run. Only the prune is
+   * skipped, because an incomplete set is no evidence that the grades outside
+   * it are stale (TASK_2026_2569 A).
    */
-  readonly reviewsTruncated: boolean;
+  readonly reviewsIncomplete: boolean;
   readonly reviewOutcome: WorkOutcome;
 }
 
@@ -509,26 +513,51 @@ export function parseBatchVerdicts(tasksMd: string): SpecBatchVerdict[] {
 }
 
 /**
- * Why one artifact produced no text. An absent or oversized artifact is a
- * PERMANENT, normal outcome, while `unreadable` is a transient I/O failure that
- * leaves the review set incomplete. The harvester prunes grades against that
- * set, so the two must never collapse into one "no artifact" answer
- * (TASK_2026_2569 A).
+ * Why one artifact produced no text. Three outcomes matter to the harvester,
+ * because it prunes grades against the review set (TASK_2026_2569 A):
+ *
+ *  - `absent`: nothing to lose. Normal.
+ *  - `oversized`, `excluded`, `unreadable-permanent`: the artifact EXISTS and
+ *    its verdict is unknown, but nothing will ever change that by itself. The
+ *    harvest must proceed and skip only the prune. Blocking would stop the task
+ *    for good.
+ *  - `unreadable`: a transient I/O failure. The harvest stops and retries,
+ *    because the next run can succeed.
  */
 type ArtifactRead =
   | { readonly kind: 'ok'; readonly content: string }
   | { readonly kind: 'absent' }
-  /** Larger than the cap. Permanent, so it must never block a harvest. */
+  /** Larger than the cap. */
   | { readonly kind: 'oversized' }
-  /** A symlink that leaves the task folder. Permanent and deliberate. */
+  /** A symlink that leaves the task folder. Deliberate. */
   | { readonly kind: 'excluded' }
+  /** A permission, loop or path error that no retry can clear. */
+  | { readonly kind: 'unreadable-permanent' }
   | { readonly kind: 'unreadable' };
 
-/** Classify a filesystem rejection: an absent path is normal, anything else is not. */
+/**
+ * Error codes that no retry can clear. Blocking a harvest on one of these would
+ * stop the task on every future run, so they are permanent and never block.
+ * Everything else, including an unknown code, is treated as transient.
+ */
+const PERMANENT_READ_CODES: ReadonlySet<string> = new Set([
+  'EACCES',
+  'EPERM',
+  'ELOOP',
+  'ENOTDIR',
+  'ENAMETOOLONG',
+  'EISDIR',
+  'EINVAL',
+]);
+
+/** Classify a filesystem rejection: absent, permanently unreadable, or transient. */
 function readFailure(error: unknown): ArtifactRead {
-  return errorCode(error) === 'ENOENT'
-    ? { kind: 'absent' }
-    : { kind: 'unreadable' };
+  const code = errorCode(error);
+  if (code === 'ENOENT') return { kind: 'absent' };
+  if (code !== undefined && PERMANENT_READ_CODES.has(code)) {
+    return { kind: 'unreadable-permanent' };
+  }
+  return { kind: 'unreadable' };
 }
 
 async function readFileSafe(path: string): Promise<ArtifactRead> {
@@ -642,22 +671,45 @@ export async function extractSpec(
   const completed =
     parsed.task.status === 'done' || parsed.task.status === 'cancelled';
 
-  // `batches.md` first, then its legacy name. PERMANENT fallback — never warn.
-  const batchesMd =
-    (await readText(BATCHES_FILE)) ?? (await readText(LEGACY_BATCHES_FILE));
-  const harvested = await fileExists(join(dir, HARVEST_MARKER_FILE));
-  const batches = batchesMd ? parseBatchVerdicts(batchesMd) : [];
-
   const findingsParts: string[] = [];
   const reviews: SpecReviewVerdict[] = [];
   let reviewsWithoutVerdict = 0;
   let reviewsUnparsed = 0;
   let scanFailed = false;
+  let reviewsIncomplete = false;
+
+  // `batches.md` is the second verdict source, so it needs the same care as a
+  // review. An absent file is normal and no batch has a verdict. Any other
+  // outcome means the file EXISTS and its verdicts are unknown, which is NOT
+  // the same: an empty verdict set is itself a prune reason, so the grade of
+  // every batch subject would be deleted (TASK_2026_2569 A). The state is
+  // carried to the harvester. The legacy name is read only when the current
+  // one is absent, because a failure on the current name must never be
+  // replaced by the content of another file.
+  let batchesRead = await safeRead(BATCHES_FILE);
+  if (batchesRead.kind === 'absent') {
+    batchesRead = await safeRead(LEGACY_BATCHES_FILE);
+  }
+  if (batchesRead.kind === 'unreadable') scanFailed = true;
+  else if (batchesRead.kind !== 'ok' && batchesRead.kind !== 'absent') {
+    reviewsIncomplete = true;
+  }
+  const harvested = await fileExists(join(dir, HARVEST_MARKER_FILE));
+  const batches =
+    batchesRead.kind === 'ok' ? parseBatchVerdicts(batchesRead.content) : [];
   const entries = await readdir(dir).catch((error: unknown) => {
     // degradation-audit: reported - the failure is carried to the harvester,
-    // which stops before it prunes or marks anything (TASK_2026_2569 A).
+    // which stops before it prunes or marks anything (TASK_2026_2569 A). A
+    // PERMANENT listing failure (a folder with no read permission, a path that
+    // is no longer a directory) is carried as an incomplete set instead: the
+    // harvest proceeds and skips only the prune, because a retry can never
+    // clear it and the task would stay unharvested for good.
     const code = errorCode(error);
-    if (code !== 'ENOENT') {
+    if (code === 'ENOENT') return [] as string[];
+    if (code !== undefined && PERMANENT_READ_CODES.has(code)) {
+      reviewsIncomplete = true;
+      diagnostics.push(`review scan blocked: ${code}`);
+    } else {
       scanFailed = true;
       diagnostics.push(`review scan failed: ${code ?? 'unknown'}`);
     }
@@ -673,16 +725,20 @@ export async function extractSpec(
         (a < b ? -1 : a > b ? 1 : 0),
     )
     .slice(0, MAX_ARTIFACTS);
-  const reviewsTruncated = discovered.length > MAX_ARTIFACTS;
-  if (reviewsTruncated) diagnostics.push('review artifact count exceeds limit');
+  if (discovered.length > MAX_ARTIFACTS) {
+    reviewsIncomplete = true;
+    diagnostics.push('review artifact count exceeds limit');
+  }
   for (const file of reviewFiles) {
     const read = await safeRead(file);
     if (read.kind !== 'ok') {
-      // A LISTED review that cannot be read leaves the set incomplete, exactly
-      // like a failed listing: its grade would drop out of the keep-list and
-      // `removeAbsent` would delete it. `oversized` and `excluded` are
-      // permanent, so they must never block the harvest for good.
+      // A LISTED review whose content never arrived leaves the verdict set
+      // incomplete, so its grade would drop out of the keep-list and
+      // `removeAbsent` would delete it. A transient failure stops the harvest
+      // and retries; a permanent one lets the harvest finish and only blocks
+      // the prune, because retrying it forever would never grade the task.
       if (read.kind === 'unreadable') scanFailed = true;
+      else if (read.kind !== 'absent') reviewsIncomplete = true;
       reviewsUnparsed++;
       continue;
     }
@@ -745,7 +801,7 @@ export async function extractSpec(
     reviewsWithoutVerdict,
     reviewsUnparsed,
     scanFailed,
-    reviewsTruncated,
+    reviewsIncomplete,
     reviewOutcome: workOutcome(reviews),
     diagnostics: diagnostics.slice(0, 8),
   };

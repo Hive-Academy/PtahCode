@@ -794,14 +794,17 @@ export class SpecHarvesterService implements SpecFindingsPort {
         );
         return { status: 'refused', graded: write.written.length };
       }
-      // A truncated review list is not a complete one, so it is no evidence
-      // that the grades outside it are stale. The grades just written stay,
-      // and the marker is still written, so this is NOT a failure and never
-      // becomes a retry loop: only the prune is skipped (TASK_2026_2569 A).
-      if (spec.reviewsTruncated) {
-        countReason('prune-skipped-truncated-reviews');
+      // An incomplete review set is not a complete one, so it is no evidence
+      // that the grades outside it are stale. The set is incomplete when the
+      // list was truncated, or when a listed artifact exists but can never be
+      // read (oversized, excluded, permanently unreadable). The grades just
+      // written stay, and the marker is still written, so this is NOT a
+      // failure and never becomes a retry loop: only the prune is skipped
+      // (TASK_2026_2569 A).
+      if (spec.reviewsIncomplete) {
+        countReason('prune-skipped-incomplete-reviews');
         this.logger.info(
-          '[spec-harvester] review list truncated; prune skipped',
+          '[spec-harvester] review set incomplete; prune skipped',
           {
             taskId: spec.taskId,
             kept: write.written.length,
