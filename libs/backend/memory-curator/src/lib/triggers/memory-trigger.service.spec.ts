@@ -5593,6 +5593,166 @@ describe('MemoryTriggerService — backlog recovery (TASK_2026_2561, finding B)'
     expect(h.curate).toHaveBeenCalledTimes(1);
   });
 
+  it('skips a candidate with a live pass already in flight, instead of joining it and marking a row the live pass never read (CodeRabbit review, in-flight guard)', async () => {
+    const h = harness();
+    h.service.start();
+    h.queue.store.enqueue({
+      sessionId: 'ended-1',
+      workspaceRoot: '/ws',
+      kind: 'tool-use',
+      toolName: 'Read',
+    });
+    let releaseLive: (stats: Record<string, unknown>) => void = () => undefined;
+    const liveGate = new Promise((resolve) => {
+      releaseLive = resolve as typeof releaseLive;
+    });
+    (h.curate as jest.Mock).mockReturnValueOnce(liveGate);
+
+    // A live trigger (task-end, standing in for the session-end pass
+    // CodeRabbit's finding describes) starts and claims the slot; its own
+    // drain happens before this await resolves.
+    const livePromise = h.service.curateSessionForTaskEnd('ended-1', '/ws');
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+
+    // A row that arrives AFTER the live pass's own drain — recovery must
+    // not touch it either, because the whole session is skipped.
+    h.queue.store.enqueue({
+      sessionId: 'ended-1',
+      workspaceRoot: '/ws',
+      kind: 'tool-use',
+      toolName: 'Read',
+    });
+    const lateRowId = h.queue.rowsBySession.get('ended-1')?.at(-1)?.id;
+
+    await runBoot(h);
+
+    // Recovery made no second call and marked nothing: the candidate was
+    // skipped whole because its session already had a pass in flight.
+    expect(h.curate).toHaveBeenCalledTimes(1);
+    expect(h.queue.markProcessed).not.toHaveBeenCalled();
+
+    releaseLive({ outcome: 'ran', extracted: 1, merged: 0, created: 1, skipped: 0 });
+    await livePromise;
+
+    // The live pass marks only what it actually drained — not the row that
+    // arrived afterward.
+    const rows = h.queue.rowsBySession.get('ended-1') ?? [];
+    const lateRow = rows.find((r) => r.id === lateRowId);
+    expect(lateRow?.processedAt).toBeNull();
+    h.service.stop();
+  });
+
+  it('a live pass defers instead of joining a recovery pass already in flight for the same session, so it never marks a row recovery never read (CodeRabbit review, in-flight guard)', async () => {
+    const h = harness();
+    h.service.start();
+    h.queue.store.enqueue({
+      sessionId: 'rec-1',
+      workspaceRoot: '/ws',
+      kind: 'tool-use',
+      toolName: 'Read',
+    });
+    let releaseRecovery: (stats: Record<string, unknown>) => void = () => undefined;
+    const recoveryGate = new Promise((resolve) => {
+      releaseRecovery = resolve as typeof releaseRecovery;
+    });
+    (h.curate as jest.Mock).mockReturnValueOnce(recoveryGate);
+
+    const bootPromise = runBoot(h);
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+
+    // A row that arrives AFTER recovery's own drain.
+    h.queue.store.enqueue({
+      sessionId: 'rec-1',
+      workspaceRoot: '/ws',
+      kind: 'tool-use',
+      toolName: 'Read',
+    });
+    const lateRowId = h.queue.rowsBySession.get('rec-1')?.at(-1)?.id;
+
+    // A live trigger for the SAME session while recovery holds the slot:
+    // it must defer, not join recovery's pending promise.
+    const taskEndResult = await h.service.curateSessionForTaskEnd('rec-1', '/ws');
+    expect(taskEndResult).toEqual(
+      expect.objectContaining({ kind: 'gated', gate: 'in-flight' }),
+    );
+    expect(h.curate).toHaveBeenCalledTimes(1);
+
+    releaseRecovery({ outcome: 'ran', extracted: 1, merged: 0, created: 1, skipped: 0 });
+    await bootPromise;
+
+    const rows = h.queue.rowsBySession.get('rec-1') ?? [];
+    const lateRow = rows.find((r) => r.id === lateRowId);
+    expect(lateRow?.processedAt).toBeNull();
+    h.service.stop();
+  });
+
+  it('stops dispatching the rest of a batch once the master switch turns off, with no second model call (CodeRabbit review, master switch)', async () => {
+    const h = harness();
+    h.queue.store.enqueue({
+      sessionId: 'ended-1',
+      workspaceRoot: '/ws',
+      kind: 'tool-use',
+      toolName: 'Read',
+    });
+    h.queue.store.enqueue({
+      sessionId: 'ended-2',
+      workspaceRoot: '/ws',
+      kind: 'tool-use',
+      toolName: 'Read',
+    });
+    const originalGetConfig = (
+      h.workspace.getConfiguration as jest.Mock
+    ).getMockImplementation();
+    let memoryEnabled = true;
+    (h.workspace.getConfiguration as jest.Mock).mockImplementation(
+      (section: string, key: string, def: unknown) =>
+        key === 'memory.enabled'
+          ? memoryEnabled
+          : (originalGetConfig?.(section, key, def) ?? def),
+    );
+    (h.curate as jest.Mock).mockImplementationOnce(() => {
+      // The user turns the master switch off right after the first
+      // session's pass starts — before recovery gets to dispatch the next
+      // candidate in this same batch.
+      memoryEnabled = false;
+      return Promise.resolve({
+        outcome: 'ran',
+        extracted: 1,
+        merged: 0,
+        created: 1,
+        skipped: 0,
+      });
+    });
+
+    await runBoot(h);
+
+    expect(h.curate).toHaveBeenCalledTimes(1);
+    const rows = h.queue.rowsBySession.get('ended-2') ?? [];
+    expect(rows.every((r) => r.processedAt === null)).toBe(true);
+  });
+
+  it('dispatches nothing once the boot scan signal is aborted, leaving every row unprocessed (CodeRabbit review, cancellation)', async () => {
+    const h = harness();
+    h.queue.store.enqueue({
+      sessionId: 'ended-1',
+      workspaceRoot: '/ws',
+      kind: 'tool-use',
+      toolName: 'Read',
+    });
+    const controller = new AbortController();
+    controller.abort();
+
+    await (
+      h.service as unknown as {
+        runBootScan(signal: AbortSignal, generation: number): Promise<void>;
+      }
+    ).runBootScan(controller.signal, 1);
+
+    expect(h.curate).not.toHaveBeenCalled();
+    const rows = h.queue.rowsBySession.get('ended-1') ?? [];
+    expect(rows.every((r) => r.processedAt === null)).toBe(true);
+  });
+
   it('skips every candidate without reading a transcript while the network back-off holds (TASK_2026_2561 review)', async () => {
     const h = harness();
     h.queue.store.enqueue({

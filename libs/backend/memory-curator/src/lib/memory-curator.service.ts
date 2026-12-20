@@ -926,10 +926,16 @@ export class MemoryCuratorService {
         // is lost, not retried; every other draft in the pass still writes.
         // Narrowed to that one code, not every `MemoryOwnershipError` on an
         // ordinary write: a future refusal code this reasoning does not
-        // cover must still propagate, not be swallowed silently.
+        // cover must still propagate, not be swallowed silently. And even
+        // that one code still propagates when nothing in this pass has
+        // committed yet (`created === 0 && merged === 0`, CodeRabbit review):
+        // with no sibling draft to protect, swallowing it here would mark
+        // the whole drained batch processed with nothing written.
         if (
           err instanceof MemoryOwnershipError &&
-          (input.access !== undefined || err.code !== 'OWNER_CONTEXT_MISSING')
+          (input.access !== undefined ||
+            err.code !== 'OWNER_CONTEXT_MISSING' ||
+            (created === 0 && merged === 0))
         ) {
           throw err;
         }

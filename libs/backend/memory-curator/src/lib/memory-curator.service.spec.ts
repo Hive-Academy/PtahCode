@@ -3215,6 +3215,39 @@ describe('MemoryCuratorService — bot access passthrough (bots phase 2a, B5b)',
       ).toBe('draft-1');
     });
 
+    it('still rejects the ownership refusal when it fires on the first draft, with nothing committed to protect (CodeRabbit review)', async () => {
+      // The opposite case from the test above: here NOTHING has committed
+      // yet when the refusal fires, so there is no already-written draft to
+      // protect by swallowing it. Swallowing it anyway would still report
+      // `outcome: 'ran'` with every draft skipped and zero created — the
+      // caller would then mark the whole drained batch processed although
+      // nothing was ever written.
+      const mocks = mockStore();
+      collect.mockResolvedValue(candidateSet([]));
+      mocks.insertMemoryWithChunks.mockRejectedValue(
+        new MemoryOwnershipError(
+          'OWNER_CONTEXT_MISSING',
+          'session gained bot provenance mid-pass',
+        ),
+      );
+      const resolve = jest.fn().mockResolvedValue([
+        { ...draft, subject: 'draft-1' },
+        { ...draft, subject: 'draft-2' },
+      ]);
+
+      const code = await ownershipCode(
+        buildWith(mocks.store, llmResolving(resolve)).curate({
+          sessionId: 's-ordinary-none-committed',
+          workspaceRoot: '/ws',
+          transcript: TRANSCRIPT,
+        }),
+      );
+
+      expect(code).toBe('OWNER_CONTEXT_MISSING');
+      // The throw stops the loop immediately: draft 2 is never attempted.
+      expect(mocks.insertMemoryWithChunks).toHaveBeenCalledTimes(1);
+    });
+
     it('does not coalesce a bot pass with an ordinary pass of the same session', async () => {
       const transcripts: string[] = [];
       let release: () => void = () => undefined;

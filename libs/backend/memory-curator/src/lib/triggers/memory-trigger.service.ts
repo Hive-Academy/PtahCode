@@ -1980,7 +1980,7 @@ export class MemoryTriggerService {
           retriesDeferred: result.retriesDeferred,
         },
       });
-      await this.runBacklogRecovery(root, fp);
+      await this.runBacklogRecovery(root, fp, signal);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       // Fixed sentence on the event; the raw message stays in the log.
@@ -2113,10 +2113,31 @@ export class MemoryTriggerService {
    * hourly rate limiter every trigger shares, so it does not add an
    * unbounded cost on top of the live triggers — it only spends from that
    * one shared budget, the same as any of them.
+   *
+   * Claims the same {@link inFlightCurates} slot every live trigger already
+   * checks before starting its own pass, and skips a candidate that already
+   * holds it (CodeRabbit review): `this.sessions` can lose a session's id in
+   * `flushSessionEnd` before that session's own session-end pass has settled,
+   * so without this a session reaching this loop could still have a live
+   * pass in flight for it. `MemoryCuratorService.curate` coalesces a second
+   * call for the same session onto that pass's existing promise, ignoring
+   * this call's own transcript and drained row ids; marking those ids
+   * processed on the coalesced result would lose them — they were drained
+   * here but never read by the pass whose result this call actually got.
+   * Claiming the slot here also protects the other direction: a live pass
+   * that starts for this session while THIS call is still running sees the
+   * slot taken and coalesces or defers instead of joining it.
+   *
+   * Takes the boot scan's own `signal` and re-checks it, and
+   * `readMemoryEnabled()`, before every dispatch, not only once above
+   * (CodeRabbit review): `BootScanRunner.run` can return normally instead of
+   * throwing when cancelled, and the master switch can turn off partway
+   * through a batch of up to {@link BACKLOG_RECOVERY_BATCH}.
    */
   private async runBacklogRecovery(
     root: string,
     fingerprint: string,
+    signal: AbortSignal,
   ): Promise<void> {
     if (!this.readMemoryEnabled()) return;
     // Checked once, before touching any candidate (TASK_2026_2561 review):
@@ -2174,13 +2195,37 @@ export class MemoryTriggerService {
     );
     let dispatched = 0;
     let skippedLive = 0;
+    let skippedInFlight = 0;
     let skippedCoolingDown = 0;
     let budgetExhausted = false;
+    let cancelled = false;
     for (const candidate of candidates) {
       if (dispatched >= BACKLOG_RECOVERY_BATCH) break;
+      // Re-checked before every dispatch, not only once above (CodeRabbit
+      // review): a boot scan cancelled after `runner.run()` already returned,
+      // or the master switch turned off mid-batch, must stop this batch from
+      // spending any further provider call, not merely the ones still to
+      // come after the NEXT check of `readMemoryEnabled()` at the top of some
+      // later call.
+      if (signal.aborted || !this.readMemoryEnabled()) {
+        cancelled = true;
+        break;
+      }
       if (this.sessions.has(candidate.sessionId)) {
         // Live: its own trigger (idle, episode, session-end) still owns it.
         skippedLive++;
+        continue;
+      }
+      if (this.inFlightCurates.has(candidate.sessionId)) {
+        // A pass for this session is already running — most plausibly the
+        // live `session-end` pass this very candidate's teardown started,
+        // still in flight when `this.sessions` lost the id (CodeRabbit
+        // review): `MemoryCuratorService.curate` would coalesce a second
+        // call for the same session onto that pass's existing promise, and
+        // this call's own freshly-drained rows would be marked processed on
+        // ITS result without ever being read by it. Left for a later start
+        // instead, exactly like any other skip in this loop.
+        skippedInFlight++;
         continue;
       }
       const lastAttempt = this.lastBacklogAttemptAt.get(candidate.sessionId);
@@ -2202,11 +2247,19 @@ export class MemoryTriggerService {
       }
       dispatched++;
       this.lastBacklogAttemptAt.set(candidate.sessionId, now);
+      // Claimed here, not passed as `null` (CodeRabbit review): this is the
+      // same `inFlightCurates` slot every live trigger already checks before
+      // starting its own pass (`shouldCoalesce`, `curateSessionForTaskEnd`),
+      // so a live pass that starts for this session WHILE this call is still
+      // running sees the slot taken and coalesces or defers instead of
+      // joining this pass and marking rows it never read. `runCuratePass`'s
+      // own `finally` releases it the moment this call settles.
+      const claim = this.claimCurate(candidate.sessionId);
       const exit = await this.runCuratePass(
         candidate.sessionId,
         candidate.workspaceRoot ?? root,
         'boot',
-        null,
+        claim,
       );
       if (exit.exit === 'ran') {
         // A clean run: nothing left to decide.
@@ -2220,7 +2273,14 @@ export class MemoryTriggerService {
       // bound above for how a session that keeps failing eventually stops
       // being read instead.
     }
-    if (dispatched > 0 || skippedLive > 0 || skippedCoolingDown > 0 || budgetExhausted) {
+    if (
+      dispatched > 0 ||
+      skippedLive > 0 ||
+      skippedInFlight > 0 ||
+      skippedCoolingDown > 0 ||
+      budgetExhausted ||
+      cancelled
+    ) {
       this.curator.pushEvent({
         kind: 'backlog-recovery',
         timestamp: Date.now(),
@@ -2228,8 +2288,10 @@ export class MemoryTriggerService {
           candidates: candidates.length,
           dispatched,
           skippedLive,
+          skippedInFlight,
           skippedCoolingDown,
           budgetExhausted,
+          cancelled,
         },
       });
     }
