@@ -177,16 +177,79 @@ show a Retry action that fires on an unrelated reply; and a confirmed send's two
 not atomic with the queue pump between them, so a stale reply can start playing for one tick
 before the second invalidation stops it.
 
-**Decision: no further patch for these findings in this PR.** Four independent rounds in a row
-(5, 5b, 5c, 6) have each found a real, different defect in this same hand-rolled combination of a
-per-attempt map, a single-value failure pin, and a separate last-reply fallback. That pattern is
-treated as evidence the data model itself, not any one bug, is the problem. Sent the peer
-coordinator a short proposal to replace the scattered `pendingReplyText`/`failedReply`/
-`lastReply`/`lastReplyEpoch`/`synthFailedIds` state with one record per reply (text, status,
-attempt id), with Retry selection as a pure read of that record set rather than a value that
-mutates on dispatch. PR 1's scope stays at the `0c0328b3f0` fix; the round-6 findings are tracked
-as open, not blocking this PR's own two gap fixes ((b) and (c) from the top of this document),
-pending the owner's/peer's decision on the redesign.
+**Decision: redesign, built into this PR.** Four independent rounds in a row (5, 5b, 5c, 6) had
+each found a real, different defect in this same hand-rolled combination of a per-attempt map, a
+single-value failure pin, and a separate last-reply fallback. That pattern was evidence the data
+model itself, not any one bug, was the problem. Sent the peer coordinator a short proposal to
+replace the scattered `pendingReplyText`/`failedReply`/`lastReply`/`lastReplyEpoch`/
+`synthFailedIds` state with one record per reply. The peer approved it, with three corrections to
+the proposal, and asked for it to be built into this PR rather than deferred, because PR 1 was not
+yet merged and had a known Serious defect. See round 7 below for the implementation.
+
+### Round 7 (redesign: one `ReplyRecord` per attempt, replacing the scattered reply fields)
+
+Built per the peer's three corrections to the proposal: (1) while any record at the current
+`'reply'` epoch is `'retrying'`, Retry has no target at all — no fallback to another record; (2)
+traced the UI's only path to the `retry-speech` toast action
+(`command-center-page.component.html`'s `@if (toast.action === 'retry-speech')` gate, set only by
+`reportSpeechFailure()`, called only from `onSpeechFailure()`) and found no reachable case where
+`failedReply` is null when the button is clickable, so the old `lastReply` fallback was dead code
+from the UI's own standpoint; removed it entirely, with no replacement; (3) a `'done'` or
+`'discarded'` record leaves the map immediately, and a `'failed'` record leaves only when retried
+to success, superseded by a newer user message, or at exit — the map does not grow across a long
+session. The state table was written first (`design-reply-record.md`), then the four new tests
+below, then the code, per the coordinator's own work plan.
+
+`lastReply`, `lastReplyEpoch`, `failedReply`, `pendingReplyText`, and `synthFailedIds` are all
+removed, with no renamed or re-exported remnant. A single `replies: Map<number, ReplyRecord>`
+(keyed by attempt id) replaces them, where `ReplyRecord` is `{ text, epoch, status: 'active' |
+'failed' | 'retrying', failedAt }`. `TtsPlaybackQueue`'s `PlaybackFailure` callback gained a fourth
+`stage: 'synthesis' | 'playback'` parameter, so the queue tells the caller directly which stage
+failed instead of the caller tracking it itself in `synthFailedIds` (round 6 finding 6). A new
+`invalidateMany()` on the queue raises every given group's stale-through threshold before pumping
+the discard check once, so two groups invalidated together (a confirmed send's own `'reply'` key
+and any live `'reply:retry'` key) cannot have a stale sentence slip a `play()` in between the two
+thresholds being raised (round 6 finding 5).
+
+A design bug was found and fixed while writing the tests, not during review: Retry must select
+the `'failed'` record of the **most recently failed** reply, but "most recent" means the most
+recent failure *event*, not the highest attempt id — `MAX_IN_FLIGHT` lets two sentences from
+different replies fail out of their own creation order. Fixed with a new monotonic `failedAt`
+counter, bumped each time a record becomes `'failed'`, and selection now compares `failedAt`
+instead of `attempt`. A test written against the attempt-id version of the selection rule caught
+this directly (it expected the reply that failed later in time to win, and failed until the
+counter was added).
+
+Four new tests, one per round-6 finding with an independent, observable effect (finding 3 is
+covered by an added assertion in the existing `armTypedTurn` sweep test; finding 6 is structural,
+with no separate observable effect of its own):
+
+- "a second Retry click before the first click's own retry resolves does nothing, even with
+  another failed reply waiting" (finding 1) — fails B then A (so A is the correct first target),
+  retries A, then retries again while A's own retry is still in flight. The first version of this
+  test used only one reply and passed even with the fix disabled, because with nothing else
+  `'failed'` in the map a broken selection rule and a correct one both land on no target; rewritten
+  to add a second, still-`'failed'` reply B so a broken rule's actual failure mode (falling through
+  to B) has something to fall onto. Confirmed red without the fix (one extra `voice:synthesize`
+  call, for B) and green with it restored.
+- "a reply whose sentences never actually enqueue never creates a retryable record" (finding 2) —
+  stubs `enqueueSpoken` to return `0` and confirms `replies.size` stays `0`. Confirmed red without
+  the fix (a record is created unconditionally) and green with it restored.
+- "a failed prompt never offers a Retry action for an unrelated reply" (finding 4) — a reply fails
+  and shows its own `retry-speech` toast, then an unrelated prompt also fails; the prompt's own
+  toast must report the failure with no `action`. Confirmed red without the fix (the prompt's toast
+  borrows the unrelated reply's action) and green with it restored.
+- "raises both the retry's and the reply's thresholds before pumping once, so a ready backend
+  reply cannot slip in a stale play" (finding 5) — spies on `invalidateMany`, confirms it is called
+  once with both groups, and that the stale backend reply never reaches `play()`. Confirmed red
+  without the fix (two separate, single-group invalidations instead of one batched call) and green
+  with it restored.
+
+All four tests were independently confirmed to fail without their own fix (hand-reverted and
+rerun) before being left in their final, passing state, per this task's standing verification
+practice. One more independent review of the complete state machine, covering the new
+implementation rather than only the findings, is still outstanding before this round closes — the
+peer coordinator's own condition for approving the redesign.
 
 ## Contracts
 
@@ -225,13 +288,26 @@ pending the owner's/peer's decision on the redesign.
 - `npm run verify -- -t lint,typecheck -p @ptah-extension/command-center`: 2/2 tasks succeeded,
   fresh run (0/2 cache hit), same state. No `.html` file changed this round, so
   `typecheck-templates` was not re-run.
+- Round 7's redesign: the focused suite across the three touched spec files
+  (`command-voice-loop.spec.ts`, `tts-playback-queue.spec.ts`,
+  `command-center-page.controller.spec.ts`) stood at 230/230, including the four new tests above.
+  All four were independently confirmed to fail without their own fix (hand-reverted and rerun),
+  then confirmed green again with the fix restored.
+- `npm run verify -- --related -p @ptah-extension/command-center`: 1/1 task succeeded, fresh run,
+  after the round-7 redesign and its tests.
+- `npm run verify -- -t lint,typecheck -p @ptah-extension/command-center`: 2/2 tasks succeeded,
+  fresh run, same state.
+- `ptah_get_diagnostics` on all five touched files: 0 new errors; the pre-existing unrelated
+  errors in sibling files (`command-voice-loop.spec.ts`'s own `never[]` inference at line 856,
+  `command-scene-pulses.spec.ts`, `transcript-noise.ts`, and three BigInt/regex-flag target
+  errors elsewhere in the workspace) are all unchanged from before this round.
 
 ## Verdict
 
-READY for the mandatory Electron visual check (Stop and Retry visible, both themes) and the
-per-commit privacy scan, both still to run before the push — held at the peer coordinator's
-explicit request until the peer's release check on the shared machine finishes. The PR stays in
-draft until CI is green after that push. Round 6's five open findings (above) are a separate,
-longer-running design question, not a blocker for this push: they describe further edge cases in
-the same Retry/`pendingReplyText` mechanism, not a regression in gaps (b) or (c), which stay
-fixed and tested.
+Round 7's redesign is implemented, green, and independently confirmed to fail without each of
+its four new fixes. One more independent review of the complete state machine — covering the new
+`ReplyRecord` implementation itself, not only the round-6 findings it replaces — is still
+outstanding before this round closes, per the peer coordinator's own condition for approving the
+redesign. Until that review lands, and until the peer coordinator's "release check complete"
+message: NO build (including the mandatory Electron visual check), and NO push. The PR stays in
+draft.
