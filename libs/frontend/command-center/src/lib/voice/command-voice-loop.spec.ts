@@ -1197,9 +1197,11 @@ describe('CommandVoiceLoop', () => {
       await h.transcribe('a', null);
       expect(h.store.draft().failedClip).toBe(true);
 
-      // Plays and ends well after the clip above was recorded, so only a
-      // stale, never-cleared `over` entry for that clip (read again on
-      // retry) could ever treat it as this reply's own echo.
+      // Starts well after the clip above finished recording: outside its
+      // closed capture window on both ends, so only a stale, never-cleared
+      // `over` entry for that clip (read again on retry) could ever treat
+      // it as this reply's own echo.
+      h.advance(5000);
       await speakBackendReply(h, 'Second try please.');
       await flush();
 
@@ -1212,6 +1214,41 @@ describe('CommandVoiceLoop', () => {
       await retried;
 
       expect(h.store.draft().text).toBe('Second try please');
+    });
+
+    it('a clip recorded while a reply was playing still filters its own echo after a failed transcription and Retry (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1 follow-up #3)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      await speakReply(h, 'The build finished and all tests passed.');
+      await flush();
+      // Recorded while that reply is still playing: its own onset context
+      // must survive the failure below for the retry to still filter it.
+      speakOver(h, 'a');
+      await h.transcribe('a', null);
+      expect(h.store.draft().failedClip).toBe(true);
+
+      const slot = h.store
+        .draft()
+        .segments.find((segment) => segment.kind === 'clip');
+      if (slot?.kind !== 'clip') throw new Error('missing clip slot');
+      const retried = h.loop.retryClip(slot.id);
+      await h.transcribe('a', 'build finished and all tests');
+      await retried;
+
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      expect(h.store.draft().text).toBe('');
+    });
+
+    it("removes a clip's onset-context entry once its own transcription succeeds, so the map does not keep growing (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1 follow-up #2)", async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const theClip = clip('a');
+      h.frame('start');
+      endUtteranceClip = theClip;
+      h.frame('end');
+      expect(h.loop['clipOverGroup'].has(theClip)).toBe(true);
+      await h.transcribe('a', 'Hello there');
+      expect(h.loop['clipOverGroup'].has(theClip)).toBe(false);
     });
   });
 

@@ -242,6 +242,14 @@ export class CommandVoiceLoop {
    * #1961 finding 1 follow-up).
    */
   private utteranceClipStart = 0;
+  /**
+   * When the utterance now captured actually ended, closing its own echo
+   * window at the other end: a reply that only starts well after this is
+   * not a candidate for this clip's echo filter, however long the clip
+   * itself later takes to transcribe or retry (TASK_2026_2553_03d0
+   * CodeRabbit #1961 finding 1 follow-up #2).
+   */
+  private utteranceClipEnd = 0;
   /** When the send began to wait for an unconfirmed onset; null when it does not wait. */
   private onsetDeferredSince: number | null = null;
   /** The speech the utterance now captured began over; `undefined` when the agent was silent. */
@@ -250,7 +258,12 @@ export class CommandVoiceLoop {
   private lastSpokenGroup: SpeechGroup | null = null;
   private readonly clipOverGroup = new WeakMap<
     PcmClip,
-    { group: SpeechGroup | null; spokenFrom: number; clipStart: number }
+    {
+      group: SpeechGroup | null;
+      spokenFrom: number;
+      clipStart: number;
+      clipEnd: number;
+    }
   >();
   /** The latest clip ended in an open clause, read from the transcript before noise cleanup. */
   private lastClipOpenClause = false;
@@ -1170,6 +1183,7 @@ export class CommandVoiceLoop {
       if (!this.utteranceOpen) return;
       this.utteranceOpen = false;
       this.captureEndedAt = this.now();
+      this.utteranceClipEnd = this.captureEndedAt;
       this.clipPending = true;
       capture.endUtterance();
       if (tap) this.store.setMicState('narration-paused');
@@ -1196,6 +1210,7 @@ export class CommandVoiceLoop {
         group: this.utteranceOverGroup ?? null,
         spokenFrom: this.utteranceSpokenFrom,
         clipStart: this.utteranceClipStart,
+        clipEnd: this.utteranceClipEnd,
       });
       this.utteranceOverGroup = undefined;
       void this.onClip(clip);
@@ -1325,13 +1340,6 @@ export class CommandVoiceLoop {
   }
 
   private async transcribe(slot: ClipSlotId, clip: PcmClip): Promise<void> {
-    // Read and cleared up front, once per clip, regardless of outcome: a
-    // failed transcription leaves the clip retained for `retryClip()`,
-    // which re-submits this exact same clip object, and its own onset
-    // context must not still apply to that later, unrelated attempt
-    // (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1 follow-up #2).
-    const over = this.clipOverGroup.get(clip);
-    this.clipOverGroup.delete(clip);
     let transcript: string | null = null;
     try {
       const result = await this.rpc.call('voice:transcribe', clip, {
@@ -1359,6 +1367,13 @@ export class CommandVoiceLoop {
     let text = filterTranscriptNoise(transcript.trim());
     // The cleanup removes a trailing comma or joiner dash, so read the tail before it.
     const openClause = text !== '' && endsInOpenClause(transcript);
+    // Read, but only cleared below once the clip's own transcription succeeds:
+    // a failed clip stays retained for `retryClip()`, which resubmits this
+    // exact same clip object, and that retry must still use this same onset
+    // context for its own echo filter (TASK_2026_2553_03d0 CodeRabbit #1961
+    // finding 1 follow-up #2).
+    const over = this.clipOverGroup.get(clip);
+    this.clipOverGroup.delete(clip);
     const overGroup = over?.group;
     if (text && over !== undefined && overGroup !== undefined) {
       // The user spoke over the agent. The agent's own voice heard again is dropped;
@@ -1367,14 +1382,20 @@ export class CommandVoiceLoop {
       // Echo may come from that group, from any sentence played since the
       // utterance began, or from a sentence still within the clip's own
       // capture window even if it is of neither (TASK_2026_2553_03d0
-      // CodeRabbit #1961 finding 1 follow-up).
+      // CodeRabbit #1961 finding 1 follow-up). The window is closed at both
+      // ends: a candidate must also have started no later than this clip's
+      // own capture end, or a reply spoken only well after this clip was
+      // fully recorded — read again on a later retry of the same clip object
+      // — could otherwise still match it (CodeRabbit #1961 finding 1
+      // follow-up #2).
       const spokenOver = this.recentSpoken
         .filter(
           (entry) =>
-            entry.seq >= over.spokenFrom ||
-            (overGroup !== null && sameGroup(entry.group, overGroup)) ||
-            entry.endedAt === undefined ||
-            entry.endedAt >= over.clipStart - ECHO_TAIL_TOLERANCE_MS,
+            entry.startedAt <= over.clipEnd + ECHO_TAIL_TOLERANCE_MS &&
+            (entry.seq >= over.spokenFrom ||
+              (overGroup !== null && sameGroup(entry.group, overGroup)) ||
+              entry.endedAt === undefined ||
+              entry.endedAt >= over.clipStart - ECHO_TAIL_TOLERANCE_MS),
         )
         .map((entry) => entry.text);
       if (isEchoOfSpeech(text, spokenOver)) text = '';
@@ -1426,7 +1447,10 @@ export class CommandVoiceLoop {
     const ending = this.utteranceOpen;
     if (!capture || (!ending && !this.clipPending)) return;
     this.utteranceOpen = false;
-    if (ending) this.captureEndedAt = this.now();
+    if (ending) {
+      this.captureEndedAt = this.now();
+      this.utteranceClipEnd = this.captureEndedAt;
+    }
     let timer: ReturnType<typeof setTimeout> | null = null;
     const arrived = new Promise<void>((resolve) => {
       this.finalClipWaiter = resolve;
