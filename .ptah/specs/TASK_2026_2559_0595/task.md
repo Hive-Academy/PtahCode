@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2559_0595
-status: backlog
+status: in_review
 type: FEATURE
 title: "Record real lane-run results for the decision model (PR A: candidates, CI, review, rework)"
 depends_on: []
