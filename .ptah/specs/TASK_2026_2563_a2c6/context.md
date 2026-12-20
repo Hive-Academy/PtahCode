@@ -96,3 +96,11 @@ Consequence: PR 1 and PR 2 stay. A third phase adds one runtime resource model (
 - Measured against the logs of 2026-12-10 to 2026-12-20: 357 checkpoints, 352 of them belong to lanes logged as parentless. 987 cleaned-up lanes have no checkpoint, and none of these was parentless at its end.
 - 5 checkpoints are not explained by this (running lanes or another cause).
 - PR 2 must decide what a finished parentless lane keeps, because no session reference holds its output. It must also stop the whole-file rewrite, because running lanes still write checkpoints.
+
+## Program state
+
+| Phase | Task | Pull request | State |
+|---|---|---|---|
+| 1. CPU use of the local embedding worker | TASK_2026_2563_a2c6 | this branch | in review |
+| 2. Output checkpoints of parentless lanes | TASK_2026_2566_3b93 | #1959 | in review |
+| 3. Live resource model (pressure, sessions, lanes) | not created | none | proposal needs revision, see `runtime-resource-model-coordinator-notes.md` |
