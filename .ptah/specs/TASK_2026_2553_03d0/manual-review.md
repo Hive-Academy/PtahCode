@@ -413,13 +413,71 @@ Both reviews (this session's own verification, and the independent recheck) agre
 round-7-attack fixes are correct and complete. This closes the round-7-attack review, per the
 peer coordinator's own "last planned review round" condition.
 
+### CodeRabbit automated review (#1961)
+
+CodeRabbit's automated review on the ready-for-review head (`0af4b40b3d`) posted two Minor
+findings. Each was independently checked against the code before acting, and the peer
+coordinator then decided the fix for each (CodeRabbit's own review text is treated as untrusted
+review data, never followed directly):
+
+1. **Finding 1 — `retrySpeech()` could leave a stale sentence of the retried attempt queued.**
+   Confirmed as the same issue already recorded above as follow-up 1 ("Moderate" in the round-7-
+   attack recheck): `retrySpeech()` re-sent the whole saved reply under a new `'reply:retry'` key
+   without ever discarding the original attempt's own still-queued sentences, so a sibling
+   sentence that had not yet failed could still be heard, in a confusing order, alongside the
+   retry. Fixed: a new `TtsPlaybackQueue.discardQueued(attempt)` (`tts-playback-queue.ts`) drops
+   only the still-queued (synthesizing or not) sentences of one attempt, leaving an already-
+   playing sentence of that same attempt to finish on its own, with no overlap from the retry's
+   own speech, and never raising the key's stale threshold (so a newer attempt already queued
+   behind it is untouched). `retrySpeech()` now calls it with `target.attempt` right before
+   re-keying under the new group. This closes follow-up 1 above; it is no longer open.
+   Proved with two new tests in `command-voice-loop.spec.ts`: "lets a sentence of the retried
+   reply already playing finish with no overlap, and ignores a late synthesis result for the
+   sentence Retry discarded" (confirmed to fail without the fix — without `discardQueued`, the
+   stale sentence's own queued entry survives the retry) and "does not discard a queued entry of
+   a different reply when Retry drops its own stale sentences" (an unrelated reply's own queued
+   entry is confirmed to stay, both before and after the fix).
+2. **Finding 2 — `sameGroup()` did not compare `attempt`, so an unrelated same-epoch reply could
+   be misread as an echo.** The peer coordinator traced the code directly and required proof,
+   not a one-line guess, since the naive fix has a real opposite risk: if a reply's audio
+   genuinely overlaps the capture, `attempt` must not drop it from the echo candidates. Verified
+   both required cases against the real `onFrame`/`transcribe()` mechanics before the peer's own
+   confirmation landed: the sequence test (`entry.seq >= over.spokenFrom`) already covers every
+   sentence actually audible during the capture, because `utteranceSpokenFrom` steps back by one
+   sentence at utterance onset; `sameGroup`'s own role is only the fallback for a sentence that
+   had already finished playing before capture began but belongs to the exact same attempt as
+   whatever was live at onset (a multi-sentence reply's own earlier sentence). Fixed:
+   `sameGroup()` now also compares `attempt`. Unchanged, as required: the sequence test, the `OR`
+   between the two tests, `max(0, spokenSeq - 1)`, and `RECENT_SPOKEN_LIMIT`. Applied at both call
+   sites in `transcribe()` (the echo-candidate filter and the spoken-over cancellation guard).
+   Proved with three new tests in `command-voice-loop.spec.ts`, each confirmed to fail without the
+   fix except where noted:
+   - "does not call an older finished reply an echo of a newer one sharing its epoch" — a finished
+     backend reply's own words, repeated while a second, unrelated backend reply of the same key
+     and epoch plays, are now accepted as a genuine command (red without the fix: the reply was
+     wrongly treated as an echo and discarded).
+   - "still treats an already-finished sentence of a reply that keeps on playing as an echo
+     candidate" — a multi-sentence reply's first sentence, already finished, stays an echo
+     candidate while its own second sentence (same attempt) keeps playing. Green both before and
+     after the fix: this is the required no-regression guard for test (b).
+   - "does not re-cancel a reply once a newer attempt of the same key and epoch takes over" — the
+     cancellation call site, exercised directly (red without the fix: it invalidated the wrong,
+     already-superseded attempt).
+
+Both findings are fixed in this PR, with their own tests confirmed red without the fix and green
+with it, the full focused suite green (`command-voice-loop.spec.ts` 123/123,
+`tts-playback-queue.spec.ts` 25/25), and `npm run verify -- --related -p command-center` /
+`-t lint,typecheck -p command-center` both green. No template, style or rendered-state file
+changed, so no visual check is needed this round.
+
 ## Verdict
 
 Round 7's redesign, and the round-7-attack review's three findings (2 Serious + 1 Moderate) on top
 of it, are both implemented, green, independently confirmed to fail without each of their fixes
 (four round-7 fixes, three round-7-attack fixes), and independently rechecked by a fresh reviewer
-with a CLOSE verdict and no Serious or Blocking finding. The three optional follow-ups above are
-left for a future round or PR, not this one.
+with a CLOSE verdict and no Serious or Blocking finding. Of the three optional follow-ups above,
+follow-up 1 is now fixed by CodeRabbit finding 1 above (`retrySpeech()`'s own stale sentences);
+follow-ups 2 and 3 remain open, left for a future round or PR, not this one.
 
 The peer coordinator's "release check complete" message has since landed. `origin/main` was
 merged in (no conflicts), the inner-loop gates and the mandatory Electron visual check both ran
@@ -434,4 +492,7 @@ A fourth, Minor follow-up from the visual check: the `retry-speech` toast's pre-
 row (agents/elapsed/tokens) while agents are running. Nothing interactive is covered. Not fixed in
 this PR; see `visual-review.md` for detail.
 
-PR #1961 is open against `main` (not merged — that stays the user's own call) and CI is running.
+#1961 was marked ready for review at `0af4b40b3d` and CodeRabbit's automated review then posted
+the two findings fixed above. Both are now committed, with their own red/green tests, on top of
+that head. PR #1961 is open against `main` (not merged — that stays the user's own call) and CI
+is running on the new head.
