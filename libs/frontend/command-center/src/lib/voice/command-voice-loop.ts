@@ -258,14 +258,16 @@ export class CommandVoiceLoop {
     // by the shared 'reply' epoch several backend replies can share, so a
     // later, unrelated reply's own boundary cannot clobber what Retry acts on
     // (TASK_2026_2553_03d0 round 5 #2).
+    // Left in `pendingReplyText` rather than deleted here: a multi-sentence
+    // reply shares one attempt across several sentences, and a later
+    // sentence of this same attempt can still fail after this one does, so
+    // it must still find this text too (TASK_2026_2553_03d0 round 5c).
+    // `onPlaybackState`'s terminal branch deletes it once nothing of this
+    // attempt is left anywhere in the queue.
     const { key, attempt } = sentence.group;
     if (key === 'reply' || key === 'reply:retry') {
       const saved = this.pendingReplyText.get(attempt);
-      if (saved) {
-        this.failedReply = saved;
-        // Its text now lives in `failedReply`; the map entry is done.
-        this.pendingReplyText.delete(attempt);
-      }
+      if (saved) this.failedReply = saved;
     }
     if (!this.active || this.outputMuted) return;
     this.reportSpeechFailure(synthesis ? 'tts' : 'playback');
@@ -322,12 +324,17 @@ export class CommandVoiceLoop {
   }
 
   /**
-   * Keeps a reply's text reachable by its attempt id until a failure needs it
-   * (then `onSpeechFailure` deletes it) or the queue settles it without one
-   * (then `onPlaybackState` deletes it once nothing of that attempt is left).
-   * Unlike `recentSpoken`, this is not size-capped: a fixed-size cap could
-   * evict an entry whose synthesis is still in flight (TASK_2026_2553_03d0
-   * round 5b #1), so only an actual lifecycle event may remove one.
+   * Keeps a reply's text reachable by its attempt id for as long as any
+   * sentence of that attempt remains in the queue, whether it eventually
+   * fails or not. `onPlaybackState`'s terminal branch is the sole place
+   * that deletes an entry, once `TtsPlaybackQueue.hasAttempt` reports
+   * nothing of that attempt is left anywhere — `onSpeechFailure` reads an
+   * entry but leaves it in place, since a multi-sentence reply shares one
+   * attempt across several sentences and a later one can still fail after
+   * an earlier one already did (TASK_2026_2553_03d0 round 5c #1). Unlike
+   * `recentSpoken`, this is not size-capped: a fixed-size cap could evict an
+   * entry whose synthesis is still in flight (TASK_2026_2553_03d0 round 5b
+   * #1), so only an actual lifecycle event may remove one.
    */
   private rememberReplyText(
     attempt: number,
@@ -715,8 +722,13 @@ export class CommandVoiceLoop {
           this.lastReply || 'The turn finished without a spoken reply.';
         // Keyed by this reply's own attempt id too, so a later, unrelated
         // reply's boundary can never make a pinned Retry act on the wrong
-        // text (TASK_2026_2553_03d0 round 5 #2).
-        this.rememberReplyText(group.attempt, spokenOrFallback, group.epoch);
+        // text (TASK_2026_2553_03d0 round 5 #2). Only when this will
+        // actually be enqueued below (mirrors `enqueueSpoken`'s own guard):
+        // a muted or inactive turn enqueues nothing and so never reaches the
+        // terminal event that would otherwise clean this entry up, leaking
+        // it until `exit()` (TASK_2026_2553_03d0 round 5c).
+        if (this.active && !this.outputMuted)
+          this.rememberReplyText(group.attempt, spokenOrFallback, group.epoch);
         this.enqueueSpoken(
           spokenOrFallback,
           group,
@@ -745,8 +757,11 @@ export class CommandVoiceLoop {
         if (spoken) {
           // Remembered too, so a failure of this status sentence's own
           // synthesis pins Retry to it instead of leaving a stale, unrelated
-          // earlier pin in place (TASK_2026_2553_03d0 round 5b #3).
-          this.rememberReplyText(group.attempt, spoken, group.epoch);
+          // earlier pin in place (TASK_2026_2553_03d0 round 5b #3). Only
+          // when this will actually be enqueued (TASK_2026_2553_03d0 round
+          // 5c), same reasoning as `onTurnBoundary`.
+          if (this.active && !this.outputMuted)
+            this.rememberReplyText(group.attempt, spoken, group.epoch);
           this.enqueueSpoken(spoken, group);
         }
       }

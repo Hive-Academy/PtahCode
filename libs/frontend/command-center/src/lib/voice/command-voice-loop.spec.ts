@@ -1570,6 +1570,141 @@ describe('CommandVoiceLoop', () => {
       expect(h.loop['pendingReplyText'].size).toBe(0);
     });
 
+    it('a second, later sentence of the same reply can still re-pin Retry after an unrelated reply failed in between (TASK_2026_2553_03d0 round 5c #1)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+
+      const synthA1 = deferred<{
+        success: true;
+        data: { ok: true; audioBase64: string; mimeType: string };
+      }>();
+      const synthA2 = deferred<{
+        success: true;
+        data: { ok: true; audioBase64: string; mimeType: string };
+      }>();
+      const synthB = deferred<{
+        success: true;
+        data: { ok: true; audioBase64: string; mimeType: string };
+      }>();
+      h.rpc.call.mockImplementationOnce((method: string) =>
+        method === 'voice:synthesize'
+          ? synthA1.promise
+          : Promise.resolve({ success: false }),
+      );
+      h.rpc.call.mockImplementationOnce((method: string) =>
+        method === 'voice:synthesize'
+          ? synthA2.promise
+          : Promise.resolve({ success: false }),
+      );
+      // A's two sentences both start synthesizing at once (MAX_IN_FLIGHT is
+      // 2), so neither resolves yet; B has to wait for a slot.
+      h.loop.armTypedTurn(undefined, { origin: 'backend' });
+      const tokenA = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.onTurnBoundary('Reply A first. Reply A second.', tokenA);
+      await flush();
+      expect(h.audio.play).not.toHaveBeenCalled();
+
+      h.rpc.call.mockImplementationOnce((method: string) =>
+        method === 'voice:synthesize'
+          ? synthB.promise
+          : Promise.resolve({ success: false }),
+      );
+      h.loop.armTypedTurn(undefined, { origin: 'backend' });
+      const tokenB = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.onTurnBoundary('Reply B.', tokenB);
+      await flush();
+
+      // A's first sentence fails: the pin now points at A's full text.
+      synthA1.resolve({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await flush();
+      await flush();
+      expect(h.loop['failedReply']).toEqual({
+        text: 'Reply A first. Reply A second.',
+        epoch: 0,
+      });
+
+      // A1's failure freed a slot, so B's synthesis has now started. B fails
+      // too: the pin correctly moves to B (the most recent failure owns
+      // Retry) — this part is expected, not the regression under test.
+      synthB.resolve({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await flush();
+      await flush();
+      expect(h.loop['failedReply']).toEqual({ text: 'Reply B.', epoch: 0 });
+
+      // A's second sentence fails last. This is the regression: the old
+      // code deleted A's pendingReplyText entry the moment A1 failed, so
+      // A2's own later failure could no longer find it, leaving the pin on
+      // B's unrelated text. The fix leaves A's entry in the map until
+      // nothing of A's attempt is left in the queue, so A2's failure can
+      // still find and re-pin it.
+      synthA2.resolve({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await flush();
+      await flush();
+      expect(h.loop['failedReply']).toEqual({
+        text: 'Reply A first. Reply A second.',
+        epoch: 0,
+      });
+
+      const synthesizeCallsBefore = h.rpc.call.mock.calls.filter(
+        ([method]) => method === 'voice:synthesize',
+      ).length;
+      h.loop.retrySpeech();
+      await flush();
+      await flush();
+      const synthesizeCalls = h.rpc.call.mock.calls.filter(
+        ([method]) => method === 'voice:synthesize',
+      );
+      // The retry re-chunks A's full saved text into its two sentences
+      // again (synthesize receives per-sentence text, not the whole reply).
+      expect(synthesizeCalls.length).toBe(synthesizeCallsBefore + 2);
+      expect(synthesizeCalls.slice(-2).map(([, params]) => params)).toEqual([
+        { text: 'Reply A first.' },
+        { text: 'Reply A second.' },
+      ]);
+    });
+
+    it('a muted or inactive turn never leaks a pendingReplyText entry (TASK_2026_2553_03d0 round 5c #2)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+
+      h.loop.toggleOutputMute();
+      await speakBackendReply(h, 'Reply A.');
+      await speakBackendReply(h, 'Reply B.');
+      h.loop.armTypedTurn(undefined, { origin: 'backend' });
+      const tokenC = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.abandonTurn(tokenC, 'failed');
+      await flush();
+      await flush();
+
+      // Muted: enqueueSpoken enqueues nothing for any of these, so none of
+      // them should ever have created a pendingReplyText entry. Without the
+      // fix, onTurnBoundary/abandonTurn saved the text unconditionally,
+      // leaking an entry nothing would ever clean up (the queue never
+      // reaches the terminal event that would otherwise settle it, because
+      // it was never enqueued in the first place).
+      expect(h.loop['pendingReplyText'].size).toBe(0);
+
+      h.loop.toggleOutputMute();
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await speakBackendReply(h, 'Reply D.');
+      // Unmuted: this one really is enqueued and fails, so it is correctly
+      // expected to have pinned Retry to it.
+      expect(h.store.voiceError()?.kind).toBe('tts');
+      expect(h.loop['failedReply']).toEqual({ text: 'Reply D.', epoch: 0 });
+    });
+
     it('reports empty synthesis and advances to the next sentence', async () => {
       const h = createHarness('hands-free');
       await h.loop.start();
