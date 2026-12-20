@@ -1,5 +1,8 @@
 import {
   LANE_FAILURE_CLASSES,
+  OUTCOME_FIRST_CI_RESULTS,
+  OUTCOME_ORIGINS,
+  OUTCOME_SKILL_DELIVERIES,
   OUTCOME_EFFORT_SOURCES,
   OUTCOME_MODEL_SOURCES,
   STORED_LANE_FAILURE_CLASSES,
@@ -13,6 +16,12 @@ describe('lane outcome failure classes', () => {
 });
 
 describe('lane outcome source values', () => {
+  it('defines run origins, delivery modes and CI outcomes', () => {
+    expect(OUTCOME_ORIGINS).toEqual(['host', 'agent']);
+    expect(OUTCOME_SKILL_DELIVERIES).toEqual(['inline']);
+    expect(OUTCOME_FIRST_CI_RESULTS).toEqual(['pass', 'fail', 'cancelled', 'unknown']);
+  });
+
   it('appends route without shifting existing model and effort indices', () => {
     expect(OUTCOME_MODEL_SOURCES).toEqual(['request', 'setting', 'ptah-default', 'cli-default', 'route']);
     expect(OUTCOME_EFFORT_SOURCES).toEqual(['request', 'setting', 'chat', 'role-default', 'chat-fallback', 'none', 'route']);

@@ -9,12 +9,14 @@ import type { IncrementalScope } from '../context/incremental-scope.service';
 import { assertPublicationCurrent, PublicationOutboxRepository } from './publication-outbox.repository';
 import { PublicationOutboxService, type PublicationRequest } from './publication-outbox.service';
 import { safeText } from './publication-text';
-import { escapeText, renderInline, renderSummary, type ReviewRunRow } from './review-markdown.renderer';
+import { escapeText, renderInline, renderSummary, type ReviewRunRow, type UnverifiedFinding } from './review-markdown.renderer';
 import { diffStats } from './walkthrough/diff-stats';
 import type { TriageContent } from './walkthrough/triage-output.schema';
 import { renderWalkthrough } from './walkthrough/walkthrough.renderer';
 
 const severityRank = { Critical: 4, Major: 3, Minor: 2, Nitpick: 1 } as const;
+/** The lane admission refusal when the PR's `laneCapPerPr` launches are used up. */
+const LANE_BUDGET_EXHAUSTED = 'budget';
 /** Parses RIGHT-side added lines from a unified diff. */
 export function rightAnchors(diff: string): ReadonlySet<string> {
   const anchors = new Set<string>();
@@ -85,6 +87,8 @@ export class ReviewPublicationService {
     /** Findings of an earlier run that this run confirmed again. They are not dismissed. */
     let carriedOver = 0;
     const followUps: { findingId: string; body: string }[] = [];
+    /** Lens findings that no verifier checked because the lane budget ran out; published as unconfirmed. */
+    const unverified: UnverifiedFinding[] = [];
     const selected: { findingId: string; candidateId: string; path: string; line: number; body: string; rank: number;
       finding: ReturnType<typeof ReviewFindingSchema.parse>; verifierFamily: string }[] = [];
     const anchorLines = rightLines(diff);
@@ -105,6 +109,13 @@ export class ReviewPublicationService {
               + `\n<!-- ptah-review:addressed:${verdict.priorFindingId} -->` });
           continue;
         }
+      }
+      // A finding the verifier never saw is not a rejected one: publish it, labelled, instead of dropping it.
+      if (!output && item.result.status === 'partial' && item.result.reason === LANE_BUDGET_EXHAUSTED &&
+        item.finding.confidence >= settings.confidenceFloor &&
+        severityRank[item.finding.severity] >= severityRank[settings.minimumSeverity]) {
+        unverified.push(item.finding);
+        continue;
       }
       const reason = !output || output.verdict !== 'accepted' ? 'verifier-not-accepted'
         : output.headSha !== claim.headSha ? 'stale-verifier-head'
@@ -157,8 +168,11 @@ export class ReviewPublicationService {
       repository.suppress(claim.attemptId, item.candidateId, item.finding, 'rank-cap-or-outside-diff', item.verifierFamily);
     }
     const overflow = selected.filter(item => !inline.includes(item));
+    unverified.sort((a, b) => severityRank[b.severity] - severityRank[a.severity]);
+    const listedUnverified = unverified.slice(0, Math.min(settings.maxNewInline, 10));
+    for (const item of unverified.slice(listedUnverified.length)) suppressed.push(`${safeText(item.title, secrets)}: rank-cap-unverified`);
     const overview = renderSummary(claim.headSha, runRows, inline, suppressed.length,
-      followUps.map(item => item.body), value => safeText(value, secrets), options.usage ?? null)
+      followUps.map(item => item.body), value => safeText(value, secrets), options.usage ?? null, listedUnverified)
       + (overflow.length ? `\n\n${overflow.length} additional findings held locally.` : '');
     const unavailable = suppressed.filter((entry) => entry.endsWith(': verifier-unavailable')).length;
     const counts = { Critical: 0, Major: 0, Minor: 0, Nitpick: 0 };

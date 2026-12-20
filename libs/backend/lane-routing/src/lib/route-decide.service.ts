@@ -35,7 +35,6 @@ import {
   isRetiredRole,
   loggableErrorName,
   type LoggableErrorName,
-  type RouteSpawnFacts,
 } from '@ptah-extension/shared';
 import type { LaneCatalogRefresher, LaneCatalogSnapshotReader } from './catalog/lane-catalog.types';
 import type { DecisionModelConfig } from './decision-model/decision-model.config';
@@ -46,7 +45,7 @@ import type { LaneModelListing } from './lane-model-listing.port';
 import type { LaneRoutingLogger } from './lane-routing-logger';
 import type { OutcomeFigureLookup } from './matrix/outcome-figures';
 import type { RouteCandidateSource } from './route-candidate-source.port';
-import type { RankForSpawnInput, RankForSpawnResult, RankedReminderRoster, RankReminderInput } from './route-spawn.types';
+import type { RouteSpawnFacts, RankForSpawnInput, RankForSpawnResult, RankedReminderRoster, RankReminderInput } from './route-spawn.types';
 import type { PhaseDefinitionReader } from './phase-definition-reader.port';
 import type { RotationPick } from './ranking/rotation.store';
 import { assembleGateResult } from './pipeline/assemble-gate';
@@ -97,7 +96,7 @@ import {
   withinBudget,
   type RouteDeadline,
 } from './pipeline/route-deadline';
-import type { RoutingCandidate } from './ranking/candidate.types';
+import { laneCandidateId, type RoutingCandidate } from './ranking/candidate.types';
 import { advanceClock } from './ranking/challenger';
 import {
   emptyRotationState,
@@ -428,7 +427,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
           phaseId, executor: pin.laneId, ...(pin.model === undefined ? {} : { model: pin.model }),
         })),
       };
-      const { result, plans, routeId, routedEfforts, phaseContexts } = await this.runGate(
+      const { result, plans, gathered, routeId, routedEfforts, phaseContexts } = await this.runGate(
         args, source, started, createRouteDeadline(ioEnd, now), Promise.resolve({ kind: 'unset' }), true,
       );
       if (now() >= ioEnd || !Array.from(plans.values()).some((plan) => plan.inventory?.length)) return null;
@@ -453,6 +452,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       return {
         routeId, phases, lanes: [...lanes],
         publish: () => this.routeRecords.store(routeId, result.roster, null, {
+          plans, gathered,
           sessionId: input.sessionId,
           calibration: input.calibration,
           routedEfforts,
@@ -607,6 +607,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     const executor = lane.ptahCliId === undefined ? { cli: lane.cli } : { ptahCliId: lane.ptahCliId };
     const sourceOfPick = input.sourceOverride ?? (input.pin === undefined ? 'ranking' : 'pin');
     const record = useChosenRecord ? { ...chosen, source: sourceOfPick } : {
+      decisionSnapshot: null,
       phaseId, status: 'chosen' as const, source: sourceOfPick, modelProposal: null,
       executor: { ...executor, id: lane.id, kind: lane.kind, family: lane.family },
       model: pinnedModel ?? scored?.model ?? gathered.models.get(lane.id)?.configuredModel?.id ?? LANE_DEFAULT_MODEL,
@@ -620,6 +621,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     } : input.calibration;
     const heldEffort = scored?.routedEffort;
     this.routeRecords.store(routeId, [record], null, {
+      plans, gathered,
       sessionId: input.callerSessionId,
       calibration,
       phaseContexts,
@@ -847,6 +849,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
         return attested.size > 0 ? attested : undefined;
       })();
       this.routeRecords.store(routeId, result.roster, decisionModelIdOf(caller), {
+        plans, gathered,
         sessionId,
         laneFallbacks,
         routedEfforts,
@@ -921,7 +924,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     routeId: string;
     caller: OpenedCaller;
     plans: ReadonlyMap<string, PhasePlan>;
-    gathered: GatheredCall;
+    gathered: GatheredCall & { readonly providersByLane: ReadonlyMap<string, string> };
     optionPicks: RotationState;
     routedEfforts: ReadonlyMap<string, string>;
     phaseContexts: ReadonlyMap<string, GatePhaseContext>;
@@ -936,10 +939,29 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     const routingRules = await this.deps.routingRulesSetting?.read();
     const guidance = (await this.deps.routingGuidanceSetting?.read()) ?? '';
     const burnRatePenalty = (await this.deps.burnRatePenaltySetting?.isEnabled()) ?? true;
+    // Capture provider identity from the same inventory read as ranking. A lane
+    // id or family alone cannot identify the provider's model catalog.
+    const providersByLane = new Map<string, string>();
     const [caller, gathered] = await Promise.all([
       opened,
       gatherRouteCall({
-        source,
+        source: {
+          async rows() {
+            const rows = await source.rows();
+            for (const row of rows) {
+              const provider = row.nativeConnectionId ?? row.providerId;
+              if (provider) providersByLane.set(laneCandidateId(row), provider);
+            }
+            return rows;
+          },
+          roles: source.roles.bind(source),
+          limits: source.limits.bind(source),
+          tools: source.tools?.bind(source),
+          limitEvidence: source.limitEvidence?.bind(source),
+          recentLimitInputs: source.recentLimitInputs?.bind(source),
+          childSessionEligible: source.childSessionEligible?.bind(source),
+          namedAccountParent: source.namedAccountParent?.bind(source),
+        },
         listing: this.deps.listing,
         choice,
         burnRatePenalty,
@@ -1188,7 +1210,8 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       };
     };
     return {
-      result, prepareClock, routeId, caller, batchedPreflight, plans, gathered, optionPicks, routedEfforts,
+      result, prepareClock, routeId, caller, batchedPreflight, plans,
+      gathered: { ...gathered, providersByLane }, optionPicks, routedEfforts,
       phaseContexts,
       resolutions, coverage, passes, usageUnreported: tally.requests > 0 && tally.unreported === true,
     };
@@ -1317,6 +1340,8 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     const cap = isSystemOne ? DECISION_QUESTIONS_PER_CALL : QUESTIONS_PER_REQUEST;
     const send = sendable.slice(0, cap);
     const capped = new Set(sendable.slice(cap).map((plan) => plan.phaseId));
+    // A spent request budget is a limit. It does not mean that no model is in use.
+    const unfunded = mode === 'ranking' && callerMode === 'model';
     let outcome: ModelRequestOutcome | null = null;
     if (
       mode === 'model' &&
@@ -1345,7 +1370,11 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       context: {
         mode,
         blockedCause: caller.kind === 'blocked' ? caller.cause : null,
-        limited: isSystemOne ? new Set() : capped,
+        limited: unfunded
+          ? new Set(plans.filter(isSendable).map((plan) => plan.phaseId))
+          : isSystemOne ? new Set() : capped,
+        budgetSpent: unfunded,
+        requested: new Set(send.map((plan) => plan.phaseId)),
         outcome,
       },
     };

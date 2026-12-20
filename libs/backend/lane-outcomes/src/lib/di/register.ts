@@ -21,6 +21,7 @@ import { KeyValueLaneOutcomeStore } from '../store/key-value-lane-outcome.store'
 import type { LaneOutcomeStore } from '../store/lane-outcome.store';
 import { SqliteLaneOutcomeStore } from '../store/sqlite-lane-outcome.store';
 import { OutcomeWritePipeline } from '../write/outcome-write-pipeline';
+import { backfillPrFacts } from '../first-ci-result.collector';
 import { LANE_OUTCOME_TOKENS } from './tokens';
 
 /** Pipeline token provided by this library's registration. */
@@ -32,6 +33,8 @@ export function registerLaneOutcomeServices(
   logger: LaneOutcomeLogger,
 ): void {
   container.registerInstance(LANE_OUTCOME_TOKENS.LOGGER, logger);
+  // TaskCloseOutService resolves this optional port only on lane-enabled hosts.
+  container.registerInstance(Symbol.for('PtahLanePrBackfill'), backfillPrFacts);
   container.register<LaneOutcomeStore>(LANE_OUTCOME_TOKENS.STORE, {
     useFactory: instanceCachingFactory((c) =>
       c.isRegistered(PERSISTENCE_TOKENS.SQLITE_CONNECTION)

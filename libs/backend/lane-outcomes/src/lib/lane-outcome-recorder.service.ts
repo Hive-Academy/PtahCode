@@ -1,4 +1,10 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { AgentProcessInfo } from '@ptah-extension/shared';
+import type { IPlatformInfo } from '@ptah-extension/platform-core';
+import { ActiveWorktreeRegistry } from './active-worktree-registry';
+import { WorktreeChangeTracker, type WorktreeChanges } from './worktree-change-tracker';
 import {
   LANE_DEFAULT_MODEL,
   SUBAGENT_FAMILY,
@@ -22,7 +28,7 @@ import {
   containedDeliverablePath,
   type DeliverableCheck,
 } from './deliverable-check';
-import { LaneOutcomeRowSchema } from './lane-outcome.schema';
+import { LaneOutcomeRecordSchema } from './lane-outcome.schema';
 import type { LaneOutcomeLogger } from './lane-outcome-logger';
 import {
   parseReviewDeliverable,
@@ -30,7 +36,7 @@ import {
 } from './review-verdict.parser';
 import type { LaneOutcomeRouteIdentity, LaneOutcomeStore } from './store/lane-outcome.store';
 import { subagentRunId } from './subagent-join';
-import { resolveTaskKind } from './task-kind-mapping';
+import { phaseKindForTaskKind, resolveTaskKind } from './task-kind-mapping';
 import {
   DeliverablesPayloadSchema,
   ReviewPayloadSchema,
@@ -69,6 +75,7 @@ export type LaneCompletionOutcomeInput = Omit<
  */
 export interface LaneCompletionTransient {
   readonly brief?: string;
+  readonly turnSeq?: number;
 }
 
 /** Most pending classification briefs and remembered subagent runs. */
@@ -150,7 +157,124 @@ interface SubagentStopFacts {
   readonly timestamp: number;
 }
 
+async function hostVersion(appPath: string): Promise<string | null> {
+  try {
+    const manifest: unknown = JSON.parse(await readFile(join(appPath, 'package.json'), 'utf8'));
+    return manifest && typeof manifest === 'object' && 'version' in manifest &&
+      typeof manifest.version === 'string' && /^\d+\.\d+\.\d+$/.test(manifest.version)
+      ? manifest.version : null;
+  } catch {
+    // degradation-audit: optional-capability — host_version is best-effort telemetry; an unreadable manifest is unknown, never guessed.
+    return null;
+  }
+}
+
+// Private close-out evidence, never part of the outcome journal or a routing summary.
+async function saveChanges(storage: string, runId: string, changes: WorktreeChanges): Promise<void> {
+  const directory = join(storage, 'lane-run-changes');
+  const key = createHash('sha256').update(runId).digest('hex');
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const temporary = join(directory, randomUUID() + '.tmp');
+  try {
+    await writeFile(temporary, JSON.stringify({ runId, ...changes }), { flag: 'wx', mode: 0o600 });
+    await rename(temporary, join(directory, key + '.json'));
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+
+type LaneStart = Pick<AgentProcessInfo, 'agentId' | 'turnSeq' | 'workingDirectory' | 'phaseKind' | 'taskKind'>;
+
 export class LaneOutcomeRecorder {
+  private readonly tracker = new WorktreeChangeTracker();
+  private readonly active = new ActiveWorktreeRegistry();
+  private readonly starts = new Map<string, ReturnType<LaneOutcomeRecorder['beginRun']>>();
+  private readonly pending = new Map<Promise<void>, () => void>();
+
+  recordLaneStart(
+    info: LaneStart,
+    platform: Pick<IPlatformInfo, 'extensionPath' | 'globalStoragePath'>,
+    admissionStatus?: () => AgentProcessInfo['status'] | undefined,
+  ): void {
+    if (!info.workingDirectory) return;
+    const key = JSON.stringify([info.agentId, info.turnSeq ?? 1]);
+    if (this.starts.has(key)) return;
+    const run = this.beginRun(info, platform, key);
+    this.starts.set(key, run);
+    // Unacknowledged admissions can disappear without a completion notification.
+    if (admissionStatus) {
+      const check = () => {
+        if (this.starts.get(key) !== run) return;
+        const status = admissionStatus();
+        if (status === 'starting') setTimeout(check, 1000).unref();
+        else if (status === undefined) {
+          this.starts.delete(key);
+          void run.settle();
+        }
+      };
+      setTimeout(check, 1000).unref();
+    }
+  }
+
+  private beginRun(info: LaneStart, platform: Pick<IPlatformInfo, 'extensionPath' | 'globalStoragePath'>, key: string) {
+    const cwd = info.workingDirectory;
+    // The earliest this turn could write: captured before any async capture
+    // work starts, so a write landing before the baseline snapshot finishes
+    // reading the worktree is never mistaken for pre-existing, untouched state.
+    const startedAtMs = Date.now();
+    const registration = this.active.register(cwd, key, info.phaseKind ?? phaseKindForTaskKind(info.taskKind ?? null));
+    const version = hostVersion(platform.extensionPath);
+    // Per-turn diffs use the starting HEAD, independent of the task's branch point.
+    const head = this.tracker.head(cwd);
+    const base = head.then(headSha => this.tracker.baseCommit(cwd, headSha));
+    const start = head.then(headSha => this.tracker.snapshot(cwd, headSha));
+    const capture = async () => {
+      const headSha = await head;
+      const snapshot = await start;
+      const end = await this.tracker.snapshot(cwd, headSha).finally(registration.unregister);
+      return { headSha, changes: this.tracker.diff(snapshot, end, { startedAtMs }) };
+    };
+    let captured: ReturnType<typeof capture> | undefined;
+    const settle = () => captured ??= capture();
+    const finish = async (runId: string) => {
+      const { headSha, changes } = await settle();
+      try {
+        await saveChanges(platform.globalStoragePath, runId, changes);
+      } catch {
+        this.logger.warn('Lane change capture unavailable', { runId });
+      }
+      return { hostVersion: await version, headSha, baseCommit: await base, overlapped: registration.overlapped };
+    };
+    return { settle, finish };
+  }
+
+  /** The terminal event precedes asynchronous parent resolution in the notifier. */
+  settleLaneTurn(info: AgentProcessInfo): void {
+    const key = JSON.stringify([info.agentId, info.turnSeq ?? 1]);
+    const run = this.starts.get(key);
+    if (!run) return;
+    void run.settle();
+    // A suppressed completion must not retain its snapshot indefinitely.
+    setTimeout(() => {
+      if (this.starts.get(key) === run) this.starts.delete(key);
+    }, 60_000).unref();
+  }
+
+  async drainLaneCaptures(): Promise<void> {
+    if (!this.pending.size) return;
+    // Preserve the completion even if Git is still blocked during host shutdown.
+    let timeout: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        Promise.allSettled(this.pending.keys()),
+        new Promise<void>(resolve => { timeout = setTimeout(resolve, 1000); }),
+      ]);
+      for (const fallback of this.pending.values()) fallback();
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
   private static readonly codexUsageReasons = new Map<UsageMissingReason, number>();
   private static readonly countedCodexUsageEvents = new Set<string>();
 
@@ -222,6 +346,21 @@ export class LaneOutcomeRecorder {
     input: LaneCompletionOutcomeInput,
     transient: LaneCompletionTransient = {},
   ): void {
+    const key = JSON.stringify([input.agentId, transient.turnSeq ?? 1]);
+    const run = this.starts.get(key);
+    if (!run) return this.enqueueCompletion(input, transient);
+    this.starts.delete(key);
+    const enqueue = (facts: Partial<LaneCompletionOutcomeInput> = {}) => {
+      if (!this.pending.delete(pending)) return;
+      this.enqueueCompletion({ ...input, ...facts }, transient);
+    };
+    const pending: Promise<void> = run.finish(input.runId)
+      .then(enqueue, () => enqueue())
+      .catch(() => this.logger.warn('Lane completion capture failed', { runId: input.runId }));
+    this.pending.set(pending, () => enqueue());
+  }
+
+  private enqueueCompletion(input: LaneCompletionOutcomeInput, transient: LaneCompletionTransient): void {
     const { status, failureKind, exitCode, phaseKind, ...facts } = input;
     const row: LaneOutcomeRecord & LaneOutcomeRouteIdentity = {
       ...facts,
@@ -234,7 +373,7 @@ export class LaneOutcomeRecorder {
       skillsLoaded: null,
       sessionEvidenceClass: null,
     };
-    const checked = LaneOutcomeRowSchema.safeParse(row);
+    const checked = LaneOutcomeRecordSchema.safeParse(row);
     if (!checked.success) {
       this.logger.warn('Invalid lane outcome', { runId: input.runId });
       return;
@@ -260,7 +399,7 @@ export class LaneOutcomeRecorder {
     }
     if (row.taskKindSource === 'unclassified')
       this.stashBrief(row.runId, input.executorKind, row.role, transient.brief);
-    this.pipeline.enqueue({ kind: 'lane-completion', row });
+    this.pipeline.enqueue({ kind: 'lane-completion', row: { ...row, decisionSnapshot: checked.data.decisionSnapshot } });
   }
 
   /**
@@ -563,7 +702,7 @@ export class LaneOutcomeRecorder {
       // run is graded as a phase. A user-written agent name keeps a null phase.
       phaseKind: role ? phaseKindForRole(role) : null,
     };
-    if (!LaneOutcomeRowSchema.safeParse(row).success) {
+    if (!LaneOutcomeRecordSchema.safeParse(row).success) {
       this.logger.warn('Invalid subagent outcome', { agentId: facts.agentId });
       return null;
     }
