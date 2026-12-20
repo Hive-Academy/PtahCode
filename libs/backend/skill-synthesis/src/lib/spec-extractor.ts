@@ -629,10 +629,11 @@ export async function extractSpec(
   const safeRead = async (file: string): Promise<ArtifactRead> => {
     const path = join(dir, file);
     // degradation-audit: reported - an absent artifact is normal; any other
-    // failure is carried to the caller as `unreadable`.
-    const target = await realpath(path).then(
-      (value) => value,
-      (error: unknown) => readFailure(error),
+    // failure is carried to the caller, as `unreadable-permanent` or as
+    // `unreadable`. The `.catch` form keeps this marker attached to a site the
+    // ratchet recognizes; a `.then(ok, err)` pair orphans it.
+    const target = await realpath(path).catch((error: unknown) =>
+      readFailure(error),
     );
     if (typeof target !== 'string') {
       if (target.kind === 'unreadable') diagnostics.push(`${file}: unreadable`);
