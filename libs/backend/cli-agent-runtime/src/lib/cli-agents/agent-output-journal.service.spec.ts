@@ -270,4 +270,20 @@ describe('AgentOutputJournal', () => {
       h.journal.dispose();
     },
   );
+
+  it.each([1, 2])(
+    'retries a live turn although an older turn is removed behind it (%i failures)',
+    async (failures) => {
+      const h = setup({ stdout: 'turn A', segments: [] });
+      await h.journal.checkpointNow('a1');
+      h.output.stdout = 'turn B';
+      h.storage.failNext = failures;
+      h.journal.markDirty('a1');
+      await Promise.all([h.journal.tick(), h.journal.remove('a1', 1)]);
+      // The lane stays quiet: only the retry can save turn B.
+      await h.journal.tick();
+      expect(h.journal.read('a1')?.stdoutTail).toBe('turn B');
+      h.journal.dispose();
+    },
+  );
 });

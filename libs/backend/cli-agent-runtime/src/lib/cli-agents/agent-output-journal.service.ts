@@ -132,6 +132,11 @@ export class AgentOutputJournal {
   private readonly seqs = new Map<string, number>();
   /** Per-lane write chain: a delete never overtakes the write before it. */
   private readonly chains = new Map<string, Promise<unknown>>();
+  /**
+   * The newest write or discard of each lane, until it settles. `remove` is
+   * not one: it only acknowledges an older turn.
+   */
+  private readonly latest = new Map<string, Promise<unknown>>();
   private timer: ReturnType<typeof setInterval> | undefined;
   private readonly intervalMs: number;
   private readonly now: () => number;
@@ -211,7 +216,7 @@ export class AgentOutputJournal {
   discard(agentId: string): Promise<void> {
     this.dirty.delete(agentId);
     if (this.dirty.size === 0 && !this.source().hasRunningLanes()) this.stop();
-    return this.enqueue(agentId, async () => {
+    const own = this.enqueue(agentId, async () => {
       const key = checkpointKey(agentId);
       try {
         if (this.storage.get<unknown>(key) === undefined) return;
@@ -223,6 +228,8 @@ export class AgentOutputJournal {
         );
       }
     });
+    this.supersede(agentId, own);
+    return own;
   }
 
   /** The latest complete checkpoint; a malformed or unreadable one is ignored. */
@@ -312,13 +319,22 @@ export class AgentOutputJournal {
           '[AgentOutputJournal] Checkpoint write failed; retrying next tick',
           error instanceof Error ? error : new Error(String(error)),
         );
-        // An operation queued behind this one supersedes it: the exit write
-        // carries newer output, and a retry after a discard would undo it.
-        if (retryOnFailure && this.chains.get(agentId) === own) this.markDirty(agentId);
+        // A later write carries newer output, and a retry after a discard
+        // would undo it. A queued `remove` does not cancel the retry.
+        if (retryOnFailure && this.latest.get(agentId) === own) this.markDirty(agentId);
         return undefined;
       }
     });
+    this.supersede(agentId, own);
     return own;
+  }
+
+  private supersede(agentId: string, own: Promise<unknown>): void {
+    this.latest.set(agentId, own);
+    const release = (): void => {
+      if (this.latest.get(agentId) === own) this.latest.delete(agentId);
+    };
+    void own.then(release, release);
   }
 
   private enqueue<T>(agentId: string, operation: () => Promise<T>): Promise<T> {

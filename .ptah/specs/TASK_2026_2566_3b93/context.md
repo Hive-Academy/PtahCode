@@ -18,5 +18,5 @@ Electron's `global-state.json` reached about 56 MB. 357 output checkpoints held 
 2. Discard a leftover on exit. A lane that gets a parent while it runs is marked for a checkpoint.
 3. Startup removes only expired and malformed checkpoints, with all deletes started together (sequential deletes cause one full rewrite each). A count limit of 64 was written first and then removed: the review showed that it can delete the only output of an interrupted lane. Old leftovers therefore expire within 7 days.
 4. Not in this change: a separate file per checkpoint, and the main-thread parse and validate step. Measure again after this fix first.
-5. A failed tick write is retried only when no later operation for the same lane is queued (review finding 4).
+5. A failed tick write is retried only when no later write or discard of the same lane is queued (review finding 4). A queued `remove` does not cancel the retry, because it only acknowledges an older turn (second review, finding 1).
 6. Later work (review findings 2 and 3, both older than this change): a running lane whose tab id resolves while it is quiet has no reference under the new parent; a late exit persist after the parent resolves does not remove the checkpoint.
