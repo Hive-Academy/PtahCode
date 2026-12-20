@@ -272,12 +272,17 @@ it('falls back cleanly when reviewer-family rules remove all offered options', (
 });
 
 it('rejects empty offers, clamps below chance and gates three and four choices', () => {
-  const validate = (count: number, confidence: number) => validateChoiceAnswer({
-    offered: new Set(['a', 'b', 'c', 'd'].slice(0, count)), choice: 'a', confidence,
-  });
+  const validate = (count: number, probability: number) => {
+    const labels = ['a', 'b', 'c', 'd'].slice(0, count);
+    return validateChoiceAnswer({
+      offered: new Set(labels), choice: 'a', confidence: null,
+      probabilities: Object.fromEntries(labels.map((label) =>
+        [label, label === 'a' ? probability : (1 - probability) / (count - 1)])),
+    });
+  };
   expect(validate(0, 1).cause).toBe('bad-output');
   for (const [count, cutoff] of [[3, 2 / 3], [4, 0.625]]) {
-    expect(validate(count, 0.1).proposal?.confidence).toBe(0);
+    expect(validate(count, 1 / count + 1e-6).proposal?.confidence).toBeCloseTo(0);
     expect(validate(count, cutoff - 0.001).cause).toBe('low-confidence');
     expect(validate(count, cutoff).cause).toBeNull();
   }
@@ -1673,13 +1678,17 @@ describe('B07 additive totals, routing rules, AM3 override, and AM4 model refine
     });
 
     it('gates two options above chance and ignores singleton confidence', () => {
-      const validate = (confidence: number, labels = ['o1', 'o2']) =>
-        validateChoiceAnswer({ offered: new Set(labels), choice: 'o1', confidence });
+      const validate = (o1: number) => validateChoiceAnswer({
+        offered: new Set(['o1', 'o2']), choice: 'o1', confidence: null,
+        probabilities: { o1, o2: 1 - o1 },
+      });
       expect(validate(0.6)).toMatchObject({
         cause: 'low-confidence', proposal: { confidence: expect.closeTo(0.2) },
       });
       expect(validate(0.75)).toMatchObject({ cause: null, confidence: 0.75 });
-      expect(validate(1, ['o1']).confidence).toBeNull();
+      expect(validateChoiceAnswer({
+        offered: new Set(['o1']), choice: 'o1', confidence: 1,
+      })).toMatchObject({ cause: null, confidence: null });
     });
 
     it('shifts only currently in-band offers, keeping caps and the choice-only fallback', () => {

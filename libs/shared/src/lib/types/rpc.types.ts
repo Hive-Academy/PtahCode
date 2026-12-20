@@ -179,6 +179,7 @@ export * from './rpc/rpc-surface.types';
 
 export * from './rpc/rpc-display-window.types';
 export * from './rpc/rpc-git-window.types';
+export * from './rpc/rpc-browser-profile.types';
 
 export * from './rpc/rpc-capability.types';
 
@@ -1037,6 +1038,11 @@ import type {
   GitWindowStatusParams,
   GitWindowStatusResult,
 } from './rpc/rpc-git-window.types';
+import type {
+  BrowserProfileSaveParams,
+  BrowserProfileSaveResult,
+  BrowserProfileStateResult,
+} from './rpc/rpc-browser-profile.types';
 
 // ---------------------------------------------------------------------------
 // Install scope (TASK_2026_853 Phase D)
@@ -1423,7 +1429,8 @@ export interface RpcMethodRegistry
         | 'closeCompleted'
         | 'unavailable';
       successorSessionId: string | null;
-      retirementDeferred?: 'live-work' | 'work-state-unknown' | 'turn-in-flight';
+      retirementDeferred?:
+        'live-work' | 'work-state-unknown' | 'turn-in-flight';
       retirementWorkCount?: number;
     };
   };
@@ -1432,7 +1439,14 @@ export interface RpcMethodRegistry
     result: {
       state: 'quiet' | 'busy' | 'unknown';
       work?: ReadonlyArray<{
-        kind: 'turn' | 'subagent' | 'background-task' | 'wakeup' | 'lane' | 'child' | 'sdk-work';
+        kind:
+          | 'turn'
+          | 'subagent'
+          | 'background-task'
+          | 'wakeup'
+          | 'lane'
+          | 'child'
+          | 'sdk-work';
         ids: readonly string[];
         items?: ReadonlyArray<{ id: string; label: string }>;
       }>;
@@ -2407,6 +2421,40 @@ export interface RpcMethodRegistry
       preference?: 'always' | 'system' | 'reduce';
       error?: string;
     };
+  };
+  'browserProfile:getState': {
+    params: Record<string, never>;
+    result: BrowserProfileStateResult;
+  };
+  /** Saves the whole policy. A change that gives more rights needs a confirmation. */
+  'browserProfile:save': {
+    params: BrowserProfileSaveParams;
+    result: BrowserProfileSaveResult;
+  };
+  /** Accepts the rights that a change to the settings file added. */
+  'browserProfile:confirmPending': {
+    params: { seenFingerprint: string };
+    result: BrowserProfileStateResult;
+  };
+  /** Sets the settings file back to the rights that are in force. */
+  'browserProfile:discardPending': {
+    params: { seenFingerprint: string };
+    result: BrowserProfileStateResult;
+  };
+  /** Turns real profiles off and closes each Chrome that uses one. */
+  'browserProfile:revoke': {
+    params: Record<string, never>;
+    result: BrowserProfileStateResult;
+  };
+  /** Opens the profile in a plain Chrome window that agents cannot control. */
+  'browserProfile:signIn': {
+    params: { profileId: string };
+    result: BrowserProfileStateResult;
+  };
+  /** Deletes the profile directory: cookies, sign-ins and extensions. */
+  'browserProfile:erase': {
+    params: { profileId: string };
+    result: BrowserProfileStateResult;
   };
   'settings:setMotion': {
     params: { preference: 'always' | 'system' | 'reduce' };
@@ -3652,8 +3700,7 @@ export type VoiceTestConnectionResult =
 
 /** A verdict marker must equal a whole trimmed line of the terminal result. */
 export type RequiredOutput =
-  | { kind: 'file'; path: string }
-  | { kind: 'verdict'; marker: string };
+  { kind: 'file'; path: string } | { kind: 'verdict'; marker: string };
 
 export interface ScheduledJobDto {
   requiredOutputs?: RequiredOutput[] | null;
@@ -4182,6 +4229,13 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'auth:getStatus': true,
   'auth:getApiKeyStatus': true,
   'settings:get': true,
+  'browserProfile:getState': true,
+  'browserProfile:save': true,
+  'browserProfile:confirmPending': true,
+  'browserProfile:discardPending': true,
+  'browserProfile:revoke': true,
+  'browserProfile:signIn': true,
+  'browserProfile:erase': true,
   'settings:getMotion': true,
   'settings:setMotion': true,
   'settings:set': true,

@@ -14,7 +14,13 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
-import { ArtifactStore, DisplayDockState, DisplayWindowSync, PanelResizeService, ResizeHandleComponent } from '@ptah-extension/chat';
+import {
+  ArtifactStore,
+  DisplayDockState,
+  DisplayWindowSync,
+  PanelResizeService,
+  ResizeHandleComponent,
+} from '@ptah-extension/chat';
 import { AppStateManager, VSCodeService } from '@ptah-extension/core';
 import {
   sessionContextCue,
@@ -121,10 +127,7 @@ import {
     PtahSectionHeaderComponent,
     PtahStatePanelComponent,
   ],
-  providers: [
-    CommandCenterPageController,
-    PanelResizeService,
-  ],
+  providers: [CommandCenterPageController, PanelResizeService],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './command-center-page.component.html',
   styleUrl: './command-center-page.component.css',
@@ -134,22 +137,28 @@ export class CommandCenterPageComponent {
   private readonly displayFocusVersion = signal(0);
 
   public activateDisplaySource(): void {
-    this.displayFocusVersion.update(value => value + 1);
+    this.displayFocusVersion.update((value) => value + 1);
   }
   public readonly page = inject(CommandCenterPageController);
   private tabById(id: string | null) {
     this.page.tabs.backgroundTabsRevision();
-    return id ? this.page.tabs.findTabByIdAcrossWorkspaces(id)?.tab ?? null : null;
+    return id
+      ? (this.page.tabs.findTabByIdAcrossWorkspaces(id)?.tab ?? null)
+      : null;
   }
   protected readonly commandTab = computed(() =>
     this.tabById(this.page.store.markedTabId()),
   );
   protected readonly handsOnDisabled = computed(() => {
     const tab = this.commandTab();
-    return !tab || this.page.shownSessionStatus() === 'starting' ||
+    return (
+      !tab ||
+      this.page.shownSessionStatus() === 'starting' ||
       this.page.shownSessionStatus() === 'running' ||
-      tab.status === 'resuming' || tab.status === 'switching' ||
-      this.page.tabs.isTabStreaming(tab.id);
+      tab.status === 'resuming' ||
+      tab.status === 'switching' ||
+      this.page.tabs.isTabStreaming(tab.id)
+    );
   });
 
   protected setHandsOn(enabled: boolean): void {
@@ -160,7 +169,8 @@ export class CommandCenterPageComponent {
   }
 
   public readonly currentStats = computed(
-    () => this.tabById(this.page.coordinator.currentTabId())?.sessionStats ?? null,
+    () =>
+      this.tabById(this.page.coordinator.currentTabId())?.sessionStats ?? null,
   );
   public readonly rootStats = computed(
     () => this.commandTab()?.sessionStats ?? null,
@@ -333,7 +343,7 @@ export class CommandCenterPageComponent {
     return binding.kind !== 'tab' || this.selectedNode()?.kind === 'child';
   });
 
-    /**
+  /**
    * The Live embed stays content-visible under the Display tab: its
    * transcript is what feeds the dock that tab shows. The panel itself is
    * still hidden there.
@@ -463,14 +473,18 @@ export class CommandCenterPageComponent {
   );
   /** A supported ordinary question is pending: the draft answers it instead of sending. */
   public readonly answersQuestion = computed(
-    () => this.page.shownInput()?.kind === 'question' && !!this.page.ordinaryQuestion(),
+    () =>
+      this.page.shownInput()?.kind === 'question' &&
+      !!this.page.ordinaryQuestion(),
   );
   public readonly plateHoverId = signal<string | null>(null);
   public readonly plateFocusId = signal<string | null>(null);
   public readonly compactLabelIds = computed(
-    () => this.scene()?.layout().nodes
-      .filter((node) => node.compact && node.labelRect !== null)
-      .map((node) => node.node.id) ?? [],
+    () =>
+      this.scene()
+        ?.layout()
+        .nodes.filter((node) => node.compact && node.labelRect !== null)
+        .map((node) => node.node.id) ?? [],
   );
   public readonly visibleLabelIds = computed(
     () =>
@@ -481,7 +495,8 @@ export class CommandCenterPageComponent {
   );
   private readonly overlay = viewChild(CommandOverlayComponent);
   private readonly workList = viewChild(CommandWorkListComponent);
-  private readonly railScroll = viewChild<ElementRef<HTMLElement>>('railScroll');
+  private readonly railScroll =
+    viewChild<ElementRef<HTMLElement>>('railScroll');
   private readonly pendingCard = viewChild<string, ElementRef<HTMLElement>>(
     'pendingCard',
     { read: ElementRef },
@@ -612,16 +627,26 @@ export class CommandCenterPageComponent {
   private runKeyAction(action: DockKeyAction): void {
     const voice = this.page.voice;
     switch (action) {
-      case 'cancelDraft': return this.cancelDraft();
-      case 'pttStart': return this.startTalk();
-      case 'pttEnd': return this.releaseTalk();
-      case 'togglePause': return voice.toggleOutputPause();
-      case 'skip': return voice.interruptSpeech();
-      case 'toggleMute': return voice.toggleOutputMute();
-      case 'openTyping': return this.dock()?.openTyping();
-      case 'requestStatus': void this.requestStatus(); return;
+      case 'cancelDraft':
+        return this.cancelDraft();
+      case 'pttStart':
+        return this.startTalk();
+      case 'pttEnd':
+        return this.releaseTalk();
+      case 'togglePause':
+        return voice.toggleOutputPause();
+      case 'skip':
+        return voice.interruptSpeech();
+      case 'toggleMute':
+        return voice.toggleOutputMute();
+      case 'openTyping':
+        return this.dock()?.openTyping();
+      case 'requestStatus':
+        void this.requestStatus();
+        return;
       // Orb tap actions: the dock emits them exactly as a tap would.
-      default: return this.dock()?.runOrbAction(action);
+      default:
+        return this.dock()?.runOrbAction(action);
     }
   }
 
@@ -650,13 +675,20 @@ export class CommandCenterPageComponent {
   }
 
   public constructor() {
-    const releaseAttachmentsProvider = this.page.coordinator.setAttachmentsProvider(
-      () =>
-        this.dock()?.attachmentsSnapshot() ?? {
-          options: {},
-          removeSent: () => undefined,
-        },
-    );
+    const releaseAttachmentsProvider =
+      this.page.coordinator.setAttachmentsProvider(
+        () =>
+          this.dock()?.attachmentsSnapshot() ?? {
+            options: {},
+            removeSent: () => undefined,
+          },
+      );
+    // Follows the saved endpoint, so a change applies without re-opening the page.
+    effect(() => {
+      const endpointMs = this.appState?.commandCenterEndpointMs();
+      if (endpointMs !== undefined)
+        untracked(() => this.page.voice.setEndpointMs(endpointMs));
+    });
     const savedMode = this.appState?.commandCenterMicMode();
     if (
       !inject(CommandCenterVoiceService).active() &&
@@ -684,7 +716,8 @@ export class CommandCenterPageComponent {
       this.bandObserver?.disconnect();
       this.overlay()?.closeCard();
       this.abandonKeyHold();
-      if (this.page.store.micState() === 'ptt-held') this.page.voice.cancelDraft();
+      if (this.page.store.micState() === 'ptt-held')
+        this.page.voice.cancelDraft();
       else void this.page.voice.releasePtt();
     });
     afterEveryRender(() => {
@@ -739,9 +772,7 @@ export class CommandCenterPageComponent {
       untracked(() => this.seenDisplays.sync(tabId, keys, viewing));
     });
     effect(() => {
-      const ids = new Set<string>(
-        this.page.tabs.tabs().map((tab) => tab.id),
-      );
+      const ids = new Set<string>(this.page.tabs.tabs().map((tab) => tab.id));
       const closed = [...this.knownTabIds].filter((id) => !ids.has(id));
       this.knownTabIds = ids;
       // tabs() lists only the active workspace; a tab open elsewhere keeps its state.
@@ -757,14 +788,21 @@ export class CommandCenterPageComponent {
 
   private observeStatsBand(): void {
     const band = this.statsBand()?.nativeElement ?? null;
-    if (band === this.observedBand || typeof ResizeObserver === 'undefined') return;
+    if (band === this.observedBand || typeof ResizeObserver === 'undefined')
+      return;
     if (!this.bandObserver) {
       this.bandObserver = new ResizeObserver((entries) => {
-        const entry = entries.find((candidate) => candidate.target === this.observedBand);
+        const entry = entries.find(
+          (candidate) => candidate.target === this.observedBand,
+        );
         if (!entry) return;
-        const height = entry.borderBoxSize?.[0]?.blockSize ??
-          (entry.target instanceof HTMLElement ? entry.target.getBoundingClientRect().height : 0);
-        if (height > 0 && Number.isFinite(height)) this.statsBandHeight.set(height);
+        const height =
+          entry.borderBoxSize?.[0]?.blockSize ??
+          (entry.target instanceof HTMLElement
+            ? entry.target.getBoundingClientRect().height
+            : 0);
+        if (height > 0 && Number.isFinite(height))
+          this.statsBandHeight.set(height);
       });
     }
     if (this.observedBand) this.bandObserver.unobserve(this.observedBand);

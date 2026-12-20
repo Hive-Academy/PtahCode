@@ -16,6 +16,10 @@ import {
   DEFAULT_CODEX_SANDBOX_MODE,
   SESSION_BUDGET_SETTINGS,
 } from '@ptah-extension/shared';
+import {
+  BROWSER_GLOBAL_AND_KIND_SETTING_DEFAULTS,
+  BROWSER_PROFILE_SETTING_KEY_PATTERN,
+} from './browser-policy-settings-keys';
 
 /** Only values actually present in settings.json are eligible for migration. */
 export const SKILL_SETTINGS_MIGRATIONS = [
@@ -209,6 +213,9 @@ export const FILE_BASED_SETTINGS_KEYS = new Set<string>([
   'ptahCliAgents',
   'browser.allowLocalhost',
   'browser.recordingDir',
+  // Real-profile browser policy (TASK_2026_2543). Per-profile keys are matched
+  // by BROWSER_PROFILE_SETTING_KEY_PATTERN below.
+  ...Object.keys(BROWSER_GLOBAL_AND_KIND_SETTING_DEFAULTS),
   'workflows.disabled',
   'diff.renderSideBySide',
   'display.autoOpenArtifacts',
@@ -447,6 +454,7 @@ export const FILE_BASED_SETTINGS_DEFAULTS: Record<string, unknown> = {
   ptahCliAgents: [],
   'browser.allowLocalhost': false,
   'browser.recordingDir': '',
+  ...BROWSER_GLOBAL_AND_KIND_SETTING_DEFAULTS,
   'workflows.disabled': false,
   'diff.renderSideBySide': true,
   'memory.embeddingModel': 'Alibaba-NLP/gte-modernbert-base',
@@ -592,6 +600,7 @@ export function isFileBasedSettingKey(key: string): boolean {
   if (PROVIDER_BASE_URL_PATTERN.test(key)) return true;
   if (PROVIDER_SCOPED_TIER_PATTERN.test(key)) return true;
   if (PROVIDER_AUTH_MODEL_PATTERN.test(key)) return true;
+  if (BROWSER_PROFILE_SETTING_KEY_PATTERN.test(key)) return true;
   if (SCOPED_SETTING_PREFIX_PATTERN.test(key)) return true;
   return false;
 }

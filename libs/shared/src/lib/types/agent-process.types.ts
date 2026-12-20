@@ -15,6 +15,7 @@ import type {
   ProviderAccountSelection,
 } from './provider-account.types';
 import type {
+  OutcomeDecisionSnapshot,
   OutcomeEffortSource,
   OutcomeModelSource,
   OutcomeRoutingSource,
@@ -538,6 +539,7 @@ export interface RouteCalibration {
 }
 
 export interface RouteSpawnFacts {
+  readonly decisionSnapshot?: OutcomeDecisionSnapshot | null;
   readonly routeId: string;
   readonly phaseId: string;
   readonly laneId: string;
@@ -550,6 +552,8 @@ export interface RouteSpawnFacts {
   readonly decisionModel: string | null;
   readonly proposalConfidence: number | null;
   readonly calibration?: RouteCalibration | null;
+  /** Set only for `source === 'pin'`. `null` when the policy never checked. */
+  readonly userVerifiedPin?: boolean | null;
 }
 
 export type SpawnRoutingPolicy = 'off' | 'advise' | 'enforce';
@@ -589,6 +593,11 @@ export interface RouteFallbackWarning {
  *   the caller's live phase context.
  */
 export type SpawnRoutingWarning =
+  | {
+      readonly code: 'pin-not-user-named';
+      readonly ignoredLane: string;
+      readonly startedLane: string;
+    }
   | {
       readonly code: 'pinned-at-limit';
       readonly lane: string;

@@ -8,6 +8,7 @@
  */
 
 import { injectable, inject } from 'tsyringe';
+import { UserLaneSubmissionRecorder } from '../chat/session/user-lane-submission-recorder';
 import { ChildTabCloseCoordinator, MAX_CHILD_TAB_RESULTS } from './child-tab-close-coordinator';
 import { SessionHandoffCloser } from './session-handoff-closer';
 import { claudeProjectDir, CHILD_TAB_CLOSE_SKIP_REASONS, HANDOFF_CLOSE_BLOCKER_CODES, type HandoffCloseBlockerCode } from '@ptah-extension/shared';
@@ -397,6 +398,8 @@ export class SessionRpcHandlers {
     private readonly taskLinkResolver: TaskLinkResolver | null = null,
     @inject(ChildTabCloseCoordinator, { isOptional: true })
     private readonly childTabCloser: ChildTabCloseCoordinator | null = null,
+    @inject(UserLaneSubmissionRecorder, { isOptional: true })
+    private readonly submissions?: UserLaneSubmissionRecorder,
   ) {
     this.messageCounter = new SessionMessageCounter(jsonlReader, logger);
   }
@@ -1047,6 +1050,7 @@ export class SessionRpcHandlers {
               metadata?.workingDirectory,
             ),
         );
+        this.submissions?.clear(sessionId);
         const messagingCleanup = await this.finishMessagingPurge(sessionId);
         await this.removeTurnChangeSets(sessionId);
 

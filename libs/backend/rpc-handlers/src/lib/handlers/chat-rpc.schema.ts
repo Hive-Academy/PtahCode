@@ -42,6 +42,11 @@ const SystemPromptSchema = z
   .max(SYSTEM_PROMPT_MAX_LENGTH, 'systemPrompt exceeds maximum length')
   .optional();
 
+const promptProvenance = {
+  origin: z.literal('generated').optional(),
+  authoredText: z.string().optional(),
+};
+
 const HistoryPageSizeSchema = z
   .number()
   .int()
@@ -67,6 +72,7 @@ const uuidString = (label: string) =>
  */
 export const ChatStartParamsSchema = z
   .object({
+    ...promptProvenance,
     tabId: uuidString('tabId'),
     options: z
       .object({ systemPrompt: SystemPromptSchema })
@@ -110,6 +116,7 @@ const QueuedPayloadSchema = z.object({
 
 export const ChatContinueParamsSchema = z
   .object({
+    ...promptProvenance,
     clientMessageId: z
       .string()
       .min(1)

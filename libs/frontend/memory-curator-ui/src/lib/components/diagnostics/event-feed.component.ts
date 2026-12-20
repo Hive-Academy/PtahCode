@@ -226,6 +226,8 @@ function toneFor(ev: MemoryCuratorEventWire): FeedRow['tone'] {
       return 'info';
     case 'boot-scan':
       return bootScanNeedsAttention(ev.stats) ? 'warn' : 'info';
+    case 'backlog-recovery':
+      return ev.stats?.['budgetExhausted'] === true ? 'warn' : 'info';
     case 'curator-skipped-no-data':
     case 'embedder-download':
       return 'info';

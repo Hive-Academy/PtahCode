@@ -57,6 +57,13 @@ Reply WROTE: <absolute path> and one-line verdict.`,
 });
 ```
 
+For `review`, `document-review` and `visual-review`, add one more fact line before `Read:`:
+`Reviewed-Run: <runId>` — the kept identifier of the run under review, never the reviewer's own
+(the Ptah `ptah-run: runId=...` tag kept from the reviewed run's own Agent result, or that
+reviewed run's `agentId` with no tag kept). Never construct or guess this value, and never
+substitute the reviewer's own id; when none was kept, state that in the prompt and omit the line.
+The phase file's own Return value contract tells the reviewer to copy it back verbatim.
+
 Only the orchestrator acceptance step records states in `batches.md`; specialists do not edit `task.md` or `batches.md`. The design phase owns `<taskFolder>/prototype/`; inventory, design, cross-side review and Gate 1.7 precede the next phase when UI is added or redesigned. For final QA, run the selected `tests`, `review` and rendered-UI `visual-review` invocations in parallel where independent. Independent file-disjoint implementation batches may also run in parallel, one executor each.
 
 ### Skill routing

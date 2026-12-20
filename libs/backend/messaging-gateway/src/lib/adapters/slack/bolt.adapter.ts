@@ -28,7 +28,10 @@ import { ConversationKey } from '../../types';
 export interface SlackEvent {
   type: 'app_mention';
   text: string;
-  user: string;
+  user?: string;
+  bot_id?: string;
+  bot?: boolean;
+  subtype?: string;
   channel: string;
   ts: string;
   team?: string;
@@ -296,6 +299,12 @@ export class BoltSlackAdapter implements IMessagingAdapter {
       displayName: undefined,
       externalMsgId: args.event.ts,
       body: stripped,
+      ...(args.event.user &&
+      args.event.bot_id === undefined &&
+      args.event.bot === undefined &&
+      args.event.subtype === undefined
+        ? { userAuthoredText: stripped }
+        : {}),
       conversationKey: ConversationKey.for('slack', args.event.channel),
       allowListId: teamId,
     };

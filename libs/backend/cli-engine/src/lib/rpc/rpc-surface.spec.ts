@@ -51,6 +51,14 @@ const EXPECTED_ABSENT_METHOD_NAMES: readonly string[] = [
   'agent:getCliInstallState',
   'agent:installCli',
   'agent:openCliSignIn',
+  // Real browser profiles — `browserProfiles` capability is Electron-only.
+  'browserProfile:getState',
+  'browserProfile:save',
+  'browserProfile:confirmPending',
+  'browserProfile:discardPending',
+  'browserProfile:revoke',
+  'browserProfile:signIn',
+  'browserProfile:erase',
   // Remote browser access (TASK_2026_2458) — `remoteAccess` capability is
   // Electron-only, see expected-absent.ts.
   'remoteAccess:cancelPairingCode',

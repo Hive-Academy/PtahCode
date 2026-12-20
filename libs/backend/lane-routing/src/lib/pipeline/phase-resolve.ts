@@ -124,6 +124,7 @@ export function resolvePhase(
     cause: null,
     proposal: null,
     reported: option === selected ? validation.confidence : null,
+    reportedIsProbability: probabilities !== undefined,
     modelRefined,
   };
 }

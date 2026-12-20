@@ -11,6 +11,7 @@ import { z } from 'zod';
 import {
   GateResultSchema,
   PreflightResultSchema,
+  type ChosenEntry,
   type GateResult,
   type PreflightResult,
 } from './contracts/route-decide-result.schema';
@@ -34,7 +35,6 @@ import {
   isRetiredRole,
   loggableErrorName,
   type LoggableErrorName,
-  type RouteSpawnFacts,
 } from '@ptah-extension/shared';
 import type { LaneCatalogRefresher, LaneCatalogSnapshotReader } from './catalog/lane-catalog.types';
 import type { DecisionModelConfig } from './decision-model/decision-model.config';
@@ -45,7 +45,7 @@ import type { LaneModelListing } from './lane-model-listing.port';
 import type { LaneRoutingLogger } from './lane-routing-logger';
 import type { OutcomeFigureLookup } from './matrix/outcome-figures';
 import type { RouteCandidateSource } from './route-candidate-source.port';
-import type { RankForSpawnInput, RankForSpawnResult, RankedReminderRoster, RankReminderInput } from './route-spawn.types';
+import type { RouteSpawnFacts, RankForSpawnInput, RankForSpawnResult, RankedReminderRoster, RankReminderInput } from './route-spawn.types';
 import type { PhaseDefinitionReader } from './phase-definition-reader.port';
 import type { RotationPick } from './ranking/rotation.store';
 import { assembleGateResult } from './pipeline/assemble-gate';
@@ -96,7 +96,7 @@ import {
   withinBudget,
   type RouteDeadline,
 } from './pipeline/route-deadline';
-import type { RoutingCandidate } from './ranking/candidate.types';
+import { laneCandidateId, type RoutingCandidate } from './ranking/candidate.types';
 import { advanceClock } from './ranking/challenger';
 import {
   emptyRotationState,
@@ -114,6 +114,8 @@ import {
   RouteRecordRegistry,
   type RouteOwnershipStatus,
   type RoutePhaseContext,
+  type RouteLaneFallback,
+  type RouteLaneSelector,
   type RouteRecordReader,
   type SessionPhaseContext,
   type StoredSessionPhase,
@@ -201,7 +203,7 @@ const OptionalHostPhaseSchema = PhaseSchema.optional();
 type GatePhaseContext = Pick<RoutePhaseContext, 'phaseKind' | 'earlierAuthors'>;
 
 function storedLanePinOf(
-  row: GateResult['roster'][number] | undefined,
+  row: Pick<ChosenEntry, 'status' | 'executor' | 'source' | 'phaseId'> | { status: 'unavailable' } | undefined,
   pinModel: string | undefined,
   attestedGatePins?: ReadonlySet<string>,
 ): StoredSessionPhasePin | undefined {
@@ -267,6 +269,14 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
 
   spawnFacts(routeId: string, phaseId: string, callerSessionId?: string): RouteSpawnFacts | null {
     return this.routeRecords.spawnFacts(routeId, phaseId, callerSessionId);
+  }
+
+  markPrimaryDispatched(routeId: string, phaseId: string, callerSessionId: string, executor: RouteLaneSelector): boolean {
+    return this.routeRecords.markPrimaryDispatched(routeId, phaseId, callerSessionId, executor);
+  }
+
+  fallbackAllowed(routeId: string, phaseId: string, callerSessionId: string, candidate: RouteLaneFallback): boolean {
+    return this.routeRecords.fallbackAllowed(routeId, phaseId, callerSessionId, candidate);
   }
 
   spawnContext(routeId: string, phaseId: string, callerSessionId?: string): RoutePhaseContext | null {
@@ -417,7 +427,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
           phaseId, executor: pin.laneId, ...(pin.model === undefined ? {} : { model: pin.model }),
         })),
       };
-      const { result, plans, routeId, routedEfforts, phaseContexts } = await this.runGate(
+      const { result, plans, gathered, routeId, routedEfforts, phaseContexts } = await this.runGate(
         args, source, started, createRouteDeadline(ioEnd, now), Promise.resolve({ kind: 'unset' }), true,
       );
       if (now() >= ioEnd || !Array.from(plans.values()).some((plan) => plan.inventory?.length)) return null;
@@ -442,6 +452,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       return {
         routeId, phases, lanes: [...lanes],
         publish: () => this.routeRecords.store(routeId, result.roster, null, {
+          plans, gathered,
           sessionId: input.sessionId,
           calibration: input.calibration,
           routedEfforts,
@@ -596,6 +607,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     const executor = lane.ptahCliId === undefined ? { cli: lane.cli } : { ptahCliId: lane.ptahCliId };
     const sourceOfPick = input.sourceOverride ?? (input.pin === undefined ? 'ranking' : 'pin');
     const record = useChosenRecord ? { ...chosen, source: sourceOfPick } : {
+      decisionSnapshot: null,
       phaseId, status: 'chosen' as const, source: sourceOfPick, modelProposal: null,
       executor: { ...executor, id: lane.id, kind: lane.kind, family: lane.family },
       model: pinnedModel ?? scored?.model ?? gathered.models.get(lane.id)?.configuredModel?.id ?? LANE_DEFAULT_MODEL,
@@ -609,9 +621,26 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     } : input.calibration;
     const heldEffort = scored?.routedEffort;
     this.routeRecords.store(routeId, [record], null, {
+      plans, gathered,
       sessionId: input.callerSessionId,
       calibration,
       phaseContexts,
+      ...(sourceOfPick === 'pin' && input.callerSessionId !== undefined ? {
+        publishSessionPhaseContext: false,
+        sessionPhaseContext: {
+          revision: sessionCtx?.revision ?? 0,
+          taskType: resolvedTaskType,
+          depth: resolvedDepth,
+          calibration,
+          phases: [{
+            phase: resolvedHostPhase ?? args.phases[0],
+            earlierAuthors: resolvedEarlierAuthors,
+            executorKind: 'lane',
+            requiresAuthorContext: matchedSessionPhase?.requiresAuthorContext || !!resolvedHostPhase?.reviews?.length,
+            pin: storedLanePinOf(record, pinnedModel),
+          }],
+        },
+      } : {}),
       routedEfforts: useChosenRecord
         ? routedEfforts
         : new Map(heldEffort === undefined ? [] : [[phaseId, heldEffort]]),
@@ -769,6 +798,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     }
     // The brief and commit run synchronously together. Host previews stay provisional until publish.
     let saveClock: (() => void) | undefined;
+    const laneFallbacks = new Map<string, RouteLaneFallback[]>();
     let committed = false;
     const brief = (detail: GateFacts['detail']): DecisionBrief => {
       saveClock = prepareClock();
@@ -778,6 +808,14 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       }));
       const validated = DecisionBriefSchema.safeParse(assembled);
       if (!validated.success) throw schemaError('route decide brief failed schema', validated.error);
+      for (const card of validated.data.phases) {
+        if (card.do?.tool !== 'ptah_agent_spawn') continue;
+        laneFallbacks.set(card.phase, card.fallbacks.flatMap(({ do: spawn }) => {
+          if (spawn.tool !== 'ptah_agent_spawn') return [];
+          const { cli, ptahCliId, model, effort } = spawn.args;
+          return [{ cli, ptahCliId, model, effort }];
+        }));
+      }
       return validated.data;
     };
     const commit = (sessionKey?: string, sessionId?: string, publishRevision?: number): void => {
@@ -811,7 +849,9 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
         return attested.size > 0 ? attested : undefined;
       })();
       this.routeRecords.store(routeId, result.roster, decisionModelIdOf(caller), {
+        plans, gathered,
         sessionId,
+        laneFallbacks,
         routedEfforts,
         phaseContexts,
         calibration,
@@ -884,7 +924,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     routeId: string;
     caller: OpenedCaller;
     plans: ReadonlyMap<string, PhasePlan>;
-    gathered: GatheredCall;
+    gathered: GatheredCall & { readonly providersByLane: ReadonlyMap<string, string> };
     optionPicks: RotationState;
     routedEfforts: ReadonlyMap<string, string>;
     phaseContexts: ReadonlyMap<string, GatePhaseContext>;
@@ -899,10 +939,29 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     const routingRules = await this.deps.routingRulesSetting?.read();
     const guidance = (await this.deps.routingGuidanceSetting?.read()) ?? '';
     const burnRatePenalty = (await this.deps.burnRatePenaltySetting?.isEnabled()) ?? true;
+    // Capture provider identity from the same inventory read as ranking. A lane
+    // id or family alone cannot identify the provider's model catalog.
+    const providersByLane = new Map<string, string>();
     const [caller, gathered] = await Promise.all([
       opened,
       gatherRouteCall({
-        source,
+        source: {
+          async rows() {
+            const rows = await source.rows();
+            for (const row of rows) {
+              const provider = row.nativeConnectionId ?? row.providerId;
+              if (provider) providersByLane.set(laneCandidateId(row), provider);
+            }
+            return rows;
+          },
+          roles: source.roles.bind(source),
+          limits: source.limits.bind(source),
+          tools: source.tools?.bind(source),
+          limitEvidence: source.limitEvidence?.bind(source),
+          recentLimitInputs: source.recentLimitInputs?.bind(source),
+          childSessionEligible: source.childSessionEligible?.bind(source),
+          namedAccountParent: source.namedAccountParent?.bind(source),
+        },
         listing: this.deps.listing,
         choice,
         burnRatePenalty,
@@ -1151,7 +1210,8 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       };
     };
     return {
-      result, prepareClock, routeId, caller, batchedPreflight, plans, gathered, optionPicks, routedEfforts,
+      result, prepareClock, routeId, caller, batchedPreflight, plans,
+      gathered: { ...gathered, providersByLane }, optionPicks, routedEfforts,
       phaseContexts,
       resolutions, coverage, passes, usageUnreported: tally.requests > 0 && tally.unreported === true,
     };

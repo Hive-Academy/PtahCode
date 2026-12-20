@@ -9,13 +9,18 @@ import {
   hasElectronProviderSessionPidLedgers,
 } from '../di/provider-session-binding-registry';
 import {
+  BROWSER_PROFILE_HOST_TOKEN,
   killRunningChecks,
   runningCheckPids,
+  type BrowserProfileRuntime,
 } from '@ptah-extension/vscode-lm-tools';
 import type { BootRefs } from './boot-coordinator';
 import { disposeBootProgress } from './boot-progress-publisher';
 import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers';
-import { SDK_TOKENS, type IBackgroundNativeRunnerRegistry } from '@ptah-extension/agent-sdk';
+import {
+  SDK_TOKENS,
+  type IBackgroundNativeRunnerRegistry,
+} from '@ptah-extension/agent-sdk';
 import { ElectronDIContainer } from '../di/container';
 
 /**
@@ -91,6 +96,21 @@ export const GATEWAY_STOP_BUDGET_MS = 2000;
  * so no other disposal queues behind it.
  */
 export const MCP_GATEWAY_DISPOSE_BUDGET_MS = 3000;
+
+/**
+ * How long a quit may wait for the real-profile browsers. Chrome writes its
+ * cookies while it closes, and a forced end can lose the user's logins. The
+ * driver itself forces the end of a Chrome that hangs, inside this time.
+ */
+export const BROWSER_PROFILE_CLOSE_BUDGET_MS = 15_000;
+
+function browserProfiles(): BrowserProfileRuntime | undefined {
+  return ElectronDIContainer.isRegistered(BROWSER_PROFILE_HOST_TOKEN)
+    ? ElectronDIContainer.resolve<BrowserProfileRuntime>(
+        BROWSER_PROFILE_HOST_TOKEN,
+      )
+    : undefined;
+}
 
 /**
  * How long the disposal chain may wait for the agents to exit before it gives
@@ -342,7 +362,9 @@ function disposeBeforePersistence(deps: DisposalDeps): {
   const { refs } = deps;
 
   // Attribute every live query before teardown can interrupt or reap any of them.
-  nonFatal('SDK host shutdown attribution', () => refs.sdkAdapter?.recordHostShutdown());
+  nonFatal('SDK host shutdown attribution', () =>
+    refs.sdkAdapter?.recordHostShutdown(),
+  );
 
   nonFatal('ProviderProxyPool disposeAll', () => {
     void refs.providerProxyPool?.disposeAll();
@@ -525,12 +547,15 @@ async function disposeAfterPersistence(deps: DisposalDeps): Promise<void> {
     );
   }
 
-  const backgroundRegistryToken = SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY;
+  const backgroundRegistryToken =
+    SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY;
   if (ElectronDIContainer.isRegistered(backgroundRegistryToken)) {
     await withBudget(
       'Background model runs shutdown',
-      () => ElectronDIContainer.resolve<IBackgroundNativeRunnerRegistry>(backgroundRegistryToken)
-        .shutdownAll(BACKGROUND_RUN_DISPOSE_BUDGET_MS),
+      () =>
+        ElectronDIContainer.resolve<IBackgroundNativeRunnerRegistry>(
+          backgroundRegistryToken,
+        ).shutdownAll(BACKGROUND_RUN_DISPOSE_BUDGET_MS),
       BACKGROUND_RUN_DISPOSE_BUDGET_MS + BACKGROUND_RUN_EMERGENCY_BUDGET_MS,
       'continuing shutdown.',
     );
@@ -580,7 +605,9 @@ async function disposeAfterPersistence(deps: DisposalDeps): Promise<void> {
 
   nonFatal('SQLite close', () => refs.sqliteConnection?.close());
   nonFatal('Voice worker dispose', deps.disposeVoiceWorker);
-  nonFatal('Tree-sitter worker dispose', () => refs.treeSitterParser?.dispose());
+  nonFatal('Tree-sitter worker dispose', () =>
+    refs.treeSitterParser?.dispose(),
+  );
   const provider = refs.diagnosticsProvider;
   const compilerStopped = provider
     ? withBudget(
@@ -758,6 +785,9 @@ async function withBudget(
  * undeferred quit gives that flush no window, and Electron tears the process
  * down with the reference still staged.
  *
+ * A **real-profile browser** qualifies: Chrome writes its cookies while it
+ * closes.
+ *
  * A **running check** qualifies too, for a different reason: no write, but a
  * kill that is not done when its call returns. On win32 `taskkill` is spawned
  * only after an `await import`, and on POSIX the SIGKILL escalation is a timer;
@@ -767,8 +797,12 @@ async function withBudget(
 export function requiresDeferredDisposal(refs: BootRefs): boolean {
   return (
     refs.remoteAccess?.hasShutdownWork() === true ||
-    ElectronDIContainer.isRegistered(AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE) ||
-    ElectronDIContainer.isRegistered(SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY) ||
+    ElectronDIContainer.isRegistered(
+      AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE,
+    ) ||
+    ElectronDIContainer.isRegistered(
+      SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY,
+    ) ||
     hasElectronCodexBindings() ||
     hasElectronProviderSessionBindings() ||
     refs.laneOutcomesDisposer !== null ||
@@ -781,6 +815,7 @@ export function requiresDeferredDisposal(refs: BootRefs): boolean {
     refs.searchWorker !== null ||
     refs.usageImportWorker !== null ||
     refs.chatSessions !== null ||
+    browserProfiles()?.hasLiveBrowser() === true ||
     runningCheckPids().length > 0
   );
 }
@@ -798,6 +833,15 @@ export async function disposeBootRefs(deps: DisposalDeps): Promise<void> {
   nonFatal('Remote upload retention dispose', () =>
     deps.refs.remoteUploadRetention?.dispose(),
   );
+  const profiles = browserProfiles();
+  const profilesClosed = profiles
+    ? withBudget(
+        'Browser profile close',
+        () => profiles.dispose(),
+        BROWSER_PROFILE_CLOSE_BUDGET_MS,
+        'quitting; Chrome can lose the last changes of the profile.',
+      )
+    : null;
   const remote = deps.refs.remoteAccess;
   const remoteStopped = remote
     ? withBudget(
@@ -813,10 +857,15 @@ export async function disposeBootRefs(deps: DisposalDeps): Promise<void> {
     searchWorkerExited: exitStarted,
     usageImportWorkerExited: importExitStarted,
   } = disposeBeforePersistence(deps);
-  if (ElectronDIContainer.isRegistered(AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE)) {
+  if (
+    ElectronDIContainer.isRegistered(AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE)
+  ) {
     await withBudget(
       'Plan usage fallback dispose',
-      () => ElectronDIContainer.resolve<{ dispose(): Promise<void> }>(AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE).dispose(),
+      () =>
+        ElectronDIContainer.resolve<{ dispose(): Promise<void> }>(
+          AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE,
+        ).dispose(),
       PLAN_USAGE_DISPOSE_BUDGET_MS,
       'continuing shutdown.',
     );
@@ -855,7 +904,8 @@ export async function disposeBootRefs(deps: DisposalDeps): Promise<void> {
       : withBudget(
           'Usage import worker exit',
           () => importExitStarted,
-          deps.usageImportWorkerExitBudgetMs ?? USAGE_IMPORT_WORKER_EXIT_BUDGET_MS,
+          deps.usageImportWorkerExitBudgetMs ??
+            USAGE_IMPORT_WORKER_EXIT_BUDGET_MS,
           'closing SQLite with the usage import possibly still alive.',
         );
 
@@ -873,6 +923,7 @@ export async function disposeBootRefs(deps: DisposalDeps): Promise<void> {
   if (remoteStopped) await remoteStopped;
   await checksKilled;
   await codexSignInStopped;
+  if (profilesClosed) await profilesClosed;
 
   // LAST, and AWAITED. The early flush in `handleWillQuit` drained what was
   // staged when the quit arrived; this one drains what the TEARDOWN ITSELF

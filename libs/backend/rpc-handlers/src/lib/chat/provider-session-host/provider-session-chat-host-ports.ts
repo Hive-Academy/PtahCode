@@ -45,6 +45,7 @@ export interface ProviderSessionChatHostPortsDeps
     > {
   readonly logger: Pick<Logger, 'debug' | 'info' | 'warn' | 'error'>;
   readonly info: ProviderInfo;
+  readonly bindNativeSession?: (tabId: string, sessionId: string, nativeId: string) => void;
   readonly pool: Pick<
     ProviderSessionPool,
     'acquire' | 'release' | 'releaseAll' | 'holds'
@@ -176,6 +177,11 @@ export function createProviderSessionChatHostPorts(
           // Closed while it opened: the release ran before the pool held it.
           await deps.pool.release(sessionId, 'tab-closed');
           throw new ProviderSessionChatAdapterError('cancelled', 'acquire');
+        }
+        try {
+          deps.bindNativeSession?.(tabId(sessionId), sessionId, live.nativeSessionId);
+        } catch {
+          // Optional recording cannot interrupt a provider session.
         }
         acquired.add(sessionId);
         return live;

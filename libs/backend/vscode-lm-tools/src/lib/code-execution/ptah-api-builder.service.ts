@@ -95,6 +95,8 @@ import {
   buildJsonNamespace,
   buildBrowserNamespace,
   type IBrowserCapabilities,
+  BROWSER_PROFILE_HOST_TOKEN,
+  type BrowserProfileHost,
   buildSkillNamespace,
   buildMemoryNamespace,
   buildCorpusNamespace,
@@ -159,7 +161,7 @@ import type {
   ISessionSpawner,
   LaneLimitLookupService,
 } from '@ptah-extension/cli-agent-runtime';
-import { SpawnRoutingPolicySetting } from '@ptah-extension/lane-routing';
+import { SpawnRoutingPolicySetting, userLaneInventory } from '@ptah-extension/lane-routing';
 import { buildSessionNamespace } from './namespace-builders/session-namespace.builder';
 import {
   buildRouteNamespace,
@@ -983,6 +985,13 @@ export class PtahAPIBuilder {
         });
         return buildRouteNamespace({
           agent: builtAgent,
+          isUserPinRecordingActive: () =>
+            this.container?.isRegistered(Symbol.for('LaneRoutingUserPinRecording'), true) === true,
+          readUserLaneInventory: () => userLaneInventory(
+            this.workspaceProvider.getConfiguration<Parameters<typeof userLaneInventory>[0]>(
+              'ptah', 'ptahCliAgents', [],
+            ) ?? [],
+          ),
           readSpawnRoutingPolicy: () => policy.read(),
           childSession: {
             canStart: () =>
@@ -1037,6 +1046,14 @@ export class PtahAPIBuilder {
               false,
             ) ?? false,
           getWorkspaceRoots: () => this.getHostWorkspaceRoots(),
+          profileHost: this.container?.isRegistered(
+            BROWSER_PROFILE_HOST_TOKEN,
+            true,
+          )
+            ? this.container.resolve<BrowserProfileHost>(
+                BROWSER_PROFILE_HOST_TOKEN,
+              )
+            : undefined,
         }),
       ),
       skill: this.buildNamespaceSafe('skill', () =>

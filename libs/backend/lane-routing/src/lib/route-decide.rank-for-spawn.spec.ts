@@ -793,3 +793,18 @@ describe('rankForSpawn', () => {
     expect(JSON.stringify(ctx)).not.toContain('explicitly requested');
   });
 });
+
+it('retains the constraints of a pinned spawn rank for route-specific unpinned replay after expiry', async () => {
+  const { service, source } = fixture();
+  const hostPhase = { id: 'build', kind: 'implement' as const, shape: 'mechanical' as const };
+  const earlierAuthors = [{ phaseId: 'plan', kind: 'plan' as const, family: 'anthropic' }];
+  const input = { task: 'Implement', callerSessionId: 'owner', hostPhase, earlierAuthors };
+  const pinned = await service.rankForSpawn({ ...input, pin: 'b' }, source);
+  if (pinned.kind === 'unavailable') throw new Error(pinned.reason);
+  service.clearRoute(pinned.facts.routeId);
+  expect(service.sessionPhaseContext('owner')).toBeNull();
+  const phase = service.sessionPhaseContext('owner', pinned.facts.routeId)?.phases[0];
+  expect(phase).toMatchObject({ phase: hostPhase, earlierAuthors, pin: { laneId: 'b' } });
+  const ranked = await service.rankForSpawn({ ...input, hostPhase: phase?.phase, earlierAuthors: phase?.earlierAuthors }, source);
+  expect(ranked).toMatchObject({ kind: 'chosen', facts: { phaseId: 'build', source: 'ranking' } });
+});

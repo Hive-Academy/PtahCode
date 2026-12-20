@@ -16,7 +16,7 @@
  */
 import type { PlanLimitUsageOnlyVm } from '@ptah-extension/ui';
 import { MISSING_API_KEY_LABEL, type PlanWindowKey, type PlanWindowState } from '@ptah-extension/shared';
-import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
+import { plainWindowLabel, SPEND_TILE_PREFIX } from './plan-limit-tiles';
 import type {
   PlanLimitTileModel,
   PlanWindowDetailModel,
@@ -41,6 +41,11 @@ export interface InspectorLimitCell {
   readonly shortLabel: string;
   /** Full window name for the ledger ("5 Hour", "Weekly"). */
   readonly label: string;
+  readonly usedText: string;
+  readonly resetShort: string;
+  readonly sourceShort: string;
+  readonly groupLabel: string;
+  readonly plainLabel: string;
   /** The percent as a bare number ("18"); `''` when it is unknown. */
   readonly percentText: string;
   /** `null` when the percent is unknown. Never 0 for an unknown value. */
@@ -96,8 +101,7 @@ export interface InspectorLimitProvider {
    * with nothing after it. `null` when the provider reports windows.
    */
   readonly usage: PlanLimitUsageOnlyVm | null;
-  /** Owner lines ("2 accounts · Limits not tracked"); `[]` when there are none. */
-  readonly ownerDetails: readonly string[];
+  readonly ownerDetails: ProviderLaneLimitModel['ownerDetails'];
 }
 
 const STATE_CLASS: Readonly<Record<PlanWindowState, InspectorLimitState>> = {
@@ -211,22 +215,30 @@ function cellOfWindow(
   // own; any other state with no percent lights nothing, because an unknown
   // value must not draw as a full or an empty reading.
   // Floored, so only a reached limit or an exact 100 lights every segment: a
-  // full bar must not mean "95 percent".
+  // full bar must not mean "95 percent". A reading of 1 to 9 percent lights
+  // one segment, so an active window never draws as empty; 0 stays empty.
   const filledSegments =
     detail.state === 'limit-reached'
       ? LEDGER_SEGMENTS
       : percent === null
         ? 0
-        : Math.min(
-            LEDGER_SEGMENTS,
-            Math.max(0, Math.floor((percent / 100) * LEDGER_SEGMENTS)),
-          );
+        : percent > 0 && percent < 100 / LEDGER_SEGMENTS
+          ? 1
+          : Math.min(
+              LEDGER_SEGMENTS,
+              Math.max(0, Math.floor((percent / 100) * LEDGER_SEGMENTS)),
+            );
   return {
     id: tile.id,
     windowKey: detail.windowKey,
     state,
     shortLabel: shortWindowLabel(detail.windowKey, detail.label),
     label: detail.label,
+    usedText: detail.usedText,
+    resetShort: detail.reset?.short ?? '',
+    sourceShort: detail.sourceChips[0] ?? '',
+    groupLabel: detail.group ?? '',
+    plainLabel: plainWindowLabel(detail.label, detail.group),
     percent,
     percentText: percent === null ? '' : String(percent),
     filledSegments,
@@ -273,6 +285,40 @@ function reasonOf(provider: ProviderLaneLimitModel): string | null {
 }
 
 /**
+ * The source that every reading of the provider shares, so a panel can name
+ * it once. `null` when the sources differ or a reading names none: each row
+ * then keeps its own.
+ */
+export function sharedSource(provider: InspectorLimitProvider): string | null {
+  const sources = [
+    ...provider.cells
+      .filter((cell) => cell.windowKey !== null)
+      .map((cell) => cell.sourceShort),
+    ...provider.ownerDetails
+      .filter((row) => !row.note)
+      .map((row) => row.source),
+  ];
+  return sources.every((source) => source === sources[0])
+    ? sources[0] || null
+    : null;
+}
+
+const SUBSCRIPTION_SUFFIX = ' (subscription)';
+
+/**
+ * The name for a narrow card: "Antigravity", not "Antigravity (subscription)".
+ * The suffix stays when another provider would then carry the same name.
+ */
+export function shortProviderLabel(
+  label: string,
+  providers: readonly Pick<InspectorLimitProvider, 'label'>[],
+): string {
+  if (!label.endsWith(SUBSCRIPTION_SUFFIX)) return label;
+  const short = label.slice(0, -SUBSCRIPTION_SUFFIX.length);
+  return providers.some((other) => other.label === short) ? label : short;
+}
+
+/**
  * True when the usage block holds rows the open state can list. The chat
  * builder leaves `cells` empty and puts everything in `summary`, so the open
  * state falls back to that digest instead of printing an empty list.
@@ -313,6 +359,11 @@ function cellWithoutWindow(
     state: 'muted',
     shortLabel: 'No source',
     label: 'No source',
+    usedText: '',
+    resetShort: '',
+    sourceShort: '',
+    groupLabel: '',
+    plainLabel: 'No source',
     percent: null,
     percentText: '',
     filledSegments: 0,
