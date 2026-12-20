@@ -180,6 +180,10 @@ export class RoutingAgentAdapter implements IAgentAdapter {
   endSession(...args: Parameters<IAgentAdapter['endSession']>): void {
     this.adapter(args[0]).endSession(...args);
   }
+  queuedInputCount(sessionId: SessionId): number {
+    return this.adapter(sessionId).queuedInputCount?.(sessionId) ?? 0;
+  }
+
   sendMessageToSession(
     ...args: Parameters<IAgentAdapter['sendMessageToSession']>
   ): ReturnType<IAgentAdapter['sendMessageToSession']> {

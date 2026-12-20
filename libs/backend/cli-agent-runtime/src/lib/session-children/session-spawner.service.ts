@@ -243,6 +243,9 @@ interface SettledTurn {
   readonly delivery?: Promise<void>;
 }
 
+const QUEUED_INPUT_SETTLE_FALLBACK_MS = 30_000;
+const LANE_STOP_WAIT_MS = 10_000;
+
 /** Per-child state that is not part of the serialisable record. */
 interface ChildRuntime {
   readonly worktree: ChildWorktree;
@@ -280,6 +283,10 @@ interface ChildRuntime {
   graceTimer?: ReturnType<typeof setTimeout>;
   /** Timestamp of the last settled turn event, for dedupe. */
   lastSettleTimestamp?: number;
+  deferredSettle?: {
+    event: SdkAdapterTurnEndedEvent;
+    timer: ReturnType<typeof setTimeout>;
+  };
   /**
    * Every turn-revision-keyed event this runtime has settled (see
    * {@link SettledTurn}), keyed by turn number. The hook path and the
@@ -338,6 +345,44 @@ function correctEnvelopeCause(
           completion: {
             ...envelope.completion,
             parentSignal: replaceCause(envelope.completion.parentSignal),
+          },
+        }
+      : {}),
+  };
+}
+
+/**
+ * Mark an already-built envelope stale, the same way
+ * `buildSessionChildCompletionEnvelope` would have if it had known the child
+ * was stopped at construction time. A held completion is built once, at
+ * signal time, and stored on the registry record until a later
+ * `takeHeldCompletions` call hands it to the parent; the child can stop in
+ * between, so staleness has to be checked and spliced in at that later read,
+ * not baked in once. Insert the same two lines
+ * `buildSessionChildCompletionEnvelope` unshifts, right after the opening
+ * tag, in both `.text` and `.completion.parentSignal`, so the result is
+ * byte-identical to building the envelope fresh with `stopped` already known.
+ */
+function markEnvelopeStale(
+  envelope: SessionChildCompletionEnvelope,
+  stopped: { endedAt: string; reason: string },
+): SessionChildCompletionEnvelope {
+  const staleLines =
+    `This signal is from before the child session was stopped at ${stopped.endedAt}. Do not treat it as new work.\n` +
+    `Stop reason: ${stopped.reason}\n`;
+  // A replacer function, not a template string: `stopped.reason` can contain
+  // a literal `$` (for example from a propagated interrupt error message),
+  // and `String.replace` expands `$&`/`$'`/`` $` `` in a string replacement.
+  const insertStaleNote = (text: string): string =>
+    text.replace(/(<agent-lane-completed[^>]*>\n)/, (_match, open: string) => `${open}${staleLines}`);
+  return {
+    ...envelope,
+    text: insertStaleNote(envelope.text),
+    ...(envelope.completion
+      ? {
+          completion: {
+            ...envelope.completion,
+            parentSignal: insertStaleNote(envelope.completion.parentSignal),
           },
         }
       : {}),
@@ -415,6 +460,8 @@ export class SessionSpawnerService implements ISessionSpawner {
     Promise<SessionChildStartResult>
   >();
   private readonly disposers: Array<() => void> = [];
+  /** Lane ids, by child id, whose stop() call rejected and so must be retried. */
+  private readonly unresolvedLaneStops = new Map<string, Set<string>>();
   /** Worktrees an unrecorded-task attach has claimed until its child is live. */
   private readonly attachClaims = new Set<string>();
   private readonly attachClaimByReservation = new Map<
@@ -2052,6 +2099,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     }
     const id = target.childSessionId;
     if (target.terminalStatus) {
+      if (target.terminalStatus === 'stopped') await this.stopChildLanes(target);
       return {
         ok: true,
         child: this.snapshotOf(target),
@@ -2114,6 +2162,8 @@ export class SessionSpawnerService implements ISessionSpawner {
     // After the awaited interrupt: the run is over, so no late result can
     // bring the entry back.
     this.releaseBudget(id);
+    // Lane completion notices must see the child as stopped.
+    await this.stopChildLanes(target);
     this.log(
       `stopped ${id} (${target.label}): ${reason}; tab, worktree and branch kept`,
     );
@@ -2569,7 +2619,19 @@ export class SessionSpawnerService implements ISessionSpawner {
     for (const child of this.registry.childrenOf(this.ownerIds(caller))) {
       const held = child.heldCompletion;
       if (!held) continue;
-      envelopes.push(held.envelope);
+      // A held envelope is built once, at signal time. The child may have
+      // stopped since then; read that from the live record now, at hand-off
+      // time, the same way `deliverSettle`'s `endState` closure does.
+      const stopped =
+        child.terminalStatus === 'stopped'
+          ? {
+              endedAt: child.endedAt ?? 'unknown time',
+              reason: child.endReason ?? 'unknown',
+            }
+          : undefined;
+      envelopes.push(
+        stopped ? markEnvelopeStale(held.envelope, stopped) : held.envelope,
+      );
       this.registry.update(child.childSessionId, {
         heldCompletion: undefined,
         lastCompletion: {
@@ -2580,7 +2642,8 @@ export class SessionSpawnerService implements ISessionSpawner {
         },
       });
       this.log(
-        `held completion of ${child.childSessionId} (turn ${held.envelope.turn}) handed to ${caller}`,
+        `held completion of ${child.childSessionId} (turn ${held.envelope.turn}) handed to ${caller}` +
+          (stopped ? ' (marked stale: child already stopped)' : ''),
       );
     }
     return envelopes;
@@ -2638,18 +2701,75 @@ export class SessionSpawnerService implements ISessionSpawner {
     if (!event.turnRevision && runtime.lastSettleTimestamp === event.timestamp)
       return;
     runtime.observedTurnResult = true;
+    const previous = runtime.deferredSettle;
     if (event.backgroundTasks.length > 0) {
+      this.clearDeferredSettle(runtime);
       this.log(
         `${child.childSessionId} turn ended with ${event.backgroundTasks.length} background task(s); waiting, no push`,
       );
       return;
     }
     if (this.hasRunningLane(child)) {
+      this.clearDeferredSettle(runtime);
       this.log(
         `${child.childSessionId} turn ended while its CLI lanes run; waiting, no push`,
       );
       return;
     }
+    const activeId = this.activeIdOf(child) ?? SessionId.safeParse(event.sessionId);
+    const queued = activeId ? this.adapter?.queuedInputCount?.(activeId) ?? 0 : 0;
+    if (queued > 0) {
+      this.log(
+        `${child.childSessionId} turn ended with ${queued} queued input message(s); waiting, no push`,
+      );
+      // Short turns must not push back the first deadline.
+      if (previous) {
+        previous.event = event;
+      } else {
+        runtime.deferredSettle = {
+          event,
+          timer: this.armDeferredSettle(child.childSessionId),
+        };
+      }
+      return;
+    }
+    this.clearDeferredSettle(runtime);
+    this.settleCompletedTurn(child, runtime, event);
+  }
+
+  private armDeferredSettle(
+    childSessionId: string,
+  ): ReturnType<typeof setTimeout> {
+    const timer = setTimeout(() => {
+      const current = this.runtimes.get(childSessionId);
+      const deferred = current?.deferredSettle;
+      if (!current || deferred?.timer !== timer) return;
+      const record = this.registry.get(childSessionId);
+      if (!record || record.terminalStatus) {
+        current.deferredSettle = undefined;
+        return;
+      }
+      if (
+        current.stopping ||
+        this.phaseOf(record) === 'generating' ||
+        this.hasRunningLane(record) ||
+        this.hasLiveBackgroundTasks(record)
+      ) {
+        deferred.timer = this.armDeferredSettle(childSessionId);
+        return;
+      }
+      current.deferredSettle = undefined;
+      this.settleCompletedTurn(record, current, deferred.event);
+    }, QUEUED_INPUT_SETTLE_FALLBACK_MS);
+    timer.unref?.();
+    return timer;
+  }
+
+  private settleCompletedTurn(
+    child: SessionChildRecord,
+    runtime: ChildRuntime,
+    event: SdkAdapterTurnEndedEvent,
+  ): void {
     runtime.lastSettleTimestamp = event.timestamp;
     void this.settle(
       child.childSessionId,
@@ -2678,9 +2798,13 @@ export class SessionSpawnerService implements ISessionSpawner {
         isProviderNoResponse(providerEnd.endCause)) ||
       this.watchdogRecovery.owns(this.firstInputKey(child, runtime))
     ) {
+      // Swallowed: this failure event carries no new information for the
+      // parent. A queued turn's deferred settle is unrelated and must
+      // survive, or its completion signal is lost for good.
       if (event.lastAssistantMessage) runtime.observedTurnResult = true;
       return;
     }
+    this.clearDeferredSettle(runtime);
     runtime.observedTurnResult = true;
     runtime.lastSettleTimestamp = event.timestamp;
     void this.settle(
@@ -2805,6 +2929,14 @@ export class SessionSpawnerService implements ISessionSpawner {
     }
     runtime.endCause = parseSessionEndCause(payload.cause);
     runtime.turnsSettledAtEnd = child.turnsSettled;
+    // A deferred settle waits for the queue to empty, not for the session to
+    // end. Settle it now instead of leaving it to the 30s fallback, which
+    // would send a stale completion well after this session already ended.
+    const deferred = runtime.deferredSettle;
+    if (deferred) {
+      this.clearDeferredSettle(runtime);
+      this.settleCompletedTurn(child, runtime, deferred.event);
+    }
     const key = this.firstInputKey(child, runtime);
     if (isProviderNoResponse(runtime.endCause) && child.turnsSettled === 0) {
       this.reserveChildRetry(child, runtime, key, payload);
@@ -3349,6 +3481,15 @@ export class SessionSpawnerService implements ISessionSpawner {
         delivery = await this.notifier.signalSessionChild(
           {
             childSessionId,
+            endState: () => {
+              const current = this.registry.get(childSessionId);
+              if (current?.terminalStatus !== 'stopped') return undefined;
+              return {
+                status: 'stopped',
+                endedAt: current.endedAt ?? 'unknown time',
+                reason: current.endReason ?? 'unknown',
+              };
+            },
             label: child.label,
             ...(child.rollback ? { rollback: child.rollback } : {}),
             ...(!child.sdkSessionId &&
@@ -3864,6 +4005,20 @@ export class SessionSpawnerService implements ISessionSpawner {
     );
   }
 
+  /**
+   * Reads the child's CURRENT background tasks from live turn state, with the
+   * same identity resolution as `phaseOf`. A `background_tasks_changed`
+   * message updates turn state without a new turn-ended event, so a
+   * turn-ended snapshot can be stale by the time a deferred settle fires.
+   */
+  private hasLiveBackgroundTasks(child: SessionChildRecord): boolean {
+    const tasks =
+      (child.sdkSessionId
+        ? this.turnState.get(child.sdkSessionId)?.backgroundTasks
+        : undefined) ?? this.turnState.get(child.childSessionId)?.backgroundTasks;
+    return (tasks?.length ?? 0) > 0;
+  }
+
   private isIdleWithoutPendingWork(child: SessionChildRecord): boolean {
     const target = this.activeIdOf(child);
     return (
@@ -3891,6 +4046,53 @@ export class SessionSpawnerService implements ISessionSpawner {
 
   /** A Ptah CLI lane the child spawned is still running. */
   private hasRunningLane(child: SessionChildRecord): boolean {
+    return this.liveLaneIds(child).length > 0;
+  }
+
+  private async stopChildLanes(target: SessionChildRecord): Promise<void> {
+    const id = target.childSessionId;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      // A lane whose stop() call itself rejected is stamped `stopped` before the
+      // kill it never finished (AgentProcessManager.stop), so liveLaneIds no
+      // longer finds it. Keep it so a repeated stop still retries the kill.
+      const unresolved = this.unresolvedLaneStops.get(id);
+      const lanes = [...new Set([
+        ...this.liveLaneIds(this.registry.get(id) ?? target),
+        ...(unresolved ?? []),
+      ])];
+      if (!lanes.length) return;
+      let stopped = 0;
+      const stops = Promise.allSettled(
+        lanes.map(async (agentId) => {
+          try {
+            await this.agents.stop(agentId);
+            stopped++;
+            unresolved?.delete(agentId);
+          } catch (err: unknown) {
+            this.log(`lane ${agentId} stop failed: ${errorMessage(err)}`);
+            (this.unresolvedLaneStops.get(id) ?? this.unresolvedLaneStops.set(id, new Set()).get(id)!)
+              .add(agentId);
+          }
+        }),
+      );
+      const timeout = new Promise<void>((resolve) => {
+        timer = setTimeout(() => {
+          this.log(`lane stop wait timed out for ${id}`);
+          resolve();
+        }, LANE_STOP_WAIT_MS);
+        timer.unref?.();
+      });
+      await Promise.race([stops, timeout]);
+      if (stopped > 0) this.log(`stopped ${stopped} lane(s) of ${id}`);
+    } catch (err: unknown) {
+      this.log(`lane cleanup failed for ${id}: ${errorMessage(err)}`);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private liveLaneIds(child: SessionChildRecord): string[] {
     const ids = new Set(
       [child.childSessionId, child.sdkSessionId].filter(
         (id): id is string => !!id,
@@ -3898,12 +4100,13 @@ export class SessionSpawnerService implements ISessionSpawner {
     );
     return this.agents
       .listTrackedAgents()
-      .some(
+      .filter(
         (agent) =>
           isLiveAgentStatus(agent.status) &&
           !!agent.parentSessionId &&
           ids.has(agent.parentSessionId),
-      );
+      )
+      .map((agent) => agent.agentId);
   }
 
   /** The id the adapter knows the child's live session by, or null when it is not live. */
@@ -4054,6 +4257,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       this.watchdogRecovery.forget(this.firstInputKey(child, runtime));
     }
     this.runtimes.delete(childSessionId);
+    this.unresolvedLaneStops.delete(childSessionId);
     this.clearTimers(runtime);
     runtime.releasePolicy?.();
     runtime.releasePolicy = undefined;
@@ -4140,7 +4344,14 @@ export class SessionSpawnerService implements ISessionSpawner {
     }
   }
 
+  private clearDeferredSettle(runtime: ChildRuntime): void {
+    if (!runtime.deferredSettle) return;
+    clearTimeout(runtime.deferredSettle.timer);
+    runtime.deferredSettle = undefined;
+  }
+
   private clearTimers(runtime: ChildRuntime): void {
+    this.clearDeferredSettle(runtime);
     if (runtime.runtimeTimer) clearTimeout(runtime.runtimeTimer);
     if (runtime.warnTimer) clearTimeout(runtime.warnTimer);
     if (runtime.retireTimer) clearTimeout(runtime.retireTimer);
