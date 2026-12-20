@@ -332,6 +332,66 @@ maybe('a failed review listing never prunes grades', () => {
     }
   });
 
+  it('grades but never prunes when the review list is truncated', async () => {
+    await expect(svc.harvestTask(root, TASK_ID)).resolves.toMatchObject({
+      outcome: 'harvested',
+      graded: 1,
+    });
+
+    // A grade whose own review is NOT among the files the cap keeps. It is a
+    // valid row with evidence on disk, and a truncated list is no evidence
+    // that it is stale.
+    db.prepare(
+      `INSERT INTO skill_task_grades
+        (task_id, subject_kind, subject_slug, attribution_key, run_id, verdict,
+         source_file, source_digest, evidence_source, workspace_root, graded_at,
+         findings_ref)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      TASK_ID,
+      'agent',
+      'older-writer',
+      'run:older',
+      'run:older',
+      'pass',
+      'code-logic-review.md',
+      null,
+      'task-review',
+      normalizeWorkspaceRoot(root),
+      1000,
+      null,
+    );
+
+    // More review files than the artifact cap of 64.
+    for (let i = 0; i < 70; i += 1) {
+      await writeFile(
+        join(dir, `code-logic-review-round-${i}.md`),
+        `Verdict: APPROVED\nSession ID: ${SESSION_ID}\n`,
+        'utf8',
+      );
+    }
+
+    const result = await svc.harvestTask(root, TASK_ID);
+
+    // Both rows survive, including the one outside the truncated list. This is
+    // the point of the test, so it is asserted first.
+    expect(
+      db
+        .prepare(
+          'SELECT subject_slug FROM skill_task_grades ORDER BY subject_slug',
+        )
+        .all(),
+    ).toEqual([{ subject_slug: SKILL_SLUG }, { subject_slug: 'older-writer' }]);
+    // Still a normal harvest: the grades it read are written, so a truncated
+    // list never becomes a permanent failure or a retry loop.
+    expect(result).toMatchObject({
+      outcome: 'harvested',
+      reasons: expect.objectContaining({
+        'prune-skipped-truncated-reviews': 1,
+      }),
+    });
+  });
+
   it('reports the failed task and writes no marker for it', async () => {
     mockReaddirFailures.set(dir, 'EMFILE');
 

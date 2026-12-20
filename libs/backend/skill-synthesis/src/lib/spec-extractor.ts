@@ -78,6 +78,14 @@ export interface HarvestedSpec {
    * removed between the two reads and has no reviews to lose.
    */
   readonly scanFailed: boolean;
+  /**
+   * More review files exist than the artifact cap, so `reviews` holds only the
+   * highest-priority ones. The set is INCOMPLETE but every entry in it is
+   * valid, so the harvest still grades what it read and still writes its
+   * marker; only the prune is skipped, because a truncated list is not
+   * evidence that the missing grades are stale (TASK_2026_2569 A).
+   */
+  readonly reviewsTruncated: boolean;
   readonly reviewOutcome: WorkOutcome;
 }
 
@@ -665,8 +673,8 @@ export async function extractSpec(
         (a < b ? -1 : a > b ? 1 : 0),
     )
     .slice(0, MAX_ARTIFACTS);
-  if (discovered.length > MAX_ARTIFACTS)
-    diagnostics.push('review artifact count exceeds limit');
+  const reviewsTruncated = discovered.length > MAX_ARTIFACTS;
+  if (reviewsTruncated) diagnostics.push('review artifact count exceeds limit');
   for (const file of reviewFiles) {
     const read = await safeRead(file);
     if (read.kind !== 'ok') {
@@ -737,6 +745,7 @@ export async function extractSpec(
     reviewsWithoutVerdict,
     reviewsUnparsed,
     scanFailed,
+    reviewsTruncated,
     reviewOutcome: workOutcome(reviews),
     diagnostics: diagnostics.slice(0, 8),
   };

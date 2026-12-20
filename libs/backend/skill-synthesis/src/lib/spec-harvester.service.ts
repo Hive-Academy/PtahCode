@@ -273,8 +273,10 @@ export class SpecHarvesterService implements SpecFindingsPort {
     let reviewsUnparsed = 0;
     const reasons: Record<string, number> = {};
     const failedTaskIds: string[] = [];
-    const countReason = (reason: string, count = 1): void => {
+    /** Count a reason and return its NEW total, so a caller can log only the first. */
+    const countReason = (reason: string, count = 1): number => {
       reasons[reason] = (reasons[reason] ?? 0) + count;
+      return reasons[reason];
     };
     if (state !== 'ok') countReason('close-out-store-unavailable');
     const now = Date.now();
@@ -416,8 +418,10 @@ export class SpecHarvesterService implements SpecFindingsPort {
     const merged = read?.merged.get(spec.taskId) ?? null;
     const resolution = resolveCompletion(spec.taskStatus, merged, state);
     const reasons: Record<string, number> = {};
-    const countReason = (reason: string, count = 1): void => {
+    /** Count a reason and return its NEW total, so a caller can log only the first. */
+    const countReason = (reason: string, count = 1): number => {
       reasons[reason] = (reasons[reason] ?? 0) + count;
+      return reasons[reason];
     };
     if (state !== 'ok') countReason('close-out-store-unavailable');
     if (resolution.note === 'carrier-cancelled-but-merged')
@@ -478,7 +482,7 @@ export class SpecHarvesterService implements SpecFindingsPort {
     repositoryRoots: readonly string[] | undefined,
     merged: boolean,
     ledgerState: LedgerState,
-    countReason: (reason: string, count?: number) => void,
+    countReason: (reason: string, count?: number) => number,
   ): Promise<{
     readonly exit: SpecHarvestExit;
     readonly reconciled: number;
@@ -553,14 +557,20 @@ export class SpecHarvesterService implements SpecFindingsPort {
         // Falling back to artifact-only matching hid a real database failure:
         // the artifact marker still matched, grading was bypassed, and the run
         // reported success, so close-out never retried (TASK_2026_2569 B).
-        countReason('attribution-fingerprint-failed');
-        this.logger.warn(
-          '[spec-harvester] attribution fingerprint unavailable',
-          {
-            taskId: spec.taskId,
-            reason: error instanceof Error ? error.name : 'unknown',
-          },
-        );
+        // There is NO retry cap here on purpose: a cap would hide a database
+        // failure behind a held state. Only the LOG is capped, at the first
+        // task of the run, because one database outage fails every task. The
+        // exact total stays in `reasons`, so nothing is hidden.
+        const failures = countReason('attribution-fingerprint-failed');
+        if (failures === 1) {
+          this.logger.warn(
+            '[spec-harvester] attribution fingerprint unavailable',
+            {
+              taskId: spec.taskId,
+              reason: error instanceof Error ? error.name : 'unknown',
+            },
+          );
+        }
         return { exit: 'grades-failed', reconciled: count, graded: 0 };
       }
     }
@@ -616,7 +626,7 @@ export class SpecHarvesterService implements SpecFindingsPort {
     workspaceRoot: string,
     now: number,
     repositoryRoots: readonly string[] | undefined,
-    countReason: (reason: string, count?: number) => void,
+    countReason: (reason: string, count?: number) => number,
   ): { status: 'written' | 'refused' | 'failed'; graded: number } {
     if (!this.grades) return { status: 'written', graded: 0 };
     try {
@@ -783,6 +793,21 @@ export class SpecHarvesterService implements SpecFindingsPort {
           },
         );
         return { status: 'refused', graded: write.written.length };
+      }
+      // A truncated review list is not a complete one, so it is no evidence
+      // that the grades outside it are stale. The grades just written stay,
+      // and the marker is still written, so this is NOT a failure and never
+      // becomes a retry loop: only the prune is skipped (TASK_2026_2569 A).
+      if (spec.reviewsTruncated) {
+        countReason('prune-skipped-truncated-reviews');
+        this.logger.info(
+          '[spec-harvester] review list truncated; prune skipped',
+          {
+            taskId: spec.taskId,
+            kept: write.written.length,
+          },
+        );
+        return { status: 'written', graded: write.written.length };
       }
       const removed = this.grades.removeAbsent(
         spec.taskId,
