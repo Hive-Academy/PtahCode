@@ -125,6 +125,69 @@ introduced; this round confirms each is now fixed or, for one, accepted as a doc
   too: `armTypedTurn` now invalidates `'reply:retry'` before bumping `'reply'`, so both
   invalidations land before either one pumps the queue.
 
+### Round 5c (independent review of the coordinator's own post-round-4 fixes) — two findings, both fixed
+
+The coordinator found two more defects after round 4's approval (a widened Stop signal
+misreading backend completions as user sends, and a backend completion able to cut the user's
+own reply short) and committed the fix as `6a438e6cc4`. Two further independent review rounds
+(5 and 5b, `code-logic-review-round5.md` and `code-logic-review-round5b-delta.md`) found and the
+coordinator fixed several defects in that commit's own Skip/Stop/Retry handling, folded into
+`6a438e6cc4`. A third, narrower round (`code-logic-review-round5c-retry-fix.md`) then re-reviewed
+only the Retry path and found two more real bugs in that same fix, both now fixed:
+
+- **Serious — Retry could speak the wrong reply after an interleaved failure order.**
+  `onSpeechFailure()` deleted the `pendingReplyText` map entry immediately after copying it into
+  `failedReply`. A multi-sentence reply shares one `attempt` id across all its sentences. If
+  reply A's first sentence failed (consuming/deleting its entry), then an unrelated reply B
+  legitimately failed next (correctly overwriting `failedReply` with B's own text, since the most
+  recent failure owns Retry), and then A's second sentence later also failed, A's entry was
+  already gone, so `failedReply` stayed stuck on B's text instead of snapping back to A. Fixed by
+  leaving the map entry in place on failure-consume; `onPlaybackState()`'s existing
+  `hasAttempt()`-driven cleanup (already in place from round 5b) is now the sole place that
+  deletes an entry, which happens only once every sentence of that attempt has settled. Proved
+  with a new test, "a second, later sentence of the same reply can still re-pin Retry after an
+  unrelated reply failed in between" (`command-voice-loop.spec.ts:1573-1664`) — fails without the
+  fix (Retry targets the wrong reply) and passes with it.
+- **Moderate — a muted or inactive reply leaked a `pendingReplyText` entry forever.**
+  `onTurnBoundary()` and `abandonTurn()`'s failed/timed-out branch both called
+  `rememberReplyText()` unconditionally, even when the immediately-following `enqueueSpoken()`
+  call was about to silently no-op (muted output, or inactive) and so would never enqueue
+  anything, meaning the queue would never reach a terminal event, meaning the `hasAttempt()`-based
+  cleanup above could never fire. Fixed by guarding both call sites with `this.active &&
+  !this.outputMuted`, the same condition `enqueueSpoken()` itself checks, so an entry is only
+  created when something will actually be enqueued. Proved with a new test, "a muted or inactive
+  turn never leaks a pendingReplyText entry" (`command-voice-loop.spec.ts:1675-1700`) — fails
+  without the fix (the entry leaks) and passes with it.
+
+### Round 6 (independent review of the full reply state machine at `0c0328b3f0`) — REVISE, not yet fixed
+
+At the peer coordinator's request, a fourth independent review (`code-logic-review-round6-state-
+machine.md`) reviewed the complete life cycle of a reply as one state machine — arrival,
+synthesis, queue, play, skip, stop, failure, retry, mute, inactive, and end — instead of only the
+round-5c diff. Verdict: **REVISE, 0 Blocking, 1 Serious, 4 Moderate, 1 Minor.** Both requested
+out-of-arrival-order failure traces (B fails then A; A's first sentence fails, then B fails, then
+A's second sentence fails) select the correct reply on the first Retry click, confirming round
+5c's fix holds for those two traces. The new findings are in different corners of the same
+Retry/`pendingReplyText` design: a second Retry click before the first click's retry resolves can
+discard that retry and speak a different, stale reply instead (Serious); a reply whose text
+sanitizes to zero sentences never gets a terminal queue event and leaks its map entry until
+`exit()`; `exit()` does not clear `lastReply`/`lastReplyEpoch`, so a restarted session can still
+offer Retry for a reply from the previous session; a failed prompt with no reply payload can still
+show a Retry action that fires on an unrelated reply; and a confirmed send's two invalidations are
+not atomic with the queue pump between them, so a stale reply can start playing for one tick
+before the second invalidation stops it.
+
+**Decision: no further patch for these findings in this PR.** Four independent rounds in a row
+(5, 5b, 5c, 6) have each found a real, different defect in this same hand-rolled combination of a
+per-attempt map, a single-value failure pin, and a separate last-reply fallback. That pattern is
+treated as evidence the data model itself, not any one bug, is the problem. Sent the peer
+coordinator a short proposal to replace the scattered `pendingReplyText`/`failedReply`/
+`lastReply`/`lastReplyEpoch`/`synthFailedIds` state with one record per reply (text, status,
+attempt id), with Retry selection as a pure read of that record set rather than a value that
+mutates on dispatch. PR 1's scope stays at the `0c0328b3f0` fix; the round-6 findings are tracked
+as open, not blocking this PR's own two gap fixes ((b) and (c) from the top of this document),
+pending the owner's/peer's decision on the redesign.
+
 ## Contracts
 
 - `CommandVoiceLoop.retrySpeech()`'s public signature (`(): void`) is unchanged; only its internal
@@ -154,9 +217,21 @@ introduced; this round confirms each is now fixed or, for one, accepted as a doc
   (test file left untouched), the single test was re-run to confirm the failure, then the source
   change was restored and the full related suite re-run clean (Nx cache hit, confirming the
   restored source is byte-identical to the committed state).
+- Round 5c's two fixes were each independently confirmed to fail without the fix (hand-reverted
+  and rerun), then confirmed green with the fix restored, and the full focused suite stood at
+  362/362 (360 prior plus the 2 new round-5c tests).
+- `npm run verify -- --related -p @ptah-extension/command-center`: 1/1 task succeeded, fresh run
+  (0/1 cache hit), after the round-5c fixes and their tests.
+- `npm run verify -- -t lint,typecheck -p @ptah-extension/command-center`: 2/2 tasks succeeded,
+  fresh run (0/2 cache hit), same state. No `.html` file changed this round, so
+  `typecheck-templates` was not re-run.
 
 ## Verdict
 
-READY for a third independent review, pending the rebase onto current `origin/main`, the mandatory
-Electron visual check (Stop scenario, both themes), and the per-commit privacy scan — all still to
-run before the PR opens.
+READY for the mandatory Electron visual check (Stop and Retry visible, both themes) and the
+per-commit privacy scan, both still to run before the push — held at the peer coordinator's
+explicit request until the peer's release check on the shared machine finishes. The PR stays in
+draft until CI is green after that push. Round 6's five open findings (above) are a separate,
+longer-running design question, not a blocker for this push: they describe further edge cases in
+the same Retry/`pendingReplyText` mechanism, not a regression in gaps (b) or (c), which stay
+fixed and tested.
