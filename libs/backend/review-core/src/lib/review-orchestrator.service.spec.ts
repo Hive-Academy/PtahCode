@@ -82,6 +82,7 @@ function fixture(withStatuses = false, queueStore?: ConstructorParameters<typeof
   const triageRun = jest.spyOn(triage, 'run').mockResolvedValue({ status: 'partial', reason: 'no-confirmed-room' });
   const lenses = Object.create(LensStageRunner.prototype) as LensStageRunner;
   const lensRun = jest.spyOn(lenses, 'run').mockResolvedValue([]);
+  const lensReadCheckpoints = jest.spyOn(lenses, 'readCheckpointedResults').mockResolvedValue([]);
   const verification = Object.create(VerificationStageRunner.prototype) as VerificationStageRunner;
   const verificationRun = jest.spyOn(verification, 'run').mockResolvedValue([]);
   const publication = Object.create(PublicationStageRunner.prototype) as PublicationStageRunner;
@@ -116,7 +117,7 @@ function fixture(withStatuses = false, queueStore?: ConstructorParameters<typeof
     { resolve: async () => ({ repoRoot: '/repo', attemptsRoot: '/attempts' }), settings: async () => settings, baseConfig: async () => null }, logger,
     settingsStore, worktree, laneSelection, withStatuses ? statuses : undefined, mentionScanner);
   return { heartbeat, requeue, beginAttempt, laneAttempt, releaseSource, listAttemptSources, prune, settingsStore, coordinator, finished, stages, checkpoints, repository, logger, claimMock, release, discover, contextRun, triageRun, lensRun,
-    verificationRun, publicationRun, github, scan, statuses };
+    lensReadCheckpoints, verificationRun, publicationRun, github, scan, statuses };
 }
 
 describe('ReviewOrchestratorService', () => {
@@ -341,8 +342,27 @@ describe('ReviewOrchestratorService', () => {
       resolveContext?.();
       await run;
       expect(f.release).toHaveBeenCalledWith(claim.attemptId, claim.lease.owner, 'partial', { generation: claim.generation });
+      // A repeated write failure never confirmed the lease was gone, so it is reported distinctly
+      // from a server-confirmed loss even though both abort the same way.
       expect(f.finished).toHaveBeenCalledWith(claim, 'partial', [], expect.objectContaining({
-        interruption: { reason: 'lease-lost', stage: 'context' } }));
+        interruption: { reason: 'heartbeat-failed', stage: 'context' } }));
+    });
+
+    it('recovers checkpointed lens coverage when the attempt deadline passes while the lens stage is still resolving', async () => {
+      const f = fixture(true);
+      let resolveLenses: (() => void) | undefined;
+      f.lensRun.mockImplementation(() => new Promise((resolve) => { resolveLenses = () => resolve([]); }));
+      f.lensReadCheckpoints.mockResolvedValue([{ lens: 'correctness-lifecycle',
+        result: { status: 'completed', family: 'correctness', output: { findings: [] } } }] as never);
+      const run = f.coordinator.drain('worker', Date.now() + 10_000);
+      // The stage's own 60-minute budget expires while `run` is still pending; it then resolves with
+      // whatever lenses it finished, but the retry wrapper discards that value on the now-expired budget.
+      await jest.advanceTimersByTimeAsync(60 * 60_000 + 1);
+      resolveLenses?.();
+      await run;
+      expect(f.lensReadCheckpoints).toHaveBeenCalledWith(claim.attemptId);
+      expect(f.finished).toHaveBeenCalledWith(claim, 'partial', [],
+        expect.objectContaining({ completedLenses: 1, totalLenses: 1, published: false }));
     });
 
     it('releases an abandoned attempt on the real SQLite queue after its last lease renewal would have expired', async () => {
@@ -375,7 +395,7 @@ describe('ReviewOrchestratorService', () => {
       expect(db.prepare('SELECT state, result_status AS resultStatus FROM review_attempts WHERE attempt_id = ?').get(queued.attemptId))
         .toEqual({ state: 'completed', resultStatus: 'partial' });
       expect(f.finished).toHaveBeenCalledWith(expect.objectContaining({ attemptId: queued.attemptId }), 'partial', [],
-        expect.objectContaining({ interruption: { reason: 'lease-lost', stage: 'context' } }));
+        expect.objectContaining({ interruption: { reason: 'heartbeat-failed', stage: 'context' } }));
     });
 
     it('leaves the attempt to lease reconciliation when the grace-period renewal itself throws', async () => {

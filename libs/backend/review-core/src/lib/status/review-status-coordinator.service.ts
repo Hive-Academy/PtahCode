@@ -72,6 +72,16 @@ export class ReviewStatusCoordinatorService {
     if (attempt.dryRun) return;
     const conclusion = reviewStatusConclusion(outcome, severities, coverage);
     await this.update(attempt, conclusion.state, conclusion.description);
+    // A 'complete' outcome, or a 'partial' one whose accepted findings were published, already
+    // replaced the "Reviewing…" comment with the real walkthrough. Every other outcome ended
+    // the attempt before publication ran, so that comment is left stale unless cleared here.
+    const published = outcome === 'complete' || (outcome === 'partial' && coverage?.published === true);
+    if (!published) {
+      try {
+        await this.port.updateProgressComment?.({ repo: attempt.repo, prNumber: attempt.prNumber,
+          headSha: attempt.headSha, attemptId: attempt.attemptId, machineId: this.machineId }, conclusion.description);
+      } catch { this.logger.error('Review progress comment failed', new Error('Review progress comment failed')); }
+    }
   }
 
   async retryDue(): Promise<void> {

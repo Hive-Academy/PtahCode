@@ -21,7 +21,7 @@ function fixture() {
   });
   const port = Object.assign(Object.create(null) as IReviewStatusPort, { upsertStatus: jest.fn(async (update: { target: object }) => ({
     target: update.target, provider: 'commit_status' as const, externalId: 'remote',
-  })), findOwnStatus: jest.fn().mockResolvedValue(null) });
+  })), findOwnStatus: jest.fn().mockResolvedValue(null), updateProgressComment: jest.fn().mockResolvedValue(undefined) });
   const logger = { error: jest.fn() };
   const service = new ReviewStatusCoordinatorService(repository, port, logger as Pick<Logger, 'error'> as Logger);
   return { records, repository, port, logger, service };
@@ -175,6 +175,50 @@ describe('ReviewStatusCoordinatorService', () => {
     expect(f.port.upsertStatus).toHaveBeenCalledTimes(2);
     expect(f.port.upsertStatus).toHaveBeenNthCalledWith(2, expect.objectContaining({ state: 'queued' }), null);
     expect(f.records.get('new')).toMatchObject({ syncPending: false });
+  });
+
+  it('does not touch the progress comment when a complete review already published its own walkthrough', async () => {
+    const f = fixture();
+    await f.service.finished(attempt, 'complete', []);
+    expect(f.port.updateProgressComment).not.toHaveBeenCalled();
+  });
+
+  it('does not touch the progress comment when a partial review published its accepted findings', async () => {
+    const f = fixture();
+    await f.service.finished(attempt, 'partial', [], { completedLenses: 2, totalLenses: 3, published: true });
+    expect(f.port.updateProgressComment).not.toHaveBeenCalled();
+  });
+
+  it('clears the stale progress comment when a partial review never published', async () => {
+    const f = fixture();
+    await f.service.finished(attempt, 'partial', [], { completedLenses: 1, totalLenses: 3, published: false,
+      interruption: { reason: 'deadline', stage: 'lanes' } });
+    expect(f.port.updateProgressComment).toHaveBeenCalledWith(
+      expect.objectContaining({ repo: attempt.repo, prNumber: attempt.prNumber, headSha: attempt.headSha }),
+      'Review stopped at lanes (time limit reached): 1 of 3 lenses ran; public result unavailable');
+  });
+
+  it('clears the stale progress comment when a review fails before any publication can run', async () => {
+    const f = fixture();
+    await f.service.finished(attempt, 'failed', []);
+    expect(f.port.updateProgressComment).toHaveBeenCalledWith(
+      expect.objectContaining({ repo: attempt.repo, prNumber: attempt.prNumber, headSha: attempt.headSha }),
+      'Review failed before completion');
+  });
+
+  it('clears the stale progress comment when a newer head supersedes the attempt', async () => {
+    const f = fixture();
+    await f.service.finished(attempt, 'cancelled', []);
+    expect(f.port.updateProgressComment).toHaveBeenCalledWith(
+      expect.objectContaining({ repo: attempt.repo, prNumber: attempt.prNumber, headSha: attempt.headSha }),
+      'Review cancelled; public result unavailable');
+  });
+
+  it('logs and continues when clearing the stale progress comment fails', async () => {
+    const f = fixture();
+    f.port.updateProgressComment.mockRejectedValueOnce(new Error('GitHub comment write failed'));
+    await expect(f.service.finished(attempt, 'failed', [])).resolves.toBeUndefined();
+    expect(f.logger.error).toHaveBeenCalledWith('Review progress comment failed', expect.any(Error));
   });
 
   describe('GitHub refuses the status write', () => {

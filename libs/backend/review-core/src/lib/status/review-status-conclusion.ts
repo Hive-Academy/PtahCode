@@ -17,7 +17,7 @@ export interface ReviewStatusCoverage {
 }
 
 export interface ReviewStatusInterruption {
-  readonly reason: 'deadline' | 'lease-lost';
+  readonly reason: 'deadline' | 'lease-lost' | 'heartbeat-failed';
   readonly stage: ReviewFailureStage;
 }
 
@@ -34,7 +34,7 @@ export function reviewStatusConclusion(outcome: ReviewOutcome, severities: reado
 }
 
 const INTERRUPTION_LABEL: Record<ReviewStatusInterruption['reason'], string> = {
-  deadline: 'time limit reached', 'lease-lost': 'queue lease lost' };
+  deadline: 'time limit reached', 'lease-lost': 'queue lease lost', 'heartbeat-failed': 'lease heartbeat write failed' };
 
 /** A partial review is never success; the text tells "nothing ran" apart from "some lenses ran". */
 function partialDescription(coverage: ReviewStatusCoverage): string {

@@ -323,6 +323,18 @@ describe('SqliteReviewRepository', () => {
     } finally { db.close(); }
   });
 
+  it('closes a running stage row when releasing an abandoned attempt', async () => {
+    const { db, repository } = setup();
+    try {
+      const attempt = await repository.enqueueDiscovered(head(1, 'a'), at(0));
+      const claim = requireClaim(await repository.claimNext('owner', at(1), at(100)));
+      await repository.saveStage({ attemptId: attempt.attemptId, stage: 'checks', ordinal: 0, state: 'running', startedAt: at(1), endedAt: null,
+        outcome: null, errorSummary: null, artifactHash: null, artifactPath: null });
+      expect(await repository.release(attempt.attemptId, claim.lease.owner, 'succeeded', at(2))).toBe(true);
+      expect((await repository.getStages(attempt.attemptId))[0]).toMatchObject({ state: 'interrupted', endedAt: at(2) });
+    } finally { db.close(); }
+  });
+
   it('requeues an expired lease and allows its interrupted stage to restart', async () => {
     const { db, repository } = setup();
     try {

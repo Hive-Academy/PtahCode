@@ -460,6 +460,11 @@ export class SqliteReviewRepository implements IReviewRepository, IReviewMention
           stage: failure?.stage ?? null, code: failure?.code ?? null,
           message: failure ? sanitizeReviewFailureMessage(failure.message) : null });
       if (!row) return false;
+      // An abandoned stage can still hold a 'running' row (its own signal did not stop it in time).
+      // Close it here too, the same way requeue() and reconcileExpiredLeases() already do, so a
+      // released attempt never leaves a stage row claiming to still be running under it.
+      db.prepare(`UPDATE review_stages SET state = 'interrupted', ended_at = @now, error_summary = 'Attempt released'
+        WHERE attempt_id = @attemptId AND state = 'running'`).run({ attemptId, now: at });
       if (status !== 'failed') return true;
 
       const failed = z.object({ trigger: z.string(), failure_code: z.string().nullable() }).parse(row);

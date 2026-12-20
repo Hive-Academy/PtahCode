@@ -13,7 +13,7 @@ import type { IReviewSettingsStore } from './persistence/review-settings.store';
 import { DiscoveryStageRunner } from './stages/discovery-stage.runner';
 import { ContextStageRunner, resolveReviewRoots, type ReviewStageEnvironment } from './stages/context-stage.runner';
 import { TriageStageRunner } from './stages/triage-stage.runner';
-import { LensStageRunner } from './stages/lens-stage.runner';
+import { LensStageRunner, type LensStageResult } from './stages/lens-stage.runner';
 import { VerificationStageRunner } from './stages/verification-stage.runner';
 import { PublicationStageRunner } from './stages/publication-stage.runner';
 import { TRIAGE_STAGE, VERIFICATION_STAGE } from './stages/review-stage-keys';
@@ -363,6 +363,10 @@ export class ReviewOrchestratorService {
     };
     let pendingHeartbeat: Promise<void> | undefined;
     let heartbeatErrors = 0;
+    // Distinct from leaseLost: repeated write failures never confirmed the lease is gone, only that
+    // this process could not prove it still holds it. The interruption reason must not call that a
+    // confirmed loss, but the abort and the owner-guarded release below are still correct either way.
+    let heartbeatFailed = false;
     const heartbeat = setInterval(() => {
       if (signal.aborted || pendingHeartbeat) return;
       pendingHeartbeat = (async () => {
@@ -378,7 +382,7 @@ export class ReviewOrchestratorService {
           // One failed write (e.g. a locked database) still leaves the lease valid until the next beat.
           heartbeatErrors++;
           this.logger.error('Review lease heartbeat failed', new Error('Review lease heartbeat failed'));
-          if (heartbeatErrors >= REVIEW_HEARTBEAT_MAX_ERRORS) leaseController.abort();
+          if (heartbeatErrors >= REVIEW_HEARTBEAT_MAX_ERRORS) { heartbeatFailed = true; leaseController.abort(); }
         }
       })().finally(() => { pendingHeartbeat = undefined; });
     }, REVIEW_HEARTBEAT_MS);
@@ -437,8 +441,21 @@ export class ReviewOrchestratorService {
         if (!triage || (typeof triage === 'object' && triage !== null && 'status' in triage && triage.status === 'partial')) status = 'partial';
         if (signal?.aborted) { status = 'partial'; return; }
         if (!await guard()) { status = signal?.aborted ? 'partial' : 'superseded'; return; }
-        const lensResults = await retry((stageSignal, deadline) => this.lenses.run(claim, context, deadline, lanes, stageSignal,
-          (completed, total) => finalized ? Promise.resolve() : this.statuses?.lensCompleted(claim, completed, total) ?? Promise.resolve()));
+        let lensResults: LensStageResult;
+        try {
+          lensResults = await retry((stageSignal, deadline) => this.lenses.run(claim, context, deadline, lanes, stageSignal,
+            (completed, total) => finalized ? Promise.resolve() : this.statuses?.lensCompleted(claim, completed, total) ?? Promise.resolve()));
+        } catch (error: unknown) {
+          if (!(signal?.aborted || error instanceof ReviewStageDeadlineError)) throw error;
+          // The retry wrapper discards this stage's own return value once the signal is aborted, even
+          // though `run` already resolved with whatever lenses it finished. Recover those from their
+          // checkpoints instead of reporting zero coverage for lenses that in fact already ran.
+          const recovered = await this.lenses.readCheckpointedResults(claim.attemptId);
+          coverage = { completedLenses: recovered.filter((entry) => entry.result.status === 'completed').length,
+            totalLenses: recovered.length, published: false };
+          status = 'partial';
+          return;
+        }
         coverage = { completedLenses: lensResults.filter((entry) => entry.result.status === 'completed').length,
           totalLenses: lensResults.length, published: false };
         if (context.coverage.some((entry) => entry === 'diff-truncated' || entry.startsWith('prompt:truncated:'))) status = 'partial';
@@ -502,7 +519,8 @@ export class ReviewOrchestratorService {
       // Snapshot before the first await: an abandoned stage may still assign these variables.
       const end = { status, requeue, failure, publicationBlocked, acceptedSeverities };
       const reason: ReviewStatusInterruption['reason'] | undefined = stoppedBy ??
-        (deadlineController.signal.aborted ? 'deadline' : leaseController.signal.aborted ? 'lease-lost' : undefined);
+        (deadlineController.signal.aborted ? 'deadline' : heartbeatFailed ? 'heartbeat-failed' :
+          leaseController.signal.aborted ? 'lease-lost' : undefined);
       const endCoverage: ReviewStatusCoverage = end.status === 'partial' && reason
         ? { ...coverage, interruption: { reason, stage: failureStage } } : coverage;
       clearInterval(heartbeat);
