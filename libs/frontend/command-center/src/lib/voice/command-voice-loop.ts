@@ -12,10 +12,15 @@ import {
   type ClipSlotId,
   type DraftSource,
 } from '../model/narration-draft';
-import { EnergyVad } from './vad';
+import {
+  DEFAULT_PLAYBACK_START_MS,
+  DEFAULT_SPEECH_START_MS,
+  EnergyVad,
+} from './vad';
 import { endsInOpenClause } from './open-clause';
 import { isEchoOfSpeech } from './speech-echo';
 import {
+  CAPTURE_PRE_ROLL_MS,
   PcmCapture,
   type CaptureFactories,
   type PcmClip,
@@ -121,6 +126,14 @@ const ONSET_DEFER_MAX_MS = 1500;
 /** ...and waits at most this long in total, so a dangling "and" cannot block the send. */
 const OPEN_CLAUSE_HOLD_MAX_MS = 2500;
 const RECENT_SPOKEN_LIMIT = 6;
+/**
+ * A sentence that ended this long before a clip's own capture window still
+ * counts as a possible echo of that clip: the output device, the room and
+ * the echo-cancellation path all add their own delay after the sentence's
+ * own `endedAt`, which is not itself measured (TASK_2026_2553_03d0
+ * CodeRabbit #1961 finding 1 follow-up).
+ */
+const ECHO_TAIL_TOLERANCE_MS = 250;
 const CAPTURING_STATES: readonly CommandMicState[] = [
   'narrating',
   'narration-paused',
@@ -204,15 +217,31 @@ export class CommandVoiceLoop {
   private autoFinishTimer: ReturnType<typeof setTimeout> | null = null;
   /** When the current open-clause hold began; null when the draft is not held. */
   private holdStartedAt: number | null = null;
-  /** The last sentences played aloud, to tell the agent's own echo from the user's words. */
+  /**
+   * The last sentences played aloud, to tell the agent's own echo from the
+   * user's words. `endedAt` is `undefined` while the sentence is still
+   * playing (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1 follow-up).
+   */
   private readonly recentSpoken: {
+    id: number;
     text: string;
     group: SpeechGroup;
     seq: number;
+    startedAt: number;
+    endedAt: number | undefined;
   }[] = [];
   private spokenSeq = 0;
   /** `spokenSeq` when the utterance now captured began. */
   private utteranceSpokenFrom = 0;
+  /**
+   * The earliest moment the utterance now captured could actually have
+   * begun, given the capture's own pre-roll and the VAD's onset
+   * confirmation time: a sentence that ended at or after this moment is
+   * still a possible echo even if it is of a different attempt and the
+   * sequence test above does not reach it (TASK_2026_2553_03d0 CodeRabbit
+   * #1961 finding 1 follow-up).
+   */
+  private utteranceClipStart = 0;
   /** When the send began to wait for an unconfirmed onset; null when it does not wait. */
   private onsetDeferredSince: number | null = null;
   /** The speech the utterance now captured began over; `undefined` when the agent was silent. */
@@ -221,7 +250,7 @@ export class CommandVoiceLoop {
   private lastSpokenGroup: SpeechGroup | null = null;
   private readonly clipOverGroup = new WeakMap<
     PcmClip,
-    { group: SpeechGroup | null; spokenFrom: number }
+    { group: SpeechGroup | null; spokenFrom: number; clipStart: number }
   >();
   /** The latest clip ended in an open clause, read from the transcript before noise cleanup. */
   private lastClipOpenClause = false;
@@ -327,9 +356,11 @@ export class CommandVoiceLoop {
         this.firstReplyAfterStart = false;
       }
     } else if (event.state === 'held' || event.state === 'paused') {
+      this.closeSpokenEntry(sentence);
       if (this.active && !this.outputMuted)
         this.showCaption('held', sentence.text);
     } else {
+      this.closeSpokenEntry(sentence);
       this.sentenceOrigins.delete(sentence.id);
       // Nothing of this attempt is left anywhere in the queue (active or
       // pending): a multi-sentence reply shares one attempt across several
@@ -356,12 +387,24 @@ export class CommandVoiceLoop {
 
   private rememberSpoken(sentence: SpeechSentence): void {
     this.recentSpoken.push({
+      id: sentence.id,
       text: sentence.text,
       group: sentence.group,
       seq: this.spokenSeq++,
+      startedAt: this.now(),
+      endedAt: undefined,
     });
     if (this.recentSpoken.length > RECENT_SPOKEN_LIMIT)
       this.recentSpoken.shift();
+  }
+
+  /** Closes the still-open `recentSpoken` entry this sentence played, if any is left. */
+  private closeSpokenEntry(sentence: SpeechSentence): void {
+    const entry = this.recentSpoken.find(
+      (candidate) =>
+        candidate.id === sentence.id && candidate.endedAt === undefined,
+    );
+    if (entry) entry.endedAt = this.now();
   }
 
   /**
@@ -469,15 +512,26 @@ export class CommandVoiceLoop {
     this.captionTimer = null;
   }
 
-  /** Next epoch of a speech group; older sentences of the same key are dropped. */
-  private nextGroup(key: string): SpeechGroup {
+  /**
+   * Next epoch of a speech group; older sentences of the same key are
+   * dropped. `keepAttempt`, when given, is an attempt this bump must not
+   * invalidate (its own active sentence keeps playing) nor any attempt
+   * after it, even though the threshold would otherwise reach that far
+   * (TASK_2026_2553_03d0 CodeRabbit #1961 finding 2 follow-up).
+   */
+  private nextGroup(key: string, keepAttempt?: number): SpeechGroup {
     const epoch = (this.groupEpochs.get(key) ?? 0) + 1;
     this.groupEpochs.set(key, epoch);
     const attempt = ++this.nextAttempt;
     // The threshold is this attempt minus one, not this attempt itself: the
     // new group must survive its own invalidation, not be born stale.
-    if (epoch > 1)
-      this.playback.invalidate({ key, epoch: epoch - 1, attempt: attempt - 1 });
+    if (epoch > 1) {
+      const through =
+        keepAttempt === undefined
+          ? attempt - 1
+          : Math.min(attempt - 1, keepAttempt - 1);
+      this.playback.invalidate({ key, epoch: epoch - 1, attempt: through });
+    }
     return { key, epoch, attempt };
   }
 
@@ -636,9 +690,14 @@ export class CommandVoiceLoop {
     // Only the old attempt's still-queued sentences are dropped: one of
     // them already playing keeps playing to its own end, with no overlap
     // from the retry's own speech (TASK_2026_2553_03d0 CodeRabbit #1961
-    // finding 1).
+    // finding 1). `nextGroup`'s own invalidation must not reach
+    // `target.attempt` either, or that same active sentence would be
+    // stopped right after, breaking the guarantee just stated: a
+    // multi-sentence reply can still have a sibling of `target.attempt`
+    // playing when a later sibling's failure made the record retryable
+    // (CodeRabbit #1961 finding 2 follow-up).
     this.playback.discardQueued(target.attempt);
-    const group = this.nextGroup('reply:retry');
+    const group = this.nextGroup('reply:retry', target.attempt);
     this.submitReply(
       target.record.text,
       group,
@@ -1089,6 +1148,16 @@ export class CommandVoiceLoop {
         playing || this.playback.hasPending
           ? Math.max(0, this.spokenSeq - 1)
           : this.spokenSeq;
+      // The onset just confirmed can only mean speech began this long ago at
+      // the very latest: the VAD took this many ms of continuous activity to
+      // confirm it, and the clip itself can carry this much pre-roll audio
+      // from before that. A sentence that ended no earlier than this is
+      // still a possible echo, whether or not the agent is still speaking
+      // right now (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1 follow-up).
+      this.utteranceClipStart =
+        this.now() -
+        (playing ? DEFAULT_PLAYBACK_START_MS : DEFAULT_SPEECH_START_MS) -
+        CAPTURE_PRE_ROLL_MS;
       this.onsetDeferredSince = null;
       this.utteranceOverGroup =
         playing || this.playback.hasPending ? this.lastSpokenGroup : undefined;
@@ -1120,11 +1189,14 @@ export class CommandVoiceLoop {
     this.finalClipWaiter = null;
     if (epoch === this.captureEpoch) this.clipPending = false;
     if (clip && epoch === this.captureEpoch) {
-      if (this.utteranceOverGroup !== undefined)
-        this.clipOverGroup.set(clip, {
-          group: this.utteranceOverGroup,
-          spokenFrom: this.utteranceSpokenFrom,
-        });
+      // Recorded even with no group (the agent silent at onset): a sentence
+      // can still end right before onset and its tail reach the clip
+      // (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1 follow-up).
+      this.clipOverGroup.set(clip, {
+        group: this.utteranceOverGroup ?? null,
+        spokenFrom: this.utteranceSpokenFrom,
+        clipStart: this.utteranceClipStart,
+      });
       this.utteranceOverGroup = undefined;
       void this.onClip(clip);
       if (
@@ -1287,12 +1359,17 @@ export class CommandVoiceLoop {
       // The user spoke over the agent. The agent's own voice heard again is dropped;
       // real words cancel that speech for good, instead of resuming the same sentence.
       // A reply that began while the clip was transcribed is not the one spoken over.
-      // Echo may come from that group or from any sentence played since the utterance began.
+      // Echo may come from that group, from any sentence played since the
+      // utterance began, or from a sentence still within the clip's own
+      // capture window even if it is of neither (TASK_2026_2553_03d0
+      // CodeRabbit #1961 finding 1 follow-up).
       const spokenOver = this.recentSpoken
         .filter(
           (entry) =>
             entry.seq >= over.spokenFrom ||
-            (overGroup !== null && sameGroup(entry.group, overGroup)),
+            (overGroup !== null && sameGroup(entry.group, overGroup)) ||
+            entry.endedAt === undefined ||
+            entry.endedAt >= over.clipStart - ECHO_TAIL_TOLERANCE_MS,
         )
         .map((entry) => entry.text);
       if (isEchoOfSpeech(text, spokenOver)) text = '';

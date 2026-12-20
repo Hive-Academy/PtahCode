@@ -965,10 +965,15 @@ describe('CommandVoiceLoop', () => {
     it('does not call the user an echo of older speech that did not overlap the clip', async () => {
       const h = createHarness('hands-free');
       await h.loop.start();
+      // Long over and well outside the clip's own capture window (TASK_2026_2553_03d0
+      // CodeRabbit #1961 finding 1 follow-up), not just of an older sequence/group.
       h.loop['recentSpoken'].push({
+        id: -1,
         text: 'Run the tests now.',
         group: { key: 'reply:old', epoch: 0, attempt: 0 },
         seq: -1,
+        startedAt: -100_000,
+        endedAt: -100_000,
       });
       await speakReply(h, 'The build finished and all tests passed.');
       await flush();
@@ -985,9 +990,12 @@ describe('CommandVoiceLoop', () => {
       speakOver(h, 'a');
       // A second reply plays while the user's clip is being transcribed.
       h.loop['recentSpoken'].push({
+        id: -2,
         text: 'Two lanes are still running now.',
         group: { key: 'reply:new', epoch: 1, attempt: 1 },
         seq: h.loop['spokenSeq']++,
+        startedAt: 0,
+        endedAt: undefined,
       });
       await h.transcribe('a', 'two lanes are still running now');
       expect(h.submitDraft).not.toHaveBeenCalled();
@@ -1037,6 +1045,9 @@ describe('CommandVoiceLoop', () => {
       await flush();
       await flush();
       expect(h.loop['playback'].hasPending).toBe(false);
+      // Well outside the later clip's own capture window, not just an older
+      // sequence/group (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1 follow-up).
+      h.advance(5000);
       await speakBackendReply(h, 'Pulling the latest changes.');
       await flush();
       expect(h.loop['playback'].hasPending).toBe(true);
@@ -1084,6 +1095,95 @@ describe('CommandVoiceLoop', () => {
       };
       const invalidate = jest.spyOn(h.loop['playback'], 'invalidate');
       await h.transcribe('a', 'Wait, run the lint first');
+      expect(invalidate).not.toHaveBeenCalled();
+    });
+
+    it('treats a sentence that ended just before the onset as a possible echo even though it is of a different attempt (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1 follow-up)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      await speakBackendReply(h, 'Please cancel the deployment now.');
+      await flush();
+      h.audio.ended.shift()?.();
+      await flush();
+      await flush();
+      // A ended only 100ms before the onset below. B, of a different
+      // attempt, is what is actually playing at onset, so neither the
+      // sequence test nor sameGroup(attempt) reaches A any more — only the
+      // time window can still catch its echo.
+      h.advance(100);
+      await speakBackendReply(h, 'Pulling the latest changes.');
+      await flush();
+      speakOver(h, 'a');
+      await h.transcribe('a', 'Please cancel the deployment now');
+      expect(h.submitDraft).not.toHaveBeenCalled();
+    });
+
+    it('treats two very short sentences that both ended inside the window as combined echo candidates (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1 follow-up)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      await speakBackendReply(h, 'Please run the tests.');
+      await flush();
+      h.audio.ended.shift()?.();
+      await flush();
+      await flush();
+      await speakBackendReply(h, 'Now deploy the build.');
+      await flush();
+      h.audio.ended.shift()?.();
+      await flush();
+      await flush();
+      expect(h.loop['playback'].hasPending).toBe(false);
+      h.advance(100);
+      speakOver(h, 'a');
+      // Neither four-word sentence alone contains this five-word run; only
+      // the two joined together do, and `isEchoOfSpeech` only joins
+      // consecutive entries of the filtered list — so this transcript is
+      // recognized as echo only if both sentences passed the time window.
+      await h.transcribe('a', 'run the tests now deploy');
+      expect(h.submitDraft).not.toHaveBeenCalled();
+    });
+
+    it('a sentence stopped mid-way is an echo candidate only while still inside its own capture window (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1 follow-up)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      await speakBackendReply(h, 'The lint check failed loudly today.');
+      await flush();
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+      // Stopped mid-sentence, not ended naturally.
+      h.loop.interruptSpeech();
+      await flush();
+
+      h.advance(100);
+      speakOver(h, 'a');
+      await h.transcribe('a', 'the lint check failed loudly today');
+      expect(h.submitDraft).not.toHaveBeenCalled();
+
+      h.advance(5000);
+      speakOver(h, 'b');
+      await h.transcribe('b', 'the lint check failed loudly today');
+      expect(h.submitDraft).toHaveBeenCalledWith(
+        'the lint check failed loudly today',
+        'voice',
+      );
+    });
+
+    it('does not cancel a different, newer reply just because the spoken-over sentence is still within the time window (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1 follow-up)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      await speakReply(h, 'The build finished and all tests passed.');
+      await flush();
+      speakOver(h, 'a');
+      const spoken = h.loop['lastSpokenGroup'];
+      // A newer reply of the same key and epoch takes over before the
+      // transcript arrives, with no time gap at all: the spoken-over
+      // sentence is as time-fresh as it can be, which is exactly where a
+      // leak of the new time rule into this unrelated check would show up.
+      h.loop['lastSpokenGroup'] = {
+        key: spoken!.key,
+        epoch: spoken!.epoch,
+        attempt: spoken!.attempt + 1,
+      };
+      const invalidate = jest.spyOn(h.loop['playback'], 'invalidate');
+      await h.transcribe('a', 'Totally different words, not an echo at all');
       expect(invalidate).not.toHaveBeenCalled();
     });
   });
@@ -1391,6 +1491,129 @@ describe('CommandVoiceLoop', () => {
       await flush();
 
       expect(h.loop['playback'].hasAttempt(otherAttempt as number)).toBe(true);
+    });
+
+    it('lets a sentence of a reply (not yet retried) already playing finish, with no change from before (TASK_2026_2553_03d0 CodeRabbit #1961 finding 2 follow-up)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.rpc.call
+        .mockResolvedValueOnce({
+          success: true,
+          data: { ok: true, audioBase64: btoa('x'), mimeType: 'audio/mpeg' },
+        })
+        .mockResolvedValueOnce({
+          success: true,
+          data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+        });
+      await speakReply(
+        h,
+        'Sentence one plays now. Sentence two fails and marks the reply failed.',
+      );
+      expect(h.store.voiceError()?.kind).toBe('tts');
+      const activeBefore = h.loop['playback']['active'];
+      expect(activeBefore).not.toBeNull();
+      expect(activeBefore!.entry.sentence.group.key).toBe('reply');
+
+      const invalidate = jest.spyOn(h.loop['playback'], 'invalidate');
+      h.loop.retrySpeech();
+      await flush();
+      await flush();
+
+      // The target's own key is 'reply', not 'reply:retry': nextGroup's
+      // invalidate (key 'reply:retry') can never reach it regardless of the
+      // attempt threshold, so this never depended on the fix below either.
+      expect(h.loop['playback']['active']).toBe(activeBefore);
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+      expect(invalidate).not.toHaveBeenCalledWith(
+        expect.objectContaining({ key: 'reply' }),
+      );
+    });
+
+    it('a second Retry click does not stop a sentence of the retry it is itself retrying, still actively playing (TASK_2026_2553_03d0 CodeRabbit #1961 finding 2 follow-up)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.rpc.call
+        .mockResolvedValueOnce({
+          success: true,
+          data: { ok: true, audioBase64: btoa('x'), mimeType: 'audio/mpeg' },
+        })
+        .mockResolvedValueOnce({
+          success: true,
+          data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+        });
+      await speakReply(
+        h,
+        'Sentence one plays now. Sentence two fails and marks the reply failed.',
+      );
+      expect(h.store.voiceError()?.kind).toBe('tts');
+      const originalActive = h.loop['playback']['active'];
+      expect(originalActive).not.toBeNull();
+
+      // First Retry: 'reply:retry' bumps from epoch 0 to 1, so `nextGroup`
+      // never calls `invalidate` for it yet (`epoch > 1` is false the first
+      // time) — the original sentence plays on untouched either way.
+      h.rpc.call
+        .mockResolvedValueOnce({
+          success: true,
+          data: { ok: true, audioBase64: btoa('y'), mimeType: 'audio/mpeg' },
+        })
+        .mockResolvedValueOnce({
+          success: true,
+          data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+        });
+      h.loop.retrySpeech();
+      await flush();
+      await flush();
+      expect(h.loop['playback']['active']).toBe(originalActive);
+
+      // The original sentence now ends: the retry's own first sentence
+      // becomes active. Its sibling (same attempt) already failed
+      // synthesis, so the retry's own record is `'failed'` again while one
+      // of its sentences is still actively playing.
+      h.audio.ended.shift()?.();
+      await flush();
+      await flush();
+      const retryActive = h.loop['playback']['active'];
+      expect(retryActive).not.toBeNull();
+      expect(retryActive).not.toBe(originalActive);
+      expect(retryActive!.entry.sentence.group.key).toBe('reply:retry');
+      const retryAttempt = retryActive!.entry.sentence.group.attempt;
+      expect(h.loop['replies'].get(retryAttempt)?.status).toBe('failed');
+
+      // Second Retry: 'reply:retry' now bumps from epoch 1 to 2, so
+      // `nextGroup` does call `invalidate` this time. Without excluding
+      // `target.attempt` from its threshold, this would stop the sentence
+      // just confirmed above as still actively playing.
+      h.loop.retrySpeech();
+      await flush();
+      await flush();
+
+      expect(h.loop['playback']['active']).toBe(retryActive);
+      expect(h.audio.play).toHaveBeenCalledTimes(2);
+    });
+
+    it("speakStatus's own group bump still invalidates the previous status message as before (TASK_2026_2553_03d0 CodeRabbit #1961 finding 2 follow-up)", async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.loop['speakStatus']('First status.', 'status:lane');
+      await flush();
+      const firstActive = h.loop['playback']['active'];
+      expect(firstActive).not.toBeNull();
+
+      const invalidate = jest.spyOn(h.loop['playback'], 'invalidate');
+      h.loop['speakStatus']('Second status.', 'status:lane');
+      await flush();
+
+      expect(invalidate).toHaveBeenCalledWith(
+        expect.objectContaining({ key: 'status:lane' }),
+      );
+      // The first status was actually stopped, not merely queued behind:
+      // the second status is active in its place, unlike `retrySpeech`'s
+      // own call, which must keep the old one playing (finding 2 follow-up).
+      const secondActive = h.loop['playback']['active'];
+      expect(secondActive).not.toBeNull();
+      expect(secondActive).not.toBe(firstActive);
+      expect(secondActive!.entry.sentence.text).toBe('Second status.');
     });
 
     it('Skip ends only the reply playing now; a later, different backend reply still plays (TASK_2026_2553_03d0 round 5 #1)', async () => {
