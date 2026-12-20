@@ -1325,6 +1325,13 @@ export class CommandVoiceLoop {
   }
 
   private async transcribe(slot: ClipSlotId, clip: PcmClip): Promise<void> {
+    // Read and cleared up front, once per clip, regardless of outcome: a
+    // failed transcription leaves the clip retained for `retryClip()`,
+    // which re-submits this exact same clip object, and its own onset
+    // context must not still apply to that later, unrelated attempt
+    // (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1 follow-up #2).
+    const over = this.clipOverGroup.get(clip);
+    this.clipOverGroup.delete(clip);
     let transcript: string | null = null;
     try {
       const result = await this.rpc.call('voice:transcribe', clip, {
@@ -1352,9 +1359,7 @@ export class CommandVoiceLoop {
     let text = filterTranscriptNoise(transcript.trim());
     // The cleanup removes a trailing comma or joiner dash, so read the tail before it.
     const openClause = text !== '' && endsInOpenClause(transcript);
-    const over = this.clipOverGroup.get(clip);
     const overGroup = over?.group;
-    this.clipOverGroup.delete(clip);
     if (text && over !== undefined && overGroup !== undefined) {
       // The user spoke over the agent. The agent's own voice heard again is dropped;
       // real words cancel that speech for good, instead of resuming the same sentence.

@@ -1186,6 +1186,33 @@ describe('CommandVoiceLoop', () => {
       await h.transcribe('a', 'Totally different words, not an echo at all');
       expect(invalidate).not.toHaveBeenCalled();
     });
+
+    it("does not erase a retried clip's own genuine transcript just because an unrelated reply said the same words around the same time (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1 follow-up #2)", async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      // Recorded with nothing playing or pending: its own onset context
+      // (`over`, stored even for this silent case since the follow-up
+      // above) is never read because the first transcription fails.
+      speakOver(h, 'a');
+      await h.transcribe('a', null);
+      expect(h.store.draft().failedClip).toBe(true);
+
+      // Plays and ends well after the clip above was recorded, so only a
+      // stale, never-cleared `over` entry for that clip (read again on
+      // retry) could ever treat it as this reply's own echo.
+      await speakBackendReply(h, 'Second try please.');
+      await flush();
+
+      const slot = h.store
+        .draft()
+        .segments.find((segment) => segment.kind === 'clip');
+      if (slot?.kind !== 'clip') throw new Error('missing clip slot');
+      const retried = h.loop.retryClip(slot.id);
+      await h.transcribe('a', 'Second try please');
+      await retried;
+
+      expect(h.store.draft().text).toBe('Second try please');
+    });
   });
 
   async function speakReply(h: Harness, text: string): Promise<void> {
