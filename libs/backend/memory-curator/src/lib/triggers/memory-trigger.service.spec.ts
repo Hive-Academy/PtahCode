@@ -41,6 +41,8 @@ import type {
 import { CuratorRateLimitService } from '@ptah-extension/agent-sdk';
 import {
   BACKLOG_RECOVERY_BATCH,
+  BACKLOG_RECOVERY_MIN_RETRY_DELAY_MS,
+  BACKLOG_RECOVERY_TRANSIENT_MAX_AGE_MS,
   MAX_FAILED_PASS_RETRIES,
   MemoryTriggerService,
 } from './memory-trigger.service';
@@ -4760,7 +4762,160 @@ describe('MemoryTriggerService — backlog recovery (TASK_2026_2561, finding B)'
     });
   });
 
-  it('gives up after one failed recovery attempt instead of retrying forever across restarts (TASK_2026_2561 review)', async () => {
+  /**
+   * Boots a fresh service over the SAME durable queue — simulates a restart.
+   * `curateStats`, when given, is the fresh (new, per-process) curator's own
+   * mocked outcome: a restart gets a brand-new `MemoryCuratorService` mock
+   * (`makeCurator()` defaults to `'ran'`), so a test proving a failure class
+   * survives a restart must re-arm the SAME outcome on it, not rely on the
+   * original harness's mock, which a new process never shares.
+   */
+  async function rebootOver(
+    h: {
+      queue: FakeQueueStore;
+      rateLimiter: CuratorRateLimitService;
+      workspace: IWorkspaceProvider;
+    },
+    generation: number,
+    ownerResolver?: IMemoryOwnerResolver | null,
+    curateStats?: Record<string, unknown>,
+  ): Promise<jest.Mock> {
+    const fresh = buildService({
+      observationQueue: h.queue,
+      rateLimiter: h.rateLimiter,
+      workspace: h.workspace,
+      ...(ownerResolver !== undefined ? { ownerResolver } : {}),
+    });
+    jest
+      .spyOn(BootScanRunner.prototype, 'run')
+      .mockResolvedValue(EMPTY_BOOT_RESULT);
+    const freshCurate = fresh.curator.curate as jest.Mock;
+    if (curateStats) freshCurate.mockResolvedValue(curateStats);
+    await (
+      fresh.service as unknown as {
+        runBootScan(signal: AbortSignal, generation: number): Promise<void>;
+      }
+    ).runBootScan(new AbortController().signal, generation);
+    return freshCurate;
+  }
+
+  it('ends at once, with no model call, when the capture owner cannot be resolved (permanent failure, TASK_2026_2561 review)', async () => {
+    const queue = makeObservationQueue();
+    const rateLimiter = new CuratorRateLimitService(makeLogger());
+    const workspace = makeWorkspace({ 'memory.triggers.maxCuratesPerHour': 100 });
+    queue.store.enqueue({
+      sessionId: 'ended-1',
+      workspaceRoot: '/ws',
+      kind: 'tool-use',
+      toolName: 'Read',
+    });
+    const throwingResolver: IMemoryOwnerResolver = {
+      resolveForSession: jest.fn(() => {
+        throw new Error('owner lookup unavailable');
+      }),
+    };
+    const built = buildService({
+      observationQueue: queue,
+      rateLimiter,
+      workspace,
+      ownerResolver: throwingResolver,
+    });
+    jest
+      .spyOn(BootScanRunner.prototype, 'run')
+      .mockResolvedValue(EMPTY_BOOT_RESULT);
+    const curate = built.curator.curate as jest.Mock;
+
+    await (
+      built.service as unknown as {
+        runBootScan(signal: AbortSignal, generation: number): Promise<void>;
+      }
+    ).runBootScan(new AbortController().signal, 1);
+
+    // A permanent cause ends before the model is ever called.
+    expect(curate).not.toHaveBeenCalled();
+    expect(queue.markProcessed).toHaveBeenCalledWith([1]);
+
+    // Durable, not in-memory: a fresh process over the same queue finds no
+    // candidate at all, since the row is already marked processed.
+    const freshCurate = await rebootOver(
+      { queue, rateLimiter, workspace },
+      2,
+      throwingResolver,
+    );
+    expect(freshCurate).not.toHaveBeenCalled();
+  });
+
+  it('keeps retrying a transient failure across a restart, within the age limit (TASK_2026_2561 review)', async () => {
+    const h = harness();
+    h.queue.store.enqueue({
+      sessionId: 'ended-1',
+      workspaceRoot: '/ws',
+      kind: 'tool-use',
+      toolName: 'Read',
+    });
+    (h.curate as jest.Mock).mockResolvedValue({
+      outcome: 'stalled',
+      extracted: 0,
+      merged: 0,
+      created: 0,
+      skipped: 0,
+      reason: 'provider-unreachable',
+    });
+
+    await runBoot(h);
+
+    expect(h.curate).toHaveBeenCalledTimes(1);
+    expect(h.queue.markProcessed).not.toHaveBeenCalled();
+
+    // A short network problem must not lose the session: a fresh process
+    // (a restart) retries it again instead of giving up. The outage is
+    // still ongoing, so the fresh curator stalls the same way.
+    const freshCurate = await rebootOver(h, 2, undefined, {
+      outcome: 'stalled',
+      extracted: 0,
+      merged: 0,
+      created: 0,
+      skipped: 0,
+      reason: 'provider-unreachable',
+    });
+    expect(freshCurate).toHaveBeenCalledTimes(1);
+    expect(h.queue.markProcessed).not.toHaveBeenCalled();
+  });
+
+  it('ends a transient failure once its oldest row passes the age limit, even measured fresh after a restart (TASK_2026_2561 review)', async () => {
+    const h = harness();
+    h.queue.store.enqueue({
+      sessionId: 'ended-1',
+      workspaceRoot: '/ws',
+      kind: 'tool-use',
+      toolName: 'Read',
+    });
+    const rows = h.queue.rowsBySession.get('ended-1');
+    if (!rows) throw new Error('row missing');
+    (rows[0] as unknown as { capturedAt: number }).capturedAt =
+      Date.now() - BACKLOG_RECOVERY_TRANSIENT_MAX_AGE_MS - 1_000;
+    (h.curate as jest.Mock).mockResolvedValue({
+      outcome: 'stalled',
+      extracted: 0,
+      merged: 0,
+      created: 0,
+      skipped: 0,
+      reason: 'provider-unreachable',
+    });
+
+    // A fresh process (restart) is the first ever attempt in-memory, but the
+    // age is read from the durable row, so it still ends on this one try.
+    await runBoot(h);
+
+    expect(h.curate).toHaveBeenCalledTimes(1);
+    expect(h.queue.markProcessed).toHaveBeenCalledWith([1]);
+
+    // No endless loop: a later restart finds nothing left to retry.
+    const freshCurate = await rebootOver(h, 2);
+    expect(freshCurate).not.toHaveBeenCalled();
+  });
+
+  it('treats an unknown curator error as transient while fresh, not as a permanent failure (TASK_2026_2561 review)', async () => {
     const h = harness();
     h.queue.store.enqueue({
       sessionId: 'ended-1',
@@ -4774,34 +4929,71 @@ describe('MemoryTriggerService — backlog recovery (TASK_2026_2561, finding B)'
       merged: 0,
       created: 0,
       skipped: 0,
+      // No `reason`: the curator could not name the cause, as `recordError`
+      // reports it today for anything but a sign-in failure.
     });
 
     await runBoot(h);
 
-    // `failedPasses` is per-process, so without a single-attempt give-up a
-    // session that always fails would read as "failure 1" again on every
-    // fresh restart and never reach MAX_FAILED_PASS_RETRIES: it would be
-    // retried forever. One failed recovery attempt must be terminal instead.
+    expect(h.curate).toHaveBeenCalledTimes(1);
+    expect(h.queue.markProcessed).not.toHaveBeenCalled();
+  });
+
+  it('ends an unknown curator error at the same age limit, so it cannot retry forever (TASK_2026_2561 review)', async () => {
+    const h = harness();
+    h.queue.store.enqueue({
+      sessionId: 'ended-1',
+      workspaceRoot: '/ws',
+      kind: 'tool-use',
+      toolName: 'Read',
+    });
+    const rows = h.queue.rowsBySession.get('ended-1');
+    if (!rows) throw new Error('row missing');
+    (rows[0] as unknown as { capturedAt: number }).capturedAt =
+      Date.now() - BACKLOG_RECOVERY_TRANSIENT_MAX_AGE_MS - 1_000;
+    (h.curate as jest.Mock).mockResolvedValue({
+      outcome: 'failed',
+      extracted: 0,
+      merged: 0,
+      created: 0,
+      skipped: 0,
+    });
+
+    await runBoot(h);
+
     expect(h.curate).toHaveBeenCalledTimes(1);
     expect(h.queue.markProcessed).toHaveBeenCalledWith([1]);
 
-    const fresh = buildService({
-      observationQueue: h.queue,
-      rateLimiter: h.rateLimiter,
-      workspace: h.workspace,
-    });
-    jest
-      .spyOn(BootScanRunner.prototype, 'run')
-      .mockResolvedValue(EMPTY_BOOT_RESULT);
-    const freshCurate = fresh.curator.curate as jest.Mock;
-
-    await (
-      fresh.service as unknown as {
-        runBootScan(signal: AbortSignal, generation: number): Promise<void>;
-      }
-    ).runBootScan(new AbortController().signal, 2);
-
+    const freshCurate = await rebootOver(h, 2);
     expect(freshCurate).not.toHaveBeenCalled();
+  });
+
+  it('does not retry the same candidate again within the minimum delay, in one process (TASK_2026_2561 review)', async () => {
+    const h = harness();
+    h.queue.store.enqueue({
+      sessionId: 'ended-1',
+      workspaceRoot: '/ws',
+      kind: 'tool-use',
+      toolName: 'Read',
+    });
+    (h.curate as jest.Mock).mockResolvedValue({
+      outcome: 'stalled',
+      extracted: 0,
+      merged: 0,
+      created: 0,
+      skipped: 0,
+      reason: 'provider-unreachable',
+    });
+
+    await runBoot(h);
+    expect(h.curate).toHaveBeenCalledTimes(1);
+
+    // The boot-scan scheduler can re-arm within the same process well inside
+    // BACKLOG_RECOVERY_MIN_RETRY_DELAY_MS; the candidate must not be retried
+    // again until that delay passes, so one outage cannot be hammered.
+    await runBoot(h);
+    expect(h.curate).toHaveBeenCalledTimes(1);
+    expect(BACKLOG_RECOVERY_MIN_RETRY_DELAY_MS).toBeGreaterThan(0);
   });
 
   it('skips every candidate without reading a transcript while the network back-off holds (TASK_2026_2561 review)', async () => {
