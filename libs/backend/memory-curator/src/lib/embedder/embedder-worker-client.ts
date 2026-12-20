@@ -202,7 +202,8 @@ export class EmbedderWorkerClient implements IEmbeddingProvider, IReranker {
       try {
         worker.postMessage({ type: 'cancel', id });
       } catch {
-        // degradation-audit: best-effort - the worker may already have exited.
+        // degradation-audit: reported - the caller already got `error`; only an
+        // exited worker refuses the cancel message.
       }
     };
     const onAbort = () => cancel(aborted());
