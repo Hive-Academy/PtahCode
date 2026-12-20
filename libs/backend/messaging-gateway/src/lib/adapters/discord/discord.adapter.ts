@@ -21,7 +21,7 @@ export interface DiscordInteractionLike {
   id: string;
   channelId: string;
   guildId: string | null;
-  user: { id: string; username?: string };
+  user: { id: string; username?: string; bot?: boolean };
   options: {
     getString(name: string): string | null;
     getSubcommand?(required?: boolean): string | null;
@@ -463,7 +463,12 @@ export class DiscordAdapter implements IMessagingAdapter {
       }
     }
     await interaction.deferReply();
-    const prompt = interaction.options.getString('prompt') ?? '';
+    const promptOption = interaction.options.getString('prompt');
+    const prompt = promptOption ?? '';
+    const authoredText =
+      interaction.user.bot === false && typeof promptOption === 'string'
+        ? { userAuthoredText: promptOption }
+        : {};
     try {
       if (interaction.channel?.isThread()) {
         const parentId = interaction.channel.parentId;
@@ -485,6 +490,7 @@ export class DiscordAdapter implements IMessagingAdapter {
           displayName: interaction.user.username,
           externalMsgId: interaction.id,
           body: prompt,
+          ...authoredText,
           conversationKey: ConversationKey.for('discord', parentId, threadId),
           allowListId: interaction.guildId ?? undefined,
           conversationId: threadId,
@@ -505,6 +511,7 @@ export class DiscordAdapter implements IMessagingAdapter {
         displayName: interaction.user.username,
         externalMsgId: interaction.id,
         body: prompt,
+        ...authoredText,
         conversationKey: ConversationKey.for(
           'discord',
           externalChatId,
@@ -713,6 +720,7 @@ export class DiscordAdapter implements IMessagingAdapter {
         displayName: message.author.username,
         externalMsgId: message.id,
         body,
+        ...(message.author.bot === false ? { userAuthoredText: body } : {}),
         conversationKey: ConversationKey.for(
           'discord',
           parentId,
@@ -741,6 +749,7 @@ export class DiscordAdapter implements IMessagingAdapter {
       displayName: message.author.username,
       externalMsgId: message.id,
       body,
+      ...(message.author.bot === false ? { userAuthoredText: body } : {}),
       conversationKey: ConversationKey.for(
         'discord',
         externalChatId,

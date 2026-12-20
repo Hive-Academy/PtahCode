@@ -11,6 +11,7 @@ import { z } from 'zod';
 import {
   GateResultSchema,
   PreflightResultSchema,
+  type ChosenEntry,
   type GateResult,
   type PreflightResult,
 } from './contracts/route-decide-result.schema';
@@ -114,6 +115,8 @@ import {
   RouteRecordRegistry,
   type RouteOwnershipStatus,
   type RoutePhaseContext,
+  type RouteLaneFallback,
+  type RouteLaneSelector,
   type RouteRecordReader,
   type SessionPhaseContext,
   type StoredSessionPhase,
@@ -201,7 +204,7 @@ const OptionalHostPhaseSchema = PhaseSchema.optional();
 type GatePhaseContext = Pick<RoutePhaseContext, 'phaseKind' | 'earlierAuthors'>;
 
 function storedLanePinOf(
-  row: GateResult['roster'][number] | undefined,
+  row: Pick<ChosenEntry, 'status' | 'executor' | 'source' | 'phaseId'> | { status: 'unavailable' } | undefined,
   pinModel: string | undefined,
   attestedGatePins?: ReadonlySet<string>,
 ): StoredSessionPhasePin | undefined {
@@ -267,6 +270,14 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
 
   spawnFacts(routeId: string, phaseId: string, callerSessionId?: string): RouteSpawnFacts | null {
     return this.routeRecords.spawnFacts(routeId, phaseId, callerSessionId);
+  }
+
+  markPrimaryDispatched(routeId: string, phaseId: string, callerSessionId: string, executor: RouteLaneSelector): boolean {
+    return this.routeRecords.markPrimaryDispatched(routeId, phaseId, callerSessionId, executor);
+  }
+
+  fallbackAllowed(routeId: string, phaseId: string, callerSessionId: string, candidate: RouteLaneFallback): boolean {
+    return this.routeRecords.fallbackAllowed(routeId, phaseId, callerSessionId, candidate);
   }
 
   spawnContext(routeId: string, phaseId: string, callerSessionId?: string): RoutePhaseContext | null {
@@ -612,6 +623,22 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       sessionId: input.callerSessionId,
       calibration,
       phaseContexts,
+      ...(sourceOfPick === 'pin' && input.callerSessionId !== undefined ? {
+        publishSessionPhaseContext: false,
+        sessionPhaseContext: {
+          revision: sessionCtx?.revision ?? 0,
+          taskType: resolvedTaskType,
+          depth: resolvedDepth,
+          calibration,
+          phases: [{
+            phase: resolvedHostPhase ?? args.phases[0],
+            earlierAuthors: resolvedEarlierAuthors,
+            executorKind: 'lane',
+            requiresAuthorContext: matchedSessionPhase?.requiresAuthorContext || !!resolvedHostPhase?.reviews?.length,
+            pin: storedLanePinOf(record, pinnedModel),
+          }],
+        },
+      } : {}),
       routedEfforts: useChosenRecord
         ? routedEfforts
         : new Map(heldEffort === undefined ? [] : [[phaseId, heldEffort]]),
@@ -769,6 +796,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     }
     // The brief and commit run synchronously together. Host previews stay provisional until publish.
     let saveClock: (() => void) | undefined;
+    const laneFallbacks = new Map<string, RouteLaneFallback[]>();
     let committed = false;
     const brief = (detail: GateFacts['detail']): DecisionBrief => {
       saveClock = prepareClock();
@@ -778,6 +806,14 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       }));
       const validated = DecisionBriefSchema.safeParse(assembled);
       if (!validated.success) throw schemaError('route decide brief failed schema', validated.error);
+      for (const card of validated.data.phases) {
+        if (card.do?.tool !== 'ptah_agent_spawn') continue;
+        laneFallbacks.set(card.phase, card.fallbacks.flatMap(({ do: spawn }) => {
+          if (spawn.tool !== 'ptah_agent_spawn') return [];
+          const { cli, ptahCliId, model, effort } = spawn.args;
+          return [{ cli, ptahCliId, model, effort }];
+        }));
+      }
       return validated.data;
     };
     const commit = (sessionKey?: string, sessionId?: string, publishRevision?: number): void => {
@@ -812,6 +848,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       })();
       this.routeRecords.store(routeId, result.roster, decisionModelIdOf(caller), {
         sessionId,
+        laneFallbacks,
         routedEfforts,
         phaseContexts,
         calibration,

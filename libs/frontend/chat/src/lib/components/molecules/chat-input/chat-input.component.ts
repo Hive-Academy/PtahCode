@@ -1010,6 +1010,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
         normalizedContent || 'What is in this image?',
         {
           ...sendAttachments,
+          ...(!normalizedContent && { authoredText: '' }),
           tabId: this._sessionContext?.() ?? undefined,
         },
       );

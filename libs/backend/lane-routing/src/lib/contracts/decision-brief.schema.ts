@@ -82,6 +82,7 @@ export const WARNING_CODES = [
   'reviews-ignored',
   'recent-usage-limit',
   'burn-rate',
+  'pin-not-user-named',
 ] as const;
 
 export const REFRESH_TRIGGERS = [
@@ -114,13 +115,22 @@ const TRUNCATABLE = ['fallbacks', 'warnings'] as const;
 
 const IsoTimeSchema = z.iso.datetime({ offset: true });
 
-export const BriefWarningSchema = z
+const StandardWarningSchema = z
   .object({
-    code: z.enum(WARNING_CODES),
+    code: z.enum(WARNING_CODES).exclude(['pin-not-user-named']),
     lane: z.string().min(1).max(64).optional(),
     detail: z.string().max(WARNING_DETAIL_MAX).optional(),
   })
   .strict();
+
+export const BriefWarningSchema = z.discriminatedUnion('code', [
+  StandardWarningSchema,
+  StandardWarningSchema.extend({
+    code: z.literal('pin-not-user-named'),
+    ignoredLane: z.string().min(1),
+    startedLane: z.string().min(1).nullable(),
+  }),
+]);
 
 const RouteArgSchema = z
   .object({
@@ -563,4 +573,15 @@ export type BriefCard = z.infer<typeof BriefCardSchema>;
 export type LaneLedgerEntry = z.infer<typeof LaneLedgerSchema>;
 export type UnavailableExecutor = z.infer<typeof UnavailableExecutorSchema>;
 export type DecisionBrief = z.infer<typeof DecisionBriefSchema>;
+export function withIgnoredLanePins(brief: DecisionBrief, ignoredByPhase: ReadonlyMap<string, string>): DecisionBrief {
+  return {
+    ...brief,
+    phases: brief.phases.map((card) => {
+      const ignoredLane = ignoredByPhase.get(card.phase);
+      if (ignoredLane === undefined) return card;
+      const startedLane = card.do?.tool === 'ptah_agent_spawn' ? executorOfDo(card.do) : null;
+      return { ...card, warnings: [...card.warnings, { code: 'pin-not-user-named', ignoredLane, startedLane }] };
+    }),
+  };
+}
 export type RouteDecideWire = z.infer<typeof RouteDecideWireSchema>;

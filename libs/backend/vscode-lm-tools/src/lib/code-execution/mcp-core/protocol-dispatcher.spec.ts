@@ -21,6 +21,8 @@
  */
 
 import 'reflect-metadata';
+import { LANE_ROUTING_TOKENS, UserLanePinRegistry, userLaneInventory } from '@ptah-extension/lane-routing';
+import { buildRouteNamespace } from '../namespace-builders/route-namespace.builder';
 
 import * as fs from 'fs';
 import * as os from 'os';
@@ -4447,6 +4449,53 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
     status: 'running',
     startedAt: '2026-09-13T00:00:00Z',
   };
+
+  it('passes the reranked HTTP request through admission to the process manager', async () => {
+    const verifyUserPin = jest.fn().mockReturnValue('not-named');
+    const markPrimaryDispatched = jest.fn();
+    const rankForSpawn = jest.fn().mockResolvedValue({
+      kind: 'chosen', executor: { cli: 'cursor' }, alternative: null,
+      facts: { routeId: 'http-route', phaseId: 'review', laneId: 'cursor', model: 'default',
+        effort: 'medium', source: 'ranking', decisionModel: null, proposalConfidence: null },
+    });
+    const route = { verifyUserPin, markPrimaryDispatched, rankForSpawn, decide: jest.fn() };
+    const beginSpawn = jest.fn().mockReturnValue({ agentId: 'started', startedAt: spawned.startedAt });
+    const executeSpawn = jest.fn().mockImplementation(async () => {
+      expect(markPrimaryDispatched).toHaveBeenCalledWith('http-route', 'review', 'lane-a', { cli: 'cursor' });
+      return { ...spawned, cli: 'cursor' };
+    });
+    const manager = Object.assign(Object.create(AgentProcessManager.prototype) as AgentProcessManager, {
+      beginSpawn, executeSpawn,
+    });
+    const agent = buildAgentNamespace({
+      agentProcessManager: manager,
+      cliDetectionService: Object.create(CliDetectionService.prototype) as CliDetectionService,
+      getWorkspaceRoot: () => '/ws', logger: asLogger(createMockLogger()),
+    });
+    const deps = buildDeps({ ptahAPI: buildPtahAPIStub({
+      route, agent: { ...agent, list: async () => [], limits: async () => [] },
+    }) });
+    const res = await handleMCPRequest({
+      ...spawnRequest({ task: 'review HTTP routing', cli: 'claude', model: 'private-model',
+        modelTier: 'opus', effort: 'high', accountSelection: { kind: 'ambient' } }),
+      _callerAgentId: 'lane-a', _callerSessionId: 'parent-session',
+      _callerBinding: { kind: 'agent', capability: 'privileged', agentId: 'lane-a' },
+    }, deps);
+    expect(agentToolResult(res).isError).toBeFalsy();
+    expect(verifyUserPin).toHaveBeenCalledWith('lane-a', { cli: 'claude' });
+    expect(beginSpawn).toHaveBeenCalledTimes(1);
+    expect(executeSpawn).toHaveBeenCalledTimes(1);
+    const admitted: SpawnAgentRequest = beginSpawn.mock.calls[0][0];
+    const launched: SpawnAgentRequest = executeSpawn.mock.calls[0][1];
+    for (const request of [admitted, launched]) {
+      expect(request.cli).toBe('cursor');
+      expect(request.model).not.toBe('private-model');
+      expect(request.effort).not.toBe('high');
+      expect(request.modelTier).toBeUndefined();
+      expect(request.accountSelection).toBeUndefined();
+    }
+    expect(markPrimaryDispatched).toHaveBeenCalledTimes(1);
+  });
 
   it('records a dispatcher spawn under the authenticated owner through the builder and recorder', async () => {
     const logger = Object.assign(Object.create(Logger.prototype) as Logger, {
@@ -10134,6 +10183,97 @@ describe('protocol-handlers › route and outcome registration', () => {
         'anthropic/alwaysLoad'
       ],
     ).toBeUndefined();
+  });
+
+  it('exposes only caller-bound decide in the execute_code registry and keeps the host route intact', async () => {
+    const decide = jest.fn().mockResolvedValue({ taskType: 'FEATURE', depth: 'Full' });
+    const hostRoute = {
+      decide, rankForSpawn: jest.fn(), spawnFacts: jest.fn(), recordBypass: jest.fn(),
+      markPrimaryDispatched: jest.fn(), verifyUserPin: jest.fn(),
+    };
+    const deps = buildDeps({ ptahAPI: buildPtahAPIStub({ route: hostRoute }) });
+    const caller = {
+      _callerSessionId: 'parent-session',
+      _callerAgentId: 'lane-a',
+      _callerBinding: { kind: 'agent', capability: 'privileged', agentId: 'lane-a' } as const,
+    };
+    const args = { stage: 'pre-flight', request: 'review the parser' };
+    const code = `
+      const callable = [];
+      await ptah.route.decide(${JSON.stringify(args)}, { sessionKey: 'parent-session' });
+      callable.push('decide');
+      for (const method of ${JSON.stringify(Object.keys(hostRoute).filter(key => key !== 'decide'))}) {
+        try { await ptah.route[method]({}); callable.push(method); } catch {}
+      }
+      return callable.join(',');
+    `;
+    const script = await handleMCPRequest(makeRequest({
+      ...caller, method: 'tools/call', params: { name: 'execute_code', arguments: { code } },
+    }), deps);
+    expect(agentToolResult(script).isError).toBeFalsy();
+    expect(agentToolResult(script).text).toContain('decide');
+    for (const method of Object.keys(hostRoute).filter((key) => key !== 'decide')) {
+      expect(agentToolResult(script).text).not.toContain(method);
+    }
+    expect(decide).toHaveBeenCalledWith(args, { sessionKey: 'lane-a' });
+    const direct = await handleMCPRequest(makeRequest({
+      ...caller, method: 'tools/call', params: { name: 'ptah_route_decide', arguments: args },
+    }), deps);
+    expect(agentToolResult(direct).isError).toBeFalsy();
+    expect(decide).toHaveBeenLastCalledWith(args, { sessionKey: 'lane-a', deadlineAtMs: expect.any(Number) });
+    expect(deps.ptahAPI.route).toBe(hostRoute);
+  });
+
+  it('filters a parent grant and rejects host-only ranking through the execute_code bridge', async () => {
+    const inventory = userLaneInventory([]);
+    const registry = new UserLanePinRegistry();
+    registry.noteUserMessage({ tabId: 'parent', text: 'Use Codex' }, inventory);
+    const decide = jest.fn().mockResolvedValue({
+      stage: 'gate-0.1', phases: [{ phase: 'build', warnings: [], do: { tool: 'ptah_agent_spawn', args: { cli: 'kimi' } } }],
+    });
+    const spawn = jest.fn().mockResolvedValue({ agentId: 'started', cli: 'kimi', status: 'running' });
+    const agent = buildAgentNamespace({
+      agentProcessManager: Object.assign(Object.create(AgentProcessManager.prototype) as AgentProcessManager, { spawn }),
+      cliDetectionService: Object.create(CliDetectionService.prototype) as CliDetectionService,
+      getWorkspaceRoot: () => '/ws',
+      logger: buildDeps().logger,
+    });
+    const rankForSpawn = jest.fn().mockResolvedValue({
+      kind: 'chosen', executor: { cli: 'kimi' }, alternative: null,
+      facts: { routeId: 'rank', phaseId: 'build', laneId: 'kimi', source: 'ranking', model: 'lane-default',
+        effort: 'lane-default', decisionModel: null, proposalConfidence: null },
+    });
+    const route = buildRouteNamespace({
+      agent, hasIDECapabilities: false, isUserPinRecordingActive: () => true,
+      readUserLaneInventory: () => inventory, readSpawnRoutingPolicy: () => 'enforce',
+      container: {
+        isRegistered: (token) => token === LANE_ROUTING_TOKENS.USER_LANE_PIN_REGISTRY || token === LANE_ROUTING_TOKENS.ROUTE_DECIDE_SERVICE,
+        resolve: <T>(token: symbol) => (token === LANE_ROUTING_TOKENS.USER_LANE_PIN_REGISTRY ? registry : { decide, rankForSpawn }) as T,
+      },
+    });
+    const deps = buildDeps({ ptahAPI: buildPtahAPIStub({ route, agent }) });
+    const args = { stage: 'gate-0.1', request: 'review parser', taskType: 'FEATURE', depth: 'Full',
+      phases: [{ id: 'build', kind: 'implement' }], pins: [{ phaseId: 'build', executor: 'codex', pinReason: 'parent requested it' }] };
+    const code = `
+      const card = await ptah.route.decide(${JSON.stringify(args)}, { sessionKey: 'parent' });
+      const started = await ptah.agent.spawn({ task: 'use Codex', cli: 'codex', model: 'stale-model', pinReason: 'parent asked' });
+      if (!started.notice.includes('Only the user')) return 'missing warning';
+      try { await ptah.route.rankForSpawn({}); return 'unexpected'; }
+      catch { return card.phases[0].warnings[0].code; }
+    `;
+    const result = await handleMCPRequest(makeRequest({
+      _callerSessionId: 'parent', _callerAgentId: 'lane',
+      _callerBinding: { kind: 'agent', capability: 'privileged', agentId: 'lane' },
+      method: 'tools/call', params: { name: 'execute_code', arguments: { code } },
+    }), deps);
+    expect(agentToolResult(result).isError).toBeFalsy();
+    expect(agentToolResult(result).text).toContain('pin-not-user-named');
+    expect(decide.mock.calls[0][0].pins).toEqual([]);
+    expect(rankForSpawn).toHaveBeenCalledTimes(1);
+    expect(rankForSpawn.mock.calls[0][0]).not.toHaveProperty('pin');
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(spawn.mock.calls[0][0]).toMatchObject({ cli: 'kimi' });
+    expect(spawn.mock.calls[0][0].model).not.toBe('stale-model');
   });
 
   it('dispatches route and outcome through their handlers', async () => {
