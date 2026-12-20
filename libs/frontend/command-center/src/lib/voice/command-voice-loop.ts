@@ -1384,14 +1384,15 @@ export class CommandVoiceLoop {
       // capture window even if it is of neither (TASK_2026_2553_03d0
       // CodeRabbit #1961 finding 1 follow-up). The window is closed at both
       // ends: a candidate must also have started no later than this clip's
-      // own capture end, or a reply spoken only well after this clip was
-      // fully recorded — read again on a later retry of the same clip object
-      // — could otherwise still match it (CodeRabbit #1961 finding 1
-      // follow-up #2).
+      // own capture end — strictly, with no tail pad, since nothing played
+      // after capture ended could have contributed audio to it, unlike the
+      // lower bound below, where the pad covers a sentence's own acoustic
+      // tail still audible briefly after its "ended" event fires
+      // (CodeRabbit #1961 finding 1 follow-up #2, #4).
       const spokenOver = this.recentSpoken
         .filter(
           (entry) =>
-            entry.startedAt <= over.clipEnd + ECHO_TAIL_TOLERANCE_MS &&
+            entry.startedAt <= over.clipEnd &&
             (entry.seq >= over.spokenFrom ||
               (overGroup !== null && sameGroup(entry.group, overGroup)) ||
               entry.endedAt === undefined ||

@@ -614,6 +614,36 @@ Full focused suite green again (`command-voice-loop.spec.ts` 133/133, `pcm-captu
 clean. No template, style or rendered-state file changed, so no visual check is needed this round
 either.
 
+### Independent review of `40e85338fc` before push: the tolerance pad reopened the window it closed
+
+Before pushing `40e85338fc` + `e6e6fdb4f3`, a narrow, read-only `codex` review lane (role
+`code-logic-reviewer`) checked only that diff (`7695c4c564..e6e6fdb4f3`) for any Serious or
+Blocking defect. It returned one Serious finding, confirmed by direct trace of the real code
+before any fix was written: the new upper-bound check at `command-voice-loop.ts:1394`
+(`entry.startedAt <= over.clipEnd + ECHO_TAIL_TOLERANCE_MS`) reopened finding 3 for an unrelated
+reply that starts only shortly (well inside the 250 ms pad) after a clip's own capture ended. Such
+a reply could not have contributed audio to that clip, yet the pad still let it through as an echo
+candidate via the pre-existing `entry.seq >= over.spokenFrom` branch, which carries no time bound
+of its own beyond the shared upper bound. Concrete reproduction: the existing finding-3 regression
+test with its 5-second gap replaced by a 100 ms gap, confirmed red.
+
+Fixed by removing the `+ ECHO_TAIL_TOLERANCE_MS` pad from the upper bound only
+(`entry.startedAt <= over.clipEnd`, no pad). The pad remains on the pre-existing lower bound
+(`entry.endedAt >= over.clipStart - ECHO_TAIL_TOLERANCE_MS`): that one has a real physical
+justification (a sentence's own acoustic tail can still be audible briefly after its "ended" event
+fires), which has no equivalent on the leading edge — nothing played after capture ended could
+have been captured by the mic, so a strict `<=` is correct there, and does not risk excluding a
+genuine echo, since in this single, synchronous clock a true overlap's `startedAt` is always at or
+before the clip's own `clipEnd` by construction.
+
+Proved with a new test in the `'barge-in'` describe block ("does not erase a retried clip's own
+genuine transcript when an unrelated reply starts only shortly after this clip's own capture
+ended", finding 1 follow-up #4), confirmed red against `40e85338fc` (the exact 100 ms reproduction
+above) and green with the fix. Full voice folder green again (176/176), `npm run verify --
+--related -p command-center` and `-t lint,typecheck -p command-center` both green, privacy scan
+clean. No template, style or rendered-state file changed, so no visual check is needed this round
+either.
+
 ## Verdict
 
 Round 7's redesign, and the round-7-attack review's three findings (2 Serious + 1 Moderate) on top
@@ -647,7 +677,12 @@ fixed in a further commit (`c2f98382be`, see "Second independent review of the f
 again with its own red-before/green-after test. `c2f98382be` was pushed (head `7695c4c564`)
 before the peer coordinator's own review of it had landed; that review then caught a real
 regression traded in by `c2f98382be` itself (see "Peer coordinator catch" above), fixed in a
-further commit on top, with its own three red-before/green-after tests, and pushed again. Per the
-peer coordinator's own instruction, only a regression against `main`, or a fault in the new code,
-stops the push; every round's finding was exactly that, and every one is now fixed. PR #1961 is
-open against `main` (not merged — that stays the user's own call).
+further commit on top, with its own three red-before/green-after tests. Before that fix
+(`40e85338fc` + docs `e6e6fdb4f3`) was pushed, one more fresh independent review caught one more
+Serious finding — the new fix's own tolerance pad reopened the exact window it was meant to close,
+for a reply starting shortly (not well) after capture ended (see "Independent review of
+`40e85338fc` before push" above) — fixed in a further commit, again with its own red-before/
+green-after test, before the push went out. Per the peer coordinator's own instruction, only a
+regression against `main`, or a fault in the new code, stops the push; every round's finding was
+exactly that, and every one is now fixed. PR #1961 is open against `main` (not merged — that stays
+the user's own call).

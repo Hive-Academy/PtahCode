@@ -1239,6 +1239,33 @@ describe('CommandVoiceLoop', () => {
       expect(h.store.draft().text).toBe('');
     });
 
+    it("does not erase a retried clip's own genuine transcript when an unrelated reply starts only shortly after this clip's own capture ended (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1 follow-up #4)", async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      // Recorded with nothing playing or pending, same as follow-up #2, but
+      // the unrelated reply below starts only just after this clip's own
+      // capture ended, well inside `ECHO_TAIL_TOLERANCE_MS`: it could not
+      // have contributed audio to this clip, so the closed upper end of the
+      // echo window must exclude it regardless of the tolerance pad.
+      speakOver(h, 'a');
+      await h.transcribe('a', null);
+      expect(h.store.draft().failedClip).toBe(true);
+
+      h.advance(100);
+      await speakBackendReply(h, 'Second try please.');
+      await flush();
+
+      const slot = h.store
+        .draft()
+        .segments.find((segment) => segment.kind === 'clip');
+      if (slot?.kind !== 'clip') throw new Error('missing clip slot');
+      const retried = h.loop.retryClip(slot.id);
+      await h.transcribe('a', 'Second try please');
+      await retried;
+
+      expect(h.store.draft().text).toBe('Second try please');
+    });
+
     it("removes a clip's onset-context entry once its own transcription succeeds, so the map does not keep growing (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1 follow-up #2)", async () => {
       const h = createHarness('hands-free');
       await h.loop.start();
