@@ -1106,6 +1106,9 @@ describe('CommandVoiceLoop', () => {
       const errorBeforeSupersession = h.store.voiceError();
       h.loop.armTypedTurn(undefined, { origin: 'user' });
       expect(h.loop['replies'].size).toBe(0);
+      // Nothing is left for Retry to act on, so its toast action must not
+      // stay clickable either (TASK_2026_2553_03d0 round 7 finding 2).
+      expect(h.store.toast()?.action).toBeUndefined();
 
       h.loop.retrySpeech();
       await flush();
@@ -1866,6 +1869,98 @@ describe('CommandVoiceLoop', () => {
       expect(invalidateMany).toHaveBeenCalledTimes(1);
       expect(invalidateMany.mock.calls[0][0]).toHaveLength(2);
       expect(h.audio.play).toHaveBeenCalledTimes(1);
+    });
+
+    it('a stale failure for an already-replaced reply does not resurrect its Retry action (TASK_2026_2553_03d0 round 7 finding 1)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+
+      const synthA2 = deferred<{
+        success: true;
+        data: { ok: true; audioBase64: string; mimeType: string };
+      }>();
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      h.rpc.call.mockImplementationOnce((method: string) =>
+        method === 'voice:synthesize'
+          ? synthA2.promise
+          : Promise.resolve({ success: false }),
+      );
+      h.loop.armTypedTurn(undefined, { origin: 'backend' });
+      const tokenA = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.onTurnBoundary('Reply A first. Reply A second.', tokenA);
+      await flush();
+      await flush();
+      expect(h.store.toast()?.action).toBe('retry-speech');
+
+      // Retry accepted: A's old record is re-keyed under a new attempt, and
+      // its original second sentence — still synthesizing under the old
+      // attempt id — is left behind in the queue, not cancelled.
+      const synthRetry = deferred<{
+        success: true;
+        data: { ok: true; audioBase64: string; mimeType: string };
+      }>();
+      h.rpc.call.mockImplementationOnce(() => synthRetry.promise);
+      h.loop.retrySpeech();
+      await flush();
+      expect(h.store.toast()?.action).toBeUndefined();
+
+      // The original A2 now fails too, long after its own record was
+      // replaced. With no record left for its attempt, this is stale
+      // information nothing in the UI still refers to: it must not report
+      // anything, in particular it must not re-offer a Retry action that
+      // would now silently act on a different reply than the one this
+      // failure is actually about.
+      synthA2.resolve({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await flush();
+      await flush();
+      expect(h.store.toast()?.action).toBeUndefined();
+      expect(h.store.voiceError()).toBeNull();
+    });
+
+    it('a failed reply that is fully superseded by a newer one is swept, keeping the map bounded over a long backend-only session (TASK_2026_2553_03d0 round 7 finding 3)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+
+      for (let i = 0; i < 5; i++) {
+        h.rpc.call.mockResolvedValueOnce({
+          success: true,
+          data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+        });
+        await speakBackendReply(h, `Reply ${i}.`);
+      }
+      expect(h.store.voiceError()?.kind).toBe('tts');
+
+      // Every one of the five replies failed and was never retried, and no
+      // user send ever happened to sweep them by epoch. Only the most
+      // recent failure can ever be reached by Retry; the other four are both
+      // fully drained and permanently unreachable, so they must not sit in
+      // the map forever.
+      expect(h.loop['replies'].size).toBe(1);
+      expect(retryTargetOf(h)).toEqual({ text: 'Reply 4.', epoch: 0 });
+    });
+
+    it('retrySpeech consumes its own toast action on dispatch, not leaving it clickable while the retry plays (TASK_2026_2553_03d0 round 7 finding 2)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await speakReply(h, 'The build failed.');
+      expect(h.store.toast()?.action).toBe('retry-speech');
+
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: 'AA==', mimeType: 'audio/mpeg' },
+      });
+      h.loop.retrySpeech();
+      expect(h.store.toast()?.action).toBeUndefined();
     });
 
     it('reports empty synthesis and advances to the next sentence', async () => {

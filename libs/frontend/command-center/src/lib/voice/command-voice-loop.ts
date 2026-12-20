@@ -273,9 +273,26 @@ export class CommandVoiceLoop {
     const isReply = key === 'reply' || key === 'reply:retry';
     if (isReply) {
       const record = this.replies.get(attempt);
-      if (record) {
-        record.status = 'failed';
-        record.failedAt = ++this.nextFailureSeq;
+      // No record for this attempt means it has already been replaced by its
+      // own retry (or otherwise cleared): this failure is stale and nothing
+      // in the UI still refers to it, so report nothing for it (round 7
+      // finding 1's late-result case).
+      if (!record) return;
+      record.status = 'failed';
+      record.failedAt = ++this.nextFailureSeq;
+      // The record that was just marked `'failed'` is now the newest failure
+      // at its epoch, so any other `'failed'` record at that epoch is
+      // provably superseded; once its own queue has also drained, nothing
+      // can ever select or re-fail it again, so it is safe to drop now
+      // rather than let it sit in the map forever (round 7 finding 3).
+      for (const [otherAttempt, other] of this.replies) {
+        if (
+          other !== record &&
+          other.status === 'failed' &&
+          other.epoch === record.epoch &&
+          !this.playback.hasAttempt(otherAttempt)
+        )
+          this.replies.delete(otherAttempt);
       }
     }
     if (!this.active || this.outputMuted) return;
@@ -314,7 +331,10 @@ export class CommandVoiceLoop {
       const { key, attempt } = sentence.group;
       if (key === 'reply' || key === 'reply:retry') {
         const record = this.replies.get(attempt);
-        if (!this.playback.hasAttempt(attempt) && record?.status !== 'failed')
+        if (
+          !this.playback.hasAttempt(attempt) &&
+          (record?.status !== 'failed' || this.isSupersededFailure(record))
+        )
           this.replies.delete(attempt);
       }
       if (!this.playback.hasPending) {
@@ -591,6 +611,10 @@ export class CommandVoiceLoop {
     // same reply, not fall back to whatever was last spoken.
     if (!this.active || this.outputMuted) return;
     this.store.setVoiceError(null);
+    // The action is consumed on dispatch, not left clickable while this
+    // retry is itself in flight or after it succeeds (TASK_2026_2553_03d0
+    // round 7 finding 2).
+    if (this.store.toast()?.action === 'retry-speech') this.store.setToast(null);
     // Its own key (R2): bumping it only ever invalidates an earlier retry,
     // never the live 'reply' group, so retrying an old backend completion
     // can never cancel a newer reply already speaking under 'reply'. Re-keyed
@@ -606,6 +630,25 @@ export class CommandVoiceLoop {
       null,
       target.attempt,
     );
+  }
+
+  /**
+   * True once some other `'failed'` record at the same epoch has a newer
+   * `failedAt`: `record` can then never again be Retry's target, so once its
+   * own queue has also drained there is nothing left for it to do in the map
+   * (TASK_2026_2553_03d0 round 7 finding 3).
+   */
+  private isSupersededFailure(record: ReplyRecord): boolean {
+    for (const other of this.replies.values()) {
+      if (
+        other !== record &&
+        other.status === 'failed' &&
+        other.epoch === record.epoch &&
+        other.failedAt > record.failedAt
+      )
+        return true;
+    }
+    return false;
   }
 
   public onPendingPrompt(summary: string): void {
@@ -672,10 +715,17 @@ export class CommandVoiceLoop {
       // `'active'` or `'retrying'` record of a stale epoch is still in the
       // queue and was just deleted by the invalidation above, through the
       // normal terminal path (TASK_2026_2553_03d0 round 6 finding 3).
+      let sweptFailure = false;
       for (const [staleAttempt, record] of this.replies) {
-        if (record.status === 'failed' && record.epoch <= previous)
+        if (record.status === 'failed' && record.epoch <= previous) {
           this.replies.delete(staleAttempt);
+          sweptFailure = true;
+        }
       }
+      // Nothing is left for Retry to act on once its record is swept
+      // (TASK_2026_2553_03d0 round 7 finding 2).
+      if (sweptFailure && this.store.toast()?.action === 'retry-speech')
+        this.store.setToast(null);
     } else {
       epoch = this.replyEpoch();
     }
@@ -1593,6 +1643,9 @@ export class CommandVoiceLoop {
     this.publishDraft();
     this.store.setSendError(null);
     if (this.store.toast()?.action === 'undo') this.store.setToast(null);
+    // Nothing is left for Retry to act on once the map above is cleared
+    // (TASK_2026_2553_03d0 round 7 finding 2).
+    if (this.store.toast()?.action === 'retry-speech') this.store.setToast(null);
     this.playback.clear();
     if (this.outputMuted) this.toggleOutputMute();
     this.cutCaption();
