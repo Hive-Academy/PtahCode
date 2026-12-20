@@ -1,6 +1,7 @@
 # Visual Review — TASK_2026_2553_03d0 (PR #1961, voice reply coalescing)
 
-**Verdict: PASS.** No visual-breaking or serious finding. Scoped narrowly per the peer
+**Verdict: PASS.** No visual-breaking, serious, or moderate finding; one pre-existing Minor
+positioning item recorded as a follow-up, not fixed here. Scoped narrowly per the peer
 coordinator's own request: this round's code change (`command-voice-loop.ts`, round 7 attack
 review's three fixes) touches no template, style, or component file, so this is a rendering
 regression check of the Stop and Retry controls, not a full design audit.
@@ -41,14 +42,41 @@ All under `.ptah/specs/TASK_2026_2553_03d0/visual/` (git-ignored, not committed)
 - `retry-speech-with-stop-{light,dark}.png` — new this round: a queued reply (Stop button live in
   the dock) and an unrelated already-failed reply (`retry-speech` error toast, top-right) shown
   together. Both controls render correctly, legible, with the expected error styling (red left
-  border, `!` icon) in both themes, with no overlap or visual collision between the toast and any
-  other page element.
+  border, `!` icon) in both themes, and do not overlap each other.
+  The toast and Stop state shown are produced directly by the shot's own test setup
+  (`setVoiceSpeechQueued(true)` and `setToast({...})` on the page's store), not by a real audio
+  failure — no backend RPC or real synthesis/playback ran in this capture. The session shown is
+  otherwise idle ("Voice not set up", "0 Agents"), which is why no other header content is visible
+  behind the toast in these two images.
+
+## Toast position vs. the side panel header
+
+The toast (`.page-toast`, `absolute right-4 top-16`) sits over the top-right of the side panel's
+rail header row. This positioning is pre-existing, not introduced by this round: the diff to
+`command-center-page.component.html` in this branch is a pure reformat (indentation only, verified
+by reading it), so `main` renders the toast in the exact same position.
+
+In the idle session these screenshots show, that row holds only the hero status ("Idle · No work
+yet") and a "0 Agents" stat badge, so nothing is meaningfully hidden. Read the rail header's
+source (`command-rail-header.component.ts`, `command-rail-stats-rows.ts`) to check what the same
+row holds with active agents: up to three stat badges (`headerMetrics()` — e.g. agents running,
+elapsed time, tokens/cost), all plain read-only text/icon badges with no click handler in either
+file. So in an active-agents state the toast would cover those stat badges' information, but not
+a button or other interactive control — confirmed by reading both components, not captured in a
+screenshot (this task's own scope is the retry-speech toast, not an active-agents orchestration
+run). Recorded as a Minor follow-up below; not changed in this PR.
 
 ## Findings
 
-None. No visual-breaking, serious, or moderate finding. No deviation from the existing design
-system (the toast and Stop button reuse already-established `ptahButton`/`alert` styling,
-unchanged by this round).
+None visual-breaking, serious, or moderate. No deviation from the existing design system (the
+toast and Stop button reuse already-established `ptahButton`/`alert` styling, unchanged by this
+round).
+
+- **Minor (follow-up, not fixed here)** — the `retry-speech` toast's existing, pre-round `absolute
+  right-4 top-16` position covers the side panel rail header's stat-badge row (agents/elapsed/
+  tokens) while any agents are running. Nothing interactive is covered, so this is a visibility
+  annoyance, not a broken control. Worth a reposition or z-index review in a future round if a
+  user reports not seeing agent counts while a reply toast is up.
 
 ## Scope note
 

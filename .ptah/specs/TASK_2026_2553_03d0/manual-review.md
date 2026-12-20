@@ -419,6 +419,19 @@ Round 7's redesign, and the round-7-attack review's three findings (2 Serious + 
 of it, are both implemented, green, independently confirmed to fail without each of their fixes
 (four round-7 fixes, three round-7-attack fixes), and independently rechecked by a fresh reviewer
 with a CLOSE verdict and no Serious or Blocking finding. The three optional follow-ups above are
-left for a future round or PR, not this one. Until the peer coordinator's "release check complete"
-message: NO build (including the mandatory Electron visual check), NO push, and NO `npm run
-verify` (any form, including `--related` and `-t`). The PR stays in draft.
+left for a future round or PR, not this one.
+
+The peer coordinator's "release check complete" message has since landed. `origin/main` was
+merged in (no conflicts), the inner-loop gates and the mandatory Electron visual check both ran
+(see `visual-review.md`: PASS, one additional Minor follow-up below), and the branch was pushed
+with the pre-push hook confirmed running. A separate, unrelated finding surfaced during this pass:
+every commit made in this worktree had been bypassing lint-staged and commitlint because its
+`.husky/_` shim was missing (fixed, and every affected file's formatting backfilled in a dedicated
+commit — no behavior change).
+
+A fourth, Minor follow-up from the visual check: the `retry-speech` toast's pre-existing position
+(`absolute right-4 top-16`, unchanged by this task) covers the side panel rail header's stat-badge
+row (agents/elapsed/tokens) while agents are running. Nothing interactive is covered. Not fixed in
+this PR; see `visual-review.md` for detail.
+
+PR #1961 is open against `main` (not merged — that stays the user's own call) and CI is running.
