@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2561_30db
-status: in_progress
+status: in_review
 type: BUGFIX
 title: 'Fix memory extraction coverage (R2: B, E, D, A, diagnostics)'
 depends_on: []
