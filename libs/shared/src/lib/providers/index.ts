@@ -16,6 +16,7 @@ export { ANTHROPIC_API_LANE_ENTRY } from './entries/anthropic-api-lane-entry';
 export * from './provider-base-url';
 export * from './provider-env-vars';
 export * from './redact-resolved-env';
+export * from './redact-secrets';
 export * from './proxy-token-placeholders';
 export { isCloudTag, toCloudId } from './ollama-cloud-model-id';
 export {

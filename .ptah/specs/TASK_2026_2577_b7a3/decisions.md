@@ -842,3 +842,81 @@ vacuously.
 `-t typecheck -p ptah-electron` (for the `ipc-bridge.ts` edit): 1 task,
 succeeded. Focused jest on `rpc-allowlist.spec.ts` and `manifest.spec.ts`: 58
 passed. `knowledge-contracts` own specs: 26 passed.
+
+## B5a DELIVERED — store, local pipeline, exclusion gate, resume, cascade delete
+
+`libs/backend/knowledge-ingestion/src/lib/store/{knowledge.store.ts,knowledge-rows.ts}`
+and `src/lib/pipeline/{extractors.ts,quality-gate.ts,dedup.ts,chunker.ts,
+fs-source-reader.ts,knowledge-pipeline.ts}` with four specs, 64 tests, all
+green. The pipeline runs
+`discover → extract → quality → dedup [REVIEW] chunk → classify → embed`
+against a real migrated SQLite file.
+
+### Four defects the tests caught, each a real one
+
+1. **The exclusion gate leaked, and this is criterion 3.** Excluding a document
+   AFTER preparation left its chunks in `knowledge_chunk` and therefore in
+   `knowledge_chunk_fts`, where they were searchable. Skipping an excluded
+   document in phase 2 is not enough: exclusion has to be RETROACTIVE. The gate
+   now deletes the chunks of every non-kept document at the review boundary, and
+   the vectors follow through the delete trigger. The test proves it by counting
+   embedder calls and chunk rows, not by reading a flag.
+2. **Chrome removal dropped the article instead of the chrome.** One regex with
+   the closing tag and a block boundary as alternatives takes whichever comes
+   FIRST, so `<aside><h3>Related</h3>…</aside>` ended at the `<h3>` and left the
+   aside's text in the body. It is now two passes: well-formed pairs first,
+   then unclosed elements stopping at the next block tag.
+3. **`<head>` content leaked into body text**, which put a page's title twice
+   into its own text and, for two pages with different titles and identical
+   articles, HID an exact-duplicate pair. `head` is chrome.
+4. **Containment was checked in one direction only.** The synthetic pair has the
+   CONTAINER second, so "is this one inside that one" missed it entirely. Both
+   directions are now measured and the larger containment is reported.
+
+### Decisions recorded here
+
+- **A document with no review verdict is "not reviewed", not "keep".** The gate
+  keeps a document when its verdict is `keep`, or when there is no verdict AND
+  the quality gate did not reject it. A damaged capture is therefore never
+  embedded just because nobody opened the review screen.
+- **`redactSecrets` moved to `@ptah-extension/shared`** (from
+  `memory-curator/src/lib/triggers/`), with the old path left as a re-export so
+  its callers and spec are untouched. Importing it from `memory-curator`
+  pulled that whole barrel — tsyringe, the SQLite stack, the vector registry —
+  into a pure text path, and the spec failed with "tsyringe requires a reflect
+  polyfill" before a single assertion ran. Writing a second redactor was the
+  alternative and was rejected: two matchers drift, and the weaker one would be
+  the one running over the user's private corpus. The knowledge scan adds one
+  rule the shared redactor does not cover, a PEM private-key block, and keeps
+  the fence while replacing the body so the user can still see WHAT was removed.
+- **English detection without a model** (U8 forbids model calls in
+  preparation): the share of accented Latin letters plus the frequency of common
+  English function words. A document with too little prose to judge is NOT
+  rejected on language — the length gate already covers an empty one.
+- **Token counting is an approximation during chunking** (four characters per
+  token, named constant) because the count only decides where to split.
+  `gpt-tokenizer` stays for the U9 injection budget, where a ceiling is actually
+  enforced and exactness matters.
+- **Classification refuses to guess.** A passage matching two decision areas is
+  `unclassified`, not one of them; a passage naming two vendors is `mixed` and
+  `is_searchable = 0`. A wrong label that looks confident releases material the
+  decision gate should have withheld.
+- **The walker never follows a symlink**, skips `.git`/`node_modules`/build
+  output and lock files, and skips a file over 4 MiB, reporting each skip. It
+  reads `HEAD` from `.git` as a file rather than spawning git: the binary may be
+  absent, and ingestion has no other reason to start a process.
+- **Deleting a source deletes its orphaned concepts too.** A concept whose every
+  link belonged to that source would otherwise linger forever as a card
+  reporting coverage `neither`. A concept another source still explains stays;
+  both cases have a test.
+- **The U8 refusal lives in the store**, not only in the RPC handler: enabling a
+  binding without an acknowledgement throws. Disabling needs no acknowledgement,
+  and re-enabling reuses the original one, so the user is not asked to consent
+  twice to the same thing.
+
+### Verification
+
+`-t lint,typecheck -p knowledge-ingestion,knowledge-contracts,shared,memory-curator`:
+8 tasks, 8 succeeded. `--related -p knowledge-ingestion,shared,memory-curator`
+(the redactor move): 3 tasks, 3 succeeded. Library specs: 4 suites, 64 tests.
+ESLint on the library: zero errors, zero warnings.

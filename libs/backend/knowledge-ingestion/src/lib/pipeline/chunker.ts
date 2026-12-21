@@ -1,0 +1,277 @@
+/**
+ * Heading and section chunking, plus deterministic classification (batch B5a).
+ *
+ * Chunks follow the document's own headings rather than a fixed window: a
+ * citation has to open at something a reader recognises, and "section 3,
+ * Install the client" is that, while "characters 4000 to 5200" is not. A
+ * section longer than the budget is split at paragraph boundaries, keeping its
+ * heading and section path on every part, so a split never costs a citation
+ * its anchor.
+ *
+ * Classification is deterministic rules only (U8: zero model calls in
+ * preparation). The rules are intentionally conservative — unmatched text
+ * stays `unclassified` rather than being guessed into a capability — because
+ * the review screen lets the user fix a label, and a wrong label that looks
+ * confident is worse than an honest blank.
+ */
+import {
+  type KnowledgeBinding,
+  KNOWLEDGE_DECISION_AREAS,
+  type KnowledgeDecisionArea,
+} from '@ptah-extension/knowledge-contracts';
+
+/** Target tokens per chunk. Mirrors the memory chunker's order of magnitude. */
+export const TARGET_CHUNK_TOKENS = 320;
+
+/** A section longer than this is split; shorter ones stay whole. */
+export const MAX_CHUNK_TOKENS = 512;
+
+export interface ChunkDraft {
+  readonly ord: number;
+  readonly heading: string;
+  /** `/Parent/Child` of the headings above this text. */
+  readonly sectionPath: string;
+  readonly anchor: string;
+  readonly text: string;
+  readonly tokenCount: number;
+}
+
+/**
+ * Token count without a tokenizer round-trip per chunk.
+ *
+ * `gpt-tokenizer` is a declared dependency and is used for the injection
+ * budget, where exactness matters because a ceiling is enforced. Here the count
+ * only decides where to split, so a stable approximation (one token per four
+ * characters, the usual English ratio) is enough and keeps preparation fast
+ * over thousands of sections. The constant is named so the choice is visible.
+ */
+export const CHARACTERS_PER_TOKEN = 4;
+
+export function approximateTokens(text: string): number {
+  return Math.max(1, Math.ceil(text.length / CHARACTERS_PER_TOKEN));
+}
+
+/** GitHub-style anchor, so a citation can open at the heading. */
+export function headingAnchor(heading: string): string {
+  return heading
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, '')
+    .trim()
+    .replace(/\s+/g, '-');
+}
+
+interface Section {
+  readonly heading: string;
+  readonly sectionPath: string;
+  readonly text: string;
+}
+
+/** Splits Markdown-ish text into sections by ATX heading. */
+export function splitSections(text: string): readonly Section[] {
+  const lines = text.split('\n');
+  const sections: Section[] = [];
+  const stack: { level: number; heading: string }[] = [];
+  let heading = '';
+  let buffer: string[] = [];
+
+  const flush = (): void => {
+    const body = buffer.join('\n').trim();
+    if (body.length > 0 || heading.length > 0) {
+      sections.push({
+        heading: heading || '(no heading)',
+        sectionPath:
+          '/' + stack.map((entry) => entry.heading).join('/'),
+        text: body,
+      });
+    }
+    buffer = [];
+  };
+
+  for (const line of lines) {
+    const match = /^(#{1,6})\s+(.*)$/.exec(line);
+    if (match) {
+      flush();
+      const level = match[1].length;
+      heading = match[2].trim();
+      while (stack.length > 0 && stack[stack.length - 1].level >= level) {
+        stack.pop();
+      }
+      stack.push({ level, heading });
+      continue;
+    }
+    buffer.push(line);
+  }
+  flush();
+  return sections.filter((section) => section.text.length > 0);
+}
+
+/** Splits one over-long section at paragraph boundaries. */
+function splitLongText(text: string): readonly string[] {
+  if (approximateTokens(text) <= MAX_CHUNK_TOKENS) return [text];
+  const paragraphs = text.split(/\n{2,}/);
+  const parts: string[] = [];
+  let current: string[] = [];
+  let tokens = 0;
+  for (const paragraph of paragraphs) {
+    const cost = approximateTokens(paragraph);
+    if (tokens > 0 && tokens + cost > TARGET_CHUNK_TOKENS) {
+      parts.push(current.join('\n\n'));
+      current = [];
+      tokens = 0;
+    }
+    current.push(paragraph);
+    tokens += cost;
+  }
+  if (current.length > 0) parts.push(current.join('\n\n'));
+  return parts;
+}
+
+export function chunkDocument(text: string): readonly ChunkDraft[] {
+  const drafts: ChunkDraft[] = [];
+  let ord = 0;
+  for (const section of splitSections(text)) {
+    for (const part of splitLongText(section.text)) {
+      drafts.push({
+        ord,
+        heading: section.heading,
+        sectionPath: section.sectionPath,
+        anchor: headingAnchor(section.heading),
+        text: part,
+        tokenCount: approximateTokens(part),
+      });
+      ord += 1;
+    }
+  }
+  return drafts;
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic classification
+// ---------------------------------------------------------------------------
+
+/**
+ * Vendor names that make a passage vendor-specific.
+ *
+ * A short, explicit list, because a guessed vendor label releases material the
+ * decision gate should have withheld. Unmatched text keeps `neutral`.
+ */
+const VENDOR_TERMS: Readonly<Record<string, readonly string[]>> = {
+  auth0: ['auth0'],
+  clerk: ['clerk.dev', 'clerk.com', 'clerkjs'],
+  cognito: ['cognito'],
+  firebase: ['firebase auth', 'firebase authentication'],
+  keycloak: ['keycloak'],
+  okta: ['okta'],
+  stripe: ['stripe'],
+  paddle: ['paddle.com', 'paddlejs'],
+  chargebee: ['chargebee'],
+};
+
+/**
+ * Class-level terms: they name a CLASS of solution, not a product. A passage
+ * that discusses "row-level security" applies to every database that has it.
+ */
+const CLASS_TERMS: readonly string[] = [
+  'row-level security',
+  'schema per tenant',
+  'database per tenant',
+  'shared schema',
+  'oidc',
+  'oauth2',
+  'saml',
+  'jwt',
+  'usage-based pricing',
+  'seat-based pricing',
+];
+
+/** Keywords that map a passage to one Stage A decision area. */
+const CAPABILITY_TERMS: Readonly<Record<KnowledgeDecisionArea, readonly string[]>> =
+  {
+    'tenancy-model': [
+      'tenant',
+      'tenancy',
+      'multi-tenant',
+      'single-tenant',
+      'row-level security',
+    ],
+    authentication: [
+      'authentication',
+      'auth',
+      'login',
+      'sign-in',
+      'oidc',
+      'oauth',
+      'saml',
+      'jwt',
+      'session token',
+    ],
+    'billing-model': [
+      'billing',
+      'pricing',
+      'subscription',
+      'invoice',
+      'metering',
+      'usage-based',
+      'seat-based',
+    ],
+  };
+
+export interface Classification {
+  /** A decision area, or `unclassified` when no rule matched. */
+  readonly capability: string;
+  readonly binding: KnowledgeBinding;
+  readonly vendors: readonly string[];
+  readonly classes: Readonly<Record<string, string>>;
+  /** `mixed` passages are stored but withheld from search. */
+  readonly isSearchable: boolean;
+}
+
+/**
+ * Classifies one passage by explicit metadata first, then by keywords.
+ *
+ * `frontMatter` wins: a document that declares its capability is stating a
+ * fact, while a keyword match is a guess.
+ */
+export function classifyPassage(
+  text: string,
+  frontMatter: Readonly<Record<string, string>> = {},
+): Classification {
+  const haystack = text.toLowerCase();
+
+  const vendors = Object.entries(VENDOR_TERMS)
+    .filter(([, terms]) => terms.some((term) => haystack.includes(term)))
+    .map(([vendor]) => vendor);
+  const classTerms = CLASS_TERMS.filter((term) => haystack.includes(term));
+
+  const declared = frontMatter['capability'];
+  const matchedAreas = (
+    Object.entries(CAPABILITY_TERMS) as [KnowledgeDecisionArea, readonly string[]][]
+  ).filter(([, terms]) => terms.some((term) => haystack.includes(term)));
+
+  const capability =
+    declared && KNOWLEDGE_DECISION_AREAS.includes(declared as KnowledgeDecisionArea)
+      ? declared
+      : matchedAreas.length === 1
+        ? matchedAreas[0][0]
+        : 'unclassified';
+
+  // A passage naming two or more vendors in the same breath mixes guidance the
+  // decision gate cannot release safely: splitting it needs judgement, so
+  // version 1 stores it, withholds it and shows it in review.
+  const binding: KnowledgeBinding =
+    vendors.length > 1
+      ? 'mixed'
+      : vendors.length === 1
+        ? 'vendor-specific'
+        : classTerms.length > 0
+          ? 'class-bound'
+          : 'neutral';
+
+  return {
+    capability,
+    binding,
+    vendors,
+    classes: Object.fromEntries(classTerms.map((term) => [term, 'mentioned'])),
+    isSearchable: binding !== 'mixed',
+  };
+}
