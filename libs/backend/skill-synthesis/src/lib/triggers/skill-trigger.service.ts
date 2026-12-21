@@ -1,7 +1,11 @@
 import { inject, injectable } from 'tsyringe';
 import { blankToUndefined } from '@ptah-extension/shared';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
-import { PLATFORM_TOKENS, type IFileSystemProvider, type IWorkspaceProvider } from '@ptah-extension/platform-core';
+import {
+  PLATFORM_TOKENS,
+  type IFileSystemProvider,
+  type IWorkspaceProvider,
+} from '@ptah-extension/platform-core';
 import {
   SDK_TOKENS,
   type SubagentStopCallbackRegistry,
@@ -15,7 +19,10 @@ import { subagentRunId } from '@ptah-extension/lane-outcomes';
 import { deriveWorkspaceFingerprint } from '@ptah-extension/memory-curator';
 import { SKILL_SYNTHESIS_TOKENS } from '../di/tokens';
 import { SkillInvocationRecorder } from '../skill-invocation-recorder';
-import type { SubagentMetricsExtractor, ExtractedSubagentRun } from '../subagent-metrics-extractor';
+import type {
+  SubagentMetricsExtractor,
+  ExtractedSubagentRun,
+} from '../subagent-metrics-extractor';
 import type { SubagentRunMetrics } from '../types';
 
 @injectable()
@@ -46,9 +53,11 @@ export class SkillTriggerService {
   start(): void {
     if (this.started) return;
     this.started = true;
-    this.subagentStopDisposer = this.subagentStopRegistry.register((payload) => {
-      this.onSubagentStop(payload);
-    });
+    this.subagentStopDisposer = this.subagentStopRegistry.register(
+      (payload) => {
+        this.onSubagentStop(payload);
+      },
+    );
     this.postToolUseDisposer = this.postToolUseRegistry.register((payload) => {
       this.onPostToolUse(payload);
     });
@@ -101,24 +110,28 @@ export class SkillTriggerService {
     if (blankToUndefined(payload.sessionId) === undefined) return;
     if (payload.toolName === 'Skill') {
       const slug = this.extractSkillSlug(payload.toolInput);
-      if (slug) void this.recordInvocation({
-        slug,
-        sessionId: payload.sessionId,
-        workspaceRoot: payload.workspaceRoot,
-        isError: !payload.success,
-        invokedAt: payload.timestamp,
-        source: 'tool-use',
-      });
+      if (slug)
+        void this.recordInvocation({
+          slug,
+          sessionId: payload.sessionId,
+          workspaceRoot: payload.workspaceRoot,
+          isError: !payload.success,
+          invokedAt: payload.timestamp,
+          source: 'tool-use',
+          toolUseId: payload.toolUseId,
+        });
     } else if (payload.toolName === 'Task') {
       const slug = this.extractSubagentType(payload.toolInput);
-      if (slug) void this.recordInvocation({
-        slug,
-        sessionId: payload.sessionId,
-        workspaceRoot: payload.workspaceRoot,
-        isError: !payload.success,
-        invokedAt: payload.timestamp,
-        source: 'subagent',
-      });
+      if (slug)
+        void this.recordInvocation({
+          slug,
+          sessionId: payload.sessionId,
+          workspaceRoot: payload.workspaceRoot,
+          isError: !payload.success,
+          invokedAt: payload.timestamp,
+          source: 'subagent',
+          toolUseId: payload.toolUseId,
+        });
     }
   }
   private onUserPromptExpansion(payload: UserPromptExpansionPayload): void {
@@ -131,7 +144,10 @@ export class SkillTriggerService {
       workspaceRoot: payload.workspaceRoot,
       isError: false,
       invokedAt: payload.timestamp,
-      source: payload.expansionType === 'slash_command' ? 'slash-command' : 'prompt-expansion',
+      source:
+        payload.expansionType === 'slash_command'
+          ? 'slash-command'
+          : 'prompt-expansion',
     });
   }
 
@@ -143,6 +159,8 @@ export class SkillTriggerService {
     invokedAt: number;
     source: 'tool-use' | 'slash-command' | 'prompt-expansion' | 'subagent';
     runId?: string;
+    /** The hook's `toolUseId`, forwarded so the recorder can key one exact call. */
+    toolUseId?: string;
     /**
      * Subagent transcript path (SubagentStop only). When present, per-invocation
      * metrics + exact task_id are derived here â€” off the hot path. Extraction
@@ -187,6 +205,7 @@ export class SkillTriggerService {
       this.recorder.recordSkillEvent({
         slug: input.slug,
         runId: input.runId ?? null,
+        toolUseId: input.toolUseId ?? null,
         sessionId: input.sessionId,
         workspaceRoot: input.workspaceRoot,
         contextId,

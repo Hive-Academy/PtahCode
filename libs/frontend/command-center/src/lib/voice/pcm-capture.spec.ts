@@ -1,6 +1,19 @@
-import { CaptureError, PcmCapture } from './pcm-capture';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { CAPTURE_PRE_ROLL_MS, CaptureError, PcmCapture } from './pcm-capture';
 
 describe('PcmCapture', () => {
+  it('keeps CAPTURE_PRE_ROLL_MS equal to the worklet ring buffer size (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1 follow-up)', () => {
+    const worklet = readFileSync(
+      join(__dirname, '../../assets/pcm-capture.worklet.js'),
+      'utf8',
+    );
+    const match = /sampleRate \* ([0-9.]+)/.exec(worklet);
+    expect(match).not.toBeNull();
+    const workletPreRollSeconds = Number(match![1]);
+    expect(CAPTURE_PRE_ROLL_MS).toBe(workletPreRollSeconds * 1000);
+  });
+
   it('requests the microphone processing constraints and classifies denial', async () => {
     const getUserMedia = jest
       .fn()
