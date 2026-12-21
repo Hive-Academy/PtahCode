@@ -67,8 +67,9 @@ export function classifyProviderSessionChatOptions(
 ): ProviderSessionChatOptionClasses {
   const stripped: string[] = [];
   const rejected: string[] = [];
-  for (const [key, value] of Object.entries(config)) {
-    if (value === undefined || supportedKeys.has(key)) continue;
+  for (const key of Object.keys(config)) {
+    if (supportedKeys.has(key) || Reflect.get(config, key) === undefined)
+      continue;
     if (strippedKeys.has(key)) stripped.push(key);
     else rejected.push(key);
   }

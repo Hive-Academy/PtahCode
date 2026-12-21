@@ -177,9 +177,7 @@ function isModelCapability(value: unknown): value is ModelCapability {
  * These catalogues hide models for reasons other than availability, so a
  * preference missing from them is not evidence that the model is retired.
  */
-const FILTERED_TIER_CATALOG_PROVIDERS = new Set([
-  'openai-codex',
-]);
+const FILTERED_TIER_CATALOG_PROVIDERS = new Set(['openai-codex']);
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -570,11 +568,14 @@ export class ProviderModelsService {
     connectionId: string,
     providerId: string,
   ): Promise<ProviderModelList> {
-    if (connectionId !== 'gemini-api') return this.fetchSharedCatalog(providerId);
+    if (connectionId !== 'gemini-api')
+      return this.fetchSharedCatalog(providerId);
     const key = await this.nativeKeys?.status(connectionId);
     if (key?.status !== 'saved') {
       return {
-        models: [], totalCount: 0, source: 'unavailable',
+        models: [],
+        totalCount: 0,
+        source: 'unavailable',
         failureReason: key?.status === 'missing' ? 'no-key' : 'no-live-source',
       };
     }
@@ -586,9 +587,10 @@ export class ProviderModelsService {
     if (list.failureReason !== 'not-signed-in') return list;
 
     // Sign-in belongs to the CLI. Only reuse credential-free catalogue rows.
-    const saved = generation === this.generationOf(providerId)
-      ? this.readPersistedCatalog(providerId)
-      : null;
+    const saved =
+      generation === this.generationOf(providerId)
+        ? this.readPersistedCatalog(providerId)
+        : null;
     if (saved?.credential === '') {
       this.recordContextWindows(saved.models, providerId);
       return {
@@ -600,7 +602,10 @@ export class ProviderModelsService {
       };
     }
     return {
-      models: [], totalCount: 0, source: 'unavailable', failureReason: 'no-live-source',
+      models: [],
+      totalCount: 0,
+      source: 'unavailable',
+      failureReason: 'no-live-source',
     };
   }
 
@@ -643,6 +648,20 @@ export class ProviderModelsService {
       ...extra,
     });
 
+    // Pi's source is mutable independently of its provider ID. A list cached
+    // by provider ID could expose models from a previously selected source.
+    if (providerId === 'ptah-pi' && fetcher) {
+      try {
+        const models = await fetcher();
+        return models.length
+          ? shape(models, 'live')
+          : shape([], 'unavailable', { failureReason: 'no-live-source' });
+      } catch (error) {
+        return shape([], 'unavailable', {
+          failureReason: classifyModelListFailure(error),
+        });
+      }
+    }
     const credential = this.catalogCredentialFor(providerId, apiKey);
     // A clearCache() during any await below makes this request stale: it
     // then writes nothing (memory, context windows, marker, saved catalog).
@@ -1549,9 +1568,7 @@ export class ProviderModelsService {
       delete this.tierEnv[envKey as keyof AuthEnv];
     }
 
-    this.logger.debug(
-      '[ProviderModelsService] Cleared all active tier values',
-    );
+    this.logger.debug('[ProviderModelsService] Cleared all active tier values');
   }
 
   /**

@@ -3,6 +3,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createMockWorkspaceProvider } from '@ptah-extension/platform-core/testing';
+import { createMockLogger } from '@ptah-extension/shared/testing';
+import { Logger } from '@ptah-extension/vscode-core';
 import type {
   ProviderSessionChatBinding,
   SessionApprovalRouter,
@@ -207,10 +209,116 @@ describe('provider-session chat host ports', () => {
     ...overrides,
   });
 
+  it('routes a pooled chat to the sending tab after reopening and back again', async () => {
+    const { ProviderSessionChatAdapter } = jest.requireActual<
+      typeof import('../../../../../agent-sdk/src/lib/provider-session/provider-session-chat-adapter')
+    >(
+      '../../../../../agent-sdk/src/lib/provider-session/provider-session-chat-adapter',
+    );
+    const { SessionTurnStateRegistry } = jest.requireActual<
+      typeof import('../../../../../agent-sdk/src/lib/helpers/session-turn-state.registry')
+    >('../../../../../agent-sdk/src/lib/helpers/session-turn-state.registry');
+    const h = harness(storedSession());
+    const prompt = jest.fn(async () => ({ turnId: 'turn' }));
+    Object.assign(h.live, {
+      processGeneration: 1,
+      capabilities: () => ({}),
+      prompt,
+      async *events() {
+        yield {
+          type: 'terminal',
+          status: 'completed',
+          disposition: 'reusable',
+          sessionId: h.live.nativeSessionId,
+          processGeneration: 1,
+          sequence: 1,
+          turnId: 'turn',
+        };
+      },
+    });
+    const adapter = new ProviderSessionChatAdapter(
+      {
+        ...h.ports,
+        logger: Object.assign(
+          Object.create(Logger.prototype),
+          createMockLogger(),
+        ),
+        approvals: { register: jest.fn(), cancelPrompt: jest.fn() },
+      },
+      new SessionTurnStateRegistry(),
+    );
+    await adapter.resumeSession(id, {
+      tabId: 'a',
+      projectPath: workspace,
+      mcpServerRunning: true,
+    });
+    // Closing the tab and reading history leave the live adapter untouched.
+    for (const [tabId, previous] of [
+      ['b', 'a'],
+      ['a', 'b'],
+    ]) {
+      const before = h.drained.length;
+      await adapter.sendMessageToSession(id, 'test', { tabId });
+      await h.streamEventsToWebview.mock.results.at(-1)?.value;
+      expect(h.drained.length).toBeGreaterThan(before);
+      expect(h.streamEventsToWebview).toHaveBeenLastCalledWith(
+        id,
+        expect.anything(),
+        tabId,
+      );
+      expect(h.ports.tabId(id)).toBe(tabId);
+      expect(adapter.resolveLiveSessionId(tabId)).toBe(id);
+      expect(adapter.findLiveChatSessions(previous)).toEqual([]);
+    }
+    expect(h.streamEventsToWebview).toHaveBeenCalledTimes(2);
+
+    // A refused send uses the sending tab only until the refusal.
+    prompt.mockImplementationOnce(async () => {
+      expect(h.ports.tabId(id)).toBe('b');
+      throw new Error('refused');
+    });
+    await expect(
+      adapter.sendMessageToSession(id, 'test', { tabId: 'b' }),
+    ).rejects.toThrow();
+    expect(h.ports.tabId(id)).toBe('a');
+    jest.mocked(h.pool.acquire).mockRejectedValueOnce(new Error('no process'));
+    await expect(
+      adapter.sendMessageToSession(id, 'test', { tabId: 'b' }),
+    ).rejects.toThrow();
+    expect(h.ports.tabId(id)).toBe('a');
+    expect(adapter.resolveLiveSessionId('a')).toBe(id);
+
+    // The notice of a stopped process goes to the tab of the chat.
+    prompt.mockRejectedValueOnce(
+      Object.assign(new Error('exited'), { code: 'process-exited' }),
+    );
+    h.broadcastMessage.mockClear();
+    await expect(
+      adapter.sendMessageToSession(id, 'test', { tabId: 'b' }),
+    ).rejects.toThrow();
+    expect(
+      h.broadcastMessage.mock.calls.map(([, body]) => body),
+    ).toContainEqual(expect.objectContaining({ sessionId: id, tabId: 'a' }));
+    expect(h.ports.tabId(id)).toBe('a');
+  });
+
+  it('forgets the sending tab of a refused send when the chat has no tab', () => {
+    const h = harness(storedSession());
+    const fallback = h.ports.tabId(id);
+    h.ports.setTabId?.(id, 'b');
+    expect(h.ports.tabId(id)).toBe('b');
+    h.ports.setTabId?.(id, undefined);
+    expect(h.ports.tabId(id)).toBe(fallback);
+  });
+
   it('prepares a new session from the resolved credential-free seed', async () => {
     const h = harness();
     await expect(
-      h.ports.prepare({ projectPath: workspace, model: 'grok-4', mcpServerRunning: true }),
+      h.ports.prepare({
+        projectPath: workspace,
+        model: 'grok-4',
+        mcpServerRunning: true,
+      }),
     ).resolves.toEqual({
       seed: seed(),
       open: {
@@ -263,7 +371,11 @@ describe('provider-session chat host ports', () => {
 
     readSavedPermissionLevel.mockClear();
     const explicit = await h.ports.prepare(
-      { projectPath: workspace, permissionLevel: 'yolo', mcpServerRunning: true },
+      {
+        projectPath: workspace,
+        permissionLevel: 'yolo',
+        mcpServerRunning: true,
+      },
       id,
     );
     expect(explicit).not.toHaveProperty('permission');
@@ -334,13 +446,18 @@ describe('provider-session chat host ports', () => {
 
   it('requires Ptah attachment when main chat policy requested it', async () => {
     const h = harness();
-    await expect(h.ports.acquire({
-      sessionId: id,
-      tabId: 'tab-1',
-      seed: seed(),
-      approvals: h.approvals,
-      open: { ptahMcp: true, userMcp: [] },
-    }, new AbortController().signal)).resolves.toBe(h.live);
+    await expect(
+      h.ports.acquire(
+        {
+          sessionId: id,
+          tabId: 'tab-1',
+          seed: seed(),
+          approvals: h.approvals,
+          open: { ptahMcp: true, userMcp: [] },
+        },
+        new AbortController().signal,
+      ),
+    ).resolves.toBe(h.live);
     expect(h.openRequests.request).toHaveBeenCalledWith(
       expect.objectContaining({ requirePtahMcp: true }),
     );
@@ -348,10 +465,17 @@ describe('provider-session chat host ports', () => {
 
   it('does not require Ptah attachment when policy opted out', async () => {
     const h = harness();
-    await expect(h.ports.acquire({
-      sessionId: id, seed: seed(), approvals: h.approvals,
-      open: { ptahMcp: false, userMcp: [] },
-    }, new AbortController().signal)).resolves.toBe(h.live);
+    await expect(
+      h.ports.acquire(
+        {
+          sessionId: id,
+          seed: seed(),
+          approvals: h.approvals,
+          open: { ptahMcp: false, userMcp: [] },
+        },
+        new AbortController().signal,
+      ),
+    ).resolves.toBe(h.live);
     expect(h.openRequests.request).toHaveBeenCalledWith(
       expect.not.objectContaining({ requirePtahMcp: true }),
     );
@@ -471,9 +595,10 @@ describe('provider-session chat host ports', () => {
       'tab-1',
     );
     expect(h.drained).toEqual([event]);
+    h.ports.setTabId?.(id, 'next');
     await h.ports.publishNotice(id, [event]);
     expect(h.broadcastMessage).toHaveBeenCalledWith(MESSAGE_TYPES.CHAT_CHUNK, {
-      tabId: 'tab-1',
+      tabId: 'next',
       sessionId: id,
       event,
     });
@@ -481,6 +606,7 @@ describe('provider-session chat host ports', () => {
 
   it('answers a permission reply through the provider-session router reply', () => {
     const h = harness();
+    h.ports.setTabId?.(id, 'original');
     h.ports.presentation.present({
       sessionId: id,
       threadId: 'native-1',
@@ -488,6 +614,8 @@ describe('provider-session chat host ports', () => {
       request: { requestId: 'r1', title: 'Edit file' },
     });
     const payload = h.broadcastMessage.mock.calls[0][1] as { id: string };
+    expect(payload).toMatchObject({ tabId: 'original' });
+    h.ports.setTabId?.(id, 'next');
     expect(
       h.ports.handlePermissionResponse({ id: payload.id, decision: 'allow' }),
     ).toBe(true);
@@ -519,6 +647,27 @@ describe('provider-session chat host ports', () => {
       disabledPluginIds: [],
       harnessFingerprint: 'fp',
     };
+
+    it('prepares a Pi chat with a verified policy while the listener is stopped', async () => {
+      const h = harness(undefined, {
+        capabilityResolver: {
+          resolve: async () => verified,
+        } as unknown as ICapabilityResolver,
+      });
+      h.resolveExecutionProfile.mockResolvedValue({
+        runtime: 'provider-session',
+        seed: { ...seed(), profile: 'pi', providerId: 'ptah-pi' },
+      });
+      const result = await h.ports.prepare({
+        projectPath: workspace,
+        mcpServerRunning: false,
+      });
+      expect(result.open).toMatchObject({
+        piToolProfile: 'coding',
+        ptahMcp: false,
+        userMcp: [],
+      });
+    });
 
     it('prepares the open options from the start config and carries them to the open request', async () => {
       const resolve = jest.fn(async () => verified);

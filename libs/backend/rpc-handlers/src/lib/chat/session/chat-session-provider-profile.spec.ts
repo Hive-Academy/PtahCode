@@ -17,6 +17,7 @@ import { join } from 'node:path';
  */
 
 import 'reflect-metadata';
+import { PI_CHILD_SAVED_ONLY } from '@ptah-extension/cli-agent-runtime';
 
 // `ChatSessionService` imports `@ptah-extension/cli-agent-runtime`, whose barrel
 // transitively pulls `@ptah-extension/workspace-intelligence` (top-level
@@ -102,6 +103,9 @@ function emptyStream(): AsyncIterable<never> {
 }
 
 interface Harness {
+  isMcpServerRunning: jest.Mock;
+  getPort: jest.Mock;
+  ensureRegisteredForSubagents: jest.Mock;
   sendMessageToSession: jest.Mock;
   handleContinue: jest.Mock;
   service: ChatSessionService;
@@ -142,8 +146,13 @@ function makeHarness(resolve: jest.Mock): Harness {
     resolveProviderProfileForWorkspace: resolve,
   } as never;
   const modelSettings = createMockModelSettings();
+  const isMcpServerRunning = jest.fn().mockReturnValue(false);
+  const getPort = jest.fn().mockReturnValue(0);
+  const ensureRegisteredForSubagents = jest
+    .fn()
+    .mockResolvedValue({ registered: true });
   const sdkContext = {
-    isMcpServerRunning: jest.fn().mockReturnValue(false),
+    isMcpServerRunning,
     resolveEnhancedPromptsContent: jest.fn().mockResolvedValue(undefined),
     resolvePluginPaths: jest.fn().mockReturnValue([]),
   } as never;
@@ -180,10 +189,8 @@ function makeHarness(resolve: jest.Mock): Harness {
     sdkAdapter,
     { captureException: jest.fn() } as unknown as SentryService,
     {
-      getPort: jest.fn().mockReturnValue(0),
-      ensureRegisteredForSubagents: jest
-        .fn()
-        .mockResolvedValue({ registered: true }),
+      getPort,
+      ensureRegisteredForSubagents,
     } as never,
     {
       resolveSessionFolder: jest.fn().mockResolvedValue(OPEN_FOLDER),
@@ -206,6 +213,10 @@ function makeHarness(resolve: jest.Mock): Harness {
     } as never,
     {
       get: metadataGet,
+      withCodexStartLineage: (
+        _roots: readonly string[],
+        start: () => unknown,
+      ) => start(),
       getCliSessionsForRestore: jest.fn().mockResolvedValue([]),
       saveResumeState: jest.fn().mockResolvedValue(undefined),
     } as never,
@@ -264,6 +275,9 @@ function makeHarness(resolve: jest.Mock): Harness {
   );
 
   return {
+    isMcpServerRunning,
+    getPort,
+    ensureRegisteredForSubagents,
     sendMessageToSession,
     handleContinue,
     service,
@@ -559,5 +573,568 @@ describe('the stored model is checked against the workspace provider', () => {
     expect(h.resolve).toHaveBeenCalledWith(OPEN_FOLDER, 'default');
     const [, , config] = h.executeSlashCommand.mock.calls[0];
     expect(config.sessionConfig.model).toBe('default');
+  });
+});
+
+describe('chat launch preparation by provider', () => {
+  const providers = [
+    'ptah-pi',
+    'claude-cli',
+    'openai-codex',
+    'antigravity-cli',
+  ] as const;
+  type Provider = (typeof providers)[number];
+  const operations = ['start', 'continue', 'resume'] as const;
+
+  function admission(providerId: Provider) {
+    if (providerId === 'claude-cli') {
+      return { runtime: 'claude-sdk', providerProfile: { providerId } };
+    }
+    if (providerId === 'openai-codex') {
+      return { runtime: 'codex-app-server', seed: { providerId } };
+    }
+    return {
+      runtime: 'provider-session',
+      seed: {
+        providerId,
+        profile: providerId === 'ptah-pi' ? 'pi' : 'antigravity',
+      },
+    };
+  }
+
+  function launchHarness(providerId: Provider, admitted = providerId) {
+    const h = makeHarness(jest.fn());
+    const prepare = jest.fn().mockResolvedValue(admission(admitted));
+    const active = jest.fn().mockReturnValue({ providerId });
+    Object.assign(h.service, {
+      activeProvider: { resolveActiveAuthForPath: active },
+      runtimeProfile: { prepare, publishRuntimeNotices: jest.fn() },
+    });
+    const observed = h.service as unknown as {
+      gateAccount: ChatSessionService['gateAccount'];
+      buildMcpServersOverride: ChatSessionService['buildMcpServersOverride'];
+    };
+    const account = jest
+      .spyOn(observed, 'gateAccount')
+      .mockResolvedValue(undefined);
+    const servers = jest.spyOn(observed, 'buildMcpServersOverride');
+    const runtime = admission(providerId).runtime;
+    const identity = {
+      sessionId: SESSION_ID,
+      version: 1,
+      workspaceId: OPEN_FOLDER,
+      providerId,
+      runtime,
+    };
+    h.metadataGet.mockResolvedValue({
+      providerId,
+      ...(runtime === 'provider-session' && {
+        providerSessionExecution: {
+          ...identity,
+          providerSession: {
+            profile: providerId === 'ptah-pi' ? 'pi' : 'antigravity',
+          },
+        },
+      }),
+      ...(runtime === 'codex-app-server' && {
+        codexExecution: { ...identity, codex: {} },
+      }),
+    });
+    return { ...h, active, prepare, account, servers };
+  }
+
+  async function launch(h: Harness, operation: (typeof operations)[number]) {
+    const params = continueParams('Hello');
+    if (operation === 'start') return h.service.startSession(params);
+    if (operation === 'continue') return h.service.continueSession(params);
+    return h.service.resumeSession({ ...params, activate: true });
+  }
+
+  it.each([
+    ['ptah-pi', '  /orchestrate x', false, true],
+    ['ptah-pi', 'plain', false, false],
+    ['ptah-pi', '/orchestrate x', true, false],
+    ['antigravity-cli', '/orchestrate x', false, false],
+  ] as const)(
+    'derives the typed slash marker for %s %s carry-over=%s',
+    async (provider, prompt, carryOver, expected) => {
+      const h = launchHarness(provider);
+      const params = { ...continueParams(prompt), userTypedSlash: true };
+      const result = await h.service.startSession(
+        params,
+        carryOver ? { expectedProviderId: provider } : undefined,
+      );
+      expect(result).toMatchObject({ success: true });
+      const [config] = h.startChatSession.mock.calls[0];
+      if (expected) expect(config.userTypedSlash).toBe(true);
+      else expect(config).not.toHaveProperty('userTypedSlash');
+    },
+  );
+
+  it('returns a failed activation when the stored provider lookup throws', async () => {
+    const h = launchHarness('claude-cli');
+    h.metadataGet.mockRejectedValue(new Error('metadata unavailable'));
+    await expect(
+      h.service.ensureSessionActiveForRewind(SESSION_ID, TAB_ID, OPEN_FOLDER),
+    ).resolves.toEqual({
+      resumed: false,
+      error: 'metadata unavailable',
+    });
+    expect(h.account).not.toHaveBeenCalled();
+    expect(h.prepare).not.toHaveBeenCalled();
+  });
+
+  const child = {
+    tabId: TAB_ID,
+    workspaceRoot: OPEN_FOLDER,
+    worktreePath: OPEN_FOLDER,
+    sessionName: 'test',
+    prompt: 'test',
+    permissionLevel: 'ask' as const,
+  };
+
+  it('previews the child profile without launching or reserving an account', async () => {
+    const h = launchHarness('claude-cli');
+    h.prepare.mockResolvedValue({
+      runtime: 'claude-sdk',
+      model: 'alias',
+      providerProfile: { providerId: 'claude-cli', model: 'resolved' },
+    });
+    expect(await h.service.prepareAgentChildSession(child)).toEqual({
+      target: 'claude-cli',
+      model: 'resolved',
+      permission: 'ask',
+      network: 'allow',
+    });
+    expect(h.account).not.toHaveBeenCalled();
+    expect(h.startChatSession).not.toHaveBeenCalled();
+  });
+
+  it('refuses ACP before offering a child approval', async () => {
+    const h = launchHarness('antigravity-cli');
+    await expect(h.service.prepareAgentChildSession(child)).rejects.toThrow(
+      'guarded dispatch',
+    );
+  });
+
+  it.each(['claude-cli', 'openai-codex'] as const)(
+    'checks a Pi parent approval at native %s child dispatch',
+    async (providerId) => {
+      const h = launchHarness(providerId);
+      h.metadataGet.mockResolvedValue({
+        providerId: 'ptah-pi',
+        workspaceId: OPEN_FOLDER,
+      });
+      const model = 'resolved';
+      const claude = providerId === 'claude-cli';
+      h.prepare.mockResolvedValue(
+        claude
+          ? { ...admission(providerId), model }
+          : { ...admission(providerId), seed: { providerId, model } },
+      );
+      const approved = await h.service.prepareAgentChildSession(child);
+      expect(approved).toMatchObject({
+        target: providerId,
+        model,
+        permission: 'ask',
+      });
+      const check = jest.fn();
+      const result = await h.service.startAgentChildSession(
+        { ...child, sourceSessionId: SESSION_ID },
+        check,
+      );
+      expect(result).toEqual({ success: true });
+      const guard = h.startChatSession.mock.calls[0][0].checkBeforeDispatch;
+      check.mockClear();
+      const payload = {
+        target: providerId,
+        model,
+        permission: 'ask',
+        network: approved.network === 'allow',
+        cwd: OPEN_FOLDER,
+      };
+      guard(payload);
+      expect(check).toHaveBeenCalledWith(approved);
+      h.active.mockReturnValue({ providerId: 'ptah-pi' });
+      expect(() => guard(payload)).toThrow('prepared route');
+    },
+  );
+
+  it.each(['target', 'model', 'permission', 'network', 'cwd'])(
+    'refuses a changed native %s after child admission',
+    async (field) => {
+      const h = launchHarness('claude-cli');
+      h.prepare.mockResolvedValue({
+        ...admission('claude-cli'),
+        model: 'resolved',
+      });
+      const actual = {
+        target: 'claude-cli',
+        model: 'resolved',
+        permission: 'ask',
+        network: true,
+        cwd: OPEN_FOLDER,
+      };
+      const check = jest.fn();
+      const result = await h.service.startAgentChildSession(child, check);
+      expect(result).toMatchObject({ success: true });
+      const guard = h.startChatSession.mock.calls[0][0].checkBeforeDispatch;
+      guard(actual);
+      expect(check).toHaveBeenCalledWith(
+        expect.objectContaining({ model: 'resolved' }),
+      );
+      expect(() => guard({ ...actual, [field]: 'changed' })).toThrow(
+        'prepared route',
+      );
+      h.active.mockReturnValue({ providerId: 'openai-codex' });
+      expect(() => guard(actual)).toThrow('prepared route');
+    },
+  );
+
+  function piChildHarness() {
+    const h = launchHarness('ptah-pi');
+    const grant = {
+      sourceId: 'fixture',
+      connectionId: 'first',
+      model: 'fixture',
+      keyRevision: 1,
+      endpointRevision: 1,
+      consentRevision: 1,
+    };
+    const piChildConsent = jest.fn().mockReturnValue(grant);
+    const route = {
+      target: 'ptah-pi',
+      permission: 'ask',
+      network: 'allow',
+      model: grant.model,
+    };
+    const effectiveRoute = jest.fn().mockReturnValue(route);
+    Object.assign(h.service, {
+      piChildConsent,
+      childProvider: { resolveLiveSessionId: () => SESSION_ID, effectiveRoute },
+    });
+    h.prepare.mockResolvedValue({
+      runtime: 'provider-session',
+      seed: { providerId: 'ptah-pi', profile: 'pi', model: grant.model },
+    });
+    return { ...h, grant, piChildConsent, route, effectiveRoute };
+  }
+
+  it.each(['missing', 'model', 'target', 'permission', 'network'])(
+    'checks a Pi child live route without callback arguments (%s)',
+    async (field) => {
+      const h = piChildHarness();
+      const approved = await h.service.prepareAgentChildSession(child);
+      const check = jest.fn();
+      expect(
+        await h.service.startAgentChildSession(child, check),
+      ).toMatchObject({ success: true });
+      const launch = h.startChatSession.mock.calls[0][0];
+      expect(launch[PI_CHILD_SAVED_ONLY]).toBe(true);
+      const guard = launch.checkBeforeDispatch;
+      guard();
+      expect(check).toHaveBeenCalledWith(approved);
+      expect(h.effectiveRoute).toHaveBeenCalledWith(SESSION_ID);
+      expect(h.piChildConsent).toHaveBeenCalledWith(OPEN_FOLDER, SESSION_ID);
+      expect(h.account).not.toHaveBeenCalled();
+      expect(h.servers).not.toHaveBeenCalled();
+      h.effectiveRoute.mockReturnValue(
+        field === 'missing' ? undefined : { ...h.route, [field]: 'changed' },
+      );
+      expect(() => guard()).toThrow('Live Pi child route');
+    },
+  );
+
+  it.each([
+    'revoked',
+    'connectionId',
+    'keyRevision',
+    'endpointRevision',
+    'consentRevision',
+  ])(
+    'requires the same saved Pi consent even for an ordinary parent (%s)',
+    async (field) => {
+      const h = piChildHarness();
+      expect(await h.service.startAgentChildSession(child)).toMatchObject({
+        success: true,
+      });
+      const guard = h.startChatSession.mock.calls[0][0].checkBeforeDispatch;
+      guard();
+      h.piChildConsent.mockReturnValue(
+        field === 'revoked'
+          ? undefined
+          : { ...h.grant, [field]: field === 'connectionId' ? 'second' : 2 },
+      );
+      expect(() => guard()).toThrow('consent');
+    },
+  );
+
+  it('gives an unpinned Pi child the model of its saved consent in preview and launch', async () => {
+    const h = piChildHarness();
+    h.storedModel.mockReturnValue('other-chat-model');
+    h.prepare.mockImplementation(async (config: { model: string }) => ({
+      runtime: 'provider-session',
+      seed: { providerId: 'ptah-pi', profile: 'pi', model: config.model },
+    }));
+    expect(await h.service.prepareAgentChildSession(child)).toMatchObject({
+      model: h.grant.model,
+    });
+    expect(h.prepare.mock.calls[0][0]).toMatchObject({ model: h.grant.model });
+    expect(await h.service.startAgentChildSession(child)).toMatchObject({
+      success: true,
+    });
+    expect(h.prepare.mock.calls[1][0]).toMatchObject({ model: h.grant.model });
+    await expect(
+      h.service.prepareAgentChildSession({ ...child, model: 'pinned' }),
+    ).rejects.toThrow('Pi child model or saved consent changed.');
+  });
+
+  it('refuses revoked consent before opening a Pi child adapter', async () => {
+    const h = piChildHarness();
+    h.piChildConsent.mockReturnValueOnce(h.grant).mockReturnValue(undefined);
+    expect(await h.service.startAgentChildSession(child)).toMatchObject({
+      success: false,
+      error: expect.stringContaining('consent'),
+    });
+    expect(h.startChatSession).not.toHaveBeenCalled();
+  });
+
+  describe.each(['claude-cli', 'openai-codex'] as const)(
+    '%s child lifecycle',
+    (providerId) => {
+      it('starts a handoff successor with the source runtime and no Pi guard', async () => {
+        const h = launchHarness(providerId);
+        h.metadataGet.mockResolvedValue({
+          providerId,
+          workspaceId: OPEN_FOLDER,
+        });
+        const runtime =
+          providerId === 'claude-cli' ? 'claude-sdk' : 'codex-app-server';
+        const result = await h.service.startHandoffSession({
+          ...child,
+          cwd: OPEN_FOLDER,
+          sourceSessionId: SESSION_ID,
+          expectedRuntime: runtime,
+        });
+        expect(result).toMatchObject({ success: true });
+        const config = h.startChatSession.mock.calls[0][0];
+        expect(config.runtime).toBe(runtime);
+        expect(config.checkBeforeDispatch).toBeUndefined();
+        expect(config.continuationRedelivery).toBeUndefined();
+      });
+
+      it('restores an inactive child with its stored provider and child tools', async () => {
+        const h = launchHarness(providerId);
+        const update = jest.fn();
+        Object.assign(h.service, {
+          sessionChildren: { get: () => ({ childSessionId: TAB_ID }), update },
+        });
+        h.active.mockReturnValue({ providerId: 'ptah-pi' });
+        await expect(launch(h, 'resume')).resolves.toMatchObject({
+          success: true,
+          activated: true,
+        });
+        const [id, config] = h.resumeSession.mock.calls[0];
+        expect(id).toBe(SESSION_ID);
+        expect(config.knownSessionChild).toBe(true);
+        expect(config.continuationRedelivery).toBeUndefined();
+        expect(config.checkBeforeDispatch).toBeUndefined();
+        expect(update).toHaveBeenCalledWith(TAB_ID, {
+          toolProfileApplied: false,
+        });
+      });
+    },
+  );
+
+  it.each(['agent child', 'handoff'])(
+    'refuses a Pi %s start before the account gate',
+    async (kind) => {
+      const h = launchHarness('ptah-pi');
+      const params = {
+        tabId: TAB_ID,
+        workspaceRoot: OPEN_FOLDER,
+        sessionName: 'test',
+        prompt: '/orchestrate x',
+      };
+      const result =
+        kind === 'handoff'
+          ? await h.service.startHandoffSession({ ...params, cwd: OPEN_FOLDER })
+          : await h.service.startAgentChildSession({
+              ...params,
+              worktreePath: OPEN_FOLDER,
+            });
+      expect(result).toMatchObject({
+        success: false,
+        error:
+          kind === 'handoff'
+            ? 'Pi does not support handoff sessions.'
+            : 'Pi child sessions require saved consent for the current connection and revision.',
+      });
+      expect(h.account).not.toHaveBeenCalled();
+      expect(h.prepare).not.toHaveBeenCalled();
+      expect(h.startChatSession).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['continue', 'resume'] as const)(
+    'refuses %s for a Pi binding needing repair before the account gate',
+    async (operation) => {
+      const h = launchHarness('ptah-pi');
+      h.metadataGet.mockResolvedValue({
+        providerId: 'ptah-pi',
+        providerSessionExecution: {
+          version: 1,
+          runtime: 'provider-session',
+          sessionId: SESSION_ID,
+          workspaceId: OPEN_FOLDER,
+          providerId: 'antigravity-cli',
+          providerSession: { profile: 'pi' },
+        },
+      });
+      expect(
+        await h.service.resumeSession(continueParams('Hello')),
+      ).toMatchObject({ success: true });
+      expect(await launch(h, operation)).toMatchObject({
+        success: false,
+        error: 'The stored Pi session binding needs repair before activation.',
+      });
+      expect(h.account).not.toHaveBeenCalled();
+      expect(h.prepare).not.toHaveBeenCalled();
+      expect(h.resumeSession).not.toHaveBeenCalled();
+    },
+  );
+
+  it('loads history when an old native binding needs repair before activation', async () => {
+    const h = launchHarness('openai-codex');
+    h.metadataGet.mockResolvedValue({
+      codexExecution: {
+        version: 1,
+        runtime: 'codex-app-server',
+        sessionId: SESSION_ID,
+        workspaceId: OPEN_FOLDER,
+        providerId: 'codex',
+        codex: {},
+      },
+    });
+    expect(
+      await h.service.resumeSession(continueParams('Hello')),
+    ).toMatchObject({
+      success: true,
+    });
+    expect(h.account).toHaveBeenCalledTimes(1);
+    expect(h.prepare).not.toHaveBeenCalled();
+    expect(h.resumeSession).not.toHaveBeenCalled();
+  });
+
+  it('refuses a fresh start if the workspace switches while admission is pending', async () => {
+    const h = launchHarness('ptah-pi');
+    h.prepare.mockImplementation(async () => {
+      h.active.mockReturnValue({ providerId: 'claude-cli' });
+      return admission('ptah-pi');
+    });
+    expect(await launch(h, 'start')).toMatchObject({
+      success: false,
+      error: 'The chat provider changed during launch preparation.',
+    });
+    expect(h.startChatSession).not.toHaveBeenCalled();
+  });
+
+  describe.each(operations)('%s', (operation) => {
+    it('skips preparation even with a running MCP listener', async () => {
+      const h = launchHarness('ptah-pi');
+      h.isMcpServerRunning.mockReturnValue(true);
+      expect(await launch(h, operation)).toMatchObject({
+        success: true,
+        ...(operation === 'resume' && { activated: true }),
+      });
+      for (const spy of [
+        h.account,
+        h.isMcpServerRunning,
+        h.getPort,
+        h.ensureRegisteredForSubagents,
+        h.servers,
+      ]) {
+        expect(spy).not.toHaveBeenCalled();
+      }
+    });
+
+    it.each(providers)(
+      'preserves the preparation sequence for %s',
+      async (provider) => {
+        const h = launchHarness(provider);
+        h.isMcpServerRunning.mockReturnValue(provider !== 'ptah-pi');
+        if (operation !== 'start') {
+          h.active.mockReturnValue({
+            providerId: provider === 'ptah-pi' ? 'claude-cli' : 'ptah-pi',
+          });
+        }
+        const result = await launch(h, operation);
+        expect(result).toMatchObject({
+          success: true,
+          ...(operation === 'resume' && { activated: true }),
+        });
+        const open =
+          operation === 'start' ? h.startChatSession : h.resumeSession;
+        expect(open).toHaveBeenCalledTimes(1);
+        const steps = {
+          account: h.account,
+          running: h.isMcpServerRunning,
+          port: h.getPort,
+          registration: h.ensureRegisteredForSubagents,
+          servers: h.servers,
+          admission: h.prepare,
+          open,
+        };
+        const ordered = Object.entries(steps)
+          .flatMap(([name, spy]) =>
+            spy.mock.invocationCallOrder.map((order) => ({ name, order })),
+          )
+          .sort((a, b) => a.order - b.order)
+          .map((step) => step.name);
+        const preparation = {
+          start: ['account', 'running', 'port', 'registration', 'servers'],
+          continue: [
+            'account',
+            'running',
+            'registration',
+            'account',
+            'running',
+            'port',
+          ],
+          resume: ['account', 'account', 'running', 'port'],
+        };
+        expect(ordered).toEqual([
+          ...(provider === 'ptah-pi' ? [] : preparation[operation]),
+          'admission',
+          'open',
+        ]);
+      },
+    );
+
+    it('leaves a change between other providers to the admission step', async () => {
+      const h = launchHarness('openai-codex', 'antigravity-cli');
+      expect(await launch(h, operation)).toMatchObject({ success: true });
+      const open = operation === 'start' ? h.startChatSession : h.resumeSession;
+      expect(open).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['ptah-pi', 'claude-cli'],
+      ['claude-cli', 'ptah-pi'],
+    ] as const)(
+      'refuses a change from %s to %s before opening',
+      async (early, admitted) => {
+        const h = launchHarness(early, admitted);
+        const result = await launch(h, operation);
+        const error = 'The chat provider changed during launch preparation.';
+        expect(result).toMatchObject(
+          operation === 'resume'
+            ? { activated: false, activationError: error }
+            : { success: false, error },
+        );
+        expect(h.startChatSession).not.toHaveBeenCalled();
+        expect(h.resumeSession).not.toHaveBeenCalled();
+      },
+    );
   });
 });

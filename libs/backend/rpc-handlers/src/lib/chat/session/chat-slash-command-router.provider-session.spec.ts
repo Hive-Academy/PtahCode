@@ -8,7 +8,10 @@ import 'reflect-metadata';
  */
 // The CLI runtime barrel reaches the ESM TreeSitter bundle during this CJS Jest run.
 jest.mock('@ptah-extension/workspace-intelligence', () => ({
-  ProjectType: {}, Framework: {}, MonorepoType: {}, FileType: {},
+  ProjectType: {},
+  Framework: {},
+  MonorepoType: {},
+  FileType: {},
   TreeSitterParserService: class TreeSitterParserServiceStub {},
   AstAnalysisService: class AstAnalysisServiceStub {},
   DependencyGraphService: class DependencyGraphServiceStub {},
@@ -147,21 +150,57 @@ describe('provider-session slash routing', () => {
       errorCode: 'PROVIDER_SESSION_UNSUPPORTED_OPTION',
       error: PROVIDER_SESSION_COMPACT_UNSUPPORTED,
     });
-    expect(h.prepare).toHaveBeenCalledWith(
-      expect.any(Object),
-      identity,
-      true,
-    );
+    expect(h.prepare).toHaveBeenCalledWith(expect.any(Object), identity, true);
     expect(h.admitManualCompact).not.toHaveBeenCalled();
     expect(h.compact).not.toHaveBeenCalled();
     expect(h.resumeSession).not.toHaveBeenCalled();
     expect(h.executeSlashCommand).not.toHaveBeenCalled();
   });
 
+  it('marks a user command from chat:continue on the resumed Pi turn', async () => {
+    const h = harness('orchestrate');
+    h.prepare.mockResolvedValue({
+      ...execution,
+      seed: { ...execution.seed, profile: 'pi', providerId: 'ptah-pi' },
+    });
+    await expect(h.route()).resolves.toMatchObject({ startedQuery: true });
+    expect(h.resumeSession).toHaveBeenCalledWith(
+      sessionId,
+      expect.objectContaining({
+        prompt: '/orchestrate',
+        userTypedSlash: true,
+      }),
+    );
+    expect(h.streamEventsToWebview).toHaveBeenCalledTimes(1);
+  });
+
+  it('reopens an idle Pi chat and compacts through its native controls', async () => {
+    const h = harness('compact');
+    h.prepare.mockResolvedValue({
+      ...execution,
+      seed: { ...execution.seed, profile: 'pi', providerId: 'ptah-pi' },
+    });
+    await expect(h.route()).resolves.toEqual({
+      success: true,
+      sessionId,
+      settled: true,
+    });
+    expect(h.resumeSession).toHaveBeenCalledWith(
+      sessionId,
+      expect.objectContaining({ prompt: '' }),
+    );
+    expect(h.compact).toHaveBeenCalledWith(sessionId);
+    expect(h.releaseManualReservation).toHaveBeenCalled();
+  });
+
   it('relaunches another command with the seed model and no Codex notice', async () => {
     const h = harness('review');
 
-    await expect(h.route()).resolves.toEqual({ success: true, sessionId, startedQuery: true });
+    await expect(h.route()).resolves.toEqual({
+      success: true,
+      sessionId,
+      startedQuery: true,
+    });
 
     expect(h.executeSlashCommand).toHaveBeenCalledTimes(1);
     const [, command, options] = h.executeSlashCommand.mock.calls[0];
@@ -221,12 +260,25 @@ describe('provider-session /clear (P6 review M-1)', () => {
       },
     );
     const route = () =>
-      service.routeFollowUpSlashCommand('/clear', sessionId, 'tab', '/workspace', {
-        prompt: '/clear',
+      service.routeFollowUpSlashCommand(
+        '/clear',
         sessionId,
-        tabId: 'tab',
-      });
-    return { route, calls, codex, providerSessions, interruptSession, broadcastMessage };
+        'tab',
+        '/workspace',
+        {
+          prompt: '/clear',
+          sessionId,
+          tabId: 'tab',
+        },
+      );
+    return {
+      route,
+      calls,
+      codex,
+      providerSessions,
+      interruptSession,
+      broadcastMessage,
+    };
   }
 
   it('interrupts, then closes the provider session so its pool slot is released', async () => {

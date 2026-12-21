@@ -14,6 +14,7 @@ import {
 import { injectable, inject } from 'tsyringe';
 import {
   Logger,
+  RpcUserError,
   RpcHandler,
   TOKENS,
   ConfigManager,
@@ -1073,6 +1074,11 @@ export class ConfigRpcHandlers {
         this.logger.info('Reasoning effort saved', { effort });
         return { effort };
       } catch (error) {
+        if (
+          error instanceof RpcUserError &&
+          error.errorCode === 'PROVIDER_SESSION_UNSUPPORTED_OPTION'
+        )
+          throw error;
         this.logger.error(
           'RPC: config:effort-set failed',
           error instanceof Error ? error : new Error(String(error)),

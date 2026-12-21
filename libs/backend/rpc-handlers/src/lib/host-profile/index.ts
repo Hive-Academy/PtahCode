@@ -24,3 +24,8 @@ export {
   type RpcHandlerPlanStep,
   type RpcSurface,
 } from './register-rpc-surface';
+export {
+  PI_SETTINGS_PORT,
+  PiSettingsRpcHandlers,
+  type PiSettingsPort,
+} from './pi-settings-rpc-handlers';

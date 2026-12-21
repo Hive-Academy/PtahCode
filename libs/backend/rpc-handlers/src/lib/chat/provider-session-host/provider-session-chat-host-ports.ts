@@ -45,11 +45,16 @@ export interface ProviderSessionChatHostPortsDeps
     > {
   readonly logger: Pick<Logger, 'debug' | 'info' | 'warn' | 'error'>;
   readonly info: ProviderInfo;
-  readonly bindNativeSession?: (tabId: string, sessionId: string, nativeId: string) => void;
+  readonly bindNativeSession?: (
+    tabId: string,
+    sessionId: string,
+    nativeId: string,
+  ) => void;
   readonly pool: Pick<
     ProviderSessionPool,
     'acquire' | 'release' | 'releaseAll' | 'holds'
-  > & Partial<Pick<ProviderSessionPool, 'initialPermission'>>;
+  > &
+    Partial<Pick<ProviderSessionPool, 'initialPermission'>>;
   /** Shared with the history port, so an adopted process routes approvals here. */
   readonly openRequests: ProviderSessionOpenRequests;
   readonly metadata: Pick<
@@ -129,7 +134,9 @@ export function createProviderSessionChatHostPorts(
         throw new ProviderSessionChatAdapterError('unavailable', 'prepare');
       const open = await startOptions.resolve(config, {
         workspacePath: execution.seed.workspacePath,
-        requirePtahMcp: true,
+        ...(execution.seed.profile === 'pi'
+          ? { builtInPi: true }
+          : { requirePtahMcp: true }),
       });
       // A process opened earlier (e.g. for a history read) keeps the level it
       // opened at, so a session without a level re-applies the saved one.
@@ -179,7 +186,11 @@ export function createProviderSessionChatHostPorts(
           throw new ProviderSessionChatAdapterError('cancelled', 'acquire');
         }
         try {
-          deps.bindNativeSession?.(tabId(sessionId), sessionId, live.nativeSessionId);
+          deps.bindNativeSession?.(
+            tabId(sessionId),
+            sessionId,
+            live.nativeSessionId,
+          );
         } catch {
           // Optional recording cannot interrupt a provider session.
         }
@@ -199,7 +210,8 @@ export function createProviderSessionChatHostPorts(
       }
     },
     holds: (sessionId, session) => deps.pool.holds(sessionId, session),
-    initialPermission: (sessionId, session) => deps.pool.initialPermission?.(sessionId, session),
+    initialPermission: (sessionId, session) =>
+      deps.pool.initialPermission?.(sessionId, session),
     async release(sessionId, reason) {
       if (reason !== 'broken') markReleased(sessionId);
       try {
@@ -236,8 +248,14 @@ export function createProviderSessionChatHostPorts(
     presentation: approval.presentation,
     handlePermissionResponse: approval.handlePermissionResponse,
     tabId,
-    publish: (id, stream) =>
-      deps.broadcaster.streamEventsToWebview(id, stream, tabId(id)),
+    setTabId: (id, tab) => {
+      if (tab) tabs.set(id, tab);
+      else tabs.delete(id);
+    },
+    // The broadcaster must start iterating before the prompt can be admitted.
+    // Use the proposed tab for this stream only until the adapter commits it.
+    publish: (id, stream, target = tabId(id)) =>
+      deps.broadcaster.streamEventsToWebview(id, stream, target),
     publishNotice: async (id, events) => {
       for (const event of events) {
         await deps.webviewManager.broadcastMessage(MESSAGE_TYPES.CHAT_CHUNK, {

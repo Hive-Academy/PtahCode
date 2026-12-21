@@ -42,6 +42,7 @@
  */
 
 import 'reflect-metadata';
+import { RpcUserError } from '@ptah-extension/vscode-core';
 import { SessionUnavailableError } from '@ptah-extension/agent-sdk';
 
 import type {
@@ -1256,7 +1257,9 @@ describe('ConfigRpcHandlers', () => {
           'gemini-4-neon',
           'gemini-4-hydrogen-low',
         ]);
-        expect(result.models[0].name).toBe('Default (chosen by Antigravity (subscription))');
+        expect(result.models[0].name).toBe(
+          'Default (chosen by Antigravity (subscription))',
+        );
         expect(
           result.models.filter((m) => m.isSelected).map((m) => m.id),
         ).toEqual(['gemini-4-hydrogen-low']);
@@ -2241,6 +2244,21 @@ describe('ConfigRpcHandlers', () => {
     ]);
   });
 
+  it('returns an unsupported effort refusal without saving or logging an app error', async () => {
+    const h = makeHarness();
+    h.handlers.register();
+    const refusal = new RpcUserError(
+      'Not available',
+      'PROVIDER_SESSION_UNSUPPORTED_OPTION',
+    );
+    h.sdkAdapter.setSessionEffort.mockRejectedValue(refusal);
+    await expect(
+      call(h, 'config:effort-set', { effort: 'high', sessionId: 'live' }),
+    ).rejects.toThrow('Not available');
+    expect(h.reasoningSettings.effort.set).not.toHaveBeenCalled();
+    expect(h.logger.error).not.toHaveBeenCalled();
+    expect(h.sentry.captureException).not.toHaveBeenCalled();
+  });
   it('reports unknown live effort instead of restoring stale launch effort', async () => {
     const h = makeHarness();
     h.handlers.register();

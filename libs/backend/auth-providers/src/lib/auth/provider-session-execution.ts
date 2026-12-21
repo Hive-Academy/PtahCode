@@ -126,13 +126,16 @@ export function resolveProviderSessionExecution(
     }
   }
   const credentialKind = nativeSessionCredentialKind(providerId);
-  const model = providerSessionModel(
-    providerId,
-    cachedModelIds,
-    requestedModel,
-    input.requestedModelIsStored === true,
-    activeProviderId,
-  );
+  const model =
+    profile === 'pi'
+      ? requestedModel.trim() || undefined
+      : providerSessionModel(
+          providerId,
+          cachedModelIds,
+          requestedModel,
+          input.requestedModelIsStored === true,
+          activeProviderId,
+        );
   return {
     runtime: 'provider-session',
     seed: {
