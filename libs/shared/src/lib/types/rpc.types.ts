@@ -1789,6 +1789,10 @@ export interface RpcMethodRegistry
     params: LlmClearProviderBaseUrlParams;
     result: LlmClearProviderBaseUrlResponse;
   };
+  'provider:piSettings': {
+    params: import('./rpc/rpc-providers.types').PiSettingsAction;
+    result: import('./rpc/rpc-providers.types').PiSettingsResult;
+  };
   'provider:listModels': {
     params: ProviderListModelsParams;
     result: ProviderListModelsResult;
@@ -4091,6 +4095,7 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'llm:setProviderBaseUrl': true,
   'llm:getProviderBaseUrl': true,
   'llm:clearProviderBaseUrl': true,
+  'provider:piSettings': true,
   'provider:listModels': true,
   'provider:setModelTier': true,
   'provider:getModelTiers': true,

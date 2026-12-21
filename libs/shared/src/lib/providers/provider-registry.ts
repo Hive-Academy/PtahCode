@@ -26,7 +26,10 @@ import {
   CLAUDE_CLI_PROVIDER_ID,
   toCatalogueProviderId,
 } from './claude-connection-ids';
-import { isCodexConnectionId, isNativeApiProviderId } from './native-connection-ids';
+import {
+  isCodexConnectionId,
+  isNativeApiProviderId,
+} from './native-connection-ids';
 import { isValidProviderBaseUrl } from './provider-base-url';
 import {
   CODEX_API_PROVIDER_ENTRY,
@@ -50,6 +53,7 @@ import {
   COPILOT_CLI_PROVIDER_ENTRY,
   GEMINI_API_PROVIDER_ENTRY,
   KIMI_CLI_PROVIDER_ENTRY,
+  PI_PROVIDER_ENTRY,
 } from './entries/provider-session-provider-entries';
 
 /**
@@ -261,6 +265,7 @@ export const ANTHROPIC_PROVIDERS = [
   GEMINI_API_PROVIDER_ENTRY,
   COPILOT_CLI_PROVIDER_ENTRY,
   KIMI_CLI_PROVIDER_ENTRY,
+  PI_PROVIDER_ENTRY,
 ] as const satisfies readonly AnthropicProvider[];
 
 /**
@@ -283,7 +288,8 @@ export type AnthropicProviderId =
   | 'antigravity-cli'
   | 'gemini-api'
   | 'copilot-cli'
-  | 'kimi-cli';
+  | 'kimi-cli'
+  | 'ptah-pi';
 
 /**
  * Provider-session ids can share a profile across credentials. An id
@@ -297,6 +303,7 @@ export const PROVIDER_SESSION_PROVIDER_IDS = [
   'grok-cli',
   'kimi-cli',
   'opencode-cli',
+  'ptah-pi',
 ] as const;
 
 export type ProviderSessionProviderId =
@@ -671,7 +678,9 @@ export function getProviderSessionProfile(
  */
 export function planOwnerProviderId(providerId: string): string {
   if (isNativeApiProviderId(providerId)) return providerId;
-  return getProviderSessionProfile(providerId) ?? toCatalogueProviderId(providerId);
+  return (
+    getProviderSessionProfile(providerId) ?? toCatalogueProviderId(providerId)
+  );
 }
 
 /** True when `providerId` names a registry entry with a provider session. */

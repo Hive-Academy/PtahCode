@@ -555,3 +555,74 @@ export interface LlmClearProviderBaseUrlResponse {
   success: boolean;
   error?: string;
 }
+
+export const PI_ON_STATUS = {
+  installed: true,
+  authenticated: false,
+  authenticationCheckedOnOpen: true,
+  signInHint: 'Choose a Pi model source.',
+} as const;
+
+export const PI_OFF_STATUS = {
+  installed: false,
+  authenticated: false,
+  signInHint: 'Off. Choose a model source to use Pi.',
+} as const;
+
+export interface PiSettingsChoice {
+  sourceId: 'anthropic' | 'unsloth-local';
+  connectionId: string;
+  model: string;
+  contextWindow: number;
+  outputLimit: number;
+  promptProfile: 'small' | 'full';
+  toolProfile: 'coding' | 'apps' | 'disabled';
+}
+export interface PiSettingsSource {
+  reason?: string;
+  connectionId: string;
+  name: string;
+  sourceId: PiSettingsChoice['sourceId'];
+}
+export interface PiSettingsModel {
+  id: string;
+  contextWindow?: number;
+}
+export type PiSettingsAction =
+  | { action: 'read' }
+  | { action: 'models' | 'withdraw'; connectionId: string }
+  | { action: 'enable'; enabled: boolean }
+  | {
+      action: 'save';
+      connectionId: string;
+      model: string;
+      contextWindow: number;
+      outputLimit?: number;
+    };
+export interface PiSettingsResult {
+  supported: boolean;
+  cancelled?: boolean;
+  reason?: string;
+  enabled: boolean;
+  status:
+    | 'disabled'
+    | 'ready'
+    | 'unavailable'
+    | 'missing-key'
+    | 'stale'
+    | 'unconfigured';
+  sources: PiSettingsSource[];
+  choice?: PiSettingsChoice;
+  consent: boolean;
+  skippedIds?: boolean;
+  models?: PiSettingsModel[];
+}
+
+/** Reserve at least half the window when applying the 4K output floor. */
+export function piDefaultOutputLimit(contextWindow: number): number {
+  const quarter = Math.floor(contextWindow / 4);
+  return Math.min(
+    16384,
+    contextWindow >= 8192 ? Math.max(4096, quarter) : quarter,
+  );
+}

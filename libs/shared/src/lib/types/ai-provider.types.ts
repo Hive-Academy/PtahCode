@@ -132,6 +132,8 @@ export interface HeldPeerMessage {
  * AI Message Options
  */
 export interface AIMessageOptions {
+  /** Sending chat tab. A provider session adopts it on prompt admission. */
+  readonly tabId?: string;
   /** Opaque client id of the prompt bubble. */
   readonly clientMessageId?: string;
   readonly model?: string;
@@ -174,6 +176,8 @@ export interface AIMessageOptions {
    * the text known at call time; dedupe fingerprints stay keyed on it.
    */
   readonly resolveContent?: () => string;
+  /** Host-only callback. A throw refuses the message before native dispatch. */
+  readonly checkBeforeDispatch?: () => void;
   /** Called once synchronously when the queue hands the message to the model. */
   readonly renderAtDelivery?: () => string | undefined;
 }
@@ -224,6 +228,8 @@ export type McpToolProfile = (typeof MCP_TOOL_PROFILES)[number];
  * AI Session Configuration
  */
 export interface AISessionConfig {
+  /** Host-only callback. A throw refuses the initial native dispatch. */
+  readonly checkBeforeDispatch?: () => void;
   /**
    * Ptah MCP tool profile. Absent means `coding`. Only the Apps page sets
    * `apps`. Read by `SdkQueryOptionsBuilder.buildMcpServers`.
@@ -433,6 +439,8 @@ export interface IAIProvider {
     },
   ): Promise<AsyncIterable<FlatStreamEventUnion>>;
   endSession(sessionId: SessionId, cause?: SessionEndCause): void;
+  /** Bind an idle live chat after explicit activation has acquired the drive. */
+  activateSessionTab?(sessionId: SessionId, tabId: string): void;
   sendMessageToSession(
     sessionId: SessionId,
     content: string,

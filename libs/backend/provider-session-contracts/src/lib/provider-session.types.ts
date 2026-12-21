@@ -15,6 +15,7 @@ import type {
 import type {
   ProviderApprovalSink,
   ProviderSessionEvent,
+  ProviderUsage,
 } from './provider-session-events';
 
 export type { ProviderSessionProfileId } from '@ptah-extension/shared';
@@ -75,8 +76,8 @@ export interface ProviderSessionAttach {
   readonly onFailure: 'error' | 'new-session';
 }
 
-export interface ProviderSessionOpenRequest {
-  readonly profile: ProviderSessionProfileId;
+export interface AcpProviderSessionOpenRequest {
+  readonly profile: Exclude<ProviderSessionProfileId, 'pi'>;
   readonly binaryPath: string;
   readonly policy: ProviderSessionPolicy;
   readonly model?: string;
@@ -118,6 +119,60 @@ export interface ProviderSessionOpenRequest {
   readonly waitForProcessExit?: boolean;
 }
 
+export interface PiSourceSelection {
+  readonly sourceId: 'unsloth-local' | 'anthropic';
+  readonly connectionId: string;
+  readonly keyRevision: number;
+  readonly consentRevision: number;
+}
+
+export interface PiProviderSessionOpenRequest extends Pick<
+  AcpProviderSessionOpenRequest,
+  | 'policy'
+  | 'instructions'
+  | 'approvals'
+  | 'attach'
+  | 'runId'
+  | 'promptTimeoutMs'
+> {
+  readonly profile: 'pi';
+  readonly consumer: 'chat';
+  readonly model: string;
+  readonly source: PiSourceSelection;
+  readonly toolProfile: 'coding' | 'apps' | 'disabled';
+  readonly binaryPath?: never;
+  readonly mcp?: never;
+  readonly credential?: never;
+  readonly env?: never;
+  readonly credentialKind?: never;
+  readonly baseEnv?: never;
+  readonly apiKeyEnv?: never;
+  readonly effort?: never;
+  readonly onSpawn?: never;
+  readonly waitForProcessExit?: never;
+}
+
+export type ProviderSessionOpenRequest =
+  AcpProviderSessionOpenRequest | PiProviderSessionOpenRequest;
+
+/** Host-owned selection, including stored chat bindings. No credential material crosses this port. */
+export interface PiChatRuntimePort {
+  /** Return undefined when disabled. Every enable uses a new generation. */
+  generation(): number | undefined;
+  /** Resolve only a validated, nonsecret host binding. A resume uses its stored source. */
+  selection(input: {
+    runId: string;
+    workspacePath: string;
+    model?: string;
+    nativeSessionId?: string;
+  }): { model: string; source: PiSourceSelection } | undefined;
+  open(
+    request: PiProviderSessionOpenRequest,
+    signal?: AbortSignal,
+  ): Promise<ProviderSession>;
+  dispose(): Promise<void>;
+}
+
 /** The agent process of one open, as {@link ProviderSessionOpenRequest.onSpawn} reports it. */
 export interface ProviderSessionSpawnedProcess {
   readonly pid: number;
@@ -129,6 +184,7 @@ export interface ProviderSessionCapabilities {
   readonly steer: boolean;
   readonly interrupt: boolean;
   readonly setModel: boolean;
+  readonly setEffort?: boolean;
   readonly setMode: boolean;
   readonly images: boolean;
   /** From the agent's advertisement. */
@@ -168,6 +224,8 @@ export interface ProviderTurnFile {
 }
 
 export interface ProviderTurnInput {
+  /** Host provenance for a user-entered Pi command. */
+  readonly userTypedSlash?: true;
   readonly text: string;
   readonly images?: readonly ProviderTurnImage[];
   readonly files?: readonly ProviderTurnFile[];
@@ -196,6 +254,23 @@ export interface ProviderSession {
    * rejects at once (use `steer` or `interrupt` instead).
    */
   prompt(input: ProviderTurnInput): Promise<ProviderTurnReceipt>;
+  /** Host-only. Implementations must check immediately before native dispatch. */
+  guardedPrompt?(
+    input: ProviderTurnInput,
+    checkBeforeDispatch: () => void,
+  ): Promise<ProviderTurnReceipt>;
+  effectiveRoute?():
+    | {
+        target: string;
+        model: string;
+        permission: ProviderSessionPermission;
+        network: 'allow' | 'deny';
+      }
+    | undefined;
+  compact?(hooks?: {
+    admitted(turnId: string): void;
+    usage(turnId: string, usage: ProviderUsage): Promise<void>;
+  }): Promise<void>;
   steer?(
     input: ProviderTurnInput,
     expectedTurnId: string,
@@ -210,7 +285,7 @@ export interface ProviderSession {
   getPermission?(): ProviderSessionPolicy['permission'] | undefined;
   isTurnRunning(): boolean;
   getPid(): number | undefined;
-  close(): Promise<void>;
+  close(options?: { readonly idle?: boolean }): Promise<void>;
 }
 
 export interface ProviderSessionRuntime {
