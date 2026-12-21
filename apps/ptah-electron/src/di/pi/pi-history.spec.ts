@@ -1,0 +1,1136 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import {
+  chmodSync,
+  mkdirSync,
+  renameSync,
+  symlinkSync,
+  constants,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { PiProviderSessionOpenRequest as Request } from '@ptah-extension/provider-session-contracts';
+import type { PiOperation } from './pi-runtime';
+import { PiHistory, PiHistoryError } from './pi-history';
+
+const secret = 'synthetic-private-value-19374';
+let home: string, dir: string, store: PiHistory;
+const natives: string[] = [];
+function journal(modelRevision = 'r1') {
+  return new PiHistory(dir, {
+    workspaceId: (r) => 'workspace-' + r.runId,
+    modelRevision: () => modelRevision,
+    redactText: (s) => s.replaceAll(secret, '[redacted]'),
+  });
+}
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), 'pi-history-'));
+  dir = join(home, 'journal');
+  store = journal();
+});
+afterEach(() => {
+  for (const id of natives.splice(0)) store.close(id);
+  rmSync(home, { recursive: true, force: true });
+});
+function chat(session = 'first', vision = false) {
+  const cwd = join(home, session);
+  mkdirSync(cwd);
+  const request: Request = {
+    profile: 'pi',
+    runId: session,
+    consumer: 'chat',
+    policy: { cwd, permission: session === 'first' ? 'ask' : 'plan' },
+    source: {
+      sourceId: vision ? 'anthropic' : 'unsloth-local',
+      connectionId: 'local',
+      keyRevision: 1,
+      consentRevision: 1,
+    },
+    model: vision ? 'claude-sonnet-4-6' : 'model-' + session,
+    toolProfile: 'coding',
+    approvals: { request: jest.fn() },
+  };
+  const nativeId = randomUUID();
+  natives.push(nativeId);
+  const binding = store.create(request, nativeId);
+  const op: PiOperation = {
+    request,
+    nativeId,
+    kind: 'prompt',
+    turnId: 'first-turn',
+    requestId: 'call',
+    processGeneration: 1,
+    signal: new AbortController().signal,
+  };
+  const resume: Request = {
+    ...request,
+    attach: { nativeSessionId: nativeId, method: 'resume', onFailure: 'error' },
+  };
+  return { op, binding, resume, path: join(dir, nativeId + '.jsonl') };
+}
+const timestamp = '2026-01-02T03:04:05.000Z';
+function message(id: string, parentId: string | null, content: string) {
+  return {
+    type: 'message',
+    id,
+    parentId,
+    timestamp,
+    message: { role: 'user', timestamp: 1, content },
+  };
+}
+function refused(fn: () => unknown, reason: PiHistoryError['reason']) {
+  expect(fn).toThrow(expect.objectContaining({ reason }));
+}
+it.each(['before revision', 'after revision', 'after choice'])(
+  'resumes a model switch interrupted %s',
+  (point) => {
+    const c = chat();
+    const native = c.op.nativeId;
+    store.close(native);
+    const next = { ...c.resume, model: 'next' };
+    const switching = new PiHistory(dir, {
+      workspaceId: (r) => 'workspace-' + r.runId,
+      modelRevision: () => 'r2',
+      modelChange: () => ({
+        model: c.resume.model,
+        modelRevision: 'r1',
+        fits: () => true,
+      }),
+      redactText: (s) => s,
+    });
+    switching.restore(next);
+    if (point !== 'before revision') switching.acceptModel(native);
+    switching.close(native);
+    const committed = point === 'after choice';
+    store = journal(committed ? 'r2' : 'r1');
+    const saved = committed ? next : c.resume;
+    store.restore(saved);
+    expect(store.openBinding(native)?.model).toBe(saved.model);
+    store.beginTurn({ ...c.op, request: saved });
+    store.endTurn(c.op, 'completed');
+    store.close(native);
+    expect(() => store.restore(saved)).not.toThrow();
+  },
+);
+it('restores host effort after a summary and ignores worker level changes', async () => {
+  const c = chat('first', true);
+  store.beginTurn({ ...c.op, kind: 'compact', effort: 'medium' });
+  await store.append(c.op, {
+    type: 'thinking_level_change',
+    id: 'x',
+    parentId: null,
+    timestamp,
+    thinkingLevel: 'max',
+  });
+  store.endTurn(c.op, 'completed');
+  store.close(c.op.nativeId);
+  store.restore(c.resume);
+  expect(store.lastEffort(c.op.nativeId)).toBe('medium');
+});
+it('restores images once and only displays the text', async () => {
+  const c = chat('first', true);
+  store.beginTurn(c.op);
+  const data =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const content: Record<string, string>[] = [
+    { type: 'text', text: 'fixture' },
+    { type: 'image', mimeType: 'image/png', data },
+  ];
+  expect(store.activeImageBytes(c.op.nativeId)).toBe(0);
+  const row = message('one', null, '');
+  await store.append(c.op, { ...row, message: { ...row.message, content } });
+  expect(store.activeImageBytes(c.op.nativeId)).toBe(data.length);
+  store.endTurn(c.op, 'completed');
+  store.close(c.op.nativeId);
+  expect(readFileSync(c.path, 'utf8').split(data)).toHaveLength(2);
+  expect(store.read(c.binding).events[0].text).toBe('fixture');
+  expect(store.restore(c.resume)[1]).toMatchObject({ message: { content } });
+});
+it('replays the typed command and restores its expanded model input', async () => {
+  const c = chat();
+  store.beginTurn(c.op);
+  await store.append(c.op, message('one', null, 'expanded'), '/fixture');
+  store.endTurn(c.op, 'completed');
+  store.close(c.op.nativeId);
+  expect(store.read(c.binding).events[0].text).toBe('/fixture');
+  expect(store.restore(c.resume)[1]).toMatchObject({
+    message: { content: 'expanded' },
+  });
+});
+it('isolates two writers and chats, persists independent host accounting and deletes one binding', async () => {
+  const a = chat(),
+    b = chat('second'),
+    other = journal();
+  // A different OS process must also see the writer lease.
+  const lockProbe = `
+    const {DatabaseSync}=require('node:sqlite');
+    const lock=new DatabaseSync(process.argv[1]);
+    try {lock.exec('BEGIN IMMEDIATE');process.stdout.write('acquired');}
+    catch(error){process.stdout.write(String(error.errcode));}
+    finally{lock.close();}`;
+  const probe = () =>
+    execFileSync(process.execPath, ['-e', lockProbe, a.path + '.lock'], {
+      encoding: 'utf8',
+      env: { HOME: home },
+    });
+  expect(probe()).toBe('5'); // SQLITE_BUSY
+  refused(() => other.restore(a.resume), 'busy');
+  const failedId = randomUUID();
+  refused(() => other.create(a.op.request, failedId), 'foreign');
+  expect(statSync(join(dir, failedId + '.jsonl.lock')).isFile()).toBe(true);
+  const lockInode = statSync(a.path + '.lock').ino;
+  for (const c of [a, b]) {
+    store.beginTurn(c.op);
+    store.pending(c.op, 'req', 'prompt');
+  }
+  await Promise.all(
+    [a, b].map((c) =>
+      store.append(c.op, message('abc', null, c.op.request.model)),
+    ),
+  );
+  const counts = {
+    input: 2,
+    output: 3,
+    cacheRead: 4,
+    cacheWrite: 5,
+    cacheWrite1h: 1,
+  };
+  store.settle(a.op, 'req', counts);
+  store.pending(a.op, 'req2', 'continuation');
+  store.settle(a.op, 'req2', null);
+  store.endTurn(a.op, 'completed');
+  store.close(a.op.nativeId);
+  expect(
+    other.read(a.binding).receipts.map((r) => [r.state, r.counts]),
+  ).toEqual([
+    ['observed', counts],
+    ['unknown', null],
+  ]);
+  expect(other.read(b.binding).events[0].text).toBe(b.binding.model);
+  expect(other.read(b.binding).receipts[0].state).toBe('pending');
+  expect(other.restore(a.resume)).toHaveLength(2);
+  other.close(a.binding.nativeId);
+  expect(other.read(a.binding)).toEqual(store.read(a.binding));
+  other.delete(a.binding);
+  expect(statSync(a.path + '.lock').ino).toBe(lockInode);
+  refused(() => store.restore(a.resume), 'missing');
+  expect(store.read(b.binding).events).toHaveLength(1);
+});
+it('ends started work after the consent is gone, and starts nothing new', async () => {
+  let consent = true;
+  store = new PiHistory(dir, {
+    workspaceId: (r) => 'workspace-' + r.runId,
+    modelRevision: () => {
+      if (!consent) throw new Error('no-consent');
+      return 'r1';
+    },
+    redactText: (s) => s,
+  });
+  const c = chat();
+  store.beginTurn(c.op);
+  store.pending(c.op, 'req', 'prompt');
+  consent = false;
+  expect(() => store.pending(c.op, 'req2', 'continuation')).toThrow();
+  await expect(
+    store.append(c.op, message('abc', null, 'late')),
+  ).rejects.toThrow();
+  const foreign = { ...c.op, request: { ...c.op.request, runId: 'second' } };
+  refused(() => store.settle(foreign, 'req', null), 'mismatch');
+  refused(() => store.endTurn(foreign, 'interrupted'), 'mismatch');
+  store.settle(c.op, 'req', null);
+  store.endTurn(c.op, 'interrupted');
+  expect(() => store.beginTurn({ ...c.op, turnId: 'next' })).toThrow();
+  const last = readFileSync(c.path, 'utf8').trimEnd().split('\n').at(-1) ?? '';
+  expect(JSON.parse(last).body).toMatchObject({
+    kind: 'end',
+    status: 'interrupted',
+  });
+});
+it('keeps an owned turn open and interrupts it only after release', async () => {
+  const c = chat();
+  store.beginTurn(c.op);
+  await store.append(c.op, {
+    ...message('a', null, ''),
+    message: {
+      role: 'assistant',
+      timestamp: 1,
+      provider: 'ptah-relay',
+      api: 'openai-completions',
+      model: c.binding.model,
+      stopReason: 'toolUse',
+      usage: null,
+      content: [
+        { type: 'toolCall', id: 'pending', name: 'read', arguments: {} },
+      ],
+    },
+  });
+  const reader = new PiHistory(dir, 'read-only');
+  const live = () => reader.read(c.binding, store);
+  const saved = readFileSync(c.path, 'utf8');
+  writeFileSync(c.path, saved + '{');
+  expect(live().stream).toHaveLength(2);
+  writeFileSync(
+    c.path,
+    saved.slice(0, saved.lastIndexOf('\n', saved.length - 2) + 1),
+  );
+  refused(live, 'busy');
+  writeFileSync(c.path, saved);
+  expect(live().openTurn).toBe(c.op.turnId);
+  expect(live().stream.map((e) => e.eventType)).toEqual([
+    'message_start',
+    'tool_start',
+  ]);
+  store.close(c.op.nativeId);
+  expect(live().stream.map((e) => e.eventType)).toEqual([
+    'message_start',
+    'tool_start',
+    'tool_result',
+    'text_delta',
+    'message_complete',
+  ]);
+});
+
+it('caps event expansion even for a small journal and keeps the next message', async () => {
+  const c = chat();
+  store.beginTurn(c.op);
+  await store.append(c.op, {
+    ...message('a', null, ''),
+    message: {
+      role: 'assistant',
+      timestamp: 1,
+      provider: 'ptah-relay',
+      api: 'openai-completions',
+      model: c.binding.model,
+      stopReason: 'stop',
+      usage: null,
+      content: Array.from({ length: 5100 }, () => ({
+        type: 'text',
+        text: 'x',
+      })),
+    },
+  });
+  store.endTurn(c.op, 'completed');
+  const next = { ...c.op, turnId: 'next' };
+  store.beginTurn(next);
+  await store.append(next, message('b', 'a', 'tail'));
+  store.endTurn(next, 'completed');
+  store.close(c.op.nativeId);
+  const events = new PiHistory(dir, 'read-only').read(c.binding).stream;
+  expect(events.length).toBeLessThanOrEqual(5000);
+  expect(events.at(-2)).toMatchObject({ delta: 'tail' });
+});
+
+it('limits replay to recent messages and leaves restore complete', async () => {
+  const c = chat();
+  store.beginTurn(c.op);
+  for (let i = 0; i < 3; i++)
+    await store.append(
+      c.op,
+      message('m' + i, i ? 'm' + (i - 1) : null, 'x'.repeat(700000)),
+    );
+  await store.append(c.op, message('last', 'm2', 'tail'));
+  store.endTurn(c.op, 'completed');
+  store.close(c.op.nativeId);
+  const events = new PiHistory(dir, 'read-only').read(c.binding).stream;
+  expect(JSON.stringify(events).length).toBeLessThanOrEqual(2_000_000);
+  expect(events[1]).toMatchObject({
+    delta: 'Earlier messages were omitted from this view.',
+  });
+  expect(events.at(-2)).toMatchObject({ delta: 'tail' });
+  expect(store.restore(c.resume)).toHaveLength(5);
+});
+
+it('rejects a replaced or public parent and linked or nonregular journals', () => {
+  const c = chat();
+  store.close(c.op.nativeId);
+  const reader = new PiHistory(dir, 'read-only');
+  chmodSync(home, 0o755);
+  refused(() => reader.read(c.binding), 'unsafe');
+  chmodSync(home, 0o700);
+  const moved = home + '-moved';
+  renameSync(home, moved);
+  try {
+    symlinkSync(moved, home);
+    expect(() => reader.read(c.binding)).toThrow(PiHistoryError);
+  } finally {
+    rmSync(home, { force: true });
+    renameSync(moved, home);
+  }
+  renameSync(c.path, c.path + '.old');
+  symlinkSync(c.path + '.old', c.path);
+  expect(() => reader.read(c.binding)).toThrow(PiHistoryError);
+  rmSync(c.path);
+  mkdirSync(c.path);
+  expect(() => reader.read(c.binding)).toThrow(PiHistoryError);
+});
+
+it('opens pinned directories and the offline journal without following links or waiting for a writer', () => {
+  const c = chat();
+  store.close(c.op.nativeId);
+  const spy = jest.spyOn(
+    jest.requireActual<typeof import('node:fs')>('node:fs'),
+    'openSync',
+  );
+  try {
+    new PiHistory(dir, 'read-only').read(c.binding);
+    const flags = constants.O_NONBLOCK | constants.O_NOFOLLOW;
+    expect(
+      spy.mock.calls.filter(([, mode]) => (Number(mode) & flags) === flags),
+    ).toHaveLength(3);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it('restores TodoWrite input and result for the todo view after resume', async () => {
+  const c = chat();
+  const { nativeId, session, root, workspace } = c.binding;
+  const input = {
+    todos: [{ content: 'Check', status: 'completed', activeForm: 'Checking' }],
+  };
+  store.beginTurn(c.op);
+  await store.append(c.op, {
+    ...message('a', null, ''),
+    message: {
+      role: 'assistant',
+      timestamp: 1,
+      provider: 'ptah-relay',
+      api: 'openai-completions',
+      model: c.binding.model,
+      stopReason: 'toolUse',
+      usage: null,
+      content: [
+        { type: 'toolCall', id: 'todo', name: 'TodoWrite', arguments: input },
+      ],
+    },
+  });
+  await store.append(c.op, {
+    ...message('b', 'a', ''),
+    message: {
+      role: 'toolResult',
+      timestamp: 2,
+      toolCallId: 'todo',
+      toolName: 'TodoWrite',
+      content: [{ type: 'text', text: 'Todo list updated.' }],
+      isError: false,
+    },
+  });
+  store.endTurn(c.op, 'completed');
+  store.close(nativeId);
+  const replay = new PiHistory(dir, 'read-only').read({
+    nativeId,
+    session,
+    root,
+    workspace,
+  });
+  expect(replay.stream).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        eventType: 'tool_start',
+        toolName: 'TodoWrite',
+        toolInput: input,
+      }),
+      expect.objectContaining({
+        eventType: 'tool_result',
+        toolCallId: 'todo',
+        isError: false,
+      }),
+    ]),
+  );
+});
+
+it('projects a verified journal offline and refuses mismatched or damaged history without creating files', async () => {
+  const c = chat();
+  const { nativeId, session, root, workspace } = c.binding;
+  const owner = { nativeId, session, root, workspace };
+  store.beginTurn(c.op);
+  await store.append(c.op, message('a', null, 'question'));
+  await store.append(c.op, {
+    ...message('b', 'a', ''),
+    message: {
+      role: 'assistant',
+      timestamp: 1,
+      provider: 'ptah-relay',
+      api: 'openai-completions',
+      model: c.binding.model,
+      stopReason: 'toolUse',
+      usage: null,
+      content: [
+        {
+          type: 'toolCall',
+          id: 'call',
+          name: 'write',
+          arguments: { path: 'target' },
+        },
+        { type: 'text', text: 'answer' },
+        { type: 'thinking', thinking: 'plan' },
+      ],
+    },
+  });
+  await store.append(c.op, {
+    ...message('c', 'b', ''),
+    message: {
+      role: 'toolResult',
+      timestamp: 2,
+      toolCallId: 'call',
+      toolName: 'write',
+      content: [{ type: 'text', text: 'The user denied this action' }],
+      isError: true,
+    },
+  });
+  store.endTurn(c.op, 'interrupted');
+  store.close(nativeId);
+  rmSync(c.path + '.lock');
+  const files = readdirSync(dir);
+  const reader = new PiHistory(dir, 'read-only');
+  expect(
+    reader
+      .read(owner)
+      .stream.slice(5, 8)
+      .map((event) => event.eventType),
+  ).toEqual(['thinking_delta', 'text_delta', 'tool_start']);
+  expect(reader.read(owner).stream).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ eventType: 'text_delta', delta: 'question' }),
+      expect.objectContaining({ eventType: 'thinking_delta', delta: 'plan' }),
+      expect.objectContaining({ eventType: 'text_delta', delta: 'answer' }),
+      expect.objectContaining({
+        eventType: 'tool_start',
+        toolCallId: 'call',
+        toolInput: { path: 'target' },
+      }),
+      expect.objectContaining({
+        eventType: 'tool_result',
+        toolCallId: 'call',
+        isError: true,
+        output: 'The user denied this action',
+      }),
+      expect.objectContaining({
+        eventType: 'message_complete',
+        stopReason: 'interrupted',
+      }),
+    ]),
+  );
+  for (const patch of [
+    { nativeId: '../other' },
+    { session: 'other' },
+    { root: home },
+    { workspace: 'other' },
+    { nativeId: randomUUID() },
+  ])
+    expect(() => reader.read({ ...owner, ...patch })).toThrow(PiHistoryError);
+  const saved = readFileSync(c.path, 'utf8');
+  const shown = reader.read(owner).stream;
+  for (const tail of ['{"torn', '{broken}\n']) {
+    writeFileSync(c.path, saved + tail);
+    const recovered = reader.read(owner).stream;
+    expect(recovered.slice(0, -3)).toEqual(shown);
+    expect(recovered.at(-2)).toMatchObject({
+      eventType: 'text_delta',
+      delta: 'The last saved entry was damaged and is not shown.',
+    });
+    expect(readFileSync(c.path, 'utf8')).toBe(saved + tail);
+  }
+  writeFileSync(c.path, saved.replace('answer', 'forged'));
+  expect(() => reader.read(owner)).toThrow(PiHistoryError);
+  expect(readdirSync(dir)).toEqual(files);
+  expect(() => new PiHistory(join(home, 'absent'), 'read-only')).toThrow(
+    PiHistoryError,
+  );
+  expect(readdirSync(home)).not.toContain('absent');
+});
+it('recovers every byte prefix of a torn commit without replaying a partial turn', async () => {
+  const c = chat();
+  store.beginTurn(c.op);
+  await store.append(c.op, message('stable', null, 'verified'));
+  store.endTurn(c.op, 'completed');
+  const op = { ...c.op, turnId: 'interrupted' };
+  store.beginTurn(op);
+  store.pending(op, 'summary', 'compaction');
+  await store.append(op, message('partial', 'stable', 'side effect'));
+  const prefix = statSync(c.path).size;
+  store.endTurn(op, 'completed');
+  store.close(c.binding.nativeId);
+  const bytes = readFileSync(c.path);
+  for (let n = prefix; n < bytes.length; n++) {
+    writeFileSync(c.path, bytes.subarray(0, n));
+    const recovered = store.restore(c.resume);
+    expect(recovered.slice(0, -1).map((e) => e['id'])).toEqual([
+      c.binding.nativeId,
+      'stable',
+      'partial',
+    ]);
+    expect(recovered.at(-1)?.['content']).toContain(
+      'Side effects may have happened',
+    );
+    const display = store.read(c.binding);
+    expect(display.events.at(-1)?.text).toContain(
+      'Side effects may have happened',
+    );
+    expect(display.receipts[0].state).toBe('unknown');
+    refused(() => store.beginTurn(op), 'invalid-turn');
+    store.close(c.binding.nativeId);
+  }
+  writeFileSync(c.path, bytes);
+  expect(store.restore(c.resume)).toHaveLength(3);
+});
+it.each(['entry', 'begin'])(
+  'repairs a damaged final %s once and continues from the recovery notice',
+  async (kind) => {
+    const c = chat();
+    store.beginTurn(c.op);
+    await store.append(c.op, message('good', null, 'verified'));
+    if (kind === 'entry') {
+      await store.append(c.op, message('bad', 'good', 'damaged'));
+    } else {
+      store.endTurn(c.op, 'completed');
+      store.beginTurn({ ...c.op, turnId: 'damaged' });
+    }
+    store.close(c.op.nativeId);
+    const bytes = readFileSync(c.path, 'utf8');
+    const prefix = bytes.slice(
+      0,
+      bytes.lastIndexOf('\n', bytes.length - 2) + 1,
+    );
+    const damaged =
+      kind === 'entry'
+        ? bytes.replace('damaged', 'altered')
+        : prefix + '{broken}\n';
+    writeFileSync(c.path, damaged);
+    expect(store.read(c.binding).warning).toBe('corrupt');
+    refused(() => store.restore({ ...c.resume, model: 'foreign' }), 'mismatch');
+    expect(readFileSync(c.path, 'utf8')).toBe(damaged);
+    const restored = store.restore(c.resume);
+    expect(restored).toHaveLength(3);
+    expect(restored[2]).toMatchObject({
+      parentId: 'good',
+      customType: 'ptah-turn-recovery',
+    });
+    expect(readFileSync(c.path, 'utf8').startsWith(prefix)).toBe(true);
+    const next = { ...c.op, turnId: 'next' };
+    store.beginTurn(next);
+    const continued = message(
+      'continued',
+      String(restored[2]['id']),
+      'next prompt',
+    );
+    await store.append(next, continued);
+    store.endTurn(next, 'completed');
+    store.close(next.nativeId);
+    expect(store.restore(c.resume)).toEqual([...restored, continued]);
+    expect(store.read(c.binding).warning).toBeUndefined();
+  },
+);
+it('restores the SDK session ID, leaf and compacted context while offline display retains old text', async () => {
+  const c = chat();
+  const sdkEnv = {
+    HOME: home,
+    PI_CODING_AGENT_DIR: home,
+    PATH: process.env['PATH'],
+  };
+  const generate = `
+    import {SessionManager} from '@earendil-works/pi-coding-agent';
+    const m=SessionManager.inMemory(process.argv[1],{id:process.argv[2]});
+    m.appendMessage({role:'user',content:'original detail',timestamp:1});
+    const keep=m.appendMessage({role:'user',content:'recent',timestamp:2});
+    m.appendCompaction('planted fact violet',keep,99);
+    console.log(JSON.stringify(m.getEntries()));`;
+  const entries: Parameters<PiHistory['append']>[1][] = JSON.parse(
+    execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        generate,
+        c.binding.root,
+        c.binding.nativeId,
+      ],
+      { encoding: 'utf8', env: sdkEnv },
+    ),
+  );
+  store.beginTurn(c.op);
+  for (const e of entries) await store.append(c.op, e);
+  store.endTurn(c.op, 'completed');
+  store.close(c.binding.nativeId);
+  const restored = store.restore(c.resume);
+  expect(restored.slice(1)).toEqual(entries);
+  const script = `
+    import {SessionManager} from '@earendil-works/pi-coding-agent';
+    import {readFileSync} from 'node:fs';
+    const entries=JSON.parse(readFileSync(0,'utf8'));
+    const h=entries[0], m=SessionManager.inMemory(h.cwd,{id:h.id},entries);
+    console.log(JSON.stringify({id:m.getSessionId(),leaf:m.getLeafId(),context:m.buildSessionContext()}));`;
+  const sdk = JSON.parse(
+    execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+      input: JSON.stringify(restored),
+      encoding: 'utf8',
+      env: { HOME: home, PI_CODING_AGENT_DIR: home, PATH: process.env['PATH'] },
+    }),
+  );
+  expect(sdk.id).toBe(c.binding.nativeId);
+  expect(sdk.leaf).toBe(entries.at(-1)?.['id']);
+  expect(JSON.stringify(sdk.context)).toContain('planted fact violet');
+  expect(JSON.stringify(sdk.context)).not.toContain('original detail');
+  expect(
+    journal()
+      .read(c.binding)
+      .events.map((e) => e.text),
+  ).toEqual(['original detail', 'recent', 'Conversation compacted.']);
+});
+it('refuses invalid entries, foreign identity, damaged records, unsafe rights and closed roots', async () => {
+  const c = chat();
+  store.beginTurn(c.op);
+  const e = message('a', null, 'hello');
+  for (const raw of [
+    { ...e, parentId: 'absent' },
+    { ...e, type: 'unsupported' },
+    { ...e, message: { role: 'assistant' } },
+    { ...e, headers: { authorization: secret } },
+    message('bad', null, 'x'.repeat(1024 * 1024)),
+  ]) {
+    await expect(store.append(c.op, raw)).rejects.toBeInstanceOf(
+      PiHistoryError,
+    );
+  }
+  await store.append(c.op, e);
+  await expect(
+    store.append(
+      { ...c.op, processGeneration: 2 },
+      message('next', 'a', 'stale'),
+    ),
+  ).rejects.toMatchObject({ reason: 'invalid-turn' });
+  await expect(store.append(c.op, e)).rejects.toMatchObject({
+    reason: 'invalid-entry',
+  });
+  await store.append(c.op, message('later', 'a', 'retain this record'));
+  expect(statSync(dir).mode & 0o777).toBe(0o700);
+  expect(statSync(c.path).mode & 0o777).toBe(0o600);
+  for (const f of readdirSync(dir))
+    expect(readFileSync(join(dir, f)).includes(secret)).toBe(false);
+  store.close(c.op.nativeId);
+  refused(() => store.restore({ ...c.resume, model: 'different' }), 'mismatch');
+  refused(() => store.restore({ ...c.resume, runId: 'foreign' }), 'foreign');
+  refused(
+    () =>
+      store.restore({
+        ...c.resume,
+        attach: {
+          method: 'resume',
+          onFailure: 'error',
+          nativeSessionId: randomUUID(),
+        },
+      }),
+    'missing',
+  );
+  refused(
+    () =>
+      store.restore({
+        ...c.resume,
+        source: { ...c.resume.source, connectionId: 'other' },
+      }),
+    'mismatch',
+  );
+  chmodSync(c.path, 0o644);
+  refused(() => store.restore(c.resume), 'unsafe');
+  chmodSync(c.path, 0o600);
+  const bytes = readFileSync(c.path);
+  writeFileSync(c.path, bytes.toString().replace('hello', 'hullo'));
+  refused(() => store.restore(c.resume), 'corrupt');
+  expect(readFileSync(c.path, 'utf8')).toBe(
+    bytes.toString().replace('hello', 'hullo'),
+  );
+  expect(store.read(c.binding).warning).toBe('corrupt');
+  expect(
+    store.read(c.binding).events.some((event) => event.text === 'hullo'),
+  ).toBe(false);
+  writeFileSync(c.path, bytes);
+  rmSync(c.binding.root, { recursive: true });
+  refused(() => store.restore(c.resume), 'closed-root');
+  expect(journal().read(c.binding).events.at(-1)?.kind).toBe('interrupted');
+});
+
+type StoredEntry = Parameters<PiHistory['append']>[1];
+function runSdk<T>(script: string, input: unknown): T {
+  const preamble = `
+    import {SessionManager} from '@earendil-works/pi-coding-agent';
+    import {readFileSync} from 'node:fs';
+    const input=JSON.parse(readFileSync(0,'utf8'));`;
+  return JSON.parse(
+    execFileSync(
+      process.execPath,
+      ['--input-type=module', '-e', preamble + script],
+      {
+        input: JSON.stringify(input),
+        encoding: 'utf8',
+        env: { HOME: home, PI_CODING_AGENT_DIR: home },
+      },
+    ),
+  );
+}
+
+it('round-trips SDK thinking, tool errors, abort, compaction and deferred completion', async () => {
+  const c = chat();
+  const entries = runSdk<StoredEntry[]>(
+    `
+    const {runAgentLoop}=await import('@earendil-works/pi-agent-core');
+    const {createFauxCore,fauxAssistantMessage,fauxToolCall,fauxThinking}=await import(new URL('./providers/faux.js',import.meta.resolve('@earendil-works/pi-ai')));
+    const core=createFauxCore({api:'openai-completions',provider:'ptah-relay',models:[{id:input.model}]});
+    const model=core.getModel();
+    const m=SessionManager.inMemory(input.root,{id:input.nativeId});
+    m.appendModelChange(model.provider, model.id);
+    m.appendThinkingLevelChange('max');
+    const ids=['functions.name:0','call|1','a+b=','💡'.repeat(64)];
+    core.setResponses([
+      fauxAssistantMessage([fauxThinking('planning'),...ids.map(id=>fauxToolCall('missing tool+1',{path:'one'},{id}))],{stopReason:'toolUse'}),
+      fauxAssistantMessage('cut short',{stopReason:'length'}),
+      fauxAssistantMessage('cancel me'),
+      fauxAssistantMessage('later')
+    ]);
+    await runAgentLoop([{role:'user',timestamp:1,content:'inspect'}],
+      {messages:[],tools:[]},{model,convertToLlm:messages=>messages,reasoning:'max'},
+      event=>{if(event.type==='message_end')m.appendMessage(event.message)},undefined,core.stream);
+    const stream=options=>core.stream(model,{messages:[]},options).result();
+    m.appendMessage({role:'user',timestamp:2,content:'cancel'});
+    const aborted=await stream({signal:AbortSignal.abort()});
+    m.appendMessage(aborted);
+    m.appendUsage('cache warm', model.provider, model.id, aborted.usage);
+    m.appendSessionInfo('local chat');
+    m.appendCustomEntry('custom data',{value:1});
+    const target=m.appendCustomMessageEntry('custom notice','hello',true);
+    m.appendLabelChange(target,'label');
+    m.appendContextEdit(target,{content:'edited'});
+    m.branchWithSummary(m.getLeafId(),'branch summary');
+    m.appendCompaction('summary after cancellation',undefined,11.5,{readFiles:[],modifiedFiles:[]},false);
+    m.appendMessage(await stream({deferred:true}));
+    m.appendMessage({...aborted,stopReason:'stop',content:[{type:'text',text:'after compaction'}]});
+    console.log(JSON.stringify(m.getEntries()));`,
+    c.binding,
+  );
+  await expect(store.append(c.op, entries[0])).rejects.toMatchObject({
+    reason: 'invalid-turn',
+  });
+  store.beginTurn(c.op);
+  for (const e of entries) await store.append(c.op, e);
+  store.endTurn(c.op, 'completed');
+  store.close(c.op.nativeId);
+  const replay = JSON.stringify(
+    new PiHistory(dir, 'read-only').read(c.binding).stream,
+  );
+  expect(replay).toContain('Conversation compacted.');
+  expect(replay).not.toContain('summary after cancellation');
+  expect(replay).not.toContain('branch summary');
+  expect(replay.indexOf('after compaction')).toBeGreaterThan(
+    replay.indexOf('Conversation compacted.'),
+  );
+  const history = store.restore(c.resume);
+  const branch = runSdk<StoredEntry[]>(
+    `
+    const m=SessionManager.inMemory(input[0].cwd,{id:input[0].id},input);
+    console.log(JSON.stringify(m.getBranch()));`,
+    history,
+  );
+  expect(branch.map((e) => e['id'])).toEqual(entries.map((e) => e['id']));
+  expect(branch).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        message: expect.objectContaining({
+          content: expect.arrayContaining([
+            { type: 'thinking', thinking: 'planning' },
+          ]),
+        }),
+      }),
+      ...['length', 'aborted', 'deferred'].map((stopReason) =>
+        expect.objectContaining({
+          message: expect.objectContaining({ stopReason }),
+        }),
+      ),
+      expect.objectContaining({
+        type: 'compaction',
+        summary: 'summary after cancellation',
+      }),
+    ]),
+  );
+  for (const toolCallId of [
+    'functions.name:0',
+    'call|1',
+    'a+b=',
+    '💡'.repeat(64),
+  ])
+    expect(branch).toContainEqual(
+      expect.objectContaining({
+        message: expect.objectContaining({
+          role: 'toolResult',
+          toolCallId,
+          isError: true,
+        }),
+      }),
+    );
+  expect(branch.at(-1)?.['message']).not.toHaveProperty('deferred');
+  expect(readFileSync(c.path, 'utf8')).not.toContain('deferred:');
+});
+
+it('rejects invalid call IDs and pending messages while preserving strict host IDs', async () => {
+  const c = chat();
+  refused(
+    () => store.beginTurn({ ...c.op, turnId: 'turn|1' }),
+    'invalid-entry',
+  );
+  store.beginTurn(c.op);
+  refused(() => store.pending(c.op, 'a+b=', 'prompt'), 'invalid-entry');
+  const e = message('a', null, '');
+  const assistant = {
+    role: 'assistant',
+    timestamp: 1,
+    provider: 'ptah-relay',
+    api: 'openai-completions',
+    model: c.binding.model,
+    stopReason: 'toolUse',
+    content: [],
+    usage: null,
+  };
+  await expect(
+    store.append(c.op, {
+      ...e,
+      message: { ...assistant, stopReason: 'pending' },
+    }),
+  ).rejects.toMatchObject({ reason: 'invalid-entry' });
+  for (const id of [
+    '',
+    'x'.repeat(129),
+    '💡'.repeat(65),
+    'a\n',
+    'a\u0000b',
+    'a\u007f',
+    '\u0085',
+  ]) {
+    const messages: StoredEntry[] = [
+      {
+        ...assistant,
+        content: [{ type: 'toolCall', id, name: 'read', arguments: {} }],
+      },
+      {
+        role: 'toolResult',
+        timestamp: 2,
+        toolCallId: id,
+        toolName: 'read',
+        content: [],
+        isError: true,
+      },
+    ];
+    for (const msg of messages)
+      await expect(
+        store.append(c.op, { ...e, message: msg }),
+      ).rejects.toMatchObject({ reason: 'invalid-entry' });
+  }
+});
+
+it('keeps odd SDK usage, normalizes unusable usage and still validates host counts', async () => {
+  const c = chat();
+  store.beginTurn(c.op);
+  const usage = {
+    input: 0.5,
+    output: 2,
+    cacheRead: 0,
+    cacheWrite: 1,
+    cacheWrite1h: 5,
+    reasoning: 8,
+    totalTokens: 1e20,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  };
+  const assistant = {
+    role: 'assistant',
+    timestamp: 1,
+    provider: 'ptah-relay',
+    api: 'openai-completions',
+    model: c.binding.model,
+    stopReason: 'stop',
+    content: [{ type: 'text', text: 'retain me' }],
+  };
+  await store.append(c.op, {
+    ...message('a', null, ''),
+    message: { ...assistant, usage },
+  });
+  await store.append(c.op, {
+    ...message('b', 'a', ''),
+    message: { ...assistant, usage: { ...usage, input: -1 } },
+  });
+  store.pending(c.op, 'receipt', 'prompt');
+  refused(
+    () =>
+      store.settle(c.op, 'receipt', {
+        input: 1,
+        output: 1,
+        cacheRead: 0,
+        cacheWrite: 1,
+        cacheWrite1h: 2,
+      }),
+    'invalid-entry',
+  );
+  store.endTurn(c.op, 'completed');
+  store.close(c.op.nativeId);
+  const history = store.restore(c.resume);
+  expect(history[1]['message']).toEqual({ ...assistant, usage });
+  expect(history[2]['message']).toMatchObject({
+    ...assistant,
+    usage: { input: 0, totalTokens: 0 },
+  });
+  expect(store.read(c.binding).receipts[0].state).toBe('unknown');
+});
+
+it.each(['aborted', 'error'] as const)(
+  'continues the live SDK chain after %s and restores its entries and warning',
+  async (reason) => {
+    const c = chat();
+    const sourceCode =
+      'const headers = {Authorization: "example"}; cookie = "sample"; api_key=example; https://user@host/?key=example; -----BEGIN PRIVATE KEY----- example';
+    const entries = runSdk<StoredEntry[]>(
+      `
+    const {createFauxCore,fauxAssistantMessage,fauxToolCall}=await import(new URL('./providers/faux.js',import.meta.resolve('@earendil-works/pi-ai')));
+    const core=createFauxCore({api:'openai-completions',provider:'ptah-relay',models:[{id:input.model}]});
+    const m=SessionManager.inMemory(input.root,{id:input.nativeId});
+    const stream=async(options={})=>core.stream(core.getModel(),{messages:[]},options).result();
+    m.appendMessage({role:'user',content:'inspect file',timestamp:1});
+    const args={constructor:'valid',prototype:'also valid',headers:'examples',[input.secret]:'value',
+      '__proto__-1':'original',['__proto__']:{example:'data'}};
+    core.setResponses([fauxAssistantMessage([fauxToolCall('read',args,{id:'call1'}),fauxToolCall('read',{path:'second'},{id:'pending'})],{stopReason:'toolUse'})]);
+    m.appendMessage(await stream());
+    m.appendMessage({role:'toolResult',toolCallId:'call1',toolName:'read',content:[{type:'text',text:input.sourceCode+' '+input.secret}],isError:false,timestamp:2});
+    core.setResponses([input.reason==='aborted'?fauxAssistantMessage('working'):()=>{throw Error('synthetic raw server error')}]);
+    const stopped=await stream(input.reason==='aborted'?{signal:AbortSignal.abort()}:{});
+    if(stopped.stopReason!==input.reason||!stopped.errorMessage)throw Error('SDK did not produce terminal error');
+    stopped.diagnostics=[{type:'request',timestamp:3,error:{message:'synthetic raw diagnostic'}}];
+    m.appendMessage(stopped);
+    m.appendMessage({role:'user',content:'second turn',timestamp:4});
+    console.log(JSON.stringify(m.getEntries()));`,
+      { ...c.binding, reason, sourceCode, secret },
+    );
+    store.beginTurn(c.op);
+    for (const e of entries.slice(0, -2)) await store.append(c.op, e);
+    const terminalOp =
+      reason === 'aborted' ? { ...c.op, signal: AbortSignal.abort() } : c.op;
+    await store.append(terminalOp, entries[entries.length - 2]);
+    store.endTurn(c.op, reason === 'aborted' ? 'interrupted' : 'failed');
+    const next = { ...c.op, turnId: 'next' };
+    store.beginTurn(next);
+    await store.append(next, entries[entries.length - 1]);
+    store.endTurn(next, 'completed');
+    store.close(c.binding.nativeId);
+    const disk = readFileSync(c.path, 'utf8');
+    for (const privateText of [
+      secret,
+      'synthetic raw diagnostic',
+      'synthetic raw server error',
+      'Request was aborted',
+    ])
+      expect(disk).not.toContain(privateText);
+    expect(disk).toContain('[redacted]');
+    expect(
+      store.read(c.binding).events.find((e) => e.kind === 'toolResult')?.text,
+    ).toBe(sourceCode + ' [redacted]');
+    const history = store.restore(c.resume);
+    const projection = runSdk<{ branch: StoredEntry[]; context: string }>(
+      `
+    const m=SessionManager.inMemory(input[0].cwd,{id:input[0].id},input);
+    console.log(JSON.stringify({branch:m.getBranch(),context:JSON.stringify(m.buildSessionContext())}));`,
+      history,
+    );
+    expect(projection.branch).toEqual(history.slice(1));
+    expect(projection.branch.slice(0, -1).map((e) => e['id'])).toEqual(
+      entries.map((e) => e['id']),
+    );
+    expect(projection.context).toContain('Side effects may have happened');
+    expect(projection.context).toContain('second turn');
+    expect(projection.branch[1]).toMatchObject({
+      message: {
+        content: [
+          {
+            arguments: {
+              constructor: 'valid',
+              prototype: 'also valid',
+              headers: 'examples',
+              '[redacted]': 'value',
+              '__proto__-1': 'original',
+              '__proto__-2': { example: 'data' },
+            },
+          },
+          { id: 'pending' },
+        ],
+      },
+    });
+    store.close(c.binding.nativeId);
+    expect(store.restore(c.resume)).toEqual(history);
+  },
+);
+
+it('refuses admission before another send when the turn reserve is exhausted', async () => {
+  const c = chat();
+  store.beginTurn(c.op);
+  let parent: string | null = null;
+  while (store.capacity(c.op).canBeginTurn) {
+    const id = randomUUID();
+    await store.append(c.op, message(id, parent, 'x'.repeat(800_000)));
+    parent = id;
+  }
+  store.endTurn(c.op, 'completed');
+  const before = statSync(c.path).size;
+  const next = { ...c.op, turnId: 'another' };
+  refused(() => store.beginTurn(next), 'limit');
+  refused(() => store.pending(next, 'no-send', 'prompt'), 'invalid-turn');
+  expect(statSync(c.path).size).toBe(before);
+  const view = store.read(c.binding);
+  expect(view.capacity.remainingBytes).toBeLessThan(
+    view.capacity.turnReserveBytes,
+  );
+  expect(view.capacity.remainingRecords).toBeGreaterThan(0);
+  expect(view.events.length).toBeGreaterThan(1);
+});
+
+it.each([
+  [{ kind: 'revision', previous: 'stale', current: 'r2' }, 'mismatch'],
+  [
+    { kind: 'end', turn: 'absent', generation: 1, status: 'completed' },
+    'invalid-turn',
+  ],
+] as const)('preserves a checksum-valid refused tail %j', (body, reason) => {
+  const c = chat();
+  store.close(c.op.nativeId);
+  const header = readFileSync(c.path, 'utf8');
+  const previous: string = JSON.parse(header).checksum;
+  const checksum = createHash('sha256')
+    .update(JSON.stringify([1, previous, body]))
+    .digest('hex');
+  const bytes = Buffer.from(
+    header + JSON.stringify({ version: 1, previous, body, checksum }) + '\n',
+  );
+  writeFileSync(c.path, bytes);
+  refused(() => store.restore(c.resume), reason);
+  expect(readFileSync(c.path)).toEqual(bytes);
+});
+
+it('requires explicit approval of the exact model revision change', () => {
+  const c = chat(),
+    changed = journal('r2');
+  store.close(c.binding.nativeId);
+  refused(() => changed.restore(c.resume), 'model-revision-changed');
+  refused(
+    () =>
+      changed.restore(c.resume, { previousRevision: 'r1', newRevision: 'r3' }),
+    'model-revision-changed',
+  );
+  try {
+    expect(
+      changed.restore(c.resume, { previousRevision: 'r1', newRevision: 'r2' }),
+    ).toHaveLength(1);
+  } finally {
+    changed.close(c.binding.nativeId);
+  }
+  expect(changed.read({ ...c.binding, modelRevision: 'r2' }).events).toEqual(
+    [],
+  );
+});

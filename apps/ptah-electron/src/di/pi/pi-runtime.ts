@@ -1,0 +1,1267 @@
+import { acceptsImages, thinkingLevel, thinkingMode } from './pi-capabilities';
+import { RpcUserError } from '@ptah-extension/vscode-core';
+import { promptImages } from './pi-images';
+import { piBillingBasis } from './pi-billing';
+import type { PiHistoryBinding } from './pi-history';
+import type { PiTokenCounts } from './pi-inference';
+import { randomUUID } from 'node:crypto';
+import type {
+  PiChatRuntimePort,
+  PiProviderSessionOpenRequest,
+  ProviderSession,
+  ProviderSessionEvent,
+  ProviderSessionEventBody,
+  ProviderTurnInput,
+  ProviderTurnReceipt,
+} from '@ptah-extension/provider-session-contracts';
+import {
+  PiOperationDeadline,
+  deferred,
+  failure,
+  inferenceFailure,
+  requireState,
+  turnText,
+  toolStarted,
+  toolFailureReason,
+  Turn,
+  type Call,
+  type PiOperation,
+  type PiToolResult,
+  PiEventSubscription,
+  type PiProcess,
+} from './pi-isolation';
+import {
+  PiChannel,
+  PI_CHUNK_BYTES,
+  PI_INFERENCE_REQUEST_BYTES,
+  PI_RECORD_BYTES,
+  type PiHostMessage,
+  type PiOpenMessage,
+  type PiWorkerMessage,
+} from './pi-protocol';
+
+type Request = PiProviderSessionOpenRequest;
+type Invoke = Extract<PiWorkerMessage, { type: 'invoke' }>;
+type Inference = Extract<PiWorkerMessage, { type: 'inference' }>;
+type Entry = Extract<PiWorkerMessage, { type: 'entry' }>;
+export type { PiOperation, PiToolResult } from './pi-isolation';
+const PI_TURN_TRAFFIC_BYTES = 16 * PI_RECORD_BYTES;
+const longTools = new Set([
+  'bash',
+  'ptah_run_check',
+  'ptah_run_check_wait',
+  'ptah_agent_spawn',
+  'ptah_agent_message',
+]);
+type Outcome = 'completed' | 'failed' | 'interrupted';
+export interface PiJournalPort {
+  create(request: Request, nativeId: string): PiHistoryBinding;
+  delete?(binding: PiHistoryBinding): void;
+  restore(request: Request): PiOpenMessage['history'];
+  activeImageBytes?(nativeId: string): number;
+  lastEffort?(nativeId: string): string | undefined;
+  beginTurn(op: PiOperation): void;
+  append(
+    op: PiOperation,
+    entry: Entry['entry'],
+    displayText?: string,
+  ): Promise<void>;
+  endTurn(op: PiOperation, status: Outcome): void;
+  pending(
+    op: PiOperation,
+    id: string,
+    purpose: 'prompt' | 'continuation' | 'compaction',
+  ): void;
+  settle(op: PiOperation, id: string, counts: PiTokenCounts | null): void;
+  close(nativeId: string): void;
+}
+export interface PiRuntimePorts {
+  expandCommand?(request: Request, input: ProviderTurnInput): Promise<string>;
+  generation: PiChatRuntimePort['generation'];
+  selection: PiChatRuntimePort['selection'];
+  describe(
+    request: Request,
+    context: {
+      nativeSessionId: string;
+      processGeneration: number;
+      port: object;
+    },
+    signal: AbortSignal,
+  ): Promise<
+    Pick<
+      PiOpenMessage,
+      'model' | 'catalog' | 'instructions' | 'toolProfile' | 'promptProfile'
+    >
+  >;
+  lifecycle?(event: {
+    type: 'opened' | 'turn-started' | 'turn-ended' | 'turn-stopped' | 'closed';
+    runId: string;
+    nativeSessionId: string;
+    processGeneration: number;
+    turnId?: string;
+    idle?: true;
+  }): void;
+  spawn(): PiProcess;
+  gate(
+    op: PiOperation,
+    name: string,
+    args: Invoke['args'],
+  ): Promise<PiToolResult>;
+  inference(
+    op: PiOperation,
+    body: Inference['body'],
+    onChunk: (sanitizedText: string) => Promise<void>,
+  ): Promise<PiTokenCounts | undefined>;
+  compacted?(native: string): void;
+  journal: PiJournalPort;
+}
+export class PiLiveSession implements ProviderSession {
+  readonly replay = [];
+  private readonly opening = new AbortController();
+  private idleRelease = false;
+  private closeReported = false;
+  private started = false;
+  private child?: PiProcess;
+  private readonly channel: PiChannel<'host'>;
+  private readonly ready = deferred<void>();
+  private readonly closed = deferred<void>();
+  private closing = false;
+  private exited = false;
+  private readySeen = false;
+  private journalClosed = false;
+  private heartbeat?: ReturnType<typeof setInterval>;
+  private deadline?: ReturnType<typeof setTimeout>;
+  private killer?: ReturnType<typeof setTimeout>;
+  private killDeadline?: ReturnType<typeof setTimeout>;
+  private missed: string[] = [];
+  private sequence = 0;
+  private outputTurnId?: string;
+  private bytes = 0;
+  private sub?: PiEventSubscription;
+  private turn?: Turn;
+  private mode?: ReturnType<typeof thinkingMode>;
+  private effort?: ReturnType<typeof thinkingLevel>;
+  private effortRevision = 0;
+  private lateSteer?: { turnId: string; requestId: string };
+  private unlisten?: () => void;
+  private unabort?: () => void;
+  private rateSince = Date.now();
+  private frames = 0;
+
+  constructor(
+    private readonly ports: PiRuntimePorts,
+    private readonly request: Request,
+    readonly processGeneration: number,
+    readonly nativeSessionId: string,
+    readonly restoredContext: boolean,
+    private readonly retired: () => void,
+    private readonly enabledGeneration: number,
+  ) {
+    this.channel = new PiChannel(
+      'host',
+      { generation: processGeneration, nonce: randomUUID() },
+      (frame) => this.child?.post(frame),
+      (bytes) => {
+        this.bytes += bytes;
+        if (this.turn) {
+          this.turn.receivedBytes += bytes;
+          requireState(this.turn.receivedBytes <= PI_TURN_TRAFFIC_BYTES);
+        }
+        requireState(this.bytes <= 2 * PI_RECORD_BYTES);
+      },
+    );
+    void this.closed.promise.catch(() => undefined);
+  }
+  private notify(
+    type: Parameters<NonNullable<PiRuntimePorts['lifecycle']>>[0]['type'],
+    turnId?: string,
+  ) {
+    if (type === 'closed') {
+      if (this.closeReported) return;
+      this.closeReported = true;
+    }
+    try {
+      this.ports.lifecycle?.({
+        type,
+        runId: this.request.runId,
+        nativeSessionId: this.nativeSessionId,
+        processGeneration: this.processGeneration,
+        ...(turnId && { turnId }),
+        ...(type === 'closed' && this.idleRelease && { idle: true }),
+      });
+    } catch {
+      // Observers cannot block teardown.
+    }
+  }
+  private async describe(signal: AbortSignal) {
+    const cancelled = deferred<never>();
+    const abort = () => cancelled.reject(failure('cancelled'));
+    signal.addEventListener('abort', abort, { once: true });
+    let timedOut = false;
+    const deadline = setTimeout(() => {
+      timedOut = true;
+      this.opening.abort();
+    }, 30000);
+    const monitor = setInterval(() => {
+      try {
+        if (this.ports.generation() === this.enabledGeneration) return;
+      } catch {
+        // A failed generation read cannot authorize a pending open.
+      }
+      this.opening.abort();
+    }, 100);
+    try {
+      signal.throwIfAborted();
+      const descriptor = await Promise.race([
+        this.ports.describe(
+          this.request,
+          {
+            nativeSessionId: this.nativeSessionId,
+            processGeneration: this.processGeneration,
+            port: this,
+          },
+          signal,
+        ),
+        cancelled.promise,
+      ]);
+      requireState(
+        !signal.aborted &&
+          this.ports.generation() === this.enabledGeneration &&
+          descriptor.model.id === this.request.model,
+      );
+      return descriptor;
+    } catch {
+      if (timedOut)
+        throw Object.assign(Error('Pi tool setup timed out. Try again.'), {
+          name: 'PiDescribeTimeout',
+        });
+      throw failure(signal.aborted ? 'cancelled' : 'request-failed');
+    } finally {
+      clearTimeout(deadline);
+      clearInterval(monitor);
+      signal.removeEventListener('abort', abort);
+    }
+  }
+  async open(external?: AbortSignal) {
+    requireState(!this.started);
+    this.started = true;
+    const signal = external
+      ? AbortSignal.any([external, this.opening.signal])
+      : this.opening.signal;
+    const { request, nativeSessionId: nativeId } = this;
+    const journal = this.ports.journal;
+    let fresh: PiHistoryBinding | undefined;
+    let acquired = false;
+    try {
+      const descriptor = await this.describe(signal);
+      this.mode = thinkingMode(
+        request.source.sourceId,
+        request.model,
+        descriptor.model.maxTokens,
+      );
+      requireState(
+        !signal.aborted &&
+          !this.closing &&
+          this.ports.generation() === this.enabledGeneration,
+      );
+      const history = request.attach ? journal.restore(request) : [];
+      if (request.attach)
+        this.effort = thinkingLevel(this.mode, journal.lastEffort?.(nativeId));
+      if (!request.attach) fresh = journal.create(request, nativeId);
+      acquired = true;
+      this.child = this.ports.spawn();
+      return await this.start(
+        this.child,
+        {
+          type: 'open',
+          nativeId,
+          cwd: request.policy.cwd,
+          history,
+          model: { ...descriptor.model, images: this.capabilities().images },
+          catalog: descriptor.catalog,
+          instructions: descriptor.instructions,
+          toolProfile: descriptor.toolProfile,
+          promptProfile: descriptor.promptProfile,
+        },
+        signal,
+      );
+    } catch (error) {
+      if (!this.child) {
+        this.closing = true;
+        this.retired();
+        this.notify('closed');
+        this.closed.resolve();
+        if (acquired) this.closeJournal();
+      }
+      if (fresh) journal.delete?.(fresh);
+      throw error;
+    }
+  }
+  private async start(
+    child: PiProcess,
+    open: PiOpenMessage,
+    signal: AbortSignal,
+  ) {
+    child.exited.then(
+      () => this.onExit(),
+      () => this.onExit(true),
+    );
+
+    try {
+      this.unlisten = child.listen((frame) => this.receive(frame));
+      const abort = () => this.stop('cancelled');
+      signal.addEventListener('abort', abort, { once: true });
+      this.unabort = () => signal.removeEventListener('abort', abort);
+      this.deadline = setTimeout(() => this.stop('handshake-timeout'), 30_000);
+      if (signal.aborted) abort();
+      else this.send(open);
+    } catch {
+      this.stop();
+    }
+    try {
+      await this.ready.promise;
+      if (this.closing) throw failure();
+    } catch (e) {
+      try {
+        await this.closed.promise;
+      } finally {
+        this.closeJournal();
+      }
+      throw e;
+    }
+    this.unabort?.();
+    this.notify('opened');
+    return this;
+  }
+  private send(
+    message: PiHostMessage,
+    guard?: { check(): void; refused(error: unknown): void },
+  ) {
+    try {
+      this.channel.send(message, guard);
+      return true;
+    } catch {
+      this.stop();
+      return false;
+    }
+  }
+  private receive(frame: unknown) {
+    if (this.exited) return;
+    try {
+      if (Date.now() - this.rateSince >= 1000) {
+        this.rateSince = Date.now();
+        this.frames = this.bytes = 0;
+      }
+      requireState(++this.frames <= 16384);
+      if (!this.closing)
+        requireState(this.ports.generation() === this.enabledGeneration);
+      const msg = this.channel.receive(frame);
+      if (msg && !this.closing) this.handle(msg);
+    } catch {
+      if (this.closing) this.unlisten?.();
+      this.stop(
+        this.turn && this.turn.receivedBytes > PI_TURN_TRAFFIC_BYTES
+          ? 'turn-traffic-limit'
+          : 'protocol-unsupported',
+      );
+    }
+  }
+  private handle(msg: PiWorkerMessage) {
+    if (msg.type === 'ready') {
+      requireState(!this.readySeen && msg.nativeId === this.nativeSessionId);
+      this.readySeen = true;
+      clearTimeout(this.deadline);
+      this.heartbeat = setInterval(() => {
+        if (
+          this.missed.length >= 3 ||
+          this.ports.generation() !== this.enabledGeneration
+        ) {
+          this.stop();
+          return;
+        }
+        const requestId = randomUUID();
+        this.missed.push(requestId);
+        this.send({ type: 'ping', requestId });
+      }, 5000);
+      this.ready.resolve();
+      return;
+    }
+    requireState(this.readySeen);
+    if (msg.type === 'pong') {
+      requireState(this.missed.shift() === msg.requestId);
+      return;
+    }
+    requireState('turnId' in msg);
+    if (
+      msg.type === 'rejected' &&
+      this.lateSteer &&
+      this.lateSteer.turnId === msg.turnId &&
+      this.lateSteer.requestId === msg.requestId
+    ) {
+      this.lateSteer = undefined;
+      return;
+    }
+    const turn = this.turn;
+    requireState(turn && !turn.ending && turn.id === msg.turnId);
+    this.watchIdle(turn);
+    // Worker messages are FIFO. A previous steer rejection must precede this turn.
+    this.lateSteer = undefined;
+    if (msg.type === 'admitted' || msg.type === 'rejected') {
+      const accepted = msg.type === 'admitted';
+      if (msg.requestId !== undefined) {
+        requireState(turn.steer?.id === msg.requestId);
+        const receipt = turn.steer.receipt;
+        turn.steer = undefined;
+        if (turn.cancelling) return;
+        if (accepted) receipt.resolve({ turnId: turn.id });
+        else receipt.reject(failure('request-failed'));
+      } else {
+        requireState(!turn.admitted);
+        if (!accepted) {
+          this.finish('failed', false);
+          return;
+        }
+        turn.admitted = true;
+        turn.admission.resolve({ turnId: turn.id });
+      }
+      return;
+    }
+    requireState(turn.admitted);
+    if (msg.type === 'settled') {
+      requireState(
+        turn.cancelling || (!turn.calls.size && msg.status !== 'interrupted'),
+      );
+      if (turn.steer)
+        this.lateSteer = { turnId: turn.id, requestId: turn.steer.id };
+      if (!turn.cancelling && msg.error === 'over-capacity')
+        turn.overCapacity();
+      if (msg.error === 'duplicate-tool-id')
+        turn.modelFailure = {
+          error: {
+            code: 'turn-failed',
+            message: 'The model repeated a tool call ID. Try again.',
+          },
+        };
+      if (msg.error === 'length' || msg.error === 'incomplete')
+        turn.modelFailure = {
+          error: {
+            code: 'turn-failed',
+            message:
+              msg.error === 'length'
+                ? 'The answer was cut off at the model output limit. Ask Pi to continue.'
+                : 'The model did not finish its answer.',
+          },
+        };
+      this.finish(turn.cancelling ? 'interrupted' : msg.status, false);
+      return;
+    }
+    if (msg.type === 'event') {
+      requireState(turn.kind === 'prompt');
+      if (turn.cancelling) return;
+      this.event(
+        msg.event === 'text'
+          ? { type: 'textDelta', itemId: msg.itemId, delta: msg.text }
+          : {
+              type: 'reasoning',
+              itemId: msg.itemId,
+              text: msg.text,
+              phase: 'delta',
+            },
+      );
+    } else if (msg.type === 'replyCredit') {
+      if (turn.expiredCredits.get(msg.requestId) === msg.index) {
+        turn.expiredCredits.delete(msg.requestId);
+        if (turn.revokedFinalCredits.delete(msg.requestId)) turn.revokedCalls--;
+        return;
+      }
+      const call = turn.calls.get(msg.requestId);
+      requireState(call?.credit && call.credit.index === msg.index);
+      call.credit.ack.resolve();
+      call.credit = undefined;
+    } else {
+      requireState(
+        msg.type !== 'invoke' ||
+          (turn.kind === 'prompt' && this.request.toolProfile !== 'disabled'),
+      );
+      requireState(
+        !turn.requestIds.has(msg.requestId) &&
+          turn.requestIds.size < 32_768 &&
+          ((turn.cancelling && msg.type === 'entry') ||
+            turn.calls.size +
+              turn.revokedCalls +
+              (turn.cancelling ? 0 : turn.entries) <
+              4),
+      );
+      turn.requestIds.add(msg.requestId);
+      if (msg.type === 'entry') {
+        this.storeEntry(turn, msg);
+        return;
+      }
+      if (turn.cancelling) {
+        // Worker abort releases these calls locally. No reply can race its settlement.
+        turn.revokedCalls++;
+        return;
+      }
+      if (msg.type === 'inference') requireState(!turn.pending);
+      if (msg.type === 'invoke') this.event(toolStarted(msg));
+      if (
+        msg.type === 'inference' &&
+        Buffer.byteLength(JSON.stringify(msg.body)) > PI_INFERENCE_REQUEST_BYTES
+      ) {
+        turn.overCapacity();
+        this.send({
+          type: 'refused',
+          turnId: turn.id,
+          requestId: msg.requestId,
+        });
+        return;
+      }
+      const call: Call = {
+        abort: new AbortController(),
+        deadline: new PiOperationDeadline(
+          msg.type === 'inference' ||
+            (msg.type === 'invoke' && longTools.has(msg.name))
+            ? 660_000
+            : 90_000,
+          () => {
+            if (msg.type === 'inference') this.settle(turn, null);
+            turn.expireCall(msg.requestId, call, msg.type === 'inference');
+            this.watchIdle(turn);
+            this.send({
+              type: 'refused',
+              reason: msg.type === 'invoke' ? 'The tool timed out' : undefined,
+              turnId: turn.id,
+              requestId: msg.requestId,
+            });
+            this.toolEnd(call, msg.requestId, 'failed', {
+              output: '',
+              errorText: 'The tool timed out',
+            });
+          },
+        ),
+        toolName: msg.type === 'invoke' ? msg.name : undefined,
+      };
+      turn.calls.set(msg.requestId, call);
+      this.watchIdle(turn);
+      void this.broker(turn, call, msg);
+    }
+  }
+  private watchIdle(turn: Turn) {
+    clearTimeout(turn.idle);
+    if (!turn.cancelling && !turn.ending && !turn.calls.size)
+      turn.idle = setTimeout(() => this.stop('prompt-timeout'), 300_000);
+  }
+  private operation(turn: Turn, requestId: string = turn.id): PiOperation {
+    return {
+      request: this.request,
+      nativeId: this.nativeSessionId,
+      processGeneration: this.processGeneration,
+      turnId: turn.id,
+      kind: turn.kind,
+      effort: turn.effort,
+      signal: turn.abort.signal,
+      requestId,
+    };
+  }
+  private storeEntry(turn: Turn, msg: Entry) {
+    turn.entries++;
+    this.watchIdle(turn);
+    turn.writes = turn.writes.then(async () => {
+      if (turn.journalFailed || this.turn !== turn) return;
+      try {
+        const message = msg.entry['message'];
+        const display =
+          turn.typedCommand &&
+          msg.entry['type'] === 'message' &&
+          typeof message === 'object' &&
+          message !== null &&
+          'role' in message &&
+          message['role'] === 'user'
+            ? turn.typedCommand
+            : undefined;
+        await this.ports.journal.append(
+          this.operation(turn, msg.requestId),
+          msg.entry,
+          ...(display ? [display] : []),
+        );
+        if (display) turn.typedCommand = undefined;
+        if (turn.summaryReceived && msg.entry['type'] === 'compaction')
+          turn.summaryStored = true;
+        if (!turn.cancelling && !turn.ending && !this.closing)
+          this.send({
+            type: 'stored',
+            turnId: turn.id,
+            requestId: msg.requestId,
+          });
+      } catch {
+        turn.journalFailed = true;
+        this.stop('journal-failed');
+      } finally {
+        turn.entries--;
+        this.watchIdle(turn);
+      }
+    });
+  }
+  private settle(turn: Turn, counts: PiTokenCounts | null) {
+    if (!turn.pending) return;
+    if (counts === null) turn.usageIncomplete = true;
+    const { id, op } = turn.pending;
+    turn.pending = undefined;
+    try {
+      this.ports.journal.settle(op, id, counts);
+    } catch {
+      turn.journalFailed = true;
+      this.stop('journal-failed');
+    }
+  }
+  private async broker(turn: Turn, call: Call, msg: Invoke | Inference) {
+    const signal = AbortSignal.any([call.abort.signal, turn.abort.signal]);
+    const op: PiOperation = {
+      ...this.operation(turn, msg.requestId),
+      async waitForUser(wait) {
+        signal.throwIfAborted();
+        call.deadline.enterQuestion();
+        turn.timer?.enterQuestion();
+        try {
+          return await wait();
+        } finally {
+          turn.timer?.leaveQuestion();
+          call.deadline.leaveQuestion();
+        }
+      },
+      request:
+        msg.type !== 'invoke'
+          ? this.request
+          : {
+              ...this.request,
+              approvals: turn.approvals(this.request.approvals, call, signal),
+            },
+      signal,
+    };
+    const ids = { turnId: turn.id, requestId: msg.requestId };
+    try {
+      if (msg.type === 'inference') {
+        const id = randomUUID();
+        const summary = turn.kind === 'compact' || msg.compaction;
+        try {
+          this.ports.journal.pending(
+            op,
+            id,
+            summary ? 'compaction' : turn.prompted ? 'continuation' : 'prompt',
+          );
+        } catch {
+          turn.journalFailed = true;
+          this.stop('journal-failed');
+          return;
+        }
+        turn.pending = { id, op };
+        if (!summary) turn.prompted = true;
+        turn.inferred = true;
+        let index = 0,
+          bytes = 0;
+        const chunk = async (data: string, end: boolean) => {
+          op.signal.throwIfAborted();
+          const size = Buffer.byteLength(data);
+          bytes += size;
+          requireState(
+            size <= PI_CHUNK_BYTES &&
+              bytes <= PI_RECORD_BYTES &&
+              (end || size > 0),
+          );
+          call.deadline.renew(660_000);
+          const ack = deferred<void>();
+          void ack.promise.catch(() => undefined);
+          call.credit = { index, ack, end };
+          this.send({
+            type: 'inferenceReply',
+            ...ids,
+            status: 200,
+            index: index++,
+            data,
+            end,
+          });
+          await ack.promise;
+        };
+        op.signal.throwIfAborted();
+        const counts = await this.ports.inference(op, msg.body, (data) =>
+          chunk(data, false),
+        );
+        op.signal.throwIfAborted();
+        this.settle(turn, counts ?? null);
+        if (summary) turn.summaryReceived = true;
+        op.signal.throwIfAborted();
+        if (counts) {
+          const usage = turn.recordUsage(this.request, counts);
+          this.event({
+            type: 'usageProgress',
+            provider: 'Pi',
+            turnId: turn.id,
+            usage,
+          });
+        }
+        await chunk('', true);
+      } else if (msg.type === 'invoke') {
+        const result = await this.ports.gate(op, msg.name, msg.args);
+        if (!op.signal.aborted) {
+          if (result.outcome === 'completed')
+            this.send({ type: 'toolResult', ...ids, result: result.output });
+          else
+            this.send({
+              type: 'refused',
+              ...ids,
+              reason: toolFailureReason(result),
+            });
+          this.toolEnd(
+            call,
+            msg.requestId,
+            result.outcome === 'denied' ? 'cancelled' : result.outcome,
+            {
+              ...result,
+              errorText:
+                result.outcome === 'denied'
+                  ? 'Permission denied'
+                  : result.outcome === 'cancelled'
+                    ? 'Approval cancelled'
+                    : result.errorText,
+            },
+          );
+        }
+      }
+    } catch (error) {
+      if (!op.signal.aborted) {
+        if (msg.type === 'inference') {
+          if (turn.pending?.op === op) this.settle(turn, null);
+          turn.modelFailure = inferenceFailure(error);
+        }
+        this.send({
+          type: 'refused',
+          ...ids,
+          reason: msg.type === 'invoke' ? 'Tool execution failed' : undefined,
+        });
+        this.toolEnd(call, msg.requestId, 'failed');
+      }
+    } finally {
+      call.deadline.clear();
+      turn.calls.delete(msg.requestId);
+      if (this.turn === turn) this.watchIdle(turn);
+    }
+  }
+  private toolEnd(
+    call: Call,
+    id: string,
+    status: 'completed' | 'failed' | 'cancelled',
+    details: Pick<PiToolResult, 'output' | 'exitCode' | 'errorText'> = {
+      output: '',
+    },
+  ) {
+    if (!call.toolName) return;
+    const name = call.toolName;
+    call.toolName = undefined;
+    try {
+      this.event({
+        type: 'toolCompleted',
+        toolId: id,
+        toolName: name,
+        status,
+        output: details.output.slice(0, 65536),
+        exitCode: details.exitCode,
+        errorText:
+          details.errorText?.slice(0, 65536) ??
+          (status === 'failed' ? 'Tool execution failed' : undefined),
+      });
+    } catch {
+      this.stop();
+    }
+  }
+  private revoke(turn: Turn) {
+    this.settle(turn, null);
+    for (const [id, call] of turn.calls) this.toolEnd(call, id, 'cancelled');
+    turn.revoke();
+  }
+  private event(body: ProviderSessionEventBody) {
+    requireState(this.turn);
+    if (
+      body.type === 'textDelta' ||
+      body.type === 'reasoning' ||
+      body.type === 'toolStarted' ||
+      body.type === 'toolCompleted'
+    )
+      this.outputTurnId = this.turn.id;
+    this.sub?.push({
+      ...body,
+      contextId: this.request.runId,
+      sessionId: this.nativeSessionId,
+      processGeneration: this.processGeneration,
+      turnId: this.turn.id,
+    });
+  }
+  private finish(
+    status: 'completed' | 'failed' | 'interrupted',
+    broken: boolean,
+    code = 'turn-failed',
+  ) {
+    const turn = this.turn;
+    if (!turn || turn.ending) return;
+    turn.ending = true;
+    clearTimeout(this.deadline);
+    clearTimeout(turn.idle);
+    turn.timer?.clear();
+    this.revoke(turn);
+    if (turn.entries > 0) {
+      const timeout = setTimeout(() => {
+        turn.journalFailed = true;
+        this.complete(turn, 'failed', true, 'journal-failed');
+      }, 2000);
+      void turn.writes.then(() => {
+        clearTimeout(timeout);
+        if (this.turn === turn) this.complete(turn, status, broken, code);
+      });
+    } else this.complete(turn, status, broken, code);
+  }
+  private complete(turn: Turn, status: Outcome, broken: boolean, code: string) {
+    if (
+      turn.kind === 'compact' &&
+      status === 'completed' &&
+      !turn.summaryStored
+    )
+      status = 'failed';
+    try {
+      this.ports.journal.endTurn(
+        this.operation(turn),
+        turn.journalFailed ? 'failed' : status,
+      );
+    } catch {
+      turn.journalFailed = true;
+    }
+    if (turn.journalFailed) {
+      status = 'failed';
+      broken = true;
+      code = 'journal-failed';
+    }
+    if (this.closing) broken = true;
+    // Standalone usage completes an open assistant message. Keep it open
+    // through the error and let the terminal carry the counts in that case.
+    const usageOnTerminal =
+      status === 'failed' && this.outputTurnId === turn.id;
+    let usage = turn.usage;
+    if (turn.admitted && turn.inferred) {
+      if (turn.usageIncomplete)
+        usage = {
+          inputTokens: 0,
+          outputTokens: 0,
+          model: this.request.model,
+          billingBasis: piBillingBasis(this.request.source.sourceId),
+          ...turn.usage,
+          incomplete: true,
+        };
+      if (!usageOnTerminal)
+        this.event({ type: 'usage', provider: 'Pi', turnId: turn.id, usage });
+    }
+    if (turn.admitted && turn.kind === 'prompt') {
+      const error =
+        status === 'failed' ? turn.terminalError(broken, code) : undefined;
+      this.event({
+        ...(usageOnTerminal && usage ? { usage } : {}),
+        type: 'terminal',
+        status,
+        disposition: broken ? 'broken' : 'reusable',
+        ...(error ? { error } : {}),
+      });
+    } else if (!turn.admitted) turn.admission.reject(failure(code));
+    if (status === 'completed') turn.completion.resolve();
+    else turn.completion.reject(failure(code));
+    this.turn = undefined;
+    if (!turn.cancelling) this.notify('turn-ended', turn.id);
+    if (turn.journalFailed) this.stop(code);
+    if (this.closing) this.sub?.end();
+  }
+  private stop(code = 'process-exited') {
+    if (this.closing) return;
+    this.closing = true;
+    this.unabort?.();
+    // Graceful close may be queued behind a frame awaiting its transport ACK.
+    if (code !== 'cancelled') this.unlisten?.();
+    clearTimeout(this.deadline);
+    clearInterval(this.heartbeat);
+    this.finish(
+      this.turn?.cancelling || code === 'cancelled' ? 'interrupted' : 'failed',
+      true,
+      code,
+    );
+    // A full close revokes queued host actions even if the process never exits.
+    // Wait for exit on idle release so a concurrent full close can supersede it.
+    if (!this.idleRelease) this.notify('closed');
+    if (!this.turn) this.sub?.end();
+    this.ready.reject(failure(code));
+    if (this.exited) return;
+    const unconfirmed = () => {
+      this.idleRelease = false;
+      this.notify('closed');
+      this.unlisten?.();
+      // Release the journal for a replacement runtime. Late exit must not close its writer.
+      try {
+        this.closeJournal();
+      } catch {
+        /* The close already reports failure. */
+      }
+      this.retired();
+      this.closed.reject(failure());
+    };
+    this.killer = setTimeout(() => {
+      try {
+        this.child?.kill();
+      } catch {
+        unconfirmed();
+        return;
+      }
+      this.killDeadline = setTimeout(unconfirmed, 1800);
+    }, 2000);
+    try {
+      this.channel.send({ type: 'close' });
+    } catch {
+      /* kill deadline remains armed */
+    }
+  }
+  private closeJournal() {
+    if (this.journalClosed) return;
+    this.journalClosed = true;
+    this.ports.journal.close(this.nativeSessionId);
+  }
+  private async onExit(cleanupFailed = false) {
+    this.exited = true;
+    this.unlisten?.();
+    this.stop();
+    clearTimeout(this.killer);
+    clearTimeout(this.killDeadline);
+    if (this.turn) await this.turn.completion.promise.catch(() => undefined);
+    try {
+      this.closeJournal();
+    } catch {
+      cleanupFailed = true;
+    }
+    this.retired();
+    if (cleanupFailed) this.idleRelease = false;
+    this.notify('closed');
+    if (cleanupFailed) this.closed.reject(failure());
+    else this.closed.resolve();
+  }
+  get stopping() {
+    return this.closing ? this.closed.promise : undefined;
+  }
+  close(options?: { readonly idle?: boolean }) {
+    if (!options?.idle) {
+      this.idleRelease = false;
+      if (this.closing) this.notify('closed');
+    } else if (!this.closing) this.idleRelease = !this.turn && this.readySeen;
+    if (!this.child) {
+      this.closing = true;
+      this.opening.abort();
+    } else this.stop('cancelled');
+    return this.closed.promise;
+  }
+  getPid() {
+    return this.child?.pid;
+  }
+  isTurnRunning() {
+    return !!this.turn;
+  }
+  capabilities() {
+    return {
+      steer: true,
+      interrupt: true,
+      setModel: false,
+      setEffort: !!this.mode,
+      setMode: false,
+      images: acceptsImages(this.request.source.sourceId, this.request.model),
+      resume: true,
+      load: false,
+      modes: [],
+    };
+  }
+  async listModels() {
+    return [{ id: this.request.model }];
+  }
+  getPermission() {
+    return this.request.policy.permission;
+  }
+  async setModel(): Promise<never> {
+    throw failure('request-failed');
+  }
+  async setEffort(effort: string | undefined) {
+    const next = thinkingLevel(this.mode, effort);
+    if (next !== this.effort) {
+      this.effort = next;
+      this.effortRevision++;
+    }
+    return { timing: 'nextTurn' as const, revision: this.effortRevision };
+  }
+  async setPermission(): Promise<never> {
+    throw failure('request-failed');
+  }
+  events(signal: AbortSignal) {
+    if (this.closing) throw failure();
+    requireState(!this.sub);
+    const end = () => sub.end();
+    const sub = new PiEventSubscription(
+      () => {
+        signal.removeEventListener('abort', end);
+        if (this.sub === sub) this.sub = undefined;
+      },
+      () => ++this.sequence,
+    );
+    this.sub = sub;
+    signal.addEventListener('abort', end, { once: true });
+    if (signal.aborted) end();
+    return this.readEvents(sub);
+  }
+  private async *readEvents(
+    sub: PiEventSubscription,
+  ): AsyncGenerator<ProviderSessionEvent> {
+    for await (const event of sub.read()) {
+      if (event.type !== 'terminal' || !event.error) {
+        yield event;
+        continue;
+      }
+      // The bounded queue can drop display events. Expand the protected
+      // terminal here so even a slow reader sees the reason after output.
+      const { contextId, sessionId, processGeneration, turnId, sequence } =
+        event;
+      yield {
+        contextId,
+        sessionId,
+        processGeneration,
+        turnId,
+        sequence,
+        type: 'error',
+        error: event.error,
+      };
+      yield { ...event, sequence: ++this.sequence };
+    }
+  }
+  private begin(
+    kind: 'prompt' | 'compact',
+    text = '',
+    typedCommand?: string,
+    checkBeforeDispatch?: () => void,
+    images?: ReturnType<typeof promptImages>,
+  ) {
+    if (this.closing) throw failure();
+    if (!this.readySeen || this.turn || this.sub?.full)
+      throw failure('request-failed');
+    const turn = new Turn(kind, this.request.promptTimeoutMs, () =>
+      this.stop('prompt-timeout'),
+    );
+    turn.effort = this.effort;
+    try {
+      this.ports.journal.beginTurn(this.operation(turn));
+    } catch (error) {
+      turn.timer?.clear();
+      const limit =
+        error instanceof Error && 'reason' in error && error.reason === 'limit';
+      if (!limit) this.stop('journal-failed');
+      throw Object.assign(failure('request-failed'), {
+        message: limit
+          ? 'Pi chat history is full. Start a new chat.'
+          : 'Pi could not start a history turn (journal-failed).',
+      });
+    }
+    turn.typedCommand = typedCommand;
+    this.turn = turn;
+    this.notify('turn-started', turn.id);
+    this.watchIdle(turn);
+    this.send(
+      kind === 'compact'
+        ? { type: 'compact', turnId: turn.id }
+        : { type: 'prompt', turnId: turn.id, text, images },
+      checkBeforeDispatch
+        ? {
+            check: () => {
+              if (
+                this.closing ||
+                this.turn !== turn ||
+                turn.abort.signal.aborted
+              )
+                throw failure();
+              checkBeforeDispatch();
+            },
+            refused: (error) => {
+              if (this.turn !== turn) return;
+              turn.admission.reject(
+                error instanceof Error ? error : failure('request-failed'),
+              );
+              this.finish('failed', false);
+            },
+          }
+        : undefined,
+    );
+    return turn;
+  }
+  effectiveRoute() {
+    return this.closing
+      ? undefined
+      : {
+          target: 'ptah-pi',
+          model: this.request.model,
+          network: 'allow' as const,
+          permission: this.getPermission(),
+        };
+  }
+  guardedPrompt(input: ProviderTurnInput, checkBeforeDispatch: () => void) {
+    return this.prompt(input, checkBeforeDispatch);
+  }
+  private checkedImages(input: ProviderTurnInput) {
+    const allowed = this.capabilities().images;
+    const images = promptImages(allowed, input.images);
+    const stored =
+      allowed && this.ports.journal.activeImageBytes?.(this.nativeSessionId);
+    if (
+      stored &&
+      stored +
+        Buffer.byteLength(input.text) +
+        (images?.reduce((sum, image) => sum + image.data.length, 0) ?? 0) >=
+        PI_INFERENCE_REQUEST_BYTES
+    )
+      throw new RpcUserError(
+        'Stored images make this request too large for the 4 MiB limit. Start a new chat or compact this one.',
+        'PROVIDER_SESSION_UNSUPPORTED_OPTION',
+      );
+    return images;
+  }
+  async prompt(input: ProviderTurnInput, checkBeforeDispatch?: () => void) {
+    const images = this.checkedImages(input);
+    if (input.userTypedSlash) {
+      if (!this.ports.expandCommand) throw failure('request-failed');
+      const expanded = await this.ports.expandCommand(this.request, input);
+      return this.begin(
+        'prompt',
+        expanded,
+        input.text,
+        checkBeforeDispatch,
+        images,
+      ).admission.promise;
+    }
+    return this.begin(
+      'prompt',
+      turnText(input),
+      undefined,
+      checkBeforeDispatch,
+      images,
+    ).admission.promise;
+  }
+  async compact(
+    hooks?: Parameters<NonNullable<ProviderSession['compact']>>[0],
+  ) {
+    const turn = this.begin('compact');
+    await turn.admission.promise;
+    hooks?.admitted(turn.id);
+    try {
+      await turn.completion.promise;
+      this.ports.compacted?.(this.nativeSessionId);
+    } finally {
+      if (turn.usage) await hooks?.usage(turn.id, turn.usage);
+    }
+  }
+  async steer(input: ProviderTurnInput, expectedTurnId: string) {
+    const images = this.checkedImages(input);
+    const text = turnText(input),
+      turn = this.turn;
+    requireState(
+      turn?.admitted &&
+        turn.kind === 'prompt' &&
+        turn.id === expectedTurnId &&
+        !turn.cancelling &&
+        !turn.steer,
+    );
+    const steer = {
+      id: randomUUID(),
+      receipt: deferred<ProviderTurnReceipt>(),
+    };
+    turn.steer = steer;
+    this.send({
+      type: 'steer',
+      text,
+      images,
+      requestId: steer.id,
+      turnId: turn.id,
+    });
+    return steer.receipt.promise;
+  }
+  async interrupt(turnId: string) {
+    const turn = this.turn;
+    if (!turn?.admitted || turn.id !== turnId || turn.ending || turn.cancelling)
+      return false;
+    turn.cancelling = true;
+    this.notify('turn-stopped', turn.id);
+    clearTimeout(turn.idle);
+    this.revoke(turn);
+    turn.timer?.clear();
+    clearTimeout(this.deadline);
+    this.deadline = setTimeout(() => {
+      if (this.turn === turn) this.stop('cancelled');
+    }, 2000);
+    return this.send({ type: 'cancel', turnId });
+  }
+}
+
+let processGeneration = 0;
+export class PiChatRuntime implements PiChatRuntimePort {
+  private readonly sessions = new Map<string, PiLiveSession>();
+  private disposed = false;
+  constructor(private readonly ports: PiRuntimePorts) {}
+  generation() {
+    return this.disposed ? undefined : this.ports.generation();
+  }
+  selection(input: Parameters<PiChatRuntimePort['selection']>[0]) {
+    return this.generation() === undefined
+      ? undefined
+      : this.ports.selection(input);
+  }
+  async open(request: Request, signal?: AbortSignal) {
+    const stopped = this.sessions.get(request.runId)?.stopping;
+    if (stopped) await stopped.catch(() => undefined);
+    if (signal?.aborted) throw failure('cancelled');
+    requireState(
+      request.profile === 'pi' &&
+        request.consumer === 'chat' &&
+        !this.sessions.has(request.runId),
+    );
+    const enabledGeneration = this.generation();
+    requireState(enabledGeneration !== undefined);
+    const selection = this.ports.selection({
+      runId: request.runId,
+      workspacePath: request.policy.cwd,
+      model: request.model,
+      nativeSessionId: request.attach?.nativeSessionId,
+    });
+    requireState(
+      selection &&
+        selection.model === request.model &&
+        selection.source.sourceId === request.source.sourceId &&
+        selection.source.connectionId === request.source.connectionId &&
+        selection.source.keyRevision === request.source.keyRevision &&
+        selection.source.consentRevision === request.source.consentRevision,
+    );
+    requireState(request.attach?.method !== 'load');
+    const nativeId = request.attach?.nativeSessionId ?? randomUUID();
+    const session = new PiLiveSession(
+      this.ports,
+      request,
+      ++processGeneration,
+      nativeId,
+      !!request.attach,
+      () => {
+        if (this.sessions.get(request.runId) === session)
+          this.sessions.delete(request.runId);
+      },
+      enabledGeneration,
+    );
+    this.sessions.set(request.runId, session);
+    return session.open(signal);
+  }
+  async dispose() {
+    this.disposed = true;
+    await Promise.all(
+      [...this.sessions.values()].map((session) => session.close()),
+    );
+  }
+}

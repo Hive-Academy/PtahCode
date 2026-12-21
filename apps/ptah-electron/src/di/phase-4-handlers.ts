@@ -25,14 +25,23 @@ import {
   type ISecretStorage,
 } from '@ptah-extension/platform-core';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
-import { CODEX_RUNTIME_TOKENS, CodexActiveSkillCatalog } from '@ptah-extension/codex-runtime';
-import { LANE_ROUTING_TOKENS, SkillRankingCallerService } from '@ptah-extension/lane-routing';
+import {
+  CODEX_RUNTIME_TOKENS,
+  CodexActiveSkillCatalog,
+} from '@ptah-extension/codex-runtime';
+import {
+  LANE_ROUTING_TOKENS,
+  SkillRankingCallerService,
+} from '@ptah-extension/lane-routing';
 import {
   TOKENS,
   GitInfoService,
   type Logger,
 } from '@ptah-extension/vscode-core';
 import {
+  PiSettingsRpcHandlers,
+  PI_SETTINGS_PORT,
+  type PiSettingsPort,
   SessionRpcHandlers,
   ChildTabCloseCoordinator,
   SessionHandoffCloser,
@@ -118,7 +127,10 @@ export function registerPhase4Handlers(
   logger: Logger,
 ): void {
   container.registerInstance(PERMISSION_ID_REFERENCE, clientIdReference);
-  container.registerSingleton(CODEX_RUNTIME_TOKENS.ActiveSkillCatalog, CodexActiveSkillCatalog);
+  container.registerSingleton(
+    CODEX_RUNTIME_TOKENS.ActiveSkillCatalog,
+    CodexActiveSkillCatalog,
+  );
   // The lane-routing library registers the caller token during phase 2.
   container.register(SkillRankingCallerService, {
     useToken: LANE_ROUTING_TOKENS.SKILL_RANKING_CALLER,
@@ -126,7 +138,10 @@ export function registerPhase4Handlers(
   registerHarnessServices(container);
   registerBotsComposition(container, logger);
   registerChatServices(container);
-  container.registerSingleton(CLI_AGENT_RUNTIME_TOKENS.PARENT_ACTIVATION_HOST, ParentActivationHostAdapter);
+  container.registerSingleton(
+    CLI_AGENT_RUNTIME_TOKENS.PARENT_ACTIVATION_HOST,
+    ParentActivationHostAdapter,
+  );
   registerHostRouting(container);
   container.registerSingleton(ChildTabCloseCoordinator);
   container.register(CLI_AGENT_RUNTIME_TOKENS.CHILD_TAB_CLOSER, {
@@ -300,6 +315,16 @@ export function registerPhase4Handlers(
           ptahVersion: app.getVersion(),
           logger: { error: (message) => logger.error(message) },
         }),
+    ),
+  });
+  container.register(PiSettingsRpcHandlers, {
+    useFactory: instanceCachingFactory(
+      (provider) =>
+        new PiSettingsRpcHandlers(provider.resolve(TOKENS.RPC_HANDLER), () =>
+          provider.isRegistered(PI_SETTINGS_PORT, true)
+            ? provider.resolve<PiSettingsPort>(PI_SETTINGS_PORT)
+            : undefined,
+        ),
     ),
   });
   container.registerSingleton(MachinesRpcHandlers);

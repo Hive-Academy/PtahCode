@@ -9,6 +9,12 @@
  * provider-session ports without the core. A failure here is logged by the
  * caller and leaves `providerSessions: []`; Claude and Codex are unaffected.
  */
+import { createPiSettings, piPickerModels } from './pi/pi-settings';
+import type { createPiConnection } from './pi/pi-connection';
+import { PI_OFF_STATUS, PI_ON_STATUS } from '@ptah-extension/shared';
+import { checkPiHostSupport } from './pi/pi-operations';
+import type { PiComposition } from './pi/pi-composition';
+import type { PiChatRuntimePort } from '@ptah-extension/provider-session-contracts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { accessSync, constants } from 'node:fs';
@@ -19,6 +25,7 @@ import type { DependencyContainer } from 'tsyringe';
 import {
   TOKENS,
   type Logger,
+  type IAuthSecretsService,
 } from '@ptah-extension/vscode-core';
 import {
   PLATFORM_TOKENS,
@@ -48,7 +55,9 @@ import {
 } from '@ptah-extension/agent-sdk';
 import {
   AUTH_PROVIDERS_TOKENS,
+  createStoredLoopbackCatalog,
   NativeApiKeyAccess,
+  type ProviderModelsService,
   type ProviderOwnerResolver,
   quotaOwnerRefFromKey,
   unknownOwnerKey,
@@ -76,6 +85,7 @@ import {
   type AcpVendorProfile,
 } from '@ptah-extension/acp-runtime';
 import {
+  PI_SETTINGS_PORT,
   CHAT_TOKENS,
   ConnectionCheckRecorder,
   UserLaneSubmissionRecorder,
@@ -188,7 +198,8 @@ function findBackgroundBinary(profile: AdmittedProfile): string | null {
   if (path) return path;
   if (profile === 'kimi') {
     const home = process.env['HOME'] || process.env['USERPROFILE'] || homedir();
-    const names = process.platform === 'win32' ? ['kimi.exe', 'kimi.cmd'] : ['kimi'];
+    const names =
+      process.platform === 'win32' ? ['kimi.exe', 'kimi.cmd'] : ['kimi'];
     for (const name of names) {
       const candidate = join(home, '.kimi-code', 'bin', name);
       try {
@@ -203,6 +214,13 @@ function findBackgroundBinary(profile: AdmittedProfile): string | null {
 }
 
 export interface ElectronProviderSessionBindingInput {
+  readonly piRuntime?: PiChatRuntimePort & {
+    settingsConnection?(): ReturnType<typeof createPiConnection> | undefined;
+  } & Partial<Pick<PiComposition, 'bind' | 'readHistory'>> &
+    (
+      | Pick<PiComposition, 'permissionChanged' | 'revoke'>
+      | { permissionChanged?: never; revoke?: never }
+    );
   /** WorkspaceScopeResolver.readForPath; values are unknown until validated. */
   readonly scopeResolver: {
     readForPath(
@@ -395,7 +413,10 @@ function geminiCredentials(container: DependencyContainer) {
     : undefined;
   const revision = () => keys?.revision('gemini-api');
   const ownerKey = (key: string) => {
-    const owner = container.resolve<ProviderOwnerResolver>(AUTH_PROVIDERS_TOKENS.PROVIDER_OWNER_RESOLVER)
+    const owner = container
+      .resolve<ProviderOwnerResolver>(
+        AUTH_PROVIDERS_TOKENS.PROVIDER_OWNER_RESOLVER,
+      )
       .ownerForCredential('gemini-api', key);
     return owner.identityKind === 'credential' ? owner.key : undefined;
   };
@@ -407,17 +428,32 @@ function geminiCredentials(container: DependencyContainer) {
     const checks = container.resolve(ConnectionCheckRecorder);
     // Sequence at failure so an in-flight probe cannot erase this evidence.
     checks.complete(checks.begin('gemini-api'), {
-      status: 'failed', reason, latencyMs: null,
+      status: 'failed',
+      reason,
+      latencyMs: null,
       checkedAt: new Date().toISOString(),
     });
   };
-  const rejected = (expected: number) => failed(expected, 'credential-rejected');
-  const registerSession = (sessionId: string, key: string | undefined, model?: string) => {
-    if (!container.isRegistered(AUTH_PROVIDERS_TOKENS.PLAN_LIMIT_LEDGER, true)) return;
+  const rejected = (expected: number) =>
+    failed(expected, 'credential-rejected');
+  const registerSession = (
+    sessionId: string,
+    key: string | undefined,
+    model?: string,
+  ) => {
+    if (!container.isRegistered(AUTH_PROVIDERS_TOKENS.PLAN_LIMIT_LEDGER, true))
+      return;
     const owner = key ? quotaOwnerRefFromKey(key) : null;
-    container.resolve<PlanLimitLedgerService>(AUTH_PROVIDERS_TOKENS.PLAN_LIMIT_LEDGER)
-      .setSessionOwner(sessionId, owner?.providerId === 'gemini-api' && owner.identityKind === 'credential'
-        ? owner : null, model ?? null);
+    container
+      .resolve<PlanLimitLedgerService>(AUTH_PROVIDERS_TOKENS.PLAN_LIMIT_LEDGER)
+      .setSessionOwner(
+        sessionId,
+        owner?.providerId === 'gemini-api' &&
+          owner.identityKind === 'credential'
+          ? owner
+          : null,
+        model ?? null,
+      );
   };
   return { keys, revision, ownerKey, failed, rejected, registerSession };
 }
@@ -457,8 +493,10 @@ function geminiRuntime(
         // D-31/D-45: only auth-required rejects the key; the other two are check failures.
         if (error instanceof AcpProviderSessionError) {
           if (error.code === 'auth-required') credentials.rejected(revision);
-          else if (error.code === 'protocol-unsupported') credentials.failed(revision, 'method-unsupported');
-          else if (error.code === 'handshake-timeout') credentials.failed(revision, 'timeout');
+          else if (error.code === 'protocol-unsupported')
+            credentials.failed(revision, 'method-unsupported');
+          else if (error.code === 'handshake-timeout')
+            credentials.failed(revision, 'timeout');
         }
         throw error;
       }
@@ -466,7 +504,9 @@ function geminiRuntime(
   };
 }
 
-type RoleUsage = Parameters<NonNullable<ProviderSessionBackgroundRunnerOptions['onTurnUsage']>>[0];
+type RoleUsage = Parameters<
+  NonNullable<ProviderSessionBackgroundRunnerOptions['onTurnUsage']>
+>[0];
 interface RoleLaunch {
   revision?: number;
   ownerKey?: string;
@@ -497,8 +537,16 @@ function backgroundRunner(
           if (!launch || signal.aborted) return undefined;
           const revision = credentials.revision();
           if (revision === undefined) return undefined;
-          const credential = await credentials.keys?.forLaunch('gemini-api', revision);
-          if (!credential || signal.aborted || credentials.revision() !== revision) return undefined;
+          const credential = await credentials.keys?.forLaunch(
+            'gemini-api',
+            revision,
+          );
+          if (
+            !credential ||
+            signal.aborted ||
+            credentials.revision() !== revision
+          )
+            return undefined;
           launch.ownerKey = credentials.ownerKey(credential.apiKey);
           launch.revision = revision;
           return credential.env;
@@ -508,39 +556,66 @@ function backgroundRunner(
   });
   return {
     kind: runner.kind,
-    availability: id => runner.availability(id),
-    shutdown: budget => runner.shutdown(budget),
+    availability: (id) => runner.availability(id),
+    shutdown: (budget) => runner.shutdown(budget),
     forceKill: () => runner.forceKill(),
     async run(request, target, owner) {
       const { providerId } = target;
       const api = providerId === 'gemini-api';
-      if (!api && providerId !== 'antigravity-cli') return runner.run(request, target, owner);
+      if (!api && providerId !== 'antigravity-cli')
+        return runner.run(request, target, owner);
       const launch: RoleLaunch = { turns: [] };
       let startedAtMs = Date.now();
       let result: Awaited<ReturnType<typeof runner.run>> | undefined;
       try {
-        const completed = await launches.run(launch, () => runner.run(request, target, owner));
+        const completed = await launches.run(launch, () =>
+          runner.run(request, target, owner),
+        );
         result = api ? { ...completed, ownerKey: launch.ownerKey } : completed;
         return result;
       } catch (error) {
-        if (launch.revision !== undefined && isBackgroundRunError(error) &&
-            error.cause === 'auth' && error.code === 'signed-out')
+        if (
+          launch.revision !== undefined &&
+          isBackgroundRunError(error) &&
+          error.cause === 'auth' &&
+          error.code === 'signed-out'
+        )
           credentials.rejected(launch.revision);
         throw error;
       } finally {
         // Validation can fail after billable prompts, leaving no final result.
         try {
-          if (launch.turns.length && container.isRegistered(PLATFORM_TOKENS.SESSION_USAGE_SINK, true)) {
-            const sink = container.resolve<SessionUsageSink | null>(PLATFORM_TOKENS.SESSION_USAGE_SINK);
+          if (
+            launch.turns.length &&
+            container.isRegistered(PLATFORM_TOKENS.SESSION_USAGE_SINK, true)
+          ) {
+            const sink = container.resolve<SessionUsageSink | null>(
+              PLATFORM_TOKENS.SESSION_USAGE_SINK,
+            );
             const capture = createProviderSessionUsagePersistence(sink, logger);
-            const ledger = new ProviderSessionUsageLedger(owner.jobId, api ? 'api-key' : 'subscription',
-              false, { profile: 'antigravity' });
+            const ledger = new ProviderSessionUsageLedger(
+              owner.jobId,
+              api ? 'api-key' : 'subscription',
+              false,
+              { profile: 'antigravity' },
+            );
             for (const { usage, endedAtMs } of launch.turns) {
               const model = usage.model || result?.model || target.model;
-              const recorded = ledger.record(model, usage, endedAtMs - startedAtMs, undefined);
+              const recorded = ledger.record(
+                model,
+                usage,
+                endedAtMs - startedAtMs,
+                undefined,
+              );
               capture.record({
-                sessionId: owner.jobId, providerId, ownerKey: result?.ownerKey ?? launch.ownerKey,
-                workspacePath: request.workspaceRoot, model, usage, startedAtMs, endedAtMs,
+                sessionId: owner.jobId,
+                providerId,
+                ownerKey: result?.ownerKey ?? launch.ownerKey,
+                workspacePath: request.workspaceRoot,
+                model,
+                usage,
+                startedAtMs,
+                endedAtMs,
                 recorded: { ...recorded, runId: owner.jobId },
               });
               startedAtMs = endedAtMs;
@@ -595,7 +670,8 @@ export function bindElectronProviderSessionChat(
   const metadataStore = container.resolve<SessionMetadataStore>(
     SDK_TOKENS.SDK_SESSION_METADATA_STORE,
   );
-  let copilotAuthentication: 'deferred' | 'signed-out' | 'authenticated' = 'deferred';
+  let copilotAuthentication: 'deferred' | 'signed-out' | 'authenticated' =
+    'deferred';
   let copilotAuthRevision = 0;
   const acpRuntime = createAcpProviderSessionRuntime({
     spawner,
@@ -636,28 +712,55 @@ export function bindElectronProviderSessionChat(
     profiles.map((profile) => [
       profile,
       {
-        runtime: profile === 'copilot' ? {
-          async open(request, signal) {
-            const revision = ++copilotAuthRevision;
-            try {
-              const session = await acpRuntime.open(request, signal);
-              if (revision === copilotAuthRevision) copilotAuthentication = 'authenticated';
-              return session;
-            } catch (error: unknown) {
-              if (revision === copilotAuthRevision &&
-                  error instanceof AcpProviderSessionError && error.code === 'auth-required') {
-                copilotAuthentication = 'signed-out';
+        profile,
+        runtime:
+          profile === 'copilot'
+            ? {
+                async open(request, signal) {
+                  const revision = ++copilotAuthRevision;
+                  try {
+                    const session = await acpRuntime.open(request, signal);
+                    if (revision === copilotAuthRevision)
+                      copilotAuthentication = 'authenticated';
+                    return session;
+                  } catch (error: unknown) {
+                    if (
+                      revision === copilotAuthRevision &&
+                      error instanceof AcpProviderSessionError &&
+                      error.code === 'auth-required'
+                    ) {
+                      copilotAuthentication = 'signed-out';
+                    }
+                    throw error;
+                  }
+                },
               }
-              throw error;
-            }
-          },
-        } : profile === 'antigravity'
-          ? withAntigravityUsagePrewarm(acpRuntime, logger)
-          : acpRuntime,
+            : profile === 'antigravity'
+              ? withAntigravityUsagePrewarm(acpRuntime, logger)
+              : acpRuntime,
         load: PROFILE_TABLE[profile].load,
       },
     ]),
   );
+  const piRuntime = input.piRuntime;
+  const chatProfiles = (): readonly ProviderSessionProfileId[] =>
+    piRuntime?.generation() === undefined ? profiles : [...profiles, 'pi'];
+  if (piRuntime) {
+    runtimes.set('pi', {
+      profile: 'pi',
+      load: false,
+      runtime: {
+        open(request, signal) {
+          if (request.profile !== 'pi' || piRuntime.generation() === undefined)
+            throw new ProviderSessionChatAdapterError(
+              'unavailable',
+              'pi-runtime',
+            );
+          return piRuntime.open(request, signal);
+        },
+      },
+    });
+  }
   const credentials = container.isRegistered(
     PLATFORM_TOKENS.MCP_CALLER_CREDENTIALS,
     true,
@@ -670,13 +773,16 @@ export function bindElectronProviderSessionChat(
   const pool = new ProviderSessionPool({
     runtimeFor: (profile, keyRevision) =>
       profile === 'antigravity' && keyRevision !== undefined
-      ? { runtime: geminiRuntime(acpRuntime, gemini, keyRevision, logger), load: PROFILE_TABLE.antigravity.load }
+        ? {
+            runtime: geminiRuntime(acpRuntime, gemini, keyRevision, logger),
+            load: PROFILE_TABLE.antigravity.load,
+          }
         : runtimes.get(profile),
     ...(credentials ? { credentials } : {}),
     pidLedger: input.pidLedger,
     logger,
   });
-  const unsubscribeKeys = gemini.keys?.onRevisionChange(slot => {
+  const unsubscribeKeys = gemini.keys?.onRevisionChange((slot) => {
     if (slot !== nativeApiKeySlotFor('gemini-api')) return;
     void pool.retireStaleKeys('gemini-api', gemini.revision()).catch(() => {
       logger.warn('Failed to retire stale Gemini API sessions.');
@@ -693,6 +799,7 @@ export function bindElectronProviderSessionChat(
       },
     );
   const openRequests = createProviderSessionOpenRequests({
+    piRuntime,
     cliDetection,
     readSavedPermissionLevel,
     mcpServerRunning: () =>
@@ -709,7 +816,8 @@ export function bindElectronProviderSessionChat(
         ? PROFILE_TABLE[profile].ptahMcpServerName
         : undefined,
     keyRevision: gemini.revision,
-    apiKeyEnv: async (id, revision) => (await gemini.keys?.forLaunch(id, revision))?.env,
+    apiKeyEnv: async (id, revision) =>
+      (await gemini.keys?.forLaunch(id, revision))?.env,
     logger,
   });
   // The resolver admits a provider session only on a host that lists its
@@ -717,7 +825,9 @@ export function bindElectronProviderSessionChat(
   const hostCapabilities: RuntimeHostCapabilities = Object.freeze({
     nativeCodex: false,
     nativeCodexGateway: false,
-    providerSessions: Object.freeze([...profiles]),
+    get providerSessions() {
+      return chatProfiles();
+    },
   });
   const broadcaster: ProviderSessionChatHostPortsDeps['broadcaster'] = {
     streamEventsToWebview: (...args) =>
@@ -727,10 +837,12 @@ export function bindElectronProviderSessionChat(
         )
         .streamEventsToWebview(...args),
   };
-  const ports: ProviderSessionChatHostPorts =
+  const basePorts: ProviderSessionChatHostPorts =
     createProviderSessionChatHostPorts({
       bindNativeSession: (tabId, sessionId, nativeId) =>
-        container.resolve(UserLaneSubmissionRecorder).bind(tabId, sessionId, nativeId),
+        container
+          .resolve(UserLaneSubmissionRecorder)
+          .bind(tabId, sessionId, nativeId),
       resolver: container.resolve<ProviderSessionChatHostPortsDeps['resolver']>(
         AUTH_PROVIDERS_TOKENS.SDK_WORKSPACE_PROVIDER_PROFILE_RESOLVER,
       ),
@@ -762,8 +874,11 @@ export function bindElectronProviderSessionChat(
       >(SDK_TOKENS.HOST_ATTENTION_COORDINATOR),
       ...createProviderSessionContextDeps(container),
     });
+  const ports =
+    piRuntime?.bind?.(basePorts, (id) => pool.retirePi(id)) ?? basePorts;
   const historyPort: ProviderSessionHistoryPort =
     createProviderSessionHistoryPort({
+      readPi: piRuntime?.readHistory,
       metadata: metadataStore,
       pool,
       openRequests,
@@ -789,8 +904,31 @@ export function bindElectronProviderSessionChat(
     adapter: {
       setSessionModel: (...args) => liveAdapter().setSessionModel(...args),
       setSessionEffort: (...args) => liveAdapter().setSessionEffort(...args),
-      setSessionPermissionLevel: (...args) =>
-        liveAdapter().setSessionPermissionLevel(...args),
+      setSessionPermissionLevel: async (...args) => {
+        const applied = await liveAdapter().setSessionPermissionLevel(...args);
+        const [id, requested] = args;
+        // The current void adapter applies the exact requested permission.
+        const result: unknown = applied;
+        const mode = result ?? requested;
+        if (
+          mode === 'plan' ||
+          mode === 'ask' ||
+          mode === 'auto-edit' ||
+          mode === 'yolo'
+        ) {
+          try {
+            piRuntime?.permissionChanged?.(id, mode);
+          } catch {
+            try {
+              piRuntime?.revoke?.(id);
+            } catch {
+              logger.warn('PI_REVOCATION_FAILED');
+            }
+            logger.warn('PI_PERMISSION_NOTIFICATION_FAILED');
+          }
+        }
+        return applied;
+      },
       // A provider session has one interrupt; the stop cause is not forwarded.
       interruptCurrentTurn: (id) => liveAdapter().interruptCurrentTurn(id),
       executeSlashCommand: (...args) =>
@@ -824,15 +962,19 @@ export function bindElectronProviderSessionChat(
 
   type Detection = Awaited<ReturnType<CliDetectionService['getDetection']>>;
   let copilotDetection: Detection;
-  let copilotRefresh: {
-    readonly controller: AbortController;
-    readonly response: Promise<void>;
-    readonly settled: Promise<void>;
-  } | undefined;
+  let copilotRefresh:
+    | {
+        readonly controller: AbortController;
+        readonly response: Promise<void>;
+        readonly settled: Promise<void>;
+      }
+    | undefined;
   let disposed: Promise<void> | undefined;
 
   const detectCopilot = async (waitForFresh = false): Promise<Detection> => {
-    copilotDetection = await cliDetection.getDetection('copilot', { waitForFresh });
+    copilotDetection = await cliDetection.getDetection('copilot', {
+      waitForFresh,
+    });
     return copilotDetection;
   };
 
@@ -843,37 +985,53 @@ export function bindElectronProviderSessionChat(
     const check = async (): Promise<typeof copilotAuthentication> => {
       try {
         const detection = await detectCopilot(true);
-        if (!detection?.installed || !detection.path || signal.aborted) return 'deferred';
-        const session = await acpRuntime.open({
-          profile: 'copilot',
-          binaryPath: detection.path,
-          policy: { cwd: process.cwd(), permission: 'ask' },
-          mcp: [],
-          approvals: { request: async () => 'cancel' },
-          baseEnv: (input.baseEnv ?? laneAcpBaseEnv)(),
-          consumer: 'chat',
-          runId: `copilot-auth:${randomUUID()}`,
-          waitForProcessExit: true,
-        }, signal);
+        if (!detection?.installed || !detection.path || signal.aborted)
+          return 'deferred';
+        const session = await acpRuntime.open(
+          {
+            profile: 'copilot',
+            binaryPath: detection.path,
+            policy: { cwd: process.cwd(), permission: 'ask' },
+            mcp: [],
+            approvals: { request: async () => 'cancel' },
+            baseEnv: (input.baseEnv ?? laneAcpBaseEnv)(),
+            consumer: 'chat',
+            runId: `copilot-auth:${randomUUID()}`,
+            waitForProcessExit: true,
+          },
+          signal,
+        );
         await session.close();
         return 'authenticated';
       } catch (error: unknown) {
         // degradation-audit: optional-capability — an aborted or failed probe
         // reports 'deferred' (unknown sign-in state); other failures are logged.
-        if (signal.aborted && !(error instanceof ProcessTerminationError)) return 'deferred';
-        if (error instanceof AcpProviderSessionError && error.code === 'auth-required') {
+        if (signal.aborted && !(error instanceof ProcessTerminationError))
+          return 'deferred';
+        if (
+          error instanceof AcpProviderSessionError &&
+          error.code === 'auth-required'
+        ) {
           return 'signed-out';
         }
-        logger.warn('Copilot ACP sign-in check could not establish authentication', {
-          errorType: error instanceof Error ? error.name : typeof error,
-        });
+        logger.warn(
+          'Copilot ACP sign-in check could not establish authentication',
+          {
+            errorType: error instanceof Error ? error.name : typeof error,
+          },
+        );
         return 'deferred';
       }
     };
     const aborted = new Promise<'deferred'>((resolve) => {
-      signal.addEventListener('abort', () => resolve('deferred'), { once: true });
+      signal.addEventListener('abort', () => resolve('deferred'), {
+        once: true,
+      });
     });
-    const timer = setTimeout(() => controller.abort(), COPILOT_AUTH_PROBE_TIMEOUT_MS);
+    const timer = setTimeout(
+      () => controller.abort(),
+      COPILOT_AUTH_PROBE_TIMEOUT_MS,
+    );
     const work = check();
     const response = Promise.race([aborted, work]).then((result) => {
       clearTimeout(timer);
@@ -907,18 +1065,29 @@ export function bindElectronProviderSessionChat(
         }
       }
       const installed = copilotDetection?.installed ?? false;
-      const deferred = copilotDetection?.installed !== false &&
+      const deferred =
+        copilotDetection?.installed !== false &&
         copilotAuthentication === 'deferred';
       return {
         ...rows,
+        ...(piRuntime &&
+          checkPiHostSupport().supported && {
+            pi:
+              piRuntime.generation() === undefined
+                ? PI_OFF_STATUS
+                : PI_ON_STATUS,
+          }),
         copilot: {
           installed,
           authenticated: installed && copilotAuthentication === 'authenticated',
-          ...(copilotDetection?.version && { version: copilotDetection.version }),
+          ...(copilotDetection?.version && {
+            version: copilotDetection.version,
+          }),
           ...(deferred && { authenticationCheckedOnOpen: true as const }),
-          signInHint: installed || deferred
-            ? PROFILE_TABLE.copilot.acp.signInHint
-            : 'Install the Copilot CLI, then try again.',
+          signInHint:
+            installed || deferred
+              ? PROFILE_TABLE.copilot.acp.signInHint
+              : 'Install the Copilot CLI, then try again.',
         },
       };
     },
@@ -934,41 +1103,127 @@ export function bindElectronProviderSessionChat(
       unregisterBackground = undefined;
       const refresh = copilotRefresh;
       refresh?.controller.abort();
-      disposed = pool.dispose()
+      disposed = pool
+        .dispose()
+        .finally(() => piRuntime?.dispose())
         .finally(() => refresh?.settled)
         .finally(() => untrack?.());
     }
     return disposed;
   };
   return {
-    profiles,
+    get profiles() {
+      return chatProfiles();
+    },
     register() {
       if (registered)
         throw new Error('Provider-session chat binding is already registered');
-      if (disposed) throw new Error('Provider-session chat binding is disposed');
+      if (disposed)
+        throw new Error('Provider-session chat binding is disposed');
       const registry = container.resolve<IBackgroundNativeRunnerRegistry>(
         SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY,
       );
-      const providers: ProviderSessionBackgroundRunnerOptions['providers'] = Object.fromEntries(
-        profiles.map((profile) => [
-          BACKGROUND_PROVIDER_IDS[profile],
-          {
-            profile: PROFILE_TABLE[profile].acp,
-            detect: async (signal: AbortSignal) => {
-              signal.throwIfAborted();
-              const path = findBackgroundBinary(profile);
-              return path ? { installed: true, path } : { installed: false };
+      const providers: ProviderSessionBackgroundRunnerOptions['providers'] =
+        Object.fromEntries(
+          profiles.map((profile) => [
+            BACKGROUND_PROVIDER_IDS[profile],
+            {
+              profile: PROFILE_TABLE[profile].acp,
+              detect: async (signal: AbortSignal) => {
+                signal.throwIfAborted();
+                const path = findBackgroundBinary(profile);
+                return path ? { installed: true, path } : { installed: false };
+              },
+              isInstalled: () => findBackgroundBinary(profile) !== null,
             },
-            isInstalled: () => findBackgroundBinary(profile) !== null,
-          },
-        ]),
-      );
-      const runner = backgroundRunner({
-        providers,
-        mcpFactory: createElectronBackgroundMcpAttachmentFactory(container),
+          ]),
+        );
+      const runner = backgroundRunner(
+        {
+          providers,
+          mcpFactory: createElectronBackgroundMcpAttachmentFactory(container),
+          logger,
+          spawner,
+        },
+        gemini,
+        container,
         logger,
-        spawner,
-      }, gemini, container, logger);
+      );
+      if (piRuntime?.settingsConnection) {
+        const listStoredModels = createStoredLoopbackCatalog(
+          async (id) =>
+            (await container
+              .resolve<IAuthSecretsService>(TOKENS.AUTH_SECRETS_SERVICE)
+              .getProviderKey(id)) ?? undefined,
+        );
+        const settings = createPiSettings(
+          () => piRuntime.settingsConnection?.(),
+          input.settingsStore,
+          listStoredModels,
+          undefined,
+          async (options) => {
+            const { BrowserWindow, dialog } = await import('electron');
+            // The IPC bridge admits this method only from the main renderer.
+            // Refuse an ambiguous owner or a focus switch to a child window.
+            const candidates = BrowserWindow.getAllWindows().filter(
+              (window) => {
+                if (window.isDestroyed() || window.webContents.isDestroyed())
+                  return false;
+                const address = window.webContents.getURL();
+                if (!address.startsWith('file:')) return false;
+                const url = new URL(address);
+                return (
+                  url.pathname.endsWith('/renderer/index.html') &&
+                  !url.searchParams.has('ptahWindow')
+                );
+              },
+            );
+            const [owner] = candidates;
+            if (candidates.length !== 1 || !owner?.isFocused())
+              return 'no-window' as const;
+            const contents = owner.webContents;
+            const frame = contents.mainFrame;
+            const closed = new AbortController();
+            const abort = () => closed.abort();
+            const navigate = (
+              _event: unknown,
+              _url: string,
+              inPlace: boolean,
+              main: boolean,
+            ) => {
+              if (main && !inPlace) abort();
+            };
+            owner.once('closed', abort);
+            contents.once('destroyed', abort);
+            contents.on('did-start-navigation', navigate);
+            try {
+              const signal = options.signal
+                ? AbortSignal.any([closed.signal, options.signal])
+                : closed.signal;
+              if (signal.aborted) return undefined;
+              const answer = await dialog.showMessageBox(owner, {
+                ...options,
+                signal,
+              });
+              return !signal.aborted &&
+                !owner.isDestroyed() &&
+                contents.mainFrame === frame
+                ? answer.response
+                : undefined;
+            } finally {
+              owner.off('closed', abort);
+              contents.off('destroyed', abort);
+              contents.off('did-start-navigation', navigate);
+            }
+          },
+        );
+        container
+          .resolve<ProviderModelsService>(
+            AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_MODELS,
+          )
+          .registerDynamicFetcher('ptah-pi', () => piPickerModels(settings));
+        container.register(PI_SETTINGS_PORT, { useValue: settings });
+      }
       container.register(SDK_TOKENS.PROVIDER_SESSION_CHAT_PORTS, {
         useValue: ports,
       });
@@ -989,7 +1244,8 @@ export function bindElectronProviderSessionChat(
       untrack = trackElectronProviderSessionBinding({ dispose });
       registry.register(runner);
       unregisterBackground = () => {
-        if (registry.get(runner.kind) === runner) registry.unregister(runner.kind);
+        if (registry.get(runner.kind) === runner)
+          registry.unregister(runner.kind);
       };
       registered = true;
     },

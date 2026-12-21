@@ -34,6 +34,8 @@ import {
  */
 
 import {
+  PI_SETTINGS_PORT,
+  runWithRpcSource,
   deriveRpcSurface,
   resolveRpcHandlerPlan,
   RPC_HANDLER_MANIFEST,
@@ -66,7 +68,11 @@ describe('Electron RPC surface', () => {
 
   it('serves the routing evidence RPC on Electron', () => {
     expect(surface.registered).toContain('agent:getRoutingEvidence');
-    expect(EXPECTED_RESOLVABLE_TOKENS.some(([name]) => name === 'ROUTING_EVIDENCE_SERVICE')).toBe(true);
+    expect(
+      EXPECTED_RESOLVABLE_TOKENS.some(
+        ([name]) => name === 'ROUTING_EVIDENCE_SERVICE',
+      ),
+    ).toBe(true);
   });
 
   it('serves bound guidance and generation recovery methods', () => {
@@ -148,8 +154,8 @@ describe('Electron RPC surface', () => {
   });
 
   it.each([false, true])(
-    'registers the Machines handler and reporter through Electron DI (packaged=%s)',
-    (isPackaged) => {
+    'registers the Machines and Pi settings handlers through Electron DI (packaged=%s)',
+    async (isPackaged) => {
       const scoped = rootContainer.createChildContainer();
       const resourcesPath = '/opt/Ptah resources/resources';
       const originalResourcesPath = Object.getOwnPropertyDescriptor(
@@ -228,6 +234,36 @@ describe('Electron RPC surface', () => {
                 'apps/ptah-electron/src/activation/ssh-host-key-candidate.cjs',
               ),
         });
+        const pi = resolveRpcHandlerPlan(profile).find(
+          ({ key }) => key === 'host.piSettings',
+        );
+        if (!pi) throw new Error('Missing Pi settings handler');
+        registerMethod.mockClear();
+        scoped.resolve(pi.ctor).register();
+        expect(registerMethod).toHaveBeenCalledTimes(1);
+        const [[method, invokeSettings]] = registerMethod.mock.calls;
+        expect(method).toBe('provider:piSettings');
+        const read = () => invokeSettings({ action: 'read' });
+        await expect(
+          runWithRpcSource({ kind: 'desktop' }, read),
+        ).resolves.toMatchObject({
+          status: 'unavailable',
+          enabled: false,
+          consent: false,
+        });
+        const settings = jest.fn().mockResolvedValue({ status: 'ready' });
+        scoped.register(PI_SETTINGS_PORT, { useValue: settings });
+        await expect(read()).rejects.toThrow('desktop window');
+        await expect(
+          runWithRpcSource(
+            { kind: 'remote', deviceId: 'device', clientId: 'client' },
+            read,
+          ),
+        ).rejects.toThrow('desktop window');
+        expect(settings).not.toHaveBeenCalled();
+        await expect(
+          runWithRpcSource({ kind: 'desktop' }, read),
+        ).resolves.toEqual({ status: 'ready' });
         expect(on).not.toHaveBeenCalled();
         expect(handle).not.toHaveBeenCalled();
       } finally {

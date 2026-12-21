@@ -1,0 +1,1613 @@
+import type { PiDiscoverCommands } from './pi-command';
+import 'reflect-metadata';
+import { SessionMetadataStore } from '@ptah-extension/agent-sdk';
+import {
+  SessionId,
+  getCustomProviderEntries,
+  setCustomProviderEntries,
+} from '@ptah-extension/shared';
+import {
+  createMockStateStorage,
+  createMockWorkspaceProvider,
+} from '@ptah-extension/platform-core/testing';
+import { createMockLogger } from '@ptah-extension/shared/testing';
+import { PtahFileSettingsManager } from '@ptah-extension/platform-core';
+import type { Logger } from '@ptah-extension/vscode-core';
+import {
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+  mkdirSync,
+  symlinkSync,
+  existsSync,
+  readFileSync,
+  realpathSync,
+  readdirSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import {
+  CustomProviderStore,
+  ReactiveSettingsStore,
+} from '@ptah-extension/settings-core';
+import {
+  createProviderSessionHistoryPort,
+  createProviderSessionChatHostPorts,
+  createProviderSessionOpenRequests,
+  ProviderSessionPool,
+  type ProviderSessionChatHostPorts,
+} from '@ptah-extension/rpc-handlers';
+import type { ProviderApprovalSink } from '@ptah-extension/provider-session-contracts';
+import { NativeToolBridge } from '@ptah-extension/vscode-lm-tools';
+import {
+  AgentSpawnEnvironment,
+  PI_CHILD_SAVED_ONLY,
+} from '@ptah-extension/cli-agent-runtime';
+import * as connections from './pi-connection';
+import { PiLiveSession, PiChatRuntime } from './pi-runtime';
+import {
+  createPiComposition,
+  isPiPolicyRoot,
+  piConnections,
+  piSettings,
+} from './pi-composition';
+import {
+  PiChannel,
+  piAddressFromOpen,
+  type PiAddress,
+  type PiHostMessage,
+  type PiWorkerMessage,
+} from './pi-protocol';
+import type { PiProcess } from './pi-isolation';
+
+function required<T>(value: T | undefined): T {
+  if (value === undefined) throw new Error('Missing test fixture');
+  return value;
+}
+class Child implements PiProcess {
+  pid = 123;
+  exit!: () => void;
+  exited = new Promise<void>((resolve) => {
+    this.exit = resolve;
+  });
+  listener?: (frame: unknown) => void;
+  worker?: PiChannel<'worker'>;
+  address?: PiAddress;
+  messages: PiHostMessage[] = [];
+  outbound: unknown[] = [];
+  autoClose = true;
+  kill = jest.fn(() => this.exit());
+  listen(listener: (frame: unknown) => void) {
+    this.listener = listener;
+    return () => {
+      this.listener = undefined;
+    };
+  }
+  post = (frame: unknown) => {
+    queueMicrotask(() => {
+      if (!this.worker) {
+        this.address = piAddressFromOpen(frame);
+        this.worker = new PiChannel('worker', this.address, (raw) => {
+          this.outbound.push(raw);
+          queueMicrotask(() => this.listener?.(raw));
+        });
+      }
+      const msg = this.worker.receive(frame);
+      if (!msg) return;
+      this.messages.push(msg);
+      if (msg.type === 'open')
+        this.send({ type: 'ready', nativeId: msg.nativeId });
+      if (msg.type === 'ping')
+        this.send({ type: 'pong', requestId: msg.requestId });
+      if (msg.type === 'close' && this.autoClose) this.exit();
+      if (
+        msg.type === 'prompt' ||
+        msg.type === 'compact' ||
+        msg.type === 'steer'
+      )
+        this.send({
+          type: 'admitted',
+          turnId: msg.turnId,
+          ...(msg.type === 'steer' ? { requestId: msg.requestId } : {}),
+        });
+      if (msg.type === 'cancel')
+        this.send({
+          type: 'settled',
+          turnId: msg.turnId,
+          status: 'interrupted',
+        });
+      if (msg.type === 'inferenceReply')
+        this.send({
+          type: 'replyCredit',
+          turnId: msg.turnId,
+          requestId: msg.requestId,
+          index: msg.index,
+        });
+    });
+  };
+  send(msg: PiWorkerMessage) {
+    required(this.worker).send(msg);
+  }
+}
+
+async function until(check: () => boolean) {
+  for (let i = 0; i < 500; i++) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 4));
+  }
+  throw new Error('Missing Pi frame');
+}
+const key = 'fake-local-only-123456789';
+const enabled = 'provider.ptah-pi.enabled';
+const sample =
+  "const password = 'token'; const key = 'data:image/png;base64," +
+  'A'.repeat(2048) +
+  "';";
+async function fixture(instructions?: string) {
+  const temp = mkdtempSync(join(tmpdir(), 'pi-host-'));
+  const root = join(temp, 'root'),
+    workspacePath = join(temp, 'link'),
+    userData = join(temp, 'data');
+  mkdirSync(root);
+  mkdirSync(userData);
+  symlinkSync(root, workspacePath, 'dir');
+  writeFileSync(join(root, 'source.ts'), sample);
+  const requests: string[] = [];
+  const server = createServer((req, res) => {
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', (part) => (body += part));
+    req.on('end', () => {
+      if (req.headers.authorization === 'Bearer ' + key) requests.push(body);
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.end('data: [DONE]\n\n');
+    });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const addr = server.address();
+  if (!addr || typeof addr === 'string') throw new Error('No port');
+  const values = new Map<string, unknown>([
+    [
+      'provider.ptah-pi.selection',
+      {
+        sourceId: 'unsloth-local',
+        connectionId: 'studio',
+        model: 'qwen',
+        contextWindow: 8192,
+        outputLimit: 1024,
+        toolProfile: 'coding',
+        promptProfile: 'small',
+      },
+    ],
+    [
+      'provider.custom.entries',
+      [
+        {
+          id: 'studio',
+          name: 'Studio',
+          baseUrl: 'http://127.0.0.1:' + addr.port + '/v1',
+          lane: 'openai',
+        },
+      ],
+    ],
+  ]);
+  const unused = () => {
+    throw new Error('Unexpected settings access');
+  };
+  const settings = new ReactiveSettingsStore({
+    readGlobal: <T>(name: string) => values.get(name) as T | undefined,
+    writeGlobal: async (name, value) => {
+      values.set(name, value);
+    },
+    readSecret: unused,
+    writeSecret: unused,
+    deleteSecret: unused,
+    watchGlobal: unused,
+    watchSecret: unused,
+    flushSync: unused,
+  });
+
+  const children: Child[] = [];
+  const logger = {
+    debug: jest.fn(),
+    error: jest.fn(),
+    info: jest.fn(),
+    warn: jest.fn(),
+  };
+  const card = {
+    action: 'spawn',
+    target: 'codex',
+    folder: root,
+    effectiveMode: 'plan',
+    proposedMode: 'plan',
+    network: false,
+    instruction: 'inspect',
+    separateLaneSpending: true,
+  } as const;
+  const contexts: Array<typeof AgentSpawnEnvironment.piCall> = [];
+  const deps = {
+    workspaceProvider: { getWorkspaceFolders: () => [workspacePath] },
+    logger,
+    onToolResult: jest.fn(),
+    ptahAPI: {
+      agent: {
+        spawn: async () => {
+          await Promise.resolve();
+          contexts.push(AgentSpawnEnvironment.piCall);
+          return { agentId: 'lane', cli: 'codex', status: 'running' };
+        },
+      },
+      diagnostics: {
+        getErrors: async () => {
+          contexts.push(AgentSpawnEnvironment.piCall);
+          return { status: 'available', diagnostics: [], requestedFiles: [] };
+        },
+      },
+    },
+  };
+  const disposeOwner = jest.fn();
+  const owner = new AbortController();
+  const showMessageBox = jest.fn(async () => ({ response: 1 }));
+  const services = jest.fn(() => ({
+    userData,
+    logger,
+    fetch,
+    connections: new CustomProviderStore(settings),
+    keys: {
+      getProviderKey: async () => key,
+      getCredential: async () => undefined,
+    },
+    secrets: {
+      getValueProtection: () => 'unknown' as const,
+      onDidChange: () => ({ dispose: jest.fn() }),
+    },
+    roots: () => [workspacePath],
+    manager: {
+      getStatus: jest.fn(),
+      previewPiLane: jest.fn().mockResolvedValue(card),
+    },
+    askQuestion: jest.fn(),
+    discoverCommands: jest.fn<
+      ReturnType<PiDiscoverCommands>,
+      Parameters<PiDiscoverCommands>
+    >(async () => ({ success: true, commands: [] })),
+    skills: async (): Promise<
+      { name: string; description: string; directory: string }[]
+    > => [],
+    spawn: () => {
+      const child = new Child();
+      children.push(child);
+      return child;
+    },
+    bridge: (current: ConstructorParameters<typeof NativeToolBridge>[0]) =>
+      new NativeToolBridge(
+        current,
+        () =>
+          deps as unknown as ReturnType<
+            ConstructorParameters<typeof NativeToolBridge>[1]
+          >,
+      ),
+  }));
+  function compose() {
+    const host = createPiComposition({
+      userData,
+      settings,
+      services,
+      support: () => ({ supported: true }),
+      capture: () => () => ({
+        signal: owner.signal,
+        showMessageBox,
+        dispose: disposeOwner,
+      }),
+    });
+    const pool = new ProviderSessionPool({
+      runtimeFor: () => ({
+        profile: 'pi',
+        load: false,
+        runtime: {
+          open: (r, s) => {
+            if (r.profile !== 'pi') throw new Error();
+            return host.open(r, s);
+          },
+        },
+      }),
+      pidLedger: { record: jest.fn(), remove: jest.fn() },
+      logger,
+    });
+    return { host, pool };
+  }
+  const { host, pool } = compose();
+  const ports = host.bind(
+    {
+      tabId: (id: string) => id,
+      prepare: async () => ({ seed: { profile: 'pi' }, open: {} }),
+      acquire: async (
+        {
+          sessionId: runId,
+          approvals,
+          resume,
+        }: Parameters<ProviderSessionChatHostPorts['acquire']>[0],
+        signal: AbortSignal,
+      ) => {
+        const nativeSessionId = resume?.nativeSessionId;
+        const selection = required(
+          host.selection({ runId, workspacePath, nativeSessionId }),
+        );
+        return pool.acquire(
+          runId,
+          {
+            profile: 'pi',
+            providerId: 'ptah-pi',
+            workspaceRoot: workspacePath,
+            nativeSessionId,
+            assertCurrent() {
+              if (host.generation() === undefined)
+                throw new Error('Pi disabled');
+            },
+            openOptionsKey: String(host.generation()) + selection.model,
+            build: ({ attach }) => ({
+              ...selection,
+              instructions,
+              runId,
+              approvals,
+              attach,
+              profile: 'pi',
+              consumer: 'chat',
+              toolProfile: 'coding',
+              policy: { cwd: workspacePath, permission: 'ask' },
+            }),
+          },
+          signal,
+        );
+      },
+      release: pool.release.bind(pool),
+      releaseAll: pool.releaseAll.bind(pool),
+    } as unknown as ProviderSessionChatHostPorts,
+    (id) => pool.retirePi(id),
+  );
+  async function open(
+    id = 'one',
+    nativeSessionId?: string,
+    signal = new AbortController().signal,
+    savedOnly = false,
+  ) {
+    const sessionId = id as NonNullable<Parameters<typeof ports.prepare>[1]>;
+    await settings.writeGlobal(enabled, true);
+    const request = jest
+      .fn<
+        ReturnType<ProviderApprovalSink['request']>,
+        Parameters<ProviderApprovalSink['request']>
+      >()
+      .mockResolvedValue('accept');
+    const prepared = await ports.prepare(
+      (savedOnly ? { [PI_CHILD_SAVED_ONLY]: true } : {}) as never,
+      sessionId,
+    );
+    const session = await ports.acquire(
+      {
+        ...prepared,
+        sessionId,
+        approvals: { request },
+        resume: nativeSessionId
+          ? { nativeSessionId, onFailure: 'error' }
+          : undefined,
+      },
+      signal,
+    );
+    const child = required(children.at(-1));
+    const turn = await session.prompt({ text: 'hello' });
+    const invoke = async (
+      name: string,
+      args: Extract<PiWorkerMessage, { type: 'invoke' }>['args'],
+    ) => {
+      const requestId = String(child.messages.length + 1);
+      child.send({ type: 'invoke', ...turn, name, args, requestId });
+      const reply = () =>
+        child.messages.find(
+          (m) =>
+            (m.type === 'toolResult' || m.type === 'refused') &&
+            m.requestId === requestId,
+        );
+      await until(() => !!reply());
+      const frame = reply();
+      if (frame?.type === 'refused') return { error: frame.reason };
+      if (frame?.type !== 'toolResult') throw new Error();
+      return frame.result;
+    };
+    return {
+      child,
+      session,
+      request,
+      turn,
+      invoke,
+      finish: async () => {
+        child.send({ ...turn, type: 'settled', status: 'completed' });
+        await until(() => !session.isTurnRunning());
+      },
+    };
+  }
+  return {
+    open,
+    compose,
+    workspacePath,
+    children,
+    host,
+    services,
+    userData,
+    requests,
+    root,
+    logger,
+    pool,
+    card,
+    contexts,
+    diagnostics: deps.ptahAPI.diagnostics,
+    settings,
+    ports,
+    owner,
+    disposeOwner,
+    showMessageBox,
+    async dispose() {
+      await pool.dispose();
+      await host.dispose();
+      server.close();
+      server.closeAllConnections();
+      rmSync(temp, { force: true, recursive: true });
+    },
+  };
+}
+describe('Pi Electron host', () => {
+  let f: Awaited<ReturnType<typeof fixture>>;
+  beforeEach(async () => {
+    f = await fixture();
+  });
+  it('rechecks plugin enablement before reading an open chat skill', async () => {
+    const directory = join(realpathSync(f.workspacePath), 'plugin');
+    mkdirSync(directory);
+    writeFileSync(join(directory, 'SKILL.md'), 'fixture');
+    const skills = jest
+      .fn()
+      .mockResolvedValue([{ name: 'fixture', directory, description: 'test' }]);
+    f.services.mockReturnValue({ ...f.services(), skills });
+    const chat = await f.open();
+    await chat.finish();
+    skills.mockResolvedValue([]);
+    await expect(
+      chat.session.prompt({ text: '/fixture', userTypedSlash: true }),
+    ).rejects.toThrow('skill disabled');
+  });
+  it('refuses a child attach without a saved grant before prompting or spawning', async () => {
+    await expect(f.open('child', undefined, undefined, true)).rejects.toThrow();
+    expect(f.showMessageBox).not.toHaveBeenCalled();
+    expect(f.children).toHaveLength(0);
+    await f.open();
+    await f.open('child', undefined, undefined, true);
+    expect(f.showMessageBox).toHaveBeenCalledTimes(1);
+  });
+  it('keeps consent time outside the tool setup deadline', async () => {
+    let approve!: (result: { response: number }) => void;
+    f.showMessageBox.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          approve = resolve;
+        }),
+    );
+    jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'setImmediate'] });
+    try {
+      const pending = f.open();
+      await jest.advanceTimersByTimeAsync(31000);
+      expect(f.showMessageBox).toHaveBeenCalledTimes(1);
+      expect(f.children).toHaveLength(0);
+      approve({ response: 1 });
+      await pending;
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+  it('sends an empty catalog without listing disabled tools', async () => {
+    const key = 'provider.ptah-pi.selection';
+    const selection = f.settings.readGlobal<Record<string, unknown>>(key);
+    await f.settings.writeGlobal(key, {
+      ...selection,
+      toolProfile: 'disabled',
+    });
+    const list = jest.spyOn(NativeToolBridge.prototype, 'list');
+    try {
+      const a = await f.open();
+      expect(a.child.messages[0]).toMatchObject({
+        toolProfile: 'disabled',
+        catalog: [],
+      });
+      expect(list).not.toHaveBeenCalled();
+    } finally {
+      list.mockRestore();
+    }
+  });
+  it('logs skipped tools through the host', async () => {
+    const list = jest
+      .spyOn(NativeToolBridge.prototype, 'list')
+      .mockResolvedValueOnce([
+        {
+          name: 'ptah_grep',
+          description: 'test',
+          inputSchema: {
+            type: 'object',
+            properties: {},
+            required: ['missing'],
+          },
+        },
+      ]);
+    try {
+      await f.open();
+      expect(f.logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('ptah_grep'),
+      );
+    } finally {
+      list.mockRestore();
+    }
+  });
+  it('logs only a reason code for unresolved user data', async () => {
+    f.services.mockReturnValue({
+      ...f.services(),
+      userData: join(f.userData, 'missing'),
+    });
+    await expect(f.open()).rejects.toThrow();
+    expect(f.logger.warn).toHaveBeenCalledWith('PI_USER_DATA_UNRESOLVED');
+  });
+  it('reports shortened role restrictions to the worker and log', async () => {
+    const g = await fixture('restriction '.repeat(2000));
+    try {
+      const a = await g.open();
+      expect(a.child.messages[0]).toMatchObject({
+        instructions: expect.stringContaining('Role instructions shortened.'),
+      });
+      expect(g.logger.warn).toHaveBeenCalledWith('PI_ROLE_TRUNCATED');
+    } finally {
+      await g.dispose();
+    }
+  });
+  it('accepts a linked userData parent for consent and history', async () => {
+    const link = join(f.root, 'parent');
+    symlinkSync(join(f.userData, '..'), link);
+    const services = f.services();
+    f.services.mockReturnValue({ ...services, userData: join(link, 'data') });
+    await f.open();
+    expect(existsSync(join(f.userData, 'pi', 'history'))).toBe(true);
+  });
+  it('refuses a linked pi directory', async () => {
+    symlinkSync(f.root, join(f.userData, 'pi'));
+    await expect(f.open()).rejects.toThrow();
+    expect(f.children).toHaveLength(0);
+  });
+  it('revokes the live chat if its bridge fails after applying a mode', async () => {
+    const services = f.services();
+    f.services.mockReturnValue(services);
+    const a = await f.open();
+    await a.invoke('ptah_agent_spawn', spawn);
+    const lease = required(f.contexts[0]?.lease);
+    jest.spyOn(services, 'bridge').mockImplementationOnce(() => {
+      throw Error();
+    });
+    await expect(a.session.setPermission('plan')).resolves.toMatchObject({
+      timing: 'effectiveNow',
+    });
+    expect(() => lease()).toThrow();
+    expect(f.disposeOwner).toHaveBeenCalled();
+  });
+  it('rejects a replay at the gate even across mode changes', async () => {
+    const a = await f.open();
+    if (!(a.session instanceof PiLiveSession)) throw Error();
+    const op = a.session['operation'](required(a.session['turn']), 'same');
+    const gate = a.session['ports'].gate;
+    expect((await gate(op, 'read', { path: 'source.ts' })).outcome).toBe(
+      'completed',
+    );
+    f.host.permissionChanged('one', 'plan');
+    expect((await gate(op, 'read', { path: 'source.ts' })).outcome).toBe(
+      'failed',
+    );
+    expect(
+      (await gate({ ...op, requestId: 'new' }, 'read', { path: 'source.ts' }))
+        .outcome,
+    ).toBe('completed');
+  });
+  it('recovers after unconfirmed shutdown without restoring old authority', async () => {
+    const create = jest.spyOn(connections, 'createPiConnection');
+    const a = await f.open();
+    const connection: ReturnType<typeof connections.createPiConnection> =
+      create.mock.results[0].value;
+    create.mockRestore();
+    const grant = required(connection.grants.current('one', 'qwen'));
+    if (!(a.session instanceof PiLiveSession)) throw Error();
+    const op = a.session['operation'](required(a.session['turn']), 'old');
+    const ports = a.session['ports'];
+    await a.invoke('ptah_agent_spawn', spawn);
+    const lease = required(f.contexts[0]?.lease);
+    a.child.autoClose = false;
+    a.child.kill.mockImplementation(() => undefined);
+    jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'setImmediate'] });
+    try {
+      await f.settings.writeGlobal(enabled, false);
+      await jest.advanceTimersByTimeAsync(4000);
+      expect(f.logger.warn).toHaveBeenCalledWith(
+        'Pi could not confirm worker shutdown.',
+      );
+      jest.useRealTimers();
+      const b = await f.open('one', a.session.nativeSessionId);
+      expect(grant.signal.aborted).toBe(true);
+      expect(connection.grants.current('one', 'qwen')?.signal.aborted).toBe(
+        false,
+      );
+      expect(b.child).not.toBe(a.child);
+      expect(() => lease()).toThrow();
+      expect(
+        (await ports.gate(op, 'read', { path: 'source.ts' })).outcome,
+      ).toBe('failed');
+      await expect(
+        ports.inference(op, {}, async () => undefined),
+      ).rejects.toThrow('Pi chat is no longer active');
+      expect(f.requests).toHaveLength(0);
+      a.child.exit();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(await b.invoke('read', { path: 'source.ts' })).toContain(sample);
+      await b.finish();
+    } finally {
+      jest.useRealTimers();
+      a.child.exit();
+    }
+  });
+  it('bounds stop waits on open and disposal and honors cancellation', async () => {
+    await f.open();
+    let done!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      done = resolve;
+    });
+    const stop = jest
+      .spyOn(PiChatRuntime.prototype, 'dispose')
+      .mockReturnValue(pending);
+    jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'setImmediate'] });
+    try {
+      await f.settings.writeGlobal(enabled, false);
+      const cancel = new AbortController();
+      const cancelled = expect(
+        f.open('cancel', undefined, cancel.signal),
+      ).rejects.toThrow();
+      await jest.advanceTimersByTimeAsync(1);
+      cancel.abort();
+      await cancelled;
+      const timed = expect(f.open('other')).rejects.toThrow(
+        'Pi is still stopping. Try again.',
+      );
+      await jest.advanceTimersByTimeAsync(10000);
+      await timed;
+      const disposed = f.host.dispose();
+      await jest.advanceTimersByTimeAsync(10000);
+      await disposed;
+    } finally {
+      done();
+      stop.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+  afterEach(async () => {
+    await f.dispose();
+  });
+  it('publishes TodoWrite in the existing chat tool format and rejects malformed lists', async () => {
+    const live = await f.open();
+    const stream = live.session.events(new AbortController().signal);
+    const events = stream[Symbol.asyncIterator]();
+    const input = {
+      todos: [
+        { content: 'Review', status: 'pending', activeForm: 'Reviewing' },
+      ],
+    };
+    await expect(live.invoke('TodoWrite', input)).resolves.toBe(
+      'Todo list updated.',
+    );
+    expect((await events.next()).value).toMatchObject({
+      type: 'toolStarted',
+      toolName: 'TodoWrite',
+      input,
+    });
+    expect((await events.next()).value).toMatchObject({
+      type: 'toolCompleted',
+      status: 'completed',
+    });
+    expect(
+      await live.invoke('TodoWrite', { todos: [{ name: 'invalid' }] }),
+    ).toHaveProperty('error');
+    expect(live.request).not.toHaveBeenCalled();
+  });
+  it('binds question cards to the host tab and returns only the user answers', async () => {
+    const services = f.services();
+    f.services.mockReturnValue(services);
+    const answers = { choice: 'B' };
+    services.askQuestion.mockResolvedValue({
+      behavior: 'allow',
+      updatedInput: { answers },
+    });
+    const id = SessionId.create();
+    const live = await f.open(id);
+    const input = {
+      questions: [
+        {
+          question: 'Choice?',
+          header: 'Choice',
+          multiSelect: false,
+          options: ['A', 'B'].map((label) => ({ label, description: label })),
+        },
+      ],
+    };
+    await live.invoke('AskUserQuestion', { ...input, tabId: 'forged' });
+    expect(services.askQuestion).not.toHaveBeenCalled();
+    services.askQuestion.mockImplementationOnce(
+      async (_input, _request, _session, signal) => {
+        await live.session.setPermission('yolo');
+        signal.throwIfAborted();
+        return { behavior: 'allow', updatedInput: { answers } };
+      },
+    );
+    expect(await live.invoke('AskUserQuestion', input)).toContain(
+      JSON.stringify(answers),
+    );
+    expect(services.askQuestion).toHaveBeenCalledWith(
+      input,
+      expect.any(String),
+      id,
+      expect.any(AbortSignal),
+      id,
+    );
+    expect(live.request).not.toHaveBeenCalled();
+  });
+  it('expands only the selected command inside its own chat and refuses oversized or unknown commands', async () => {
+    const services = f.services();
+    f.services.mockReturnValue(services);
+    const command = {
+      name: 'orchestrate',
+      description: '',
+      scope: 'project',
+      source: 'command',
+      template: 'Task $ARGUMENTS',
+    } as const;
+    services.discoverCommands.mockResolvedValue({
+      success: true,
+      commands: [
+        command,
+        { ...command, name: 'other', template: 'unselected-body' },
+      ],
+    });
+    const live = await f.open();
+    await live.finish();
+    expect(services.discoverCommands).not.toHaveBeenCalled();
+    const typed = { text: '/orchestrate one', userTypedSlash: true as const };
+    await expect(
+      live.session.prompt({ ...typed, text: '/missing' }),
+    ).rejects.toThrow('Unknown Pi command');
+    services.discoverCommands.mockResolvedValueOnce({
+      success: true,
+      commands: [{ ...command, template: 'large '.repeat(100000) }],
+    });
+    await expect(live.session.prompt(typed)).rejects.toThrow('model window');
+    services.discoverCommands.mockImplementationOnce(async () => {
+      await live.session.setPermission('plan');
+      return { success: true, commands: [command] };
+    });
+    await live.session.prompt(typed);
+    expect(services.discoverCommands).toHaveBeenCalledWith(
+      realpathSync(f.workspacePath),
+    );
+    expect(
+      live.child.messages.filter((m) => m.type === 'prompt').map((m) => m.text),
+    ).toEqual(['hello', 'Task one']);
+  });
+  it('is inert until enabled', () => {
+    expect(f.host.generation()).toBeUndefined();
+    expect(f.services).not.toHaveBeenCalled();
+    expect(readdirSync(f.userData)).toEqual([]);
+  });
+  it('shares one lazy settings connection across enablement', async () => {
+    expect(f.host.generation()).toBeUndefined();
+    expect(f.services).not.toHaveBeenCalled();
+    const connection = f.host.settingsConnection();
+    expect(connection).toBeDefined();
+    expect(f.host.generation()).toBeUndefined();
+    await f.settings.writeGlobal(enabled, true);
+    expect(f.host.generation()).toBeDefined();
+    expect(f.host.generation()).toBe(connection?.generation());
+    expect(f.host.settingsConnection()).toBe(connection);
+    expect(f.services).toHaveBeenCalledTimes(1);
+    await f.host.dispose();
+    expect(f.host.settingsConnection()).toBeUndefined();
+  });
+  it('returns no settings connection when host initialization fails', () => {
+    f.services.mockImplementationOnce(() => {
+      throw new Error('Unavailable');
+    });
+    expect(f.host.settingsConnection()).toBeUndefined();
+    expect(f.host.generation()).toBeUndefined();
+  });
+  it('opens this repository’s long rules with the production catalog', async () => {
+    writeFileSync(
+      join(f.root, 'CLAUDE.md'),
+      readFileSync(join(__dirname, '../../../../../CLAUDE.md')),
+    );
+    const a = await f.open();
+    expect(a.child.messages[0]).toMatchObject({
+      instructions: expect.stringContaining('Read CLAUDE.md before editing'),
+    });
+  });
+  it('opens a real catalog and runs coding tools and search', async () => {
+    const { invoke, child } = await f.open();
+    const msg = child.messages[0];
+    if (msg.type !== 'open') throw new Error();
+    expect(msg.catalog.length).toBeGreaterThan(10);
+    expect(new Set(msg.catalog.map((t) => t.name)).size).toBe(
+      msg.catalog.length,
+    );
+    for (const tool of msg.catalog) {
+      expect(tool.name).toMatch(/^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,63}$/);
+      expect(tool.parameters['type']).toBe('object');
+    }
+    expect(await invoke('tool_search', { query: ' test ', limit: 16 })).toEqual(
+      '{"query":"test","limit":16}',
+    );
+    expect(
+      await invoke('tool_search', { query: 'test', limit: 17 }),
+    ).toMatchObject({ error: expect.stringContaining('512') });
+    expect(await invoke('read', { path: 'source.ts' })).toContain(sample);
+    expect(await invoke('bash', { command: 'printf success' })).toContain(
+      'success',
+    );
+  });
+
+  it.each([
+    ['decline', 'The user denied this action'],
+    ['cancel', 'Approval cancelled'],
+  ] as const)('does not write after %s', async (reply, error) => {
+    const { request, invoke } = await f.open();
+    request.mockResolvedValue(reply);
+    expect(await invoke('write', { path: 'out', content: sample })).toEqual({
+      error,
+    });
+    expect(existsSync(join(f.root, 'out'))).toBe(false);
+  });
+  it('interrupts pending approval and suppresses a late reply', async () => {
+    const { request, session, turn, child } = await f.open();
+    let accept!: () => void;
+    request.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          accept = () => resolve('accept');
+        }),
+    );
+    child.send({
+      ...turn,
+      type: 'invoke',
+      name: 'write',
+      requestId: 'stop',
+      args: { path: 'out', content: sample },
+    });
+    await until(() => request.mock.calls.length > 0);
+    await session.interrupt(turn.turnId);
+    accept();
+    await until(() => !session.isTurnRunning());
+    expect(request.mock.calls[0][1].aborted).toBe(true);
+    expect(
+      child.messages.some((m) => 'requestId' in m && m.requestId === 'stop'),
+    ).toBe(false);
+    expect(existsSync(join(f.root, 'out'))).toBe(false);
+  });
+  const spawn = {
+    task: 'inspect',
+    cli: 'codex',
+    permission: 'plan',
+    network: 'deny',
+  };
+  it('refuses cancellation in the owning window before a worker starts', async () => {
+    f.showMessageBox.mockResolvedValue({ response: 0 });
+    await expect(f.open()).rejects.toMatchObject({
+      providerId: 'ptah-pi',
+      operation: 'Pi connection needs your approval.',
+    });
+    expect(f.disposeOwner).toHaveBeenCalledTimes(1);
+    expect(f.children).toHaveLength(0);
+    expect(f.requests).toHaveLength(0);
+  });
+  it('removes the new journal when the address changes during the first open', async () => {
+    const entries = 'provider.custom.entries';
+    const old = f.settings.readGlobal<{ baseUrl: string }[]>(entries);
+    const send = Child.prototype.send;
+    const spy = jest.spyOn(Child.prototype, 'send');
+    spy.mockImplementationOnce(function (this: Child, msg) {
+      void f.settings
+        .writeGlobal(
+          entries,
+          required(old).map((entry) => ({
+            ...entry,
+            baseUrl: 'http://127.0.0.1:9/v1',
+          })),
+        )
+        .then(() => send.call(this, msg));
+    });
+    await expect(f.open()).rejects.toMatchObject({ providerId: 'ptah-pi' });
+    spy.mockRestore();
+    const journals = () =>
+      readdirSync(join(f.userData, 'pi', 'history')).filter((name) =>
+        name.endsWith('.jsonl'),
+      );
+    expect(journals()).toEqual([]);
+    await f.settings.writeGlobal(entries, old);
+    const a = await f.open();
+    expect(journals()).toHaveLength(1);
+    await a.finish();
+  });
+  it('releases only the running owner and revokes stopped grants', async () => {
+    const a = await f.open();
+    await a.invoke('ptah_agent_spawn', spawn);
+    const lease = required(f.contexts[0]?.lease);
+    lease();
+    await a.session.interrupt(a.turn.turnId);
+    expect(() => lease()).toThrow('stopped');
+    f.owner.abort();
+    await a.child.exited;
+    expect(f.pool.holds('one', a.session)).toBe(false);
+  });
+  it('rejects oversized tool input before requesting permission', async () => {
+    const a = await f.open();
+    expect(
+      await a.invoke('write', { path: 'out', content: 'a'.repeat(1048576) }),
+    ).toMatchObject({ error: expect.stringContaining('1 MiB') });
+    expect(a.request).not.toHaveBeenCalled();
+  });
+  it('finishes an admitted diagnostics read across a mode change', async () => {
+    const live = await f.open();
+    jest.spyOn(f.diagnostics, 'getErrors').mockImplementationOnce(async () => {
+      await live.session.setPermission('plan');
+      return { status: 'available', diagnostics: [], requestedFiles: [] };
+    });
+    expect(
+      await live.invoke('ptah_get_diagnostics', { severity: 'error' }),
+    ).toEqual(expect.any(String));
+  });
+
+  it('binds lane cards and read calls to the chat and changes mode in a live turn', async () => {
+    const { invoke, session, request } = await f.open();
+    expect(await invoke('ptah_get_diagnostics', { severity: 'error' })).toEqual(
+      expect.any(String),
+    );
+    expect(f.contexts[0]).toMatchObject({ ownerId: 'one', chatMode: 'ask' });
+    expect(await invoke('ptah_agent_spawn', spawn)).toEqual(expect.any(String));
+    expect(request.mock.calls[0][0].input).toStrictEqual({
+      ...f.card,
+      model: 'agent default',
+      chatMode: 'ask',
+    });
+    expect(f.contexts[1]?.card).toStrictEqual(f.card);
+    const lease = required(f.contexts[1]?.lease);
+    lease();
+    await session.setPermission('plan');
+    expect(await invoke('ptah_agent_spawn', spawn)).toMatchObject({
+      error: expect.stringContaining('plan'),
+    });
+    await session.setPermission('ask');
+    expect(() => lease()).toThrow('mode changed');
+    expect(await invoke('ptah_agent_spawn', spawn)).toContain('lane');
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(await invoke('ptah_get_diagnostics', { severity: 'error' })).toEqual(
+      expect.any(String),
+    );
+    expect(f.contexts.at(-1)).toMatchObject({
+      ownerId: 'one',
+      chatMode: 'ask',
+    });
+  });
+  it.each([false, true])(
+    'disables and re-enables with running=%s',
+    async (running) => {
+      const a = await f.open();
+      await a.invoke('ptah_agent_spawn', spawn);
+      const lease = required(f.contexts[0]?.lease);
+      if (!running) await a.finish();
+      lease();
+      await f.settings.writeGlobal(enabled, false);
+      await a.child.exited;
+      expect(f.pool.holds('one', a.session)).toBe(false);
+      const b = await f.open('one', a.session.nativeSessionId);
+      expect(b.session).not.toBe(a.session);
+      expect(() => lease()).toThrow();
+      expect(b.child).not.toBe(a.child);
+    },
+  );
+
+  it.each([false, true])(
+    'reopens saved metadata and continues the journal (restart=%s)',
+    async (restart) => {
+      const id = SessionId.create();
+      const storage = createMockStateStorage();
+      const workspacePath = f.workspacePath;
+      function connect({ pool, host }: ReturnType<typeof f.compose>) {
+        const metadata = new SessionMetadataStore(
+          storage,
+          createMockLogger() as unknown as Logger,
+        );
+        const openRequests = createProviderSessionOpenRequests({
+          piRuntime: host,
+          readSavedPermissionLevel: () => 'ask',
+        } as unknown as Parameters<
+          typeof createProviderSessionOpenRequests
+        >[0]);
+        const seed = {
+          profile: 'pi',
+          providerId: 'ptah-pi',
+          workspacePath,
+          model: 'default',
+        };
+        const base = createProviderSessionChatHostPorts({
+          pool,
+          metadata,
+          openRequests,
+          logger: f.logger,
+          resolver: {
+            resolveExecutionProfile: async () => ({
+              runtime: 'provider-session',
+              seed,
+            }),
+          },
+          workspaceProvider: createMockWorkspaceProvider({
+            folders: [workspacePath],
+          }),
+          platformInfo: {
+            extensionPath: f.root,
+            globalStoragePath: f.userData,
+          },
+          hostCapabilities: { nativeCodex: false, providerSessions: ['pi'] },
+          capabilityResolver: {
+            resolve: async () => ({
+              physicalRoot: f.root,
+              policyKey: f.root,
+              status: 'verified',
+              reasons: [],
+              ptahEnabled: true,
+              deniedMcpServers: [],
+              approvedProjectMcpServers: [],
+              deniedSkillNames: [],
+              disabledPluginIds: [],
+              harnessFingerprint: 'fp',
+            }),
+          },
+        } as unknown as Parameters<
+          typeof createProviderSessionChatHostPorts
+        >[0]);
+        const ports = host.bind(base, (id) => pool.retirePi(id));
+        const history = createProviderSessionHistoryPort({
+          pool,
+          metadata,
+          openRequests,
+          readPi: host.readHistory,
+        });
+        return {
+          ports,
+          history,
+          async acquire(resume?: SessionId) {
+            const prepared = await ports.prepare(
+              { projectPath: workspacePath, mcpServerRunning: false },
+              resume,
+            );
+            return ports.acquire(
+              {
+                ...prepared,
+                resume: prepared.resume && {
+                  ...prepared.resume,
+                  onFailure: 'error',
+                },
+                sessionId: id,
+                approvals: { request: jest.fn() },
+              },
+              new AbortController().signal,
+            );
+          },
+        };
+      }
+      await f.settings.writeGlobal(enabled, true);
+      const first = connect(f);
+      const session = await first.acquire();
+      const nativeSessionId = session.nativeSessionId;
+      await first.ports.identity.save(id, {
+        execution: {
+          runtime: 'provider-session',
+          providerId: 'ptah-pi',
+          providerSession: { profile: 'pi' },
+          version: 1,
+          sessionId: id,
+          workspaceId: workspacePath,
+        },
+        thread: {
+          nativeSessionId,
+          processGeneration: session.processGeneration,
+        },
+      });
+      const turn = await session.prompt({ text: 'first' });
+      const child = required(f.children.at(-1));
+      const entry = {
+        id: 'first',
+        type: 'message',
+        parentId: null,
+        timestamp: new Date().toISOString(),
+        message: { role: 'user', timestamp: 1, content: 'first' },
+      };
+      child.send({ ...turn, type: 'entry', requestId: 'store', entry });
+      await until(() => child.messages.some((m) => m.type === 'stored'));
+      expect(
+        (await first.history.read(id)).events.map((e) => e.eventType),
+      ).toEqual(['message_start', 'text_delta', 'message_complete']);
+      child.send({ ...turn, type: 'settled', status: 'completed' });
+      await until(() => !session.isTurnRunning());
+      await first.ports.release(id, 'tab-closed');
+      if (restart) {
+        await f.pool.dispose();
+        await f.host.dispose();
+      }
+      const next = restart ? f.compose() : f;
+      try {
+        const chat = restart ? connect(next) : first;
+        f.services.mockClear();
+        const { events } = await chat.history.read(id);
+        expect(events).toContainEqual(
+          expect.objectContaining({
+            eventType: 'text_delta',
+            delta: 'first',
+            source: 'history',
+          }),
+        );
+        expect(f.services).not.toHaveBeenCalled();
+        expect(f.children).toHaveLength(1);
+        const resumed = await chat.acquire(id);
+        expect(resumed.nativeSessionId).toBe(nativeSessionId);
+        const again = await resumed.prompt({ text: 'again' });
+        const worker = required(f.children.at(-1));
+        expect(worker.messages[0]).toMatchObject({
+          type: 'open',
+          history: [{ type: 'session', id: nativeSessionId }, entry],
+        });
+        worker.send({
+          ...again,
+          type: 'entry',
+          requestId: 'second',
+          entry: {
+            ...entry,
+            id: 'second',
+            parentId: entry.id,
+            message: { ...entry.message, content: 'again' },
+          },
+        });
+        await until(() => worker.messages.some((m) => m.type === 'stored'));
+        expect(f.showMessageBox).toHaveBeenCalledTimes(1);
+        worker.send({ ...again, type: 'settled', status: 'completed' });
+        await until(() => !resumed.isTurnRunning());
+        expect(
+          readdirSync(join(f.userData, 'pi', 'history')).filter((x) =>
+            x.endsWith('.jsonl'),
+          ),
+        ).toEqual([nativeSessionId + '.jsonl']);
+        await chat.ports.release(id, 'tab-closed');
+        await f.settings.writeGlobal(enabled, false);
+        const offline = createPiComposition({
+          settings: f.settings,
+          userData: f.userData,
+          services: () => {
+            throw Error('unexpected service');
+          },
+          capture: () => {
+            throw Error('unexpected owner');
+          },
+          support: () => {
+            throw Error('unexpected support check');
+          },
+        });
+        expect(
+          (await offline.readHistory(id, workspacePath, nativeSessionId)).events
+            .filter((e) => e.eventType === 'text_delta')
+            .map((e) => e.delta),
+        ).toEqual(['first', 'again']);
+        await expect(
+          offline.readHistory(id, f.userData, nativeSessionId),
+        ).rejects.toThrow();
+        await offline.dispose();
+      } finally {
+        if (restart) {
+          await next.pool.dispose();
+          await next.host.dispose();
+        }
+      }
+    },
+  );
+  it('switches the same source only on the next acquire and keeps the new model on resume', async () => {
+    const first = await f.open();
+    const setting = 'provider.ptah-pi.selection';
+    const choice = f.settings.readGlobal<Record<string, unknown>>(setting);
+    await f.settings.writeGlobal(setting, { ...choice, model: 'next' });
+    expect(await first.session.listModels()).toEqual([{ id: 'qwen' }]);
+    await first.finish();
+    const id = first.session.nativeSessionId;
+    const second = await f.open('one', id);
+    expect(second.session).not.toBe(first.session);
+    expect(await second.session.listModels()).toEqual([{ id: 'next' }]);
+    await second.finish();
+    await f.ports.release('one' as never, 'tab-closed');
+    const resumed = await f.open('one', id);
+    expect(await resumed.session.listModels()).toEqual([{ id: 'next' }]);
+  });
+
+  it('retains the previous model after a failed start until compaction succeeds', async () => {
+    const services = f.services();
+    f.services.mockReturnValue(services);
+    const spawn = jest.spyOn(services, 'spawn');
+    const first = await f.open();
+    await first.finish();
+    const id = first.session.nativeSessionId;
+    const setting = 'provider.ptah-pi.selection';
+    const choice = f.settings.readGlobal<Record<string, unknown>>(setting);
+    await f.settings.writeGlobal(setting, { ...choice, model: 'next' });
+    spawn.mockImplementationOnce(() => {
+      throw Error('fixture');
+    });
+    await expect(f.open('one', id)).rejects.toMatchObject({
+      errorCode: 'PROVIDER_SESSION_UNAVAILABLE',
+      message: expect.stringContaining('next send will use the previous model'),
+    });
+    const retained = await f.open('one', id);
+    expect(await retained.session.listModels()).toEqual([{ id: 'qwen' }]);
+    await retained.finish();
+    const failed = required(retained.session.compact?.());
+    await until(() =>
+      retained.child.messages.some((m) => m.type === 'compact'),
+    );
+    const attempt = required(
+      retained.child.messages.find((m) => m.type === 'compact'),
+    );
+    retained.child.send({
+      type: 'settled',
+      turnId: attempt.turnId,
+      status: 'failed',
+    });
+    await expect(failed).rejects.toThrow();
+    const again = await f.open('one', id);
+    expect(await again.session.listModels()).toEqual([{ id: 'qwen' }]);
+    await again.finish();
+    const summary = required(again.session.compact?.());
+    const compact = () =>
+      again.child.messages.find(
+        (m) => m.type === 'compact' && m.turnId !== attempt.turnId,
+      );
+    await until(() => !!compact());
+    const frame = required(compact());
+    if (frame.type !== 'compact') throw Error();
+    const { turnId } = frame;
+    again.child.send({
+      type: 'inference',
+      turnId,
+      requestId: 'summary',
+      body: {
+        model: 'qwen',
+        stream: true,
+        max_tokens: 64,
+        messages: [{ role: 'user', content: sample }],
+      },
+    });
+    await until(() =>
+      again.child.messages.some((m) => m.type === 'inferenceReply' && m.end),
+    );
+    again.child.send({
+      type: 'entry',
+      turnId,
+      requestId: 'row',
+      entry: {
+        type: 'compaction',
+        id: 'summary',
+        parentId: null,
+        timestamp: new Date().toISOString(),
+        summary: 'fixture',
+        firstKeptEntryId: 'summary',
+        tokensBefore: 1,
+      },
+    });
+    await until(() => again.child.messages.some((m) => m.type === 'stored'));
+    again.child.send({ type: 'settled', turnId, status: 'completed' });
+    await summary;
+    expect(await (await f.open('one', id)).session.listModels()).toEqual([
+      { id: 'next' },
+    ]);
+  });
+
+  it('keeps the previous binding when the selected model cannot fit the history', async () => {
+    const first = await f.open();
+    const entry = {
+      id: 'first',
+      type: 'message',
+      parentId: null,
+      timestamp: new Date().toISOString(),
+      message: { role: 'user', timestamp: 1, content: 'x'.repeat(18000) },
+    };
+    first.child.send({
+      ...first.turn,
+      type: 'entry',
+      requestId: 'store',
+      entry,
+    });
+    await until(() => first.child.messages.some((m) => m.type === 'stored'));
+    await first.finish();
+    const setting = 'provider.ptah-pi.selection';
+    const choice = f.settings.readGlobal<Record<string, unknown>>(setting);
+    await f.settings.writeGlobal(setting, { ...choice, model: 'small' });
+    const id = first.session.nativeSessionId;
+    await expect(f.open('one', id)).rejects.toThrow('history does not fit');
+    const retained = await f.open('one', id);
+    expect(await retained.session.listModels()).toEqual([{ id: 'qwen' }]);
+  });
+
+  it('sends source over loopback, records an answer and resumes only the owning chat', async () => {
+    const a = await f.open();
+    const b = await f.open('two');
+    expect(a.child).not.toBe(b.child);
+    expect(a.session.nativeSessionId).not.toEqual(b.session.nativeSessionId);
+    expect(
+      f.host.selection({
+        runId: 'two',
+        workspacePath: join(f.root, '..', 'link'),
+        nativeSessionId: a.session.nativeSessionId,
+      }),
+    ).toBeUndefined();
+    a.request.mockResolvedValue('cancel');
+    expect(
+      await a.invoke('write', { path: 'out', content: sample }),
+    ).toMatchObject({ error: 'Approval cancelled' });
+    expect(b.request).not.toHaveBeenCalled();
+    const body = {
+      model: 'qwen',
+      stream: true,
+      max_tokens: 64,
+      messages: [{ role: 'user', content: sample }],
+    };
+    a.child.send({ ...a.turn, type: 'inference', requestId: 'infer', body });
+    await until(() =>
+      a.child.messages.some(
+        (m) =>
+          (m.type === 'inferenceReply' && m.end) ||
+          (m.type === 'refused' && m.requestId === 'infer'),
+      ),
+    );
+    expect(f.requests.length).toBe(1);
+    writeFileSync(join(f.root, 'protected.txt'), key);
+    expect(await a.invoke('read', { path: 'protected.txt' })).toContain(
+      '[redacted]',
+    );
+    expect(JSON.parse(f.requests[0])).toEqual({
+      ...body,
+      stream_options: { include_usage: true },
+    });
+    const entry = {
+      id: 'first',
+      type: 'message',
+      parentId: null,
+      timestamp: new Date().toISOString(),
+      message: { role: 'user', timestamp: 1, content: sample },
+    };
+    a.child.send({ ...a.turn, type: 'entry', requestId: 'store', entry });
+    await until(() => a.child.messages.some((m) => m.type === 'stored'));
+    a.child.send({
+      ...a.turn,
+      type: 'event',
+      event: 'text',
+      itemId: 'answer',
+      text: 'Hello',
+    });
+    await a.finish();
+    await f.ports.release('one' as never, 'tab-closed');
+    expect(await b.invoke('read', { path: 'source.ts' })).toContain(sample);
+    const resumed = await f.open('one', a.session.nativeSessionId);
+    const msg = resumed.child.messages[0];
+    if (msg.type !== 'open') throw new Error();
+    expect(msg.history).toContainEqual(entry);
+    expect(JSON.stringify(f.children.map((c) => c.messages))).not.toContain(
+      key,
+    );
+    expect(JSON.stringify(f.logger.warn.mock.calls)).not.toContain(key);
+    const dir = join(f.userData, 'pi', 'history');
+    for (const file of readdirSync(dir, { withFileTypes: true }))
+      if (file.isFile())
+        expect(readFileSync(join(dir, file.name), 'utf8')).not.toContain(key);
+  });
+
+  it('keeps a lease through failed idle reopen after describe', async () => {
+    const a = await f.open();
+    await a.invoke('ptah_agent_spawn', spawn);
+    const lease = required(f.contexts[0]?.lease);
+    await a.finish();
+    await a.session.close({ idle: true });
+    await f.pool.release('one', 'reset');
+    const list = jest
+      .spyOn(NativeToolBridge.prototype, 'list')
+      .mockRejectedValueOnce(Error());
+    try {
+      await expect(f.open('one', a.session.nativeSessionId)).rejects.toThrow();
+      lease();
+      expect(f.disposeOwner).not.toHaveBeenCalled();
+      await f.open('one', a.session.nativeSessionId);
+      lease();
+    } finally {
+      list.mockRestore();
+    }
+  });
+  it('keeps a lane lease through turn end and idle until the tab closes', async () => {
+    const a = await f.open();
+    await a.invoke('ptah_agent_spawn', spawn);
+    const lease = required(f.contexts[0]?.lease);
+    await a.finish();
+    lease();
+    await a.session.close({ idle: true });
+    lease();
+    await f.ports.release('one' as never, 'tab-closed');
+    expect(() => lease()).toThrow();
+  });
+  it('revokes an approval across a mode round trip', async () => {
+    const a = await f.open();
+    let accept!: () => void;
+    a.request.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          accept = () => resolve('accept');
+        }),
+    );
+    const pending = a.invoke('write', { path: 'out', content: sample });
+    await until(() => a.request.mock.calls.length > 0);
+    await a.session.setPermission('plan');
+    await a.session.setPermission('ask');
+    accept();
+    expect(await pending).toEqual({
+      error: expect.stringMatching(/permission mode changed.*repeat/i),
+    });
+    expect(existsSync(join(f.root, 'out'))).toBe(false);
+  });
+});
+
+it.each([
+  ['/repo', '/repo', true],
+  ['/repo', '/repo/packages/app', true],
+  ['/repo', '/repo/..data', true],
+  ['/repo/app', '/repo', false],
+  ['/repo', '/repository', false],
+  ['/other', '/repo/app', false],
+])('checks that policy root %s covers %s', (policyRoot, workspace, covered) => {
+  expect(isPiPolicyRoot(policyRoot, workspace)).toBe(covered);
+});
+
+it('sees a switch-off that another program writes to the settings file', async () => {
+  const key = 'provider.ptah-pi.enabled';
+  const dir = mkdtempSync(join(tmpdir(), 'pi-settings-'));
+  const file = join(dir, 'settings.json');
+  writeFileSync(
+    file,
+    JSON.stringify({ provider: { 'ptah-pi': { enabled: true } } }),
+  );
+  const files = new PtahFileSettingsManager({}, dir);
+  const watch = files.enableCrossProcessWatch();
+  try {
+    const settings = piSettings(files);
+    expect(settings.readGlobal(key)).toBe(true);
+    const seen = new Promise((resolve) => settings.watchGlobal(key, resolve));
+    writeFileSync(
+      file,
+      JSON.stringify({ provider: { 'ptah-pi': { enabled: false } } }),
+    );
+    expect(await seen).toBe(false);
+    expect(settings.readGlobal(key)).toBe(false);
+  } finally {
+    watch.dispose();
+    rmSync(dir, { recursive: true });
+  }
+});
+
+it('sees a new address during its change event, from the app and from outside', async () => {
+  const key = 'provider.custom.entries';
+  const dir = mkdtempSync(join(tmpdir(), 'pi-settings-'));
+  const file = join(dir, 'settings.json');
+  const entries = (port: number) => [
+    {
+      id: 'studio',
+      name: 'Studio',
+      lane: 'openai',
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+    },
+  ];
+  writeFileSync(
+    file,
+    JSON.stringify({ provider: { custom: { entries: entries(1) } } }),
+  );
+  const files = new PtahFileSettingsManager({}, dir);
+  const unused = () => {
+    throw new Error('Unexpected settings access');
+  };
+  const shared = new ReactiveSettingsStore({
+    readGlobal: (name) => files.get(name),
+    writeGlobal: (name, value) => files.set(name, value),
+    watchGlobal: (name, cb) => files.watch(name, cb),
+    readSecret: unused,
+    writeSecret: unused,
+    deleteSecret: unused,
+    watchSecret: unused,
+    flushSync: unused,
+  });
+  const settings = piSettings(files);
+  const connections = piConnections(settings);
+  const url = () => connections.get('studio')?.baseUrl;
+  const watch = files.enableCrossProcessWatch();
+  try {
+    expect(shared.readGlobal(key)).toEqual(entries(1));
+    expect(url()).toContain(':1/');
+    const seen: (string | undefined)[] = [];
+    settings.watchGlobal(key, () => seen.push(url()));
+    await shared.writeGlobal(key, entries(2));
+    expect(seen.at(-1)).toContain(':2/');
+    setCustomProviderEntries([]);
+    expect(url()).toContain(':2/');
+    // The shared registry of the other providers stays as it was.
+    expect(getCustomProviderEntries()).toEqual([]);
+    writeFileSync(
+      file,
+      JSON.stringify({ provider: { custom: { entries: entries(3) } } }),
+    );
+    await until(() => seen.at(-1)?.includes(':3/') === true);
+  } finally {
+    watch.dispose();
+    rmSync(dir, { recursive: true });
+  }
+});
+
+it('is on only while the settings file says so', async () => {
+  const key = 'provider.ptah-pi.enabled';
+  const dir = mkdtempSync(join(tmpdir(), 'pi-settings-'));
+  const file = join(dir, 'settings.json');
+  const write = (enabled: boolean) =>
+    writeFileSync(
+      file,
+      JSON.stringify({ provider: { 'ptah-pi': { enabled } } }),
+    );
+  write(false);
+  const files = new PtahFileSettingsManager({}, dir);
+  const settings = piSettings(files);
+  try {
+    const saved = files.set(key, true);
+    // The shared value changes before the write ends.
+    expect(files.get(key)).toBe(true);
+    expect(settings.readGlobal(key)).not.toBe(true);
+    await saved;
+    expect(settings.readGlobal(key)).toBe(true);
+    // No watcher runs here, so each change event is missed.
+    const seen: unknown[] = [];
+    settings.watchGlobal(key, () => seen.push(settings.readGlobal(key)));
+    expect(settings.readGlobal(key)).toBe(true);
+    await Promise.all([files.set(key, false), files.set(key, true)]);
+    expect(seen).toEqual([false, true]);
+    const now = performance.now();
+    const clock = jest.spyOn(performance, 'now').mockReturnValue(now + 300);
+    write(false);
+    expect(files.get(key)).toBe(true);
+    expect(settings.readGlobal(key)).toBe(false);
+    write(true);
+    expect(settings.readGlobal(key)).toBe(true);
+    writeFileSync(file, '{"provider":');
+    clock.mockReturnValue(now + 600);
+    expect(settings.readGlobal(key)).toBeUndefined();
+    write(true);
+    expect(settings.readGlobal(key)).toBe(true);
+    rmSync(file);
+    expect(settings.readGlobal(key)).toBe(true);
+    clock.mockReturnValue(now + 900);
+    expect(settings.readGlobal(key)).toBeUndefined();
+    clock.mockRestore();
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
