@@ -920,3 +920,41 @@ against a real migrated SQLite file.
 8 tasks, 8 succeeded. `--related -p knowledge-ingestion,shared,memory-curator`
 (the redactor move): 3 tasks, 3 succeeded. Library specs: 4 suites, 64 tests.
 ESLint on the library: zero errors, zero warnings.
+
+## B5b (partial) — the decision adapter and the knowledge search service
+
+This commit lands the first half of B5b. The second half (the search service
+spec, the eval runner over the synthetic questions, and the library's public
+`src/index.ts`) is still open and is the first work of the next session.
+
+### What landed
+
+- `retrieval/scope-decisions.adapter.ts` reads the one decision record from
+  `.ptah/scope-decisions.md`. Per U12 there is **one** parser and no second one
+  for the old format: a file that does not match version 2 of the schema is a
+  reported fallback, never a best-effort parse.
+- Every way the read can fail is a named fallback rather than an exception:
+  `no-file`, `no-block`, `several-blocks`, `too-large`, `invalid-json`,
+  `schema-mismatch`, `no-such-decision`. A caller that cannot resolve a decision
+  area must be able to say why in the UI, and `several-blocks` in particular is
+  a user mistake, not a bug, so it has to survive as data.
+- The block is capped at 64 KiB before it is parsed. The file is user-editable
+  Markdown and the adapter runs inside a retrieval deadline.
+- `retrieval/knowledge-search.service.ts` implements `IKnowledgeSearch`: BM25 and
+  vector candidates over `knowledge_chunk`, the binding filter pushed down into
+  SQL predicates rather than applied after the fact, cards assembled with their
+  citations, and conflicts surfaced instead of silently resolved.
+
+### Known gap in this commit
+
+`knowledge-search.service.ts` typechecks and lints clean but **has no spec yet**.
+It is unreachable from the library's public surface (`src/index.ts` is still a
+documented `export {};`), so nothing can call it until B5b finishes. The spec
+must cover decision-gated filtering, the score threshold and the empty-injection
+path, card-to-citation pairing, and conflict surfacing.
+
+### Verification
+
+`-t lint,typecheck -p knowledge-ingestion`: 2 tasks, 2 succeeded.
+`--related -p knowledge-ingestion`: 1 task, 1 succeeded.
+`scope-decisions.adapter.spec.ts`: 17 tests, 17 passed. Privacy scan: clean.
