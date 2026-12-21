@@ -51,7 +51,15 @@ import {
   remainingMs,
   withinBudget,
 } from './search-deadline';
-import { rerankFused } from './memory-rerank';
+import {
+  HYBRID_TABLES,
+  RRF_K_DEFAULT,
+  hydrateVectorRows,
+  rrfFuseRows,
+  runFtsQueryPlan,
+  runHybridRanking,
+  type FusedEntry,
+} from './hybrid-ranking';
 import { ObservationQueueStore } from './observation-queue.store';
 import { buildFtsQueryPlan, executeFtsQueryPlan } from './fts-query.util';
 import { salienceRankOrderBy } from './salience-ranking';
@@ -197,7 +205,6 @@ function parseStringArrayJson(raw: string | null): readonly string[] {
 }
 
 /** Default k for RRF — lowered from 60 to 25 for tighter ranking at memory scales of 100-5000 chunks. */
-const RRF_K_DEFAULT = 25;
 
 /**
  * Quarantined memories (migration 0048) are hidden from every read this
@@ -214,10 +221,20 @@ const ACTIVE_MEMORY_UNALIASED = 'quarantined_at IS NULL';
  * partition reads unowned rows, so it shares the unowned table.
  */
 const FTS_TABLE_BY_PARTITION_KIND = {
-  unowned: 'memory_chunks_fts',
-  workspace: 'memory_chunks_fts',
-  owned: 'memory_chunks_owned_fts',
+  unowned: HYBRID_TABLES.unowned.ftsTable,
+  workspace: HYBRID_TABLES.workspace.ftsTable,
+  owned: HYBRID_TABLES.owned.ftsTable,
 } as const satisfies Record<MemoryPartition['kind'], string>;
+
+/** The chunk table of each memory partition. All three read `memory_chunks`. */
+const CHUNK_TABLE_BY_PARTITION_KIND = {
+  unowned: HYBRID_TABLES.unowned.chunkTable,
+  workspace: HYBRID_TABLES.workspace.chunkTable,
+  owned: HYBRID_TABLES.owned.chunkTable,
+} as const satisfies Record<MemoryPartition['kind'], string>;
+
+/** The slow-query label of the memory BM25 statement. Unchanged by extraction. */
+const MEMORY_BM25_STATEMENT = 'memory_chunks_fts.bm25';
 
 /**
  * The ordinary (no bot) partition of a search root. Tri-state: a non-empty
@@ -551,73 +568,34 @@ export class MemorySearchService implements IMemoryReader {
       return cached;
     }
 
-    const bm25Rows = this.bm25Search(trimmed, limit * 4, partition);
-    let vecRows: Array<FtsRow & { distance: number }> = [];
-    let bm25Only = !this.vecStatus.available;
-    // A response degraded by a failed or timed-out embed or rerank is answered
-    // but never cached: the next identical query retries the full ranking
-    // instead of serving the fallback until the next write.
-    let degraded = false;
-    // Dirty coverage and skipped reranks keep the available vector hits
-    // without caching the answer as full quality.
-    let partial = false;
-    let localFallback = false;
-    if (!bm25Only) {
-      try {
-        const remaining = remainingMs(deadlineMs);
-        if (remaining <= 250)
-          throw new BudgetExceededError('vector search', remaining);
-        const vector = this.vecSearch(
-          trimmed,
-          Math.min(100, limit * 2),
-          partition,
-          deadlineMs,
-          inference,
-        );
-        const result = await withinBudget(
-          vector,
-          remaining - 200,
-          'vector search',
-        );
-        vecRows = result.rows;
-        localFallback = result.localFallback;
-        degraded = result.degraded && !localFallback;
-        partial = result.partial || localFallback;
-      } catch (err) {
-        this.logger.warn(
-          '[memory-curator] vec search failed; falling back to BM25',
-          {
-            error: err instanceof Error ? err.message : String(err),
-          },
-        );
-        bm25Only = true;
-        degraded = true;
-      }
-    }
-    const tokenCount = trimmed.split(/\s+/).filter((t) => t.length > 0).length;
-    const bm25Weight = tokenCount < 4 ? 0.6 : 0.3;
-    const weights = { bm25: bm25Weight, vec: 1 - bm25Weight };
-    let fused = this.rrfFuse(bm25Rows, vecRows, limit * 4, { k: 25, weights });
-    const reranker = localFallback
-      ? isReranker(this.embedder)
-        ? this.embedder
-        : null
-      : this.resolver.reranker(inference);
-    if (!degraded && fused.length >= 5 && reranker !== null) {
-      const reranked = await rerankFused(
-        reranker,
-        trimmed,
-        fused,
+    // The ranking flow itself is shared with the knowledge store
+    // (`hybrid-ranking.ts`). Everything partition-specific stays here: the
+    // cache, the scope predicates, the candidate budgets and the hydration.
+    const { fused, bm25Only, degraded, partial } = await runHybridRanking<FtsRow>(
+      {
+        query: trimmed,
         limit,
+        bm25Rows: this.bm25Search(trimmed, limit * 4, partition),
+        vectorAvailable: this.vecStatus.available,
+        vectorSearch: () =>
+          this.vecSearch(
+            trimmed,
+            Math.min(100, limit * 2),
+            partition,
+            deadlineMs,
+            inference,
+          ),
+        reranker: (localFallback) =>
+          localFallback
+            ? isReranker(this.embedder)
+              ? this.embedder
+              : null
+            : this.resolver.reranker(inference),
+        logger: this.logger,
         deadlineMs,
-        this.logger,
-      );
-      fused = reranked.fused;
-      if (reranked.outcome === 'partial') partial = true;
-      if (reranked.outcome === 'failed') degraded = true;
-    }
+      },
+    );
 
-    fused = fused.slice(0, limit);
     const hits: MemorySearchHit[] = [];
     for (const entry of fused) {
       const memory = this.lookupMemory(entry.row.memory_id, partition);
@@ -650,6 +628,7 @@ export class MemorySearchService implements IMemoryReader {
   ): FtsRow[] {
     const scope = searchScopeClause(partition);
     const fts = FTS_TABLE_BY_PARTITION_KIND[partition.kind];
+    const chunks = CHUNK_TABLE_BY_PARTITION_KIND[partition.kind];
     // The join is unconditional: the quarantine predicate lives on `memories`,
     // and filtering here (before LIMIT) keeps quarantined chunks from taking
     // BM25 slots that active matches would otherwise fill.
@@ -658,7 +637,7 @@ export class MemorySearchService implements IMemoryReader {
              mc.ord AS ord, mc.text AS text, mc.token_count AS token_count,
              mc.created_at AS created_at
       FROM ${fts} fts
-      JOIN memory_chunks mc ON mc.rowid = fts.rowid
+      JOIN ${chunks} mc ON mc.rowid = fts.rowid
       JOIN memories m ON m.id = mc.memory_id
       WHERE ${fts} MATCH ?
       AND ${ACTIVE_MEMORY}
@@ -666,29 +645,16 @@ export class MemorySearchService implements IMemoryReader {
       ORDER BY bm25(${fts}) ASC
       LIMIT ?
     `;
-    const plan = buildFtsQueryPlan(query);
-    const run = (match: string): FtsRow[] => {
-      const params: unknown[] = [match, ...scope.params, limit];
-      const startedAt = performance.now();
-      const rows = this.connection.db.prepare(sql).all(...params) as FtsRow[];
-      const elapsedMs = Math.round(performance.now() - startedAt);
-      if (elapsedMs > 200)
-        this.logger.warn('[memory-curator] slow query', {
-          statement: 'memory_chunks_fts.bm25',
-          elapsedMs,
-        });
-      return rows;
-    };
-    try {
-      return executeFtsQueryPlan(plan, limit, run, (row) => row.rowid);
-    } catch (err) {
-      // degradation-audit: reported - logged at warn here; the search gets no
-      // BM25 hits and fuses the vector results alone.
-      this.logger.warn('[memory-curator] BM25 search failed', {
-        error: err instanceof Error ? err.message : String(err),
-      });
-      return [];
-    }
+    return runFtsQueryPlan<FtsRow>(
+      query,
+      limit,
+      this.logger,
+      MEMORY_BM25_STATEMENT,
+      (match) =>
+        this.connection.db
+          .prepare(sql)
+          .all(...([match, ...scope.params, limit] as unknown[])) as FtsRow[],
+    );
   }
 
   private async vecSearch(
@@ -776,6 +742,7 @@ export class MemorySearchService implements IMemoryReader {
       limit,
       eligibleChunkRowidsSql(partition, 'search'),
       handle,
+      'memory',
     );
     const elapsedMs = Math.round(performance.now() - startedAt);
     if (elapsedMs > 200)
@@ -785,11 +752,12 @@ export class MemorySearchService implements IMemoryReader {
       });
     if (distRows.length === 0) return [];
     const placeholders = distRows.map(() => '?').join(',');
+    const chunks = CHUNK_TABLE_BY_PARTITION_KIND[partition.kind];
     const sql = `
       SELECT mc.rowid AS rowid, mc.id AS chunk_id, mc.memory_id AS memory_id,
              mc.ord AS ord, mc.text AS text, mc.token_count AS token_count,
              mc.created_at AS created_at
-      FROM memory_chunks mc
+      FROM ${chunks} mc
       JOIN memories m ON m.id = mc.memory_id
       WHERE mc.rowid IN (${placeholders})
       AND ${ACTIVE_MEMORY}
@@ -800,18 +768,17 @@ export class MemorySearchService implements IMemoryReader {
     const chunkRows = this.connection.db
       .prepare(sql)
       .all(...params) as FtsRow[];
-    const byRowid = new Map(chunkRows.map((r) => [r.rowid, r]));
-    const out: Array<FtsRow & { distance: number }> = [];
-    for (const v of distRows) {
-      const row = byRowid.get(v.rowid);
-      if (row) out.push({ ...row, distance: v.distance });
-    }
-    return out;
+    return hydrateVectorRows(distRows, chunkRows);
   }
 
   /**
    * Reciprocal Rank Fusion over BM25 and vector result lists.
-   * Pure function: no side-effects, no logger calls.
+   *
+   * Kept as a thin delegation to `rrfFuseRows`. It looks dead from inside this
+   * file, but three shipped tests in `memory-search.service.spec.ts` reach it by
+   * reflection, and D16-EXTRACTION forbids editing them: a test that needs
+   * editing would mean the extraction changed behavior. Removing this method
+   * broke exactly those three, which is how the gate caught it.
    *
    * @param opts.k - Ranking smoothing constant (default 25). Lower values
    *   preserve more differentiation between top and bottom ranks.
@@ -823,51 +790,8 @@ export class MemorySearchService implements IMemoryReader {
     vec: readonly (FtsRow & { distance: number })[],
     limit: number,
     opts: { k?: number; weights?: { bm25: number; vec: number } } = {},
-  ): Array<{
-    row: FtsRow;
-    score: number;
-    bm25Rank: number | null;
-    vecRank: number | null;
-  }> {
-    const k = opts.k ?? RRF_K_DEFAULT;
-    const w = opts.weights ?? { bm25: 0.5, vec: 0.5 };
-
-    const acc = new Map<
-      number,
-      {
-        row: FtsRow;
-        score: number;
-        bm25Rank: number | null;
-        vecRank: number | null;
-      }
-    >();
-    bm25.forEach((row, idx) => {
-      const rank = idx + 1;
-      acc.set(row.rowid, {
-        row,
-        score: w.bm25 / (k + rank),
-        bm25Rank: rank,
-        vecRank: null,
-      });
-    });
-    vec.forEach((row, idx) => {
-      const rank = idx + 1;
-      const existing = acc.get(row.rowid);
-      if (existing) {
-        existing.score += w.vec / (k + rank);
-        existing.vecRank = rank;
-      } else {
-        acc.set(row.rowid, {
-          row,
-          score: w.vec / (k + rank),
-          bm25Rank: null,
-          vecRank: rank,
-        });
-      }
-    });
-    return Array.from(acc.values())
-      .sort((a, b) => b.score - a.score)
-      .slice(0, limit);
+  ): FusedEntry<FtsRow>[] {
+    return rrfFuseRows(bm25, vec, limit, opts);
   }
 
   private lookupMemory(id: string, partition: MemoryPartition) {
@@ -1342,7 +1266,7 @@ export class MemorySearchService implements IMemoryReader {
     vec: ReadonlyArray<{ memory_id: string; distance: number }>,
     limit: number,
   ): Array<{ memoryId: string; score: number }> {
-    const k = 25;
+    const k = RRF_K_DEFAULT;
     const acc = new Map<string, number>();
     bm25.forEach((row, idx) => {
       const rank = idx + 1;
