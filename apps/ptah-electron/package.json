@@ -46,6 +46,7 @@
     "lru-cache": "*",
     "marked": "*",
     "minimatch": "*",
+    "parse5": "*",
     "picomatch": "*",
     "reflect-metadata": "*",
     "rxjs": "*",
