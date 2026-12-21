@@ -223,8 +223,6 @@ describe('CommandCenterPageComponent', () => {
       releasePtt: jest.fn(async () => undefined),
       pauseListening: jest.fn(async () => undefined),
       setMicMode: jest.fn(async () => true),
-      setEndpointMs: jest.fn(),
-      setContinueWindowMs: jest.fn(),
       toggleOutputPause: jest.fn(),
       interruptSpeech: jest.fn(),
       toggleOutputMute: jest.fn(),
@@ -302,29 +300,12 @@ describe('CommandCenterPageComponent', () => {
     TestBed.overrideProvider(AppStateManager, {
       useValue: {
         commandCenterMicMode: () => 'hands-free',
-        commandCenterEndpointMs: () => 1500,
-        commandCenterSendWaitMs: () => 4000,
       },
     });
     store.setVoiceActive(true);
     const fixture = TestBed.createComponent(CommandCenterPageComponent);
     fixture.detectChanges();
     expect(controller.voice.setMicMode).not.toHaveBeenCalled();
-    expect(controller.voice.setEndpointMs).toHaveBeenCalledWith(1500);
-    fixture.destroy();
-  });
-
-  it('follows the saved send-wait setting, deriving the continue window from the endpoint', () => {
-    TestBed.overrideProvider(AppStateManager, {
-      useValue: {
-        commandCenterMicMode: () => 'hands-free',
-        commandCenterEndpointMs: () => 1500,
-        commandCenterSendWaitMs: () => 5000,
-      },
-    });
-    const fixture = TestBed.createComponent(CommandCenterPageComponent);
-    fixture.detectChanges();
-    expect(controller.voice.setContinueWindowMs).toHaveBeenCalledWith(3500);
     fixture.destroy();
   });
 

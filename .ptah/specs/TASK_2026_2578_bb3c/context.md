@@ -147,3 +147,47 @@ themes, also runs after this rewrite.
   ("أنا شايف إن الـ") followed by more speech; a long pause to confirm the forced send
   still fires; and the new "Wait before sending" slider in Settings > Search & Voice >
   Voice, including a saved value applying immediately to the next pause.
+
+## CodeRabbit review findings addressed (PR #1972, first head)
+
+CodeRabbit found 4 Minor findings on the first pushed head; all 4 were verified against
+the current code (not taken on faith) and fixed:
+- The live-follow effect lived in `CommandCenterPageComponent`, which is destroyed and
+  re-created on every navigation (no `RouteReuseStrategy`; confirmed in
+  `apps/ptah-extension-webview/src/app/app.routes.ts`). Since `CommandCenterVoiceService`
+  is root-scoped and hands-free voice can stay active while the page is not open (its
+  `pageOpen`/`active` split exists for exactly that reason), a setting saved while the
+  user was on another surface would not reach `CommandVoiceLoop` until the Command
+  Center page was re-opened — breaking requirement 4 ("including while voice mode is
+  active"). Moved the merged endpoint+send-wait effect into
+  `CommandCenterVoiceService`'s constructor (it already depends on `@ptah-extension/core`
+  for `ClaudeRpcService`), so it now survives navigation. Removed the two page-level
+  effects entirely.
+- The same move fixed a second, confirmed-reachable bug: `commandCenterEndpointMs` is
+  read straight from `localStorage` with its own clamp (1000-2500 ms) independent of the
+  new setting, so a value saved through the endpoint's old, pre-this-task UI (the
+  original "evidence" in this task's own starting point already documented a 1000-2500
+  user-facing range) persists unchanged. A user with an old saved endpoint of 2500 ms
+  who then picks the new 2000 ms minimum would get a real total of 2500 ms while the
+  control showed "2 s" — the exact "old saved endpoint value must not make the shown
+  number wrong" case the user's own latest requirements named. Fixed by capping the
+  applied endpoint at the selected send wait (`Math.min(rawEndpointMs, sendWaitMs)`)
+  before deriving the continue window, so the real total can never exceed the shown
+  value for any combination of the two settings' ranges.
+- `open-clause.ts`: Arabic diacritics (combining marks, e.g. the fatha in "مَعَ") were
+  replaced with spaces by the existing normalization, splitting a vowelled strong word
+  into separate letters that no longer matched `OPEN_WORDS`. Fixed by stripping
+  combining marks (`\p{Mn}`) without inserting a space, so a vowelled and unvowelled
+  spelling of the same word tokenize identically.
+- `open-clause.ts`: `WEAK_OPEN_WORDS` (e.g. "that") was checked before the trailing
+  full-stop check, so a complete sentence like "I can do that." (4+ words) incorrectly
+  held for the extra 2500 ms hold — the "complete sentence must not become annoyingly
+  slow" requirement, broken. Reordered so a trailing full stop is honored before the
+  weak-word check; the strong-word check (`OPEN_WORDS`/tatweel) still runs first and
+  still overrides a trailing full stop, since that is the deliberate "joiner plus a
+  stray full stop" behavior requirement 4 (original framing) asked for.
+
+Added regression tests for all four: `command-center-voice.service.spec.ts` (effect
+applies and caps the endpoint, survives page destruction),
+`open-clause.spec.ts` (a vowelled strong word holds; a complete sentence ending in a
+weak word does not).

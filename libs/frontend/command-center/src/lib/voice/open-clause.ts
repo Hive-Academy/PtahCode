@@ -74,8 +74,10 @@ const TRAILING_TATWEEL = /\u0640+$/;
 /**
  * True when the transcript stops inside a clause: a trailing joiner, a dangling Arabic
  * article, a cut-off word stretched with a tatweel, or separator punctuation in either
- * script. The word check runs before trusting a trailing full stop, because a transcriber
- * can append one to a phrase the speaker never finished.
+ * script. A strong dangling word (`OPEN_WORDS`) or a cut-off tatweel word holds even past
+ * a trailing full stop, because a transcriber can append one to a phrase the speaker never
+ * finished. A weak word (`WEAK_OPEN_WORDS`) only holds when the transcriber has not
+ * already closed the sentence, so a short complete command ("do that.") still sends.
  */
 export function endsInOpenClause(text: string): boolean {
   const trimmed = text.trim();
@@ -83,20 +85,19 @@ export function endsInOpenClause(text: string): boolean {
   if (/(?:\.\.\.|\u2026)$/.test(trimmed)) return true;
   const words = trimmed
     .toLowerCase()
+    // Strip Arabic diacritics (combining marks) without inserting a space, so a
+    // vowelled word ("مَعَ") and its unvowelled form ("مع") tokenize the same way.
+    .replace(/\p{Mn}/gu, '')
     .replace(/[^\p{L}\p{N}'\s]/gu, ' ')
     .split(/\s+/)
     .filter(Boolean);
   const last = words.at(-1);
-  if (last !== undefined) {
-    if (
-      TRAILING_TATWEEL.test(last) ||
-      OPEN_WORDS.has(last) ||
-      (WEAK_OPEN_WORDS.has(last) && words.length >= WEAK_MIN_WORDS)
-    )
-      return true;
-  }
-  // A full stop, question mark or exclamation mark ends the thought, unless the word
-  // check above already held it (a dangling word with a stray trailing full stop).
+  if (last !== undefined && (TRAILING_TATWEEL.test(last) || OPEN_WORDS.has(last)))
+    return true;
+  // A full stop, question mark or exclamation mark ends the thought, unless a strong
+  // dangling word above already held it (a joiner with a stray trailing full stop).
   if (TRAILING_CLOSER.test(trimmed)) return false;
+  if (last !== undefined && WEAK_OPEN_WORDS.has(last) && words.length >= WEAK_MIN_WORDS)
+    return true;
   return TRAILING_SEPARATOR.test(trimmed);
 }

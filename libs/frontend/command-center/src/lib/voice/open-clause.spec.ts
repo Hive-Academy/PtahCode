@@ -25,6 +25,9 @@ describe('endsInOpenClause', () => {
     // (see command-voice-loop.spec.ts "sends a dangling joiner-plus-full-stop clause...").
     'Run the tests and.',
     'كده تمام و.',
+    // A vowelled (diacritic) spelling of a strong open word must hold the same as its
+    // unvowelled form, even past a trailing full stop.
+    'قارن هذا مَعَ.',
   ])('holds %j', (text) => expect(endsInOpenClause(text)).toBe(true));
 
   it.each([
@@ -40,6 +43,9 @@ describe('endsInOpenClause', () => {
     'خلصت الشغل.', // "I finished the work." — a complete sentence.
     'عايز تعمل كده؟', // "Do you want to do this?" — closed by an Arabic question mark.
     'ابعت الرسالة دلوقتي', // "Send the message now." — complete, with no closing punctuation at all.
+    // A complete sentence closed by a full stop must not hold just because it ends in a
+    // weak word ("that") that can also trail an unfinished thought.
+    'I can do that.',
   ])('does not hold %j', (text) => expect(endsInOpenClause(text)).toBe(false));
 });
 

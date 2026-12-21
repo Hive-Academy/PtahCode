@@ -1,9 +1,15 @@
 import { TestBed } from '@angular/core/testing';
+import {
+  AppStateManager,
+  COMMAND_CENTER_ENDPOINT_MS_KEY,
+  COMMAND_CENTER_SEND_WAIT_MS_KEY,
+} from '@ptah-extension/core';
 import { CommandCenterVoiceSessionService } from '@ptah-extension/chat-state';
 import { CommandCenterPageComponent } from '../components/command-center-page.component';
 import { CommandCenterProjectionSource } from '../components/command-center-projection.source';
 import { createHarness } from '../integration/integration-harness.testing';
 import { CommandCenterVoiceService } from './command-center-voice.service';
+import { CommandVoiceLoop } from './command-voice-loop';
 import { PcmCapture } from './pcm-capture';
 
 describe('CommandCenterVoiceService', () => {
@@ -658,5 +664,60 @@ describe('CommandCenterVoiceService', () => {
     TestBed.resetTestingModule();
     expect(closed.size).toBe(0);
     expectStopped();
+  });
+
+  describe('saved voice timing settings', () => {
+    afterEach(() => {
+      localStorage.removeItem(COMMAND_CENTER_ENDPOINT_MS_KEY);
+      localStorage.removeItem(COMMAND_CENTER_SEND_WAIT_MS_KEY);
+    });
+
+    it('applies the saved endpoint and derives the continue window from it', async () => {
+      localStorage.setItem(COMMAND_CENTER_SEND_WAIT_MS_KEY, '4000');
+      localStorage.setItem(COMMAND_CENTER_ENDPOINT_MS_KEY, '1300');
+      const setEndpointMs = jest.spyOn(CommandVoiceLoop.prototype, 'setEndpointMs');
+      const setContinueWindowMs = jest.spyOn(
+        CommandVoiceLoop.prototype,
+        'setContinueWindowMs',
+      );
+      await prepare();
+      expect(setEndpointMs).toHaveBeenCalledWith(1300);
+      expect(setContinueWindowMs).toHaveBeenCalledWith(2700);
+    });
+
+    it('caps the applied endpoint at the selected send wait, so an endpoint saved before this setting existed cannot make the real total exceed the shown value', async () => {
+      // An old saved endpoint (up to the pre-existing 2500 ms maximum) paired
+      // with the new minimum 2 s send wait.
+      localStorage.setItem(COMMAND_CENTER_SEND_WAIT_MS_KEY, '2000');
+      localStorage.setItem(COMMAND_CENTER_ENDPOINT_MS_KEY, '2500');
+      const setEndpointMs = jest.spyOn(CommandVoiceLoop.prototype, 'setEndpointMs');
+      const setContinueWindowMs = jest.spyOn(
+        CommandVoiceLoop.prototype,
+        'setContinueWindowMs',
+      );
+      await prepare();
+      expect(setEndpointMs).toHaveBeenCalledWith(2000);
+      expect(setContinueWindowMs).toHaveBeenCalledWith(0);
+    });
+
+    it('applies a saved change to the next pause without a restart, even after the Command Center page is closed', async () => {
+      localStorage.setItem(COMMAND_CENTER_SEND_WAIT_MS_KEY, '4000');
+      localStorage.setItem(COMMAND_CENTER_ENDPOINT_MS_KEY, '1300');
+      const setContinueWindowMs = jest.spyOn(
+        CommandVoiceLoop.prototype,
+        'setContinueWindowMs',
+      );
+      const { h } = await prepare();
+      const appState = TestBed.inject(AppStateManager);
+      setContinueWindowMs.mockClear();
+
+      // Navigate away: the page (and its now-removed effects) is destroyed,
+      // but the root-scoped service must keep following the saved setting.
+      h.fixture.destroy();
+      appState.setCommandCenterSendWaitMs(8000);
+      TestBed.tick();
+
+      expect(setContinueWindowMs).toHaveBeenCalledWith(6700);
+    });
   });
 });
