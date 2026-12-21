@@ -160,6 +160,20 @@ grace, an `api_retry` inside the grace adds no window, open work is neither grac
 turn boundary hands the grace back, a hold inside the grace, a stop during the grace, and the
 executor wiring for both log lines and the measured duration.
 
+## Review on the pull request
+
+An automated reviewer on the pull request raised one more finding, also fixed here:
+
+4. **The silence logs exposed the configured provider base URL.** Both new lines attached
+   `ANTHROPIC_BASE_URL` to their payload, and the grace-start line runs at `info` for turns that then
+   recover, so a URL carrying a token in its path or query could reach the output channel for a turn
+   that never fails. Before this change only the accepted stop logged it. Both lines now carry the
+   session, the model and the counts only, and the executor spec asserts that neither payload has a
+   `providerBaseUrl` field.
+
+The lens review on the same head reported no verified findings across its three available lenses; its
+fourth lens did not run, for budget.
+
 ## Verification
 
 - `npm run verify -- --related -p @ptah-extension/agent-sdk` — passed.
