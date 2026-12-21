@@ -60,7 +60,7 @@ Do not start Round 2 until every Round 1 question is answered.
    - Minimal API + Worker -> hands off to `dotnet-aspnetcore` for the API half, plain worker-service templates for the background half
    - Class library -> no web framework hand-off; the foundation is a library solution only
 3. **Data access** — Stop here and wait for me / Leave open for the sourcing pass / EF Core / Dapper
-   - Leave open for the sourcing pass -> the foundation ships no persistence library. Step a2 classifies persistence and the sourcing pass settles it.
+   - Leave open for the sourcing pass -> persistence stays undecided here. Step a2 classifies it and the sourcing pass settles it, and the foundation then follows whatever that pass recorded — including nothing at all, if it is still open when the foundation is built.
    - EF Core -> hands off to `dotnet-data` in Stage B for `DbContext`, migrations, and provider wiring
    - Dapper -> no Microsoft skill owns this; `dotnet-solution-architect` places the query layer, Stage B implements it directly
 4. **Auth shape** — Stop here and wait for me / Leave open for the sourcing pass / Built-in JWT (ASP.NET Core Identity) / External provider

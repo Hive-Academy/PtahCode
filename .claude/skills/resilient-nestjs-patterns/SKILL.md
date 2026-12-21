@@ -13,6 +13,10 @@ Read `.ptah/scope-decisions.md` first.
   user and run it through the sourcing order: the pattern, the facts it depends on, the vendor
   class, a real comparison with dated sources, a conditional recommendation, their decision, and
   only then the product's own guidance.
+- If a fact that **gates eligibility** — the country of the business, the regions money must
+  reach, who owes the tax — is still unknown, the decision stays open and no product is
+  recommended. Show the shortlist with that row marked `unknown` and name the one fact that
+  resolves it. A fact that only moves cost, effort or lock-in does not stop the recommendation.
 - If the user chose a **different product from the one in the examples below**, keep the pattern
   and read that product's current documentation. The examples here are illustrations, not a
   choice. A name in a code sample has never been asked about.

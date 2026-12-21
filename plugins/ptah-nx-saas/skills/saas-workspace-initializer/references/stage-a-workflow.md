@@ -119,6 +119,17 @@ For each capability the rule sends to a question, run these seven steps **in thi
 
 **Never state an outside fact you did not check.** Prices, supported-country lists and acceptable-use policies change without notice, and a remembered one is confidently wrong. Re-check price and policy at decision time, every time. Treat country and payout-region lists as good for about thirty days, and which products sit in a vendor class for about ninety. An obligation that belongs to the class — a merchant of record owes the tax, a processor does not — does not expire.
 
+**Tenancy runs in this pass too, with step 3 replaced.** Nobody sells a tenant model, so step 3
+asks for the isolation model instead of a vendor class: single-tenant, one shared schema with a
+tenant column and a named row-isolation enforcement point, a schema per tenant, or a database per
+tenant. Recommend the shared schema with row isolation as the starting point and say what would
+change it — a compliance boundary that requires separate storage, one tenant large enough to need
+its own resources, or a promise of per-tenant restore. The facts step 2 collects here are the
+regulated data the product holds and any isolation already promised to a customer; steps 1, 5, 6
+and 7 are unchanged. Record it as decision `tenancy` with `sourcingRule` and `vendorClass`
+omitted. **Do this before Step c**: the foundation table there branches on the tenant model, so a
+tenancy decision nobody asked for leaves that table without its input.
+
 ### a2.4 Library layout
 
 Invoke the [`nx-workspace-architect`](../../nx-workspace-architect/SKILL.md) skill with the bounded contexts from a2.1, the topology from a2.2, the Round 2a answers, **and the sourcing outcomes from a2.3**. The sourcing outcomes are part of its input, not an afterthought: whether persistence is an ORM or a managed service, and whether identity is a library or a provider, changes which libraries exist.
@@ -140,6 +151,19 @@ A sourcing decision carries three fields beyond the usual ones:
 A final choice that contradicts its `sourcingRule` — building something the rule says to adopt, or the reverse — is legal, and requires `Override: yes` with the user's own reason on the visible `Project reason` line. That mismatch is worth seeing: labelling identity generic and then building a login is exactly the failure this record exists to make visible.
 
 A capability nobody discussed is recorded too, with `undecided` as the final choice. Silence that is written down is a gap someone can find.
+
+**Every decision also carries a `status`** of `accepted`, `proposed` or `open`, on its own visible
+line. `accepted` is the user's own choice. `open` is a choice nobody has made yet — including any
+card that came back carrying only its deferring first option, which is unanswered — and an `open`
+decision never carries a product name. `proposed` is a choice this skill had to settle to keep
+going, without asking: mark it `proposed`, name it in the chat sentence of the stage that settled
+it, and never write it as `accepted`. Before a2.4 and before the design stage, both of which read
+these decisions, bring every `proposed` decision that is costly to reverse back to the user in one
+short list and say plainly that they never confirmed it. Costly to reverse means the topology, any
+provider, the persistence engine, the tenant model, the authentication approach, the frontend or
+API framework, and the workspace tool; if you are unsure whether something is costly, it is costly.
+Without this field a later reader cannot tell a confirmed decision from an unresolved one, and will
+treat the unresolved one as settled.
 
 ## Step b) Roadmap
 

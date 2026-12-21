@@ -412,6 +412,8 @@ The implementation-plan.md MUST include:
 
 Batch structure follows the phase schema in `saas-workspace-initializer/references/roadmap-format.md` — do not duplicate a separate breakdown here. Batch 1 scaffolds exactly the Foundation phase (Nx workspace, ESLint, shared/domain, api-interfaces, plus tenant/auth/DB primitives only when the decision recorded by Phase 0b makes them load-bearing — see `saas-workspace-initializer/SKILL.md` Step c. Phase 0 discovery does not settle these: a capability Phase 0b left open is scaffolded by no batch). Later batches implement roadmap Phase 2 (Tenancy & Auth) and Phase 3 (Domain Modules) items, one item per batch, in the dependency order given by each item's `Depends on:` field. A final batch always runs verification (build all, lint, typecheck, boundaries) before handoff.
 
+A capability Phase 0b left open is scaffolded by no batch, and it is not dropped either. Carry it as a pending decision on the plan, name the one answer it waits for, and hold every batch that depends on it — never close the gap by choosing a model or a provider the record does not hold. When the user resolves it, re-run the planning step for the held batches only, with the recorded answer as input, and then let them proceed.
+
 ### Implementation Skill References
 
 Implementers reference these skills during implementation:

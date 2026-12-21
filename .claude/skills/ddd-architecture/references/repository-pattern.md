@@ -287,8 +287,19 @@ export class CompositeSpecification implements OrderSpecification {
 }
 ```
 
+Taking a specification is a capability of the port, so it is declared beside the five methods of
+`OrderRepository` above — in the domain layer, where `OrderSpecification` also lives:
+
+```typescript
+// libs/orders/domain/src/lib/repositories/order.repository.ts
+export interface OrderRepository {
+  // ...the five methods above, unchanged
+  findBySpecification(spec: OrderSpecification): Promise<Order[]>;
+}
+```
+
 `isSatisfiedBy` is not redundant. It is how the rule is unit-tested without a database, and how an
-in-memory repository (see the last section of this file) supports the same specification.
+in-memory repository (see the last section of this file) satisfies that same declaration.
 
 ### The infrastructure side
 
@@ -300,7 +311,7 @@ as well to SQL, to a query builder, or to a document-store filter.
 ```typescript
 // libs/orders/infrastructure/src/lib/order-criteria.mapper.ts
 // Replace the return type and body for whichever persistence this project chose.
-function toWhere(criteria: OrderCriteria): Prisma.OrderWhereInput {
+export function toWhere(criteria: OrderCriteria): Prisma.OrderWhereInput {
   if ('all' in criteria) return { AND: criteria.all.map(toWhere) };
   if (criteria.field === 'status') return { status: criteria.equals };
   return { createdAt: { gte: criteria.from, lte: criteria.to } };
@@ -311,6 +322,8 @@ function toWhere(criteria: OrderCriteria): Prisma.OrderWhereInput {
 
 ```typescript
 // In the repository implementation, which lives in infrastructure
+import { toWhere } from './order-criteria.mapper';
+
 async findBySpecification(spec: OrderSpecification): Promise<Order[]> {
   const data = await this.prisma.order.findMany({
     where: toWhere(spec.criteria),
@@ -440,6 +453,11 @@ export class InMemoryOrderRepository implements OrderRepository {
 
   async findByCustomerId(customerId: CustomerId): Promise<Order[]> {
     return Array.from(this.orders.values()).filter((o) => o.customerId.equals(customerId));
+  }
+
+  // The specification travels unchanged: no criteria translation, just the rule itself.
+  async findBySpecification(spec: OrderSpecification): Promise<Order[]> {
+    return Array.from(this.orders.values()).filter((o) => spec.isSatisfiedBy(o));
   }
 
   async save(order: Order): Promise<void> {
