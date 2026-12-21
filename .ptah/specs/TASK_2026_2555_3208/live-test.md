@@ -36,8 +36,8 @@ answer. Use a new log file for each run.
   with the same total of 60 and a sample count of 0.
 - So this is the result for lanes with equal scores and no evidence. It does not show what
   the model decides in the app after the confidence fix. That is not measured yet.
-- The lanes, limits and roles are simulated. `live-scores.json` is a copy of the stored
-  capability cells of 2026-12-19.
+- The lanes, limits and roles are simulated. `live-scores.json` holds invented scores. The
+  baseline used other scores, so a new run does not give exactly the same numbers.
 - The test does not use the decision guard or the Electron app.
 
 ## What the model gets now

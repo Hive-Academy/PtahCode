@@ -599,6 +599,7 @@ describe('SystemOneClient', () => {
 
   it('waits out a cold load and asks the daemon to keep the model', async () => {
     const daemon = residencyFetch(JSON.stringify({ models: [] }), 50);
+    const info = jest.fn();
     const client = new SystemOneClient(
       {
         baseUrl: 'http://127.0.0.1:11434',
@@ -607,10 +608,13 @@ describe('SystemOneClient', () => {
         coldTimeoutMs: 400,
         keepAlive: SYSTEM_ONE_KEEP_ALIVE,
       },
-      { fetch: daemon.fetch },
+      { fetch: daemon.fetch, logger: { debug: jest.fn(), info, warn: jest.fn(), error: jest.fn() } },
     );
 
     const result = requireSuccess(await client.decide(payload));
+    expect(info).toHaveBeenCalledWith(
+      '[lane-routing] decision call finished', expect.objectContaining({ timeoutMs: 400 }),
+    );
 
     expect(result.answers['implement'].choice).toBe('o1');
     expect(daemon.posts).toHaveLength(1);
