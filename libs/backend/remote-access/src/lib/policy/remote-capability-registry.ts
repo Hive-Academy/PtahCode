@@ -142,6 +142,7 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'provider:setAccountSelection': HOST_ONLY,
   'provider:signOutAccount': HOST_ONLY,
   'provider:cancelAccountSignIn': HOST_ONLY,
+  'provider:piSettings': HOST_ONLY,
   'provider:addCustomEntry': HOST_ONLY,
   'provider:updateCustomEntry': HOST_ONLY,
   'provider:removeCustomEntry': HOST_ONLY,

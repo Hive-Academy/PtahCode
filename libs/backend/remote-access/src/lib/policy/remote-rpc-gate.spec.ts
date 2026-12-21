@@ -228,7 +228,7 @@ it('classifies every catalog method once and preserves the expected totals', () 
   }
   expect(counts).toEqual({
     allowed: 382,
-    HOST_ONLY: 165,
+    HOST_ONLY: 166,
     REMOTE_FORBIDDEN: REMOTE_ACCESS_RPC_METHOD_NAMES.length,
   });
 });

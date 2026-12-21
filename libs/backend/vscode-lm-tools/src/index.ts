@@ -28,7 +28,11 @@ export {
 } from './lib/code-execution/mcp-core/effective-tool-list';
 // The per-call MCP caller context (session, workspace, tool profile). Hosts
 // and composition tests use it to run `ptah.*` calls as a given caller.
-export { runWithMcpRequestContext } from './lib/code-execution/mcp-core/mcp-request-context';
+export { buildSessionNamespace } from './lib/code-execution/namespace-builders/session-namespace.builder';
+export {
+  getCallerSessionId,
+  runWithMcpRequestContext,
+} from './lib/code-execution/mcp-core/mcp-request-context';
 // The `ptah_agent_list` Plan limits rows; the `$limits` host read builds its
 // rows from the same function so both show the same text.
 export {
@@ -102,6 +106,7 @@ export type {
   IBrowserCapabilities,
   BrowserSessionOptions,
 } from './lib/code-execution/namespace-builders/browser-namespace.builder';
+export { classifyHost } from './lib/code-execution/namespace-builders/private-network';
 export {
   canonicalPathInsideRoot,
   evaluateFileUrl,
@@ -177,3 +182,6 @@ export {
   SURFACE_UPDATE_TOOL_NAME,
   SURFACE_GET_STATE_TOOL_NAME,
 } from './lib/code-execution/mcp-core/surface-tools';
+
+export * from './lib/code-execution/mcp-core/native-tool-bridge';
+export { nativeToolKind } from './lib/code-execution/mcp-core/mcp-caller-policy';

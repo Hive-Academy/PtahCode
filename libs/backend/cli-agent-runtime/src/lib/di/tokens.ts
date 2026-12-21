@@ -1,6 +1,31 @@
 import { AGENT_MESSAGE_DISPATCH_JOURNAL } from '../cli-agents/messaging/agent-message-dispatch-journal.port';
 
+export type PiChildConsentLookup = (
+  projectPath: string,
+  sessionId?: string,
+) =>
+  | {
+      sourceId: string;
+      connectionId: string;
+      model: string;
+      keyRevision: number;
+      endpointRevision: number;
+      consentRevision: number;
+    }
+  | undefined;
+
+/** Fixed host errors of a Pi child start. The spawner maps them to safe refusal codes. */
+export const PI_CHILD_ERRORS = {
+  consentMismatch: 'Pi child model or saved consent changed.',
+  consentMissing:
+    'Pi child sessions require saved consent for the current connection and revision.',
+} as const;
+
+// Host launch metadata. Object spreads preserve it but JSON and IPC do not.
+export const PI_CHILD_SAVED_ONLY = Symbol('PiChildSavedOnly');
+
 export const CLI_AGENT_RUNTIME_TOKENS = {
+  PI_CHILD_CONSENT: Symbol.for('ptah.pi.child-consent'),
   EXTERNAL_COMPLETION_OUTBOX: Symbol.for('ExternalCompletionOutbox'),
   EXTERNAL_COMPLETION_RECORDER: Symbol.for('ExternalCompletionRecorder'),
   PARENT_DELIVERY_EVENT_SINK: Symbol.for('ParentDeliveryEventSink'),
@@ -28,7 +53,9 @@ export const CLI_AGENT_RUNTIME_TOKENS = {
   /** Three-phase purge of a deleted parent session's messages (`ParentSessionPurge`). */
   PARENT_SESSION_PURGE: Symbol.for('ParentSessionPurge'),
   AGENT_LANE_RESUME: Symbol.for('AgentLaneResume'),
-  AGENT_DELIVERY_RECEIPT_EVENT_SINK: Symbol.for('AgentDeliveryReceiptEventSink'),
+  AGENT_DELIVERY_RECEIPT_EVENT_SINK: Symbol.for(
+    'AgentDeliveryReceiptEventSink',
+  ),
   AGENT_SPAWN_TRUSTED_ROOTS: Symbol.for('AgentSpawnTrustedRoots'),
   CODEX_ADAPTER_FACTORY: Symbol.for('CodexAdapterFactory'),
   MCP_ATTACHMENT_PROBE: Symbol.for('McpAttachmentProbe'),
@@ -102,7 +129,9 @@ export const CLI_AGENT_RUNTIME_TOKENS = {
   PLAN_LIMIT_OWNER_DISCOVERY: Symbol.for('PlanLimitOwnerDiscovery'),
   // Keep this key in sync with LANE_ROUTING_TOKENS.DECISION_MODEL_CONFIG.
   // Importing lane-routing here would close a runtime cycle.
-  LANE_ROUTING_DECISION_MODEL_CONFIG: Symbol.for('LaneRoutingDecisionModelConfig'),
+  LANE_ROUTING_DECISION_MODEL_CONFIG: Symbol.for(
+    'LaneRoutingDecisionModelConfig',
+  ),
 
   // Guided CLI install and sign-in (TASK_2026_2421). See `cli-setup/`. Bound
   // by the Electron composition only; other hosts leave `cliSetup` off.
