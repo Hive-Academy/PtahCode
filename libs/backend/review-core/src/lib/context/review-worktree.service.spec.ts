@@ -5,9 +5,9 @@ import { createHash } from 'node:crypto';
 import type { RepoIdentity } from '@ptah-extension/review-contracts';
 import { inspectWorktreeNodeModules, Logger, unlinkWorktreeNodeModules, withWorktreeMutationLease } from '@ptah-extension/vscode-core';
 import type { ReviewAttemptRecord } from '../persistence/review-repository.interface';
-import { classifyReviewFailure } from '../review-failure';
+import { classifyReviewFailure, classifyReviewFailureRetry, NON_RETRYABLE_REVIEW_FAILURE_CODES } from '../review-failure';
 import type { IReviewCommandRunner, IReviewContextFiles, ReviewCommandResult } from './review-context.ports';
-import { ReviewWorktreeService } from './review-worktree.service';
+import { ReviewGitOutputLimitError, ReviewWorktreeService } from './review-worktree.service';
 
 jest.mock('@ptah-extension/vscode-core', () => ({
   ...jest.requireActual('@ptah-extension/vscode-core'),
@@ -91,6 +91,17 @@ describe('ReviewWorktreeService.create', () => {
     const { service, run } = setup((args) => args[0] === 'fetch' ? { ...ok(), timedOut: true } : ok());
     const failure = await service.create(repo, '/repo', '/attempts', 'attempt-1', sha, 7).catch((error: unknown) => error);
     expect(classifyReviewFailure(failure, 'context').code).toBe('git-timeout');
+    expect(run.mock.calls.map((call) => call[2][0])).toEqual(['fetch']);
+    expect(withWorktreeMutationLease).not.toHaveBeenCalled();
+  });
+
+  it('reports git-output-limit, not git-timeout, when fetch output hits its cap, and never retries it', async () => {
+    const { service, run } = setup((args) => args[0] === 'fetch' ? { ...ok(), outputLimitExceeded: true } : ok());
+    const failure = await service.create(repo, '/repo', '/attempts', 'attempt-1', sha, 7).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(ReviewGitOutputLimitError);
+    expect(classifyReviewFailure(failure, 'context').code).toBe('git-output-limit');
+    expect(classifyReviewFailureRetry(failure)).toEqual({ kind: 'permanent' });
+    expect(NON_RETRYABLE_REVIEW_FAILURE_CODES).toContain('git-output-limit');
     expect(run.mock.calls.map((call) => call[2][0])).toEqual(['fetch']);
     expect(withWorktreeMutationLease).not.toHaveBeenCalled();
   });
@@ -218,6 +229,11 @@ describe('ReviewWorktreeService.listAttemptSources', () => {
   it('throws when git cannot list worktrees', async () => {
     const { service } = setup(() => ({ ...ok(), exitCode: 1 }));
     await expect(service.listAttemptSources(repo, '/repo', '/attempts')).rejects.toThrow('Git worktree list failed');
+  });
+
+  it('fails instead of parsing a partial worktree list when its output hits the cap', async () => {
+    const { service } = setup(() => ({ ...ok('worktree /attempts/attempt-1/src'), outputLimitExceeded: true }));
+    await expect(service.listAttemptSources(repo, '/repo', '/attempts')).rejects.toBeInstanceOf(ReviewGitOutputLimitError);
   });
 });
 

@@ -30,6 +30,11 @@ export class ReviewGitTimeoutError extends Error {
   readonly code = 'git-timeout';
   constructor() { super('Git operation timed out'); }
 }
+/** A command's combined output hit its byte cap. Deterministic for a given head: never retryable. */
+export class ReviewGitOutputLimitError extends Error {
+  readonly code = 'git-output-limit';
+  constructor() { super('Git command output exceeded the size limit'); }
+}
 export class ReviewGitHeadMissingError extends Error {
   constructor() { super('PR head commit is unavailable after fetch'); }
 }
@@ -71,8 +76,10 @@ export class ReviewWorktreeService {
     // Fetch the PR head first and treat a hanging probe as a missing head.
     const fetched = await this.commands.run(repo, 'git', ['fetch', '--no-tags', 'origin', `+refs/pull/${prNumber}/head`], repoRoot, WorktreeTimeoutMs, signal);
     if (fetched.timedOut) throw new ReviewGitTimeoutError();
+    if (fetched.outputLimitExceeded) throw new ReviewGitOutputLimitError();
     const headRef = `${headSha}^{commit}`;
     const present = await this.commands.run(repo, 'git', ['cat-file', '-e', headRef], repoRoot, HeadProbeTimeoutMs, signal);
+    if (present.outputLimitExceeded) throw new ReviewGitOutputLimitError();
     if (present.timedOut || present.exitCode !== 0 || present.unavailable) throw new ReviewGitHeadMissingError();
     return withWorktreeMutationLease(repoRoot, async () => {
       if (await this.files.exists(root)) {
@@ -86,6 +93,7 @@ export class ReviewWorktreeService {
       try {
         const added = await this.commands.run(repo, 'git', ['worktree', 'add', '--detach', paths.src, headSha], repoRoot, WorktreeTimeoutMs, signal);
         if (added.timedOut) throw new ReviewGitTimeoutError();
+        if (added.outputLimitExceeded) throw new ReviewGitOutputLimitError();
         if (added.exitCode !== 0 || added.unavailable) throw new ReviewGitWorktreeError(added.stderr);
         const actual = await this.git(repo, paths.src, ['rev-parse', 'HEAD'], false, signal);
         if (actual.trim().toLowerCase() !== headSha) throw new Error('Detached worktree HEAD differs from PR head');
@@ -95,7 +103,8 @@ export class ReviewWorktreeService {
         await this.files.mkdir(paths.meta);
         return paths;
       } catch (error: unknown) {
-        if (error instanceof ReviewGitTimeoutError) throw error;
+        // A killed process (real timeout or an output-limit stop) can still be exiting: skip cleanup, same as a timeout.
+        if (error instanceof ReviewGitTimeoutError || error instanceof ReviewGitOutputLimitError) throw error;
         await this.cleanupAttempt(repo, repoRoot, paths).catch((cleanupError: unknown) => {
           // degradation-audit: reported — preserve the original Git failure and log cleanup failure.
           this.logger.error('Review worktree cleanup failed', cleanupError instanceof Error ? cleanupError : new Error(String(cleanupError)));
@@ -109,6 +118,7 @@ export class ReviewWorktreeService {
     return async (args: string[], cwd: string): Promise<ExecGitResult> => {
       const result = await this.commands.run(repo, 'git', args, cwd, GitTimeoutMs);
       if (result.timedOut) throw new ReviewGitTimeoutError();
+      if (result.outputLimitExceeded) throw new ReviewGitOutputLimitError();
       if (result.unavailable || result.exitCode === null) throw new Error('Git unavailable for review worktree operation');
       return { stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode };
     };
@@ -138,6 +148,7 @@ export class ReviewWorktreeService {
       }
       const result = await this.commands.run(repo, 'git', ['worktree', 'remove', '--force', src], repoRoot, timeout);
       if (result.timedOut) throw new ReviewGitTimeoutError();
+      if (result.outputLimitExceeded) throw new ReviewGitOutputLimitError();
       if (result.unavailable || result.exitCode !== 0 || await this.files.exists(src)) {
         throw new Error('Review source removal failed');
       }
@@ -248,6 +259,7 @@ export class ReviewWorktreeService {
     // No `-z`: it needs Git 2.36, and attempt paths are generated, so they hold no newline.
     const listed = await this.commands.run(repo, 'git', ['worktree', 'list', '--porcelain'], repoRoot, GitTimeoutMs);
     if (listed.timedOut) throw new ReviewGitTimeoutError();
+    if (listed.outputLimitExceeded) throw new ReviewGitOutputLimitError();
     if (listed.exitCode !== 0 || listed.unavailable) throw new Error('Git worktree list failed');
     const ids = new Set<string>();
     for (const line of listed.stdout.split(/\r?\n/)) {
@@ -266,12 +278,14 @@ export class ReviewWorktreeService {
   private async pruneWorktrees(repo: RepoIdentity, repoRoot: string): Promise<void> {
     const pruned = await this.commands.run(repo, 'git', ['worktree', 'prune'], repoRoot, GitTimeoutMs);
     if (pruned.timedOut) throw new ReviewGitTimeoutError();
+    if (pruned.outputLimitExceeded) throw new ReviewGitOutputLimitError();
     if (pruned.exitCode !== 0 || pruned.unavailable) throw new Error('Git worktree prune failed');
   }
 
   private async git(repo: RepoIdentity, cwd: string, args: readonly string[], allowExitOne = false, signal?: AbortSignal): Promise<string> {
     const result = await this.commands.run(repo, 'git', args, cwd, GitTimeoutMs, signal);
     if (result.timedOut) throw new ReviewGitTimeoutError();
+    if (result.outputLimitExceeded) throw new ReviewGitOutputLimitError();
     if (result.unavailable || (result.exitCode !== 0 && !(allowExitOne && result.exitCode === 1))) {
       throw new Error(`Git ${args[0]} failed`);
     }

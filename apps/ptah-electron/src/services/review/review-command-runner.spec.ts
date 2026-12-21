@@ -197,13 +197,14 @@ describe('ReviewCommandRunner', () => {
           controller.abort();
           controller.abort();
         } else {
+          // Hitting the output cap stops the process on its own: no abort needed to reach `close`.
           child.stdout.emit('data', Buffer.alloc(1_000_001, 'x'));
-          controller.abort();
         }
         child.emit('close', 0, null);
-        await expect(result).resolves.toMatchObject({
-          exitCode: 0, timedOut: true,
-        });
+        await expect(result).resolves.toMatchObject(
+          reason === 'output cap' ? { exitCode: 0, timedOut: false, outputLimitExceeded: true }
+            : { exitCode: 0, timedOut: true, outputLimitExceeded: false },
+        );
         expect(killTree).toHaveBeenCalledTimes(reason === 'exited' && process.platform === 'win32' ? 0 : 1);
         if (reason !== 'exited' || process.platform !== 'win32')
           expect(killTree).toHaveBeenCalledWith(43210, 'SIGTERM', expect.any(Function),
@@ -216,6 +217,39 @@ describe('ReviewCommandRunner', () => {
       }
     },
   );
+  it('keeps the output-limit reason when the deadline also fires before the stopped process closes', async () => {
+    jest.useFakeTimers();
+    const root = await mkdtemp(join(tmpdir(), 'ptah-review-cap-race-'));
+    const checkout = join(root, 'repo');
+    const source = join(root, 'attempts', 'claim', 'src');
+    await mkdir(checkout);
+    await mkdir(source, { recursive: true });
+    const child = Object.assign(new childProcess.ChildProcess(), {
+      stdout: new PassThrough(), stderr: new PassThrough(),
+    });
+    Object.defineProperty(child, 'pid', { value: 43220, configurable: true });
+    jest.spyOn(child, 'kill').mockReturnValue(true);
+    let spawned: () => void = () => undefined;
+    const spawnReady = new Promise<void>((resolve) => { spawned = resolve; });
+    jest.mocked(childProcess.spawn).mockImplementationOnce(() => { spawned(); return child; });
+    const runner = new ReviewCommandRunner(
+      async () => ({ repoRoot: checkout, attemptsRoot: join(root, 'attempts') }),
+      { error: jest.fn() }, jest.fn(async () => undefined), emptyQuery,
+    );
+    try {
+      const result = runner.run(repoA, 'node', ['--version'], source, 100);
+      await spawnReady;
+      // The cap fires first and stops the process, but it is slow to actually exit:
+      // the deadline timer still elapses before `close` arrives.
+      child.stdout.emit('data', Buffer.alloc(1_000_001, 'x'));
+      await jest.advanceTimersByTimeAsync(100);
+      child.emit('close', null, 'SIGTERM');
+      await expect(result).resolves.toMatchObject({ timedOut: false, outputLimitExceeded: true });
+    } finally {
+      jest.useRealTimers();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
   it('keeps the deadline after leader exit while a descendant holds the pipes', async () => {
     jest.useFakeTimers();
     const root = await mkdtemp(join(tmpdir(), 'ptah-review-inherited-pipe-'));
@@ -371,9 +405,9 @@ describe('ReviewCommandRunner', () => {
       await expect(runner.run(repoA, 'node', ['--version'], source, 10_000))
         .resolves.toEqual(expect.objectContaining({ timedOut: false }));
       await expect(runner.run(repoA, 'node', ['-e', "process.stdout.write('x'.repeat(1_000_001))"], source, 5_000))
-        .resolves.toEqual(expect.objectContaining({ timedOut: true }));
+        .resolves.toEqual(expect.objectContaining({ timedOut: false, outputLimitExceeded: true }));
       await expect(runner.run(repoA, 'git', ['ls-files', '-s', '-z'], source, 5_000))
-        .resolves.toEqual(expect.objectContaining({ timedOut: false, stdout: expect.stringMatching(/^x+$/) }));
+        .resolves.toEqual(expect.objectContaining({ timedOut: false, outputLimitExceeded: false, stdout: 'x'.repeat(1_000_001) }));
       await expect(runner.run(repoA, 'git', ['worktree', 'add'], checkoutB, 1_000))
         .rejects.toMatchObject({ code: 'review-command-cwd-outside-roots' });
       await expect(runner.run(repoA, 'node', ['--version'], escape, 1_000))
