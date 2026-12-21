@@ -1,49 +1,145 @@
 # Stage A discovery, design, roadmap, and foundation
 
-## Step a) Discovery — mandatory, two-round `AskUserQuestion`
+## Step a) Discovery — mandatory, `AskUserQuestion` throughout
 
 Discovery is not optional and answers are never assumed. Ask every choice question through the `AskUserQuestion` tool (2-4 options each) — not as prose. If the `AskUserQuestion` tool is unavailable in this harness, ask the same question in plain text, listing the same options, and wait for the answer before proceeding — the tool may degrade, the question may not. Never answer a discovery question on the user's behalf. Never proceed to Step a2 or scaffolding while a required question is unanswered.
 
-If the seed prompt already contains an intake block (product, users, constraints), read it first. Acknowledge what it already answers and skip those questions; still ask everything the intake block leaves open.
+If the seed prompt already contains an intake block (product, users, constraints), read it first and acknowledge what it already answers.
+
+**What "already answered" means, and what it does not.** The intake answers *facts*: what the product is, who it is for, which platform. It does not answer *decisions*. A technology named in the intake, in the product description, or in the user's own words is a preference to weigh — never a decision already taken, and never a reason to skip the question that would have examined it. Reading "we need microservices" as settled topology, or a named vendor as a settled vendor, is the single most common way this stage goes wrong.
+
+### Option order in a timed card
+
+`AskUserQuestion` has a five-minute idle timer, and on both timeout and a lost webview the host resolves the card by selecting **the first option of every question**. Nothing in the reply tells you that no human answered.
+
+1. **Write the deferring option first** — `Not sure yet`, `Leave this open`, `Stop here and wait for me` — so a card nobody answered defers instead of agreeing.
+2. **This overrides the usual habit of putting the recommended option first.** The recommendation goes second and stays labelled. Only the order changes.
+3. **A consequential question is never satisfied by its default.** Jurisdiction and tax facts, vendor-class confirmation, "accept all recommendations", and permission to scaffold each need a non-first option or a typed reply.
+4. **Every option list in this file is already written deferring-first.** Keep it that way when you copy one into a card, and when you write a question this file does not list. A list that reads naturally — the commitment first, "not sure" last — is the broken one.
+5. **A deferring answer ends your turn.** Do not re-ask: you cannot tell a timeout from a user who meant to defer, and on a lost webview a re-ask loops instantly. State in one sentence what is still open, then stop and wait for a normal message. Dependent work stays pending, never approved.
 
 ### Round 1 — Business (ask first, always)
 
 1. **What are you building?** Free text. If the intake block already answers this, restate it back to the user for confirmation instead of re-asking.
-2. **Who is the customer?** — B2B / B2C / Internal tool / Recommend for me
+2. **Who is the customer?** — Not sure yet / B2B / B2C / Internal tool. (Four options, the card limit. `Not sure yet` covers "recommend for me" here: with no customer type there is nothing to recommend from.)
 3. **Core jobs-to-be-done.** Ask for 2-3 candidate domains (e.g., "Orders, Users, Billing"). Free text; offer example domain sets as options if the user is unsure.
 4. **MVP scope.** What ships first vs. later. Free text.
-5. **Monetization?** — Yes / No / Undecided
+5. **Monetization?** — Undecided / Yes / No
 
-Do not start Round 2 until every Round 1 question is answered.
+Spend any freed question budget here, on what the product actually does, rather than on vendor questions. For a product whose core is its own rules — how a feed is ordered, who may moderate and with what powers, when money reaches a payee and what a refund does after a payout, what a ranking ranks — ask that, and ask it before anything about a database.
 
-### Round 2 — Stack (ask after Round 1 is complete)
+Do not start Round 2a until every Round 1 question is answered.
 
-1. **Frontend** — Angular / React / Recommend for me
+### Round 2a — Delivery technology only (ask after Round 1 is complete)
+
+1. **Frontend** — Not sure yet / Recommend for me / Angular / React
    - Angular -> loads `angular-frontend-patterns` in Stage B
    - React -> loads `react-best-practices` + `react-nx-patterns` in Stage B
-2. **API** — NestJS / Other / Recommend for me
-3. **DB/ORM** — Prisma + ZenStack / Other / Recommend for me
-4. **Auth shape** — Built-in JWT / External provider (Clerk, Auth0, WorkOS, Cognito, Supabase Auth, etc.) / SSO/SAML required from day one / Recommend for me
-5. **Tenancy** — Single-tenant / Multi-tenant, shared DB with row-level isolation / Multi-tenant, dedicated schema or database (ask which next) / Recommend for me
+2. **API** — Not sure yet / Recommend for me / NestJS / Other
 
-When the user picks "Recommend for me," choose Angular, NestJS, Prisma + ZenStack for multi-tenant (Prisma otherwise), and built-in JWT unless SSO or an external provider was requested. Recommend shared-DB multi-tenancy for B2B SaaS and single-tenancy for B2C or internal tools; ask if the customer model is unclear. Name each choice with a one-sentence rationale before moving on. Discovery answers override these defaults.
+These two stay here because they depend on nothing the domain model produces, and because the Frontend answer selects Stage B skills.
+
+**Persistence, authentication and tenancy are deliberately not asked here.** They were, and asking them before the domain model existed is what put an ORM type into a domain contract and what turned "Identity is a generic subdomain" into "build our own login". Each is now a capability of the sourcing pass in Step a2, decided after its subdomain class is known.
+
+When the user picks "Recommend for me", recommend one option, name it, and give a one-sentence reason that refers to this project. Recommend nothing you were not asked for: a frontend answer is not a license to also settle the ORM, the auth shape or the tenancy model. Discovery answers override any recommendation.
 
 ### Conditional (ask only when relevant)
 
-6. **Billing model** (only if monetization = Yes): freemium / trial-to-paid / usage-based, seat-based, or hybrid (ask which next) / undecided
-7. **Compliance** (only if user mentions enterprise/health/finance): GDPR, SOC2, HIPAA, PCI
-8. **Inbound integrations** (only if user mentions external services): which webhooks land on day one
-9. **Deployment target** (only if user has a fixed target): Docker/K8s, serverless, PaaS
+3. **Billing model** (only if monetization = Yes): undecided / freemium / trial-to-paid / usage-based, seat-based or hybrid. If the third option is chosen, the follow-up card asking which one also leads with `Not sure yet`.
+4. **Compliance** (only if user mentions enterprise/health/finance) — free text, not a card: ask which regimes apply, and treat `I do not know yet` as a valid answer that leaves the item open. GDPR, SOC2, HIPAA and PCI are examples to offer, not options to choose between.
+5. **Inbound integrations** (only if user mentions external services): which webhooks land on day one
+6. **Deployment target** (only if user has a fixed target) — free text, not a card: Docker/K8s, serverless and PaaS are examples to offer. If asked as a card, the deferring option comes first.
 
-Record answers in `.ptah/scope-decisions.md` (one section per question, with the chosen value and a one-sentence rationale).
+The billing *model* is how the product charges. It is not the payment vendor, which the sourcing pass decides.
+
+Record answers in `.ptah/scope-decisions.md` as you settle them, one section per question, with the chosen value and a one-sentence rationale. See "Recording a decision" below for the required shape. Write each record when the decision is made, not in one pass at the end — a record written from memory at the end is the record that never gets written.
 
 ## Step a2) Domain + Workspace Design
 
-Run after discovery, before Step b (Roadmap) and before any scaffolding.
+Run after discovery, before Step b (Roadmap) and before any scaffolding. The order of the four parts below is load-bearing: the domain model classifies each capability, the class decides whether the capability is built or adopted, and only then does the library layout have the inputs it needs.
 
-1. Invoke the `ddd-architecture` skill (ptah-core plugin) with the Round 1 answers — jobs-to-be-done, candidate domains, MVP scope. It names the bounded contexts and aggregates. Discovery answers are already available; `ddd-architecture` does not re-ask its own discovery questions when invoked this way (see its "When to Engage User" note).
-2. Invoke the [`nx-workspace-architect`](../../nx-workspace-architect/SKILL.md) skill with the bounded contexts from step 1 and the Round 2 stack answers. It derives the lib layout, naming, and tags for the foundation.
-3. Both outputs seed Step b's roadmap: the bounded contexts become Phase 3 (Domain Modules) items; the lib layout becomes the Foundation phase's library list.
+### a2.1 Domain model, with a class per capability
+
+Invoke the `ddd-architecture` skill (ptah-core plugin) with the Round 1 answers — jobs-to-be-done, candidate domains, MVP scope. It names the bounded contexts and aggregates. Discovery answers are already available; `ddd-architecture` does not re-ask its own discovery questions when invoked this way (see its "When to Engage User" note).
+
+It also classifies each context **and each capability inside it** as `core`, `supporting` or `generic`. Classify the capability, not only the context: a core context routinely contains generic capabilities. Billing may be core because the fee split and the ledger are this product's own rules, while card processing and payout rails inside it are generic and bought.
+
+### a2.2 Topology — how many deployment units
+
+Decide this after the contexts exist and before the sourcing pass, and publish it as its own page.
+
+**Recommend one deployment unit with strictly separated modules — a modular monolith — as the
+starting point.** It gives one release, one transaction across module boundaries, one log to
+search and one command to run locally, while each module still owns its data and is reached only
+through its front door, so moving one out later is a contained change rather than a rewrite. Say plainly what it is not: any rule that spanned the extracted module and the rest loses its shared transaction, and that rule needs new failure and consistency handling. The modules keep the extraction cheap; they do not make it free.
+
+Recommend separate deployment units only for a reason that can be stated and checked:
+
+- more than one team ships this product, and shared releases block them;
+- one module has a genuinely different load or resource shape, in which case split that one module
+  and not all of them;
+- a compliance boundary requires separate processing or storage for one kind of data.
+
+**A request for microservices is a goal, not an answer.** Treat it the way the identity requires:
+name what the user actually wants — usually that the product keeps working as it grows — show both
+layouts over the same contexts, state what the split costs on cross-module changes, debugging,
+transactions and local runs, and what it buys. Define "deployment unit" and "module" before using
+them; the distinction is the whole argument, and most people asking for microservices are asking
+for the module separation they can have for free. Then let the user decide, and record an override
+with their reason.
+
+Record it as decision `topology`, with `subdomainClass` and `sourcingRule` omitted — it is a
+structural decision, not a sourcing one — and no sources, because it rests on no outside fact that
+expires.
+
+### a2.3 Sourcing pass — once per capability that is not core
+
+The class decides the question, before any product name is considered:
+
+| Class | Sourcing rule | What to do |
+|---|---|---|
+| `core` | `build` | Not a question. It is built, because it is what the product is. Say so and move on. |
+| `supporting` | `build-or-outsource` | Ask, with build as a real option. |
+| `generic` | `adopt` | Ask, with adopt as the recommendation and build needing a stated reason. |
+
+For each capability the rule sends to a question, run these seven steps **in this order**:
+
+1. **State the pattern.** What is true whichever option wins — the obligations, the data that must be held, the failure that must be handled. No product name yet.
+2. **Collect the facts the answer depends on.** For money: the country of the business, the countries the money must reach, and who owes the sales tax. For identity: whether single sign-on is required, and by when. Ask these as questions; do not infer them.
+3. **Decide the vendor class, before the product.** Payments is `payment-processor` or `merchant-of-record` — a different allocation of tax liability and of who the customer legally buys from, not a different price. Identity is a library in your own process, a self-hosted server, or a managed service. A class ruled out by the facts in step 2 removes every product in it at once, for a reason the user can check.
+4. **Compare real options on named rows.** Three or four options inside the chosen class, compared on the rows that matter for this capability — for money: country support, payout support, fee split, who owes the tax, cost, integration effort, lock-in. Every cell that is an outside fact carries the page it came from and the date it was read. A cell you could not verify says `unknown`; it never carries a remembered number.
+5. **Recommend, conditionally.** The recommendation names the facts it depends on: "given that the business is in X and payees are in Y". Say plainly what would change it.
+6. **The user decides.** Their answer is recorded, including a choice against the recommendation and against the sourcing rule.
+7. **Only now, the chosen product's own guidance.** Read its current documentation at this point rather than recalling it. Products were named in step 4, as a compared shortlist with sources; what waits until step 7 is a product's own setup detail — its SDK, its configuration, its webhook shape. Nothing vendor-specific is written before the user has decided.
+
+**When a step 2 fact is unknown**, what happens next depends on what the fact does:
+
+- A fact that moves a comparison row — cost, effort, lock-in — lets the decision proceed. Record it as open, recommend the option that is cheapest to change, and name the row that would move.
+- A fact that gates eligibility — business country, payee regions, tax liability — does not. Leave the decision open with `finalChoice: "undecided"`, show the shortlist with the eligibility row marked `unknown`, and state the one fact that would resolve it. Recommending here means recommending a vendor that may not lawfully serve this business.
+
+**Never state an outside fact you did not check.** Prices, supported-country lists and acceptable-use policies change without notice, and a remembered one is confidently wrong. Re-check price and policy at decision time, every time. Treat country and payout-region lists as good for about thirty days, and which products sit in a vendor class for about ninety. An obligation that belongs to the class — a merchant of record owes the tax, a processor does not — does not expire.
+
+### a2.4 Library layout
+
+Invoke the [`nx-workspace-architect`](../../nx-workspace-architect/SKILL.md) skill with the bounded contexts from a2.1, the topology from a2.2, the Round 2a answers, **and the sourcing outcomes from a2.3**. The sourcing outcomes are part of its input, not an afterthought: whether persistence is an ORM or a managed service, and whether identity is a library or a provider, changes which libraries exist.
+
+All four outputs seed Step b's roadmap: the bounded contexts become Phase 3 (Domain Modules) items; the topology decides whether the Foundation phase builds one deployment unit or several; the lib layout becomes the Foundation phase's library list; each adopted capability becomes an integration item in its own phase.
+
+### Recording a decision
+
+Every decision from Round 1, Round 2a and the sourcing pass goes in `.ptah/scope-decisions.md`. Four lines are visible to a reader — recommendation, final choice, project reason, override — and the detail block carries the rest as one JSON object.
+
+A sourcing decision carries three fields beyond the usual ones:
+
+| Field | Value |
+|---|---|
+| `subdomainClass` | `core`, `supporting` or `generic`. Classified for this capability, never inherited from the context around it. |
+| `sourcingRule` | `build`, `build-or-outsource` or `adopt`, derived from the class by the table in a2.3. |
+| `vendorClass` | The step 3 class, for example `payment-processor` or `merchant-of-record`. The literal `none` when the capability has no real classes. Required whenever `sourcingRule` is not `build`. |
+
+A final choice that contradicts its `sourcingRule` — building something the rule says to adopt, or the reverse — is legal, and requires `Override: yes` with the user's own reason on the visible `Project reason` line. That mismatch is worth seeing: labelling identity generic and then building a login is exactly the failure this record exists to make visible.
+
+A capability nobody discussed is recorded too, with `undecided` as the final choice. Silence that is written down is a gap someone can find.
 
 ## Step b) Roadmap
 
@@ -63,26 +159,26 @@ Scaffold ONLY what is load-bearing for Stage B. Decide scope from discovery answ
 
 ### Always include
 
-- Nx workspace with the frontend and API frameworks chosen in Round 2 discovery (NestJS is the default API framework).
+- Nx workspace with the frontend and API frameworks chosen in Round 2a discovery (NestJS is the default API framework).
 - Base apps: one frontend (`apps/web`), one API (`apps/api`).
 - ESLint with module-boundary rules; Prettier; Jest/Vitest test config.
 - `libs/shared/domain` (base classes), `libs/api-interfaces` (DTOs/contracts), following the lib layout from Step a2.
 - Minimal CI (lint + typecheck + test on PR). No deploy pipeline yet.
-- README pointing future contributors at `.ptah/roadmap.md`.
+- README pointing future contributors at `.ptah/roadmap.md` and `.ptah/scope-decisions.md`.
 
 ### Include only when discovery makes them load-bearing
 
-The triggers and additions below are the default when the user picks "Recommend for me" in Round 2. An explicit Round 2 answer (e.g., a different ORM) overrides the corresponding row.
+Each row below says what *kind* of thing the foundation needs. The product that fills it comes from the sourcing pass in a2.3 and from `.ptah/scope-decisions.md` — not from this table, which names no vendor on purpose.
 
 | Trigger from discovery                                                  | Add to foundation                                                                               |
 | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| Multi-tenant from day one (any tenant model other than single-tenant)   | Prisma + ZenStack baseline, tenant context middleware stub, `libs/shared/infrastructure/tenant` |
-| External auth provider OR SSO required day one                          | `libs/shared/infrastructure/auth` with provider interface stub (no concrete provider yet)       |
-| Persistent storage required for first domain (true for almost all SaaS) | Prisma library + initial `schema.prisma` with `User` + `Tenant` (if multi-tenant) only          |
+| Multi-tenant from day one (any tenant model other than single-tenant)   | The persistence baseline chosen for this project, a tenant context middleware stub, and `libs/shared/infrastructure/tenant`. Row-level isolation needs an enforcement point; name it, whether it is a policy layer, database row-level security, or application-side filtering. |
+| External auth provider OR SSO required day one                          | `libs/shared/infrastructure/auth` with a provider interface stub and no concrete provider        |
+| Persistent storage required for first domain (true for almost all SaaS) | The persistence library chosen for this project, with an initial schema holding `User` and `Tenant` (if multi-tenant) only |
 | Billing in MVP                                                          | Nothing in foundation — billing lives entirely in Stage B (`saas-platform-patterns`)            |
 | Webhooks in MVP                                                         | Nothing in foundation — webhook layer lives in Stage B (`webhook-architecture`)                 |
 | Real-time/SSE in MVP                                                    | Nothing in foundation — events live in Stage B (`resilient-nestjs-patterns`)                    |
-| Compliance flagged (SOC2/HIPAA/PCI)                                     | Add audit-log primitive to Prisma schema; defer the rest to a Compliance phase                  |
+| Compliance flagged (SOC2/HIPAA/PCI)                                     | Add an audit-log primitive to the schema; defer the rest to a Compliance phase                  |
 
 If a trigger does not fire, do NOT scaffold the corresponding library. Stage B will create it with the right context.
 
@@ -92,3 +188,4 @@ If a trigger does not fire, do NOT scaffold the corresponding library. Stage B w
 - `nx run-many -t lint,typecheck,test` passes (with empty/placeholder tests where needed).
 - `nx graph` renders without errors.
 - `.ptah/roadmap.md` and `.ptah/scope-decisions.md` exist and are committed-ready.
+- `.ptah/scope-decisions.md` has a record for every capability the sourcing pass reached, including the ones left `undecided`.

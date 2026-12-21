@@ -5,6 +5,21 @@ description: "Use for NestJS retries or fallbacks and dynamic modules. For overl
 
 # Resilient NestJS Patterns
 
+## Before any vendor-specific guidance
+
+Read `.ptah/scope-decisions.md` first.
+
+- If this capability's decision is **open or absent**, do not pick a product. Raise it with the
+  user and run it through the sourcing order: the pattern, the facts it depends on, the vendor
+  class, a real comparison with dated sources, a conditional recommendation, their decision, and
+  only then the product's own guidance.
+- If the user chose a **different product from the one in the examples below**, keep the pattern
+  and read that product's current documentation. The examples here are illustrations, not a
+  choice. A name in a code sample has never been asked about.
+- Never state a price, a supported-country list or an acceptable-use policy from memory. Check it
+  at decision time, cite the page, and give the date you read it. If you cannot check it, say
+  `unknown`.
+
 ## Apply
 
 - Use during a Stage B module task when the module needs orchestration, reliability, events, or configurable wiring.
