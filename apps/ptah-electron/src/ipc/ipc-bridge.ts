@@ -85,6 +85,14 @@ const BATCHABLE_STREAM_TYPES: ReadonlySet<string> = new Set<string>([
   MESSAGE_TYPES.SETUP_WIZARD_ANALYSIS_STREAM,
   MESSAGE_TYPES.SETUP_WIZARD_SCAN_PROGRESS,
   MESSAGE_TYPES.INDEXING_PROGRESS,
+  // Knowledge preparation ticks once per document and a folder can hold
+  // hundreds, so these arrive at the same rate as indexing ticks and are
+  // batched for the same reason. This set only decides BATCHING: a type absent
+  // from it is still delivered, so it is not an allow-list and adding a
+  // channel here authorizes nothing. `knowledge:injected` is deliberately
+  // absent: it fires at most once per turn and the "Knowledge used" strip
+  // should appear without waiting for a batch window.
+  MESSAGE_TYPES.KNOWLEDGE_PROGRESS,
   MESSAGE_TYPES.AGENT_MONITOR_OUTPUT,
 ]);
 

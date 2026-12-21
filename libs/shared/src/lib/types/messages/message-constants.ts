@@ -326,6 +326,18 @@ export const MESSAGE_TYPES = {
   /** Backend → Frontend: workspace indexing run finished successfully. */
   INDEXING_COMPLETE: 'indexing:complete',
   INDEXING_FAILED: 'indexing:failed',
+  /**
+   * Backend → Frontend: knowledge preparation progress tick
+   * (TASK_2026_2577_b7a3). A dedicated push message mirroring
+   * `indexing:progress`, NOT the activity emitter, which forbids dual
+   * broadcast.
+   */
+  KNOWLEDGE_PROGRESS: 'knowledge:progress',
+  /**
+   * Backend → Frontend: the passages host injection put into one turn (U9
+   * limit 5). Drives the expandable "Knowledge used" strip.
+   */
+  KNOWLEDGE_INJECTED: 'knowledge:injected',
   BATCH: 'batch',
   /** Backend → Frontend: observation queue row captured by a hook. */
   MEMORY_OBSERVATION_CAPTURED: 'memory:observationCaptured',

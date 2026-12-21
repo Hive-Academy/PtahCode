@@ -153,6 +153,17 @@ export * from './rpc/rpc-editor.types';
 export * from './rpc/rpc-memory.types';
 export * from './rpc/rpc-mem.types';
 export * from './rpc/rpc-corpus.types';
+/**
+ * The knowledge library's wire types (TASK_2026_2577_b7a3, batch B4). The
+ * `knowledge:*` METHOD NAMES are deliberately not in `RpcMethodRegistry` or
+ * `RPC_METHOD_ENTRIES` yet: `assertManifestInvariants` in `rpc-handlers`
+ * requires the union of host-profile manifest entries to be exactly
+ * `RPC_METHOD_NAMES`, and an enabled manifest entry with no handler makes
+ * `resolveRpcHandlerPlan` throw at boot. The names therefore land with their
+ * handler in batch B6a, in one commit, from
+ * `KNOWLEDGE_RPC_METHOD_NAMES` below.
+ */
+export * from './rpc/rpc-knowledge.types';
 import type {
   ArtifactListRequest,
   ArtifactListResponse,
@@ -724,6 +735,7 @@ import type {
   CorpusSuggestParams,
   CorpusSuggestResult,
 } from './rpc/rpc-corpus.types';
+
 
 import type {
   IndexingGetStatusParams,
@@ -2787,6 +2799,7 @@ export interface RpcMethodRegistry
     params: CorpusSuggestParams;
     result: CorpusSuggestResult;
   };
+
   'skillSynthesis:listClones': {
     params: SkillSynthesisListClonesParams;
     result: SkillSynthesisListClonesResult;
@@ -4339,6 +4352,7 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'corpus:rebuild': true,
   'corpus:delete': true,
   'corpus:suggest': true,
+
 
   // The runtime guard accepts the skillSynthesis prefix; this map lists its
   // retained methods individually for the compile-time contract.

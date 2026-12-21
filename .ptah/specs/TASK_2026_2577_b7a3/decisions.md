@@ -762,3 +762,83 @@ succeeded. Checked directly that the exclusions do not hide the library:
 `eslint . -f json` lists 5 files and ignores the corpus; `tsc --listFiles`
 lists exactly `src/index.ts`, `manifest.ts` and `eval-questions.ts`, excluding
 the corpus's own `.ts` files.
+
+## B4 DELIVERED — knowledge-contracts, wire types, push channels
+
+New library `libs/backend/knowledge-contracts` (`scope:extension`, `type:core`)
+with the domain vocabulary, concept cards and citations, the decision gate, the
+U9 injection limits, four ports with DI tokens and a `NullKnowledgeSearch`.
+`libs/shared/src/lib/types/rpc/rpc-knowledge.types.ts` carries the wire types
+for the fourteen `knowledge:*` methods and the two push payloads.
+`message-constants.ts` gains `KNOWLEDGE_PROGRESS` and `KNOWLEDGE_INJECTED`.
+`tsconfig.base.json` maps both new libraries; `nx.json` and
+`.commitlintrc.json` list them.
+
+### The RPC method names are deferred to B6a, deliberately
+
+The plan's B4 row says "Add and allow-list `knowledge:*` RPCs" in
+`rpc.types.ts`. That cannot ship in B4. `assertManifestInvariants`
+(`rpc-handlers/src/lib/host-profile/manifest.ts:677`) requires the union of
+host-profile manifest entries to be EXACTLY `RPC_METHOD_NAMES`, and
+`resolveRpcHandlerPlan` THROWS at boot for an enabled manifest entry with no
+handler. So adding the names in B4 would either break
+`rpc-allowlist.spec.ts`/`manifest.spec.ts` (no manifest entry) or break Electron
+boot (a `host.knowledge` entry under the `memory` capability with nothing to
+serve it). The alternative — a new `knowledge` capability switched off in every
+host profile — touches `capabilities.ts` and three profiles that no batch owns,
+and B6a would have to turn it on anyway.
+
+Therefore B4 ships the TYPES plus `KNOWLEDGE_RPC_METHOD_NAMES`, and B6a adds the
+`RpcMethodRegistry` entries, the `RPC_METHOD_ENTRIES` keys and the manifest
+entry with the real handler in one commit. The reason is written at the
+re-export in `rpc.types.ts` so the next reader does not retry it. Verified after
+the revert: `rpc-allowlist.spec.ts` and `manifest.spec.ts` pass, 58 tests.
+
+### Two vocabulary bugs the contract spec caught
+
+`knowledge-domain.types.spec.ts` reads migration 0104's SQL text and pins each
+union to the `CHECK` constraint it mirrors. The first hand-written draft had
+two wrong, and both would have failed at RUNTIME with a SQLite constraint error
+rather than at compile time:
+
+1. `knowledge_review_decision.decision` is `('keep','exclude')`, not
+   `include`/`exclude`.
+2. `knowledge_concept_link.role` is `('explains','implements')` — the semantic
+   relation — not the target kind. The target columns are chosen BY the role
+   through a two-branch `CHECK`.
+
+The same reading found three vocabularies the plan never modelled, now in
+contracts: `confirmation_status`, `agreement` and the stage-cursor `state`.
+The spec also asserts that a missing constraint throws instead of comparing
+vacuously.
+
+### Decisions recorded here
+
+- **`knowledge:progress` IS batched** (`BATCHABLE_STREAM_TYPES` in
+  `ipc-bridge.ts`): preparation ticks once per document and a folder holds
+  hundreds, the same rate as `indexing:progress`. `knowledge:injected` is NOT
+  batched: it fires at most once per turn and the "Knowledge used" strip should
+  not wait for a batch window. The comment at the set restates that this is
+  batching only and authorizes nothing, per the plan's correction.
+- **No new Electron dependency.** `gpt-tokenizer` (U9 limit 3) and
+  `gray-matter` (front matter) are already declared. The workspace has NO HTML
+  parser, and rather than add one, B5a writes a tolerant extractor: it must
+  survive the unclosed-tag fixture anyway, which a strict parser would not, and
+  U7/U8 argue for less third-party surface in a local-only pipeline.
+  `apps/ptah-electron/package.json` is therefore unchanged.
+- **Release branches live in contracts, wizard status strings do not.**
+  `KNOWLEDGE_RELEASE_BRANCHES` is this feature's own four-branch vocabulary from
+  the plan's filtering table. The single `scope-decisions.adapter.ts` (B5b) owns
+  the wizard's real status strings and maps them onto the branches, which keeps
+  the approver's rule that status values live in one constant in the adapter.
+- **`libs/shared` cannot import `knowledge-contracts`** (`scope:shared` may only
+  depend on `scope:shared`), so the wire unions are declared in shared and
+  mirrored in contracts, exactly as `MemoryTypeWire` is. Both files say so.
+
+### Verification
+
+`-t lint,typecheck -p @ptah-extension/knowledge-contracts,@ptah-extension/shared`:
+4 tasks, 4 succeeded. `--related` for the same two: 2 tasks, 2 succeeded.
+`-t typecheck -p ptah-electron` (for the `ipc-bridge.ts` edit): 1 task,
+succeeded. Focused jest on `rpc-allowlist.spec.ts` and `manifest.spec.ts`: 58
+passed. `knowledge-contracts` own specs: 26 passed.
