@@ -140,6 +140,7 @@ export class ReviewCommandRunner implements IReviewCommandRunner {
       const stdoutDecoder = new StringDecoder('utf8');
       const stderrDecoder = new StringDecoder('utf8');
       let timedOut = false;
+      let outputLimitExceeded = false;
       let finished = false;
       let exited = false;
       let stopRequested = false;
@@ -168,11 +169,13 @@ export class ReviewCommandRunner implements IReviewCommandRunner {
           }
         });
       };
-      const abort = (): void => { timedOut = true; stop(); };
+      // The first stop reason wins: once the output cap has fired, a timer or abort that is
+      // still waiting on `close` must not relabel a deterministic output-limit stop as a timeout.
+      const abort = (): void => { if (!outputLimitExceeded) timedOut = true; stop(); };
       signal?.addEventListener('abort', abort, { once: true });
       if (signal?.aborted) abort();
       const timer = setTimeout(() => {
-        timedOut = true;
+        if (!outputLimitExceeded) timedOut = true;
         stop();
       }, input.timeoutMs);
       child.once('exit', () => {
@@ -184,7 +187,10 @@ export class ReviewCommandRunner implements IReviewCommandRunner {
         if (target === 'stdout') stdout = (stdout + value).slice(0, maxOutputBytes);
         else stderr = (stderr + value).slice(0, maxOutputBytes);
         if (Buffer.byteLength(stdout) + Buffer.byteLength(stderr) >= maxOutputBytes || Buffer.byteLength(value) > maxOutputBytes) {
-          timedOut = true;
+          // Hitting the byte cap is not a timeout: the process is still stopped, but the
+          // caller must see a distinct, deterministic reason so it is never retried as transient.
+          // A timer or abort that already fired keeps its reason: see the guards above.
+          if (!timedOut) outputLimitExceeded = true;
           stop();
         }
       };
@@ -195,7 +201,7 @@ export class ReviewCommandRunner implements IReviewCommandRunner {
         finished = true;
         clearTimeout(timer);
         signal?.removeEventListener('abort', abort);
-        settle({ exitCode: null, stdout, stderr, timedOut, unavailable: error.message });
+        settle({ exitCode: null, stdout, stderr, timedOut, outputLimitExceeded, unavailable: error.message });
       });
       child.once('close', (exitCode) => {
         if (finished) return;
@@ -204,7 +210,7 @@ export class ReviewCommandRunner implements IReviewCommandRunner {
         stderr += stderrDecoder.end();
         clearTimeout(timer);
         signal?.removeEventListener('abort', abort);
-        settle({ exitCode, stdout, stderr, timedOut });
+        settle({ exitCode, stdout, stderr, timedOut, outputLimitExceeded });
       });
     });
   }

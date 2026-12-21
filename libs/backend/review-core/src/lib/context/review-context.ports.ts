@@ -13,6 +13,8 @@ export interface ReviewCommandResult {
   stdout: string;
   stderr: string;
   timedOut: boolean;
+  /** The combined output hit its byte cap; the process was stopped and stdout/stderr are a prefix, not the full output. */
+  outputLimitExceeded?: boolean;
   unavailable?: string;
 }
 
