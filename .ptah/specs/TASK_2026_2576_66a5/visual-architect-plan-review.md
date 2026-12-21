@@ -4,7 +4,7 @@ Reviewed-Run: subagent:none
 
 **Revise before implementation.** The version 1 transport is feasible. The proposed flow can silently approve a build, the inherited checker would reject the new record, and the scope excludes work the plan itself requires.
 
-I reviewed the expanded 676-line `visual-architect-plan.md` (P below), including §§3.2–3.5 added during review. I use I for `implementation-plan.md`, B for `baseline-findings.md`, F for `evidence/final-state-capture.md`, T for `evidence/transcript-live-01.txt`, A for `skills-vendor-audit.md`, R for `research-payments.md` and H for `prototype/index.html`. Code references use repository basenames or skill-relative paths. This is a source review of the supplied evidence. No live expiry, replay, vendor recheck or product checks were run.
+I reviewed the expanded 676-line `visual-architect-plan.md` (P below), including §§3.2–3.5 added during review. I use I for `implementation-plan.md`, B for `baseline-findings.md`, F for `evidence/final-state-capture.md`, T for `evidence/raw/transcript-live-01.txt`, A for `skills-vendor-audit.md`, R for `research-payments.md` and H for `prototype/index.html`. Code references use repository basenames or skill-relative paths. This is a source review of the supplied evidence. No live expiry, replay, vendor recheck or product checks were run.
 
 ## 1. Are all source claims accurate? No.
 

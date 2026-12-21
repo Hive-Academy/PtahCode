@@ -149,7 +149,7 @@ write this at all". Running section 3 without it is how a founder ends up compar
 libraries for a capability nobody should have been building.
 
 **The baseline proves the gap exactly.** The domain model classified every context, and
-`evidence/transcript-live-01.txt:38-43` reads:
+`evidence/raw/transcript-live-01.txt:38-43` reads:
 
 > Identity · **Generic** · User (credentials, verified email, profile basics); Session (refresh
 > tokens, revocation) · **Own login, JWT issuance.**
@@ -169,7 +169,7 @@ from the Stage A contract. So this plan must *add* the classification, not merel
 ### 3.3 Classify the capability, not only the context
 
 The same input warns that a context-level label is too coarse, and the baseline confirms it.
-`transcript-live-01.txt:69-79` gives Billing the class **Core**, and its entity list is:
+`evidence/raw/transcript-live-01.txt:69-79` gives Billing the class **Core**, and its entity list is:
 
 > Offer (price, interval, community, **Stripe price ref**); Subscription (state machine);
 > CreatorAccount (**Stripe Connect account**, onboarding state); LedgerEntry (append-only: gross,
@@ -539,7 +539,7 @@ choice.
 
 ### 8.2 "Microservices" became evidence
 
-Evidence: `evidence/transcript-live-01.txt:28` — "Warrant score: 5 of 5 yeses (… and several teams
+Evidence: `evidence/raw/transcript-live-01.txt:28` — "Warrant score: 5 of 5 yeses (… and several teams
 via microservices). So this is strategic DDD." A solo founder became "several teams" because the
 founder had asked for microservices. Later the agent reduced six services to three but protected the
 premise: "You still get microservices from day one."

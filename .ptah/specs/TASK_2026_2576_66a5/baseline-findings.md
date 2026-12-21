@@ -4,7 +4,7 @@ Date: 2026-12-21. Build: dev Electron (`nx build-dev ptah-electron`), profile `~
 provider Claude (subscription), model Opus 5.5.
 Project workspace: `<baseline-runs>/community-platform` (new, empty, outside the repository).
 
-Evidence in this folder: `evidence/transcript-live-01.txt`, `evidence/latest-turn.txt`,
+Evidence in this folder: `evidence/raw/transcript-live-01.txt`, `evidence/raw/latest-turn.txt`,
 `evidence/shots/*.png`, `evidence/workspace-harness-state.json`, `evidence/platform-map.html`.
 
 ## 1. What I did
@@ -50,7 +50,7 @@ first chat turn. The user never sees the seed prompt.
 
 The constraint box said "use microservices from day one". The flow never questioned the premise.
 It used the user's own claim as supporting evidence for its analysis
-(`evidence/transcript-live-01.txt:28`):
+(`evidence/raw/transcript-live-01.txt:28`):
 
 > Warrant score: 5 of 5 yeses (lifecycles such as membership and enrollment, rules spanning
 > entities such as paid-gated content, shared terms like creator/member/community, an audit trail
@@ -60,7 +60,7 @@ A solo founder with a three-month timeline was counted as "several teams" becaus
 typed the word "microservices".
 
 Later the agent did reduce the service count, but it explicitly protected the premise
-(`evidence/latest-turn.txt`):
+(`evidence/raw/latest-turn.txt`):
 
 > How many services should we launch with? Six is a lot to run on a three-month timeline. I
 > recommend three: Identity, Billing, and one Community service that also holds the feed, courses
@@ -73,7 +73,7 @@ instead of testing the frame. A modular monolith was never offered.
 
 Round 2 asked Tenancy, Billing and Payments. **It never asked an authentication question at all.**
 The domain model then recorded the home-grown decision as settled
-(`evidence/transcript-live-01.txt:43`):
+(`evidence/raw/transcript-live-01.txt:43`):
 
 > Identity | Generic | User (credentials, verified email, profile basics); Session (refresh
 > tokens, revocation) | **Own login, JWT issuance.**

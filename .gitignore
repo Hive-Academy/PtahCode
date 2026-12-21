@@ -120,6 +120,14 @@ ptah-settings-export.json
 # Session handoff notes are per-session working state, never history.
 .ptah/specs/**/HANDOFF.md
 /HANDOFF.md
+# Raw session transcripts stay local. A transcript carries whatever the session
+# touched: absolute home paths, the encoded project directory name under
+# ~/.claude/projects (-home-<user>-...), account identifiers and workspace
+# contents. It is working evidence, not history, and this repository is public.
+# Commit the summary that cites it, never the transcript itself.
+.ptah/specs/**/evidence/raw/
+.ptah/specs/**/*.jsonl
+.ptah/specs/**/transcript-*.txt
 # Screenshots stay local: they are large binary evidence, not history.
 .ptah/specs/**/*.png
 .ptah/specs/**/*.jpg

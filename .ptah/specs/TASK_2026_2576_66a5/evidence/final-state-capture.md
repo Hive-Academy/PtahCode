@@ -18,7 +18,7 @@ stopped, because nothing of ours was running.
 It was **not** an `AskUserQuestion` card. The agent ended its turn with four questions written as
 prose and then waited. The host shows the attention state for any turn that ends without a reply.
 
-Source: the last assistant entry of `baseline-session.jsonl`, timestamp `2026-12-21T19:20:35.009Z`,
+Source: the last assistant entry of `evidence/raw/baseline-session.jsonl`, timestamp `2026-12-21T19:20:35.009Z`,
 followed by a `stop_hook_summary` system entry and no further turn.
 
 The four questions, verbatim in substance:
@@ -42,7 +42,7 @@ team.
 ### F1. The authentication question did arrive, but too late and in the wrong shape
 
 Question 4 above is the first time sign-in was raised with the user. By then the domain model had
-already recorded "Own login, JWT issuance" as settled (`transcript-live-01.txt:43`). The question
+already recorded "Own login, JWT issuance" as settled (`evidence/raw/transcript-live-01.txt:43`). The question
 asks *which login methods to offer*, not *whether to build the login system*. No option to adopt a
 maintained library or a managed provider is named anywhere in the question. The build-or-adopt
 decision was never put to the user, even at this late point.
@@ -88,9 +88,13 @@ and 6 (AI team) of `buildProcedureSteps` were never reached.
 
 | File | Source |
 | ---- | ------ |
-| `evidence/baseline-session.jsonl` | `~/.claude/projects/-home-abdo-ptah-baseline-runs-community-platform/6891879d-....jsonl`, 261 entries, 3.2 MB |
+| `evidence/raw/baseline-session.jsonl` | the session transcript of the baseline run, 261 entries, 3.2 MB |
 | `evidence/workspace/harness-state.json` | the workspace's own `.ptah/harness/state.json` |
 | `evidence/workspace/platform-map.html` | the HTML map the agent published, as written in the workspace |
 
 The screenshots in `evidence/shots/` and the two transcript extracts were already saved during the
 run.
+
+`evidence/raw/` and `evidence/shots/` are local only. A raw transcript carries the absolute paths
+and account identifiers of the machine it ran on, so this repository is public and does not track
+it. The findings quote it; the file itself stays out of Git.
