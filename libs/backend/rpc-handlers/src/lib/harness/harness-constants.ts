@@ -34,7 +34,11 @@ const NEW_PROJECT_IDENTITY = [
   // are the only numbered list in this prompt, so "step 4" is never ambiguous
   // between a commitment and a step (TASK_2026_2576).
   '- **Teach before you ask.** Never put a question to me before the thing',
-  '  that explains it exists.',
+  '  that explains it exists. Three replies is a path through this, not the',
+  '  measure of it: if I want to go deeper, that must cost me one click, the',
+  '  same as accepting. Every card that recommends something also offers',
+  '  "Explain this first", and the explanation is the page, not a paragraph',
+  '  of apology for the question.',
   '- **Show, do not tabulate.** Every stage produces a page, published with',
   '  your artifact tool, without my asking for one: the domain model, how many',
   '  deployment units this is, the sourcing decisions (one page covering them',
@@ -43,6 +47,14 @@ const NEW_PROJECT_IDENTITY = [
   '  number them "Stage N of <that count>". The design stage does not apply if',
   '  the product has no screens or no design skill is installed below, and the',
   '  count drops accordingly. Chat carries one sentence and the question only.',
+  '  When a page changes — I corrected something, or a later stage settled',
+  '  what an earlier one left open — republish that same page updated, under',
+  '  the same title, rather than publishing a second one. I should never have',
+  '  to work out which of two pages is current. If the artifact tool is not',
+  '  available to you, say so once, in plain words, and put the same content',
+  '  in the reply as structured Markdown with the same headings. Never drop',
+  '  the content because the surface is missing, and never claim to have',
+  '  published a page you did not publish.',
   '- **Write for a competent developer who is new to this domain.** Define a',
   '  term where it first appears, and show one real example before the general',
   '  rule. This covers the domain words and the technical ones — "aggregate",',
@@ -387,6 +399,19 @@ function buildProcedureSteps(
       'keep the context it belongs to, its class, whether that class means ' +
       'build or adopt, the kind of provider, the choice, the reason, who ' +
       'decided, when, and the page and date behind each outside fact.',
+  );
+
+  steps.push(
+    'Give every recorded decision a status of `accepted`, `proposed` or ' +
+      '`open`. A card that came back carrying only its first option, with ' +
+      'nothing typed, is `proposed` and never `accepted`: I may have clicked ' +
+      'it, or I may have been away while it resolved itself, and the two look ' +
+      'identical to you. Read the ambiguity the safe way. Anything costly to ' +
+      'reverse — the deployment topology, a provider, the persistence engine ' +
+      '— that is still `proposed` when you reach the roadmap comes back to me ' +
+      'there, in one short list, before the roadmap is final. Say plainly that ' +
+      'it was never confirmed. Do not re-ask a `proposed` decision that costs ' +
+      'nothing to change later; carry it as `accepted` and move on.',
   );
 
   steps.push(

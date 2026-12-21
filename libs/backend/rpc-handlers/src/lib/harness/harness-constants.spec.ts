@@ -50,6 +50,7 @@ const STEP_MARKERS: readonly (readonly [string, RegExp])[] = [
   ['topology', /how many deployment units/],
   ['sourcing', /Now the sourcing pass/],
   ['record', /Record every decision/],
+  ['status', /Give every recorded decision a status/],
   ['layout', /derive the library layout/],
   ['design', /one visual direction/],
   ['roadmap', /roadmap\.md/],
@@ -524,7 +525,7 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
     // sourcing leaves the ordinals [1..N] intact, so only this test catches it.
     const base = [
       'stage-a', 'round-1', 'round-2a', 'domain-model', 'topology',
-      'sourcing', 'record', 'layout', 'roadmap', 'scaffold', 'ai-team',
+      'sourcing', 'record', 'status', 'layout', 'roadmap', 'scaffold', 'ai-team',
     ];
     expect(stepNames(buildNewProjectSeedPrompt(BASE_INTAKE))).toEqual(base);
 
@@ -533,7 +534,7 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
       stepNames(buildNewProjectSeedPrompt(BASE_INTAKE, ALL_INSTALLED)),
     ).toEqual([
       'stage-a', 'round-1', 'round-2a', 'domain-model', 'topology',
-      'sourcing', 'record', 'layout', 'design', 'roadmap', 'scaffold',
+      'sourcing', 'record', 'status', 'layout', 'design', 'roadmap', 'scaffold',
       'ai-team',
     ]);
 
@@ -542,7 +543,7 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
       stepNames(buildNewProjectSeedPrompt(DOTNET_INTAKE, ALL_INSTALLED)),
     ).toEqual([
       'stage-a', 'round-1', 'round-2a', 'nx-decision', 'domain-model',
-      'topology', 'sourcing', 'record', 'layout', 'design', 'roadmap',
+      'topology', 'sourcing', 'record', 'status', 'layout', 'design', 'roadmap',
       'scaffold', 'ai-team',
     ]);
 
@@ -551,7 +552,7 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
     // cases above, which all carried ALL_INSTALLED.
     expect(stepNames(buildNewProjectSeedPrompt(DOTNET_INTAKE))).toEqual([
       'stage-a', 'round-1', 'round-2a', 'nx-decision', 'domain-model',
-      'topology', 'sourcing', 'record', 'layout', 'roadmap', 'scaffold',
+      'topology', 'sourcing', 'record', 'status', 'layout', 'roadmap', 'scaffold',
       'ai-team',
     ]);
 
@@ -575,6 +576,44 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
       expect(ordinals.length).toBeGreaterThan(0);
       expect(ordinals).toEqual(ordinals.map((_, index) => index + 1));
     }
+  });
+
+  it('updates a page in place and keeps the content when no surface exists', () => {
+    // Approver requirement 1: the page is updated in place, and the flow says
+    // what it does when `ptah_artifact_publish` is not available to it.
+    const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
+    // The identity block joins its lines with newlines, so each assertion must
+    // sit inside one line of it.
+    expect(prompt).toContain('republish that same page updated');
+    expect(prompt).toContain('the same title, rather than publishing a second');
+    expect(prompt).toContain('If the artifact tool is not');
+    expect(prompt).toContain('put the same content');
+    // The failure mode worth naming: dropping the content, or claiming a page
+    // that was never published.
+    expect(prompt).toContain('never claim to have');
+    expect(prompt).toContain('published a page you did not publish');
+  });
+
+  it('makes going deeper cost the same as accepting', () => {
+    // Approver requirement 6: the three-reply path stays, but it is not the
+    // measure of success.
+    const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
+    expect(prompt).toContain('Explain this first');
+    expect(prompt).toContain('one click, the');
+    expect(prompt).toContain('Three replies is a path through this');
+  });
+
+  it('records an unconfirmed costly decision as proposed, not accepted', () => {
+    // The timer is unchanged, so a card nobody answered resolves to its first
+    // option. The flow cannot tell that apart from a deliberate click, so it
+    // reads the ambiguity the safe way and re-asks before the roadmap is final.
+    const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
+    expect(prompt).toContain('`accepted`, `proposed` or');
+    expect(prompt).toContain('carrying only its first option');
+    expect(prompt).toContain('identical to you');
+    expect(prompt).toContain('costly to reverse');
+    // A cheap decision is not re-asked: re-asking everything is its own defect.
+    expect(prompt).toContain('Do not re-ask a `proposed` decision that costs');
   });
 
   it('recommends one deployment unit, and treats a split as needing a reason', () => {
