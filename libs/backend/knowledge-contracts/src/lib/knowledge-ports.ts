@@ -112,6 +112,7 @@ export const KNOWLEDGE_CONTRACT_TOKENS = {
   KNOWLEDGE_PROJECT_BINDING: Symbol.for('PtahKnowledgeProjectBinding'),
   KNOWLEDGE_DECISION_GATE: Symbol.for('PtahKnowledgeDecisionGate'),
   KNOWLEDGE_PROGRESS_SINK: Symbol.for('PtahKnowledgeProgressSink'),
+  KNOWLEDGE_INJECTION_SINK: Symbol.for('PtahKnowledgeInjectionSink'),
 } as const;
 
 /**

@@ -1193,3 +1193,47 @@ added as a fourth element of the `:123-125` join, exactly as `surfaceHookGuidanc
 
 Note `ptahUiHint` gates only `surface`, not the join, so the knowledge block is correctly not gated
 by the UI hint, as the plan requires.
+
+---
+
+## B6a — the knowledge RPC surface landed atomically
+
+Fourteen `knowledge:*` methods, one capability, one manifest entry, one handler class, one Zod
+schema module, and the Electron DI registration all land in ONE commit. They have to:
+`assertManifestInvariants` requires the manifest to partition `RPC_METHOD_NAMES` exactly, and
+`resolveRpcHandlerPlan` throws at boot for an enabled entry with no handler. Splitting the change
+would leave `main` unbootable between commits.
+
+### D25 — `knowledge-contracts` needs its own `package.json`
+
+`@nx/dependency-checks` maps a project-graph edge to a package name through the TARGET project's
+`package.json` `name`. `knowledge-contracts` had none, so `agent-sdk` declaring
+`"@ptah-extension/knowledge-contracts": "0.0.1"` read as an obsolete dependency and
+`agent-sdk:lint` failed with an ERROR, not a warning. Every other backend library `agent-sdk`
+depends on (`memory-contracts`, `tool-output-reducers`, `provider-session-contracts`,
+`auth-providers-tokens`) has one. Adding it also turned on the rule's missing-dependency check for
+`rpc-handlers`, which imports the same library — hence the declaration there too.
+
+`knowledge-ingestion` deliberately keeps NO `package.json`. It is bundled through the tsconfig
+path, nothing declares it, and giving it one would only add a second surface to keep in sync.
+
+### D26 — `'knowledge:'` belongs in `ALLOWED_METHOD_PREFIXES`
+
+`rpc-allowlist.spec.ts` is a dual-registration guard, and it caught the real defect: without the
+prefix in `ALLOWED_METHOD_PREFIXES` (`vscode-core/src/messaging/rpc-handler.ts`),
+`registerMethod` THROWS for every `knowledge:*` method, so the whole surface would fail to
+register at runtime while every type check passed. The guard is the reason this was found before
+a boot, and it is worth more than the one line it asked for.
+
+### The Electron host ships with `knowledge: false`
+
+`apps/ptah-electron/src/rpc-host-profile.ts` sets the capability off. This is not caution for its
+own sake: U8 forbids sending source text to a hosted embedding provider, and
+`PERSISTENCE_TOKENS.EMBEDDER` resolves the PROVIDER ROUTER, which can be hosted. Binding it would
+violate U8 silently. The flag flips to `true` in the batch that binds a LOCAL embedder, and not
+before. `resolveRpcHandlerPlan` skips a disabled entry, so boot stays green meanwhile.
+
+### What B6a does NOT include
+
+Phase-2 DI (pending the local embedder), the New Project seed, the provider session mirror, the
+cron seam, and the handler specs. Each is named here so none is mistaken for done.

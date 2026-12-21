@@ -154,14 +154,13 @@ export * from './rpc/rpc-memory.types';
 export * from './rpc/rpc-mem.types';
 export * from './rpc/rpc-corpus.types';
 /**
- * The knowledge library's wire types (TASK_2026_2577_b7a3, batch B4). The
- * `knowledge:*` METHOD NAMES are deliberately not in `RpcMethodRegistry` or
- * `RPC_METHOD_ENTRIES` yet: `assertManifestInvariants` in `rpc-handlers`
- * requires the union of host-profile manifest entries to be exactly
- * `RPC_METHOD_NAMES`, and an enabled manifest entry with no handler makes
- * `resolveRpcHandlerPlan` throw at boot. The names therefore land with their
- * handler in batch B6a, in one commit, from
- * `KNOWLEDGE_RPC_METHOD_NAMES` below.
+ * The knowledge library's wire types (TASK_2026_2577_b7a3). The `knowledge:*`
+ * method names joined `RpcMethodRegistry` and `RPC_METHOD_ENTRIES` in batch
+ * B6a, together with `KnowledgeRpcHandlers` and the `knowledge` manifest entry,
+ * in one commit — `assertManifestInvariants` requires the union of host-profile
+ * manifest entries to be exactly `RPC_METHOD_NAMES`, and an enabled manifest
+ * entry with no handler makes `resolveRpcHandlerPlan` throw at boot. B4 tried
+ * the names alone and had to revert them.
  */
 export * from './rpc/rpc-knowledge.types';
 import type {
@@ -224,6 +223,7 @@ import type {
   ReviewRpcMethodRegistry,
   ReviewP2RpcMethodRegistry,
 } from './rpc-review.types';
+import type { KnowledgeRpcMethodRegistry } from './rpc/rpc-knowledge.types';
 import type {
   AttentionGetSnapshotParams,
   AttentionGetSnapshotResult,
@@ -1241,6 +1241,7 @@ export interface RpcMethodRegistry
     BotsRpcMethods,
     ReviewRpcMethodRegistry,
     ReviewP2RpcMethodRegistry,
+    KnowledgeRpcMethodRegistry,
     Pick<
       InstallScopeRpcMethodRegistry,
       | 'mcpDirectory:makeGlobal'
@@ -4353,6 +4354,23 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'corpus:delete': true,
   'corpus:suggest': true,
 
+  // Knowledge (TASK_2026_2577_b7a3, batch B6a). Same order as
+  // `KNOWLEDGE_RPC_METHOD_NAMES`, which the `knowledge` manifest entry
+  // registers; the two lists must stay comparable by eye.
+  'knowledge:listBases': true,
+  'knowledge:createBase': true,
+  'knowledge:addSource': true,
+  'knowledge:listSources': true,
+  'knowledge:prepareSource': true,
+  'knowledge:cancelPrepare': true,
+  'knowledge:getReview': true,
+  'knowledge:setReviewDecision': true,
+  'knowledge:commitSource': true,
+  'knowledge:deleteSource': true,
+  'knowledge:getBinding': true,
+  'knowledge:setBinding': true,
+  'knowledge:search': true,
+  'knowledge:coverage': true,
 
   // The runtime guard accepts the skillSynthesis prefix; this map lists its
   // retained methods individually for the compile-time contract.

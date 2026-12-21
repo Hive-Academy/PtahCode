@@ -105,6 +105,33 @@ export interface KnowledgeInjectedPayload {
 }
 
 /**
+ * The seam an injection came through.
+ *
+ * Version 1 has three, and they share ONE injector and ONE token budget. Three
+ * injectors with three budgets would let a single turn exceed the U9 ceiling
+ * three times over.
+ */
+export type KnowledgeInjectionSeam =
+  /** `PreToolUse` on `AskUserQuestion` — the primary named decision step. */
+  | 'ask-user-question'
+  /** `PreToolUse` on `ptah_artifact_publish` — the wizard's decision pages. */
+  | 'artifact-publish'
+  /** `UserPromptSubmit` — the user answering a decision page in chat. */
+  | 'user-prompt';
+
+/**
+ * Where an injection is announced so the user can see what was used (U9 limit
+ * 5).
+ *
+ * A port rather than a direct emitter call, following `IKnowledgeProgressSink`:
+ * it keeps the injector free of host transport and lets a test assert the
+ * payload with no renderer at all.
+ */
+export interface IKnowledgeInjectionSink {
+  publish(payload: KnowledgeInjectedPayload): void;
+}
+
+/**
  * Checks a block against the two limits that are cheap to get wrong.
  *
  * Returns the reason it fails, or `null` when it passes, so a caller can log

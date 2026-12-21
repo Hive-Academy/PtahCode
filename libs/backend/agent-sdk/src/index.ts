@@ -766,3 +766,11 @@ export {
 } from './lib/session-importer.service';
 
 export { ProviderTurnEndError } from './lib/helpers/no-activity-watchdog';
+
+// Host-side knowledge injection (TASK_2026_2577 B6b). One injector, one token
+// budget, three seams; the host wires it into the PreToolUse and
+// UserPromptSubmit hooks.
+export {
+  KnowledgePromptInjector,
+  type KnowledgeInjectionRequest,
+} from './lib/helpers/knowledge-prompt-injector';

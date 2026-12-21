@@ -69,6 +69,7 @@ export {
   MemoryRpcHandlers,
   MemRpcHandlers,
   CorpusRpcHandlers,
+  KnowledgeRpcHandlers,
   SkillsSynthesisRpcHandlers,
   CronRpcHandlers,
   ReviewRpcHandlers,

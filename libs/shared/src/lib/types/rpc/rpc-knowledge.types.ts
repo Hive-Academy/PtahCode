@@ -382,6 +382,87 @@ export interface KnowledgeCoverageResult {
 }
 
 // ---------------------------------------------------------------------------
+// The method registry
+// ---------------------------------------------------------------------------
+
+/**
+ * The `knowledge:*` method map (batch B6a).
+ *
+ * Declared here rather than inline in `RpcMethodRegistry`, following the
+ * `ProviderAccountRpcMethodRegistry` and `MachinesRpcMethodRegistry` pattern,
+ * and merged in through `extends`.
+ *
+ * **It lands with its handler, in one commit, and cannot land alone.**
+ * `assertManifestInvariants` requires the union of host-profile manifest
+ * entries to equal `RPC_METHOD_NAMES` exactly, and `resolveRpcHandlerPlan`
+ * throws at boot for an enabled entry with no handler. Batch B4 tried the names
+ * on their own and had to revert them. Every key below must therefore appear in
+ * `RPC_METHOD_ENTRIES` and be claimed by the `knowledge` manifest entry in the
+ * same change.
+ *
+ * The key order matches {@link KNOWLEDGE_RPC_METHOD_NAMES}, which is what the
+ * manifest entry registers, so the two lists can be compared by eye.
+ */
+export interface KnowledgeRpcMethodRegistry {
+  'knowledge:listBases': {
+    params: KnowledgeListBasesParams;
+    result: KnowledgeListBasesResult;
+  };
+  'knowledge:createBase': {
+    params: KnowledgeCreateBaseParams;
+    result: KnowledgeCreateBaseResult;
+  };
+  'knowledge:addSource': {
+    params: KnowledgeAddSourceParams;
+    result: KnowledgeAddSourceResult;
+  };
+  'knowledge:listSources': {
+    params: KnowledgeListSourcesParams;
+    result: KnowledgeListSourcesResult;
+  };
+  'knowledge:prepareSource': {
+    params: KnowledgePrepareSourceParams;
+    result: KnowledgePrepareSourceResult;
+  };
+  'knowledge:cancelPrepare': {
+    params: KnowledgeCancelPrepareParams;
+    result: KnowledgeCancelPrepareResult;
+  };
+  'knowledge:getReview': {
+    params: KnowledgeGetReviewParams;
+    result: KnowledgeGetReviewResult;
+  };
+  'knowledge:setReviewDecision': {
+    params: KnowledgeSetReviewDecisionParams;
+    result: KnowledgeSetReviewDecisionResult;
+  };
+  'knowledge:commitSource': {
+    params: KnowledgeCommitSourceParams;
+    result: KnowledgeCommitSourceResult;
+  };
+  'knowledge:deleteSource': {
+    params: KnowledgeDeleteSourceParams;
+    result: KnowledgeDeleteSourceResult;
+  };
+  'knowledge:getBinding': {
+    params: KnowledgeGetBindingParams;
+    result: KnowledgeGetBindingResult;
+  };
+  'knowledge:setBinding': {
+    params: KnowledgeSetBindingParams;
+    result: KnowledgeSetBindingResult;
+  };
+  'knowledge:search': {
+    params: KnowledgeSearchParams;
+    result: KnowledgeSearchResult;
+  };
+  'knowledge:coverage': {
+    params: KnowledgeCoverageParams;
+    result: KnowledgeCoverageResult;
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Push payloads
 // ---------------------------------------------------------------------------
 

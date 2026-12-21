@@ -80,8 +80,10 @@ export {
   knowledgeInjectionRefusal,
 } from './lib/knowledge-injection';
 export type {
+  IKnowledgeInjectionSink,
   KnowledgeInjectedPassage,
   KnowledgeInjectedPayload,
+  KnowledgeInjectionSeam,
 } from './lib/knowledge-injection';
 
 export {
