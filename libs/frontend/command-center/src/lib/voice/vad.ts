@@ -6,6 +6,17 @@ import {
 /** Every start is followed by exactly one end or discard, unless reset() is called. */
 export type VadTransition = 'start' | 'end' | 'discard' | null;
 
+/** Onset confirmation time while the agent is not speaking; see `EnergyVadOptions.speechStartMs`. */
+export const DEFAULT_SPEECH_START_MS = 120;
+/**
+ * Onset confirmation time while the agent is speaking; see
+ * `EnergyVadOptions.playbackStartMs`. Also used outside this file
+ * (command-voice-loop.ts) to size the echo-detection window around a
+ * captured clip: do not copy this number elsewhere (TASK_2026_2553_03d0
+ * CodeRabbit #1961 finding 1 follow-up).
+ */
+export const DEFAULT_PLAYBACK_START_MS = 300;
+
 export interface EnergyVadOptions {
   speechThreshold?: number;
   noiseFloor?: number;
@@ -28,8 +39,8 @@ export class EnergyVad {
     this.options = {
       speechThreshold: options.speechThreshold ?? 0.02,
       noiseFloor: options.noiseFloor ?? 0.008,
-      speechStartMs: options.speechStartMs ?? 120,
-      playbackStartMs: options.playbackStartMs ?? 300,
+      speechStartMs: options.speechStartMs ?? DEFAULT_SPEECH_START_MS,
+      playbackStartMs: options.playbackStartMs ?? DEFAULT_PLAYBACK_START_MS,
       silenceHangoverMs:
         options.silenceHangoverMs ?? DEFAULT_COMMAND_ENDPOINT_MS,
       minUtteranceMs: options.minUtteranceMs ?? 250,

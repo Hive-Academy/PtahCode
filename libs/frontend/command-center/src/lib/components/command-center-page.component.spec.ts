@@ -164,6 +164,7 @@ describe('CommandCenterPageComponent', () => {
     now,
     recordWriteFailure,
     turnAbortable: signal(false),
+    stopAvailable: signal(false),
     shownSessionStatus: computed(() => store.sessionStatus()),
     darkMode: signal(true),
     toggleTheme: jest.fn(),

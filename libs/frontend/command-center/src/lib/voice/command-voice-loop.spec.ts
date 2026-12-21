@@ -950,18 +950,30 @@ describe('CommandVoiceLoop', () => {
       await flush();
       speakOver(h, 'a');
       // A new reply starts before the transcript of the interrupting clip arrives.
-      h.loop['lastSpokenGroup'] = { key: 'reply:other', epoch: 0 };
+      h.loop['lastSpokenGroup'] = { key: 'reply:other', epoch: 0, attempt: 0 };
       await h.transcribe('a', 'Wait, run the lint first');
-      expect(h.loop['playback'].hasPending).toBe(true);
+      // This non-overlapping speech is itself a new confirmed user message:
+      // the service's own armTypedTurn call (simulated here) now bumps the
+      // shared 'reply' key's epoch (R2) and invalidates the older, unplayed
+      // reply — a second, separate mechanism from the
+      // `sameGroup(overGroup, lastSpokenGroup)` barge-in check this test is
+      // named for, which is unrelated and still passing.
+      h.loop.armTypedTurn(undefined, { origin: 'user' });
+      expect(h.loop['playback'].hasPending).toBe(false);
     });
 
     it('does not call the user an echo of older speech that did not overlap the clip', async () => {
       const h = createHarness('hands-free');
       await h.loop.start();
+      // Long over and well outside the clip's own capture window (TASK_2026_2553_03d0
+      // CodeRabbit #1961 finding 1 follow-up), not just of an older sequence/group.
       h.loop['recentSpoken'].push({
+        id: -1,
         text: 'Run the tests now.',
-        group: { key: 'reply:old', epoch: 0 },
+        group: { key: 'reply:old', epoch: 0, attempt: 0 },
         seq: -1,
+        startedAt: -100_000,
+        endedAt: -100_000,
       });
       await speakReply(h, 'The build finished and all tests passed.');
       await flush();
@@ -978,9 +990,12 @@ describe('CommandVoiceLoop', () => {
       speakOver(h, 'a');
       // A second reply plays while the user's clip is being transcribed.
       h.loop['recentSpoken'].push({
+        id: -2,
         text: 'Two lanes are still running now.',
-        group: { key: 'reply:new', epoch: 1 },
+        group: { key: 'reply:new', epoch: 1, attempt: 1 },
         seq: h.loop['spokenSeq']++,
+        startedAt: 0,
+        endedAt: undefined,
       });
       await h.transcribe('a', 'two lanes are still running now');
       expect(h.submitDraft).not.toHaveBeenCalled();
@@ -1019,18 +1034,290 @@ describe('CommandVoiceLoop', () => {
       await speakReply(h, 'Sure.');
       expect(h.loop['playback'].hasPending).toBe(true);
     });
+
+    it('does not call an older finished reply an echo of a newer one sharing its epoch (TASK_2026_2553_03d0 CodeRabbit #1961 finding 2)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      await speakBackendReply(h, 'Please cancel the deployment now.');
+      await flush();
+      // Reply A finishes in full before reply B, of the same key and epoch, begins.
+      h.audio.ended.shift()?.();
+      await flush();
+      await flush();
+      expect(h.loop['playback'].hasPending).toBe(false);
+      // Well outside the later clip's own capture window, not just an older
+      // sequence/group (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1 follow-up).
+      h.advance(5000);
+      await speakBackendReply(h, 'Pulling the latest changes.');
+      await flush();
+      expect(h.loop['playback'].hasPending).toBe(true);
+      speakOver(h, 'a');
+      await h.transcribe('a', 'Please cancel the deployment now');
+      expect(h.submitDraft).toHaveBeenCalledWith(
+        'Please cancel the deployment now',
+        'voice',
+      );
+    });
+
+    it('still treats an already-finished sentence of a reply that keeps on playing as an echo candidate', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      await speakBackendReply(
+        h,
+        'Please cancel the deployment now. Also pause the pipeline.',
+      );
+      await flush();
+      // The reply's first sentence ends while its second sentence, of the
+      // same attempt, keeps on playing.
+      h.audio.ended.shift()?.();
+      await flush();
+      await flush();
+      expect(h.loop['playback'].hasPending).toBe(true);
+      speakOver(h, 'a');
+      await h.transcribe('a', 'Please cancel the deployment now');
+      expect(h.submitDraft).not.toHaveBeenCalled();
+    });
+
+    it('does not re-cancel a reply once a newer attempt of the same key and epoch takes over (TASK_2026_2553_03d0 CodeRabbit #1961 finding 2)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      await speakReply(h, 'The build finished and all tests passed.');
+      await flush();
+      speakOver(h, 'a');
+      const spoken = h.loop['lastSpokenGroup'];
+      // A newer reply of the same key and epoch takes over before the
+      // transcript of the interrupting clip arrives, e.g. a Retry attempt
+      // whose own speech starts while the old reply's tail still drains.
+      h.loop['lastSpokenGroup'] = {
+        key: spoken!.key,
+        epoch: spoken!.epoch,
+        attempt: spoken!.attempt + 1,
+      };
+      const invalidate = jest.spyOn(h.loop['playback'], 'invalidate');
+      await h.transcribe('a', 'Wait, run the lint first');
+      expect(invalidate).not.toHaveBeenCalled();
+    });
+
+    it('treats a sentence that ended just before the onset as a possible echo even though it is of a different attempt (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1 follow-up)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      await speakBackendReply(h, 'Please cancel the deployment now.');
+      await flush();
+      h.audio.ended.shift()?.();
+      await flush();
+      await flush();
+      // A ended only 100ms before the onset below. B, of a different
+      // attempt, is what is actually playing at onset, so neither the
+      // sequence test nor sameGroup(attempt) reaches A any more — only the
+      // time window can still catch its echo.
+      h.advance(100);
+      await speakBackendReply(h, 'Pulling the latest changes.');
+      await flush();
+      speakOver(h, 'a');
+      await h.transcribe('a', 'Please cancel the deployment now');
+      expect(h.submitDraft).not.toHaveBeenCalled();
+    });
+
+    it('treats two very short sentences that both ended inside the window as combined echo candidates (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1 follow-up)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      await speakBackendReply(h, 'Please run the tests.');
+      await flush();
+      h.audio.ended.shift()?.();
+      await flush();
+      await flush();
+      await speakBackendReply(h, 'Now deploy the build.');
+      await flush();
+      h.audio.ended.shift()?.();
+      await flush();
+      await flush();
+      expect(h.loop['playback'].hasPending).toBe(false);
+      h.advance(100);
+      speakOver(h, 'a');
+      // Neither four-word sentence alone contains this five-word run; only
+      // the two joined together do, and `isEchoOfSpeech` only joins
+      // consecutive entries of the filtered list — so this transcript is
+      // recognized as echo only if both sentences passed the time window.
+      await h.transcribe('a', 'run the tests now deploy');
+      expect(h.submitDraft).not.toHaveBeenCalled();
+    });
+
+    it('a sentence stopped mid-way is an echo candidate only while still inside its own capture window (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1 follow-up)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      await speakBackendReply(h, 'The lint check failed loudly today.');
+      await flush();
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+      // Stopped mid-sentence, not ended naturally.
+      h.loop.interruptSpeech();
+      await flush();
+
+      h.advance(100);
+      speakOver(h, 'a');
+      await h.transcribe('a', 'the lint check failed loudly today');
+      expect(h.submitDraft).not.toHaveBeenCalled();
+
+      h.advance(5000);
+      speakOver(h, 'b');
+      await h.transcribe('b', 'the lint check failed loudly today');
+      expect(h.submitDraft).toHaveBeenCalledWith(
+        'the lint check failed loudly today',
+        'voice',
+      );
+    });
+
+    it('does not cancel a different, newer reply just because the spoken-over sentence is still within the time window (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1 follow-up)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      await speakReply(h, 'The build finished and all tests passed.');
+      await flush();
+      speakOver(h, 'a');
+      const spoken = h.loop['lastSpokenGroup'];
+      // A newer reply of the same key and epoch takes over before the
+      // transcript arrives, with no time gap at all: the spoken-over
+      // sentence is as time-fresh as it can be, which is exactly where a
+      // leak of the new time rule into this unrelated check would show up.
+      h.loop['lastSpokenGroup'] = {
+        key: spoken!.key,
+        epoch: spoken!.epoch,
+        attempt: spoken!.attempt + 1,
+      };
+      const invalidate = jest.spyOn(h.loop['playback'], 'invalidate');
+      await h.transcribe('a', 'Totally different words, not an echo at all');
+      expect(invalidate).not.toHaveBeenCalled();
+    });
+
+    it("does not erase a retried clip's own genuine transcript just because an unrelated reply said the same words around the same time (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1 follow-up #2)", async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      // Recorded with nothing playing or pending: its own onset context
+      // (`over`, stored even for this silent case since the follow-up
+      // above) is never read because the first transcription fails.
+      speakOver(h, 'a');
+      await h.transcribe('a', null);
+      expect(h.store.draft().failedClip).toBe(true);
+
+      // Starts well after the clip above finished recording: outside its
+      // closed capture window on both ends, so only a stale, never-cleared
+      // `over` entry for that clip (read again on retry) could ever treat
+      // it as this reply's own echo.
+      h.advance(5000);
+      await speakBackendReply(h, 'Second try please.');
+      await flush();
+
+      const slot = h.store
+        .draft()
+        .segments.find((segment) => segment.kind === 'clip');
+      if (slot?.kind !== 'clip') throw new Error('missing clip slot');
+      const retried = h.loop.retryClip(slot.id);
+      await h.transcribe('a', 'Second try please');
+      await retried;
+
+      expect(h.store.draft().text).toBe('Second try please');
+    });
+
+    it('a clip recorded while a reply was playing still filters its own echo after a failed transcription and Retry (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1 follow-up #3)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      await speakReply(h, 'The build finished and all tests passed.');
+      await flush();
+      // Recorded while that reply is still playing: its own onset context
+      // must survive the failure below for the retry to still filter it.
+      speakOver(h, 'a');
+      await h.transcribe('a', null);
+      expect(h.store.draft().failedClip).toBe(true);
+
+      const slot = h.store
+        .draft()
+        .segments.find((segment) => segment.kind === 'clip');
+      if (slot?.kind !== 'clip') throw new Error('missing clip slot');
+      const retried = h.loop.retryClip(slot.id);
+      await h.transcribe('a', 'build finished and all tests');
+      await retried;
+
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      expect(h.store.draft().text).toBe('');
+    });
+
+    it("does not erase a retried clip's own genuine transcript when an unrelated reply starts only shortly after this clip's own capture ended (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1 follow-up #4)", async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      // Recorded with nothing playing or pending, same as follow-up #2, but
+      // the unrelated reply below starts only just after this clip's own
+      // capture ended, well inside `ECHO_TAIL_TOLERANCE_MS`: it could not
+      // have contributed audio to this clip, so the closed upper end of the
+      // echo window must exclude it regardless of the tolerance pad.
+      speakOver(h, 'a');
+      await h.transcribe('a', null);
+      expect(h.store.draft().failedClip).toBe(true);
+
+      h.advance(100);
+      await speakBackendReply(h, 'Second try please.');
+      await flush();
+
+      const slot = h.store
+        .draft()
+        .segments.find((segment) => segment.kind === 'clip');
+      if (slot?.kind !== 'clip') throw new Error('missing clip slot');
+      const retried = h.loop.retryClip(slot.id);
+      await h.transcribe('a', 'Second try please');
+      await retried;
+
+      expect(h.store.draft().text).toBe('Second try please');
+    });
+
+    it("removes a clip's onset-context entry once its own transcription succeeds, so the map does not keep growing (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1 follow-up #2)", async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const theClip = clip('a');
+      h.frame('start');
+      endUtteranceClip = theClip;
+      h.frame('end');
+      expect(h.loop['clipOverGroup'].has(theClip)).toBe(true);
+      await h.transcribe('a', 'Hello there');
+      expect(h.loop['clipOverGroup'].has(theClip)).toBe(false);
+    });
   });
 
   async function speakReply(h: Harness, text: string): Promise<void> {
-    h.loop.armTypedTurn();
+    h.loop.armTypedTurn(undefined, { origin: 'user' });
     const token = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
     h.loop.onTurnBoundary(text, token);
     await flush();
     await flush();
   }
 
+  /** Same as `speakReply`, but arms as a lane/child/peer completion the user did not start. */
+  async function speakBackendReply(h: Harness, text: string): Promise<void> {
+    h.loop.armTypedTurn(undefined, { origin: 'backend' });
+    const token = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+    h.loop.onTurnBoundary(text, token);
+    await flush();
+    await flush();
+  }
+
+  /** What `retrySpeech()` would act on right now, mirroring its own selection exactly. */
+  function retryTargetOf(h: Harness): { text: string; epoch: number } | null {
+    const epoch = h.loop['replyEpoch']();
+    let target: { failedAt: number; text: string; epoch: number } | null = null;
+    for (const [, record] of h.loop['replies']) {
+      if (record.epoch !== epoch) continue;
+      if (record.status === 'retrying') return null;
+      if (
+        record.status === 'failed' &&
+        (!target || record.failedAt > target.failedAt)
+      )
+        target = {
+          failedAt: record.failedAt,
+          text: record.text,
+          epoch: record.epoch,
+        };
+    }
+    return target && { text: target.text, epoch: target.epoch };
+  }
+
   describe('output control (R-P1b-4)', () => {
-    it('plays every spoken sentence in order and retries the same reply', async () => {
+    it('plays every spoken sentence in order', async () => {
       const h = createHarness('hands-free');
       await h.loop.start();
       const sentences = Array.from(
@@ -1044,28 +1331,1111 @@ describe('CommandVoiceLoop', () => {
         h,
         `<!-- spoken: ${body} -->\n${'Written details. '.repeat(100)}`,
       );
-      for (let attempt = 1; attempt <= 2; attempt++) {
-        if (attempt === 2) {
-          h.loop.retrySpeech();
-          await flush();
-          await flush();
-        }
-        for (const sentence of sentences) {
-          expect(h.store.caption()?.text).toBe(sentence);
-          const ended = h.audio.ended.shift();
-          expect(ended).toBeDefined();
-          ended?.();
-          await flush();
-          await flush();
-        }
-        const requests = h.rpc.call.mock.calls
-          .filter(([method]) => method === 'voice:synthesize')
-          .map(([, params]) => (params as { text: string }).text);
-        expect(requests.join(' ')).toBe(
-          Array<string>(attempt).fill(body).join(' '),
-        );
-        expect(h.audio.play).toHaveBeenCalledTimes(sentences.length * attempt);
+      for (const sentence of sentences) {
+        expect(h.store.caption()?.text).toBe(sentence);
+        const ended = h.audio.ended.shift();
+        expect(ended).toBeDefined();
+        ended?.();
+        await flush();
+        await flush();
       }
+      const requests = h.rpc.call.mock.calls
+        .filter(([method]) => method === 'voice:synthesize')
+        .map(([, params]) => (params as { text: string }).text);
+      expect(requests.join(' ')).toBe(body);
+      expect(h.audio.play).toHaveBeenCalledTimes(sentences.length);
+    });
+
+    it('ignores Retry once a newer message has superseded the failed reply (TASK_2026_2553_03d0 #2 / R2 review §4)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await speakReply(h, 'The build failed.');
+      expect(h.store.voiceError()?.kind).toBe('tts');
+      expect(h.audio.play).not.toHaveBeenCalled();
+
+      // A newer confirmed send moves past the epoch this reply was valid
+      // under: its now-superseded record is swept immediately
+      // (TASK_2026_2553_03d0 round 6 finding 3), so Retry has no target at
+      // all and must not let a superseded reply start after all.
+      const errorBeforeSupersession = h.store.voiceError();
+      h.loop.armTypedTurn(undefined, { origin: 'user' });
+      expect(h.loop['replies'].size).toBe(0);
+      // Nothing is left for Retry to act on, so its toast action must not
+      // stay clickable either (TASK_2026_2553_03d0 round 7 finding 2).
+      expect(h.store.toast()?.action).toBeUndefined();
+
+      h.loop.retrySpeech();
+      await flush();
+      await flush();
+
+      // A blocked Retry has no target to act on, so the click is a silent
+      // no-op: it must not clear the stale "synthesis failed" error (there
+      // is nothing to explain its own absence of effect) or play anything.
+      expect(h.store.voiceError()).toBe(errorBeforeSupersession);
+      expect(h.audio.play).not.toHaveBeenCalled();
+      expect(
+        h.rpc.call.mock.calls.filter(
+          ([method]) => method === 'voice:synthesize',
+        ).length,
+      ).toBe(1);
+    });
+
+    it("lets the user's reply finish before a backend completion plays (TASK_2026_2553_03d0 defect 2 #1)", async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      await speakReply(h, 'Reply A.');
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+
+      const invalidate = jest.spyOn(h.loop['playback'], 'invalidate');
+      await speakBackendReply(h, 'Completion text.');
+      // A is still the only thing that has ever played: the completion
+      // queues behind it instead of cutting it off.
+      expect(invalidate).not.toHaveBeenCalledWith(
+        expect.objectContaining({ key: 'reply' }),
+      );
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+
+      h.audio.ended.shift()?.();
+      await flush();
+      await flush();
+      expect(h.audio.play).toHaveBeenCalledTimes(2);
+      expect(h.store.caption()?.text).toBe('Completion text.');
+    });
+
+    it('plays three backend completions in a row, in order, none lost (TASK_2026_2553_03d0 defect 2 #2)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      await speakBackendReply(h, 'Completion one.');
+      await speakBackendReply(h, 'Completion two.');
+      await speakBackendReply(h, 'Completion three.');
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+      expect(h.store.caption()?.text).toBe('Completion one.');
+
+      h.audio.ended.shift()?.();
+      await flush();
+      await flush();
+      expect(h.audio.play).toHaveBeenCalledTimes(2);
+      expect(h.store.caption()?.text).toBe('Completion two.');
+
+      h.audio.ended.shift()?.();
+      await flush();
+      await flush();
+      expect(h.audio.play).toHaveBeenCalledTimes(3);
+      expect(h.store.caption()?.text).toBe('Completion three.');
+    });
+
+    it('a user message stops all waiting audio and plays only the new reply (TASK_2026_2553_03d0 defect 2 #3)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      await speakBackendReply(h, 'Completion one.');
+      await speakBackendReply(h, 'Completion two.');
+      await speakBackendReply(h, 'Completion three.');
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+      expect(h.loop['playback'].hasPending).toBe(true);
+
+      await speakReply(h, 'A new reply.');
+
+      // Completions two and three never get their turn: they were dropped,
+      // not merely deferred behind the new reply.
+      expect(h.loop['playback']['pending']).toHaveLength(0);
+      expect(h.store.caption()?.text).toBe('A new reply.');
+      // Completion one (active) is stopped, not played to its end; the new
+      // reply is the only other thing that ever plays. Without the fix,
+      // each backend arm would already have cut the one before it, so this
+      // count would be 4, not 2.
+      expect(h.audio.play).toHaveBeenCalledTimes(2);
+    });
+
+    it("a backend completion and its retry never cancel the user's own reply already playing (TASK_2026_2553_03d0 defect 2 #6)", async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      await speakReply(h, 'The first reply.');
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+      // Still active: never ended. The backend arm below fails synthesis, so
+      // it never itself calls play() — a play-count check alone could not
+      // tell apart a cut-and-never-replaced active attempt from one that was
+      // simply left alone, so compare the active attempt's own identity too.
+      const activeBefore = h.loop['playback']['active'];
+      expect(activeBefore).not.toBeNull();
+
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await speakBackendReply(h, 'A late backend completion fails.');
+      expect(h.store.voiceError()?.kind).toBe('tts');
+      // The first reply is still the only thing that has ever played, and
+      // its active attempt was never stopped and replaced.
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+      expect(h.loop['playback']['active']).toBe(activeBefore);
+
+      const invalidate = jest.spyOn(h.loop['playback'], 'invalidate');
+      const synthesizeCallsBefore = h.rpc.call.mock.calls.filter(
+        ([method]) => method === 'voice:synthesize',
+      ).length;
+      h.loop.retrySpeech();
+      await flush();
+      await flush();
+
+      expect(invalidate).not.toHaveBeenCalledWith(
+        expect.objectContaining({ key: 'reply' }),
+      );
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+      expect(h.loop['playback']['active']).toBe(activeBefore);
+      expect(
+        h.rpc.call.mock.calls.filter(
+          ([method]) => method === 'voice:synthesize',
+        ).length,
+      ).toBe(synthesizeCallsBefore + 1);
+    });
+
+    it('lets a sentence of the retried reply already playing finish with no overlap, and ignores a late synthesis result for the sentence Retry discarded (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const secondSentenceSynth = deferred<{
+        success: boolean;
+        data?: { ok: boolean; audioBase64: string; mimeType: string };
+      }>();
+      h.rpc.call
+        .mockResolvedValueOnce({
+          success: true,
+          data: { ok: true, audioBase64: btoa('x'), mimeType: 'audio/mpeg' },
+        })
+        .mockImplementationOnce(() => secondSentenceSynth.promise)
+        .mockResolvedValueOnce({
+          success: true,
+          data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+        });
+      await speakReply(
+        h,
+        'Sentence one plays now. Sentence two never finishes synthesizing. Sentence three fails and marks the reply failed.',
+      );
+      expect(h.store.voiceError()?.kind).toBe('tts');
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+      const activeBefore = h.loop['playback']['active'];
+      expect(activeBefore).not.toBeNull();
+      const originalAttempt = activeBefore!.entry.sentence.group.attempt;
+      // Sentence two is still queued, its synthesis held open.
+      expect(h.loop['playback']['pending']).toHaveLength(1);
+
+      h.loop.retrySpeech();
+      await flush();
+      await flush();
+
+      // Sentence one plays on, untouched; Retry's own full reply is queued
+      // behind it (it continues to speak the whole reply), but sentence
+      // two's own queued entry of the old attempt is gone.
+      expect(h.loop['playback']['active']).toBe(activeBefore);
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+      expect(
+        h.loop['playback']['pending'].some(
+          (entry) => entry.sentence.group.attempt === originalAttempt,
+        ),
+      ).toBe(false);
+      const pendingAfterRetry = h.loop['playback']['pending'].length;
+      expect(pendingAfterRetry).toBeGreaterThan(0);
+
+      // Sentence two's synthesis finally resolves after Retry discarded it:
+      // this must not play it, fail anything or throw, or add it back.
+      secondSentenceSynth.resolve({
+        success: true,
+        data: { ok: true, audioBase64: btoa('y'), mimeType: 'audio/mpeg' },
+      });
+      await flush();
+      await flush();
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+      expect(h.loop['playback']['pending']).toHaveLength(pendingAfterRetry);
+
+      // Sentence one ends on its own; only then does the retry's own
+      // speech begin, never overlapping it.
+      h.audio.ended.shift()?.();
+      await flush();
+      await flush();
+      expect(h.audio.play).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not discard a queued entry of a different reply when Retry drops its own stale sentences (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await speakReply(h, 'The build failed.');
+      expect(h.store.voiceError()?.kind).toBe('tts');
+
+      // Nothing of the failed reply is active, so this completion plays at
+      // once; a second one then queues genuinely behind it.
+      await speakBackendReply(h, 'Reply B plays now.');
+      await speakBackendReply(h, 'Reply C queues behind B.');
+      const otherAttempt =
+        h.loop['playback']['pending'].at(-1)?.sentence.group.attempt;
+      expect(otherAttempt).toBeDefined();
+      expect(h.loop['playback'].hasAttempt(otherAttempt as number)).toBe(true);
+
+      h.loop.retrySpeech();
+      await flush();
+      await flush();
+
+      expect(h.loop['playback'].hasAttempt(otherAttempt as number)).toBe(true);
+    });
+
+    it('lets a sentence of a reply (not yet retried) already playing finish, with no change from before (TASK_2026_2553_03d0 CodeRabbit #1961 finding 2 follow-up)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.rpc.call
+        .mockResolvedValueOnce({
+          success: true,
+          data: { ok: true, audioBase64: btoa('x'), mimeType: 'audio/mpeg' },
+        })
+        .mockResolvedValueOnce({
+          success: true,
+          data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+        });
+      await speakReply(
+        h,
+        'Sentence one plays now. Sentence two fails and marks the reply failed.',
+      );
+      expect(h.store.voiceError()?.kind).toBe('tts');
+      const activeBefore = h.loop['playback']['active'];
+      expect(activeBefore).not.toBeNull();
+      expect(activeBefore!.entry.sentence.group.key).toBe('reply');
+
+      const invalidate = jest.spyOn(h.loop['playback'], 'invalidate');
+      h.loop.retrySpeech();
+      await flush();
+      await flush();
+
+      // The target's own key is 'reply', not 'reply:retry': nextGroup's
+      // invalidate (key 'reply:retry') can never reach it regardless of the
+      // attempt threshold, so this never depended on the fix below either.
+      expect(h.loop['playback']['active']).toBe(activeBefore);
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+      expect(invalidate).not.toHaveBeenCalledWith(
+        expect.objectContaining({ key: 'reply' }),
+      );
+    });
+
+    it('a second Retry click does not stop a sentence of the retry it is itself retrying, still actively playing (TASK_2026_2553_03d0 CodeRabbit #1961 finding 2 follow-up)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.rpc.call
+        .mockResolvedValueOnce({
+          success: true,
+          data: { ok: true, audioBase64: btoa('x'), mimeType: 'audio/mpeg' },
+        })
+        .mockResolvedValueOnce({
+          success: true,
+          data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+        });
+      await speakReply(
+        h,
+        'Sentence one plays now. Sentence two fails and marks the reply failed.',
+      );
+      expect(h.store.voiceError()?.kind).toBe('tts');
+      const originalActive = h.loop['playback']['active'];
+      expect(originalActive).not.toBeNull();
+
+      // First Retry: 'reply:retry' bumps from epoch 0 to 1, so `nextGroup`
+      // never calls `invalidate` for it yet (`epoch > 1` is false the first
+      // time) — the original sentence plays on untouched either way.
+      h.rpc.call
+        .mockResolvedValueOnce({
+          success: true,
+          data: { ok: true, audioBase64: btoa('y'), mimeType: 'audio/mpeg' },
+        })
+        .mockResolvedValueOnce({
+          success: true,
+          data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+        });
+      h.loop.retrySpeech();
+      await flush();
+      await flush();
+      expect(h.loop['playback']['active']).toBe(originalActive);
+
+      // The original sentence now ends: the retry's own first sentence
+      // becomes active. Its sibling (same attempt) already failed
+      // synthesis, so the retry's own record is `'failed'` again while one
+      // of its sentences is still actively playing.
+      h.audio.ended.shift()?.();
+      await flush();
+      await flush();
+      const retryActive = h.loop['playback']['active'];
+      expect(retryActive).not.toBeNull();
+      expect(retryActive).not.toBe(originalActive);
+      expect(retryActive!.entry.sentence.group.key).toBe('reply:retry');
+      const retryAttempt = retryActive!.entry.sentence.group.attempt;
+      expect(h.loop['replies'].get(retryAttempt)?.status).toBe('failed');
+
+      // Second Retry: 'reply:retry' now bumps from epoch 1 to 2, so
+      // `nextGroup` does call `invalidate` this time. Without excluding
+      // `target.attempt` from its threshold, this would stop the sentence
+      // just confirmed above as still actively playing.
+      h.loop.retrySpeech();
+      await flush();
+      await flush();
+
+      expect(h.loop['playback']['active']).toBe(retryActive);
+      expect(h.audio.play).toHaveBeenCalledTimes(2);
+    });
+
+    it("speakStatus's own group bump still invalidates the previous status message as before (TASK_2026_2553_03d0 CodeRabbit #1961 finding 2 follow-up)", async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.loop['speakStatus']('First status.', 'status:lane');
+      await flush();
+      const firstActive = h.loop['playback']['active'];
+      expect(firstActive).not.toBeNull();
+
+      const invalidate = jest.spyOn(h.loop['playback'], 'invalidate');
+      h.loop['speakStatus']('Second status.', 'status:lane');
+      await flush();
+
+      expect(invalidate).toHaveBeenCalledWith(
+        expect.objectContaining({ key: 'status:lane' }),
+      );
+      // The first status was actually stopped, not merely queued behind:
+      // the second status is active in its place, unlike `retrySpeech`'s
+      // own call, which must keep the old one playing (finding 2 follow-up).
+      const secondActive = h.loop['playback']['active'];
+      expect(secondActive).not.toBeNull();
+      expect(secondActive).not.toBe(firstActive);
+      expect(secondActive!.entry.sentence.text).toBe('Second status.');
+    });
+
+    it('Skip ends only the reply playing now; a later, different backend reply still plays (TASK_2026_2553_03d0 round 5 #1)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      await speakBackendReply(h, 'Reply A.');
+      await speakBackendReply(h, 'Reply B.');
+      // B is queued behind A, not yet audible.
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+      expect(h.loop['playback']['pending']).toHaveLength(1);
+
+      h.loop.interruptSpeech();
+      await flush();
+      await flush();
+      expect(h.audio.play).toHaveBeenCalledTimes(2);
+      expect(h.store.caption()?.text).toBe('Reply B.');
+
+      // A's own "ended" callback is still first in line (it was skipped,
+      // not ended, so it never fired) and is now a no-op; B's is next.
+      h.audio.ended.shift()?.();
+      h.audio.ended.shift()?.();
+      await flush();
+      await flush();
+
+      // A later, unrelated backend reply must still play: Skip must not
+      // have poisoned the shared baseline epoch for every reply after it.
+      await speakBackendReply(h, 'Reply C.');
+      expect(h.audio.play).toHaveBeenCalledTimes(3);
+      expect(h.store.caption()?.text).toBe('Reply C.');
+    });
+
+    it('Stop silences the active reply and everything already queued behind it, but a later backend reply still plays (TASK_2026_2553_03d0 round 5 #1)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      await speakBackendReply(h, 'Reply A.');
+      await speakBackendReply(h, 'Reply B.');
+      await speakBackendReply(h, 'Reply C.');
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+      expect(h.loop['playback']['pending']).toHaveLength(2);
+
+      h.loop.silenceSpeech();
+      // Everything queued at the moment of Stop — not only the active one —
+      // is silenced, matching skipAll's own contract.
+      expect(h.loop['playback'].hasPending).toBe(false);
+      expect(h.loop['playback']['pending']).toHaveLength(0);
+
+      await speakBackendReply(h, 'Reply D.');
+      expect(h.audio.play).toHaveBeenCalledTimes(2);
+      expect(h.store.caption()?.text).toBe('Reply D.');
+    });
+
+    it('Retry resynthesizes the reply that actually failed, even though a different reply played after it (TASK_2026_2553_03d0 round 5 #2)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+
+      const synthA = deferred<{
+        success: true;
+        data: { ok: true; audioBase64: string; mimeType: string };
+      }>();
+      h.rpc.call.mockImplementationOnce(() => synthA.promise);
+      h.loop.armTypedTurn(undefined, { origin: 'backend' });
+      const tokenA = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.onTurnBoundary('Reply A.', tokenA);
+      await flush();
+      expect(h.audio.play).not.toHaveBeenCalled();
+
+      h.loop.armTypedTurn(undefined, { origin: 'backend' });
+      const tokenB = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.onTurnBoundary('Reply B.', tokenB);
+      await flush();
+      await flush();
+      // B's synthesis is ready, but it must wait behind A's submission order.
+      expect(h.audio.play).not.toHaveBeenCalled();
+
+      // A's synthesis now fails (empty audio): A is dropped, and B — already
+      // synthesized and waiting behind it — plays immediately.
+      synthA.resolve({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await flush();
+      await flush();
+      expect(h.store.voiceError()?.kind).toBe('tts');
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+      expect(h.store.caption()?.text).toBe('Reply B.');
+
+      h.loop.retrySpeech();
+      await flush();
+      await flush();
+      // The retry queues behind B — it must never cut speech already
+      // playing, even speech from an unrelated backend reply.
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+      expect(h.store.caption()?.text).toBe('Reply B.');
+
+      h.audio.ended.shift()?.();
+      await flush();
+      await flush();
+      // Retry speaks A, the reply that actually failed — not B, whose
+      // later boundary would have overwritten a shared "last reply" pointer.
+      expect(h.audio.play).toHaveBeenCalledTimes(2);
+      expect(h.store.caption()?.text).toBe('Reply A.');
+    });
+
+    it('a later successful reply does not change what a still-showing Retry acts on (TASK_2026_2553_03d0 round 5 #2)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await speakBackendReply(h, 'Reply A.');
+      expect(h.store.voiceError()?.kind).toBe('tts');
+      expect(h.audio.play).not.toHaveBeenCalled();
+
+      await speakBackendReply(h, 'Reply C.');
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+      expect(h.store.caption()?.text).toBe('Reply C.');
+
+      h.loop.retrySpeech();
+      await flush();
+      await flush();
+      // Still queued behind C: the retry must never cut a reply already
+      // playing.
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+      expect(h.store.caption()?.text).toBe('Reply C.');
+
+      h.audio.ended.shift()?.();
+      await flush();
+      await flush();
+      // Retry still targets A, not C: C's own successful boundary must
+      // never silently change what a still-showing Retry error acts on.
+      expect(h.audio.play).toHaveBeenCalledTimes(2);
+      expect(h.store.caption()?.text).toBe('Reply A.');
+    });
+
+    it('a second failed retry still resynthesizes the original reply (TASK_2026_2553_03d0 round 5 #2)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await speakBackendReply(h, 'Reply A.');
+      expect(h.store.voiceError()?.kind).toBe('tts');
+      expect(h.audio.play).not.toHaveBeenCalled();
+
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      h.loop.retrySpeech();
+      await flush();
+      await flush();
+      expect(h.store.voiceError()?.kind).toBe('tts');
+      expect(h.audio.play).not.toHaveBeenCalled();
+
+      h.loop.retrySpeech();
+      await flush();
+      await flush();
+
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+      expect(h.store.caption()?.text).toBe('Reply A.');
+    });
+
+    it('a 7th-or-later backend reply does not evict an earlier one still awaiting synthesis (TASK_2026_2553_03d0 round 5b #1)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+
+      const synthA = deferred<{
+        success: true;
+        data: { ok: true; audioBase64: string; mimeType: string };
+      }>();
+      h.rpc.call.mockImplementationOnce((method: string) =>
+        method === 'voice:synthesize'
+          ? synthA.promise
+          : Promise.resolve({ success: false }),
+      );
+      h.loop.armTypedTurn(undefined, { origin: 'backend' });
+      const tokenA = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.onTurnBoundary('Reply A.', tokenA);
+      await flush();
+      expect(h.audio.play).not.toHaveBeenCalled();
+
+      // 6 more backend replies pile up behind A, each remembered under its
+      // own attempt id; none can play while A still blocks the head of the
+      // FIFO. Without the fix, the 7th one evicts A's entry (the old
+      // fixed-size cap tracked insertion order, not whether a reply was
+      // still awaiting its own outcome).
+      for (const letter of ['B', 'C', 'D', 'E', 'F', 'G']) {
+        await speakBackendReply(h, `Reply ${letter}.`);
+      }
+      expect(h.audio.play).not.toHaveBeenCalled();
+
+      synthA.resolve({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await flush();
+      await flush();
+      expect(h.store.voiceError()?.kind).toBe('tts');
+      // A's own pin survived despite 6 later replies piling up behind it
+      // while its synthesis was still in flight — the old fixed-size cap
+      // would have evicted it (oldest-by-insertion), leaving this null.
+      expect(retryTargetOf(h)).toEqual({ text: 'Reply A.', epoch: 0 });
+
+      const synthesizeCallsBefore = h.rpc.call.mock.calls.filter(
+        ([method]) => method === 'voice:synthesize',
+      ).length;
+      h.loop.retrySpeech();
+      await flush();
+      await flush();
+      const synthesizeCalls = h.rpc.call.mock.calls.filter(
+        ([method]) => method === 'voice:synthesize',
+      );
+      expect(synthesizeCalls.length).toBe(synthesizeCallsBefore + 1);
+      // The retry resynthesizes A's own text, not a fallback or any of the
+      // 6 unrelated replies that piled up behind it.
+      expect(synthesizeCalls.at(-1)?.[1]).toEqual({ text: 'Reply A.' });
+    });
+
+    it('a muted Retry click does not consume the pin, so unmuting still resynthesizes the reply that failed (TASK_2026_2553_03d0 round 5b #2)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await speakBackendReply(h, 'Reply A.');
+      expect(h.store.voiceError()?.kind).toBe('tts');
+      expect(h.audio.play).not.toHaveBeenCalled();
+
+      await speakBackendReply(h, 'Reply B.');
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+      expect(h.store.caption()?.text).toBe('Reply B.');
+      h.audio.ended.shift()?.();
+      await flush();
+      await flush();
+      expect(h.loop['playback'].hasPending).toBe(false);
+
+      h.loop.toggleOutputMute();
+      const errorBeforeMutedRetry = h.store.voiceError();
+      h.loop.retrySpeech();
+      await flush();
+      await flush();
+      // Muted: enqueueSpoken itself could not have spoken anything, so the
+      // pin and error must be left exactly as they were, not consumed.
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+      expect(h.store.voiceError()).toBe(errorBeforeMutedRetry);
+
+      h.loop.toggleOutputMute();
+      h.loop.retrySpeech();
+      await flush();
+      await flush();
+      expect(h.audio.play).toHaveBeenCalledTimes(2);
+      expect(h.store.caption()?.text).toBe('Reply A.');
+    });
+
+    it('a reply with no spoken content is retriable via its actual fallback text, not a silent no-op (TASK_2026_2553_03d0 round 5b #3)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      h.loop.armTypedTurn(undefined, { origin: 'backend' });
+      const token = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.onTurnBoundary('', token);
+      await flush();
+      await flush();
+
+      expect(h.store.voiceError()?.kind).toBe('tts');
+      expect(h.audio.play).not.toHaveBeenCalled();
+
+      h.loop.retrySpeech();
+      await flush();
+      await flush();
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+      expect(h.store.caption()?.text).toBe(
+        'The turn finished without a spoken reply.',
+      );
+    });
+
+    it("a failed turn's own status message is independently retriable, not misattributed to an earlier unrelated pin (TASK_2026_2553_03d0 round 5b #3)", async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+
+      // An unrelated earlier failure pins Retry to "Reply A."
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await speakBackendReply(h, 'Reply A.');
+      expect(h.store.voiceError()?.kind).toBe('tts');
+      expect(h.audio.play).not.toHaveBeenCalled();
+
+      // A second, different backend turn fails outright, and its own status
+      // message — which the sentence chunker splits into two sentences —
+      // also fails to synthesize, on both sentences.
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      h.loop.armTypedTurn(undefined, { origin: 'backend' });
+      const tokenB = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.abandonTurn(tokenB, 'failed');
+      await flush();
+      await flush();
+
+      expect(h.store.voiceError()?.kind).toBe('tts');
+      expect(h.audio.play).not.toHaveBeenCalled();
+
+      h.loop.retrySpeech();
+      await flush();
+      await flush();
+      // Speaks this turn's own status message — not the stale, unrelated
+      // "Reply A." pin still sitting from the earlier failure.
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+      // The chunker splits the two-sentence status message; this is its
+      // first sentence, not the stale "Reply A." pin.
+      expect(h.store.caption()?.text).toBe('The turn could not finish.');
+    });
+
+    it('a pin or cached text from a session does not leak into a later one after exit() (TASK_2026_2553_03d0 round 5b #4)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await speakBackendReply(h, 'Reply A.');
+      expect(h.store.voiceError()?.kind).toBe('tts');
+      expect(retryTargetOf(h)).not.toBeNull();
+
+      await h.loop.exit();
+      expect(retryTargetOf(h)).toBeNull();
+      expect(h.loop['replies'].size).toBe(0);
+    });
+
+    it('a second, later sentence of the same reply can still re-pin Retry after an unrelated reply failed in between (TASK_2026_2553_03d0 round 5c #1)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+
+      const synthA1 = deferred<{
+        success: true;
+        data: { ok: true; audioBase64: string; mimeType: string };
+      }>();
+      const synthA2 = deferred<{
+        success: true;
+        data: { ok: true; audioBase64: string; mimeType: string };
+      }>();
+      const synthB = deferred<{
+        success: true;
+        data: { ok: true; audioBase64: string; mimeType: string };
+      }>();
+      h.rpc.call.mockImplementationOnce((method: string) =>
+        method === 'voice:synthesize'
+          ? synthA1.promise
+          : Promise.resolve({ success: false }),
+      );
+      h.rpc.call.mockImplementationOnce((method: string) =>
+        method === 'voice:synthesize'
+          ? synthA2.promise
+          : Promise.resolve({ success: false }),
+      );
+      // A's two sentences both start synthesizing at once (MAX_IN_FLIGHT is
+      // 2), so neither resolves yet; B has to wait for a slot.
+      h.loop.armTypedTurn(undefined, { origin: 'backend' });
+      const tokenA = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.onTurnBoundary('Reply A first. Reply A second.', tokenA);
+      await flush();
+      expect(h.audio.play).not.toHaveBeenCalled();
+
+      h.rpc.call.mockImplementationOnce((method: string) =>
+        method === 'voice:synthesize'
+          ? synthB.promise
+          : Promise.resolve({ success: false }),
+      );
+      h.loop.armTypedTurn(undefined, { origin: 'backend' });
+      const tokenB = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.onTurnBoundary('Reply B.', tokenB);
+      await flush();
+
+      // A's first sentence fails: the pin now points at A's full text.
+      synthA1.resolve({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await flush();
+      await flush();
+      expect(retryTargetOf(h)).toEqual({
+        text: 'Reply A first. Reply A second.',
+        epoch: 0,
+      });
+
+      // A1's failure freed a slot, so B's synthesis has now started. B fails
+      // too: the pin correctly moves to B (the most recent failure owns
+      // Retry) — this part is expected, not the regression under test.
+      synthB.resolve({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await flush();
+      await flush();
+      expect(retryTargetOf(h)).toEqual({ text: 'Reply B.', epoch: 0 });
+
+      // A's second sentence fails last. This is the regression: the old
+      // code deleted A's pendingReplyText entry the moment A1 failed, so
+      // A2's own later failure could no longer find it, leaving the pin on
+      // B's unrelated text. The fix leaves A's entry in the map until
+      // nothing of A's attempt is left in the queue, so A2's failure can
+      // still find and re-pin it.
+      synthA2.resolve({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await flush();
+      await flush();
+      expect(retryTargetOf(h)).toEqual({
+        text: 'Reply A first. Reply A second.',
+        epoch: 0,
+      });
+
+      const synthesizeCallsBefore = h.rpc.call.mock.calls.filter(
+        ([method]) => method === 'voice:synthesize',
+      ).length;
+      h.loop.retrySpeech();
+      await flush();
+      await flush();
+      const synthesizeCalls = h.rpc.call.mock.calls.filter(
+        ([method]) => method === 'voice:synthesize',
+      );
+      // The retry re-chunks A's full saved text into its two sentences
+      // again (synthesize receives per-sentence text, not the whole reply).
+      expect(synthesizeCalls.length).toBe(synthesizeCallsBefore + 2);
+      expect(synthesizeCalls.slice(-2).map(([, params]) => params)).toEqual([
+        { text: 'Reply A first.' },
+        { text: 'Reply A second.' },
+      ]);
+    });
+
+    it('a muted or inactive turn never leaks a pendingReplyText entry (TASK_2026_2553_03d0 round 5c #2)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+
+      h.loop.toggleOutputMute();
+      await speakBackendReply(h, 'Reply A.');
+      await speakBackendReply(h, 'Reply B.');
+      h.loop.armTypedTurn(undefined, { origin: 'backend' });
+      const tokenC = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.abandonTurn(tokenC, 'failed');
+      await flush();
+      await flush();
+
+      // Muted: enqueueSpoken enqueues nothing for any of these, so none of
+      // them should ever have created a pendingReplyText entry. Without the
+      // fix, onTurnBoundary/abandonTurn saved the text unconditionally,
+      // leaking an entry nothing would ever clean up (the queue never
+      // reaches the terminal event that would otherwise settle it, because
+      // it was never enqueued in the first place).
+      expect(h.loop['replies'].size).toBe(0);
+
+      h.loop.toggleOutputMute();
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await speakBackendReply(h, 'Reply D.');
+      // Unmuted: this one really is enqueued and fails, so it is correctly
+      // expected to have pinned Retry to it.
+      expect(h.store.voiceError()?.kind).toBe('tts');
+      expect(retryTargetOf(h)).toEqual({ text: 'Reply D.', epoch: 0 });
+    });
+
+    it("a second Retry click before the first click's own retry resolves does nothing, even with another failed reply waiting (TASK_2026_2553_03d0 round 6 finding 1)", async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+
+      const synthA = deferred<{
+        success: true;
+        data: { ok: true; audioBase64: string; mimeType: string };
+      }>();
+      const synthB = deferred<{
+        success: true;
+        data: { ok: true; audioBase64: string; mimeType: string };
+      }>();
+      h.rpc.call.mockImplementationOnce((method: string) =>
+        method === 'voice:synthesize'
+          ? synthA.promise
+          : Promise.resolve({ success: false }),
+      );
+      await speakBackendReply(h, 'Reply A.');
+      h.rpc.call.mockImplementationOnce((method: string) =>
+        method === 'voice:synthesize'
+          ? synthB.promise
+          : Promise.resolve({ success: false }),
+      );
+      await speakBackendReply(h, 'Reply B.');
+
+      // B fails first, so Retry pins to B.
+      synthB.resolve({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await flush();
+      await flush();
+      expect(retryTargetOf(h)).toEqual({ text: 'Reply B.', epoch: 0 });
+
+      // A fails last, so the most recent failure moves the pin to A. B's own
+      // record stays in the map as 'failed' — it has not been retried yet.
+      synthA.resolve({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await flush();
+      await flush();
+      expect(retryTargetOf(h)).toEqual({ text: 'Reply A.', epoch: 0 });
+
+      const retry = deferred<{
+        success: true;
+        data: { ok: true; audioBase64: string; mimeType: string };
+      }>();
+      h.rpc.call.mockImplementationOnce(() => retry.promise);
+      h.loop.retrySpeech();
+      await flush();
+
+      // Clicked again while A's own retry is still in flight. B's record is
+      // still sitting in the map as 'failed', so a selection rule that only
+      // skips the 'retrying' record (instead of disabling the action
+      // outright) would fall through to B and speak the wrong reply.
+      const synthesizeCallsBefore = h.rpc.call.mock.calls.filter(
+        ([method]) => method === 'voice:synthesize',
+      ).length;
+      h.loop.retrySpeech();
+      await flush();
+      expect(
+        h.rpc.call.mock.calls.filter(
+          ([method]) => method === 'voice:synthesize',
+        ).length,
+      ).toBe(synthesizeCallsBefore);
+
+      retry.resolve({
+        success: true,
+        data: { ok: true, audioBase64: 'AA==', mimeType: 'audio/mpeg' },
+      });
+      await flush();
+      await flush();
+
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+      expect(h.store.caption()?.text).toBe('Reply A.');
+    });
+
+    it('a reply whose sentences never actually enqueue never creates a retryable record (TASK_2026_2553_03d0 round 6 finding 2)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      // Stands in for a reply whose text sanitizes down to zero sentences
+      // (e.g. a markdown line the chunker's own structure handling drops
+      // entirely): the trigger is a chunker/markdown interaction, not a
+      // loop concern, so this exercises the loop's own contract directly —
+      // a record may only ever exist for an attempt that actually enqueued
+      // something.
+      h.loop['enqueueSpoken'] = jest.fn().mockReturnValue(0);
+      await speakBackendReply(h, 'Reply A.');
+      expect(h.loop['replies'].size).toBe(0);
+    });
+
+    it('a failed prompt never offers a Retry action for an unrelated reply (TASK_2026_2553_03d0 round 6 finding 4)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      // An unrelated earlier reply failure is still showing its own Retry.
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await speakBackendReply(h, 'Reply A.');
+      expect(h.store.toast()?.action).toBe('retry-speech');
+
+      // A pending-prompt status message now also fails to synthesize.
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      h.loop.onPendingPrompt('Approve the plan?');
+      await flush();
+      await flush();
+
+      // The toast still reports this failure, but there is no reply record
+      // behind it for Retry to act on, so it must not borrow the unrelated
+      // earlier reply's action.
+      expect(h.store.toast()?.message).toContain('Speech synthesis failed');
+      expect(h.store.toast()?.action).toBeUndefined();
+    });
+
+    it("raises both the retry's and the reply's thresholds before pumping once, so a ready backend reply cannot slip in a stale play (TASK_2026_2553_03d0 round 6 finding 5)", async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await speakReply(h, 'The build failed.');
+      expect(h.store.voiceError()?.kind).toBe('tts');
+
+      // Retry A under its own 'reply:retry' key; it starts playing.
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: 'AA==', mimeType: 'audio/mpeg' },
+      });
+      h.loop.retrySpeech();
+      await flush();
+      await flush();
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+
+      // B, a backend reply, finishes synthesizing and waits right behind
+      // the active retry under the shared 'reply' key.
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: 'AA==', mimeType: 'audio/mpeg' },
+      });
+      await speakBackendReply(h, 'Reply B.');
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+
+      const invalidateMany = jest.spyOn(h.loop['playback'], 'invalidateMany');
+      h.loop.armTypedTurn(undefined, { origin: 'user' });
+      await flush();
+
+      // Both groups are invalidated in the same batched call: B never gets
+      // a chance to play() even once before being discarded as stale.
+      expect(invalidateMany).toHaveBeenCalledTimes(1);
+      expect(invalidateMany.mock.calls[0][0]).toHaveLength(2);
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+    });
+
+    it('a stale failure for an already-replaced reply does not resurrect its Retry action (TASK_2026_2553_03d0 round 7 finding 1)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+
+      const synthA2 = deferred<{
+        success: true;
+        data: { ok: true; audioBase64: string; mimeType: string };
+      }>();
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      h.rpc.call.mockImplementationOnce((method: string) =>
+        method === 'voice:synthesize'
+          ? synthA2.promise
+          : Promise.resolve({ success: false }),
+      );
+      h.loop.armTypedTurn(undefined, { origin: 'backend' });
+      const tokenA = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.onTurnBoundary('Reply A first. Reply A second.', tokenA);
+      await flush();
+      await flush();
+      expect(h.store.toast()?.action).toBe('retry-speech');
+
+      // Retry accepted: A's old record is re-keyed under a new attempt, and
+      // its original second sentence — still synthesizing under the old
+      // attempt id — is left behind in the queue, not cancelled.
+      const synthRetry = deferred<{
+        success: true;
+        data: { ok: true; audioBase64: string; mimeType: string };
+      }>();
+      h.rpc.call.mockImplementationOnce(() => synthRetry.promise);
+      h.loop.retrySpeech();
+      await flush();
+      expect(h.store.toast()?.action).toBeUndefined();
+
+      // The original A2 now fails too, long after its own record was
+      // replaced. With no record left for its attempt, this is stale
+      // information nothing in the UI still refers to: it must not report
+      // anything, in particular it must not re-offer a Retry action that
+      // would now silently act on a different reply than the one this
+      // failure is actually about.
+      synthA2.resolve({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await flush();
+      await flush();
+      expect(h.store.toast()?.action).toBeUndefined();
+      expect(h.store.voiceError()).toBeNull();
+    });
+
+    it('a failed reply that is fully superseded by a newer one is swept, keeping the map bounded over a long backend-only session (TASK_2026_2553_03d0 round 7 finding 3)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+
+      for (let i = 0; i < 5; i++) {
+        h.rpc.call.mockResolvedValueOnce({
+          success: true,
+          data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+        });
+        await speakBackendReply(h, `Reply ${i}.`);
+      }
+      expect(h.store.voiceError()?.kind).toBe('tts');
+
+      // Every one of the five replies failed and was never retried, and no
+      // user send ever happened to sweep them by epoch. Only the most
+      // recent failure can ever be reached by Retry; the other four are both
+      // fully drained and permanently unreachable, so they must not sit in
+      // the map forever.
+      expect(h.loop['replies'].size).toBe(1);
+      expect(retryTargetOf(h)).toEqual({ text: 'Reply 4.', epoch: 0 });
+    });
+
+    it('retrySpeech consumes its own toast action on dispatch, not leaving it clickable while the retry plays (TASK_2026_2553_03d0 round 7 finding 2)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await speakReply(h, 'The build failed.');
+      expect(h.store.toast()?.action).toBe('retry-speech');
+
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: 'AA==', mimeType: 'audio/mpeg' },
+      });
+      h.loop.retrySpeech();
+      expect(h.store.toast()?.action).toBeUndefined();
     });
 
     it('reports empty synthesis and advances to the next sentence', async () => {
@@ -1081,23 +2451,33 @@ describe('CommandVoiceLoop', () => {
       expect(h.store.caption()?.text).toBe('Second sentence plays.');
     });
 
-    it('holds a reply while the user narrates and resumes after the draft finishes', async () => {
+    it('holds a reply while the user narrates, then drops it once a newer message sends (gap b)', async () => {
       const h = createHarness('tap');
       await h.loop.start();
       await speakReply(h, 'The build passed.');
       expect(h.audio.play).not.toHaveBeenCalled();
       expect(h.store.voiceOutputState()).toBe('held');
+      // armTypedTurn's own epoch bump (R2/gap b) invalidates any reply still
+      // waiting to play once a newer message is confirmed sent, even one the
+      // user narrated over without having heard it yet. The service calls it
+      // mid-dispatch, before the mic settles back to idle and the capture
+      // hold releases — hooked here on submitDraft so the held reply is
+      // already stale by the time that release would otherwise replay it.
+      h.submitDraft.mockImplementationOnce(async () => {
+        h.loop.armTypedTurn(undefined, { origin: 'user' });
+        return 'sent';
+      });
       h.loop.editDraft('Thanks');
       await h.loop.finishDraft();
       await flush();
-      expect(h.audio.play).toHaveBeenCalled();
-      expect(h.store.voiceOutputState()).toBe('speaking');
+      expect(h.audio.play).not.toHaveBeenCalled();
+      expect(h.store.voiceOutputState()).toBe('silent');
     });
 
     it('reports speaking only once audio plays, not while synthesizing (CCV-05)', async () => {
       const h = createHarness('hands-free');
       await h.loop.start();
-      h.loop.armTypedTurn();
+      h.loop.armTypedTurn(undefined, { origin: 'user' });
       const token = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
       h.loop.onTurnBoundary('All checks passed.', token);
       expect(h.audio.play).not.toHaveBeenCalled();
@@ -1106,6 +2486,24 @@ describe('CommandVoiceLoop', () => {
       await flush();
       expect(h.audio.play).toHaveBeenCalled();
       expect(h.store.voiceOutputState()).toBe('speaking');
+    });
+
+    it('keeps Stop work able to act while a reply is queued but not yet audible (gap c)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.loop.armTypedTurn(undefined, { origin: 'user' });
+      const token = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.onTurnBoundary('All checks passed.', token);
+      // Still synthesizing: voiceOutputState is 'silent' here (CCV-05), but
+      // something is queued and Stop must still be able to cancel it.
+      expect(h.store.voiceOutputState()).toBe('silent');
+      expect(h.loop.hasPendingSpeechWork).toBe(true);
+      await flush();
+      await flush();
+      expect(h.store.voiceOutputState()).toBe('speaking');
+      expect(h.loop.hasPendingSpeechWork).toBe(true);
+      h.loop.silenceSpeech();
+      expect(h.loop.hasPendingSpeechWork).toBe(false);
     });
 
     it('releases the hold when a draft is cancelled', async () => {
@@ -1197,12 +2595,12 @@ describe('CommandVoiceLoop', () => {
     it('drops queued turns with the awaited one on Stop (4813752607)', async () => {
       const h = createHarness('hands-free');
       await h.loop.start();
-      h.loop.armTypedTurn(1);
-      h.loop.armTypedTurn(2);
+      h.loop.armTypedTurn(1, { origin: 'user' });
+      h.loop.armTypedTurn(2, { origin: 'user' });
       h.loop.abandonAllTurns();
       expect(h.onVoiceSend).toHaveBeenCalledTimes(1);
       expect(h.loop['awaitingTurnToken']).toBeNull();
-      h.loop.armTypedTurn(3);
+      h.loop.armTypedTurn(3, { origin: 'user' });
       expect(h.onVoiceSend).toHaveBeenCalledTimes(2);
       expect(h.onVoiceSend.mock.calls[1][1]).toBe(3);
     });
@@ -1417,6 +2815,112 @@ describe('CommandVoiceLoop', () => {
       expect(h.store.micState()).toBe('hands-free-paused');
     });
 
+    it('releases the submit window when a mode change retires the draft mid-send (TASK_2026_2553_03d0 #1)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const send = deferred<SubmitDraftResult>();
+      h.submitDraft.mockImplementationOnce(() => send.promise);
+      h.loop.editDraft('Run the tests');
+      const finished = h.loop.finishDraft();
+      await flush();
+      expect(h.store.micState()).toBe('sending');
+      h.loop['onCaptureClip'](clip('b'), h.loop['captureEpoch']);
+      expect(h.loop['submitWindow'].isOpen).toBe(true);
+
+      // Pausing moves the mic state out of 'sending', which unblocks setMicMode
+      // while the send is still in flight.
+      await h.loop.pauseListening();
+      expect(await h.loop.setMicMode('tap')).toBe(true);
+
+      let settled = false;
+      void h.loop.sendSettled().then(() => (settled = true));
+
+      send.resolve('sent');
+      await finished;
+      await flush();
+
+      // Without releasing the window on the generation-change early return,
+      // this never settles and every later transcribe() call hangs forever.
+      expect(settled).toBe(true);
+      expect(h.loop['submitWindow'].isOpen).toBe(false);
+      // setMicMode carried the in-flight text into the new generation; the
+      // parked clip's transcript lands there instead of hanging forever.
+      await h.transcribe('b', 'then lint the lib');
+      await flush();
+      expect(h.store.draft().text).toBe('Run the tests then lint the lib');
+    });
+
+    it("does not close a later send's submit window from a retired send's own release (TASK_2026_2553_03d0 round 3 #1)", async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const sendA = deferred<SubmitDraftResult>();
+      h.submitDraft.mockImplementationOnce(() => sendA.promise);
+      h.loop.editDraft('Message A');
+      const finishedA = h.loop.finishDraft();
+      await flush();
+      expect(h.store.micState()).toBe('sending');
+      expect(h.loop['submitWindow'].isOpen).toBe(true);
+
+      // Exit (tab close) retires A directly: it discards A's own window and
+      // resets the draft, without waiting for A's dangling sendNow to settle.
+      h.loop['draft'].reset();
+      h.loop['submitWindow'].discard();
+
+      // A new send, B, reopens the SAME SubmitWindow instance for its own,
+      // newer generation and parks a clip while it is in flight.
+      h.loop['submitWindowOwnerGeneration'] =
+        h.loop['draft'].snapshot().generation;
+      h.loop['submitWindow'].open();
+      h.loop['onCaptureClip'](clip('b'), h.loop['captureEpoch']);
+      expect(h.loop['submitWindow']['parked']).toHaveLength(1);
+
+      // A's orphaned sendNow call finally resolves. Its own early return must
+      // not close B's window: without the owner-generation guard, this would
+      // resolve B's sendSettled() early and drain B's parked clip before B's
+      // own send has actually finished.
+      sendA.resolve('sent');
+      await finishedA;
+      await flush();
+
+      expect(h.loop['submitWindow'].isOpen).toBe(true);
+      expect(h.loop['submitWindow']['parked']).toHaveLength(1);
+    });
+
+    it('invalidates an in-flight retry once a newer message is confirmed (TASK_2026_2553_03d0 round 3 #2)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await speakReply(h, 'The build failed.');
+      expect(h.store.voiceError()?.kind).toBe('tts');
+      expect(h.audio.play).not.toHaveBeenCalled();
+
+      // Retry while still eligible (nothing has superseded it yet): it now
+      // lives under its own 'reply:retry' key, with its own synthesis delayed.
+      const retrySynth = deferred<{
+        success: true;
+        data: { ok: true; audioBase64: string; mimeType: string };
+      }>();
+      h.rpc.call.mockImplementationOnce(() => retrySynth.promise);
+      h.loop.retrySpeech();
+      await flush();
+
+      // A newer message is confirmed before the retry's synthesis resolves.
+      // The shared 'reply' epoch bump alone does not reach 'reply:retry'.
+      h.loop.armTypedTurn(undefined, { origin: 'user' });
+
+      retrySynth.resolve({
+        success: true,
+        data: { ok: true, audioBase64: 'AA==', mimeType: 'audio/mpeg' },
+      });
+      await flush();
+      await flush();
+
+      expect(h.audio.play).not.toHaveBeenCalled();
+    });
+
     it('stop work silences every queued group and cuts the agent line (4813966834)', async () => {
       const h = createHarness('hands-free');
       await h.loop.start();
@@ -1494,8 +2998,8 @@ describe('CommandVoiceLoop', () => {
     it('queues a second armed turn behind the first boundary', async () => {
       const h = createHarness('hands-free');
       await h.loop.start();
-      h.loop.armTypedTurn(1);
-      h.loop.armTypedTurn(2);
+      h.loop.armTypedTurn(1, { origin: 'user' });
+      h.loop.armTypedTurn(2, { origin: 'user' });
       expect(h.onVoiceSend).toHaveBeenCalledTimes(1);
       h.loop.onTurnBoundary('First.', h.onVoiceSend.mock.calls[0][0]);
       expect(h.onVoiceSend).toHaveBeenCalledTimes(2);
@@ -1505,10 +3009,10 @@ describe('CommandVoiceLoop', () => {
     it('clears a stale chat error on the next successful turn', async () => {
       const h = createHarness('hands-free');
       await h.loop.start();
-      h.loop.armTypedTurn(1);
+      h.loop.armTypedTurn(1, { origin: 'user' });
       h.loop.abandonTurn(h.onVoiceSend.mock.calls[0][0], 'failed');
       expect(h.store.voiceError()?.kind).toBe('chat');
-      h.loop.armTypedTurn(2);
+      h.loop.armTypedTurn(2, { origin: 'user' });
       h.loop.onTurnBoundary('Done.', h.onVoiceSend.mock.calls[1][0]);
       expect(h.store.voiceError()).toBeNull();
     });
@@ -1520,7 +3024,7 @@ describe('CommandVoiceLoop', () => {
         kind: 'mic-unavailable',
         message: 'Microphone is unavailable.',
       });
-      h.loop.armTypedTurn(1);
+      h.loop.armTypedTurn(1, { origin: 'user' });
       h.loop.onTurnBoundary('Done.', h.onVoiceSend.mock.calls[0][0]);
       expect(h.store.voiceError()?.kind).toBe('mic-unavailable');
     });
@@ -1532,7 +3036,7 @@ describe('CommandVoiceLoop', () => {
       endUtteranceClip = clip('a');
       h.frame('end');
       h.submitDraft.mockImplementationOnce(async () => {
-        h.loop.armTypedTurn();
+        h.loop.armTypedTurn(undefined, { origin: 'user' });
         return 'sent';
       });
       await h.transcribe('a', 'Status');
@@ -1558,6 +3062,106 @@ describe('CommandVoiceLoop', () => {
       expect(h.store.muted()).toBe(false);
       expect(h.coordinator.stopVoiceLocally).toHaveBeenCalledTimes(1);
       expect(await h.loop.start()).toBe(true);
+    });
+  });
+
+  describe('reply coalescing (TASK_2026_2553_03d0)', () => {
+    it('sends a manual message immediately, with no idle wait', async () => {
+      const h = createHarness('tap');
+      await h.loop.start();
+      h.loop.editDraft('Typed now');
+      await h.loop.finishDraft();
+      expect(h.submitDraft).toHaveBeenCalledWith('Typed now', 'text');
+    });
+
+    it('invalidates an unplayed reply once a newer message is sent (R2)', async () => {
+      const h = createHarness('tap');
+      await h.loop.start();
+      await speakReply(h, 'Reply A is not played yet.');
+      expect(h.loop['playback'].hasPending).toBe(true);
+      // The service calls armTypedTurn mid-dispatch, once the send is
+      // actually confirmed — hooked here on submitDraft, since that is
+      // where R2's own invalidation lives.
+      h.submitDraft.mockImplementationOnce(async () => {
+        h.loop.armTypedTurn(undefined, { origin: 'user' });
+        return 'sent';
+      });
+      h.loop.editDraft('Message B');
+      await h.loop.finishDraft();
+      await flush();
+      expect(h.submitDraft).toHaveBeenCalledWith('Message B', 'text');
+      expect(h.loop['playback'].hasPending).toBe(false);
+    });
+
+    it('does not play turn A once turn B was confirmed sent while A was still awaited, even though A boundary arrives afterward (R2 ordering)', async () => {
+      const h = createHarness('tap');
+      await h.loop.start();
+      h.loop.editDraft('Message A');
+      await h.loop.finishDraft();
+      await flush();
+      h.loop.armTypedTurn(undefined, { origin: 'user' });
+      const tokenA = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.editDraft('Message B');
+      await h.loop.finishDraft();
+      await flush();
+      h.loop.armTypedTurn(undefined, { origin: 'user' });
+      h.loop.onTurnBoundary('Reply to A.', tokenA);
+      await flush();
+      expect(h.loop['playback'].hasPending).toBe(false);
+    });
+
+    it('does not invalidate an older reply when the newer send is refused or fails', async () => {
+      const h = createHarness('tap');
+      await h.loop.start();
+      await speakReply(h, 'Reply A still pending.');
+      expect(h.loop['playback'].hasPending).toBe(true);
+      h.submitDraft.mockResolvedValueOnce('refused');
+      h.loop.editDraft('Message B refused');
+      await h.loop.finishDraft();
+      await flush();
+      expect(h.loop['playback'].hasPending).toBe(true);
+    });
+
+    it('speaks only the still-relevant reply after three quick messages, without losing an older failure', async () => {
+      const h = createHarness('tap');
+      await h.loop.start();
+
+      h.loop.editDraft('Message A');
+      await h.loop.finishDraft();
+      await flush();
+      h.loop.armTypedTurn(undefined, { origin: 'user' });
+      const tokenA = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+
+      // B and C queue behind A (still awaited), but each reserves its own
+      // 'reply' epoch the moment it is armed, not once it is finally awaited.
+      h.loop.editDraft('Message B');
+      await h.loop.finishDraft();
+      await flush();
+      h.loop.armTypedTurn(undefined, { origin: 'user' });
+
+      h.loop.editDraft('Message C');
+      await h.loop.finishDraft();
+      await flush();
+      h.loop.armTypedTurn(undefined, { origin: 'user' });
+      expect(h.onVoiceSend).toHaveBeenCalledTimes(1);
+
+      // A fails while already superseded by B and C: the failure is still
+      // recorded (not lost), even though it is not spoken.
+      h.loop.abandonTurn(tokenA, 'failed');
+      expect(h.store.voiceError()?.kind).toBe('chat');
+      expect(h.loop['playback'].hasPending).toBe(false);
+
+      // B becomes the awaited turn next; its reply is stale too.
+      const tokenB = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.onTurnBoundary('Reply to B.', tokenB);
+      await flush();
+      expect(h.loop['playback'].hasPending).toBe(false);
+
+      // C, the still-relevant message, finally gets to speak.
+      const tokenC = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.onTurnBoundary('Reply to C.', tokenC);
+      await flush();
+      expect(h.loop['playback'].hasPending).toBe(true);
     });
   });
 });

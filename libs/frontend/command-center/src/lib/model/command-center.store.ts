@@ -155,6 +155,10 @@ export class CommandCenterStore {
     signal<CommandVoiceOutputState>('silent');
   public readonly voiceOutputState = this._voiceOutputState.asReadonly();
 
+  /** Speech is queued or synthesizing, even before the first sentence is audible. */
+  private readonly _voiceSpeechQueued = signal(false);
+  public readonly voiceSpeechQueued = this._voiceSpeechQueued.asReadonly();
+
   private readonly _draft = signal<NarrationDraftSnapshot>(
     new NarrationDraft().snapshot(),
   );
@@ -278,6 +282,10 @@ export class CommandCenterStore {
 
   public setVoiceOutputState(state: CommandVoiceOutputState): void {
     this._voiceOutputState.set(state);
+  }
+
+  public setVoiceSpeechQueued(queued: boolean): void {
+    this._voiceSpeechQueued.set(queued);
   }
 
   public setDraft(draft: NarrationDraftSnapshot): void {

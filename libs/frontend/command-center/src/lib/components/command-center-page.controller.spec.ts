@@ -27,7 +27,8 @@ import {
 import { CommandCenterProjectionSource } from './command-center-projection.source';
 import { CommandOverlayComponent } from './command-overlay.component';
 
-const flushMicrotasks = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const flushMicrotasks = () =>
+  new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 describe('CommandCenterPageController', () => {
   const clockNow = signal(1_000);
@@ -84,7 +85,12 @@ describe('CommandCenterPageController', () => {
     }[]
   >([]);
   const handlePermissionResponse = jest.fn();
-  const voiceSessions = { registerControls: () => () => undefined, publishPresence: jest.fn(), activate: jest.fn(), deactivate: jest.fn() };
+  const voiceSessions = {
+    registerControls: () => () => undefined,
+    publishPresence: jest.fn(),
+    activate: jest.fn(),
+    deactivate: jest.fn(),
+  };
   const rpc = { call: jest.fn() };
   const theme = { isDarkMode: signal(true), toggleTheme: jest.fn() };
   const questionRequests = signal<
@@ -313,7 +319,7 @@ describe('CommandCenterPageController', () => {
     });
   });
 
-  it('routes start to the voice loop and Stop work to the coordinator only', async () => {
+  it('routes start to the voice loop and silences speech locally, without a backend turn (gap c / defect 6)', async () => {
     const start = jest.spyOn(page.voice, 'start').mockResolvedValue(true);
     // PtahReview 4813966834: Stop work silences all queued speech, not one group.
     const silence = jest.spyOn(page.voice, 'silenceSpeech');
@@ -324,6 +330,19 @@ describe('CommandCenterPageController', () => {
     expect(start).toHaveBeenCalledTimes(1);
     expect(silence).toHaveBeenCalledTimes(1);
     expect(interrupt).not.toHaveBeenCalled();
+    // Nothing streams on the backend here: a local-only Stop must not call
+    // chat:abort, or a session with nothing to abort would report failure
+    // after an already-successful local stop.
+    expect(coordinator.stop).not.toHaveBeenCalled();
+  });
+
+  it('routes Stop work to the coordinator only while a backend turn is streaming', async () => {
+    tabs.set([
+      { id: 'root-tab', status: 'streaming', claudeSessionId: 'session' },
+    ]);
+    page.store.setSession('root-tab', 'session', '/workspace');
+    TestBed.tick();
+    await page.stopWork();
     expect(coordinator.stop).toHaveBeenCalledTimes(1);
   });
 
@@ -445,6 +464,50 @@ describe('CommandCenterPageController', () => {
     expect(page.store.caption()).toEqual(
       expect.objectContaining({ role: 'agent', text: 'Done' }),
     );
+  });
+
+  it('settles status at the terminal pulse even while a reply is still speaking (TASK_2026_2553_03d0 #3)', () => {
+    tabs.set([
+      { id: 'root-tab', status: 'streaming', claudeSessionId: 'session' },
+    ]);
+    page.store.setSession('root-tab', 'session', '/workspace');
+    page.store.setSessionStatus('running');
+    TestBed.tick();
+    // Speech for an earlier reply is still queued/playing when the backend
+    // turn ends: Stop must stay abortable from it, but settling the session
+    // status must not wait for it (it is keyed off the backend turn alone).
+    page.store.setVoiceSpeechQueued(true);
+    tabs.set([
+      { id: 'root-tab', status: 'loaded', claudeSessionId: 'session' },
+    ]);
+    lastTerminalPulseByTab.set(
+      new Map([
+        [
+          'root-tab',
+          {
+            seq: 1,
+            tabId: 'root-tab',
+            sessionId: 'session',
+            workspacePath: '/workspace',
+            revision: 1,
+            phase: 'idle',
+            terminalReason: 'completed',
+            lastAssistantMessage: 'Done',
+            classification: 'success',
+            title: 'Command Center',
+            occurredAt: Date.now(),
+          },
+        ],
+      ]),
+    );
+    TestBed.tick();
+    // Stop stays abortable from the still-speaking reply (stopAvailable, the
+    // wide scope); the backend turn itself has already ended (turnAbortable,
+    // the narrow scope that every other reader — composer, toast, orb, Close
+    // session — keys off instead).
+    expect(page.stopAvailable()).toBe(true);
+    expect(page.turnAbortable()).toBe(false);
+    expect(page.store.sessionStatus()).toBe('idle');
   });
 
   it('keeps running when an older terminal pulse arrives during a second turn', () => {
@@ -794,13 +857,11 @@ describe('CommandCenterPageController', () => {
   it('never restores a draft whose send is already in flight and later succeeds, even though the mic state alone cannot tell (PtahCode review: End voice restores a draft whose send is accepted)', async () => {
     page.voice.editDraft('being sent');
     let resolveSubmit!: (result: 'sent') => void;
-    jest
-      .spyOn(service, 'submitDraft')
-      .mockReturnValue(
-        new Promise((resolve) => {
-          resolveSubmit = resolve;
-        }),
-      );
+    jest.spyOn(service, 'submitDraft').mockReturnValue(
+      new Promise((resolve) => {
+        resolveSubmit = resolve;
+      }),
+    );
     const finishing = page.voice.finishDraft();
     await flushMicrotasks();
     expect(page.store.micState()).toBe('sending');
@@ -814,13 +875,11 @@ describe('CommandCenterPageController', () => {
   it('restores a typed draft after ending voice when the pending send ends up failing (PtahCode review: ending voice drops the draft if the pending send fails)', async () => {
     page.voice.editDraft('typed while send is in flight');
     let resolveSubmit!: (result: 'failed') => void;
-    jest
-      .spyOn(service, 'submitDraft')
-      .mockReturnValue(
-        new Promise((resolve) => {
-          resolveSubmit = resolve;
-        }),
-      );
+    jest.spyOn(service, 'submitDraft').mockReturnValue(
+      new Promise((resolve) => {
+        resolveSubmit = resolve;
+      }),
+    );
     const finishing = page.voice.finishDraft();
     await flushMicrotasks();
     expect(page.store.micState()).toBe('sending');
@@ -859,8 +918,8 @@ describe('CommandCenterPageController', () => {
 
   it('drops queued voice turns on Stop work so none stays awaited (CodeRabbit 4813752607)', async () => {
     page.voice['active'] = true;
-    page.voice.armTypedTurn(1);
-    page.voice.armTypedTurn(2);
+    page.voice.armTypedTurn(1, { origin: 'user' });
+    page.voice.armTypedTurn(2, { origin: 'user' });
     expect(service['armedTurns']).toHaveLength(1);
     await page.stopWork();
     expect(service['armedTurns']).toHaveLength(0);
@@ -1003,7 +1062,7 @@ describe('CommandCenterPageController', () => {
     page.store.setSession('root-tab', 'session', '/workspace');
     page.store.setProvider({ transcription: true, synthesis: true });
     page.voice['active'] = true;
-    page.voice['enqueueSpoken'] = jest.fn();
+    page.voice['enqueueSpoken'] = jest.fn().mockReturnValue(1);
     const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
     const caption = jest.spyOn(page.voice, 'showReplyCaption');
     page.voice['options'].onVoiceSend?.(1);
@@ -1041,10 +1100,9 @@ describe('CommandCenterPageController', () => {
     const enqueueSpoken = jest.fn();
     page.voice['enqueueSpoken'] = enqueueSpoken;
     const caption = jest.spyOn(page.voice, 'showReplyCaption');
-    page.voice['awaitingBoundary'] = true;
-    page.voice['awaitingTurnToken'] = 1;
-    page.voice['nextTurnToken'] = 1;
-    page.voice['options'].onVoiceSend?.(1);
+    // Arms for real, so the reserved 'reply' epoch actually matches the one
+    // current at boundary time, not just the awaiting-turn bookkeeping.
+    page.voice.armTypedTurn(undefined, { origin: 'user' });
     TestBed.tick();
     const pulse: TerminalTurnPulse = {
       seq: 1,
@@ -1102,7 +1160,7 @@ describe('CommandCenterPageController', () => {
     page.store.setSession('root-tab', 'session', '/workspace');
     page.store.setProvider({ transcription: true, synthesis: true });
     page.voice['active'] = true;
-    page.voice['enqueueSpoken'] = jest.fn();
+    page.voice['enqueueSpoken'] = jest.fn().mockReturnValue(1);
     const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
     const caption = jest.spyOn(page.voice, 'showReplyCaption');
     page.voice['options'].onVoiceSend?.(1);
@@ -1131,7 +1189,7 @@ describe('CommandCenterPageController', () => {
   it('arms a typed send during voice and delivers its pulse boundary once', async () => {
     page.store.setSession('root-tab', 'session', '/workspace');
     page.voice['active'] = true;
-    page.voice['enqueueSpoken'] = jest.fn();
+    page.voice['enqueueSpoken'] = jest.fn().mockReturnValue(1);
     const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
     expect(await page.sendCommand('Summarize')).toBe(true);
     const pulse: TerminalTurnPulse = {
@@ -1152,7 +1210,9 @@ describe('CommandCenterPageController', () => {
     TestBed.tick();
     expect(boundary).toHaveBeenCalledTimes(1);
     expect(boundary).toHaveBeenCalledWith('Typed reply', 1);
-    expect(page.voice['lastReply']).toBe('Typed reply');
+    expect(
+      [...page.voice['replies'].values()].some((r) => r.text === 'Typed reply'),
+    ).toBe(true);
   });
 
   it('abandons a failed pulse so the next typed reply uses its own token', async () => {
@@ -1160,7 +1220,7 @@ describe('CommandCenterPageController', () => {
     const abandon = jest.spyOn(page.voice, 'abandonTurn');
     const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
     page.voice['active'] = true;
-    page.voice['enqueueSpoken'] = jest.fn();
+    page.voice['enqueueSpoken'] = jest.fn().mockReturnValue(1);
     page.voice['awaitingBoundary'] = true;
     page.voice['awaitingTurnToken'] = 1;
     page.voice['nextTurnToken'] = 1;
@@ -1194,7 +1254,9 @@ describe('CommandCenterPageController', () => {
       new Map([['root-tab', pulse(2, 'success', 'Next reply')]]),
     );
     TestBed.tick();
-    expect(page.voice['lastReply']).toBe('Next reply');
+    expect(
+      [...page.voice['replies'].values()].some((r) => r.text === 'Next reply'),
+    ).toBe(true);
   });
 
   it('does not deliver a typed pulse boundary while voice is inactive', async () => {
@@ -1228,7 +1290,7 @@ describe('CommandCenterPageController', () => {
   it('settles voice pulse 5 before typed pulse 6 with separate turn tokens', async () => {
     page.store.setSession('root-tab', 'session', '/workspace');
     page.voice['active'] = true;
-    page.voice['enqueueSpoken'] = jest.fn();
+    page.voice['enqueueSpoken'] = jest.fn().mockReturnValue(1);
     const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
     const pulse = (seq: number, text: string): TerminalTurnPulse => ({
       seq,
@@ -1284,7 +1346,7 @@ describe('CommandCenterPageController', () => {
       page.store.setSession('root-tab', 'session', '/workspace');
       page.store.setVoiceActive(true);
       page.voice['active'] = true;
-      page.voice['enqueueSpoken'] = jest.fn();
+      page.voice['enqueueSpoken'] = jest.fn().mockReturnValue(1);
       TestBed.tick();
       const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
       lastTerminalPulseByTab.set(
@@ -1302,11 +1364,13 @@ describe('CommandCenterPageController', () => {
       page.store.setSession('root-tab', 'session', '/workspace');
       page.store.setVoiceActive(true);
       page.voice['active'] = true;
-      page.voice['enqueueSpoken'] = jest.fn();
+      page.voice['enqueueSpoken'] = jest.fn().mockReturnValue(1);
       TestBed.tick();
       const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
       expect(await page.sendCommand('Summarize')).toBe(true);
-      lastTerminalPulseByTab.set(new Map([['root-tab', pulse(1, 'Typed reply')]]));
+      lastTerminalPulseByTab.set(
+        new Map([['root-tab', pulse(1, 'Typed reply')]]),
+      );
       TestBed.tick();
       TestBed.tick();
       expect(boundary).toHaveBeenCalledTimes(1);
@@ -1317,7 +1381,7 @@ describe('CommandCenterPageController', () => {
       page.store.setSession('root-tab', 'session', '/workspace');
       page.store.setVoiceActive(true);
       page.voice['active'] = true;
-      page.voice['enqueueSpoken'] = jest.fn();
+      page.voice['enqueueSpoken'] = jest.fn().mockReturnValue(1);
       TestBed.tick();
       const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
       questionRequests.set([
@@ -1336,7 +1400,9 @@ describe('CommandCenterPageController', () => {
       ]);
       TestBed.tick();
       expect(page.answerOrdinaryQuestion('q1', 'main')).toBe(true);
-      lastTerminalPulseByTab.set(new Map([['root-tab', pulse(1, 'Using main.')]]));
+      lastTerminalPulseByTab.set(
+        new Map([['root-tab', pulse(1, 'Using main.')]]),
+      );
       TestBed.tick();
       expect(boundary).toHaveBeenCalledTimes(1);
       expect(boundary).toHaveBeenCalledWith('Using main.', expect.any(Number));
@@ -1346,11 +1412,16 @@ describe('CommandCenterPageController', () => {
       page.store.setSession('root-tab', 'session', '/workspace');
       page.store.setVoiceActive(true);
       page.voice['active'] = true;
-      page.voice['enqueueSpoken'] = jest.fn();
+      page.voice['enqueueSpoken'] = jest.fn().mockReturnValue(1);
       TestBed.tick();
       const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
       permissionRequests.set([
-        { id: 'p1', tabId: 'root-tab', toolName: 'Bash', description: 'Run command' },
+        {
+          id: 'p1',
+          tabId: 'root-tab',
+          toolName: 'Bash',
+          description: 'Run command',
+        },
       ]);
       TestBed.tick();
       expect(page.answerPermission('p1', 'Approve')).toBe(true);
@@ -1364,7 +1435,7 @@ describe('CommandCenterPageController', () => {
       page.store.setSession('root-tab', 'session', '/workspace');
       page.store.setVoiceActive(true);
       page.voice['active'] = true;
-      page.voice['enqueueSpoken'] = jest.fn();
+      page.voice['enqueueSpoken'] = jest.fn().mockReturnValue(1);
       TestBed.tick();
       const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
       // A send is already in flight (awaiting its own boundary) when the question is answered.
@@ -1416,7 +1487,7 @@ describe('CommandCenterPageController', () => {
       page.store.setSession('root-tab', 'session', '/workspace');
       page.store.setVoiceActive(true);
       page.voice['active'] = true;
-      page.voice['enqueueSpoken'] = jest.fn();
+      page.voice['enqueueSpoken'] = jest.fn().mockReturnValue(1);
       TestBed.tick();
       const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
       let finishSend: ((value: boolean) => void) | undefined;
@@ -1428,9 +1499,7 @@ describe('CommandCenterPageController', () => {
       );
       const pending = page.sendCommand('Start the task');
       // The reply's terminal pulse races ahead of the still-pending send RPC.
-      lastTerminalPulseByTab.set(
-        new Map([['root-tab', pulse(1, 'Started.')]]),
-      );
+      lastTerminalPulseByTab.set(new Map([['root-tab', pulse(1, 'Started.')]]));
       TestBed.tick();
       expect(boundary).not.toHaveBeenCalled();
       finishSend?.(true);
@@ -1450,12 +1519,12 @@ describe('CommandCenterPageController', () => {
       );
     });
 
-    it('does not speak a tab\'s old finished reply when push-to-talk sends before any tab is marked', async () => {
+    it("does not speak a tab's old finished reply when push-to-talk sends before any tab is marked", async () => {
       // No tab marked yet, but a workspace is open: a send can still be accepted.
       page.store.setSession(null, null, '/workspace');
       page.store.setVoiceActive(true);
       page.voice['active'] = true;
-      page.voice['enqueueSpoken'] = jest.fn();
+      page.voice['enqueueSpoken'] = jest.fn().mockReturnValue(1);
       TestBed.tick();
       const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
       // The only open tab already carries an old, finished reply from before this voice session.
@@ -1497,7 +1566,7 @@ describe('CommandCenterPageController', () => {
       page.store.setSession('root-tab', 'session', '/workspace');
       page.store.setVoiceActive(true);
       page.voice['active'] = true;
-      page.voice['enqueueSpoken'] = jest.fn();
+      page.voice['enqueueSpoken'] = jest.fn().mockReturnValue(1);
       TestBed.tick();
       const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
       let finishSend: ((value: boolean) => void) | undefined;
@@ -1527,7 +1596,7 @@ describe('CommandCenterPageController', () => {
 
     it('speaks a reply that finishes between activation and the first effect tick', () => {
       page.store.setSession('root-tab', 'session', '/workspace');
-      page.voice['enqueueSpoken'] = jest.fn();
+      page.voice['enqueueSpoken'] = jest.fn().mockReturnValue(1);
       const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
       // Activation baselines synchronously, in the same call stack as
       // setVoiceActive, before a zoneless host's deferred effect tick runs.
@@ -1548,7 +1617,7 @@ describe('CommandCenterPageController', () => {
 
     it('does not retroactively speak a reply that finished before voice activated', () => {
       page.store.setSession('root-tab', 'session', '/workspace');
-      page.voice['enqueueSpoken'] = jest.fn();
+      page.voice['enqueueSpoken'] = jest.fn().mockReturnValue(1);
       const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
       // The reply already finished before voice turned on.
       lastTerminalPulseByTab.set(
@@ -1563,7 +1632,7 @@ describe('CommandCenterPageController', () => {
 
     it('does not re-baseline over an armed turn when capture reopens for the next utterance', async () => {
       page.store.setSession('root-tab', 'session', '/workspace');
-      page.voice['enqueueSpoken'] = jest.fn();
+      page.voice['enqueueSpoken'] = jest.fn().mockReturnValue(1);
       const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
       page.store.setVoiceActive(true);
       page.voice['active'] = true;
@@ -1932,6 +2001,16 @@ describe('CommandCenterPageController', () => {
       expect(coordinator.send).toHaveBeenCalledWith('Also run lint');
       expect(arm).toHaveBeenCalledTimes(1);
       expect(page.store.toast()?.message).toBe('Sent as a follow-up.');
+    });
+
+    it('sends a plain draft while idle even with a reply still queued, no follow-up toast (TASK_2026_2553_03d0 defect 1)', async () => {
+      // The tab is idle (default 'loaded' from beforeEach): only a queued
+      // reply remains, which widens stopAvailable but must not read as a
+      // running backend turn here — this is the submitDraft/toast reader.
+      page.store.setVoiceSpeechQueued(true);
+      expect(await page.submitDraft('Also run lint', 'voice')).toBe('sent');
+      expect(coordinator.send).toHaveBeenCalledWith('Also run lint');
+      expect(page.store.toast()).toBeNull();
     });
 
     it('returns failed and keeps the send error when the send is refused or throws', async () => {
