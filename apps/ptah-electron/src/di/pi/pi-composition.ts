@@ -3,6 +3,7 @@ import { realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import type { BrowserWindow, dialog, utilityProcess } from 'electron';
 import type { DependencyContainer } from 'tsyringe';
+import { registerPiChildConsent } from './pi-child-consent-registration';
 import {
   SDK_TOKENS,
   ProviderSessionChatAdapterError,
@@ -13,7 +14,6 @@ import {
   CLI_AGENT_RUNTIME_TOKENS,
   PI_CHILD_SAVED_ONLY,
   type AgentProcessManager,
-  type PiChildConsentLookup,
   type SessionSpawnerService,
 } from '@ptah-extension/cli-agent-runtime';
 import {
@@ -1143,9 +1143,8 @@ export function createElectronPiRuntime(
       };
     },
   });
-  container.registerInstance<PiChildConsentLookup>(
-    CLI_AGENT_RUNTIME_TOKENS.PI_CHILD_CONSENT,
-    (path, id) => runtime.settingsConnection()?.savedChildConsent(path, id),
+  registerPiChildConsent(container, (path, id) =>
+    runtime.settingsConnection()?.savedChildConsent(path, id),
   );
   return runtime;
 }
