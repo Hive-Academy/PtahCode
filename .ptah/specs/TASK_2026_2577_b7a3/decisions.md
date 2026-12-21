@@ -1052,3 +1052,50 @@ behaviour does not change without its own decision. Reported to the parent.
 `--related -p knowledge-ingestion,knowledge-contracts`: 2 tasks, 2 succeeded.
 Full library suite: 7 suites, 118 tests, all passed. ESLint on the changed files:
 zero errors, zero warnings. Privacy scan on the staged diff: clean.
+
+---
+
+## Stale lane signal re-verified, 2026-12-22 — `d1-d3-rereview.md` is already consumed
+
+A `grok` lane completion signal arrived for `d1-d3-rereview.md` long after the fact. **The file is
+stale and was already acted on.** Evidence: it is tracked and committed in `56874b2515` (batch B1),
+`git status` shows it unmodified, and its mtime predates the signal. This is the stale-signal hazard
+the handoff warns about. All five of its BLOCKING defects were checked against landed code:
+
+| # | Reviewer's defect | State |
+| --- | --- | --- |
+| 1 | Injection cannot travel through `UserPromptSubmitCallbackRegistry` | **Resolved.** "D1 FINAL DESIGN" lists that registry as rejected design 3. |
+| 2 | Rank 3 cannot reach a Stage A `AskUserQuestion` step | **Resolved.** Superseded by `PreToolUse` on `AskUserQuestion`, and the spike CONFIRMED `additionalContext` reaches the model. |
+| 3 | `workspace-vector-targets.ts:51` fails open for `'knowledge'` | **Fixed in B1, more strictly than the fix proposed.** `:52` is now `if (kind === 'knowledge') return;`, plus `WorkspaceIndexKind = Exclude<IndexKind, 'knowledge'>`, `assertWorkspaceIndexKind` and `assertNeverIndexKind`. |
+| 4 | The regression does not exercise group 1 directly | **Fixed in B1.** `knowledge-index-kind.regression.spec.ts` part 2 calls `handleFor`, `scanCoverage`, `queueWorkspaceVectors` and `retire`/`page`/`planPage`/`processPage` directly with a knowledge kind. |
+| 5 | The `tech-decisions` fence does not exist in the tree | **Format settled by U12; the consequence below is still live.** |
+
+Do not re-review that file. It is history.
+
+### Live consequence of defect 5 — the decision gate is permanently `open` in version 1
+
+Verified by search: **nothing in `libs`, `apps`, `plugins` or `.claude` WRITES a `tech-decisions`
+fence.** Only the reader exists (`scope-decisions.adapter.ts`). So in version 1
+`ScopeDecisionsAdapter` always takes its fallback and returns `branch: 'open'`,
+`resolvedByFallback: true`.
+
+`bindingsForBranch('open')` releases **`neutral` only**. Therefore version 1 permanently withholds
+every `class-bound` and `vendor-specific` passage. That is the designed fail-safe (D10), not a bug,
+but it has a real cost: `classifyPassage` marks anything mentioning `row-level security`, `oauth2`,
+`saml`, `jwt`, `usage-based pricing` and so on as `class-bound` — which in a SaaS and
+domain-driven-design corpus is much of the most useful material. The feature would withhold the
+user's best knowledge by default and never explain why, because no decision record exists to move
+the branch.
+
+**Approver's call. Options:**
+
+1. **Accept and document it.** The gate stays conservative until `feat/new-project-guided-setup`
+   merges and U13b adds the status field as a second signal. Cheapest; delivers least.
+2. **Let the user set the branch in the Setup Hub (recommended).** B8 already builds a selector with
+   the U8 disclosure; adding a decision-state control there is small, needs no unmerged branch, and
+   makes the gate mean something in version 1. It also gives the honest UI statement
+   `KnowledgeSearchResponse.branch` was designed for.
+3. **Write the fence from Stage A.** Blocked by U6 (do not depend on the unmerged wizard branch).
+
+Noted together with the refusal gap in B5b: both reduce what version 1 actually delivers, and both
+need a decision before the feature can be called ready for user test.
