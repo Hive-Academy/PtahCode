@@ -1295,3 +1295,46 @@ the agent already said instead of what it needs. Capped at 600 characters.
 `KNOWLEDGE_INJECTION_BUDGET_MS = 1500`. A `PreToolUse` hook holds the tool call, and this one holds
 a question card a user is waiting on. Retrieval slower than that adds nothing worth the delay, so
 the block is omitted.
+
+---
+
+## U14 — FOLLOW-UP ONLY: no namespace retirement in version 1. Approved 2026-12-22.
+
+**Gap 2 of the B1 review, accepted as deferred by the orchestrator.** Version 1 can DELETE
+everything derived from a source (U4, and it is covered), but it cannot RETIRE a knowledge
+namespace: there is no migration path from one embedding namespace to another, so changing the
+embedding model leaves rows whose vectors came from a model that no longer exists.
+
+**What version 1 does instead: it fails loudly.** The namespace carries the model identity, so a
+model change produces a namespace mismatch and a clear error, not silent nonsense. A wrong answer
+cited to a real document is far worse than a refusal, and this is the direction that cannot mislead
+anyone.
+
+**Why deferring is the right call and not just the cheap one.** Retirement is re-embedding: it
+needs a background job, progress the user can watch, a resumable cursor, and a decision about what
+happens to a base that is in use while it reruns. That is a feature of its own, and version 1 has
+no model switcher to trigger it. Building half of it now would give a half-resumable job nobody can
+start.
+
+**The follow-up's shape, recorded now so the next session does not re-derive it:** re-embed source
+by source into a NEW namespace, keep the old one readable until the new one covers every source,
+then drop the old namespace in one transaction. The partial unique index from B1 already makes "one
+live namespace per base" enforceable at the schema level rather than in code.
+
+## tsconfig.base.json — the one-line hunk is the repo's own formatter
+
+The orchestrator asked for the unrelated reformat of
+`"@ptah-extension/user-layer-composition"` to be reverted unless B4 really edits this file.
+
+**B4 does really edit it:** `f4fb3f17be` adds the `knowledge-contracts` and `knowledge-ingestion`
+path mappings, and nothing in the task compiles without them.
+
+**The reformat cannot be reverted, and it is not an agent artifact.** `.lintstagedrc.mjs` formats
+every staged `*.{ts,js,json,md}` with `npx nx format:write`, and Nx's formatter wraps that line
+because it exceeds the print width. Reverting it by hand and committing re-expands it inside the
+pre-commit hook — measured, not assumed. `main`'s copy is simply stale with respect to the repo's
+own formatter, so ANY commit in this repository that stages `tsconfig.base.json` produces this
+hunk. Bypassing the hook to avoid it is forbidden, and would be the wrong trade anyway.
+
+The diff against `main` is otherwise exactly the two knowledge path mappings, with no other
+unrelated change in the file.
