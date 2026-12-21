@@ -55,19 +55,32 @@ describe('UserPromptSubmitHookHandler', () => {
   describe('next-turn reminders', () => {
     it('delivers a queued gate reminder on the first main-thread prompt only', async () => {
       const logger = makeLogger();
-      const queue = new NextTurnReminderQueue({ register: () => () => undefined });
-      const text = 'Routing: Gate 0.1 route for the approved plan. Pass route {routeId:"gate", phaseId} to ptah_agent_spawn.';
+      const queue = new NextTurnReminderQueue({
+        register: () => () => undefined,
+      });
+      const text =
+        'Routing: Gate 0.1 route for the approved plan. Pass route {routeId:"gate", phaseId} to ptah_agent_spawn.';
       queue.put('sdk-sess', text, 'host-routing-gate');
       const handler = new UserPromptSubmitHookHandler(
-        logger, new UserPromptSubmitCallbackRegistry(logger), undefined, queue,
+        logger,
+        new UserPromptSubmitCallbackRegistry(logger),
+        undefined,
+        queue,
       );
       const fn = getHookCallback(handler, 'closure-sess', '/ws');
-      await expect(fn(promptInput({ agent_id: 'subagent' }), undefined, SIGNAL)).resolves.toEqual({ continue: true });
+      await expect(
+        fn(promptInput({ agent_id: 'subagent' }), undefined, SIGNAL),
+      ).resolves.toEqual({ continue: true });
       await expect(fn(promptInput(), undefined, SIGNAL)).resolves.toEqual({
         continue: true,
-        hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: text },
+        hookSpecificOutput: {
+          hookEventName: 'UserPromptSubmit',
+          additionalContext: text,
+        },
       });
-      await expect(fn(promptInput(), undefined, SIGNAL)).resolves.toEqual({ continue: true });
+      await expect(fn(promptInput(), undefined, SIGNAL)).resolves.toEqual({
+        continue: true,
+      });
     });
 
     it('drains once on a main prompt and joins a handoff pointer with a blank line', async () => {
@@ -115,7 +128,9 @@ describe('UserPromptSubmitHookHandler', () => {
       );
       const fn = getHookCallback(handler, 'closure-sess', '/ws', true);
       const report = 'send me a report of all in-progress tasks';
-      expect(await fn(promptInput({ prompt: report }), undefined, SIGNAL)).toEqual({
+      expect(
+        await fn(promptInput({ prompt: report }), undefined, SIGNAL),
+      ).toEqual({
         continue: true,
         hookSpecificOutput: {
           hookEventName: 'UserPromptSubmit',
@@ -733,5 +748,172 @@ describe('UserPromptSubmitHookHandler', () => {
 
       expect(captured).toEqual(['sdk-sess']);
     });
+  });
+});
+
+/**
+ * The THIRD knowledge seam (TASK_2026_2577 B6b): the user answering a wizard
+ * decision page in their own words.
+ *
+ * The point of these specs is WHERE the block travels. It must leave through
+ * this handler's RETURN VALUE — the same `[pointer, reminder, surface]` join —
+ * and not through `callbackRegistry.notifyAll`, whose callbacks return nothing
+ * and so cannot inject at all. It must also sit OUTSIDE the `ptahUiHint` gate,
+ * which covers only `surface`.
+ */
+describe('UserPromptSubmitHookHandler — knowledge chat seam', () => {
+  const BLOCK = '<<knowledge>>\nBilling: usage-based [doc:b#2]\n<</knowledge>>';
+
+  function knowledgeHandler(
+    options: {
+      readonly block?: string;
+      readonly injector?: boolean;
+      readonly decisions?: boolean;
+      readonly decisionError?: Error;
+    } = {},
+  ) {
+    const logger = makeLogger();
+    const buildBlock = jest.fn().mockResolvedValue(options.block ?? BLOCK);
+    const resolveForTool = options.decisionError
+      ? jest.fn().mockRejectedValue(options.decisionError)
+      : jest.fn().mockResolvedValue({
+          branch: 'product-accepted',
+          tenancyModel: 'pooled',
+          classes: {},
+          conditions: [],
+          resolvedByFallback: false,
+        });
+    const handler = new UserPromptSubmitHookHandler(
+      logger,
+      new UserPromptSubmitCallbackRegistry(logger),
+      undefined,
+      undefined,
+      options.injector === false ? undefined : { buildBlock },
+      options.decisions === false ? undefined : { resolveForTool },
+    );
+    return { handler, logger, buildBlock, resolveForTool };
+  }
+
+  it('injects the block through the hook return value, not the registry', async () => {
+    const { handler, buildBlock, resolveForTool } = knowledgeHandler();
+    const fn = getHookCallback(handler, 'closure-sess', '/ws');
+
+    expect(await fn(promptInput(), undefined, SIGNAL)).toEqual({
+      continue: true,
+      hookSpecificOutput: {
+        hookEventName: 'UserPromptSubmit',
+        additionalContext: BLOCK,
+      },
+    });
+    expect(resolveForTool).toHaveBeenCalledWith({
+      toolName: 'UserPromptSubmit',
+      toolInput: { prompt: 'go on' },
+      workspaceRoot: '/hook-cwd',
+    });
+    expect(buildBlock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        seam: 'user-prompt',
+        query: 'go on',
+        sessionId: 'sdk-sess',
+        workspaceRoot: '/hook-cwd',
+      }),
+    );
+  });
+
+  it('injects with ptahUiHint off, because that gate covers only the surface hint', async () => {
+    const { handler } = knowledgeHandler();
+    const fn = getHookCallback(handler, 'closure-sess', '/ws', false);
+    const result = (await fn(promptInput(), undefined, SIGNAL)) as {
+      hookSpecificOutput?: { additionalContext?: string };
+    };
+    expect(result.hookSpecificOutput?.additionalContext).toBe(BLOCK);
+  });
+
+  it('joins the block after the pointer and the reminder', async () => {
+    const logger = makeLogger();
+    const handler = new UserPromptSubmitHookHandler(
+      logger,
+      new UserPromptSubmitCallbackRegistry(logger),
+      { handoffPointer: jest.fn().mockResolvedValue(POINTER) },
+      {
+        takeEntry: jest
+          .fn()
+          .mockReturnValueOnce({ text: 'Routing: lane', owner: null }),
+        allows: () => true,
+      },
+      { buildBlock: jest.fn().mockResolvedValue(BLOCK) },
+      {
+        resolveForTool: jest.fn().mockResolvedValue({
+          branch: 'product-accepted',
+          tenancyModel: null,
+          classes: {},
+          conditions: [],
+          resolvedByFallback: false,
+        }),
+      },
+    );
+    const fn = getHookCallback(handler, 'closure-sess', '/ws');
+
+    expect(await fn(promptInput(), undefined, SIGNAL)).toEqual({
+      continue: true,
+      hookSpecificOutput: {
+        hookEventName: 'UserPromptSubmit',
+        additionalContext: `${POINTER}\n\nRouting: lane\n\n${BLOCK}`,
+      },
+    });
+  });
+
+  it('never reaches a subagent prompt', async () => {
+    const { handler, buildBlock } = knowledgeHandler();
+    const fn = getHookCallback(handler, 'closure-sess', '/ws');
+    expect(
+      await fn(promptInput({ agent_id: 'subagent' }), undefined, SIGNAL),
+    ).toEqual({ continue: true });
+    expect(buildBlock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['injector', { injector: false as const }],
+    ['decision resolver', { decisions: false as const }],
+  ])('adds nothing without a %s', async (_name, options) => {
+    const { handler } = knowledgeHandler(options);
+    const fn = getHookCallback(handler, 'closure-sess', '/ws');
+    expect(await fn(promptInput(), undefined, SIGNAL)).toEqual({
+      continue: true,
+    });
+  });
+
+  it('sends the prompt unchanged, and warns, when the decision record fails', async () => {
+    const { handler, logger } = knowledgeHandler({
+      decisionError: new TypeError('record unreadable'),
+    });
+    const fn = getHookCallback(handler, 'closure-sess', '/ws');
+
+    expect(await fn(promptInput(), undefined, SIGNAL)).toEqual({
+      continue: true,
+    });
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('Knowledge injection failed'),
+      // The prompt itself is never logged: only the error CLASS.
+      { errorType: 'TypeError' },
+    );
+  });
+
+  it('adds nothing when the injector finds nothing relevant', async () => {
+    const { handler } = knowledgeHandler({ block: '' });
+    const fn = getHookCallback(handler, 'closure-sess', '/ws');
+    expect(await fn(promptInput(), undefined, SIGNAL)).toEqual({
+      continue: true,
+    });
+  });
+
+  it('adds nothing for a blank prompt', async () => {
+    const { handler, buildBlock, resolveForTool } = knowledgeHandler();
+    const fn = getHookCallback(handler, 'closure-sess', '/ws');
+    expect(await fn(promptInput({ prompt: '   ' }), undefined, SIGNAL)).toEqual(
+      { continue: true },
+    );
+    expect(resolveForTool).not.toHaveBeenCalled();
+    expect(buildBlock).not.toHaveBeenCalled();
   });
 });

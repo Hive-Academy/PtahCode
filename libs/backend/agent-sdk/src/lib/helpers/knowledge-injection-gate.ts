@@ -124,6 +124,65 @@ function seamOf(toolName: string): 'ask-user-question' | 'artifact-publish' {
     : 'artifact-publish';
 }
 
+/**
+ * The tool name the chat seam reports.
+ *
+ * `UserPromptSubmit` carries no tool call, but the decision gate and the
+ * decision resolver both match on a tool name, and inventing a second shape for
+ * this one seam would mean two mappings to keep in step. The host's gate
+ * recognises this name with `{ prompt }` as its input.
+ */
+export const KNOWLEDGE_PROMPT_SEAM_TOOL = 'UserPromptSubmit';
+
+export interface KnowledgePromptBlockInput {
+  readonly prompt: string;
+  readonly sessionId: string | null;
+  readonly workspaceRoot: string | null;
+  readonly budgetMs?: number;
+  readonly onError?: (error: unknown) => void;
+}
+
+/**
+ * The knowledge block for the chat seam — the user answering a decision page in
+ * their own words — or `''`.
+ *
+ * This is the THIRD seam, and it shares the injector instance with the two
+ * `PreToolUse` seams, which is what makes U13a's per-session per-decision-area
+ * de-duplication hold across all three. It returns a string rather than a hook
+ * output because the caller joins it with its own `additionalContext` parts.
+ */
+export async function buildKnowledgePromptBlock(
+  injector: Pick<KnowledgePromptInjector, 'buildBlock'>,
+  decisions: IKnowledgeDecisionResolver,
+  input: KnowledgePromptBlockInput,
+): Promise<string> {
+  const query = input.prompt.trim().slice(0, MAX_QUERY_CHARS);
+  if (query === '') return '';
+  const toolInput = { prompt: input.prompt };
+  try {
+    const decision = await decisions.resolveForTool({
+      toolName: KNOWLEDGE_PROMPT_SEAM_TOOL,
+      toolInput,
+      workspaceRoot: input.workspaceRoot,
+    });
+    return await injector.buildBlock({
+      seam: 'user-prompt',
+      toolName: KNOWLEDGE_PROMPT_SEAM_TOOL,
+      toolInput,
+      query,
+      sessionId: input.sessionId,
+      workspaceRoot: input.workspaceRoot,
+      decision,
+      budgetMs: input.budgetMs ?? KNOWLEDGE_INJECTION_BUDGET_MS,
+    });
+  } catch (error: unknown) {
+    // degradation-audit: optional-capability - injected knowledge is additive
+    // context. A failure omits the block and the prompt is sent unchanged.
+    input.onError?.(error);
+    return '';
+  }
+}
+
 export function createKnowledgeInjectionGate(
   injector: Pick<KnowledgePromptInjector, 'buildBlock'>,
   options: KnowledgeInjectionGateOptions,

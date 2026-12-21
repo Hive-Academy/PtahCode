@@ -790,8 +790,11 @@ export {
   type KnowledgeInjectionRequest,
 } from './lib/helpers/knowledge-prompt-injector';
 export {
+  buildKnowledgePromptBlock,
   createKnowledgeInjectionGate,
   isKnowledgeInjectionTool,
+  KNOWLEDGE_PROMPT_SEAM_TOOL,
+  type KnowledgePromptBlockInput,
   knowledgeQueryFromToolInput,
   KNOWLEDGE_INJECTION_BUDGET_MS,
   KNOWLEDGE_INJECTION_HOOK_MATCHER,

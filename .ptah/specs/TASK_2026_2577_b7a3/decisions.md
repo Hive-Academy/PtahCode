@@ -1338,3 +1338,41 @@ hunk. Bypassing the hook to avoid it is forbidden, and would be the wrong trade 
 
 The diff against `main` is otherwise exactly the two knowledge path mappings, with no other
 unrelated change in the file.
+
+---
+
+## B6b-2 — the third seam: the user answering a decision page in chat
+
+`UserPromptSubmit` now injects the knowledge block as a FOURTH element of the same
+`[pointer, reminder, surface]` join the handler already returns (`:123-125`), exactly as Q4
+required. Three facts the specs pin down, because each is a way the seam could have been built
+wrong:
+
+1. It leaves through the handler's RETURN VALUE. `callbackRegistry.notifyAll` is notify-only —
+   its callbacks return `void | Promise<void>` and the handler ignores them — so injecting there
+   would have produced a seam that silently delivers nothing.
+2. It is NOT behind the `ptahUiHint` gate, which covers only `surface`. There is a spec with the
+   hint OFF that still expects the block.
+3. It never reaches a subagent prompt: the handler returns early on `agent_id`, and the spec
+   asserts the injector is not even called.
+
+### D30 — `KNOWLEDGE_PROMPT_SEAM_TOOL = 'UserPromptSubmit'`
+
+A chat prompt carries no tool call, but both `IKnowledgeDecisionGate.matchDecisionArea` and
+`IKnowledgeDecisionResolver.resolveForTool` match on a tool name. Giving this seam its own shape
+would mean two tool-to-area mappings to keep in step, so instead the seam reports this name with
+`{ prompt }` as its input and the host's gate recognises it. One mapping, one home.
+
+### One injector, one budget — now actually across three seams
+
+`buildKnowledgePromptBlock` and the `PreToolUse` gate both take the injector as a parameter, and DI
+hands both callers the SAME singleton. That is what makes U13a's per-session per-decision-area
+de-duplication hold ACROSS seams rather than only within one: a passage shown on the question card
+is not shown again when the user answers in chat.
+
+### Follow-up, not a leak: `forgetSession` is not wired to session end
+
+`KnowledgePromptInjector.forgetSession` exists and is tested, but nothing calls it yet. This is
+bounded, not leaking: the dedupe map evicts at `DEDUPE_MAX_AREAS = 256`, and an evicted entry only
+re-allows a passage that was already shown. Wiring it to the session-end hook is a tidy-up, so it
+is recorded here rather than bolted onto this batch.
