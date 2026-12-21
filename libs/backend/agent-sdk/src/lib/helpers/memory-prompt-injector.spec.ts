@@ -375,6 +375,35 @@ describe('MemoryPromptInjector.buildBlock — guard conditions', () => {
 
     expect(result).toMatch(/^## Recalled Memory Context/);
   });
+
+  it('KNOWN LIMIT: MIN_SCORE is a positional cutoff, not a relevance gate — an unrelated hit that merely ranks #1 in one channel still passes', async () => {
+    // RRF score depends only on rank, never on how well the chunk actually
+    // answers the query. A rank-10 vector-only hit on a long query
+    // (weight 0.7) scores 0.7/35 = 0.02, well above the floor, while a
+    // rank-2 BM25-only hit on the same query (weight 0.3) scores
+    // 0.3/27 ≈ 0.0111, just below it — rank, not relevance, decides. This
+    // test pins the resulting behavior: a chunk that is plainly unrelated to
+    // the query is still injected once it has a qualifying rank. A relevance
+    // gate (e.g. on the cross-encoder reranker score) is a follow-up, not
+    // part of this fix.
+    const reader = makeReader({
+      hits: [
+        makeHit({
+          memoryId: 'off-topic',
+          subject: 'unrelated topic',
+          chunkText:
+            'This chunk has nothing to do with the query; it merely ranked #1 in one retrieval channel.',
+          score: SINGLE_LIST_TOP1_SCORE,
+        }),
+      ],
+      bm25Only: false,
+    });
+    const injector = makeInjector(reader);
+
+    const result = await injector.buildBlock(LONG_QUERY);
+
+    expect(result).toContain('nothing to do with the query');
+  });
 });
 
 // ---------------------------------------------------------------------------
