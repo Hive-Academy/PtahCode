@@ -10,6 +10,11 @@ import type {
 } from '../types/sdk-types/claude-sdk.types';
 import { COMPACTION_MAX_DWELL_MS } from './compaction/compaction-state.types';
 
+/**
+ * One quiet window. A silent period gets this window plus ONE grace window of
+ * the same length (see {@link NoActivityWatchdog}), so a provider that never
+ * answers is stopped after twice this value, not after it.
+ */
 export const NO_ACTIVITY_TIMEOUT_MS = 180_000;
 export const BACKGROUND_TASK_QUIET_TIMEOUT_MS = 600_000;
 export const API_RETRY_MARGIN_MS = 30_000;
@@ -19,12 +24,54 @@ const WAKEUP_TOOLS = new Set(['ScheduleWakeup', 'CronCreate']);
 
 export type WatchdogTimeoutCause = 'provider-no-response';
 
+/** The phase of a silent period that {@link WatchdogSilenceDiagnostic} describes. */
+export type WatchdogSilencePhase = 'grace-started' | 'about-to-stop';
+
+/**
+ * What the guard knew about one silent period, for the host log. Counts and
+ * durations only: no prompt, message or tool content ever reaches it.
+ */
+export interface WatchdogSilenceDiagnostic {
+  /**
+   * Time since the window last reset. A hold for a person resets it on release,
+   * because that wait is never charged to the provider, so this is the silence
+   * the guard timed rather than the wall time since the last provider frame.
+   */
+  readonly silentMs: number;
+  /** The window one phase lasts. The stop happens after two of them. */
+  readonly windowMs: number;
+  readonly openTools: number;
+  readonly openTasks: number;
+  readonly openHooks: number;
+  readonly openCompaction: boolean;
+  readonly openWakeups: number;
+  /** An `api_retry` frame accounted for this silence. */
+  readonly retryAnnounced: boolean;
+  /** Time the announced retry still accounts for, 0 when it has run out. */
+  readonly retryRemainingMs: number;
+  /** The host rendered at least one event of this query. */
+  readonly sawOutwardEvent: boolean;
+  /** The query showed provider work at least once. */
+  readonly sawWork: boolean;
+  /**
+   * The grace of this silent period is spent. True from the moment the grace
+   * starts. False at `about-to-stop` means the stop needed no grace, because an
+   * `api_retry` frame already accounted for the silence.
+   */
+  readonly graceUsed: boolean;
+}
+
 /**
  * The quiet window of the provider-hang guard for an SDK whose first-byte wait
  * is `firstByteTimeoutMs`. The SDK announces its own retry (`api_retry`) only
  * when that wait ends, so the guard must wait longer than the SDK, plus the
  * retry margin. A shorter guard ended child f7ea7de9 1.6 s before the SDK
  * retry (incident 2026-11-23: guard 180 s, SDK wait 181 s).
+ *
+ * This is ONE window. {@link NoActivityWatchdog} grants a second one as a grace
+ * before it stops a silent turn, so a stop needs twice this value. Size the
+ * window from the SDK wait all the same: the grace covers a retry the CLI never
+ * announces, and it must not become the room an announced one needs.
  */
 export function noActivityWindowMs(firstByteTimeoutMs: number): number {
   // No upper clamp: a guard shorter than the SDK wait recreates the race.
@@ -37,9 +84,14 @@ export function noActivityWindowMs(firstByteTimeoutMs: number): number {
 export class ProviderTurnEndError extends Error {
   readonly startedAt = Date.now();
 
+  /**
+   * `measuredMs` is the silence the guard actually observed, which is the quiet
+   * window plus its grace. A caller that never measured it omits it, and the
+   * message then names no duration: a window length is not a measurement.
+   */
   constructor(
     readonly endCause: WatchdogTimeoutCause | 'provider-input-closed',
-    windowMs: number = NO_ACTIVITY_TIMEOUT_MS,
+    measuredMs?: number,
   ) {
     super(
       endCause === 'provider-input-closed'
@@ -49,7 +101,7 @@ export class ProviderTurnEndError extends Error {
             action: 'ended',
             reason: endCause,
             nextStep: 'retry-first-turn',
-            measured: windowMs,
+            measured: measuredMs,
             unit: 'milliseconds',
           }),
     );
@@ -134,7 +186,23 @@ function showsSdkWork(message: SDKMessage): boolean {
   }
 }
 
-/** Accounts for work within one SDK query, including tasks that span turns. */
+/**
+ * Accounts for work within one SDK query, including tasks that span turns.
+ *
+ * A silent period gets ONE grace window after its quiet window, because the CLI
+ * can retry a request without announcing it. Incident 2026-12-21: the CLI
+ * reissued the identical request 133 s and 137 s into two silent periods and
+ * sent no `api_retry` frame, so the guard read a live retry as a dead provider
+ * and stopped the turn at 180 s. The grace rules:
+ *
+ * - at most one grace per silent period;
+ * - only real provider activity ({@link showsSdkWork} and the tool and
+ *   compaction lifecycle hooks) restores it, never the grace itself;
+ * - a provider that stays silent is still stopped, after `2 x timeoutMs`;
+ * - no grace while an `api_retry` frame accounts for the silence, and none
+ *   while a tool, task, hook or compaction is open. Those already account for
+ *   their own time, and the grace must neither add to it nor shorten it.
+ */
 export class NoActivityWatchdog {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
@@ -143,6 +211,14 @@ export class NoActivityWatchdog {
   private turnOpen = false;
   private quietUntil = 0;
   private retryUntil = 0;
+  /** End of the grace window of this silent period, 0 while none is running. */
+  private graceUntil = 0;
+  /** The grace of this silent period is spent until real activity restores it. */
+  private graceUsed = false;
+  /** Real provider work arrived; the next window reset takes the grace back. */
+  private graceRestorePending = false;
+  /** When the current quiet window last reset, for the measured silence. */
+  private silenceStartedAt = 0;
   private toolNoticeAt = 0;
   private compaction: OverdueWindow | null = null;
   private readonly tools = new Map<string, string>();
@@ -163,7 +239,16 @@ export class NoActivityWatchdog {
 
   constructor(
     private readonly timeoutMs: number,
-    private readonly onTimeout: (cause: WatchdogTimeoutCause) => void,
+    /**
+     * `measuredSilenceMs` is the whole silence the guard observed, the quiet
+     * window plus its grace, so the person reads the true total and not one
+     * window. A hold for a person restarts the measurement on release, in line
+     * with the window itself: that wait is not charged to the provider.
+     */
+    private readonly onTimeout: (
+      cause: WatchdogTimeoutCause,
+      measuredSilenceMs: number,
+    ) => void,
     private readonly onOverdue: (operations: readonly string[]) => void = () =>
       undefined,
     /**
@@ -171,6 +256,14 @@ export class NoActivityWatchdog {
      * turn or stops. Lets the host withdraw the overdue notice. Never stops the session.
      */
     private readonly onRecovered: () => void = () => undefined,
+    /**
+     * Called when the grace of a silent period starts and again just before the
+     * stop, so the host log explains both. Informational only.
+     */
+    private readonly onSilence: (
+      phase: WatchdogSilencePhase,
+      detail: WatchdogSilenceDiagnostic,
+    ) => void = () => undefined,
   ) {}
 
   /** An overdue report is outstanding and the host has not yet been told it cleared. */
@@ -243,8 +336,24 @@ export class NoActivityWatchdog {
     this.tools.clear();
     this.finishedTools.clear();
     this.retryUntil = 0;
+    // A turn boundary starts a new silent period, so the next one is graced too.
+    this.graceUntil = 0;
+    this.graceUsed = false;
+    this.graceRestorePending = false;
     this.compaction = null;
     this.clear();
+  }
+
+  /**
+   * Notes real provider activity. The grace returns at the next window reset,
+   * not here: a frame that shows work without resetting the window, such as the
+   * progress of another query's task, leaves the silent period where it was.
+   * That keeps the limit at one grace per silent period, and, with the clear in
+   * the grace branch of {@link onTimer}, it keeps the grace from renewing
+   * itself on a later bare `kick()`.
+   */
+  private restoreGrace(): void {
+    this.graceRestorePending = true;
   }
 
   start(): void {
@@ -255,7 +364,14 @@ export class NoActivityWatchdog {
 
   kick(): void {
     this.recovered();
-    this.quietUntil = performance.now() + this.timeoutMs;
+    if (this.graceRestorePending) {
+      this.graceRestorePending = false;
+      this.graceUntil = 0;
+      this.graceUsed = false;
+    }
+    const now = performance.now();
+    this.silenceStartedAt = now;
+    this.quietUntil = now + this.timeoutMs;
     this.toolNoticeAt = this.quietUntil;
     this.arm();
   }
@@ -318,6 +434,7 @@ export class NoActivityWatchdog {
                     input.hook_event_name === 'PreCompact' ||
                     input.hook_event_name === 'PostCompact') {
                   this.sawWork = true;
+                  this.restoreGrace();
                 }
                 this.observeHook(input);
               }
@@ -384,7 +501,12 @@ export class NoActivityWatchdog {
   /** Stream callers defer turn closure until they have matched the result to its owner. */
   observe(message: SDKMessage, { deferResult = false } = {}): void {
     if (this.terminalError) return;
-    if (!this.sawWork && showsSdkWork(message)) this.sawWork = true;
+    // Evaluated on every message, not only until the first one: real provider
+    // activity is also what restores the grace of the next silent period.
+    if (showsSdkWork(message)) {
+      this.sawWork = true;
+      this.restoreGrace();
+    }
     if (this.stopped) return;
     if (message.type === 'system') {
       this.observeSystem(message);
@@ -596,7 +718,7 @@ export class NoActivityWatchdog {
   private arm(): void {
     this.clear();
     if (this.isHeld || this.stopped || !this.started) return;
-    let nextAt = this.hasOpenWork() ? Infinity : Math.max(this.quietUntil, this.retryUntil);
+    let nextAt = this.hasOpenWork() ? Infinity : this.silentDeadline();
     if (this.tools.size) nextAt = Math.min(nextAt, this.toolNoticeAt);
     if (this.compaction) nextAt = Math.min(nextAt, this.compaction.nextAt);
     for (const hook of this.hooks.values()) nextAt = Math.min(nextAt, hook.overdue.nextAt);
@@ -608,6 +730,33 @@ export class NoActivityWatchdog {
   private hasOpenWork(): boolean {
     return this.tools.size > 0 || this.tasks.size > 0 ||
       this.hooks.size > 0 || this.compaction !== null;
+  }
+
+  /** The moment a silence with nothing open becomes a stop or a grace. */
+  private silentDeadline(): number {
+    return Math.max(this.quietUntil, this.retryUntil, this.graceUntil);
+  }
+
+  /** Never throws into the timer: the diagnostic is informational. */
+  private reportSilence(phase: WatchdogSilencePhase, now: number): void {
+    try {
+      this.onSilence(phase, {
+        silentMs: Math.max(0, Math.round(now - this.silenceStartedAt)),
+        windowMs: this.timeoutMs,
+        openTools: this.tools.size,
+        openTasks: this.tasks.size,
+        openHooks: this.hooks.size,
+        openCompaction: this.compaction !== null,
+        openWakeups: this.wakeups.size,
+        retryAnnounced: this.retryUntil !== 0,
+        retryRemainingMs: Math.max(0, Math.round(this.retryUntil - now)),
+        sawOutwardEvent: this.sawOutwardEvent,
+        sawWork: this.sawWork,
+        graceUsed: this.graceUsed,
+      });
+    } catch {
+      // A failing subscriber never changes the watchdog.
+    }
   }
 
   private onTimer(): void {
@@ -641,10 +790,29 @@ export class NoActivityWatchdog {
       const count = this.tasks.size;
       operations.add(`${count} open task${count === 1 ? '' : 's'} (${[...kinds].sort().join(', ')})`);
     }
-    if (!this.hasOpenWork() && now >= Math.max(this.quietUntil, this.retryUntil)) {
+    if (!this.hasOpenWork() && now >= this.silentDeadline()) {
+      // One grace window before the stop. The CLI can reissue a request without
+      // an `api_retry` frame, and that retry needs room to answer. An announced
+      // retry already accounts for its own wait, so it gets no grace on top:
+      // `retryUntil >= quietUntil` means the retry, not the quiet window, is
+      // what this deadline waited for. A `retryUntil` left over from an earlier
+      // silent period is smaller than this window's `quietUntil`, so it cannot
+      // deny the grace to a later silence, which would be the incident again.
+      if (!this.graceUsed && this.retryUntil < this.quietUntil) {
+        this.graceUsed = true;
+        this.graceUntil = now + this.timeoutMs;
+        // Only activity after this point can hand the grace back; a note from
+        // before it must not, or a later bare kick would renew the grace.
+        this.graceRestorePending = false;
+        this.reportSilence('grace-started', now);
+        this.arm();
+        return;
+      }
+      this.reportSilence('about-to-stop', now);
+      const measuredSilenceMs = Math.max(0, Math.round(now - this.silenceStartedAt));
       // Only the session owner records the failure after accepting the verdict.
       this.stop();
-      this.onTimeout('provider-no-response');
+      this.onTimeout('provider-no-response', measuredSilenceMs);
       return;
     }
     try {

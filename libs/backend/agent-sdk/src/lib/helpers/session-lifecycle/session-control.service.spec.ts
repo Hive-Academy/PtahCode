@@ -608,8 +608,9 @@ describe('SessionControl.interruptCurrentTurn', () => {
       expect(registry.takeStopContext(rec)).toBe(formatExplicitUserStopContext());
 
       registry.markTurnStarted(rec);
-      jest.advanceTimersByTime(180_000);
-      expect(onTimeout).toHaveBeenCalledWith('provider-no-response');
+      // The quiet window and its one grace window (TASK_2026_2574).
+      jest.advanceTimersByTime(2 * 180_000);
+      expect(onTimeout).toHaveBeenCalledWith('provider-no-response', expect.any(Number));
     } finally {
       jest.useRealTimers();
     }
