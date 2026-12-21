@@ -124,9 +124,19 @@ chat closes. Fail if the direction is written to a second file of its own.
 
 ### AC 17. Keep the two skill copies in step
 
-Every skill edited by this task is byte-identical between `plugins/<plugin>/skills/<name>` and `.claude/skills/<name>`, proven by the generalized `validateMirror()` running over every mirrored skill inside the push gate.
+Every skill edited by this task is byte-identical between `plugins/<plugin>/skills/<name>` and `.claude/skills/<name>`, proven by `scripts/validate-skill-mirrors.mjs` running over every mirrored skill **and command** in the Content Manifest workflow.
 
-The three files already drifted before this task — `agent-lanes/SKILL.md`, `session-handoff/SKILL.md` and `ptah-surface-authoring/references/ptah-ui.md` — are reported by the check and not reconciled here. Fail if the check passes while any skill this task edits differs between copies.
+> Updated to match what shipped. This criterion was written against decision 26, which
+> proposed generalizing `validateMirror()` in `scripts/validate-orchestration-skill.ts:219`
+> and running it inside `validate-deps`. Decision 33 reversed the location — the gate runs as
+> a step in `.github/workflows/content-manifest.yml`, not in `validate-deps` and not in the
+> pre-push hook — and decision 45 reversed the scope to cover commands too, as a new
+> standalone script rather than the old function. Decision 81 added the self-test step that
+> runs ahead of it. Reading the pre-push hook confirms no mirror check there. The stale
+> wording of this criterion caused two downstream conditions to be written against a push
+> gate that does not exist.
+
+The three files already drifted before this task — `agent-lanes/SKILL.md`, `session-handoff/SKILL.md` and `ptah-surface-authoring/references/ptah-ui.md` — are an explicit, commented allowlist in the script, reported as `Known drift` and not reconciled here. Fail if the check passes while any skill this task edits differs between copies, if a new drift does not fail it, or if an allowlisted file that now matches does not fail it.
 
 ## Constraints
 
