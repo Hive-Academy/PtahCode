@@ -1237,3 +1237,61 @@ before. `resolveRpcHandlerPlan` skips a disabled entry, so boot stays green mean
 
 Phase-2 DI (pending the local embedder), the New Project seed, the provider session mirror, the
 cron seam, and the handler specs. Each is named here so none is mistaken for done.
+
+---
+
+## B6b-1 — PTAH WIRING proved on the real hook builder (orchestrator item 1)
+
+The SDK spike proved the SDK. It did not prove Ptah's own composition, and the orchestrator was
+right to insist on the difference: `SdkQueryOptionsBuilder.build()` composes SIX `PreToolUse`
+hooks, and FIVE of them exist to decide a permission.
+
+### D27 — the knowledge hook returns `additionalContext` and NEVER `permissionDecision`
+
+`PreToolUseHookSpecificOutput` (SDK `sdk.d.ts:2962`) carries `permissionDecision`,
+`permissionDecisionReason`, `updatedInput` and `additionalContext` as INDEPENDENT optional fields,
+and each hook returns its OWN output object. That is the whole reason the merge is safe, and it is
+why the knowledge hook is composed AFTER the permission gates rather than ahead of them: it cannot
+reach their decision and they cannot drop its block.
+
+Proved in `knowledge-injection-gate.spec.ts`, which runs the REAL builder and then drives the
+composed array the way the CLI does — every matcher whose pattern matches the tool name, a
+matcher-less entry matching everything. The decisive spec makes the real `pausedToolGate` DENY the
+same `AskUserQuestion` call and asserts both that the deny is present and that the knowledge block
+is still there, in its own output, with no `permissionDecision` on it. 20 tests.
+
+### D28 — `IKnowledgeDecisionResolver`, so `agent-sdk` never imports `knowledge-ingestion`
+
+The injector needs a `KnowledgeDecisionContext` for the area the tool call belongs to, and
+`ScopeDecisionsAdapter.resolve(workspaceRoot, area)` needs the area first. Matching the area in
+the hook would put the tool-to-area mapping in a second place. Instead the host implements one
+port — `resolveForTool({ toolName, toolInput, workspaceRoot })` — over the adapter and the gate it
+already owns. `agent-sdk` consumes the result only.
+
+### D29 — both collaborators or no hook at all
+
+`SDK_KNOWLEDGE_PROMPT_INJECTOR` is registered by the HOST, not by `registerSdkServices`: resolving
+`KnowledgePromptInjector` needs the knowledge ports, so an unconditional registration would fail on
+every host with knowledge off. The builder injects it and the resolver optionally and composes the
+matcher only when BOTH are present — an injector with no resolver could only ever inject against an
+`open` record, which releases nothing but neutral passages.
+
+### The matcher, and why the hook re-checks the name
+
+`KNOWLEDGE_INJECTION_HOOK_MATCHER = '^(?:AskUserQuestion|(?:mcp__ptah__)?ptah_artifact_publish)$'`.
+`AskUserQuestion` is a Claude built-in and is never MCP-prefixed; the publish tool arrives either
+way, exactly as the renderer already allows (`published-artifact.ts:15`). `isKnowledgeInjectionTool`
+re-checks inside the hook, so a looser matcher than intended still cannot inject on the wrong tool.
+Both forms have their own spec.
+
+### The query, and what is deliberately NOT in it
+
+`AskUserQuestion`: the question, its header and the option LABELS. The publish tool: the artifact
+TITLE and never the body. The body is the agent's own output, and searching with it retrieves what
+the agent already said instead of what it needs. Capped at 600 characters.
+
+### Budget
+
+`KNOWLEDGE_INJECTION_BUDGET_MS = 1500`. A `PreToolUse` hook holds the tool call, and this one holds
+a question card a user is waiting on. Retrieval slower than that adds nothing worth the delay, so
+the block is omitted.

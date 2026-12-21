@@ -78,6 +78,25 @@ export interface IKnowledgeDecisionGate {
   }): KnowledgeDecisionArea | null;
 }
 
+/**
+ * Reads the decision record for the area a tool call belongs to (U12).
+ *
+ * The host implements it over the ONE `tech-decisions` adapter, because the
+ * host is where the decision gate and the adapter already live together. The
+ * `PreToolUse` seam in `agent-sdk` only consumes the result, which keeps
+ * `agent-sdk` free of any dependency on `knowledge-ingestion`.
+ *
+ * The area is matched inside the implementation, not by the caller, so the
+ * tool-to-area mapping has exactly one home.
+ */
+export interface IKnowledgeDecisionResolver {
+  resolveForTool(input: {
+    readonly toolName: string;
+    readonly toolInput: unknown;
+    readonly workspaceRoot: string | null;
+  }): Promise<KnowledgeDecisionContext>;
+}
+
 /** One intra-run progress tick, pushed on `knowledge:progress`. */
 export interface KnowledgeProgressTick {
   readonly sourceId: string;
@@ -111,6 +130,7 @@ export const KNOWLEDGE_CONTRACT_TOKENS = {
   KNOWLEDGE_SEARCH: Symbol.for('PtahKnowledgeSearch'),
   KNOWLEDGE_PROJECT_BINDING: Symbol.for('PtahKnowledgeProjectBinding'),
   KNOWLEDGE_DECISION_GATE: Symbol.for('PtahKnowledgeDecisionGate'),
+  KNOWLEDGE_DECISION_RESOLVER: Symbol.for('PtahKnowledgeDecisionResolver'),
   KNOWLEDGE_PROGRESS_SINK: Symbol.for('PtahKnowledgeProgressSink'),
   KNOWLEDGE_INJECTION_SINK: Symbol.for('PtahKnowledgeInjectionSink'),
 } as const;

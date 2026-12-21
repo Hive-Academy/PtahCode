@@ -240,7 +240,10 @@ export { SessionUnavailableError } from './lib/helpers/session-lifecycle/session
 export type { LegacySessionControlPorts } from './lib/wiring/legacy-session-controls-composition';
 export type { AuthOperationContext } from './lib/auth-env.port';
 export { SDK_TOKENS } from './lib/di/tokens';
-export type { SdkCliAgentOwnerLookup, SdkSessionLivenessLookup } from './lib/di/tokens';
+export type {
+  SdkCliAgentOwnerLookup,
+  SdkSessionLivenessLookup,
+} from './lib/di/tokens';
 // Electron codex-runtime-composition.spec.ts constructs this adapter; hosts must override only nullable port tokens.
 export {
   /** @internal Electron composition specs only. */
@@ -268,7 +271,10 @@ export {
   ProviderSessionChatAdapter,
   type ProviderSessionChatAdapterDependencies,
 } from './lib/provider-session/provider-session-chat-adapter';
-export { createProviderSessionUsagePersistence, providerSessionUsageContribution } from './lib/provider-session/provider-session-usage-capture';
+export {
+  createProviderSessionUsagePersistence,
+  providerSessionUsageContribution,
+} from './lib/provider-session/provider-session-usage-capture';
 export { ProviderSessionUsageLedger } from './lib/provider-session/provider-session-usage-ledger';
 export type {
   ProviderSessionAcquireRequest,
@@ -341,7 +347,10 @@ export {
 } from './lib/helpers';
 export { SessionLifecycleManager } from './lib/helpers';
 export { SessionRegistry } from './lib/helpers/session-lifecycle/session-registry.service';
-export { isRootBusy, whenRootQuiet } from './lib/helpers/session-lifecycle/root-quiet';
+export {
+  isRootBusy,
+  whenRootQuiet,
+} from './lib/helpers/session-lifecycle/root-quiet';
 export { SessionTitleService } from './lib/helpers';
 export {
   CallbackRegistryBase,
@@ -457,8 +466,14 @@ export {
   type SubagentResumeAdviceInput,
 } from './lib/helpers';
 export { SdkModuleLoader, SubagentHookHandler } from './lib/helpers';
-export { NextTurnReminderQueue, type ReminderTicket } from './lib/helpers/next-turn-reminder.queue';
-export { PlanApprovedCallbackRegistry, type PlanApprovedPayload } from './lib/helpers/plan-approved-callback-registry';
+export {
+  NextTurnReminderQueue,
+  type ReminderTicket,
+} from './lib/helpers/next-turn-reminder.queue';
+export {
+  PlanApprovedCallbackRegistry,
+  type PlanApprovedPayload,
+} from './lib/helpers/plan-approved-callback-registry';
 export {
   SdkAdapterEvents,
   type SdkAdapterInitializedEvent,
@@ -774,3 +789,12 @@ export {
   KnowledgePromptInjector,
   type KnowledgeInjectionRequest,
 } from './lib/helpers/knowledge-prompt-injector';
+export {
+  createKnowledgeInjectionGate,
+  isKnowledgeInjectionTool,
+  knowledgeQueryFromToolInput,
+  KNOWLEDGE_INJECTION_BUDGET_MS,
+  KNOWLEDGE_INJECTION_HOOK_MATCHER,
+  type KnowledgeInjectionGate,
+  type KnowledgeInjectionGateOptions,
+} from './lib/helpers/knowledge-injection-gate';

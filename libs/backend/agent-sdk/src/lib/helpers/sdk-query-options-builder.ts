@@ -42,6 +42,12 @@ import {
 import { MemoryPromptInjector } from './memory-prompt-injector';
 import { findDuplicateClaudeMdExcludes } from './claude-md-dedup';
 import { CodeSymbolPromptInjector } from './code-symbol-prompt-injector';
+import { createKnowledgeInjectionGate } from './knowledge-injection-gate';
+import type { KnowledgePromptInjector } from './knowledge-prompt-injector';
+import {
+  KNOWLEDGE_CONTRACT_TOKENS,
+  type IKnowledgeDecisionResolver,
+} from '@ptah-extension/knowledge-contracts';
 import { redactMcpUrl, redactMcpOverrideMap } from './redact-mcp-url';
 import {
   buildSessionName,
@@ -1458,6 +1464,18 @@ export class SdkQueryOptionsBuilder {
      */
     @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER, { isOptional: true })
     private readonly authEnvProvider?: IAuthEnvProvider,
+    /**
+     * Ingested knowledge at a decision step (TASK_2026_2577). BOTH are needed
+     * or neither hook is composed: an injector with no decision resolver could
+     * only inject against an `open` record, which releases nothing but neutral
+     * passages. Absent is the normal state on a host with knowledge off.
+     */
+    @inject(SDK_TOKENS.SDK_KNOWLEDGE_PROMPT_INJECTOR, { isOptional: true })
+    private readonly knowledgePromptInjector?: KnowledgePromptInjector,
+    @inject(KNOWLEDGE_CONTRACT_TOKENS.KNOWLEDGE_DECISION_RESOLVER, {
+      isOptional: true,
+    })
+    private readonly knowledgeDecisions?: IKnowledgeDecisionResolver,
   ) {}
 
   /**
@@ -1840,12 +1858,35 @@ export class SdkQueryOptionsBuilder {
         ...(hooks.UserPromptSubmit ?? []),
       ];
     }
+    // Ingested knowledge at a decision step (TASK_2026_2577 B6b). It returns
+    // `additionalContext` and never a `permissionDecision`, so it is composed
+    // AFTER the permission gates: nothing it returns can reach their decision,
+    // and nothing they decide can drop its block.
+    const knowledgeGate =
+      this.knowledgePromptInjector && this.knowledgeDecisions
+        ? createKnowledgeInjectionGate(this.knowledgePromptInjector, {
+            sessionId: () => sessionIdResolver?.() ?? sessionId ?? null,
+            workspaceRoot: () => sessionConfig.projectPath ?? null,
+            decisions: this.knowledgeDecisions,
+            onError: (error, toolName) =>
+              // degradation-audit: optional-capability - the block is omitted
+              // and the decision step still runs with no knowledge.
+              this.logger.warn(
+                '[SdkQueryOptionsBuilder] Knowledge injection failed; continuing without it',
+                {
+                  toolName,
+                  error: error instanceof Error ? error.message : String(error),
+                },
+              ),
+          })
+        : undefined;
     hooks.PreToolUse = [
       ...(commandCenter ? [{ hooks: [commandCenter.gate] }] : []),
       { matcher: 'SendMessage', hooks: [budgetMessageGate] },
       { hooks: [pausedToolGate] },
       ...(gatewayGate ? [gatewayGate.hookMatcher] : []),
       cronApprovalGate.hookMatcher,
+      ...(knowledgeGate ? [knowledgeGate.hookMatcher] : []),
       ...(hooks.PreToolUse ?? []),
     ];
     const compactionConfig = this.compactionConfigProvider.getConfig();

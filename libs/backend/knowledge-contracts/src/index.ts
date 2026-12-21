@@ -93,6 +93,7 @@ export {
 } from './lib/knowledge-ports';
 export type {
   IKnowledgeDecisionGate,
+  IKnowledgeDecisionResolver,
   IKnowledgeProgressSink,
   IKnowledgeProjectBinding,
   IKnowledgeSearch,
