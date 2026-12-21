@@ -36,8 +36,7 @@ export function buildMessageNode(
   if (!startEvent) return null;
 
   const completeEvent = indexes.messageCompleteByMessageId.get(messageId) as
-    | MessageCompleteEvent
-    | undefined;
+    MessageCompleteEvent | undefined;
 
   const children = buildMessageChildren(deps, messageId, state, depth);
 
@@ -72,8 +71,7 @@ export function findMessageStartEvent(
   if (!messageEvents) return undefined;
 
   return messageEvents.find((e) => e.eventType === 'message_start') as
-    | MessageStartEvent
-    | undefined;
+    MessageStartEvent | undefined;
 }
 
 function buildMessageChildren(
@@ -83,10 +81,48 @@ function buildMessageChildren(
   depth: number,
 ): ExecutionNode[] {
   const children: ExecutionNode[] = [];
-  children.push(...collectTextBlocks(deps, messageId, state));
   children.push(...collectThinkingBlocks(deps, messageId, state));
+  children.push(...collectTextBlocks(deps, messageId, state));
   children.push(...deps.collectTools(messageId, state, depth));
-  return children.sort((a, b) => (a.startTime || 0) - (b.startTime || 0));
+  // A provider can emit several blocks in one millisecond. Their first events
+  // then give the order. Without an event the stable sort keeps thinking first.
+  const positions = new Map<ExecutionNode, number>();
+  const position = (node: ExecutionNode): number => {
+    let found = positions.get(node);
+    if (found === undefined) {
+      found = firstEventPosition(deps, messageId, state, node);
+      positions.set(node, found);
+    }
+    return found;
+  };
+  return children.sort(
+    (a, b) =>
+      (a.startTime || 0) - (b.startTime || 0) || position(a) - position(b),
+  );
+}
+
+function firstEventPosition(
+  deps: BuilderDeps,
+  messageId: string,
+  state: StreamingState,
+  node: ExecutionNode,
+): number {
+  const events = state.eventsByMessage.get(messageId) ?? [];
+  let found = -1;
+  if (node.type === 'text' || node.type === 'thinking') {
+    const blockIndex = Number(node.id.slice(node.id.lastIndexOf('-') + 1));
+    const first = deps
+      .getIndexes(state)
+      .firstDeltaByBlock.get(blockDeltaKey(messageId, node.type, blockIndex));
+    if (first) found = events.indexOf(first);
+  } else if (node.toolCallId) {
+    found = events.findIndex(
+      (event) =>
+        event.eventType === 'tool_start' &&
+        event.toolCallId === node.toolCallId,
+    );
+  }
+  return found < 0 ? events.length : found;
 }
 
 function collectTextBlocks(

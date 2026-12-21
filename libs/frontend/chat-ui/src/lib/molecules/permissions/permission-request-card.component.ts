@@ -33,7 +33,11 @@ import {
   PermissionResponse,
 } from '@ptah-extension/shared';
 import { BrowserApprovalDetailsComponent } from './browser-approval-details.component';
-import { needsFullApprovalText } from './browser-approval';
+import {
+  approvalTextParts,
+  needsFullApprovalText,
+  type ApprovalTextPart,
+} from './browser-approval';
 import { DenyMessagePopoverComponent } from './deny-message-popover.component';
 import {
   isReadToolInput,
@@ -43,6 +47,195 @@ import {
   isGrepToolInput,
   isGlobToolInput,
 } from '@ptah-extension/shared';
+
+interface ApprovalDetailRow {
+  readonly key: string;
+  readonly label: string;
+  readonly parts: readonly ApprovalTextPart[];
+}
+
+interface ApprovalDetailsModel {
+  readonly rows: readonly ApprovalDetailRow[];
+}
+
+const FIELD_PRIORITY: readonly string[] = [
+  'command',
+  'effectiveMode',
+  'model',
+  'provider',
+  'providerId',
+  'folder',
+  'cwd',
+  'grantRoot',
+  'network',
+  'target',
+  'host',
+  'url',
+  'separateLaneSpending',
+  'effort',
+  'role',
+  'files',
+  'chatMode',
+  'proposedMode',
+  'action',
+  'targetId',
+  'delivery',
+  'instruction',
+];
+
+const KNOWN_FIELD_LABELS: Readonly<Record<string, string>> = {
+  effectiveMode: 'Effective mode',
+  chatMode: 'Chat mode',
+  proposedMode: 'Proposed mode',
+  model: 'Model',
+  provider: 'Provider',
+  providerId: 'Provider',
+  folder: 'Folder',
+  cwd: 'Folder',
+  grantRoot: 'Grant root',
+  network: 'Network',
+  target: 'Target',
+  targetId: 'Target ID',
+  host: 'Host',
+  url: 'URL',
+  separateLaneSpending: 'Separate spending',
+  action: 'Action',
+  delivery: 'Delivery',
+  instruction: 'Instruction',
+  command: 'Command',
+  effort: 'Effort',
+  role: 'Role',
+  files: 'Files',
+  deliverables: 'Deliverables',
+  taskFolder: 'Task folder',
+  modelTier: 'Model tier',
+  name: 'Name',
+  credentialSource: 'Key',
+  updatedAt: 'Updated at',
+  revision: 'Revision',
+  foldersToCreate: 'Folders to create',
+  offset: 'Offset',
+  limit: 'Limit',
+  timeout: 'Timeout',
+  rights: 'Rights',
+  query: 'Query',
+  tool: 'Tool',
+  origin: 'Origin',
+};
+
+function isScalarValue(value: unknown): value is string | number | boolean {
+  return (
+    typeof value === 'string' ||
+    typeof value === 'number' ||
+    typeof value === 'boolean'
+  );
+}
+
+/** The Pi host adds the chat mode to each approval. Cards of other providers do not change. */
+function isPiInput(input: unknown): input is Record<string, unknown> {
+  return (
+    typeof input === 'object' &&
+    input !== null &&
+    'chatMode' in input &&
+    typeof input.chatMode === 'string'
+  );
+}
+
+function scalarText(value: string | number | boolean): string {
+  if (typeof value !== 'boolean') return String(value);
+  return value ? 'yes' : 'no';
+}
+
+/** Pi names its file approvals with the operation kind. The target alone is not enough. */
+function isPiFileToolInput(
+  toolName: string,
+  input: unknown,
+): input is { readonly target: string } {
+  if (toolName !== 'file' && toolName !== 'read') return false;
+  if (!isPiInput(input)) return false;
+  const record: Record<string, unknown> = input;
+  if (typeof record['target'] !== 'string' || !record['target']) return false;
+  return !('action' in record) && !('effectiveMode' in record);
+}
+
+function extractUrlHost(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.host || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Host objects of a Pi lane whose fields are shown as separate rows. */
+const FLAT_OBJECTS = new Set(['options', 'configuredAgent']);
+
+function buildApprovalInputDetails(
+  toolInput: Record<string, unknown>,
+): ApprovalDetailsModel {
+  const rows: (ApprovalDetailRow & { field: string; text: string })[] = [];
+  const add = (path: string, field: string, label: string, text: string) => {
+    // A literal key such as "options.model" can equal a nested path; each row keeps its own key.
+    let key = path;
+    for (let n = 2; rows.some((row) => row.key === key); n++)
+      key = `${path}#${n}`;
+    rows.push({
+      key,
+      field,
+      label,
+      text,
+      parts: approvalTextParts(text, { keepCarriageReturn: true }),
+    });
+  };
+  const visit = (value: object, parent: string): void => {
+    for (const [field, item] of Object.entries(value) as [string, unknown][]) {
+      if (item === undefined) continue;
+      // The host repeats the session model in its options. Only that copy is left out.
+      if (
+        parent === 'options' &&
+        field === 'model' &&
+        typeof item === 'string' &&
+        item === toolInput['model']
+      )
+        continue;
+      const path = parent ? `${parent}.${field}` : field;
+      const known = Object.hasOwn(KNOWN_FIELD_LABELS, field)
+        ? KNOWN_FIELD_LABELS[field]
+        : field;
+      const label =
+        parent === 'configuredAgent' ? `Agent ${known.toLowerCase()}` : known;
+      if (item === null) add(path, field, label, 'none');
+      else if (isScalarValue(item)) {
+        if (field === 'url' && typeof item === 'string') {
+          const host = extractUrlHost(item);
+          // A host field of the input keeps its own row, so the derived one says where it is from.
+          if (host)
+            add(
+              parent ? `${parent}.host` : 'host',
+              'host',
+              Object.hasOwn(value, 'host')
+                ? 'URL host'
+                : KNOWN_FIELD_LABELS['host'],
+              host,
+            );
+        }
+        add(path, field, label, scalarText(item));
+      } else if (!parent && FLAT_OBJECTS.has(field) && !Array.isArray(item))
+        visit(item, path);
+      else
+        add(path, field, label, JSON.stringify(item, null, 2) ?? String(item));
+    }
+  };
+  visit(toolInput, '');
+
+  const rankOf = (key: string): number => {
+    const idx = FIELD_PRIORITY.indexOf(key);
+    return idx === -1 ? FIELD_PRIORITY.length : idx;
+  };
+
+  rows.sort((a, b) => rankOf(a.field) - rankOf(b.field));
+  return { rows };
+}
 
 /**
  * PermissionRequestCardComponent - Polished card for permission requests
@@ -63,6 +256,7 @@ import {
  */
 @Component({
   selector: 'ptah-permission-request-card',
+  host: { class: 'block min-w-0' },
   imports: [
     LucideAngularModule,
     BrowserApprovalDetailsComponent,
@@ -72,17 +266,23 @@ import {
   ],
   template: `
     <div
-      class="relative bg-base-300/30 rounded border-l-2"
+      class="relative min-w-0 bg-base-300/30 rounded border-l-2"
       [class.animate-glow]="!isExpiringSoon()"
       [class.animate-glow-urgent]="isExpiringSoon()"
       [style.border-left-color]="getToolColor()"
-      [attr.role]="showsFullText() ? 'group' : 'alert'"
-      [attr.aria-label]="showsFullText() ? 'Browser permission request' : null"
+      [attr.role]="announcesHeaderOnly() ? 'group' : 'alert'"
+      [attr.aria-label]="
+        showsFullText()
+          ? 'Browser permission request'
+          : inputDetails()
+            ? 'Permission request'
+            : null
+      "
     >
       <!-- Header row - compact VS Code style. With the full text below, only this row is announced. -->
       <div
         class="py-1.5 px-2 flex items-center gap-1.5 flex-wrap text-[11px]"
-        [attr.role]="showsFullText() ? 'alert' : null"
+        [attr.role]="announcesHeaderOnly() ? 'alert' : null"
       >
         <!-- Shield icon -->
         <lucide-angular
@@ -166,6 +366,48 @@ import {
           [origin]="request().toolInput['origin']"
           [text]="request().description"
         />
+      } @else if (inputDetails(); as details) {
+        <div class="px-2 pb-2" data-testid="permission-input-details">
+          @if (details.rows.length > 0) {
+            <div
+              role="region"
+              tabindex="0"
+              aria-label="Proposed tool inputs"
+              class="max-h-48 overflow-y-auto rounded-[var(--ptah-card-radius)] border border-surface-border bg-base-100 p-[var(--ptah-gap-controls)] text-xs text-base-content focus-visible:outline focus-visible:outline-[length:var(--ptah-focus-ring-width)] focus-visible:outline-offset-[length:var(--ptah-focus-ring-offset)] focus-visible:outline-[color:var(--ptah-focus-ring-color)]"
+              data-testid="permission-input-scroll"
+            >
+              <dl class="m-0 flex flex-col gap-[var(--ptah-gap-label)]">
+                @for (row of details.rows; track row.key) {
+                  <div
+                    class="flex flex-wrap items-baseline gap-x-[var(--ptah-gap-controls)] gap-y-0.5 min-w-0"
+                    [attr.data-testid]="'permission-input-row-' + row.key"
+                  >
+                    <dt class="font-semibold text-base-content-muted shrink-0">
+                      {{ row.label }}
+                    </dt>
+                    <dd
+                      dir="ltr"
+                      class="m-0 min-w-0 font-mono text-base-content [overflow-wrap:anywhere] whitespace-pre-wrap"
+                      [attr.data-testid]="'permission-input-value-' + row.key"
+                    >
+                      @for (part of row.parts; track $index) {
+                        @if (part.marker) {
+                          <span
+                            class="rounded-sm border border-current px-0.5 text-[0.9em] font-semibold text-state-err"
+                            data-hidden-character
+                            >{{ part.text }}</span
+                          >
+                        } @else {
+                          {{ part.text }}
+                        }
+                      }
+                    </dd>
+                  </div>
+                }
+              </dl>
+            </div>
+          }
+        </div>
       }
 
       <!-- Action buttons - compact row -->
@@ -244,6 +486,20 @@ export class PermissionRequestCardComponent {
   /** A browser request: the person must be able to read all of the text before the answer. */
   protected readonly showsFullText = computed(() =>
     needsFullApprovalText(this.request().toolName),
+  );
+  /** Long request text is read on demand. Only the header row is announced. */
+  protected readonly announcesHeaderOnly = computed(
+    () => this.showsFullText() || this.inputDetails() !== null,
+  );
+  protected readonly inputDetails = computed<ApprovalDetailsModel | null>(
+    () => {
+      const req = this.request();
+      if (needsFullApprovalText(req.toolName)) return null;
+      const toolInput = req.toolInput;
+      if (!isPiInput(toolInput)) return null;
+      const details = buildApprovalInputDetails(toolInput);
+      return details.rows.length > 0 ? details : null;
+    },
   );
   readonly responded = output<PermissionResponse>();
   protected readonly ShieldAlertIcon = ShieldAlert;
@@ -420,6 +676,9 @@ export class PermissionRequestCardComponent {
       const filePath = toolInput.file_path;
       return `Edit file: \`${filePath}\``;
     }
+    if (isPiFileToolInput(this.request().toolName, toolInput)) {
+      return `File: \`${toolInput.target}\``;
+    }
     if (isGlobToolInput(toolInput)) {
       const pattern = toolInput.pattern;
       return `Search files matching: \`${pattern}\``;
@@ -456,6 +715,9 @@ export class PermissionRequestCardComponent {
     }
     if (isEditToolInput(toolInput)) {
       return this.shortenPath(toolInput.file_path);
+    }
+    if (isPiFileToolInput(this.request().toolName, toolInput)) {
+      return this.shortenPath(toolInput.target);
     }
     if (isGlobToolInput(toolInput)) {
       const pattern = toolInput.pattern;

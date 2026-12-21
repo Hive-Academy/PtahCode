@@ -29,6 +29,17 @@ describe('approvalTextParts', () => {
     ]);
   });
 
+  it('keeps the carriage return of CRLF only when asked', () => {
+    expect(approvalTextParts('a\r\nb')).toEqual([
+      { text: 'a\nb', marker: false },
+    ]);
+    expect(approvalTextParts('a\r\nb', { keepCarriageReturn: true })).toEqual([
+      { text: 'a', marker: false },
+      { text: 'U+000D', marker: true },
+      { text: '\nb', marker: false },
+    ]);
+  });
+
   it('counts a run of one hidden character', () => {
     expect(approvalTextParts('\u200B'.repeat(12))).toEqual([
       { text: 'U+200B ×12', marker: true },

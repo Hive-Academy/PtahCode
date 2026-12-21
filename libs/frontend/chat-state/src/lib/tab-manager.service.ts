@@ -59,7 +59,10 @@ import { TabSessionBinding } from './tab-session-binding.service';
 import { ConversationRegistry } from './conversation-registry.service';
 import { TabId } from './identity/ids';
 import { withTerminalFailureSeq } from './terminal-failure-seq';
-import { buildHandoffLineage, lineageOnSessionWrite } from './tab-handoff-lineage';
+import {
+  buildHandoffLineage,
+  lineageOnSessionWrite,
+} from './tab-handoff-lineage';
 import { WorkflowSessionIndexService } from './workflow-session-index.service';
 import { SessionTurnActivityStore } from './session-turn-activity.store';
 import {
@@ -191,6 +194,16 @@ export interface ClosedTabEvent {
    * sets it; absent or false means no stream abort was dispatched by the close.
    */
   readonly streamAbortDispatched?: boolean;
+}
+
+function modelWithoutContext(model: string): LiveModelStatsPayload {
+  return {
+    model,
+    contextKnown: false,
+    contextUsed: 0,
+    contextWindow: 0,
+    contextPercent: 0,
+  };
 }
 
 /**
@@ -1276,7 +1289,8 @@ export class TabManagerService {
     );
     if (!source) return 'source-absent';
 
-    const sourceTab = this.findTabByIdAcrossWorkspaces(source.tabId)?.tab ?? null;
+    const sourceTab =
+      this.findTabByIdAcrossWorkspaces(source.tabId)?.tab ?? null;
     const tab = this.buildHandoffTab(
       tabId,
       payload,
@@ -2322,7 +2336,10 @@ export class TabManagerService {
   attachSession(tabId: string, sessionId: string): void {
     this.updateTabInternal(tabId, {
       claudeSessionId: SessionId.from(sessionId),
-      handoffFrom: lineageOnSessionWrite(this.findTabByIdAcrossWorkspaces(tabId)?.tab, sessionId),
+      handoffFrom: lineageOnSessionWrite(
+        this.findTabByIdAcrossWorkspaces(tabId)?.tab,
+        sessionId,
+      ),
     });
     const tab = this.findTabByIdAcrossWorkspaces(tabId)?.tab;
     if (tab && validCommandCenterOrigin(tab.commandCenterOrigin)) {
@@ -2352,7 +2369,10 @@ export class TabManagerService {
   }
 
   setCommandCenterHandsOn(tabId: string, enabled: boolean): void {
-    this.updateTabInternal(tabId, { commandCenterHandsOn: enabled, commandCenterRolePending: false });
+    this.updateTabInternal(tabId, {
+      commandCenterHandsOn: enabled,
+      commandCenterRolePending: false,
+    });
   }
 
   setCommandCenterRolePending(tabId: string, pending: boolean): void {
@@ -2705,7 +2725,10 @@ export class TabManagerService {
   detachSessionAndMarkLoaded(tabId: string): void {
     this.updateTabInternal(tabId, {
       claudeSessionId: null,
-      handoffFrom: lineageOnSessionWrite(this.findTabByIdAcrossWorkspaces(tabId)?.tab, null),
+      handoffFrom: lineageOnSessionWrite(
+        this.findTabByIdAcrossWorkspaces(tabId)?.tab,
+        null,
+      ),
       olderHistoryCursor: undefined,
       status: 'loaded',
     });
@@ -2880,7 +2903,7 @@ export class TabManagerService {
    * carries no fill with it, and only when the snapshot is provisional and
    * the tab already shows a reading for the same model (see
    * {@link liveContextStats}). An authoritative snapshot never writes the
-   * fill; otherwise the fill is left as it is.
+   * fill. A Pi model switch discards the previous model's reading.
    *
    * @returns whether the snapshot was admitted.
    */
@@ -2891,15 +2914,23 @@ export class TabManagerService {
     context?: SessionStatsLiveContext,
   ): boolean {
     if (!this.acceptSessionStats(tabId, snapshot)) return false;
-    const liveModelStats =
-      snapshot.provisional === true && context
-        ? liveContextStats(
-            this.findTabByIdAcrossWorkspaces(tabId)?.tab.liveModelStats,
-            context,
-          )
+    const tab = this.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    const piModel =
+      tab?.providerId === 'ptah-pi' &&
+      !tab.agentOrigin &&
+      tab.claudeSessionId === snapshot.sessionId &&
+      snapshot.status === 'ok'
+        ? snapshot.model
         : null;
+    const liveModelStats =
+      piModel && tab?.liveModelStats?.model !== piModel
+        ? modelWithoutContext(piModel)
+        : snapshot.provisional === true && context
+          ? liveContextStats(tab?.liveModelStats, context)
+          : null;
     this.updateTabInternal(tabId, {
       sessionStats: snapshot,
+      ...(piModel && { sessionModel: piModel }),
       ...budgetPatch(snapshot, budget),
       ...(liveModelStats && { liveModelStats }),
     });
@@ -2962,14 +2993,8 @@ export class TabManagerService {
   ): void {
     // Keep the model visible until the loader applies the independent history frame.
     // A legacy model-only record establishes neither numerator nor capacity.
-    const liveModelStats: LiveModelStatsPayload | null = sessionModel
-      ? {
-          model: sessionModel,
-          contextKnown: false,
-          contextUsed: 0,
-          contextWindow: 0,
-          contextPercent: 0,
-        }
+    const liveModelStats = sessionModel
+      ? modelWithoutContext(sessionModel)
       : null;
     this.updateTabInternal(tabId, {
       ...(this.acceptSessionStats(tabId, stats) && {

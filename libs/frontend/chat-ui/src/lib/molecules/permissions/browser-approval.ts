@@ -33,8 +33,14 @@ function codePointName(char: string): string {
  * Splits text that a page can influence into plain parts and visible markers, for example `U+202E`
  * or `U+200B ×12` for a run of the same character. Nothing is dropped.
  */
-export function approvalTextParts(value: string): readonly ApprovalTextPart[] {
-  const text = value.replace(/\r\n/g, '\n');
+export function approvalTextParts(
+  value: string,
+  options: { readonly keepCarriageReturn?: boolean } = {},
+): readonly ApprovalTextPart[] {
+  // A Pi write can change only line endings, so its card keeps each carriage return as a marker.
+  const text = options.keepCarriageReturn
+    ? value
+    : value.replace(/\r\n/g, '\n');
   const parts: ApprovalTextPart[] = [];
   let end = 0;
   for (const match of text.matchAll(HIDDEN_RUN)) {
