@@ -1099,3 +1099,97 @@ the branch.
 
 Noted together with the refusal gap in B5b: both reduce what version 1 actually delivers, and both
 need a decision before the feature can be called ready for user test.
+
+---
+
+## D1 WIRING VERIFICATION — approver's four questions. Recorded 2026-12-22.
+
+Run before B6b implementation at the approver's instruction. **Q1 PASSES**, so implementation
+proceeds. Q2 to Q4 are recorded below as binding design constraints.
+
+### Q1 WIRING — PASSES, proven empirically, not by type
+
+**Call path.** `SdkQueryOptionsBuilder.createHooks` merges matchers per event by plain
+concatenation with **no return-value filtering and no wrapper**
+(`sdk-query-options-builder.ts:2997-3018`), so whatever a `PreToolUse` callback returns goes to the
+runtime unchanged. `build` already composes tool-SCOPED matchers into the same array —
+`{ matcher: 'SendMessage', hooks: [budgetMessageGate] }` (`:1845`) — so a scoped knowledge matcher
+is an established pattern here, not a new mechanism.
+
+**Empirical proof of Ptah's actual composition shape.** The earlier spikes registered ONE unscoped
+hook that self-filtered on `tool_name`. Ptah does not do that: it composes several matchers, some
+unscoped (`pausedToolGate`, `cronApprovalGate`, the named-account gate), which also run for the
+scoped tool. `.ptah/tmp/pretooluse-spike/spike-compose-bash.mjs` reproduced the real shape — an
+admitting unscoped gate returning `{}` first, then a tool-scoped matcher returning
+`additionalContext`:
+
+```
+GATE1 (unscoped) saw tool_name=Bash
+GATE2 (scoped) FIRED for tool_name=Bash
+assistant TEXT: PTAH-SPIKE-COMPOSE-BASH-4B7E21
+scoped matcher fired: true | unscoped gate also ran: true | marker reached the model: true
+```
+
+So: a scoped matcher fires, an earlier admitting gate does **not** suppress it, and its
+`additionalContext` reaches the model.
+
+**Correction to the earlier spike record.** `AskUserQuestion` is **not exposed to a bare SDK
+session**. A run with `allowedTools: ['AskUserQuestion']` ends with the model reporting "that tool
+isn't available in this session" and calling `ToolSearch` instead, so
+`spike-askuserquestion.mjs` could not have exercised it either. The confirmed "SPIKE RESULT" rests
+on the generic-tool runs. **What is proven is the MECHANISM; the AskUserQuestion-specific firing is
+still owed and must be confirmed in one real Electron session**, where the tool genuinely exists.
+This does not change the design — the runtime fires `PreToolUse` for tools that are present — but
+the manual Electron step is now a delivery requirement, not a formality.
+
+### Q2 TIMING — a stated limit of version 1
+
+`PreToolUse` runs AFTER the model has already written the question and its options. Injected
+knowledge can therefore shape **the agent's reaction to the answer**, and the follow-up work it
+does, but **not the options it offers**. Version 1 claims only the former. Any UI copy or report
+that implies knowledge shaped the choices on screen would be false.
+
+**Follow-up only, not version 1:** inject on the first card or artifact per decision area, before
+the options for later questions in that area are fixed, so the knowledge reaches option
+composition. Needs its own design round.
+
+**Explicitly forbidden in version 1 (approver's direction):** a deny-and-retry trick on
+`AskUserQuestion`. It interacts with the 5-minute hook timer and degrades the user experience.
+
+### Q3 WIZARD ALIGNMENT — `ptah_artifact_publish` is a valid second seam
+
+The new wizard branch moves tenancy, authentication and billing from question cards to decision
+pages published with `ptah_artifact_publish` plus a chat reply, so `AskUserQuestion` may not fire for
+those decisions at all.
+
+**A `PreToolUse` matcher on the publish tool is valid, with in-repo precedent.** Matchers are
+REGEX over MCP tool names: `CRON_APPROVAL_HOOK_MATCHER = 'mcp__ptah__ptah_cron_.*'`
+(`cron-approval-gate.ts:37`) is already composed into `hooks.PreToolUse` at `:1848`. The matcher
+must accept both the bare and the prefixed name, as the renderer already does:
+`PUBLISH_TOOL_NAME = /^(?:mcp__ptah__)?ptah_artifact_publish$/`
+(`published-artifact.ts:15`).
+
+**The user-reply path is a REAL injection path, not notify-only.** When the user answers a decision
+page in chat, that is a `UserPromptSubmit`, which injects through the handler's return value (Q4).
+So both wizard seams are genuine.
+
+**One injector, one token budget.** All three seams — `PreToolUse` on `AskUserQuestion`,
+`PreToolUse` on the publish tool, and `UserPromptSubmit` — compose the SAME
+`KnowledgePromptInjector` and share ONE token accounting, with U13a's per-session per-decision-area
+de-duplication keeping the budget coherent across them. Three injectors with three budgets would
+let one turn exceed the U9 ceiling three times over.
+
+### Q4 SECONDARY PATH — confirmed: return value, never the registry
+
+Read and confirmed in `user-prompt-submit-hook-handler.ts`. The handler composes
+`additionalContext` from `[pointer, reminder, surface]` at `:123-125` and returns it inside
+`hookSpecificOutput` at `:126-134`. That is a working injection path, and the `nextTurnReminderQueue`
+drained at `:104-106` is a second one.
+
+`fanOut` → `callbackRegistry.notifyAll` (`:143-177`) is **notify-only**: callbacks are
+`(payload) => void | Promise<void>` and the handler ignores any return. **The knowledge block is
+added as a fourth element of the `:123-125` join, exactly as `surfaceHookGuidance` is used at
+`:120-122`. It must NOT go through the registry.**
+
+Note `ptahUiHint` gates only `surface`, not the join, so the knowledge block is correctly not gated
+by the UI hint, as the plan requires.
