@@ -1,114 +1,99 @@
-# Status — 2026-12-21, Phase 4 (version 1 implementation) in progress
+# Status — TASK_2026_2576_66a5, guided New Project setup, version 1
 
-The Phase 2 hold was lifted by the user, and the "no product code" limit was lifted for version 1
-of the New Project flow. Phases 1 to 3 are finished. Phase 4 is the current work.
+Written for the session that takes this over. Nothing is running: no CLI lane, no child
+session, no dev Electron instance, no scheduled wakeup. The working tree is clean and
+every commit is pushed.
 
-## Phase 4 — version 1 implementation
+## Where it stands
 
-Scope the user authorized: the architect identity, the commodity order with no hidden vendor
-default, a UI/UX stage using the existing skills, and the `AskUserQuestion` timer kept. The
-knowledge memory and its storage stay out of scope, with a named seam in the plan (section 10.3).
-
-| Item | State |
+| Item | Value |
 | ---- | ----- |
-| Five skill slots reach a new workspace | **Done.** `StackSkillSet` gains `design` and `surface`; all three profiles filled; `collectProfileSkillSlugs` returns five. |
-| Architect identity in the seed prompt | **Done.** `NEW_PROJECT_IDENTITY`, six commitments, ahead of the steps. Bulleted, not numbered, so the procedure steps are the only numbered list. |
-| Reordered procedure steps | **Done.** Ten steps, eleven with a design skill installed. Round 1, then Round 2a, then the domain model with classification, then the sourcing pass, then the record, then the layout, then design, roadmap, scaffold, AI team. |
-| Stage A workflow rewritten | **Done.** `stage-a-workflow.md` carries the Round 2a split, the seven-step sourcing order, the timer rules, and the record fields. `init-saas.md` and both copies of `strategies.md` follow it. |
-| Subdomain classification | **Done.** `ddd-architecture/SKILL.md` gains the class table and the "a class must have a consequence" rule. |
-| The ORM in a domain interface | **Done.** `repository-pattern.md` specifications now carry domain criteria; the ORM translation moved to infrastructure. |
-| Vendor-neutral environment keys | **Done.** `workspace-setup.md` writes a key only for an adopted capability. |
-| Stage B guard | **Done.** The same paragraph at the top of eight handoff skills. |
-| Skill-mirror gate | **Done.** `scripts/validate-skill-mirrors.mjs` over 20 paired skills, wired into `content-manifest.yml`, three known-drifted files baselined with a rot guard. |
-| `content-manifest.json` | **Regenerated.** It was stale, so CI would have failed on the first push. |
-| Scoped checks | **Pass.** Tests `1 task: 1 succeeded`; lint and typecheck `4 tasks: 4 succeeded`; `eslint` and `node --check` clean; mirror gate and manifest check clean. |
-| Independent code review | **Running** (antigravity, whole diff). |
-| Commit, push, pull request, CI | Not started. |
-| One comparison run in the dev instance | Not started. Announced before it begins. |
+| Pull request | https://github.com/Hive-Academy/PtahCode/pull/1973 |
+| Branch | `feat/new-project-guided-setup` |
+| Head | `4ece473ecb` (10 commits) |
+| Task status | `in_review` |
+| Worktree | this one; keep it until the user authorizes cleanup |
 
-The re-review of `visual-architect-plan.md` returned REVISE. Every Blocking and Serious finding is
-now fixed in the plan, and the fixes changed the implementation in four places: the record keeps
-the version 1 grammar with three fields added rather than a new `tech-decisions` fence; the timer
-rules gained a fourth rule that ends the turn on a deferring answer; the mirror gate moved from
-`validate-deps` to `content-manifest.yml` with a baseline; and four offenders that were called
-Stage B are Stage A and are therefore inside version 1. Decisions 30 to 39 in `decisions.md`
-record each reversal with its evidence.
+**Do not merge.** The user requires their confirmation first, and forbids force push,
+history rewrite and using admin rights to pass a failed check.
 
-## Phase 3 — visual architect, complete
+## What remains
 
-The user's direction: keep the workflow and the `AskUserQuestion` timer. Fix the presentation and
-the vendor defaults. No product code, no push, no pull request.
+1. **Watch CI on `4ece473ecb`.** At the time of writing, 17 checks are pending and 1
+   passes. Read with `gh pr checks 1973`.
+   - `gh pr edit` is broken in this repository: it queries the deprecated
+     Projects-classic API and fails. Update the pull-request body with
+     `gh api -X PATCH repos/Hive-Academy/PtahCode/pulls/1973 --input <json>` instead.
+   - **Known flake, not a defect of this change:** `test (shard 1/4)` can fail on
+     `tools/mcp-bench/src/transport/host-launcher.spec.ts`, test "catches a real-path
+     handle the bench host released before the stop". It asserts that a 100 ms sampler
+     caught a handle the fixture holds briefly, so a loaded runner loses the race. It
+     failed once on head `0fc78cc1b5` and **passed on re-run of the same head**. This
+     change touches no file in `tools/mcp-bench`. Re-run the failed jobs with
+     `gh run rerun <run-id> --failed`; do not "fix" it in this pull request.
+2. **Get a review on the final head.** On head `0fc78cc1b5`, CodeRabbit passed and Ptah
+   Review reported "No verified findings · 0 held locally · 2 dismissed". Head
+   `4ece473ecb` needs its own pass. Ptah Review reports an `error` state when a lens is
+   unavailable for budget reasons; that is a partial review, not a rejection.
+3. **Report "READY TO MERGE"** with the URL, head SHA, CI result, review source and the
+   baseline comparison. Then stop and wait for the user.
 
-| Item | State |
-| ---- | ----- |
-| 1. Prototype that teaches the domain model | **Published.** `prototype/index.html`, artifact `e0753f58-781e-4960-bc10-53f72d52bd84`. Checked in a browser in both themes; 4 screenshots beside it. |
-| 2. Evidence for why the flow produced no visual | **Done.** Tool present, `PTAH_UI_HINT` present, `surfaceHookGuidance` returns NULL for the seed prompt and injects for an ad-hoc request (probe run against the real module). `buildProcedureSteps` asks for no visual. |
-| 3. The plan | **Written and reviewed twice.** `visual-architect-plan.md`; `visual-architect-plan-review.md` (REVISE, 3 Blocking, fixed) and `visual-architect-plan-rereview.md` (REVISE, fixed in Phase 4). |
-| 4. Payments as the worked example in the prototype | **Done.** `research-payments.md`, official sources, check date 2026-12-21. |
-| 5. Skill vendor-default audit | **Done.** `skills-vendor-audit.md`, 143 findings across 34 skill and file pairs. Audit only at the time; the skills are changed in Phase 4 under the user's later authorization. |
+## Two items that need the user's decision — do not act on them
 
-New user requirement of 2026-12-21: a tool named in a skill example must not become the user's
-choice. The agent keeps the pattern and discusses the tool with real options. Recorded as
-decisions 12 to 14 in `decisions.md` and as section 3 of `visual-architect-plan.md`.
+1. **A private path is in the public history of this branch.** Commit `9bb7b765d0`
+   contains `evidence/baseline-session.jsonl`, a raw session transcript carrying the
+   encoded home path (`-home-<user>-...`). It was removed from the tree in `7f79192332`
+   and the folder is now git-ignored, but removing it from history needs a force push,
+   which the user forbade. The user must decide.
+2. **Eleven files in other tasks leak the same way and are already in `main`:**
+   - encoded home path: `TASK_2026_2492_b6ba/intern-ledger.md`,
+     `TASK_2026_2492_b6ba/lane-tools.mjs`,
+     `TASK_2026_2495_dd2f/scripts/01_extract_segments.py`,
+     `TASK_2026_2495_dd2f/summary.md`, `TASK_2026_2496_6e9f/context.md`
+   - user name: `context.md` of `TASK_2026_2426_e973`, `TASK_2026_2461_5bca`,
+     `TASK_2026_2464_8bf0`, `TASK_2026_2472_1849`, plus
+     `TASK_2026_2385_27d7/coderabbit-findings-round-2.md` and
+     `TASK_2026_2392_b947/review-coderabbit-2.md`
 
-## Phase 1 — complete, extended once with user evidence
+   The CI job `check-home-paths` passes on all of them because it searches the literal
+   `/home/<user>` and not the encoded form. Fixing these needs its own change; it was
+   deliberately kept out of this pull request.
 
-The baseline run is finished and written up in `baseline-findings.md`, with `evidence/`.
+## Verification already done
 
-Added on the user's instruction after the first report: sections 7 to 10 of
-`baseline-findings.md` record the user's own feedback on the question format, the full
-seven-question inventory with every option and explanation, which questions a non-architect can
-really answer, and the `AskUserQuestion` timeout behavior. Section 9 is a new defect in its own
-right: the card always displays `No timeout` while a five-minute timer auto-picks the first
-option of every question. No live expiry was run; the behavior is confirmed by the code path and
-by 24 of 24 passing tests in `ask-user-question.service.spec.ts`.
+Local, all green at the head: `npm run verify -- --related -p rpc-handlers`;
+`npm run verify -- -t lint,typecheck -p rpc-handlers,shared`;
+`npm run validate-skill-mirrors` (20 skill mirrors, 7 command mirrors);
+`npm run manifest:check`; `npm run validate-skill`.
 
-Two facts about the run that limit it:
+Three independent reviews, each on a different round, all findings fixed:
+`v1-code-review.md` (antigravity), `v1-code-rereview.md` and
+`v1-fix-round-2-review.md` (codex), `v1-late-requirements-review.md` (antigravity, which
+found the Blocking artifact defect). Decisions 1 to 72 are recorded in `decisions.md`,
+including the findings disputed with reasons (59) and the reversal of 64 by 69.
 
-- The roadmap step was never reached. The agent paused after the domain model to ask four
-  follow-up questions and waited for a "go".
-- At 9:18 PM a user turn appeared that this session did not send (a request for an HTML visual),
-  and at about 9:24 PM the dev instance was closed by someone else. The run is a clean baseline
-  only up to the domain model. Everything in `baseline-findings.md` §3 was captured before 9:18 PM.
+Three dev Electron runs, the authorized maximum, all closed:
+`evidence/three-run-comparison.md` holds the results, the quotations and the limits.
 
-## Phase 2 — complete as written, now frozen
+## Limits to carry into the report
 
-Phase 2 had already finished before the user's stop message arrived. Nothing further was started
-after it. No product code was changed, and nothing was committed or pushed.
+- The decision record is readable Markdown, not the strict `# Scope decisions v1` fenced
+  grammar. Version 1 ships the instruction; the checker is a later task.
+- In-place artifact update is impossible with the shipped tool and is now correctly out
+  of scope (decisions 15 and 69). It needs an optional `replaces` input on
+  `ptah_artifact_publish` and a store that writes revision n+1.
+- Run 3 does not exercise the `dotnet-solution-initializer` skill, because the `dotnet`
+  plugins are not installed on this machine. Its edits are covered by review and reading.
+- No run reached the roadmap or the scaffold step.
+- Detection of an auto-resolved card is not achievable without changing the timer. The
+  flow instead makes the first option of every consequential card a pure wait, which run
+  3 confirmed the agent honors.
 
-Documents on disk, all reviewed:
+## Follow-up work, named and deliberately not in version 1
 
-| File | State |
-| ---- | ----- |
-| `task-description.md` | revised once after `task-description-review.md` (verdict REVISE) |
-| `implementation-plan.md` | revised once after `implementation-plan-review.md` (verdict REVISE) |
-| `implementation-plan-rereview.md` | verdict APPROVED, all findings FIXED |
-| `decisions.md` | pre-flight and scope decisions with evidence |
-| `research-report.md` | dated third-party citations |
-
-**Where to pick it up.** The plan is approved by review but NOT by the user. Eight owner decisions
-are open; they are listed in the plan's "Risks and open decisions" table, each with a
-recommendation. Nothing may be implemented until the user answers those and approves the plan.
-
-## Two corrections already folded into the documents
-
-- `keepSelected` (`libs/backend/harness-sync/src/lib/state/skill-sync-gate.ts:193`) unions slugs
-  and writes nothing under `all` mode. It does not prune. A new project still ends with three
-  skills because its derived selection starts empty. `baseline-findings.md` carries this.
-- ~~The claim that Paddle's acceptable-use policy excludes marketplaces rests on a search snippet
-  with the page never opened. Treat it as unverified.~~ **Settled on 2026-12-21**, see
-  `research-payments.md` §1. Paddle's own help-centre acceptable-use page (last updated
-  2026-04-13) bans "any product or service that enables non-Paddle Sellers to sell products and
-  services to customers" and names digital marketplaces. Polar's acceptable-use page carries the
-  same two exclusions. The legal-site URLs return 404; the help-centre page is the source. The
-  other verified payment disqualifiers stand: Stripe Managed Payments does not support Connect,
-  and Lemon Squeezy closes 2027-03-31.
-
-## Cleanup done
-
-- The dev Electron instance this session launched is down. No process holds
-  `/tmp/ptah-baseline-udd`, and the CDP port 9333 is closed.
-- All six CLI lanes finished with exit code 0. None is running.
-- The user's installed Ptah app was never touched and is still running.
-- The test project workspace `<baseline-runs>/community-platform` is left in place
-  as evidence. It is outside the repository and contains no product code.
+- A checker that enforces the `# Scope decisions v1` grammar.
+- `ptah_artifact_publish` gains `replaces`, so a page can genuinely update in place.
+- Second examples per interface, and clearing vendor defaults from the remaining code
+  samples (`skills-vendor-audit.md` holds the 143 findings).
+- Hash-pinning the three allowlisted mirror-gate files (decision 56).
+- Provenance for a custom skill whose slug matches a bundled one (decision 60).
