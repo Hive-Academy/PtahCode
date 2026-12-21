@@ -6,12 +6,15 @@ import { embeddingDirectories } from './testing/embedding-directories.fixture';
 import { DatabaseSync } from 'node:sqlite';
 import type { StatsFs } from 'node:fs';
 import { truncateSync, statSync } from 'node:fs';
+import { InferenceQueue } from './embedder/inference-queue';
+import { textHash } from './code-vector-keys';
 import { scanCoverage } from './vector-coverage';
 import { MemoryStore } from './memory.store';
 import { VecStatusService } from '@ptah-extension/persistence-sqlite';
-import type {
-  BackgroundWorkAdmission,
-  Logger,
+import {
+  BackgroundWorkGovernor,
+  type BackgroundWorkAdmission,
+  type Logger,
 } from '@ptah-extension/vscode-core';
 import {
   VectorIndexRegistry,
@@ -286,19 +289,20 @@ it('waits for a competing lease and recovers after expiry', async () => {
   expect(registry.job(route.namespaceId)?.stage).toBe('ready');
 });
 
-it('defers once on governor timeout and cancels the in-flight page on shutdown', async () => {
+it('admits a paced unit on governor timeout and cancels the in-flight page on shutdown', async () => {
   seed(1);
   let clear = false;
   const whenClear = jest.fn(async () => 'timeout' as const);
   coordinator = create({ isClear: () => clear, whenClear });
-  const waiting = stage('waiting');
+  const downloading = stage('downloading');
   coordinator.start();
-  await waiting;
+  await downloading;
   expect(whenClear).toHaveBeenCalledWith(
     expect.objectContaining({ maxDeferMs: 5000 }),
   );
   expect(embed).not.toHaveBeenCalled();
   clear = true;
+  await coordinator.retry();
   const parked = new Promise<AbortSignal | undefined>((resolve) => {
     embed.mockImplementationOnce(async (texts, call) => {
       resolve(typeof call === 'object' ? call.signal : undefined);
@@ -436,6 +440,8 @@ it('reserves offline namespaces, resumes on vec recovery and releases its subscr
 it('backs off without writes under a growing large WAL with a pinned reader and resumes at a stable size', async () => {
   // Pin only a relational snapshot. Loading vec0 into a second SQLite
   // implementation in this process replaces its native API dispatch table.
+  let clear = false;
+  coordinator = create({ isClear: () => clear, whenClear: async () => 'timeout' });
   const reader = new DatabaseSync(fixture.dbPath);
   const path = fixture.dbPath + '-wal';
   reader.exec('BEGIN; SELECT * FROM embedding_index_meta');
@@ -454,6 +460,7 @@ it('backs off without writes under a growing large WAL with a pinned reader and 
     expect(coordinator.snapshot()?.reasonCode).toBe('checkpoint-pressure');
     expect(changes()).toEqual(before);
     expect(statSync(path).size).toBe(length);
+    clear = true;
     await coordinator['step']();
     expect(changes()).not.toEqual(before);
     const ready = stage('ready');
@@ -491,6 +498,8 @@ it('reclaims a retired table under low disk pressure without failing the preflig
   const toReady = stage('ready');
   coordinator.start();
   await toReady;
+  coordinator.dispose();
+  coordinator = create({ isClear: () => false, whenClear: async () => 'timeout' });
   // A legacy pre-namespace vec0 table left behind by a retirement sweep
   // that was interrupted (e.g. by a restart).
   fixture.db.exec(
@@ -686,7 +695,7 @@ it('repairs a legacy hash introduced after installation before inference', async
   ).toEqual({ n: 64 });
 });
 
-it('pages counts and gaps across repeated hashes, covered pages and late orphans', () => {
+function seedCoverage() {
   const { db } = fixture;
   const schema = new VectorIndexSchemaService(db);
   const memory = schema.ensure(localSpace(provider), 'memory');
@@ -707,6 +716,12 @@ it('pages counts and gaps across repeated hashes, covered pages and late orphans
       "INSERT INTO code_vector_keys(namespace_id,text_hash) VALUES (?,'unused')",
     ).run(code.namespaceId);
   })();
+  return { memory, code };
+}
+
+it('pages counts and gaps across repeated hashes, covered pages and late orphans', () => {
+  const { memory, code } = seedCoverage();
+  const { db } = fixture;
   for (const kind of ['memory', 'code'] as const) {
     const count = scanCoverage(db, kind);
     expect(count.next()).toEqual({ done: false, value: [] });
@@ -756,4 +771,328 @@ it('returns to the governor between retirement batches and defers after a lost l
   await coordinator['step']();
   expect((remaining() as { n: number }).n).toBeLessThan(afterFirst.n);
   expect(isClear).toHaveBeenCalledTimes(4);
+});
+
+describe('paced scheduler', () => {
+  let governor: BackgroundWorkGovernor;
+  let busy: boolean;
+  let notify: () => void;
+  let registry: VectorIndexRegistry;
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    governor = new BackgroundWorkGovernor(logger);
+    busy = true;
+    governor.addForegroundSource({
+      isForegroundBusy: () => busy,
+      onForegroundChange(listener) {
+        notify = listener;
+        return () => undefined;
+      },
+    });
+    registry = new VectorIndexRegistry(fixture.db);
+    coordinator = new ReembedCoordinator(
+      logger,
+      { db: fixture.db, dbPath: ':memory:', isOpen: true },
+      provider,
+      { available: true },
+      governor,
+    );
+  });
+
+  afterEach(() => {
+    governor.dispose();
+    jest.useRealTimers();
+  });
+
+  async function until(done: () => boolean) {
+    for (let i = 0; i < 150 && !done(); i++)
+      await jest.advanceTimersToNextTimerAsync();
+    expect(done()).toBe(true);
+  }
+
+  const ready = () => coordinator.snapshot()?.stage === 'ready';
+
+  it('finishes both multi-page scans under permanent load and retains repair leases', async () => {
+    const { memory, code } = seedCoverage();
+    const wait = jest.spyOn(governor, 'whenClear');
+    const job = () => registry.job(memory.namespaceId);
+    coordinator.start();
+    await until(() => !!coordinator['active']?.count);
+    expect(registry.claim(memory, 'peer', 60000)).toBeNull();
+    const owner = job()?.leaseOwner;
+    await until(() => job()?.completed === 32);
+    const first = Date.now();
+    await until(() => job()?.completed === 96);
+    expect(Date.now() - first).toBe(500);
+    expect(job()?.leaseOwner).toBe(owner);
+    fixture.db.exec(`DELETE FROM ${memory.table} WHERE rowid=1`);
+    await until(() => !!coordinator['active']?.coverage);
+    await until(() =>
+      embed.mock.calls.some(([texts]) => texts.includes('text0')),
+    );
+    expect(registry.claim(memory, 'peer', 60000)).toBeNull();
+    await until(ready);
+    expect(wait).toHaveBeenCalledTimes(1);
+    expect(coordinator.snapshot()?.memory).toEqual({ done: 513, total: 513 });
+    expect(registry.job(code.namespaceId)?.stage).toBe('ready');
+    expect(registry.dirty(code.namespaceId)).toEqual([]);
+    expect(
+      fixture.db
+        .prepare(`SELECT count(*) n FROM ${memory.table} WHERE rowid<=513`)
+        .get(),
+    ).toEqual({ n: 513 });
+    expect(
+      fixture.db.prepare(`SELECT 1 FROM ${memory.table} WHERE rowid=514`).get(),
+    ).toBeUndefined();
+  });
+
+  it('finishes empty indexes and settles a standalone manual rebuild', async () => {
+    coordinator.start();
+    await until(ready);
+    coordinator.dispose();
+    coordinator = new ReembedCoordinator(
+      logger,
+      { db: fixture.db, dbPath: ':memory:', isOpen: true },
+      provider,
+      { available: true },
+      governor,
+    );
+    const manual = coordinator.ensure('memory', 'manual');
+    await until(ready);
+    await manual;
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it.each(['before', 'waiting', 'warmup', 'scan'])(
+    'stops manual work on governor disposal (%s)',
+    async (when) => {
+      if (when === 'before') governor.dispose();
+      const stopped = expect(
+        coordinator.ensure('memory', 'manual'),
+      ).rejects.toThrow('Rebuild stopped');
+      await jest.advanceTimersByTimeAsync(0);
+      if (when === 'warmup' || when === 'scan') {
+        await until(() => warmup.mock.calls.length > 0);
+        if (when === 'scan') await jest.advanceTimersByTimeAsync(5000);
+      }
+      governor.dispose();
+      await stopped;
+      expect(coordinator.snapshot()?.stage).not.toBe('failed');
+      expect(jest.getTimerCount()).toBe(0);
+      expect(
+        fixture.db
+          .prepare('SELECT 1 FROM embedding_index_jobs WHERE lease_owner IS NOT NULL')
+          .get(),
+      ).toBeUndefined();
+    },
+  );
+
+  it('requires fresh admission after clear during a wait and between ticks', async () => {
+    const wait = jest.spyOn(governor, 'whenClear');
+    coordinator.start();
+    await jest.advanceTimersByTimeAsync(1000);
+    const toggle = () => {
+      busy = !busy;
+      notify();
+    };
+    toggle();
+    toggle();
+    await jest.advanceTimersByTimeAsync(4999);
+    expect(warmup).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1);
+    expect(warmup).toHaveBeenCalledTimes(1);
+    toggle();
+    toggle();
+    await jest.advanceTimersByTimeAsync(4999);
+    expect(wait).toHaveBeenCalledTimes(3);
+    expect(coordinator.snapshot()?.stage).toBe('downloading');
+    toggle();
+    await jest.advanceTimersByTimeAsync(100);
+    expect(ready()).toBe(true);
+  });
+
+  it('protects warmup and publication pauses against queued and later wakeups', async () => {
+    seed(65);
+    const counts: number[] = [];
+    coordinator.on('change', (snapshot) => counts.push(snapshot.memory.done));
+    warmup.mockImplementationOnce(async () => {
+      await coordinator.retry();
+      return undefined;
+    });
+    coordinator.start();
+    await until(() => warmup.mock.calls.length > 0);
+    const first = coordinator['active']?.lease;
+    await jest.advanceTimersByTimeAsync(4999);
+    expect(coordinator['active']?.lease).toBe(first);
+    expect(embed).not.toHaveBeenCalled();
+    await until(() => embed.mock.calls.length > 0);
+    expect(counts.at(-1)).toBe(32);
+    const route = new VectorIndexSchemaService(fixture.db).lookup(
+      localSpace(provider),
+      'memory',
+    );
+    if (!route) throw new Error('Missing route');
+    const peer = registry.claim(route, 'peer', 60000);
+    if (!peer) throw new Error('Expected released lease');
+    const next = registry.checkpoint(
+      peer,
+      { stage: 'embedding', cursor: '64', completed: 64, total: 65 },
+      () => true,
+    );
+    if (!next) throw new Error('Peer checkpoint failed');
+    registry.release(next);
+    coordinator.refreshWorkspace('root');
+    await coordinator.retry();
+    await jest.advanceTimersByTimeAsync(4999);
+    expect(embed).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(embed.mock.calls[1][0]).toEqual(['text64']);
+    expect(counts).toContain(64);
+    expect(counts.at(-1)).toBe(65);
+    expect(counts).toEqual([...counts].sort((a, b) => a - b));
+    await until(ready);
+  });
+
+  it.each(['memory', 'code'] as const)(
+    'advances %s under dirty refill and drains after an empty cursor page',
+    async (kind) => {
+      const memory = kind === 'memory';
+      if (memory) seed(33);
+      else {
+        const insert = fixture.db.prepare(
+          `INSERT INTO code_symbols(id,workspace_root,file_path,kind,symbol_name,subject,text,text_hash,token_count,created_at,updated_at)
+           VALUES(?,'root','x','function','f',?,?,?,1,1,1)`,
+        );
+        for (let i = 0; i < 33; i++) {
+          const value = 'text' + i;
+          insert.run(value, value, value, textHash(value));
+        }
+      }
+      const handle = new VectorIndexSchemaService(fixture.db).ensure(
+        localSpace(provider),
+        kind,
+      );
+      if (!handle) throw new Error('Missing route');
+      const id = handle.namespaceId;
+      const key = memory ? 'chunk0' : textHash('text0');
+      const refill = (sourceRevision: string, sourceKey = key) =>
+        registry.markDirty(id, { sourceKey, sourceRevision });
+      const done = () => registry.job(id)?.completed;
+      coordinator.start();
+      await until(() => registry.job(id)?.stage === 'embedding');
+      refill('first');
+      await until(() => embed.mock.calls.length > 0);
+      expect(done()).toBe(0);
+      expect(registry.job(id)?.leaseOwner).toBeNull();
+      const stages: string[] = [];
+      coordinator.on('change', (snapshot) => stages.push(snapshot.stage));
+      refill('overlap');
+      await jest.advanceTimersByTimeAsync(5000);
+      expect(done()).toBe(32);
+      expect(registry.dirty(id)).toHaveLength(1);
+      if (memory)
+        fixture.db.exec("UPDATE memory_chunks SET text='edited' WHERE id='chunk0'");
+      await until(() => registry.dirty(id).length === 0);
+      refill('behind');
+      await until(() => done() === 33);
+      // Reclaiming the same job after a pause never drops back to preparing.
+      expect(stages).toContain('embedding');
+      expect(stages).not.toContain('preparing');
+      await until(() => registry.dirty(id).length === 0);
+      refill('deleted', 'tombstone');
+      await until(() => coordinator['active']?.turn === 'drain');
+      expect(registry.dirty(id)).toHaveLength(1);
+      await until(ready);
+      expect(registry.dirty(id)).toEqual([]);
+      if (memory) expect(embed.mock.calls[1][0]).toHaveLength(31);
+      const calls = embed.mock.calls.length;
+      refill('dirty-only', 'deleted');
+      await coordinator.retry();
+      await until(ready);
+      expect(embed).toHaveBeenCalledTimes(calls);
+      expect(registry.dirty(id)).toEqual([]);
+    },
+  );
+
+  it('keeps the coverage scan when an edit races a repair', async () => {
+    seed(1);
+    coordinator.start();
+    await until(() => coordinator.snapshot()?.memory.done === 1);
+    fixture.db.exec('DELETE FROM memory_chunks_vec_1 WHERE rowid=1');
+    await until(() => !!coordinator['active']?.coverage);
+    const index = coordinator['active'];
+    if (!index) throw new Error('Missing repair lease');
+    const scan = index.coverage;
+    embed.mockImplementationOnce(async () => {
+      registry.markDirty(index.lease.namespaceId, {
+        sourceKey: 'chunk0',
+        sourceRevision: 'edited',
+      });
+      return [new Float32Array(32)];
+    });
+    await until(() => coordinator.snapshot()?.stage === 'waiting');
+    expect(coordinator['active']?.coverage).toBe(scan);
+    await until(ready);
+    expect(embed).toHaveBeenCalledTimes(3);
+  });
+
+  it('stops the heartbeat and scheduler on document failure', async () => {
+    seed(1);
+    embed.mockRejectedValueOnce(new Error('invalid result'));
+    coordinator.start();
+    await until(() => coordinator.snapshot()?.stage === 'failed');
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('restarts the count after losing its lease', async () => {
+    const { memory } = seedCoverage();
+    coordinator.start();
+    await until(() => !!coordinator['active']?.count);
+    const scan = coordinator['active']?.count;
+    fixture.db.exec('UPDATE embedding_index_jobs SET lease_expiry=0');
+    await until(() => coordinator.snapshot()?.stage === 'waiting');
+    expect(coordinator['active']).toBeUndefined();
+    await until(() => !!coordinator['active']?.count);
+    expect(coordinator['active']?.count).not.toBe(scan);
+    await until(ready);
+    expect(registry.job(memory.namespaceId)?.completed).toBe(513);
+  });
+
+  it('renews queued warmup and document leases under continuous searches', async () => {
+    seed(1);
+    const queue = new InferenceQueue();
+    const request = { interactive: false, cancelled: () => false };
+    let searching = true;
+    const search = async () => {
+      while (searching)
+        await queue.enqueue(
+          { ...request, interactive: true },
+          () => new Promise<void>((resolve) => setTimeout(resolve, 45000)),
+        );
+    };
+    const searches = Promise.all([search(), search()]);
+    const waits: number[] = [];
+    const queued = <T,>(value: T) => {
+      const start = Date.now();
+      return queue.enqueue(request, async () => {
+        waits.push(Date.now() - start);
+        return value;
+      });
+    };
+    warmup.mockImplementationOnce(() => queued(undefined));
+    embed.mockImplementationOnce((texts) =>
+      queued(texts.map(() => new Float32Array(32))),
+    );
+    const manual = coordinator.ensure('memory', 'manual');
+    await until(ready);
+    await manual;
+    searching = false;
+    await jest.advanceTimersByTimeAsync(90000);
+    await searches;
+    expect(waits).toHaveLength(2);
+    expect(Math.min(...waits)).toBeGreaterThan(120000);
+    expect(coordinator.snapshot()?.memory.done).toBe(1);
+    expect(jest.getTimerCount()).toBe(0);
+  });
 });
