@@ -72,7 +72,10 @@ import { AuthRequiredError, SdkError } from './errors';
 import { assertNotProviderSession } from './errors/auth-required.error';
 import { getActiveProviderId } from './helpers';
 import type { SessionEndCause } from './helpers/session-end-callback-registry';
-import { isRootBusy, whenRootQuiet } from './helpers/session-lifecycle/root-quiet';
+import {
+  isRootBusy,
+  whenRootQuiet,
+} from './helpers/session-lifecycle/root-quiet';
 import type { SessionRecord } from './helpers/session-lifecycle/session-registry.service';
 import { hasParentToolUse } from './helpers/live-session-stats-publisher';
 import {
@@ -180,7 +183,8 @@ const RUN_OWNER_RESOLVE_TIMEOUT_MS = 2_000;
 function keyOwnerMatches(changed: string, active: string): boolean {
   return (
     changed === active ||
-    (isClaudeConnectionProviderId(changed) && isClaudeConnectionProviderId(active))
+    (isClaudeConnectionProviderId(changed) &&
+      isClaudeConnectionProviderId(active))
   );
 }
 
@@ -440,7 +444,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
       if (changedProvider !== null && !this.usesProvider(changedProvider)) {
         void this.queueAdapterPass(() =>
           this.markSessionsUsingProviderStale(changedProvider),
-        ).catch((error: unknown) => { // degradation-audit: reported - log the scoped refresh failure
+        ).catch((error: unknown) => {
+          // degradation-audit: reported - log the scoped refresh failure
           this.logger.error(
             '[SdkAgentAdapter] Refresh after a provider key change failed',
             error instanceof Error ? error : new Error(String(error)),
@@ -495,7 +500,9 @@ export class SdkAgentAdapter implements IAgentAdapter {
    * child session running in a worktree goes with its parent workspace.
    * Their running queries hold the old key; a new session reads the new one.
    */
-  private async markSessionsUsingProviderStale(providerId: string): Promise<void> {
+  private async markSessionsUsingProviderStale(
+    providerId: string,
+  ): Promise<void> {
     const roots = this.sessionLifecycle
       .getLiveWorkspaceRoots()
       .filter((root) => this.workspaceUsesProvider(root, providerId));
@@ -506,10 +513,10 @@ export class SdkAgentAdapter implements IAgentAdapter {
       );
       return;
     }
-    this.logger.info(
-      '[SdkAgentAdapter] Key change for a workspace provider',
-      { providerId, workspaces: roots.length },
-    );
+    this.logger.info('[SdkAgentAdapter] Key change for a workspace provider', {
+      providerId,
+      workspaces: roots.length,
+    });
     for (const root of roots) {
       this.markSessionsStale(
         this.sessionLifecycle.getSessionIdsForWorkspace(root),
@@ -545,7 +552,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
         '[SdkAgentAdapter] Config change detected, re-initializing...',
       );
       await this.refreshConfig();
-    }).catch((error: unknown) => { // degradation-audit: reported - log the refresh failure in the config listener
+    }).catch((error: unknown) => {
+      // degradation-audit: reported - log the refresh failure in the config listener
       this.logger.error(
         '[SdkAgentAdapter] Re-initialization after config change failed',
         error instanceof Error ? error : new Error(String(error)),
@@ -1053,7 +1061,10 @@ export class SdkAgentAdapter implements IAgentAdapter {
   }
 
   private async refreshConfig(): Promise<void> {
-    this.markSessionsStale(this.sessionLifecycle.getLiveSessionIds(), 'config-reinit');
+    this.markSessionsStale(
+      this.sessionLifecycle.getLiveSessionIds(),
+      'config-reinit',
+    );
     this.modelService.clearCache();
     this.cliInstallation = null;
     await this.refreshInitialization();
@@ -1075,13 +1086,20 @@ export class SdkAgentAdapter implements IAgentAdapter {
     // AuthManager can stop the legacy translation proxy when configuring a
     // strategy. Isolated workspace profiles use separate pooled endpoints.
     const sharedUrl = this.activeAuthView.active()?.ANTHROPIC_BASE_URL;
-    const hasLocalProxy = sharedUrl &&
-      /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?=[:/]|$)/i.test(sharedUrl);
+    const hasLocalProxy =
+      sharedUrl &&
+      /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?=[:/]|$)/i.test(
+        sharedUrl,
+      );
     const owners = hasLocalProxy
-      ? this.sessionLifecycle.getLiveSessionIds()
-        .map((id) => this.sessionLifecycle.find(id))
-        .filter((record): record is SessionRecord =>
-          record !== undefined && record.accountingAuthEnv?.ANTHROPIC_BASE_URL === sharedUrl)
+      ? this.sessionLifecycle
+          .getLiveSessionIds()
+          .map((id) => this.sessionLifecycle.find(id))
+          .filter(
+            (record): record is SessionRecord =>
+              record !== undefined &&
+              record.accountingAuthEnv?.ANTHROPIC_BASE_URL === sharedUrl,
+          )
       : [];
     if (owners.length === 0) {
       await this.initializeFresh();
@@ -1093,9 +1111,12 @@ export class SdkAgentAdapter implements IAgentAdapter {
     // restart must not cut its running turn, but it need not close.
     const gone = new Set<SessionRecord>();
     const removals = new Map<SessionRecord, () => void>();
-    const removed = new Map(owners.map((record) => [
-      record, new Promise<void>((resolve) => removals.set(record, resolve)),
-    ]));
+    const removed = new Map(
+      owners.map((record) => [
+        record,
+        new Promise<void>((resolve) => removals.set(record, resolve)),
+      ]),
+    );
     const unsubscribe = this.sessionLifecycle.onRecordRemoved((record) => {
       gone.add(record);
       removals.get(record)?.();
@@ -1103,7 +1124,12 @@ export class SdkAgentAdapter implements IAgentAdapter {
     const settleOwner = async (record: SessionRecord): Promise<void> => {
       const removal = removed.get(record) ?? Promise.resolve();
       while (!gone.has(record) && !record.staleConfig) {
-        if (record.ending || record.retired || record.abortController.signal.aborted) break;
+        if (
+          record.ending ||
+          record.retired ||
+          record.abortController.signal.aborted
+        )
+          break;
         if (!isRootBusy(record)) return;
         await Promise.race([removal, whenRootQuiet(record, record.token)]);
       }
@@ -1113,32 +1139,51 @@ export class SdkAgentAdapter implements IAgentAdapter {
       try {
         do {
           await Promise.all(owners.map(settleOwner));
-        } while (owners.some((record) =>
-          !gone.has(record) && !record.staleConfig && isRootBusy(record)));
+        } while (
+          owners.some(
+            (record) =>
+              !gone.has(record) && !record.staleConfig && isRootBusy(record),
+          )
+        );
       } finally {
         unsubscribe();
       }
     };
     for (const record of owners) {
       this.logger.info('[SessionLifecycle] Automatic action', {
-        origin: 'shared-proxy-refresh', sessionId: record.tabId, outcome: 'queued-for-quiet',
+        origin: 'shared-proxy-refresh',
+        sessionId: record.tabId,
+        outcome: 'queued-for-quiet',
       });
     }
-    const refresh = ownersSettled().then(() => this.queueAdapterPass(async () => {
-      if (this.sharedProxyRefresh === refresh) await this.initializeFresh();
-    })).catch((error: unknown) => { // degradation-audit: reported - report deferred shared auth refresh failure
-      this.logger.error('[SdkAgentAdapter] Deferred auth refresh failed',
-        error instanceof Error ? error : new Error(String(error)));
-    }).finally(() => {
-      if (this.sharedProxyRefresh === refresh) this.sharedProxyRefresh = null;
-    });
+    const refresh = ownersSettled()
+      .then(() =>
+        this.queueAdapterPass(async () => {
+          if (this.sharedProxyRefresh === refresh) await this.initializeFresh();
+        }),
+      )
+      .catch((error: unknown) => {
+        // degradation-audit: reported - report deferred shared auth refresh failure
+        this.logger.error(
+          '[SdkAgentAdapter] Deferred auth refresh failed',
+          error instanceof Error ? error : new Error(String(error)),
+        );
+      })
+      .finally(() => {
+        if (this.sharedProxyRefresh === refresh) this.sharedProxyRefresh = null;
+      });
     this.sharedProxyRefresh = refresh;
   }
 
-  private assertSharedAuthReady(profile?: ProviderProfile, selection?: ProviderAccountSelection): void {
+  private assertSharedAuthReady(
+    profile?: ProviderProfile,
+    selection?: ProviderAccountSelection,
+  ): void {
     if (profile?.providerId) assertNotProviderSession(profile.providerId);
     if (this.sharedProxyRefresh && !profile && selection?.kind !== 'named') {
-      throw new SdkError('Shared authentication is refreshing. Retry after sessions using the previous connection finish.');
+      throw new SdkError(
+        'Shared authentication is refreshing. Retry after sessions using the previous connection finish.',
+      );
     }
   }
 
@@ -1173,13 +1218,18 @@ export class SdkAgentAdapter implements IAgentAdapter {
       const record = this.sessionLifecycle.find(id);
       if (!record || record.staleConfig || record.ending) continue;
       record.staleConfig = true;
-      void this.retireStaleConfig(record, id as SessionId, origin).catch((error: unknown) => { // degradation-audit: reported - log retirement failure without rejecting the config refresh
-        this.logger.warn('[SessionLifecycle] Automatic retirement failed', {
-          origin, sessionId: id,
-          errorName: error instanceof Error ? error.name : 'Unknown',
-          errorMessage: error instanceof Error ? error.message : String(error),
-        });
-      });
+      void this.retireStaleConfig(record, id as SessionId, origin).catch(
+        (error: unknown) => {
+          // degradation-audit: reported - log retirement failure without rejecting the config refresh
+          this.logger.warn('[SessionLifecycle] Automatic retirement failed', {
+            origin,
+            sessionId: id,
+            errorName: error instanceof Error ? error.name : 'Unknown',
+            errorMessage:
+              error instanceof Error ? error.message : String(error),
+          });
+        },
+      );
     }
   }
 
@@ -1191,28 +1241,42 @@ export class SdkAgentAdapter implements IAgentAdapter {
     const { token } = record;
     if (isRootBusy(record)) {
       this.logger.info('[SessionLifecycle] Automatic action', {
-        origin, sessionId, outcome: 'queued-for-quiet',
+        origin,
+        sessionId,
+        outcome: 'queued-for-quiet',
       });
     }
     // Waits without a deadline on purpose: a forced retirement would interrupt
     // a running tool call.
     do {
       await whenRootQuiet(record, token);
-      if (this.sessionLifecycle.getSessionToken(sessionId) !== token ||
-          record.retired || record.ending || record.abortController.signal.aborted) {
+      if (
+        this.sessionLifecycle.getSessionToken(sessionId) !== token ||
+        record.retired ||
+        record.ending ||
+        record.abortController.signal.aborted
+      ) {
         this.logger.info('[SessionLifecycle] Automatic action', {
-          origin, sessionId, outcome: 'superseded',
+          origin,
+          sessionId,
+          outcome: 'superseded',
         });
         return;
       }
     } while (isRootBusy(record));
-    const retired = await this.endSessionIfTokenMatches(sessionId, token, 'config-reinit');
+    const retired = await this.endSessionIfTokenMatches(
+      sessionId,
+      token,
+      'config-reinit',
+    );
     if (!retired) {
       // Let the next config change mark this record again.
       record.staleConfig = false;
     }
     this.logger.info('[SessionLifecycle] Automatic action', {
-      origin, sessionId, outcome: retired ? 'retired' : 'not-retired',
+      origin,
+      sessionId,
+      outcome: retired ? 'retired' : 'not-retired',
     });
   }
 
@@ -1282,8 +1346,11 @@ export class SdkAgentAdapter implements IAgentAdapter {
         : undefined;
     const resolvedSessionName =
       callerSuppliedSessionName ?? `Session ${new Date().toLocaleDateString()}`;
-    const { sessionTitle: _ignoredSessionTitle, ...configWithoutSessionTitle } =
-      config;
+    const {
+      sessionTitle: _ignoredSessionTitle,
+      checkBeforeDispatch,
+      ...configWithoutSessionTitle
+    } = config;
     const sessionConfigWithProfileModel: typeof config = {
       ...configWithoutSessionTitle,
       ...(providerProfile ? { model: providerProfile.model } : {}),
@@ -1314,6 +1381,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
       capacityRoute,
       toolProfileApplied,
     } = await this.sessionLifecycle.executeQuery({
+      ...(checkBeforeDispatch && { checkBeforeDispatch }),
       phase: config.phase,
       skills: config.skills,
       sessionId: trackingId,
@@ -1347,7 +1415,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
     // restore. It is keyed by the tab id until the SDK reports the canonical
     // id (see createSessionIdCallback).
     const statsLease = this.statsOwner.startNew(trackingId as string);
-    const usageProviderId = providerProfile?.providerId ?? capacityRoute?.providerId ?? undefined;
+    const usageProviderId =
+      providerProfile?.providerId ?? capacityRoute?.providerId ?? undefined;
     const runBilling = await this.runBillingMetadata(
       trackingId as string,
       accountingAuthEnv,
@@ -1358,7 +1427,12 @@ export class SdkAgentAdapter implements IAgentAdapter {
       statsLease.generation,
       sessionToken,
       null,
-      { phaseKind: config.phase?.kind, executorType: 'session', providerId: usageProviderId, ...runBilling },
+      {
+        phaseKind: config.phase?.kind,
+        executorType: 'session',
+        providerId: usageProviderId,
+        ...runBilling,
+      },
     );
 
     const resolvedProjectPath = config?.projectPath || os.homedir();
@@ -1484,7 +1558,9 @@ export class SdkAgentAdapter implements IAgentAdapter {
     return [...new Set(keys)].filter((key) => {
       const direct = this.sessionLifecycle.find(key);
       if (direct && direct !== self) return false;
-      return this.sessionLifecycle.findMatches(key).every((other) => other === self);
+      return this.sessionLifecycle
+        .findMatches(key)
+        .every((other) => other === self);
     });
   }
 
@@ -1890,7 +1966,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
     });
     if (config?.phase)
       this.phaseBySession.set(sessionId as string, config.phase);
-    const usageProviderId = providerProfile?.providerId ?? capacityRoute?.providerId ?? undefined;
+    const usageProviderId =
+      providerProfile?.providerId ?? capacityRoute?.providerId ?? undefined;
     const runBilling = await this.runBillingMetadata(
       sessionId as string,
       accountingAuthEnv,
@@ -1901,7 +1978,12 @@ export class SdkAgentAdapter implements IAgentAdapter {
       statsRun.generation,
       sessionToken,
       statsRun.candidate,
-      { phaseKind: phase?.kind, executorType: 'session', providerId: usageProviderId, ...runBilling },
+      {
+        phaseKind: phase?.kind,
+        executorType: 'session',
+        providerId: usageProviderId,
+        ...runBilling,
+      },
     );
 
     // The registry keeps the tab key when a fork replaces the resumed SDK ID.
@@ -2306,6 +2388,9 @@ export class SdkAgentAdapter implements IAgentAdapter {
         clientMessageId: options?.clientMessageId,
         queueIntent: options?.queueIntent,
         resolveContent: options?.resolveContent,
+        ...(options?.checkBeforeDispatch && {
+          checkBeforeDispatch: options.checkBeforeDispatch,
+        }),
         renderAtDelivery: options?.renderAtDelivery,
       },
     );
@@ -2735,7 +2820,9 @@ export class SdkAgentAdapter implements IAgentAdapter {
   }
 
   /** The run's owner key, or `undefined` when unknown, failed or too slow. */
-  private async resolveRunOwnerKey(sessionId: string): Promise<string | undefined> {
+  private async resolveRunOwnerKey(
+    sessionId: string,
+  ): Promise<string | undefined> {
     if (!this.ownerResolver) return undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -2751,9 +2838,12 @@ export class SdkAgentAdapter implements IAgentAdapter {
     } catch (error: unknown) {
       // degradation-audit: reported - the run still launches; only its spend
       // ledger attribution is skipped, and the failure is logged here.
-      this.logger.warn('[SdkAgentAdapter] Run owner unresolved; API-key spend not attributed', {
-        kind: error instanceof Error ? error.name : 'unknown',
-      });
+      this.logger.warn(
+        '[SdkAgentAdapter] Run owner unresolved; API-key spend not attributed',
+        {
+          kind: error instanceof Error ? error.name : 'unknown',
+        },
+      );
       return undefined;
     } finally {
       if (timer !== undefined) clearTimeout(timer);
@@ -2902,13 +2992,20 @@ export class SdkAgentAdapter implements IAgentAdapter {
     };
     const active = () => {
       const record = current();
-      return record?.turnInFlight && !record.ending && !record.abortController.signal.aborted
-        ? record : undefined;
+      return record?.turnInFlight &&
+        !record.ending &&
+        !record.abortController.signal.aborted
+        ? record
+        : undefined;
     };
     return {
       onBudgetUsage: (snapshot: SessionStatsEntry) => {
         const record = active();
-        if (!record || (record.realSessionId && record.realSessionId !== snapshot.sessionId)) return;
+        if (
+          !record ||
+          (record.realSessionId && record.realSessionId !== snapshot.sessionId)
+        )
+          return;
         this.sessionBudget.observeInTurn(snapshot);
       },
       onBudgetToolUses: (id: SessionId, ids: readonly string[]) => {
@@ -2918,7 +3015,10 @@ export class SdkAgentAdapter implements IAgentAdapter {
       },
       onCompactBoundary: (id: SessionId) => {
         const record = active();
-        if (record) this.recordBudgetCompaction((record.realSessionId ?? id) as SessionId);
+        if (record)
+          this.recordBudgetCompaction(
+            (record.realSessionId ?? id) as SessionId,
+          );
       },
       onBudgetStreamEnd: () => {
         const record = current();

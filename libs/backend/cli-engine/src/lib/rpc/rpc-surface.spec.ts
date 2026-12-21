@@ -114,6 +114,7 @@ const EXPECTED_ABSENT_METHOD_NAMES: readonly string[] = [
   'machines:inventory',
   'machines:storage.preflight',
   'machines:profile.apply',
+  'provider:piSettings',
   // Claude account management (TASK_2026_712 D30) — `providerAccounts`
   // capability is Electron-only, see expected-absent.ts.
   'provider:addAccount',

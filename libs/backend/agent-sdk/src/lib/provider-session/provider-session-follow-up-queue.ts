@@ -1,4 +1,4 @@
-import type { Logger } from '@ptah-extension/vscode-core';
+import { RpcUserError, type Logger } from '@ptah-extension/vscode-core';
 import type {
   QueuedFollowUpSnapshot,
   QueuedFollowUpStateChange,
@@ -39,7 +39,10 @@ interface FollowUpQueueDependencies {
   publish(
     session: Session,
     input: ProviderSessionTurnInput,
-    options: Pick<ProviderSessionTurnOptions, 'clientMessageId' | 'inboundPeer'>,
+    options: Pick<
+      ProviderSessionTurnOptions,
+      'clientMessageId' | 'inboundPeer'
+    >,
   ): Promise<void>;
   failure(error: unknown, operation: string): ProviderSessionChatAdapterError;
   /** Start the next held turn if the session is idle (after a re-queue). */
@@ -102,7 +105,9 @@ export class ProviderSessionFollowUpQueue {
     if (!next) return;
     this.deps
       .publish(session, next.input, {
-        ...(next.clientMessageId ? { clientMessageId: next.clientMessageId } : {}),
+        ...(next.clientMessageId
+          ? { clientMessageId: next.clientMessageId }
+          : {}),
         ...(next.inboundPeer ? { inboundPeer: next.inboundPeer } : {}),
       })
       .then(
@@ -111,13 +116,19 @@ export class ProviderSessionFollowUpQueue {
           next.waiter?.resolve();
         },
         (error: unknown) => {
-          const failure = this.deps.failure(error, 'followUp');
+          const failure =
+            session.prepared.seed.profile === 'pi' &&
+            error instanceof RpcUserError
+              ? error
+              : this.deps.failure(error, 'followUp');
           if (next.followUp)
             this.emit(
               session.id,
               next.followUp,
               'failed',
-              'The message could not be sent to the provider.',
+              failure instanceof RpcUserError
+                ? failure.message
+                : 'The message could not be sent to the provider.',
             );
           next.waiter?.reject(failure);
         },
@@ -161,21 +172,38 @@ export class ProviderSessionFollowUpQueue {
     const index = this.index(session, clientMessageId);
     if (index < 0) return { ok: false, code: 'NOT_QUEUED' };
     const live = session.live;
-    if (!live?.steer || !live.capabilities().steer)
+    if (
+      queue[index].input.userTypedSlash ||
+      !live?.steer ||
+      !live.capabilities().steer
+    )
       return { ok: false, code: 'UNSUPPORTED' };
     const turnId = session.turnId;
     if (!session.busy || !turnId) return { ok: false, code: 'TURN_CHANGED' };
     const [item] = queue.splice(index, 1);
     try {
       if (item.input.images?.length && !live.capabilities().images)
-        throw new ProviderSessionChatAdapterError('unsupported-option', 'steer', {
-          option: 'images',
-        });
+        throw new ProviderSessionChatAdapterError(
+          'unsupported-option',
+          'steer',
+          {
+            option: 'images',
+          },
+        );
       await live.steer(
         await providerTurnInput(session, item.input, this.deps.realpath),
         turnId,
       );
     } catch (error) {
+      if (
+        session.prepared.seed.profile === 'pi' &&
+        error instanceof RpcUserError
+      ) {
+        if (item.followUp)
+          this.emit(session.id, item.followUp, 'failed', error.message);
+        item.waiter?.reject(error);
+        return { ok: false, code: 'UNSUPPORTED' };
+      }
       this.deps.failure(error, 'steer');
       this.requeue(session, item, index);
       return { ok: false, code: 'TURN_CHANGED' };

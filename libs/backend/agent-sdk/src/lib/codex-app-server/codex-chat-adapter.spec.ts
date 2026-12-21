@@ -55,12 +55,24 @@ const profile: CodexExecutionProfile = {
 };
 const apiLaunch = {
   selection: {
-    selected: { source: 'installed' as const, path: '/tmp/codex', version: '0.177.3', reason: 'Using installed Codex 0.177.3.' },
+    selected: {
+      source: 'installed' as const,
+      path: '/tmp/codex',
+      version: '0.177.3',
+      reason: 'Using installed Codex 0.177.3.',
+    },
   },
-  apiCredential: { revision: 1, materializeEnv: jest.fn(() => ({ PTAH_CODEX_API_KEY: 'FAKE_CHAT_SENTINEL' })) },
+  apiCredential: {
+    revision: 1,
+    materializeEnv: jest.fn(() => ({
+      PTAH_CODEX_API_KEY: 'FAKE_CHAT_SENTINEL',
+    })),
+  },
 };
 const apiProfile = {
-  ...profile, providerId: 'codex-api', disabledUserMcpServers: ['user-child'],
+  ...profile,
+  providerId: 'codex-api',
+  disabledUserMcpServers: ['user-child'],
   admitChatDispatch: async () => true,
 };
 const terminal: CodexRuntimeEvent = {
@@ -85,10 +97,12 @@ function setup(
     [Parameters<NonNullable<CodexContext['setUserInputAnswerHandler']>>[0]]
   >();
   const cancelPendingUserInput = jest.fn<void, []>();
-  const resolveSkillCommand = jest.fn<
-    ReturnType<NonNullable<CodexContext['resolveSkillCommand']>>,
-    Parameters<NonNullable<CodexContext['resolveSkillCommand']>>
-  >().mockResolvedValue(undefined);
+  const resolveSkillCommand = jest
+    .fn<
+      ReturnType<NonNullable<CodexContext['resolveSkillCommand']>>,
+      Parameters<NonNullable<CodexContext['resolveSkillCommand']>>
+    >()
+    .mockResolvedValue(undefined);
   const context: jest.Mocked<CodexContext> = {
     resolveSkillCommand,
     listModels: jest.fn(async () => [
@@ -178,7 +192,9 @@ function setup(
         functionCalling: true,
       },
     },
-    resolveBilling: jest.fn(async () => ({ billingMode: 'subscription' as const })),
+    resolveBilling: jest.fn(async () => ({
+      billingMode: 'subscription' as const,
+    })),
     profile: jest.fn(async (_config, resumeId) => ({
       profile,
       ...(resumeId ? { resume: identity } : {}),
@@ -283,10 +299,13 @@ describe('CodexChatAdapter', () => {
     h.ports.profile = jest.fn(async () => ({
       profile,
       releasePtahCredential,
-      awaitPtahCatalog: (signal: AbortSignal) => new Promise<boolean>((resolve) => {
-        observedSignal = signal;
-        signal.addEventListener('abort', () => resolve(false), { once: true });
-      }),
+      awaitPtahCatalog: (signal: AbortSignal) =>
+        new Promise<boolean>((resolve) => {
+          observedSignal = signal;
+          signal.addEventListener('abort', () => resolve(false), {
+            once: true,
+          });
+        }),
     }));
     const opening = h.adapter.startChatSession({ tabId });
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -375,12 +394,14 @@ describe('CodexChatAdapter', () => {
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(h.context.startTurn).toHaveBeenCalledTimes(2);
     expect(states).toContain('delivered');
-    expect(published).toContainEqual(expect.objectContaining({
-      eventType: 'message_start',
-      role: 'user',
-      messageId: 'next-1',
-      promptBoundary: 'delivered',
-    }));
+    expect(published).toContainEqual(
+      expect.objectContaining({
+        eventType: 'message_start',
+        role: 'user',
+        messageId: 'next-1',
+        promptBoundary: 'delivered',
+      }),
+    );
     await h.adapter.dispose();
   });
 
@@ -434,7 +455,10 @@ describe('CodexChatAdapter', () => {
     expect(h.context.startTurn).toHaveBeenCalledTimes(1);
     expect(h.context.steer).toHaveBeenCalledTimes(1);
     expect(h.context.steer).toHaveBeenCalledWith(
-      expect.objectContaining({ clientUserMessageId: 'steer-1', text: 'steer me' }),
+      expect.objectContaining({
+        clientUserMessageId: 'steer-1',
+        text: 'steer me',
+      }),
       'turn',
     );
     await h.adapter.dispose();
@@ -544,7 +568,10 @@ describe('CodexChatAdapter', () => {
 
   it('removes resolved profile defaults when resuming for skill lookup', async () => {
     const h = setup();
-    const prepared = { profile: { ...profile, effort: 'medium' }, resume: identity };
+    const prepared = {
+      profile: { ...profile, effort: 'medium' },
+      resume: identity,
+    };
     jest.spyOn(h.ports, 'profile').mockResolvedValue(prepared);
     await h.adapter.resumeSessionForSkillLookup(id, {
       tabId,
@@ -583,13 +610,16 @@ describe('CodexChatAdapter', () => {
     const release = jest.fn();
     h.ports.driver.admit = jest.fn(async () => ({ release }));
     let billingStarted!: () => void;
-    const started = new Promise<void>((resolve) => { billingStarted = resolve; });
+    const started = new Promise<void>((resolve) => {
+      billingStarted = resolve;
+    });
     h.ports.resolveBilling = jest.fn(() => {
       billingStarted();
       return new Promise<never>(() => undefined);
     });
-    const cancelled = expect(h.adapter.resumeSession(id, { tabId, prompt: 'cancel me' }))
-      .rejects.toMatchObject({ code: 'cancelled' });
+    const cancelled = expect(
+      h.adapter.resumeSession(id, { tabId, prompt: 'cancel me' }),
+    ).rejects.toMatchObject({ code: 'cancelled' });
     await started;
     await h.adapter.interruptSession(id, 'user-stop');
     await cancelled;
@@ -685,35 +715,54 @@ describe('CodexChatAdapter', () => {
   it('keeps each open session’s admitted reference across ownerless billing checks', async () => {
     const h = setup();
     const otherId = SessionId.from('33333333-3333-4333-8333-333333333333');
-    const other = { ...identity, threadId: otherId, contextId: 'other', normalizedHome: '/other' };
+    const other = {
+      ...identity,
+      threadId: otherId,
+      contextId: 'other',
+      normalizedHome: '/other',
+    };
     const ambient = 'ambient:0123456789abcdef';
     h.ports.profile = async (_config, resumeId) =>
       resumeId === id
         ? { profile, resume: identity, usageRef: 'profile-a' }
-        : { profile: { ...profile, ...other }, resume: other, usageRef: ambient };
+        : {
+            profile: { ...profile, ...other },
+            resume: other,
+            usageRef: ambient,
+          };
     const persistUsage = jest.fn(async () => undefined);
-    h.ports.metadata.readUsage = async () => ({ checkpoint: undefined, messageCount: 0 });
+    h.ports.metadata.readUsage = async () => ({
+      checkpoint: undefined,
+      messageCount: 0,
+    });
     h.ports.metadata.persistUsage = persistUsage;
 
     const first = await h.adapter.resumeSession(id, { tabId });
     h.open.mockResolvedValueOnce({
       ...h.context,
       identity: other,
-      startTurn: jest.fn<ReturnType<CodexContext['startTurn']>, Parameters<CodexContext['startTurn']>>(
-        async () => ({ threadId: otherId, turnId: 'turn', revision: 1 }),
-      ),
-      events: jest.fn<ReturnType<CodexContext['events']>, Parameters<CodexContext['events']>>(
-        async function* () {
-          yield { ...terminal, ...other };
-        },
-      ),
+      startTurn: jest.fn<
+        ReturnType<CodexContext['startTurn']>,
+        Parameters<CodexContext['startTurn']>
+      >(async () => ({ threadId: otherId, turnId: 'turn', revision: 1 })),
+      events: jest.fn<
+        ReturnType<CodexContext['events']>,
+        Parameters<CodexContext['events']>
+      >(async function* () {
+        yield { ...terminal, ...other };
+      }),
     });
     const second = await h.adapter.resumeSession(otherId, { tabId: otherId });
-    await Promise.all([first, second].map(async (stream) => {
-      for await (const event of stream) void event;
-    }));
+    await Promise.all(
+      [first, second].map(async (stream) => {
+        for await (const event of stream) void event;
+      }),
+    );
 
-    for (const [sessionId, accountRef] of [[id, 'profile-a'], [otherId, ambient]]) {
+    for (const [sessionId, accountRef] of [
+      [id, 'profile-a'],
+      [otherId, ambient],
+    ]) {
       expect(persistUsage).toHaveBeenCalledWith(
         sessionId,
         expect.objectContaining({ sessionId }),
@@ -724,86 +773,255 @@ describe('CodexChatAdapter', () => {
     h.adapter.dispose();
   });
 
-  it.each(['api-key', 'unknown'] as const)('refuses static %s billing without live admission', async (billingMode) => {
-    const h = setup();
-    h.ports.profile = jest.fn(async () => ({ profile, billingMode }));
-    h.ports.resolveBilling = undefined;
-    await expect(h.adapter.startChatSession({ tabId })).rejects.toMatchObject({ code: 'unavailable' });
-    expect(h.ports.metadata.save).not.toHaveBeenCalled();
-    expect(h.context.startTurn).not.toHaveBeenCalled();
-  });
+  it.each(['api-key', 'unknown'] as const)(
+    'refuses static %s billing without live admission',
+    async (billingMode) => {
+      const h = setup();
+      h.ports.profile = jest.fn(async () => ({ profile, billingMode }));
+      h.ports.resolveBilling = undefined;
+      await expect(h.adapter.startChatSession({ tabId })).rejects.toMatchObject(
+        { code: 'unavailable' },
+      );
+      expect(h.ports.metadata.save).not.toHaveBeenCalled();
+      expect(h.context.startTurn).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     ['openai-codex', 'api-key'],
     ['codex-api', 'subscription'],
     ['codex-api', 'unknown'],
-  ] as const)('refuses %s on live %s before publishing', async (providerId, billingMode) => {
-    const h = setup();
-    const api = providerId === 'codex-api';
-    Object.assign(h.context, { identity: { ...identity, providerId, ...(api && { apiTransport: 'env-key' }) } });
-    h.ports.profile = jest.fn(async () => api ? { profile: apiProfile, apiLaunch } : { profile });
-    h.ports.resolveBilling = jest.fn(async () => ({ billingMode }));
-    await expect(h.adapter.startChatSession({ tabId })).rejects.toMatchObject({ code: 'unavailable' });
-    expect(h.context.close).toHaveBeenCalled();
-    expect(h.ports.metadata.save).not.toHaveBeenCalled();
-    expect(h.context.startTurn).not.toHaveBeenCalled();
-  });
+  ] as const)(
+    'refuses %s on live %s before publishing',
+    async (providerId, billingMode) => {
+      const h = setup();
+      const api = providerId === 'codex-api';
+      Object.assign(h.context, {
+        identity: {
+          ...identity,
+          providerId,
+          ...(api && { apiTransport: 'env-key' }),
+        },
+      });
+      h.ports.profile = jest.fn(async () =>
+        api ? { profile: apiProfile, apiLaunch } : { profile },
+      );
+      h.ports.resolveBilling = jest.fn(async () => ({ billingMode }));
+      await expect(h.adapter.startChatSession({ tabId })).rejects.toMatchObject(
+        { code: 'unavailable' },
+      );
+      expect(h.context.close).toHaveBeenCalled();
+      expect(h.ports.metadata.save).not.toHaveBeenCalled();
+      expect(h.context.startTurn).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     [profile, 'codex-api', 'env-key'],
     [apiProfile, 'openai-codex', undefined],
     [apiProfile, 'codex-api', undefined],
     [profile, 'openai-codex', 'env-key'],
-  ] as const)('refuses a displaced or legacy resume before spawn %#', async (selected, providerId, apiTransport) => {
-    const h = setup();
-    const releasePtahCredential = jest.fn();
-    h.ports.profile = jest.fn(async () => ({
-      profile: selected, resume: { ...identity, providerId, apiTransport },
-      releasePtahCredential, ...(selected === apiProfile && { apiLaunch }),
-    }));
-    await expect(h.adapter.resumeSession(id, { tabId })).rejects.toMatchObject({
-      code: 'identity-mismatch',
-      message: 'This thread was created under a different Codex provider or legacy login. Start a new thread to continue.',
-    });
-    expect(releasePtahCredential).toHaveBeenCalledTimes(1);
-    expect(h.open).not.toHaveBeenCalled();
-    expect(h.context.startTurn).not.toHaveBeenCalled();
-  });
+  ] as const)(
+    'refuses a displaced or legacy resume before spawn %#',
+    async (selected, providerId, apiTransport) => {
+      const h = setup();
+      const releasePtahCredential = jest.fn();
+      h.ports.profile = jest.fn(async () => ({
+        profile: selected,
+        resume: { ...identity, providerId, apiTransport },
+        releasePtahCredential,
+        ...(selected === apiProfile && { apiLaunch }),
+      }));
+      await expect(
+        h.adapter.resumeSession(id, { tabId }),
+      ).rejects.toMatchObject({
+        code: 'identity-mismatch',
+        message:
+          'This thread was created under a different Codex provider or legacy login. Start a new thread to continue.',
+      });
+      expect(releasePtahCredential).toHaveBeenCalledTimes(1);
+      expect(h.open).not.toHaveBeenCalled();
+      expect(h.context.startTurn).not.toHaveBeenCalled();
+    },
+  );
 
   it('refuses API chat without host MCP isolation before opening a process', async () => {
     const h = setup();
     h.ports.profile = jest.fn(async () => ({
-      profile: { ...apiProfile, disabledUserMcpServers: undefined }, apiLaunch,
+      profile: { ...apiProfile, disabledUserMcpServers: undefined },
+      apiLaunch,
     }));
-    await expect(h.adapter.startChatSession({ tabId })).rejects.toMatchObject({ code: 'unavailable' });
+    await expect(h.adapter.startChatSession({ tabId })).rejects.toMatchObject({
+      code: 'unavailable',
+    });
     expect(h.open).not.toHaveBeenCalled();
   });
 
-  it.each(['payer', 'home', 'generation', 'refusal'])('blocks a changed %s at lazy submission', async (change) => {
+  it.each(['payer', 'home', 'generation', 'refusal'])(
+    'blocks a changed %s at lazy submission',
+    async (change) => {
+      const h = setup();
+      const stream = await h.adapter.startChatSession({ tabId });
+      const sentinel = 'sentinel-admission-error';
+      if (change === 'refusal')
+        h.ports.resolveBilling = jest
+          .fn()
+          .mockRejectedValue(new Error(sentinel));
+      if (change === 'payer')
+        h.ports.resolveBilling = jest
+          .fn()
+          .mockResolvedValue({ billingMode: 'api-key' });
+      if (change === 'home')
+        Object.assign(h.context, {
+          identity: { ...identity, normalizedHome: '/other' },
+        });
+      if (change === 'generation')
+        Object.assign(h.context, {
+          identity: { ...identity, processGeneration: 2 },
+        });
+      const consume = async () => {
+        for await (const event of stream)
+          expect(JSON.stringify(event)).not.toContain(sentinel);
+      };
+      await expect(consume()).rejects.toMatchObject({ code: 'unavailable' });
+      expect(h.context.startTurn).not.toHaveBeenCalled();
+      expect(h.context.close).toHaveBeenCalled();
+      expect(
+        jest.mocked(h.ports.logger.error).mock.calls.flat().map(String).join(),
+      ).not.toContain(sentinel);
+    },
+  );
+
+  it('preserves the final approval check for a host with native admission', async () => {
     const h = setup();
-    const stream = await h.adapter.startChatSession({ tabId });
-    const sentinel = 'sentinel-admission-error';
-    if (change === 'refusal') h.ports.resolveBilling = jest.fn().mockRejectedValue(new Error(sentinel));
-    if (change === 'payer') h.ports.resolveBilling = jest.fn().mockResolvedValue({ billingMode: 'api-key' });
-    if (change === 'home') Object.assign(h.context, { identity: { ...identity, normalizedHome: '/other' } });
-    if (change === 'generation') Object.assign(h.context, { identity: { ...identity, processGeneration: 2 } });
-    const consume = async () => {
-      for await (const event of stream) expect(JSON.stringify(event)).not.toContain(sentinel);
+    const native = { ...profile, admitChatDispatch: async () => true };
+    const guarded = h.adapter['guardDispatch'](h.context, identity, native);
+    let current = true;
+    const input = {
+      text: 'fixture',
+      checkBeforeDispatch: () => {
+        if (!current) throw new Error('changed');
+      },
     };
-    await expect(consume()).rejects.toMatchObject({ code: 'unavailable' });
-    expect(h.context.startTurn).not.toHaveBeenCalled();
-    expect(h.context.close).toHaveBeenCalled();
-    expect(jest.mocked(h.ports.logger.error).mock.calls.flat().map(String).join()).not.toContain(sentinel);
+    await guarded.startTurn(input);
+    const forwarded = h.context.startTurn.mock.calls[0][0] as typeof input;
+    expect(forwarded.checkBeforeDispatch).not.toThrow();
+    current = false;
+    expect(forwarded.checkBeforeDispatch).toThrow();
+    await guarded.steer(input, 'turn');
+    await guarded.compact();
+    expect(h.ports.resolveBilling).not.toHaveBeenCalled();
+    await h.adapter.dispose();
   });
+
+  it.each(['model', 'permission', 'generation'] as const)(
+    'refuses the first guarded turn when %s changes during its final payer check',
+    async (key) => {
+      const h = setup();
+      const entered = deferred<void>();
+      const release = deferred<void>();
+      const approved = {
+        model: 'fixture',
+        permission: 'ask',
+        generation: 'current',
+      };
+      const live = { ...approved };
+      h.ports.resolveBilling = jest
+        .fn()
+        .mockResolvedValueOnce({ billingMode: 'subscription' })
+        .mockImplementationOnce(async () => {
+          entered.resolve();
+          await release.promise;
+          return { billingMode: 'subscription' };
+        });
+      const start = h.adapter.startChatSession({
+        tabId,
+        checkBeforeDispatch: () => {
+          if (approved[key] !== live[key]) throw new Error('Approval changed');
+        },
+      });
+      await entered.promise;
+      live[key] = 'changed';
+      release.resolve();
+      await expect(start).rejects.toMatchObject({ code: 'approval-changed' });
+      expect(h.adapter.resolveLiveSessionId(tabId)).toBeUndefined();
+      expect(h.adapter.resolveLiveSessionId(id)).toBeUndefined();
+      const lease = await jest.mocked(h.ports.driver.admit).mock.results[0]
+        .value;
+      expect(lease.release).toHaveBeenCalledTimes(1);
+      expect(h.context.startTurn).not.toHaveBeenCalled();
+      expect(h.context.close).toHaveBeenCalled();
+      // The rejected first turn must not leave a busy tab or driver claim.
+      const scope = container.createChildContainer();
+      scope.register(CODEX_RUNTIME_TOKENS.Runtime, {
+        useValue: { open: h.open },
+      });
+      h.ports.createScope = () => ({
+        container: scope,
+        dispose: async () => scope.dispose(),
+      });
+      h.ports.resolveBilling = jest.fn(async () => ({
+        billingMode: 'subscription' as const,
+      }));
+      const retry = await h.adapter.startChatSession({ tabId });
+      for await (const event of retry) void event;
+      expect(h.context.startTurn).toHaveBeenCalledTimes(1);
+      await h.adapter.dispose();
+    },
+  );
+
+  it.each(['model', 'permission', 'generation'] as const)(
+    'rejects a guarded idle send when %s changes during payer verification',
+    async (key) => {
+      const h = setup();
+      const first = await h.adapter.startChatSession({ tabId });
+      for await (const event of first) void event;
+      h.context.startTurn.mockClear();
+      const entered = deferred<void>();
+      const release = deferred<void>();
+      const approved = {
+        model: 'fixture',
+        permission: 'ask',
+        generation: 'current',
+      };
+      const live = { ...approved };
+      h.ports.resolveBilling = jest.fn(async () => {
+        entered.resolve();
+        await release.promise;
+        return { billingMode: 'subscription' as const };
+      });
+      const send = h.adapter.sendMessageToSession(id, 'instruction', {
+        admission: 'require-idle',
+        origin: { kind: 'peer', from: 'parent' },
+        checkBeforeDispatch: () => {
+          if (approved[key] !== live[key]) throw new Error('Approval changed');
+        },
+      });
+      await entered.promise;
+      live[key] = 'changed';
+      release.resolve();
+      await expect(send).rejects.toMatchObject({
+        code: 'approval-changed',
+        cause: new Error('Approval changed'),
+      });
+      expect(h.context.startTurn).not.toHaveBeenCalled();
+      await h.adapter.dispose();
+    },
+  );
 
   it('persists usage with the API-key owner resolved at open (issue #1583)', async () => {
     const h = setup();
     const persistUsage = jest.fn(async () => undefined);
     const ownerKey = 'openai-codex#unknown:0123456789abcdef';
-    const apiIdentity = { ...identity, providerId: 'codex-api', apiTransport: 'env-key' as const };
+    const apiIdentity = {
+      ...identity,
+      providerId: 'codex-api',
+      apiTransport: 'env-key' as const,
+    };
     Object.assign(h.context, { identity: apiIdentity });
     h.ports.profile = jest.fn(async () => ({
-      profile: apiProfile, apiLaunch,
+      profile: apiProfile,
+      apiLaunch,
       resume: apiIdentity,
     }));
     h.ports.resolveBilling = jest.fn(async () => ({
@@ -819,8 +1037,13 @@ describe('CodexChatAdapter', () => {
     const stream = await h.adapter.resumeSession(id, { tabId });
     for await (const event of stream) void event;
 
-    expect(h.open).toHaveBeenCalledWith(apiProfile, apiIdentity, undefined, apiLaunch.selection,
-      expect.objectContaining({ apiCredential: apiLaunch.apiCredential }));
+    expect(h.open).toHaveBeenCalledWith(
+      apiProfile,
+      apiIdentity,
+      undefined,
+      apiLaunch.selection,
+      expect.objectContaining({ apiCredential: apiLaunch.apiCredential }),
+    );
     expect(apiLaunch.apiCredential.materializeEnv).not.toHaveBeenCalled();
     expect(persistUsage).toHaveBeenCalledWith(
       id,
@@ -869,13 +1092,19 @@ describe('CodexChatAdapter', () => {
 
   it('sends the first chat message as a native skill input', async () => {
     const h = setup();
-    const skill = { type: 'skill', name: 'orchestration', path: '/skills/orchestration/SKILL.md' } as const;
+    const skill = {
+      type: 'skill',
+      name: 'orchestration',
+      path: '/skills/orchestration/SKILL.md',
+    } as const;
     h.resolveSkillCommand.mockResolvedValueOnce(skill);
     const prompt = '/orchestration plan this task';
     const stream = await h.adapter.startChatSession({ tabId, prompt });
     for await (const event of stream) void event;
     expect(h.resolveSkillCommand).toHaveBeenCalledWith(prompt);
-    expect(h.context.startTurn).toHaveBeenCalledWith(expect.objectContaining({ text: prompt, skill }));
+    expect(h.context.startTurn).toHaveBeenCalledWith(
+      expect.objectContaining({ text: prompt, skill }),
+    );
     await h.adapter.dispose();
   });
 
@@ -883,27 +1112,44 @@ describe('CodexChatAdapter', () => {
     const h = setup();
     await h.adapter.startChatSession({ tabId });
     const command = '/orchestration';
-    const skill = { type: 'skill', name: 'orchestration', path: '/skills/orchestration/SKILL.md' } as const;
+    const skill = {
+      type: 'skill',
+      name: 'orchestration',
+      path: '/skills/orchestration/SKILL.md',
+    } as const;
     const beforeSend = jest.fn(async () => {
       expect(h.resolveSkillCommand).toHaveBeenLastCalledWith(command);
       expect(h.context.startTurn).not.toHaveBeenCalled();
     });
 
-    await expect(h.adapter.invokeSkillCommand(id, command, undefined, beforeSend)).resolves.toBe(false);
+    await expect(
+      h.adapter.invokeSkillCommand(id, command, undefined, beforeSend),
+    ).resolves.toBe(false);
     expect(beforeSend).not.toHaveBeenCalled();
 
     h.resolveSkillCommand.mockResolvedValueOnce(skill);
-    await expect(h.adapter.invokeSkillCommand(id, command, undefined, beforeSend)).resolves.toBe(true);
+    await expect(
+      h.adapter.invokeSkillCommand(id, command, undefined, beforeSend),
+    ).resolves.toBe(true);
     expect(beforeSend).toHaveBeenCalledTimes(1);
-    expect(h.context.startTurn).toHaveBeenCalledWith(expect.objectContaining({ skill }));
+    expect(h.context.startTurn).toHaveBeenCalledWith(
+      expect.objectContaining({ skill }),
+    );
     await h.adapter.dispose();
   });
 
   it('refuses a first-message built-in even if a skill has the same name', async () => {
     const h = setup();
-    h.resolveSkillCommand.mockResolvedValue({ type: 'skill', name: 'review', path: '/skills/review/SKILL.md' });
-    await expect(h.adapter.startChatSession({ tabId, prompt: '/REVIEW' })).rejects.toMatchObject({
-      code: 'unsupported-command', command: 'REVIEW',
+    h.resolveSkillCommand.mockResolvedValue({
+      type: 'skill',
+      name: 'review',
+      path: '/skills/review/SKILL.md',
+    });
+    await expect(
+      h.adapter.startChatSession({ tabId, prompt: '/REVIEW' }),
+    ).rejects.toMatchObject({
+      code: 'unsupported-command',
+      command: 'REVIEW',
     });
     expect(h.resolveSkillCommand).not.toHaveBeenCalled();
     expect(h.context.startTurn).not.toHaveBeenCalled();
@@ -1982,7 +2228,9 @@ describe('CodexChatAdapter', () => {
     await adapter.setSessionModel(id, 'next');
     expect(context.updateNextTurn).toHaveBeenCalledWith({ model: 'next' });
     await adapter.setSessionModel(id, 'haiku');
-    expect(context.updateNextTurn).toHaveBeenLastCalledWith({ model: 'gpt-6-luna' });
+    expect(context.updateNextTurn).toHaveBeenLastCalledWith({
+      model: 'gpt-6-luna',
+    });
     await adapter.setSessionEffort(id, undefined);
     expect(context.updateNextTurn).toHaveBeenCalledWith({
       permissionLevel: 'yolo',

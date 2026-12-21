@@ -1,9 +1,6 @@
 import 'reflect-metadata';
 import { container } from 'tsyringe';
-import {
-  BackgroundWorkGovernor,
-  TOKENS,
-} from '@ptah-extension/vscode-core';
+import { BackgroundWorkGovernor, TOKENS } from '@ptah-extension/vscode-core';
 import {
   createMockLogger,
   type MockLogger,
@@ -1577,6 +1574,37 @@ describe('SdkPermissionHandler - cleanupPendingPermissions keying', () => {
     expect(result).toMatchObject({ behavior: 'deny' });
   });
 
+  it('keeps an approval pending when the Pi question in the same tab is cancelled', async () => {
+    const { handler } = makeHandler();
+    const session = asSessionId('11111111-2222-4333-8444-555555555555');
+    const tab = asTabId('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee');
+    if (!session || !tab) throw new Error('Invalid fixture');
+    const callback = handler.createCallback(session, undefined, tab);
+    const approval = callback(
+      'Bash',
+      { command: 'ls' },
+      {
+        signal: new AbortController().signal,
+        toolUseID: 'approval',
+        requestId: 'approval',
+      },
+    );
+    await flushMicrotasks();
+    const controller = new AbortController();
+    const question = handler.askPiQuestion(
+      { questions: [] },
+      'question',
+      session,
+      controller.signal,
+      tab,
+    );
+    controller.abort();
+    await expect(question).resolves.toMatchObject({ behavior: 'deny' });
+    expect(handler.getPendingPermissionCount(session)).toBe(1);
+    handler.cleanupPendingPermissions(session);
+    await approval;
+  });
+
   it('cleanupPendingPermissions - all-cleanup (no arg) clears both interactive and CLI requests', async () => {
     const { handler } = makeHandler();
 
@@ -1906,7 +1934,9 @@ describe('SdkPermissionHandler - F2 unroutable deny-timeout (TASK_2026_155, Task
       // path used to read to the model as a deliberate deny (TASK_2026_247).
       expect(result.interrupt).toBe(false);
       expect(result.origin).toBe('host-timeout');
-      expect(result.message).toMatch(/^Ptah host closed the permission request for Bash because the request timed out/);
+      expect(result.message).toMatch(
+        /^Ptah host closed the permission request for Bash because the request timed out/,
+      );
       expect(result.message).toContain(HOST_CONTINUATION);
 
       const warnedTimeout = (logger.warn as jest.Mock).mock.calls.some((call) =>
@@ -2046,7 +2076,9 @@ describe('SdkPermissionHandler - F2 unroutable deny-timeout (TASK_2026_155, Task
       // unroutable window, so the model is not told the user objected.
       expect(result.interrupt).toBe(false);
       expect(result.origin).toBe('host-timeout');
-      expect(result.message).toMatch(/^Ptah host closed the permission request for Bash because the request timed out/);
+      expect(result.message).toMatch(
+        /^Ptah host closed the permission request for Bash because the request timed out/,
+      );
       expect(result.message).toContain(HOST_CONTINUATION);
 
       const warnedTimeout = (logger.warn as jest.Mock).mock.calls.some((call) =>
@@ -2349,7 +2381,8 @@ describe('SdkPermissionHandler - system abort vs user deny mapping', () => {
     return (broadcast!.payload as unknown as PermissionRequestPayload).id;
   }
 
-  const NO_HOST_WORDING = /denied by user|user denied permission|SYSTEM ABORT|Extension deactivated/i;
+  const NO_HOST_WORDING =
+    /denied by user|user denied permission|SYSTEM ABORT|Extension deactivated/i;
 
   it('a teardown-closed request yields interrupt:false and Ptah-labeled copy', async () => {
     const { handler, sent } = makeHandler();
@@ -2432,29 +2465,38 @@ describe('SdkPermissionHandler - system abort vs user deny mapping', () => {
     expect(result.message).toContain(HOST_CONTINUATION);
   });
 
-  it.each([true, false])('an aborted signal yields host teardown (aborted before delivery: %s)', async (preAborted) => {
-    const { handler, sent } = makeHandler();
-    const ac = new AbortController();
-    if (preAborted) ac.abort();
-    const pending = handler.createCallback(
-      asSessionId(SESSION_UUID),
-      undefined,
-      asTabId(TAB_ID),
-    )(
-      'Bash',
-      { command: 'ls' },
-      { signal: ac.signal, toolUseID: 'abort-tool', requestId: 'abort-tool' },
-    );
-    await flushMicrotasks();
-    expect(sent.some((message) => message.type === MESSAGE_TYPES.PERMISSION_REQUEST)).toBe(!preAborted);
-    if (!preAborted) ac.abort();
+  it.each([true, false])(
+    'an aborted signal yields host teardown (aborted before delivery: %s)',
+    async (preAborted) => {
+      const { handler, sent } = makeHandler();
+      const ac = new AbortController();
+      if (preAborted) ac.abort();
+      const pending = handler.createCallback(
+        asSessionId(SESSION_UUID),
+        undefined,
+        asTabId(TAB_ID),
+      )(
+        'Bash',
+        { command: 'ls' },
+        { signal: ac.signal, toolUseID: 'abort-tool', requestId: 'abort-tool' },
+      );
+      await flushMicrotasks();
+      expect(
+        sent.some(
+          (message) => message.type === MESSAGE_TYPES.PERMISSION_REQUEST,
+        ),
+      ).toBe(!preAborted);
+      if (!preAborted) ac.abort();
 
-    const result = (await pending) as unknown as DenyResult;
-    expect(result.behavior).toBe('deny');
-    expect(result.interrupt).toBe(false);
-    expect(result.origin).toBe('host-teardown');
-    expect(result.message).toBe('Ptah closed the permission request because the tool call was interrupted.');
-  });
+      const result = (await pending) as unknown as DenyResult;
+      expect(result.behavior).toBe('deny');
+      expect(result.interrupt).toBe(false);
+      expect(result.origin).toBe('host-teardown');
+      expect(result.message).toBe(
+        'Ptah closed the permission request because the tool call was interrupted.',
+      );
+    },
+  );
 
   it('a webview payload cannot claim a host origin on a user deny', async () => {
     const { handler, sent } = makeHandler();
@@ -2480,7 +2522,13 @@ describe('SdkPermissionHandler - system abort vs user deny mapping', () => {
     const pending = startRequest(handler, sent);
     await flushMicrotasks();
     const id = requestIdOf(sent);
-    expect(handler.handleResponse(id, { id, decision: 'deny_with_message', reason: 'Use Read first' })).toBe(true);
+    expect(
+      handler.handleResponse(id, {
+        id,
+        decision: 'deny_with_message',
+        reason: 'Use Read first',
+      }),
+    ).toBe(true);
     await expect(pending).resolves.toMatchObject({
       behavior: 'deny',
       interrupt: false,
@@ -2492,16 +2540,30 @@ describe('SdkPermissionHandler - system abort vs user deny mapping', () => {
   it.each(['host-timeout', 'host-delivery-failed', 'host-teardown'] as const)(
     'settles through %s when a host cancels during delivery',
     async (origin) => {
-      const { handler, logger, sent } = makeHandler(undefined, undefined, undefined, undefined, ({ type, payload }) => {
-        if (type === MESSAGE_TYPES.PERMISSION_REQUEST) {
-          expect(handler.cancelRequest(payload['id'] as string, origin)).toBe(true);
-        }
-        return true;
-      });
+      const { handler, logger, sent } = makeHandler(
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        ({ type, payload }) => {
+          if (type === MESSAGE_TYPES.PERMISSION_REQUEST) {
+            expect(handler.cancelRequest(payload['id'] as string, origin)).toBe(
+              true,
+            );
+          }
+          return true;
+        },
+      );
       const pending = startRequest(handler, sent);
       await flushMicrotasks();
       const id = requestIdOf(sent);
-      expect(handler.handleResponse(id, { id, decision: 'deny', reason: 'late private reason' })).toBe(false);
+      expect(
+        handler.handleResponse(id, {
+          id,
+          decision: 'deny',
+          reason: 'late private reason',
+        }),
+      ).toBe(false);
       expect(logger.warn).toHaveBeenCalledWith(
         '[SdkPermissionHandler] Dropped late or unknown permission response',
         { requestId: id },
@@ -2522,15 +2584,23 @@ describe('SdkPermissionHandler - system abort vs user deny mapping', () => {
       const pending = handler.createCallback(asSessionId('gw-conv-1'))(
         'Bash',
         { command: 'ls' },
-        { signal: new AbortController().signal, toolUseID: 'tool-1', requestId: 'tool-1' },
+        {
+          signal: new AbortController().signal,
+          toolUseID: 'tool-1',
+          requestId: 'tool-1',
+        },
       );
       await flushMicrotasks();
       const id = requestIdOf(sent);
       expect(jest.getTimerCount()).toBe(1);
       expect(handler.cancelRequest(id, 'host-timeout')).toBe(true);
       await expect(pending).resolves.toMatchObject({
-        behavior: 'deny', origin: 'host-timeout', interrupt: false,
-        message: expect.stringContaining('the request timed out. The user did not deny it.'),
+        behavior: 'deny',
+        origin: 'host-timeout',
+        interrupt: false,
+        message: expect.stringContaining(
+          'the request timed out. The user did not deny it.',
+        ),
       });
       expect(jest.getTimerCount()).toBe(0);
     } finally {
@@ -2538,16 +2608,29 @@ describe('SdkPermissionHandler - system abort vs user deny mapping', () => {
     }
   });
 
-  it.each([false, true])('closes an undelivered prompt (send rejected: %s)', async (reject) => {
-    const { handler, sent } = makeHandler(undefined, undefined, undefined, undefined, () => {
-      if (reject) return Promise.reject(new Error('Delivery failed'));
-      return false;
-    });
-    await expect(startRequest(handler, sent)).resolves.toMatchObject({
-      behavior: 'deny', origin: 'host-delivery-failed', interrupt: false,
-      message: expect.stringContaining('the prompt could not be shown. The user did not deny it.'),
-    });
-  });
+  it.each([false, true])(
+    'closes an undelivered prompt (send rejected: %s)',
+    async (reject) => {
+      const { handler, sent } = makeHandler(
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        () => {
+          if (reject) return Promise.reject(new Error('Delivery failed'));
+          return false;
+        },
+      );
+      await expect(startRequest(handler, sent)).resolves.toMatchObject({
+        behavior: 'deny',
+        origin: 'host-delivery-failed',
+        interrupt: false,
+        message: expect.stringContaining(
+          'the prompt could not be shown. The user did not deny it.',
+        ),
+      });
+    },
+  );
 
   it('a lane whose identity never attaches gets a non-interrupting Ptah deny', async () => {
     jest.useFakeTimers();
@@ -2768,7 +2851,11 @@ describe('CLI lane callback level override', () => {
       'allow',
     ],
     ['mcp__ptah__ptah_search_files', { pattern: '*.ts' }, 'allow'],
-    ['mcp__ptah__ptah_agent_message_ack', { messageId: 'm1', state: 'read' }, 'allow'],
+    [
+      'mcp__ptah__ptah_agent_message_ack',
+      { messageId: 'm1', state: 'read' },
+      'allow',
+    ],
   ] as const)(
     'decides %s for a plan-level lane without an approval prompt',
     async (toolName, input, behavior) => {
@@ -2805,27 +2892,34 @@ describe('CLI lane callback level override', () => {
     'mcp__ptah__ptah_agent_message_ack',
     'mcp__ptah__ptah_agent_report',
     'mcp__ptah__ptah_agent_message_status',
-  ])('allows the lane-own tool %s for an ask-level lane without a prompt (L5)', async (toolName) => {
-    const { handler, sent } = makeHandler();
-    const result = await handler.createCallback(
-      asSessionId('11111111-2222-4333-8444-555555555555'),
-      () => 'ask-lane',
-      undefined,
-      () => 'ask',
-    )(toolName, { messageId: 'm1', state: 'read' }, {
-      signal: new AbortController().signal,
-      toolUseID: `ask-${toolName}`,
-      requestId: `ask-${toolName}`,
-    });
-    expect(result).toMatchObject({ behavior: 'allow' });
-    expect(
-      sent.filter(
-        (message) =>
-          message.type === MESSAGE_TYPES.PERMISSION_REQUEST ||
-          message.type === MESSAGE_TYPES.AGENT_MONITOR_PERMISSION_REQUEST,
-      ),
-    ).toEqual([]);
-  });
+  ])(
+    'allows the lane-own tool %s for an ask-level lane without a prompt (L5)',
+    async (toolName) => {
+      const { handler, sent } = makeHandler();
+      const result = await handler.createCallback(
+        asSessionId('11111111-2222-4333-8444-555555555555'),
+        () => 'ask-lane',
+        undefined,
+        () => 'ask',
+      )(
+        toolName,
+        { messageId: 'm1', state: 'read' },
+        {
+          signal: new AbortController().signal,
+          toolUseID: `ask-${toolName}`,
+          requestId: `ask-${toolName}`,
+        },
+      );
+      expect(result).toMatchObject({ behavior: 'allow' });
+      expect(
+        sent.filter(
+          (message) =>
+            message.type === MESSAGE_TYPES.PERMISSION_REQUEST ||
+            message.type === MESSAGE_TYPES.AGENT_MONITOR_PERMISSION_REQUEST,
+        ),
+      ).toEqual([]);
+    },
+  );
   it('keeps the prompt for other Ptah tools of an ask-level lane, and for the ack outside a lane', async () => {
     const { handler, sent } = makeHandler();
     const abort = new AbortController();
@@ -2834,17 +2928,29 @@ describe('CLI lane callback level override', () => {
       () => 'ask-lane',
       undefined,
       () => 'ask',
-    )('mcp__ptah__ptah_agent_message', { agentId: 'x', message: 'y' }, {
-      signal: abort.signal, toolUseID: 'ask-send', requestId: 'ask-send',
-    });
+    )(
+      'mcp__ptah__ptah_agent_message',
+      { agentId: 'x', message: 'y' },
+      {
+        signal: abort.signal,
+        toolUseID: 'ask-send',
+        requestId: 'ask-send',
+      },
+    );
     const main = handler.createCallback(
       asSessionId('11111111-2222-4333-8444-555555555555'),
       undefined,
       undefined,
       () => 'ask',
-    )('mcp__ptah__ptah_agent_message_ack', { messageId: 'm1', state: 'read' }, {
-      signal: abort.signal, toolUseID: 'main-ack', requestId: 'main-ack',
-    });
+    )(
+      'mcp__ptah__ptah_agent_message_ack',
+      { messageId: 'm1', state: 'read' },
+      {
+        signal: abort.signal,
+        toolUseID: 'main-ack',
+        requestId: 'main-ack',
+      },
+    );
     await flushMicrotasks();
     const prompts = sent.filter(
       (message) =>
@@ -3289,8 +3395,9 @@ describe('SdkPermissionHandler - governor integration (approval wait)', () => {
     expect(governor.state).toBe('clear');
     await expect(governor.whenClear({ lane: 'test' })).resolves.toBe('clear');
 
-    const request = sent.find((m) => m.type === MESSAGE_TYPES.PERMISSION_REQUEST)
-      ?.payload as unknown as { id: string };
+    const request = sent.find(
+      (m) => m.type === MESSAGE_TYPES.PERMISSION_REQUEST,
+    )?.payload as unknown as { id: string };
     handler.handleResponse(request.id, { id: request.id, decision: 'allow' });
     await pending;
     expect(governor.state).toBe('foreground-busy');

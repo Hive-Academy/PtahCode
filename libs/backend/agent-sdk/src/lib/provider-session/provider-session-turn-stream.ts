@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Logger } from '@ptah-extension/vscode-core';
+import { RpcUserError, type Logger } from '@ptah-extension/vscode-core';
 import {
   createFlatStreamProjector,
   type FlatStreamProjector,
@@ -42,7 +42,7 @@ export interface ProviderSessionChatSession {
   readonly id: SessionId;
   /** Opaque identity of this record (`getSessionToken`). */
   readonly token: string;
-  readonly tabId?: string;
+  tabId?: string;
   readonly prepared: ProviderSessionChatPrepared;
   readonly approvals: ProviderSessionApprovalSink;
   readonly projector: FlatStreamProjector;
@@ -63,6 +63,7 @@ export interface ProviderSessionChatSession {
   };
   /** Last applied workspace default, when the session has no explicit choice. */
   inheritedPermission?: ProviderSessionPermission;
+  lastRequestTokens?: number;
   busy: boolean;
   turnId?: string;
   /** Stop arrived before the prompt receipt; interrupt as soon as it lands. */
@@ -74,6 +75,9 @@ export interface ProviderSessionChatSession {
 }
 
 export interface ProviderSessionTurnInput {
+  readonly userTypedSlash?: true;
+  /** Retained with a queued turn. Never forwarded to the provider. */
+  readonly tabId?: string;
   readonly text: string;
   readonly images?: readonly ProviderTurnImage[];
   /** As the caller sent them; resolved against the session's workspace. */
@@ -97,6 +101,7 @@ export async function providerTurnInput(
   );
   return {
     text: input.text,
+    ...(input.userTypedSlash ? { userTypedSlash: true } : {}),
     ...(input.images?.length ? { images: input.images } : {}),
     ...(files.length ? { files } : {}),
   };
@@ -109,6 +114,7 @@ export interface ProviderSessionTurnAdmission {
 }
 
 export interface ProviderSessionTurnOptions {
+  readonly checkBeforeDispatch?: () => void;
   readonly clientMessageId?: string;
   readonly inboundPeer?: { readonly label: string };
   readonly admission?: ProviderSessionTurnAdmission;
@@ -129,6 +135,7 @@ export interface ProviderSessionTurnDependencies {
   live(
     session: ProviderSessionChatSession,
     refreshInheritedPermission?: boolean,
+    tabId?: string,
   ): Promise<ProviderSession>;
   stats(payload: ResultStatsPayload): void;
   /** Durable usage; absent on a host without a usage sink. */
@@ -141,6 +148,9 @@ export interface ProviderSessionTurnDependencies {
   failure(error: unknown, operation: string): ProviderSessionChatAdapterError;
   /** The process is gone: release it, publish one notice, keep the session. */
   broken(session: ProviderSessionChatSession): void;
+  bindTab(session: ProviderSessionChatSession, tabId: string): void;
+  /** Give the host route back to the session's own tab. */
+  restoreTab(session: ProviderSessionChatSession): void;
   /** The turn released the session; start the next queued turn. */
   onIdle(session: ProviderSessionChatSession): void;
 }
@@ -182,7 +192,11 @@ export async function* streamProviderSessionTurn(
       : { consumedClientMessageId: options.clientMessageId };
   try {
     try {
-      live = await deps.live(session, options.refreshInheritedPermission);
+      live = await deps.live(
+        session,
+        options.refreshInheritedPermission,
+        input.tabId,
+      );
       if (session.closing)
         throw new ProviderSessionChatAdapterError('cancelled', 'turn');
       // Subscribe before the prompt so no event of this turn is missed.
@@ -197,11 +211,25 @@ export async function* streamProviderSessionTurn(
         );
       const prompt = await providerTurnInput(session, input, deps.realpath);
       events = live.events(subscription.signal)[Symbol.asyncIterator]();
-      const receipt = await live.prompt(prompt);
+      if (options.checkBeforeDispatch && !live.guardedPrompt)
+        throw new ProviderSessionChatAdapterError(
+          'unsupported-option',
+          'guarded dispatch',
+        );
+      const receipt =
+        options.checkBeforeDispatch && live.guardedPrompt
+          ? await live.guardedPrompt(prompt, options.checkBeforeDispatch)
+          : await live.prompt(prompt);
       turnId = receipt.turnId;
       session.turnId = turnId;
     } catch (error) {
-      const failure = deps.failure(error, 'prompt');
+      const failure =
+        session.prepared.seed.profile === 'pi' && error instanceof RpcUserError
+          ? error
+          : deps.failure(error, 'prompt');
+      // The acquire used the sending tab. A refused send does not move the chat.
+      if (input.tabId && input.tabId !== session.tabId)
+        deps.restoreTab(session);
       // A prompt refused because the process died: the next send re-acquires.
       if (live && providerSessionRuntimeErrorCode(error) === 'process-exited')
         deps.broken(session);
@@ -209,6 +237,7 @@ export async function* streamProviderSessionTurn(
       throw failure;
     }
     admitted = true;
+    if (input.tabId) deps.bindTab(session, input.tabId);
     options.admission?.accepted();
     yield* userEcho(session.id, turnId, input.text, options);
     if (session.pendingInterrupt) {
@@ -228,6 +257,15 @@ export async function* streamProviderSessionTurn(
         : next.value;
       if (!next.done) lastEvent = event;
       if (event.turnId !== undefined && event.turnId !== turnId) continue;
+      if (event.type === 'usageProgress') {
+        const u = event.usage;
+        session.lastRequestTokens =
+          u.contextTokens ??
+          u.inputTokens +
+            u.outputTokens +
+            (u.cacheReadTokens ?? 0) +
+            (u.cacheWriteTokens ?? 0);
+      }
       if (event.type === 'usage' && event.usage) usage = event.usage;
       if (event.type === 'terminal') {
         terminal = true;
@@ -249,24 +287,7 @@ export async function* streamProviderSessionTurn(
       }
       if (event.type !== 'terminal') continue;
       if (usage) {
-        // Timestamps first: the catalog wait is not part of the turn.
-        const ended = Date.now();
-        await deps.pricingReady?.();
-        const turn = recordTurnUsage(session, usage, ended - started);
-        deps.stats(turn.payload);
-        deps.usage?.record({
-          sessionId: session.id,
-          nativeThreadId: session.nativeSessionId,
-          providerId: session.prepared.seed.providerId,
-          ownerKey: live.ownerKey,
-          workspacePath: session.prepared.seed.workspacePath,
-          turnId,
-          model: turn.model,
-          usage,
-          recorded: turn.recorded,
-          startedAtMs: started,
-          endedAtMs: ended,
-        });
+        await recordProviderUsage(session, live, turnId, usage, started, deps);
       }
       yield {
         ...toTurnStateEvent(session.id, settle(session.id, event, deps)),
@@ -427,10 +448,42 @@ export function createProviderSessionUsageLedger(
   const { profile, billingBasis } = session.prepared.seed;
   return new ProviderSessionUsageLedger(
     session.id,
-    providerSessionBillingMode(profile, billingBasis, session.prepared.seed.providerId),
+    providerSessionBillingMode(
+      profile,
+      billingBasis,
+      session.prepared.seed.providerId,
+    ),
     session.prepared.resume !== undefined,
     { profile, seed },
   );
+}
+
+export async function recordProviderUsage(
+  session: ProviderSessionChatSession,
+  live: ProviderSession,
+  turnId: string,
+  usage: ProviderUsage,
+  started: number,
+  deps: ProviderSessionTurnDependencies,
+) {
+  // Timestamps first: the catalog wait is not part of the turn.
+  const ended = Date.now();
+  await deps.pricingReady?.();
+  const turn = recordTurnUsage(session, usage, ended - started);
+  deps.stats(turn.payload);
+  deps.usage?.record({
+    sessionId: session.id,
+    nativeThreadId: session.nativeSessionId,
+    providerId: session.prepared.seed.providerId,
+    ownerKey: live.ownerKey,
+    workspacePath: session.prepared.seed.workspacePath,
+    turnId,
+    model: turn.model,
+    usage,
+    recorded: turn.recorded,
+    startedAtMs: started,
+    endedAtMs: ended,
+  });
 }
 
 /** Count one turn in the session ledger: the payload plus what to persist. */
@@ -471,7 +524,14 @@ function recordTurnUsage(
     duration,
     contextCapacity,
   );
-  const { turnPrice, snapshot } = recorded;
+  const { turnPrice } = recorded;
+  const snapshot =
+    session.prepared.seed.profile === 'pi'
+      ? {
+          ...recorded.snapshot,
+          piSetEffort: session.live?.capabilities().setEffort === true,
+        }
+      : recorded.snapshot;
   const pricing = {
     turnCost: turnPrice.totalCost,
     costBasis: turnPrice.costBasis,
@@ -530,7 +590,15 @@ const BROKEN_NOTICE =
 export function brokenSessionNotice(
   sessionId: SessionId,
 ): FlatStreamEventUnion[] {
-  const messageId = `provider-session-broken:${sessionId}:${randomUUID()}`;
+  return providerSessionNotice(sessionId, 'broken', BROKEN_NOTICE);
+}
+
+export function providerSessionNotice(
+  sessionId: SessionId,
+  kind: string,
+  text: string,
+): FlatStreamEventUnion[] {
+  const messageId = `provider-session-${kind}:${sessionId}:${randomUUID()}`;
   const base = {
     timestamp: Date.now(),
     sessionId,
@@ -548,7 +616,7 @@ export function brokenSessionNotice(
       ...base,
       id: `${messageId}:text`,
       eventType: 'text_delta',
-      delta: BROKEN_NOTICE,
+      delta: text,
       blockIndex: 0,
     },
     // No turn follows this notice, so the message is closed here.
@@ -615,6 +683,11 @@ export function publishProviderSessionTurn(
           admission.rejected(deps.failure(error, 'publish'));
           return;
         }
+        if (
+          session.prepared.seed.profile === 'pi' &&
+          error instanceof RpcUserError
+        )
+          return;
         deps.logger.error(
           '[ProviderSessionChatAdapter] turn publication failed after admission.',
           error instanceof Error ? error : new Error(String(error)),

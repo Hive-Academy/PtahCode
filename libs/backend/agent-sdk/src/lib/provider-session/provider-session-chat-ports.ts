@@ -186,7 +186,10 @@ export interface ProviderSessionChatPorts {
    * next turn's `acquire` attaches the replacement.
    */
   holds(sessionId: SessionId, session: ProviderSession): boolean;
-  initialPermission?(sessionId: SessionId, session: ProviderSession): AgentSessionStartConfig['permissionLevel'];
+  initialPermission?(
+    sessionId: SessionId,
+    session: ProviderSession,
+  ): AgentSessionStartConfig['permissionLevel'];
   /** Give one session back to the pool (which closes or keeps the process). */
   release(
     sessionId: SessionId,
@@ -196,10 +199,16 @@ export interface ProviderSessionChatPorts {
   releaseAll(): Promise<void>;
   readonly identity: ProviderSessionChatIdentityPort;
   readonly presentation: ProviderSessionChatApprovalPresentation;
+  /**
+   * Update notice, control and approval routing after a tab change. Without a
+   * tab the host uses its default route.
+   */
+  setTabId?(sessionId: SessionId, tabId: string | undefined): void;
   /** Drain a follow-up turn's stream into the session's chat channel. */
   publish(
     sessionId: SessionId,
     stream: AsyncIterable<FlatStreamEventUnion>,
+    tabId?: string,
   ): Promise<void>;
   /** Deliver standalone, complete UI messages outside any turn. */
   publishNotice(

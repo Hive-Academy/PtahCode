@@ -105,7 +105,10 @@ import type {
   ExecuteQueryResult,
   Query,
 } from '../session-lifecycle-manager';
-import type { SessionRecord, SessionRegistry } from './session-registry.service';
+import type {
+  SessionRecord,
+  SessionRegistry,
+} from './session-registry.service';
 import type { SessionUsageSink } from '@ptah-extension/platform-core';
 import { FirstCallMetricsTap } from './first-call-metrics';
 import { isSubagentMessage, notifyRootBoundary } from './root-quiet';
@@ -140,7 +143,10 @@ import {
   GATEWAY_APPROVAL_HOOK_MATCHER,
   GATEWAY_APPROVAL_TIMEOUT_MESSAGE,
 } from '../../permission/gateway-approval-gate';
-import { recordAbortSafely, type PermissionDisposition } from './false-cancellation-guard';
+import {
+  recordAbortSafely,
+  type PermissionDisposition,
+} from './false-cancellation-guard';
 import { resolveCliDebugFile } from './cli-debug-file';
 
 const HOST_PERMISSION_ORIGINS: readonly PermissionDecisionOrigin[] = [
@@ -156,23 +162,38 @@ function permissionDenial(
 ): { disposition: PermissionDisposition; origin: string } | undefined {
   // The SDK's legacy return value carries host origin in the formatted message.
   // Compare the templates without recording the message or any user text.
-  const origin = HOST_PERMISSION_ORIGINS.find((value) => decision.origin === value)
-    ?? HOST_PERMISSION_ORIGINS.find((value) =>
-      decision.message === buildHostPermissionDenyMessage(toolName, value),
+  const origin =
+    HOST_PERMISSION_ORIGINS.find((value) => decision.origin === value) ??
+    HOST_PERMISSION_ORIGINS.find(
+      (value) =>
+        decision.message === buildHostPermissionDenyMessage(toolName, value),
     );
   if (origin) return { disposition: 'host-cancel', origin };
 
-  if (decision.interrupt || decision.message.startsWith(
-    `Permission denied by user for tool "${toolName}". The user reviewed this tool call and explicitly chose to deny it.`,
-  )) return { disposition: 'user-deny', origin: 'user-response' };
+  if (
+    decision.interrupt ||
+    decision.message.startsWith(
+      `Permission denied by user for tool "${toolName}". The user reviewed this tool call and explicitly chose to deny it.`,
+    )
+  )
+    return { disposition: 'user-deny', origin: 'user-response' };
 
-  if (toolName === 'AskUserQuestion' && decision.message === 'Question request was aborted') {
+  if (
+    toolName === 'AskUserQuestion' &&
+    decision.message === 'Question request was aborted'
+  ) {
     return { disposition: 'host-cancel', origin: 'question-aborted' };
   }
-  if (decision.message === CRON_APPROVAL_TIMEOUT_MESSAGE || decision.message === GATEWAY_APPROVAL_TIMEOUT_MESSAGE) {
+  if (
+    decision.message === CRON_APPROVAL_TIMEOUT_MESSAGE ||
+    decision.message === GATEWAY_APPROVAL_TIMEOUT_MESSAGE
+  ) {
     return { disposition: 'host-cancel', origin: 'approval-hook-timeout' };
   }
-  if (decision.message === CRON_APPROVAL_FAILED_MESSAGE || decision.message === GATEWAY_APPROVAL_FAILED_MESSAGE) {
+  if (
+    decision.message === CRON_APPROVAL_FAILED_MESSAGE ||
+    decision.message === GATEWAY_APPROVAL_FAILED_MESSAGE
+  ) {
     return { disposition: 'host-cancel', origin: 'approval-hook-failed' };
   }
   return undefined;
@@ -200,7 +221,9 @@ export function resolveCapacityRoute(authEnv: AuthEnv): ContextCapacityRoute {
   if (isDirectAnthropic(authEnv)) {
     return Object.freeze({
       kind: 'native',
-      providerId: hasApiCredential(authEnv) ? ANTHROPIC_DIRECT_PROVIDER_ID : CLAUDE_CLI_PROVIDER_ID,
+      providerId: hasApiCredential(authEnv)
+        ? ANTHROPIC_DIRECT_PROVIDER_ID
+        : CLAUDE_CLI_PROVIDER_ID,
     });
   }
   let providerId: string | null = null;
@@ -215,7 +238,7 @@ export function resolveCapacityRoute(authEnv: AuthEnv): ContextCapacityRoute {
         route.hostname,
       );
       if (local && !route.search && !route.hash && route.pathname === '/') {
-                switch (authEnv.ANTHROPIC_AUTH_TOKEN) {
+        switch (authEnv.ANTHROPIC_AUTH_TOKEN) {
           case OPENROUTER_PROXY_TOKEN_PLACEHOLDER:
             providerId = 'openrouter';
             break;
@@ -257,7 +280,12 @@ export type CompactionCoordinatorSink = Pick<
 /** The subagent budget monitor surface the executor drives (TASK_2026_597 28b). */
 export type SubagentBudgetSink = Pick<
   SubagentBudgetMonitor,
-  'observe' | 'recordTaskStarted' | 'recordTaskTerminal' | 'release' | 'currentSessionId' | 'getAgentBudgetState'
+  | 'observe'
+  | 'recordTaskStarted'
+  | 'recordTaskTerminal'
+  | 'release'
+  | 'currentSessionId'
+  | 'getAgentBudgetState'
 >;
 
 /** True when a message's content carries at least one block of `blockType`. */
@@ -313,7 +341,10 @@ class CompactionSessionTap {
   attachQuery(query: Query): void {
     this.query = query;
   }
-  observe(message: SDKMessage, route?: ContextCapacityRoute): void | Promise<void> {
+  observe(
+    message: SDKMessage,
+    route?: ContextCapacityRoute,
+  ): void | Promise<void> {
     this.capacityRoute = route;
     if (this.released) return;
     try {
@@ -387,16 +418,30 @@ class CompactionSessionTap {
         // The SDK runtime can send 'killed' even though its types list 'stopped'.
         const status: string = message.status;
         const outcome = status === 'killed' ? 'stopped' : status;
-        if (outcome === 'completed' || outcome === 'stopped' || outcome === 'failed') {
+        if (
+          outcome === 'completed' ||
+          outcome === 'stopped' ||
+          outcome === 'failed'
+        ) {
           const monitor = this.subagentMonitor;
           const id = monitor && this.monitorSessionId(message);
           if (monitor && id) {
-            return monitor.recordTaskTerminal(
-              id, message.task_id, outcome, message.run_id, message.tool_use_id,
-              message.skip_transcript ? undefined : message.output_file,
-            ).catch((error: unknown) =>
-              this.warn('Subagent budget monitor failed to record a task outcome', 'subagent-task-terminal', error),
-            );
+            return monitor
+              .recordTaskTerminal(
+                id,
+                message.task_id,
+                outcome,
+                message.run_id,
+                message.tool_use_id,
+                message.skip_transcript ? undefined : message.output_file,
+              )
+              .catch((error: unknown) =>
+                this.warn(
+                  'Subagent budget monitor failed to record a task outcome',
+                  'subagent-task-terminal',
+                  error,
+                ),
+              );
           }
         }
       }
@@ -448,7 +493,14 @@ class CompactionSessionTap {
     const id = this.monitorSessionId(message);
     if (!id) return;
     try {
-      monitor.recordTaskStarted(id, toolUseId, taskId, subagentType, runId, background);
+      monitor.recordTaskStarted(
+        id,
+        toolUseId,
+        taskId,
+        subagentType,
+        runId,
+        background,
+      );
     } catch (error: unknown) {
       this.warn(
         'Subagent budget monitor failed to record a task start',
@@ -492,11 +544,14 @@ class CompactionSessionTap {
     this.trackedIds.clear();
     this.subagentIds.clear();
     try {
-      this.logger.debug('[SessionQueryExecutor] Releasing idle query ownership', {
-        reason,
-        sessionIds: [...ids],
-        runToken: this.runToken,
-      });
+      this.logger.debug(
+        '[SessionQueryExecutor] Releasing idle query ownership',
+        {
+          reason,
+          sessionIds: [...ids],
+          runToken: this.runToken,
+        },
+      );
     } catch {
       // degradation-audit: optional-capability - logging failure must not skip release callbacks.
     }
@@ -561,11 +616,7 @@ class CompactionSessionTap {
       );
     });
     this.guardIdle('session-bound', (idle) =>
-      idle.sessionBound(
-        id,
-        this.runToken,
-        this.nativeAnthropic,
-      ),
+      idle.sessionBound(id, this.runToken, this.nativeAnthropic),
     );
   }
 
@@ -951,7 +1002,9 @@ export class NamedAccountQueryAdmission {
    */
   private refuseIfExpired(): void {
     if (this.admitted || Date.now() < this.admissionEndsAt) return;
-    recordAbortSafely(this.logger, () => this.recordAbort('query.named-admission-expired'));
+    recordAbortSafely(this.logger, () =>
+      this.recordAbort('query.named-admission-expired'),
+    );
     this.abortController.abort();
     throw namedAccountRefusal('identity-unproved', 'expired');
   }
@@ -1008,7 +1061,9 @@ export class NamedAccountQueryAdmission {
                 expired ? 'expired' : 'step-timeout',
               ),
             );
-            recordAbortSafely(this.logger, () => this.recordAbort('query.named-admission-timeout'));
+            recordAbortSafely(this.logger, () =>
+              this.recordAbort('query.named-admission-timeout'),
+            );
             this.abortController.abort();
           }, limitMs);
         }),
@@ -1109,7 +1164,9 @@ export class NamedAccountQueryAdmission {
           changed.routeFingerprint === this.route.routeFingerprint &&
           changed.authEpoch > this.route.authEpoch
         ) {
-          recordAbortSafely(this.logger, () => this.recordAbort('query.named-auth-epoch-changed'));
+          recordAbortSafely(this.logger, () =>
+            this.recordAbort('query.named-auth-epoch-changed'),
+          );
           this.abortController.abort();
           void this.dispose().catch(() =>
             this.logger.warn(
@@ -1247,10 +1304,16 @@ export class NamedAccountQueryAdmission {
         buffered.push(next.value);
         if (next.value.type === 'system' && next.value.subtype === 'init') {
           // The running CLI must be the certified version on a login key source.
-          const initVersion = claudeVersionIdentity(next.value.claude_code_version);
-          const certifiedVersion = claudeVersionIdentity(launch.executable.version);
+          const initVersion = claudeVersionIdentity(
+            next.value.claude_code_version,
+          );
+          const certifiedVersion = claudeVersionIdentity(
+            launch.executable.version,
+          );
           if (
-            initVersion === null || certifiedVersion === null || initVersion !== certifiedVersion ||
+            initVersion === null ||
+            certifiedVersion === null ||
+            initVersion !== certifiedVersion ||
             !CERTIFIED_INIT_KEY_SOURCES.has(next.value.apiKeySource)
           )
             throw namedAccountRefusal('identity-unproved', 'init-unproven');
@@ -1407,7 +1470,9 @@ export class NamedAccountQueryAdmission {
     this.stopEpoch?.();
     this.abortController.signal.removeEventListener('abort', this.onAbort);
     if (!this.childEnded) {
-      recordAbortSafely(this.logger, () => this.recordAbort('query.named-dispose'));
+      recordAbortSafely(this.logger, () =>
+        this.recordAbort('query.named-dispose'),
+      );
       this.abortController.abort();
     }
     if (!this.reservation) {
@@ -1499,10 +1564,20 @@ export class SessionQueryExecutor {
     private readonly subagentBudgetMonitor: SubagentBudgetSink | null = null,
     private readonly idle: IdleCompactionSignals | null = null,
     /** Carries the overdue notice to the host UI (TASK_2026_2310). Informs only. */
-    private readonly agentNotices: Pick<AgentNoticeCallbackRegistry, 'notifyAll'> | null = null,
+    private readonly agentNotices: Pick<
+      AgentNoticeCallbackRegistry,
+      'notifyAll'
+    > | null = null,
     private readonly subagentStarts: SubagentToolStartCallbackRegistry | null = null,
-    private readonly reportCancellationBackstop?: (tabId: string, sessionId: string, text: string) => void,
-    private readonly usageSink: Pick<SessionUsageSink, 'recordFirstCall'> | null = null,
+    private readonly reportCancellationBackstop?: (
+      tabId: string,
+      sessionId: string,
+      text: string,
+    ) => void,
+    private readonly usageSink: Pick<
+      SessionUsageSink,
+      'recordFirstCall'
+    > | null = null,
   ) {
     this.namedSettlements = new NamedAdmissionSettlements(logger);
   }
@@ -1528,10 +1603,13 @@ export class SessionQueryExecutor {
         text: overdue ? formatSessionOverdue(operations) : '',
       });
     } catch (error) {
-      this.logger.warn('[SessionLifecycle] Overdue notice failed; the session continues', {
-        sessionId,
-        error: error instanceof Error ? error.name : typeof error,
-      });
+      this.logger.warn(
+        '[SessionLifecycle] Overdue notice failed; the session continues',
+        {
+          sessionId,
+          error: error instanceof Error ? error.name : typeof error,
+        },
+      );
     }
   }
 
@@ -1565,7 +1643,9 @@ export class SessionQueryExecutor {
    * return streamTransformer.transform({ sdkQuery: result.sdkQuery, ... });
    * ```
    */
-  async executeQuery(config: ExecuteQueryConfig): Promise<ExecuteQueryResult> {
+  async executeQuery(
+    config: ExecuteQueryConfig & { checkBeforeDispatch?: () => void },
+  ): Promise<ExecuteQueryResult> {
     const {
       phase,
       skills,
@@ -1635,6 +1715,38 @@ export class SessionQueryExecutor {
       sessionConfig as
         { accountSelection?: ProviderAccountSelection } | undefined
     )?.accountSelection;
+    const check:
+      | ((actual: {
+          target?: string;
+          model?: string;
+          cwd?: string;
+          permission?: string;
+          network: boolean;
+        }) => void)
+      | undefined = config.checkBeforeDispatch;
+    const guardedQuery = (query: QueryFunction): QueryFunction =>
+      check
+        ? (params) => {
+            const profile =
+              sessionConfig && 'providerProfile' in sessionConfig
+                ? sessionConfig.providerProfile
+                : undefined;
+            check({
+              target:
+                profile &&
+                typeof profile === 'object' &&
+                'providerId' in profile &&
+                typeof profile.providerId === 'string'
+                  ? profile.providerId
+                  : undefined,
+              model: params?.options?.model,
+              cwd: params?.options?.cwd,
+              permission: rec.permissionLevel ?? permissionLevel,
+              network: true,
+            });
+            return query(params);
+          }
+        : query;
     let named: NamedAccountQueryAdmission | undefined;
     let namedQueryFn: QueryFunction | undefined;
     if (selection?.kind === 'named') {
@@ -1675,7 +1787,9 @@ export class SessionQueryExecutor {
         // Host shutdown has closed admission: refuse before any reservation is asked for.
         if (!this.namedSettlements.track(named))
           throw namedAccountRefusal('cancelled', 'shutting-down');
-        namedQueryFn = await named.wait(this.moduleLoader.getQueryFunction());
+        namedQueryFn = guardedQuery(
+          await named.wait(this.moduleLoader.getQueryFunction()),
+        );
         await named.bootstrap(
           namedQueryFn,
           selection,
@@ -1686,7 +1800,9 @@ export class SessionQueryExecutor {
       } catch (error) {
         await named?.dispose();
         this.registry.remove(rec);
-        recordAbortSafely(this.logger, () => this.registry.recordAbort(rec, 'query.named-bootstrap-failed'));
+        recordAbortSafely(this.logger, () =>
+          this.registry.recordAbort(rec, 'query.named-bootstrap-failed'),
+        );
         abortController.abort();
         // Fixed fields only: the reason literal and the step, never ids, paths or messages.
         this.logger.warn('[SessionLifecycle] Named admission refused', {
@@ -1718,7 +1834,12 @@ export class SessionQueryExecutor {
         if (named) {
           await named.dispose();
           this.registry.remove(rec);
-          recordAbortSafely(this.logger, () => this.registry.recordAbort(rec, 'query.named-initial-message-failed'));
+          recordAbortSafely(this.logger, () =>
+            this.registry.recordAbort(
+              rec,
+              'query.named-initial-message-failed',
+            ),
+          );
           abortController.abort();
         }
         throw error;
@@ -1780,15 +1901,12 @@ export class SessionQueryExecutor {
         // window before it stops, so a stop is reported as the true total.
         const error = new ProviderTurnEndError(cause, measuredSilenceMs);
         if (!this.registry.recordProviderTurnEnd(rec, error)) return;
-        this.logger.error(
-          `[SessionLifecycle] ${error.message}`,
-          {
-            sessionId,
-            providerBaseUrl,
-            providerModel,
-            resolvedModel: rec.currentModel,
-          },
-        );
+        this.logger.error(`[SessionLifecycle] ${error.message}`, {
+          sessionId,
+          providerBaseUrl,
+          providerModel,
+          resolvedModel: rec.currentModel,
+        });
         this.endBrokenProviderTurn(rec, error);
       },
       (operations) => {
@@ -1821,9 +1939,13 @@ export class SessionQueryExecutor {
         );
       },
     );
-    abortController.signal.addEventListener('abort', () => activityWatchdog.stop(), {
-      once: true,
-    });
+    abortController.signal.addEventListener(
+      'abort',
+      () => activityWatchdog.stop(),
+      {
+        once: true,
+      },
+    );
     rec.activityHold = activityWatchdog;
     // Startup with a queued host prompt is a confirmed turn even before the
     // SDK pulls the initial input. An empty resume waits for provider evidence.
@@ -1848,7 +1970,8 @@ export class SessionQueryExecutor {
       const syncPolicy = this.syncHarnessToPolicy(capabilityPolicy);
       await (named ? named.wait(syncPolicy) : syncPolicy);
       const queryFn =
-        namedQueryFn ?? (await this.moduleLoader.getQueryFunction());
+        namedQueryFn ??
+        guardedQuery(await this.moduleLoader.getQueryFunction());
       const userMessageStream = this.streamPump.createUserMessageStream(
         sessionId,
         abortController,
@@ -1932,7 +2055,11 @@ export class SessionQueryExecutor {
       const canUseTool = sdkOptions.canUseTool;
       if (canUseTool) {
         sdkOptions.canUseTool = async (toolName, input, options) => {
-          const answer = cancellationGuard.trackPermission(rec, options.toolUseID, options.requestId);
+          const answer = cancellationGuard.trackPermission(
+            rec,
+            options.toolUseID,
+            options.requestId,
+          );
           const wasStopped = cancellationGuard.trackPermissionStop(rec);
           let decision;
           try {
@@ -1942,16 +2069,31 @@ export class SessionQueryExecutor {
             throw error;
           }
 
-          const denial = decision?.behavior === 'deny' ? permissionDenial(toolName, decision) : undefined;
-          if (denial?.disposition === 'host-cancel' && wasStopped() && decision?.behavior === 'deny') {
+          const denial =
+            decision?.behavior === 'deny'
+              ? permissionDenial(toolName, decision)
+              : undefined;
+          if (
+            denial?.disposition === 'host-cancel' &&
+            wasStopped() &&
+            decision?.behavior === 'deny'
+          ) {
             answer('host-cancel', denial.origin);
-            return { ...decision, message: 'Ptah closed the permission request because the turn was stopped.' };
+            return {
+              ...decision,
+              message:
+                'Ptah closed the permission request because the turn was stopped.',
+            };
           }
-          if (options.signal.aborted && (!denial || denial.origin === 'host-teardown')) {
+          if (
+            options.signal.aborted &&
+            (!denial || denial.origin === 'host-teardown')
+          ) {
             answer('unknown', 'callback-signal-aborted');
           } else if (denial) answer(denial.disposition, denial.origin);
           else if (!decision) answer('unknown', 'callback-no-decision');
-          else if (decision.behavior === 'deny') answer('policy-deny', 'permission-policy');
+          else if (decision.behavior === 'deny')
+            answer('policy-deny', 'permission-policy');
           else answer('allow', 'permission-callback');
           return decision;
         };
@@ -1961,35 +2103,58 @@ export class SessionQueryExecutor {
           ...sdkOptions.hooks,
           PreToolUse: sdkOptions.hooks.PreToolUse.map((matcher) => ({
             ...matcher,
-            hooks: matcher.hooks.map((hook) => async (input, toolUseId, options) => {
-              if (input.hook_event_name !== 'PreToolUse') return hook(input, toolUseId, options);
-              const answer = cancellationGuard.trackPermission(
-                rec, input.tool_use_id ?? toolUseId ?? '', undefined, 'pre-tool-use',
-              );
-              let output;
-              try {
-                output = await hook(input, toolUseId, options);
-              } catch (error) {
-                answer('host-cancel', 'permission-hook-threw');
-                throw error;
-              }
-              const specific = 'hookSpecificOutput' in output ? output.hookSpecificOutput : undefined;
-              const permission = specific?.hookEventName === 'PreToolUse' ? specific : undefined;
-              if (permission?.permissionDecision === 'deny' || ('decision' in output && output.decision === 'block')) {
-                const message = permission?.permissionDecisionReason ?? ('reason' in output ? output.reason : undefined);
-                const denial = message ? permissionDenial(input.tool_name, { message }) : undefined;
-                if (denial) answer(denial.disposition, denial.origin);
-                else if (options.signal.aborted) answer('host-cancel', 'permission-hook-signal-aborted');
-                else if (matcher.matcher === GATEWAY_APPROVAL_HOOK_MATCHER || matcher.matcher === CRON_APPROVAL_HOOK_MATCHER) {
-                  // The gate only exposes a message for a hard deny. Keep the
-                  // wrapper's source without guessing who supplied the answer.
-                  answer('hook-deny', 'approval-hook');
-                } else answer('policy-deny', 'pre-tool-use');
-              } else if (permission?.permissionDecision === 'allow') {
-                answer('allow', 'pre-tool-use');
-              }
-              return output;
-            }),
+            hooks: matcher.hooks.map(
+              (hook) => async (input, toolUseId, options) => {
+                if (input.hook_event_name !== 'PreToolUse')
+                  return hook(input, toolUseId, options);
+                const answer = cancellationGuard.trackPermission(
+                  rec,
+                  input.tool_use_id ?? toolUseId ?? '',
+                  undefined,
+                  'pre-tool-use',
+                );
+                let output;
+                try {
+                  output = await hook(input, toolUseId, options);
+                } catch (error) {
+                  answer('host-cancel', 'permission-hook-threw');
+                  throw error;
+                }
+                const specific =
+                  'hookSpecificOutput' in output
+                    ? output.hookSpecificOutput
+                    : undefined;
+                const permission =
+                  specific?.hookEventName === 'PreToolUse'
+                    ? specific
+                    : undefined;
+                if (
+                  permission?.permissionDecision === 'deny' ||
+                  ('decision' in output && output.decision === 'block')
+                ) {
+                  const message =
+                    permission?.permissionDecisionReason ??
+                    ('reason' in output ? output.reason : undefined);
+                  const denial = message
+                    ? permissionDenial(input.tool_name, { message })
+                    : undefined;
+                  if (denial) answer(denial.disposition, denial.origin);
+                  else if (options.signal.aborted)
+                    answer('host-cancel', 'permission-hook-signal-aborted');
+                  else if (
+                    matcher.matcher === GATEWAY_APPROVAL_HOOK_MATCHER ||
+                    matcher.matcher === CRON_APPROVAL_HOOK_MATCHER
+                  ) {
+                    // The gate only exposes a message for a hard deny. Keep the
+                    // wrapper's source without guessing who supplied the answer.
+                    answer('hook-deny', 'approval-hook');
+                  } else answer('policy-deny', 'pre-tool-use');
+                } else if (permission?.permissionDecision === 'allow') {
+                  answer('allow', 'pre-tool-use');
+                }
+                return output;
+              },
+            ),
           })),
         };
       }
@@ -1999,14 +2164,20 @@ export class SessionQueryExecutor {
       // Explicit opt-in from the desktop main chat; the other checks are a
       // second line of defence for a caller that sets it by mistake.
       rec.redeliversContinuation =
-        continuationRedelivery === true && !named && permissionLevel === undefined;
+        continuationRedelivery === true &&
+        !named &&
+        permissionLevel === undefined;
       if (!named) {
         const stderr = sdkOptions.stderr;
         sdkOptions.stderr = (data: string) => {
           cancellationGuard.recordCliStderr(rec, data);
           stderr?.(data);
         };
-        const debugFile = resolveCliDebugFile(process.env, rec.tabId, Date.now());
+        const debugFile = resolveCliDebugFile(
+          process.env,
+          rec.tabId,
+          Date.now(),
+        );
         if (debugFile) {
           sdkOptions.debugFile = debugFile;
           this.logger.info('[SessionLifecycle] Claude Code debug log enabled', {
@@ -2035,7 +2206,7 @@ export class SessionQueryExecutor {
       const runResult = named
         ? {
             sdkQuery: await named.launch(
-              namedQueryFn ?? queryFn,
+              queryFn,
               queryOptions.prompt,
               sdkOptions,
               registerKey,
@@ -2080,10 +2251,11 @@ export class SessionQueryExecutor {
       );
 
       const startRegistry = this.subagentStarts;
-      subagentStartTap = startRegistry && new SubagentStartTap(
-        queryOptions.options.cwd,
-        (payload) => startRegistry.notifyAll(payload),
-      );
+      subagentStartTap =
+        startRegistry &&
+        new SubagentStartTap(queryOptions.options.cwd, (payload) =>
+          startRegistry.notifyAll(payload),
+        );
       const releaseStreamTaps = (): void => {
         subagentStartTap?.clear();
         firstCall.release();
@@ -2091,7 +2263,9 @@ export class SessionQueryExecutor {
       };
       return {
         sdkQuery,
-        ...(queryOptions.toolProfileApplied ? { toolProfileApplied: true as const } : {}),
+        ...(queryOptions.toolProfileApplied
+          ? { toolProfileApplied: true as const }
+          : {}),
         initialModel,
         abortController,
         activityWatchdog,
@@ -2100,31 +2274,55 @@ export class SessionQueryExecutor {
         // transformer; release() is idempotent, so both paths are safe.
         onMessage: (message: SDKMessage) => {
           if (message.type === 'assistant') {
-            if (abortController.signal.aborted || rec.ending || rec.query !== sdkQuery ||
-                this.registry.find(registerKey) !== rec) firstCall.release();
+            if (
+              abortController.signal.aborted ||
+              rec.ending ||
+              rec.query !== sdkQuery ||
+              this.registry.find(registerKey) !== rec
+            )
+              firstCall.release();
             else firstCall.observe(message, firstCallSections);
           }
-          if (message.type === 'system' &&
-              message.subtype === 'session_state_changed' && !isSubagentMessage(message)) {
+          if (
+            message.type === 'system' &&
+            message.subtype === 'session_state_changed' &&
+            !isSubagentMessage(message)
+          ) {
             rec.rootSessionState = message.state;
             if (message.state === 'idle') notifyRootBoundary(rec);
           }
           if (message.type === 'result' && isSubagentMessage(message)) return;
-          if (!abortController.signal.aborted) subagentStartTap?.observe(message);
-          const lateInterruptResult = message.type === 'result' &&
-            rec.interruptAwaitingResultYieldSequence !== (rec.yieldSequence ?? 0) &&
-            classifyInterruptedResult(rec, message as typeof message & ResultUserMessageIdentity).isInterruptedResult;
+          if (!abortController.signal.aborted)
+            subagentStartTap?.observe(message);
+          const lateInterruptResult =
+            message.type === 'result' &&
+            rec.interruptAwaitingResultYieldSequence !==
+              (rec.yieldSequence ?? 0) &&
+            classifyInterruptedResult(
+              rec,
+              message as typeof message & ResultUserMessageIdentity,
+            ).isInterruptedResult;
           const automaticContinuation = !lateInterruptResult
             ? cancellationGuard.observe(rec, message, (text) =>
-              this.reportCancellationBackstop?.(rec.tabId, message.session_id ?? rec.realSessionId ?? rec.tabId, text))
+                this.reportCancellationBackstop?.(
+                  rec.tabId,
+                  message.session_id ?? rec.realSessionId ?? rec.tabId,
+                  text,
+                ),
+              )
             : undefined;
           if (lateInterruptResult) {
             cancellationGuard.recordLateResult(
-              rec, message.session_id, rec.interruptAwaitingResultYieldSequence,
+              rec,
+              message.session_id,
+              rec.interruptAwaitingResultYieldSequence,
             );
           }
-          if (message.type === 'result' &&
-              rec.interruptAwaitingResultYieldSequence === (rec.yieldSequence ?? 0)) {
+          if (
+            message.type === 'result' &&
+            rec.interruptAwaitingResultYieldSequence ===
+              (rec.yieldSequence ?? 0)
+          ) {
             // The human interrupt released the pump. This result closes its
             // original root turn without settling a successor prompt. The turn
             // has ended, so clear its state; a queued successor's own
@@ -2134,8 +2332,11 @@ export class SessionQueryExecutor {
           }
           const compaction = compactionTap.observe(message, rec.capacityRoute);
           if (
-            !automaticContinuation || rec.ending || rec.query !== sdkQuery ||
-            this.registry.find(registerKey) !== rec || abortController.signal.aborted
+            !automaticContinuation ||
+            rec.ending ||
+            rec.query !== sdkQuery ||
+            this.registry.find(registerKey) !== rec ||
+            abortController.signal.aborted
           ) {
             automaticContinuation?.veto('record');
             return compaction;
@@ -2147,7 +2348,11 @@ export class SessionQueryExecutor {
               automaticContinuation.text,
               undefined,
               undefined,
-              { automaticContinuation, origin: { kind: 'auto-continuation' }, background: true },
+              {
+                automaticContinuation,
+                origin: { kind: 'auto-continuation' },
+                background: true,
+              },
             ),
           ]).then(() => undefined);
         },
@@ -2168,7 +2373,9 @@ export class SessionQueryExecutor {
       // never started on this init-failure path, but stop() defensively
       // guarantees the timer can never fire after rollback.
       activityWatchdog.stop();
-      recordAbortSafely(this.logger, () => this.registry.recordAbort(rec, 'query.initialization-failed'));
+      recordAbortSafely(this.logger, () =>
+        this.registry.recordAbort(rec, 'query.initialization-failed'),
+      );
       abortController.abort();
       this.logger.error(
         `[SessionLifecycle] Query init failed for session ${sessionId}; rolling back pre-registration`,
@@ -2185,16 +2392,23 @@ export class SessionQueryExecutor {
   }
 
   /** Resolve pending permissions before closing the SDK transport. */
-  private endBrokenProviderTurn(rec: SessionRecord, error: ProviderTurnEndError): void {
+  private endBrokenProviderTurn(
+    rec: SessionRecord,
+    error: ProviderTurnEndError,
+  ): void {
     try {
       this.permissionHandler.cleanupPendingPermissions(rec.tabId);
     } catch (cleanupErr: unknown) {
       this.logger.warn(
         '[SessionLifecycle] Failed to clean up pending permissions after a provider failure',
-        cleanupErr instanceof Error ? cleanupErr : new Error(String(cleanupErr)),
+        cleanupErr instanceof Error
+          ? cleanupErr
+          : new Error(String(cleanupErr)),
       );
     }
-    recordAbortSafely(this.logger, () => this.registry.recordAbort(rec, 'query.provider-turn-failed'));
+    recordAbortSafely(this.logger, () =>
+      this.registry.recordAbort(rec, 'query.provider-turn-failed'),
+    );
     rec.abortController.abort(error);
   }
 

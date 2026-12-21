@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import { resolve } from 'node:path';
-import { Logger } from '@ptah-extension/vscode-core';
+import { Logger, RpcUserError } from '@ptah-extension/vscode-core';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import type {
   ProviderApprovalSink,
@@ -259,6 +259,7 @@ function setup(
     holds: (id, live) => pool.get(id) === live,
     identity: { save: jest.fn(async () => undefined) },
     presentation: { present: jest.fn(), cancelPrompt: jest.fn() },
+    setTabId: jest.fn(),
     publish: jest.fn(async (_id, stream) => {
       for await (const event of stream) published.push(event);
     }),
@@ -335,6 +336,218 @@ async function expectCode(
 }
 
 describe('ProviderSessionChatAdapter', () => {
+  it('refuses guarded ACP starts and messages before acquisition', async () => {
+    const h = setup();
+    const checkBeforeDispatch = jest.fn();
+    await expectCode(
+      h.adapter.startChatSession({
+        tabId: 'tab',
+        prompt: 'first',
+        checkBeforeDispatch,
+      }),
+      'unsupported-option',
+    );
+    expect(h.acquire).not.toHaveBeenCalled();
+    const { id, live } = await startCompleted(h);
+    expect(h.adapter.effectiveRoute(id)).toBeUndefined();
+    const acquired = h.acquire.mock.calls.length;
+    await expectCode(
+      h.adapter.sendMessageToSession(id, 'again', { checkBeforeDispatch }),
+      'unsupported-option',
+    );
+    await expectCode(
+      h.adapter.resumeSession(id, { prompt: 'again', checkBeforeDispatch }),
+      'unsupported-option',
+    );
+    expect(h.acquire).toHaveBeenCalledTimes(acquired);
+    expect(live.prompt).toHaveBeenCalledTimes(1);
+    expect(checkBeforeDispatch).not.toHaveBeenCalled();
+  });
+  it('refuses a changed route during acquire and keeps the Pi session usable', async () => {
+    const h = setup();
+    jest.mocked(h.ports.prepare).mockResolvedValue({
+      seed: { ...seed, profile: 'pi', providerId: 'ptah-pi' },
+    });
+    const acquire = h.acquire.getMockImplementation()!;
+    let allowed = true;
+    let model = 'first';
+    let permission: ProviderSessionPermission = 'ask';
+    h.acquire.mockImplementation(async (request, signal) => {
+      const live = await acquire(request, signal);
+      Object.assign(live, {
+        guardedPrompt: (input: ProviderTurnInput, check: () => void) => {
+          check();
+          return live.prompt(input);
+        },
+        effectiveRoute: () => ({
+          target: 'ptah-pi',
+          model,
+          network: 'allow',
+          permission,
+        }),
+      });
+      allowed = false;
+      return live;
+    });
+    const checkBeforeDispatch = () => {
+      if (!allowed) throw Error('route changed');
+    };
+    await expect(
+      h.adapter.startChatSession({
+        tabId: 'tab',
+        prompt: 'first',
+        checkBeforeDispatch,
+      }),
+    ).rejects.toThrow();
+    const id = h.resolved.mock.calls[0][1] as SessionId;
+    const live = h.lives[0];
+    expect(h.adapter.effectiveRoute(id)).toEqual({
+      target: 'ptah-pi',
+      model,
+      network: 'allow',
+      permission,
+    });
+    model = 'next';
+    permission = 'plan';
+    expect(h.adapter.effectiveRoute(id)).toMatchObject({ model, permission });
+    expect(h.adapter.findLiveChatSessions(id)).toMatchObject([{ model }]);
+    await expect(
+      h.adapter.sendMessageToSession(id, 'again', { checkBeforeDispatch }),
+    ).rejects.toThrow();
+    expect(live.prompt).not.toHaveBeenCalled();
+    expect(h.published).toEqual([]);
+    await h.adapter.sendMessageToSession(id, 'accepted', {
+      checkBeforeDispatch: () => undefined,
+    });
+    await expect(
+      h.adapter.sendMessageToSession(id, 'busy', {
+        checkBeforeDispatch,
+        queueIntent: 'next-turn',
+        clientMessageId: 'held',
+      }),
+    ).rejects.toBeInstanceOf(SessionAdmissionRefusedError);
+    expect(live.prompt).toHaveBeenCalledTimes(1);
+    expect(h.adapter.listQueuedFollowUps(id)).toEqual([]);
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await flush();
+    await h.adapter.closeSession(id);
+    expect(h.adapter.effectiveRoute(id)).toBeUndefined();
+  });
+  it.each([true, false])(
+    'interrupts compact and leaves the next prompt alone, early Stop %s',
+    async (early) => {
+      const h = setup();
+      jest.mocked(h.ports.prepare).mockResolvedValueOnce({
+        seed: { ...seed, profile: 'pi', providerId: 'ptah-pi' },
+      });
+      const { id, live } = await startCompleted(h);
+      let stop!: () => void;
+      const interrupted = new Promise<void>((resolve) => {
+        stop = resolve;
+      });
+      live.interrupt.mockImplementationOnce(async () => {
+        stop();
+        return true;
+      });
+      Object.assign(live, {
+        async compact(hooks: { admitted(turnId: string): void }) {
+          hooks.admitted('summary');
+          await interrupted;
+          throw new Error('stopped');
+        },
+      });
+      const pending = expect(
+        h.adapter.executeSlashCommand(id, '/compact', { tabId: 'tab' }),
+      ).rejects.toThrow();
+      if (!early) await flush();
+      await h.adapter.interruptSession(id);
+      await pending;
+      expect(live.interrupt).toHaveBeenCalledWith('summary');
+      expect(h.ports.publishNotice).toHaveBeenLastCalledWith(
+        id,
+        expect.arrayContaining([
+          expect.objectContaining({ delta: 'Compaction stopped.' }),
+        ]),
+      );
+      const events = collect(
+        await h.adapter.resumeSession(id, { prompt: 'next' }),
+      );
+      await promptedTurn(live, 2);
+      live.emit({
+        type: 'terminal',
+        status: 'completed',
+        disposition: 'reusable',
+      });
+      await events;
+      expect(live.interrupt).toHaveBeenCalledTimes(1);
+    },
+  );
+  it('publishes a start before compact and a boundary only on success', async () => {
+    const h = setup();
+    jest.mocked(h.ports.prepare).mockResolvedValueOnce({
+      seed: { ...seed, profile: 'pi', providerId: 'ptah-pi' },
+    });
+    const { id, live } = await startCompleted(h);
+    const compact = jest.fn(
+      async (
+        hooks: NonNullable<
+          Parameters<NonNullable<ProviderSession['compact']>>[0]
+        >,
+      ) => {
+        expect(h.ports.publishNotice).toHaveBeenCalledTimes(1);
+        expect(h.adapter.canSendFollowUp(id)).toBe(false);
+        hooks.admitted('summary');
+        await hooks.usage('summary', {
+          inputTokens: 7,
+          outputTokens: 3,
+          billingBasis: 'local',
+        });
+      },
+    );
+    Object.assign(live, { compact });
+    await h.adapter.executeSlashCommand(id, '/compact', { tabId: 'tab' });
+    expect(compact).toHaveBeenCalledTimes(1);
+    expect(h.stats).toHaveBeenCalledTimes(1);
+    expect(h.stats.mock.calls[0][0].sessionStats).toMatchObject({
+      turnCount: 1,
+      tokenCount: 10,
+    });
+    expect(h.ports.publishNotice).toHaveBeenLastCalledWith(id, [
+      expect.objectContaining({
+        eventType: 'compaction_complete',
+        trigger: 'manual',
+      }),
+    ]);
+    jest.mocked(h.ports.publishNotice).mockClear();
+    compact.mockRejectedValueOnce(new Error('failed'));
+    await expect(
+      h.adapter.executeSlashCommand(id, '/compact', { tabId: 'tab' }),
+    ).rejects.toBeInstanceOf(ProviderSessionChatAdapterError);
+    expect(h.ports.publishNotice).toHaveBeenLastCalledWith(
+      id,
+      expect.arrayContaining([
+        expect.objectContaining({ delta: 'Compaction failed.' }),
+      ]),
+    );
+    expect(h.adapter.canSendFollowUp(id)).toBe(true);
+  });
+
+  it('refuses compact when the live session lacks the optional control', async () => {
+    const h = setup();
+    const { id } = await startCompleted(h);
+    h.acquire.mockClear();
+    await expectCode(
+      h.adapter.executeSlashCommand(id, '/compact', { tabId: 'tab' }),
+      'unsupported-option',
+    );
+    expect(h.acquire).not.toHaveBeenCalled();
+    expect(h.ports.publishNotice).not.toHaveBeenCalled();
+  });
+
   it('starts a session, saves its identity before the prompt and streams the turn', async () => {
     const h = setup();
     const order: string[] = [];
@@ -616,6 +829,41 @@ describe('ProviderSessionChatAdapter', () => {
     await events;
   });
 
+  it('keeps the previous tab on prompt refusal and binds an idle live resume', async () => {
+    const h = setup();
+    const { id, live } = await startCompleted(h);
+    live.prompt.mockRejectedValueOnce(new Error('refused'));
+    await expect(
+      h.adapter.sendMessageToSession(id, 'test', { tabId: 'other' }),
+    ).rejects.toBeInstanceOf(ProviderSessionChatAdapterError);
+    // An approval raised while the process starts goes to the sending tab.
+    expect(h.ports.acquire).toHaveBeenLastCalledWith(
+      expect.objectContaining({ tabId: 'other' }),
+      expect.anything(),
+    );
+    expect(h.ports.setTabId).toHaveBeenCalledTimes(1);
+    expect(h.ports.setTabId).toHaveBeenCalledWith(id, 'tab-1');
+    expect(h.adapter.resolveLiveSessionId('tab-1')).toBe(id);
+    await h.adapter.resumeSession(id, { tabId: 'other' });
+    expect(h.ports.setTabId).toHaveBeenCalledWith(id, 'other');
+    expect(h.adapter.resolveLiveSessionId('other')).toBe(id);
+    expect(h.adapter.findLiveChatSessions('tab-1')).toEqual([]);
+    const stream = await h.adapter.resumeSession(id, {
+      tabId: 'tab-1',
+      prompt: 'test',
+    });
+    expect(h.adapter.resolveLiveSessionId('other')).toBe(id);
+    const events = collect(stream);
+    await promptedTurn(live, 2);
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await events;
+    expect(h.ports.setTabId).toHaveBeenLastCalledWith(id, 'tab-1');
+  });
+
   it('queues a follow-up sent during a running turn and delivers it next', async () => {
     const h = setup();
     const stream = await h.adapter.startChatSession({
@@ -627,9 +875,13 @@ describe('ProviderSessionChatAdapter', () => {
     await promptedTurn(live);
     const id = h.resolved.mock.calls[0][1] as SessionId;
     await h.adapter.sendMessageToSession(id, 'second', {
+      tabId: 'next',
       clientMessageId: 'client-2',
       queueIntent: 'next-turn',
     });
+    h.adapter.activateSessionTab(id, 'next');
+    expect(h.adapter.resolveLiveSessionId('tab')).toBe(id);
+    expect(h.ports.setTabId).not.toHaveBeenCalled();
     expect(h.followUps).toEqual([
       { sessionId: id, clientMessageId: 'client-2', state: 'queued' },
     ]);
@@ -651,6 +903,10 @@ describe('ProviderSessionChatAdapter', () => {
     await promptedTurn(live, 2);
     expect(live.prompt).toHaveBeenLastCalledWith({ text: 'second' });
     await flush();
+    expect(h.ports.publish).toHaveBeenCalledTimes(1);
+    expect(h.ports.publish).toHaveBeenCalledWith(id, expect.anything(), 'next');
+    expect(h.ports.setTabId).toHaveBeenCalledWith(id, 'next');
+    expect(h.adapter.resolveLiveSessionId('tab')).toBeUndefined();
     expect(h.followUps.at(-1)).toEqual({
       sessionId: id,
       clientMessageId: 'client-2',
@@ -681,6 +937,7 @@ describe('ProviderSessionChatAdapter', () => {
     const id = h.resolved.mock.calls[0][1] as SessionId;
     for (const clientMessageId of ['a', 'b'])
       await h.adapter.sendMessageToSession(id, clientMessageId, {
+        tabId: 'other',
         clientMessageId,
         queueIntent: 'next-turn',
       });
@@ -694,6 +951,8 @@ describe('ProviderSessionChatAdapter', () => {
       ok: true,
     });
     expect(live.steer).toHaveBeenCalledWith({ text: 'a' }, 'turn-1');
+    expect(h.adapter.resolveLiveSessionId('tab')).toBe(id);
+    expect(h.ports.setTabId).not.toHaveBeenCalled();
     await expect(h.adapter.withdrawQueuedFollowUp(id, 'b')).resolves.toBe(true);
     expect(h.followUps.map((change) => change.state)).toEqual([
       'queued',
@@ -1673,23 +1932,43 @@ describe('ProviderSessionChatAdapter durable usage', () => {
     return events;
   }
 
-  it.each(['failed', 'interrupted'] as const)('persists usage on a %s main-chat turn', async (status) => {
-    const sink = fakeSink();
-    const h = setup({ usageSink: sink });
-    const stream = await h.adapter.startChatSession({ tabId: 'tab', prompt: 'hi' });
-    const events = collect(stream);
-    const live = h.lives[0];
-    await promptedTurn(live, 1);
-    live.emit({ type: 'sessionUsage', usage: { contextTokens: 900, contextWindow: 1000 } });
-    live.emit({ type: 'terminal', status, disposition: 'reusable', usage: turnUsage });
-    await events;
-    expect(sink.recordUsage).toHaveBeenCalledTimes(1);
-    expect(sink.recordUsage).toHaveBeenCalledWith(expect.objectContaining({
-      models: [expect.objectContaining({
-        inputTokens: 120, outputTokens: 30, cacheReadTokens: 10,
-      })],
-    }));
-  });
+  it.each(['failed', 'interrupted'] as const)(
+    'persists usage on a %s main-chat turn',
+    async (status) => {
+      const sink = fakeSink();
+      const h = setup({ usageSink: sink });
+      const stream = await h.adapter.startChatSession({
+        tabId: 'tab',
+        prompt: 'hi',
+      });
+      const events = collect(stream);
+      const live = h.lives[0];
+      await promptedTurn(live, 1);
+      live.emit({
+        type: 'sessionUsage',
+        usage: { contextTokens: 900, contextWindow: 1000 },
+      });
+      live.emit({
+        type: 'terminal',
+        status,
+        disposition: 'reusable',
+        usage: turnUsage,
+      });
+      await events;
+      expect(sink.recordUsage).toHaveBeenCalledTimes(1);
+      expect(sink.recordUsage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          models: [
+            expect.objectContaining({
+              inputTokens: 120,
+              outputTokens: 30,
+              cacheReadTokens: 10,
+            }),
+          ],
+        }),
+      );
+    },
+  );
 
   it('persists one provider-session contribution per completed turn', async () => {
     const sink = fakeSink();
@@ -1738,28 +2017,269 @@ describe('ProviderSessionChatAdapter durable usage', () => {
     expect(two.revision).toBeGreaterThan(one.revision);
   });
 
+  it.each([
+    ['local', 0],
+    ['api-key', 0.00018],
+  ] as const)(
+    'uses the live Pi %s source for turn pricing',
+    async (billingBasis, cost) => {
+      const model = 'priced-model';
+      updatePricingMap({
+        [model]: { inputCostPerToken: 1e-6, outputCostPerToken: 2e-6 },
+      });
+      const h = setup();
+      jest.mocked(h.ports.prepare).mockResolvedValueOnce({
+        seed: { ...seed, providerId: 'ptah-pi', profile: 'pi', model },
+      });
+      const events = collect(
+        await h.adapter.startChatSession({ tabId: 'tab', prompt: 'hi' }),
+      );
+      const live = h.lives[0];
+      await promptedTurn(live, 1);
+      live.emit({
+        type: 'terminal',
+        status: 'completed',
+        disposition: 'reusable',
+        usage: { model, billingBasis, inputTokens: 120, outputTokens: 30 },
+      });
+      await events;
+      expect(h.stats.mock.calls[0][0].turnCost).toBeCloseTo(cost, 8);
+      expect(h.stats.mock.calls[0][0].sessionStats).toMatchObject({
+        piBillingBasis: billingBasis,
+        piSetEffort: false,
+      });
+    },
+  );
+
+  it('refuses an unsupported Pi effort change before saving or applying it', async () => {
+    const h = setup();
+    jest.mocked(h.ports.prepare).mockResolvedValue({
+      seed: { ...seed, profile: 'pi', providerId: 'ptah-pi' },
+    });
+    const { id, live } = await startCompleted(h);
+    live.caps = { ...live.caps, setEffort: false };
+    await expect(h.adapter.setSessionEffort(id, 'high')).rejects.toThrow(
+      /not available/,
+    );
+    expect(live.setEffort).not.toHaveBeenCalled();
+    live.caps = { ...live.caps, setEffort: true };
+    await h.adapter.setSessionEffort(id, 'high');
+    expect(live.setEffort).toHaveBeenCalledWith('high');
+  });
+  it('keeps Pi user refusals on send and steer without logging or requeueing', async () => {
+    const h = setup();
+    jest.mocked(h.ports.prepare).mockResolvedValue({
+      seed: { ...seed, profile: 'pi', providerId: 'ptah-pi' },
+    });
+    const { id, live } = await startCompleted(h);
+    const refusal = new RpcUserError(
+      '384 KiB each',
+      'PROVIDER_SESSION_UNSUPPORTED_OPTION',
+    );
+    live.prompt.mockRejectedValueOnce(refusal);
+    await expect(h.adapter.sendMessageToSession(id, 'fixture')).rejects.toBe(
+      refusal,
+    );
+    live.prompt.mockRejectedValueOnce(refusal);
+    await expect(
+      h.adapter.resumeSession(id, { prompt: 'fixture' }),
+    ).rejects.toBe(refusal);
+    const events = collect(
+      await h.adapter.resumeSession(id, { prompt: 'fixture' }),
+    );
+    live.caps = { ...live.caps, steer: true };
+    live.steer = jest.fn().mockRejectedValue(refusal);
+    await h.adapter.sendMessageToSession(id, 'fixture', {
+      queueIntent: 'next-turn',
+      clientMessageId: 'a',
+    });
+    await h.adapter.steerQueuedFollowUp(id, 'a');
+    expect(h.followUps.at(-1)).toMatchObject({
+      state: 'failed',
+      reason: refusal.message,
+    });
+    expect(h.adapter.listQueuedFollowUps(id)).toHaveLength(0);
+    expect(h.logger.error).not.toHaveBeenCalled();
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await events;
+  });
+  it.each(['pi', 'antigravity', 'copilot', 'kimi'] as const)(
+    'uses the newly prepared permission on a closed %s chat resume',
+    async (profile) => {
+      const h = setup();
+      const route = { ...seed, profile };
+      jest
+        .mocked(h.ports.prepare)
+        .mockResolvedValueOnce({ seed: route, permission: 'ask' });
+      const { id, live } = await startCompleted(h);
+      await h.adapter.closeSession(id);
+      jest.mocked(h.ports.prepare).mockResolvedValueOnce({
+        seed: route,
+        permission: 'yolo',
+        resume: { nativeSessionId: live.nativeSessionId },
+      });
+      const command = { prompt: '/fixture', userTypedSlash: true as const };
+      const events = collect(await h.adapter.resumeSession(id, command));
+      const resumed = h.lives[1];
+      await promptedTurn(resumed);
+      expect(resumed.setPermission).toHaveBeenCalledWith('yolo');
+      expect(h.adapter.getPermissionLevel(id)).toBe('yolo');
+      resumed.emit({
+        type: 'terminal',
+        status: 'completed',
+        disposition: 'reusable',
+      });
+      await events;
+    },
+  );
+
+  it('keeps the inherited ask mode for a typed command after the saved default changes', async () => {
+    const saved = jest.fn((): ProviderSessionPermission => 'ask');
+    const h = setup({ readSavedPermissionLevel: saved });
+    jest.mocked(h.ports.prepare).mockResolvedValueOnce({
+      seed: { ...seed, profile: 'pi', providerId: 'ptah-pi' },
+      permission: 'ask',
+    });
+    const { id, live } = await startCompleted(h);
+    saved.mockReturnValue('yolo');
+    const command = { prompt: '/fixture', userTypedSlash: true as const };
+    const events = collect(await h.adapter.resumeSession(id, command));
+    await promptedTurn(live, 2);
+    expect(live.setPermission).not.toHaveBeenCalledWith('yolo');
+    expect(h.adapter.getPermissionLevel(id)).toBe('ask');
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await events;
+  });
+
+  it('queues a busy Pi command with its expansion marker and refuses steering it', async () => {
+    const h = setup();
+    jest.mocked(h.ports.prepare).mockResolvedValueOnce({
+      seed: { ...seed, profile: 'pi', providerId: 'ptah-pi' },
+    });
+    const events = collect(
+      await h.adapter.startChatSession({ tabId: 'tab', prompt: 'fixture' }),
+    );
+    const live = h.lives[0];
+    await promptedTurn(live);
+    const id = h.resolved.mock.calls[0][1] as SessionId;
+    const config = {
+      prompt: '/fixture',
+      userTypedSlash: true as const,
+      clientMessageId: 'cmd',
+    };
+    await collect(await h.adapter.resumeSession(id, config));
+    expect(h.adapter.listQueuedFollowUps(id)).toHaveLength(1);
+    expect(await h.adapter.steerQueuedFollowUp(id, 'cmd')).toMatchObject({
+      ok: false,
+    });
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await events;
+    await promptedTurn(live, 2);
+    expect(live.prompt).toHaveBeenLastCalledWith({
+      text: '/fixture',
+      userTypedSlash: true,
+    });
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await flush();
+  });
+  it('passes the host slash marker for a Pi user turn and keeps peer input literal', async () => {
+    const h = setup();
+    jest.mocked(h.ports.prepare).mockResolvedValueOnce({
+      seed: { ...seed, profile: 'pi', providerId: 'ptah-pi' },
+    });
+    const config = {
+      tabId: 'tab',
+      prompt: '/fixture',
+      userTypedSlash: true as const,
+      effort: 'high' as const,
+    };
+    const events = collect(await h.adapter.startChatSession(config));
+    const live = h.lives[0];
+    await promptedTurn(live);
+    expect(live.setEffort).toHaveBeenCalledWith('high');
+    expect(live.prompt).toHaveBeenLastCalledWith({
+      text: '/fixture',
+      userTypedSlash: true,
+    });
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await events;
+    const id = h.resolved.mock.calls[0][1] as SessionId;
+    const peer = h.adapter.sendMessageToSession(id, '/fixture', {
+      origin: { kind: 'peer', from: 'peer', name: 'Peer' },
+    });
+    await promptedTurn(live, 2);
+    expect(live.prompt).toHaveBeenLastCalledWith({ text: '/fixture' });
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await peer;
+  });
+
   it('persists measured Kimi subscription usage at its catalog rate', async () => {
     const model = 'kimi-k2.5';
-    updatePricingMap({ 'moonshotai/kimi-k2.5': { inputCostPerToken: 1e-6, outputCostPerToken: 2e-6 } });
+    updatePricingMap({
+      'moonshotai/kimi-k2.5': {
+        inputCostPerToken: 1e-6,
+        outputCostPerToken: 2e-6,
+      },
+    });
     const sink = fakeSink();
     const h = setup({ usageSink: sink });
-    jest.mocked(h.ports.prepare).mockResolvedValueOnce({ seed: { ...seed, providerId: 'kimi-cli', profile: 'kimi', model } });
-    const events = collect(await h.adapter.startChatSession({ tabId: 'tab', prompt: 'hi' }));
+    jest.mocked(h.ports.prepare).mockResolvedValueOnce({
+      seed: { ...seed, providerId: 'kimi-cli', profile: 'kimi', model },
+    });
+    const events = collect(
+      await h.adapter.startChatSession({ tabId: 'tab', prompt: 'hi' }),
+    );
     const live = h.lives[0];
     await promptedTurn(live, 1);
     live.emit({
-      type: 'terminal', status: 'completed', disposition: 'reusable',
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
       usage: { model, inputTokens: 120, outputTokens: 30 },
     });
     await events;
 
-    expect(h.stats).toHaveBeenCalledWith(expect.objectContaining({
-      costBasis: 'covered-by-subscription',
-    }));
-    expect(sink.recordUsage).toHaveBeenCalledWith(expect.objectContaining({
-      providerId: 'kimi-cli',
-      models: [expect.objectContaining({ modelId: model, knownCostMicroUsd: 180, costAuthority: 'model-priced' })],
-    }));
+    expect(h.stats).toHaveBeenCalledWith(
+      expect.objectContaining({
+        costBasis: 'covered-by-subscription',
+      }),
+    );
+    expect(sink.recordUsage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: 'kimi-cli',
+        models: [
+          expect.objectContaining({
+            modelId: model,
+            knownCostMicroUsd: 180,
+            costAuthority: 'model-priced',
+          }),
+        ],
+      }),
+    );
   });
 
   it('persists a priced turn in micro-USD as model-priced', async () => {

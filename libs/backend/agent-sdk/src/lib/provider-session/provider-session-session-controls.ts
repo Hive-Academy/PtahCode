@@ -1,4 +1,10 @@
-import type { Logger } from '@ptah-extension/vscode-core';
+import { randomUUID } from 'node:crypto';
+import {
+  providerSessionNotice,
+  recordProviderUsage,
+  type ProviderSessionTurnDependencies,
+} from './provider-session-turn-stream';
+import { RpcUserError, type Logger } from '@ptah-extension/vscode-core';
 import type {
   ProviderSession,
   ProviderSessionPermission,
@@ -28,9 +34,12 @@ interface SessionControlsDependencies {
   readonly opening: Map<string, ProviderSessionOpening>;
   readonly ports: Pick<
     ProviderSessionChatPorts,
-    'release' | 'readSavedPermissionLevel'
+    'release' | 'readSavedPermissionLevel' | 'publishNotice'
   >;
   readonly logger: Logger;
+  acquire(session: Session): Promise<ProviderSession>;
+  turnDependencies(): ProviderSessionTurnDependencies;
+  onIdle(session: Session): void;
   session(id: SessionId): Session;
   /** The cached process while the pool still holds it (else forgotten). */
   current(session: Session): ProviderSession | undefined;
@@ -191,9 +200,93 @@ export class ProviderSessionSessionControls {
   async executeSlashCommand(
     ...[id, command]: Parameters<IAgentAdapter['executeSlashCommand']>
   ): Promise<AsyncIterable<FlatStreamEventUnion>> {
-    this.deps.session(id);
-    // `/compact` and other native commands are not offered by provider
-    // sessions; the slash router answers them before reaching here.
+    const session = this.deps.session(id);
+    if (command.trim() === '/compact') {
+      if (session.prepared.seed.profile !== 'pi')
+        throw new ProviderSessionChatAdapterError(
+          'unsupported-option',
+          'compact',
+          { option: '/compact' },
+        );
+      if (session.busy)
+        throw new ProviderSessionChatAdapterError('busy', 'compact');
+      session.busy = true;
+      let started = false;
+      try {
+        const live = await this.deps.acquire(session);
+        if (!live.compact)
+          throw new ProviderSessionChatAdapterError(
+            'unsupported-option',
+            'compact',
+            { option: '/compact' },
+          );
+        const messageId = randomUUID();
+        const base = { messageId, sessionId: id, trigger: 'manual' as const };
+        const preTokens = session.lastRequestTokens;
+        // A compaction_complete resets the transcript. Use a closed notice for
+        // progress until the renderer has a non-destructive failure boundary.
+        await this.deps.ports.publishNotice(
+          id,
+          providerSessionNotice(id, 'compact', 'Compacting conversation.'),
+        );
+        started = true;
+        const startTime = Date.now();
+        await live.compact({
+          admitted: (turnId) => {
+            session.turnId = turnId;
+            if (session.pendingInterrupt) {
+              session.pendingInterrupt = false;
+              void live
+                .interrupt(turnId)
+                .catch(() => this.close(session, 'broken'))
+                .catch(() => undefined);
+            }
+          },
+          usage: (turnId, usage) =>
+            recordProviderUsage(
+              session,
+              live,
+              turnId,
+              usage,
+              startTime,
+              this.deps.turnDependencies(),
+            ),
+        });
+        session.lastRequestTokens = undefined;
+        started = false;
+        await this.deps.ports.publishNotice(id, [
+          {
+            ...base,
+            id: messageId + ':end',
+            timestamp: Date.now(),
+            eventType: 'compaction_complete',
+            preTokens,
+          },
+        ]);
+      } catch (error) {
+        if (started)
+          await this.deps.ports.publishNotice(
+            id,
+            providerSessionNotice(
+              id,
+              'compact',
+              session.stopRequested
+                ? 'Compaction stopped.'
+                : 'Compaction failed.',
+            ),
+          );
+        throw this.deps.failure(error, 'compact');
+      } finally {
+        session.turnId = undefined;
+        session.pendingInterrupt = false;
+        session.stopRequested = false;
+        session.busy = false;
+        this.deps.onIdle(session);
+      }
+      return (async function* () {
+        /* Compaction emits standalone events. */
+      })();
+    }
     throw new ProviderSessionChatAdapterError(
       'unsupported-option',
       'slashCommand',
@@ -293,6 +386,14 @@ export class ProviderSessionSessionControls {
     ...[id, effort]: Parameters<IAgentAdapter['setSessionEffort']>
   ): Promise<void> {
     const session = this.deps.session(id);
+    if (
+      session.prepared.seed.profile === 'pi' &&
+      !session.live?.capabilities().setEffort
+    )
+      throw new RpcUserError(
+        'Reasoning effort is not available for this model.',
+        'PROVIDER_SESSION_UNSUPPORTED_OPTION',
+      );
     await this.apply(session, 'effort', (live) => live.setEffort(effort));
     session.settings = { ...session.settings, effort };
   }

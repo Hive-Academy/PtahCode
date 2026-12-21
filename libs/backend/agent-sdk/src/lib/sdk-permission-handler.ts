@@ -381,7 +381,9 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     // unattended prompt instead of routing to the parent's tab.
     @inject(SDK_TOKENS.SDK_SESSION_LIVENESS_LOOKUP, { isOptional: true })
     private readonly sessionLiveness?: SdkSessionLivenessLookup,
-    @inject(SDK_TOKENS.SDK_PLAN_APPROVED_CALLBACK_REGISTRY, { isOptional: true })
+    @inject(SDK_TOKENS.SDK_PLAN_APPROVED_CALLBACK_REGISTRY, {
+      isOptional: true,
+    })
     planApprovals?: PlanApprovedCallbackRegistry,
     @inject(PERMISSION_ID_REFERENCE, { isOptional: true })
     private readonly referenceId?: (id: string) => string,
@@ -424,6 +426,25 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
   getPendingCliAgentPermissions(): AgentPermissionRequest[] {
     return [...this.pendingCliAgentPermissions.values()].filter((request) =>
       this.pendingRequests.has(request.requestId),
+    );
+  }
+
+  askPiQuestion(
+    input: Record<string, unknown>,
+    toolUseId: string,
+    sessionId: SessionId,
+    signal: AbortSignal,
+    tabId: TabId,
+  ): Promise<PermissionResult> {
+    return this.askUserQuestion.handleAskUserQuestion(
+      input,
+      toolUseId,
+      sessionId,
+      signal,
+      tabId,
+      undefined,
+      undefined,
+      { requireUserAnswer: true },
     );
   }
 
@@ -546,12 +567,15 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       return this.sendCliAgentPermissionRequest(payload, cliAgentId);
     }
 
-    this.logger.debug(`[SdkPermissionHandler] Permission event emitter called`, {
-      payloadId: payload.id,
-      payloadToolName: payload.toolName,
-      payloadToolUseId: payload.toolUseId,
-      payloadAgentToolCallId: payload.agentToolCallId,
-    });
+    this.logger.debug(
+      `[SdkPermissionHandler] Permission event emitter called`,
+      {
+        payloadId: payload.id,
+        payloadToolName: payload.toolName,
+        payloadToolUseId: payload.toolUseId,
+        payloadAgentToolCallId: payload.agentToolCallId,
+      },
+    );
 
     const delivered = await this.webviewManager.sendMessage(
       'ptah.main',
@@ -567,7 +591,11 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     }
     this.logger.warn(
       '[SdkPermissionHandler] Permission event not delivered to webview',
-      { requestId: payload.id, toolName: payload.toolName, sessionId: payload.sessionId },
+      {
+        requestId: payload.id,
+        toolName: payload.toolName,
+        sessionId: payload.sessionId,
+      },
     );
     this.cancelRequest(
       payload.id,
@@ -606,7 +634,11 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       !Number.isFinite(Date.parse(owner.startedAt)) ||
       owner.status !== 'running'
     ) {
-      this.cancelRequest(payload.id, 'host-delivery-failed', 'Permission lane owner unavailable');
+      this.cancelRequest(
+        payload.id,
+        'host-delivery-failed',
+        'Permission lane owner unavailable',
+      );
       return;
     }
     let toolArgs: string;
@@ -1539,13 +1571,19 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         !cliAgentId,
       );
       if (this.pendingRequests.has(requestId)) {
-        void this.sendPermissionRequest(request, cliAgentId).catch((error: unknown) => {
-          this.logger.error(
-            '[SdkPermissionHandler] Failed to send permission request',
-            { error, requestId, agentId: cliAgentId },
-          );
-          this.cancelRequest(requestId, 'host-delivery-failed', 'Failed to send permission request to UI');
-        });
+        void this.sendPermissionRequest(request, cliAgentId).catch(
+          (error: unknown) => {
+            this.logger.error(
+              '[SdkPermissionHandler] Failed to send permission request',
+              { error, requestId, agentId: cliAgentId },
+            );
+            this.cancelRequest(
+              requestId,
+              'host-delivery-failed',
+              'Failed to send permission request to UI',
+            );
+          },
+        );
 
         this.logger.debug(`[SdkPermissionHandler] Permission request emitted`, {
           requestId,
@@ -1611,12 +1649,23 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
             toolName,
           })
           .catch((error) => {
-            this.logger.error('[SdkPermissionHandler] Failed to dismiss expired permission', { error, requestId });
+            this.logger.error(
+              '[SdkPermissionHandler] Failed to dismiss expired permission',
+              { error, requestId },
+            );
           });
       }
-      const denial = hostPermissionDenial(toolName, response.origin, isUnattended);
+      const denial = hostPermissionDenial(
+        toolName,
+        response.origin,
+        isUnattended,
+      );
       return signal?.aborted && response.origin === 'host-teardown'
-        ? { ...denial, message: 'Ptah closed the permission request because the tool call was interrupted.' }
+        ? {
+            ...denial,
+            message:
+              'Ptah closed the permission request because the tool call was interrupted.',
+          }
         : denial;
     }
 
@@ -1798,7 +1847,11 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       };
 
       const onAbort = () => {
-        this.cancelRequest(requestId, 'host-teardown', 'Permission signal aborted');
+        this.cancelRequest(
+          requestId,
+          'host-teardown',
+          'Permission signal aborted',
+        );
       };
       signal?.addEventListener('abort', onAbort, { once: true });
 
@@ -1864,11 +1917,14 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       return;
     }
 
-    this.logger.debug(`[SdkPermissionHandler] Cleaning up pending permissions`, {
-      sessionId: sessionId ?? 'all',
-      pendingPermissionCount: this.pendingRequests.size,
-      pendingQuestionCount: this.askUserQuestion.pendingCount,
-    });
+    this.logger.debug(
+      `[SdkPermissionHandler] Cleaning up pending permissions`,
+      {
+        sessionId: sessionId ?? 'all',
+        pendingPermissionCount: this.pendingRequests.size,
+        pendingQuestionCount: this.askUserQuestion.pendingCount,
+      },
+    );
 
     if (sessionId) {
       for (const [requestId, pending] of this.pendingRequests.entries()) {

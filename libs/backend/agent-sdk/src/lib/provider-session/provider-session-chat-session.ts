@@ -62,7 +62,12 @@ export function createProviderSessionChatSession(
     ...(title ? { title } : {}),
     nativeSessionId: prepared.resume?.nativeSessionId ?? '',
     contextId: '',
-    settings: permission ? { permission } : {},
+    settings: {
+      ...(permission ? { permission } : {}),
+      ...(prepared.seed.profile === 'pi' && config.effort
+        ? { effort: config.effort }
+        : {}),
+    },
     ...(!permission && prepared.permission
       ? { inheritedPermission: prepared.permission }
       : {}),

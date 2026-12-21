@@ -2,7 +2,7 @@ import type { LiveChatSession } from '@ptah-extension/platform-core';
 import { randomUUID } from 'node:crypto';
 import { realpath as fsRealpath } from 'node:fs/promises';
 import { z } from 'zod';
-import type { Logger } from '@ptah-extension/vscode-core';
+import { RpcUserError, type Logger } from '@ptah-extension/vscode-core';
 import type { ProviderSession } from '@ptah-extension/provider-session-contracts';
 import {
   MAX_IMAGE_SIZE_BYTES,
@@ -18,6 +18,7 @@ import {
   type SessionEndCause,
   type SteerQueuedFollowUpResult,
 } from '@ptah-extension/shared';
+import { startUntilAdmitted } from '../codex-app-server/codex-chat-admission';
 import type { NativeChatAdapter } from '../codex-app-server/routing-agent-adapter';
 import type { SessionApprovalRouter } from '../codex-app-server/session-approval-router';
 import type { SessionTurnStateRegistry } from '../helpers/session-turn-state.registry';
@@ -117,6 +118,9 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
       ports: this.ports,
       logger: this.ports.logger,
       session: (id) => this.session(id),
+      acquire: (session) => this.live(session),
+      turnDependencies: () => this.turnDeps,
+      onIdle: (session) => this.drain(session),
       current: (session) => this.current(session),
       failure: (error, operation) => this.failure(error, operation),
       rejectQueued: (session) => this.followUps.rejectAll(session),
@@ -142,13 +146,18 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
       turnState,
       logger: this.ports.logger,
       realpath,
-      live: (session, refreshInheritedPermission) =>
-        this.live(session, refreshInheritedPermission),
+      live: (session, refreshInheritedPermission, tabId) =>
+        this.live(session, refreshInheritedPermission, tabId),
       stats: (payload) => this.stats?.(payload),
       usage: this.usage,
       pricingReady,
       failure: (error, operation) => this.failure(error, operation),
       broken: (session) => this.broken(session),
+      bindTab: (session, tabId) => this.bindTab(session, tabId),
+      restoreTab: (session) => {
+        if (!session.closing && this.sessions.get(session.id) === session)
+          this.ports.setTabId?.(session.id, session.tabId);
+      },
       onIdle: (session) => this.drain(session),
     };
   }
@@ -215,6 +224,17 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
     });
   }
 
+  /** Network deny requires an enforced block across the entire live session,
+   * including commands and tools. Allow discloses that no such block is enforced.
+   */
+  effectiveRoute(sessionId: string) {
+    if (!SessionId.validate(sessionId)) return undefined;
+    const session = this.sessions.get(sessionId);
+    if (!session || session.closing) return undefined;
+    const live = this.current(session);
+    return live?.guardedPrompt ? live.effectiveRoute?.() : undefined;
+  }
+
   /** Trusted live level for a provider-session chat, including runtime changes. */
   getPermissionLevel(
     sessionId: string,
@@ -232,7 +252,11 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
   findLiveChatSessions(callerId: string): LiveChatSession[] {
     const matches: LiveChatSession[] = [];
     for (const session of this.sessions.values()) {
-      if (session.closing || (session.id !== callerId && session.tabId !== callerId)) continue;
+      if (
+        session.closing ||
+        (session.id !== callerId && session.tabId !== callerId)
+      )
+        continue;
       const live = this.current(session);
       matches.push({
         runtime: 'provider-session',
@@ -240,8 +264,14 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
         tabId: session.tabId,
         workspaceRoot: session.prepared.seed.workspacePath,
         cwd: session.prepared.seed.workspacePath,
-        model: session.settings.model ?? session.prepared.seed.model,
-        permissionLevel: session.settings.permission ??
+        model:
+          (session.prepared.seed.profile === 'pi'
+            ? live?.effectiveRoute?.()?.model
+            : undefined) ??
+          session.settings.model ??
+          session.prepared.seed.model,
+        permissionLevel:
+          session.settings.permission ??
           (live ? this.ports.initialPermission?.(session.id, live) : undefined),
       });
     }
@@ -267,6 +297,23 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
     return this.open(config);
   }
 
+  private bindTab(session: Session, tabId: string): void {
+    if (
+      !tabId.trim() ||
+      session.closing ||
+      this.sessions.get(session.id) !== session
+    )
+      return;
+    session.tabId = tabId;
+    this.ports.setTabId?.(session.id, tabId);
+  }
+
+  activateSessionTab(id: SessionId, tabId: string): void {
+    const session = this.sessions.get(id);
+    // A running turn keeps its broadcaster and approval destination.
+    if (session && !session.busy) this.bindTab(session, tabId);
+  }
+
   async resumeSession(
     id: SessionId,
     config: AgentSessionResumeConfig = {},
@@ -290,11 +337,58 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
       config.images,
       session,
     );
-    return isEmptyTurn(input)
-      ? emptyStream()
-      : this.turn(session, input, {
-          refreshInheritedPermission: config.permissionLevel === undefined,
+    if (isEmptyTurn(input)) {
+      if (config.tabId) this.activateSessionTab(id, config.tabId);
+      return emptyStream();
+    }
+    const { checkBeforeDispatch } = config;
+    if (
+      checkBeforeDispatch &&
+      (session.prepared.seed.profile !== 'pi' ||
+        !this.current(session)?.guardedPrompt)
+    )
+      this.unsupported('guarded dispatch');
+    if (
+      checkBeforeDispatch &&
+      (session.busy || this.followUps.hasHeld(session))
+    )
+      throw new SessionAdmissionRefusedError('busy', id);
+    const slash = typedSlash(config, session);
+    const first = { ...input, ...slash, tabId: config.tabId };
+    const options = {
+      clientMessageId:
+        slash.userTypedSlash && 'clientMessageId' in config
+          ? this.parseClientMessageId(config.clientMessageId)
+          : undefined,
+      refreshInheritedPermission:
+        !slash.userTypedSlash && config.permissionLevel === undefined,
+    };
+    if (
+      slash.userTypedSlash &&
+      (session.busy || this.followUps.hasHeld(session))
+    ) {
+      const { clientMessageId } = options;
+      if (!clientMessageId)
+        throw new ProviderSessionChatAdapterError(
+          'busy',
+          'Wait for the current turn before sending a command.',
+        );
+      if (!this.followUps.isQueued(session, clientMessageId))
+        this.followUps.holdFollowUp(session, first, {
+          clientMessageId,
+          content: input.text,
         });
+      return emptyStream();
+    }
+    return checkBeforeDispatch || session.prepared.seed.profile === 'pi'
+      ? startUntilAdmitted((admission) =>
+          this.turn(session, first, {
+            ...options,
+            admission,
+            checkBeforeDispatch,
+          }),
+        )
+      : this.turn(session, first, options);
   }
 
   private async open(
@@ -320,7 +414,13 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
       );
       // Refused before anything spawns.
       const input = this.turnInput(config.prompt, config.files, config.images);
-      prepared = await this.ports.prepare(config, resumeId);
+      const { checkBeforeDispatch, ...hostConfig } = config;
+      prepared = await this.ports.prepare(hostConfig, resumeId);
+      if (
+        checkBeforeDispatch &&
+        (prepared.seed.profile !== 'pi' || isEmptyTurn(input))
+      )
+        this.unsupported('guarded dispatch');
       this.checkOpening(opening, generation);
       if (resumeId && !prepared.resume)
         throw new ProviderSessionChatAdapterError('resume-failed', 'open');
@@ -355,10 +455,20 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
         ...(!resumeId ? { isNewSession: true as const } : {}),
         timestamp: Date.now(),
       });
-      return isEmptyTurn(input)
-        ? emptyStream()
-        : this.turn(session, input, { clientMessageId });
+      if (isEmptyTurn(input)) return emptyStream();
+      const first = { ...input, ...typedSlash(config, session) };
+      return checkBeforeDispatch || prepared.seed.profile === 'pi'
+        ? await startUntilAdmitted((admission) =>
+            this.turn(session, first, {
+              admission,
+              clientMessageId,
+              checkBeforeDispatch,
+            }),
+          )
+        : this.turn(session, first, { clientMessageId });
     } catch (error) {
+      if (prepared?.seed.profile === 'pi' && error instanceof RpcUserError)
+        throw error;
       throw this.failure(error, 'open', prepared);
     } finally {
       this.opening.delete(key);
@@ -382,13 +492,16 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
     failReason: ProviderSessionReleaseReason,
     check?: () => void,
     openingPermission?: Session['settings']['permission'],
+    // The process can ask for approval while it starts, so the host needs the
+    // sending tab then. The session itself moves only on prompt admission.
+    tabId = session.tabId,
   ): Promise<ProviderSession> {
     const nativeSessionId = session.nativeSessionId || undefined;
     const seed = session.prepared.seed;
     const live = await this.ports.acquire(
       {
         sessionId: session.id,
-        ...(session.tabId ? { tabId: session.tabId } : {}),
+        ...(tabId ? { tabId } : {}),
         seed: session.settings.model
           ? { ...seed, model: session.settings.model }
           : seed,
@@ -430,6 +543,10 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
         // Publish the replacement before queued toggles can update it.
         if (previous) session.approvals.cancelAll('superseded');
         session.nativeSessionId = live.nativeSessionId;
+        const activeModel =
+          seed.profile === 'pi' ? live.effectiveRoute?.()?.model : undefined;
+        if (activeModel)
+          session.settings = { ...session.settings, model: activeModel };
         session.contextId = randomUUID();
         session.live = live;
       });
@@ -454,6 +571,7 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
   private async live(
     session: Session,
     refreshInheritedPermission = false,
+    tabId?: string,
   ): Promise<ProviderSession> {
     if (refreshInheritedPermission)
       await this.controls.refreshInheritedPermission(session);
@@ -470,6 +588,7 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
       refreshInheritedPermission
         ? (session.settings.permission ?? session.inheritedPermission)
         : undefined,
+      tabId,
     );
   }
 
@@ -522,7 +641,7 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
         new ProviderSessionChatAdapterError('busy', 'turn'),
       );
     return publishProviderSessionTurn(session, input, options, this.turnDeps, {
-      publish: (id, stream) => this.ports.publish(id, stream),
+      publish: (id, stream) => this.ports.publish(id, stream, input.tabId),
       unreserve: () => {
         session.busy = false;
         this.drain(session);
@@ -550,7 +669,9 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
     } catch (error) {
       throw this.failure(error, 'messageOptions');
     }
-    const requireIdle = options?.admission === 'require-idle';
+    const checkBeforeDispatch = options?.checkBeforeDispatch;
+    const requireIdle =
+      !!checkBeforeDispatch || options?.admission === 'require-idle';
     const current = this.sessions.get(id);
     if (requireIdle) {
       if (!current || current.closing)
@@ -559,12 +680,18 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
         throw new SessionAdmissionRefusedError('busy', id);
     }
     const session = this.session(id);
-    const input = this.turnInput(
-      text,
-      options?.files,
-      options?.images,
-      session,
-    );
+    if (
+      checkBeforeDispatch &&
+      (session.prepared.seed.profile !== 'pi' ||
+        !this.current(session)?.guardedPrompt)
+    )
+      this.unsupported('guarded dispatch');
+    const input = {
+      ...this.turnInput(text, options?.files, options?.images, session),
+      ...(!inboundPeer && options?.tabId?.trim()
+        ? { tabId: options.tabId }
+        : {}),
+    };
     const held = session.busy || this.followUps.hasHeld(session);
     if (options?.queueIntent === 'next-turn' && !inboundPeer && !requireIdle) {
       if (!clientMessageId)
@@ -596,6 +723,7 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
     }
     if (held) throw new ProviderSessionChatAdapterError('busy', 'turn');
     await this.publishTurn(session, input, {
+      checkBeforeDispatch,
       ...(clientMessageId ? { clientMessageId } : {}),
       ...(inboundPeer ? { inboundPeer } : {}),
     });
@@ -859,6 +987,17 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
     );
     return failure;
   }
+}
+
+function typedSlash(
+  config: AgentSessionStartConfig | AgentSessionResumeConfig,
+  session: Session,
+) {
+  return session.prepared.seed.profile === 'pi' &&
+    'userTypedSlash' in config &&
+    config.userTypedSlash === true
+    ? { userTypedSlash: true as const }
+    : {};
 }
 
 /** At most this many images per turn, as the chat image picker allows. */
