@@ -299,13 +299,27 @@ function buildProcedureSteps(
       'already answers, and never answer a discovery question on my behalf. ' +
       'A preference I stated in the intake is a preference, not an answer: ' +
       'record it and still put the choice to me when its turn comes. ' +
-      'In every question card, make the first option the one that defers ' +
+      'In a consequential card, make the first option the one that defers ' +
       '("Not sure yet", "Leave this open", "Stop here and wait for me"), and ' +
-      'word it as deferral, never as a decision. If a card comes back with ' +
-      'that first option and nothing else, treat it as unanswered, say so, ' +
+      'word it as deferral, never as a decision. A card is consequential ' +
+      'when it settles something costly to reverse — the deployment ' +
+      'topology, any provider, the persistence engine, the tenancy model, ' +
+      'the authentication approach, the frontend or API framework, the ' +
+      'workspace tool — or when it asks a jurisdiction or tax fact, ' +
+      'confirms a vendor class, asks me to accept all recommendations, or ' +
+      'asks permission to scaffold. If you are unsure whether a card is ' +
+      'consequential, it is. If a consequential card comes back with that ' +
+      'first option and nothing else, treat it as unanswered, say so, ' +
       'and do not proceed on it. A deliberate choice is always a different ' +
       'option: "skip the design stage" is a decision I am taking, so it is ' +
-      'its own option and never the deferring one.',
+      'its own option and never the deferring one. ' +
+      'In a low-cost card, put the recommended option first instead, ' +
+      'labelled and with its one-sentence reason. Low-cost means I can ' +
+      'reverse it later for the price of an edit — the test runner, a ' +
+      'framework version, a name. Leading one of those with a deferral ' +
+      'turns a useful default into a stall, and the timer should still do ' +
+      'something sensible on a question that does not matter much. Never ' +
+      'buy safety on a cheap question with a stall.',
   );
 
   steps.push(

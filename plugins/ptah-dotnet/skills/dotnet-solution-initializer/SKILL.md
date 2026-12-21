@@ -41,9 +41,11 @@ If the seed prompt already contains an intake block (product, users, constraints
 
 Ask exactly the five questions from [`saas-workspace-initializer` Step a, Round 1](../saas-workspace-initializer/references/stage-a-workflow.md): what is being built, who the customer is, core jobs-to-be-done/candidate domains, MVP scope, and monetization. Nothing about Round 1 changes for .NET -- the business questions are stack-agnostic by design.
 
-**Option order.** `AskUserQuestion` resolves a card nobody answered by selecting its first option, on both the idle timeout and a lost webview. So the first option of every card here waits and ends the turn: `Stop here and wait for me`. A card that comes back with only its first option selected is unanswered. Say so and do not proceed on it.
+**Option order.** `AskUserQuestion` resolves a card nobody answered by selecting its first option, on both the idle timeout and a lost webview. So the first option of a **consequential** card waits and ends the turn: `Stop here and wait for me`. Consequential here means the app shape, data access, auth shape and the Nx workspace question — each one is costly to reverse. A consequential card that comes back with only its first option selected is unanswered. Say so and do not proceed on it.
 
-`Recommend for me` is **not** a deferring option. It hands the choice to the architect, which is a decision, and a timeout must never be able to make it. It goes second, after the waiting option, and the recommendation stays labelled. This overrides the usual habit of listing the recommended option first.
+On a consequential card, `Recommend for me` is **not** a deferring option. It hands the choice to the architect, which is a decision, and a timeout must never be able to make it. It goes second, after the waiting option, and the recommendation stays labelled. This overrides the usual habit of listing the recommended option first.
+
+**A low-cost card keeps the recommended option first**, labelled, with the waiting option last. The target framework and the test runner are low-cost: either is a small edit later, so a card the user never sees should resolve to the sensible default instead of stalling the run. Do not extend this to the other four.
 
 Four options is the card limit, so a card that needs a waiting option, a delegation and the real choices groups the choices rather than dropping the waiting option.
 
@@ -51,8 +53,8 @@ Do not start Round 2 until every Round 1 question is answered.
 
 ### Round 2 — .NET Stack (ask after Round 1 is complete)
 
-1. **Target framework** — Stop here and wait for me / Recommend for me / net8.0 (LTS) / A newer release (net9.0 or net10.0)
-   - Recommend for me -> net8.0 (LTS, the floor `@nx/dotnet`'s MSBuild analyzer requires) unless the user's constraints call for a newer STS release.
+1. **Target framework** (low-cost) — net8.0 (LTS, recommended) / A newer release (net9.0 or net10.0) / Stop here and wait for me
+   - net8.0 is the floor `@nx/dotnet`'s MSBuild analyzer requires; recommend it unless the user's constraints call for a newer STS release, and say that in one sentence on the card.
    - A newer release -> ask which one in the same turn, in plain text; net9.0 and net10.0 differ in support window, not in anything this skill decides.
 2. **App shape** — Stop here and wait for me / Web API / Blazor / Minimal API + Worker. (If none fits, the user types `Class library` in Other, which the rows below still cover.)
    - Web API -> hands off to `dotnet-aspnetcore` in Stage B
@@ -65,8 +67,8 @@ Do not start Round 2 until every Round 1 question is answered.
    - Dapper -> no Microsoft skill owns this; `dotnet-solution-architect` places the query layer, Stage B implements it directly
 4. **Auth shape** — Stop here and wait for me / Leave open for the sourcing pass / Built-in JWT (ASP.NET Core Identity) / External provider
    - `External provider` names a vendor class, not a product. The product question stays open for the sourcing pass either way.
-5. **Test framework** — Stop here and wait for me / Recommend for me / xUnit / Another runner (MSTest or NUnit)
-   - Recommend for me -> xUnit (the default `dotnet new` and `dotnet-test` both assume absent a stated preference)
+5. **Test framework** (low-cost) — xUnit (recommended) / Another runner (MSTest or NUnit) / Stop here and wait for me
+   - xUnit is the default `dotnet new` and `dotnet-test` both assume absent a stated preference; say that in one sentence on the card.
    - Another runner -> ask which one in the same turn, in plain text.
    - Whichever is chosen, test project setup itself is `dotnet-test`'s job, not this skill's
 6. **Nx-managed workspace?** — Stop here and wait for me / Recommend for me / Yes / No

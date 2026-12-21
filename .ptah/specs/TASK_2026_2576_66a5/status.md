@@ -10,17 +10,54 @@ every commit is pushed.
 | ---- | ----- |
 | Pull request | https://github.com/Hive-Academy/PtahCode/pull/1973 |
 | Branch | `feat/new-project-guided-setup` |
-| Head | `4ece473ecb` (10 commits) |
+| Head | `87fcdbc6e7` (12 commits) |
 | Task status | `in_review` |
 | Worktree | this one; keep it until the user authorizes cleanup |
 
 **Do not merge.** The user requires their confirmation first, and forbids force push,
 history rewrite and using admin rights to pass a failed check.
 
+## Review round 5 — the nine CodeRabbit threads the handoff missed
+
+The handoff of 2026-12-22 said every finding was fixed or disputed. It was wrong about one
+source: nine CodeRabbit inline threads from the 22:48Z review of head `0fc78cc1b5` were
+unresolved and unprocessed, because the predecessor read the check state (pass) and the
+Ptah Review comment but not the inline threads.
+
+Two needed nothing: the cheap-decision `proposed` thread was already addressed in
+`ec56d92..4ece473`, and the in-place artifact thread is decision 69's accepted limit and is
+marked outdated. The other **seven were verified against the tree and all seven were real**.
+They are fixed in `87fcdbc6e7` and recorded as decisions 73 to 78. Reading the inline
+threads, not only the check state, is now part of what "a review passed" has to mean here:
+
+```
+gh api graphql -f query='{repository(owner:"Hive-Academy",name:"PtahCode"){
+  pullRequest(number:1973){reviewThreads(first:50){nodes{isResolved isOutdated path line}}}}}'
+```
+
+## Round 6 — the user's card-order condition
+
+Condition 1 of the user's message of 2026-12-22: deferring-first applies to **consequential
+cards only**; low-cost cards keep the recommended option first so the idle timer stays
+useful. Implemented in `harness-constants.ts`, in both copies of "Option order in a timed
+card", and in the .NET skill, where the target framework and the test runner are reordered
+and the other four cards are left alone. Decision 79. Locked by a new spec test.
+
+The same message reported a `# Scope decisions v2` grammar and a scope-boundary-by-loaded-skill
+fix as ACCEPTED Blocking items, and said the turn ended with "next: build version 1". Neither
+matches this branch: version 1 is implemented, reviewed and pushed with PR 1973 open, and
+`Scope decisions v2` appears nowhere in `plugins`, `libs` or `.claude`. That widening is **not**
+in this branch and waits on the user. Decision 80.
+
+No dev Electron run was started: this round changed a backend constants file, a spec and skill
+Markdown — no renderer template, style or component — so the mandatory visual check does not
+apply, and the three authorized runs are used up.
+
 ## What remains
 
-1. **Watch CI on `4ece473ecb`.** At the time of writing, 17 checks are pending and 1
-   passes. Read with `gh pr checks 1973`.
+1. **Watch CI on `87fcdbc6e7`.** Read with `gh pr checks 1973`. On the previous head the
+   fast jobs had already passed (`check`, `check-home-paths`, `check-task-carriers`,
+   `docs-build`, GitGuardian, all three `git-real-git`) before the push reset them.
    - `gh pr edit` is broken in this repository: it queries the deprecated
      Projects-classic API and fails. Update the pull-request body with
      `gh api -X PATCH repos/Hive-Academy/PtahCode/pulls/1973 --input <json>` instead.
@@ -31,10 +68,11 @@ history rewrite and using admin rights to pass a failed check.
      failed once on head `0fc78cc1b5` and **passed on re-run of the same head**. This
      change touches no file in `tools/mcp-bench`. Re-run the failed jobs with
      `gh run rerun <run-id> --failed`; do not "fix" it in this pull request.
-2. **Get a review on the final head.** On head `0fc78cc1b5`, CodeRabbit passed and Ptah
-   Review reported "No verified findings · 0 held locally · 2 dismissed". Head
-   `4ece473ecb` needs its own pass. Ptah Review reports an `error` state when a lens is
-   unavailable for budget reasons; that is a partial review, not a rejection.
+2. **Get a review on the final head, and read its inline threads.** Head `87fcdbc6e7` needs
+   its own pass from CodeRabbit and Ptah Review. A green CodeRabbit check is not the same as
+   no findings: use the GraphQL query above and treat every unresolved, non-outdated thread
+   as open. Ptah Review reports an `error` state when a lens is unavailable for budget
+   reasons; that is a partial review, not a rejection.
 3. **Report "READY TO MERGE"** with the URL, head SHA, CI result, review source and the
    baseline comparison. Then stop and wait for the user.
 
@@ -65,6 +103,10 @@ Local, all green at the head: `npm run verify -- --related -p rpc-handlers`;
 `npm run verify -- -t lint,typecheck -p rpc-handlers,shared`;
 `npm run validate-skill-mirrors` (20 skill mirrors, 7 command mirrors);
 `npm run manifest:check`; `npm run validate-skill`.
+
+At `87fcdbc6e7` the lint and typecheck run was a 4/4 cache hit, which is correct: round 5
+changed only skill Markdown and the regenerated `content-manifest.json`, no TypeScript and
+no template, so the earlier green test run still covers the code.
 
 Three independent reviews, each on a different round, all findings fixed:
 `v1-code-review.md` (antigravity), `v1-code-rereview.md` and

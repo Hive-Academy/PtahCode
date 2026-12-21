@@ -642,6 +642,26 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
     expect(prompt).toContain('it is costly');
   });
 
+  it('leads with the deferral only on consequential cards, not on cheap ones', () => {
+    // User condition of 2026-12-22: the deferring-first rule was applied to
+    // every card, which spent the idle timer's one useful behaviour on
+    // questions nobody minds getting wrong. The split keeps the stall where a
+    // wrong default is expensive and gives the cheap cards their default back.
+    const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
+    expect(prompt).toContain('In a consequential card, make the first option');
+    expect(prompt).toContain('In a low-cost card, put the recommended option first');
+    // "Consequential" has to be decidable without asking the user, so the
+    // prompt names the costly set and resolves ties against the cheap branch.
+    expect(prompt).toContain('asks permission to scaffold');
+    expect(prompt).toContain('If you are unsure whether a card is');
+    expect(prompt).toContain('consequential, it is');
+    // The low-cost branch must not become an excuse to skip the label.
+    expect(prompt).toContain('reverse it later for the price of an edit');
+    expect(prompt).toContain('Never buy safety on a cheap question with a stall');
+    // The unanswered-card rule still only fires on the consequential branch.
+    expect(prompt).toContain('If a consequential card comes back with that');
+  });
+
   it('recommends one deployment unit, and treats a split as needing a reason', () => {
     const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
     expect(prompt).toContain('modular monolith');
