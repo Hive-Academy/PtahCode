@@ -35,6 +35,7 @@ files:
   - '!**/*.markdown'
   - '!**/{docs,examples,coverage,.github,.vscode}/**'
   - '!**/{CHANGELOG,HISTORY,AUTHORS,CONTRIBUTORS,NOTICE}*'
+  - 'node_modules/@earendil-works/**'
 
 # No Codex here on purpose (TASK_2025_261 unpacked it until
 # `.ptah/specs/drop-bundled-codex-sdk/`): Ptah no longer ships a Codex copy, so
@@ -52,6 +53,29 @@ files:
 #   - @github/copilot-sdk: ESM importer using import.meta.resolve()
 #   - @github/copilot: CLI binary spawned as subprocess (like codex)
 asarUnpack:
+  # Pi's lazy ESM providers resolve hoisted and nested platform-specific dependencies.
+  - 'node_modules/{@anthropic-ai,@aws,@aws-sdk,@babel,@cfworker,@earendil-works,@google,@hono}/**'
+  - 'node_modules/{@isaacs,@modelcontextprotocol,@protobufjs,@silvia-odwyer,@smithy,@stablelib,@types}/**'
+  - 'node_modules/{accepts,agent-base,ajv,ajv-formats,balanced-match,base64-js,bignumber.js,body-parser}/**'
+  - 'node_modules/{bowser,brace-expansion,buffer-equal-constant-time,bufferutil,bytes,call-bind-apply-helpers,call-bound,chalk}/**'
+  - 'node_modules/{content-disposition,content-type,cookie,cookie-signature,cors,cross-spawn,data-uri-to-buffer,debug}/**'
+  - 'node_modules/{depd,diff,dunder-proto,ecdsa-sig-formatter,ee-first,encodeurl,es-define-property,es-errors}/**'
+  - 'node_modules/{es-object-atoms,escape-html,etag,eventsource,eventsource-parser,express,express-rate-limit,extend}/**'
+  - 'node_modules/{fast-deep-equal,fast-sha256,fast-uri,fetch-blob,finalhandler,formdata-polyfill,forwarded,fresh}/**'
+  - 'node_modules/{function-bind,gaxios,gcp-metadata,get-east-asian-width,get-intrinsic,get-proto,google-auth-library,google-logging-utils}/**'
+  - 'node_modules/{gopd,graceful-fs,has-symbols,hasown,highlight.js,hono,hosted-git-info,http-errors}/**'
+  - 'node_modules/{http-proxy-agent,https-proxy-agent,iconv-lite,ignore,inherits,ip-address,ipaddr.js,is-promise}/**'
+  - 'node_modules/{isexe,jiti,jose,json-bigint,json-schema-to-ts,json-schema-traverse,json-schema-typed,jwa}/**'
+  - 'node_modules/{jws,kerberos,long,lovely-mermaid,lru-cache,marked,marked-cjk-friendly,math-intrinsics}/**'
+  - 'node_modules/{media-typer,merge-descriptors,mime-db,mime-types,minimatch,ms,negotiator,node-domexception}/**'
+  - 'node_modules/{node-fetch,object-assign,object-inspect,on-finished,once,openai,p-retry,parseurl}/**'
+  - 'node_modules/{partial-json,path-key,path-to-regexp,pkce-challenge,proper-lockfile,protobufjs,proxy-addr,proxy-agent-negotiate}/**'
+  - 'node_modules/{qs,quickjs-wasi,range-parser,raw-body,require-from-string,retry,router,safe-buffer}/**'
+  - 'node_modules/{safer-buffer,semver,send,serve-static,setprototypeof,shebang-command,shebang-regex,side-channel}/**'
+  - 'node_modules/{side-channel-list,side-channel-map,side-channel-weakmap,signal-exit,standardwebhooks,statuses,toidentifier,ts-algebra}/**'
+  - 'node_modules/{tslib,type-is,typebox,undici,undici-types,unpipe,utf-8-validate,vary}/**'
+  - 'node_modules/{web-streams-polyfill,which,wrappy,ws,yaml,zod,zod-to-json-schema}/**'
+  - 'pi-worker.mjs'
   - 'node_modules/vscode-jsonrpc/**'
   - 'node_modules/@github/copilot-sdk/**'
   - 'node_modules/@github/copilot/**'
