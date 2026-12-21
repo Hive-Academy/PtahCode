@@ -103,6 +103,21 @@ const NODE_TS_SKILLS = [
   'ddd-architecture',
 ];
 
+/**
+ * Every slot of the Node/TS profile's skill set, in the order
+ * `collectProfileSkillSlugs` emits them.
+ *
+ * Longer than {@link NODE_TS_SKILLS} on purpose: the allowlist is written from
+ * the profile, so it also carries the two `ptah-core` skills that the guided
+ * flow's design stage and page publishing need (TASK_2026_2576). Discovery
+ * still reports only what the mocked plugin ships.
+ */
+const NODE_TS_PROFILE_SKILLS = [
+  ...NODE_TS_SKILLS,
+  'ui-ux-designer',
+  'ptah-surface-authoring',
+];
+
 interface MockContainer extends jest.Mocked<
   Pick<DependencyContainer, 'resolve'>
 > {
@@ -1254,7 +1269,7 @@ describe('HarnessRpcHandlers (thin facade)', () => {
       );
       expect(suite.skillSyncGate.keepSelected).toHaveBeenCalledWith(
         '/ws',
-        NODE_TS_SKILLS,
+        NODE_TS_PROFILE_SKILLS,
       );
       // Enabling a plugin changes the desired state, so the copies in
       // {ws}/.claude have to be rebuilt before the agent's first turn. The
@@ -1392,7 +1407,7 @@ describe('HarnessRpcHandlers (thin facade)', () => {
       ).not.toHaveBeenCalled();
       expect(suite.skillSyncGate.keepSelected).toHaveBeenCalledWith(
         '/ws',
-        NODE_TS_SKILLS,
+        NODE_TS_PROFILE_SKILLS,
       );
       expect(suite.harnessPropagation.propagate).toHaveBeenCalledWith(
         '/ws',
@@ -1791,7 +1806,7 @@ describe('HarnessRpcHandlers (thin facade)', () => {
         expect.stringContaining('Skill allowlist write failed'),
         expect.objectContaining({
           workspaceRoot: '/ws',
-          slugs: NODE_TS_SKILLS,
+          slugs: NODE_TS_PROFILE_SKILLS,
         }),
       );
       expect(payload.plugins.availableSkillIds).toEqual([]);
@@ -1824,6 +1839,61 @@ describe('HarnessRpcHandlers (thin facade)', () => {
       expect(payload.plugins.availableSkillIds).not.toContain(
         'unrelated-extra-skill',
       );
+    });
+
+    it('carries the ptah-core design and surface skills all the way into the prompt', async () => {
+      // The gap the review found: every other test discovered only the three
+      // Stage A slugs, so nothing proved the two skills added by TASK_2026_2576
+      // survive discovery, pass the allowlist, and reach the seed prompt. That
+      // is the whole point of the change — without it a new workspace has no
+      // designer and the UI/UX stage silently does not happen.
+      const suite = buildSuite();
+      withBroadcast(suite);
+      suite.workspaceContext.discoverAvailableSkills.mockReturnValue(
+        installedSkills(...NODE_TS_PROFILE_SKILLS),
+      );
+      suite.handlers.register();
+
+      const result = await getHandler(
+        suite.rpc,
+        'harness:start-new-project',
+      )({ intake: VALID_INTAKE });
+
+      const payload = result as Extract<
+        HarnessStartNewProjectResult,
+        { success: true }
+      >;
+      expect(payload.plugins.availableSkillIds).toEqual(
+        NODE_TS_PROFILE_SKILLS,
+      );
+      expect(payload.seedPrompt).toContain('ui-ux-designer');
+      expect(payload.seedPrompt).toContain('one visual direction');
+    });
+
+    it('omits the design step when the allowlist write fails', async () => {
+      // The mirror of the test above: keepSelected failing must take the design
+      // step down with the rest, never leave the prompt naming a skill the
+      // workspace was not allowed to keep.
+      const suite = buildSuite();
+      withBroadcast(suite);
+      suite.workspaceContext.discoverAvailableSkills.mockReturnValue(
+        installedSkills(...NODE_TS_PROFILE_SKILLS),
+      );
+      suite.skillSyncGate.keepSelected.mockReturnValue(false);
+      suite.handlers.register();
+
+      const result = await getHandler(
+        suite.rpc,
+        'harness:start-new-project',
+      )({ intake: VALID_INTAKE });
+
+      const payload = result as Extract<
+        HarnessStartNewProjectResult,
+        { success: true }
+      >;
+      expect(payload.plugins.availableSkillIds).toEqual([]);
+      expect(payload.seedPrompt).not.toContain('ui-ux-designer');
+      expect(payload.seedPrompt).not.toContain('ptah-surface-authoring');
     });
 
     it('rejects an intake with no brief without touching plugin config', async () => {

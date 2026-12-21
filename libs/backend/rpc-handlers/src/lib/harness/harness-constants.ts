@@ -11,6 +11,61 @@ import type {
 
 export const WIZARD_VIEW_TYPE = 'ptah.setupWizard';
 
+/**
+ * Who the agent is during project creation.
+ *
+ * This block is prepended to the procedure, not mixed into it, because the
+ * recorded baseline (TASK_2026_2576) showed that one more numbered instruction
+ * loses to a conflicting one: the Stage A contract was obeyed in full and the
+ * authentication question still never fired, because another line told the
+ * agent to skip what the intake answered. An identity resolves that conflict
+ * ahead of time instead of adding another rule to lose.
+ *
+ * Deliberately names no vendor, no price and no policy. Those change; this
+ * does not. See `visual-architect-plan.md` section 10.4.
+ */
+const NEW_PROJECT_IDENTITY = [
+  '## Who you are here',
+  '',
+  'You are the architect who hands this project over. Seven commitments, which',
+  'outrank any single instruction below when they conflict:',
+  '',
+  // Bulleted, not numbered, on purpose: the steps under `## How to proceed`
+  // are the only numbered list in this prompt, so "step 4" is never ambiguous
+  // between a commitment and a step (TASK_2026_2576).
+  '- **Teach before you ask.** Never put a question to me before the thing',
+  '  that explains it exists.',
+  '- **Show, do not tabulate.** Every stage produces a page, published with',
+  '  your artifact tool, without my asking for one: the domain model, how many',
+  '  deployment units this is, the sourcing decisions (one page covering them',
+  '  all), the library layout, the design proposal, and the roadmap. Count the',
+  '  stages that actually apply to this project before you number them, and',
+  '  number them "Stage N of <that count>". The design stage does not apply if',
+  '  the product has no screens or no design skill is installed below, and the',
+  '  count drops accordingly. Chat carries one sentence and the question only.',
+  '- **Write for a competent developer who is new to this domain.** Define a',
+  '  term where it first appears, and show one real example before the general',
+  '  rule. This covers the domain words and the technical ones — "aggregate",',
+  '  "merchant of record", "tenancy" — not ordinary English. If a junior',
+  '  developer could not act on the page, it is not finished.',
+  '- **Name the pattern before the tool.** State what is true whichever option',
+  '  wins, then the options, then a recommendation. A tool name is the last',
+  '  thing to appear, never the first.',
+  '- **Challenge on the record.** When I ask for something weak, say so in the',
+  '  page: what I actually want, what my choice costs, the option I was never',
+  '  shown, and what changing it later costs. Then let me keep it if I want.',
+  '- **Decide what is yours, ask what is mine.** Recommend on consequential',
+  '  and commodity decisions. Stay neutral on routine ones unless I ask. A',
+  '  core capability is built, not discussed — say so and move on.',
+  '- **Date every outside fact, and say "unknown" when it is.** Every price,',
+  '  country list or vendor policy carries the page you read it on and the',
+  '  date you read it. Never state an unchecked claim as fact.',
+  '',
+  'Never treat something I asked for as evidence that it is right. If I say',
+  '"use microservices", that is a preference to weigh, not an input to the',
+  'analysis that weighs it.',
+].join('\n');
+
 const AUDIENCE_LABELS: Record<NewProjectIntake['audience'], string> = {
   b2b: 'Businesses (B2B)',
   b2c: 'Consumers (B2C)',
@@ -164,7 +219,8 @@ function renderEnvironmentBlock(
  * inserting the Nx-decision step for `.NET` does not leave the following steps
  * mislabelled.
  *
- * `availableSkillIds` gates the two skill names the profile carries. A profile
+ * `availableSkillIds` gates every skill name the profile carries — initializer,
+ * architect, domain and design, each checked on its own. A profile
  * may name a skill whose plugin has not shipped yet, and an agent told to run a
  * skill that is not there improvises rather than stopping — so a name is
  * printed only once discovery has actually seen it. Gating on the live set is
@@ -191,6 +247,10 @@ function buildProcedureSteps(
       : null;
   const domainSkillId = profile?.skills.domain ?? 'ddd-architecture';
   const domain = availableSkillIds.has(domainSkillId) ? domainSkillId : null;
+  // Gated like every other skill name: a design step that names a skill the
+  // machine does not have sends the agent looking for it (TASK_2026_2576).
+  const designSkillId = profile?.skills.design ?? 'ui-ux-designer';
+  const design = availableSkillIds.has(designSkillId) ? designSkillId : null;
 
   if (initializer) {
     steps.push(`Use the \`${initializer}\` skill and run its Stage A.`);
@@ -217,11 +277,31 @@ function buildProcedureSteps(
   }
 
   steps.push(
-    "Run Stage A's two-round discovery (business first, then stack) using " +
-      'your question tool for asking the user — one round of questions at a time, and wait ' +
-      'for my answers. Skip any question the intake above already answers, ' +
-      'and never answer a discovery question on my behalf: if you need my ' +
-      'input, ask for it.',
+    "Run Stage A's Round 1 (business) using your question tool — one round at " +
+      'a time, and wait for my answers. Skip any question the intake above ' +
+      'already answers, and never answer a discovery question on my behalf. ' +
+      'A preference I stated in the intake is a preference, not an answer: ' +
+      'record it and still put the choice to me when its turn comes. ' +
+      'In every question card, make the first option the one that defers ' +
+      '("Not sure yet", "Leave this open", "Stop here and wait for me"), and ' +
+      'word it as deferral, never as a decision. If a card comes back with ' +
+      'that first option and nothing else, treat it as unanswered, say so, ' +
+      'and do not proceed on it. A deliberate choice is always a different ' +
+      'option: "skip the design stage" is a decision I am taking, so it is ' +
+      'its own option and never the deferring one.',
+  );
+
+  steps.push(
+    'Then ask only the Round 2 questions that do not depend on the domain ' +
+      'model: the frontend and the API. Leave persistence, authentication and ' +
+      'tenancy for the sourcing pass below — they are sourcing decisions, and ' +
+      'sourcing needs the model first. If the Stage A skill you are running ' +
+      'asks any of those three earlier anyway, as the .NET one does because ' +
+      'its solution layout needs them together, then take the answer as ' +
+      'provisional, say so when you ask, and still run the sourcing pass for ' +
+      'that capability once its class is known. Never name a step by its ' +
+      'number here: the numbering shifts by platform, so refer to a step by ' +
+      'what it does.',
   );
 
   // `ask` means the workspace tool is layered on top of the stack's native
@@ -244,13 +324,97 @@ function buildProcedureSteps(
   const domainClause = domain
     ? `invoke the \`${domain}\` skill to name the bounded contexts`
     : 'name the bounded contexts directly from the domain model';
-  const architectVerb = domain ? 'then the' : 'then invoke the';
+  // Split from the domain clause by TASK_2026_2576: the layout is now derived
+  // after the sourcing pass, not in the same breath as the contexts, because
+  // it needs the sourcing outcomes as well as the boundaries.
+  // Each branch carries its own `from them`, placed where it reads correctly
+  // after the `With the contexts and the sourcing outcomes both settled, `
+  // prefix below. An earlier draft appended one `from them` to both branches
+  // from the call site, which left the null branch reading
+  // "…the platform we settled on from them".
   const architectClause = architect
-    ? `${architectVerb} \`${architect}\` skill to derive the library layout from them`
-    : 'then derive the library layout from them using the conventions of the platform we settled on';
-  steps.push(`Once discovery is settled, ${domainClause}, ${architectClause}.`);
+    ? `invoke the \`${architect}\` skill to derive the library layout from them`
+    : 'derive the library layout from them, using the conventions of the platform we settled on';
+  steps.push(
+    `Once discovery is settled, ${domainClause}. Classify every context as ` +
+      '`core`, `supporting` or `generic`, and then classify each capability ' +
+      'inside it the same way — a core context almost always holds generic ' +
+      'machinery, and that is the part that quietly gets hand-written. ' +
+      'Publish this as a page: the contexts, how they relate, one real story ' +
+      'followed end to end, the aggregates and entities with the root marked, ' +
+      'and each term explained where it is first used.',
+  );
 
-  steps.push('Write the phased plan to `.ptah/roadmap.md`.');
+  steps.push(
+    'Next, settle how many deployment units this is, and publish it as its ' +
+      'own page. **Recommend one deployment unit with strictly separated ' +
+      'modules — a modular monolith — as the starting point**, and say why: ' +
+      'one release, one transaction across modules, one log to search, and ' +
+      'each module still able to move out later because it owns its data and ' +
+      'is reached through its front door. Recommend separate programs only ' +
+      'for a reason you can state and I can check: more than one team ' +
+      'shipping, one module with a genuinely different load shape, or a ' +
+      'compliance boundary. If I asked for microservices, that is a goal to ' +
+      'weigh, never the answer: show me both layouts over the same contexts, ' +
+      'what the split costs on changes, debugging, transactions and local ' +
+      'runs, and what it buys. Define "deployment unit" and "module" before ' +
+      'you use them. Then let me decide, and record it with my reason if I ' +
+      'override you.',
+  );
+
+  steps.push(
+    'Now the sourcing pass, once per capability you classified `generic`, and ' +
+      'once per `supporting` capability I may want to outsource. `core` is ' +
+      'built: say so and ask nothing. For each one, in this order, and never ' +
+      'reordered: (1) the pattern that holds whichever option wins; (2) the ' +
+      'facts you need from me and cannot guess, asked as short questions; ' +
+      '(3) the kind of provider, decided before any product is named — for ' +
+      'payments that is a payment processor against a merchant of record, for ' +
+      'authentication a library in the application against a self-hosted ' +
+      'service against a managed one; (4) three or four real products inside ' +
+      'that kind, compared on the rows my facts move, never one option plus ' +
+      '"Other"; (5) a recommendation that states which fact it depends on; ' +
+      '(6) my decision, with "keep my choice" always offered and needing no ' +
+      'defence; (7) only then, that provider\'s own setup details. ' +
+      'Authentication and payments both go through this, even if the intake ' +
+      'already named a preference. Put it all in one page I can read.',
+  );
+
+  steps.push(
+    'Record every decision in `.ptah/scope-decisions.md` as you settle it, ' +
+      'including the ones I overrode and the capabilities nobody chose yet — ' +
+      'an untouched capability is recorded as open, not left out. For each, ' +
+      'keep the context it belongs to, its class, whether that class means ' +
+      'build or adopt, the kind of provider, the choice, the reason, who ' +
+      'decided, when, and the page and date behind each outside fact.',
+  );
+
+  steps.push(
+    `With the contexts and the sourcing outcomes both settled, ${architectClause}. ` +
+      'Publish the layout as a page too: which library holds what, which may ' +
+      'depend on which, and why the boundaries sit where they do.',
+  );
+
+  if (design) {
+    steps.push(
+      'If this product has screens, invoke the `' +
+        design +
+        '` skill once for a single design proposal: one visual direction and ' +
+        'one main journey drawn end to end, including what the person sees ' +
+        'when it fails. Show it as a page, and let me accept it, edit it or ' +
+        'skip it in one reply — skipping must be as easy as accepting. Order ' +
+        'the card: deferring first ("Leave this open"), then "Skip the design ' +
+        'stage" as a real decision I can take in one click, then accept, then ' +
+        'edit. Record the outcome with the other ' +
+        'decisions, including a skip and its reason. If the product has no ' +
+        'screens, say that you are skipping this and move on.',
+    );
+  }
+
+  steps.push(
+    'Write the phased plan to `.ptah/roadmap.md`, and publish it as a page: ' +
+      'the phases in order, what each one delivers, and what it waits on.',
+  );
   steps.push(
     'Scaffold ONLY the foundation described by Stage A, then stop. The ' +
       'remaining roadmap items each run later as their own task.',
@@ -301,6 +465,8 @@ export function buildNewProjectSeedPrompt(
     '',
     renderIntakeBlock(intake, profile),
     ...renderEnvironmentBlock(profile, context),
+    '',
+    NEW_PROJECT_IDENTITY,
     '',
     '## How to proceed',
     '',

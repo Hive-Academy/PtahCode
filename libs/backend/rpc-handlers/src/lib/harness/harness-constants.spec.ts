@@ -15,11 +15,59 @@ import type { NewProjectPromptContext } from './harness-constants';
 function skillsOf(...profileIds: StackProfileId[]): string[] {
   return profileIds.flatMap((id) => {
     const { skills } = getStackProfile(id);
-    return [skills.initializer, skills.architect, skills.domain];
+    return [
+      skills.initializer,
+      skills.architect,
+      skills.domain,
+      skills.design,
+      skills.surface,
+    ];
   });
 }
 
 /** Every shipped profile's skills present — the healthy machine. */
+/** The 1-based ordinals of the numbered steps, in file order. */
+function stepOrdinals(prompt: string): number[] {
+  return prompt
+    .split('\n')
+    .filter((line) => /^\d+\. /.test(line))
+    .map((line) => Number.parseInt(line, 10));
+}
+
+/**
+ * A short marker per step, in order, identifying WHICH step each one is.
+ *
+ * Counting ordinals is not enough on its own: deleting a step or swapping two
+ * renumbers the rest, so the count assertions still pass. This names them, so
+ * a lost or reordered step fails loudly (review finding, TASK_2026_2576).
+ */
+const STEP_MARKERS: readonly (readonly [string, RegExp])[] = [
+  ['stage-a', /run its Stage A|generic Stage A contract|no preset here/],
+  ['round-1', /Round 1 \(business\)/],
+  ['round-2a', /the frontend and the API/],
+  ['nx-decision', /In that same discovery/],
+  ['domain-model', /name the bounded contexts|to name the bounded contexts/],
+  ['topology', /how many deployment units/],
+  ['sourcing', /Now the sourcing pass/],
+  ['record', /Record every decision/],
+  ['layout', /derive the library layout/],
+  ['design', /one visual direction/],
+  ['roadmap', /roadmap\.md/],
+  ['scaffold', /Scaffold ONLY the foundation/],
+  ['ai-team', /design this project's AI team/],
+];
+
+/** The marker names of the numbered steps, in the order they appear. */
+function stepNames(prompt: string): string[] {
+  return prompt
+    .split('\n')
+    .filter((line) => /^\d+\. /.test(line))
+    .map((line) => {
+      const hit = STEP_MARKERS.find(([, pattern]) => pattern.test(line));
+      return hit ? hit[0] : `UNRECOGNIZED: ${line.slice(0, 60)}`;
+    });
+}
+
 const ALL_INSTALLED: NewProjectPromptContext = {
   availableSkillIds: skillsOf('node-ts', 'dotnet', 'python'),
 };
@@ -194,10 +242,45 @@ describe('buildNewProjectSeedPrompt', () => {
     }
   });
 
-  it('numbers exactly six steps, as it did before profiles existed', () => {
+  it('numbers every step, and stops at the AI-team step', () => {
+    // Ten without a design skill installed. The count is asserted so a step
+    // silently lost or duplicated fails here rather than in a real run
+    // (TASK_2026_2576).
     const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
-    expect(prompt).toMatch(/^6\. /m);
-    expect(prompt).not.toMatch(/^7\. /m);
+    const ordinals = stepOrdinals(prompt);
+    const last = ordinals[ordinals.length - 1];
+    expect(prompt).not.toMatch(new RegExp(`^${last + 1}\\. `, 'm'));
+    // The AI-team step is the LAST step, not merely present somewhere.
+    const lastStep = prompt
+      .split('\n')
+      .filter((line) => /^\d+\. /.test(line))
+      .at(-1);
+    expect(lastStep).toContain("design this project's AI team");
+  });
+
+  it('adds the design step only when the design skill is installed', () => {
+    const withDesign = buildNewProjectSeedPrompt(BASE_INTAKE, {
+      availableSkillIds: ['ui-ux-designer'],
+    });
+    const without = buildNewProjectSeedPrompt(BASE_INTAKE);
+    expect(stepOrdinals(withDesign).length).toBe(
+      stepOrdinals(without).length + 1,
+    );
+    expect(withDesign).toContain('`ui-ux-designer`');
+
+    expect(without).not.toContain('ui-ux-designer');
+  });
+
+  it('carries the architect identity ahead of the numbered steps', () => {
+    const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
+    expect(prompt).toContain('## Who you are here');
+    expect(prompt.indexOf('## Who you are here')).toBeLessThan(
+      prompt.indexOf('## How to proceed'),
+    );
+    // The commitment that the recorded baseline violated.
+    expect(prompt).toContain('Name the pattern before the tool');
+    // No vendor, price or policy is frozen into the prompt.
+    expect(prompt).not.toMatch(/stripe|paddle|prisma|clerk|auth0/i);
   });
 });
 
@@ -282,7 +365,7 @@ describe('buildNewProjectSeedPrompt — skills that are not installed', () => {
 
   const GENERIC_INITIALIZER = 'No preset Stage A skill is installed';
   const GENERIC_ARCHITECT =
-    'then derive the library layout from them using the conventions of the platform we settled on';
+    'derive the library layout from them, using the conventions of the platform we settled on';
 
   it('names both skills when both are installed, exactly as it did before', () => {
     const prompt = buildNewProjectSeedPrompt(PYTHON_INTAKE, {
@@ -339,13 +422,19 @@ describe('buildNewProjectSeedPrompt — skills that are not installed', () => {
     expect(prompt).toContain(GENERIC_ARCHITECT);
 
     // Still a coherent brief: the platform is stated, the contract is spelled
-    // out, and the step count is the one this platform always had.
+    // out, and the step count is the full guided sequence.
     expect(prompt).toContain('**Platform:** Python');
     expect(prompt).toContain(
       'discovery, then domain model, then roadmap, then a foundation-only scaffold',
     );
-    expect(prompt).toMatch(/^6\. /m);
-    expect(prompt).not.toMatch(/^7\. /m);
+    // Counted relative to the installed-skill prompt rather than pinned to an
+    // ordinal: a generic run has the same steps, only without the design one.
+    const ordinals = stepOrdinals(prompt);
+    expect(ordinals).toEqual(ordinals.map((_, index) => index + 1));
+    expect(ordinals.length).toBe(
+      stepOrdinals(buildNewProjectSeedPrompt(BASE_INTAKE, ALL_INSTALLED))
+        .length - 1,
+    );
     // The `other`-platform prose asks what language this is. Here we know.
     expect(prompt).not.toContain(
       'ask me which language, runtime and package manager',
@@ -416,12 +505,74 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
     expect(prompt).toContain('take my answer, whichever way it goes');
   });
 
-  it('adds a seventh step for .NET and leaves the rest in order', () => {
-    const prompt = buildNewProjectSeedPrompt(DOTNET_INTAKE, ALL_INSTALLED);
-    expect(prompt).toMatch(/^7\. /m);
-    expect(prompt.indexOf('In that same discovery')).toBeLessThan(
-      prompt.indexOf('`ddd-architecture`'),
+  it('adds exactly one step for .NET and leaves the rest in order', () => {
+    // Asserted as a difference, not an absolute ordinal. The earlier version
+    // checked `/^7\. /` and kept passing once every prompt had more than seven
+    // steps, so it would not have failed if the .NET step were deleted.
+    const dotnet = buildNewProjectSeedPrompt(DOTNET_INTAKE, ALL_INSTALLED);
+    const base = buildNewProjectSeedPrompt(BASE_INTAKE, ALL_INSTALLED);
+    expect(stepOrdinals(dotnet).length).toBe(stepOrdinals(base).length + 1);
+    expect(dotnet).toContain('In that same discovery');
+    expect(base).not.toContain('In that same discovery');
+    expect(dotnet.indexOf('In that same discovery')).toBeLessThan(
+      dotnet.indexOf('`ddd-architecture`'),
     );
+  });
+
+  it('keeps every step, in order, in each branch', () => {
+    // Named, not counted. Deleting the record step or swapping topology and
+    // sourcing leaves the ordinals [1..N] intact, so only this test catches it.
+    const base = [
+      'stage-a', 'round-1', 'round-2a', 'domain-model', 'topology',
+      'sourcing', 'record', 'layout', 'roadmap', 'scaffold', 'ai-team',
+    ];
+    expect(stepNames(buildNewProjectSeedPrompt(BASE_INTAKE))).toEqual(base);
+
+    // The design step is inserted after the layout, and nothing else moves.
+    expect(
+      stepNames(buildNewProjectSeedPrompt(BASE_INTAKE, ALL_INSTALLED)),
+    ).toEqual([
+      'stage-a', 'round-1', 'round-2a', 'domain-model', 'topology',
+      'sourcing', 'record', 'layout', 'design', 'roadmap', 'scaffold',
+      'ai-team',
+    ]);
+
+    // .NET inserts the Nx question inside discovery, after Round 2a.
+    expect(
+      stepNames(buildNewProjectSeedPrompt(DOTNET_INTAKE, ALL_INSTALLED)),
+    ).toEqual([
+      'stage-a', 'round-1', 'round-2a', 'nx-decision', 'domain-model',
+      'topology', 'sourcing', 'record', 'layout', 'design', 'roadmap',
+      'scaffold', 'ai-team',
+    ]);
+
+    // `other` resolves no profile, so it keeps the base sequence.
+    expect(
+      stepNames(buildNewProjectSeedPrompt({ ...BASE_INTAKE, platform: 'other' })),
+    ).toEqual(base);
+  });
+
+  it('numbers every branch as one unbroken list', () => {
+    // Review finding: single-list numbering was only covered for BASE_INTAKE.
+    const prompts = [
+      buildNewProjectSeedPrompt(BASE_INTAKE),
+      buildNewProjectSeedPrompt(BASE_INTAKE, ALL_INSTALLED),
+      buildNewProjectSeedPrompt(DOTNET_INTAKE, ALL_INSTALLED),
+      buildNewProjectSeedPrompt({ ...BASE_INTAKE, platform: 'other' }),
+    ];
+    for (const prompt of prompts) {
+      const ordinals = stepOrdinals(prompt);
+      expect(ordinals.length).toBeGreaterThan(0);
+      expect(ordinals).toEqual(ordinals.map((_, index) => index + 1));
+    }
+  });
+
+  it('recommends one deployment unit, and treats a split as needing a reason', () => {
+    const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
+    expect(prompt).toContain('modular monolith');
+    expect(prompt).toContain('a reason you can state and I can check');
+    // The baseline failure: a user saying "microservices" settled the topology.
+    expect(prompt).toContain('that is a goal to weigh, never the answer');
   });
 
   it('asks nothing where the tool is settled by the stack itself', () => {
