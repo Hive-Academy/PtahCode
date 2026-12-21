@@ -170,6 +170,7 @@ export {
   normalizeExecutor,
   HARVEST_MARKER_FILE,
   type HarvestedSpec,
+  type BlockedReviewChain,
   type SpecBatchVerdict,
   type SpecBatchStatus,
 } from './lib/spec-extractor';
@@ -195,8 +196,4 @@ export {
 } from './lib/archaeology/session-verdict.types';
 export { SessionVerdictStore } from './lib/archaeology/session-verdict.store';
 
-
-
-export type {
-  SkillSynthesisSettings,
-} from './lib/types';
+export type { SkillSynthesisSettings } from './lib/types';

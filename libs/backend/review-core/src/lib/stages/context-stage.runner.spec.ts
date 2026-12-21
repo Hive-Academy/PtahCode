@@ -28,7 +28,8 @@ describe('ContextStageRunner repository resolution', () => {
     const context = Object.create(ReviewContextService.prototype) as ReviewContextService;
     jest.spyOn(context, 'diffSince').mockResolvedValue({ patch: 'incremental patch', changedPaths: ['src/new.ts'] });
     jest.spyOn(context, 'build').mockResolvedValue({ changedPaths: ['src/new.ts'], changedLockfiles: [],
-      dependentPaths: ['src/caller.ts'], callers: [{ symbol: 'changedApi', path: 'src/caller.ts', line: 4, outsideDiff: true }] });
+      dependentPaths: ['src/caller.ts'], callers: [{ symbol: 'changedApi', path: 'src/caller.ts', line: 4, outsideDiff: true }],
+      truncatedSymbols: [] });
     const dependencies = Object.create(ReviewDependenciesService.prototype) as ReviewDependenciesService;
     jest.spyOn(dependencies, 'prepare').mockResolvedValue({ status: 'available', reason: null, source: 'test',
       lockfileSha256: null, scriptsDisabled: true, invocation: null });
@@ -57,7 +58,8 @@ describe('ContextStageRunner repository resolution', () => {
     const context = Object.create(ReviewContextService.prototype) as ReviewContextService;
     const build = jest.spyOn(context, 'build').mockResolvedValue({ changedPaths: ['libs/backend/sample/src/a.ts'],
       changedLockfiles: [], dependentPaths: ['libs/backend/other/src/b.ts'],
-      callers: [{ symbol: 'changedApi', path: 'libs/backend/other/src/b.ts', line: 4, outsideDiff: true }] });
+      callers: [{ symbol: 'changedApi', path: 'libs/backend/other/src/b.ts', line: 4, outsideDiff: true }],
+      truncatedSymbols: [] });
     const dependencies = Object.create(ReviewDependenciesService.prototype) as ReviewDependenciesService;
     jest.spyOn(dependencies, 'prepare').mockResolvedValue({ status: 'available', reason: null, source: 'test',
       lockfileSha256: null, scriptsDisabled: true, invocation: null });
@@ -93,7 +95,8 @@ describe('ContextStageRunner repository resolution', () => {
       jest.spyOn(worktree, 'snapshot').mockResolvedValue({ headSha: claim.headSha, checksum: 'checksum', files: [] });
       const context = Object.create(ReviewContextService.prototype) as ReviewContextService;
       jest.spyOn(context, 'diffSince').mockResolvedValue({ patch: 'incremental patch', changedPaths: ['src/new.ts'] });
-      jest.spyOn(context, 'build').mockResolvedValue({ changedPaths: ['src/new.ts'], changedLockfiles: [], dependentPaths: [], callers: [] });
+      jest.spyOn(context, 'build').mockResolvedValue({ changedPaths: ['src/new.ts'], changedLockfiles: [], dependentPaths: [], callers: [],
+        truncatedSymbols: [] });
       const dependencies = Object.create(ReviewDependenciesService.prototype) as ReviewDependenciesService;
       jest.spyOn(dependencies, 'prepare').mockResolvedValue({ status: 'available', reason: null, source: 'test',
         lockfileSha256: null, scriptsDisabled: true, invocation: null });

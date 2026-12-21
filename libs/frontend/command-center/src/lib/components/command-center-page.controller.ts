@@ -16,7 +16,10 @@ import {
 } from '../model/command-center.store';
 import { CommandCenterSessionCoordinator } from '../model/session-coordinator';
 import type { DraftSource } from '../model/narration-draft';
-import type { CommandVoiceLoop, SubmitDraftResult } from '../voice/command-voice-loop';
+import type {
+  CommandVoiceLoop,
+  SubmitDraftResult,
+} from '../voice/command-voice-loop';
 import { CommandCenterVoiceService } from '../voice/command-center-voice.service';
 import {
   shownSessionStatus,
@@ -33,6 +36,8 @@ export class CommandCenterPageController {
   private readonly service = inject(CommandCenterVoiceService);
   public readonly voice = this.service.voice;
   public readonly turnAbortable = this.service.turnAbortable;
+  /** Wide Stop-work scope (streaming or pending speech); only Stop reads this. */
+  public readonly stopAvailable = this.service.stopAvailable;
   public readonly ordinaryQuestion = this.service.ordinaryQuestion;
   public readonly ordinaryChoices = this.service.ordinaryChoices;
   public readonly permissionRequest = this.service.permissionRequest;

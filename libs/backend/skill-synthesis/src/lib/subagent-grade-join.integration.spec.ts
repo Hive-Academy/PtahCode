@@ -11,7 +11,10 @@ import {
 } from '@ptah-extension/agent-sdk';
 import { reportedSubagentStopRow } from '@ptah-extension/lane-outcomes';
 import { MIGRATIONS } from '@ptah-extension/persistence-sqlite';
-import { resolveOpener, type TestDatabase } from './queue/queue-db.test-support';
+import {
+  resolveOpener,
+  type TestDatabase,
+} from './queue/queue-db.test-support';
 import {
   SkillTaskGradeStore,
   type SkillTaskGrade,
@@ -70,10 +73,13 @@ function setupDatabase(): { db: TestDatabase; store: SkillTaskGradeStore } {
   );
   return {
     db,
-    store: new SkillTaskGradeStore(logger as never, {
-      db,
-      isOpen: true,
-    } as never),
+    store: new SkillTaskGradeStore(
+      logger as never,
+      {
+        db,
+        isOpen: true,
+      } as never,
+    ),
   };
 }
 
@@ -201,27 +207,30 @@ maybe('subagent skill event joins its lane result', () => {
       ]);
 
       // The grade is written once, so a second pass adds no duplicate row.
-      const grades = found.map(
-        (row): SkillTaskGrade => ({
-          taskId: TASK_ID,
-          subjectKind: row.kind,
-          subjectSlug: row.slug,
-          attributionKey: row.attributionKey,
-          runId: row.runId,
-          verdict: 'pass',
-          sourceFile: 'review.md',
-          sourceDigest: null,
-          evidenceSource: 'review',
-          workspaceRoot: ROOT,
-          gradedAt: 1000,
-          findingsRef: null,
-          phaseKind: row.phaseKind,
-          executorKind: row.executorKind,
-        }),
-      );
-      // `writeGrades` returns the number of REFUSED keys, so 0 is a clean write.
-      expect(store.writeGrades(TASK_ID, ROOT, grades)).toBe(0);
-      expect(store.writeGrades(TASK_ID, ROOT, grades)).toBe(0);
+      const grades = found.map((row): SkillTaskGrade => ({
+        taskId: TASK_ID,
+        subjectKind: row.kind,
+        subjectSlug: row.slug,
+        attributionKey: row.attributionKey,
+        runId: row.runId,
+        verdict: 'pass',
+        sourceFile: 'review.md',
+        sourceDigest: null,
+        evidenceSource: 'review',
+        workspaceRoot: ROOT,
+        gradedAt: 1000,
+        findingsRef: null,
+        phaseKind: row.phaseKind,
+        executorKind: row.executorKind,
+      }));
+      // A clean write reports its own keys and refuses nothing.
+      const expected = {
+        written: [`agent:${ROLE}:run:${laneRow.runId}`],
+        refused: 0,
+        failure: null,
+      };
+      expect(store.writeGrades(TASK_ID, ROOT, grades)).toEqual(expected);
+      expect(store.writeGrades(TASK_ID, ROOT, grades)).toEqual(expected);
       expect(db.prepare('SELECT * FROM skill_task_grades').all()).toHaveLength(
         1,
       );
