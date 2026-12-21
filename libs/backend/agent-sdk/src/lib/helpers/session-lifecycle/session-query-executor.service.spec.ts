@@ -1120,7 +1120,8 @@ describe('SessionQueryExecutor — no-activity watchdog policy (TASK_2026_190)',
     jest.useFakeTimers();
     try {
       result.activityWatchdog.start();
-      jest.advanceTimersByTime(NO_ACTIVITY_TIMEOUT_MS);
+      // The quiet window and its one grace window (TASK_2026_2574).
+      jest.advanceTimersByTime(2 * NO_ACTIVITY_TIMEOUT_MS);
     } finally {
       jest.useRealTimers();
     }
@@ -1136,6 +1137,48 @@ describe('SessionQueryExecutor — no-activity watchdog policy (TASK_2026_190)',
     expect(reason.message).toBe(result.activityWatchdog.failure?.message);
     expect(reason.message).toContain('Ptah watchdog');
     expect(reason.message).not.toMatch(/private-provider|private-model|abort|cancel/i);
+    // The true total silence reaches the person, not one window (TASK_2026_2574).
+    expect(reason.message).toContain(
+      `for ${(2 * NO_ACTIVITY_TIMEOUT_MS) / 1000} seconds`,
+    );
+  });
+
+  it('logs the grace start and the stop with counts only, naming neither prompt nor tool', async () => {
+    const logger = makeLogger();
+    const { executor, registry } = makeHarness('ask', {}, { logger });
+
+    const result = await executor.executeQuery(makeConfig('tab-silence'));
+    startFirstTurn(registry, 'tab-silence');
+
+    jest.useFakeTimers();
+    try {
+      result.activityWatchdog.start();
+      jest.advanceTimersByTime(NO_ACTIVITY_TIMEOUT_MS);
+      const granted = jest.mocked(logger.info).mock.calls.find(([message]) =>
+        String(message).includes('granting the guard grace window'),
+      );
+      expect(granted).toBeDefined();
+      expect(granted?.[1]).toEqual(
+        expect.objectContaining({
+          silentMs: NO_ACTIVITY_TIMEOUT_MS,
+          windowMs: NO_ACTIVITY_TIMEOUT_MS,
+          openTools: 0,
+          retryAnnounced: false,
+          graceUsed: true,
+        }),
+      );
+      // Metadata only: no prompt, message or tool content in the payload.
+      expect(JSON.stringify(granted?.[1])).not.toMatch(/prompt|content|tool_use/i);
+
+      jest.advanceTimersByTime(NO_ACTIVITY_TIMEOUT_MS);
+      expect(
+        jest.mocked(logger.warn).mock.calls.some(([message]) =>
+          String(message).includes('stayed silent through the guard grace window'),
+        ),
+      ).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('does not fire the watchdog (no cleanup, no abort) when it is kicked within the window', async () => {
@@ -1232,7 +1275,8 @@ describe('real watchdog query ownership regressions', () => {
       makeConfig('startup', { initialPrompt: { content: 'hello' } }),
     );
     result.activityWatchdog.start();
-    jest.advanceTimersByTime(NO_ACTIVITY_TIMEOUT_MS);
+    // The quiet window and its one grace window (TASK_2026_2574).
+    jest.advanceTimersByTime(2 * NO_ACTIVITY_TIMEOUT_MS);
     expect(result.abortController.signal.aborted).toBe(true);
   });
 
@@ -1317,7 +1361,8 @@ describe('real watchdog query ownership regressions', () => {
       );
       b.activityWatchdog.start();
       await oldHook(input, 'old', opts);
-      jest.advanceTimersByTime(NO_ACTIVITY_TIMEOUT_MS);
+      // The quiet window and its one grace window (TASK_2026_2574).
+      jest.advanceTimersByTime(2 * NO_ACTIVITY_TIMEOUT_MS);
       expect(b.abortController.signal.aborted).toBe(true);
     },
   );
@@ -1955,7 +2000,8 @@ describe('SessionQueryExecutor — compaction coordinator wiring (TASK_2026_597 
       expect(run.activityWatchdog.failure).toBeUndefined();
 
       feed(run, boundary());
-      jest.advanceTimersByTime(NO_ACTIVITY_TIMEOUT_MS - 1);
+      // The quiet window and its one grace window (TASK_2026_2574).
+      jest.advanceTimersByTime(2 * NO_ACTIVITY_TIMEOUT_MS - 1);
       expect(run.abortController.signal.aborted).toBe(false);
       jest.advanceTimersByTime(1);
       expect(run.activityWatchdog.failure?.endCause).toBe('provider-no-response');

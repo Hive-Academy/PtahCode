@@ -567,9 +567,10 @@ describe('CompactionHookHandler — attempt timing and the bounded watchdog (TAS
     expect(logs).not.toContain(SECRET_SUMMARY);
     expect(logs).not.toContain(SECRET_INSTRUCTIONS);
 
-    // Completing compaction starts a fresh provider quiet window.
-    jest.advanceTimersByTime(NO_ACTIVITY_TIMEOUT_MS);
-    expect(onTimeout).toHaveBeenCalledWith('provider-no-response');
+    // Completing compaction starts a fresh provider quiet window, which the one
+    // grace window follows before a stop (TASK_2026_2574).
+    jest.advanceTimersByTime(2 * NO_ACTIVITY_TIMEOUT_MS);
+    expect(onTimeout).toHaveBeenCalledWith('provider-no-response', expect.any(Number));
     watchdog.stop();
   });
 

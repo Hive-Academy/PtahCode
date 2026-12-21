@@ -30,6 +30,8 @@ export {
   NoActivityWatchdog,
   NO_ACTIVITY_TIMEOUT_MS,
   type ActivityHold,
+  type WatchdogSilenceDiagnostic,
+  type WatchdogSilencePhase,
 } from './no-activity-watchdog';
 export * from './attachment-processor.service';
 export { SubagentHookHandler } from './subagent-hook-handler';
