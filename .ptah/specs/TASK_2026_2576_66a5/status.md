@@ -10,7 +10,7 @@ every commit is pushed.
 | ---- | ----- |
 | Pull request | https://github.com/Hive-Academy/PtahCode/pull/1973 |
 | Branch | `feat/new-project-guided-setup` |
-| Head | `87fcdbc6e7` (12 commits) |
+| Head | `572a0b732d` (13 commits) |
 | Task status | `in_review` |
 | Worktree | this one; keep it until the user authorizes cleanup |
 
@@ -68,7 +68,7 @@ apply, and the three authorized runs are used up.
      failed once on head `0fc78cc1b5` and **passed on re-run of the same head**. This
      change touches no file in `tools/mcp-bench`. Re-run the failed jobs with
      `gh run rerun <run-id> --failed`; do not "fix" it in this pull request.
-2. **Get a review on the final head, and read its inline threads.** Head `87fcdbc6e7` needs
+2. **Get a review on the final head, and read its inline threads.** Head `572a0b732d` needs
    its own pass from CodeRabbit and Ptah Review. A green CodeRabbit check is not the same as
    no findings: use the GraphQL query above and treat every unresolved, non-outdated thread
    as open. Ptah Review reports an `error` state when a lens is unavailable for budget
