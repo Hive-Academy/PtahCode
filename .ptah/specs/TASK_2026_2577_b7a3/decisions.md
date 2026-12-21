@@ -629,3 +629,136 @@ All checks green. Files written:
 `knowledge_review_decision` carries `UNIQUE(source_id, document_id)`, but SQLite treats NULLs as
 distinct, so that constraint would have allowed two source-wide decisions for one source. Added the
 partial index `idx_knowledge_review_source_only ... WHERE document_id IS NULL`.
+
+## B2 DELIVERED — hybrid ranking extracted, all five gates green (commit fd4e54acdb)
+
+The BM25 + vector + RRF + rerank pipeline now lives in
+`libs/backend/memory-curator/src/lib/hybrid-ranking.ts`. `MemorySearchService`
+calls `runHybridRanking` and keeps only its own SQL and row shapes.
+`HYBRID_TABLES` carries the chunk/FTS pair of each corpus including knowledge,
+and `prefilteredVectorCandidates` takes an `expectedKind` so a knowledge search
+resolves against the knowledge registry instead of memory namespace 1.
+
+Gate results:
+
+| Gate | Evidence | Result |
+|---|---|---|
+| 1 — shipped specs unedited | `memory-search.service.spec.ts` + `memory-search.budget.spec.ts` | 95/95, zero spec edits |
+| 2 — ordered parity | `hybrid-ranking.order.spec.ts` | order, score and per-index ranks pinned for both weight profiles |
+| 3 — SQL byte identity | same file | identical for `unowned`, `workspace`, `owned` |
+| 4 — unit coverage | `hybrid-ranking.spec.ts` | 28/28 |
+| 5 — BM25 isolation | `knowledge-bm25-isolation.spec.ts` | 3/3 on a real migrated DB |
+
+Three things the gates caught that a passing suite would not have:
+
+1. **Gate 1 caught a real break.** Removing the private `rrfFuse` as dead code
+   failed three shipped tests that reach it by reflection
+   (`memory-search.service.spec.ts:842,862,882,896`). It is restored as a thin
+   delegation to `rrfFuseRows`, with a comment saying why it looks unused. Under
+   D16-EXTRACTION the shipped tests may not be edited, so the method stays.
+2. **Gate 3 caught a transcription error in my own expectation, not in the
+   code.** `partitionPredicate` uses `=` for an `owned` partition (both bound
+   values are non-null and admission refuses a blank one) and `IS` only where
+   the value can be NULL. The pinned text now records that distinction.
+3. **Gate 2 caught two wrong hand-computed RRF orderings of mine.** With k=25 a
+   row that places in BOTH lists at middling ranks beats a row that tops one
+   list: rowid 11 (`0.6/27 + 0.4/28`) outranks rowid 14 (`0.6/30 + 0.4/26`).
+   The arithmetic is now written out above each expectation.
+
+Gate 5 detail, because it is the highest-ranked silent risk in the plan: the
+test inserts 200 knowledge chunks that every one repeat the query term and
+outnumber the memory chunks, then requires the memory ranking AND every
+`bm25()` score bit to be unchanged, requires the memory FTS document count for
+the term to be unchanged, and requires both to hold again after a
+`DELETE FROM knowledge_base` cascades the chunks away through the
+`knowledge_chunk_ad` trigger. It runs at the SQLite level on a real migrated
+file, because the drift it guards against is a SQLite one, not a TypeScript
+one.
+
+`tsconfig.base.json` still carries one stray `nx format:write` reflow from the
+B1 pre-commit hook. It is left uncommitted on purpose: that file is in B4's
+write set.
+
+## B3 DELIVERED — knowledge-ingestion skeleton and the synthetic corpus
+
+The library is `libs/backend/knowledge-ingestion` (`scope:extension`,
+`type:feature`), with `project.json`, the three tsconfigs, `jest.config.ts`,
+`eslint.config.mjs` and an empty `src/index.ts`. The synthetic corpus lives at
+`src/lib/__fixtures__/synthetic/`: a typed `manifest.ts`, a typed
+`eval-questions.ts`, a `manifest.spec.ts` contract test, and the raw content
+under `corpus/`.
+
+### Three deviations from the B3 write set, each forced and each small
+
+1. **`nx.json`.** Both the `@nx/eslint/plugin` and the `@nx/jest/plugin` entries
+   carry an explicit `include` list of project globs. A project absent from the
+   jest list gets NO `test` target at all, which is how
+   `npm run verify -- --related -p @ptah-extension/knowledge-ingestion` first
+   answered "The following projects do not have a configuration for any of the
+   provided targets (\"test\")" and exited 0. A batch whose tests silently do
+   not exist is worse than a batch that fails, so
+   `libs/backend/knowledge-ingestion/**/*` is added to both lists. No batch's
+   write set named `nx.json`; the plan did not anticipate the include lists.
+2. **`.prettierignore`.** `nx format:write` runs over every staged `*.md` in the
+   pre-commit hook, and the corpus is ingestion INPUT whose exact bytes are the
+   test: one file holds invalid UTF-8 and control characters, one is zero
+   bytes, and the near-duplicate pair is compared by containment ratio, which a
+   reflow would change. The corpus directory is ignored, with the same
+   justification the file already records for
+   `tools/degradation-audit/__fixtures__/__parse-failure__/`.
+3. **`src/index.ts`.** B5b owns its contents, but the `build` target needs an
+   entry point and CI runs `nx affected -t build` on every push. It is created
+   as a documented `export {};` so B5b fills it rather than fighting it. The
+   fixtures are deliberately NOT exported: nothing in production may reach
+   them.
+
+### The corpus is deliberately imperfect
+
+Markdown folder: a clean guide, an API reference (table plus fenced code), a
+nested guide carrying an OLDER `doc_version` that states a conflicting fact, a
+near-duplicate that CONTAINS the clean guide plus one extra section, a
+deployment page with placeholder credential markers, a troubleshooting page
+whose injection payload sits in the same document as a fact the eval set asks
+for, a damaged capture (invalid UTF-8 continuation bytes, control characters,
+unterminated fence, unparseable date), a zero-byte file, and a French file for
+the English-only gate. HTML folder: a handbook, an article wrapped in
+masthead/breadcrumb/aside/script chrome, an exact mirror of that article's
+extracted text, and a page with unclosed title, head, heading, paragraph, span
+and table. Local repo: a README, a design note, and two source files that
+reference each other so the concept graph has a real edge.
+
+Every credential-shaped value is a placeholder in a non-provider format
+(`EXAMPLE-NOT-A-REAL-KEY-0000`, `example-not-a-real-password`, a `BEGIN PRIVATE
+KEY` block with a prose body). This is U7/U10 compliance AND a practical guard:
+a real provider token format would risk GitHub push protection blocking the
+branch.
+
+### What `manifest.spec.ts` pins (12 tests, all green)
+
+Manifest and disk agree in BOTH directions per source, so a renamed or dropped
+fixture fails here instead of making a later batch pass vacuously. Beyond that
+it proves the flaws are real rather than claimed: `empty.md` is 0 bytes,
+`damaged-encoding.md` really throws a fatal `TextDecoder` and really contains
+byte `0x01`, the secret file really contains its markers AND the string
+`not-a-real`, the injection file really contains its payload. It also proves
+the two unanswerable eval questions are genuinely unanswerable by searching the
+whole corpus for `price`, `pricing`, `per million` and `rust` and requiring
+zero hits — without that, a grounded system and one that answers everything
+score the same. A U7/U10 scan over every corpus file (read as latin1, so
+invalid UTF-8 cannot hide a match) rejects `/home/`, `/Users/`, `C:\Users` and
+`PtahCode`.
+
+The eval set is 10 questions: 8 answerable, each with exactly one supporting
+document and the facts the answer must carry, and 2 unanswerable. A right
+answer from the wrong source counts as a failure, because the source line is
+what the user's trust in version 1 rests on.
+
+### Verification
+
+`npm run verify -- -t lint,typecheck -p @ptah-extension/knowledge-ingestion`:
+2 tasks, 2 succeeded. `npm run verify -- --related -p
+@ptah-extension/knowledge-ingestion` after the `nx.json` fix: 1 task, 1
+succeeded. Checked directly that the exclusions do not hide the library:
+`eslint . -f json` lists 5 files and ignores the corpus; `tsc --listFiles`
+lists exactly `src/index.ts`, `manifest.ts` and `eval-questions.ts`, excluding
+the corpus's own `.ts` files.
