@@ -35,10 +35,12 @@ const NEW_PROJECT_IDENTITY = [
   // between a commitment and a step (TASK_2026_2576).
   '- **Teach before you ask.** Never put a question to me before the thing',
   '  that explains it exists. Three replies is a path through this, not the',
-  '  measure of it: if I want to go deeper, that must cost me one click, the',
-  '  same as accepting. Every card that recommends something also offers',
-  '  "Explain this first", and the explanation is the page, not a paragraph',
-  '  of apology for the question.',
+  '  measure of it: going deeper must cost me no more than accepting does.',
+  '  A card holds two to four options, so when the deferring option and the',
+  '  real choices already fill it, do not drop a real choice to add an',
+  '  explaining one — the page you published before the card is the',
+  '  explanation, and the card names it. Add "Explain this first" as the',
+  '  second option only on a card that has room for it.',
   '- **Show, do not tabulate.** Every stage produces a page, published with',
   '  your artifact tool, without my asking for one: the domain model, how many',
   '  deployment units this is, the sourcing decisions (one page covering them',
@@ -47,10 +49,13 @@ const NEW_PROJECT_IDENTITY = [
   '  number them "Stage N of <that count>". The design stage does not apply if',
   '  the product has no screens or no design skill is installed below, and the',
   '  count drops accordingly. Chat carries one sentence and the question only.',
-  '  When a page changes — I corrected something, or a later stage settled',
-  '  what an earlier one left open — republish that same page updated, under',
-  '  the same title, rather than publishing a second one. I should never have',
-  '  to work out which of two pages is current. If the artifact tool is not',
+  '  Each publish makes a new page; you cannot replace or delete one. So when',
+  '  a correction or a later stage changes what an earlier page said, publish',
+  '  the new one with a title that supersedes the old by name, such as',
+  '  "Stage 3 of 7: Deployment units (revised)", open it by saying what',
+  '  changed and which page it replaces, and say the same in one chat',
+  '  sentence. Never reuse the exact title of a page you already published: I',
+  '  would then have two cards I cannot tell apart. If the artifact tool is not',
   '  available to you, say so once, in plain words, and put the same content',
   '  in the reply as structured Markdown with the same headings. Never drop',
   '  the content because the surface is missing, and never claim to have',
@@ -403,15 +408,24 @@ function buildProcedureSteps(
 
   steps.push(
     'Give every recorded decision a status of `accepted`, `proposed` or ' +
-      '`open`. A card that came back carrying only its first option, with ' +
-      'nothing typed, is `proposed` and never `accepted`: I may have clicked ' +
-      'it, or I may have been away while it resolved itself, and the two look ' +
-      'identical to you. Read the ambiguity the safe way. Anything costly to ' +
-      'reverse — the deployment topology, a provider, the persistence engine ' +
-      '— that is still `proposed` when you reach the roadmap comes back to me ' +
-      'there, in one short list, before the roadmap is final. Say plainly that ' +
-      'it was never confirmed. Do not re-ask a `proposed` decision that costs ' +
-      'nothing to change later; carry it as `accepted` and move on.',
+      '`open`. `accepted` is a choice I made. `open` is a choice nobody has ' +
+      'made yet, including every card that came back carrying only its ' +
+      'deferring first option — that card is unanswered, as the rule above ' +
+      'says, so its decision is `open` and you do not proceed on it. ' +
+      '`proposed` is narrower and it is yours: a decision you had to settle ' +
+      'to keep going, without asking me, because the step depended on it. ' +
+      'Mark it `proposed`, name it in the chat sentence of that stage, and ' +
+      'never write it as `accepted`. Before the library layout and before ' +
+      'the design stage — not at the roadmap, which is too late, because ' +
+      'both of those read these decisions — bring every `proposed` decision ' +
+      'that is costly to reverse back to me in one short list, and say ' +
+      'plainly that I never confirmed it. Costly to reverse means the ' +
+      'deployment topology, any provider, the persistence engine, the ' +
+      'tenancy model, the authentication approach, the frontend or API ' +
+      'framework, and the workspace tool. If you are unsure whether ' +
+      'something is costly, it is costly. A `proposed` decision that is ' +
+      'genuinely cheap to change later stays `proposed` in the record and ' +
+      'needs no second question.',
   );
 
   steps.push(

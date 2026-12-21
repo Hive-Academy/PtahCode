@@ -584,12 +584,22 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
     const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
     // The identity block joins its lines with newlines, so each assertion must
     // sit inside one line of it.
-    expect(prompt).toContain('republish that same page updated');
-    expect(prompt).toContain('the same title, rather than publishing a second');
+    //
+    // Review finding, Blocking: an earlier draft told the agent to republish
+    // the same page "under the same title". `ptah_artifact_publish` takes only
+    // a title plus html or path, mints a new id on every call and cannot
+    // replace or delete, so that instruction produced exactly the two
+    // indistinguishable cards it claimed to prevent. The prompt now tells the
+    // agent what the tool can actually do.
+    expect(prompt).toContain('Each publish makes a new page');
+    expect(prompt).toContain('cannot replace or delete one');
+    expect(prompt).toContain('supersedes the old by name');
+    expect(prompt).toContain('Never reuse the exact title');
+    expect(prompt).not.toContain('republish that same page updated');
+    // The fallback, and the failure mode worth naming: dropping the content,
+    // or claiming a page that was never published.
     expect(prompt).toContain('If the artifact tool is not');
     expect(prompt).toContain('put the same content');
-    // The failure mode worth naming: dropping the content, or claiming a page
-    // that was never published.
     expect(prompt).toContain('never claim to have');
     expect(prompt).toContain('published a page you did not publish');
   });
@@ -599,8 +609,14 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
     // measure of success.
     const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
     expect(prompt).toContain('Explain this first');
-    expect(prompt).toContain('one click, the');
+    expect(prompt).toContain('no more than accepting does');
     expect(prompt).toContain('Three replies is a path through this');
+    // Review finding: `AskUserQuestion` caps a card at four options. Making the
+    // explaining option mandatory pushed the design card and the product
+    // comparison cards over that cap, which would have dropped a real choice.
+    expect(prompt).toContain('two to four options');
+    expect(prompt).toContain('do not drop a real choice');
+    expect(prompt).toContain('only on a card that has room for it');
   });
 
   it('records an unconfirmed costly decision as proposed, not accepted', () => {
@@ -609,11 +625,21 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
     // reads the ambiguity the safe way and re-asks before the roadmap is final.
     const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
     expect(prompt).toContain('`accepted`, `proposed` or');
-    expect(prompt).toContain('carrying only its first option');
-    expect(prompt).toContain('identical to you');
-    expect(prompt).toContain('costly to reverse');
-    // A cheap decision is not re-asked: re-asking everything is its own defect.
-    expect(prompt).toContain('Do not re-ask a `proposed` decision that costs');
+    // Review finding: an earlier draft made a first-option-only reply
+    // `proposed` and let the flow proceed on it, which contradicted the
+    // option-order rule that calls the same reply unanswered. The run showed
+    // the agent following the option-order rule, so the statuses now agree
+    // with it: an unanswered card leaves its decision `open`.
+    expect(prompt).toContain('its decision is `open` and you do not proceed');
+    expect(prompt).toContain('deferring first option');
+    // `proposed` is now the agent's own unasked decision, which is the case
+    // that actually needs surfacing.
+    expect(prompt).toContain('a decision you had to settle');
+    expect(prompt).toContain('never write it as `accepted`');
+    // The re-ask happens before the steps that consume the decisions, not at
+    // the roadmap, and an unsure call counts as costly.
+    expect(prompt).toContain('not at the roadmap, which is too late');
+    expect(prompt).toContain('it is costly');
   });
 
   it('recommends one deployment unit, and treats a split as needing a reason', () => {
