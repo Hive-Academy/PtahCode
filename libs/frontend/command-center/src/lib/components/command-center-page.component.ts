@@ -689,6 +689,16 @@ export class CommandCenterPageComponent {
       if (endpointMs !== undefined)
         untracked(() => this.page.voice.setEndpointMs(endpointMs));
     });
+    // Follows the saved send-wait setting, deriving the continue window from the
+    // endpoint so the shown "wait before sending" value matches the real total wait.
+    effect(() => {
+      const sendWaitMs = this.appState?.commandCenterSendWaitMs();
+      const endpointMs = this.appState?.commandCenterEndpointMs();
+      if (sendWaitMs !== undefined && endpointMs !== undefined)
+        untracked(() =>
+          this.page.voice.setContinueWindowMs(Math.max(0, sendWaitMs - endpointMs)),
+        );
+    });
     const savedMode = this.appState?.commandCenterMicMode();
     if (
       !inject(CommandCenterVoiceService).active() &&

@@ -10,6 +10,21 @@ describe('endsInOpenClause', () => {
     'then I want you to run it so',
     'Then... ',
     'move it to the',
+    // Arabic and mixed Arabic/English open clauses.
+    'أنا شايف إن الـ', // "I think that the" — the real cutoff report, a dangling article with a tatweel.
+    'بيـ- recommend الـ،', // mixed restart ending in an Arabic comma.
+    'اللي هو...', // a filler trailing into an ellipsis.
+    'بعمل الـ debug و', // mixed sentence ending in the Arabic "and".
+    'خلاص كده، يعني', // ends in the filler "يعني" ("meaning"/"like").
+    'المفروض نعمل كده لأن', // ends in "لأن" ("because").
+    'الموضوع ده مهم، بس', // ends in "بس" ("but").
+    'أنا شايف أن', // ends in "أن" (hamza-on-alif spelling of "that"), not just "إن".
+    // A transcriber-added full stop must not hide a word still recognized as open.
+    'أنا شايف إن الـ.',
+    // A joiner plus a stray full stop: still an open clause, bounded by the hold limit
+    // (see command-voice-loop.spec.ts "sends a dangling joiner-plus-full-stop clause...").
+    'Run the tests and.',
+    'كده تمام و.',
   ])('holds %j', (text) => expect(endsInOpenClause(text)).toBe(true));
 
   it.each([
@@ -21,6 +36,10 @@ describe('endsInOpenClause', () => {
     'run the tests now',
     'yes, do that',
     'fine, then',
+    // Complete Arabic sentences and questions that must still send.
+    'خلصت الشغل.', // "I finished the work." — a complete sentence.
+    'عايز تعمل كده؟', // "Do you want to do this?" — closed by an Arabic question mark.
+    'ابعت الرسالة دلوقتي', // "Send the message now." — complete, with no closing punctuation at all.
   ])('does not hold %j', (text) => expect(endsInOpenClause(text)).toBe(false));
 });
 
