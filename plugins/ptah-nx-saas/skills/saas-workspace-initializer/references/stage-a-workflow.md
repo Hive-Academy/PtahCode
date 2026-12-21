@@ -45,7 +45,7 @@ When the user picks "Recommend for me", recommend one option, name it, and give 
 
 ### Conditional (ask only when relevant)
 
-3. **Billing model** (only if monetization = Yes): undecided / freemium / trial-to-paid / usage-based, seat-based or hybrid. If the third option is chosen, the follow-up card asking which one also leads with `Not sure yet`.
+3. **Billing model** (only if monetization = Yes): undecided / freemium / trial-to-paid / usage-based, seat-based or hybrid. If `usage-based, seat-based or hybrid` is chosen, a follow-up card asks which one, and it also leads with `Not sure yet`. Name the answer, never its position: the options are reordered whenever a deferring option is added.
 4. **Compliance** (only if user mentions enterprise/health/finance) — free text, not a card: ask which regimes apply, and treat `I do not know yet` as a valid answer that leaves the item open. GDPR, SOC2, HIPAA and PCI are examples to offer, not options to choose between.
 5. **Inbound integrations** (only if user mentions external services): which webhooks land on day one
 6. **Deployment target** (only if user has a fixed target) — free text, not a card: Docker/K8s, serverless and PaaS are examples to offer. If asked as a card, the deferring option comes first.

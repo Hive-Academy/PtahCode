@@ -312,10 +312,12 @@ Phase 0b: STEP a2 (Orchestrator) — runs BEFORE plan, not after
          v
 Phase 1: plan + [saas-discovery-prompt]
          --> Creates SaaS PRD (task-description.md) with:
-             - Tenant model
-             - Domain boundaries
-             - Integration patterns
+             - Domain boundaries, each with its subdomain class
+             - Topology (deployment units and why)
              - MVP scope
+             - Non-functional requirements
+             (Tenancy, auth and integrations are NOT sections here:
+              Phase 0b settled them in .ptah/scope-decisions.md)
          |
          INDEPENDENT DOCUMENT REVIEW (other execution side; bounded revision per agent-lanes §6)
          |
@@ -397,14 +399,18 @@ The implementation-plan.md MUST include:
 1. WORKSPACE STRUCTURE - All libraries with tags
 2. DOMAIN LAYER ORGANIZATION - Per bounded context
 3. SHARED INFRASTRUCTURE - Common libraries
-4. MULTITENANCY IMPLEMENTATION - Middleware + policies
-5. AUTHENTICATION SCAFFOLD - Provider pattern
+4. MULTITENANCY IMPLEMENTATION - Middleware + policies, from the tenancy
+   decision recorded in .ptah/scope-decisions.md. Omit the section when
+   that decision is still open; never invent a tenancy model here.
+5. AUTHENTICATION SCAFFOLD - The provider pattern for the identity decision
+   recorded in .ptah/scope-decisions.md. Omit the section when that
+   decision is still open; never name a provider the record does not hold.
 6. PHASE BREAKDOWN - Batched for the `batch` phase
 ```
 
 ### Batch Templates
 
-Batch structure follows the phase schema in `saas-workspace-initializer/references/roadmap-format.md` — do not duplicate a separate breakdown here. Batch 1 scaffolds exactly the Foundation phase (Nx workspace, ESLint, shared/domain, api-interfaces, plus tenant/auth/DB primitives only if Phase 0 discovery makes them load-bearing — see `saas-workspace-initializer/SKILL.md` Step c). Later batches implement roadmap Phase 2 (Tenancy & Auth) and Phase 3 (Domain Modules) items, one item per batch, in the dependency order given by each item's `Depends on:` field. A final batch always runs verification (build all, lint, typecheck, boundaries) before handoff.
+Batch structure follows the phase schema in `saas-workspace-initializer/references/roadmap-format.md` — do not duplicate a separate breakdown here. Batch 1 scaffolds exactly the Foundation phase (Nx workspace, ESLint, shared/domain, api-interfaces, plus tenant/auth/DB primitives only when the decision recorded by Phase 0b makes them load-bearing — see `saas-workspace-initializer/SKILL.md` Step c. Phase 0 discovery does not settle these: a capability Phase 0b left open is scaffolded by no batch). Later batches implement roadmap Phase 2 (Tenancy & Auth) and Phase 3 (Domain Modules) items, one item per batch, in the dependency order given by each item's `Depends on:` field. A final batch always runs verification (build all, lint, typecheck, boundaries) before handoff.
 
 ### Implementation Skill References
 

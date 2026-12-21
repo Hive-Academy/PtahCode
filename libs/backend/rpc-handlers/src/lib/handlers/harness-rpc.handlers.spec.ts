@@ -1894,6 +1894,10 @@ describe('HarnessRpcHandlers (thin facade)', () => {
       expect(payload.plugins.availableSkillIds).toEqual([]);
       expect(payload.seedPrompt).not.toContain('ui-ux-designer');
       expect(payload.seedPrompt).not.toContain('ptah-surface-authoring');
+      // Review finding: asserting the skill names alone would still pass if the
+      // step survived with the name stripped out. The instruction itself must
+      // be gone, so no stage asks for a visual direction nobody can produce.
+      expect(payload.seedPrompt).not.toMatch(/one visual direction/);
     });
 
     it('rejects an intake with no brief without touching plugin config', async () => {

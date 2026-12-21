@@ -546,6 +546,15 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
       'scaffold', 'ai-team',
     ]);
 
+    // .NET without the design skill: the Nx question stays, the design step
+    // goes. Review finding: a reorder confined to this branch escaped the
+    // cases above, which all carried ALL_INSTALLED.
+    expect(stepNames(buildNewProjectSeedPrompt(DOTNET_INTAKE))).toEqual([
+      'stage-a', 'round-1', 'round-2a', 'nx-decision', 'domain-model',
+      'topology', 'sourcing', 'record', 'layout', 'roadmap', 'scaffold',
+      'ai-team',
+    ]);
+
     // `other` resolves no profile, so it keeps the base sequence.
     expect(
       stepNames(buildNewProjectSeedPrompt({ ...BASE_INTAKE, platform: 'other' })),
@@ -558,6 +567,7 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
       buildNewProjectSeedPrompt(BASE_INTAKE),
       buildNewProjectSeedPrompt(BASE_INTAKE, ALL_INSTALLED),
       buildNewProjectSeedPrompt(DOTNET_INTAKE, ALL_INSTALLED),
+      buildNewProjectSeedPrompt(DOTNET_INTAKE),
       buildNewProjectSeedPrompt({ ...BASE_INTAKE, platform: 'other' }),
     ];
     for (const prompt of prompts) {
