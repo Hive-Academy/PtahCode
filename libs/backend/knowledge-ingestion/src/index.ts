@@ -1,13 +1,109 @@
 /**
  * Public surface of `@ptah-extension/knowledge-ingestion`.
  *
- * Batch B3 creates this file empty on purpose. The library's skeleton needs an
- * entry point for its `build` target, but the store and pipeline (B5a) and the
- * retrieval, concept and eval code (B5b) do not exist yet, and B5b owns the
- * contents of this file. Exporting a placeholder that later has to be removed
- * would be worse than exporting nothing.
+ * This library holds the IMPLEMENTATION of the knowledge feature: the SQLite
+ * store, the local preparation pipeline and the retrieval service. The host
+ * composes it — `rpc-handlers` constructs these classes and binds them to the
+ * ports — but no feature library should import it. Consumers depend on
+ * `@ptah-extension/knowledge-contracts` and receive an `IKnowledgeSearch`,
+ * exactly as they depend on `memory-contracts` rather than `memory-curator`
+ * (decision D20).
  *
- * The synthetic fixtures under `src/lib/__fixtures__/` are test-only and are
- * deliberately NOT exported here: nothing in production may reach them.
+ * Two deliberate omissions:
+ *
+ *  - **The synthetic fixtures under `src/lib/__fixtures__/` are not exported.**
+ *    They are test data, and nothing in production may reach them. The eval
+ *    runner below is exported without its question set for the same reason: a
+ *    host that wants to score a base supplies its own questions.
+ *  - **The pipeline's inner stages** (extractors, quality gate, dedup, chunker)
+ *    are not exported. They are the pipeline's internals, tested through their
+ *    own specs, and a host calling one of them directly would bypass the review
+ *    boundary that criterion 3 depends on.
  */
-export {};
+
+// -- storage ----------------------------------------------------------------
+export { KnowledgeStore } from './lib/store/knowledge.store';
+export type { KnowledgeDbProvider } from './lib/store/knowledge.store';
+export type {
+  KnowledgeBaseRow,
+  KnowledgeChunkInsert,
+  KnowledgeChunkRow,
+  KnowledgeConceptInsert,
+  KnowledgeDeletionCounts,
+  KnowledgeDocumentRow,
+  KnowledgeLinkInsert,
+  KnowledgeSourceRow,
+  KnowledgeStageCursorRow,
+} from './lib/store/knowledge-rows';
+
+// -- preparation ------------------------------------------------------------
+export {
+  EMBED_BATCH_SIZE,
+  KnowledgePipeline,
+} from './lib/pipeline/knowledge-pipeline';
+export type {
+  DiscoveredFile,
+  KnowledgeSourceReader,
+  KnowledgeVectorSink,
+  LocalKnowledgeEmbedder,
+  PipelineDeps,
+  PrepareOptions,
+  PrepareOutcome,
+} from './lib/pipeline/knowledge-pipeline';
+export {
+  FsKnowledgeSourceReader,
+  MAX_SOURCE_FILE_BYTES,
+  SKIPPED_DIRECTORIES,
+} from './lib/pipeline/fs-source-reader';
+export type { FsReaderReport } from './lib/pipeline/fs-source-reader';
+
+// -- retrieval --------------------------------------------------------------
+export {
+  CANDIDATE_LIMIT,
+  KnowledgeSearchService,
+  MAX_FUSED_SCORE,
+  relevanceOf,
+} from './lib/retrieval/knowledge-search.service';
+export type {
+  KnowledgeRow,
+  KnowledgeSearchDeps,
+  KnowledgeVectorCandidate,
+  KnowledgeVectorSearch,
+  SearchLogger,
+} from './lib/retrieval/knowledge-search.service';
+
+/**
+ * The ONE reader of the `tech-decisions` record (U12). A second parser of that
+ * format must not be written; extend this adapter instead.
+ */
+export {
+  SCOPE_DECISION_AREAS,
+  SCOPE_DECISIONS_RELATIVE_PATH,
+  ScopeDecisionsAdapter,
+  findTechDecisionBlocks,
+} from './lib/retrieval/scope-decisions.adapter';
+export type {
+  DecisionStatus,
+  ScopeDecisionRow,
+  ScopeDecisionsFallback,
+  ScopeDecisionsFileReader,
+  ScopeDecisionsLogger,
+  ScopeDecisionsResult,
+} from './lib/retrieval/scope-decisions.adapter';
+
+// -- evaluation -------------------------------------------------------------
+export {
+  formatKnowledgeEvalReport,
+  runKnowledgeEval,
+  scoreQuestion,
+} from './lib/eval/knowledge-eval';
+export type {
+  AnswerableScore,
+  EvalExpectedSource,
+  EvalQuestion,
+  EvalQuestionResult,
+  EvalVerdict,
+  KnowledgeEvalInput,
+  KnowledgeEvalReport,
+  UnanswerableScore,
+} from './lib/eval/knowledge-eval';

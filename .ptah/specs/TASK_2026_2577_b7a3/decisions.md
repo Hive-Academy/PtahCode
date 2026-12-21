@@ -958,3 +958,97 @@ path, card-to-citation pairing, and conflict surfacing.
 `-t lint,typecheck -p knowledge-ingestion`: 2 tasks, 2 succeeded.
 `--related -p knowledge-ingestion`: 1 task, 1 succeeded.
 `scope-decisions.adapter.spec.ts`: 17 tests, 17 passed. Privacy scan: clean.
+
+---
+
+## B5b COMPLETE — the search spec, the eval runner and the public surface
+
+The three items the previous session left open are done, and running the eval
+found three real defects in already-committed code. All three are fixed in this
+commit; one acceptance criterion cannot be met and is recorded as a gap, not
+hidden.
+
+### New decisions
+
+| # | Decision | Evidence | Alternative rejected |
+| --- | --- | --- | --- |
+| D21 | **`KNOWLEDGE_MIN_SCORE` is a FRACTION of the ranker's achievable maximum, not a raw score, and its value is `0.2`.** `KnowledgeSearchService` divides the fused score by `MAX_FUSED_SCORE = 1 / (RRF_K_DEFAULT + 1)` before the comparison. | The plan said "mirror `memory-prompt-injector.ts:76` (`MIN_SCORE = 0.05`)". That is unimplementable. RRF weights sum to 1, so a passage ranked FIRST in both the lexical and the vector list scores `1/26 ≈ 0.038` — below `0.05`. The absolute floor sat above the ranker's maximum, so `search()` returned `below-threshold` for every query and the `ok` branch was dead code. `code-symbol.store.spec.ts:1169` already records the same arithmetic: "BM25 and the vector list together contribute at most 1 / 26." The plan explicitly sanctioned tuning after the synthetic evaluation. | Lowering the absolute floor to ~0.01. Rejected: the number would mean nothing, and it would silently break again if `RRF_K_DEFAULT` or the weights moved. |
+| D22 | **A second, absolute gate: `KNOWLEDGE_MAX_VECTOR_DISTANCE = 0.75`, cosine distance, applied to vector CANDIDATES before ranking.** It commits every host to reporting cosine distance from its vector port. | A nearest-neighbour index always returns neighbours. RRF scores rank POSITION, so the furthest neighbour in the index is still rank 1 of the list it arrived in, and no score threshold can tell it from a good hit. Without this, "the base does not know" is answered with the base's least-irrelevant paragraph. | Relying on the score threshold alone. Rejected on the measurement below. |
+| D23 | **`capability` narrowing is applied to BOTH engines.** It was on the BM25 statement only. | Found by the B5b review lane. A search narrowed to one decision area could still be handed a passage from another through the vector list, which makes the narrowing decoration rather than a filter. | Leaving it; rejected, it defeats U9 limit 2. |
+| D24 | **The library's public surface excludes the pipeline's inner stages and the synthetic fixtures.** Extractors, quality gate, dedup and chunker are not exported. | A host calling a stage directly would bypass the review boundary that criterion 3 depends on. Fixtures are test data and nothing in production may reach them. | A broad `export *`. Rejected on both counts. |
+
+### MEASURED: the first real retrieval numbers
+
+`knowledge-eval.spec.ts` runs the real FS reader over the real synthetic corpus,
+the real pipeline into a real migrated database, and the real search service.
+Only the embedder is substituted, by a deterministic hashed bag-of-words.
+
+```
+answerable:   6/8 answered, 6/8 cited the expected document (recall 0.75, MRR 0.60)
+unanswerable: 0/2 correctly refused (2 answered anyway)
+```
+
+Every question that cited the right document also carried its facts, so chunking
+is not losing the sentence the citation points at.
+
+### KNOWN GAP — refusal does not work, and no threshold fixes it
+
+The two unanswerable questions are both answered with three cards. **This is
+recorded as `it.failing` in the eval spec, not softened into a passing test**: it
+turns red the moment refusal starts working, which is when the wrapper must be
+removed.
+
+The measurement rules out threshold tuning. Nearest-neighbour cosine distance:
+
+| Question | d(nearest) |
+| --- | --- |
+| `unanswerable-pricing` | 0.664 |
+| `unanswerable-sdk-language` | 0.632 |
+| `feed-page-size` (answerable) | 0.729 |
+| `event-required-fields` (answerable) | 0.793 |
+
+**The unanswerable questions are CLOSER than the answerable ones.** No value of
+`KNOWLEDGE_MAX_VECTOR_DISTANCE` separates them. On the lexical side,
+`executeFtsQueryPlan` widens an AND query that under-fills the page into an OR
+query, and on a corpus this size the page never fills, so any passage sharing one
+topic word becomes a candidate.
+
+Both gates in the service are positional or relative. Refusing needs an ABSOLUTE
+relevance signal and version 1 has none. **This is a decision for the approver:**
+
+1. Threshold on the cross-encoder reranker's score. `rerankFused` currently
+   reorders without returning scores, so the shared ranking module would have to
+   surface them. Changing `hybrid-ranking.ts` is bound by D16-EXTRACTION.
+2. Require a minimum fraction of the query's content terms in the released
+   passage. Deterministic and model-free, but it trades recall and needs its own
+   calibration.
+
+A real local embedder would narrow the gap. The evidence says it would not close
+it, because the lexical half is unaffected by the embedder.
+
+### Second gap — a fixture and the pipeline disagree
+
+The B3 manifest declares `prompt-injection.md` as `expectedQuality: 'flagged'`.
+The pipeline records `pass`: `judgeQuality` flags redacted secrets and
+near-duplicates and has no injection-payload detector. The plan's defence of
+criterion 19a is the untrusted-data wrapper at injection time (U9 limit 4, B6b),
+not a quality flag, so the pipeline looks right and the manifest field looks
+over-specified. The eval spec asserts the measured `pass` with the divergence
+named in a comment. Which of the two moves is the approver's call.
+
+### Also found, NOT fixed (outside this task)
+
+`MemoryPromptInjector.buildBlock` and `buildBotBlock` filter
+`hits.filter(h => h.score >= MIN_SCORE)` with `MIN_SCORE = 0.05`, against raw RRF
+scores from `MemorySearchService.search` whose maximum is `1/26 ≈ 0.038`. By the
+same arithmetic as D21, **session-memory prompt injection appears to inject
+nothing, ever.** Not touched here: it is live memory behaviour in `agent-sdk`,
+outside this task's write set, and U5 and D16-EXTRACTION both say memory
+behaviour does not change without its own decision. Reported to the parent.
+
+### Verification
+
+`-t lint,typecheck -p knowledge-ingestion,knowledge-contracts`: 4 tasks, 4 succeeded.
+`--related -p knowledge-ingestion,knowledge-contracts`: 2 tasks, 2 succeeded.
+Full library suite: 7 suites, 118 tests, all passed. ESLint on the changed files:
+zero errors, zero warnings. Privacy scan on the staged diff: clean.

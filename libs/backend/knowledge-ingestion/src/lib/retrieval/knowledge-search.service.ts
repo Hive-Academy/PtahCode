@@ -17,10 +17,18 @@
  *    carry a citation, and `assertCardCitations` checks the coverage pairing
  *    before anything leaves this file. A card with no evidence reports
  *    `neither` and says so; it never invents a recommendation.
+ *  - **Two independent gates on relevance.** `KNOWLEDGE_MAX_VECTOR_DISTANCE`
+ *    decides whether a neighbour is evidence at all, applied to the candidates
+ *    before ranking; `KNOWLEDGE_MIN_SCORE` decides whether the ranked result is
+ *    strong enough to release, applied to a score normalised by
+ *    {@link MAX_FUSED_SCORE}. Neither can do the other's job: RRF scores rank
+ *    POSITION, so the furthest neighbour in the index is still rank 1 of its
+ *    own list. Each constant's own note gives the arithmetic.
  */
 import {
   assertCardCitations,
   bindingsForBranch,
+  KNOWLEDGE_MAX_VECTOR_DISTANCE,
   KNOWLEDGE_MIN_QUERY_LENGTH,
   KNOWLEDGE_MIN_SCORE,
   type IKnowledgeSearch,
@@ -37,6 +45,7 @@ import {
 import {
   HYBRID_TABLES,
   hydrateVectorRows,
+  RRF_K_DEFAULT,
   runFtsQueryPlan,
   runHybridRanking,
   type RankableRow,
@@ -75,7 +84,14 @@ export interface KnowledgeVectorCandidate {
   readonly distance: number;
 }
 
-/** Runs the knowledge KNN. Supplied by the host, which owns the embedder. */
+/**
+ * Runs the knowledge KNN. Supplied by the host, which owns the embedder.
+ *
+ * `distance` MUST be cosine distance, because
+ * {@link KNOWLEDGE_MAX_VECTOR_DISTANCE} is compared against it directly. An
+ * index configured for squared L2 would be measured against the wrong scale and
+ * would release or withhold everything.
+ */
 export interface KnowledgeVectorSearch {
   candidates(input: {
     readonly baseId: string;
@@ -105,6 +121,28 @@ export interface KnowledgeSearchDeps {
 
 /** Candidate rows fetched per engine before fusion. */
 export const CANDIDATE_LIMIT = 50;
+
+/**
+ * The highest score Reciprocal Rank Fusion can award a passage.
+ *
+ * It is reached only by a passage that places FIRST in both the lexical and the
+ * vector list: the per-source weights sum to 1, so the score is
+ * `w.bm25 / (k + 1) + w.vec / (k + 1)` = `1 / (k + 1)`. Deriving it from the
+ * shipped `RRF_K_DEFAULT` rather than writing `0.038` keeps the normalisation
+ * honest if the ranker's smoothing constant ever moves.
+ */
+export const MAX_FUSED_SCORE = 1 / (RRF_K_DEFAULT + 1);
+
+/**
+ * The fused score as a fraction of the achievable maximum, clamped to `1`.
+ *
+ * Clamping is defensive rather than expected: it keeps a future weight set that
+ * does not sum to 1 from producing a "relevance" above a perfect hit, which
+ * would read as a score the UI cannot explain.
+ */
+export function relevanceOf(fusedScore: number): number {
+  return Math.min(fusedScore / MAX_FUSED_SCORE, 1);
+}
 
 const { chunkTable, ftsTable } = HYBRID_TABLES.knowledge;
 
@@ -158,7 +196,11 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
       deadlineMs: request.budgetMs,
     });
 
-    const scored = result.fused.filter((entry) => entry.score >= KNOWLEDGE_MIN_SCORE);
+    // The score is normalised BEFORE the comparison: `KNOWLEDGE_MIN_SCORE` is a
+    // fraction of a perfect hit, not a raw RRF score.
+    const scored = result.fused
+      .map((entry) => ({ row: entry.row, score: relevanceOf(entry.score) }))
+      .filter((entry) => entry.score >= KNOWLEDGE_MIN_SCORE);
     if (scored.length === 0) {
       // U9's "add nothing when no passage is relevant enough": an empty answer,
       // never a filler passage.
@@ -218,7 +260,16 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
     );
   }
 
-  /** The vector half, hydrated through the same projection and predicates. */
+  /**
+   * The vector half, hydrated through the same projection and the same
+   * predicates.
+   *
+   * "The same" is load-bearing and was briefly untrue: `capability` was applied
+   * to the BM25 statement only, so a search narrowed to one decision area could
+   * still be handed a passage from another through the vector list. Every
+   * predicate that narrows one engine has to narrow both, or the narrowing is
+   * decoration.
+   */
   private async vectorSearch(
     query: string,
     bindings: readonly KnowledgeBinding[],
@@ -230,7 +281,16 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
       limit: CANDIDATE_LIMIT,
       deadlineMs: request.budgetMs,
     });
-    if (!result.available || result.candidates.length === 0) {
+
+    // The distance floor is applied to the CANDIDATES, before they are ranked.
+    // A nearest-neighbour index always returns neighbours, so without this a
+    // question the base cannot answer comes back ranked first all the same —
+    // RRF scores rank position, and the furthest neighbour in the index is
+    // still rank 1 of the list it arrived in. See the constant's own note.
+    const near = result.candidates.filter(
+      (candidate) => candidate.distance <= KNOWLEDGE_MAX_VECTOR_DISTANCE,
+    );
+    if (!result.available || near.length === 0) {
       return {
         rows: [],
         localFallback: result.localFallback,
@@ -240,7 +300,7 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
     }
 
     const placeholders = bindings.map(() => '?').join(', ');
-    const rowidPlaceholders = result.candidates.map(() => '?').join(', ');
+    const rowidPlaceholders = near.map(() => '?').join(', ');
     const hydrated = this.deps.db
       .prepare(
         `SELECT ${ROW_COLUMNS}
@@ -249,16 +309,18 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
          WHERE kc.rowid IN (${rowidPlaceholders})
          AND kc.base_id = ?
          AND kc.is_searchable = 1
-         AND kc.binding IN (${placeholders})`,
+         AND kc.binding IN (${placeholders})
+         ${request.capability ? 'AND kc.capability = ?' : ''}`,
       )
       .all(
-        ...result.candidates.map((candidate) => candidate.rowid),
+        ...near.map((candidate) => candidate.rowid),
         request.baseId,
         ...bindings,
+        ...(request.capability ? [request.capability] : []),
       ) as KnowledgeRow[];
 
     return {
-      rows: hydrateVectorRows(result.candidates, hydrated),
+      rows: hydrateVectorRows(near, hydrated),
       localFallback: result.localFallback,
       partial: false,
       degraded: result.degraded,

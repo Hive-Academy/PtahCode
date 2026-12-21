@@ -53,6 +53,33 @@ export function isReleasable(
 }
 
 /**
+ * The furthest a vector neighbour may be and still count as evidence, as
+ * COSINE DISTANCE: `0` is identical, `1` is unrelated, `2` is opposite.
+ *
+ * This exists because a nearest-neighbour index always returns neighbours. Ask
+ * a prepared base a question it has no answer for and the vector half still
+ * hands back its `k` closest chunks, every one of them far away; the fused
+ * score cannot tell that apart from a good hit, because Reciprocal Rank Fusion
+ * scores rank POSITION and the furthest neighbour in the index is still rank 1
+ * of the list it came back in. Without this floor, "the base does not know"
+ * would be answered with the base's least-irrelevant paragraph, and U9's "add
+ * nothing when no passage is relevant" and the plan's two unanswerable
+ * evaluation questions would both be unmeetable.
+ *
+ * The score threshold cannot do this job and the distance floor cannot do the
+ * score threshold's job, so version 1 applies both: this one decides whether a
+ * passage is evidence at all, and `KNOWLEDGE_MIN_SCORE` decides whether it is
+ * strong enough to release.
+ *
+ * **It commits every host to one metric.** An `IKnowledgeSearch` implementation
+ * must report cosine distance from its vector port; an index configured for
+ * squared L2 would compare an unrelated number against this bound and silently
+ * release or withhold everything. Calibrated against the synthetic evaluation
+ * in `knowledge-ingestion/src/lib/eval/`.
+ */
+export const KNOWLEDGE_MAX_VECTOR_DISTANCE = 0.75;
+
+/**
  * What the decision record says, as the single adapter resolved it.
  *
  * `tenancyModel` is read from the `tenancy-model` row specifically, so the

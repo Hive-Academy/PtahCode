@@ -57,7 +57,11 @@ export type {
   KnowledgePassage,
 } from './lib/knowledge-card.types';
 
-export { bindingsForBranch, isReleasable } from './lib/knowledge-retrieval.types';
+export {
+  KNOWLEDGE_MAX_VECTOR_DISTANCE,
+  bindingsForBranch,
+  isReleasable,
+} from './lib/knowledge-retrieval.types';
 export type {
   KnowledgeDecisionContext,
   KnowledgeSearchRequest,

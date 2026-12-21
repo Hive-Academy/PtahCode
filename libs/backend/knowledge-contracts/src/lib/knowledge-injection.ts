@@ -21,12 +21,33 @@ export const KNOWLEDGE_INJECTION_MAX_CARDS = 3;
  */
 export const KNOWLEDGE_INJECTION_MAX_EXCERPT_CHARS = 400;
 
-/**
- * Mirrors `memory-prompt-injector.ts:75-76`. Tunable after the synthetic
- * evaluation, which is why they are named rather than inlined.
- */
+/** Mirrors `memory-prompt-injector.ts:75`: a shorter query retrieves noise. */
 export const KNOWLEDGE_MIN_QUERY_LENGTH = 8;
-export const KNOWLEDGE_MIN_SCORE = 0.05;
+
+/**
+ * The relevance floor a passage must clear to be released, as a FRACTION of the
+ * best score the ranker can award, in `[0, 1]`.
+ *
+ * It is deliberately NOT the raw fused score, and that is a correction of the
+ * plan's "mirror `memory-prompt-injector.ts:76` (`MIN_SCORE = 0.05`)". The
+ * knowledge ranker fuses by Reciprocal Rank Fusion with `k = 25`, where the
+ * per-source weights sum to 1, so a passage that places FIRST in both the
+ * lexical and the vector list scores `1 / (25 + 1)` — about `0.038`. An
+ * absolute floor of `0.05` is therefore above the maximum the ranker can ever
+ * produce, and every search would answer `below-threshold`. The repository
+ * already records the same arithmetic at `code-symbol.store.spec.ts`: "BM25 and
+ * the vector list together contribute at most 1 / 26."
+ *
+ * Normalising first makes the number mean what it says — "at least this
+ * fraction of a perfect hit" — and keeps it correct if `RRF_K_DEFAULT` or the
+ * weights ever change. The caller divides by the achievable maximum; the
+ * fraction lives here because the injector, the agent tool and the eval runner
+ * must all use one value.
+ *
+ * The value is calibrated against the synthetic evaluation
+ * (`src/lib/eval/`), as the plan asked, not chosen by inspection.
+ */
+export const KNOWLEDGE_MIN_SCORE = 0.2;
 
 /**
  * U9 limit 4: the delimiters that mark the block as untrusted reference data.
