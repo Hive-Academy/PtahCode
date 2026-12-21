@@ -1802,7 +1802,10 @@ export class SessionQueryExecutor {
       () => this.announceOverdue(rec, sessionId as string, []),
       (phase, detail) => {
         // Counts and durations only: never prompt, message or tool content.
-        const context = { sessionId, providerBaseUrl, providerModel, ...detail };
+        // The configured base URL stays out of these two logs. A grace starts on
+        // many turns that then recover, and `ANTHROPIC_BASE_URL` can carry a
+        // token in its path or query. Only the accepted stop above logs it.
+        const context = { sessionId, providerModel, ...detail };
         if (phase === 'grace-started') {
           this.logger.info(
             '[SessionLifecycle] Provider silent for one window; granting the guard grace window before a stop',

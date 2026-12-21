@@ -1169,13 +1169,16 @@ describe('SessionQueryExecutor — no-activity watchdog policy (TASK_2026_190)',
       );
       // Metadata only: no prompt, message or tool content in the payload.
       expect(JSON.stringify(granted?.[1])).not.toMatch(/prompt|content|tool_use/i);
+      // A grace starts on turns that then recover, so the configured base URL,
+      // which can carry a token, stays out of it.
+      expect(granted?.[1]).not.toHaveProperty('providerBaseUrl');
 
       jest.advanceTimersByTime(NO_ACTIVITY_TIMEOUT_MS);
-      expect(
-        jest.mocked(logger.warn).mock.calls.some(([message]) =>
-          String(message).includes('stayed silent through the guard grace window'),
-        ),
-      ).toBe(true);
+      const stopped = jest.mocked(logger.warn).mock.calls.find(([message]) =>
+        String(message).includes('stayed silent through the guard grace window'),
+      );
+      expect(stopped).toBeDefined();
+      expect(stopped?.[1]).not.toHaveProperty('providerBaseUrl');
     } finally {
       jest.useRealTimers();
     }
