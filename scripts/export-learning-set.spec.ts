@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { PassThrough } from 'node:stream';
-import { main, safeMessage, type CliDeps } from './export-learning-set';
+import { runExportLearningSet, safeMessage, type CliDeps } from './export-learning-set';
 import { buildSet } from './learning-set/build-rows';
 import { attempt, HOUR, OPTIONS, pull, run, T0, toSource } from './learning-set/fixtures.test-support';
 import { scanForPrivateData } from './learning-set/scan';
@@ -239,7 +239,7 @@ describe('command', () => {
   const buildFolder = (n: number): string =>
     path.join(root(), 'routing-outcome', `routing-outcome-v1.${n}`);
   const start = (extra: readonly string[], over: Partial<CliDeps> = {}): Promise<void> =>
-    main(['--source', source, '--min-host-version', '2.2.0', '--root', root(), ...extra], {
+    runExportLearningSet(['--source', source, '--min-host-version', '2.2.0', '--root', root(), ...extra], {
       print: (line) => printed.push(line),
       exporterCommit: () => 'c'.repeat(40),
       ...IDENTITY, ...over,
@@ -448,7 +448,7 @@ describe('command', () => {
   });
 
   it('refuses unclear options', async () => {
-    await expect(main(['--source', source])).rejects.toThrow(/min-host-version/);
+    await expect(runExportLearningSet(['--source', source])).rejects.toThrow(/min-host-version/);
     await expect(start(['--cutoff', '2030-01-01T03:00:00'])).rejects.toThrow(/offset/);
     await expect(start(['--student-model', 'private meeting notes'])).rejects.toThrow(/valid ID/);
   });

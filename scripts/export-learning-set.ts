@@ -81,7 +81,7 @@ function cutoffFor(requested: string | undefined, stored: number | undefined): n
   return stored ?? wanted;
 }
 
-export async function main(args: readonly string[], overrides: Partial<CliDeps> = {}): Promise<void> {
+export async function runExportLearningSet(args: readonly string[], overrides: Partial<CliDeps> = {}): Promise<void> {
   const deps: CliDeps = {
     print: (line) => console.log(line),
     exporterCommit: cleanCommit,
@@ -170,7 +170,7 @@ export function safeMessage(error: unknown): string {
 }
 
 if (require.main === module) {
-  main(process.argv.slice(2)).catch((error: unknown) => {
+  runExportLearningSet(process.argv.slice(2)).catch((error: unknown) => {
     console.error(safeMessage(error));
     process.exitCode = 1;
   });
