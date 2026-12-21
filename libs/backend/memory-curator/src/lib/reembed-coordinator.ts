@@ -52,11 +52,22 @@ type Admission = 'clear' | 'paced' | 'stopped';
 type Turn = 'dirty' | 'cursor' | 'drain';
 const IDLE_MS = 30_000;
 const MIB = 1024 * 1024;
+/**
+ * Kinds this coordinator reembeds. Knowledge is deliberately excluded.
+ *
+ * Knowledge chunks are embedded by the knowledge ingestion pipeline, not by
+ * this workspace coordinator, and `embedding_retired_tables` cannot tell a
+ * knowledge namespace from a memory one (see
+ * `vector-index-schema.service.ts`). The hardcoded kind lists below are safe
+ * precisely because `'knowledge'` can never enter them: do NOT "helpfully"
+ * replace them with every `IndexKind`.
+ */
+type ReembedKind = Exclude<IndexKind, 'knowledge'>;
 type Reason = NonNullable<ReembedProgressWire['reasonCode']>;
 type Stage = ReembedProgressWire['stage'];
 type Listener = (progress: ReembedProgressWire) => void;
 interface ActiveIndex {
-  kind: IndexKind;
+  kind: ReembedKind;
   registry: VectorIndexRegistry;
   lease: IndexLease;
   inferred?: 'warmup' | 'page';
@@ -101,7 +112,7 @@ export class ReembedCoordinator
   private episode = 0;
   private nextEligibleAt?: number;
   private readonly turns = new Map<
-    IndexKind,
+    ReembedKind,
     Pick<ActiveIndex, 'lease' | 'turn'>
   >();
   private active?: ActiveIndex;
@@ -134,8 +145,8 @@ export class ReembedCoordinator
     private readonly vec: Pick<VecStatusService, 'available'> &
       Partial<Pick<VecStatusService, 'on'>>,
     @inject(TOKENS.BACKGROUND_WORK_GOVERNOR, { isOptional: true })
-    private readonly governor: (BackgroundWorkAdmission &
-      Partial<BackgroundWorkSignal>) | null = null,
+    private readonly governor:
+      (BackgroundWorkAdmission & Partial<BackgroundWorkSignal>) | null = null,
     @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER, { isOptional: true })
     private readonly workspace: Pick<
       IWorkspaceProvider,
@@ -457,6 +468,7 @@ export class ReembedCoordinator
       !this.active &&
       !this.manual &&
       !workspacePage &&
+      // Knowledge is excluded by construction; see ReembedKind.
       (['memory', 'code'] as const).every((kind) => {
         const route = schema.lookup(space, kind);
         const job = route && registry.job(route.namespaceId);
@@ -482,16 +494,11 @@ export class ReembedCoordinator
     // suspend this call; re-check `active`/`manual` freshly here so a job
     // that started while suspended is never treated as retirement-only.
     const onlyRetirement =
-      indexesReady &&
-      !this.active &&
-      !this.manual &&
-      schema.hasRetiredTables();
+      indexesReady && !this.active && !this.manual && schema.hasRetiredTables();
     // No reservation, claim, renewal or release during WAL pressure.
     if (
       !onlyRetirement &&
-      (!this.checkedAt ||
-        Date.now() - this.checkedAt >= 5000 ||
-        this.pressure)
+      (!this.checkedAt || Date.now() - this.checkedAt >= 5000 || this.pressure)
     ) {
       const reason = await this.preflight(db, signal);
       signal.throwIfAborted();
@@ -513,7 +520,8 @@ export class ReembedCoordinator
       return 0;
     if (this.manual && this.active?.kind === 'code') this.release();
     if (!this.active) {
-      const kinds: IndexKind[] =
+      // Knowledge is excluded by construction; see ReembedKind.
+      const kinds: ReembedKind[] =
         this.manual && !this.started ? ['memory'] : ['memory', 'code'];
       for (const kind of kinds) {
         const route = schema.register(space, kind);
@@ -540,7 +548,10 @@ export class ReembedCoordinator
         if (!sameJob || lease.sequence !== saved.lease.sequence + 1) {
           const claimed = registry.job(lease.namespaceId);
           if (claimed)
-            this.counts[kind] = { done: claimed.completed, total: claimed.total };
+            this.counts[kind] = {
+              done: claimed.completed,
+              total: claimed.total,
+            };
         }
         // A reclaimed job goes straight on to its next page; no stage flicker.
         if (!sameJob) this.emit('preparing');

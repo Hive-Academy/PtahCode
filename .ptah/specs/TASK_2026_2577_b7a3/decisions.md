@@ -1,0 +1,631 @@
+# Decisions — TASK_2026_2577_b7a3
+
+Every decision taken without the user is recorded here with its evidence. The user can overturn
+any of them.
+
+## D13 IS REFUTED. D15 REPLACES IT. Approved direction: a separate knowledge store.
+
+The parent session rejected D13 and supplied four pieces of code evidence. I verified all four. All
+four hold, and the exposure is **larger** than the parent estimated. D13 is withdrawn.
+
+### The four claims, verified
+
+| # | Claim | Verdict | What I read |
+| --- | --- | --- | --- |
+| 1 | `0002_memory.ts:16` has `CHECK (tier IN ('core','recall','archival'))` | **CONFIRMED, and no later migration removed it.** | The constraint is verbatim at `0002_memory.ts:16`. Every later migration that touches `memories` only adds a column: `0017_memory_schema_v2.ts:26-33` (eight columns), `0044_memory_lifecycle.ts:11`, `0048_memory_quarantine.ts:19-20`, `0088_memory_owner.ts:36`. There is **no table rebuild of `memories` anywhere in 103 migrations**. SQLite cannot drop a `CHECK` with `ALTER TABLE`, so a `knowledge` tier forces a full 12-step table rebuild that copies **every existing session memory row**. That is not additive and it touches the user's existing memories, so it violates U5 directly. |
+| 2 | `0098_embedding_index_meta.ts:5` has `CHECK(kind IN ('memory','code'))` | **CONFIRMED, and there is more that D13 missed.** | Beyond the CHECK at `:5`, the table carries `UNIQUE(kind, provider_id, endpoint_id, model_id, dim, format_revision)` at `:15` and a partial unique index `embedding_local_owner ON embedding_index_meta(kind) WHERE provider_id = 'local' AND schema_state = 'ready'` at `:18-19`, with the comment "Only one space can own each fixed local table." So `kind` is a first-class namespace discriminator. A knowledge namespace needs `kind = 'knowledge'`, and D13 did not mention this constraint at all. |
+| 3 | About 40 production statements on `memories` | **CONFIRMED and UNDERSTATED. The real number is 86.** | Counted with a grep for `FROM memories`, `INTO memories`, `UPDATE memories` and `JOIN memories`, excluding `*.spec.ts`: **74 statements in 17 files** inside `libs/backend/memory-curator/src`, plus **12 statements** in production code outside it. `memory.store.ts` alone holds 30. Each one that forgets a knowledge filter can delete a document or mix it into session memory. |
+| 4 | `0013_code_symbols.ts:50` deletes `code:%` rows from `memories` | **CONFIRMED, and it is the strongest argument.** | `0013_code_symbols.ts:47-50` reads: "Drop legacy code-symbol rows from the memories table; ON DELETE CASCADE on memory_chunks.memory_id removes their chunks. Orphan rows in memory_chunks_vec (no FK) are harmless until rebuildIndex runs." then `DELETE FROM memories WHERE subject LIKE 'code:%'`. **The project already stored a second content type in `memories` and moved it out** to `code_symbols` with its own FTS table and its own vec table. The migration comment even records the orphan-vector hazard the move left behind. Repeating that pattern would repeat a mistake the repository has already paid for and reversed. |
+
+### The comparison the parent asked for
+
+| Axis | D13, knowledge tier inside `memories` | D15, separate knowledge tables |
+| --- | --- | --- |
+| **Migration safety** | **Unsafe.** A 12-step rebuild of `memories`, copying every session memory row, to relax one `CHECK`. No migration in the repository has ever done this. Violates U5. | **Safe.** Pure `CREATE TABLE`. Zero existing rows read or written. Fully additive. |
+| **Existing statements needing a change** | **Up to 86**, across 29 or more production files, each needing an audit and most needing a new filter. Silent data loss is the failure mode of a missed one. | **Zero.** Isolation is structural, not a list of exemptions. |
+| **Retrieval code to extract or duplicate** | **None.** This was D13's only real advantage. | **Real cost, and the honest weakness of D15.** The hybrid pipeline must be parameterized by table set or duplicated: `memory-search.service.ts:662` `bm25Search`, `:793` `vectorRows`, the RRF fusion, the rerank and the deadline budget. Mitigation: extract the ranking functions and reuse them at code level, keeping one implementation. Reuse the embedder, the reranker and the vector-table naming unchanged. |
+| **Deletion of a source** | Must delete across `memories`, `memory_chunks`, the vec table and FTS with a knowledge predicate, while avoiding collision with three existing delete paths: `forget` (`memory.store.ts:1121`), `purgeBySubjectPattern` (`:1200`) and `deleteBySubjectPrefix` (`:1146`). | **One statement.** `DELETE FROM knowledge_source` with `ON DELETE CASCADE` down to document, chunk and link. This is the cleanest difference between the two options. |
+| **Conflicts with tasks now editing the memory jobs** | **Seven tasks** are editing the exact jobs that would need the exemptions (`parity-inventory.md:685-693`). Every future memory-quality job is a new chance to forget the filter. | **None.** Those tasks never see a knowledge row. |
+
+**Conclusion: the evidence does not favor D13. It refutes it.** Four of the five axes favor D15
+decisively, and the one axis that favors D13 is addressed by extracting the ranking code rather than
+by duplicating it.
+
+| # | Decision | Taken at | Evidence | Alternative rejected |
+| --- | --- | --- | --- | --- |
+| D15 | **Separate knowledge tables**: `knowledge_source`, `knowledge_document`, `knowledge_chunk` and `knowledge_concept_link`, in the same SQLite database. Reuse the embedder, the reranker, the vector-table naming and the hybrid ranking **at code level**, by extracting the ranking functions so one implementation serves both. | Parent session direction, 2026-12-21, confirmed against the code by this session | The four verified claims and the five-axis comparison above. Decisive points: `memories` carries a `CHECK` that no migration has ever rebuilt, 86 production statements would each need a filter, and migration `0013_code_symbols.ts:47-50` is direct precedent that a second content type inside `memories` was tried and reversed. | D13, the knowledge tier inside `memories`. Rejected on migration safety and on blast radius. Its single advantage, free reuse of the retrieval pipeline, is recovered by extracting the ranking functions instead of duplicating them. |
+| D16-REVISED | **APPROVED 2026-12-21, and it REVERSES the original D16 below. Knowledge gets its OWN index metadata table. Do NOT rebuild `embedding_index_meta`. The migration contains only `CREATE` statements.** New tables: `knowledge_index_meta` with its own `AUTOINCREMENT` `namespace_id` and its own partial unique index equivalent to `embedding_local_owner` (`0098:18-19`), plus `knowledge_index_jobs` and `knowledge_index_dirty` with foreign keys to it. | Approver direction, with feasibility verified by this session | The approver's reasoning: the rule is additive changes only, and the D16 invariant shows one renumbered `namespace_id` can orphan every memory and code vector. A small duplicated registry is a cheaper risk than that. **Feasibility verified, and there is NO blocking constraint.** Three tables carry a foreign key to `embedding_index_meta(namespace_id)`: `embedding_index_jobs:22`, `embedding_index_dirty:39` and `code_vector_keys:48`. Knowledge needs a parallel `jobs` and `dirty` table, both pure `CREATE`. **Knowledge needs no equivalent of `code_vector_keys`**, because that table exists only for hash-shared BYO code vectors, recorded at `vector-index-schema.service.ts:129-130` ("BYO code is shared by hash. Only removal of the final key releases the vector."); knowledge chunks belong to one source and take a per-row delete trigger instead. **The two `AUTOINCREMENT` sequences do collide on value** (knowledge 1 and memory 1 both exist), and that is safe **only because the vector base name differs per kind** at `handleFor:108`. **This makes D16a item 2 mandatory, not optional:** the binary ternary at `handleFor:107` must become an explicit per-kind base-name map, or knowledge is named `code_symbols_vec_1` and collides with code. One TypeScript change is required: `vector-index-schema.service.ts:55` reads `FROM embedding_index_meta`, so the metadata table name must be parameterized in that reader, following the `FTS_TABLE_BY_PARTITION_KIND` map pattern at `memory-search.service.ts:216-220`. Keep one reader; do not fork the service. | The narrow rebuild, which is the original D16 below. Rejected: it cannot be expressed with `CREATE` statements only, and its failure mode is orphaning every existing vector. **Unification of the two registries is recorded as a later option**, available once a rebuild can be proven safe. |
+| D16-EXTRACTION | **The ranking extraction must be behavior-neutral, proven two ways.** | Approver direction | Extraction changes live memory search. Gate 1: **the existing memory search tests must pass with NO edits.** A test that needs editing proves the behavior changed and the extraction is wrong. Gate 2: **a comparison on a fixed data set showing the same results in the same ORDER**, not merely the same set. `memory-search.service.spec.ts:1022` already asserts SQL text, so an SQL-identity assertion is an established and cheap addition. | Asserting neutrality by inspection. Rejected: ranking order changes are invisible in a read. |
+| D16 (superseded) | **The vector index `kind` constraint changes by a narrow rebuild of `embedding_index_meta` only.** That table holds namespace metadata, not user text. The rebuild must preserve every existing `namespace_id` value **exactly**. | This session | `0098_embedding_index_meta.ts:5` blocks `kind = 'knowledge'`. The table is small and holds no user content, so a rebuild is cheap. **Critical invariant, now verified directly:** `libs/backend/persistence-sqlite/src/lib/vector-index-schema.service.ts:108` builds the table name as `` `${base}_${namespaceId}${generation === 1 ? '' : '_g' + generation}` ``, so the vector table name literally embeds `namespaceId`, and `embedding_index_jobs.namespace_id` is a foreign key to the metadata table (`0098:22`). If a rebuild renumbers `namespace_id`, every existing vector table name breaks and every memory and code vector is orphaned. The migration must therefore copy `namespace_id` as an explicit value, never let `AUTOINCREMENT` reassign it, and recreate the `UNIQUE` constraint at `:15` and the partial index at `:18-19`. | A separate `knowledge_embedding_index_meta` table. Rejected because it duplicates the namespace registry and the "one local owner per kind" invariant, which would then need to hold across two tables. It stays the fallback if the rebuild cannot be proven safe. |
+| D16a | **A third vector `kind` needs six code changes, not one, and two of them fail silently.** Verified by reading `libs/backend/persistence-sqlite/src/lib/vector-index-schema.service.ts` directly. Note the path: the file is in `persistence-sqlite`, not in `memory-curator` as earlier citations implied. | This session | **(1) Hard blocker:** `validSpace:57-59` reads `(kind === 'memory' \|\| kind === 'code')`, so a third kind throws `RangeError` from `lookup:149`, `ensure:390` and `resolveInSnapshot:186`. **(2) Silent and destructive:** `handleFor:107` reads `kind === 'memory' ? 'memory_chunks_vec' : 'code_symbols_vec'`, a binary ternary. A third kind falls to the `else` and is named `code_symbols_vec_<namespaceId>`, **colliding with the code symbol vector tables**, with no error. **(3) Silent orphan:** `needsDeleteTrigger:124-125` reads `kind === 'memory' \|\| providerId !== 'local'`, so knowledge on the local provider installs **no delete trigger** and a deleted knowledge chunk leaves its vector behind. That is the exact hazard `0013_code_symbols.ts:48-49` recorded. It breaks acceptance criterion 18. **(4)** `triggerSql:128-134` branches on `kind === 'code'` for the hash-shared `code_vector_keys` indirection; knowledge needs the memory shape. **(5)** `install:492-493` special-cases memory plus local. **(6)** `discardKeys:348` branches on `owner.kind === 'code'`. The `IndexKind` type must also admit the new value. | Relaxing only the migration CHECK. Rejected: it leaves items 2 and 3, both of which fail without an error. Items 2 and 3 are blocking defects and each needs a named regression test. **Note: all six sites are needed under either storage option, so they are not evidence for or against D15.** |
+| D17 | **Prove the migration on a copy of a populated database.** | Parent session requirement | Required by U5. The test restores a populated database copy, runs the migration, restarts, and asserts that session memory rows, code symbol rows and every vector table are unchanged, including vector table names and row counts. This test gates the migration batch. | Asserting additivity by reading the SQL only. Rejected: the `namespace_id` hazard in D16 is invisible in a read and visible in a test. |
+
+### Note: a superseded plan exists outside the repository
+
+The first architecture lane finished writing before its stop took effect, so a 63 KB
+`implementation-plan.md` built on the **refuted D13 direction** reached disk. Its summary states
+"Use the memory search engine with a protected knowledge tier", which is exactly the design the
+evidence refutes. It also refers to the private question set, which U3 and U7 exclude.
+
+It is preserved, not deleted, at
+`.ptah/tmp/TASK_2026_2577_b7a3-superseded/implementation-plan-d13-superseded.md`.
+`.ptah/tmp/` is git-ignored (`.gitignore:226`) while `.ptah/specs/**` is force-included
+(`.gitignore:116`), so the superseded work survives for reference without being published. **Do not
+treat that file as the plan.** The approved plan is `implementation-plan.md` in this folder, written
+against D15.
+
+## USER DECISIONS — 2026-12-21. These override any text below that conflicts.
+
+The user is away and **delegated plan approval to the parent session**
+(`ad8d30e2-0834-40a2-b6ec-a35945816a92`). The same instructions are mirrored in `HANDOFF.md`,
+section "STANDING INSTRUCTIONS FROM THE APPROVER". Carry them into every later session, subagent
+and CLI lane.
+
+| # | User decision | Replaces |
+| --- | --- | --- |
+| U1 | **Build version 1 and open a pull request. DO NOT MERGE.** The user tests the branch first. No force push. | Any earlier text that said no code before user approval. Code is now authorized **after the parent approves the plan**. |
+| U2 | **Plan approval is delegated to the parent session, not the user.** Finish the plan and its independent review, then send the parent a summary covering the storage choice, the database changes, the version 1 scope and the risks. **Start implementation only after the parent approves.** | D3, which set the document gate approval mode to `user`. The mode is now `parent`. Gate 2 goes to the parent and waits. |
+| U3 | **English sources only for now.** Skip Arabic documents. Add **no** multilingual model in version 1. Keep the embedding model a **per-namespace choice** so a multilingual model can be added later. | Pending user-reserved decision 2. It is **SETTLED**. The shipped `(kind, namespace_id, generation)` keying already gives the namespace choice at no cost (`vector-index-schema.service.ts:107-121`). |
+| U4 | **Version 1 is small and complete end to end**, and is exactly this path: add one English Markdown or HTML folder and **one local repository**; prepare; review and exclude; store; turn the base on for a project; give one skill or decision step the right knowledge **with its source**; delete everything derived from a source. Move the rest to later phases. | Pending user-reserved decision 4. It is **SETTLED**. Out of version 1 by name: PDF, GitHub repositories, Arabic and every non-English source, any multilingual model, and the Arabic retrieval comparison. |
+| U5 | **Session memories must not be affected.** **Stored documents must not expire** through the memory lifecycle. **Every database change must be additive.** | Strengthens the storage constraint. D13 was later refuted and replaced by D15; U5 is one of the reasons. Additive means new tables, new columns with defaults and new index entries only: no dropped column, no rewritten row, no destructive migration, no backfill that changes existing data. |
+| U6 | **New Project version 1 merges separately, on branch `feat/new-project-guided-setup`.** Do not depend on its unmerged code. Use only its **decision record format** in `.ptah/scope-decisions.md`. | D8 stands, but the dependency is now format-only. More generally, build version 1 on what is merged into `main` today. |
+| U7 | **Private pilot data, client names and home paths must not enter the public repository.** Use **synthetic fixtures**. | Widens the earlier privacy rule. It now covers **home paths** and **client names**, not only the pilot content. |
+
+### U8, U9 and U10 — 2026-12-21. These CLOSE the three remaining open decisions.
+
+| # | Decision | Closes | Consequence |
+| --- | --- | --- | --- |
+| U8 | **Preparation and embedding are local only in version 1. No source text goes to a hosted embedding provider.** The local embedder is allowed. **If a preparation step needs a model, leave it out of version 1 or let the user confirm it manually.** Retrieved passages **do** reach the chat model the user selected, and this must be disclosed plainly when the user turns knowledge on for a project. | Pending user-reserved decision 3. **SETTLED.** | **This reshapes the pipeline.** The three stages that need a model to judge are classification, concept-to-code link confirmation, and claim comparison for `agreement`. None may call a hosted model in version 1. Each becomes deterministic, a manual user confirmation, or a later phase. Version 1 therefore runs on deterministic extraction plus local embedding plus user judgment, which makes it smaller and removes the cost-estimate screen from the critical path. |
+| U9 | **Host-injected knowledge is ALLOWED in version 1**, under five hard limits: only for a project where the user turned the base on; only at a named decision step; within a fixed token limit; marked as untrusted reference data with its source; and the user can see what was used. **Add nothing when no passage is relevant enough.** The agent can also search by itself. | Pending user-reserved decision 5. **SETTLED.** | Acceptance criterion 12 now has ONE path, not two, so the dual pass condition written for it can collapse to the injection path plus the agent-search path. The "add nothing" rule is the honest "neither" answer from the coverage table. The token limit must respect the first-call context cap of `TASK_2026_2519_67d3`. The untrusted-data marking is also the defense for criterion 19a. |
+| U10 | **Remove home paths and pilot paths before the first commit. Keep NONE in any committed file.** Originals may live only in a git-ignored folder. **Before each push, search the full diff for home paths, client names, private repository names and pilot content, including screenshots and logs.** | Extends U7 into a repeatable pre-push step. | The pre-push scan becomes a required delivery step, not a one-time cleanup. |
+
+**No user-reserved decisions remain open.** All five original pending decisions are now closed: 1 by
+D15, 2 by U3, 3 by U8, 4 by U4, and 5 by U9.
+
+### Delivery sequence required after implementation
+
+Run these in order and report the result of each. Reported by the coordinating session only.
+
+1. Focused checks.
+2. Independent review, by a model family that did not write the code.
+3. Electron visual check, **in both themes**.
+4. **Privacy scan of the full diff** for home paths, client names, private repository names and pilot
+   content, including screenshots and logs. Required by U10 **before every push**, not once.
+5. Open the pull request.
+6. Drive CI to green.
+7. Address **every** comment from CodeRabbit or the Ptah review.
+8. Report **"READY FOR USER TEST"** with short test steps.
+
+**Do not merge. No force push.**
+
+### U7 and U10 privacy scrub — DONE, 2026-12-21
+
+Thirteen absolute paths in six committed documents were scrubbed. The folder `.ptah/specs/**` is
+committed (`.gitignore:116`), so those paths would have been published.
+
+| Original | Replaced with | Count |
+| --- | --- | --- |
+| This task's worktree path | `<worktree>` | 6 |
+| The document pilot worktree path | `<document-pilot-worktree>` | 2 |
+| The code pilot worktree path | `<code-pilot-worktree>` | 2 |
+| A local agent transcript path under the user's home directory | `<local agent transcript, outside the repository>` | 1 |
+| Remaining bare home directory | `<home>` | 2 |
+
+Files changed: `context.md`, `decisions.md`, `HANDOFF.md`, `parity-inventory.md`,
+`research-notes-partial.md`, `subagent-handoff-software-architect-7c674997.md`.
+**Verified: zero occurrences of the home directory remain in any committed task document.**
+
+The unscrubbed originals are preserved only in the git-ignored folder
+`.ptah/tmp/TASK_2026_2577_b7a3-superseded/originals-with-paths/`, as U10 permits.
+
+**Wider U10 scan of the committed task documents.** Searched for pilot data references. The
+remaining hits are safe and were kept deliberately: "NotebookLM export" names a vendor product and a
+source type, not private content; `eval-questions.jsonl` appears only as a file name and only beside
+its own instruction never to copy it into the repository; and one row of `parity-inventory.md`
+references an existing Ptah task about browser attach for such an export. **No client name, no
+private repository name, no document title and no question text appears in any committed document.**
+
+**This scan repeats before every push, not once.** See the delivery sequence above.
+
+### Convention for later sessions
+
+Write no absolute path into a committed document. Use a repository-relative path, or one of the
+placeholders above. A session that needs the real path reads it from its own environment.
+
+| # | Decision | Taken at | Evidence | Alternative rejected |
+| --- | --- | --- | --- | --- |
+| D1 | Task type `FEATURE`, depth `Full` | Pre-flight, ladder step 1 | `ptah_route_decide` returned `taskType: null` and `depth: null` with `fallbackCause: low-confidence`. Its model proposal was `RESEARCH` at 0.306 and `Full` at 0.063, both under the 0.5 threshold. The skill table rule "implement, add, create, build" applies, and the request is a feature design with a later build. | `RESEARCH`. Rejected because the run produces a task description and an implementation plan for a shipping feature, not a standing answer. The research phase stays inside the FEATURE flow. |
+| D2 | CLI lanes `enabled` | Gate 0.1 | `ptah_memory_search` returned no execution preference. `ptah_agent_list` shows `codex` installed with confirmed room and `grok`, `claude`, `antigravity` installed. The skill's no-preference default is `enabled` when a capable lane is spawnable. | `disabled`. Rejected because capable lanes exist and parallel document work is cheaper in a lane. |
+| D3 | Document gate approval mode `user`, not `lane-review` | Gate 0.1 | The task goal states "then stop for user approval" and "No product code ... before the user approves". A current explicit instruction wins over the lane default. | `lane-review`. Rejected because the user asked to see the plan. |
+| D4 | `p2-inventory` runs as the `software-architect` subagent, not the routed `research` subagent | Gate 0.1 | The routing card chose `Agent` with `subagent_type: research` for both research phases. The inventory needs architectural judgement about schema reuse and library boundaries, which is the `software-architect` discipline in `references/agent-catalog.md`. The executor family (claude) and the tool set are the same, so the review family exclusion is unaffected. | Keeping `researcher-expert` for the inventory. Rejected because the deliverable is a parity inventory with reuse verdicts, not a cited literature answer. |
+| D5 | `design` phase and Gate 1.7 deferred to after the user approves the plan | Pre-flight | The feature adds renderer surfaces, so the orchestration skill requires `design` -> prototype -> cross-side `document-review` -> Gate 1.7 before implementation. The user asked for a research-backed task description and an implementation plan only. A prototype for an unapproved feature spends budget on a surface that may change. | Running `design` now. Rejected on cost. The implementation plan names Gate 1.7 as the first step of the build, so the gate is not skipped. |
+| D6 | No `parity-inventory.md` of an old surface is needed for a removal, but the file name is reused for the codebase inventory | Pre-flight | The feature adds surfaces and does not replace, consolidate or rebuild an existing one, so the removal-protection use of `parity-inventory.md` does not apply. The inventory still needs a capability table with reuse verdicts. | A separate `codebase-inventory.md`. Rejected to keep the task folder in the shape the continuation rules expect. |
+
+| D7 | Four binding values (`neutral`, `class-bound`, `vendor-specific`, `mixed`) plus a `vendorClass` field, and the class is decided before the product | User requirement, ladder step 3 | The user's own example: a payment processor and a merchant of record differ in tax, refunds, chargeback liability and webhook events. A merchant-of-record rule is not specific to one product, so three values label it `neutral` and it leaks into a processor design. | Three values plus a free-text caveat field. Rejected because a caveat in prose is not machine-readable, so retrieval cannot filter on it. **User accepted this on 2026-12-21.** |
+| D8 | Design against the existing `.ptah/scope-decisions.md`. Do not create a second decision record. | User instruction, ladder step 3 | `plugins/ptah-nx-saas/commands/init-saas.md:31` and `.../references/stage-a-workflow.md:38` write the file into the generated project during Stage A discovery. `.../stage-a-workflow.md:94` and `plugins/ptah-dotnet/skills/dotnet-solution-initializer/SKILL.md:114` make it a required Stage A output. The New Project session extends it with the record fields. | A Ptah-owned decision store in the memory database. Rejected by the user. It would also duplicate a file that is already committed with the project. |
+| D9 | The machine-readable part of the record is a structured block inside the same Markdown file, not a second file | Ladder step 1 | `.../stage-a-workflow.md:58` already requires `.ptah/roadmap.md` to "match the schema exactly so Stage B sessions can parse it", so a parsable Markdown artifact in `.ptah/` is an established pattern. One file keeps the human rationale and the queryable rows together. | A sidecar JSON file. Rejected because two files drift, and the user reads and edits the Markdown. |
+| D10 | A capability absent from the record is treated as `open` | Ladder step 1 | The record is written progressively during Stage A discovery (`.../stage-a-workflow.md:38`), so a partial record is the normal state during the New Project flow. Treating absence as `open` makes the partial state safe by default: vendor-specific guidance stays withheld until something is recorded. | Treating absence as "no constraint". Rejected because it makes the unconfigured case the unsafe case. |
+| D11 | Capability taxonomy for version 1 is the fixed Stage A discovery question list | Ladder step 1, user instruction to keep it small and fixed | `.../stage-a-workflow.md:21-36` already asks a fixed, small set of questions, and each is a capability: frontend framework, API framework, database and ORM, authentication, tenancy model, billing model, compliance, inbound integrations, deployment target. The list is already asked and already recorded. | A general taxonomy borrowed from a cloud service catalog or the CNCF landscape. Rejected for version 1: it is large, it is not tied to any question the flow asks, and an unasked capability cannot have a decision state. |
+| D12 | An ingested document that matches no known capability gets `capability: unclassified` | Ladder step 1 | It must stay retrievable by text, but it cannot take part in decision-state filtering without a capability to filter on. Dropping it would lose content; inventing a capability name would grow the taxonomy one name per document, which D11 rejects. | Auto-creating a capability name per document. Rejected: that turns the field back into free text. |
+
+| D13 | Storage: keep knowledge text in `memories` and `memory_chunks` under a new `tier: 'knowledge'`, add side tables for everything the row cannot hold, and exempt the tier from the four jobs that would degrade it. Do not build a second retrieval engine. | Continuation session, from the inventory evidence | A complete hybrid retrieval stack exists and is the thing most expensive to rebuild: `memories` + `memory_chunks` + FTS5 + per-namespace sqlite-vec tables + RRF fusion + a local reranker + a deadline budget + a read-only search worker (`parity-inventory.md:10-12`). Vector tables are already keyed by `(kind, namespace_id, generation)` (`vector-index-schema.service.ts:107-121`), so `kind = 'knowledge'` is a shipped mechanism that lets the knowledge namespace carry its own embedding model. The memory row has no column for source path, content hash, source revision, language, section anchor, offset, capability or binding (`memory.store.ts:606-661`), and the last metadata consumer had to hide a hash in an HTML comment inside `content` (`memory-writer.adapter.ts:5-9`); so the new fields go in side tables keyed by chunk id, not as new columns on `memories`. The concept card needs persisted, directed, typed links, and `memory-graph.ts` has none (`:372-419`, `:219-240`, `:141-150`), so a new link table is required under any option. One named tier value then serves as the single filter for every exemption, matching the `tier <> 'core'` guard three of the four jobs already carry (`memory-lifecycle.store.ts:12-22, 50-58`). | **(a) A fully separate knowledge store.** Rejected as the primary route: it would duplicate the ~400-line hybrid pipeline at `memory-search.service.ts:474-872`, and the agent tool, the RPC surface and the reranker with it. Its real advantage is isolation from seven other tasks that are editing the memory-quality jobs right now, and that advantage is genuine; see the risk below. **(b) Store documents as ordinary unpinned `recall` memories.** Refuted by evidence, not by judgement: the lifecycle job archives an unused `recall` row after 30 days and hard-deletes it after 60, with a 25,000-row cap per workspace (`memory-lifecycle-config.ts:12-17`), and the live database already held 26,706 rows (`0049_memory_sediment_quarantine.ts:6`). **(c) Pin every document row.** Rejected: pinning does not stop the curator subject merge, which filters only on workspace, subject and quarantine (`memory.store.ts:939-944`) and would append session text into a document memory. |
+
+> **D13 BELOW IS SUPERSEDED BY D15. It is kept only as the evidence trail.** Do not design against
+> it. The retention findings in the correction below remain true and are still useful, because they
+> show that the retention job was never the main hazard. The main hazards are the `CHECK` constraint
+> on `memories.tier` and the 86 production statements. See the section "D13 IS REFUTED" at the top.
+
+**Correction to D13, verified in this session by reading the retention SQL directly.** The earlier
+estimate of "four predicate edits" was wrong, and the true number is smaller. I read all eight
+statements in `libs/backend/memory-curator/src/lib/retention/memory-lifecycle.store.ts:12-71`. Every
+one of them selects on `tier`, and the selection is positive, not negative:
+
+- `ARCHIVE_SELECT_SQL:18-22` and `ARCHIVE_COUNT_SQL:63-66` select `tier = 'recall'` only. A row in a
+  new tier is never archived.
+- `DELETE_ARCHIVED_SELECT_SQL:12-16`, `DELETE_COUNT_SQL:68-71` and `EVICT_ARCHIVAL_SELECT_SQL:37-42`
+  select `tier = 'archival'` only. A row that is never archived is never hard-deleted.
+- `EVICT_RECALL_SELECT_SQL:44-48` selects `tier = 'recall'` only.
+- `DELETE_CHUNKS_SQL:50-54` and `DELETE_MEMORIES_SQL:56-58` act only on ids the statements above
+  already chose.
+- **`OVER_CAP_SQL:28-35` is the single exception.** It uses `m.tier <> 'core'`, so a row in a new
+  tier is counted toward the 25,000-row cap and is evictable.
+
+So the retention exemption is **one predicate**: change `OVER_CAP_SQL:31` from `m.tier <> 'core'` to
+exclude the knowledge tier as well. The archive and delete paths are already safe by construction.
+
+A second verified fact makes the cap less dangerous than it looked. `OVER_CAP_SQL:34` groups by
+`m.workspace_root`, and `EVICT_ARCHIVAL_SELECT_SQL:38` and `EVICT_RECALL_SELECT_SQL:45` match it with
+`m.workspace_root IS @ws`. SQLite groups NULL as its own group and `IS` matches NULL, so a
+workspace-free knowledge base forms its own cap group. Knowledge rows would therefore never evict a
+project's session memories, and a project's session memories would never evict knowledge.
+
+The risk that remains, and the user should see it: the curator subject merge still has **no** tier,
+type or source filter (`memory.store.ts:916-974`, predicate at `:939-944`), and pinning does not stop
+it, so its exemption is a genuinely new predicate. The planned near-duplicate merge job
+(`TASK_2026_577_cbfb`) and the sediment classifier (`TASK_2026_568_3933`) are not built yet, so for
+those the requirement is a written constraint on their tasks rather than an edit now. Every exemption
+needs a regression test, because the failure mode is silent deletion of the user's documents.
+
+One real cost of a new tier value: `MemoryTier` is a closed union at `memory.types.ts:28` and
+`MemoryTierWire` is its closed wire twin at `rpc-memory.types.ts:10`. Widening it reaches
+`MemoryStore.stats` (`memory.store.ts:1424` builds a `Record<MemoryTier, number>`), the memory graph
+filters (`memory-graph.ts:56, 126`) and the graph filter rail in the renderer. The plan must weigh a
+new tier value against reusing an existing exemption marker, and must state its choice.
+
+| D14 | Scope: a knowledge base is stored workspace-free and retrieved with the existing `null` scope. No new partition mechanism is needed. | Continuation session, verified by reading the service | `MemorySearchService` documents and tests a **tri-state** `workspaceRoot`: *"a non-empty string scopes to that workspace, `null` scopes to memories with no workspace, and `undefined`/`''` searches every workspace"* (`memory-search.service.ts:464-468`). Tests hold the behavior: `memory-search.service.spec.ts:1026` ("omits workspaceRoot param when not provided (global search)"), `:1069` ("null scope filters `m.workspace_root IS NULL` and binds no workspace param"), `:1082` ("`''` scope is unscoped"), and `:1108` and `:1153` prove the three scopes keep separate cache entries and separate partition revisions. This answers open question 2 with a shipped, tested mechanism: knowledge rows carry `workspace_root = NULL`, and the New Project flow, which has no workspace at all, reads them with the `null` scope. | Inventing a cross-workspace scope, or routing knowledge through the corpus layer. The corpus layer is rejected on evidence: priming requires a workspace root (`knowledge-agent.service.ts:99-104`), which is exactly the case the New Project flow does not have. |
+
+D14 is closed on the write side as well: `MemoryInsert.workspaceRoot` is already `?: string | null`
+(`memory.types.ts:81`) and `Memory.workspaceRoot` is already `string | null` (`:34`). A workspace-free
+knowledge row therefore needs no schema change and no type change to be written or to be read.
+
+Verified while reviewing the user interface question: the user-visible name "Knowledge boards" is
+**already taken**. It is the corpus tab label at `memory-curator-tab.component.ts:235`, and
+`corpus-list.component.ts:66-68` describes it as "Named, primeable bundles of memories". A knowledge
+base is not a corpus, so the plan must choose a different user-visible name and must say how the two
+surfaces relate, because the user sees both in the same memory tab.
+
+## Pending user-reserved decisions
+
+These go to the user at Gate 2. They are scope intent, privacy or cost decisions, so no agent may
+settle them.
+
+1. Storage model: extend the memory store or add a knowledge store. **D13 is the recommendation with
+   its evidence. The decision still belongs to the user.**
+2. Whether to change the embedding model for multilingual (Arabic) retrieval, and the re-embed cost
+   that follows.
+3. Whether any text may go to a hosted embedding provider or a hosted model during preparation.
+4. Scope of the first version, and which later phases are cut.
+5. Whether host-injected context may be added to a turn without the agent asking for it.
+## Accepted by the parent session, to be confirmed with the plan
+
+These are provisional design choices, not user decisions. The parent session accepted them because
+they are reversible labels in private pilot data. The user confirms them when the plan is approved.
+Both were sent to the pilot sessions on 2026-12-21.
+
+| # | Decision | Detail |
+| --- | --- | --- |
+| P1 (was pending 6) | `binding: class-bound` stays. A `classes` field holds named dimensions. | Version 1 dimension list, fixed: `vendorClass`, `deploymentModel`, `runtimeCount`, `tenancyModel`. **Rule for growth: add a dimension only when at least two real items need it.** |
+| P2 (was pending 7) | Agreement values are `agree`, `context-dependent`, `conflict`, `unknown`, with a `conditions` field. | **`conditions` is required for `context-dependent` and optional otherwise**, so labeling stays cheap. |
+
+Note on P1: `tenancyModel` is also a Stage A capability (`stage-a-workflow.md:27`). It is therefore
+both a decision the user makes and a dimension that binds knowledge. The plan must state how one
+name serves both roles without the two drifting apart.
+
+Note on P2: the asymmetric requirement is deliberate. Requiring `conditions` everywhere would make
+every `agree` label cost a sentence of writing, which is the cost that stops a pilot from finishing.
+
+## PLAN VERIFICATION AGAINST THE FOUR FIXES — 2026-12-21
+
+`implementation-plan.md` reached 102,200 bytes (1,272 lines) after the lane resume. The coordinating
+session checked the file on disk, not the lane completion signal, because four earlier signals
+reported stale byte counts.
+
+| Check | Required | Measured | Verdict |
+| --- | --- | --- | --- |
+| Rebuild markers (`embedding_index_meta_new`, `sqlite_sequence`) | 0 | 0 | PASS |
+| `ALTER TABLE` or `DROP TABLE` | 0 | 0 | PASS |
+| Widened tier CHECK constraint | 0 | 0 | PASS |
+| `knowledge_index_meta` / `_jobs` / `_dirty` present | > 0 | 13 / 2 / 3 | PASS |
+| `knowledge_model_cache` cut under U8 | cut | 4 mentions, all stating it is cut | PASS |
+| U8 local-only wording | > 0 | 7 | PASS |
+| U9 token limit and untrusted marking | > 0 | 4 and 1 | PASS |
+| Behavior-neutral extraction (D16-EXTRACTION) | > 0 | 1 | PASS |
+| Absolute home paths | 0 | 0 real (one match is the source directory `libs/frontend/onboarding/src/lib/home/**`) | PASS |
+
+Table inventory is 12 new data and registry tables, in three groups. Five core tables:
+`knowledge_source`, `knowledge_document`, `knowledge_chunk`, `knowledge_concept`,
+`knowledge_concept_link`. Four workflow tables: `knowledge_base`, `knowledge_project_binding`,
+`knowledge_review_decision`, `knowledge_stage_cursor`. Three index-registry tables:
+`knowledge_index_meta`, `knowledge_index_jobs`, `knowledge_index_dirty`. The requested
+`knowledge_concept` node is present.
+
+Correction to an earlier count in this file: a first version of this paragraph counted
+`knowledge_chunk_fts` inside the 12 and left out `knowledge_base`. The plan's grouping above is
+authoritative. The FTS5 virtual table, its three triggers and the per-namespace
+`knowledge_chunks_vec_*` tables are excluded from the count because they are derived data that a
+rebuild recreates from the source rows.
+
+The D17 gate test (`0104_knowledge_migration.populated.spec.ts`, plan lines 451-472) asserts the
+`namespace_id = 1` coexistence invariant directly in assertion 4: registering a `kind = 'knowledge'`
+namespace that receives `namespace_id = 1` must create `knowledge_chunks_vec_1` and must neither
+create nor rename any `code_symbols_vec_*` or `memory_chunks_vec_*` table. This proves the invariant
+instead of assuming it.
+
+## U11 — DEFERRED PHASE: pre-workspace knowledge binding. Approved 2026-12-21.
+
+**Decision (Option A, approved by the orchestrator).** Version 1 requires an open workspace before a
+user can turn a knowledge base on for a project. Version 1 **must not edit**
+`harness-chat-launcher.service.ts:92` (which throws `Open a workspace before starting a new
+project.`) and **must not edit** the `getWorkspaceRoot()` read in `harness-rpc.handlers.ts:1076`.
+
+**Why deferred, not dropped.** Both checks sit on the shared New Project launch path used by every
+project, not only by knowledge. Editing them to serve one version 1 feature puts a shared path at
+risk for a benefit that U4's seven-step path does not need. The seven-step path works end to end
+with a workspace open.
+
+**The binding-transfer problem, written down for the later phase.** A future phase that allows a
+user to choose a knowledge base BEFORE the project folder exists must answer all of the following.
+This is the reason the work is a phase and not a small edit:
+
+1. **Where does the binding live before a workspace root exists?** `knowledge_project_binding` is
+   keyed on a workspace root. With no folder, there is no key. A pre-workspace binding needs its own
+   identity, for example the New Project session id, and a rule for how long it survives.
+2. **How does the binding transfer when the folder IS created?** The session-scoped row must be
+   rewritten to the new workspace root exactly once, atomically, and must not leave a duplicate
+   binding behind if the user abandons the flow or creates a different folder than planned.
+3. **What happens when the user never creates a folder?** The orphaned pre-workspace binding needs a
+   cleanup owner, or it accumulates.
+4. **What happens when the user creates two projects from one session?** The transfer rule must say
+   which project inherits the binding, or require a fresh choice.
+5. **Does the U8 disclosure follow the transfer?** `disclosure_ack_at` is recorded per binding. A
+   transferred binding must carry its acknowledgment, or the user must acknowledge again.
+
+Until a phase answers these, the honest behavior is to require the workspace first.
+
+**Scope note.** U11 does NOT remove the `workspace_root NULL` column on a knowledge base. A base
+still belongs to no single workspace, so one base can serve many projects. U11 defers only the
+binding of a base before any workspace exists.
+
+## PLAN REVIEW OUTCOME — 2026-12-21
+
+Verdict **REVISE**, 7 blocking defects (`implementation-plan-review.md`). The coordinating session
+verified the most consequential defects against the code before acting. **All seven are real.**
+
+| # | Defect | Status |
+| --- | --- | --- |
+| 1 | Host injection wired to first-turn `buildInitialQueryContext`, so it cannot fire at a later-turn Stage A decision step. No decision-step detector named. | **FIXED with option 1, after option 2 was investigated and REJECTED on evidence.** See the U9 note below. |
+| 2 | Workspace-free New Project blocked by `harness-chat-launcher.service.ts:92` (verified throw) and `harness-rpc.handlers.ts:1076`. | **OPEN — needs the approver's scope decision.** Recommended: drop workspace-free enablement from version 1. |
+| 3 | Widening `IndexKind` leaves binary branches that treat every non-memory kind as code. | **FIXED, and the exposure was wider than the review reported.** Added `memory-vector-backfill.ts:39,67`, `memory-search.service.ts:739`, `memory-graph.ts:328`. Full inventory added, split into fail-open (mislabels knowledge as code; blocking) and fail-closed (knowledge silently returns nothing). Files assigned to B1 and B2 with a required regression. |
+| 4 | Seven wrong citations on binding documents. | **FIXED, and the defect class removed.** All 14 line-number citations to `decisions.md` and `task-description.md` converted to decision ids and section names. Root cause was this session's own appends shifting line numbers under a citing document. |
+| 5 | `ipc-bridge.ts:87` described as an IPC allow-list. | **FIXED.** Verified: line 87 is inside `BATCHABLE_STREAM_TYPES` (`:80-89`), which `extractStreamEvent:369` reads only to decide batching. It authorizes nothing. Corrected in all three places. |
+| 6 | Batch B3 writes fixtures into a library that B5a creates. | **FIXED.** The library skeleton moved from B5a to B3, keeping write sets disjoint. |
+| 7 | `scoped-vector-search.ts` cited as already having `expectedKind`. | **FIXED.** Verified: `:73` hardcodes `'memory'`, `:86` is `handle.kind !== 'memory'`, no such parameter exists. Rewritten as the required change with the `'memory'` default that keeps D16-EXTRACTION. |
+
+### D1 resolution — option 1, and why option 2 was rejected
+
+The approver ordered three options. Option 1 is used. Option 2 was investigated first and does not
+work, so the evidence is recorded here to stop anyone rebuilding it.
+
+**Option 1 (USED): an existing per-turn hook with a relevance gate on the user message.** The
+approver pointed at `surfaceHookGuidance()`, and that was the right place to look. The pattern is
+already in the same handler: `surfaceHookGuidance(prompt)` (`ptah-ui-hint.ts:100-103`) inspects the
+current user message through `routeSurfaceRequest` and returns guidance or `null`. The handler calls
+it at `user-prompt-submit-hook-handler.ts:121` and composes the result at `:123-125` with
+`[pointer, reminder, surface].filter(Boolean).join('\n\n')`. `KnowledgePromptInjector` becomes a
+fourth element of that composition, which gives "at most one injection per turn" structurally.
+
+**Option 2 (REJECTED): a Stage A step marker.** No reliable marker exists.
+
+- `.ptah/scope-decisions.md` appears **only** in skill Markdown under `plugins/**`. No TypeScript in
+  `libs/` or `apps/` reads or writes it, so there is no host parser to gate on.
+- The skill records **answers, not pending questions**: "Record answers in
+  `.ptah/scope-decisions.md` (one section per question, with the chosen value and a one-sentence
+  rationale)" (`stage-a-workflow.md:38`). The row appears only AFTER the user answers, so nothing
+  exists to detect at the moment the question is asked.
+- The format defines no `open` / `proposed` / `accepted` status field.
+- U6 forbids adding a marker to the skill in this branch.
+
+An earlier draft of the plan gated on a `.ptah/scope-decisions.md` row at status `open` or
+`proposed`. That design was wrong and has been removed.
+
+**U9 limit 2, stated honestly, not on paper.** "Only at a named decision step" is implemented in
+version 1 as: the base is enabled for the project, AND the user message is topically relevant to
+`tenancy-model`, `authentication` or `billing-model`, AND a passage clears the score threshold, AND
+at most one block is injected per turn, AND a card already injected in this session is not repeated.
+This is a **relevance gate, not a transcript step marker**. It is narrower than per-turn injection
+and wider than a true step gate. A real step marker is deferred with U11. This is case 1 of the
+approver's list, not case 3, so version 1 keeps host injection; U9 is met as the approver defined
+option 1, with limit 2 implemented as described here rather than as a literal step detector.
+
+## D1 FINAL DESIGN — `PreToolUse` on `AskUserQuestion`. Recorded 2026-12-21.
+
+The focused re-review (`d1-d3-rereview.md`, grok, verdict REVISE) refuted the second D1 design. The
+coordinating session verified every claim before accepting it. **The third design is the final one,
+and it is better than both predecessors.**
+
+**The decisive fact.** Stage A asks every choice question through the `AskUserQuestion` TOOL, never
+as prose (`stage-a-workflow.md:5`). The user's answer returns as a tool result, not as a new user
+prompt. So `UserPromptSubmit` never fires at the moment the skill asks a decision question.
+
+**The seam that works.** `PreToolUseHookSpecificOutput` carries `additionalContext?: string`
+(`node_modules/@anthropic-ai/claude-agent-sdk/sdk.d.ts:2962-2969`). A `PreToolUse` matcher on
+`tool_name === 'AskUserQuestion'` therefore fires exactly at the named decision step AND can inject.
+
+**This makes U9 limit 2 literally true, not approximated.** The `AskUserQuestion` call IS the named
+decision step. The previous design could only gate on topic relevance of a user's typed message.
+
+**Three rejected designs, recorded so nobody rebuilds them:**
+
+| # | Design | Why it fails |
+| --- | --- | --- |
+| 1 | Rank 1 `buildInitialQueryContext` | First turn only (`context.md:620`). Stage A questions come later. |
+| 2 | Rank 3 `UserPromptSubmit` + relevance gate on the user message | Stage A asks via `AskUserQuestion`; the answer returns as a tool result, so the hook does not run when the skill asks. A relevance gate catches only a user who happens to type about tenancy. |
+| 3 | `UserPromptSubmitCallbackRegistry` as the delivery path | Callbacks return `void \| Promise<void>` over an `EventEmitter` (`callback-registry.base.ts:4-6,12-15`) and the handler ignores the return. A subscriber CANNOT contribute `additionalContext`. Notify-only. |
+
+**Secondary path retained.** `stage-a-workflow.md:5` says the skill falls back to plain text when
+`AskUserQuestion` is unavailable. For that case the same injector is composed into the existing
+`[pointer, reminder, surface]` join (`user-prompt-submit-hook-handler.ts:123-125`). One injector,
+one token budget, so a turn never gets two blocks.
+
+**Two traps the review caught, now avoided.** The injector must NOT sit behind the `ptahUiHint`
+gate (`:120-122`), which would silently disable it whenever the UI hint is off. And main-thread
+composition is skipped for subagent prompts (`:99-101`), so a subagent gets knowledge only through
+`ptah_knowledge_search`; version 1 accepts that and criterion 21 covers the CLI-lane case.
+
+**Remaining honest caveat.** The match is made on question content in `tool_input` against
+`KNOWLEDGE_DECISION_AREAS`, because the skill declares no machine-readable id. A reworded question
+could be missed. The failure direction is safe: a miss injects nothing rather than the wrong thing.
+
+## U13 — de-duplication, and the wizard-record follow-up. Approved 2026-12-21.
+
+**U13a, de-duplication (binding on BOTH injection paths).** A passage is injected at most ONCE per
+session per decision area, unless the user's topic changes. The per-turn token cap applies
+independently and de-duplication never relaxes it. State is a per-session set keyed by
+`(decisionArea, passageId)`. "Topic changes" means the matched decision area changes.
+
+Approver's named test, which must exist: **two consecutive messages on the same topic produce ONE
+injection, not two.** Plus: two `AskUserQuestion` calls in one area produce one injection; a
+different area in the same session injects normally; the token cap still holds where injection does
+occur.
+
+This matters most on the secondary `UserPromptSubmit` path, which runs on every user message.
+
+**U13b, FOLLOW-UP ONLY, explicitly NOT version 1 scope.** The wizard v2 record will add a status
+field. When `feat/new-project-guided-setup` merges, a follow-up may add the decision record as a
+SECOND gate signal, read through the single `scope-decisions.adapter.ts` (U12). Version 1 ships
+without it. Do not implement this now, and do not let it re-enter version 1 scope.
+
+**Note on a crossed message.** The approver accepted the message-relevance gate and asked for
+de-duplication on it. The relevance gate was refuted by the focused re-review in the meantime and
+replaced by the `AskUserQuestion` gate (see "D1 FINAL DESIGN"). The de-duplication requirement is
+preserved and now binds both paths, so the instruction is satisfied in a stronger form than it was
+written for.
+
+## D1 DELIVERY RISK — spike before feature code. Recorded 2026-12-21.
+
+`PreToolUse` hooks are wired in this repository and receive `tool_name` and `tool_input`
+(`subagent-budget-hooks.ts`, `subagent-budget-hooks.spec.ts:53,81,100`,
+`command-center-tools.ts:46-69`), and `sdk.d.ts:2962-2969` declares `additionalContext` on
+`PreToolUseHookSpecificOutput`.
+
+**Residual risk: no code in this repository returns `additionalContext` from a `PreToolUse` branch.**
+Every in-repo return of that field is on `PostToolUse` (`subagent-budget-hooks.ts:96-100`) or
+`UserPromptSubmit` (`user-prompt-submit-hook-handler.ts:123-125`). The runtime may accept the field
+on `PreToolUse` and ignore it.
+
+**Mitigation, which removes the risk without another design round.** Batch B6b opens with a small
+delivery spike: a minimal `PreToolUse` matcher on `AskUserQuestion` returning a fixed marker, run in
+one Electron session to confirm the marker reaches the model. It picks between:
+
+- **Primary:** `PreToolUse` on `AskUserQuestion`, if the marker arrives.
+- **Fallback:** `PostToolUse` on `AskUserQuestion`, which HAS in-repo precedent and is therefore
+  known to work. It fires after the user answers but before the agent acts on the answer, so the
+  knowledge still reaches the decision, and retrieval can then filter on the chosen value.
+
+Both gate on the same `AskUserQuestion` call, so U9 limit 2 holds either way. No feature code starts
+before the spike picks a path.
+
+## D3 — second re-grep found a missed site. Recorded 2026-12-21.
+
+The re-review found a production fail-open site the first inventory MISSED:
+`providers/workspace-vector-targets.ts:50-58`. `const root = kind === 'memory' ? (SELECT
+workspace_root FROM memories WHERE id=?) : memoryIdOrCodeRoot;` A `'knowledge'` kind takes the
+`else` branch and is treated as a code root. Verified directly. Now in group 1.
+
+Three further corrections, all verified:
+
+1. **The regression passed vacuously.** Group 2's literal lists (`reembed-coordinator.ts:460,517`,
+   `workspace-vector-targets.ts:431`) never pass `'knowledge'` into the functions, so an end-to-end
+   test proves only that the coordinator "did not see" knowledge while every group 1 site stays
+   fail-open. The regression is now two parts, with part 2 calling each group 1 function DIRECTLY
+   with `'knowledge'` and asserting throw, empty, or a knowledge-only table name.
+2. **The group label was wrong.** Not every group 1 site mislabels knowledge as code. Some send it
+   down the MEMORY path (`workspace-vector-targets.ts:118,130,166,203,274`), some down the CODE path
+   (`vector-coverage.ts:33,83,90,93`), and one skips code hashing
+   (`reembed-coordinator.ts:608`). The table now states the direction per row.
+3. **`search-worker-host-calls.ts:199` is not an `IndexKind` site.** It tests
+   `SearchWorkerQuery.kind` (`'memory' | 'symbols' | ...`). Widening `IndexKind` does not change it.
+   It has been removed from group 1 with the correction recorded.
+
+Path correction: the file is `libs/backend/memory-curator/src/lib/providers/workspace-vector-targets.ts`
+(the `providers/` segment was missing), and `:63` tests `kind`, not `handle.kind`.
+
+### U12 — decision record format v2. Recorded 2026-12-21.
+
+The New Project wizard branch changed `.ptah/scope-decisions.md`. Reported by the approver:
+
+- The decisions live in **ONE named fenced block** (` ```tech-decisions `).
+- Validation is `z.strictObject`.
+- There is a **size cap**, and a **warning when the block count is not exactly one**.
+- It is **NOT** a `<details>` JSON block.
+- Exact **ids and status values are still pending** from the wizard session.
+
+**This does not affect the D1 injection gate**, which reads the user message and never the decision
+record. It affects the **retrieval** side: criterion 14 precedence and decision-state filtering do
+read the record.
+
+Binding rules, from the approver:
+
+1. **One small adapter.** `knowledge-ingestion/src/lib/retrieval/scope-decisions.adapter.ts` is the
+   only code in the feature that reads the file.
+2. **No second parser for the old format.** v2 only. The `<details>` JSON shape gets no fallback
+   implementation.
+3. **Ids and status values in one constant each.** `KNOWLEDGE_DECISION_AREAS` for the ids, one
+   exported status constant in the adapter. Alignment is then one line per constant.
+
+**Fail-soft rule added by this session.** Missing file, zero blocks, more than one block, size-cap
+breach, or validation failure all resolve to "no decision known", never an exception. "No decision
+known" maps to `open`, which returns `neutral` items only. The safe direction is to withhold
+vendor-specific guidance when the decision is unknown. This also satisfies U6: a v1 file, an absent
+file and a v2 file all behave correctly, so the feature never depends on unmerged wizard code.
+
+### Two approver conditions on D1 — 2026-12-21
+
+The approver sent two conditions while the queued message crossed with the report that replaced the
+design they described. Both are honored, adapted to the design that now exists.
+
+| Condition | As written (against the superseded detector) | How version 1 honors it |
+| --- | --- | --- |
+| 1. Record the known limit and add a "no file: no injection, no error" test | Assumed injection depends on `.ptah/scope-decisions.md` rows, so a missing file would silence injection | The dependency no longer exists, so a missing file cannot silence injection. The **test is kept anyway** ("no decision record: no injection, no error") because an earlier draft did depend on the file, and the test pins that it no longer does. A full known-limits table is now in the plan, listing all six cases where injection does not fire. |
+| 2. Put the ids in ONE exported constant; do not guess the ids or status values | Applies unchanged | `KNOWLEDGE_DECISION_AREAS` in `knowledge-contracts` is the single source for `tenancy-model`, `authentication`, `billing-model`. Nothing else hardcodes an id. Version 1 reads **no** status vocabulary at all, so there is nothing to guess there. Alignment with the wizard is a one-line edit. |
+
+**Correction the approver should note.** Their condition 1 states "U9 is met only when the decision
+record exists with open or proposed rows." That is no longer true of version 1, and recording it
+would make the plan wrong in the opposite direction. The decision record is not read for gating.
+U9 limit 2 is met by the relevance gate described above. The orchestrator is still checking the ids
+against the wizard branch, which remains useful for condition 2.
+
+Accuracy fixes from the non-blocking observations: `0010_fts5_porter.ts:5-7` corrected to `:20-26`
+(lines 5-7 are comments, the `DROP` is at `:20`); "no migration in 103" corrected to "through
+version 103"; one authoritative table inventory declared; D17 assertion 6 added requiring the
+`embedding_index_meta` sequence value to be unchanged.
+
+Review lane: grok `800810e1-936e-4e3a-b1d9-e8dfdd675181`, route
+`47e46ed4-18e0-4098-9d82-c08f7e30edb6`, phase `p6-review-plan`. The reviewer family is grok because
+the plan author family is antigravity and the approver forbids claude and codex as reviewers.
+
+## D1 SPIKE RESULT — `PreToolUse` + `additionalContext` IS DELIVERED. Recorded 2026-12-21.
+
+**Outcome: the PRIMARY path is confirmed. Build B6b on `PreToolUse`. The `PostToolUse` fallback is
+not needed and must not be built.** This closes the open risk recorded in "D1 DELIVERY RISK".
+
+### How it was proven
+
+Two runs of a throwaway script against the real shipped runtime
+(`@anthropic-ai/claude-agent-sdk` 0.3.329, binary `@anthropic-ai/claude-agent-sdk-linux-x64/claude`),
+driving `query()` with one `PreToolUse` hook. Scripts live only in the git-ignored folder
+`.ptah/tmp/pretooluse-spike/` and are not part of the feature.
+
+| Run | Hook returned | Model's final text | Reading |
+| --- | --- | --- | --- |
+| Treatment | `hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: '<marker> ...' }` | the exact marker value | The marker reached the model. |
+| Negative control | the same object with the field renamed, so `additionalContext` is absent | `NO-MARKER` | The model does not invent the value. |
+
+The control matters because the prompt mentioned the marker's *prefix* but never its value. Only the
+treatment run produced the value, so delivery is the hook's doing, not prompt completion.
+
+### Supporting static evidence, read from the shipped binary
+
+The runtime's own `hookSpecificOutput` schema for `PreToolUse` is
+`{ hookEventName: 'PreToolUse', permissionDecision?, permissionDecisionReason?, updatedInput?,`
+**`additionalContext?`**`, permissionDisplay? }`. So the field is a validated member of the event's
+schema, not an unrecognized key. The runtime warns `Hook JSON output had unrecognized keys
+(ignored)` for keys outside the schema, and `additionalContext` is not one of them for `PreToolUse`.
+Fields that are honored only conditionally carry an explicit caveat in that schema (for example
+`PostToolUse.classifierContext`, "Honored on synchronous hook responses only"); `additionalContext`
+on `PreToolUse` carries none.
+
+### What the spike did NOT prove, and why it does not block
+
+`AskUserQuestion` is not offered in a headless SDK session, so a third run could not make the model
+call it; the hook fired on the tool the model reached for instead (`ToolSearch`), which shows the
+per-tool `tool_name` match works, but it is not a test of `AskUserQuestion` itself.
+
+**Residual risk accepted, with the reason.** Delivery of `additionalContext` is decided per hook
+EVENT, not per tool: one schema and one collector serve every tool on `PreToolUse`. Nothing in the
+runtime keys the field on the tool name. So the confirmed delivery on `Bash` carries over to
+`AskUserQuestion`. The B6b test plan still keeps a named test asserting the injector returns its
+block for `tool_name === 'AskUserQuestion'` and an empty string for every other tool, and the
+Electron manual test step checks a real Stage A question once.
+
+**Timing note, in the feature's favor.** `PreToolUse` fires BEFORE the user answers, so the knowledge
+is already in context when the model reads the answer. That is what D1 wants.
+
+## B1 DELIVERED — migration 0104, `IndexKind` widening, D17 gate. Recorded 2026-12-21.
+
+All checks green. Files written:
+
+| File | What |
+| --- | --- |
+| `libs/backend/persistence-sqlite/src/lib/migrations/0104_knowledge_store.ts` | NEW. 12 tables, pure `CREATE`. |
+| `libs/backend/persistence-sqlite/src/lib/migrations/index.ts` | Registers version 104. |
+| `libs/backend/persistence-sqlite/src/lib/embedding-index.types.ts` | `IndexKind` widened; registry, base-name and delete-source maps; two guards. |
+| `libs/backend/persistence-sqlite/src/lib/vector-index-schema.service.ts` | Registry parameterized; six kind sites. |
+| `libs/backend/persistence-sqlite/src/lib/vector-index-registry.ts` | Registry parameterized by constructor kind. |
+| `libs/backend/memory-curator/src/lib/{vector-coverage,reembed-coordinator,diagnostics.service}.ts`, `providers/workspace-vector-targets.ts` | Group 1 to 3 audit. |
+| `.../vector-index-schema.knowledge.spec.ts`, `.../0104_knowledge_migration.populated.spec.ts`, `.../knowledge-index-kind.regression.spec.ts` | NEW tests. |
+
+### Three design answers B1 had to supply, which the plan left open
+
+1. **`resolve(route)` has no kind.** With two registries, `namespace_id = 1` is ambiguous: a knowledge
+   route resolved against `embedding_index_meta` would return the MEMORY row. Fix: the registry is an
+   instance property of `VectorIndexReader`, chosen by an optional constructor argument that defaults
+   to the shared memory-and-code registry. `assertOwnKind` then refuses any kind that does not belong
+   to the instance. Every shipped caller constructs the default and emits byte-identical SQL.
+   **Unplanned benefit:** this turns the whole of group 3 and several sites the plan never listed
+   (`embedding-provider-router.ts:89,193`, `workspace-embedding-settings.ts:262,270`,
+   `search-worker-host-embedder.ts:65,80,115`, `memory-search.service.ts:277`) from a silent empty
+   result into a loud `RangeError`, because each resolves through a shared-registry reader.
+2. **Retirement cannot be made knowledge-safe additively.** `embedding_retired_tables` is keyed
+   `(namespace_id, generation)` with no kind, and it is created at RUNTIME, not by a migration, so U5
+   forbids widening it. Knowledge namespace 1 and memory namespace 1 would be indistinguishable in
+   it. Decision: version 1 never retires a knowledge namespace. `hasRetiredTables` and `retireBatch`
+   return `false` on a knowledge instance and `retireOwner` throws, so changing a knowledge base's
+   embedding model raises an error instead of draining a memory vector table. A knowledge base pins
+   one local space under U3, so version 1 never needs it. Covered by a named test.
+3. **`available()` gated on migrations `(7,13,19,98)`.** A knowledge instance also needs 104, so the
+   version list is per registry. Memory and code keep the shipped list, so the SQL string is
+   unchanged.
+
+### Verification run
+
+- `npm run verify -- --related -p @ptah-extension/persistence-sqlite,@ptah-extension/memory-curator`: 2 tasks, 2 succeeded, exit 0.
+- `npm run verify -- -t lint,typecheck -p @ptah-extension/persistence-sqlite,@ptah-extension/memory-curator`: 4 tasks, 4 succeeded, exit 0.
+- Focused, to prove D16-EXTRACTION gate 1 directly: 5 persistence suites, 84 tests passed
+  (`vector-index-schema.service.spec.ts`, `vector-index-registry.spec.ts`, `migration-runner.spec.ts`
+  plus the two new ones); 6 memory-curator suites, 224 tests passed (`reembed-coordinator.spec.ts`,
+  `diagnostics.service.spec.ts`, `code-symbol.store.spec.ts`, `memory-search.service.spec.ts`,
+  `memory-search.budget.spec.ts` plus the new regression).
+- **Gate 1 holds structurally, not just by result: `git status` shows ZERO modified `*.spec.ts`
+  files.** Every new test is in a new file.
+- D17 assertions 1 to 6 all pass on a populated database copy, including after a close and reopen,
+  and including assertion 6 on the `embedding_index_meta` sequence value.
+- U10 privacy scan of the full diff plus every untracked file: no home path, client name, private
+  repository name, personal name or email. The only matches are the word "NotebookLM", already
+  cleared in the earlier scan as a vendor product name.
+
+### One addition beyond the plan
+
+`knowledge_review_decision` carries `UNIQUE(source_id, document_id)`, but SQLite treats NULLs as
+distinct, so that constraint would have allowed two source-wide decisions for one source. Added the
+partial index `idx_knowledge_review_source_only ... WHERE document_id IS NULL`.
