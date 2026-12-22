@@ -1761,6 +1761,20 @@ it.each([
   expect(isPiPolicyRoot(policyRoot, workspace)).toBe(covered);
 });
 
+/**
+ * Writes until the watcher reports it. On macOS a new watcher can miss a
+ * change that comes directly after its start.
+ */
+async function writeUntil(write: () => void, seen: () => boolean) {
+  write();
+  const again = setInterval(write, 400);
+  try {
+    await until(seen);
+  } finally {
+    clearInterval(again);
+  }
+}
+
 it('sees that another program removes the model from the settings file', async () => {
   const key = 'provider.ptah-pi.selection';
   const dir = mkdtempSync(join(tmpdir(), 'pi-settings-'));
@@ -1776,9 +1790,13 @@ it('sees that another program removes the model from the settings file', async (
   try {
     const settings = piSettings(files);
     expect(settings.readGlobal(key)).toEqual({ model: 'qwen' });
-    const seen = new Promise((resolve) => settings.watchGlobal(key, resolve));
-    writeFileSync(file, JSON.stringify({ provider: {} }));
-    expect(await seen).toBeUndefined();
+    const seen: unknown[] = [];
+    settings.watchGlobal(key, (value) => seen.push(value));
+    await writeUntil(
+      () => writeFileSync(file, JSON.stringify({ provider: {} })),
+      () => seen.length > 0,
+    );
+    expect(seen).toEqual([undefined]);
     expect(settings.readGlobal(key)).toBeUndefined();
   } finally {
     watch.dispose();
@@ -1831,11 +1849,14 @@ it('sees a new address during its change event, from the app and from outside', 
     expect(url()).toContain(':2/');
     // The shared registry of the other providers stays as it was.
     expect(getCustomProviderEntries()).toEqual([]);
-    writeFileSync(
-      file,
-      JSON.stringify({ provider: { custom: { entries: entries(3) } } }),
+    await writeUntil(
+      () =>
+        writeFileSync(
+          file,
+          JSON.stringify({ provider: { custom: { entries: entries(3) } } }),
+        ),
+      () => seen.at(-1)?.includes(':3/') === true,
     );
-    await until(() => seen.at(-1)?.includes(':3/') === true);
   } finally {
     watch.dispose();
     rmSync(dir, { recursive: true });
