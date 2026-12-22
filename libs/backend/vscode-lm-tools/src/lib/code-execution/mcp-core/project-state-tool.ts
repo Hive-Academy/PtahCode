@@ -1,16 +1,17 @@
-import { PROJECT_STATE_TOOL_NAME } from '@ptah-extension/shared';
+import {
+  PROJECT_STATE_ARRAY_KEYS,
+  PROJECT_STATE_OPTIONAL_LIST_KEYS,
+  PROJECT_STATE_TOOL_NAME,
+} from '@ptah-extension/shared';
 
 import type { MCPToolDefinition } from '../types';
 
 export { PROJECT_STATE_TOOL_NAME };
 
-const SECTION_KEYS = [
-  'facts',
-  'groups',
-  'parts',
-  'decisions',
-  'questions',
-  'roadmap',
+/** Same lists the shared update schema accepts, so the two cannot drift. */
+const LIST_KEYS = [
+  ...PROJECT_STATE_ARRAY_KEYS,
+  ...PROJECT_STATE_OPTIONAL_LIST_KEYS,
 ] as const;
 
 /**
@@ -26,7 +27,7 @@ export function buildProjectStateUpdateTool(): MCPToolDefinition {
       'Read or patch the New Project page file (.ptah/project-state.json). With no set, upsert ' +
       'or remove it reads: read "digest" (default), "full" or one list name. A patch merges by ' +
       'item id: a new id needs the full item, a known id merges the given keys; remove lists ids. ' +
-      'Lists: facts, groups, parts, decisions, questions, roadmap. ' +
+      `Lists: ${LIST_KEYS.join(', ')}. ` +
       'baseRevision is optional; when given it must match the file revision, 0 creates a missing ' +
       'or corrupt file. The host checks the result, writes it and updates the page. Replies are ' +
       'short; errors list "path: message" lines. Shown only in the Ptah desktop app.',
@@ -34,11 +35,12 @@ export function buildProjectStateUpdateTool(): MCPToolDefinition {
       type: 'object',
       properties: {
         baseRevision: { type: 'integer', minimum: 0 },
-        read: { type: 'string', enum: ['digest', 'full', ...SECTION_KEYS] },
+        read: { type: 'string', enum: ['digest', 'full', ...LIST_KEYS] },
         set: { type: 'object' },
         upsert: {
           type: 'object',
-          description: 'List name to an array of items, e.g. {"facts":[{"id":"goal",...}]}.',
+          description:
+            'List name to an array of items, e.g. {"facts":[{"id":"goal",...}]}.',
         },
         remove: {
           type: 'object',

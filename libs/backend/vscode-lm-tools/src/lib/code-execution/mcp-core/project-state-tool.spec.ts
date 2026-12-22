@@ -8,8 +8,10 @@ import { createMockFileSystemProvider } from '@ptah-extension/platform-core/test
 import type { MockFileSystemProvider } from '@ptah-extension/platform-core/testing';
 import { Logger } from '@ptah-extension/vscode-core';
 import {
+  PROJECT_STATE_ARRAY_KEYS,
   PROJECT_STATE_CHANGED_MESSAGE,
   PROJECT_STATE_LIMITS,
+  PROJECT_STATE_OPTIONAL_LIST_KEYS,
   normalizeProjectRoot,
 } from '@ptah-extension/shared';
 import type {
@@ -20,6 +22,7 @@ import {
   ProjectStateChangedNotificationSchema,
   buildProjectStateDigest,
   buildSeedProjectState,
+  parseProjectStateUpdate,
 } from '@ptah-extension/shared/schemas';
 
 import type { MCPRequest, PtahAPI } from '../types';
@@ -96,9 +99,10 @@ describe('ptah_project_state_update handler', () => {
 
   beforeEach(() => {
     fs = createMockFileSystemProvider();
-    notify = jest.fn<ReturnType<ProjectStateNotification>, Parameters<ProjectStateNotification>>(
-      async () => undefined,
-    );
+    notify = jest.fn<
+      ReturnType<ProjectStateNotification>,
+      Parameters<ProjectStateNotification>
+    >(async () => undefined);
     logger.warn.mockClear();
     logger.error.mockClear();
   });
@@ -125,9 +129,9 @@ describe('ptah_project_state_update handler', () => {
       ProjectStateChangedNotification,
     ];
     expect(type).toBe(PROJECT_STATE_CHANGED_MESSAGE);
-    expect(ProjectStateChangedNotificationSchema.safeParse(payload).success).toBe(
-      true,
-    );
+    expect(
+      ProjectStateChangedNotificationSchema.safeParse(payload).success,
+    ).toBe(true);
     expect(payload).toMatchObject({
       rootKey: normalizeProjectRoot(ROOT),
       tabId: 'tab-1',
@@ -162,19 +166,25 @@ describe('ptah_project_state_update handler', () => {
     });
     expect(reply.isError).toBe(true);
     expect(reply.text).toContain('stale: current revision is 1');
-    expect(reply.text).toContain(JSON.stringify(buildProjectStateDigest(state)));
+    expect(reply.text).toContain(
+      JSON.stringify(buildProjectStateDigest(state)),
+    );
     expect(stored(fs)).toEqual(state);
     const payload = notify.mock.calls[0]?.[1];
     expect(payload?.outcome).toMatchObject({ kind: 'rejected', at: NOW });
-    expect(ProjectStateChangedNotificationSchema.safeParse(payload).success).toBe(
-      true,
-    );
+    expect(
+      ProjectStateChangedNotificationSchema.safeParse(payload).success,
+    ).toBe(true);
   });
 
   it('merges a patch without baseRevision', async () => {
     store(fs, seed());
-    expect((await call({ upsert: { facts: [fact('a')] } })).isError).toBe(false);
-    expect((await call({ upsert: { facts: [fact('b')] } })).isError).toBe(false);
+    expect((await call({ upsert: { facts: [fact('a')] } })).isError).toBe(
+      false,
+    );
+    expect((await call({ upsert: { facts: [fact('b')] } })).isError).toBe(
+      false,
+    );
     expect(stored(fs).facts.map((item) => item.id)).toEqual(
       expect.arrayContaining(['a', 'b']),
     );
@@ -226,7 +236,9 @@ describe('ptah_project_state_update handler', () => {
     expect(reply.isError).toBe(true);
     expect(reply.text).toContain('corrupt');
     expect(reply.text).not.toContain('{broken');
-    expect(new TextDecoder().decode(fs.__state.files.get(FILE))).toBe('{broken');
+    expect(new TextDecoder().decode(fs.__state.files.get(FILE))).toBe(
+      '{broken',
+    );
     expect(notify.mock.calls[0]?.[1].outcome.kind).toBe('rejected');
   });
 
@@ -283,7 +295,7 @@ describe('ptah_project_state_update handler', () => {
 
   it('reports a host failure without file content', async () => {
     store(fs, seed());
-    fs.writeFile.mockRejectedValueOnce(
+    fs.writeFileExclusive.mockRejectedValueOnce(
       Object.assign(new Error('disk full'), { code: 'ENOSPC' }),
     );
     const reply = await call({ upsert: { facts: [fact('goal')] } });
@@ -309,7 +321,8 @@ describe('ptah_project_state_update handler', () => {
   describe('a state of about 40,000 characters', () => {
     function bigState(): ProjectState {
       const state = seed();
-      const sentence = 'Members pay each month for tutorials and live critiques. ';
+      const sentence =
+        'Members pay each month for tutorials and live critiques. ';
       for (let index = 0; index < 28; index += 1) {
         state.facts.push({
           id: `note-${index}`,
@@ -330,7 +343,9 @@ describe('ptah_project_state_update handler', () => {
       store(fs, state);
       const full = await call({ read: 'full' });
       expect(full.isError).toBe(false);
-      const spoolRoot = fsSync.mkdtempSync(path.join(os.tmpdir(), 'ps-budget-'));
+      const spoolRoot = fsSync.mkdtempSync(
+        path.join(os.tmpdir(), 'ps-budget-'),
+      );
       try {
         const outcome = await applyToolResultBudget({
           text: full.text,
@@ -408,12 +423,15 @@ describe('resolveProjectStateScope', () => {
 });
 
 describe('ptah_project_state_update listing and policy', () => {
-  const policyLogger = Object.assign(Object.create(Logger.prototype) as Logger, {
-    debug: jest.fn(),
-    info: jest.fn(),
-    warn: jest.fn(),
-    error: jest.fn(),
-  });
+  const policyLogger = Object.assign(
+    Object.create(Logger.prototype) as Logger,
+    {
+      debug: jest.fn(),
+      info: jest.fn(),
+      warn: jest.fn(),
+      error: jest.fn(),
+    },
+  );
   const deps: ProtocolHandlerDependencies = {
     ptahAPI: {} as PtahAPI,
     permissionPromptService:
@@ -451,9 +469,9 @@ describe('ptah_project_state_update listing and policy', () => {
     );
     expect(tools).toHaveLength(1);
     expect(tools[0]?._meta?.['anthropic/alwaysLoad']).toBe(true);
-    expect(buildProjectStateUpdateTool().description.length).toBeLessThanOrEqual(
-      700,
-    );
+    expect(
+      buildProjectStateUpdateTool().description.length,
+    ).toBeLessThanOrEqual(700);
   });
 
   it('declares no path or workspace argument', () => {
@@ -465,10 +483,34 @@ describe('ptah_project_state_update listing and policy', () => {
       ['baseRevision', 'read', 'remove', 'set', 'upsert'].sort(),
     );
     expect(
-      (buildProjectStateUpdateTool().inputSchema as {
-        additionalProperties: boolean;
-      }).additionalProperties,
+      (
+        buildProjectStateUpdateTool().inputSchema as {
+          additionalProperties: boolean;
+        }
+      ).additionalProperties,
     ).toBe(false);
+  });
+
+  it('lets read name every list the shared update schema accepts', () => {
+    const read = (
+      buildProjectStateUpdateTool().inputSchema as unknown as {
+        properties: { read: { enum: string[] } };
+      }
+    ).properties.read.enum;
+    expect([...read].sort()).toEqual(
+      [
+        'digest',
+        'full',
+        ...PROJECT_STATE_ARRAY_KEYS,
+        ...PROJECT_STATE_OPTIONAL_LIST_KEYS,
+      ].sort(),
+    );
+    for (const key of ['terms', 'risks', 'journeys', 'entities', 'features']) {
+      expect(read).toContain(key);
+    }
+    for (const value of read) {
+      expect(parseProjectStateUpdate({ read: value }).ok).toBe(true);
+    }
   });
 
   it('is denied to read-only and lane-report callers and allowed to privileged ones', () => {
