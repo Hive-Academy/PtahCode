@@ -1,0 +1,1 @@
+Ptah subagent handoff stub. Never edit this file. The handoff record is `<worktree>/.ptah/subagent-handoffs/20261221T192431211Z-e2f02f850cb895f9-toolu_016Jf3mth8WhCQcotcnK5Xhw-7c674997.handoff.md`: if its frontmatter has `status: pending` and `notesScrubbed: true`, read it, continue from it, then set `status: consumed` in the record.

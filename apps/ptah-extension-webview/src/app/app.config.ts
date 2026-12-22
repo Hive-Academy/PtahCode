@@ -72,6 +72,7 @@ import {
   VoiceDownloadProgressService,
   VoiceProviderErrorService,
   ChangeSetStore,
+  KnowledgeInjectionStore,
   SessionGitStatsStore,
   ChatAgentFeedbackSender,
   provideHarnessChatProposalStore,
@@ -134,7 +135,10 @@ import { TaskSessionLinksService } from '@ptah-extension/tasks-ui/services';
 import { TasksChangedFeed } from '@ptah-extension/tasks-ui/presentation';
 // Component-free entry: the Machines view itself loads through `loadComponent`.
 import { MachinesFeed } from '@ptah-extension/machines-ui/services';
-import { VecEmbedderRecoveryService } from '@ptah-extension/memory-curator-ui/services';
+import {
+  KnowledgeStateService,
+  VecEmbedderRecoveryService,
+} from '@ptah-extension/memory-curator-ui/services';
 import {
   MARKDOWN_FILE_LINK_HANDLER,
   provideMarkdownFileLinks,
@@ -324,6 +328,14 @@ export const appConfig: ApplicationConfig = {
     // Eager because a push for the open session must merge before any chip
     // chunk loads; the store imports nothing from git-ui.
     { provide: MESSAGE_HANDLERS, useExisting: ChangeSetStore, multi: true },
+    // Knowledge used in a turn (TASK_2026_2577, U9 limit 5): `knowledge:injected`
+    // arrives from a host hook, so a turn can carry knowledge before the
+    // transcript asks for any. Eager for the same reason the change-set store is.
+    {
+      provide: MESSAGE_HANDLERS,
+      useExisting: KnowledgeInjectionStore,
+      multi: true,
+    },
     {
       provide: MESSAGE_HANDLERS,
       useExisting: SessionGitStatsStore,
@@ -429,6 +441,16 @@ export const appConfig: ApplicationConfig = {
     {
       provide: MESSAGE_HANDLERS,
       useExisting: VecEmbedderRecoveryService,
+      multi: true,
+    },
+    // Knowledge preparation (TASK_2026_2577): `knowledge:progress` ticks. Eager
+    // like the indexing panel's handler, because a prepare run started from the
+    // Memory tab keeps ticking after the tab is closed, and the review stage is
+    // where the run stops and waits for the user. Inert on a host without the
+    // `knowledge` RPC entry: no base exists, so no run can start.
+    {
+      provide: MESSAGE_HANDLERS,
+      useExisting: KnowledgeStateService,
       multi: true,
     },
     ...provideHarnessChatProposalStore(),

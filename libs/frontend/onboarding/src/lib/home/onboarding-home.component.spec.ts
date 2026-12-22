@@ -2,7 +2,12 @@ import { signal, type WritableSignal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { SetupStatusStore } from '@ptah-extension/chat-ui';
-import { AppStateManager, LoggingService } from '@ptah-extension/core';
+import {
+  AppStateManager,
+  LoggingService,
+  VSCodeService,
+} from '@ptah-extension/core';
+import { KnowledgeStateService } from '@ptah-extension/memory-curator-ui/services';
 import type { SetupStatusGetResponse } from '@ptah-extension/shared';
 import {
   OnboardingFlagService,
@@ -21,6 +26,27 @@ import {
   isTerminalSetupRunStatus,
   type SetupRunRecord,
 } from '@ptah-extension/setup-wizard';
+
+/** The `KnowledgeStateService` surface the knowledge section reads. */
+function knowledgeStateStub() {
+  return {
+    bases: signal([]),
+    hasWorkspace: signal(false),
+    workspaceRoot: signal<string | null>(null),
+    boundBaseId: signal<string | null>(null),
+    bindingEnabled: signal(false),
+    decisionBranch: signal<null>(null),
+    error: signal<string | null>(null),
+    decisionAreas: signal<readonly string[]>([]),
+    refreshBases: jest.fn().mockResolvedValue(undefined),
+    refreshBinding: jest.fn().mockResolvedValue(undefined),
+    refreshDecisionStates: jest.fn().mockResolvedValue(undefined),
+    setBinding: jest.fn().mockResolvedValue(undefined),
+    setDecisionBranch: jest.fn().mockResolvedValue(undefined),
+    setDecisionState: jest.fn().mockResolvedValue(undefined),
+    decisionStateFor: () => null,
+  };
+}
 
 /** The `SetupStatusStore` surface Home reads, as writable signals. */
 function createStatusStore() {
@@ -54,6 +80,7 @@ describe('OnboardingHomeComponent', () => {
   let readiness: ReturnType<typeof createReadinessStore>;
   let flag: WritableSignal<OnboardingFlag>;
   let workspacePath: WritableSignal<string>;
+  let knowledge: ReturnType<typeof knowledgeStateStub>;
   let workspaceReady: WritableSignal<boolean>;
   const runsByPath = signal<Record<string, readonly SetupRunRecord[]>>({});
   const runs = {
@@ -147,11 +174,20 @@ describe('OnboardingHomeComponent', () => {
     workspaceReady = signal(true);
     readiness = createReadinessStore(true);
     runsByPath.set({});
+    knowledge = knowledgeStateStub();
     TestBed.configureTestingModule({
       imports: [OnboardingHomeComponent],
       providers: [
         provideRouter([]),
         { provide: SetupStatusStore, useValue: store },
+        // The knowledge section is covered by its own spec. Here it would pull
+        // the real root `KnowledgeStateService`, which reads a part of
+        // `AppStateManager` this suite does not stub.
+        { provide: KnowledgeStateService, useValue: knowledge },
+        {
+          provide: VSCodeService,
+          useValue: { isElectron: true, isRemoteClient: false },
+        },
         { provide: OnboardingFlagService, useValue: { markDismissed, flag } },
         { provide: ProviderReadinessStore, useValue: readiness },
         { provide: AppStateManager, useValue: { setCurrentView } },
@@ -220,6 +256,24 @@ describe('OnboardingHomeComponent', () => {
     expect(navigate).toHaveBeenCalledWith(['/onboarding', 'analyze'], {
       queryParams: { tab: 'setup-1' },
     });
+  });
+
+  it('renders the knowledge section in the local Electron window', () => {
+    render();
+    expect(byTestId('knowledge-base-selector')).not.toBeNull();
+    expect(knowledge.refreshBinding).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['outside Electron', { isElectron: false, isRemoteClient: false }],
+    ['on a remote client', { isElectron: true, isRemoteClient: true }],
+  ])('renders no knowledge section %s and reads nothing', (_name, host) => {
+    TestBed.overrideProvider(VSCodeService, { useValue: host });
+    render();
+    expect(byTestId('knowledge-base-selector')).toBeNull();
+    expect(knowledge.refreshBases).not.toHaveBeenCalled();
+    expect(knowledge.refreshBinding).not.toHaveBeenCalled();
+    expect(knowledge.refreshDecisionStates).not.toHaveBeenCalled();
   });
 
   it('renders no runs list while the store has no runs', () => {

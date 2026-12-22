@@ -1,0 +1,179 @@
+/**
+ * The file-system source reader (batch B5a).
+ *
+ * Reads a folder or a local repository from disk. It is the pipeline's only
+ * contact with the file system, which is what lets every other stage be tested
+ * without a temporary directory.
+ *
+ * Three guard rails, because this walks a path the user chose:
+ *
+ *  - **No symlink traversal.** A symlinked directory is skipped. A documents
+ *    folder is not a place to follow links out of, and a repository with a link
+ *    to `/` would otherwise walk the machine.
+ *  - **A file-size ceiling.** A single enormous file is skipped with its path
+ *    reported, rather than read into memory.
+ *  - **`.git` and dependency directories are never walked.** They carry no
+ *    prose and would dominate every count.
+ */
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
+import type { KnowledgeSourceRow } from '../store/knowledge.store';
+import type { DiscoveredFile, KnowledgeSourceReader } from './knowledge-pipeline';
+
+/** Files above this are skipped. 4 MiB of prose is already a large document. */
+export const MAX_SOURCE_FILE_BYTES = 4 * 1024 * 1024;
+
+/** Never walked, in any source kind. */
+export const SKIPPED_DIRECTORIES: ReadonlySet<string> = new Set([
+  '.git',
+  '.hg',
+  '.svn',
+  'node_modules',
+  'dist',
+  'build',
+  'out',
+  'coverage',
+  '.nx',
+  '.angular',
+  '.venv',
+  '__pycache__',
+]);
+
+const DOCUMENT_EXTENSIONS: ReadonlySet<string> = new Set([
+  '.md',
+  '.markdown',
+  '.html',
+  '.htm',
+  '.xhtml',
+]);
+
+/**
+ * Repository text worth ingesting. Deliberately a list, not "everything that
+ * is not binary": a lock file or a minified bundle is text and is useless as
+ * knowledge.
+ */
+const REPOSITORY_EXTENSIONS: ReadonlySet<string> = new Set([
+  '.md',
+  '.markdown',
+  '.ts',
+  '.tsx',
+  '.js',
+  '.jsx',
+  '.mjs',
+  '.cjs',
+  '.py',
+  '.go',
+  '.rs',
+  '.java',
+  '.kt',
+  '.cs',
+  '.rb',
+  '.php',
+  '.cpp',
+  '.c',
+  '.h',
+  '.hpp',
+  '.sql',
+  '.sh',
+  '.yaml',
+  '.yml',
+  '.toml',
+]);
+
+const SKIPPED_FILES: ReadonlySet<string> = new Set([
+  'package-lock.json',
+  'pnpm-lock.yaml',
+  'yarn.lock',
+  'cargo.lock',
+  'poetry.lock',
+]);
+
+export interface FsReaderReport {
+  /** Files skipped for being too large, with their size. */
+  readonly oversized: readonly { readonly relativePath: string; readonly bytes: number }[];
+  readonly skippedSymlinks: readonly string[];
+}
+
+export class FsKnowledgeSourceReader implements KnowledgeSourceReader {
+  private readonly reports = new Map<string, FsReaderReport>();
+
+  /** What the last walk of a source skipped, for the review screen. */
+  report(sourceId: string): FsReaderReport {
+    return (
+      this.reports.get(sourceId) ?? { oversized: [], skippedSymlinks: [] }
+    );
+  }
+
+  async walk(source: KnowledgeSourceRow): Promise<readonly DiscoveredFile[]> {
+    const wanted =
+      source.kind === 'local-repo' ? REPOSITORY_EXTENSIONS : DOCUMENT_EXTENSIONS;
+    const found: DiscoveredFile[] = [];
+    const oversized: { relativePath: string; bytes: number }[] = [];
+    const skippedSymlinks: string[] = [];
+
+    const walkDir = async (absolute: string): Promise<void> => {
+      const entries = await fs.readdir(absolute, { withFileTypes: true });
+      // Sorted, so a re-run produces the same order and the same chunk ords.
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        const child = path.join(absolute, entry.name);
+        const relative = path
+          .relative(source.rootPath, child)
+          .split(path.sep)
+          .join('/');
+        if (entry.isSymbolicLink()) {
+          skippedSymlinks.push(relative);
+          continue;
+        }
+        if (entry.isDirectory()) {
+          if (SKIPPED_DIRECTORIES.has(entry.name)) continue;
+          await walkDir(child);
+          continue;
+        }
+        if (!entry.isFile()) continue;
+        if (SKIPPED_FILES.has(entry.name.toLowerCase())) continue;
+        if (!wanted.has(path.extname(entry.name).toLowerCase())) continue;
+
+        const stat = await fs.stat(child);
+        if (stat.size > MAX_SOURCE_FILE_BYTES) {
+          oversized.push({ relativePath: relative, bytes: stat.size });
+          continue;
+        }
+        found.push({ relativePath: relative, bytes: await fs.readFile(child) });
+      }
+    };
+
+    await walkDir(source.rootPath);
+    this.reports.set(source.id, { oversized, skippedSymlinks });
+    return found;
+  }
+
+  /**
+   * The repository `HEAD`, read from `.git` without running git.
+   *
+   * Spawning `git` would need a binary that may be absent and a process the
+   * ingestion path has no other reason to start. `HEAD` plus one ref file is
+   * enough for the stale-link check, and an unreadable `.git` resolves to
+   * `null`, which the caller treats as "commit unknown" rather than an error.
+   */
+  async headCommit(source: KnowledgeSourceRow): Promise<string | null> {
+    if (source.kind !== 'local-repo') return null;
+    try {
+      const head = (
+        await fs.readFile(path.join(source.rootPath, '.git', 'HEAD'), 'utf8')
+      ).trim();
+      const ref = /^ref:\s*(.+)$/.exec(head);
+      if (!ref) return /^[0-9a-f]{40}$/i.test(head) ? head : null;
+      const resolved = (
+        await fs.readFile(path.join(source.rootPath, '.git', ref[1]), 'utf8')
+      ).trim();
+      return /^[0-9a-f]{40}$/i.test(resolved) ? resolved : null;
+    } catch {
+      // degradation-audit: optional-capability - a repository whose HEAD
+      // cannot be read is prepared without a commit revision. Code citations
+      // then carry no commit, which the citation renderer handles, and the
+      // alternative is refusing to prepare the repository at all.
+      return null;
+    }
+  }
+}

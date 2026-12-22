@@ -42,6 +42,12 @@ import {
   KNOWLEDGE_AGENT_TOKEN,
   MEMORY_CONTRACT_TOKENS,
 } from '@ptah-extension/memory-contracts';
+import {
+  KNOWLEDGE_CONTRACT_TOKENS,
+  type IKnowledgeDecisionResolver,
+  type IKnowledgeProjectBinding,
+  type IKnowledgeSearch,
+} from '@ptah-extension/knowledge-contracts';
 import type { CodeSymbolIndexer } from '@ptah-extension/workspace-intelligence';
 import { CODE_SYMBOL_INDEXER } from '@ptah-extension/workspace-intelligence';
 import {
@@ -98,6 +104,7 @@ import {
   BROWSER_PROFILE_HOST_TOKEN,
   type BrowserProfileHost,
   buildSkillNamespace,
+  buildKnowledgeNamespace,
   buildMemoryNamespace,
   buildCorpusNamespace,
   buildCodeNamespace,
@@ -161,7 +168,10 @@ import type {
   ISessionSpawner,
   LaneLimitLookupService,
 } from '@ptah-extension/cli-agent-runtime';
-import { SpawnRoutingPolicySetting, userLaneInventory } from '@ptah-extension/lane-routing';
+import {
+  SpawnRoutingPolicySetting,
+  userLaneInventory,
+} from '@ptah-extension/lane-routing';
 import { buildSessionNamespace } from './namespace-builders/session-namespace.builder';
 import {
   buildRouteNamespace,
@@ -658,9 +668,25 @@ export class PtahAPIBuilder {
     },
     @inject(TASK_SPECS_TOKENS.TASK_DOCTOR, { isOptional: true })
     private readonly taskDoctor?: TaskDoctorService,
+    /**
+     * Ingested knowledge (TASK_2026_2577, U9 path 2). All three are optional
+     * and the namespace reports "not available" unless every one is bound: a
+     * search without the project binding would skip U9 limit 1, and one
+     * without the decision resolver would skip the release gate.
+     */
+    @inject(KNOWLEDGE_CONTRACT_TOKENS.KNOWLEDGE_SEARCH, { isOptional: true })
+    private readonly knowledgeSearch?: IKnowledgeSearch,
+    @inject(KNOWLEDGE_CONTRACT_TOKENS.KNOWLEDGE_PROJECT_BINDING, {
+      isOptional: true,
+    })
+    private readonly knowledgeBinding?: IKnowledgeProjectBinding,
+    @inject(KNOWLEDGE_CONTRACT_TOKENS.KNOWLEDGE_DECISION_RESOLVER, {
+      isOptional: true,
+    })
+    private readonly knowledgeDecisions?: IKnowledgeDecisionResolver,
   ) {
     diagnosticsCacheInvalidator.start();
-    this.logger.info('PtahAPIBuilder initialized with 23 namespaces');
+    this.logger.info('PtahAPIBuilder initialized with 24 namespaces');
   }
 
   /**
@@ -986,12 +1012,16 @@ export class PtahAPIBuilder {
         return buildRouteNamespace({
           agent: builtAgent,
           isUserPinRecordingActive: () =>
-            this.container?.isRegistered(Symbol.for('LaneRoutingUserPinRecording'), true) === true,
-          readUserLaneInventory: () => userLaneInventory(
-            this.workspaceProvider.getConfiguration<Parameters<typeof userLaneInventory>[0]>(
-              'ptah', 'ptahCliAgents', [],
-            ) ?? [],
-          ),
+            this.container?.isRegistered(
+              Symbol.for('LaneRoutingUserPinRecording'),
+              true,
+            ) === true,
+          readUserLaneInventory: () =>
+            userLaneInventory(
+              this.workspaceProvider.getConfiguration<
+                Parameters<typeof userLaneInventory>[0]
+              >('ptah', 'ptahCliAgents', []) ?? [],
+            ),
           readSpawnRoutingPolicy: () => policy.read(),
           childSession: {
             canStart: () =>
@@ -1084,6 +1114,15 @@ export class PtahAPIBuilder {
         buildCorpusNamespace({
           getKnowledgeAgent: () => this.knowledgeAgent,
           getWorkspaceRoot: () => this.getWorkspaceRoot(),
+        }),
+      ),
+      knowledge: this.buildNamespaceSafe('knowledge', () =>
+        buildKnowledgeNamespace({
+          getKnowledgeSearch: () => this.knowledgeSearch,
+          getKnowledgeBinding: () => this.knowledgeBinding,
+          getKnowledgeDecisions: () => this.knowledgeDecisions,
+          getWorkspaceRoot: () => this.getWorkspaceRoot(),
+          logger: this.logger,
         }),
       ),
       code,

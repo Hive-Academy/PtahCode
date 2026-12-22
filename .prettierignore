@@ -13,6 +13,13 @@
 # a file TypeScript cannot parse, and its self-test pins that with this fixture.
 tools/degradation-audit/__fixtures__/__parse-failure__/
 
+# Same reason, for the synthetic knowledge corpus (TASK_2026_2577_b7a3). These
+# files are ingestion INPUT, so their exact bytes are the test: one holds
+# invalid UTF-8 and control characters, another is zero bytes, and the clean
+# ones are compared for near-duplicate containment, which a reflow would change.
+# Prettier must not touch any of them.
+libs/backend/knowledge-ingestion/src/lib/__fixtures__/synthetic/corpus/
+
 # Managed Claude harness assets (TASK_2026_361). `.claude/{agents,commands,
 # skills,output-styles}` are git-tracked but WRITTEN by the setup wizard and the
 # harness-sync reconciler, byte-for-byte. If the pre-commit hook reformatted them,
