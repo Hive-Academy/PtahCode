@@ -180,10 +180,17 @@ export function registerKnowledgeComposition(
   );
 
   logger.info('[Electron DI] Knowledge services registered');
-  const dispose = forgetInjectionsOnSessionEnd(container, logger);
-  // Last, so a throw above leaves the marker unbound and knowledge off.
+  // Before the session-end subscription: the services above are all bound, so
+  // a failure of that cleanup hook must not turn the library off.
   container.registerInstance(KNOWLEDGE_COMPOSED, true);
-  return dispose;
+  try {
+    return forgetInjectionsOnSessionEnd(container, logger);
+  } catch (error) {
+    logger.warn('[Electron DI] Knowledge session-end hook skipped', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return () => undefined;
+  }
 }
 
 /**

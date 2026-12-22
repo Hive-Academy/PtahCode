@@ -100,9 +100,26 @@ describe('Electron boot guard — knowledge RPC capability', () => {
   });
 
   it('turns knowledge off and still boots when composition throws', () => {
+    container.register(PERSISTENCE_TOKENS.SQLITE_CONNECTION, {
+      useFactory: () => {
+        throw new Error('connection refused');
+      },
+    });
+
+    composeKnowledgeForBoot(container, logger as unknown as Logger);
+
+    expect(logger.warn).toHaveBeenCalledWith(
+      '[Electron DI] Knowledge registration skipped (non-fatal)',
+      { error: 'connection refused' },
+    );
+    expect(knowledgeStep()).toBeUndefined();
+    expect(() => bootKnowledgeHandler()).not.toThrow();
+  });
+
+  it('keeps knowledge on when only the session-end hook fails', () => {
     container.registerInstance(PERSISTENCE_TOKENS.SQLITE_CONNECTION, {
       get db(): SqliteDatabase {
-        throw new Error('not open');
+        throw new Error('not open yet');
       },
     });
     container.registerInstance(SDK_TOKENS.SDK_SESSION_END_CALLBACK_REGISTRY, {
@@ -113,11 +130,7 @@ describe('Electron boot guard — knowledge RPC capability', () => {
 
     composeKnowledgeForBoot(container, logger as unknown as Logger);
 
-    expect(logger.warn).toHaveBeenCalledWith(
-      '[Electron DI] Knowledge registration skipped (non-fatal)',
-      { error: 'registry refused' },
-    );
-    expect(knowledgeStep()).toBeUndefined();
+    expect(knowledgeStep()?.ctor).toBe(KnowledgeRpcHandlers);
     expect(() => bootKnowledgeHandler()).not.toThrow();
   });
 

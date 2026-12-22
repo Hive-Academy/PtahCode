@@ -109,6 +109,7 @@ function makeStateStub() {
     keptCount: signal(0),
     refreshBases: jest.fn().mockResolvedValue(undefined),
     refreshBinding: jest.fn().mockResolvedValue(undefined),
+    stopWatching: jest.fn(),
     refreshSources: jest.fn().mockResolvedValue(undefined),
     createBase: jest.fn().mockResolvedValue(undefined),
     selectBase: jest.fn().mockResolvedValue(undefined),

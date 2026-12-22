@@ -129,7 +129,7 @@ export const EMBED_BATCH_SIZE = 32;
  */
 export const EMBED_BATCH_MAX_CHARS = 24_000;
 
-/** The stages a restart redoes, newest first (see the restart block in `prepare`). */
+/** The stages a restart sends back to pending (see the restart block in `prepare`). */
 const RESTART_RESET_STAGES = [
   'embed',
   'classify',
@@ -184,7 +184,6 @@ export class KnowledgePipeline {
         // runs: a restart that
         // crashes before it commits `quality` or `dedup` must not leave the
         // old `done` there, or the next run would reuse the old extraction.
-        // Reverse order, so the newest cursor is `extract`, the first stage.
         for (const stage of RESTART_RESET_STAGES) {
           this.deps.store.setStageCursor({
             sourceId,

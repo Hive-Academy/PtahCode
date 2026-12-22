@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  OnDestroy,
   OnInit,
   computed,
   inject,
@@ -463,7 +464,7 @@ const SOURCE_KINDS: readonly {
     </div>
   `,
 })
-export class KnowledgeLibraryPaneComponent implements OnInit {
+export class KnowledgeLibraryPaneComponent implements OnInit, OnDestroy {
   protected readonly state = inject(KnowledgeStateService);
   protected readonly sourceKinds = SOURCE_KINDS;
 
@@ -488,6 +489,10 @@ export class KnowledgeLibraryPaneComponent implements OnInit {
   public ngOnInit(): void {
     void this.state.refreshBases();
     void this.state.refreshBinding();
+  }
+
+  public ngOnDestroy(): void {
+    this.state.stopWatching();
   }
 
   protected asValue(event: Event): string {

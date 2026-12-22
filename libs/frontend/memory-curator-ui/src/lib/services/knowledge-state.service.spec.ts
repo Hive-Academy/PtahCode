@@ -592,6 +592,25 @@ describe('KnowledgeStateService', () => {
       expect(service.error()).toBeNull();
     });
 
+    it('stops reading when the pane closes, and survives one failed read', async () => {
+      await openWithRunning();
+      rpc.listSources.mockRejectedValueOnce(new Error('host busy'));
+      await jest.advanceTimersByTimeAsync(1500);
+      expect(service.sourcesState()).toBe('error');
+
+      // The failed read did not freeze the watch: it asks again.
+      rpc.listSources.mockResolvedValue({
+        sources: [{ ...source('s1'), syncState: 'running' as const }],
+      });
+      await jest.advanceTimersByTimeAsync(1500);
+      expect(service.sourcesState()).toBe('ready');
+
+      service.stopWatching();
+      const reads = rpc.listSources.mock.calls.length;
+      await jest.advanceTimersByTimeAsync(10_000);
+      expect(rpc.listSources.mock.calls.length).toBe(reads);
+    });
+
     it('keeps reading while a source runs and stops when none does', async () => {
       await openWithRunning();
       rpc.listSources

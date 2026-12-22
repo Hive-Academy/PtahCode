@@ -388,6 +388,8 @@ export class KnowledgeStateService implements MessageHandler {
       if (this._selectedBaseId() !== baseId) return;
       this._sourcesState.set('error');
       this._error.set(messageOf(error, 'The sources could not be read.'));
+      // One failed read must not freeze a run that is still going.
+      this.watchRunningSources(this._sources());
     }
   }
 
@@ -398,11 +400,17 @@ export class KnowledgeStateService implements MessageHandler {
    * any source is still running.
    */
   private watchRunningSources(sources: readonly KnowledgeSourceEntry[]): void {
+    this.stopWatchingSources();
     if (!sources.some((source) => source.syncState === 'running')) return;
     this.sourceWatch = setTimeout(() => {
       this.sourceWatch = null;
       void this.refreshSources();
     }, SOURCE_WATCH_MS);
+  }
+
+  /** The pane calls this when it closes: nothing is left to watch for. */
+  public stopWatching(): void {
+    this.stopWatchingSources();
   }
 
   private stopWatchingSources(): void {
