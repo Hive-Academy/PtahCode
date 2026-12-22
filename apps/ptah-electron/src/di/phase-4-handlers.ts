@@ -320,10 +320,13 @@ export function registerPhase4Handlers(
   container.register(PiSettingsRpcHandlers, {
     useFactory: instanceCachingFactory(
       (provider) =>
-        new PiSettingsRpcHandlers(provider.resolve(TOKENS.RPC_HANDLER), () =>
-          provider.isRegistered(PI_SETTINGS_PORT, true)
-            ? provider.resolve<PiSettingsPort>(PI_SETTINGS_PORT)
-            : undefined,
+        new PiSettingsRpcHandlers(
+          provider.resolve(TOKENS.RPC_HANDLER),
+          () =>
+            provider.isRegistered(PI_SETTINGS_PORT, true)
+              ? provider.resolve<PiSettingsPort>(PI_SETTINGS_PORT)
+              : undefined,
+          () => provider.resolve(AuthRpcHandlers).invalidateAuthStatusCache(),
         ),
     ),
   });

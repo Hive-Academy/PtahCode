@@ -14,6 +14,8 @@ export class PiSettingsRpcHandlers {
   constructor(
     private readonly rpc: RpcHandler,
     private readonly settings: () => PiSettingsPort | undefined,
+    /** Drops the cached auth status, which reports whether Pi has a model. */
+    private readonly invalidateAuthStatus: () => void,
   ) {}
 
   register(): void {
@@ -28,11 +30,17 @@ export class PiSettingsRpcHandlers {
             status: 'unavailable',
             reason: 'Pi settings are unavailable.',
             supported: false,
-            enabled: false,
             consent: false,
             sources: [],
           };
-        return handle(action);
+        try {
+          return await handle(action);
+        } finally {
+          // A failed reply can follow a completed write, so drop it either way.
+          // The request is not validated yet, so it can be null here.
+          if (action?.action === 'save' || action?.action === 'withdraw')
+            this.invalidateAuthStatus();
+        }
       },
     );
   }

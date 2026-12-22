@@ -34,6 +34,7 @@ import {
  */
 
 import {
+  AuthRpcHandlers,
   PI_SETTINGS_PORT,
   runWithRpcSource,
   deriveRpcSurface,
@@ -248,7 +249,6 @@ describe('Electron RPC surface', () => {
           runWithRpcSource({ kind: 'desktop' }, read),
         ).resolves.toMatchObject({
           status: 'unavailable',
-          enabled: false,
           consent: false,
         });
         const settings = jest.fn().mockResolvedValue({ status: 'ready' });
@@ -264,6 +264,30 @@ describe('Electron RPC surface', () => {
         await expect(
           runWithRpcSource({ kind: 'desktop' }, read),
         ).resolves.toEqual({ status: 'ready' });
+        const invalidate = jest.fn();
+        scoped.register(AuthRpcHandlers, {
+          useValue: {
+            invalidateAuthStatusCache: invalidate,
+          } as unknown as AuthRpcHandlers,
+        });
+        const run = (action: string) =>
+          runWithRpcSource({ kind: 'desktop' }, () =>
+            invokeSettings({ action }),
+          );
+        await run('read');
+        await run('models');
+        expect(invalidate).not.toHaveBeenCalled();
+        await run('save');
+        await run('withdraw');
+        expect(invalidate).toHaveBeenCalledTimes(2);
+        settings.mockRejectedValueOnce(new Error('reply lost'));
+        await expect(run('save')).rejects.toThrow('reply lost');
+        expect(invalidate).toHaveBeenCalledTimes(3);
+        settings.mockRejectedValueOnce(new Error('invalid request'));
+        await expect(
+          runWithRpcSource({ kind: 'desktop' }, () => invokeSettings(null)),
+        ).rejects.toThrow('invalid request');
+        expect(invalidate).toHaveBeenCalledTimes(3);
         expect(on).not.toHaveBeenCalled();
         expect(handle).not.toHaveBeenCalled();
       } finally {
