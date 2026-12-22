@@ -15,34 +15,22 @@ import type {
   ProjectState,
 } from '../types/project-state.types';
 import type { BuildPathNeeds } from './blueprint.types';
+import { applyNamedPlatform, namedBuildPlatforms } from './build-path.named';
 import {
   describeBuildPathSuggestion,
   markSuggestedOption,
   suggestBuildPath,
 } from './build-path.suggestion';
 
-/** The decision this module may touch. */
-const BUILD_PATH_DECISION_ID = 'build-path';
 /**
  * A question with this id that the user answered counts as a fact when the
  * facts hold none. The blueprint seed does the same with its scale gap.
  */
 const SCALE_QUESTION_ID = 'scale';
 
-/** A platform that the user named in their own words. The agent follows that, and so does the page. */
-const NAMED_PLATFORM = /\b(supabase|convex)\b/i;
-
-function userNamedAPlatform(facts: readonly ProjectFact[]): boolean {
-  return facts.some(
-    (fact) =>
-      (fact.source === 'text' || fact.source === 'user') &&
-      NAMED_PLATFORM.test(`${fact.value ?? ''} ${fact.quote ?? ''}`),
-  );
-}
-
 function isRefreshable(decision: ProjectDecision): boolean {
   return (
-    decision.id === BUILD_PATH_DECISION_ID &&
+    decision.kind === 'build-path' &&
     decision.status === 'open' &&
     decision.answer === undefined &&
     decision.source !== 'user'
@@ -81,6 +69,19 @@ function factsOf(state: ProjectState): ProjectFact[] {
   ];
 }
 
+/** The options and Simple text from the rule: one option marked, or none. */
+function suggestedOptions(
+  decision: ProjectDecision,
+  facts: ProjectFact[],
+  needs: Partial<BuildPathNeeds>,
+): { options: ProjectDecision['options']; why: string } {
+  const suggestion = suggestBuildPath({ facts, needs });
+  return {
+    options: markSuggestedOption(decision.options, suggestion),
+    why: describeBuildPathSuggestion(suggestion),
+  };
+}
+
 /**
  * The state with the build-path suggestion computed from its facts, or the
  * same object when there is nothing to change. `needs` are the blueprint's
@@ -88,7 +89,8 @@ function factsOf(state: ProjectState): ProjectFact[] {
  *
  * Sets `recommended` on exactly one option and writes the reasons into the
  * decision's Simple text, or marks no option and writes the "Not enough facts
- * yet" note. Repeating the call gives the same result.
+ * yet" note. Repeating the call gives the same result. A platform the user
+ * named is not scored: no other option stays recommended.
  */
 export function refreshBuildPathSuggestion(
   state: ProjectState,
@@ -96,16 +98,14 @@ export function refreshBuildPathSuggestion(
 ): ProjectState {
   const index = state.decisions.findIndex(isRefreshable);
   if (index < 0) return state;
-  // A named platform is the user's choice to suggest, not a score: the agent
-  // recommends it and says that the user named it. The rule leaves that alone.
-  if (userNamedAPlatform(state.facts)) return state;
   const decision = state.decisions[index];
-  const suggestion = suggestBuildPath({
-    facts: factsOf(state),
-    needs,
-  });
-  const why = describeBuildPathSuggestion(suggestion);
-  const options = markSuggestedOption(decision.options, suggestion);
+  // A named platform is the user's choice, not a score. Nothing else stays
+  // recommended next to it, and an earlier suggestion for another path goes.
+  const named = namedBuildPlatforms(state.facts);
+  const { options, why } =
+    named.length > 0
+      ? applyNamedPlatform(decision.options, decision.simple?.why, named)
+      : suggestedOptions(decision, factsOf(state), needs);
   const simple = {
     what: decision.title,
     meaning: decision.explain,

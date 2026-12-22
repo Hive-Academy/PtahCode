@@ -28,6 +28,7 @@ import type {
 } from '../types/project-state.types';
 import type { NewProjectUnknownFact } from '../types/rpc/rpc-harness.types';
 import type { Blueprint, BlueprintGroup } from './blueprint.types';
+import { applyNamedPlatform, namedBuildPlatforms } from './build-path.named';
 import { suggestBuildPath } from './build-path.suggestion';
 import { applyBuildPathSuggestion } from './data/build-path.decision';
 
@@ -69,12 +70,16 @@ function clamp(text: string): string {
   return text.length <= maxText ? text : `${text.slice(0, maxText - 1)}…`;
 }
 
+/** Longest slug: the `user-` prefix and a `-NN` suffix still fit the id bound. */
+const USER_GROUP_PREFIX = 'user-';
+const USER_SLUG_MAX = PROJECT_STATE_LIMITS.maxId - USER_GROUP_PREFIX.length - 3;
+
 function slug(label: string): string {
   const base = label
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
-    .slice(0, PROJECT_STATE_LIMITS.maxId - 5);
+    .slice(0, USER_SLUG_MAX);
   return base === '' ? 'group' : base;
 }
 
@@ -122,8 +127,10 @@ function buildGroups(
       groups.push(fromBlueprint(match));
       continue;
     }
-    let id = `user-${slug(label)}`;
-    for (let n = 2; used.has(id); n += 1) id = `user-${slug(label)}-${n}`;
+    let id = `${USER_GROUP_PREFIX}${slug(label)}`;
+    for (let n = 2; used.has(id); n += 1) {
+      id = `${USER_GROUP_PREFIX}${slug(label)}-${n}`;
+    }
     used.add(id);
     groups.push({ id, label, source: 'user' });
   }
@@ -289,6 +296,8 @@ export function buildBlueprintSeedState(
       fact.source !== 'unknown' &&
       (fact.value ?? '').trim() !== '',
   );
+  // A platform the user named is theirs to choose: nothing else is suggested.
+  const namedPlatforms = namedBuildPlatforms(facts);
   const buildPathSuggestion = suggestBuildPath({
     facts:
       scaleAnswer === null || scaleGap === undefined || scaleKnown
@@ -325,11 +334,22 @@ export function buildBlueprintSeedState(
     parts,
     // Every decision starts open: the blueprint recommends, the user decides.
     decisions: blueprint.decisions
-      .map((decision) =>
-        decision.kind === 'build-path'
-          ? applyBuildPathSuggestion(decision, buildPathSuggestion)
-          : decision,
-      )
+      .map((decision) => {
+        if (decision.kind !== 'build-path') return decision;
+        if (namedPlatforms.length === 0) {
+          return applyBuildPathSuggestion(decision, buildPathSuggestion);
+        }
+        const named = applyNamedPlatform(
+          decision.options,
+          decision.simple.why,
+          namedPlatforms,
+        );
+        return {
+          ...decision,
+          options: named.options,
+          simple: { ...decision.simple, why: named.why },
+        };
+      })
       .map((decision) => ({
         id: decision.id,
         title: decision.title,

@@ -58,6 +58,9 @@ describe('plain surface contract modules stay zod-free', () => {
     'lib/types/project-state.build-path.ts',
     'lib/types/project-state.terms.ts',
     'lib/blueprints/blueprint.types.ts',
+    'lib/blueprints/build-path.suggestion.ts',
+    'lib/blueprints/build-path.refresh.ts',
+    'lib/blueprints/build-path.named.ts',
     'lib/cli-version-label.ts',
   ])('walks every relative import and re-export from %s', (entry) => {
     expect(

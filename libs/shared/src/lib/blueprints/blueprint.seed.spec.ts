@@ -2,7 +2,7 @@ import { isCostlyDecision } from '../types/project-state.build-path';
 import { ProjectStateSchema } from '../types/project-state.schemas';
 import { listSimpleViewTerms } from '../types/project-state.terms';
 import { PROJECT_STATE_LIMITS } from '../types/project-state.types';
-import type { ProjectState } from '../types/project-state.types';
+import type { ProjectFact, ProjectState } from '../types/project-state.types';
 import { buildBlueprintSeedState } from './blueprint.seed';
 import type { BlueprintSeedInput } from './blueprint.seed';
 import type { Blueprint } from './blueprint.types';
@@ -233,5 +233,86 @@ describe('buildBlueprintSeedState inputs', () => {
     const before = JSON.stringify(blueprint);
     seed(blueprint, { featureChoices: { courses: true } });
     expect(JSON.stringify(blueprint)).toBe(before);
+  });
+});
+
+describe('buildBlueprintSeedState: build path', () => {
+  const blueprint = PAID_COMMUNITY_BLUEPRINT;
+  const leaningConvex: ProjectFact[] = [
+    { id: 'relational-data', label: 'Data', value: 'No SQL', source: 'text' },
+    {
+      id: 'live-screens',
+      label: 'Live',
+      value: 'Live collaborative editing',
+      source: 'text',
+    },
+    {
+      id: 'team',
+      label: 'Team',
+      value: 'We write only TypeScript',
+      source: 'text',
+    },
+  ];
+
+  function buildPath(state: ProjectState) {
+    const found = state.decisions.find((item) => item.kind === 'build-path');
+    if (found === undefined) throw new Error('no build-path decision');
+    return found;
+  }
+
+  function recommendedIds(state: ProjectState): string[] {
+    return buildPath(state)
+      .options.filter((option) => option.recommended === true)
+      .map((option) => option.id);
+  }
+
+  it('suggests a path from the facts when the user named no platform', () => {
+    const state = seed(blueprint, { facts: leaningConvex });
+    expect(recommendedIds(state)).toEqual(['convex']);
+  });
+
+  it.each([
+    ['Supabase', 'We want to use Supabase.'],
+    ['Convex', 'We want to use Convex.'],
+  ])('recommends no other path than the %s the user named', (label, said) => {
+    const state = seed(blueprint, {
+      facts: [
+        ...leaningConvex,
+        { id: 'platform', label: 'Platform', value: said, source: 'text' },
+      ],
+    });
+    expect(recommendedIds(state)).toEqual([]);
+    expect(buildPath(state).simple?.why).toContain(`You named ${label}`);
+    expect(buildPath(state).simple?.why).not.toContain('Ptah suggests');
+    expect(buildPath(state).status).toBe('open');
+  });
+});
+
+describe('buildBlueprintSeedState: user group ids', () => {
+  const shared = 'A very long group label for the people who pay us ';
+  const labels = [
+    `${shared}in Europe`,
+    `${shared}in Africa`,
+    `${shared}in Asia`,
+  ];
+
+  it('keeps every generated group id within the id bound, and every id unique', () => {
+    const state = seed(PAID_COMMUNITY_BLUEPRINT, { groups: labels });
+    const ids = state.groups.map((group) => group.id);
+    expect(ids).toHaveLength(3);
+    expect(new Set(ids).size).toBe(3);
+    for (const id of ids) {
+      expect(id.length).toBeLessThanOrEqual(PROJECT_STATE_LIMITS.maxId);
+    }
+  });
+
+  it('seeds a valid state when two labels share their first 60 characters', () => {
+    const result = buildBlueprintSeedState(
+      PAID_COMMUNITY_BLUEPRINT,
+      { name: 'My project', groups: labels },
+      NOW,
+      () => ID,
+    );
+    expect(result.kind).toBe('ok');
   });
 });

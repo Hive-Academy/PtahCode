@@ -589,8 +589,8 @@ const ProjectStateSetSchema = z.strictObject({
   summary: TextSchema.optional(),
   stage: ProjectStageSchema.optional(),
   status: ProjectStatusSchema.optional(),
-  blueprint: ProjectBlueprintRefSchema.optional(),
-  // The agent cannot set `briefConfirmed`; strict mode rejects the key.
+  // The agent cannot set `blueprint` (only the host seed writes it) or
+  // `briefConfirmed`; strict mode rejects both keys.
   gate: z.strictObject({ created: z.boolean() }).optional(),
 });
 

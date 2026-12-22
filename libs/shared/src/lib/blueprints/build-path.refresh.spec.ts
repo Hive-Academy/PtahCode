@@ -106,7 +106,7 @@ describe('refreshBuildPathSuggestion: own-text project', () => {
     expect(buildPath(next).simple?.why).toContain('Still missing');
   });
 
-  it('leaves the decision alone when the user named a platform', () => {
+  it('recommends no other path when the user named a platform', () => {
     const state = ownText([
       ...THREE_SIGNALS,
       fact(
@@ -114,7 +114,74 @@ describe('refreshBuildPathSuggestion: own-text project', () => {
         'I already have a Convex account and want to use it.',
       ),
     ]);
+    const next = refreshBuildPathSuggestion(state);
+    expect(recommended(next)).toEqual([]);
+    expect(buildPath(next).simple?.why).toContain('You named Convex');
+    expect(buildPath(next).status).toBe('open');
+    expect(buildPath(next).answer).toBeUndefined();
+  });
+
+  it('clears an earlier suggestion for another path when the facts later name a platform', () => {
+    const first = refreshBuildPathSuggestion(ownText(THREE_SIGNALS));
+    expect(recommended(first)).toEqual(['supabase']);
+    const later = refreshBuildPathSuggestion({
+      ...first,
+      facts: [
+        ...THREE_SIGNALS,
+        { ...fact('platform', 'I want to use Convex'), source: 'text' },
+      ],
+    });
+    expect(recommended(later)).toEqual([]);
+    expect(buildPath(later).simple?.why).toContain('You named Convex');
+    expect(buildPath(later).simple?.why).not.toContain('Ptah suggests');
+  });
+
+  it('keeps the agent recommendation and text when they follow the named platform', () => {
+    const decision = openDecision({
+      simple: {
+        what: 'w',
+        meaning: 'm',
+        why: 'I recommend Convex, because it is the one you asked for.',
+      },
+    });
+    decision.options = decision.options.map((option) =>
+      option.id === 'convex' ? { ...option, recommended: true } : option,
+    );
+    const state = ownText(
+      [{ ...fact('platform', 'Use Convex please'), source: 'text' }],
+      [decision],
+    );
     expect(refreshBuildPathSuggestion(state)).toBe(state);
+  });
+
+  it('clears a recommendation on another path than the one the user named', () => {
+    const decision = openDecision();
+    decision.options = decision.options.map((option) =>
+      option.id === 'custom' ? { ...option, recommended: true } : option,
+    );
+    const next = refreshBuildPathSuggestion(
+      ownText([fact('platform', 'Supabase for sure')], [decision]),
+    );
+    expect(recommended(next)).toEqual([]);
+  });
+
+  it('does not touch a decision that is not of kind build-path, whatever its id', () => {
+    const lookalike = openDecision({ kind: undefined });
+    lookalike.options = lookalike.options.map(
+      ({ examples: _examples, ...option }) => option,
+    );
+    const state = ownText(THREE_SIGNALS, [lookalike]);
+    expect(refreshBuildPathSuggestion(state)).toBe(state);
+  });
+
+  it('refreshes a build-path decision whose id is not build-path', () => {
+    const next = refreshBuildPathSuggestion(
+      ownText(THREE_SIGNALS, [openDecision({ id: 'how-to-build' })]),
+    );
+    const found = next.decisions.find((item) => item.id === 'how-to-build');
+    expect(
+      found?.options.filter((option) => option.recommended === true),
+    ).toHaveLength(1);
   });
 
   it('clears a recommendation the facts do not support', () => {
@@ -155,8 +222,6 @@ describe('refreshBuildPathSuggestion: own-text project', () => {
   it('returns the same state when there is no build-path decision, and creates none', () => {
     const state = ownText(THREE_SIGNALS, []);
     expect(refreshBuildPathSuggestion(state)).toBe(state);
-    const other = ownText(THREE_SIGNALS, [openDecision({ id: 'hosting' })]);
-    expect(refreshBuildPathSuggestion(other)).toBe(other);
   });
 
   it('never changes facts or other decisions', () => {
@@ -175,14 +240,21 @@ describe('refreshBuildPathSuggestion: own-text project', () => {
 });
 
 describe('refreshBuildPathSuggestionForState: blueprint project', () => {
+  /**
+   * Three signals known (existing systems, scale, budget). Without the
+   * blueprint needs the rule finds no clear leader; with them it suggests
+   * Supabase, so the two sides of the refresh differ.
+   */
+  const FACTS: ProjectFact[] = [
+    fact('existing', 'We have no existing system to connect'),
+    fact('scale', 'About 2,000 members in the first year'),
+    fact('budget', 'Our budget is tight'),
+  ];
+
   function seeded(): ProjectState {
     const result = buildBlueprintSeedState(
       PAID_COMMUNITY_BLUEPRINT,
-      {
-        name: 'My project',
-        gapAnswers: { scale: 'About 2,000 members in the first year' },
-        facts: THREE_SIGNALS.slice(0, 1),
-      },
+      { name: 'My project', facts: FACTS },
       NOW,
       randomUUID,
     );
@@ -190,19 +262,56 @@ describe('refreshBuildPathSuggestionForState: blueprint project', () => {
     return result.state;
   }
 
-  it('leaves the blueprint seed result as it is, and stays stable on a second call', () => {
+  /** The seeded state as an agent could leave it: suggestion text and mark gone. */
+  function stripped(state: ProjectState): ProjectState {
+    return {
+      ...state,
+      decisions: state.decisions.map((item) =>
+        item.kind === 'build-path'
+          ? {
+              ...item,
+              options: item.options.map(
+                ({ recommended: _gone, ...option }) => option,
+              ),
+              simple: {
+                what: item.title,
+                meaning: item.explain,
+                ...item.simple,
+                why: '',
+              },
+            }
+          : item,
+      ),
+    };
+  }
+
+  it('seeds a suggestion, so the refresh below has something to restore', () => {
+    expect(recommended(seeded())).toEqual(['supabase']);
+  });
+
+  it('restores the seed result on a stripped state, and stays stable on a second call', () => {
     const state = seeded();
-    const once = refreshBuildPathSuggestionForState(state);
-    expect(JSON.stringify(once.decisions)).toBe(
-      JSON.stringify(state.decisions),
-    );
+    const once = refreshBuildPathSuggestionForState(stripped(state));
+    expect(once.decisions).toEqual(state.decisions);
     expect(refreshBuildPathSuggestionForState(once)).toBe(once);
   });
 
-  it('gives the same recommendation as the seed, with the blueprint needs', () => {
+  it('reads the blueprint needs: the refresh without them gives another result', () => {
     const state = seeded();
-    expect(recommended(refreshBuildPathSuggestionForState(state))).toEqual(
-      recommended(state),
+    expect(recommended(refreshBuildPathSuggestion(state))).toEqual([]);
+    expect(recommended(refreshBuildPathSuggestionForState(state))).toEqual([
+      'supabase',
+    ]);
+  });
+
+  it('refreshes with no needs when the blueprint id is unknown', () => {
+    const state = seeded();
+    const unknown = {
+      ...state,
+      blueprint: { id: 'ghost', version: '1' },
+    };
+    expect(recommended(refreshBuildPathSuggestionForState(unknown))).toEqual(
+      [],
     );
   });
 });

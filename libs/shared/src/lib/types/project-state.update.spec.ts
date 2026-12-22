@@ -210,7 +210,10 @@ describe('applyProjectStateUpdate upsert', () => {
         ok(base()),
         parse({
           upsert: {
-            parts: [part('billing'), { id: 'extra', included: false }],
+            parts: [
+              { ...part('billing'), source: 'agent' },
+              { id: 'extra', included: false },
+            ],
           },
         }),
       ),
@@ -402,7 +405,7 @@ describe('applyProjectStateUpdate recovery', () => {
       stage: { index: 1, total: 4, label: 'Recovered' },
       status: 'working' as const,
     },
-    upsert: { parts: [part('identity')] },
+    upsert: { parts: [{ ...part('identity'), source: 'agent' }] },
   };
 
   it('creates a missing file with a fresh stateId, revision 1 and briefConfirmed', () => {
@@ -442,7 +445,10 @@ describe('applyProjectStateUpdate recovery', () => {
     ).toContain('no project state file');
     const noStage = run(
       { kind: 'missing' },
-      parse({ baseRevision: 0, upsert: { parts: [part('a')] } }),
+      parse({
+        baseRevision: 0,
+        upsert: { parts: [{ ...part('a'), source: 'agent' }] },
+      }),
     );
     expect(messages(noStage)).toContain('set.stage');
   });
@@ -608,7 +614,9 @@ describe('applyProjectStateUpdate stage guard', () => {
       parse({
         ...forward,
         upsert: {
-          decisions: [{ ...decision('fresh'), blocksStage: true }],
+          decisions: [
+            { ...decision('fresh'), blocksStage: true, source: 'agent' },
+          ],
         },
       }),
     );

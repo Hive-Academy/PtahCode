@@ -309,6 +309,15 @@ function upsertList<T extends { id: string; source?: ProjectValueSource }>(
       return;
     }
     const at = list.findIndex((item) => item.id === patch.id);
+    // The blueprint seed writes `blueprint`. A patch may repeat it on an item
+    // that already has it, never mark a new or another item with it.
+    if (patch.source === 'blueprint' && list[at]?.source !== 'blueprint') {
+      issues.push({
+        path: `${path}.source`,
+        message: 'source "blueprint" is set by the blueprint seed only',
+      });
+      return;
+    }
     if (at < 0) {
       const created = schema.safeParse(patch);
       if (!created.success) {
@@ -726,7 +735,6 @@ export function applyProjectStateUpdate(
   if (set?.summary !== undefined) draft.summary = set.summary;
   if (set?.stage !== undefined) draft.stage = set.stage;
   if (set?.status !== undefined) draft.status = set.status;
-  if (set?.blueprint !== undefined) draft.blueprint = set.blueprint;
   if (set?.deadline !== undefined) {
     if (set.deadline.source === 'user') {
       issues.push({
