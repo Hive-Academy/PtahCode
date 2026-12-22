@@ -163,6 +163,7 @@ function extractUrlHost(rawUrl: string): string | null {
     const parsed = new URL(rawUrl);
     return parsed.host || null;
   } catch {
+    // degradation-audit: optional-capability — An invalid URL has no host to display in the permission card.
     return null;
   }
 }
@@ -398,7 +399,8 @@ function buildApprovalInputDetails(
                             >{{ part.text }}</span
                           >
                         } @else {
-                          {{ part.text }}
+                          <!-- No loose text: it would keep a space on each side. -->
+                          <ng-container>{{ part.text }}</ng-container>
                         }
                       }
                     </dd>
