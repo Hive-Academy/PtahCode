@@ -714,6 +714,21 @@ describe('applyProjectStateUpdate costly decisions', () => {
     expect(messages(result)).toContain('status cannot be changed');
   });
 
+  it('refuses to change the answer of a decided costly decision', () => {
+    const state = base();
+    state.decisions[0] = {
+      ...state.decisions[0],
+      status: 'decided',
+      answer: 'a',
+    };
+    const result = run(
+      ok(state),
+      parse({ upsert: { decisions: [{ id: 'deployment', answer: 'b' }] } }),
+    );
+    expect(result.kind).toBe('rejected');
+    expect(messages(result)).toContain('answer cannot be changed');
+  });
+
   it('still lets the agent decide an open costly decision', () => {
     const next = written(
       run(

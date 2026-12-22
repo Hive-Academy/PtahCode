@@ -412,6 +412,17 @@ function guardCostlyDecisions(
         message: `decision "${patch.id}" is costly and already decided; its status cannot be changed`,
       });
     }
+    // Swapping the answer is reopen plus decide, which is refused above.
+    if (
+      isCostlyDecision(previous) &&
+      previous.status === 'decided' &&
+      next.answer !== previous.answer
+    ) {
+      issues.push({
+        path: `${path}.answer`,
+        message: `decision "${patch.id}" is costly and already decided; its answer cannot be changed`,
+      });
+    }
   });
 }
 
@@ -672,7 +683,12 @@ export function applyProjectStateUpdate(
   if (set?.stage !== undefined) draft.stage = set.stage;
   if (set?.status !== undefined) draft.status = set.status;
   if (set?.deadline !== undefined) {
-    if (base.deadline?.source === 'user') {
+    if (set.deadline.source === 'user') {
+      issues.push({
+        path: 'set.deadline.source',
+        message: 'source "user" is set by the host only',
+      });
+    } else if (base.deadline?.source === 'user') {
       issues.push({
         path: 'set.deadline',
         message: 'the deadline was set by the user and cannot be changed',

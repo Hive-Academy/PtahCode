@@ -119,6 +119,60 @@ describe('project-state-io', () => {
     });
   });
 
+  describe('readProjectState link and size safety', () => {
+    it('does not read a state file that is a link', async () => {
+      store(fs, JSON.stringify(seed()));
+      plantLinks(fs, [FILE]);
+      const result = await readProjectState(fs, ROOT);
+      expect(result.kind).toBe('invalid');
+      expect(fs.readFile).not.toHaveBeenCalled();
+      expect(fs.readFileBoundedNoFollow).not.toHaveBeenCalled();
+    });
+
+    it('does not read a path that is a device or another non-regular file', async () => {
+      // A character device answers `stat` with size 0, so only the type stops the read.
+      fs.lstat.mockImplementation(async (target: string) =>
+        target === FILE
+          ? { type: FileType.Unknown, ctime: 0, mtime: 0, size: 0 }
+          : fs.stat(target),
+      );
+      const result = await readProjectState(fs, ROOT);
+      expect(result.kind).toBe('invalid');
+      expect(fs.readFileBoundedNoFollow).not.toHaveBeenCalled();
+    });
+
+    it('reads through the bounded no-follow read with the file cap', async () => {
+      const state = seed();
+      store(fs, JSON.stringify(state));
+      expect(await readProjectState(fs, ROOT)).toEqual({ kind: 'ok', state });
+      expect(fs.readFileBoundedNoFollow).toHaveBeenCalledWith(
+        FILE,
+        PROJECT_STATE_LIMITS.maxFileBytes,
+      );
+      expect(fs.readFile).not.toHaveBeenCalled();
+    });
+
+    it('refuses a file that grew past the cap after the size was known', async () => {
+      // `lstat` reports a small size; the bounded read is what enforces the cap.
+      store(fs, ' '.repeat(PROJECT_STATE_LIMITS.maxFileBytes + 1));
+      fs.lstat.mockImplementation(async () => ({
+        type: FileType.File,
+        ctime: 0,
+        mtime: 0,
+        size: 10,
+      }));
+      const result = await readProjectState(fs, ROOT);
+      expect(result.kind).toBe('invalid');
+      expect(JSON.stringify(result)).toContain('larger than');
+    });
+
+    it('reports a file that vanishes between the check and the read as missing', async () => {
+      store(fs, JSON.stringify(seed()));
+      fs.readFileBoundedNoFollow.mockRejectedValueOnce(errno('ENOENT'));
+      expect(await readProjectState(fs, ROOT)).toEqual({ kind: 'missing' });
+    });
+  });
+
   describe('updateProjectState', () => {
     it('writes through a temp file and leaves none behind', async () => {
       store(fs, JSON.stringify(seed()));
@@ -351,7 +405,7 @@ describe('project-state-io', () => {
 
     it('reports an IO failure without file content', async () => {
       store(fs, JSON.stringify(seed()));
-      fs.readFile.mockRejectedValueOnce(errno('EACCES'));
+      fs.readFileBoundedNoFollow.mockRejectedValueOnce(errno('EACCES'));
       const result = await updateProjectState(fs, ROOT, patch({}), options);
       expect(result).toMatchObject({ kind: 'io-error' });
       expect(JSON.stringify(result)).toContain('EACCES');
@@ -504,6 +558,36 @@ describe('project-state-io', () => {
       );
       expect(JSON.parse(new TextDecoder().decode(previous))).toEqual(earlier);
       expect(stored(fs).stateId).toBe(next.stateId);
+    });
+
+    it('does not archive the old state when .ptah is a link', async () => {
+      store(fs, JSON.stringify(seed()));
+      plantLinks(fs, ['/work/shop/.ptah']);
+      const result = await seedProjectStateFile(fs, ROOT, seed(), options);
+      expect(result).toMatchObject({ kind: 'io-error' });
+      expect(fs.rename).not.toHaveBeenCalled();
+      expect(
+        fs.__state.files.has('/work/shop/.ptah/project-state.previous.json'),
+      ).toBe(false);
+    });
+
+    it('does not archive the old state when the new state is too large', async () => {
+      const earlier = seed();
+      store(fs, JSON.stringify(earlier));
+      const value = '字'.repeat(1450);
+      const tooLarge = {
+        ...seed(),
+        facts: Array.from({ length: 60 }, (_, i) => ({
+          id: `f${i}`,
+          label: `fact ${i}`,
+          value,
+          source: 'agent' as const,
+        })),
+      };
+      const result = await seedProjectStateFile(fs, ROOT, tooLarge, options);
+      expect(result).toMatchObject({ kind: 'io-error' });
+      expect(fs.rename).not.toHaveBeenCalled();
+      expect(stored(fs)).toEqual(earlier);
     });
 
     it('returns an io-error when the write fails', async () => {

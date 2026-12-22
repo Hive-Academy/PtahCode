@@ -110,21 +110,45 @@ const TOO_LARGE: ProjectStateReadResult = {
   ],
 };
 
+const NOT_A_REGULAR_FILE: ProjectStateReadResult = {
+  kind: 'invalid',
+  issues: [
+    {
+      path: '',
+      message: 'the state path is a link or not a regular file and was not read',
+    },
+  ],
+};
+
 async function readRaw(
   fs: IFileSystemProvider,
   filePath: string,
 ): Promise<ProjectStateReadResult> {
-  if (!(await fs.exists(filePath))) return { kind: 'missing' };
-  const { size } = await fs.stat(filePath);
-  if (size > PROJECT_STATE_LIMITS.maxFileBytes) {
+  // `lstat` does not follow a link: a committed link to a device or to a file
+  // elsewhere must neither be read nor hang the root's write queue.
+  const entry = await lstatIfPresent(fs, filePath);
+  if (entry === undefined) return { kind: 'missing' };
+  if (entry.type !== FileType.File) return NOT_A_REGULAR_FILE;
+  // The read itself is bounded and does not follow a link, so a swap after the
+  // check above, or a file that grew since, cannot exceed the cap.
+  let read: { bytes: Uint8Array; truncated: boolean };
+  try {
+    read = await fs.readFileBoundedNoFollow(
+      filePath,
+      PROJECT_STATE_LIMITS.maxFileBytes,
+    );
+  } catch (error: unknown) {
+    // degradation-audit: optional-capability - the file vanished between the check and the read.
+    if (errorCode(error) === 'ENOENT') return { kind: 'missing' };
+    throw error;
+  }
+  if (
+    read.truncated ||
+    read.bytes.byteLength > PROJECT_STATE_LIMITS.maxFileBytes
+  ) {
     return TOO_LARGE;
   }
-  const text = await fs.readFile(filePath);
-  // A multi-byte file can pass the stat check only by a race; the byte count of
-  // the text read is the one that counts.
-  if (Buffer.byteLength(text, 'utf8') > PROJECT_STATE_LIMITS.maxFileBytes) {
-    return TOO_LARGE;
-  }
+  const text = Buffer.from(read.bytes).toString('utf8');
   let raw: unknown;
   try {
     raw = JSON.parse(text);
@@ -216,7 +240,7 @@ async function lstatIfPresent(
     return await fs.lstat(target);
   } catch (error: unknown) {
     if (errorCode(error) !== 'ENOENT') throw error;
-    // degradation-audit: optional-capability - a missing path is the normal first-write case.
+    // A missing path is the normal first-write case.
     return undefined;
   }
 }
@@ -340,12 +364,23 @@ export function seedProjectStateFile(
     async (): Promise<ProjectStateSeedFileResult> => {
       try {
         const finalPath = projectStateFilePath(workspaceRoot);
+        const stateDir = path.join(workspaceRoot, STATE_DIR);
+        // Both checks run before the old file is archived, so a refused seed
+        // never moves anything and a failed write cannot leave the project
+        // without a state file.
+        serializeForFile(state);
+        await requireRealStateDir(fs, stateDir);
         let archivedPrevious = false;
-        if (await fs.exists(finalPath)) {
+        const existing = await lstatIfPresent(fs, finalPath);
+        if (existing !== undefined) {
+          // `rename` moves a link itself and never its target.
+          if (existing.type === FileType.Directory) {
+            throw new UnsafeStatePathError();
+          }
           await renameWithRetry(
             fs,
             finalPath,
-            path.join(workspaceRoot, STATE_DIR, PREVIOUS_FILE),
+            path.join(stateDir, PREVIOUS_FILE),
             sleep,
           );
           archivedPrevious = true;

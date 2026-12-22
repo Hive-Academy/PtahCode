@@ -602,11 +602,15 @@ describe('merge of the new fields', () => {
     expect(together.kind).toBe('written');
   });
 
-  it('refuses a deadline with weeks 0 at the update boundary', () => {
+  it('refuses a deadline that claims source user at the update boundary', () => {
     const result = apply(state(), {
       set: { deadline: { label: 'x', weeks: 3, source: 'user' } },
     });
-    expect(result.kind).toBe('written');
+    expect(result.kind).toBe('rejected');
+    if (result.kind !== 'rejected') return;
+    expect(result.issues.map((i) => i.message).join('\n')).toContain(
+      'source "user" is set by the host only',
+    );
   });
 });
 
