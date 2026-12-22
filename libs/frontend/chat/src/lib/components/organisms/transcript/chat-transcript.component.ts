@@ -43,7 +43,11 @@ import {
 import { parseLaneKey } from '../../molecules/compact-session/compact-lane-rows';
 import { DisplayDockState } from '../../../services/display-dock/display-dock.state';
 import { SingleChatSubagentViewComponent } from './single-chat-subagent-view.component';
-import { injectWallClock, SURFACE_ACTIVE, VSCodeService } from '@ptah-extension/core';
+import {
+  injectWallClock,
+  SURFACE_ACTIVE,
+  VSCodeService,
+} from '@ptah-extension/core';
 import {
   createExecutionChatMessage,
   ExecutionChatMessage,
@@ -53,7 +57,10 @@ import type { ExecutionNode, TurnChangeSet } from '@ptah-extension/shared';
 // all uses are inside @defer, and esbuild splits files with no eager import.
 // The model builder is loaded
 // through `TRANSCRIPT_TURN_RECAP_LOADER`, never imported as a value here.
-import { TurnSummaryChipComponent, type TurnSummaryModel } from '@ptah-extension/chat-ui/turn-recap';
+import {
+  TurnSummaryChipComponent,
+  type TurnSummaryModel,
+} from '@ptah-extension/chat-ui/turn-recap';
 // Same contract (see `libs/frontend/chat-ui/src/display-panel.ts`).
 import { DisplaySurfaceSyncComponent } from '@ptah-extension/chat-ui/display-panel';
 import {
@@ -61,9 +68,7 @@ import {
   PTAH_UI_HOST_SOURCES,
   PtahUiLiveWindow,
 } from '@ptah-extension/chat-ui';
-import {
-  ChangeSetStore,
-} from '../../../services/change-set/change-set.store';
+import { ChangeSetStore } from '../../../services/change-set/change-set.store';
 import { ChangeSetActionsService } from '../../../services/change-set/change-set-actions.service';
 import {
   anchorChangeSets,
@@ -105,7 +110,14 @@ import {
   type TurnContexts,
 } from './transcript-turn-contexts';
 import { AgentMonitorStore } from '@ptah-extension/chat-streaming';
-import { groupLaneEvents, laneMetricsForRow, laneRowsBeforeCompletion, newestLaneRowKeys, sameLaneMonitorSnapshot, type LaneMonitorSnapshot } from './transcript-lane-events';
+import {
+  groupLaneEvents,
+  laneMetricsForRow,
+  laneRowsBeforeCompletion,
+  newestLaneRowKeys,
+  sameLaneMonitorSnapshot,
+  type LaneMonitorSnapshot,
+} from './transcript-lane-events';
 import type { LaneSlot } from '../../molecules/lane-event/lane-event-row.types';
 import { LaneEventRowComponent } from '../../molecules/lane-event/lane-event-row.component';
 
@@ -506,6 +518,8 @@ export class ChatTranscriptComponent {
         id: tree.id,
         role: 'assistant',
         streamingState: tree,
+        // The default is now, which would add the duration to the end time.
+        ...(tree.startTime !== undefined && { timestamp: tree.startTime }),
         sessionId: this.sessionId() ?? undefined,
         ...(pendingStats && {
           tokens: pendingStats.tokens,
@@ -727,8 +741,12 @@ export class ChatTranscriptComponent {
     },
   });
 
-  protected readonly newestLaneRows = computed(() => newestLaneRowKeys(this.laneSlots()));
-  protected readonly laneRowsBeforeCompletion = computed(() => laneRowsBeforeCompletion(this.laneSlots()));
+  protected readonly newestLaneRows = computed(() =>
+    newestLaneRowKeys(this.laneSlots()),
+  );
+  protected readonly laneRowsBeforeCompletion = computed(() =>
+    laneRowsBeforeCompletion(this.laneSlots()),
+  );
   private monitorSnapshots = new Map<string, LaneMonitorSnapshot>();
   protected readonly laneMetricsForRow = laneMetricsForRow;
 
@@ -740,16 +758,29 @@ export class ChatTranscriptComponent {
       const usage = agent.usageTotals;
       const snapshot: LaneMonitorSnapshot = {
         agentId: agent.agentId,
-        model: agent.model, usageTotals: usage ? {
-          model: usage.model, totalTokens: usage.totalTokens,
-          inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, costUsd: usage.costUsd,
-        } : null,
-        status: agent.status, startedAt: agent.startedAt, completedAt: agent.completedAt,
-        ...(agent.outputLostAfter ? { outputLostAfter: agent.outputLostAfter } : {}),
+        model: agent.model,
+        usageTotals: usage
+          ? {
+              model: usage.model,
+              totalTokens: usage.totalTokens,
+              inputTokens: usage.inputTokens,
+              outputTokens: usage.outputTokens,
+              costUsd: usage.costUsd,
+            }
+          : null,
+        status: agent.status,
+        startedAt: agent.startedAt,
+        completedAt: agent.completedAt,
+        ...(agent.outputLostAfter
+          ? { outputLostAfter: agent.outputLostAfter }
+          : {}),
         ...(agent.providerId ? { providerId: agent.providerId } : {}),
       };
       const old = previous.get(agent.agentId);
-      next.set(agent.agentId, old && sameLaneMonitorSnapshot(old, snapshot) ? old : snapshot);
+      next.set(
+        agent.agentId,
+        old && sameLaneMonitorSnapshot(old, snapshot) ? old : snapshot,
+      );
     }
     this.monitorSnapshots = next;
     return next;
@@ -985,8 +1016,13 @@ export class ChatTranscriptComponent {
     if (lane?.kind === 'cli') {
       // No surface here (see canOpenLaneHere): the UI offers no action.
       if (!this.canOpenLaneHere(key)) return;
-      const agent = this.laneMonitor?.agents().find((item) =>
-        item.agentId === lane.id && item.parentSessionId === this.sessionId());
+      const agent = this.laneMonitor
+        ?.agents()
+        .find(
+          (item) =>
+            item.agentId === lane.id &&
+            item.parentSessionId === this.sessionId(),
+        );
       if (!agent) {
         this.subagentNotice.set(
           'This agent is not available in this conversation.',
@@ -998,8 +1034,7 @@ export class ChatTranscriptComponent {
       this.laneMonitor?.requestPanelOpen(this.sessionContext?.() ?? null);
       return;
     }
-    const target =
-      lane ? this.findSubagent(lane.id) : null;
+    const target = lane ? this.findSubagent(lane.id) : null;
     if (!lane || !target) {
       // Never route to another session: keep the transcript, say why.
       this.subagentNotice.set(
@@ -1090,8 +1125,12 @@ export class ChatTranscriptComponent {
     if (summary.files !== null) this.onChangeSetReview(summary.files.changeSet);
   }
 
-  protected onTurnSummaryOpenFile(summary: TurnSummaryModel, path: string): void {
-    if (summary.files !== null) this.onChangeSetOpenFile(summary.files.changeSet, path);
+  protected onTurnSummaryOpenFile(
+    summary: TurnSummaryModel,
+    path: string,
+  ): void {
+    if (summary.files !== null)
+      this.onChangeSetOpenFile(summary.files.changeSet, path);
   }
 
   protected onChangeSetReview(changeSet: TurnChangeSet): void {
