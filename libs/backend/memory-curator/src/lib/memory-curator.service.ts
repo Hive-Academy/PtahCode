@@ -59,6 +59,7 @@ import {
   type MemoryCuratorEventListener,
 } from './curator-llm/curator-activity-log';
 import { CuratorPassAdmission } from './curator-llm/curator-pass-admission';
+import { parkForGovernor } from './curator-llm/curator-governor-park';
 import {
   CuratorJobQueue,
   CuratorQueueClosedError,
@@ -215,6 +216,12 @@ interface PassState {
    * but the queue and the governor wait keep this one.
    */
   readonly queueKey: string | null;
+  /**
+   * The governor wait the pass owns while it is parked between model calls
+   * (`parkForGovernor`); `null` otherwise. {@link MemoryCuratorService.promotePass}
+   * aborts it so a user join ends the park at once.
+   */
+  governorWait: AbortController | null;
 }
 
 /**
@@ -236,16 +243,6 @@ const NOT_DISPATCHED = {
   windows: 0,
   retriesSpent: 0,
 } as const;
-
-/**
- * How many governor waits one checkpoint may start: one before the slot is
- * given back and one after it came back, because the governor can turn busy
- * while the pass waits for the slot. The cap also bounds the wait. The
- * governor ends a wait with `proceed` at its own ceiling, and the pass cannot
- * tell that from a real clear, so a higher cap would let one checkpoint wait
- * several ceilings (outside the slot, but still). Past the cap the pass goes on.
- */
-const CHECKPOINT_GOVERNOR_ROUNDS = 2;
 
 /** A pass that ran and stored nothing. */
 const EMPTY_RUN: CuratorRunStats = {
@@ -279,12 +276,6 @@ export class MemoryCuratorService {
    * service is what makes "one running pass at a time" a host-wide property.
    */
   private readonly jobQueue = new CuratorJobQueue();
-  /**
-   * Counts `stop()` calls. A pass waiting for governor clearance is not in the
-   * queue yet, so `cancelAll()` cannot reach it; it compares this counter when
-   * the clearance resolves and ends instead of enqueuing in the next epoch.
-   */
-  private lifecycle = 0;
   /** The event ring buffer, the last-run cache and the pass-outcome recorders. */
   private readonly activity: CuratorActivityLog;
   /** Governor clearance before the queue, and the network back-off (C14 f). */
@@ -528,8 +519,10 @@ export class MemoryCuratorService {
   stop(): void {
     // Also runs when memory is switched off; `start()` follows later and the
     // queue accepts new passes again. Waiting passes settle as `host-shutdown`
-    // and the running one ends at its next window, with its input untouched.
-    this.lifecycle++;
+    // and the running one ends at its next checkpoint, with its input
+    // untouched. The one exception is a pass already past its last checkpoint
+    // (merge candidates, resolve call, store writes): it is paid for, so it
+    // finishes and stores once.
     this.jobQueue.cancelAll();
     // Passes still waiting for the governor are not in the queue: end their
     // waits now. Then forget every coalescing entry, waiting or running: a
@@ -571,13 +564,17 @@ export class MemoryCuratorService {
       priority: input.priority ?? 'background',
       sessionId: input.sessionId,
       queueKey: key,
+      governorWait: null,
     };
     if (key !== null) this.passes.set(key, state);
     // A BACKGROUND pass waits for the governor before it claims a queue
     // position, so a pass held behind a generating turn never blocks
     // `memory:runNow` (FU-16b-a, see `CuratorPassAdmission`). `null` means no
     // wait, and keeps the submission synchronous.
-    const lifecycle = this.lifecycle;
+    // A pass waiting for clearance is not in the queue yet, so `cancelAll()`
+    // cannot reach it: it compares the queue generation when the clearance
+    // resolves and ends instead of enqueuing in the next epoch.
+    const generation = this.jobQueue.generation;
     const clearance = this.admission.clearance(
       key,
       state.userInitiated,
@@ -589,9 +586,21 @@ export class MemoryCuratorService {
         : clearance.then((outcome) => {
             // `stop()` ran while the pass waited: the pipeline is switched off,
             // so the pass must not enqueue in the queue's next epoch.
-            if (outcome === 'cancelled' || this.lifecycle !== lifecycle) {
+            if (
+              outcome === 'cancelled' ||
+              this.jobQueue.generation !== generation
+            ) {
               return this.activity.recordDeferral(input.sessionId, {
                 reason: 'host-shutdown',
+                ...NOT_DISPATCHED,
+              });
+            }
+            // The caller withdrew while the pass waited for the governor: it
+            // would only take a place in the queue (and one of the 16 waiting
+            // background places) to report `caller-aborted` at its first turn.
+            if (input.signal?.aborted) {
+              return this.activity.recordDeferral(input.sessionId, {
+                reason: 'caller-aborted',
                 ...NOT_DISPATCHED,
               });
             }
@@ -646,7 +655,11 @@ export class MemoryCuratorService {
     const state = this.passes.get(key);
     const queueKey = state?.queueKey ?? key;
     const endedWait = this.admission.promote(queueKey);
-    if (state) state.userInitiated = true;
+    if (state) {
+      state.userInitiated = true;
+      // After the flag: a parked pass reads it when its wait ends.
+      state.governorWait?.abort();
+    }
     this.jobQueue.promote(queueKey, 'user');
     if (endedWait) {
       this.logger.info(
@@ -685,7 +698,7 @@ export class MemoryCuratorService {
           this.tracer.startSpan(
             'memory.curate',
             { op: 'ai.curate', trigger: input.tier ?? 'recall' },
-            () => this.doCurate(input, state, key, turn),
+            () => this.doCurate(input, state, turn),
           ),
         { priority: this.passClass(state), key },
       )
@@ -852,13 +865,12 @@ export class MemoryCuratorService {
   private async doCurate(
     input: CurateInput,
     state: PassState,
-    key: string | null,
     turn: CuratorTurn,
   ): Promise<CuratorRunStats> {
     const progress = { windows: 0 };
     let outcome: CuratorRunOutcome | 'error' = 'error';
     try {
-      const stats = await this.runPass(input, state, key, turn, progress);
+      const stats = await this.runPass(input, state, turn, progress);
       outcome = stats.outcome;
       return stats;
     } finally {
@@ -878,7 +890,6 @@ export class MemoryCuratorService {
   private async runPass(
     input: CurateInput,
     state: PassState,
-    key: string | null,
     turn: CuratorTurn,
     progress: { windows: number },
   ): Promise<CuratorRunStats> {
@@ -891,6 +902,12 @@ export class MemoryCuratorService {
       // The adapter resolves provider, model and cwd for the session's own
       // workspace, not the active one (the pass may run much later).
       workspaceRoot: input.workspaceRoot ?? null,
+      // Every model call of the pass follows a checkpoint that asked the
+      // governor outside the slot, so the internal-query gate must not hold
+      // the call a second time inside it (it could keep the single queue slot
+      // for the governor's ceiling, up to nine calls per pass). Known limit: a
+      // retry after a slot timeout is not asked again.
+      governorAdmitted: true,
     };
     // A pass can sit in the job queue for minutes, and the caller that queued it
     // may have withdrawn in that time. Running the pipeline for it would spend a
@@ -946,45 +963,29 @@ export class MemoryCuratorService {
     // ONE allowance for the whole pass — every extract window and the resolve
     // call spend the same budget. See `QueueSlotRetryBudget`.
     const retryBudget = new QueueSlotRetryBudget();
-    // Before each window the pass either parks outside the slot (the governor
-    // is busy and the pass is governed) or gives the slot to a waiting pass
-    // when its slice is spent. Nothing is recomputed on resume: the extraction
-    // loop continues, so no window runs twice and no draft is lost.
+    // Before each model call: give the slot to a waiting pass when the slice
+    // is spent, then, when the governor is busy, wait for it outside the slot.
+    // The governor comes last so the model call follows its check with no wait
+    // between. Nothing is recomputed on resume: the extraction loop continues,
+    // so no window runs twice and no draft is lost.
     const checkpoint = async (): Promise<void> => {
-      let gaveSlotBack = false;
-      for (let round = 0; ; round++) {
-        // First, so a pass of a cancelled queue epoch ends here and never
-        // registers a governor wait: that wait would replace the entry of the
-        // live pass of the same session under the same key, and a later user
-        // join or stop() would then reach the wrong wait.
-        turn.ensureOpen();
-        // Read every round: a user join can flip it while the pass is parked.
-        const gate =
-          state.userInitiated ||
-          input.signal?.aborted ||
-          round >= CHECKPOINT_GOVERNOR_ROUNDS
-            ? null
-            : this.admission.clearance(key, false, input.signal);
-        if (gate) {
-          const cleared = await turn.parkWhile(gate);
-          // The governor was disposed while the pass was parked: the host is
-          // shutting down, so the pass ends as a `host-shutdown` deferral.
-          if (cleared === 'cancelled') throw new CuratorQueueClosedError();
-          if (cleared === 'promoted') state.userInitiated = true;
-          gaveSlotBack = true;
-          // A caller that withdrew ended the wait without the governor having
-          // cleared: asking again would only park again; the callers of the
-          // checkpoint see the abort next.
-          if (input.signal?.aborted) break;
-          // The pass waited for the slot again after the gate cleared: ask once
-          // more before it may call the model.
-          continue;
-        }
-        if (!(await turn.yieldIfDue())) break;
-        // The pass waited for other passes and has the slot again: the
-        // governor may have turned busy meanwhile, so it is asked again.
+      turn.ensureOpen();
+      let gaveSlotBack = await turn.yieldIfDue();
+      if (
+        !state.userInitiated &&
+        !input.signal?.aborted &&
+        !this.admission.isClear()
+      ) {
+        await parkForGovernor({
+          turn,
+          admission: this.admission,
+          state,
+          signal: input.signal,
+        });
         gaveSlotBack = true;
       }
+      // The one check after any wait: a stop() during it ends the pass here.
+      turn.ensureOpen();
       // Time passed outside the slot: the capture owner may have changed.
       if (
         gaveSlotBack &&

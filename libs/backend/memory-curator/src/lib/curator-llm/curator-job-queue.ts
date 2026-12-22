@@ -276,6 +276,14 @@ export class CuratorJobQueue {
   }
 
   /**
+   * Counts `cancelAll` calls; the service compares it to end waits that are
+   * not in the queue.
+   */
+  get generation(): number {
+    return this.epoch;
+  }
+
+  /**
    * Entries that do not hold the slot: a first turn or a re-grant is pending.
    * Parked entries are included.
    */

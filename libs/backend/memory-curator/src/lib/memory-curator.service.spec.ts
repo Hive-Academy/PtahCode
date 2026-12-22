@@ -418,6 +418,7 @@ describe('MemoryCuratorService — real-fixture integration (Critical Verificati
     expect(extract).toHaveBeenCalledWith(recordedTranscript, undefined, {
       userInitiated: undefined,
       workspaceRoot: '/ws',
+      governorAdmitted: true,
     });
     expect(insertMemoryWithChunks).toHaveBeenCalledTimes(1);
 
@@ -2302,12 +2303,17 @@ describe('MemoryCuratorService — userInitiated reaches every curator LLM call'
 
     expect(extract).toHaveBeenCalled();
     for (const call of extract.mock.calls) {
-      expect(call[2]).toEqual({ userInitiated: true, workspaceRoot: '/ws' });
+      expect(call[2]).toEqual({
+        userInitiated: true,
+        workspaceRoot: '/ws',
+        governorAdmitted: true,
+      });
     }
     expect(resolve).toHaveBeenCalledTimes(1);
     expect(resolve.mock.calls[0][3]).toEqual({
       userInitiated: true,
       workspaceRoot: '/ws',
+      governorAdmitted: true,
     });
   });
 
@@ -2371,10 +2377,12 @@ describe('MemoryCuratorService — userInitiated reaches every curator LLM call'
     expect(extract.mock.calls[0][2]).toEqual({
       userInitiated: undefined,
       workspaceRoot: '/ws',
+      governorAdmitted: true,
     });
     expect(resolve.mock.calls[0][3]).toEqual({
       userInitiated: undefined,
       workspaceRoot: '/ws',
+      governorAdmitted: true,
     });
   });
 });

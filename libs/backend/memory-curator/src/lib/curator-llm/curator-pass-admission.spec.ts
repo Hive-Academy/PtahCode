@@ -165,6 +165,100 @@ describe('CuratorPassAdmission — clearance', () => {
   });
 });
 
+describe('CuratorPassAdmission — isClear and awaitClear (a wait owned by the pass)', () => {
+  it('isClear is true without a governor and follows a real governor', () => {
+    const logger = makeLogger();
+    expect(new CuratorPassAdmission(logger, null).isClear()).toBe(true);
+
+    const { governor, endTurn } = busyGovernor(logger);
+    const admission = new CuratorPassAdmission(logger, governor);
+    expect(admission.isClear()).toBe(false);
+    endTurn();
+    expect(admission.isClear()).toBe(true);
+    governor.dispose();
+  });
+
+  it("resolves 'clear' when the turn ends, and registers nothing in pending", async () => {
+    const logger = makeLogger();
+    const { governor, endTurn } = busyGovernor(logger);
+    const admission = new CuratorPassAdmission(logger, governor);
+    const controller = new AbortController();
+
+    let outcome: string | undefined;
+    void admission
+      .awaitClear(controller.signal)
+      .then((value) => (outcome = value));
+    await flush();
+    expect(outcome).toBeUndefined();
+    // Not a pending clearance: neither a stop nor a promote can reach it.
+    expect(admission.cancelPending()).toEqual([]);
+    expect(admission.promote('k')).toBe(false);
+
+    endTurn();
+    await flush();
+    expect(outcome).toBe('clear');
+    governor.dispose();
+  });
+
+  it("resolves 'aborted' when the caller's signal fires", async () => {
+    const logger = makeLogger();
+    const { governor } = busyGovernor(logger);
+    const admission = new CuratorPassAdmission(logger, governor);
+    const controller = new AbortController();
+
+    const wait = admission.awaitClear(controller.signal);
+    controller.abort();
+
+    await expect(wait).resolves.toBe('aborted');
+    governor.dispose();
+  });
+
+  it("resolves 'aborted' when the governor is disposed mid-wait", async () => {
+    const logger = makeLogger();
+    const { governor } = busyGovernor(logger);
+    const admission = new CuratorPassAdmission(logger, governor);
+
+    const wait = admission.awaitClear(new AbortController().signal);
+    governor.dispose();
+
+    await expect(wait).resolves.toBe('aborted');
+  });
+
+  it("resolves 'clear' when the governor rejects with anything but an AbortError (a broken governor admits)", async () => {
+    const logger = makeLogger();
+    const governor = {
+      isClear: () => false,
+      whenClear: () => Promise.reject(new Error('governor defect')),
+    };
+    const admission = new CuratorPassAdmission(logger, governor);
+
+    await expect(
+      admission.awaitClear(new AbortController().signal),
+    ).resolves.toBe('clear');
+  });
+
+  it("resolves 'clear' without a governor", async () => {
+    const admission = new CuratorPassAdmission(makeLogger(), null);
+
+    await expect(
+      admission.awaitClear(new AbortController().signal),
+    ).resolves.toBe('clear');
+  });
+
+  it("resolves 'clear' when the governor reaches its own ceiling", async () => {
+    const logger = makeLogger();
+    const governor = {
+      isClear: () => false,
+      whenClear: () => Promise.resolve('timeout' as const),
+    };
+    const admission = new CuratorPassAdmission(logger, governor);
+
+    await expect(
+      admission.awaitClear(new AbortController().signal),
+    ).resolves.toBe('clear');
+  });
+});
+
 describe('CuratorPassAdmission — network back-off', () => {
   it('opens a window on a provider-unreachable stall and holds background passes only', () => {
     const { backoff } = manualBackoff();

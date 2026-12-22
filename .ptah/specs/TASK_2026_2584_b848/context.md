@@ -89,10 +89,17 @@ D. One slot, three priority classes, cooperative slices, per-class ceilings, bou
   pass is built from the shared pass handle, so the next window and the resolve call use the user
   lane. The log line for a join to a started pass is updated. A close-out call that joins a pass raises
   the class to `close-out` (never lowers).
-- Governor: before each window a governed (non user) pass asks `CuratorPassAdmission.clearance`. If the
-  governor is not clear, the pass parks outside the slot (`turn.parkWhile(gate)`) and re-enters at the
-  tail of its class when the gate opens. A parked pass keeps its queue entry, so promote and shutdown
-  reach it.
+- Governor: a governed (non user) pass asks the governor itself before EACH model call, outside the
+  slot. At the checkpoint it first yields the slot when its slice is spent, then, if the governor is
+  busy, parks (`parkForGovernor`: one `AbortController` owned by the pass, one wait, no loop) and
+  re-enters at the tail of its class. The wait ends at the governor's clear or at its own 600 s
+  ceiling. Every call of the pass carries `governorAdmitted`, so the internal-query gate does not hold
+  it a second time inside the slot (the flag skips only the governor term of the gate; slot terms,
+  caps, the 60 s slot timeout and the shutdown rejection stay; user lane and other callers are
+  unchanged). A parked pass keeps its queue entry, so promote and shutdown reach it. Why: a governed
+  call waits in the gate up to 600 s and the pass holds the single slot meanwhile; a pass has up to
+  nine calls (simulation: one busy phase times out the user pass; a governor busy for 2 hours pins the
+  slot for an hour and times out close-out passes).
 - Shutdown: `stop()` is also called when memory is switched off in the settings, and `start()` runs
   again later. So the queue is never closed for good. `MemoryCuratorService.stop()` calls
   `jobQueue.cancelAll()`: waiting passes settle with `CuratorQueueClosedError` (deferral
@@ -113,8 +120,8 @@ D. One slot, three priority classes, cooperative slices, per-class ceilings, bou
   stay unprocessed otherwise and the next trigger runs the same calls later. So calls per day rise only
   by the backlog that the saturated queue withheld, at most up to the hourly limit. A slice never runs a
   window twice.
-- Calls saved: only the governor park avoids a repeat. A pass held by the governor inside a window used
-  to stay in the slot (up to 10 min) and later pass deferrals repeated paid windows.
+- Calls saved: none by design; parking only moves a governor wait outside the slot, so passes behind
+  it are not dropped and not repeated.
 - Fewer reads (estimate): the 878 repeated timeouts each re-read up to 500 rows.
 
 ## Tests (each guarantee)

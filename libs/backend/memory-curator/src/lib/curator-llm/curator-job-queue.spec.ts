@@ -905,6 +905,18 @@ describe('CuratorJobQueue', () => {
   });
 
   describe('cancelAll', () => {
+    it('counts every cancelAll call in generation, so a wait outside the queue can tell that the queue was cancelled', () => {
+      const queue = new CuratorJobQueue();
+      expect(queue.generation).toBe(0);
+
+      queue.cancelAll();
+      expect(queue.generation).toBe(1);
+
+      // Even with nothing to cancel, a later wait sees that a stop happened.
+      queue.cancelAll();
+      expect(queue.generation).toBe(2);
+    });
+
     it('rejects waiting passes that never started and never calls their job', async () => {
       const queue = new CuratorJobQueue();
       const blocker = deferred();

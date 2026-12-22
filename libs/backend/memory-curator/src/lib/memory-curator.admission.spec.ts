@@ -153,6 +153,7 @@ describe('MemoryCuratorService — a background pass waits for the governor BEFO
     expect(extract.mock.calls[0][2]).toEqual({
       userInitiated: true,
       workspaceRoot: '/ws',
+      governorAdmitted: true,
     });
     await flush();
     expect(backgroundSettled).toBe(false);
@@ -163,6 +164,7 @@ describe('MemoryCuratorService — a background pass waits for the governor BEFO
     expect(extract.mock.calls[1][2]).toEqual({
       userInitiated: undefined,
       workspaceRoot: '/ws',
+      governorAdmitted: true,
     });
     governor.dispose();
   });
@@ -206,6 +208,7 @@ describe('MemoryCuratorService — a background pass waits for the governor BEFO
     expect(extract.mock.calls[0][2]).toEqual({
       userInitiated: true,
       workspaceRoot: '/ws',
+      governorAdmitted: true,
     });
     expect(logger.info).toHaveBeenCalledWith(
       '[memory-curator] user-initiated curate promoted a pass waiting for background-work clearance; it runs on the user-action lane',
@@ -230,6 +233,29 @@ describe('MemoryCuratorService — a background pass waits for the governor BEFO
       kind: 'rate-limited',
       stats: { reason: 'host-shutdown', source: 'background-work-governor' },
     });
+  });
+
+  it('a caller that withdrew while the pass waited for clearance does not take a queue place', async () => {
+    const { svc, extract, governor, endTurn } = harness();
+    const controller = new AbortController();
+
+    const pass = svc.curate({
+      sessionId: 's',
+      workspaceRoot: '/ws',
+      transcript: TRANSCRIPT,
+      signal: controller.signal,
+    });
+    controller.abort();
+    await flush();
+    endTurn();
+
+    await expect(pass).resolves.toMatchObject({ outcome: 'stalled' });
+    expect(extract).not.toHaveBeenCalled();
+    expect(svc.recentEvents(1)[0]).toMatchObject({
+      kind: 'rate-limited',
+      stats: { reason: 'caller-aborted' },
+    });
+    governor.dispose();
   });
 });
 
@@ -766,9 +792,9 @@ describe('MemoryCuratorService — a governed pass parks outside the slot betwee
 
   /**
    * Pass A of the old lifecycle is inside its first window. After stop() and
-   * start(), pass B for the same session waits for the busy governor. A's
-   * window then ends and A reaches its next checkpoint, where it must end as
-   * `host-shutdown` without touching the governor wait of B.
+   * start(), pass B for the same session waits for the busy governor before the
+   * queue. A's window then ends and A reaches its next checkpoint, where it
+   * must end as `host-shutdown` and leave B's wait alone.
    */
   async function cancelledPassReachesCheckpoint() {
     const logger = makeLogger();
@@ -823,12 +849,11 @@ describe('MemoryCuratorService — a governed pass parks outside the slot betwee
     };
   }
 
-  it('a cancelled pass at its next checkpoint leaves the governor wait of the new pass alone: a user join promotes it', async () => {
+  it('a cancelled pass at its next checkpoint leaves the wait of the new pass alone: a user join promotes it', async () => {
     const { svc, turn, extract, input, passB, isBSettled } =
       await cancelledPassReachesCheckpoint();
 
-    // The join must end B's wait. When A had replaced B's entry, it would end
-    // A's wait instead and B would stay parked until the governor cleared.
+    // The join must end B's wait, though the governor is still busy.
     const joined = svc.curate({ ...input, userInitiated: true });
     await flush();
     expect(isBSettled()).toBe(true);
@@ -839,21 +864,246 @@ describe('MemoryCuratorService — a governed pass parks outside the slot betwee
     turn.governor.dispose();
   });
 
-  it('a cancelled pass at its next checkpoint leaves the governor wait of the new pass alone: stop() settles it', async () => {
+  it('a cancelled pass at its next checkpoint leaves the wait of the new pass alone: stop() settles it', async () => {
     const { svc, turn, extract, passB, isBSettled } =
       await cancelledPassReachesCheckpoint();
 
     svc.stop();
     await flush();
 
-    // The governor is still busy: only the cancelPending of stop() can have
-    // ended B's wait, and it reaches only the entry that is registered.
+    // The governor is still busy: only the stop() can have ended B's wait.
     expect(isBSettled()).toBe(true);
     await expect(passB).resolves.toMatchObject({
       outcome: 'stalled',
       deferral: 'host-shutdown',
     });
     expect(extract).toHaveBeenCalledTimes(1);
+    turn.governor.dispose();
+  });
+
+  it('a user pass that arrives while the governed pass is parked runs at once, and the parked pass resumes when the governor clears', async () => {
+    const logger = makeLogger();
+    const turn = controllableTurn(logger);
+    const h = harness(turn.governor);
+    const release = h.holdFirstWindow();
+    const long = h.svc.curate({
+      sessionId: 'a',
+      workspaceRoot: '/ws',
+      transcript: multiWindowTranscript('A'),
+    });
+    await flush();
+    expect(h.order).toEqual(['A1']);
+    // A chat turn starts while window 1 is in flight; the checkpoint before
+    // window 2 finds the governor busy and parks the pass outside the slot.
+    turn.setBusy(true);
+    release();
+    await flush();
+    expect(h.order).toEqual(['A1']);
+
+    // The user pass was not queued before the park: it takes the free slot.
+    await expect(
+      h.svc.curate({
+        sessionId: 'b',
+        workspaceRoot: '/ws',
+        transcript: 'B USER: short',
+        userInitiated: true,
+      }),
+    ).resolves.toMatchObject({ outcome: 'ran' });
+    expect(h.order).toEqual(['A1', 'B1']);
+
+    turn.setBusy(false);
+    await expect(long).resolves.toMatchObject({ outcome: 'ran' });
+    expect(h.order.filter((entry) => entry.startsWith('A')).length).toBe(
+      h.order.length - 1,
+    );
+    turn.governor.dispose();
+  });
+
+  /** A governor that is busy for good: it answers `timeout` at once, as at its ceiling. */
+  function ceilingGovernor() {
+    return {
+      isClear: () => false,
+      whenClear: jest.fn(() => Promise.resolve('timeout' as const)),
+    };
+  }
+
+  it('asks the governor once per checkpoint: a governor that only ever reaches its ceiling does not make the pass wait twice before a call', async () => {
+    const reference = harness(null);
+    await reference.svc.curate({
+      sessionId: 'a',
+      workspaceRoot: '/ws',
+      transcript: multiWindowTranscript('A'),
+    });
+    const windowCount = reference.extract.mock.calls.length;
+    expect(windowCount).toBeGreaterThanOrEqual(3);
+
+    const governor = ceilingGovernor();
+    const h = harness(governor as unknown as BackgroundWorkGovernor);
+    await expect(
+      h.svc.curate({
+        sessionId: 'a',
+        workspaceRoot: '/ws',
+        transcript: multiWindowTranscript('A'),
+      }),
+    ).resolves.toMatchObject({ outcome: 'ran' });
+
+    // One wait before the queue, then exactly one per window (the checkpoint
+    // before it); an empty extraction has no resolve checkpoint.
+    expect(h.extract).toHaveBeenCalledTimes(windowCount);
+    expect(governor.whenClear).toHaveBeenCalledTimes(1 + windowCount);
+  });
+
+  it('every model call of a pass carries governorAdmitted, the extract windows and the resolve call alike', async () => {
+    const draft = {
+      kind: 'fact' as const,
+      subject: 's',
+      content: 'c',
+      salienceHint: 0.5,
+    };
+    const extract = jest
+      .fn()
+      .mockResolvedValue({ status: 'extracted', drafts: [draft] });
+    const resolve = jest
+      .fn()
+      .mockResolvedValue([{ ...draft, mergeTargetId: null }]);
+    const governor = ceilingGovernor();
+    const svc = build({
+      logger: makeLogger(),
+      extract,
+      resolve,
+      governor: governor as unknown as BackgroundWorkGovernor,
+    });
+
+    await svc.curate({
+      sessionId: 'a',
+      workspaceRoot: '/ws',
+      transcript: multiWindowTranscript('A'),
+    });
+
+    expect(extract.mock.calls.length).toBeGreaterThanOrEqual(3);
+    for (const call of extract.mock.calls) {
+      expect(call[2]).toMatchObject({ governorAdmitted: true });
+    }
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(resolve.mock.calls[0][3]).toMatchObject({ governorAdmitted: true });
+  });
+
+  it('a user join ends the park through the pass state, with the governor still busy', async () => {
+    const logger = makeLogger();
+    const turn = controllableTurn(logger);
+    const h = harness(turn.governor);
+    const release = h.holdFirstWindow();
+    const input = {
+      sessionId: 'a',
+      workspaceRoot: '/ws',
+      transcript: multiWindowTranscript('A'),
+    };
+    const long = h.svc.curate(input);
+    await flush();
+    turn.setBusy(true);
+    release();
+    await flush();
+    expect(h.order).toEqual(['A1']);
+
+    // The join aborts the pass's own governor wait; the later windows take the
+    // user lane, which the governor does not hold.
+    const joined = h.svc.curate({ ...input, userInitiated: true });
+    await expect(joined).resolves.toMatchObject({ outcome: 'ran' });
+    await expect(long).resolves.toMatchObject({ outcome: 'ran' });
+    expect(h.order.length).toBeGreaterThan(2);
+    turn.governor.dispose();
+  });
+
+  it('stop() while the pass is parked ends it as host-shutdown, with no governor wait left behind', async () => {
+    const logger = makeLogger();
+    const turn = controllableTurn(logger);
+    const waits: AbortSignal[] = [];
+    const governor = {
+      isClear: () => turn.governor.isClear(),
+      whenClear: jest.fn((options?: { signal?: AbortSignal }) =>
+        turn.governor.whenClear(options),
+      ),
+    };
+    const h = harness(governor as unknown as BackgroundWorkGovernor);
+    const release = h.holdFirstWindow();
+    const long = h.svc.curate({
+      sessionId: 'a',
+      workspaceRoot: '/ws',
+      transcript: multiWindowTranscript('A'),
+    });
+    await flush();
+    turn.setBusy(true);
+    release();
+    await flush();
+    expect(h.order).toEqual(['A1']);
+    for (const call of governor.whenClear.mock.calls) {
+      const signal = call[0]?.signal;
+      if (signal) waits.push(signal);
+    }
+    // The governor was clear at the submit, so the one wait is the park's.
+    expect(waits).toHaveLength(1);
+    expect(waits[0].aborted).toBe(false);
+
+    h.svc.stop();
+
+    await expect(long).resolves.toMatchObject({
+      outcome: 'stalled',
+      deferral: 'host-shutdown',
+    });
+    // The governor is still busy: the wait ended only because stop() aborted it.
+    expect(waits[0].aborted).toBe(true);
+    expect(h.order).toEqual(['A1']);
+    turn.governor.dispose();
+  });
+
+  it('a governor disposed while the pass is parked ends it as host-shutdown', async () => {
+    const logger = makeLogger();
+    const turn = controllableTurn(logger);
+    const h = harness(turn.governor);
+    const release = h.holdFirstWindow();
+    const long = h.svc.curate({
+      sessionId: 'a',
+      workspaceRoot: '/ws',
+      transcript: multiWindowTranscript('A'),
+    });
+    await flush();
+    turn.setBusy(true);
+    release();
+    await flush();
+    expect(h.order).toEqual(['A1']);
+
+    turn.governor.dispose();
+
+    await expect(long).resolves.toMatchObject({
+      outcome: 'stalled',
+      deferral: 'host-shutdown',
+    });
+    expect(h.order).toEqual(['A1']);
+  });
+
+  it('a capture owner that changed while the pass was parked stalls it before the next window', async () => {
+    const logger = makeLogger();
+    const turn = controllableTurn(logger);
+    const h = harness(turn.governor);
+    const release = h.holdFirstWindow();
+    let holds = true;
+    const long = h.svc.curate({
+      sessionId: 'a',
+      workspaceRoot: '/ws',
+      transcript: multiWindowTranscript('A'),
+      captureOwnerHolds: () => holds,
+    });
+    await flush();
+    turn.setBusy(true);
+    release();
+    await flush();
+    expect(h.order).toEqual(['A1']);
+
+    holds = false;
+    turn.setBusy(false);
+
+    await expect(long).resolves.toMatchObject({ outcome: 'stalled' });
+    expect(h.order).toEqual(['A1']);
     turn.governor.dispose();
   });
 
@@ -868,7 +1118,7 @@ describe('MemoryCuratorService — a governed pass parks outside the slot betwee
       jest.useRealTimers();
     });
 
-    it('asks the governor again when the pass regains the slot, and parks instead of calling the model', async () => {
+    it('a busy governor after a yield parks the pass instead of calling the model, and it resumes when the governor clears', async () => {
       const logger = makeLogger();
       const turn = controllableTurn(logger);
       const order: string[] = [];

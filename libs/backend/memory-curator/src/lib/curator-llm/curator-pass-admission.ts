@@ -11,9 +11,7 @@
  * LLM call, so while a chat turn generated it sat at the head of the queue for
  * up to the governor's 10-minute ceiling — and `memory:runNow` for any session
  * waited behind it, often ending as `CuratorQueueWaitTimeoutError` (180 s, the
- * ceiling of the user class). A pass now also parks outside the slot per
- * window while the governor is busy, so the slot is no longer held for that
- * whole wait.
+ * ceiling of the user class).
  *
  * The fix is ORDER: a background pass waits for `whenClear()` first and claims
  * its queue position after. A waiting background pass therefore holds nothing
@@ -28,11 +26,14 @@
  * the service in the job queue and by its shared pass state: the windows it
  * has not started yet and the resolve call use the user lane (TASK_2026_2584).
  *
- * The governor is also asked before EVERY window of a governed pass, not only
- * before the queue (TASK_2026_2584). A pass whose governor turns busy between
- * two windows no longer sits in the slot for the governor's 10-minute ceiling:
- * the service parks it outside the slot (`CuratorTurn.parkWhile`) and the next
- * pass takes the slot. The same {@link promote} ends that wait.
+ * The governor is also asked before EACH model call of a governed pass
+ * (TASK_2026_2584). The pass asks it itself, outside the slot
+ * (`parkForGovernor`, through {@link awaitClear}), and the call carries
+ * `governorAdmitted`, so the internal-query gate does not hold it a second
+ * time inside the slot. Without that, one governed call could hold the single
+ * queue slot for the governor's 600 s ceiling, and a pass makes up to nine
+ * calls. That wait is owned by the pass, not registered here: a user join ends
+ * it through the shared pass state, and a stop through the queue's `cancelAll`.
  *
  * ## 2. Network back-off
  *
@@ -157,6 +158,34 @@ export class CuratorPassAdmission {
       });
   }
 
+  /** True when no governor is wired, or the governor reports a clear host. */
+  isClear(): boolean {
+    return !this.governor || this.governor.isClear();
+  }
+
+  /**
+   * One governor wait for a pass that holds no queue slot. It is not
+   * registered in `pending`: the caller owns `signal` and ends the wait by
+   * aborting it.
+   *
+   * Resolves `'clear'` when the governor answers, whether it cleared or hit its
+   * own ceiling (the pass cannot tell the two apart and does not need to), and
+   * when the governor is broken (a broken governor admits, as in
+   * {@link clearance}) or absent. Resolves `'aborted'` when the wait ended on
+   * `AbortError`: the signal fired or the governor was disposed. Never rejects.
+   */
+  async awaitClear(signal: AbortSignal): Promise<'clear' | 'aborted'> {
+    if (!this.governor) return 'clear';
+    try {
+      await this.governor.whenClear({ signal, lane: CURATOR_GOVERNED_LANE });
+      return 'clear';
+    } catch (error: unknown) {
+      return error instanceof Error && error.name === 'AbortError'
+        ? 'aborted'
+        : 'clear';
+    }
+  }
+
   /**
    * A user-initiated call joined the pass coalesced under `key`. When that
    * pass is still waiting for clearance, end the wait and run it as
@@ -177,9 +206,8 @@ export class CuratorPassAdmission {
    * curator while passes still wait for clearance. The governor is not
    * disposed then (memory is only switched off), so without this the waits
    * would stay parked until the governor clears. Returns the keys of the
-   * ended waits so the caller can drop the coalescing entries that still
-   * point at them. The entries leave `pending` through their own `finally`,
-   * so nothing is cleared here.
+   * ended waits. The entries leave `pending` through their own `finally`, so
+   * nothing is cleared here; the service clears its own coalescing maps.
    */
   cancelPending(): readonly string[] {
     const keys: string[] = [];
