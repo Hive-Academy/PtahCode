@@ -20,6 +20,9 @@ export interface VoicePresence {
   readonly muted: boolean;
 }
 
+/** What a session's own entry shows while the session owns live voice. */
+export type SessionVoice = 'speaking' | 'listening';
+
 export type VoicePresenceState = Omit<VoicePresence, 'ownerTabId' | 'surface'>;
 
 /** What the owner gives the service, so other parts of the app can act on whichever surface owns the voice. */
@@ -112,6 +115,12 @@ export class VoiceOwnerService {
   /** True while live voice is on for this tab, on either surface. */
   isActive(tabId: string): boolean {
     return tabId !== '' && this._owner()?.tabId === tabId;
+  }
+
+  /** The voice mark of a tab: null unless this tab owns live voice. */
+  sessionVoice(tabId: string): SessionVoice | null {
+    if (!this.isActive(tabId)) return null;
+    return this._presence()?.state === 'speaking' ? 'speaking' : 'listening';
   }
 
   /** The owner's session got its tab after the claim. */

@@ -43,6 +43,7 @@ import {
 } from '@ptah-extension/core';
 import { ClosedTabSessionEnderService } from '../../services/closed-tab-session-ender.service';
 import {
+  TabManagerService,
   VoiceOwnerService,
   type VoicePresenceState,
 } from '@ptah-extension/chat-state';
@@ -98,6 +99,13 @@ describe('ElectronShellComponent Command Center tab', () => {
         { provide: ElectronLayoutService, useValue: layoutStub },
         { provide: AppStateManager, useValue: appStateStub },
         { provide: SurfaceRouterService, useValue: surfaceRouterStub },
+        {
+          provide: TabManagerService,
+          useValue: {
+            visibleTabIds: () => new Set(),
+            findTabByIdAcrossWorkspaces: () => null,
+          },
+        },
         {
           provide: VSCodeService,
           useValue: {

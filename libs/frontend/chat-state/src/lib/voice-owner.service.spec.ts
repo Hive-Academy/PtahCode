@@ -188,4 +188,19 @@ describe('VoiceOwnerService', () => {
     expect(voice.isActive('a')).toBe(true);
     expect(voice.isActive('root')).toBe(false);
   });
+
+  it('gives the voice mark to the owning tab only and clears it on a handover', async () => {
+    const token = tokenOf(await voice.claim('chat', 'a', controls()));
+    expect(voice.sessionVoice('a')).toBe('listening');
+    voice.publishPresence(token, {
+      state: 'speaking',
+      micOpen: false,
+      muted: false,
+    });
+    expect(voice.sessionVoice('a')).toBe('speaking');
+    expect(voice.sessionVoice('b')).toBeNull();
+    await voice.claim('chat', 'b', controls());
+    expect(voice.sessionVoice('a')).toBeNull();
+    expect(voice.sessionVoice('b')).toBe('listening');
+  });
 });

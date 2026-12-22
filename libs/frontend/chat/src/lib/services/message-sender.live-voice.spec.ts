@@ -270,4 +270,33 @@ describe('MessageSenderService live voice narration', () => {
       expect(snapshot('later' + line)).toBe('later');
     expect(snapshot('later' + block('other'))).toBe('later' + block('other'));
   });
+
+  it('repeats the stop line when a queued message that carried it was withdrawn', async () => {
+    await voiceOn();
+    await say('one');
+    await voice.release(token, 'user');
+    await queue('q1');
+    expect(prompts().at(-1)).toBe('later' + stop);
+    expect(await say('two')).toBe('two' + stop);
+    expect(await say('three')).toBe('three');
+    await voiceOn();
+    expect(await say('four')).toBe('four' + full);
+  });
+
+  it('sends no stop line into a session that replaced the instructed one', async () => {
+    await voiceOn();
+    await say('one');
+    await voice.release(token, 'user');
+    tabs['a'].messages = [];
+    tabs['a'].claudeSessionId = null;
+    expect(await say('two')).toBe('two');
+  });
+
+  it('keeps the stop line after a reload replaced the message ids', async () => {
+    await voiceOn();
+    await say('one');
+    await voice.release(token, 'user');
+    tabs['a'].messages = [{ id: 'reloaded', role: 'user' }];
+    expect(await say('two')).toBe('two' + stop);
+  });
 });

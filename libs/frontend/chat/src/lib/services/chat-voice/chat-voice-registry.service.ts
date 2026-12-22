@@ -143,11 +143,14 @@ export class ChatVoiceRegistry {
       const session = this.current();
       if (!session) return;
       const tab = this.tabs.findTabByIdAcrossWorkspaces(session.tabId)?.tab;
-      session.store.setSessionStatus(
-        tab?.status === 'streaming' || this.tabs.isTabStreaming(session.tabId)
-          ? 'running'
-          : 'idle',
-      );
+      const running =
+        tab?.status === 'streaming' || this.tabs.isTabStreaming(session.tabId);
+      if (running && session.waitsForBackground) {
+        // The stop belonged to the turn that ended in the wait.
+        session.waitsForBackground = false;
+        session.stopped = false;
+      }
+      session.store.setSessionStatus(running ? 'running' : 'idle');
     });
     effect(() => {
       const session = this.current();
@@ -164,6 +167,7 @@ export class ChatVoiceRegistry {
       const tab = this.tabs.findTabByIdAcrossWorkspaces(session.tabId)?.tab;
       if (tab?.status !== 'awaiting-background' && tab?.status !== 'sleeping')
         return;
+      session.waitsForBackground = true;
       untracked(() => this.speakWaitingTurn(session));
     });
     effect(() => {

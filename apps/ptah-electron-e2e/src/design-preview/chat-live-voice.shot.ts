@@ -44,7 +44,10 @@ const STATES: Record<string, VoiceState> = {
   ready: {},
   listening: { mic: 'narrating' },
   transcribing: { mic: 'sending' },
-  speaking: { output: 'speaking', caption: 'Three tests fail in the owner spec.' },
+  speaking: {
+    output: 'speaking',
+    caption: 'Three tests fail in the owner spec.',
+  },
   working: { session: 'running' },
   muted: { output: 'muted' },
   blocked: { mic: 'error', denied: true },
@@ -90,7 +93,7 @@ test('Chat composer with live voice', async ({
   const composer = page.getByTestId('chat-composer').first();
   await expect(composer).toBeVisible();
 
-  async function capture(name: string): Promise<void> {
+  async function capture(name: string, target = composer): Promise<void> {
     await page.mouse.move(1, 1);
     for (const theme of ['dark', 'light'] as const) {
       await setTheme(page, theme);
@@ -101,7 +104,7 @@ test('Chat composer with live voice', async ({
         );
       });
       await freezeMotion(page);
-      await composer.screenshot({
+      await target.screenshot({
         path: join(output, `chat-voice-${name}-${theme}.png`),
         scale: 'css',
       });
@@ -188,4 +191,50 @@ test('Chat composer with live voice', async ({
     );
     expect(overflow).toBeLessThanOrEqual(0);
   }
+
+  // The model stopped writing the spoken block.
+  await composer.evaluate((host) => {
+    host.style.width = '';
+    const { ng } = window as unknown as {
+      ng: {
+        getComponent(element: Element): {
+          voiceSession(): { blocklessReplies: { set(count: number): void } };
+        };
+      };
+    };
+    ng.getComponent(host.closest('ptah-chat-input') as Element)
+      .voiceSession()
+      .blocklessReplies.set(3);
+  });
+  await capture('written-reply');
+
+  // The marks of the owner: rail card, split pane and titlebar chip.
+  const rail = page.locator('ptah-canvas-rail:visible').first();
+  const mark = 'ptah-session-voice-mark';
+  await expect(rail.locator(mark)).toHaveCount(1);
+  await rail
+    .locator('[data-testid="rail-new-session"]')
+    .or(page.getByRole('button', { name: 'New session' }))
+    .first()
+    .click();
+  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  const cards = rail.locator('[data-rail-card]');
+  await expect(cards).toHaveCount(2);
+  const chip = page.locator('ptah-command-center-voice-indicator');
+  await expect(
+    chip.getByRole('button', { name: /^Speaking, .*, open / }),
+  ).toBeVisible();
+  await capture('chip', chip);
+  await capture('rail', rail);
+  await rail.getByRole('button', { name: 'Collapse rail' }).click();
+  await expect(rail.locator('.rail-collapsed ' + mark)).toHaveCount(1);
+  await capture('rail-collapsed', rail);
+  await rail.getByRole('button', { name: 'Expand rail' }).click();
+  await ui.openRailCardBeside(cards.filter({ has: page.locator(mark) }));
+  await expect(ui.canvasPanes()).toHaveCount(2);
+  await expect(
+    ui.canvasPanes().locator('ptah-canvas-focus-area ' + mark),
+  ).toHaveCount(1);
+  await expect(chip.locator('button')).toHaveCount(0);
+  await capture('split', page.locator('ptah-canvas-rail-board:visible'));
 });

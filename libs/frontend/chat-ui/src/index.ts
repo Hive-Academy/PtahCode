@@ -14,6 +14,10 @@ export { DurationBadgeComponent } from './lib/atoms/duration-badge.component';
 export { ElectronResizeHandleComponent } from './lib/atoms/electron-resize-handle.component';
 export { ExpandableContentComponent } from './lib/atoms/expandable-content.component';
 export { FilePathLinkComponent } from './lib/atoms/file-path-link.component';
+export {
+  SessionVoiceMarkComponent,
+  sessionVoiceLabel,
+} from './lib/atoms/session-voice-mark.component';
 export { SidebarTabComponent } from './lib/atoms/sidebar-tab.component';
 export { SkeletonBlockComponent } from './lib/atoms/skeleton-block.component';
 export {

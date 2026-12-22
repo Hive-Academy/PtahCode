@@ -3,9 +3,17 @@ import {
   Component,
   computed,
   inject,
+  Injector,
 } from '@angular/core';
-import { VoiceOwnerService } from '@ptah-extension/chat-state';
-import { AppStateManager, SurfaceRouterService } from '@ptah-extension/core';
+import {
+  TabManagerService,
+  VoiceOwnerService,
+} from '@ptah-extension/chat-state';
+import {
+  AppStateManager,
+  NOTIFICATION_FOCUS_ROUTER,
+  SurfaceRouterService,
+} from '@ptah-extension/core';
 import {
   LucideAngularModule,
   Mic,
@@ -35,6 +43,9 @@ import {
     }
     .state-label {
       display: none;
+      max-width: 14rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     @media (min-width: 1440px) {
       .state-label {
@@ -65,14 +76,14 @@ import {
           aria-live="polite"
           aria-atomic="true"
         >
-          {{ label }}, {{ micState }}
+          {{ label }}, {{ micState }}{{ chatName() ? ', ' + chatName() : '' }}
         </span>
         <button
           type="button"
           class="gap-1 rounded-full px-1 text-xs font-medium hover:bg-base-content/10 focus-visible:ring-2 focus-visible:ring-primary"
-          [attr.aria-label]="label + ', ' + micState + ', open Command Center'"
-          [title]="label + ' · Open Command Center'"
-          (click)="appState.setCurrentView('command-center')"
+          [attr.aria-label]="label + ', ' + micState + ', open ' + ownerName()"
+          [title]="label + ' · Open ' + ownerName()"
+          (click)="openOwner()"
         >
           <lucide-angular [img]="MicIcon" [size]="14" aria-hidden="true" />
           @if (voice.micOpen) {
@@ -81,7 +92,9 @@ import {
               aria-hidden="true"
             ></span>
           }
-          <span class="state-label" aria-hidden="true">{{ label }}</span>
+          <span class="state-label" aria-hidden="true"
+            >{{ label }}{{ chatName() ? ' · ' + chatName() : '' }}</span
+          >
         </button>
         <button
           type="button"
@@ -112,7 +125,9 @@ import {
 })
 export class CommandCenterVoiceIndicatorComponent {
   protected readonly voiceOwner = inject(VoiceOwnerService);
-  protected readonly appState = inject(AppStateManager);
+  private readonly appState = inject(AppStateManager);
+  private readonly tabs = inject(TabManagerService);
+  private readonly injector = inject(Injector);
   private readonly surfaceRouter = inject(SurfaceRouterService);
   protected readonly MicIcon = Mic;
   protected readonly Volume2Icon = Volume2;
@@ -127,10 +142,60 @@ export class CommandCenterVoiceIndicatorComponent {
 
   protected readonly presence = computed(() => {
     const voice = this.voiceOwner.presence();
-    return voice && this.surfaceRouter.currentSurface() !== 'command-center'
-      ? voice
+    if (!voice) return null;
+    const surface = this.surfaceRouter.currentSurface();
+    // The owner in view shows its own controls. A chat in a hidden tab does not.
+    const ownerInView =
+      surface === voice.surface &&
+      (surface === 'command-center' ||
+        this.tabs.visibleTabIds().has(voice.ownerTabId));
+    return ownerInView ? null : voice;
+  });
+
+  private readonly chatOwner = computed(() => {
+    const owner = this.voiceOwner.owner();
+    return owner?.surface === 'chat'
+      ? this.tabs.findTabByIdAcrossWorkspaces(owner.tabId)
       : null;
   });
+
+  /** The owning chat session; null while the Command Center owns the voice. */
+  protected readonly chatName = computed(() =>
+    this.voiceOwner.owner()?.surface === 'chat'
+      ? this.chatOwner()?.tab.title || 'chat session'
+      : null,
+  );
+  protected readonly ownerName = computed(
+    () => this.chatName() ?? 'Command Center',
+  );
+
+  protected openOwner(): void {
+    if (this.voiceOwner.owner()?.surface !== 'chat') {
+      this.appState.setCurrentView('command-center');
+      return;
+    }
+    const owner = this.chatOwner();
+    const router = this.injector.get(NOTIFICATION_FOCUS_ROUTER, null);
+    if (!owner || !router) {
+      this.appState.setCurrentView('chat');
+      return;
+    }
+    router
+      .focus({
+        workspacePath: owner.workspacePath ?? '',
+        tabId: owner.tab.id,
+        sessionId: owner.tab.claudeSessionId ?? '',
+      })
+      .then(({ success }) => {
+        if (!success)
+          this.appState.setStatusMessage('Could not open the voice session');
+      })
+      .catch((error: unknown) => {
+        // degradation-audit: reported — the voice goes on and its controls stay in the chip
+        console.warn('[VoiceIndicator] Could not open the owner:', error);
+        this.appState.setStatusMessage('Could not open the voice session');
+      });
+  }
 
   protected muteTitle(muted: boolean): string {
     return muted ? "Unmute Ptah's voice" : "Mute Ptah's voice";

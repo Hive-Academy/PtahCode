@@ -387,6 +387,20 @@ describe('ChatVoiceRegistry', () => {
       expect(harness.spoken()).toEqual([]);
     });
 
+    it('speaks the next turn after a stopped turn that left work running', async () => {
+      const harness = setup();
+      show(harness, 'streaming');
+      await harness.registry.turnOn('a', () => '');
+      harness.registry.markStopped('a', true);
+      show(harness, 'awaiting-background', reply('m1', 'I started and'));
+      await flush();
+      show(harness, 'streaming', reply('m1', 'I started and'));
+      await flush();
+      show(harness, 'awaiting-background', reply('m2', 'The answer is ready.'));
+      await flush();
+      expect(harness.spoken()).toEqual(['The answer is ready.']);
+    });
+
     it('counts replies in a row that had no spoken block', async () => {
       const harness = setup();
       await harness.registry.turnOn('a', () => '');

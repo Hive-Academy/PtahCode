@@ -23,6 +23,15 @@ export interface NarrationStamp {
   accepted(messageId: string): void;
 }
 
+/** The instruction the session of a tab got. */
+interface Instruction {
+  readonly messageId: string;
+  /** Null until the session of a first message has its id. */
+  sessionId: string | null;
+  /** The message that carried the stop line; it counts once it is in the tab. */
+  stopMessageId?: string;
+}
+
 const NO_STAMP: NarrationStamp = {
   apply: (prompt) => prompt,
   accepted: () => undefined,
@@ -40,8 +49,7 @@ export class VoiceNarrationService {
   private readonly owner = inject(VoiceOwnerService);
   private readonly tabs = inject(TabManagerService);
 
-  /** Per tab, the message that carried the full instruction. */
-  private readonly instructed = new Map<string, string>();
+  private readonly instructed = new Map<string, Instruction>();
   private readonly queued = new Map<string, NarrationStamp>();
 
   stamp(
@@ -54,8 +62,14 @@ export class VoiceNarrationService {
     return {
       apply: (prompt) => defuse(prompt) + blockOf(CHAT_SPOKEN_FORMAT[phase]),
       accepted: (messageId) => {
-        if (phase === 'full') this.instructed.set(tabId, messageId);
-        else if (phase === 'stop') this.instructed.delete(tabId);
+        const record = this.instructed.get(tabId);
+        if (phase === 'full')
+          this.instructed.set(tabId, {
+            messageId,
+            sessionId: this.tabOf(tabId)?.claudeSessionId ?? null,
+          });
+        // A queued message can still be withdrawn, so the record stays.
+        else if (phase === 'stop' && record) record.stopMessageId = messageId;
       },
     };
   }
@@ -92,15 +106,40 @@ export class VoiceNarrationService {
     // The Command Center persona already asks for the block.
     if (tab && commandCenterPersonaFor(tab)) return null;
     const owner = this.owner.owner();
-    const instruction = this.instructed.get(tabId);
-    if (owner?.surface !== 'chat' || owner.tabId !== tabId)
-      return instruction === undefined ? null : 'stop';
+    const has = (id: string | undefined) =>
+      id !== undefined && !!tab?.messages.some((message) => message.id === id);
+    const record = this.instructionOf(tabId, has);
+    if (owner?.surface !== 'chat' || owner.tabId !== tabId) {
+      if (!record) return null;
+      if (!has(record.stopMessageId)) return 'stop';
+      this.instructed.delete(tabId);
+      return null;
+    }
     if (this.owner.presence()?.muted) return null;
     // A rewind or a compaction removes the message that carried the instruction.
-    return instruction !== undefined &&
-      tab?.messages.some((message) => message.id === instruction)
+    return record && !record.stopMessageId && has(record.messageId)
       ? 'reminder'
       : 'full';
+  }
+
+  /** Forgets the instruction when `/clear` or a loaded session replaced its session. */
+  private instructionOf(
+    tabId: string,
+    has: (messageId: string) => boolean,
+  ): Instruction | null {
+    const record = this.instructed.get(tabId);
+    if (!record) return null;
+    const sessionId = this.tabOf(tabId)?.claudeSessionId ?? null;
+    if (has(record.messageId)) record.sessionId ??= sessionId;
+    else if (record.sessionId === null || record.sessionId !== sessionId) {
+      this.instructed.delete(tabId);
+      return null;
+    }
+    return record;
+  }
+
+  private tabOf(tabId: string) {
+    return this.tabs.findTabByIdAcrossWorkspaces(tabId)?.tab;
   }
 }
 

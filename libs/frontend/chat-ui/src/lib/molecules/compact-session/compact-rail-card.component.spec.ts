@@ -830,4 +830,33 @@ describe('CompactRailCardComponent parent and child marker', () => {
       'oklch(var(--bc))',
     ]);
   });
+
+  it('shows the voice mark beside the running state and names it', () => {
+    const fixture = TestBed.createComponent(CompactRailCardComponent);
+    const host = fixture.nativeElement as HTMLElement;
+    const mark = () => host.querySelector('.rc-title ptah-session-voice-mark');
+    fixture.componentRef.setInput('title', 'Session');
+    fixture.componentRef.setInput('summary', summary());
+    fixture.componentRef.setInput('state', 'running');
+    fixture.detectChanges();
+    expect(mark()).toBeNull();
+
+    for (const voice of ['speaking', 'listening'] as const) {
+      fixture.componentRef.setInput('voice', voice);
+      fixture.detectChanges();
+      expect(mark()?.getAttribute('role')).toBe('img');
+      expect(mark()?.getAttribute('aria-label')).toBe(`Live voice — ${voice}`);
+      expect(mark()?.classList.contains('speaking')).toBe(voice === 'speaking');
+      expect(host.querySelector('.rc-title .rounded-full')).not.toBeNull();
+      expect(
+        host.querySelector('.rc-select')?.getAttribute('aria-label'),
+      ).toContain(`Live voice — ${voice}`);
+    }
+    fixture.componentRef.setInput('relation', treeParent);
+    fixture.componentRef.setInput('nameId', 'row-name');
+    fixture.detectChanges();
+    expect(host.querySelector('#row-name')?.textContent).toContain(
+      'Live voice — listening',
+    );
+  });
 });

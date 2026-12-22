@@ -916,6 +916,20 @@ this is new markup, deliberately distinct from the streaming dot:
 
 A session can be both streaming and the voice owner; the two render side by side, never stacked.
 
+**As built in B6.** `SidebarTabComponent` is a panel toggle, not a session entry. The mark
+(`SessionVoiceMarkComponent`, chat-ui) sits in the real entries instead: the rail card beside its
+state label, the collapsed rail card under the state dot, the open session in the previous-sessions
+list, and the top right corner of a split pane. The split pane has no title bar, so the mark is
+always visible there, left of the hover controls. The Command Center session gets the same mark,
+because `VoiceOwnerService.sessionVoice(tabId)` is the one source. The label is also part of the
+accessible name of the card. The titlebar chip names the owning chat session, opens it through the
+notification focus router, and hides only while that session is in view.
+
+**Review fixes for B5.** A stop applies only to the turn it stopped. The stop line repeats until the
+message that carried it is in the tab, so a withdrawn queued message does not lose it. `/clear` or
+another loaded session forgets the instruction. Rewind by text and session titles ignore a reminder
+block that the transcript kept.
+
 ---
 
 ## 5. The spoken instruction

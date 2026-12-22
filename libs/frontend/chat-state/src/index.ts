@@ -117,6 +117,7 @@ export {
 } from './lib/command-center-send-lock.service';
 export {
   VoiceOwnerService,
+  type SessionVoice,
   type VoiceClaim,
   type VoiceControls,
   type VoiceOwner,
