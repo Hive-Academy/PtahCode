@@ -68,6 +68,33 @@ describe('Pi checkpoints', () => {
     expect(rewind()).toMatchObject({ canRewind: true, filesChanged: [b] });
     expect(rewind()).toMatchObject({ canRewind: true, filesChanged: [] });
   });
+  (process.platform === 'linux' ? it : it.skip)(
+    'closes a file before it replaces or removes it, as Windows needs',
+    () => {
+      changed(a);
+      record(b, null, 'new');
+      fs.writeFileSync(b, 'new');
+      const refuseOpen = (target: unknown) => {
+        for (const fd of fs.readdirSync('/proc/self/fd')) {
+          const link = join('/proc/self/fd', fd);
+          if (fs.existsSync(link) && fs.readlinkSync(link) === target)
+            throw new Error('EPERM');
+        }
+      };
+      const { renameSync, unlinkSync } = fs;
+      jest.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        refuseOpen(to);
+        renameSync(from, to);
+      });
+      jest.spyOn(fs, 'unlinkSync').mockImplementation((target) => {
+        refuseOpen(target);
+        unlinkSync(target);
+      });
+      expect(rewind()).toMatchObject({ canRewind: true, filesChanged: [a, b] });
+      expect(fs.readFileSync(a, 'utf8')).toBe('old');
+      expect(fs.existsSync(b)).toBe(false);
+    },
+  );
   it('leaves all original bytes intact on a disk failure', () => {
     changed(a);
     jest.spyOn(fs, 'fsyncSync').mockImplementationOnce(() => {

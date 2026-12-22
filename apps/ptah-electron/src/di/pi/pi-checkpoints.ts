@@ -203,7 +203,13 @@ interface Plan {
   afterHash: string;
 }
 
-function replace(fd: number, target: string, before: string, expected: string) {
+function replace(
+  fd: number,
+  target: string,
+  before: string,
+  expected: string,
+  close: () => void,
+) {
   const temp = join(dirname(target), '.pi-' + randomUUID());
   const out = openSync(temp, 'wx', 0o600);
   let committed = false;
@@ -218,6 +224,7 @@ function replace(fd: number, target: string, before: string, expected: string) {
     checkFile(fd, target);
     if (digest(readFileSync(target)) !== expected)
       throw new Error('Pi target changed');
+    close(); // Windows refuses to replace an open file.
     renameSync(temp, target);
     committed = true;
   } finally {
@@ -244,6 +251,12 @@ function restore(
     return false;
   if (realpathSync(target) !== target) throw new Error('Unsafe Pi path');
   const fd = openSync(target, flags | constants.O_RDONLY);
+  let open = true;
+  const close = () => {
+    if (!open) return;
+    open = false;
+    closeSync(fd);
+  };
   try {
     checkFile(fd, target);
     const current = digest(readFileSync(fd));
@@ -262,11 +275,13 @@ function restore(
     }
     if (phase === 'check') return true;
     checkFile(fd, target);
-    if (before === null) unlinkSync(target);
-    else replace(fd, target, before, current);
+    if (before === null) {
+      close();
+      unlinkSync(target);
+    } else replace(fd, target, before, current, close);
     return true;
   } finally {
-    closeSync(fd);
+    close();
   }
 }
 
