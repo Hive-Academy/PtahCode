@@ -53,7 +53,7 @@ let mockRealpath = (path: string): Promise<string> => fsPromises.realpath(path);
 
 let root: string;
 beforeEach(() => {
-  root = realpathSync(mkdtempSync(join(tmpdir(), 'pi-child-')));
+  root = realpathSync.native(mkdtempSync(join(tmpdir(), 'pi-child-')));
 });
 const start = { task: 'Inspect', branch: 'feat/check' };
 const cleanup: SessionSpawnerService[] = [];
