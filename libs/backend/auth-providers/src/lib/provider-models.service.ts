@@ -860,9 +860,32 @@ export class ProviderModelsService {
     }
     if (provider?.modelsEndpoint) {
       if (!apiKey) throw new ModelListError('no-key');
-      return this.fetchDynamicModels(provider, provider.modelsEndpoint, apiKey);
+      return this.fetchDynamicModels(
+        provider,
+        this.modelsEndpointFor(provider, provider.modelsEndpoint),
+        apiKey,
+      );
     }
     throw new ModelListError('no-live-source');
+  }
+
+  /**
+   * A server on this computer can use another port. Its models come from the
+   * address that chats use (`provider.<id>.baseUrl`), and so does its key.
+   */
+  private modelsEndpointFor(
+    provider: AnthropicProvider,
+    endpoint: string,
+  ): string {
+    if (!provider.baseUrl.startsWith('http://127.0.0.1:')) return endpoint;
+    const override = this.config.get<unknown>(
+      `provider.${provider.id}.baseUrl`,
+    );
+    if (typeof override !== 'string' || !override.trim()) return endpoint;
+    return (
+      override.trim().replace(/\/+$/, '') +
+      endpoint.slice(provider.baseUrl.length)
+    );
   }
 
   /**

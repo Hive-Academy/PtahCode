@@ -98,6 +98,27 @@ describe('Anthropic API lane catalog and tiers', () => {
     expect(getAnthropicProvider('anthropic-api')).toBeUndefined();
   });
 
+  it.each([
+    [undefined, 'http://127.0.0.1:8888/v1/models'],
+    ['http://127.0.0.1:9000/', 'http://127.0.0.1:9000/v1/models'],
+  ])(
+    'reads the Unsloth models from the chat address (%s)',
+    async (set, url) => {
+      const get = jest
+        .spyOn(axios, 'get')
+        .mockResolvedValue({ data: { data: [{ id: 'local' }] } });
+      try {
+        const { service } = makeService({
+          configValues: { 'provider.unsloth.baseUrl': set },
+        });
+        await service.fetchModels('unsloth', 'sk-test');
+        expect(get.mock.calls.map(([address]) => address)).toEqual([url]);
+      } finally {
+        get.mockRestore();
+      }
+    },
+  );
+
   it('fetches the live list with the Anthropic key headers', async () => {
     const entry = getPtahCliLaneProvider('anthropic-api');
     expect(entry?.modelsEndpoint).toBe(
