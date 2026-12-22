@@ -1,12 +1,18 @@
 import { randomUUID } from 'node:crypto';
 
+import { buildBlueprintSeedState } from '../blueprints/blueprint.seed';
+import { PAID_COMMUNITY_BLUEPRINT } from '../blueprints/data/paid-community.blueprint';
 import { ProjectStateSchema } from './project-state.schemas';
 import {
   applyProjectStateUpdate,
   parseProjectStateUpdate,
 } from './project-state.update';
 import type { ProjectStateUpdateResult } from './project-state.update';
-import type { ProjectState } from './project-state.types';
+import type {
+  ProjectDecision,
+  ProjectFact,
+  ProjectState,
+} from './project-state.types';
 
 const NOW = '2026-02-03T04:05:06.000Z';
 
@@ -100,5 +106,143 @@ describe('applyProjectStateUpdate: blueprint values belong to the host', () => {
         source: 'blueprint',
       });
     }
+  });
+});
+
+describe('applyProjectStateUpdate: build path with a named platform', () => {
+  const LEANS_CONVEX: ProjectFact[] = [
+    { id: 'relational-data', label: 'Data', value: 'No SQL', source: 'text' },
+    {
+      id: 'live-screens',
+      label: 'Live',
+      value: 'Live collaborative editing',
+      source: 'text',
+    },
+    {
+      id: 'team',
+      label: 'Team',
+      value: 'We write only TypeScript',
+      source: 'text',
+    },
+  ];
+
+  function seedWith(facts: ProjectFact[]): ProjectState {
+    const result = buildBlueprintSeedState(
+      PAID_COMMUNITY_BLUEPRINT,
+      { name: 'My project', facts },
+      NOW,
+      randomUUID,
+    );
+    if (result.kind !== 'ok') throw new Error(JSON.stringify(result.issues));
+    return result.state;
+  }
+
+  function buildPath(state: ProjectState): ProjectDecision {
+    const found = state.decisions.find((item) => item.kind === 'build-path');
+    if (found === undefined) throw new Error('no build-path decision');
+    return found;
+  }
+
+  function recommended(state: ProjectState): string[] {
+    return buildPath(state)
+      .options.filter((option) => option.recommended === true)
+      .map((option) => option.id);
+  }
+
+  /** Runs one agent write on top of `state` and returns the written state. */
+  function write(state: ProjectState, raw: unknown): ProjectState {
+    const parsed = parseProjectStateUpdate(raw);
+    if (!parsed.ok) throw new Error(JSON.stringify(parsed.issues));
+    const result = applyProjectStateUpdate(
+      { kind: 'ok', state },
+      parsed.update,
+      NOW,
+      randomUUID,
+    );
+    if (result.kind !== 'written') throw new Error(messages(result));
+    return result.state;
+  }
+
+  const NAMES_SUPABASE = {
+    id: 'platform',
+    label: 'Platform',
+    value: 'We want to use Supabase.',
+    source: 'text',
+  };
+
+  it('starts with the suggestion from the facts when the text names no platform', () => {
+    expect(recommended(seedWith(LEANS_CONVEX))).toEqual(['convex']);
+  });
+
+  it('keeps the named platform through an update and through every later refresh', () => {
+    const seeded = seedWith(LEANS_CONVEX);
+    const named = write(seeded, { upsert: { facts: [NAMES_SUPABASE] } });
+    expect(recommended(named)).toEqual([]);
+    expect(buildPath(named).simple?.why).toContain('You named Supabase');
+    expect(buildPath(named).simple?.why).not.toContain('Ptah suggests');
+
+    const later = write(named, { set: { title: 'Another title' } });
+    expect(recommended(later)).toEqual([]);
+    expect(buildPath(later).simple?.why).toContain('You named Supabase');
+    expect(buildPath(later).status).toBe('open');
+    expect(buildPath(later).answer).toBeUndefined();
+  });
+
+  it('clears a recommendation the agent writes for another platform than the named one', () => {
+    const named = write(seedWith(LEANS_CONVEX), {
+      upsert: { facts: [NAMES_SUPABASE] },
+    });
+    const decision = buildPath(named);
+    const remarked = write(named, {
+      upsert: {
+        decisions: [
+          {
+            id: decision.id,
+            options: decision.options.map((option) => ({
+              ...option,
+              ...(option.id === 'convex' ? { recommended: true } : {}),
+            })),
+          },
+        ],
+      },
+    });
+    expect(recommended(remarked)).toEqual([]);
+  });
+
+  it('keeps an option and a reason the agent wrote for the named platform', () => {
+    const named = write(seedWith(LEANS_CONVEX), {
+      upsert: { facts: [NAMES_SUPABASE] },
+    });
+    const decision = buildPath(named);
+    const reason = 'I recommend Supabase, because it is the one you asked for.';
+    const agent = write(named, {
+      upsert: {
+        decisions: [
+          {
+            id: decision.id,
+            options: decision.options.map((option) => ({
+              ...option,
+              ...(option.id === 'supabase' ? { recommended: true } : {}),
+            })),
+            simple: { ...decision.simple, why: reason },
+          },
+        ],
+      },
+    });
+    expect(recommended(agent)).toEqual(['supabase']);
+    expect(buildPath(agent).simple?.why).toBe(reason);
+    expect(recommended(write(agent, { set: { title: 'Again' } }))).toEqual([
+      'supabase',
+    ]);
+  });
+
+  it('gives an unnamed project the suggestion from the facts once they are enough', () => {
+    const seeded = seedWith(LEANS_CONVEX.slice(0, 2));
+    expect(recommended(seeded)).toEqual([]);
+    expect(buildPath(seeded).simple?.why).toContain('Not enough facts');
+
+    const written = write(seeded, { upsert: { facts: [LEANS_CONVEX[2]] } });
+    expect(recommended(written)).toEqual(['convex']);
+    expect(buildPath(written).simple?.why).toContain('Ptah suggests Convex');
   });
 });

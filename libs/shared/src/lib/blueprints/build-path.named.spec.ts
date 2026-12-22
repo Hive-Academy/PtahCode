@@ -1,0 +1,168 @@
+import type {
+  ProjectDecisionOption,
+  ProjectFact,
+} from '../types/project-state.types';
+import {
+  applyNamedPlatform,
+  describeNamedPlatform,
+  isHostWritten,
+  namedBuildPlatforms,
+} from './build-path.named';
+import { NOT_ENOUGH_FACTS } from './build-path.suggestion';
+
+function fact(
+  value: string | null,
+  source: ProjectFact['source'] = 'text',
+  quote?: string,
+): ProjectFact {
+  return {
+    id: 'platform',
+    label: 'Platform',
+    value,
+    source,
+    ...(quote === undefined ? {} : { quote }),
+  };
+}
+
+function option(id: string, recommended?: boolean): ProjectDecisionOption {
+  return {
+    id,
+    label: id,
+    description: `Use ${id}`,
+    costNow: 'Low',
+    costLater: 'Low',
+    ...(recommended === undefined ? {} : { recommended }),
+  };
+}
+
+describe('namedBuildPlatforms', () => {
+  it('finds a platform in the value of a text fact, ignoring case', () => {
+    expect(namedBuildPlatforms([fact('use SUPABASE for it')])).toEqual([
+      'supabase',
+    ]);
+    expect(namedBuildPlatforms([fact('we like convex')])).toEqual(['convex']);
+  });
+
+  it('finds a platform in the quote when the value does not name it', () => {
+    expect(
+      namedBuildPlatforms([fact('a database', 'text', 'Use Convex, please')]),
+    ).toEqual(['convex']);
+  });
+
+  it('returns both platforms in a fixed order when the user names both', () => {
+    expect(
+      namedBuildPlatforms([fact('Convex or Supabase, I cannot decide')]),
+    ).toEqual(['supabase', 'convex']);
+  });
+
+  it('counts a fact the user wrote', () => {
+    expect(namedBuildPlatforms([fact('Supabase', 'user')])).toEqual([
+      'supabase',
+    ]);
+  });
+
+  it.each(['agent', 'blueprint', 'unknown'] as const)(
+    'ignores a fact with source %s',
+    (source) => {
+      expect(namedBuildPlatforms([fact('Supabase', source)])).toEqual([]);
+    },
+  );
+
+  it('matches whole words only', () => {
+    expect(
+      namedBuildPlatforms([
+        fact('convexity of the curve'),
+        fact('a supabased layer'),
+        fact('nonconvex shapes'),
+      ]),
+    ).toEqual([]);
+  });
+
+  it('returns none for no facts, a null value and a missing quote', () => {
+    expect(namedBuildPlatforms([])).toEqual([]);
+    expect(namedBuildPlatforms([fact(null)])).toEqual([]);
+  });
+});
+
+describe('describeNamedPlatform', () => {
+  it('names one platform and says that no other path is suggested', () => {
+    const text = describeNamedPlatform(['convex']);
+    expect(text.startsWith('You named Convex. ')).toBe(true);
+    expect(text).toContain('does not suggest another build path');
+  });
+
+  it('joins two platforms with "and"', () => {
+    expect(describeNamedPlatform(['supabase', 'convex'])).toContain(
+      'You named Supabase and Convex.',
+    );
+  });
+});
+
+describe('isHostWritten', () => {
+  it.each([
+    ['no text', undefined],
+    ['a suggestion', 'Ptah suggests Convex, because of the facts.'],
+    ['the not-enough-facts note', `${NOT_ENOUGH_FACTS} Still missing: scale.`],
+    ['the named-platform text', 'You named Convex. More text.'],
+  ])('is true for %s', (_name, why) => {
+    expect(isHostWritten(why)).toBe(true);
+  });
+
+  it('is false for text the agent wrote', () => {
+    expect(isHostWritten('I recommend Convex, you asked for it.')).toBe(false);
+  });
+});
+
+describe('applyNamedPlatform', () => {
+  const options = [
+    option('supabase', true),
+    option('convex'),
+    option('custom', false),
+  ];
+
+  it('keeps recommended only on a named option', () => {
+    const result = applyNamedPlatform(options, undefined, ['convex']);
+    expect(result.options.map((item) => item.recommended)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(result.options.map((item) => item.id)).toEqual([
+      'supabase',
+      'convex',
+      'custom',
+    ]);
+  });
+
+  it('keeps the mark on the named option itself', () => {
+    const result = applyNamedPlatform(options, undefined, ['supabase']);
+    expect(result.options.map((item) => item.recommended)).toEqual([
+      true,
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it('replaces a text the host wrote with the named-platform text', () => {
+    const result = applyNamedPlatform(
+      options,
+      'Ptah suggests Supabase, because of the facts.',
+      ['convex'],
+    );
+    expect(result.why).toBe(describeNamedPlatform(['convex']));
+    expect(applyNamedPlatform(options, undefined, ['convex']).why).toBe(
+      describeNamedPlatform(['convex']),
+    );
+  });
+
+  it('keeps a text the agent wrote', () => {
+    const why = 'I recommend Convex, because you asked for it.';
+    expect(applyNamedPlatform(options, why, ['convex']).why).toBe(why);
+  });
+
+  it('does not change the options it was given', () => {
+    const before = JSON.stringify(options);
+    applyNamedPlatform(options, undefined, ['convex']);
+    expect(JSON.stringify(options)).toBe(before);
+  });
+});
