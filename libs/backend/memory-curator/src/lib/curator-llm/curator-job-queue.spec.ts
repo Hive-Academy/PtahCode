@@ -487,6 +487,56 @@ describe('CuratorJobQueue', () => {
       expect(log).toEqual(['a1', 'a2', 'a3']);
     });
 
+    it('rejects a pass past its deadline when the slot frees before its timer fires', async () => {
+      const queue = new CuratorJobQueue({ waitCeilingMs: 1000 });
+      const blocker = deferred();
+      const job = jest.fn(() => Promise.resolve('never'));
+
+      const first = queue.run(() => blocker.promise);
+      const rejection = outcome(queue.run(job));
+
+      // The clock passes the deadline without running timers, as when the
+      // timer callback is queued behind the task that frees the slot.
+      jest.setSystemTime(Date.now() + 1001);
+      blocker.resolve();
+      await first;
+
+      const error = await rejection;
+      expect(error).toBeInstanceOf(CuratorQueueWaitTimeoutError);
+      expect((error as CuratorQueueWaitTimeoutError).waitedMs).toBe(1000);
+      expect(job).not.toHaveBeenCalled();
+      expect(queue.pending).toBe(0);
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('still resumes a yielded pass that is past the same age', async () => {
+      const queue = new CuratorJobQueue({ waitCeilingMs: 1000, sliceMs: 500 });
+      const log: string[] = [];
+      const gate = deferred();
+
+      const a = queue.run(windowedJob(log, 'a', 2, 600), {
+        priority: 'background',
+      });
+      const b = queue.run(
+        async () => {
+          await gate.promise;
+          return 'b';
+        },
+        { priority: 'background' },
+      );
+      // a runs window 1, then yields to b, which holds the slot on the gate.
+      await tick(600);
+      expect(queue.pending).toBe(2);
+
+      jest.setSystemTime(Date.now() + 5000);
+      gate.resolve();
+
+      await expect(b).resolves.toBe('b');
+      await tick(2000);
+      await expect(a).resolves.toBe('a');
+      expect(log).toEqual(['a1', 'a2']);
+    });
+
     it('never rejects a pass that gets its turn inside the ceiling', async () => {
       const queue = new CuratorJobQueue({ waitCeilingMs: 1000 });
       const blocker = deferred();

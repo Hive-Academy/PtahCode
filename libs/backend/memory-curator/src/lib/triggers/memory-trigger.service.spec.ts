@@ -3613,6 +3613,75 @@ describe('MemoryTriggerService — curateSessionForTaskEnd (task-end hook)', () 
     await first;
   });
 
+  describe('a pass still reading its transcript when the task-end step arrives', () => {
+    /** An episode pass that parks in the transcript read, as `h` sees it. */
+    async function startEpisodePassReadingTranscript(
+      h: ReturnType<typeof harness>,
+    ): Promise<() => void> {
+      let release: () => void = () => undefined;
+      (h.transcriptReader.read as jest.Mock).mockReturnValueOnce(
+        new Promise<string>((resolve) => {
+          release = () => resolve('');
+        }),
+      );
+      h.service.start();
+      h.stop.fire(stopPayload());
+      h.toolFailure.fire({
+        toolName: 'Bash',
+        toolInput: { command: 'npm test' },
+        error: 'TypeError: x is undefined',
+        isInterrupt: false,
+        sessionId: 's1',
+        workspaceRoot: '/ws',
+        timestamp: 10,
+      });
+      h.postToolUse.fire(
+        postToolUsePayload({
+          toolInput: { command: 'npm test' },
+          exitCode: 0,
+          success: true,
+        }),
+      );
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+      expect(h.transcriptReader.read).toHaveBeenCalledTimes(1);
+      expect(h.curate).not.toHaveBeenCalled();
+      expect(h.inFlight()).toBe(true);
+      return release;
+    }
+
+    const EPISODE_CONFIG = {
+      'memory.triggers.idleMs': 0,
+      'memory.triggers.turnThreshold': 0,
+    };
+
+    it('submits the pass in the close-out class once the read ends', async () => {
+      const h = harness(EPISODE_CONFIG);
+      const release = await startEpisodePassReadingTranscript(h);
+
+      await expect(
+        h.service.curateSessionForTaskEnd('s1', '/ws'),
+      ).resolves.toEqual({ kind: 'gated', gate: 'in-flight' });
+      release();
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+
+      expect(h.curate).toHaveBeenCalledTimes(1);
+      expect(h.curate).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionId: 's1', priority: 'close-out' }),
+      );
+    });
+
+    it('leaves the priority out when no task-end step arrived', async () => {
+      const h = harness(EPISODE_CONFIG);
+      const release = await startEpisodePassReadingTranscript(h);
+
+      release();
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+
+      expect(h.curate).toHaveBeenCalledTimes(1);
+      expect(h.curate.mock.calls[0][0]).not.toHaveProperty('priority');
+    });
+  });
+
   it('holds on the network back-off before the hourly slot: stalled, transcript not read', async () => {
     const h = harness();
     (h.curator.networkDeferralMs as jest.Mock).mockReturnValue(30_000);

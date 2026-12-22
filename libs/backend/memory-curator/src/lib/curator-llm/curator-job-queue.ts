@@ -434,6 +434,20 @@ export class CuratorJobQueue {
   /** Hand the slot to the best ready entry, when it is free. */
   private dispatch(): void {
     if (this.running !== null) return;
+    // A first-turn deadline is a promise to the caller. Its timer can lag the
+    // clock (it fires after the task that frees the slot), so the grant itself
+    // re-checks and never hands a turn to a pass that is already past it.
+    // Started entries have no deadline between slices.
+    const now = Date.now();
+    for (const candidate of [...this.ready]) {
+      if (candidate.started || candidate.deadline > now) continue;
+      this.dropWaiting(
+        candidate,
+        new CuratorQueueWaitTimeoutError(
+          candidate.deadline - candidate.submittedAt,
+        ),
+      );
+    }
     let next: Entry | null = null;
     for (const candidate of this.ready) {
       if (

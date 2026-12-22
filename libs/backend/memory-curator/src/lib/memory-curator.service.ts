@@ -269,6 +269,12 @@ export class MemoryCuratorService {
    * service is what makes "one running pass at a time" a host-wide property.
    */
   private readonly jobQueue = new CuratorJobQueue();
+  /**
+   * Counts `stop()` calls. A pass waiting for governor clearance is not in the
+   * queue yet, so `cancelAll()` cannot reach it; it compares this counter when
+   * the clearance resolves and ends instead of enqueuing in the next epoch.
+   */
+  private lifecycle = 0;
   /** The event ring buffer, the last-run cache and the pass-outcome recorders. */
   private readonly activity: CuratorActivityLog;
   /** Governor clearance before the queue, and the network back-off (C14 f). */
@@ -513,6 +519,7 @@ export class MemoryCuratorService {
     // Also runs when memory is switched off; `start()` follows later and the
     // queue accepts new passes again. Waiting passes settle as `host-shutdown`
     // and the running one ends at its next window, with its input untouched.
+    this.lifecycle++;
     this.jobQueue.cancelAll();
     if (this.disposer) {
       this.disposer();
@@ -551,6 +558,7 @@ export class MemoryCuratorService {
     // position, so a pass held behind a generating turn never blocks
     // `memory:runNow` (FU-16b-a, see `CuratorPassAdmission`). `null` means no
     // wait, and keeps the submission synchronous.
+    const lifecycle = this.lifecycle;
     const clearance = this.admission.clearance(
       key,
       state.userInitiated,
@@ -560,7 +568,9 @@ export class MemoryCuratorService {
       clearance === null
         ? this.enqueue(input, state, key)
         : clearance.then((outcome) => {
-            if (outcome === 'cancelled') {
+            // `stop()` ran while the pass waited: the pipeline is switched off,
+            // so the pass must not enqueue in the queue's next epoch.
+            if (outcome === 'cancelled' || this.lifecycle !== lifecycle) {
               return this.activity.recordDeferral(input.sessionId, {
                 reason: 'host-shutdown',
                 ...NOT_DISPATCHED,
@@ -1015,6 +1025,17 @@ export class MemoryCuratorService {
     } catch (error: unknown) {
       if (!(error instanceof CuratorPassWithdrawnError)) throw error;
       return withdrawn();
+    }
+    // The caller may have cancelled while the checkpoint was parked or waiting
+    // for its slice; nothing below this line may start for a cancelled pass.
+    if (input.signal?.aborted) {
+      return this.activity.recordDeferral(input.sessionId, {
+        reason: 'caller-aborted',
+        stage: 'resolve',
+        completedWindows: windows.length,
+        windows: windows.length,
+        retriesSpent: retryBudget.spent,
+      });
     }
     // A bot pass reads and writes only its own partition. The trailing access
     // argument is absent on the ordinary path, so those calls keep their arity.

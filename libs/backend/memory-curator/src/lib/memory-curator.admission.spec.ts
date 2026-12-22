@@ -72,6 +72,9 @@ function build(opts: {
   logger: Logger;
   extract: jest.Mock;
   governor?: BackgroundWorkGovernor | null;
+  /** Spies a spec reads to prove nothing was resolved or written. */
+  resolve?: jest.Mock;
+  insert?: jest.Mock;
 }): MemoryCuratorService {
   return new MemoryCuratorService(
     opts.logger,
@@ -81,14 +84,15 @@ function build(opts: {
     {
       list: jest.fn(() => ({ memories: [], total: 0 })),
       findMergeCandidates: jest.fn(() => []),
-      insertMemoryWithChunks: jest.fn().mockResolvedValue(undefined),
+      insertMemoryWithChunks:
+        opts.insert ?? jest.fn().mockResolvedValue(undefined),
       appendChunks: jest.fn().mockResolvedValue(undefined),
       getById: jest.fn(),
     } as unknown as MemoryStore,
     { read: jest.fn() } as unknown as ITranscriptReader,
     {
       extract: opts.extract,
-      resolve: jest.fn().mockResolvedValue([]),
+      resolve: opts.resolve ?? jest.fn().mockResolvedValue([]),
     } as unknown as ICuratorLLM,
     null,
     null,
@@ -481,6 +485,94 @@ describe('MemoryCuratorService — a governed pass parks outside the slot betwee
       expect.objectContaining({ outcome: 'ran' }),
     ]);
     expect(h.order.length).toBeGreaterThan(1);
+    turn.governor.dispose();
+  });
+
+  it('ends a pass whose clearance resolves after stop() without enqueuing it', async () => {
+    const logger = makeLogger();
+    const turn = controllableTurn(logger);
+    const insert = jest.fn().mockResolvedValue(undefined);
+    const resolve = jest.fn().mockResolvedValue([]);
+    const extract = jest.fn().mockResolvedValue(EXTRACTED);
+    const svc = build({
+      logger,
+      extract,
+      governor: turn.governor,
+      resolve,
+      insert,
+    });
+    const input = {
+      sessionId: 'stopped',
+      workspaceRoot: '/ws',
+      transcript: TRANSCRIPT,
+    };
+
+    turn.setBusy(true);
+    const pass = svc.curate(input);
+    await flush();
+    svc.stop();
+    turn.setBusy(false);
+
+    await expect(pass).resolves.toMatchObject({ outcome: 'stalled' });
+    expect(extract).not.toHaveBeenCalled();
+    expect(resolve).not.toHaveBeenCalled();
+    expect(insert).not.toHaveBeenCalled();
+    expect(svc.recentEvents(1)[0]).toMatchObject({
+      kind: 'rate-limited',
+      stats: { reason: 'host-shutdown' },
+    });
+
+    // Work submitted after start() belongs to the new lifecycle.
+    svc.start();
+    await expect(
+      svc.curate({ ...input, sessionId: 'after-restart' }),
+    ).resolves.toMatchObject({ outcome: 'ran' });
+    expect(extract).toHaveBeenCalledTimes(1);
+    turn.governor.dispose();
+  });
+
+  it('ends a pass the caller cancelled while the final checkpoint was parked', async () => {
+    const logger = makeLogger();
+    const turn = controllableTurn(logger);
+    const insert = jest.fn().mockResolvedValue(undefined);
+    const resolve = jest.fn().mockResolvedValue([]);
+    const extract = jest.fn(async (): Promise<CuratorExtraction> => {
+      // A chat turn starts during the only window: the checkpoint that guards
+      // the resolve step finds the governor busy and parks.
+      turn.setBusy(true);
+      return {
+        status: 'extracted',
+        drafts: [
+          { kind: 'fact', subject: 's', content: 'c', salienceHint: 0.5 },
+        ],
+      };
+    });
+    const svc = build({
+      logger,
+      extract,
+      governor: turn.governor,
+      resolve,
+      insert,
+    });
+    const controller = new AbortController();
+
+    const pass = svc.curate({
+      sessionId: 'cancelled',
+      workspaceRoot: '/ws',
+      transcript: TRANSCRIPT,
+      signal: controller.signal,
+    });
+    await flush();
+    expect(extract).toHaveBeenCalledTimes(1);
+    controller.abort();
+
+    await expect(pass).resolves.toMatchObject({ outcome: 'stalled' });
+    expect(resolve).not.toHaveBeenCalled();
+    expect(insert).not.toHaveBeenCalled();
+    expect(svc.recentEvents(1)[0]).toMatchObject({
+      kind: 'rate-limited',
+      stats: { reason: 'caller-aborted', stage: 'resolve' },
+    });
     turn.governor.dispose();
   });
 });

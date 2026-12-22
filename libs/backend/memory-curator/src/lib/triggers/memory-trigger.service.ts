@@ -220,6 +220,12 @@ type CurateEventKind =
 /** One live pass's in-flight claim; `sessionId` follows it through re-keys. */
 interface CurateClaim {
   sessionId: string;
+  /**
+   * Set when a task-end step found this pass in flight. The curator knows no
+   * pass yet while the transcript is read, so the raise is kept here and read
+   * again right before `curator.curate`.
+   */
+  closeOut?: boolean;
 }
 
 interface SessionState {
@@ -907,6 +913,8 @@ export class MemoryTriggerService {
         // only as long as that pass runs, so raise the pass instead of leaving
         // it behind other background work.
         this.curator.raisePriority(sessionId, 'close-out');
+        const live = this.inFlightCurates.get(sessionId);
+        if (live) live.closeOut = true;
         return { kind: 'gated', gate: 'in-flight' };
       }
       if (this.heldByNetworkBackoff(sessionId, 'task-end')) {
@@ -1628,7 +1636,11 @@ export class MemoryTriggerService {
         // The memory step of a finishing task must not wait behind the
         // background passes (TASK_2026_2584). The key is absent for the other
         // sources, which stay in the background class.
-        ...(source === 'task-end' ? { priority: 'close-out' as const } : {}),
+        // `claim.closeOut` keeps a raise that arrived while the transcript was
+        // read, before the curator held a pass to raise.
+        ...(source === 'task-end' || claim?.closeOut === true
+          ? { priority: 'close-out' as const }
+          : {}),
       });
       if (stats.outcome === 'stalled') {
         this.refundUndispatched(stats);
