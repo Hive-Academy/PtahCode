@@ -127,6 +127,12 @@ describe('Pi native catalog', () => {
     },
   );
 
+  it('asks before a Ptah tool rewrites a file in auto-edit mode', async () => {
+    const { request, invoke } = host('auto-edit');
+    await invoke('ptah_json_validate', { file: '.vscode/tasks.json' });
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
   it('does not run refused code', async () => {
     const { call, request, invoke } = host('ask');
     request.mockResolvedValue('decline');

@@ -6,7 +6,15 @@ import {
   realpathSync,
   statSync,
 } from 'node:fs';
-import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from 'node:path';
 import { z } from 'zod';
 import type { PiCheckpoint } from './pi-checkpoints';
 import type { PiHostOperation, PiPreparedOperation } from './pi-gate';
@@ -122,7 +130,7 @@ function applyEdits(
  * a trailing dot, space or stream.
  */
 const RUNS_CODE =
-  /(?:^|[\\/])(?:\.(?:git|husky|vscode|idea|claude|mcp\.json)|[^\\/]*~\d[^\\/]*|[^\\/]*\.code-workspace)[ .]*(?::[^\\/]*)?(?=[\\/]|$)/i;
+  /(?:^|[\\/])(?:\.(?:git|husky|vscode|idea|claude|cursor|codex|gemini|opencode|devcontainer|mcp\.json|devcontainer\.json)|opencode\.jsonc?|[^\\/]*~\d[^\\/]*|[^\\/]*\.code-workspace)[ .]*(?::[^\\/]*)?(?=[\\/]|$)/i;
 
 function runsCode(root: string, path: string): boolean {
   // macOS ignores some characters and treats look-alike letters as equal.
@@ -130,6 +138,24 @@ function runsCode(root: string, path: string): boolean {
     .normalize('NFKC')
     .replace(/\p{Default_Ignorable_Code_Point}/gu, '');
   return inside(root, path) && RUNS_CODE.test(name);
+}
+
+/** The workspace itself can be opened inside a protected folder. */
+const INSIDE_PROTECTED =
+  /[\\/]\.(?:(?:git|husky|vscode|idea)(?:[\\/]|$)|(?:claude|cursor|codex|gemini|opencode|devcontainer)$)/i;
+
+/**
+ * Git accepts a folder with any name that holds a `HEAD` file, and that folder
+ * has settings and hooks. So ask for a `HEAD` file and for each file below a
+ * folder that has one.
+ */
+function inGitFolder(path: string): boolean {
+  if (/^head[ .]*(?::.*)?$/i.test(basename(path))) return true;
+  for (let folder = dirname(path); ; folder = dirname(folder)) {
+    const head = stat(join(folder, 'HEAD'));
+    if (head && !head.isDirectory()) return true;
+    if (folder === dirname(folder)) return false;
+  }
 }
 
 function fileOperation(
@@ -184,10 +210,26 @@ function fileOperation(
   if (Buffer.byteLength(after) > FILE_BYTES)
     throw new Error('Pi file exceeds byte limit');
   // A protected folder can be a link, so test the requested name too.
-  const confirm = roots.some(
-    (root) => runsCode(root, target) || runsCode(root, requested),
-  );
-  return { card: { target, diff: { before, after } }, confirm, execute };
+  const git = inGitFolder(target) || inGitFolder(requested);
+  const confirm =
+    git ||
+    roots.some(
+      (root) =>
+        INSIDE_PROTECTED.test(root) ||
+        runsCode(root, target) ||
+        runsCode(root, requested),
+    );
+  const card = {
+    target,
+    diff: { before, after },
+    ...(git
+      ? {
+          rights:
+            'Git can use this folder as a repository and start programs that its files name.',
+        }
+      : {}),
+  };
+  return { card, confirm, execute };
 }
 
 /** Check scope and build the permission card. Relative paths and bash use the first root. */

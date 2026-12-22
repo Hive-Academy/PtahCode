@@ -94,12 +94,41 @@ describe('Pi tool approval', () => {
     '.v\u017fcode/tasks.json',
     '.g\u200cit/config',
     '.mcp.json',
+    '.cursor/mcp.json',
+    '.codex/config.toml',
+    '.gemini/settings.json',
+    '.devcontainer/devcontainer.json',
+    'opencode.json',
+    'plain/HEAD',
+    'plain/head.',
   ])('asks before a change to %s in auto-edit mode', async (path) => {
     const f = fixture('auto-edit');
     await f.call('write', { path, content: 'new' });
     expect(f.request).toHaveBeenCalledTimes(1);
     f.request.mockResolvedValueOnce('decline');
     await expect(f.call('write', { path, content: 'new' })).rejects.toThrow();
+  });
+
+  it('asks for each file below a Git folder with another name', async () => {
+    await mkdir(join(root, 'store/hooks'), { recursive: true });
+    const f = fixture('auto-edit');
+    await f.call('write', { path: 'store/config', content: 'new' });
+    expect(f.request).not.toHaveBeenCalled();
+    await writeFile(join(root, 'store/HEAD'), 'ref: refs/heads/main');
+    await f.call('write', { path: 'store/config', content: 'next' });
+    await f.call('write', { path: 'store/hooks/a', content: 'new' });
+    expect(f.request).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(f.request.mock.calls[0])).toContain(
+      'Git can use this folder as a repository',
+    );
+  });
+
+  it('does not ask for files beside or in a folder named HEAD', async () => {
+    await mkdir(join(root, 'src/HEAD'), { recursive: true });
+    const f = fixture('auto-edit');
+    for (const path of ['src/a.ts', 'src/HEAD/a.ts'])
+      await f.call('write', { path, content: 'new' });
+    expect(f.request).not.toHaveBeenCalled();
   });
 
   it('asks when a protected folder links to a plain folder', async () => {

@@ -407,6 +407,8 @@ export function createPiToolResolver(
             (name === 'execute_code'
               ? { tool: name, ...args }
               : { tool: name, arguments: args }),
+          // The host resolves the file of these tools, so always ask.
+          confirm: kind === 'file',
           execute: async (recheck, signal, lease) => {
             if (used) throw new PiToolRefusal('unavailable');
             used = true;
