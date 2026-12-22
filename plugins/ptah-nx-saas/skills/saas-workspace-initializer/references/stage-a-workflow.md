@@ -14,7 +14,7 @@ If the seed prompt already contains an intake block (product, users, constraints
 
 1. **Decide whether the card is consequential before you order its options.** It is consequential when it settles something costly to reverse — the topology, any provider, the persistence engine, the tenant model, the authentication approach, the frontend or API framework, the workspace tool — or when it asks a jurisdiction or tax fact, confirms a vendor class, asks the user to accept all recommendations, or asks permission to scaffold. If you are unsure, it is consequential.
 2. **A consequential card writes the deferring option first** — `Not sure yet`, `Leave this open`, `Stop here and wait for me` — so a card nobody answered defers instead of agreeing. This overrides the usual habit of putting the recommended option first: the recommendation goes second and stays labelled. Only the order changes.
-3. **A low-cost card keeps the recommended option first.** A choice the user can reverse for the price of an edit — the test runner, a framework version, a name — loses nothing to the timer, and leading it with a deferral turns a useful default into a stall. Label the recommendation and give its one-sentence reason exactly as elsewhere, and still offer a waiting option further down the list. The timer is meant to stay useful on the questions that do not matter much; spend the stall only where a wrong default is expensive.
+3. **A low-cost card keeps the recommended option first.** A choice the user can reverse for the price of an edit — the test runner, a framework version, a name — loses nothing to the timer, and leading it with a deferral turns a useful default into a stall. Label the recommendation and give its one-sentence reason exactly as elsewhere, and still offer a waiting option further down the list. The timer is meant to stay useful on the questions that do not matter much; spend the stall only where a wrong default is expensive. Because the recommendation is first here, a reply carrying only that first option may be a deliberate click or may be the timer, and nothing in the reply tells them apart: record that answer with status `proposed`, never `accepted`, and ask no second question — a confirmation round is the cost this classification exists to avoid.
 4. **A consequential question is never satisfied by its default.** Jurisdiction and tax facts, vendor-class confirmation, "accept all recommendations", and permission to scaffold each need a non-first option or a typed reply.
 5. **Every consequential option list in this file is already written deferring-first.** Keep it that way when you copy one into a card, and when you write a consequential question this file does not list. A consequential list that reads naturally — the commitment first, "not sure" last — is the broken one. A low-cost list reads naturally on purpose.
 6. **A deferring answer ends your turn.** Do not re-ask: you cannot tell a timeout from a user who meant to defer, and on a lost webview a re-ask loops instantly. State in one sentence what is still open, then stop and wait for a normal message. Dependent work stays pending, never approved.
@@ -126,9 +126,15 @@ tenant column and a named row-isolation enforcement point, a schema per tenant, 
 tenant. Recommend the shared schema with row isolation as the starting point and say what would
 change it — a compliance boundary that requires separate storage, one tenant large enough to need
 its own resources, or a promise of per-tenant restore. The facts step 2 collects here are the
-regulated data the product holds and any isolation already promised to a customer; steps 1, 5, 6
-and 7 are unchanged. Record it as decision `tenancy` with `sourcingRule` and `vendorClass`
-omitted. **Do this before Step c**: the foundation table there branches on the tenant model, so a
+regulated data the product holds and any isolation already promised to a customer. **Steps 4 and 7
+change with it**, because no product is ever chosen here: step 4 compares the four isolation models
+against each other rather than options inside a class, on blast radius if one tenant's data leaks,
+migration and backup cost, query and testing complexity, and per-tenant infrastructure cost at the
+scale this product expects — rows the project can reason about, not vendor pages to cite. Step 7
+has no product documentation to read, so what stands in its place is naming the enforcement point
+in the code that the chosen model depends on — the row filter, the schema switch, the connection
+per tenant — and the test that proves it holds. Steps 1, 5 and 6 are unchanged. Record it as
+decision `tenancy` with `sourcingRule` and `vendorClass` omitted. **Do this before Step c**: the foundation table there branches on the tenant model, so a
 tenancy decision nobody asked for leaves that table without its input.
 
 ### a2.4 Library layout
@@ -155,10 +161,15 @@ A capability nobody discussed is recorded too, with `undecided` as the final cho
 
 **Every decision also carries a `status`** of `accepted`, `proposed` or `open`, on its own visible
 line. `accepted` is the user's own choice. `open` is a choice nobody has made yet — including any
-card that came back carrying only its deferring first option, which is unanswered — and an `open`
-decision never carries a product name. `proposed` is a choice this skill had to settle to keep
-going, without asking: mark it `proposed`, name it in the chat sentence of the stage that settled
-it, and never write it as `accepted`. Before a2.4 and before the design stage, both of which read
+card that came back carrying only its deferring first option, which is unanswered. What an `open`
+decision may not carry is a **final choice** that names a product: `Final choice` stays
+`undecided` until the user decides. Its `Recommendation` line may name one, labelled as a
+recommendation and conditional on the facts it rests on, which is exactly what the unknown-fact
+rule in a2.3 asks for when the missing fact only moves a comparison row. The exception is an
+unknown that gates eligibility: there nothing is named, not even as a recommendation, because the
+shortlist itself may not lawfully serve this business. `proposed` is a choice this skill had to
+settle to keep going, without asking: mark it `proposed`, name it in the chat sentence of the
+stage that settled it, and never write it as `accepted`. Before a2.4 and before the design stage, both of which read
 these decisions, bring every `proposed` decision that is costly to reverse back to the user in one
 short list and say plainly that they never confirmed it. Costly to reverse means the topology, any
 provider, the persistence engine, the tenant model, the authentication approach, the frontend or

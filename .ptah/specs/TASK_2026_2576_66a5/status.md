@@ -10,7 +10,7 @@ every commit is pushed.
 | ---- | ----- |
 | Pull request | https://github.com/Hive-Academy/PtahCode/pull/1973 |
 | Branch | `feat/new-project-guided-setup` |
-| Head | `572a0b732d` (13 commits) |
+| Head | round 7 adds one commit on top of `ddbd96121e` (18 commits); read the pull request for the current SHA |
 | Task status | `in_review` |
 | Worktree | this one; keep it until the user authorizes cleanup |
 
@@ -52,6 +52,42 @@ in this branch and waits on the user. Decision 80.
 No dev Electron run was started: this round changed a backend constants file, a spec and skill
 Markdown — no renderer template, style or component — so the mandatory visual check does not
 apply, and the three authorized runs are used up.
+
+## Round 7 — CodeRabbit's pass over the final head
+
+**A green CodeRabbit check is not the same as no findings, and this round proves it twice over.**
+On head `ddbd96121e` the CodeRabbit check reported `pass` in 10m18s while the thread query
+returned **10 unresolved, non-outdated threads**, 8 of them newly opened by that same pass. The
+handoff recorded 2. Always run the GraphQL thread query; never read the check state alone.
+
+All 10 are Minor, all 10 were verified true against the tree before any edit, and every one sits
+on a line this pull request changed. Fixed in one commit, decisions 88 and 89:
+
+| Where | Finding |
+| ----- | ------- |
+| `repository-pattern.md:325` | The mapper import cannot resolve: the repository implementation is in `lib/repositories`, the mapper in `lib`. Now `../order-criteria.mapper`. |
+| `strategies.md:415` | Resolving an open capability released its dependents but never scheduled the capability itself; with no dependents there were no held batches, so it stayed unbuilt. |
+| `stage-a-workflow.md:130` | The tenancy pass declared steps 4 and 7 unchanged, but step 7 demands the chosen product's documentation and nobody sells a tenant model. Both steps now adapt. |
+| `stage-a-workflow.md:159` | A real contradiction: a2.3 requires an open decision to carry a recommendation when the missing fact only moves a comparison row, while the status rule forbade an open decision any product name. The prohibition now binds the **final choice**; the eligibility-gated case still names nothing. |
+| `harness-constants.ts:430`, `stage-a-workflow.md:17` | The `open` rule covers only a *deferring* first option, but a low-cost card leads with its recommendation, so a timeout-selected answer had no status and could be written `accepted`. Now `proposed`, with no second question. |
+| `dotnet-solution-initializer/SKILL.md:56` | Making this card low-cost meant a timeout silently selected **net8.0**, which left support on 2026-11-10 along with net9.0 (Microsoft lifecycle policy, read 2026-12-22). Now net10.0, the current LTS, with net8.0 named as the analyzer's floor rather than a target. |
+| `dotnet-solution-initializer/SKILL.md:70` | The timeout summary still claimed every card leads with a wait and that no answer can come from a timeout — contradicted by this PR's own two low-cost cards. |
+| `nestjs-deployment/SKILL.md:31` | An existing Prisma project with no `.ptah/scope-decisions.md` could select no migration command and was pushed into a comparison for a product it already runs. |
+
+The last one was fixed in **all 14 copies of the vendor gate**, not just the skill it was raised
+on. The first attempt was persistence-specific and made `nestjs-deployment` the only copy that
+differed from the other 13, which is exactly the drift decision 75 established the gate must not
+have. Re-measured after the generic rewrite: the gate block is byte-identical across all 14, the
+sole difference being the pre-existing trailing description line in the angular pair, which
+differs the same way in `main`. Decision 89.
+
+Threads 2 and 3 of the query — the two the handoff knew about — did **not** go outdated, though
+their fixes are in the tree. CodeRabbit's new threads at lines 130 and 159 are findings *about*
+those fixes, which confirms it read them.
+
+No dev Electron run: this round changed skill Markdown and one backend constants file, no
+renderer template, style or component, so the mandatory visual check has no subject. The three
+authorized runs remain spent.
 
 ## What remains
 

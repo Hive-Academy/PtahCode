@@ -13,6 +13,13 @@ Read `.ptah/scope-decisions.md` first.
   user and run it through the sourcing order: the pattern, the facts it depends on, the vendor
   class, a real comparison with dated sources, a conditional recommendation, their decision, and
   only then the product's own guidance.
+- If the project **already runs a product for this capability** and simply has no record for
+  it — an existing codebase that predates `.ptah/scope-decisions.md` — that is not an open
+  decision to source. Read the configuration that is already there, confirm it with the user in
+  one sentence, and keep using it. Record it in `.ptah/scope-decisions.md` as the existing
+  configuration, dated and marked as inherited rather than sourced, so a later reader can tell
+  the two apart. The comparison above is for a capability this project has not chosen yet, not
+  for one it already runs in production.
 - If a fact that **gates eligibility** — the country of the business, the regions money must
   reach, who owes the tax — is still unknown, the decision stays open and no product is
   recommended. Show the shortlist with that row marked `unknown` and name the one fact that

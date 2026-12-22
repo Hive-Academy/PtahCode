@@ -439,7 +439,11 @@ function buildProcedureSteps(
       'framework, and the workspace tool. If you are unsure whether ' +
       'something is costly, it is costly. A `proposed` decision that is ' +
       'genuinely cheap to change later stays `proposed` in the record and ' +
-      'needs no second question.',
+      'needs no second question. A low-cost card leads with its ' +
+      'recommendation instead of a deferral, so a reply carrying only that ' +
+      'first option may be my click or may be the timer, and nothing tells ' +
+      'the two apart: record that answer as `proposed`, never as ' +
+      '`accepted`, and ask me nothing further about it.',
   );
 
   steps.push(

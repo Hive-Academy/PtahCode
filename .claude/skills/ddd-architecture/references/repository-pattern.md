@@ -321,8 +321,8 @@ export function toWhere(criteria: OrderCriteria): Prisma.OrderWhereInput {
 ### Using Specifications
 
 ```typescript
-// In the repository implementation, which lives in infrastructure
-import { toWhere } from './order-criteria.mapper';
+// In the repository implementation, which lives in infrastructure/src/lib/repositories
+import { toWhere } from '../order-criteria.mapper';
 
 async findBySpecification(spec: OrderSpecification): Promise<Order[]> {
   const data = await this.prisma.order.findMany({

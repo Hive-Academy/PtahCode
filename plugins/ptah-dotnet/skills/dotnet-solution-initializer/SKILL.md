@@ -53,9 +53,9 @@ Do not start Round 2 until every Round 1 question is answered.
 
 ### Round 2 — .NET Stack (ask after Round 1 is complete)
 
-1. **Target framework** (low-cost) — net8.0 (LTS, recommended) / A newer release (net9.0 or net10.0) / Stop here and wait for me
-   - net8.0 is the floor `@nx/dotnet`'s MSBuild analyzer requires; recommend it unless the user's constraints call for a newer STS release, and say that in one sentence on the card.
-   - A newer release -> ask which one in the same turn, in plain text; net9.0 and net10.0 differ in support window, not in anything this skill decides.
+1. **Target framework** (low-cost) — net10.0 (LTS, recommended) / Another release (net11.0, or an older target this project is pinned to) / Stop here and wait for me
+   - net10.0 is the current LTS and the right default for a new solution; say that in one sentence on the card. `@nx/dotnet`'s MSBuild analyzer sets a *floor* of net8.0, and a floor is not a target: net8.0 and net9.0 both reached end of support on 10 November 2026 ([dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core), read 22 December 2026), so a new project must not start on either. Re-check the support table before repeating this: these dates move.
+   - Another release -> ask which one in the same turn, in plain text. net11.0 is the current STS, two years of support against three, and differs from net10.0 in support window rather than in anything this skill decides. An older target belongs only to a project a dependency pins there; say on the card that it is out of support if it is.
 2. **App shape** — Stop here and wait for me / Web API / Blazor / Minimal API + Worker. (If none fits, the user types `Class library` in Other, which the rows below still cover.)
    - Web API -> hands off to `dotnet-aspnetcore` in Stage B
    - Blazor -> hands off to `dotnet-blazor` in Stage B
@@ -77,10 +77,17 @@ Do not start Round 2 until every Round 1 question is answered.
 
 When the user picks "Recommend for me," give the one-sentence rationale from the table above before moving on. Discovery answers override every default in this skill.
 
-Every card above leads with `Stop here and wait for me`, as the rule in Round 1 requires, so no
-answer in this round can come from a timed-out or undelivered card. Questions 1, 5 and 6 offer
-`Recommend for me` second: that is the user handing the choice over on purpose. Questions 3 and 4
-offer `Leave open for the sourcing pass` second: that is the choice not being made yet at all.
+Questions 2, 3, 4 and 6 are the consequential ones and each leads with `Stop here and wait for
+me`, as the rule in Round 1 requires, so none of those four answers can come from a timed-out or
+undelivered card. Question 6 offers `Recommend for me` second: that is the user handing the choice
+over on purpose. Questions 3 and 4 offer `Leave open for the sourcing pass` second: that is the
+choice not being made yet at all.
+
+Questions 1 and 5 are the low-cost pair and lead with their recommendation, so a card the user
+never saw does resolve — to net10.0 and to xUnit. That is deliberate, and it is also why neither
+answer counts as confirmed: a reply carrying only the first option may be a click or may be the
+timer. Record both as `proposed`, never as `accepted`, and ask no second question. Either is a
+small edit later, which is the whole reason they are classified low-cost.
 
 ### Two Round 2 answers are provisional until Step a2 classifies them
 
