@@ -97,6 +97,20 @@ describe('project start model', () => {
     });
   });
 
+  it('replaces a what row left unknown with the description as the what fact', () => {
+    const rows = rowsFromExtraction([
+      { id: 'what', label: 'What it is', value: null, source: 'unknown' },
+      FACTS[1],
+    ]);
+    const intake = buildIntakeFromFacts('My idea', rows, []);
+    expect(intake.facts?.[0]).toMatchObject({
+      id: 'what',
+      value: 'My idea',
+      source: 'text',
+    });
+    expect(intake.unknown?.some((item) => item.id === 'what')).toBe(false);
+  });
+
   it('builds the text-only path from the user words alone', () => {
     const rows = rowsFromText(' My idea ');
     expect(rows).toHaveLength(1);

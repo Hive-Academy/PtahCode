@@ -216,10 +216,11 @@ export function buildIntakeFromFacts(
     }
   }
   // The description itself is always a fact, so the project keeps the user's words.
-  const hasWhat = [...facts, ...unknown].some(
-    (item) => item.id === WHAT_FACT_ID,
-  );
-  if (!hasWhat) {
+  // A `what` row left unknown (no value from the host, or cleared by the user) is
+  // replaced by the description, so the stored fact matches what the user wrote.
+  if (!facts.some((item) => item.id === WHAT_FACT_ID)) {
+    const asUnknown = unknown.findIndex((item) => item.id === WHAT_FACT_ID);
+    if (asUnknown >= 0) unknown.splice(asUnknown, 1);
     facts.unshift({
       id: WHAT_FACT_ID,
       label: WHAT_FACT_LABEL,

@@ -53,6 +53,9 @@ import { UnderstoodFactsComponent } from './understood-facts.component';
 /** Bounds the wait for the host to read the text. */
 const EXTRACT_TIMEOUT_MS = 60_000;
 
+/** The host's transport timeout and abort strings carry a method name, which the user must not see. */
+const TRANSPORT_FAILURE = /^RPC (timeout|aborted)\b/;
+
 type StartScreen = 'start' | 'facts';
 
 /**
@@ -470,6 +473,9 @@ export class ProjectStartPage {
   }
 
   setWhat(value: string): void {
+    // A running read belongs to the old text. Typing cancels it, so the facts
+    // the user confirms always come from the text that start() sends.
+    if (value !== this.what()) this.cancelExtraction();
     this.what.set(value);
     this.extractFailure.set(null);
     this.exampleLoaded.set(
@@ -503,7 +509,11 @@ export class ProjectStartPage {
       if (controller.signal.aborted || this.destroyRef.destroyed) return;
       if (!result.isSuccess() || !result.data) {
         this.extractFailure.set(
-          result.error || 'The request did not finish. Try again.',
+          !result.error
+            ? 'The request did not finish. Try again.'
+            : TRANSPORT_FAILURE.test(result.error)
+              ? 'The request took too long. Try again.'
+              : result.error,
         );
         return;
       }
@@ -515,9 +525,19 @@ export class ProjectStartPage {
       this.groups.set(groupsFromExtraction(result.data.groups));
       this.showFacts(null);
     } finally {
-      if (this.extraction === controller) this.extraction = null;
-      if (!this.destroyRef.destroyed) this.extracting.set(false);
+      // A cancelled read must not clear the state of a newer one.
+      if (this.extraction === controller) {
+        this.extraction = null;
+        if (!this.destroyRef.destroyed) this.extracting.set(false);
+      }
     }
+  }
+
+  private cancelExtraction(): void {
+    if (!this.extraction) return;
+    this.extraction.abort();
+    this.extraction = null;
+    this.extracting.set(false);
   }
 
   /** The way out when reading failed: the user's own text is the only fact. */
@@ -617,7 +637,7 @@ export class ProjectStartPage {
   }
 
   async back(): Promise<void> {
-    this.extraction?.abort();
+    this.cancelExtraction();
     await this.router.navigate(['/onboarding']);
   }
 

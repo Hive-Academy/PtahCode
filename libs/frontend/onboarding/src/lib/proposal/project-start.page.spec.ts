@@ -216,6 +216,110 @@ describe('ProjectStartPage', () => {
     expect(ctx.el.querySelector('[data-testid="facts-notice"]')).not.toBeNull();
   });
 
+  it('shows a plain message for a transport timeout or abort, not the method name', async () => {
+    for (const raw of [
+      'RPC timeout: harness:extract-facts',
+      'RPC aborted: harness:extract-facts',
+    ]) {
+      rpcCall.mockResolvedValueOnce(rpcFail(raw));
+      const ctx = setup();
+      await ctx.flush();
+      ctx.page.what.set('A paid community');
+      await ctx.page.continueWithText();
+      await ctx.flush();
+      const text =
+        ctx.el.querySelector('[data-testid="extract-error"]')?.textContent ??
+        '';
+      expect(text).toContain('The request took too long. Try again.');
+      expect(text).not.toContain('RPC');
+      expect(text).not.toContain('harness:');
+      ctx.fixture.destroy();
+    }
+  });
+
+  describe('while the text is being read', () => {
+    function slowExtraction() {
+      let resolve!: (value: RpcResult<unknown>) => void;
+      let signal: AbortSignal | undefined;
+      rpcCall.mockImplementationOnce(
+        (
+          _method: string,
+          _params: unknown,
+          options?: { signal?: AbortSignal },
+        ) => {
+          signal = options?.signal;
+          return new Promise((res) => {
+            resolve = res;
+          });
+        },
+      );
+      return {
+        resolve: (value: RpcResult<unknown>) => resolve(value),
+        wasAborted: () => signal?.aborted === true,
+      };
+    }
+
+    it('ignores the old result when the text changes and keeps the user able to continue', async () => {
+      const slow = slowExtraction();
+      const ctx = setup();
+      await ctx.flush();
+      ctx.page.what.set('A paid community');
+      const pending = ctx.page.continueWithText();
+      expect(ctx.page.extracting()).toBe(true);
+
+      ctx.page.setWhat('A paid community with a free tier');
+      expect(slow.wasAborted()).toBe(true);
+      expect(ctx.page.extracting()).toBe(false);
+
+      slow.resolve(rpcOk(EXTRACTED));
+      await pending;
+      await ctx.flush();
+      expect(ctx.page.screen()).toBe('start');
+      expect(ctx.page.rows()).toEqual([]);
+
+      // The new text reads again and its facts are the ones shown.
+      await ctx.page.continueWithText();
+      await ctx.flush();
+      expect(rpcCall).toHaveBeenLastCalledWith(
+        'harness:extract-facts',
+        { text: 'A paid community with a free tier' },
+        expect.anything(),
+      );
+      expect(ctx.page.screen()).toBe('facts');
+    });
+
+    it('does not let the aborted read clear a newer read', async () => {
+      const first = slowExtraction();
+      const ctx = setup();
+      await ctx.flush();
+      ctx.page.what.set('one');
+      const firstPending = ctx.page.continueWithText();
+      ctx.page.setWhat('two');
+      const second = slowExtraction();
+      const secondPending = ctx.page.continueWithText();
+      first.resolve(rpcFail('RPC aborted: harness:extract-facts'));
+      await firstPending;
+      expect(ctx.page.extracting()).toBe(true);
+      second.resolve(rpcOk(EXTRACTED));
+      await secondPending;
+      expect(ctx.page.extracting()).toBe(false);
+      expect(ctx.page.screen()).toBe('facts');
+    });
+
+    it('reads once when Continue is pressed twice', async () => {
+      const slow = slowExtraction();
+      const ctx = setup();
+      await ctx.flush();
+      ctx.page.what.set('A paid community');
+      const first = ctx.page.continueWithText();
+      await ctx.page.continueWithText();
+      expect(rpcCall).toHaveBeenCalledTimes(1);
+      slow.resolve(rpcOk(EXTRACTED));
+      await first;
+      expect(ctx.page.screen()).toBe('facts');
+    });
+  });
+
   it('reports a failure result from the host the same way', async () => {
     rpcCall.mockResolvedValueOnce(
       rpcOk({ success: false, error: 'No model is available.' }),
