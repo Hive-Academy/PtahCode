@@ -56,6 +56,7 @@ describe('live stored loopback model catalog', () => {
               max_model_len: 0,
               loaded_context_length: 1.5,
             },
+            { id: 'unsloth', loaded: true, context_length: 32768 },
             { id: 'unsupported + id' },
             { id: secret },
           ],
@@ -89,6 +90,7 @@ describe('live stored loopback model catalog', () => {
           { id: 'manual' },
           { id: 'model@q4', contextWindow: 4096 },
           { id: 'other' },
+          { id: 'unsloth', contextWindow: 32768 },
         ],
         skippedIds: true,
       });

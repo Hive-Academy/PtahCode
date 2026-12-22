@@ -14,6 +14,9 @@ const row = z.object({
   id: z.string().regex(/^[a-zA-Z0-9_.:@/-]{1,256}$/),
   loaded_context_length: tokens,
   max_model_len: tokens,
+  // Unsloth: the loaded size of a loaded model only.
+  loaded: z.boolean().optional().catch(undefined),
+  context_length: tokens,
 });
 const catalog = z.object({ data: z.array(z.unknown()).max(4096) });
 
@@ -66,7 +69,10 @@ async function requestModels(
           continue;
         }
         if (key && item.id.includes(key)) continue;
-        const contextWindow = item.loaded_context_length ?? item.max_model_len;
+        const contextWindow =
+          item.loaded_context_length ??
+          item.max_model_len ??
+          (item.loaded ? item.context_length : undefined);
         models.set(item.id, { id: item.id, contextWindow });
       }
       return models.size
