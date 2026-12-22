@@ -262,7 +262,7 @@ describe('ChatInputComponent live voice', () => {
     await create();
     type('fix');
     await toggle();
-    speakClip(session());
+    await speakClip(session());
     await settle();
     type('fix this');
     rpc.transcriptions[0]('in the owner spec');
@@ -281,7 +281,7 @@ describe('ChatInputComponent live voice', () => {
     await toggle();
     field().focus();
     field().setSelectionRange(2, 2);
-    speakClip(session());
+    await speakClip(session());
     rpc.transcriptions[0]('ef');
     await settle();
     expect(field().value).toBe('ab cd ef');
@@ -298,7 +298,7 @@ describe('ChatInputComponent live voice', () => {
     attachments.files.set([{ path: '/ws/a.ts', name: 'a.ts' } as never]);
     await toggle();
     type('look at');
-    speakClip(session());
+    await speakClip(session());
     byId('chat-send-btn')?.click();
     byId('chat-send-btn')?.click();
     await settle();
@@ -321,7 +321,7 @@ describe('ChatInputComponent live voice', () => {
     configure();
     await create();
     await toggle();
-    speakClip(session());
+    await speakClip(session());
     rpc.transcriptions[0]('keep these words');
     await settle();
     await toggle();
@@ -340,7 +340,7 @@ describe('ChatInputComponent live voice', () => {
     await settle();
     expect(byId('chat-voice-stage')).toBeNull();
     expect(first.store.voiceActive()).toBe(true);
-    speakClip(first);
+    await speakClip(first);
     rpc.transcriptions[0]('said while away');
     await settle();
     expect(field().value).toBe('');
@@ -381,7 +381,7 @@ describe('ChatInputComponent live voice', () => {
       query(`[aria-label="${name}"]`)?.click();
       await settle();
     };
-    speakClip(session());
+    await speakClip(session());
     await settle();
     rpc.transcriptions[0](null);
     await settle();
@@ -559,7 +559,7 @@ describe('ChatInputComponent live voice', () => {
       await create();
       type('typed first');
       await toggle();
-      speakClip(session());
+      await speakClip(session());
       rpc.transcriptions[0]('and dictated');
       await settle();
       expect(field().value).toBe('typed first and dictated');
@@ -674,7 +674,7 @@ describe('ChatInputComponent live voice', () => {
       configure();
       await create();
       await toggle();
-      speakClip(session());
+      await speakClip(session());
       byId('chat-send-btn')?.click();
       await settle();
       restore('a', 'queued follow-up');
@@ -715,7 +715,7 @@ describe('ChatInputComponent live voice', () => {
         new Promise<void>((resolve) => (accept = resolve)),
       );
       await toggle();
-      speakClip(session());
+      await speakClip(session());
       byId('chat-send-btn')?.click();
       await settle();
       activeTabId.set('b');
@@ -735,7 +735,7 @@ describe('ChatInputComponent live voice', () => {
       configure();
       await create();
       await toggle();
-      speakClip(session());
+      await speakClip(session());
       await toggle();
       rpc.transcriptions[0](null);
       await settle();
@@ -756,7 +756,7 @@ describe('ChatInputComponent live voice', () => {
       );
       attachments.images.set([image]);
       await toggle();
-      speakClip(session());
+      await speakClip(session());
       byId('chat-send-btn')?.click();
       await settle();
       activeTabId.set('b');
@@ -788,7 +788,7 @@ describe('ChatInputComponent live voice', () => {
       await create();
       type('typed');
       await toggle();
-      speakClip(session());
+      await speakClip(session());
       rpc.transcriptions[0]('dictated');
       await settle();
       activeTabId.set('b');

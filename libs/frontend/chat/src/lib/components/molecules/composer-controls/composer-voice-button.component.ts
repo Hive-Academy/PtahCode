@@ -2,6 +2,7 @@ import {
   ChangeDetectionStrategy,
   Component,
   computed,
+  DestroyRef,
   effect,
   inject,
   output,
@@ -71,6 +72,7 @@ export class ComposerVoiceButtonComponent {
   private readonly voiceOwner = inject(VoiceOwnerService);
   private readonly consent = inject(CloudSpeechConsentService);
   private starting = false;
+  private destroyed = false;
 
   /** A transcript (trimmed, non-empty) for the owner to insert at the caret. */
   readonly transcript = output<string>();
@@ -112,6 +114,7 @@ export class ComposerVoiceButtonComponent {
   protected readonly SquareIcon = Square;
 
   constructor() {
+    inject(DestroyRef).onDestroy(() => (this.destroyed = true));
     // Live voice took the microphone: end this recording, and keep its words.
     effect(() => {
       if (this.voiceOwner.owner() === null || !this.isRecording()) return;
@@ -140,9 +143,12 @@ export class ComposerVoiceButtonComponent {
       const consent = await this.consent.check();
       if (consent === 'unknown')
         this.failed.emit('Could not read the voice settings. Try again.');
-      // Live voice can start while the question is open.
-      if (consent !== 'allowed' || this.liveVoiceOn()) return;
+      // Live voice or another recording can start while the question is open.
+      if (consent !== 'allowed' || this.destroyed) return;
+      if (this.liveVoiceOn() || this.voiceInput.isBusy()) return;
       await this.voiceInput.startRecording();
+      // No control is left to stop this recording.
+      if (this.destroyed) return this.voiceInput.cancelRecording();
     } finally {
       this.starting = false;
     }

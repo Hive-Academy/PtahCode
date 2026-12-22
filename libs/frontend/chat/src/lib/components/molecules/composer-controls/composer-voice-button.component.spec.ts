@@ -18,6 +18,8 @@ function setup(options: { electron?: boolean } = {}) {
   const voice = {
     isRecording: () => state() === 'recording',
     isTranscribing: () => state() === 'transcribing',
+    isBusy: () => state() !== 'idle',
+    cancelRecording: jest.fn(() => state.set('idle')),
     elapsedSeconds: elapsed,
     error,
     startRecording: jest.fn(async () => {
@@ -187,5 +189,28 @@ describe('ComposerVoiceButtonComponent', () => {
     await fixture.whenStable();
     expect(voice.stopRecording).toHaveBeenCalledTimes(1);
     expect(transcripts).toEqual(['half a thought']);
+  });
+
+  it('opens no microphone when it is destroyed while the question is open', async () => {
+    const { component, fixture, voice, consent } = setup();
+    let answer: (value: 'allowed') => void = () => undefined;
+    consent.check.mockReturnValueOnce(
+      new Promise((resolve) => (answer = resolve)),
+    );
+    const toggled = component.toggle();
+    fixture.destroy();
+    answer('allowed');
+    await toggled;
+    expect(voice.startRecording).not.toHaveBeenCalled();
+  });
+
+  it('closes a microphone that opens after it is destroyed', async () => {
+    const { component, fixture, voice, state } = setup();
+    voice.startRecording.mockImplementationOnce(async () => {
+      fixture.destroy();
+      state.set('recording');
+    });
+    await component.toggle();
+    expect(voice.cancelRecording).toHaveBeenCalledTimes(1);
   });
 });

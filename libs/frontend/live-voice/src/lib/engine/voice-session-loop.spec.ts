@@ -71,7 +71,10 @@ function createHarness(
     'captureFactories' | 'onCaptureOpened' | 'continueWindowMs'
   > = {},
   ownership: Partial<
-    Pick<VoiceSurfacePort, 'beforeOpenCapture' | 'isStillOwner'>
+    Pick<
+      VoiceSurfacePort,
+      'beforeOpenCapture' | 'beforeSendClip' | 'isStillOwner'
+    >
   > = {},
 ): Harness {
   const store = new VoiceSurfaceStore();
@@ -1645,6 +1648,31 @@ describe('VoiceSessionLoop', () => {
       await h.loop['onClip'](clip('a'));
       expect(h.store.voiceError()?.kind).toBe('assets');
       expect(h.store.draft().failedClip).toBe(true);
+    });
+
+    it('sends no clip, and no retry of it, that the surface refuses', async () => {
+      const beforeSendClip = jest.fn(async () => false);
+      const h = createHarness('hands-free', {}, { beforeSendClip });
+      await h.loop.start();
+      await h.loop['onClip'](clip('a'));
+      const segment = h.store.draft().segments.find((s) => s.kind === 'clip');
+      if (segment?.kind !== 'clip') throw new Error('The clip is not kept.');
+      await h.loop.retryClip(segment.id);
+      expect(beforeSendClip).toHaveBeenCalledTimes(2);
+      expect(h.rpc.call).not.toHaveBeenCalledWith(
+        'voice:transcribe',
+        expect.anything(),
+        expect.anything(),
+      );
+      expect(h.store.draft().failedClip).toBe(true);
+      expect(h.store.voiceError()?.message).toContain('was not sent');
+
+      beforeSendClip.mockResolvedValue(true);
+      const retried = h.loop.retryClip(segment.id);
+      await flush();
+      await h.transcribe('a', 'hello');
+      await retried;
+      expect(h.store.draft().text).toBe('hello');
     });
 
     it('ignores Retry once a newer message has superseded the failed reply (TASK_2026_2553_03d0 #2 / R2 review §4)', async () => {

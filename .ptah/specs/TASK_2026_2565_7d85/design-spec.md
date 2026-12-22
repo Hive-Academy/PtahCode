@@ -1293,7 +1293,9 @@ neither covered a mixed configuration. Corrected:
 
 - The gate is the app's confirm dialog, with Cancel, Continue and a link to Voice settings. It asks
   before the claim, and again before a later microphone opening if the provider changed to a cloud
-  one. Two callers share one question. The Command Center keeps its own flow and has no gate.
+  one. Each clip, retries included, passes the same check before it leaves: a refused clip stays
+  as a failed part. An accepted answer covers only the provider setup that its question named.
+  Two callers share one question. The Command Center keeps its own flow and has no gate.
 - `voicePrivacyOf(provider)` gives the text for the gate and for the toggle tooltip.
 - A device that ends its own stream (unplugged) shows "The microphone was disconnected" with
   **Retry microphone**. The session keeps the voice, so replies can still be spoken. This is in the

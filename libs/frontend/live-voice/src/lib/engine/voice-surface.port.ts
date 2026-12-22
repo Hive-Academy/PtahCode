@@ -86,6 +86,11 @@ export interface VoiceSurfacePort extends VoiceLoopOptions {
    * changes no state. Must not reject.
    */
   readonly beforeOpenCapture: () => Promise<boolean>;
+  /**
+   * Runs before each clip leaves the renderer, retries included. `false` keeps
+   * the clip as a failed one. Absent: every clip is sent.
+   */
+  readonly beforeSendClip?: () => Promise<boolean>;
   /** False once another surface took the voice; checked after every await of a capture start. */
   readonly isStillOwner: () => boolean;
   /** A start failed or was cancelled while voice is not on: give up the claim, if any. */

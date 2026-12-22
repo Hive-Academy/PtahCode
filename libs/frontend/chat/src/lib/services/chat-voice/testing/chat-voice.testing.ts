@@ -67,12 +67,14 @@ export function stubVoiceDevices(): { start: jest.SpyInstance } {
   return { start };
 }
 
-/** The microphone closes one utterance; its transcript is still open. */
-export function speakClip(session: ChatVoiceSession): void {
+/** The microphone closes one utterance and sends it; its transcript is still open. */
+export async function speakClip(session: ChatVoiceSession): Promise<void> {
   const loop = session.loop as unknown as {
     onClip(clip: { audioBase64: string; mimeType: string }): Promise<void>;
   };
   void loop.onClip({ audioBase64: 'clip', mimeType: 'audio/wav' });
+  // The consent check runs before the clip leaves.
+  await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 export interface VoiceTab {

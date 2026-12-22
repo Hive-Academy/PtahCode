@@ -1387,14 +1387,20 @@ export class VoiceSessionLoop {
   private async transcribe(slot: ClipSlotId, clip: PcmClip): Promise<void> {
     let transcript: string | null = null;
     let remediation: string | undefined;
+    let refused = false;
     const exits = this.exits;
+    const { beforeSendClip } = this.port;
     try {
-      const result = await this.rpc.call('voice:transcribe', clip, {
-        timeout: 30_000,
-      });
-      if (result.success && result.data?.ok)
-        transcript = result.data.transcript;
-      else if (result.data?.ok === false) remediation = result.data.remediation;
+      if (beforeSendClip && !(await beforeSendClip())) refused = true;
+      else {
+        const result = await this.rpc.call('voice:transcribe', clip, {
+          timeout: 30_000,
+        });
+        if (result.success && result.data?.ok)
+          transcript = result.data.transcript;
+        else if (result.data?.ok === false)
+          remediation = result.data.remediation;
+      }
     } catch {
       // degradation-audit: reported — a failed clip stays in the draft with Retry and Remove
       transcript = null;
@@ -1407,7 +1413,10 @@ export class VoiceSessionLoop {
       this.draft.settleClip(slot, { state: 'failed' });
       this.publishDraft();
       const message =
-        remediation ?? 'Transcription failed. Retry the clip or use text.';
+        remediation ??
+        (refused
+          ? 'This part was not sent for transcription. Retry or remove it.'
+          : 'Transcription failed. Retry the clip or use text.');
       this.port.state.setVoiceError({
         kind: remediation ? 'assets' : 'stt',
         message,

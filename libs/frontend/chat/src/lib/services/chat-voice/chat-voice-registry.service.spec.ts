@@ -193,7 +193,7 @@ describe('ChatVoiceRegistry', () => {
     await registry.turnOn('a', () => 'one');
     const session = registry.activeFor('a');
     if (!session) throw new Error('live voice is off');
-    speakClip(session);
+    await speakClip(session);
     await registry.turnOff();
     await flush();
     expect(registry.activeFor('a')).toBeNull();
@@ -276,7 +276,7 @@ describe('ChatVoiceRegistry', () => {
       await harness.registry.turnOn('a', () => '');
       const session = harness.registry.activeFor('a');
       if (!session) throw new Error('live voice is off');
-      speakClip(session);
+      await speakClip(session);
       harness.rpc.transcriptions[0](text);
       await flush();
       return session.loop.finishDraft();
@@ -495,7 +495,7 @@ describe('ChatVoiceRegistry', () => {
     await registry.turnOn('a', () => '');
     const session = registry.activeFor('a');
     if (!session) throw new Error('live voice is off');
-    speakClip(session);
+    await speakClip(session);
     await registry.turnOff();
     rpc.transcriptions[0](null);
     await flush();
@@ -570,6 +570,19 @@ describe('ChatVoiceRegistry', () => {
       expect(await loop?.start()).toBe(false);
       expect(confirm).toHaveBeenCalledTimes(1);
       expect(devices.start).toHaveBeenCalledTimes(1);
+    });
+
+    it('asks before a clip leaves when the provider changed under an open microphone', async () => {
+      const { registry, rpc, confirm } = setup();
+      await registry.turnOn('a', () => '');
+      const session = registry.activeFor('a');
+      if (!session) throw new Error('Live voice is off.');
+      rpc.state.stt = 'elevenlabs';
+      confirm.mockResolvedValueOnce(false);
+      await speakClip(session);
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(rpc.transcriptions).toHaveLength(0);
+      expect(session.store.draft().failedClip).toBe(true);
     });
   });
 });
