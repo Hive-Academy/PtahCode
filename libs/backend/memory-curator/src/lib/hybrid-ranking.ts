@@ -18,6 +18,7 @@ import type { CuratorLogger } from './sqlite-reader-deps.types';
 import { buildFtsQueryPlan, executeFtsQueryPlan } from './fts-query.util';
 import { rerankFused } from './memory-rerank';
 import type { IReranker } from '@ptah-extension/persistence-sqlite';
+import { MIN_SOURCE_WEIGHT, RRF_SEARCH_K } from '@ptah-extension/memory-contracts';
 import {
   BudgetExceededError,
   remainingMs,
@@ -25,8 +26,12 @@ import {
 } from './search-deadline';
 import type { VectorCandidate } from './scoped-vector-search';
 
-/** Smoothing constant of the RRF score. Lower keeps more rank separation. */
-export const RRF_K_DEFAULT = 25;
+/**
+ * Smoothing constant of the RRF score. Lower keeps more rank separation.
+ * Taken from memory-contracts, which prompt-injection consumers also read to
+ * derive their score floor, so the two cannot drift apart.
+ */
+export const RRF_K_DEFAULT = RRF_SEARCH_K;
 
 /** Shared empty map, so a skipped rerank allocates nothing. */
 const EMPTY_SCORES: ReadonlyMap<number, number> = new Map();
@@ -87,7 +92,9 @@ export function computeHybridWeights(tokenCount: number): {
   bm25: number;
   vec: number;
 } {
-  const bm25 = tokenCount < 4 ? 0.6 : 0.3;
+  // MIN_SOURCE_WEIGHT doubles as the long-query bm25 weight: it is the smallest
+  // weight either channel ever receives; see its doc comment.
+  const bm25 = tokenCount < 4 ? 0.6 : MIN_SOURCE_WEIGHT;
   return { bm25, vec: 1 - bm25 };
 }
 

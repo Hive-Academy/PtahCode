@@ -100,14 +100,25 @@ export interface StackWorkspacePlan {
 /**
  * The skills that drive this stack's Stage A.
  *
- * `domain` is pinned to `ddd-architecture` because bounded-context modelling is
- * language-independent — the whole point of the split is that only
- * `initializer` and `architect` vary per stack.
+ * `domain`, `design` and `surface` are pinned literals because none of the
+ * three varies by language: bounded-context modelling, visual direction and
+ * artifact authoring are the same job on every stack. Only `initializer` and
+ * `architect` vary, which is the whole point of the split.
+ *
+ * `design` and `surface` were added by TASK_2026_2576. Before it, this set had
+ * three slots, so a new workspace received exactly three skills and the UI/UX
+ * stage had no designer to invoke — the skill ships in `ptah-core`, which
+ * `registerStartNewProject` already auto-enables, and was unreachable only
+ * because nothing listed it here. See `collectProfileSkillSlugs`.
  */
 export interface StackSkillSet {
   readonly initializer: string;
   readonly architect: string;
   readonly domain: 'ddd-architecture';
+  /** Visual direction and the main journey, for projects with screens. */
+  readonly design: 'ui-ux-designer';
+  /** Publishing a stage as a readable page rather than a chat table. */
+  readonly surface: 'ptah-surface-authoring';
 }
 
 /** One chip in the New Project intake's stack question. */

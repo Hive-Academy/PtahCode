@@ -1,0 +1,1100 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Community platform — how the system is laid out</title>
+<style>
+:root{
+  --paper: var(--b1, #EDEEF0);
+  --card:  var(--b2, #FBFCFD);
+  --rule:  var(--b3, #C8CED6);
+  --ink:   var(--bc, #18222E);
+  --ink-soft: var(--bcm, #55636F);
+  --warn:  var(--state-ink-err, #B3123C);
+  --ok:    var(--state-ink-done, #0B6E4F);
+  --link:  var(--ptah-link, #1B4FA8);
+
+  --identity:#2563C9;
+  --community:#A4176F;
+  --content:#0E7A63;
+  --learning:#5B2FBF;
+  --billing:#9A5B06;
+  --notify:#5D6B7A;
+  --outside:#3B4654;
+
+  --s0:.75rem; --s1:.875rem; --s2:1rem; --s3:1.333rem;
+  --s4:1.777rem; --s5:2.369rem; --s6:3.157rem;
+
+  --sign: "Helvetica Neue", Helvetica, Arial, ui-sans-serif, system-ui, sans-serif;
+  --read: ui-serif, Georgia, "Times New Roman", serif;
+}
+html[data-theme="dark"]{
+  --paper: var(--b1, #0F151C);
+  --card:  var(--b2, #161E28);
+  --rule:  var(--b3, #2B3744);
+  --ink:   var(--bc, #E7ECF2);
+  --ink-soft: var(--bcm, #95A3B2);
+  --warn:  var(--state-ink-err, #FF8098);
+  --ok:    var(--state-ink-done, #4ED4A4);
+  --link:  var(--ptah-link, #8FB6FF);
+
+  --identity:#6FA2FF;
+  --community:#F07BC0;
+  --content:#3FC9A8;
+  --learning:#A98BFF;
+  --billing:#E0A54A;
+  --notify:#9AA8B6;
+  --outside:#AFBCC9;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0; background:var(--paper); color:var(--ink);
+  font-family:var(--read); font-size:var(--s2); line-height:1.65;
+  -webkit-font-smoothing:antialiased;
+}
+.wrap{max-width:74rem;margin:0 auto;padding:0 1.25rem 6rem}
+h1,h2,h3,h4,.sign{font-family:var(--sign);font-weight:700;letter-spacing:-.015em;line-height:1.15}
+h2{font-size:var(--s4);margin:0 0 .35rem}
+h3{font-size:var(--s3);margin:0 0 .35rem}
+p{max-width:68ch}
+a{color:var(--link)}
+hr.rule{border:0;border-top:1px solid var(--rule);margin:3.5rem 0 2.25rem}
+
+/* ---------- masthead + map hero ---------- */
+header.top{padding:2.25rem 0 1rem}
+.kicker{font-family:var(--sign);font-size:var(--s0);color:var(--ink-soft);margin:0 0 .5rem}
+h1{font-size:var(--s5);margin:0 0 .5rem;max-width:22ch}
+.standfirst{font-size:var(--s3);color:var(--ink-soft);max-width:60ch;margin:0}
+
+figure.map{margin:1.5rem 0 0}
+.mapframe{background:var(--card);border:1px solid var(--rule);border-radius:4px;padding:.75rem}
+svg.transit{display:block;width:100%;height:auto}
+.zone rect{stroke-width:2.5}
+.zone .zlabel{font-family:var(--sign);font-weight:700;font-size:17px;fill:#fff}
+.zone .zrole{font-family:var(--sign);font-weight:400;font-size:11px;fill:#fff;opacity:.82}
+.edge{fill:none;stroke-width:3.5;stroke-linecap:round}
+.edge.dim{opacity:.22}
+.elabel{font-family:var(--sign);font-size:11px;fill:var(--ink-soft)}
+.elabel.dim{opacity:.25}
+.outside rect{fill:none;stroke:var(--outside);stroke-width:2;stroke-dasharray:5 4}
+.outside text{font-family:var(--sign);font-size:13px;font-weight:700;fill:var(--ink)}
+.hop{opacity:0}
+.playing .hop{opacity:1}
+.stepdot{fill:var(--warn)}
+.steptag{font-family:var(--sign);font-size:12px;font-weight:700;fill:var(--ink)}
+.maptools{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin-top:.75rem}
+
+/* ---------- controls ---------- */
+button{font-family:var(--sign);font-size:var(--s1);cursor:pointer}
+.btn{
+  background:var(--card);color:var(--ink);border:1px solid var(--rule);
+  border-radius:3px;padding:.5rem .85rem;font-weight:600;
+}
+.btn:hover{border-color:var(--ink-soft)}
+.btn[aria-pressed="true"]{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+.btn.primary{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+:focus-visible{outline:3px solid var(--link);outline-offset:2px}
+
+/* ---------- term glossary buttons ---------- */
+.term{
+  font-family:inherit;font-size:inherit;background:none;border:0;padding:0;
+  color:inherit;border-bottom:2px dotted var(--link);cursor:help;
+}
+.term[aria-expanded="true"]{border-bottom-style:solid}
+.gloss{
+  display:none;margin:.6rem 0 .9rem;padding:.7rem .9rem;
+  background:var(--card);border-left:3px solid var(--link);border-radius:0 3px 3px 0;
+  font-size:var(--s1);max-width:62ch;
+}
+.gloss.open{display:block}
+
+/* ---------- journey ---------- */
+ol.journey{list-style:none;counter-reset:j;padding:0;margin:1.25rem 0 0;max-width:72ch}
+ol.journey li{counter-increment:j;display:grid;grid-template-columns:2.4rem 1fr;gap:1rem;padding:.9rem 0;border-top:1px solid var(--rule)}
+ol.journey li::before{
+  content:counter(j);font-family:var(--sign);font-weight:700;font-size:var(--s2);
+  background:var(--ink);color:var(--paper);width:2.4rem;height:2.4rem;border-radius:50%;
+  display:grid;place-items:center;
+}
+.where{font-family:var(--sign);font-size:var(--s0);font-weight:700;text-transform:none}
+
+/* ---------- context cards ---------- */
+.contexts{display:grid;gap:1rem;grid-template-columns:repeat(auto-fit,minmax(19rem,1fr));margin-top:1.25rem}
+details.ctx{background:var(--card);border:1px solid var(--rule);border-left-width:5px;border-radius:3px}
+details.ctx summary{list-style:none;cursor:pointer;padding:.85rem 1rem;display:flex;gap:.6rem;align-items:baseline}
+details.ctx summary::-webkit-details-marker{display:none}
+.ctxname{font-family:var(--sign);font-weight:700;font-size:var(--s3)}
+.ctxrole{font-family:var(--sign);font-size:var(--s0);color:var(--ink-soft);margin-left:auto}
+.ctxbody{padding:0 1rem 1rem}
+table.ent{width:100%;border-collapse:collapse;font-size:var(--s1);margin-top:.5rem}
+table.ent th{text-align:left;font-family:var(--sign);font-size:var(--s0);color:var(--ink-soft);font-weight:600;padding:.35rem .5rem .35rem 0;border-bottom:1px solid var(--rule)}
+table.ent td{padding:.45rem .5rem .45rem 0;border-bottom:1px solid var(--rule);vertical-align:top}
+table.ent td:first-child{font-family:var(--sign);font-weight:700;white-space:nowrap}
+.root{font-family:var(--sign);font-size:var(--s0);color:var(--ok);font-weight:700}
+
+/* ---------- decisions ---------- */
+.dec{background:var(--card);border:1px solid var(--rule);border-radius:3px;margin:1rem 0;overflow:hidden}
+.dec.challenged{border-color:var(--warn);border-width:2px}
+.dechead{padding:1rem 1.15rem;display:flex;gap:.75rem;align-items:flex-start;flex-wrap:wrap}
+.dectitle{font-family:var(--sign);font-size:var(--s3);font-weight:700;margin:0}
+.flag{
+  font-family:var(--sign);font-size:var(--s0);font-weight:700;
+  border:1.5px solid var(--warn);color:var(--warn);border-radius:2px;padding:.1rem .45rem;white-space:nowrap;
+}
+.said{margin:0 1.15rem;padding:.7rem .9rem;border-left:3px solid var(--ink-soft);background:var(--paper);font-size:var(--s1)}
+.decgrid{display:grid;gap:0;grid-template-columns:repeat(auto-fit,minmax(15rem,1fr));margin:1rem 0 0;border-top:1px solid var(--rule)}
+.cell{padding:.9rem 1.15rem;border-right:1px solid var(--rule);border-bottom:1px solid var(--rule)}
+.cell h4{font-size:var(--s0);color:var(--ink-soft);margin:0 0 .3rem;font-weight:600}
+.cell p{margin:0;font-size:var(--s1)}
+.cost{font-family:var(--sign);font-weight:700;font-size:var(--s2)}
+.cost.high{color:var(--warn)}
+.cost.med{color:var(--billing)}
+.cost.low{color:var(--ok)}
+.opts{padding:1rem 1.15rem}
+.opts fieldset{border:0;padding:0;margin:0}
+.opts legend{font-family:var(--sign);font-size:var(--s0);color:var(--ink-soft);font-weight:600;padding:0 0 .5rem}
+.opt{display:flex;gap:.6rem;align-items:flex-start;padding:.4rem 0;font-size:var(--s1)}
+.opt input{margin-top:.35rem;flex:none}
+textarea{
+  width:100%;margin-top:.6rem;background:var(--paper);color:var(--ink);
+  border:1px solid var(--rule);border-radius:3px;padding:.6rem;font:inherit;font-size:var(--s1);resize:vertical;
+}
+.sources{font-size:var(--s0);color:var(--ink-soft);padding:0 1.15rem 1rem;margin:0}
+.unver{color:var(--warn);font-weight:700;font-family:var(--sign);font-size:var(--s0)}
+
+/* ---------- worked example: the seven steps ---------- */
+.worked{border-color:var(--ink);border-width:2px}
+.banner{
+  background:var(--ink);color:var(--paper);font-family:var(--sign);font-size:var(--s1);
+  padding:.55rem 1.15rem;margin:0;font-weight:600;
+}
+.step{border-top:1px solid var(--rule);padding:1rem 1.15rem;display:grid;
+  grid-template-columns:2.1rem 1fr;gap:0 .85rem;align-items:start}
+.step > .n{
+  font-family:var(--sign);font-weight:700;font-size:var(--s1);line-height:1.5rem;
+  width:1.6rem;height:1.6rem;border:2px solid var(--ink);border-radius:50%;
+  display:grid;place-items:center;
+}
+.step > .sbody{min-width:0}
+.step h4{font-family:var(--sign);font-size:var(--s2);margin:.05rem 0 .35rem}
+.step p,.step li{font-size:var(--s1);margin:.3rem 0;max-width:62ch}
+.step.locked > .n{border-color:var(--ink-soft);color:var(--ink-soft)}
+.step.locked h4,.step.locked p{color:var(--ink-soft)}
+.who{font-family:var(--sign);font-size:var(--s0);color:var(--ink-soft);font-weight:600}
+ul.obl{margin:.3rem 0;padding-left:1.1rem}
+ul.obl li{margin:.25rem 0}
+ul.obl code{font-size:.9em;background:var(--paper);padding:.05rem .25rem;border-radius:2px}
+
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(14rem,1fr));gap:.75rem;margin:.5rem 0 .25rem}
+.facts label{display:block;font-family:var(--sign);font-size:var(--s0);color:var(--ink-soft);font-weight:600;margin-bottom:.2rem}
+.facts select{
+  width:100%;background:var(--paper);color:var(--ink);border:1px solid var(--rule);
+  border-radius:3px;padding:.45rem;font:inherit;font-size:var(--s1);
+}
+
+.classgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(16rem,1fr));gap:.75rem;margin:.5rem 0}
+.klass{border:1px solid var(--rule);border-radius:3px;padding:.7rem .85rem;background:var(--paper)}
+.klass.closed{border-style:dashed;opacity:.72}
+.klass h5{font-family:var(--sign);font-size:var(--s1);margin:0 0 .3rem}
+.klass p{font-size:var(--s0);margin:.25rem 0;max-width:none}
+.verdict{font-family:var(--sign);font-size:var(--s0);font-weight:700;display:inline-block;margin-top:.35rem}
+.verdict.no{color:var(--warn)}
+.verdict.yes{color:var(--ok)}
+
+.cmpwrap{overflow-x:auto;margin:.5rem 0;border:1px solid var(--rule);border-radius:3px}
+table.cmp{border-collapse:collapse;width:100%;min-width:46rem;font-size:var(--s0)}
+table.cmp th,table.cmp td{border-bottom:1px solid var(--rule);padding:.5rem .6rem;text-align:left;vertical-align:top}
+table.cmp thead th{font-family:var(--sign);background:var(--paper);position:sticky;top:0}
+table.cmp tbody th{font-family:var(--sign);font-weight:600;color:var(--ink-soft);white-space:nowrap}
+.mark{font-family:var(--sign);font-weight:700;font-size:var(--s0)}
+.mark.yes{color:var(--ok)}
+.mark.unk{color:var(--billing)}
+.mark.no{color:var(--warn)}
+
+/* ---------- build or adopt ---------- */
+.rule3{display:grid;grid-template-columns:repeat(auto-fit,minmax(16rem,1fr));gap:.75rem;margin:1rem 0}
+.rule3 .r{border:1px solid var(--rule);border-radius:3px;padding:.75rem .9rem;background:var(--card)}
+.rule3 p{font-size:var(--s1);margin:.4rem 0 0;max-width:none}
+.rk{
+  font-family:var(--sign);font-size:var(--s0);font-weight:700;letter-spacing:.01em;
+  display:inline-block;padding:.08rem .42rem;border-radius:2px;border:1.5px solid currentColor;
+}
+.rk.core{color:var(--community)}
+.rk.supp{color:var(--notify)}
+.rk.gen{color:var(--billing)}
+table.cmp.src tbody th{white-space:normal;color:var(--ink);font-size:var(--s1)}
+table.cmp.src td{font-size:var(--s0)}
+tr.flagrow{background:color-mix(in srgb, var(--warn) 7%, transparent)}
+
+.reco{border-left:3px solid var(--ok);background:var(--paper);padding:.7rem .9rem;margin:.5rem 0;font-size:var(--s1)}
+.reco.pending{border-left-color:var(--billing)}
+.reco strong{font-family:var(--sign)}
+.gap{border:1px dashed var(--warn);border-radius:3px;padding:.6rem .85rem;margin:.6rem 0;font-size:var(--s0)}
+.gap h5{font-family:var(--sign);font-size:var(--s1);margin:0 0 .3rem;color:var(--warn)}
+.gap ul{margin:.2rem 0;padding-left:1.1rem}
+
+/* ---------- reply bar ---------- */
+.replybar{
+  position:sticky;bottom:0;background:var(--card);border-top:2px solid var(--ink);
+  padding:.8rem 1.25rem;display:flex;gap:.75rem;align-items:center;flex-wrap:wrap;z-index:5;
+}
+.count{font-family:var(--sign);font-weight:700}
+#replyout{display:none;margin-top:1rem}
+#replyout.open{display:block}
+.limit{background:var(--card);border:1px dashed var(--rule);border-radius:3px;padding:1rem 1.15rem;margin-top:1.5rem;font-size:var(--s1)}
+.limit h3{font-size:var(--s2)}
+@media (prefers-reduced-motion: reduce){*{transition:none!important;animation:none!important}}
+@media (max-width:640px){
+  :root{--s5:1.9rem;--s4:1.5rem}
+  .cell{border-right:0}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="top">
+  <p class="kicker">Community platform &middot; architecture handover &middot; read this before writing code</p>
+  <h1>Six places where work happens, and the lines between them</h1>
+  <p class="standfirst">You are about to build a paid community platform. This page is the map. It names every part of the system, shows how a real member&rsquo;s payment travels through it, and records which decisions are still open.</p>
+</header>
+
+<figure class="map">
+  <div class="mapframe">
+  <svg class="transit" id="map" viewBox="0 0 980 560" role="img"
+       aria-label="Map of six bounded contexts: Identity, Community, Content, Learning, Billing and Notifications, with the lines that connect them and the external Stripe system.">
+    <defs>
+      <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/>
+      </marker>
+    </defs>
+
+    <!-- edges first, so zones sit on top -->
+    <g id="edges">
+      <path class="edge e-id" d="M190 95 L190 150 Q190 170 215 170 L400 170" stroke="var(--identity)" marker-end="url(#ar)"/>
+      <text class="elabel e-id-t" x="222" y="162">who you are (user id + claims)</text>
+
+      <path class="edge e-id2" d="M250 70 L700 70 Q730 70 730 95 L730 120" stroke="var(--identity)" marker-end="url(#ar)"/>
+      <path class="edge e-id3" d="M250 78 L640 78 Q660 78 660 100 L660 290" stroke="var(--identity)" marker-end="url(#ar)" opacity=".55"/>
+
+      <path class="edge e-pay" d="M160 400 L160 300 Q160 250 300 230 L400 222" stroke="var(--billing)" marker-end="url(#ar)"/>
+      <text class="elabel e-pay-t" x="150" y="286">MembershipActivated &rarr;</text>
+
+      <path class="edge e-mem" d="M560 200 L690 165" stroke="var(--community)" marker-end="url(#ar)"/>
+      <text class="elabel e-mem-t" x="572" y="176">may they read?</text>
+
+      <path class="edge e-lrn" d="M560 235 L690 300" stroke="var(--community)" marker-end="url(#ar)"/>
+      <text class="elabel e-lrn-t" x="574" y="268">may they learn?</text>
+
+      <path class="edge e-stripe" d="M95 455 L95 430" stroke="var(--billing)" marker-end="url(#ar)"/>
+
+      <path class="edge e-note" d="M200 440 Q330 500 430 500 L470 500" stroke="var(--notify)" marker-end="url(#ar)"/>
+      <text class="elabel e-note-t" x="258" y="528">send the receipt</text>
+    </g>
+
+    <!-- zones -->
+    <g class="zone" id="z-identity">
+      <rect x="60" y="30" width="260" height="66" rx="3" fill="var(--identity)" stroke="var(--identity)"/>
+      <text class="zlabel" x="76" y="58">Identity</text>
+      <text class="zrole" x="76" y="78">generic &middot; one person, many communities</text>
+    </g>
+    <g class="zone" id="z-community">
+      <rect x="400" y="150" width="200" height="86" rx="3" fill="var(--community)" stroke="var(--community)"/>
+      <text class="zlabel" x="416" y="182">Community</text>
+      <text class="zrole" x="416" y="202">core &middot; the tenancy boundary</text>
+      <text class="zrole" x="416" y="220">who may do what, where</text>
+    </g>
+    <g class="zone" id="z-content">
+      <rect x="690" y="120" width="230" height="66" rx="3" fill="var(--content)" stroke="var(--content)"/>
+      <text class="zlabel" x="706" y="148">Content</text>
+      <text class="zrole" x="706" y="168">core &middot; the discussion feed</text>
+    </g>
+    <g class="zone" id="z-learning">
+      <rect x="690" y="270" width="230" height="66" rx="3" fill="var(--learning)" stroke="var(--learning)"/>
+      <text class="zlabel" x="706" y="298">Learning</text>
+      <text class="zrole" x="706" y="318">core &middot; courses and progress</text>
+    </g>
+    <g class="zone" id="z-billing">
+      <rect x="60" y="370" width="230" height="66" rx="3" fill="var(--billing)" stroke="var(--billing)"/>
+      <text class="zlabel" x="76" y="398">Billing</text>
+      <text class="zrole" x="76" y="418">core &middot; money and the ledger</text>
+    </g>
+    <g class="zone" id="z-notify">
+      <rect x="470" y="470" width="230" height="60" rx="3" fill="var(--notify)" stroke="var(--notify)"/>
+      <text class="zlabel" x="486" y="497">Notifications</text>
+      <text class="zrole" x="486" y="516">supporting &middot; transactional email</text>
+    </g>
+    <g class="outside">
+      <rect x="60" y="455" width="150" height="54" rx="3"/>
+      <text x="76" y="478">Stripe</text>
+      <text x="76" y="497" style="font-weight:400;font-size:11px;fill:var(--ink-soft)">outside your system</text>
+    </g>
+
+    <!-- journey overlay -->
+    <g class="hop" id="hops">
+      <circle class="stepdot" cx="135" cy="455" r="9"/><text class="steptag" x="150" y="449">1</text>
+      <circle class="stepdot" cx="135" cy="403" r="9"/><text class="steptag" x="150" y="397">2</text>
+      <circle class="stepdot" cx="400" cy="222" r="9"/><text class="steptag" x="386" y="246">3</text>
+      <circle class="stepdot" cx="690" cy="300" r="9"/><text class="steptag" x="668" y="294">4</text>
+      <circle class="stepdot" cx="520" cy="470" r="9"/><text class="steptag" x="534" y="464">5</text>
+    </g>
+  </svg>
+  </div>
+  <div class="maptools">
+    <button class="btn" id="playBtn" aria-pressed="false">Follow a member&rsquo;s payment</button>
+    <span style="font-size:var(--s0);color:var(--ink-soft)">Highlights the five hops in the story below.</span>
+  </div>
+</figure>
+
+<hr class="rule">
+
+<section>
+  <h2>How to read the map</h2>
+  <p>Three words do most of the work on this page. Each one is a button &mdash; press it whenever you lose the thread.</p>
+
+  <p>Each coloured box is a
+  <button class="term" aria-expanded="false" aria-controls="g1" id="t1">bounded context</button>.
+  Inside a box sits one or more
+  <button class="term" aria-expanded="false" aria-controls="g2" id="t2">aggregate</button>,
+  and each aggregate is built from
+  <button class="term" aria-expanded="false" aria-controls="g3" id="t3">entities</button>.
+  The lines are not database joins. They are the only ways one box may talk to another.</p>
+
+  <div class="gloss" id="g1" role="region" aria-labelledby="t1">
+    <strong>Bounded context</strong> &mdash; a part of the system where every word has exactly one meaning.
+    &ldquo;Member&rdquo; inside <em>Community</em> means a person with a role and an access status.
+    &ldquo;Member&rdquo; inside <em>Billing</em> means whoever the money is attached to.
+    Keeping them in separate boxes is what stops one team&rsquo;s change from quietly breaking another&rsquo;s.
+    If you ever find yourself adding an <code>if</code> for &ldquo;but in the billing case&hellip;&rdquo;, you have crossed a boundary that should have stayed closed.
+  </div>
+  <div class="gloss" id="g2" role="region" aria-labelledby="t2">
+    <strong>Aggregate</strong> &mdash; a small cluster of data that must always be correct together, with one object in charge of it.
+    That object is the <span class="root">root</span>. You load the root, you change it through its own methods, you save it, and the whole cluster is written in one transaction.
+    Nothing outside reaches past the root to touch the inside. In practice: load a <code>Course</code> to add a lesson; never save a lesson on its own.
+  </div>
+  <div class="gloss" id="g3" role="region" aria-labelledby="t3">
+    <strong>Entity</strong> &mdash; one thing with an identity that lasts. A <code>Post</code> is still the same post after you edit its body.
+    Contrast a value with no identity, such as a price, which you replace rather than edit.
+    Entities inside an aggregate are reached through the root. Entities in <em>other</em> aggregates are referenced by id only &mdash; never by object.
+  </div>
+
+  <p>Two rules travel with every line on this map:</p>
+  <ul>
+    <li><strong>One aggregate per transaction.</strong> If a single request must change two aggregates, it sends an event instead and accepts a short delay.</li>
+    <li><strong>One owner per fact.</strong> Payment state lives in Billing. Access state lives in Community. Credentials live in Identity. When two boxes disagree, the owner wins.</li>
+  </ul>
+</section>
+
+<hr class="rule">
+
+<section>
+  <h2>One member, one payment, five hops</h2>
+  <p>Abstract boxes are hard to hold in your head, so here is a real thing happening. A member pays for a community and ends up able to open a course. Press <em>Follow a member&rsquo;s payment</em> above to light the route on the map.</p>
+
+  <ol class="journey">
+    <li>
+      <div>
+        <p class="where" style="color:var(--billing)">Stripe &rarr; Billing</p>
+        <p>The member pays on a Stripe-hosted page. Stripe calls your webhook. Billing checks the signature, translates Stripe&rsquo;s vocabulary into yours, and writes a <code>LedgerEntry</code>: gross, your platform fee, the creator&rsquo;s net. The ledger is append-only, so a refund is a new row, never an edit.</p>
+      </div>
+    </li>
+    <li>
+      <div>
+        <p class="where" style="color:var(--billing)">Inside Billing</p>
+        <p>The <code>Subscription</code> aggregate moves from <code>pending</code> to <code>active</code>. That is the whole of Billing&rsquo;s job. It does <em>not</em> reach into Community and flip a membership, because that would make two owners for one fact.</p>
+      </div>
+    </li>
+    <li>
+      <div>
+        <p class="where" style="color:var(--community)">Billing &rarr; Community</p>
+        <p>Billing publishes <code>MembershipActivated</code> through an
+        <button class="term" aria-expanded="false" aria-controls="g4" id="t4">outbox</button>.
+        Community listens and sets <code>Membership.status</code> to active. This is the <em>only</em> way a payment grants access.</p>
+        <div class="gloss" id="g4" role="region" aria-labelledby="t4">
+          <strong>Outbox</strong> &mdash; you save the event into your own database inside the same transaction as the data change, then a separate worker publishes it. Without this, a crash between &ldquo;payment saved&rdquo; and &ldquo;event sent&rdquo; leaves a paying member with no access, and nothing to replay.
+        </div>
+      </div>
+    </li>
+    <li>
+      <div>
+        <p class="where" style="color:var(--learning)">Learning asks Community</p>
+        <p>The member opens a course. Learning does not look at subscriptions or at Stripe. It asks one question &mdash; is this membership active? &mdash; and Community answers. <code>Enrollment</code> then tracks progress and completed lessons.</p>
+      </div>
+    </li>
+    <li>
+      <div>
+        <p class="where" style="color:var(--notify)">Notifications</p>
+        <p>Notifications heard the same event and sends the receipt. It decides nothing. If you ever find business rules in here, they are in the wrong box.</p>
+      </div>
+    </li>
+  </ol>
+  <p style="margin-top:1.25rem"><strong>The thing worth remembering:</strong> money never grants access directly. It raises an event, and the owner of access acts on it. Trace any access bug along this route and you will find the broken hop.</p>
+</section>
+
+<hr class="rule">
+
+<section>
+  <h2>What lives in each context</h2>
+  <p>Open a box to see its aggregates. The <span class="root">root</span> marker shows the object in charge.</p>
+
+  <div class="contexts">
+
+    <details class="ctx" style="border-left-color:var(--identity)">
+      <summary><span class="ctxname">Identity</span><span class="ctxrole">generic</span></summary>
+      <div class="ctxbody">
+        <p style="font-size:var(--s1);margin:0">One person, one account, many communities. Nothing else stores a password.</p>
+        <table class="ent">
+          <tr><th>Aggregate</th><th>Holds</th></tr>
+          <tr><td>User <span class="root">root</span></td><td>credentials, verified email, profile basics</td></tr>
+          <tr><td>Session <span class="root">root</span></td><td>refresh tokens, revocation</td></tr>
+        </table>
+        <p style="font-size:var(--s1);color:var(--warn);margin:.6rem 0 0"><strong>Open decision D1.</strong> Whether you build this or adopt it is not settled. See the decisions below.</p>
+      </div>
+    </details>
+
+    <details class="ctx" style="border-left-color:var(--community)">
+      <summary><span class="ctxname">Community</span><span class="ctxrole">core</span></summary>
+      <div class="ctxbody">
+        <p style="font-size:var(--s1);margin:0">The tenancy boundary. Every row in Content, Learning and Events carries this context&rsquo;s id.</p>
+        <table class="ent">
+          <tr><th>Aggregate</th><th>Holds</th></tr>
+          <tr><td>Community <span class="root">root</span></td><td>slug, branding, settings, owner</td></tr>
+          <tr><td>Membership <span class="root">root</span></td><td>userId, communityId, role (owner / admin / moderator / member), access status</td></tr>
+        </table>
+        <p style="font-size:var(--s1);margin:.6rem 0 0"><code>Membership</code> is the access record. Billing events change its status; a creator can also remove someone directly.</p>
+      </div>
+    </details>
+
+    <details class="ctx" style="border-left-color:var(--content)">
+      <summary><span class="ctxname">Content</span><span class="ctxrole">core</span></summary>
+      <div class="ctxbody">
+        <p style="font-size:var(--s1);margin:0">The discussion feed. Every post belongs to exactly one community.</p>
+        <table class="ent">
+          <tr><th>Aggregate</th><th>Holds</th></tr>
+          <tr><td>Post <span class="root">root</span></td><td>body, author, pinned, status, reactions</td></tr>
+          <tr><td>Comment</td><td>postId, author, body &mdash; reached through its post</td></tr>
+        </table>
+      </div>
+    </details>
+
+    <details class="ctx" style="border-left-color:var(--learning)">
+      <summary><span class="ctxname">Learning</span><span class="ctxrole">core</span></summary>
+      <div class="ctxbody">
+        <p style="font-size:var(--s1);margin:0">Courses. Access is always checked against Community, never against payment.</p>
+        <table class="ent">
+          <tr><th>Aggregate</th><th>Holds</th></tr>
+          <tr><td>Course <span class="root">root</span></td><td>modules, lessons, publish state</td></tr>
+          <tr><td>Enrollment <span class="root">root</span></td><td>memberId, courseId, progress, completed lessons</td></tr>
+        </table>
+      </div>
+    </details>
+
+    <details class="ctx" style="border-left-color:var(--billing)">
+      <summary><span class="ctxname">Billing</span><span class="ctxrole">core</span></summary>
+      <div class="ctxbody">
+        <p style="font-size:var(--s1);margin:0">All money. Stripe is wrapped so its vocabulary never leaks past this box.</p>
+        <table class="ent">
+          <tr><th>Aggregate</th><th>Holds</th></tr>
+          <tr><td>Offer <span class="root">root</span></td><td>price, interval, community, Stripe price reference</td></tr>
+          <tr><td>Subscription <span class="root">root</span></td><td>member, offer, state: pending &rarr; active &rarr; past_due &rarr; canceled</td></tr>
+          <tr><td>CreatorAccount <span class="root">root</span></td><td>Stripe Connect account, onboarding state</td></tr>
+          <tr><td>LedgerEntry <span class="root">root</span></td><td>append-only: gross, platform fee, creator net, refunds</td></tr>
+        </table>
+      </div>
+    </details>
+
+    <details class="ctx" style="border-left-color:var(--notify)">
+      <summary><span class="ctxname">Notifications</span><span class="ctxrole">supporting</span></summary>
+      <div class="ctxbody">
+        <p style="font-size:var(--s1);margin:0">Transactional email only at launch: verification, password reset, receipts. It consumes events and decides nothing.</p>
+        <table class="ent">
+          <tr><th>Aggregate</th><th>Holds</th></tr>
+          <tr><td>EmailDelivery <span class="root">root</span></td><td>template, recipient, status</td></tr>
+        </table>
+      </div>
+    </details>
+  </div>
+
+  <p style="margin-top:1.25rem"><strong>Named but not built yet:</strong> Events (<code>Event</code>, <code>Rsvp</code>), Directory and Leaderboard. The last two are read models &mdash; they own no data of their own and are rebuilt from events, so they can be added later without a migration.</p>
+</section>
+
+<hr class="rule">
+
+<section>
+  <h2>What to build, and what not to</h2>
+  <p>Each zone above carries a word: <em>core</em>, <em>supporting</em> or <em>generic</em>. Those words are not decoration. They decide whether the capability is worth writing at all, and they decide it before anyone compares products.</p>
+
+  <div class="rule3">
+    <div class="r"><span class="rk core">Core</span><p>This is the business. Nobody else can build it for you, and a competitor copying it would be copying your product. <strong>Write it yourself.</strong></p></div>
+    <div class="r"><span class="rk supp">Supporting</span><p>Specific to you, but not what you are selling. <strong>Write it or hand it off</strong> &mdash; judge it on time, not on principle.</p></div>
+    <div class="r"><span class="rk gen">Generic</span><p>Every product of this kind needs it and they all need the same thing. <strong>Adopt something maintained.</strong> Writing it spends your months on a solved problem.</p></div>
+  </div>
+
+  <p>The catch is that the word belongs to the capability, not the zone. A core zone almost always contains generic machinery, and that is the part that quietly gets written by hand.</p>
+
+  <div class="cmpwrap">
+    <table class="cmp src">
+      <thead><tr><th scope="col">Zone</th><th scope="col">Zone is</th><th scope="col">What is inside it</th><th scope="col">Then</th></tr></thead>
+      <tbody>
+        <tr class="flagrow">
+          <th scope="row">Identity</th><td><span class="rk gen">Generic</span></td>
+          <td>Sign-in, sessions, password reset, account recovery. None of it is the business.</td>
+          <td><strong>Adopt.</strong> <span class="mark no">Your plan said &ldquo;own login, JWT issuance&rdquo;.</span> That is the one case where the label and the plan disagree &mdash; see D1.</td>
+        </tr>
+        <tr>
+          <th scope="row">Community</th><td><span class="rk core">Core</span></td>
+          <td>Membership, roles, and <strong>moderation</strong> &mdash; moderation decides what your communities feel like.</td>
+          <td><strong>Build.</strong> No question asked, because there is nothing to compare.</td>
+        </tr>
+        <tr>
+          <th scope="row">Content</th><td><span class="rk core">Core</span></td>
+          <td>The feed and how it is ordered: <span class="rk core">core</span>. Media storage and transcoding: <span class="rk gen">generic</span>. Full-text search: <span class="rk gen">generic</span>.</td>
+          <td><strong>Split.</strong> Write the feed. Adopt the storage and the search. Neither was ever discussed with you.</td>
+        </tr>
+        <tr>
+          <th scope="row">Learning</th><td><span class="rk core">Core</span></td>
+          <td>Courses, lessons, progress.</td>
+          <td><strong>Build.</strong></td>
+        </tr>
+        <tr class="flagrow">
+          <th scope="row">Billing</th><td><span class="rk core">Core</span></td>
+          <td>Your fee split, the append-only ledger and the subscription state machine: <span class="rk core">core</span>. Card processing, payout rails and tax calculation: <span class="rk gen">generic</span>.</td>
+          <td><strong>Split.</strong> One label was covering two very different jobs. You were asked about a provider &mdash; but the question offered one name and an &ldquo;Other&rdquo; box, so the answer settled nothing. See D4.</td>
+        </tr>
+        <tr>
+          <th scope="row">Notifications</th><td><span class="rk supp">Supporting</span></td>
+          <td>Which events notify whom: <span class="rk supp">supporting</span>. Actually delivering email: <span class="rk gen">generic</span>.</td>
+          <td><strong>Adopt the sending.</strong> Keep the rules about who hears what.</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="limit" style="border-style:solid;border-color:var(--warn)">
+    <h3>Where this went wrong in your plan</h3>
+    <p>The domain model labelled Identity <strong>Generic</strong> and, in the same row, recorded <strong>&ldquo;Own login, JWT issuance&rdquo;</strong>. The classification was right. It just had no consequence attached to it, so nothing caught the contradiction.</p>
+    <p style="margin-bottom:0">Billing shows the other half of the problem. It is labelled Core, which is true of your fee split and your ledger &mdash; and in the same breath its entities name a specific payment provider. You were asked which provider, but the question offered one name and an &ldquo;Other&rdquo; box. The label travelled; the reasoning did not.</p>
+  </div>
+
+  <p><strong>You can still override any of this.</strong> &ldquo;We are building our own login anyway&rdquo; is a legitimate answer. It gets recorded as your decision, with your reason, instead of passing silently as the default. That is the whole difference.</p>
+</section>
+
+<hr class="rule">
+
+<section>
+  <h2>Decisions, and what each one costs to undo</h2>
+  <p>Two of these go against what you asked for. They are marked, and the reason is written out. You can keep your original choice on every one of them &mdash; the point is that you choose it knowing the cost, not by default.</p>
+
+  <form id="decisions">
+
+  <!-- D1 AUTH -->
+  <article class="dec challenged" data-id="D1" data-title="Authentication">
+    <div class="dechead">
+      <h3 class="dectitle">D1 &middot; How people sign in</h3>
+      <span class="flag">Pushing back</span>
+    </div>
+    <p class="said">You said: &ldquo;We want to build our own login system so we fully own the user data.&rdquo;</p>
+    <p class="said" style="border-left-color:var(--warn);margin-top:.5rem">Identity is classified <span class="rk gen">Generic</span>, and generic means adopt. Your plan said build. This decision is where that contradiction gets settled, one way or the other.</p>
+    <div class="decgrid">
+      <div class="cell"><h4>What you actually want</h4><p>Custody of the user records, and no vendor able to hold your accounts hostage. That is a <em>data</em> goal.</p></div>
+      <div class="cell"><h4>What building login means</h4><p>A different job: password hashing (Argon2id), breached-password checks, email verification, reset, session and refresh-token rotation, MFA, device management, account recovery, lockout and credential-stuffing defence, audit logs &mdash; then SSO and SCIM when your first business customer asks.</p></div>
+      <div class="cell"><h4>The option you were never shown</h4><p>Auth libraries that run inside your own application and write users to <em>your</em> Postgres. You keep the table. You do not write the cryptography. That satisfies the custody goal without the maintenance.</p></div>
+      <div class="cell"><h4>Cost of changing later</h4><p class="cost high">High</p><p>Password hashes, live sessions and every integration move together. Cheap now, painful after launch.</p></div>
+    </div>
+    <div class="opts">
+      <fieldset>
+        <legend>Your call</legend>
+        <label class="opt"><input type="radio" name="D1" value="Adopt an in-database auth library; keep user records in our own Postgres" checked><span><strong>Recommended &mdash; adopt a library, keep the data.</strong> Users stay in your database. Candidates to compare: SuperTokens, Keycloak, Zitadel, Supabase Auth. Fit with NestJS needs confirming per candidate.</span></label>
+        <label class="opt"><input type="radio" name="D1" value="Use a managed identity provider"><span><strong>Managed provider.</strong> Least work, fastest to SSO. Records live with the vendor; check the export path before signing.</span></label>
+        <label class="opt"><input type="radio" name="D1" value="Keep my choice: build our own login"><span><strong>Keep my choice &mdash; build it.</strong> Defensible if you have a specific requirement no library meets. Say which, and we will design for it.</span></label>
+      </fieldset>
+      <label for="c-D1" class="sign" style="font-size:var(--s0);color:var(--ink-soft)">Anything to add?</label>
+      <textarea id="c-D1" name="c-D1" rows="2" placeholder="Optional. For example: we need to keep our existing user table."></textarea>
+    </div>
+    <p class="sources"><span class="unver">Check before quoting:</span> per-candidate NestJS fit is unverified in our research. Requirements for self-built login come from NIST SP 800-63B-4 and the OWASP authentication, password-storage and session cheat sheets.</p>
+  </article>
+
+  <!-- D2 TOPOLOGY -->
+  <article class="dec challenged" data-id="D2" data-title="Service topology">
+    <div class="dechead">
+      <h3 class="dectitle">D2 &middot; One deployable, or six</h3>
+      <span class="flag">Pushing back</span>
+    </div>
+    <p class="said">You said: &ldquo;Use microservices from day one so it can scale.&rdquo;</p>
+    <div class="decgrid">
+      <div class="cell"><h4>Why this came up</h4><p>The six boxes on the map are <em>design</em> boundaries. They do not have to be six separate deployments. Those are two different decisions that often get merged into one.</p></div>
+      <div class="cell"><h4>What six deployments costs you</h4><p>Six pipelines, six sets of logs, network calls where a function call would do, and the payment-to-access story above becomes a distributed transaction you must make retry-safe. On a three-month timeline, with one team, that is most of your budget.</p></div>
+      <div class="cell"><h4>The alternative</h4><p>A modular monolith: one deployable, the same six module boundaries enforced in the build. You get the boundaries now and the option to split later.</p></div>
+      <div class="cell"><h4>Cost of changing later</h4><p class="cost low">Low &mdash; in one direction</p><p>Splitting a module out is routine <em>if</em> the boundaries held. Merging services back is not. Start joined.</p></div>
+    </div>
+    <div class="opts">
+      <fieldset>
+        <legend>Your call</legend>
+        <label class="opt"><input type="radio" name="D2" value="Modular monolith with enforced module boundaries" checked><span><strong>Recommended &mdash; modular monolith.</strong> Split a module out when something real forces it: an independent release cadence, or a measured bottleneck.</span></label>
+        <label class="opt"><input type="radio" name="D2" value="Three services: Identity, Billing, Community"><span><strong>Middle path &mdash; three services.</strong> Identity, Billing, and one Community service holding feed, courses and notifications.</span></label>
+        <label class="opt"><input type="radio" name="D2" value="Keep my choice: separate services from day one"><span><strong>Keep my choice &mdash; services from day one.</strong> Reasonable if separate teams will own them from the start. Tell us the team shape and we will plan for it.</span></label>
+      </fieldset>
+      <label for="c-D2" class="sign" style="font-size:var(--s0);color:var(--ink-soft)">Anything to add?</label>
+      <textarea id="c-D2" name="c-D2" rows="2" placeholder="Optional. For example: how many engineers will there be in month three?"></textarea>
+    </div>
+    <p class="sources">Background: Fowler, <em>MonolithFirst</em> (2015); Shopify&rsquo;s componentised monolith (2020); Segment&rsquo;s consolidation back from 140+ services (2018). All are older than a year &mdash; treat them as direction, not as current data.</p>
+  </article>
+
+  <!-- D3 TENANCY -->
+  <article class="dec" data-id="D3" data-title="Tenancy">
+    <div class="dechead"><h3 class="dectitle">D3 &middot; Keeping communities apart</h3></div>
+    <p class="said">You chose: multi-tenant, one shared database with row-level isolation.</p>
+    <div class="decgrid">
+      <div class="cell"><h4>What it means</h4><p>One database. Every row carries a <code>communityId</code>, and every query filters on it. Enforced in the data layer, not by remembering.</p></div>
+      <div class="cell"><h4>Why it fits</h4><p>Cheapest and simplest for many small creators, which is your shape.</p></div>
+      <div class="cell"><h4>The alternative</h4><p>A schema or database per creator. Strongest isolation, and what an enterprise buyer may demand. Expensive to operate at your expected count.</p></div>
+      <div class="cell"><h4>Cost of changing later</h4><p class="cost high">High</p><p>This is the one to get right now. Moving to per-tenant databases later is a migration across every table, plus every query. Nobody told you this when you picked it.</p></div>
+    </div>
+    <div class="opts">
+      <fieldset>
+        <legend>Your call</legend>
+        <label class="opt"><input type="radio" name="D3" value="Multi-tenant, shared database, row-level isolation" checked><span><strong>Recommended &mdash; shared database.</strong> Keep <code>communityId</code> on every table from the first migration, even where it feels redundant.</span></label>
+        <label class="opt"><input type="radio" name="D3" value="Schema or database per creator"><span><strong>Per-creator isolation.</strong> Choose this only if you already know a buyer requires it.</span></label>
+      </fieldset>
+      <label for="c-D3" class="sign" style="font-size:var(--s0);color:var(--ink-soft)">Anything to add?</label>
+      <textarea id="c-D3" name="c-D3" rows="2" placeholder="Optional."></textarea>
+    </div>
+  </article>
+
+  <!-- D4 PAYMENTS — the worked example -->
+  <article class="dec worked" data-id="D4" data-title="Payments and payouts">
+    <p class="banner">The worked example &mdash; every commodity decision should look like this</p>
+    <div class="dechead"><h3 class="dectitle">D4 &middot; Taking money and paying creators</h3></div>
+    <p class="said">You wrote: &ldquo;Payments need to work for creators.&rdquo; That is a requirement, not a choice of tool. Here is the whole decision, in the order it has to happen.</p>
+    <p class="said" style="border-left-color:var(--billing);margin-top:.5rem">Billing is <span class="rk core">Core</span>, but only in part. Your fee split, your ledger and your subscription rules are the business. Card processing and payout rails are <span class="rk gen">Generic</span>, and that is the half this decision is about.</p>
+
+    <!-- 1 -->
+    <div class="step">
+      <span class="n">1</span>
+      <div class="sbody">
+        <h4>What stays true whichever provider you pick</h4>
+        <p class="who">We state this. Nothing for you to decide.</p>
+        <ul class="obl">
+          <li><strong>The secret key never leaves your server.</strong> Not in the browser, not in the repository.</li>
+          <li><strong>Verify every webhook before acting on it.</strong> Without the check, anyone can post your server a fake &ldquo;payment succeeded&rdquo;.</li>
+          <li><strong>Every money-moving call carries an idempotency key.</strong> A retry after a dropped connection must not pay a creator twice.</li>
+          <li><strong>Your database holds the ledger.</strong> Who paid, who is owed, what was actually sent. The provider&rsquo;s dashboard is a second opinion, not your record.</li>
+          <li><strong>The provider sits behind one small interface of yours.</strong> Changing provider then changes one adapter, not the product.</li>
+        </ul>
+        <p class="sources" style="padding:0">The first four are documented by every provider we checked, with different mechanics: Stripe verifies a <code>Stripe-Signature</code> header, Adyen an HMAC-SHA256 over the raw body, and Mollie sends only an id so you re-fetch the status. Idempotency windows differ too &mdash; Stripe 24 hours, Adyen 7 to 14 days, Mollie 1 hour &mdash; which is why your own record has to outlive all of them. <em>Verified 2026-12-21.</em> The fifth is our recommendation; no vendor documents it.</p>
+      </div>
+    </div>
+
+    <!-- 2 -->
+    <div class="step">
+      <span class="n">2</span>
+      <div class="sbody">
+        <h4>Three facts we need from you first</h4>
+        <p class="who">Yours to answer. We cannot guess these, and each one moves a row in the table below.</p>
+        <div class="facts">
+          <div>
+            <label for="f-home">Where is the business registered?</label>
+            <select id="f-home" name="f-home">
+              <option value="">Not decided yet</option>
+              <option value="stripe-core">A country on Stripe&rsquo;s 44-country list</option>
+              <option value="eu">In the EU or the UK</option>
+              <option value="other">Somewhere else</option>
+            </select>
+          </div>
+          <div>
+            <label for="f-payees">Where are the creators you must pay?</label>
+            <select id="f-payees" name="f-payees">
+              <option value="">Not decided yet</option>
+              <option value="same">Same country or region as the business</option>
+              <option value="cross35">Across the 35-country cross-border set</option>
+              <option value="wide">Including Africa, Latin America or the Middle East</option>
+            </select>
+          </div>
+          <div>
+            <label for="f-seller">Who does the member think they are buying from?</label>
+            <select id="f-seller" name="f-seller">
+              <option value="">Not decided yet</option>
+              <option value="platform">Your platform</option>
+              <option value="creator">The individual creator</option>
+            </select>
+          </div>
+        </div>
+        <p>The third one is not a formality. It decides who must register for VAT or sales tax and file it. In the EU, cross-border sales of digital services to consumers above EUR&nbsp;10,000 a year trigger VAT in the customer&rsquo;s country, registered through the One Stop Shop.</p>
+      </div>
+    </div>
+
+    <!-- 3 -->
+    <div class="step">
+      <span class="n">3</span>
+      <div class="sbody">
+        <h4>Which kind of provider, before which product</h4>
+        <p class="who">We propose. You confirm, because this one changes what you owe.</p>
+        <div class="classgrid">
+          <div class="klass">
+            <h5>Payment processor</h5>
+            <p>It moves the money. <strong>You stay the seller.</strong></p>
+            <p>You register for and file VAT and sales tax. You absorb refunds and chargebacks. You handle the full set of webhook events, for payments and for creator accounts.</p>
+            <p class="verdict yes">Open to you</p>
+          </div>
+          <div class="klass closed">
+            <h5>Merchant of record</h5>
+            <p>It becomes the seller. <strong>It owes the tax</strong> and takes the dispute, and you see a smaller event set.</p>
+            <p>Attractive for a solo founder &mdash; but both merchant-of-record products we checked forbid this product. Paddle&rsquo;s acceptable-use page bans &ldquo;any product or service that enables non-Paddle Sellers to sell&rdquo; and names digital marketplaces. Polar&rsquo;s bans &ldquo;Marketplaces. Selling others&rsquo; products or services&rdquo;.</p>
+            <p class="verdict no">Closed for this product</p>
+          </div>
+        </div>
+        <p>So the class decision removes two products at once, and for a reason that has nothing to do with price. That is why it comes before the comparison. If you later drop creator payouts, this class reopens &mdash; tell us and we will redo this step.</p>
+        <p class="sources" style="padding:0">Paddle acceptable-use page, last updated 2026-04-13, and Polar acceptable-use page. Both read 2026-12-21. Our reading of your model against their wording; only the vendor can confirm an exception in writing.</p>
+      </div>
+    </div>
+
+    <!-- 4 -->
+    <div class="step">
+      <span class="n">4</span>
+      <div class="sbody">
+        <h4>The three products inside that class</h4>
+        <p class="who">We compare. Still nothing for you to decide.</p>
+        <div class="cmpwrap">
+          <table class="cmp">
+            <thead><tr><th scope="col">&nbsp;</th><th scope="col">Stripe Connect</th><th scope="col">Adyen for Platforms</th><th scope="col">Mollie Connect</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Your country</th>
+                <td><span class="mark yes">44 listed</span><br>Stripe accounts generally; the Connect-only list is not published.</td>
+                <td><span class="mark unk">unknown</span><br>Acquiring in AU, CA, Europe, HK, NZ, SG, UK, US.</td>
+                <td><span class="mark unk">unknown</span><br>&ldquo;Across Europe&rdquo;; rolling out market by market.</td></tr>
+              <tr><th scope="row">Creator countries</th>
+                <td><span class="mark yes">widest</span><br>Cross-border payouts only when both sides sit in one 35-country set, or the same region.</td>
+                <td><span class="mark yes">narrower</span><br>Europe, North America, Asia Pacific. No Africa, Latin America or Middle East.</td>
+                <td><span class="mark unk">unknown</span><br>Currencies published, not countries.</td></tr>
+              <tr><th scope="row">Paying creators</th>
+                <td><span class="mark yes">native</span><br>Destination charges, or separate charges and transfers.</td>
+                <td><span class="mark yes">native</span><br>A <code>splits</code> array per payment; each set must cover the full amount.</td>
+                <td><span class="mark yes">native</span><br>&ldquo;Routing&rdquo;, held in escrow up to 90 days. Not on by default &mdash; you must request it.</td></tr>
+              <tr><th scope="row">Setting your cut</th>
+                <td><span class="mark yes">yes</span><br>Application fee, or whatever stays in your balance.</td>
+                <td><span class="mark yes">yes</span><br>Per transaction; a <code>Commission</code> split type.</td>
+                <td><span class="mark yes">yes</span><br>Per route.</td></tr>
+              <tr><th scope="row">Who owes the tax</th>
+                <td><span class="mark no">you</span><br>Stripe is not the seller. For a marketplace, Stripe&rsquo;s own table says the platform is typically merchant of record.</td>
+                <td><span class="mark unk">unknown</span><br>Not stated on the pages we opened, though splits book VAT separately.</td>
+                <td><span class="mark unk">unknown</span><br>Not stated.</td></tr>
+              <tr><th scope="row">Price</th>
+                <td>From 2.9% + 30c a charge. Plus $2 per active creator a month and 0.25% + 25c a payout. <em>US page only.</em></td>
+                <td>$0.13 + interchange + scheme fee. No monthly fee, but a minimum invoice. Platform and payout fees <span class="mark unk">unknown</span>.</td>
+                <td><span class="mark unk">unknown</span><br>Connect fees not published.</td></tr>
+              <tr><th scope="row">What you build</th>
+                <td>Onboarding entry point, refund and dispute handling, payout ledger, webhooks, tax registration.</td>
+                <td>Hosted onboarding or your own against two APIs, plus booking funds to the right balance accounts.</td>
+                <td>Routing calls and reconciliation; split payments need an application first.</td></tr>
+              <tr><th scope="row">Getting out</th>
+                <td>Card data exports to another Level 1 processor. History and subscriptions do not. Cards saved with Link cannot move.</td>
+                <td><span class="mark unk">unknown</span></td>
+                <td><span class="mark unk">unknown</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="gap">
+          <h5>What we do not know, said plainly</h5>
+          <ul>
+            <li>Adyen: tax responsibility, platform countries, Platforms and payout fees, lock-in, chargeback liability.</li>
+            <li>Mollie: platform and payee countries, tax responsibility, Connect fees, lock-in.</li>
+            <li>Stripe: the Connect-only country list, contract length and exclusivity, every non-US price table.</li>
+            <li>Nobody&rsquo;s subscription billing. We did not compare it, and it would move every row.</li>
+          </ul>
+          <p style="margin:.3rem 0 0">Each gap is a page we opened that did not state the answer. Do not let anyone quote an unknown cell back to you as a fact.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- 5 -->
+    <div class="step">
+      <span class="n">5</span>
+      <div class="sbody">
+        <h4>What we recommend, and why it depends on you</h4>
+        <p class="who">We recommend. The recommendation changes when your answers above change.</p>
+        <div class="reco pending" id="reco" aria-live="polite">
+          <strong>Not enough yet.</strong> Answer the three questions in step 2 and this paragraph will say which product we recommend and which row of the table decides it.
+        </div>
+      </div>
+    </div>
+
+    <!-- 6 -->
+    <div class="step">
+      <span class="n">6</span>
+      <div class="sbody">
+        <h4>Your decision</h4>
+        <p class="who">Yours. Keeping your own choice is always on the list and needs no defence.</p>
+        <div class="opts" style="padding:0">
+          <fieldset>
+            <legend>Your call</legend>
+            <label class="opt"><input type="radio" name="D4" value="Go with the conditional recommendation" checked><span><strong>Go with whatever your rule says</strong> once my answers above are in.</span></label>
+            <label class="opt"><input type="radio" name="D4" value="Stripe Connect"><span><strong>Stripe Connect.</strong> Widest creator coverage and published prices; you stay liable for tax and disputes.</span></label>
+            <label class="opt"><input type="radio" name="D4" value="Adyen for Platforms, after a written quote"><span><strong>Adyen for Platforms</strong>, after a written quote. Do not commit while tax, fees and lock-in are unknown.</span></label>
+            <label class="opt"><input type="radio" name="D4" value="Mollie Connect, after written confirmation of countries and fees"><span><strong>Mollie Connect</strong>, after written confirmation. Europe-first, and split payments need an application.</span></label>
+            <label class="opt"><input type="radio" name="D4" value="Keep my choice — I already use a provider"><span><strong>Keep my choice.</strong> Say which provider in the box and we will design for it.</span></label>
+          </fieldset>
+          <label for="c-D4" class="sign" style="font-size:var(--s0);color:var(--ink-soft)">Anything to add?</label>
+          <textarea id="c-D4" name="c-D4" rows="2" placeholder="Optional. For example: most creators are in Kenya and Nigeria."></textarea>
+        </div>
+      </div>
+    </div>
+
+    <!-- 7 -->
+    <div class="step locked" id="step7">
+      <span class="n">7</span>
+      <div class="sbody">
+        <h4>Only then: the provider&rsquo;s own details</h4>
+        <p class="who">We write this after step 6, never before.</p>
+        <p id="step7body">The charge type, the exact webhook events to subscribe to on day one, the test-mode walkthrough, the onboarding screens and the tax registrations you must make. This stays grey until you decide, on purpose: this is the step where a tool name is allowed to appear, and the baseline run started here.</p>
+      </div>
+    </div>
+
+    <p class="sources"><span class="unver">Read this before quoting any cell:</span> every figure above was read from the vendor&rsquo;s own page on 2026-12-21, and the cells marked <span class="mark unk">unknown</span> are pages that did not state an answer, not gaps in our effort. Prices and policies change; check the date before you rely on one.</p>
+  </article>
+
+  <!-- D5 SCOPE -->
+  <article class="dec" data-id="D5" data-title="Launch scope">
+    <div class="dechead"><h3 class="dectitle">D5 &middot; What ships first</h3></div>
+    <p class="said">You chose: the core loop &mdash; sign-in, create a community, feed, paid membership, basic courses.</p>
+    <div class="decgrid">
+      <div class="cell"><h4>Why it fits</h4><p>It is the shortest path that still earns money, which is what a three-month target needs.</p></div>
+      <div class="cell"><h4>What waits</h4><p>Events, the member directory and the leaderboard. The last two are read models, so deferring them costs nothing structurally.</p></div>
+      <div class="cell"><h4>Watch for</h4><p>The feed and courses both depend on Community answering &ldquo;is this membership active?&rdquo;. Build that answer once.</p></div>
+      <div class="cell"><h4>Cost of changing later</h4><p class="cost low">Low</p><p>Scope is a roadmap decision, not a structural one. Reorder freely.</p></div>
+    </div>
+    <div class="opts">
+      <fieldset>
+        <legend>Your call</legend>
+        <label class="opt"><input type="radio" name="D5" value="Core loop first" checked><span><strong>Recommended &mdash; keep the core loop.</strong></span></label>
+        <label class="opt"><input type="radio" name="D5" value="Narrow further: feed and paid membership only"><span><strong>Narrow further.</strong> Drop courses from launch if the three months get tight.</span></label>
+      </fieldset>
+      <label for="c-D5" class="sign" style="font-size:var(--s0);color:var(--ink-soft)">Anything to add?</label>
+      <textarea id="c-D5" name="c-D5" rows="2" placeholder="Optional."></textarea>
+    </div>
+  </article>
+
+  </form>
+
+  <div class="limit">
+    <h3>What this page cannot do, and what happens instead</h3>
+    <p>This artifact runs in a sandboxed frame. It can tell the host its height and ask it to open a link, and nothing else &mdash; there is no channel for sending your answers back to the agent. The reply is therefore assembled here and copied, not transmitted.</p>
+    <p style="margin-bottom:0"><strong>Intended behaviour, once a return channel exists:</strong> &ldquo;Send to agent&rdquo; would post this same combined reply straight into the conversation, the agent would update its decisions, and this page would be republished under the same artifact id so it updates in place rather than appearing again below.</p>
+  </div>
+
+  <div id="replyout">
+    <h3>Your combined reply</h3>
+    <p style="font-size:var(--s1);color:var(--ink-soft);margin-top:0">One message covering all five decisions. Copy it into the chat.</p>
+    <textarea id="replyText" rows="16" aria-label="Combined reply to the agent"></textarea>
+  </div>
+</section>
+
+</div>
+
+<div class="replybar">
+  <span class="count" id="count">5 of 5 decided</span>
+  <button class="btn primary" id="buildBtn" type="button">Build my reply</button>
+  <button class="btn" id="copyBtn" type="button">Copy</button>
+  <span id="copyNote" style="font-size:var(--s0);color:var(--ink-soft)" aria-live="polite"></span>
+</div>
+
+<script>
+/* ---------- host theme bridge (required) ---------- */
+let nonce = null;
+const sendHeight = () => {
+  if (!nonce) return;
+  const px = Math.max(160, Math.min(1600, Math.ceil(document.documentElement.scrollHeight)));
+  parent.postMessage({ type: 'height', px, nonce }, '*');
+};
+addEventListener('message', (event) => {
+  if (event.source !== parent) return;
+  const data = event.data;
+  if (data?.type !== 'theme' || !['light','dark'].includes(data.mode) ||
+      typeof data.nonce !== 'string' || !data.vars || typeof data.vars !== 'object') return;
+  nonce = data.nonce;
+  document.documentElement.dataset.theme = data.mode;
+  for (const [name, value] of Object.entries(data.vars)) {
+    if (typeof value === 'string') document.documentElement.style.setProperty(name, value);
+  }
+  sendHeight();
+});
+new ResizeObserver(sendHeight).observe(document.documentElement);
+addEventListener('click', (event) => {
+  const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
+  if (!link) return;
+  const url = new URL(link.href, location.href);
+  if (!['http:','https:'].includes(url.protocol)) return;
+  event.preventDefault();
+  if (nonce) parent.postMessage({ type: 'open-link', url: url.href, nonce }, '*');
+});
+
+/* ---------- standalone theme (before any host message) ---------- */
+(() => {
+  const forced = new URLSearchParams(location.search).get('theme');
+  if (forced === 'dark' || forced === 'light') {
+    document.documentElement.dataset.theme = forced;
+  } else if (matchMedia('(prefers-color-scheme: dark)').matches) {
+    document.documentElement.dataset.theme = 'dark';
+  }
+})();
+
+/* ---------- glossary ---------- */
+for (const btn of document.querySelectorAll('.term')) {
+  btn.addEventListener('click', () => {
+    const panel = document.getElementById(btn.getAttribute('aria-controls'));
+    const open = panel.classList.toggle('open');
+    btn.setAttribute('aria-expanded', String(open));
+    sendHeight();
+  });
+}
+
+/* ---------- journey highlight ---------- */
+const JOURNEY = ['e-stripe','e-pay','e-pay-t','e-note','e-note-t','e-lrn','e-lrn-t'];
+const playBtn = document.getElementById('playBtn');
+const map = document.getElementById('map');
+playBtn.addEventListener('click', () => {
+  const on = playBtn.getAttribute('aria-pressed') !== 'true';
+  playBtn.setAttribute('aria-pressed', String(on));
+  playBtn.textContent = on ? 'Show the whole map' : 'Follow a member\u2019s payment';
+  map.classList.toggle('playing', on);
+  for (const el of map.querySelectorAll('.edge, .elabel')) {
+    const keep = JOURNEY.some(c => el.classList.contains(c));
+    el.classList.toggle('dim', on && !keep);
+  }
+});
+
+/* ---------- combined reply ---------- */
+const form = document.getElementById('decisions');
+const out = document.getElementById('replyout');
+const replyText = document.getElementById('replyText');
+const countEl = document.getElementById('count');
+
+function readDecisions() {
+  return [...form.querySelectorAll('article.dec')].map(a => {
+    const id = a.dataset.id;
+    const picked = form.querySelector(`input[name="${id}"]:checked`);
+    const note = form.querySelector(`#c-${id}`).value.trim();
+    const first = a.querySelector(`input[name="${id}"]`);
+    return {
+      id, title: a.dataset.title,
+      choice: picked ? picked.value : '(not answered)',
+      changed: picked ? picked !== first : false,
+      note,
+    };
+  });
+}
+function refreshCount() {
+  const d = readDecisions();
+  const changed = d.filter(x => x.changed).length;
+  const noted = d.filter(x => x.note).length;
+  countEl.textContent = changed === 0 && noted === 0
+    ? `${d.length} of ${d.length} decided \u2014 all recommendations kept`
+    : `${d.length} of ${d.length} decided \u2014 ${changed} changed, ${noted} with a note`;
+}
+/* ---------- D4: facts drive the recommendation ---------- */
+const FACTS = [
+  ['f-home', 'Business registered'],
+  ['f-payees', 'Creators to pay'],
+  ['f-seller', 'Member buys from'],
+];
+function readFacts() {
+  return FACTS.map(([id, label]) => {
+    const el = document.getElementById(id);
+    return { id, label, value: el.value, text: el.options[el.selectedIndex].text };
+  });
+}
+const RECO = {
+  pending: 'Not enough yet. Answer the three questions in step 2 and this paragraph will say which product we recommend and which row of the table decides it.',
+};
+function recommend(f) {
+  const home = f[0].value, payees = f[1].value, seller = f[2].value;
+  if (!home || !payees || !seller) return null;
+  if (payees === 'wide') {
+    return ['Stripe Connect, with the creator as the seller on those payments',
+      'The <em>Creator countries</em> row is what decides it. Only Stripe lists payees in Africa, Latin America and the Middle East at all. Outside the 35-country cross-border set you pay those creators by making them the seller of record on their own payments, which moves the tax toward them and means the checkout has to show their name, not yours.'];
+  }
+  if (home === 'eu' && payees !== 'wide') {
+    return ['Stripe Connect now, and ask Mollie for written answers in parallel',
+      'The <em>Your country</em> and <em>Creator countries</em> rows decide it. Stripe publishes both lists; Mollie publishes neither, and its split payments need an application before you can use them. Mollie may well be cheaper in Europe, but you cannot compare a published price with an unknown one. Get the countries and the Connect fees in writing, then re-open this decision.'];
+  }
+  if (home === 'other') {
+    return ['Confirm your country is on Stripe\u2019s list before anything else',
+      'The <em>Your country</em> row decides it. If your country is not on Stripe\u2019s 44, Adyen and Mollie do not publish a platform list either, so there is nothing to compare yet. Tell us the country and we will check all three directly.'];
+  }
+  const taxLine = seller === 'creator'
+    ? ' Because the member buys from the creator, the creator carries more of the tax exposure, and the checkout must say so. That also narrows which charge type we use.'
+    : ' Because the member buys from you, the <em>Who owes the tax</em> row lands on you: you register for VAT or sales tax where your members are, and you absorb refunds and chargebacks.';
+  return ['Stripe Connect',
+    'The <em>Creator countries</em> and <em>Price</em> rows decide it. It is the only one of the three that publishes both the payee list and a price you can plan against, and your creators sit inside the set it covers.' + taxLine];
+}
+const recoEl = document.getElementById('reco');
+const step7 = document.getElementById('step7');
+const step7body = document.getElementById('step7body');
+const STEP7_LOCKED = step7body.textContent;
+function refreshReco() {
+  const r = recommend(readFacts());
+  if (!r) {
+    recoEl.classList.add('pending');
+    recoEl.innerHTML = '<strong>Not enough yet.</strong> ' + RECO.pending.replace('Not enough yet. ', '');
+  } else {
+    recoEl.classList.remove('pending');
+    recoEl.innerHTML = '<strong>We recommend: ' + r[0] + '.</strong> ' + r[1];
+  }
+  const picked = form.querySelector('input[name="D4"]:checked');
+  const decided = Boolean(r) || (picked && picked.value !== 'Go with the conditional recommendation');
+  step7.classList.toggle('locked', !decided);
+  step7body.textContent = decided
+    ? 'Unlocked. Next we write the charge type, the exact webhook events to subscribe to on day one, the test-mode walkthrough, the onboarding screens and the tax registrations you must make \u2014 for the provider you just chose, and for no other.'
+    : STEP7_LOCKED;
+}
+
+form.addEventListener('input', () => { refreshCount(); refreshReco(); });
+refreshCount();
+refreshReco();
+
+document.getElementById('buildBtn').addEventListener('click', () => {
+  const d = readDecisions();
+  const lines = ['Here are my answers on the domain model and the open decisions.', ''];
+  const facts = readFacts().filter(f => f.value);
+  if (facts.length) {
+    lines.push('Facts you asked for (payments):');
+    for (const f of facts) lines.push(`  ${f.label}: ${f.text}`);
+    const missing = readFacts().filter(f => !f.value);
+    if (missing.length) {
+      lines.push(`  Still open: ${missing.map(f => f.label).join(', ')}`);
+    }
+    lines.push('');
+  }
+  for (const x of d) {
+    lines.push(`${x.id} \u2014 ${x.title}`);
+    lines.push(`  Choice: ${x.choice}${x.changed ? '  [changed from your recommendation]' : ''}`);
+    if (x.note) lines.push(`  Note: ${x.note}`);
+    lines.push('');
+  }
+  const changed = d.filter(x => x.changed);
+  lines.push(changed.length
+    ? `I changed ${changed.length} of ${d.length}: ${changed.map(x => x.id).join(', ')}. Please update the plan and tell me what moves as a result.`
+    : 'I kept every recommendation. Please carry on.');
+  replyText.value = lines.join('\n');
+  out.classList.add('open');
+  replyText.focus();
+  replyText.setSelectionRange(0, 0);
+  sendHeight();
+});
+
+document.getElementById('copyBtn').addEventListener('click', async () => {
+  if (!replyText.value) document.getElementById('buildBtn').click();
+  const note = document.getElementById('copyNote');
+  try {
+    await navigator.clipboard.writeText(replyText.value);
+    note.textContent = 'Copied. Paste it into the chat.';
+  } catch {
+    replyText.select();
+    note.textContent = 'Press Ctrl+C (or Cmd+C) to copy the selected reply.';
+  }
+  setTimeout(() => { note.textContent = ''; }, 6000);
+});
+</script>
+</body>
+</html>

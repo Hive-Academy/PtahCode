@@ -683,12 +683,10 @@ export class CommandCenterPageComponent {
             removeSent: () => undefined,
           },
       );
-    // Follows the saved endpoint, so a change applies without re-opening the page.
-    effect(() => {
-      const endpointMs = this.appState?.commandCenterEndpointMs();
-      if (endpointMs !== undefined)
-        untracked(() => this.page.voice.setEndpointMs(endpointMs));
-    });
+    // The saved endpoint and send-wait settings are followed by
+    // CommandCenterVoiceService instead of here, since that service is
+    // root-scoped and survives navigation away from this page while voice
+    // mode stays active; this page is destroyed and re-created on every visit.
     const savedMode = this.appState?.commandCenterMicMode();
     if (
       !inject(CommandCenterVoiceService).active() &&

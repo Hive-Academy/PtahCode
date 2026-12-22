@@ -204,8 +204,6 @@ function parseStringArrayJson(raw: string | null): readonly string[] {
   return [];
 }
 
-/** Default k for RRF — lowered from 60 to 25 for tighter ranking at memory scales of 100-5000 chunks. */
-
 /**
  * Quarantined memories (migration 0048) are hidden from every read this
  * service serves. Queries alias `memories` as `m`, except the two that read
