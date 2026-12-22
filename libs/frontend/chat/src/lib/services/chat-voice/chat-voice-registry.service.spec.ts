@@ -215,6 +215,41 @@ describe('ChatVoiceRegistry', () => {
     expect(drafts.get('a')).toBeUndefined();
   });
 
+  it('closes the microphone when the workspace of its tab is removed', async () => {
+    const { registry, rpc, owner, tabs } = setup();
+    await registry.turnOn('a', () => 'gone');
+    const session = registry.activeFor('a');
+    if (!session) throw new Error('Live voice is off.');
+    tabs.removeWorkspace(['b']);
+    await flush();
+    expect(registry.activeFor('a')).toBe(session);
+
+    tabs.removeWorkspace(['a']);
+    await flush();
+    expect(registry.sessionFor('a')).toBeNull();
+    expect(owner.owner()).toBeNull();
+    expect(session.store.captureOpen()).toBe(false);
+    await speakClip(session);
+    expect(rpc.transcriptions).toHaveLength(0);
+  });
+
+  it('drops words still in transcription when their workspace is removed', async () => {
+    const { registry, rpc, tabs, drafts, chat } = setup();
+    await registry.turnOn('a', () => '');
+    const session = registry.activeFor('a');
+    if (!session) throw new Error('Live voice is off.');
+    await speakClip(session);
+    await registry.turnOff();
+    expect(registry.sessionFor('a')).toBe(session);
+    tabs.removeWorkspace(['a']);
+    await flush();
+    expect(registry.sessionFor('a')).toBeNull();
+    rpc.transcriptions[0]('late words');
+    await flush();
+    expect(drafts.get('a')).toBeUndefined();
+    expect(chat.sendOrQueueMessage).not.toHaveBeenCalled();
+  });
+
   it('speaks each reply that finishes while on, and no older one', async () => {
     const { registry, tabs, spoken } = setup();
     tabs.finishTurn('a', 'Old reply.');

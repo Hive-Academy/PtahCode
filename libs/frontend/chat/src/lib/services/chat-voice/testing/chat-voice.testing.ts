@@ -89,6 +89,7 @@ export function voiceTabs(initial: VoiceTab[]) {
   const tabs = signal(initial);
   const pulses = signal<ReadonlyMap<string, TerminalTurnPulse>>(new Map());
   const closed = new Set<(event: { tabId: string }) => void>();
+  const removedWorkspace = signal<{ path: string; seq: number } | null>(null);
   let seq = 0;
   return {
     tabs,
@@ -106,6 +107,12 @@ export function voiceTabs(initial: VoiceTab[]) {
       closed.add(listener);
       return () => closed.delete(listener);
     }),
+    removedWorkspace$: removedWorkspace.asReadonly(),
+    /** The workspace goes, and its tabs with it; no close event is sent. */
+    removeWorkspace(tabIds: string[]): void {
+      tabs.update((all) => all.filter((tab) => !tabIds.includes(tab.id)));
+      removedWorkspace.set({ path: '/ws', seq: ++seq });
+    },
     close(tabId: string): void {
       closed.forEach((listener) => listener({ tabId }));
     },

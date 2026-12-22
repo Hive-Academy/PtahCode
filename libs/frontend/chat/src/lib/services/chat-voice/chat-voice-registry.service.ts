@@ -120,6 +120,16 @@ export class ChatVoiceRegistry {
       void this.turnOff();
     });
 
+    // A removed workspace drops its tabs without a close event for each one.
+    effect(() => {
+      if (!this.tabs.removedWorkspace$()) return;
+      untracked(() => {
+        for (const session of [this.current(), ...this.settling()])
+          if (session && !this.tabs.findTabByIdAcrossWorkspaces(session.tabId))
+            void this.end(session, 'tab-closed');
+      });
+    });
+
     // A session that failed to open its microphone holds no claim, so no
     // release reaches it when another surface takes the voice.
     let lastOwner: string | null = null;
