@@ -3,6 +3,38 @@
 Run it on the final main SHA. The user decides the merge; no agent merges PR 1969. Mark each line with the
 evidence (run link or command result). One unchecked "must" line means NO-GO.
 
+## 0. Decisions that only the user takes (state each as "accepted" or "stop")
+
+1. **The push submits to Microsoft Store certification by itself.** A push has no inputs, so `store-submission` is
+   `commit`. After `release` succeeds, `store` (needs `prepare`, `build`, `release`; runs when `release_mode ==
+'publish'`) uploads the package and starts certification. All four `MSSTORE_*` variables and the secret exist
+   (checked 2026-12-22), so it will run. Certification cannot be stopped by the workflow.
+   - Can the user publish without the Store submission? Not with the merge of PR 1969: a merge is a push and the
+     default is `commit`. The input `store-submission=skip` (or `no-commit`) exists only on a manual
+     `workflow_dispatch`, and a manual dispatch must run on the ref `release/electron` (the `mac-release` environment
+     allows only that ref), which does not hold the 2.1.5 code before the merge. Ways to avoid the submission, none of
+     which changes the workflow: (a) before the merge, remove one of the `MSSTORE_*` variables or the secret in the
+     repository settings (the `store` job then prints a notice and skips; the package stays in artifact
+     `ptah-msstore-2.1.5` for 30 days for a manual upload). This is a settings change, so only the user does it, and
+     the user adds the value again later. (b) accept the submission and cancel it in Partner Center. (c) wait for a
+     later change that adds an input to a push. Without one of these, assume the submission happens.
+2. **The public auto-update feed goes live at once.** The step `Create GitHub Release` uploads `latest*.yml` and
+   publishes the release (`gh release edit --draft=false`). macOS and Linux clients that check for updates can fetch
+   2.1.5 from then on. Editing or deleting the release later does not recall an update that a client already took.
+3. **macOS cannot be proven before the real publish.** A dry run on `main` cannot start the macOS leg (the environment
+   allows only `release/electron`), and a push to `release/electron` is the real publish. Checked against the job
+   conditions: `release` has `needs: [prepare, build]` and `if: release_mode == 'publish'`, and `build` has
+   `fail-fast: false`. A failed macOS leg makes the job `build` fail, so `release` is skipped (its implicit `success()`
+   is false), and `store` (needs `release`) is skipped too. Result: no tag, no GitHub Release, no Store submission and no
+   bump PR. Windows and Linux artifacts stay as run artifacts (30 days). The user can fix the cause and use "Re-run
+   failed jobs" (the macOS leg again, then `release` and `store`). The 2.1.4 run is the only evidence: its macOS leg
+   passed signing, `spctl` and `stapler` checks with the same five secrets.
+4. **One way upgrade.** A user who goes back to 2.1.4 cannot open the database (persistence off, data intact). The
+   2.1.4 text says to remove `~/.ptah/state`, which would delete data: the release notes warn against it, and main now
+   has a corrected text for later builds.
+5. **The scope.** The release is planned without PR 1974 (open Critical finding, "do not merge" by the user). The user
+   confirms the final list of PRs.
+
 ## A. Scope and SHA (must)
 
 - [ ] The user named the final list of PRs and told the final main SHA: `<SHA>`.
@@ -21,8 +53,7 @@ evidence (run link or command result). One unchecked "must" line means NO-GO.
 
 - [ ] a, b: fixed by this PR once merged to main (`fix/release-2.1.5-readiness`).
 - [ ] c: the user accepts "by design", or a follow-up task exists.
-- [ ] d: fixed after 1974, fixed inside 1974, or the user accepts it for 2.1.5 (effect: early turn-complete signal
-      for Codex and provider-session child sessions).
+- [ ] d: fixed in PR 1984 (latent gap: no emitter of turn-ended events for those adapters yet).
 - [ ] e: the user accepts "not a regression".
 - [ ] Open review threads of PR 1969 are answered or resolved.
 

@@ -1,6 +1,6 @@
 # Ptah Electron v2.1.5: release notes (DRAFT)
 
-Draft from main `0302c87b5d` (34 merged PRs since `electron-v2.1.4`). Add the entries of every PR that lands later.
+Draft from main `0302c87b5d` plus PR 1981 (34 merged PRs since `electron-v2.1.4`). Add the entries of every PR that lands later.
 The GitHub Release body starts with the fixed Windows notice that the workflow writes; these notes follow it.
 Not published. Do not use before the final main SHA is known.
 
@@ -36,14 +36,20 @@ Not published. Do not use before the final main SHA is known.
 ## Upgrade note (please read)
 
 This version updates the local database from schema 102 to 104. The change only adds columns and tables, and Ptah
-makes a backup first. **It cannot go back:** Ptah 2.1.4 refuses to open a database that 2.1.5 migrated, and its
-persistence features stay off. If you must return to 2.1.4, restore a backup from before the update.
+makes a backup first. **It cannot go back on its own:** Ptah 2.1.4 refuses to open a database that 2.1.5 migrated, and its persistence
+features stay off. Your data is not changed or lost.
+
+**If you go back to 2.1.4:** 2.1.4 may tell you to "remove ~/.ptah/state to start fresh". **Do not do this.** It deletes
+your memories and other data. Instead, install 2.1.5 or newer again. Or close Ptah and restore the backup that Ptah made
+before the update: copy `ptah.pre-migration-<date>.sqlite` (in `~/.ptah/state`, next to `ptah.sqlite`) over
+`ptah.sqlite`. Changes made after the update are not in that backup. Copy the folder to a safe place first, and move
+`ptah.sqlite-wal` and `ptah.sqlite-shm` there too, if they exist.
 
 ## Windows
 
 Windows ships only through the Microsoft Store. There is no `.exe` in the GitHub Release.
 
-(Items for PRs 1974, 1979, 1980, 1981, 1982 and 1983 go here after they merge. Their titles:
-Pi as a built-in chat harness; live voice for normal chat; close-out memory step outcomes; agy lane transcript order,
-lane skills and tools; fair classes and slices for the memory curator queue; boot without SQLite for the knowledge
-library.)
+(Scope: this draft assumes a release without PR 1974 (Pi chat harness). Add entries for PRs 1979, 1980, 1982 and 1983 after
+they merge. Their titles: live voice for normal chat; close-out memory step outcomes; fair classes and slices for the
+memory curator queue; boot without SQLite for the knowledge library. PR 1981 (agy lane transcript order, lane skills and
+tools) is already in main.)

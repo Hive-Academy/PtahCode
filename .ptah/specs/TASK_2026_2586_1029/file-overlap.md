@@ -30,17 +30,20 @@ Files changed by more than one of these PRs (7 files):
 Migrations: none of the six PRs adds a file under `persistence-sqlite/src/lib/migrations/`. No number collision.
 Main ends at 0104; the next free number is 0105. Whoever adds the next migration must rebase on main first.
 
-## Proposed merge order (if 1974 ships in 2.1.5)
+## Merge order (decision of the orchestrator; release without PR 1974)
 
-1. 1980 and 1982: disjoint, small, any time.
-2. 1974: largest, changes packaging and the Electron composition root, so it needs the most CI time and a dry run
-   on main afterward. Land it before the PRs that touch the same files, so those smaller PRs resolve the conflicts.
-3. 1983, then 1981, then 1979: rebase each on main after 1974. Expected conflicts are only the files above
-   (`rpc-surface.spec.ts` and `rpc-host-profile.ts` for 1983, `cli-adapter.utils.ts` and `protocol-dispatcher.ts`
-   for 1981, the three adapter and pump specs for 1979). The two specs of 1979 and 1974 both extend the same
-   `queuedInputCount` and adapter test blocks, so expect text conflicts, not logic conflicts.
-4. The fix for finding d (after 1974) and this PR (workflow and tests) at any point before the last merge.
+PR 1974 stays out of 2.1.5: its Critical security finding is open and it has "do not merge" from the user. So the
+overlaps that involve 1974 do not matter for this release. Without 1974, no two of the remaining PRs touch the same file.
+
+1. 1981: already merged into main (`839efab9a8`).
+2. 1980, 1982, 1983 and PR 1984 (this work): any order, when each is clean and checked. They touch disjoint files.
+3. 1979 last of the group: it is the largest of them (149 files). It touches the chat adapter specs, which PR 1984 does
+   not edit (new spec files are used on purpose).
+4. 1974 later, after its finding is closed. It will have to take main in: the conflicts are the 7 files above, plus the
+   `queuedInputCount` methods that PR 1984 adds to `codex-chat-adapter.ts` and `provider-session-chat-adapter.ts`
+   (1974 changes 40 or more places in the first file; the new blocks are small and separate).
 5. Final main SHA -> update the body of PR 1969 -> checks -> go or no-go.
 
-If 1974 does not ship in 2.1.5, merge 1980, 1982, 1983, 1981 and 1979 in any order (they do not overlap), and
-then the finding d fix touches files that 1974 still owns, so keep it for the release after 1974.
+PR 1984 now also changes: `codex-chat-peer-queue.ts` (+ spec), `codex-chat-adapter.ts` (one method),
+`provider-session-chat-adapter.ts` (one method), `sqlite-connection.service.ts` (+ spec) and `migration-runner.ts`
+(error text). None of these files is changed by 1979, 1980, 1981, 1982 or 1983.

@@ -211,7 +211,9 @@ maybe('release 2.1.5 upgrade from the 2.1.4 schema', () => {
         MIGRATIONS.filter((m) => m.version <= VERSION_2_1_4),
         { vecExtensionLoaded: true },
       ),
-    ).rejects.toThrow(/Refusing to downgrade/);
+    ).rejects.toThrow(
+      /Refusing to downgrade[\s\S]*restore a backup[\s\S]*Do not delete the database/,
+    );
 
     expect(maxVersion(old)).toBe(104);
     for (const table of USER_TABLES) {
