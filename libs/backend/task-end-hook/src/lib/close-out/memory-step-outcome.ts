@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto';
-import type { TaskEndCurationResult } from '@ptah-extension/shared';
+import {
+  TASK_END_CURATOR_REASONS,
+  type TaskEndCurationResult,
+} from '@ptah-extension/shared';
 
 /**
  * Per-session outcomes of the close-out `memory` step.
@@ -120,31 +123,47 @@ export function classifyCurationResult(
     case 'ran':
       return { kind, code: null, error: null };
     case 'gated':
-      return { kind, code: codeOf(value['gate']) ?? 'no-gate', error: null };
+      return {
+        kind,
+        code: codeOf(value['gate'], GATES) ?? 'no-gate',
+        error: null,
+      };
     case 'stalled':
       return {
         kind,
-        code: codeOf(value['reason']) ?? 'no-reason',
+        code: codeOf(value['reason'], TASK_END_CURATOR_REASONS) ?? 'no-reason',
         error: null,
       };
     case 'failed': {
       const parts = [
-        codeOf(value['reason']) ?? 'no-reason',
-        codeOf(value['observations']),
+        codeOf(value['reason'], TASK_END_CURATOR_REASONS) ?? 'no-reason',
+        codeOf(value['observations'], OBSERVATIONS),
         value['transcript'] === 'read-failed' ? 'transcript-read-failed' : null,
       ].filter((part): part is string => part !== null);
       return { kind, code: parts.join('+'), error: null };
     }
     case 'threw':
-      return { kind, code: codeOf(value['stage']) ?? 'no-stage', error: null };
+      return {
+        kind,
+        code: codeOf(value['stage'], STAGES) ?? 'no-stage',
+        error: null,
+      };
   }
 }
 
-function codeOf(value: unknown): string | null {
-  return typeof value === 'string' && /^[a-z0-9-]{1,48}$/.test(value)
-    ? value
-    : null;
+/** A code is kept only when it is one of the known words of its field. */
+function codeOf(value: unknown, known: readonly string[]): string | null {
+  return typeof value === 'string' && known.includes(value) ? value : null;
 }
+
+const GATES: readonly string[] = [
+  'memory-disabled',
+  'session-end-disabled',
+  'in-flight',
+  'hourly-limit',
+];
+const STAGES: readonly string[] = ['pass', 'unexpected'];
+const OBSERVATIONS: readonly string[] = ['kept', 'marked-uncurated'];
 
 export function isSuccess(outcome: SessionCurationOutcome): boolean {
   return outcome.kind === 'ran';

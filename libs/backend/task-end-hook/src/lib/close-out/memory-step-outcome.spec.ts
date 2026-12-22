@@ -110,6 +110,30 @@ describe('describeCloseOutError', () => {
 });
 
 describe('classifyCurationResult', () => {
+  it('drops a code that is not a known word of its field', () => {
+    const text = word('sample-', 'value-1');
+    expect(classifyCurationResult({ kind: 'gated', gate: text })).toMatchObject(
+      {
+        code: 'no-gate',
+      },
+    );
+    expect(
+      classifyCurationResult({ kind: 'stalled', reason: text }),
+    ).toMatchObject({ code: 'no-reason' });
+    expect(
+      classifyCurationResult({
+        kind: 'failed',
+        reason: 'curator-error',
+        observations: text,
+      }),
+    ).toMatchObject({ code: 'curator-error' });
+    expect(
+      classifyCurationResult({ kind: 'threw', stage: text }),
+    ).toMatchObject({
+      code: 'no-stage',
+    });
+  });
+
   it('keeps only closed-vocabulary codes', () => {
     expect(
       classifyCurationResult({ kind: 'gated', gate: 'in-flight' }),
