@@ -89,10 +89,10 @@ describe('renderLaneSkillCatalog', () => {
     const catalog = renderLaneSkillCatalog(main) ?? '';
     const rows = catalog.match(/^- skill-/gm)?.length ?? 0;
     expect(rows).toBeGreaterThan(20);
-    // The lane needs the folder to find a matching skill that has no row.
+    // Unconditional: a match among the rows must not hide a match without a row.
     expect(catalog).toContain(`${80 - rows} more skills are not listed here.`);
     expect(catalog).toContain(
-      `list the folder names in ${join(main, '.claude', 'skills')} once.`,
+      `Also list the folder names in ${join(main, '.claude', 'skills')} once and load`,
     );
     expect(Buffer.byteLength(catalog)).toBeLessThan(LANE_SKILL_CATALOG_MAX_BYTES + 300);
   });

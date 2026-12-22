@@ -89,6 +89,6 @@ export function renderLaneSkillCatalog(workingDirectory: string): string | undef
   }
   if (text === HEADER) return undefined;
   return omitted > 0
-    ? `${text}\n\n${omitted} more skills are not listed here. If none above matches your task, list the folder names in ${[...omittedFrom].join(' and ')} once.`
+    ? `${text}\n\n${omitted} more skills are not listed here. Also list the folder names in ${[...omittedFrom].join(' and ')} once and load those that match your task.`
     : text;
 }
