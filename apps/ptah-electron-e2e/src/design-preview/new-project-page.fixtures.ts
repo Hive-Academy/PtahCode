@@ -32,6 +32,7 @@ import type { ProjectState } from '@ptah-extension/shared';
 import { attachAppLogsOnFailure } from '../support/attach-app-logs';
 import { setTheme, type AxeTheme } from '../support/axe';
 import { launchPtah } from '../support/electron-launcher';
+import { maskPersonalTextInPage } from '../support/mask-personal-text';
 import { UiDriver } from '../support/ui-driver';
 
 // ---------------------------------------------------------------------------
@@ -497,22 +498,9 @@ export async function setWizardTabStatus(
 // Screenshots
 // ---------------------------------------------------------------------------
 
-/** Replaces the OS user name in visible text with a neutral word. */
+/** Replaces the OS user name on the page with a neutral word before a shot. */
 async function maskPersonalText(page: Page): Promise<void> {
-  const name = userInfo().username;
-  await page.evaluate((secret) => {
-    if (!secret) return;
-    const walker = document.createTreeWalker(
-      document.body,
-      NodeFilter.SHOW_TEXT,
-    );
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const text = node.textContent ?? '';
-      if (text.toLowerCase().includes(secret.toLowerCase())) {
-        node.textContent = text.split(new RegExp(secret, 'ig')).join('user');
-      }
-    }
-  }, name);
+  await page.evaluate(maskPersonalTextInPage, userInfo().username);
 }
 
 async function settle(page: Page): Promise<void> {

@@ -4,7 +4,7 @@ import {
 } from '@angular/core';
 import {
   INSPECTOR_TAB_WIDTH, InspectorDockController, InspectorOpenStateService,
-  TabManagerService, injectSessionStatsSource,
+  PROJECT_PAGE_HOST_AVAILABLE, TabManagerService, injectSessionStatsSource, usesProjectPage,
 } from '@ptah-extension/chat';
 import { SessionInspectorComponent } from '@ptah-extension/chat/inspector';
 import { SplitHandleComponent, type CompactRailState } from '@ptah-extension/chat-ui';
@@ -56,6 +56,7 @@ export function injectCanvasInspectorDockState(sources: {
   splitDisplayed: () => boolean;
 }) {
   const openState = inject(InspectorOpenStateService);
+  const pageHostAvailable = inject(PROJECT_PAGE_HOST_AVAILABLE);
   const detailsOpen = signal(false);
   const compactSheet = computed(() => sources.width() > 0 && sources.width() < 400);
   const compactSheetOpen = computed(() => compactSheet() && detailsOpen());
@@ -69,7 +70,7 @@ export function injectCanvasInspectorDockState(sources: {
   const dockOpenByDefault = computed(
     () =>
       sources.width() >= 1200 &&
-      sources.focusedTab()?.workflow !== 'harness-new-project',
+      !usesProjectPage(sources.focusedTab(), pageHostAvailable()),
   );
   const dockOpen = linkedSignal<{ split: boolean; open: boolean }, boolean>({
     source: () => {

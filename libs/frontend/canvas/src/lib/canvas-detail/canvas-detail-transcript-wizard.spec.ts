@@ -1,6 +1,7 @@
 import { NgTemplateOutlet } from '@angular/common';
 import { Component, input, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { PROJECT_PAGE_HOST_AVAILABLE } from '@ptah-extension/chat';
 import { TabManagerService } from '@ptah-extension/chat-state';
 import { EffortStateService, ModelStateService } from '@ptah-extension/core';
 import { CanvasStore } from '../canvas.store';
@@ -30,9 +31,10 @@ class EmbedStub {
   readonly retainRailTranscript = input<boolean>();
 }
 
-function render(tab: { workflow?: string } | null) {
+function render(tab: { workflow?: string } | null, pageHost = true) {
   TestBed.configureTestingModule({
     providers: [
+      { provide: PROJECT_PAGE_HOST_AVAILABLE, useValue: () => pageHost },
       { provide: CanvasStore, useValue: { startBlockReason: jest.fn() } },
       {
         provide: TabManagerService,
@@ -72,6 +74,12 @@ describe('CanvasDetailTranscriptComponent project page host', () => {
       expect(root.querySelectorAll('ptah-session-embed')).toHaveLength(1);
     },
   );
+
+  it('renders only the chat for a wizard tab in a host without the project page', () => {
+    const root = render({ workflow: 'harness-new-project' }, false);
+    expect(root.querySelector('ptah-project-page-host')).toBeNull();
+    expect(root.querySelectorAll('ptah-session-embed')).toHaveLength(1);
+  });
 
   it('keeps the status notice region in both layouts', () => {
     const wizard = render({ workflow: 'harness-new-project' });

@@ -56,6 +56,7 @@ import { buildTurnContexts } from '../../utils/turn-facts.utils';
 import { ExecutionNodeComponent } from './execution/execution-node.component';
 import { VSCodeService } from '@ptah-extension/core';
 import { ChatStore } from '../../services/chat.store';
+import { PROJECT_PAGE_HOST_AVAILABLE } from '../../services/project-question-cards';
 import {
   SESSION_EMBED_CHROME,
   type SessionEmbedChrome,
@@ -965,12 +966,17 @@ describe('MessageBubbleComponent — wizard progress line', () => {
     live: boolean;
     logOpen?: boolean | null;
     tools?: number;
+    pageHost?: boolean;
   }): ComponentFixture<MessageBubbleComponent> {
     TestBed.configureTestingModule({
       imports: [MessageBubbleComponent],
       providers: [
         provideSurfaceActiveTesting(),
         { provide: VSCodeService, useValue: { isElectron: false } },
+        {
+          provide: PROJECT_PAGE_HOST_AVAILABLE,
+          useValue: () => options.pageHost ?? true,
+        },
         { provide: ChatStore, useValue: { getPermissionForTool: () => null } },
         {
           provide: TabManagerService,
@@ -1047,6 +1053,18 @@ describe('MessageBubbleComponent — wizard progress line', () => {
       logOpen: true,
     });
     expect(row(fixture)?.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('keeps the plain tool lines and label for a wizard tab in a host without the project page', () => {
+    const fixture = render({
+      workflows: { w1: 'harness-new-project' },
+      activeTabId: 'w1',
+      live: true,
+      pageHost: false,
+    });
+    expect(row(fixture)?.getAttribute('aria-expanded')).toBe('true');
+    expect(row(fixture)?.textContent).toContain('Working');
+    expect(row(fixture)?.textContent).not.toContain('project page');
   });
 
   it('leaves other tabs unchanged: open while streaming, plain label', () => {

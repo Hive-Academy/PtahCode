@@ -66,7 +66,10 @@ import { KnowledgeUsedStripComponent } from '../molecules/turn/knowledge-used-st
 import type { KnowledgeInjectionRecord } from '../../services/knowledge-injection.store';
 import { SESSION_EMBED_CHROME } from '../../tokens/session-embed-chrome.token';
 import { SESSION_CONTEXT } from '../../tokens/session-context.token';
-import { sessionWorkflowKind } from '../../tokens/session-workflow-addons.token';
+import {
+  PROJECT_PAGE_HOST_AVAILABLE,
+  usesProjectPage,
+} from '../../services/project-question-cards';
 import { TabManagerService } from '@ptah-extension/chat-state';
 
 /** Rail clamp height for assistant prose (design-spec §1: 16 lines, 20 rem). */
@@ -173,6 +176,7 @@ export class MessageBubbleComponent {
   private readonly vscode = inject(VSCodeService);
   private readonly chatStore = inject(ChatStore);
   private readonly tabManager = inject(TabManagerService);
+  private readonly pageHostAvailable = inject(PROJECT_PAGE_HOST_AVAILABLE);
   /** Tab of a canvas tile; absent (or null) in the main panel. */
   private readonly sessionContext = inject(SESSION_CONTEXT, { optional: true });
 
@@ -422,9 +426,9 @@ export class MessageBubbleComponent {
   protected readonly wizardTab = computed((): boolean => {
     const tabId = this.sessionContext?.() ?? this.tabManager.activeTabId();
     if (!tabId) return false;
-    return (
-      sessionWorkflowKind(this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab) ===
-      'harness-new-project'
+    return usesProjectPage(
+      this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab,
+      this.pageHostAvailable(),
     );
   });
 

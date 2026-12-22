@@ -21,6 +21,19 @@ export const PROJECT_PAGE_HOST_AVAILABLE = new InjectionToken<() => boolean>(
 );
 
 /**
+ * True for a New Project wizard tab whose questions and progress show on the
+ * project page: the tab runs the wizard and the host mounts the page. Every
+ * consumer (question cards, tool-line collapse, page mount) uses this one
+ * decision, so a host without the page keeps the classic cards and tool lines.
+ */
+export function usesProjectPage(
+  tab: Pick<TabState, 'workflow'> | null | undefined,
+  pageHostAvailable: boolean,
+): boolean {
+  return tab?.workflow === 'harness-new-project' && pageHostAvailable;
+}
+
+/**
  * `questionCards` for a chat start or continue: `page` for a New Project
  * wizard tab when the page host is available, otherwise absent so the
  * classic question cards stay.
@@ -29,7 +42,5 @@ export function questionCardsFor(
   tab: Pick<TabState, 'workflow'> | null | undefined,
   pageHostAvailable: boolean,
 ): ChatQuestionCards | undefined {
-  return tab?.workflow === 'harness-new-project' && pageHostAvailable
-    ? 'page'
-    : undefined;
+  return usesProjectPage(tab, pageHostAvailable) ? 'page' : undefined;
 }

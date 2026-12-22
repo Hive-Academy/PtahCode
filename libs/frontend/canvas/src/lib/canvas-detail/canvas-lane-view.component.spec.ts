@@ -725,6 +725,8 @@ describe('CanvasLaneViewComponent', () => {
       const transcript = fixture.nativeElement.querySelector(
         'ptah-canvas-detail-transcript',
       ) as HTMLElement;
+      // The real transcript host is focusable (`tabindex="-1"`); this spec renders a stub.
+      transcript.tabIndex = -1;
       transcript.innerHTML = markup;
       fixture.componentInstance.back();
       fixture.detectChanges();
@@ -753,6 +755,7 @@ describe('CanvasLaneViewComponent', () => {
         '<ptah-project-page-host><ptah-project-page><textarea id="answer"></textarea></ptah-project-page></ptah-project-page-host>',
       );
       expect(focused.id).not.toBe('answer');
+      expect(focused.tagName.toLowerCase()).toBe('ptah-canvas-detail-transcript');
     });
   });
 
