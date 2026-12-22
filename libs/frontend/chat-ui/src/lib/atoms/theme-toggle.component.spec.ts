@@ -141,6 +141,15 @@ describe('ThemeToggleComponent', () => {
     expect(fixture.componentInstance.currentTheme()).toBe('anubis');
   });
 
+  it('hides the panel until the first render places it', () => {
+    const fixture = create();
+    const panel = panelOf(fixture);
+    toggle(panel, 'open');
+    expect(panel.style.visibility).toBe('hidden');
+    flush(fixture);
+    expect(panel.style.visibility).toBe('');
+  });
+
   it('shows Electron Motion choices and the restart note after saving', async () => {
     const call = jest.fn().mockImplementation((method: string) => Promise.resolve({
       isSuccess: () => true,

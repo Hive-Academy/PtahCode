@@ -12,7 +12,7 @@ import {
   provideMessageRouter,
   provideVSCodeService,
 } from '@ptah-extension/core';
-import { PTAH_CLOCK } from '@ptah-extension/ui';
+import { providePtahTitleTooltips, PTAH_CLOCK } from '@ptah-extension/ui';
 import { DisplayWindowStateHandler } from '@ptah-extension/chat';
 import { OPEN_IN_REMEMBERS_TARGET } from '@ptah-extension/git-ui/open-in';
 import { provideMarkdownRendering } from '@ptah-extension/markdown';
@@ -61,6 +61,7 @@ export const displayWindowConfig: ApplicationConfig = {
   providers: [
     { provide: PTAH_CLOCK, useExisting: ClockService },
     provideBrowserGlobalErrorListeners(),
+    providePtahTitleTooltips(),
     useZoneChangeDetectionFallback() ? provideZoneChangeDetection() : provideZonelessChangeDetection(),
     { provide: ErrorHandler, useClass: DisplayWindowErrorHandler },
     provideVSCodeService(),

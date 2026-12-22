@@ -533,7 +533,11 @@ export class ThemeToggleComponent implements OnDestroy {
     this.rovingName.set(current);
     const panel = event.currentTarget;
     const trigger = this.triggerRef()?.nativeElement;
-    if (panel instanceof HTMLElement && trigger) this.captureParentInk(panel, trigger);
+    if (panel instanceof HTMLElement && trigger) {
+      this.captureParentInk(panel, trigger);
+      // The popover paints before the next render places it: hide the frame at the viewport top-left.
+      panel.style.visibility = 'hidden';
+    }
     this.scheduleFollowup('selected');
   }
 
@@ -624,6 +628,7 @@ export class ThemeToggleComponent implements OnDestroy {
         if (!panel || !trigger) return;
         this.captureParentInk(panel, trigger);
         this.place(panel, trigger);
+        panel.style.visibility = '';
         this.observePanelContent();
         const target = this.pendingFocus;
         this.pendingFocus = null;
