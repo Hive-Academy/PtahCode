@@ -1645,6 +1645,55 @@ describe('TaskCloseOutService', () => {
       );
     });
 
+    it('keeps the sessions of an earlier attempt that a later attempt leaves out', async () => {
+      const curate = jest
+        .fn()
+        .mockResolvedValueOnce(ran)
+        .mockResolvedValueOnce(stalled)
+        .mockResolvedValueOnce(stalled)
+        .mockResolvedValueOnce(ran);
+      const { service } = memoryHost(curate);
+      await service.run({ ...input, sessionIds: ['s1', 's2'] });
+      await service.run({ ...input, sessionIds: ['s2'] });
+      const last = await service.run({ ...input, sessionIds: ['s1', 's2'] });
+      expect(curate.mock.calls.map(([id]) => id)).toEqual([
+        's1',
+        's2',
+        's2',
+        's2',
+      ]);
+      expect(memoryOf(last)).toMatchObject({ state: 'ok', reason: null });
+    });
+
+    it('keeps the done list when the step itself fails', async () => {
+      const curate = jest
+        .fn()
+        .mockResolvedValueOnce(ran)
+        .mockResolvedValueOnce(stalled)
+        .mockResolvedValueOnce(stalled)
+        .mockResolvedValueOnce(ran);
+      const { log, service } = memoryHost(curate);
+      const sessionIds = ['s1', 's2'];
+      await service.run({ ...input, sessionIds });
+      jest.mocked(log.warn).mockImplementationOnce(() => {
+        throw new Error('log sink failed');
+      });
+      const broken = await service.run({ ...input, sessionIds });
+      expect(memoryOf(broken)).toMatchObject({
+        state: 'failed',
+        reason: 'dependency-failed',
+      });
+      expect(memoryOf(broken)?.detail).toContain(`done=${sessionRef('s1')}`);
+      const last = await service.run({ ...input, sessionIds });
+      expect(curate.mock.calls.map(([id]) => id)).toEqual([
+        's1',
+        's2',
+        's2',
+        's2',
+      ]);
+      expect(memoryOf(last)?.state).toBe('ok');
+    });
+
     it('keeps the earlier successes across repeated failures and a manual retry', async () => {
       const curate = jest
         .fn()

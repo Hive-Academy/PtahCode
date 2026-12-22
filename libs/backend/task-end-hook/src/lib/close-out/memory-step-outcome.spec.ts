@@ -23,6 +23,29 @@ describe('sanitizeCloseOutError', () => {
       'bad header [redacted]',
     ],
     ['a key assignment', 'apiKey=secret-value-1 rejected', '[redacted] rejected'],
+    ['an underscore key', 'client_secret=abc123 failed', '[redacted] failed'],
+    ['an access token', 'access_token: abc123 failed', '[redacted] failed'],
+    [
+      'a basic credential',
+      'Authorization: Basic dXNlcjpwYXNz failed',
+      '[redacted] failed',
+    ],
+    [
+      'a Windows path with spaces in quotes',
+      "open 'C:\\Users\\Jane Doe\\AppData\\x.json' failed",
+      'open <path> failed',
+    ],
+    [
+      'a Windows path with spaces',
+      'open D:\\My Docs\\a.txt failed',
+      'open <path> failed',
+    ],
+    [
+      'a home path with spaces',
+      'open /home/john smith/proj/a.json failed',
+      'open <path> failed',
+    ],
+    ['a Users path', 'open /Users/jane/x failed', 'open <path> failed'],
     [
       'a JSON web token',
       'jwt eyJhbGciOi.eyJzdWIiOi.c2lnbmF0dXJl bad',
@@ -37,6 +60,12 @@ describe('sanitizeCloseOutError', () => {
     expect(sanitizeCloseOutError(new RangeError('a\n b | c'))).toBe(
       'RangeError: a b / c',
     );
+  });
+
+  it('stays fast on a very long word', () => {
+    const started = Date.now();
+    sanitizeCloseOutError(new Error('a'.repeat(200_000)));
+    expect(Date.now() - started).toBeLessThan(1_000);
   });
 
   it('truncates long text', () => {

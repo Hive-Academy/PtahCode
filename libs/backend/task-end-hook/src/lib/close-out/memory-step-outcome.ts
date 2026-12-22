@@ -44,6 +44,7 @@ const KINDS: readonly MemoryResultKind[] = [
 /** Issues listed in the detail. The counts still cover every session. */
 const MAX_LISTED_ISSUES = 6;
 const MAX_ERROR_CHARS = 120;
+const MAX_SCAN_CHARS = 2_000;
 
 /**
  * A short, stable, non-reversible reference for a session. The detail and the
@@ -55,9 +56,9 @@ export function sessionRef(sessionId: string): string {
 }
 
 const SECRET_RULES: readonly RegExp[] = [
-  // `token=abc`, `"api_key": "abc"`, `Authorization: Bearer abc`.
-  /\b(?:authorization|token|secret|password|passwd|api[_-]?key|access[_-]?key)\b["']?\s*[:=]\s*(?:bearer\s+)?["']?[^\s"',;&]+/gi,
-  /\bbearer\s+[A-Za-z0-9._~+/=-]{8,}/gi,
+  // `token=abc`, `client_secret=abc`, `"api_key": "abc"`, `Authorization: Basic abc`.
+  /[\w-]*(?:authorization|token|secret|password|passwd|api[_-]?key|access[_-]?key)["']?\s*[:=]\s*(?:(?:bearer|basic)\s+)?["']?[^\s"',;&]+/gi,
+  /\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
   // Provider token prefixes and JSON web tokens.
   /\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|glpat-[A-Za-z0-9_-]{20,})/g,
   /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g,
@@ -66,9 +67,16 @@ const SECRET_RULES: readonly RegExp[] = [
   /(?<![A-Za-z0-9+/_-])(?=[A-Za-z0-9+/_-]*\d)(?=[A-Za-z0-9+/_-]*[a-z])(?=[A-Za-z0-9+/_-]*[A-Z])[A-Za-z0-9+/_-]{32,}={0,2}/g,
 ];
 
-/** A `~/` path, then any token with a path separator and a second segment. */
+/**
+ * Paths can hold spaces (`C:\Users\Jane Doe\x`). Node quotes such a path in
+ * its error text, so a quoted span with a separator is replaced whole. A path
+ * that starts at a drive letter or a home folder and is not quoted is read
+ * segment by segment, so a space inside a folder name does not end it. The
+ * last rule catches any other token with a separator and a second segment.
+ */
 const PATH_RULES: readonly RegExp[] = [
-  /~[\\/][^\s"'`<>|,;()]*/g,
+  /(["'`])[^"'`\r\n]*[\\/][^"'`\r\n]*\1/g,
+  /(?:[A-Za-z]:[\\/]|~[\\/]|\/(?:home|Users|root)\/)(?:[^"'`<>|\r\n\\/]+[\\/])*[^\s"'`<>|,;()\\/]*/g,
   /(?:[A-Za-z]:)?[\\/][^\s"'`<>|,;()]+[\\/][^\s"'`<>|,;()]*/g,
 ];
 
@@ -94,6 +102,8 @@ export function sanitizeCloseOutError(error: unknown): string {
       : typeof error === 'string'
         ? error
         : '';
+  // Bound the input first: some rules scan a long word more than once.
+  text = text.slice(0, MAX_SCAN_CHARS);
   for (const rule of SECRET_RULES) text = text.replace(rule, '[redacted]');
   for (const rule of PATH_RULES) text = text.replace(rule, '<path>');
   text = text
@@ -165,16 +175,23 @@ export function isIssue(outcome: SessionCurationOutcome): boolean {
 /**
  * The step `detail`: counts by result kind, the sessions that succeeded
  * (`done=`, which a retry reads back) and one entry per session that did not.
+ * `keptDone` holds references that an earlier attempt curated for a session
+ * that is not in the current list; they stay in `done=` so a later attempt
+ * that lists the session again does not curate it a second time.
  *
  * `total=3 ran=1 gated=0 stalled=1 failed=0 threw=1 carried=0 done=ab12cd34ef
  *  | stalled:0f9e8d7c6b:curator-queue-wait-timeout | threw:1a2b3c4d5e:pass`
  */
 export function formatMemoryDetail(
   outcomes: readonly SessionCurationOutcome[],
+  keptDone: readonly string[] = [],
 ): string {
   const count = (kind: MemoryResultKind): number =>
     outcomes.filter((outcome) => outcome.kind === kind).length;
-  const done = outcomes.filter(isSuccess).map((outcome) => outcome.ref);
+  const done = [
+    ...outcomes.filter(isSuccess).map((outcome) => outcome.ref),
+    ...keptDone,
+  ];
   const head = [
     `total=${outcomes.length}`,
     ...KINDS.map((kind) => `${kind}=${count(kind)}`),

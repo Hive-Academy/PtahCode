@@ -414,7 +414,11 @@ export class TaskCloseOutService {
         });
       }
     }
-    const detail = formatMemoryDetail(outcomes);
+    const listed = new Set(outcomes.map((outcome) => outcome.ref));
+    const detail = formatMemoryDetail(
+      outcomes,
+      [...done].filter((ref) => !listed.has(ref)),
+    );
     const ran = outcomes.filter(isSuccess).length;
     if (outcomes.some(isIssue))
       return {
@@ -729,7 +733,13 @@ export class TaskCloseOutService {
         '[task-close-out] step failed',
         error instanceof Error ? error : new Error(String(error)),
       );
-      result = { state: 'failed', reason: 'dependency-failed' };
+      // The memory detail lists the sessions that already succeeded; keep it,
+      // or a retry would curate those sessions again.
+      result = {
+        state: 'failed',
+        reason: 'dependency-failed',
+        detail: name === 'memory' ? (current?.detail ?? null) : null,
+      };
     }
     this.store.finishCloseOutStep(
       runId,
