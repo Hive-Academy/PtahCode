@@ -271,6 +271,8 @@ export class NewProjectFactsService {
           systemPromptAppend: SYSTEM_PROMPT_APPEND,
           // The extractor must not reach the state tool or any other tool.
           mcpServerRunning: false,
+          // The prompt carries untrusted user text: no tool of any kind.
+          toolAccess: 'none',
           maxTurns: 1,
           outputFormat: { type: 'json_schema', schema: OUTPUT_SCHEMA },
         },

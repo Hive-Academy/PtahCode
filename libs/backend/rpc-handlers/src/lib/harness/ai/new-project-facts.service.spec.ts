@@ -141,6 +141,7 @@ describe('NewProjectFactsService', () => {
     expect(args.operation).toBe('extract-new-project-facts');
     expect(args.timeoutMs).toBe(45_000);
     expect(args.execute.mcpServerRunning).toBe(false);
+    expect(args.execute.toolAccess).toBe('none');
     expect(args.execute.maxTurns).toBe(1);
     expect(args.execute.cwd).toBe('/work/demo');
     expect(args.execute.outputFormat?.type).toBe('json_schema');
