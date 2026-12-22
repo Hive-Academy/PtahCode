@@ -4,7 +4,7 @@ import {
   OnInit,
   computed,
   inject,
-  signal,
+  linkedSignal,
 } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { KnowledgeStateService } from '@ptah-extension/memory-curator-ui/services';
@@ -127,14 +127,20 @@ const AREA_LABELS: Readonly<
       }
 
       @if (!hasWorkspace()) {
-        <p class="mt-3 text-sm text-base-content-muted" data-testid="knowledge-needs-workspace">
+        <p
+          class="mt-3 text-sm text-base-content-muted"
+          data-testid="knowledge-needs-workspace"
+        >
           Open a folder first. A knowledge base is turned on per project, so
           Ptah needs to know which project you mean.
         </p>
       } @else if (state.bases().length === 0) {
-        <p class="mt-3 text-sm text-base-content-muted" data-testid="knowledge-no-bases">
-          No knowledge base yet. Prepare your documents and local repositories in
-          the Memory tab, then come back to turn one on.
+        <p
+          class="mt-3 text-sm text-base-content-muted"
+          data-testid="knowledge-no-bases"
+        >
+          No knowledge base yet. Prepare your documents and local repositories
+          in the Memory tab, then come back to turn one on.
         </p>
       } @else {
         <div class="mt-3 space-y-3">
@@ -172,7 +178,10 @@ const AREA_LABELS: Readonly<
               Turn off for this project
             </button>
           } @else {
-            <p class="max-w-prose text-sm text-base-content-muted" data-testid="knowledge-disclosure">
+            <p
+              class="max-w-prose text-sm text-base-content-muted"
+              data-testid="knowledge-disclosure"
+            >
               {{ disclosure }}
             </p>
             <label class="flex items-start gap-2 text-sm">
@@ -184,7 +193,10 @@ const AREA_LABELS: Readonly<
                 (change)="acknowledged.set(isChecked($event))"
                 data-testid="knowledge-acknowledge"
               />
-              <span>I understand that matching passages are sent to my chat model.</span>
+              <span
+                >I understand that matching passages are sent to my chat
+                model.</span
+              >
             </label>
             <button
               type="button"
@@ -208,7 +220,10 @@ const AREA_LABELS: Readonly<
             <p class="text-sm text-base-content-muted">
               How far are your technical decisions?
             </p>
-            <ul class="mt-2 flex flex-col gap-3" data-testid="knowledge-decision-areas">
+            <ul
+              class="mt-2 flex flex-col gap-3"
+              data-testid="knowledge-decision-areas"
+            >
               @for (area of areaRows(); track area.id) {
                 <li class="flex flex-col gap-1 text-sm">
                   <span class="font-medium">{{ area.label }}</span>
@@ -279,11 +294,20 @@ export class KnowledgeBaseSelectorComponent implements OnInit {
   protected readonly disclosure = KNOWLEDGE_DISCLOSURE_SENTENCE;
   protected readonly decisionChoices = DECISION_CHOICES;
 
-  /** Whether the user ticked the U8 acknowledgement in this view. */
-  protected readonly acknowledged = signal(false);
+  /**
+   * Whether the user ticked the U8 acknowledgement in this view. It is given
+   * for one project, so switching the project takes it back.
+   */
+  protected readonly acknowledged = linkedSignal<string | null, boolean>({
+    source: this.state.workspaceRoot,
+    computation: () => false,
+  });
 
-  /** The base the select shows; `null` before the list arrives. */
-  private readonly picked = signal<string | null>(null);
+  /** The base the user picked for this project, or `null` for no pick yet. */
+  private readonly picked = linkedSignal<string | null, string | null>({
+    source: this.state.workspaceRoot,
+    computation: () => null,
+  });
 
   protected readonly hasWorkspace = computed(() => this.state.hasWorkspace());
 
@@ -318,14 +342,14 @@ export class KnowledgeBaseSelectorComponent implements OnInit {
         // The class on `class-accepted`, the product on `product-accepted`.
         // One field, because exactly one of them is ever in play.
         name: state?.className ?? state?.choice ?? '',
-        needsName:
-          branch === 'class-accepted' || branch === 'product-accepted',
+        needsName: branch === 'class-accepted' || branch === 'product-accepted',
         detail: detailFor(branch),
       };
     }),
   );
 
   public ngOnInit(): void {
+    // The state service reloads the last two itself when the project changes.
     void this.state.refreshBases();
     void this.state.refreshBinding();
     void this.state.refreshDecisionStates();

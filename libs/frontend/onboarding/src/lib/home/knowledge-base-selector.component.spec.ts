@@ -42,6 +42,7 @@ function makeStateStub() {
   return {
     bases: signal<readonly ReturnType<typeof baseEntry>[]>([]),
     hasWorkspace: signal(true),
+    workspaceRoot: signal<string | null>('/tmp/fixture/project'),
     boundBaseId: signal<string | null>(null),
     bindingEnabled: signal(false),
     decisionBranch: signal<KnowledgeReleaseBranchWire | null>(null),
@@ -178,6 +179,31 @@ describe('KnowledgeBaseSelectorComponent', () => {
     select.dispatchEvent(new Event('change'));
     fixture.detectChanges();
 
+    expect(query<HTMLButtonElement>('knowledge-turn-on')?.disabled).toBe(true);
+  });
+
+  it('forgets the pick and the acknowledgement when the project changes', () => {
+    state.bases.set([baseEntry('b1'), baseEntry('b2')]);
+    render();
+    const select = query<HTMLSelectElement>('knowledge-base-select');
+    if (select === null) throw new Error('base select missing');
+    select.value = 'b2';
+    select.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    const checkbox = query<HTMLInputElement>('knowledge-acknowledge');
+    if (checkbox === null) throw new Error('acknowledgement missing');
+    checkbox.checked = true;
+    checkbox.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    expect(query<HTMLButtonElement>('knowledge-turn-on')?.disabled).toBe(false);
+
+    state.workspaceRoot.set('/tmp/fixture/other');
+    fixture.detectChanges();
+
+    expect(query<HTMLSelectElement>('knowledge-base-select')?.value).toBe('b1');
+    expect(query<HTMLInputElement>('knowledge-acknowledge')?.checked).toBe(
+      false,
+    );
     expect(query<HTMLButtonElement>('knowledge-turn-on')?.disabled).toBe(true);
   });
 

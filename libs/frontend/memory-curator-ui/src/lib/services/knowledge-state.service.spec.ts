@@ -110,19 +110,21 @@ describe('KnowledgeStateService', () => {
       addSource: jest.fn(),
       listSources: jest.fn().mockResolvedValue({ sources: [] }),
       prepareSource: jest.fn().mockResolvedValue({ runId: 'r1', startedAt: 1 }),
-      cancelPrepare: jest.fn().mockResolvedValue({ cancelled: false, stage: null }),
+      cancelPrepare: jest
+        .fn()
+        .mockResolvedValue({ cancelled: false, stage: null }),
       getReview: jest.fn(),
-      setReviewDecision: jest.fn().mockResolvedValue({ affectedDocumentCount: 1 }),
+      setReviewDecision: jest
+        .fn()
+        .mockResolvedValue({ affectedDocumentCount: 1 }),
       commitSource: jest.fn(),
       deleteSource: jest.fn(),
-      getBinding: jest
-        .fn()
-        .mockResolvedValue({
-          baseId: null,
-          enabled: false,
-          disclosureAckAt: null,
-          decisionBranch: null,
-        }),
+      getBinding: jest.fn().mockResolvedValue({
+        baseId: null,
+        enabled: false,
+        disclosureAckAt: null,
+        decisionBranch: null,
+      }),
       setBinding: jest.fn(),
       listDecisionStates: jest
         .fn()
@@ -294,7 +296,10 @@ describe('KnowledgeStateService', () => {
   });
 
   it('ignores an unrelated message type and an empty payload', () => {
-    service.handleMessage({ type: 'indexing:progress', payload: progressTick() });
+    service.handleMessage({
+      type: 'indexing:progress',
+      payload: progressTick(),
+    });
     service.handleMessage({ type: MESSAGE_TYPES.KNOWLEDGE_PROGRESS });
 
     expect(service.progress()).toBeNull();
@@ -965,6 +970,156 @@ describe('KnowledgeStateService', () => {
       await pending;
 
       expect(service.decisionStateFor('authentication')).toBeNull();
+    });
+  });
+
+  describe('switching the project', () => {
+    const ROOT_A = '/tmp/fixture/project';
+    const ROOT_B = '/tmp/fixture/other';
+    const boundTo = (baseId: string) => ({
+      baseId,
+      enabled: true,
+      disclosureAckAt: 7,
+      decisionBranch: 'proposed',
+    });
+    const decidedOn = (choice: string) => ({
+      areas: AREAS,
+      states: [
+        {
+          area: 'authentication',
+          branch: 'product-accepted',
+          choice,
+          className: null,
+          updatedAt: 5,
+        },
+      ],
+    });
+    function deferred() {
+      let resolve: (value: unknown) => void = () => undefined;
+      let reject: (error: Error) => void = () => undefined;
+      const promise = new Promise((onResolve, onReject) => {
+        resolve = onResolve;
+        reject = onReject;
+      });
+      return { promise, resolve, reject };
+    }
+    const settle = () => new Promise((resolve) => setTimeout(resolve));
+
+    it('clears the old project at once and loads the new one', async () => {
+      rpc.getBinding.mockResolvedValue(boundTo('b1'));
+      rpc.listDecisionStates.mockResolvedValue(decidedOn('Auth0'));
+      await service.refreshBinding();
+      await service.refreshDecisionStates();
+      expect(service.boundBaseId()).toBe('b1');
+
+      rpc.getBinding.mockResolvedValue(boundTo('b2'));
+      rpc.listDecisionStates.mockResolvedValue(decidedOn('Okta'));
+      workspaceInfo.set({ path: ROOT_B });
+
+      // Before any effect or response: nothing of project A is left.
+      expect(service.boundBaseId()).toBeNull();
+      expect(service.bindingEnabled()).toBe(false);
+      expect(service.disclosureAckAt()).toBeNull();
+      expect(service.decisionBranch()).toBeNull();
+      expect(service.decisionAreas()).toEqual([]);
+      expect(service.decisionStates()).toEqual([]);
+
+      TestBed.tick();
+      await settle();
+
+      expect(rpc.getBinding).toHaveBeenLastCalledWith({
+        workspaceRoot: ROOT_B,
+      });
+      expect(rpc.listDecisionStates).toHaveBeenLastCalledWith({
+        workspaceRoot: ROOT_B,
+      });
+      expect(service.boundBaseId()).toBe('b2');
+      expect(service.decisionStateFor('authentication')?.choice).toBe('Okta');
+    });
+
+    it('loads the project when a folder is opened from none', async () => {
+      workspaceInfo.set(null);
+      TestBed.tick();
+      await service.refreshBinding();
+      await service.refreshDecisionStates();
+      expect(rpc.listDecisionStates).not.toHaveBeenCalled();
+
+      workspaceInfo.set({ path: ROOT_A });
+      TestBed.tick();
+      await settle();
+
+      expect(rpc.getBinding).toHaveBeenLastCalledWith({
+        workspaceRoot: ROOT_A,
+      });
+      expect(service.decisionAreas()).toEqual(AREAS);
+    });
+
+    it('drops a late binding of the old project', async () => {
+      const late = deferred();
+      rpc.getBinding.mockReturnValueOnce(late.promise);
+      const pending = service.refreshBinding();
+      rpc.getBinding.mockResolvedValue(boundTo('b2'));
+      workspaceInfo.set({ path: ROOT_B });
+      TestBed.tick();
+      await settle();
+
+      late.resolve(boundTo('b1'));
+      await pending;
+
+      expect(service.boundBaseId()).toBe('b2');
+    });
+
+    it('drops a late read failure of the old project', async () => {
+      const late = deferred();
+      rpc.getBinding.mockReturnValueOnce(late.promise);
+      const pending = service.refreshBinding();
+      workspaceInfo.set({ path: ROOT_B });
+
+      late.reject(new Error('project A is unreadable'));
+      await pending;
+
+      expect(service.error()).toBeNull();
+    });
+
+    it.each(['setBinding', 'setDecisionBranch'] as const)(
+      'does not apply a late %s() answer to the new project',
+      async (method) => {
+        const late = deferred();
+        rpc.setBinding.mockReturnValue(late.promise);
+        const pending =
+          method === 'setBinding'
+            ? service.setBinding('b1', true, true)
+            : service.setDecisionBranch('b1', 'proposed');
+        workspaceInfo.set({ path: ROOT_B });
+
+        late.resolve(boundTo('b1'));
+        await pending;
+
+        expect(service.boundBaseId()).toBeNull();
+        expect(service.decisionBranch()).toBeNull();
+      },
+    );
+
+    it('calls nothing on a switch until a view has asked', async () => {
+      // The service is built at startup on hosts that have no knowledge.
+      TestBed.tick();
+      workspaceInfo.set({ path: ROOT_B });
+      TestBed.tick();
+      await settle();
+
+      expect(rpc.getBinding).not.toHaveBeenCalled();
+      expect(rpc.listDecisionStates).not.toHaveBeenCalled();
+    });
+
+    it('keeps the state when the same folder is announced again', async () => {
+      rpc.getBinding.mockResolvedValue(boundTo('b1'));
+      await service.refreshBinding();
+      workspaceInfo.set({ path: ROOT_A });
+      TestBed.tick();
+      await settle();
+
+      expect(service.boundBaseId()).toBe('b1');
+      expect(rpc.getBinding).toHaveBeenCalledTimes(1);
     });
   });
 });

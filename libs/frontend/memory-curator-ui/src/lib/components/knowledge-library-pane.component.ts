@@ -95,7 +95,10 @@ const SOURCE_KINDS: readonly {
         <ptah-alert tone="success" live="polite">
           <span data-testid="knowledge-commit-receipt">
             Stored {{ receipt.storedDocumentCount }}
-            {{ receipt.storedDocumentCount === 1 ? 'document' : 'documents' }} and
+            {{
+              receipt.storedDocumentCount === 1 ? 'document' : 'documents'
+            }}
+            and
             {{ receipt.storedChunkCount }}
             {{ receipt.storedChunkCount === 1 ? 'passage' : 'passages' }} from
             {{ receipt.sourceTitle }}, with
@@ -108,10 +111,10 @@ const SOURCE_KINDS: readonly {
         <ptah-alert tone="info" live="polite">
           <span data-testid="knowledge-deletion-receipt">
             Deleted everything from {{ receipt.sourceTitle }}:
-            {{ receipt.documentCount }} documents, {{ receipt.chunkCount }}
-            passages, {{ receipt.conceptCount }} topics,
-            {{ receipt.linkCount }} links and {{ receipt.vectorCount }} index
-            rows.
+            {{ receipt.documentCount }} documents,
+            {{ receipt.chunkCount }} passages,
+            {{ receipt.conceptCount }} topics, {{ receipt.linkCount }} links and
+            {{ receipt.vectorCount }} index rows.
           </span>
         </ptah-alert>
       }
@@ -132,35 +135,51 @@ const SOURCE_KINDS: readonly {
             density="compact"
           />
         } @else {
-          <div class="flex flex-wrap items-center gap-2" role="group" aria-label="Knowledge bases">
+          <div
+            class="flex flex-wrap items-center gap-2"
+            role="group"
+            aria-label="Knowledge bases"
+          >
             @for (base of state.bases(); track base.id) {
               <button
                 type="button"
                 ptahButton
                 size="xs"
-                [variant]="base.id === state.selectedBaseId() ? 'primary' : 'outline'"
+                [variant]="
+                  base.id === state.selectedBaseId() ? 'primary' : 'outline'
+                "
                 [attr.aria-pressed]="base.id === state.selectedBaseId()"
                 [attr.data-testid]="'knowledge-base-chip-' + base.id"
                 (click)="onSelectBase(base.id)"
               >
                 {{ base.name }}
-                @if (base.id === state.boundBaseId() && state.bindingEnabled()) {
-                  <span ptahBadge size="xs" tone="ok" class="ml-2">On for this project</span>
+                @if (
+                  base.id === state.boundBaseId() && state.bindingEnabled()
+                ) {
+                  <span ptahBadge size="xs" tone="ok" class="ml-2"
+                    >On for this project</span
+                  >
                 }
               </button>
             }
           </div>
           @if (state.selectedBase(); as base) {
-            <p class="text-xs text-base-content-muted" data-testid="knowledge-base-counts">
+            <p
+              class="text-xs text-base-content-muted"
+              data-testid="knowledge-base-counts"
+            >
               {{ base.sourceCount }}
               {{ base.sourceCount === 1 ? 'source' : 'sources' }} ·
-              {{ base.documentCount }} documents · {{ base.chunkCount }} passages
-              · {{ base.conceptCount }} topics
+              {{ base.documentCount }} documents ·
+              {{ base.chunkCount }} passages · {{ base.conceptCount }} topics
             </p>
           }
         }
 
-        <form class="flex flex-wrap items-end gap-2" (submit)="onCreateBase($event)">
+        <form
+          class="flex flex-wrap items-end gap-2"
+          (submit)="onCreateBase($event)"
+        >
           <label class="flex flex-col gap-1 text-xs">
             <span class="text-base-content-muted">New base</span>
             <input
@@ -206,13 +225,21 @@ const SOURCE_KINDS: readonly {
                 size="sm"
               />
               @if (state.progress()?.current; as current) {
-                <p class="truncate text-xs text-base-content-muted">{{ current }}</p>
+                <p class="truncate text-xs text-base-content-muted">
+                  {{ current }}
+                </p>
               }
             </div>
           }
 
-          @if (state.sourcesState() === 'loading' && state.sources().length === 0) {
-            <ptah-state-panel state="loading" title="Reading the sources" density="compact" />
+          @if (
+            state.sourcesState() === 'loading' && state.sources().length === 0
+          ) {
+            <ptah-state-panel
+              state="loading"
+              title="Reading the sources"
+              density="compact"
+            />
           } @else if (state.sources().length === 0) {
             <ptah-state-panel
               state="empty"
@@ -221,7 +248,10 @@ const SOURCE_KINDS: readonly {
               density="compact"
             />
           } @else {
-            <ul class="divide-y divide-base-300" data-testid="knowledge-source-list">
+            <ul
+              class="divide-y divide-base-300"
+              data-testid="knowledge-source-list"
+            >
               @for (source of state.sources(); track source.id) {
                 <li
                   class="flex items-start justify-between gap-4 py-3"
@@ -229,11 +259,15 @@ const SOURCE_KINDS: readonly {
                 >
                   <div class="min-w-0 space-y-1">
                     <div class="flex flex-wrap items-center gap-2">
-                      <span class="truncate text-sm font-medium">{{ source.title }}</span>
+                      <span class="truncate text-sm font-medium">{{
+                        source.title
+                      }}</span>
                       <span ptahBadge size="xs" [tone]="syncTone(source)">{{
                         syncLabel(source)
                       }}</span>
-                      <span ptahBadge size="xs" tone="neutral">{{ kindLabel(source.kind) }}</span>
+                      <span ptahBadge size="xs" tone="neutral">{{
+                        kindLabel(source.kind)
+                      }}</span>
                     </div>
                     <p class="truncate text-xs text-base-content-muted">
                       {{ source.rootPath }}
@@ -259,9 +293,11 @@ const SOURCE_KINDS: readonly {
                       [disabled]="state.busySourceId() === source.id"
                       [busy]="state.busySourceId() === source.id"
                       [attr.data-testid]="'knowledge-prepare-' + source.id"
-                      (click)="state.prepareSource(source.id)"
+                      (click)="
+                        state.prepareSource(source.id, wasPrepared(source))
+                      "
                     >
-                      {{ source.syncState === 'ready' ? 'Prepare again' : 'Prepare' }}
+                      {{ wasPrepared(source) ? 'Prepare again' : 'Prepare' }}
                     </button>
                     @if (source.syncState === 'running') {
                       <button
@@ -340,7 +376,9 @@ const SOURCE_KINDS: readonly {
               />
             </label>
             <label class="flex flex-col gap-1 text-xs">
-              <span class="text-base-content-muted">Full path to the folder</span>
+              <span class="text-base-content-muted"
+                >Full path to the folder</span
+              >
               <input
                 ptahInput
                 size="sm"
@@ -401,7 +439,9 @@ const SOURCE_KINDS: readonly {
               ptahButton
               variant="primary"
               size="sm"
-              [disabled]="state.busySourceId() === sourceId || state.keptCount() === 0"
+              [disabled]="
+                state.busySourceId() === sourceId || state.keptCount() === 0
+              "
               [busy]="state.busySourceId() === sourceId"
               data-testid="knowledge-commit"
               (click)="state.commitSource()"
@@ -430,7 +470,8 @@ export class KnowledgeLibraryPaneComponent implements OnInit {
   protected readonly sourceKinds = SOURCE_KINDS;
 
   protected readonly newBaseName = signal('');
-  protected readonly newKind = signal<KnowledgeSourceKindWire>('markdown-folder');
+  protected readonly newKind =
+    signal<KnowledgeSourceKindWire>('markdown-folder');
   protected readonly newTitle = signal('');
   protected readonly newRootPath = signal('');
   protected readonly newCapturedDate = signal(today());
@@ -505,6 +546,21 @@ export class KnowledgeLibraryPaneComponent implements OnInit {
 
   protected kindLabel(kind: KnowledgeSourceKindWire): string {
     return SOURCE_KINDS.find((entry) => entry.id === kind)?.label ?? kind;
+  }
+
+  /**
+   * Whether an earlier run got far enough that this one must start over.
+   *
+   * The host skips every stage an earlier run finished, so without a restart
+   * changed and new files are never read. `review` and `error` count too: a
+   * failed or stopped re-run leaves the finished stages of the run before it.
+   */
+  protected wasPrepared(source: KnowledgeSourceEntry): boolean {
+    return (
+      source.syncState === 'ready' ||
+      source.syncState === 'review' ||
+      source.syncState === 'error'
+    );
   }
 
   protected syncLabel(source: KnowledgeSourceEntry): string {

@@ -1,4 +1,13 @@
-import { Injectable, computed, inject, signal } from '@angular/core';
+import {
+  Injectable,
+  computed,
+  effect,
+  inject,
+  linkedSignal,
+  signal,
+  untracked,
+  type WritableSignal,
+} from '@angular/core';
 import { AppStateManager, type MessageHandler } from '@ptah-extension/core';
 import {
   MESSAGE_TYPES,
@@ -84,9 +93,9 @@ export class KnowledgeStateService implements MessageHandler {
   private readonly _sourcesState = signal<KnowledgeLoadState>('idle');
 
   private readonly _reviewSourceId = signal<string | null>(null);
-  private readonly _reviewDocuments = signal<readonly KnowledgeReviewDocument[]>(
-    [],
-  );
+  private readonly _reviewDocuments = signal<
+    readonly KnowledgeReviewDocument[]
+  >([]);
   private readonly _reviewSyncState = signal<KnowledgeSyncStateWire | null>(
     null,
   );
@@ -103,16 +112,47 @@ export class KnowledgeStateService implements MessageHandler {
     null,
   );
 
-  private readonly _boundBaseId = signal<string | null>(null);
-  private readonly _bindingEnabled = signal(false);
-  private readonly _disclosureAckAt = signal<number | null>(null);
-  private readonly _decisionBranch = signal<KnowledgeReleaseBranchWire | null>(
-    null,
+  /**
+   * The open workspace, or `null`.
+   *
+   * Version 1 binds knowledge per project and therefore needs an open
+   * workspace; a `null` root simply means no base can be turned on yet (U11,
+   * Option A). The host answers `baseId: null` for it, which is a state, not an
+   * error.
+   */
+  public readonly workspaceRoot = computed(
+    () => this.appState.workspaceInfo()?.path ?? null,
   );
-  private readonly _decisionAreas = signal<readonly string[]>([]);
-  private readonly _decisionStates = signal<
+
+  // Everything below describes ONE project, so it resets with the root.
+  private readonly _boundBaseId = this.perProject<string | null>(null);
+  private readonly _bindingEnabled = this.perProject(false);
+  private readonly _disclosureAckAt = this.perProject<number | null>(null);
+  private readonly _decisionBranch =
+    this.perProject<KnowledgeReleaseBranchWire | null>(null);
+  private readonly _decisionAreas = this.perProject<readonly string[]>([]);
+  private readonly _decisionStates = this.perProject<
     readonly KnowledgeDecisionStateWire[]
   >([]);
+
+  /** What a view has asked for, so a project switch reloads only that. */
+  private bindingRequested = false;
+  private decisionStatesRequested = false;
+  private lastWorkspaceRoot = this.workspaceRoot();
+
+  public constructor() {
+    // This service is built at startup on every host, because it handles
+    // pushes. It must therefore call nothing until a view has.
+    effect(() => {
+      const root = this.workspaceRoot();
+      if (root === this.lastWorkspaceRoot) return;
+      this.lastWorkspaceRoot = root;
+      untracked(() => {
+        if (this.bindingRequested) void this.refreshBinding();
+        if (this.decisionStatesRequested) void this.refreshDecisionStates();
+      });
+    });
+  }
 
   public readonly bases = this._bases.asReadonly();
   public readonly basesState = this._basesState.asReadonly();
@@ -180,7 +220,9 @@ export class KnowledgeStateService implements MessageHandler {
   public readonly progressSource = computed(() => {
     const tick = this._progress();
     if (tick === null) return null;
-    return this._sources().find((source) => source.id === tick.sourceId) ?? null;
+    return (
+      this._sources().find((source) => source.id === tick.sourceId) ?? null
+    );
   });
 
   /** Plain words for the live tick, or `null` when nothing is running. */
@@ -195,7 +237,8 @@ export class KnowledgeStateService implements MessageHandler {
   /** Documents the user has excluded, counted for the commit confirmation. */
   public readonly excludedCount = computed(
     () =>
-      this._reviewDocuments().filter((doc) => doc.decision === 'exclude').length,
+      this._reviewDocuments().filter((doc) => doc.decision === 'exclude')
+        .length,
   );
 
   /**
@@ -278,7 +321,9 @@ export class KnowledgeStateService implements MessageHandler {
       }
     } catch (error: unknown) {
       this._basesState.set('error');
-      this._error.set(messageOf(error, 'The knowledge bases could not be read.'));
+      this._error.set(
+        messageOf(error, 'The knowledge bases could not be read.'),
+      );
     }
   }
 
@@ -508,16 +553,24 @@ export class KnowledgeStateService implements MessageHandler {
   // -------------------------------------------------------------------------
 
   public async refreshBinding(): Promise<void> {
+    this.bindingRequested = true;
+    const root = this.workspaceRoot();
     try {
-      const binding = await this.rpc.getBinding({
-        workspaceRoot: this.workspaceRoot(),
-      });
+      const binding = await this.rpc.getBinding({ workspaceRoot: root });
+      // A slower earlier response must not land under a newer project.
+      if (this.workspaceRoot() !== root) return;
       this._boundBaseId.set(binding.baseId);
       this._bindingEnabled.set(binding.enabled);
       this._disclosureAckAt.set(binding.disclosureAckAt);
       this._decisionBranch.set(binding.decisionBranch);
     } catch (error: unknown) {
-      this._error.set(messageOf(error, 'The project setting could not be read.'));
+      // degradation-audit: reported - the error reaches the user through
+      // `_error`; the bare `return` above only drops a response for a project
+      // they have already navigated away from.
+      if (this.workspaceRoot() !== root) return;
+      this._error.set(
+        messageOf(error, 'The project setting could not be read.'),
+      );
     }
   }
 
@@ -533,18 +586,18 @@ export class KnowledgeStateService implements MessageHandler {
     enabled: boolean,
     disclosureAcknowledged = false,
   ): Promise<void> {
+    const root = this.workspaceRoot();
     try {
       const result = await this.rpc.setBinding({
         baseId,
-        workspaceRoot: this.workspaceRoot(),
+        workspaceRoot: root,
         enabled,
         ...(enabled ? { disclosureAcknowledged } : {}),
       });
+      if (this.workspaceRoot() !== root) return;
       this.applyBinding(baseId, result);
     } catch (error: unknown) {
-      this._error.set(
-        messageOf(error, 'The project setting was not changed.'),
-      );
+      this._error.set(messageOf(error, 'The project setting was not changed.'));
     }
   }
 
@@ -565,16 +618,18 @@ export class KnowledgeStateService implements MessageHandler {
     // another base would report that base as off for the project.
     const target = this._boundBaseId() ?? baseId;
     const enabled = this._bindingEnabled() && this._boundBaseId() === target;
+    const root = this.workspaceRoot();
     try {
       const result = await this.rpc.setBinding({
         baseId: target,
-        workspaceRoot: this.workspaceRoot(),
+        workspaceRoot: root,
         enabled,
         // Re-stating an enable needs the acknowledgement again; the host keeps
         // the earlier one, so this only matters for a base enabled before.
         ...(enabled ? { disclosureAcknowledged: true } : {}),
         decisionBranch,
       });
+      if (this.workspaceRoot() !== root) return;
       this.applyBinding(target, result);
     } catch (error: unknown) {
       this._error.set(messageOf(error, 'The decision state was not saved.'));
@@ -583,6 +638,7 @@ export class KnowledgeStateService implements MessageHandler {
 
   /** Loads every per-area decision state for the open project. */
   public async refreshDecisionStates(): Promise<void> {
+    this.decisionStatesRequested = true;
     const root = this.workspaceRoot();
     // U11: version 1 keys the states on the workspace root, so there is
     // nothing to read without one. Silent, not an error: no project open is an
@@ -667,16 +723,12 @@ export class KnowledgeStateService implements MessageHandler {
     }
   }
 
-  /**
-   * The open workspace, or `null`.
-   *
-   * Version 1 binds knowledge per project and therefore needs an open
-   * workspace; a `null` root simply means no base can be turned on yet (U11,
-   * Option A). The host answers `baseId: null` for it, which is a state, not an
-   * error.
-   */
-  private workspaceRoot(): string | null {
-    return this.appState.workspaceInfo()?.path ?? null;
+  /** A signal that falls back to `initial` the moment the project changes. */
+  private perProject<T>(initial: T): WritableSignal<T> {
+    return linkedSignal<string | null, T>({
+      source: this.workspaceRoot,
+      computation: () => initial,
+    });
   }
 }
 

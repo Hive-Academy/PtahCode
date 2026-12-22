@@ -206,7 +206,9 @@ describe('KnowledgeLibraryPaneComponent', () => {
     expect(query('knowledge-base-chip-b1')?.getAttribute('aria-pressed')).toBe(
       'true',
     );
-    expect(query('knowledge-base-counts')?.textContent).toContain('12 documents');
+    expect(query('knowledge-base-counts')?.textContent).toContain(
+      '12 documents',
+    );
 
     query<HTMLButtonElement>('knowledge-base-chip-b2')?.click();
 
@@ -255,7 +257,9 @@ describe('KnowledgeLibraryPaneComponent', () => {
     state.selectedBaseId.set('b1');
     render();
 
-    expect(query<HTMLButtonElement>('knowledge-add-source')?.disabled).toBe(true);
+    expect(query<HTMLButtonElement>('knowledge-add-source')?.disabled).toBe(
+      true,
+    );
 
     const title = query<HTMLInputElement>('knowledge-new-source-title');
     if (title === null) throw new Error('title field missing');
@@ -264,7 +268,9 @@ describe('KnowledgeLibraryPaneComponent', () => {
     fixture.detectChanges();
 
     // A name alone is not enough: there is nothing to read without a folder.
-    expect(query<HTMLButtonElement>('knowledge-add-source')?.disabled).toBe(true);
+    expect(query<HTMLButtonElement>('knowledge-add-source')?.disabled).toBe(
+      true,
+    );
   });
 
   it('offers the three version 1 source kinds', () => {
@@ -281,7 +287,9 @@ describe('KnowledgeLibraryPaneComponent', () => {
   it('shows a source row with its folder, counts and state', () => {
     state.bases.set([baseEntry()]);
     state.selectedBaseId.set('b1');
-    state.sources.set([sourceEntry({ syncState: 'ready', revision: 'abcdef1234567' })]);
+    state.sources.set([
+      sourceEntry({ syncState: 'ready', revision: 'abcdef1234567' }),
+    ]);
     render();
 
     const row = query('knowledge-source-row-s1');
@@ -297,7 +305,10 @@ describe('KnowledgeLibraryPaneComponent', () => {
     state.bases.set([baseEntry()]);
     state.selectedBaseId.set('b1');
     state.sources.set([
-      sourceEntry({ syncState: 'error', lastError: 'The folder is unreadable' }),
+      sourceEntry({
+        syncState: 'error',
+        lastError: 'The folder is unreadable',
+      }),
     ]);
     const host = render();
 
@@ -313,8 +324,34 @@ describe('KnowledgeLibraryPaneComponent', () => {
 
     query<HTMLButtonElement>('knowledge-prepare-s1')?.click();
 
-    expect(state.prepareSource).toHaveBeenCalledWith('s1');
+    expect(state.prepareSource).toHaveBeenCalledWith('s1', false);
   });
+
+  it.each([
+    ['idle', false],
+    ['running', false],
+    ['ready', true],
+    ['review', true],
+    ['error', true],
+  ] as const)(
+    'restarts a %s source: %s, and labels the button to match',
+    (syncState, restart) => {
+      state.bases.set([baseEntry()]);
+      state.selectedBaseId.set('b1');
+      state.sources.set([sourceEntry({ syncState })]);
+      render();
+
+      const button = query<HTMLButtonElement>('knowledge-prepare-s1');
+      expect(button?.textContent?.trim()).toBe(
+        restart ? 'Prepare again' : 'Prepare',
+      );
+      button?.click();
+
+      // Without a restart the host skips every finished stage, so changed and
+      // new files would never be read.
+      expect(state.prepareSource).toHaveBeenCalledWith('s1', restart);
+    },
+  );
 
   it('offers Stop only while a run is going', () => {
     state.bases.set([baseEntry()]);
@@ -339,9 +376,9 @@ describe('KnowledgeLibraryPaneComponent', () => {
 
     state.sources.set([sourceEntry({ syncState: 'review' })]);
     fixture.detectChanges();
-    expect(
-      query('knowledge-source-row-s1')?.textContent,
-    ).toContain('Waiting for your review');
+    expect(query('knowledge-source-row-s1')?.textContent).toContain(
+      'Waiting for your review',
+    );
     query<HTMLButtonElement>('knowledge-review-s1')?.click();
 
     expect(state.openReview).toHaveBeenCalledWith('s1');
@@ -380,9 +417,7 @@ describe('KnowledgeLibraryPaneComponent', () => {
     state.bases.set([baseEntry()]);
     state.selectedBaseId.set('b1');
     state.sources.set([sourceEntry()]);
-    const confirmSpy = jest
-      .spyOn(window, 'confirm')
-      .mockReturnValue(false);
+    const confirmSpy = jest.spyOn(window, 'confirm').mockReturnValue(false);
     render();
 
     query<HTMLButtonElement>('knowledge-delete-s1')?.click();
