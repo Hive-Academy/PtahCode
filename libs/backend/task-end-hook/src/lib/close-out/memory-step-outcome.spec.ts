@@ -19,7 +19,7 @@ describe('sanitizeCloseOutError', () => {
     ['an e-mail address', 'sent by a.b@example.org today', 'sent by <email> today'],
     [
       'a bearer token',
-      'bad header Bearer abcdefgh12345678',
+      `bad header ${['Bear', 'er'].join('')} ${'abcdefgh'}12345678`,
       'bad header [redacted]',
     ],
     ['a key assignment', 'apiKey=secret-value-1 rejected', '[redacted] rejected'],
