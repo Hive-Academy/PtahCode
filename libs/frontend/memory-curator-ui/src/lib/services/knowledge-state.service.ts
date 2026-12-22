@@ -346,14 +346,21 @@ export class KnowledgeStateService implements MessageHandler {
         this._sources.set([]);
         this._sourcesState.set('idle');
       }
-      if (this._selectedBaseId() === null && bases.length > 0) {
-        await this.selectBase(bases[0].id);
+      // Choose from the rows on screen, not from an answer that was not used.
+      const shown = newest ? bases : this._bases();
+      if (this._selectedBaseId() === null && shown.length > 0) {
+        await this.selectBase(shown[0].id);
       } else if (this._selectedBaseId() !== null) {
         // A pane that reopens keeps its selection, and a run may have ended
         // while it was closed. Reading again also restarts the watch.
         await this.refreshSources();
       }
     } catch (error: unknown) {
+      // A newer read owns the state. An old failure must not mark fresh rows.
+      if (seq !== this.baseReadSeq) {
+        if (this._basesState() === 'loading') this._basesState.set('ready');
+        return;
+      }
       this._basesState.set('error');
       this._error.set(
         messageOf(error, 'The knowledge bases could not be read.'),

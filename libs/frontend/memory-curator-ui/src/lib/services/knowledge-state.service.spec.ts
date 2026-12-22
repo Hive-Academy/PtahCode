@@ -845,6 +845,55 @@ describe('KnowledgeStateService', () => {
     expect(service.selectedBaseId()).toBe('b-new');
   });
 
+  it('an older base read that fails late does not mark the fresh list as an error', async () => {
+    let failOld: (error: Error) => void = () => undefined;
+    rpc.listBases.mockImplementationOnce(
+      () => new Promise((_resolve, reject) => (failOld = reject)),
+    );
+    const older = service.refreshBases();
+    rpc.createBase.mockResolvedValue({ base: base('b-new') });
+    rpc.listSources.mockResolvedValue({ sources: [] });
+    await service.createBase('New');
+
+    failOld(new Error('old read failed'));
+    await older;
+
+    expect(service.error()).toBeNull();
+    expect(service.basesState()).toBe('ready');
+    expect(service.bases().map((b) => b.id)).toEqual(['b-new']);
+  });
+
+  it('a base read that a failing totals read replaced does not stay loading', async () => {
+    rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
+    rpc.listSources.mockResolvedValue({ sources: [source('s1')] });
+    rpc.getReview.mockResolvedValue({
+      sourceId: 's1',
+      syncState: 'review',
+      documents: [reviewDoc('d1')],
+      rejectedCount: 0,
+      flaggedCount: 0,
+      pendingChunkCount: 0,
+    });
+    await service.refreshBases();
+    await service.openReview('s1');
+    let failOld: (error: Error) => void = () => undefined;
+    rpc.listBases.mockImplementationOnce(
+      () => new Promise((_resolve, reject) => (failOld = reject)),
+    );
+    const older = service.refreshBases();
+    rpc.listBases.mockRejectedValue(new Error('host busy'));
+
+    await service.setDecision('d1', 'exclude');
+    await Promise.resolve();
+    await Promise.resolve();
+    failOld(new Error('old read failed'));
+    await older;
+
+    expect(service.basesState()).toBe('ready');
+    expect(service.error()).toBe('host busy');
+    expect(service.bases().map((b) => b.id)).toEqual(['b1']);
+  });
+
   it('an older totals read does not bring back older totals', async () => {
     rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
     rpc.listSources.mockResolvedValue({ sources: [source('s1')] });
