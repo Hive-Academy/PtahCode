@@ -99,6 +99,54 @@ describe('BlueprintGapsComponent', () => {
     expect(host.draft().lists['groups']).toHaveLength(3);
   });
 
+  describe('keyboard focus when an entry is removed', () => {
+    const remove = (el: HTMLElement, index: number) => {
+      const buttons = el.querySelectorAll<HTMLElement>(
+        '[data-testid="gap-groups"] button[aria-label^="Remove"]',
+      );
+      buttons[index].click();
+    };
+    const inputs = (el: HTMLElement) =>
+      Array.from(
+        el.querySelectorAll<HTMLInputElement>(
+          '[data-testid="gap-groups"] input',
+        ),
+      );
+
+    it('moves to the next entry', async () => {
+      const { fixture, el } = setup();
+      remove(el, 0);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      expect(document.activeElement).toBe(inputs(el)[0]);
+      expect(inputs(el)).toHaveLength(2);
+    });
+
+    it('moves to the previous entry when the last one is removed', async () => {
+      const { fixture, el } = setup();
+      remove(el, 2);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      expect(document.activeElement).toBe(inputs(el)[1]);
+    });
+
+    it('moves to the Add button when the list is empty', async () => {
+      const { fixture, host, el } = setup();
+      host.draft.update((draft) => ({
+        ...draft,
+        lists: { ...draft.lists, groups: draft.lists['groups'].slice(0, 1) },
+      }));
+      fixture.detectChanges();
+      remove(el, 0);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      expect(inputs(el)).toHaveLength(0);
+      expect(document.activeElement).toBe(
+        el.querySelector('[data-testid="add-groups"]'),
+      );
+    });
+  });
+
   it('shows Unknown for an emptied group list instead of putting the groups back', () => {
     const { fixture, host, el } = setup();
     host.draft.update((draft) => ({

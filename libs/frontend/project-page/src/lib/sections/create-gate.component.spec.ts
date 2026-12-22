@@ -111,8 +111,8 @@ describe('CreateGateComponent', () => {
     const { button, root } = render(
       makeState({
         decisions: [decided],
-        blueprint: { id: 'community', title: 'Community', version: 1 },
-      } as Partial<ProjectState>),
+        blueprint: { id: 'community', version: '1.0.0', status: 'draft' },
+      }),
       { auth: 'sso' },
     );
     expect(button?.getAttribute('aria-disabled')).toBe('true');
@@ -212,6 +212,32 @@ describe('CreateGateComponent', () => {
     expect(blocker).toHaveBeenCalledWith({ kind: 'brief' });
   });
 
+  it('reports the build-path check as its own blocker, not as a decision id', () => {
+    const { button, blocker } = render(
+      makeState({
+        decisions: [decided],
+        blueprint: { id: 'community', version: '1.0.0', status: 'draft' },
+      }),
+      { auth: 'sso' },
+    );
+    button?.click();
+    expect(blocker).toHaveBeenCalledTimes(1);
+    expect(blocker).toHaveBeenCalledWith({ kind: 'build-path' });
+  });
+
+  it('reports the real id of a costly decision, whatever its spelling', () => {
+    const { button, blocker } = render(
+      makeState({
+        decisions: [makeDecision({ id: 'decision-auth', title: 'Auth?' })],
+      }),
+    );
+    button?.click();
+    expect(blocker).toHaveBeenCalledWith({
+      kind: 'decision',
+      decisionId: 'decision-auth',
+    });
+  });
+
   it('pressing the enabled button restores the fixed sentence once and never sends', () => {
     // The gate gets a composer double that records every member it touches and
     // throws on anything that sends. `Object.keys` cannot see prototype methods,
@@ -289,10 +315,16 @@ describe('CreateGateComponent', () => {
   });
 
   it('does not count a decision the user put on hold as one that stays open', () => {
-    const plain = makeDecision({ id: 'color', title: 'Which color?', expensive: false });
+    const plain = makeDecision({
+      id: 'color',
+      title: 'Which color?',
+      expensive: false,
+    });
     const state = makeState({ decisions: [plain] });
     const open = render(state);
-    expect(open.root.querySelector('[data-testid="gate-other-open"]')).not.toBeNull();
+    expect(
+      open.root.querySelector('[data-testid="gate-other-open"]'),
+    ).not.toBeNull();
     const onHold = TestBed.createComponent(CreateGateComponent);
     onHold.componentRef.setInput(
       'view',
@@ -301,7 +333,9 @@ describe('CreateGateComponent', () => {
     onHold.componentRef.setInput('tabId', TAB);
     onHold.detectChanges();
     expect(
-      (onHold.nativeElement as HTMLElement).querySelector('[data-testid="gate-other-open"]'),
+      (onHold.nativeElement as HTMLElement).querySelector(
+        '[data-testid="gate-other-open"]',
+      ),
     ).toBeNull();
   });
 });

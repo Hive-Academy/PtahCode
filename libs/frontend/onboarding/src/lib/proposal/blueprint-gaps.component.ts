@@ -1,7 +1,11 @@
 import {
+  afterNextRender,
   ChangeDetectionStrategy,
   Component,
   computed,
+  ElementRef,
+  inject,
+  Injector,
   input,
   model,
   output,
@@ -143,6 +147,7 @@ const SOURCE_BADGES = {
                       size="md"
                       class="min-w-[180px] grow"
                       [attr.name]="gap.id + '-' + item.id"
+                      [attr.data-item-id]="item.id"
                       [attr.aria-label]="gap.label + ' ' + (index + 1)"
                       [attr.maxlength]="itemMax"
                       [ngModelOptions]="{ standalone: true }"
@@ -347,6 +352,8 @@ export class BlueprintGapsComponent {
   readonly back = output<void>();
 
   private readonly submitted = signal(false);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly injector = inject(Injector);
 
   protected readonly gaps = computed(() => genericGaps(this.blueprint()));
   protected readonly features = computed(() =>
@@ -393,9 +400,34 @@ export class BlueprintGapsComponent {
     );
   }
 
+  /**
+   * The removed row held the focused button. Focus goes to the entry that
+   * takes its place, else the one before it, else the Add button.
+   */
   protected removeItem(gapId: string, itemId: string): void {
-    this.updateList(gapId, (items) =>
-      items.filter((item) => item.id !== itemId),
+    const items = this.listOf(gapId);
+    const at = items.findIndex((item) => item.id === itemId);
+    const neighbour = items[at + 1] ?? items[at - 1];
+    this.updateList(gapId, (list) => list.filter((item) => item.id !== itemId));
+    afterNextRender(
+      {
+        write: () => {
+          const fieldset = this.host.nativeElement.querySelector<HTMLElement>(
+            `[data-testid="gap-${gapId}"]`,
+          );
+          const target = neighbour
+            ? Array.from(
+                fieldset?.querySelectorAll<HTMLElement>(
+                  'input[data-item-id]',
+                ) ?? [],
+              ).find((input) => input.dataset['itemId'] === neighbour.id)
+            : fieldset?.querySelector<HTMLElement>(
+                `[data-testid="add-${gapId}"]`,
+              );
+          target?.focus();
+        },
+      },
+      { injector: this.injector },
     );
   }
 

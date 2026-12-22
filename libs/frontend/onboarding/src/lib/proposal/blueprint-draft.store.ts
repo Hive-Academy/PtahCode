@@ -12,6 +12,13 @@ import { emptyDraft, type BlueprintDraft } from './blueprint-flow.model';
 export class BlueprintDraftStore {
   private readonly drafts = new Map<string, WritableSignal<BlueprintDraft>>();
 
+  /**
+   * The text typed on the start page. Opening the blueprint list leaves that
+   * page, so its text waits here and the page puts it back when the user
+   * returns. The start page clears it on Back and after a project started.
+   */
+  readonly startText = signal('');
+
   /** The draft of this blueprint version; a new one starts empty, with every optional feature off. */
   draftFor(blueprint: Blueprint): WritableSignal<BlueprintDraft> {
     const key = `${blueprint.id}@${blueprint.version}`;

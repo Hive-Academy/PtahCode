@@ -8,8 +8,10 @@ import {
   ComposerAttachmentsService,
   FilePickerService,
 } from '@ptah-extension/chat';
-import type { NewProjectIntake } from '@ptah-extension/shared';
+import type { Blueprint, NewProjectIntake } from '@ptah-extension/shared';
+import { getBlueprint } from '@ptah-extension/shared/schemas';
 import {
+  HarnessChatLaunchCancelledError,
   HarnessChatLauncherService,
   type HarnessChatLaunchOptions,
   type LauncherAttachmentSnapshot,
@@ -25,7 +27,7 @@ describe('BlueprintFlowPage', () => {
   >;
   let navigate: jest.Mock;
 
-  function setup(id = 'paid-community') {
+  function setup(id = 'paid-community', folderEmpty = true) {
     launchNewProject = jest.fn().mockResolvedValue({ tabId: 'tab-1' });
     navigate = jest.fn().mockResolvedValue(true);
     TestBed.configureTestingModule({
@@ -34,7 +36,7 @@ describe('BlueprintFlowPage', () => {
           provide: HarnessChatLauncherService,
           useValue: {
             workspaceRoot: signal('/ws'),
-            checkFolderEmpty: jest.fn().mockResolvedValue(true),
+            checkFolderEmpty: jest.fn().mockResolvedValue(folderEmpty),
             launchNewProject,
           },
         },
@@ -119,6 +121,135 @@ describe('BlueprintFlowPage', () => {
     ]);
     expect(intake.blueprintInput?.featureChoices?.['courses']).toBe(true);
     expect(options?.signal).toBeDefined();
+  });
+
+  describe('starting', () => {
+    const submit = (el: HTMLElement) =>
+      (el.querySelector('form') as HTMLFormElement).dispatchEvent(
+        new Event('submit'),
+      );
+    const toGaps = async (ctx: ReturnType<typeof setup>) => {
+      await ctx.flush();
+      await ctx.click('[data-testid="use-blueprint"]');
+      const name = ctx.el.querySelector(
+        '[data-testid="gap-name"]',
+      ) as HTMLInputElement;
+      name.value = 'Pebble Club';
+      name.dispatchEvent(new Event('input'));
+      await ctx.flush();
+    };
+    const stored = () =>
+      TestBed.inject(BlueprintDraftStore).draftFor(
+        getBlueprint('paid-community') as Blueprint,
+      )();
+
+    it('starts once when Create is submitted twice before the first finishes', async () => {
+      let finish: (value: { tabId: string }) => void = () => undefined;
+      const ctx = setup();
+      launchNewProject.mockReturnValue(
+        new Promise((resolve) => (finish = resolve)),
+      );
+      await toGaps(ctx);
+      submit(ctx.el);
+      await ctx.flush();
+      submit(ctx.el);
+      await ctx.flush();
+      expect(launchNewProject).toHaveBeenCalledTimes(1);
+      expect(
+        (
+          ctx.el.querySelector(
+            '[data-testid="create-project"]',
+          ) as HTMLButtonElement
+        ).disabled,
+      ).toBe(true);
+      finish({ tabId: 'tab-1' });
+      await ctx.flush();
+      expect(launchNewProject).toHaveBeenCalledTimes(1);
+    });
+
+    it('shows the launch error on the gaps step, keeps every entry and lets the user try again', async () => {
+      const ctx = setup();
+      launchNewProject.mockRejectedValueOnce(
+        new Error('Could not write the project file.'),
+      );
+      await toGaps(ctx);
+      submit(ctx.el);
+      await ctx.flush();
+      expect(
+        ctx.el.querySelector('[data-testid="gaps-error"]')?.textContent,
+      ).toContain('Could not write the project file.');
+      expect(
+        ctx.el.querySelector('[data-testid="blueprint-gaps"]'),
+      ).not.toBeNull();
+      expect(
+        (
+          ctx.el.querySelector(
+            '[data-testid="create-project"]',
+          ) as HTMLButtonElement
+        ).disabled,
+      ).toBe(false);
+      expect(stored().name).toBe('Pebble Club');
+      submit(ctx.el);
+      await ctx.flush();
+      expect(launchNewProject).toHaveBeenCalledTimes(2);
+      expect(ctx.el.querySelector('[data-testid="gaps-error"]')).toBeNull();
+    });
+
+    it('uses a plain sentence when the failure has no message', async () => {
+      const ctx = setup();
+      launchNewProject.mockRejectedValueOnce('nope');
+      await toGaps(ctx);
+      submit(ctx.el);
+      await ctx.flush();
+      expect(
+        ctx.el.querySelector('[data-testid="gaps-error"]')?.textContent,
+      ).toContain('Could not start New Project. Try again.');
+    });
+
+    it('shows nothing for a cancelled launch and frees the button', async () => {
+      const ctx = setup();
+      launchNewProject.mockRejectedValueOnce(
+        new HarnessChatLaunchCancelledError(),
+      );
+      await toGaps(ctx);
+      submit(ctx.el);
+      await ctx.flush();
+      expect(ctx.el.querySelector('[data-testid="gaps-error"]')).toBeNull();
+      expect(
+        (
+          ctx.el.querySelector(
+            '[data-testid="create-project"]',
+          ) as HTMLButtonElement
+        ).disabled,
+      ).toBe(false);
+      expect(stored().name).toBe('Pebble Club');
+    });
+
+    it('clears the draft after a project started', async () => {
+      const ctx = setup();
+      await toGaps(ctx);
+      expect(stored().name).toBe('Pebble Club');
+      submit(ctx.el);
+      await ctx.flush();
+      expect(launchNewProject).toHaveBeenCalledTimes(1);
+      expect(stored().name).toBe('');
+    });
+
+    it('does not start in a folder that is not empty until the user confirms it', async () => {
+      const ctx = setup('paid-community', false);
+      await toGaps(ctx);
+      submit(ctx.el);
+      await ctx.flush();
+      expect(launchNewProject).not.toHaveBeenCalled();
+      const confirm = Array.from(ctx.el.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Continue in this folder'),
+      ) as HTMLButtonElement;
+      confirm.click();
+      await ctx.flush();
+      submit(ctx.el);
+      await ctx.flush();
+      expect(launchNewProject).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('does not start without a project name', async () => {

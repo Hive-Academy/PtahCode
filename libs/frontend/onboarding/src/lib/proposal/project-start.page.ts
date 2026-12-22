@@ -53,6 +53,7 @@ import {
   type StartExample,
 } from './project-start.model';
 import { BLUEPRINTS_ROUTE } from './blueprint-registry.component';
+import { BlueprintDraftStore } from './blueprint-draft.store';
 import { UnderstoodFactsComponent } from './understood-facts.component';
 
 /** Bounds the wait for the host to read the text. */
@@ -437,6 +438,7 @@ export class ProjectStartPage {
   protected readonly modelState = inject(ModelStateService);
   private readonly appState = inject(AppStateManager);
   private readonly router = inject(Router);
+  private readonly drafts = inject(BlueprintDraftStore);
   private readonly destroyRef = inject(DestroyRef);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly injector = inject(Injector);
@@ -500,6 +502,9 @@ export class ProjectStartPage {
       this.extraction?.abort();
       this.launch?.abort();
     });
+    // Back from the blueprint list: the text the user typed before leaving.
+    const kept = this.drafts.startText();
+    if (kept) this.setWhat(kept);
     void this.checkWorkspace(this.lastRoot);
     effect(() => {
       const root = this.launcher.workspaceRoot();
@@ -540,6 +545,7 @@ export class ProjectStartPage {
     // the user confirms always come from the text that start() sends.
     if (value !== this.what()) this.cancelExtraction();
     this.what.set(value);
+    this.drafts.startText.set(value);
     this.extractFailure.set(null);
     this.exampleLoaded.set(
       START_EXAMPLES.some((example) => example.text === value.trim()),
@@ -645,6 +651,7 @@ export class ProjectStartPage {
         signal: launch.signal,
         authoredText: intake.what,
       });
+      this.drafts.startText.set('');
     } catch (cause: unknown) {
       // degradation-audit: reported - a cancelled launch is the user's own Back or
       // page exit, so there is no failure to show. Every other error is shown on the facts screen.
@@ -709,6 +716,7 @@ export class ProjectStartPage {
 
   async back(): Promise<void> {
     this.cancelExtraction();
+    this.drafts.startText.set('');
     await this.router.navigate(['/onboarding']);
   }
 
