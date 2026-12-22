@@ -1019,6 +1019,41 @@ describe('pinned Pi worker', () => {
       await h.dispose();
     }
   });
+  it('groups text that arrives one model chunk at a time', async () => {
+    const h = harness();
+    try {
+      await h.ready();
+      const turnId = await h.admit('prompt');
+      const { requestId } = await h.next('inference');
+      const words = Array.from({ length: 200 }, (_, i) => `w${i} `);
+      const chunks = [
+        ...words.map(
+          (content) =>
+            `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content }, finish_reason: null }] })}\n\n`,
+        ),
+        completion(''),
+      ];
+      for (const [index, data] of chunks.entries()) {
+        h.send({
+          type: 'inferenceReply',
+          turnId,
+          requestId,
+          status: 200,
+          index,
+          data,
+          end: index === chunks.length - 1,
+        });
+        await h.next('replyCredit');
+      }
+      expect(await h.next('settled')).toMatchObject({ status: 'completed' });
+      const texts = h.messages.filter((m) => m.type === 'event');
+      expect(texts.map((m) => m.text).join('')).toBe(words.join(''));
+      expect(texts.length).toBeLessThan(100);
+      await h.close();
+    } finally {
+      await h.dispose();
+    }
+  });
   it('reports an oversized relay request as over-capacity before inference', async () => {
     const h = harness();
     try {

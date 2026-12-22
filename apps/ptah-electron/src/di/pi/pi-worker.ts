@@ -438,7 +438,9 @@ function relayFetch(open: PiOpenMessage): typeof fetch {
                 consumed = true;
               }
             }
-            send({ type: 'replyCredit', ...ids, index: reply.index });
+            // Not send(): one credit follows each model chunk, and a flush here
+            // would undo the grouping of text updates.
+            transmit({ type: 'replyCredit', ...ids, index: reply.index });
             if (reply.end) release(owner, requestId);
           },
         })
