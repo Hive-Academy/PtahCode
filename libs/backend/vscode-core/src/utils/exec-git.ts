@@ -560,6 +560,29 @@ const GIT_DETERMINISTIC_ENV: Readonly<Record<string, string>> = {
   GIT_OPTIONAL_LOCKS: '0',
 };
 
+/**
+ * Options placed before the subcommand of every git child this module starts.
+ *
+ * - `core.fsmonitor=false` never starts a file monitor program named in the
+ *   repository configuration.
+ * - `safe.bareRepository=explicit` stops git from using a directory that has
+ *   no `.git` entry as a repository, unless `--git-dir` or `GIT_DIR` names it.
+ *   Linked worktrees and submodules have a `.git` file, so they are not
+ *   affected. A git older than 2.38 ignores the unknown key.
+ *
+ * A `-c` option in the caller's own arguments comes later, so it still wins.
+ * User hooks and filters are not changed. A bare repository used as a
+ * workspace root, with `cwd` set to it, is refused unless the caller passes
+ * `--git-dir` or `GIT_DIR`. Git also hands these options to the programs it
+ * starts, so a hook that runs git in a directory without `.git` is refused too.
+ */
+export const GIT_HOST_OPTION_ARGS: readonly string[] = [
+  '-c',
+  'core.fsmonitor=false',
+  '-c',
+  'safe.bareRepository=explicit',
+];
+
 export interface ExecGitOptions {
   /** Persist a managed mutation fence before a Git child may be started. */
   beforeSpawn?: () => void;
@@ -696,7 +719,7 @@ function spawnGitChild(
   if (spawner) {
     const handle = spawner.spawnProcess({
       command: gitCommand(),
-      args,
+      args: [...GIT_HOST_OPTION_ARGS, ...args],
       cwd,
       env,
     });
@@ -721,7 +744,7 @@ function spawnGitChild(
     };
   }
 
-  const child = crossSpawn(gitCommand(), args, {
+  const child = crossSpawn(gitCommand(), [...GIT_HOST_OPTION_ARGS, ...args], {
     cwd,
     stdio: ['pipe', 'pipe', 'pipe'],
     env,
