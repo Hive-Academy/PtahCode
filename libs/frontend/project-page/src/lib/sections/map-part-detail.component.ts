@@ -69,6 +69,8 @@ export class MapPartDetailComponent {
   public readonly removeRequested = output<void>();
   public readonly undoRequested = output<void>();
   public readonly backRequested = output<void>();
+  /** "Ask Ptah about this" put a question in the chat box. */
+  public readonly composerFilled = output<void>();
 
   protected readonly backIcon = ArrowLeft;
   protected readonly icons = COVERAGE_ICONS;

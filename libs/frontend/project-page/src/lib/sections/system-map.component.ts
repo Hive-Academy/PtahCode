@@ -8,6 +8,7 @@ import {
   inject,
   Injector,
   input,
+  output,
   signal,
   viewChild,
 } from '@angular/core';
@@ -65,6 +66,8 @@ export class SystemMapComponent {
   public readonly startOpen = input(true);
   /** The wizard tab for "Learn more" questions. */
   public readonly tabId = input<string | null>(null);
+  /** A "Learn more" question was put in the chat box. */
+  public readonly composerFilled = output<void>();
 
   private readonly outbox = inject(ProjectOutboxService);
   private readonly injector = inject(Injector);

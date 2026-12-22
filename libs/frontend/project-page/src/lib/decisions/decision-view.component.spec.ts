@@ -277,6 +277,21 @@ describe('DecisionViewComponent', () => {
     );
   });
 
+  it('forwards the filled chat box of "Learn more"', () => {
+    setup([
+      decision({
+        learn: { explain: 'Why this choice matters.', ask: 'Tell me more.' },
+      }),
+    ]);
+    const filled = jest.fn();
+    fixture.componentInstance.composerFilled.subscribe(filled);
+    (
+      el.querySelector('[data-testid="learn-ask"]') as HTMLButtonElement
+    ).click();
+    expect(restore).toHaveBeenCalledWith('tab-1', ['Tell me more.']);
+    expect(filled).toHaveBeenCalledTimes(1);
+  });
+
   it('uses only the Ptah type scale: no large or raw text size classes', () => {
     setup([decision()]);
     const classes = Array.from(el.querySelectorAll('[class]'))

@@ -167,6 +167,7 @@
             (removeRequested)="remove(chosen)"
             (undoRequested)="undo(chosen)"
             (backRequested)="backToMap()"
+            (composerFilled)="composerFilled.emit()"
           />
         } @else {
           <p class="side-hint np-body" data-testid="map-hint">

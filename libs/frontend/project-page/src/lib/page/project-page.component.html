@@ -77,6 +77,7 @@
               [rootKey]="rootKey()"
               [tabId]="tabId()"
               (back)="closeDecision()"
+              (composerFilled)="composerFilled()"
             />
           </div>
         } @else {
@@ -104,6 +105,7 @@
                 [rootKey]="rootKey()"
                 [tabId]="tabId()"
                 [startOpen]="startOpen().map"
+                (composerFilled)="composerFilled()"
               />
             </div>
           }

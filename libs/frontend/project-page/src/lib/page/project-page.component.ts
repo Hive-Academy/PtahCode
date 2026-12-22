@@ -253,7 +253,7 @@ export class ProjectPageComponent {
 
   private opener: HTMLElement | null = null;
   private firstLoadSeen = false;
-  private composedBefore: number | null = null;
+  private composedBefore: ReadonlySet<string> | null = null;
 
   public constructor() {
     // Receive pushes for this tab; the message handler drops the rest.
@@ -320,14 +320,21 @@ export class ProjectPageComponent {
       const view = this.view();
       // Text that was already in the chat box when the page loaded is not news.
       if (!view) return;
-      const count = view.decisions
+      const entries = view.decisions
         .map((v) => v.entry)
         .concat(view.questions.map((q) => q.entry))
-        .filter((e) => e?.phase === 'in-composer').length;
+        .concat(view.parts.map((p) => p.removalEntry));
+      // One key per answer in the chat box. A put back changes `composedAt`, so it is a new key.
+      const keys = new Set<string>();
+      for (const entry of entries) {
+        if (entry?.phase === 'in-composer') {
+          keys.add(`${entry.id}@${entry.composedAt ?? 0}`);
+        }
+      }
       untracked(() => {
         const before = this.composedBefore;
-        this.composedBefore = count;
-        if (before !== null && count > before) {
+        this.composedBefore = keys;
+        if (before !== null && [...keys].some((key) => !before.has(key))) {
           this.focusComposer.emit();
         }
       });

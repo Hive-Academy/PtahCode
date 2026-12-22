@@ -347,6 +347,63 @@ describe('ProjectPageComponent', () => {
       expect(focus).toHaveBeenCalledTimes(1);
     });
 
+    it('asks the host to focus the chat box when a part removal reaches it', async () => {
+      const { fixture, focus } = await setup({
+        kind: 'state',
+        state: stateOf({ parts: [makePart({ id: 'api', name: 'API' })] }),
+      });
+      const outbox = TestBed.inject(ProjectOutboxService);
+      expect(outbox.draftPartRemoval(ROOT, { id: 'api', name: 'API' })).toBe(true);
+      await flush(fixture);
+      expect(focus).not.toHaveBeenCalled();
+      outbox.composeDrafted(ROOT, TAB);
+      await flush(fixture);
+      expect(focus).toHaveBeenCalledTimes(1);
+    });
+
+    it('asks the host to focus the chat box again when an answer is put back', async () => {
+      const { fixture, focus } = await setup({ kind: 'state', state: stateOf() });
+      const outbox = TestBed.inject(ProjectOutboxService);
+      const now = jest.spyOn(Date, 'now');
+      now.mockReturnValue(10_000_000_000_000);
+      outbox.draftDecision(ROOT, makeDecision(), 'sso');
+      outbox.composeDrafted(ROOT, TAB);
+      await flush(fixture);
+      expect(focus).toHaveBeenCalledTimes(1);
+      const id = outbox.recordFor(ROOT)().entries[0].id;
+      now.mockReturnValue(10_000_000_005_000);
+      expect(outbox.putBack(ROOT, TAB, id)).toBe(true);
+      await flush(fixture);
+      expect(focus).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not ask for focus when an answer leaves the chat box', async () => {
+      const { fixture, focus } = await setup({ kind: 'state', state: stateOf() });
+      const outbox = TestBed.inject(ProjectOutboxService);
+      outbox.draftDecision(ROOT, makeDecision(), 'sso');
+      outbox.composeDrafted(ROOT, TAB);
+      await flush(fixture);
+      focus.mockClear();
+      outbox.withdraw(ROOT, outbox.recordFor(ROOT)().entries[0].id);
+      await flush(fixture);
+      expect(focus).not.toHaveBeenCalled();
+    });
+
+    it('asks the host to focus the chat box when a decision view reports a filled chat box', async () => {
+      const { fixture, focus } = await setup({ kind: 'state', state: stateOf() });
+      const panel = fixture.debugElement.query(By.directive(WaitingPanelComponent));
+      panel.componentInstance.openDecision.emit('auth');
+      await flush(fixture);
+      fixture.debugElement.query(By.css('ptah-decision-view')).componentInstance.composerFilled.emit();
+      expect(focus).toHaveBeenCalledTimes(1);
+    });
+
+    it('asks the host to focus the chat box when the system map reports a filled chat box', async () => {
+      const { fixture, focus } = await setup({ kind: 'state', state: stateOf() });
+      fixture.debugElement.query(By.directive(SystemMapComponent)).componentInstance.composerFilled.emit();
+      expect(focus).toHaveBeenCalledTimes(1);
+    });
+
     it('does not ask for focus on a plain draft that stays on the page', async () => {
       const { fixture, focus } = await setup({ kind: 'state', state: stateOf() });
       TestBed.inject(ProjectOutboxService).draftDecision(ROOT, makeDecision(), 'sso');

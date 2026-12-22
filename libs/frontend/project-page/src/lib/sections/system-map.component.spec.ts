@@ -169,6 +169,23 @@ describe('SystemMapComponent', () => {
     expect(node(fixture, 'api').querySelector('button')?.getAttribute('aria-pressed')).toBe('true');
   });
 
+  it('forwards the filled chat box of a part\'s "Learn more"', () => {
+    const state = makeState({
+      parts: [
+        makePart({ id: 'web', name: 'Web app', learn: { explain: 'What it does.', ask: 'Tell me more.' } }),
+      ],
+      decisions: [],
+    });
+    const fixture = render(state);
+    fixture.componentRef.setInput('tabId', 'tab-1');
+    const filled = jest.fn();
+    fixture.componentInstance.composerFilled.subscribe(filled);
+    (node(fixture, 'web').querySelector('button') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    (el(fixture).querySelector('[data-testid="learn-ask"]') as HTMLButtonElement).click();
+    expect(filled).toHaveBeenCalledTimes(1);
+  });
+
   it('marks the parts the selected part talks to, with a thicker line and a hidden note', () => {
     const fixture = render();
     expect(el(fixture).querySelector('[data-linked]')).toBeNull();

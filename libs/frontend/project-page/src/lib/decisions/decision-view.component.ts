@@ -79,6 +79,8 @@ export class DecisionViewComponent {
 
   /** The user asked to go back to the page. */
   public readonly back = output<void>();
+  /** "Ask Ptah about this" put a question in the chat box. */
+  public readonly composerFilled = output<void>();
   /** An answer was staged: the decision id and the option id. */
   public readonly staged = output<{ decisionId: string; optionId: string }>();
 
