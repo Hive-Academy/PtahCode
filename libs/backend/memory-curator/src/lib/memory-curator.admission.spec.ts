@@ -344,3 +344,205 @@ describe('MemoryCuratorService — network back-off (C14 f)', () => {
     );
   });
 });
+
+/**
+ * TASK_2026_2584: the governor is asked before EVERY window of a governed
+ * pass. A pass whose governor turns busy between two windows parks outside the
+ * queue slot, so the next pass is not held behind it.
+ */
+describe('MemoryCuratorService — a governed pass parks outside the slot between windows (TASK_2026_2584)', () => {
+  /** Long enough to plan several windows (the window size is 32 KB). */
+  function multiWindowTranscript(marker: string): string {
+    return Array.from(
+      { length: 100 },
+      (_, i) => `${marker} USER: turn ${i} ${'x'.repeat(1_000)}`,
+    ).join('\n\n');
+  }
+
+  /** A foreground turn that the test starts and ends. */
+  function controllableTurn(logger: Logger) {
+    const governor = new BackgroundWorkGovernor(logger);
+    let busy = false;
+    let notify: () => void = () => undefined;
+    governor.addForegroundSource({
+      isForegroundBusy: () => busy,
+      onForegroundChange: (listener) => {
+        notify = listener;
+        return () => undefined;
+      },
+    });
+    return {
+      governor,
+      setBusy: (value: boolean) => {
+        busy = value;
+        notify();
+      },
+    };
+  }
+
+  function harness(governor: BackgroundWorkGovernor | null) {
+    const logger = makeLogger();
+    const order: string[] = [];
+    const windowNumber = new Map<string, number>();
+    let hold: Promise<void> | null = null;
+    const extract = jest.fn(
+      async (text: string): Promise<CuratorExtraction> => {
+        const marker = /([A-Z]) USER/.exec(text)?.[1] ?? '?';
+        const n = (windowNumber.get(marker) ?? 0) + 1;
+        windowNumber.set(marker, n);
+        order.push(`${marker}${n}`);
+        if (marker === 'A' && n === 1 && hold) await hold;
+        return EXTRACTED;
+      },
+    );
+    const svc = build({ logger, extract, governor });
+    return {
+      svc,
+      extract,
+      order,
+      holdFirstWindow: () => {
+        let release!: () => void;
+        hold = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return release;
+      },
+    };
+  }
+
+  it('hands the slot to another pass while the governor is busy and resumes when it clears', async () => {
+    // Reference: how many windows the transcript plans when nothing interferes.
+    const reference = harness(null);
+    await reference.svc.curate({
+      sessionId: 'a',
+      workspaceRoot: '/ws',
+      transcript: multiWindowTranscript('A'),
+    });
+    const windowCount = reference.extract.mock.calls.length;
+    expect(windowCount).toBeGreaterThanOrEqual(3);
+
+    const logger = makeLogger();
+    const turn = controllableTurn(logger);
+    const h = harness(turn.governor);
+    const release = h.holdFirstWindow();
+    const long = h.svc.curate({
+      sessionId: 'a',
+      workspaceRoot: '/ws',
+      transcript: multiWindowTranscript('A'),
+    });
+    await flush();
+    expect(h.order).toEqual(['A1']);
+    // A user pass waits behind the running one.
+    const user = h.svc.curate({
+      sessionId: 'b',
+      workspaceRoot: '/ws',
+      transcript: 'B USER: short',
+      userInitiated: true,
+    });
+    // A chat turn starts while window 1 is in flight.
+    turn.setBusy(true);
+    release();
+
+    // The governed pass parks before window 2; the user pass takes the slot.
+    await expect(user).resolves.toMatchObject({ outcome: 'ran' });
+    await flush();
+    expect(h.order).toEqual(['A1', 'B1']);
+
+    turn.setBusy(false);
+    await expect(long).resolves.toMatchObject({ outcome: 'ran' });
+    expect(h.order.filter((entry) => entry.startsWith('A'))).toEqual(
+      Array.from({ length: windowCount }, (_, i) => `A${i + 1}`),
+    );
+    turn.governor.dispose();
+  });
+
+  it('a user join ends the park and moves the pass to the user lane', async () => {
+    const logger = makeLogger();
+    const turn = controllableTurn(logger);
+    const h = harness(turn.governor);
+    const release = h.holdFirstWindow();
+    const input = {
+      sessionId: 'a',
+      workspaceRoot: '/ws',
+      transcript: multiWindowTranscript('A'),
+    };
+    const long = h.svc.curate(input);
+    await flush();
+    turn.setBusy(true);
+    release();
+    await flush();
+    // Parked: no second window while the governor is busy.
+    expect(h.order).toEqual(['A1']);
+
+    const joined = h.svc.curate({ ...input, userInitiated: true });
+
+    await expect(Promise.all([long, joined])).resolves.toEqual([
+      expect.objectContaining({ outcome: 'ran' }),
+      expect.objectContaining({ outcome: 'ran' }),
+    ]);
+    expect(h.order.length).toBeGreaterThan(1);
+    turn.governor.dispose();
+  });
+});
+
+describe('MemoryCuratorService — a close-out join while the pass waits for clearance (TASK_2026_2584)', () => {
+  it('queues the pass as close-out, so it runs before a waiting background pass', async () => {
+    const logger = makeLogger();
+    const turn = generatingTurn(logger);
+    const order: string[] = [];
+    let releaseFirst!: () => void;
+    const firstHeld = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const extract = jest.fn(
+      async (
+        transcript: string,
+        _signal: AbortSignal | undefined,
+        options: CuratorCallOptions,
+      ): Promise<CuratorExtraction> => {
+        const marker = /([A-Z]) USER/.exec(transcript)?.[1] ?? '?';
+        order.push(marker);
+        if (marker === 'X') await firstHeld;
+        if (options.userInitiated !== true) await turn.governor.whenClear();
+        return EXTRACTED;
+      },
+    );
+    const svc = build({ logger, extract, governor: turn.governor });
+
+    // A user pass takes the slot; it does not wait for the governor.
+    const x = svc.curate({
+      sessionId: 'x',
+      workspaceRoot: '/ws',
+      transcript: 'X USER: zero',
+      userInitiated: true,
+    });
+    await flush();
+    // Two background passes wait for clearance, `a` first.
+    const a = svc.curate({
+      sessionId: 'a',
+      workspaceRoot: '/ws',
+      transcript: 'A USER: first',
+    });
+    const b = svc.curate({
+      sessionId: 'b',
+      workspaceRoot: '/ws',
+      transcript: 'B USER: second',
+    });
+    // The close-out step joins `b` before it is queued: the raised class must
+    // survive until the pass is submitted.
+    const closeOut = svc.curate({
+      sessionId: 'b',
+      workspaceRoot: '/ws',
+      transcript: 'B USER: second',
+      priority: 'close-out',
+    });
+    await flush();
+    turn.endTurn();
+    await flush();
+    releaseFirst();
+
+    await Promise.all([x, a, b, closeOut]);
+    expect(order).toEqual(['X', 'B', 'A']);
+    turn.governor.dispose();
+  });
+});

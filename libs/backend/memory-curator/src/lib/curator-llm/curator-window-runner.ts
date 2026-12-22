@@ -167,6 +167,14 @@ export class CuratorWindowRunner {
    *    caller recorded `extracted: 0` and marked the input consumed. When the
    *    budget runs out the run returns `deferred` rather than `failed`, which
    *    is how the caller learns to leave its input alone.
+   *  - the optional `checkpoint` is awaited at the top of EVERY window, the
+   *    first one included, after the abort check (TASK_2026_2584). The abort
+   *    is checked again once it resolves, because it can wait minutes. The
+   *    caller uses it to hand the queue slot to a waiting pass or to park
+   *    outside the slot while the background-work governor is busy. Nothing is recomputed
+   *    when it resumes: the loop simply continues with the same drafts, so no
+   *    window runs twice. A rejection is NOT caught here; it leaves the run so
+   *    the caller can map it (a queue shutdown, a withdrawn capture owner).
    *
    * Duplicate `(subject, content)` pairs are dropped. Adjacent windows describe
    * one session, so the same durable fact is expected to surface more than
@@ -178,6 +186,7 @@ export class CuratorWindowRunner {
     signal?: AbortSignal,
     budget: QueueSlotRetryBudget = new QueueSlotRetryBudget(),
     options: CuratorCallOptions = {},
+    checkpoint?: () => Promise<void>,
   ): Promise<WindowedExtraction> {
     const drafts: ExtractedMemoryDraft[] = [];
     const seen = new Set<string>();
@@ -185,6 +194,12 @@ export class CuratorWindowRunner {
 
     for (const chunk of windows) {
       if (signal?.aborted) return { status: 'aborted', completedWindows };
+      if (checkpoint) {
+        await checkpoint();
+        // The checkpoint can wait minutes (parked or yielded); a caller that
+        // withdrew in that time must not cost one more provider call.
+        if (signal?.aborted) return { status: 'aborted', completedWindows };
+      }
       let extraction: CuratorExtraction;
       try {
         extraction = await this.extractOneWindow(

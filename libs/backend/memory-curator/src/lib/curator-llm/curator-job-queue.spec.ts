@@ -1,78 +1,366 @@
 /**
- * `CuratorJobQueue` — one curation pass at a time (TASK_2026_376 F4).
+ * `CuratorJobQueue` — one slot, three classes, cooperative slices
+ * (TASK_2026_376 F4, TASK_2026_2584).
  */
 import {
+  CURATOR_BACKGROUND_QUEUE_LIMIT,
+  CURATOR_QUEUE_CEILING_MS,
   CURATOR_QUEUE_WAIT_CEILING_MS,
+  CURATOR_SLICE_MS,
   CuratorJobQueue,
+  CuratorQueueClosedError,
+  CuratorQueueFullError,
   CuratorQueueWaitTimeoutError,
+  type CuratorTurn,
+  type CuratorTurnStats,
 } from './curator-job-queue';
 
-function deferred(): {
-  promise: Promise<void>;
-  resolve: () => void;
+function deferred<T = void>(): {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
   reject: (error: Error) => void;
 } {
-  let resolve!: () => void;
+  let resolve!: (value: T) => void;
   let reject!: (error: Error) => void;
-  const promise = new Promise<void>((res, rej) => {
+  const promise = new Promise<T>((res, rej) => {
     resolve = res;
     reject = rej;
   });
   return { promise, resolve, reject };
 }
 
+/** Advance the fake clock and let every ready continuation run. */
+function tick(ms = 0): Promise<void> {
+  return jest.advanceTimersByTimeAsync(ms);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Settle to the error (or the value) without failing the test on a rejection. */
+function outcome<T>(promise: Promise<T>): Promise<unknown> {
+  return promise.then(
+    (value) => value,
+    (error: unknown) => error,
+  );
+}
+
+/** A pass of `windows` windows; each window is one timer wait of `windowMs`. */
+function windowedJob(
+  log: string[],
+  name: string,
+  windows: number,
+  windowMs = 30_000,
+): (turn: CuratorTurn) => Promise<string> {
+  return async (turn) => {
+    for (let window = 1; window <= windows; window++) {
+      await turn.yieldIfDue();
+      log.push(`${name}${window}`);
+      await sleep(windowMs);
+    }
+    return name;
+  };
+}
+
 describe('CuratorJobQueue', () => {
-  it('runs one job at a time, in submission order', async () => {
-    const queue = new CuratorJobQueue();
-    const order: string[] = [];
-    const first = deferred();
-    const second = deferred();
-
-    const a = queue.run(async () => {
-      order.push('a:start');
-      await first.promise;
-      order.push('a:end');
-      return 'a';
-    });
-    const b = queue.run(async () => {
-      order.push('b:start');
-      await second.promise;
-      order.push('b:end');
-      return 'b';
-    });
-
-    await Promise.resolve();
-    // The whole point: b has not started while a is still running.
-    expect(order).toEqual(['a:start']);
-
-    first.resolve();
-    await a;
-    await Promise.resolve();
-    expect(order).toEqual(['a:start', 'a:end', 'b:start']);
-
-    second.resolve();
-    await expect(b).resolves.toBe('b');
-    expect(order).toEqual(['a:start', 'a:end', 'b:start', 'b:end']);
-  });
-
-  it('a failed job never takes down the queue', async () => {
-    const queue = new CuratorJobQueue();
-
-    const failing = queue.run(() =>
-      Promise.reject(new Error('curate blew up')),
-    );
-    const following = queue.run(() => Promise.resolve('still ran'));
-
-    await expect(failing).rejects.toThrow('curate blew up');
-    await expect(following).resolves.toBe('still ran');
-  });
-
-  it('rejects a waiter that never gets its turn within the ceiling', async () => {
-    // TASK_2026_376 R1, logic finding 3. `memory:runNow` calls `curate()` with
-    // no signal, so an unbounded wait is a spinner the code cannot end.
+  beforeEach(() => {
     jest.useFakeTimers();
-    try {
-      const queue = new CuratorJobQueue(1000);
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  describe('single slot', () => {
+    it('runs one job at a time, in submission order', async () => {
+      const queue = new CuratorJobQueue();
+      const order: string[] = [];
+      const first = deferred();
+      const second = deferred();
+
+      const a = queue.run(async () => {
+        order.push('a:start');
+        await first.promise;
+        order.push('a:end');
+        return 'a';
+      });
+      const b = queue.run(async () => {
+        order.push('b:start');
+        await second.promise;
+        order.push('b:end');
+        return 'b';
+      });
+
+      await tick();
+      // The whole point: b has not started while a is still running.
+      expect(order).toEqual(['a:start']);
+
+      first.resolve();
+      await a;
+      await tick();
+      expect(order).toEqual(['a:start', 'a:end', 'b:start']);
+
+      second.resolve();
+      await expect(b).resolves.toBe('b');
+      expect(order).toEqual(['a:start', 'a:end', 'b:start', 'b:end']);
+    });
+
+    it('never lets two jobs overlap, whatever the mix of classes', async () => {
+      const queue = new CuratorJobQueue();
+      let active = 0;
+      let peak = 0;
+      const job = async (turn: CuratorTurn): Promise<void> => {
+        for (let window = 0; window < 3; window++) {
+          await turn.yieldIfDue();
+          active++;
+          peak = Math.max(peak, active);
+          await sleep(30_000);
+          active--;
+        }
+      };
+      const runs = [
+        queue.run(job, { priority: 'background' }),
+        queue.run(job, { priority: 'user' }),
+        queue.run(job, { priority: 'close-out' }),
+        queue.run(job, { priority: 'background' }),
+      ];
+      await tick(1_000_000);
+      await Promise.all(runs);
+      expect(peak).toBe(1);
+      expect(queue.pending).toBe(0);
+    });
+
+    it('a failed job never takes down the queue', async () => {
+      const queue = new CuratorJobQueue();
+
+      const failing = queue.run(() =>
+        Promise.reject(new Error('curate blew up')),
+      );
+      const following = queue.run(() => Promise.resolve('still ran'));
+
+      await expect(failing).rejects.toThrow('curate blew up');
+      await expect(following).resolves.toBe('still ran');
+    });
+
+    it('a job that throws synchronously gets its error and frees the slot', async () => {
+      const queue = new CuratorJobQueue();
+
+      const throwing = queue.run((): Promise<string> => {
+        throw new Error('sync boom');
+      });
+      const following = queue.run(() => Promise.resolve('still ran'));
+
+      await expect(throwing).rejects.toThrow('sync boom');
+      await expect(following).resolves.toBe('still ran');
+      expect(queue.pending).toBe(0);
+    });
+
+    it('reports the passes it is holding', async () => {
+      const queue = new CuratorJobQueue();
+      const gate = deferred();
+
+      const a = queue.run(() => gate.promise);
+      const b = queue.run(() => Promise.resolve());
+      expect(queue.pending).toBe(2);
+      expect(queue.waiting).toBe(1);
+
+      gate.resolve();
+      await Promise.all([a, b]);
+      expect(queue.pending).toBe(0);
+      expect(queue.waiting).toBe(0);
+    });
+  });
+
+  describe('priority order', () => {
+    it('serves user first, then close-out, then background', async () => {
+      const queue = new CuratorJobQueue();
+      const blocker = deferred();
+      const order: string[] = [];
+      const quick = (name: string) => async (): Promise<string> => {
+        order.push(name);
+        return name;
+      };
+
+      const first = queue.run(() => blocker.promise);
+      const background = queue.run(quick('background'), {
+        priority: 'background',
+      });
+      const closeOut = queue.run(quick('close-out'), {
+        priority: 'close-out',
+      });
+      const user = queue.run(quick('user'), { priority: 'user' });
+
+      blocker.resolve();
+      await Promise.all([first, background, closeOut, user]);
+      expect(order).toEqual(['user', 'close-out', 'background']);
+    });
+
+    it('keeps submission order inside one class', async () => {
+      const queue = new CuratorJobQueue();
+      const blocker = deferred();
+      const order: string[] = [];
+      const quick = (name: string) => async (): Promise<void> => {
+        order.push(name);
+      };
+
+      const runs = [
+        queue.run(() => blocker.promise, { priority: 'close-out' }),
+        queue.run(quick('one'), { priority: 'close-out' }),
+        queue.run(quick('two'), { priority: 'close-out' }),
+        queue.run(quick('three'), { priority: 'close-out' }),
+      ];
+      blocker.resolve();
+      await Promise.all(runs);
+      expect(order).toEqual(['one', 'two', 'three']);
+    });
+  });
+
+  describe('round robin', () => {
+    it('yields after the slice so a waiting pass gets a first turn', async () => {
+      const queue = new CuratorJobQueue();
+      const log: string[] = [];
+
+      const a = queue.run(windowedJob(log, 'a', 3));
+      const b = queue.run(windowedJob(log, 'b', 3));
+      const c = queue.run(windowedJob(log, 'c', 1));
+
+      await tick(1_000_000);
+      await Promise.all([a, b, c]);
+
+      // a spends one slice (two windows) and re-enters at the tail; b does the
+      // same, so c gets its first turn before a's third window. Windows of one
+      // job stay in order.
+      expect(log).toEqual(['a1', 'a2', 'b1', 'b2', 'c1', 'a3', 'b3']);
+    });
+
+    it('does not run a window or a job twice across yields', async () => {
+      const queue = new CuratorJobQueue({ sliceMs: 30_000 });
+      const invocations: Record<string, number> = {};
+      const windowsSeen: Record<string, number[]> = {};
+      const job =
+        (name: string) =>
+        async (turn: CuratorTurn): Promise<string> => {
+          invocations[name] = (invocations[name] ?? 0) + 1;
+          windowsSeen[name] = [];
+          for (let window = 1; window <= 4; window++) {
+            await turn.yieldIfDue();
+            windowsSeen[name].push(window);
+            await sleep(30_000);
+          }
+          return name;
+        };
+
+      const runs = ['a', 'b', 'c', 'd'].map((name) => queue.run(job(name)));
+      await tick(2_000_000);
+      await expect(Promise.all(runs)).resolves.toEqual(['a', 'b', 'c', 'd']);
+
+      expect(invocations).toEqual({ a: 1, b: 1, c: 1, d: 1 });
+      for (const name of ['a', 'b', 'c', 'd']) {
+        expect(windowsSeen[name]).toEqual([1, 2, 3, 4]);
+      }
+    });
+
+    it('does not yield when nobody waits', async () => {
+      const queue = new CuratorJobQueue();
+      const answers: boolean[] = [];
+
+      const run = queue.run(async (turn) => {
+        await sleep(CURATOR_SLICE_MS * 2);
+        answers.push(await turn.yieldIfDue());
+        return turn.stats().slices;
+      });
+      await tick(CURATOR_SLICE_MS * 2);
+
+      await expect(run).resolves.toBe(1);
+      expect(answers).toEqual([false]);
+    });
+
+    it('does not yield before the slice is spent', async () => {
+      const queue = new CuratorJobQueue();
+      const answers: boolean[] = [];
+
+      const a = queue.run(async (turn) => {
+        await sleep(CURATOR_SLICE_MS - 1);
+        answers.push(await turn.yieldIfDue());
+        await sleep(1);
+        answers.push(await turn.yieldIfDue());
+      });
+      const b = queue.run(() => Promise.resolve());
+      await tick(CURATOR_SLICE_MS);
+      await Promise.all([a, b]);
+
+      expect(answers).toEqual([false, true]);
+    });
+
+    it('does not yield to a lower class', async () => {
+      const queue = new CuratorJobQueue();
+      const answers: boolean[] = [];
+      const order: string[] = [];
+
+      const closeOut = queue.run(
+        async (turn) => {
+          await sleep(CURATOR_SLICE_MS);
+          answers.push(await turn.yieldIfDue());
+          order.push('close-out done');
+        },
+        { priority: 'close-out' },
+      );
+      const background = queue.run(async () => {
+        order.push('background');
+      });
+      await tick(CURATOR_SLICE_MS);
+      await Promise.all([closeOut, background]);
+
+      expect(answers).toEqual([false]);
+      expect(order).toEqual(['close-out done', 'background']);
+    });
+
+    it('yields to a higher class', async () => {
+      const queue = new CuratorJobQueue();
+      const answers: boolean[] = [];
+      const order: string[] = [];
+
+      const background = queue.run(async (turn) => {
+        order.push('background first slice');
+        await sleep(CURATOR_SLICE_MS);
+        answers.push(await turn.yieldIfDue());
+        order.push('background second slice');
+      });
+      const user = queue.run(
+        async () => {
+          order.push('user');
+        },
+        { priority: 'user' },
+      );
+      await tick(CURATOR_SLICE_MS);
+      await Promise.all([background, user]);
+
+      // The user pass arrived while the background pass held the slot; it
+      // takes its turn at the first checkpoint after the slice.
+      expect(answers).toEqual([true]);
+      expect(order).toEqual([
+        'background first slice',
+        'user',
+        'background second slice',
+      ]);
+    });
+  });
+
+  describe('ceilings', () => {
+    it('ships bounded ceilings per class', () => {
+      expect(CURATOR_QUEUE_WAIT_CEILING_MS).toBe(180_000);
+      expect(CURATOR_QUEUE_CEILING_MS).toEqual({
+        user: 180_000,
+        'close-out': 600_000,
+        background: 1_200_000,
+      });
+    });
+
+    it('rejects a user pass that never gets its turn within 180 s', async () => {
+      // TASK_2026_376 R1, logic finding 3. `memory:runNow` calls `curate()` with
+      // no signal, so an unbounded wait is a spinner the code cannot end.
+      const queue = new CuratorJobQueue();
       const blocker = deferred();
       const ran: string[] = [];
 
@@ -81,89 +369,646 @@ describe('CuratorJobQueue', () => {
         await blocker.promise;
         return 'first';
       });
-      const second = queue.run(async () => {
-        ran.push('second');
-        return 'second';
-      });
-      const rejection = second.catch((error: unknown) => error);
+      const second = queue.run(
+        async () => {
+          ran.push('second');
+          return 'second';
+        },
+        { priority: 'user' },
+      );
+      const rejection = outcome(second);
 
-      await Promise.resolve();
-      jest.advanceTimersByTime(1001);
+      await tick(179_999);
+      expect(queue.pending).toBe(2);
+      await tick(1);
       const error = await rejection;
       expect(error).toBeInstanceOf(CuratorQueueWaitTimeoutError);
+      expect((error as CuratorQueueWaitTimeoutError).waitedMs).toBe(180_000);
+      expect(queue.pending).toBe(1);
 
-      // The chain is NOT broken and the running pass is untouched.
+      // The queue is NOT broken and the running pass is untouched.
       blocker.resolve();
       await expect(first).resolves.toBe('first');
-      // The abandoned job is never invoked, even once its turn comes.
-      await Promise.resolve();
-      await Promise.resolve();
+      await tick();
+      // The abandoned job is never invoked, even once its turn would come.
       expect(ran).toEqual(['first']);
-    } finally {
-      jest.useRealTimers();
-    }
-  });
+      expect(queue.pending).toBe(0);
+      expect(jest.getTimerCount()).toBe(0);
+    });
 
-  it('lets a later pass run normally after an abandoned one', async () => {
-    // The ceiling is per waiter, so a pass submitted after the congestion
-    // cleared gets its own full allowance and must not inherit the loser's.
-    jest.useFakeTimers();
-    try {
-      const queue = new CuratorJobQueue(1000);
+    it('lets a background pass wait past 180 s and drops it at 1200 s', async () => {
+      const queue = new CuratorJobQueue();
+      const blocker = deferred();
+      const job = jest.fn(() => Promise.resolve('never'));
+
+      const first = queue.run(() => blocker.promise);
+      const waiter = queue.run(job);
+      const rejection = outcome(waiter);
+
+      await tick(180_000);
+      expect(queue.pending).toBe(2);
+      await tick(1_019_999);
+      expect(queue.pending).toBe(2);
+      await tick(1);
+      const error = await rejection;
+      expect(error).toBeInstanceOf(CuratorQueueWaitTimeoutError);
+      expect((error as CuratorQueueWaitTimeoutError).waitedMs).toBe(1_200_000);
+      expect(job).not.toHaveBeenCalled();
+
+      blocker.resolve();
+      await first;
+      expect(queue.pending).toBe(0);
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('drops a close-out pass at 600 s', async () => {
+      const queue = new CuratorJobQueue();
+      const blocker = deferred();
+
+      const first = queue.run(() => blocker.promise);
+      const waiter = queue.run(() => Promise.resolve(), {
+        priority: 'close-out',
+      });
+      const rejection = outcome(waiter);
+
+      await tick(599_999);
+      expect(queue.pending).toBe(2);
+      await tick(1);
+      await expect(rejection).resolves.toBeInstanceOf(
+        CuratorQueueWaitTimeoutError,
+      );
+
+      blocker.resolve();
+      await first;
+    });
+
+    it('lets a later pass run normally after an abandoned one', async () => {
+      // The ceiling is per waiter, so a pass submitted after the congestion
+      // cleared gets its own full allowance and must not inherit the loser's.
+      const queue = new CuratorJobQueue({ waitCeilingMs: 1000 });
       const blocker = deferred();
 
       const first = queue.run(() => blocker.promise);
       const abandoned = queue.run(() => Promise.resolve('never'));
-      const rejection = abandoned.catch(() => 'rejected');
+      const rejection = outcome(abandoned);
 
-      await Promise.resolve();
-      jest.advanceTimersByTime(1001);
-      await expect(rejection).resolves.toBe('rejected');
+      await tick(1001);
+      await expect(rejection).resolves.toBeInstanceOf(
+        CuratorQueueWaitTimeoutError,
+      );
 
       blocker.resolve();
       await first;
       const third = queue.run(() => Promise.resolve('third'));
       await expect(third).resolves.toBe('third');
-    } finally {
-      jest.useRealTimers();
-    }
-  });
+    });
 
-  it('never rejects a pass that gets its turn inside the ceiling', async () => {
-    jest.useFakeTimers();
-    try {
-      const queue = new CuratorJobQueue(1000);
+    it('never drops a pass that is running or that waits for a re-grant', async () => {
+      const queue = new CuratorJobQueue({ waitCeilingMs: 1000, sliceMs: 500 });
+      const log: string[] = [];
+
+      // a starts at once, so its first-turn timer is gone. It yields to the
+      // user pass at 600 ms and then waits 5 s for its re-grant, five times
+      // the ceiling.
+      const a = queue.run(windowedJob(log, 'a', 3, 600), {
+        priority: 'background',
+      });
+      const user = queue.run(
+        async () => {
+          await sleep(5000);
+          return 'user';
+        },
+        { priority: 'user' },
+      );
+      await tick(20_000);
+
+      await expect(a).resolves.toBe('a');
+      await expect(user).resolves.toBe('user');
+      expect(log).toEqual(['a1', 'a2', 'a3']);
+    });
+
+    it('never rejects a pass that gets its turn inside the ceiling', async () => {
+      const queue = new CuratorJobQueue({ waitCeilingMs: 1000 });
       const blocker = deferred();
       const first = queue.run(() => blocker.promise);
       const second = queue.run(() => Promise.resolve('second'));
 
-      jest.advanceTimersByTime(500);
+      await tick(500);
       blocker.resolve();
       await first;
       await expect(second).resolves.toBe('second');
       // The cancelled ceiling must not fire after the job started.
-      jest.advanceTimersByTime(5000);
+      await tick(5000);
       await expect(second).resolves.toBe('second');
-    } finally {
-      jest.useRealTimers();
-    }
+      expect(jest.getTimerCount()).toBe(0);
+    });
   });
 
-  it('ships a bounded default ceiling', () => {
-    expect(CURATOR_QUEUE_WAIT_CEILING_MS).toBeGreaterThan(0);
-    expect(Number.isFinite(CURATOR_QUEUE_WAIT_CEILING_MS)).toBe(true);
+  describe('depth cap', () => {
+    it('refuses the background pass that finds the waiting room full', async () => {
+      const queue = new CuratorJobQueue();
+      const blocker = deferred();
+      const first = queue.run(() => blocker.promise);
+      const waiters = Array.from(
+        { length: CURATOR_BACKGROUND_QUEUE_LIMIT },
+        () => queue.run(() => Promise.resolve('ok')),
+      );
+      expect(queue.waiting).toBe(CURATOR_BACKGROUND_QUEUE_LIMIT);
+
+      const job = jest.fn(() => Promise.resolve('never'));
+      const refused = queue.run(job);
+      const error = await outcome(refused);
+
+      expect(error).toBeInstanceOf(CuratorQueueFullError);
+      expect(error).toBeInstanceOf(CuratorQueueWaitTimeoutError);
+      expect((error as CuratorQueueFullError).limit).toBe(
+        CURATOR_BACKGROUND_QUEUE_LIMIT,
+      );
+      expect(job).not.toHaveBeenCalled();
+      expect(queue.pending).toBe(CURATOR_BACKGROUND_QUEUE_LIMIT + 1);
+
+      blocker.resolve();
+      await Promise.all([first, ...waiters]);
+      expect(queue.pending).toBe(0);
+    });
+
+    it('still accepts user and close-out passes when full', async () => {
+      const queue = new CuratorJobQueue({ backgroundLimit: 2 });
+      const blocker = deferred();
+      const order: string[] = [];
+      const quick = (name: string) => async (): Promise<void> => {
+        order.push(name);
+      };
+
+      const first = queue.run(() => blocker.promise);
+      const b1 = queue.run(quick('b1'));
+      const b2 = queue.run(quick('b2'));
+      const refused = outcome(queue.run(quick('b3')));
+      const user = queue.run(quick('user'), { priority: 'user' });
+      const closeOut = queue.run(quick('close-out'), {
+        priority: 'close-out',
+      });
+
+      await expect(refused).resolves.toBeInstanceOf(CuratorQueueFullError);
+      blocker.resolve();
+      await Promise.all([first, b1, b2, user, closeOut]);
+      expect(order).toEqual(['user', 'close-out', 'b1', 'b2']);
+    });
+
+    it('does not count a pass that already started', async () => {
+      const queue = new CuratorJobQueue({ backgroundLimit: 1 });
+      const blocker = deferred();
+
+      const first = queue.run(() => blocker.promise);
+      const second = queue.run(() => Promise.resolve('second'));
+      blocker.resolve();
+      await first;
+      await expect(second).resolves.toBe('second');
+    });
   });
 
-  it('reports the passes it is holding', async () => {
-    const queue = new CuratorJobQueue();
-    const gate = deferred();
+  describe('promote', () => {
+    it('moves a waiting background pass ahead of its class', async () => {
+      const queue = new CuratorJobQueue();
+      const blocker = deferred();
+      const order: string[] = [];
+      const quick = (name: string) => async (): Promise<void> => {
+        order.push(name);
+      };
 
-    const a = queue.run(() => gate.promise);
-    const b = queue.run(() => Promise.resolve());
-    expect(queue.pending).toBe(2);
+      const first = queue.run(() => blocker.promise);
+      const x = queue.run(quick('x'), { key: 'x' });
+      const y = queue.run(quick('y'), { key: 'y' });
 
-    gate.resolve();
-    await Promise.all([a, b]);
-    expect(queue.pending).toBe(0);
+      expect(queue.promote('y', 'user')).toBe(true);
+      blocker.resolve();
+      await Promise.all([first, x, y]);
+      expect(order).toEqual(['y', 'x']);
+    });
+
+    it('gives a yielded pass the next re-entry at the promoted class', async () => {
+      const queue = new CuratorJobQueue();
+      const log: string[] = [];
+
+      const a = queue.run(windowedJob(log, 'a', 4), { key: 'a' });
+      const b = queue.run(windowedJob(log, 'b', 1));
+      const c = queue.run(windowedJob(log, 'c', 1));
+
+      // a yields at 60 s; b runs 60-90 s. Promote a while it waits.
+      await tick(CURATOR_SLICE_MS + 1);
+      expect(log).toEqual(['a1', 'a2', 'b1']);
+      expect(queue.promote('a', 'user')).toBe(true);
+
+      await tick(1_000_000);
+      await Promise.all([a, b, c]);
+      expect(log).toEqual(['a1', 'a2', 'b1', 'a3', 'a4', 'c1']);
+    });
+
+    it('re-enters a parked pass at the promoted class', async () => {
+      const queue = new CuratorJobQueue();
+      const gate = deferred<string>();
+      const holder = deferred();
+      const order: string[] = [];
+
+      const a = queue.run(
+        async (turn) => {
+          order.push('a parks');
+          const value = await turn.parkWhile(gate.promise);
+          order.push(`a resumes ${value}`);
+        },
+        { key: 'a' },
+      );
+      const b = queue.run(async () => {
+        order.push('b holds');
+        await holder.promise;
+      });
+      const c = queue.run(async () => {
+        order.push('c');
+      });
+
+      await tick();
+      expect(order).toEqual(['a parks', 'b holds']);
+      expect(queue.promote('a', 'user')).toBe(true);
+      gate.resolve('open');
+      await tick();
+      // b still holds the slot; nothing preempts it.
+      expect(order).toEqual(['a parks', 'b holds']);
+
+      holder.resolve();
+      await Promise.all([a, b, c]);
+      expect(order).toEqual(['a parks', 'b holds', 'a resumes open', 'c']);
+    });
+
+    it('never lowers a class', async () => {
+      const queue = new CuratorJobQueue();
+      const blocker = deferred();
+      const order: string[] = [];
+      const quick = (name: string) => async (): Promise<void> => {
+        order.push(name);
+      };
+
+      const first = queue.run(() => blocker.promise);
+      const x = queue.run(quick('x'));
+      const u = queue.run(quick('u'), { key: 'u', priority: 'user' });
+
+      expect(queue.promote('u', 'background')).toBe(true);
+      blocker.resolve();
+      await Promise.all([first, x, u]);
+      expect(order).toEqual(['u', 'x']);
+    });
+
+    it('returns false for an unknown key and for a settled pass', async () => {
+      const queue = new CuratorJobQueue();
+      expect(queue.promote('nothing', 'user')).toBe(false);
+
+      await queue.run(() => Promise.resolve(), { key: 'done' });
+      expect(queue.promote('done', 'user')).toBe(false);
+    });
+
+    it('returns true for the running pass and applies the class at its next re-entry', async () => {
+      const queue = new CuratorJobQueue();
+      const gate = deferred();
+      let seen: CuratorTurnStats | null = null;
+
+      const a = queue.run(
+        async (turn) => {
+          await gate.promise;
+          seen = turn.stats();
+        },
+        { key: 'a' },
+      );
+      expect(queue.promote('a', 'close-out')).toBe(true);
+      gate.resolve();
+      await a;
+      expect(seen).not.toBeNull();
+      expect((seen as unknown as CuratorTurnStats).priority).toBe('close-out');
+    });
+
+    it('gives a promoted waiting pass the later deadline', async () => {
+      const queue = new CuratorJobQueue();
+      const blocker = deferred();
+
+      const first = queue.run(() => blocker.promise);
+      const waiter = queue.run(() => Promise.resolve(), {
+        key: 'w',
+        priority: 'close-out',
+      });
+      const rejection = outcome(waiter);
+
+      // close-out deadline: 600 s. At 500 s a user ceiling would end at 680 s.
+      await tick(500_000);
+      expect(queue.promote('w', 'user')).toBe(true);
+      await tick(179_999);
+      expect(queue.pending).toBe(2);
+      await tick(1);
+      const error = await rejection;
+      expect(error).toBeInstanceOf(CuratorQueueWaitTimeoutError);
+      expect((error as CuratorQueueWaitTimeoutError).waitedMs).toBe(680_000);
+
+      blocker.resolve();
+      await first;
+    });
+
+    it('keeps the old deadline when the new ceiling is shorter', async () => {
+      const queue = new CuratorJobQueue();
+      const blocker = deferred();
+
+      const first = queue.run(() => blocker.promise);
+      const waiter = queue.run(() => Promise.resolve(), { key: 'w' });
+      const rejection = outcome(waiter);
+
+      // A user ceiling from 100 s would end at 280 s; the old deadline wins.
+      await tick(100_000);
+      expect(queue.promote('w', 'user')).toBe(true);
+      await tick(1_099_999);
+      expect(queue.pending).toBe(2);
+      await tick(1);
+      await expect(rejection).resolves.toBeInstanceOf(
+        CuratorQueueWaitTimeoutError,
+      );
+
+      blocker.resolve();
+      await first;
+    });
+  });
+
+  describe('parkWhile', () => {
+    it('frees the slot while parked and returns the gate value', async () => {
+      const queue = new CuratorJobQueue();
+      const gate = deferred<string>();
+      const order: string[] = [];
+
+      const a = queue.run(async (turn) => {
+        order.push('a before');
+        const value = await turn.parkWhile(gate.promise);
+        order.push(`a after ${value}`);
+        return value;
+      });
+      const b = queue.run(async () => {
+        order.push('b ran');
+        return 'b';
+      });
+
+      await tick();
+      // The slot was free while a waited for the gate.
+      expect(order).toEqual(['a before', 'b ran']);
+      await b;
+      // A parked entry is still registered and counts as waiting.
+      expect(queue.pending).toBe(1);
+      expect(queue.waiting).toBe(1);
+
+      gate.resolve('open');
+      await expect(a).resolves.toBe('open');
+      expect(order).toEqual(['a before', 'b ran', 'a after open']);
+      expect(queue.pending).toBe(0);
+    });
+
+    it('re-enters at the tail of its class once the gate opens', async () => {
+      const queue = new CuratorJobQueue();
+      const gate = deferred();
+      const holder = deferred();
+      const order: string[] = [];
+
+      const a = queue.run(async (turn) => {
+        await turn.parkWhile(gate.promise);
+        order.push('a');
+      });
+      const b = queue.run(async () => {
+        await holder.promise;
+        order.push('b');
+      });
+      await tick();
+      const c = queue.run(async () => {
+        order.push('c');
+      });
+      gate.resolve();
+      await tick();
+      holder.resolve();
+      await Promise.all([a, b, c]);
+
+      // The gate opened after c was submitted, so a is behind c.
+      expect(order).toEqual(['b', 'c', 'a']);
+    });
+
+    it('rethrows a rejecting gate only after the slot is granted again', async () => {
+      const queue = new CuratorJobQueue();
+      const gate = deferred<string>();
+      const holder = deferred();
+      const order: string[] = [];
+
+      const a = queue.run(async (turn) => {
+        try {
+          await turn.parkWhile(gate.promise);
+        } catch (error: unknown) {
+          order.push(`a caught ${(error as Error).message}`);
+          throw error;
+        }
+      });
+      const b = queue.run(async () => {
+        order.push('b holds');
+        await holder.promise;
+        order.push('b done');
+      });
+      const aOutcome = outcome(a);
+
+      await tick();
+      gate.reject(new Error('gate failed'));
+      await tick();
+      // b has the slot; a must not run its handler outside the slot.
+      expect(order).toEqual(['b holds']);
+
+      holder.resolve();
+      await b;
+      const error = await aOutcome;
+      expect((error as Error).message).toBe('gate failed');
+      expect(order).toEqual(['b holds', 'b done', 'a caught gate failed']);
+      expect(queue.pending).toBe(0);
+    });
+  });
+
+  describe('cancelAll', () => {
+    it('rejects waiting passes that never started and never calls their job', async () => {
+      const queue = new CuratorJobQueue();
+      const blocker = deferred();
+      const job = jest.fn(() => Promise.resolve('never'));
+
+      const running = queue.run(() => blocker.promise);
+      const waiting = outcome(queue.run(job));
+
+      queue.cancelAll();
+      await expect(waiting).resolves.toBeInstanceOf(CuratorQueueClosedError);
+      expect(queue.pending).toBe(1);
+      expect(jest.getTimerCount()).toBe(0);
+
+      blocker.resolve();
+      await running;
+      await tick();
+      expect(job).not.toHaveBeenCalled();
+      expect(queue.pending).toBe(0);
+    });
+
+    it('rejects the next checkpoint of a running pass', async () => {
+      const queue = new CuratorJobQueue();
+      const gate = deferred();
+
+      const running = outcome(
+        queue.run(async (turn) => {
+          await gate.promise;
+          await turn.yieldIfDue();
+          return 'unreachable';
+        }),
+      );
+      await tick();
+      queue.cancelAll();
+      gate.resolve();
+
+      await expect(running).resolves.toBeInstanceOf(CuratorQueueClosedError);
+      expect(queue.pending).toBe(0);
+    });
+
+    it('rejects a park of a running pass after the cancel', async () => {
+      const queue = new CuratorJobQueue();
+      const gate = deferred();
+      const parked = deferred<string>();
+
+      const running = outcome(
+        queue.run(async (turn) => {
+          await gate.promise;
+          return turn.parkWhile(parked.promise);
+        }),
+      );
+      await tick();
+      queue.cancelAll();
+      gate.resolve();
+      // The gate is not the caller's concern any more; it must not leak.
+      parked.reject(new Error('late gate failure'));
+
+      await expect(running).resolves.toBeInstanceOf(CuratorQueueClosedError);
+    });
+
+    it('rejects a yielded pass and its yield', async () => {
+      const queue = new CuratorJobQueue();
+      const log: string[] = [];
+
+      const a = outcome(queue.run(windowedJob(log, 'a', 4)));
+      const b = outcome(queue.run(windowedJob(log, 'b', 4)));
+      await tick(CURATOR_SLICE_MS + 1);
+      // a yielded at 60 s and b holds the slot.
+      expect(log).toEqual(['a1', 'a2', 'b1']);
+
+      queue.cancelAll();
+      await tick(1_000_000);
+
+      await expect(a).resolves.toBeInstanceOf(CuratorQueueClosedError);
+      await expect(b).resolves.toBeInstanceOf(CuratorQueueClosedError);
+      expect(log).toEqual(['a1', 'a2', 'b1']);
+      expect(queue.pending).toBe(0);
+    });
+
+    it('rejects a parked pass and ignores its gate afterwards', async () => {
+      const queue = new CuratorJobQueue();
+      const gate = deferred<string>();
+
+      const parked = outcome(queue.run((turn) => turn.parkWhile(gate.promise)));
+      await tick();
+      expect(queue.pending).toBe(1);
+
+      queue.cancelAll();
+      await expect(parked).resolves.toBeInstanceOf(CuratorQueueClosedError);
+      expect(queue.pending).toBe(0);
+
+      gate.resolve('late');
+      await tick();
+      expect(queue.pending).toBe(0);
+      expect(queue.waiting).toBe(0);
+    });
+
+    it('stays usable afterwards', async () => {
+      const queue = new CuratorJobQueue();
+      const blocker = deferred();
+      const log: string[] = [];
+
+      const running = outcome(
+        queue.run(async (turn) => {
+          await blocker.promise;
+          await turn.yieldIfDue();
+        }),
+      );
+      const waiting = outcome(queue.run(() => Promise.resolve('never')));
+      queue.cancelAll();
+      await waiting;
+
+      // A pass submitted after the cancel is a new pass in a new epoch.
+      const fresh = queue.run(windowedJob(log, 'fresh', 2));
+      blocker.resolve();
+      await expect(running).resolves.toBeInstanceOf(CuratorQueueClosedError);
+      await tick(100_000);
+      await expect(fresh).resolves.toBe('fresh');
+      expect(log).toEqual(['fresh1', 'fresh2']);
+      expect(queue.pending).toBe(0);
+    });
+  });
+
+  describe('stats', () => {
+    it('reports wait, run time, slices and depth at submit', async () => {
+      const queue = new CuratorJobQueue();
+      const seen: CuratorTurnStats[] = [];
+
+      const first = queue.run(async () => {
+        await sleep(40_000);
+      });
+      await tick(10_000);
+      const second = queue.run(
+        async (turn) => {
+          seen.push(turn.stats());
+          await sleep(25_000);
+          seen.push(turn.stats());
+        },
+        { priority: 'close-out' },
+      );
+      await tick(100_000);
+      await Promise.all([first, second]);
+
+      expect(seen).toEqual([
+        {
+          priority: 'close-out',
+          waitedMs: 30_000,
+          runMs: 0,
+          slices: 1,
+          depthAtSubmit: 1,
+        },
+        {
+          priority: 'close-out',
+          waitedMs: 30_000,
+          runMs: 25_000,
+          slices: 1,
+          depthAtSubmit: 1,
+        },
+      ]);
+    });
+
+    it('counts every slice, but not the time spent waiting between them', async () => {
+      const queue = new CuratorJobQueue();
+      const log: string[] = [];
+      let final: CuratorTurnStats | null = null;
+
+      const a = queue.run(async (turn) => {
+        await windowedJob(log, 'a', 3)(turn);
+        final = turn.stats();
+      });
+      const b = queue.run(windowedJob(log, 'b', 1));
+      await tick(1_000_000);
+      await Promise.all([a, b]);
+
+      expect(log).toEqual(['a1', 'a2', 'b1', 'a3']);
+      // Two slices: a1+a2 (60 s) and a3 (30 s). b's 30 s are not a's time.
+      expect(final).toEqual({
+        priority: 'background',
+        waitedMs: 0,
+        runMs: 90_000,
+        slices: 2,
+        depthAtSubmit: 0,
+      });
+    });
   });
 });

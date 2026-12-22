@@ -10,7 +10,10 @@
  * the queue first and meet the background-work governor only inside its first
  * LLM call, so while a chat turn generated it sat at the head of the queue for
  * up to the governor's 10-minute ceiling — and `memory:runNow` for any session
- * waited behind it, often ending as `CuratorQueueWaitTimeoutError` (180 s).
+ * waited behind it, often ending as `CuratorQueueWaitTimeoutError` (180 s, the
+ * ceiling of the user class). A pass now also parks outside the slot per
+ * window while the governor is busy, so the slot is no longer held for that
+ * whole wait.
  *
  * The fix is ORDER: a background pass waits for `whenClear()` first and claims
  * its queue position after. A waiting background pass therefore holds nothing
@@ -21,9 +24,15 @@
  * background pass still waiting for clearance. `curate()` coalesces the two
  * calls onto one promise, so the user would inherit the wait. {@link promote}
  * ends that wait and marks the pass user-initiated, so it runs on the
- * ungoverned `user-action` lane. A pass already past clearance cannot be
- * promoted: its queries are dispatched on the lane it started with (logged by
- * the service).
+ * ungoverned `user-action` lane. A pass already past clearance is promoted by
+ * the service in the job queue and by its shared pass state: the windows it
+ * has not started yet and the resolve call use the user lane (TASK_2026_2584).
+ *
+ * The governor is also asked before EVERY window of a governed pass, not only
+ * before the queue (TASK_2026_2584). A pass whose governor turns busy between
+ * two windows no longer sits in the slot for the governor's 10-minute ceiling:
+ * the service parks it outside the slot (`CuratorTurn.parkWhile`) and the next
+ * pass takes the slot. The same {@link promote} ends that wait.
  *
  * ## 2. Network back-off
  *
