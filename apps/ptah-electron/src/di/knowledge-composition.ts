@@ -85,8 +85,7 @@ class WebviewKnowledgeSinks
   }
 
   private dropped(type: string, error: unknown): void {
-    // degradation-audit: reported - the push is a notification of an event that
-    // already took effect.
+    // The push only notifies about an event that already took effect.
     this.logger.warn('[Electron DI] Knowledge push dropped', {
       type,
       error: error instanceof Error ? error.name : 'unknown',
