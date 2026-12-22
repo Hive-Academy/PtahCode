@@ -646,6 +646,12 @@ const reviewed: Record<string, Review> = {
     { count: 2, nonRpcCaller: 'createProviderSessionAuthStatusProbe.probeOne' },
   'chat/provider-session-host/provider-session-chat-host-ports.ts › createProviderSessionChatHostPorts.acquire › set:dynamic':
     { count: 2, nonRpcCaller: 'createProviderSessionChatHostPorts.acquire' },
+  // The tab map of a provider-session stream, not a setting.
+  'chat/provider-session-host/provider-session-chat-host-ports.ts › createProviderSessionChatHostPorts.setTabId › set:dynamic':
+    { count: 1, nonRpcCaller: 'createProviderSessionChatHostPorts.setTabId' },
+  // A hash of the Pi open options, not a setting.
+  'chat/provider-session-host/provider-session-open-request.ts › piPoolRequest › update:dynamic':
+    { count: 1, nonRpcCaller: 'piPoolRequest' },
   'chat/provider-session-host/provider-session-open-request.ts › createProviderSessionOpenRequests.openOptionsKey › update:dynamic':
     {
       count: 1,
