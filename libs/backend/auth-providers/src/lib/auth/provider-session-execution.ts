@@ -82,7 +82,10 @@ export function resolveProviderSessionExecution(
   }
   if (!input.hostCapabilities.providerSessions?.includes(profile)) {
     throw new AuthRequiredError(
-      `This session requires a host with ${name} support.`,
+      // The desktop app lists Pi only after the user saved a model for it.
+      profile === 'pi'
+        ? 'Choose a model to use Pi in the Ptah desktop app.'
+        : `This session requires a host with ${name} support.`,
       {
         providerId,
         recoveryHint: `Use the Ptah desktop app with ${name} installed, or choose another provider in Settings.`,
