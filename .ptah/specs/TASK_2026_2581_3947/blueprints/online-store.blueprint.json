@@ -7,7 +7,8 @@
     "maintainer": "Ptah",
     "reviewedOn": "2026-12-22",
     "sourceLabel": "From blueprint: Online store, v0.1.0",
-    "note": "Draft for the user's review. Not yet checked against a real project. Costs in days and weeks are estimates. Build-path notes come from research dated 2026-12-22; plans, prices and limits change, and items marked \"not confirmed\" were not found in the sources."
+    "note": "Draft for the user's review. Not yet checked against a real project. Costs in days and weeks are estimates. Build-path notes come from research dated 2026-12-22; plans, prices and limits change, and items marked \"not confirmed\" were not found in the sources.",
+    "estimateNote": "Days, weeks and the cost words Low, Medium and High are draft estimates, not quotes. Check them against your own team and prices."
   },
   "title": "Online store",
   "shortName": "Online store",
@@ -140,7 +141,7 @@
         "backoffice"
       ],
       "removable": false,
-      "color": "identity",
+      "color": "c1",
       "glyph": "I",
       "grid": {
         "col": 1,
@@ -180,7 +181,7 @@
         "currency"
       ],
       "removable": false,
-      "color": "catalog",
+      "color": "c2",
       "glyph": "C",
       "grid": {
         "col": 2,
@@ -222,7 +223,7 @@
         "currency"
       ],
       "removable": false,
-      "color": "cart",
+      "color": "c3",
       "glyph": "K",
       "grid": {
         "col": 3,
@@ -261,7 +262,7 @@
         "backoffice"
       ],
       "removable": false,
-      "color": "inventory",
+      "color": "c4",
       "glyph": "V",
       "grid": {
         "col": 1,
@@ -306,7 +307,7 @@
         "subscriptions"
       ],
       "removable": false,
-      "color": "orders",
+      "color": "c5",
       "glyph": "O",
       "grid": {
         "col": 2,
@@ -349,7 +350,7 @@
         "currency"
       ],
       "removable": false,
-      "color": "payments",
+      "color": "c6",
       "glyph": "P",
       "grid": {
         "col": 3,
@@ -387,7 +388,7 @@
         "carrier"
       ],
       "removable": false,
-      "color": "shipping",
+      "color": "c7",
       "glyph": "H",
       "grid": {
         "col": 1,
@@ -428,7 +429,7 @@
         "currency"
       ],
       "removable": false,
-      "color": "tax",
+      "color": "c8",
       "glyph": "X",
       "grid": {
         "col": 2,
@@ -467,7 +468,7 @@
         "backoffice"
       ],
       "removable": false,
-      "color": "returns",
+      "color": "c1",
       "glyph": "R",
       "grid": {
         "col": 3,
@@ -507,7 +508,7 @@
         "subscriptions"
       ],
       "removable": false,
-      "color": "notify",
+      "color": "c2",
       "glyph": "N",
       "grid": {
         "col": 1,
@@ -551,7 +552,7 @@
         "subscriptions"
       ],
       "removable": false,
-      "color": "backoffice",
+      "color": "c3",
       "glyph": "A",
       "grid": {
         "col": 2,
@@ -724,9 +725,7 @@
         "backoffice"
       ],
       "removable": true,
-      "optional": true,
-      "featureId": "discounts",
-      "color": "discounts",
+      "color": "c4",
       "glyph": "F",
       "grid": {
         "col": 1,
@@ -762,9 +761,7 @@
         "backoffice"
       ],
       "removable": true,
-      "optional": true,
-      "featureId": "reviews",
-      "color": "reviews",
+      "color": "c5",
       "glyph": "W",
       "grid": {
         "col": 2,
@@ -801,9 +798,7 @@
         "backoffice"
       ],
       "removable": true,
-      "optional": true,
-      "featureId": "subscriptions",
-      "color": "subscriptions",
+      "color": "c6",
       "glyph": "S",
       "grid": {
         "col": 3,
@@ -840,9 +835,7 @@
         "tax"
       ],
       "removable": true,
-      "optional": true,
-      "featureId": "currency",
-      "color": "currency",
+      "color": "c7",
       "glyph": "Y",
       "grid": {
         "col": 1,
@@ -872,98 +865,232 @@
     {
       "id": "account",
       "name": "Account",
-      "owner": "identity",
+      "ownerPartId": "identity",
       "note": "One person. Email, name, saved addresses. A guest order has no account. Credentials live with the sign-in service."
     },
     {
       "id": "product",
       "name": "Product and variant",
-      "owner": "catalog",
+      "ownerPartId": "catalog",
       "note": "Name, description, pictures, category, variants with price and sku (stock code)."
     },
     {
       "id": "stock",
       "name": "Stock level and hold",
-      "owner": "inventory",
+      "ownerPartId": "inventory",
       "note": "Count for each variant, holds with an expiry, a log of changes."
     },
     {
       "id": "cart",
       "name": "Cart",
-      "owner": "cart",
+      "ownerPartId": "cart",
       "note": "Lines, the shopper or guest, the address, the chosen shipping. Not trusted for prices."
     },
     {
       "id": "order",
       "name": "Order and lines",
-      "owner": "orders",
+      "ownerPartId": "orders",
       "note": "Lines with the price at the time of sale, address, payment state, fulfilment state, totals and tax."
     },
     {
       "id": "shipment",
       "name": "Shipment",
-      "owner": "shipping",
+      "ownerPartId": "shipping",
       "note": "Order, carrier, label, tracking number, state."
     },
     {
       "id": "payment",
       "name": "Payment",
-      "owner": "payments",
+      "ownerPartId": "payments",
       "note": "Amount, state, provider ids. Never a card number."
     },
     {
       "id": "tax-record",
       "name": "Tax record and invoice",
-      "owner": "tax",
+      "ownerPartId": "tax",
       "note": "Order, tax amounts by rate, invoice number, the data your countries require."
     },
     {
       "id": "return",
       "name": "Return, refund and chargeback",
-      "owner": "returns",
+      "ownerPartId": "returns",
       "note": "Reason, state, amount, restock choice. A chargeback keeps its state and the evidence deadline."
     },
     {
       "id": "notice",
       "name": "Notice",
-      "owner": "notify",
+      "ownerPartId": "notify",
       "note": "Template, recipient, send state. No message body kept beyond the retention period."
     },
     {
       "id": "audit",
       "name": "Audit entry",
-      "owner": "backoffice",
+      "ownerPartId": "backoffice",
       "note": "Who, what, when, why. Append only."
     },
     {
       "id": "discount",
       "name": "Discount and use",
-      "owner": "discounts",
+      "ownerPartId": "discounts",
       "note": "Code or rule, amount, dates, use limits, uses by order."
     },
     {
       "id": "review",
       "name": "Review",
-      "owner": "reviews",
+      "ownerPartId": "reviews",
       "note": "Product, shopper, rating, text, state. Linked to a real order."
     },
     {
       "id": "repeat",
       "name": "Repeat order",
-      "owner": "subscriptions",
+      "ownerPartId": "subscriptions",
       "note": "Shopper, items, schedule, next date, state."
     },
     {
       "id": "price",
       "name": "Price in a currency",
-      "owner": "currency",
+      "ownerPartId": "currency",
       "note": "Variant, currency, amount, rounding rule."
     }
   ],
   "decisions": [
     {
+      "id": "build-path",
+      "title": "How do you want to build it?",
+      "explain": "Pick what the product stands on. A ready-made platform gives you sign-in, a database and file storage on day one. Your own code gives full control but takes longer. Price and limit lines were read on 2026-12-22. Check current terms before you pay. Scores are estimates.",
+      "simple": {
+        "what": "Choose what your product stands on.",
+        "meaning": "A ready-made platform gets you to a first version sooner. Moving to another base later means rewriting much of the code.",
+        "example": "Like renting a furnished flat or building a house: the flat is ready sooner, the house is all yours."
+      },
+      "expensive": true,
+      "affects": [
+        "identity",
+        "catalog",
+        "cart",
+        "inventory",
+        "orders",
+        "storage"
+      ],
+      "options": [
+        {
+          "id": "supabase",
+          "label": "Supabase",
+          "description": "Hosted Postgres database with sign-in, file storage, live updates and access rules inside the database. Payouts and subscription logic stay custom.",
+          "costNow": "Low to medium (estimate). Pro starts at $25 a month. Read 2026-12-22; check current terms.",
+          "costLater": "Medium (estimate). Cost grows with members, files and traffic. You can self-host if you leave.",
+          "simple": {
+            "label": "Ready-made data platform",
+            "meaning": "Sign-in, data and files come ready. Your team writes the rules for who may see what, and the money logic."
+          },
+          "profile": {
+            "cost": "Free: 500 MB data, no backups, paused after 1 week idle. Pro from $25 a month, 100,000 monthly active users, daily backups for 7 days. Read 2026-12-22; check current terms.",
+            "limits": "Upload cap 50 MB on Free. Queues is in public alpha and Cron is in beta. Edge functions stop after 150 s (Free) or 400 s (Pro). Pro includes 500 peak live connections. Read 2026-12-22; check current terms.",
+            "lockIn": "The repository is Apache-2.0. Self-hosting with Docker Compose is supported, without branching, managed backups or official support. Component licences were not confirmed.",
+            "leave": "Download a copy with a database dump. Backups cannot be downloaded and do not include stored files."
+          },
+          "examples": [
+            {
+              "name": "Supabase",
+              "type": "Hosted database platform. Example only. Check current terms."
+            }
+          ],
+          "scoreNow": 2,
+          "scoreLater": 3
+        },
+        {
+          "id": "convex",
+          "label": "Convex",
+          "description": "Hosted live-data platform. The data model and the server code are TypeScript. Screens update live by default.",
+          "costNow": "Low to medium (estimate). Professional starts at $25 per developer a month. Read 2026-12-22; check current terms.",
+          "costLater": "Medium to high (estimate). Extra calls cost about $2 per 1M. Leaving means a large rewrite.",
+          "simple": {
+            "label": "Ready-made live-data platform",
+            "meaning": "Screens update live without extra work. Your team writes everything in one programming language. Leaving later takes a rewrite."
+          },
+          "profile": {
+            "cost": "Free and Starter from $0. Professional $25 per developer a month. Extra calls about $2 per 1M. Read 2026-12-22; check current terms.",
+            "limits": "Free: 1M calls, 0.5 GB data, 1 GB files. Queries run up to 1 s and read up to 16 MiB. Built-in sign-in v2 has no second step and no company sign-in. Read 2026-12-22; check current terms.",
+            "lockIn": "Open source with self-hosting. The licence is described as fair source (FSL Apache 2.0); the licence file was not read, so this is not confirmed.",
+            "leave": "Export a zip from the dashboard or by command line. Whether the zip holds files is not confirmed. Streaming export needs Professional."
+          },
+          "examples": [
+            {
+              "name": "Convex",
+              "type": "Hosted live-data platform. Example only. Check current terms."
+            }
+          ],
+          "scoreNow": 2,
+          "scoreLater": 4
+        },
+        {
+          "id": "custom",
+          "label": "Custom application",
+          "description": "Your own services for sign-in, data, files, payments and hosting. Nothing is limited by a platform. Not researched.",
+          "costNow": "High (estimate). Build time for every part. The slowest to a first version.",
+          "costLater": "Medium (estimate). The lowest cost to leave, but you run and secure every part.",
+          "simple": {
+            "label": "Build it all yourself",
+            "meaning": "Full control and the lowest cost to leave. The longest time to a first version."
+          },
+          "profile": {
+            "cost": "No platform fee. You pay for hosting and build time (estimate). Not researched.",
+            "limits": "No platform limits. Your own team sets and meets them. Not researched.",
+            "lockIn": "The lowest lock-in. Not researched.",
+            "leave": "You hold all code and data. Not researched."
+          },
+          "examples": [
+            {
+              "name": "Your own services",
+              "type": "Built and run by your team"
+            }
+          ],
+          "scoreNow": 5,
+          "scoreLater": 3
+        }
+      ],
+      "learn": {
+        "explain": "Each platform gives you sign-in, data storage, files and access rules. They differ in how you write the rules, how you leave and what each part costs. Your own code has no platform limits and takes the longest to start. Price and limit lines were read on 2026-12-22; check current terms.",
+        "compare": [
+          "Supabase: tables you query with SQL, access rules in the data, a plain Postgres exit.",
+          "Convex: TypeScript only, live screens by default, a rewrite to leave.",
+          "Custom: full control, the longest build, the lowest exit cost."
+        ],
+        "mistakes": [
+          "Choosing on price alone. Check the limits at your expected orders and pictures.",
+          "Skipping the test that one shopper cannot read another's orders."
+        ],
+        "ask": "Compare Supabase, Convex and a custom build for my online store. Which fits best and why?",
+        "sources": [
+          {
+            "title": "Supabase pricing",
+            "url": "https://supabase.com/pricing"
+          },
+          {
+            "title": "Supabase self-hosting",
+            "url": "https://supabase.com/docs/guides/self-hosting"
+          },
+          {
+            "title": "Convex pricing",
+            "url": "https://www.convex.dev/pricing"
+          },
+          {
+            "title": "Convex limits",
+            "url": "https://docs.convex.dev/production/state/limits"
+          }
+        ]
+      },
+      "kind": "build-path",
+      "blocksStage": true
+    },
+    {
       "id": "stores",
       "title": "One store or several?",
+      "explain": "A store here means one shop front with its own products, prices and branding. One system can serve several stores (for example two brands) if every record carries a store id. Adding that later means moving every record.",
+      "simple": {
+        "what": "Decides if the system serves one shop or several brands.",
+        "meaning": "Adding more shops later means changing every record."
+      },
       "expensive": true,
       "affects": [
         "catalog",
@@ -971,11 +1098,6 @@
         "backoffice",
         "identity"
       ],
-      "explain": "A store here means one shop front with its own products, prices and branding. One system can serve several stores (for example two brands) if every record carries a store id. Adding that later means moving every record.",
-      "simple": {
-        "what": "Decides if the system serves one shop or several brands.",
-        "meaning": "Adding more shops later means changing every record."
-      },
       "options": [
         {
           "id": "one",
@@ -990,13 +1112,22 @@
           "label": "Several stores in one system",
           "description": "Shared tables with a store id on every row. Each store has its own catalog, prices and staff.",
           "costNow": "Medium: every query checks the store id.",
-          "costLater": "High."
+          "costLater": "High.",
+          "simple": {
+            "label": "Several shops in one system",
+            "meaning": "All shops share one system and every item says which shop it belongs to. Each shop has its own catalog, prices and staff."
+          }
         }
       ]
     },
     {
       "id": "datastore",
       "title": "Which data store holds the core records?",
+      "explain": "The data store keeps products, stock, orders and money records. Orders and stock must change together or not at all. Moving the store later means moving every record.",
+      "simple": {
+        "what": "Decides where products, stock and orders live.",
+        "meaning": "Moving later is a project to move every record and can take weeks."
+      },
       "expensive": true,
       "affects": [
         "catalog",
@@ -1004,11 +1135,6 @@
         "orders",
         "payments"
       ],
-      "explain": "The data store keeps products, stock, orders and money records. Orders and stock must change together or not at all. Moving the store later means moving every record.",
-      "simple": {
-        "what": "Decides where products, stock and orders live.",
-        "meaning": "Moving later is a project to move every record and can take weeks."
-      },
       "options": [
         {
           "id": "relational",
@@ -1016,27 +1142,44 @@
           "recommended": true,
           "description": "Orders, stock and money need clear relations and all-or-nothing updates. Reports are simple.",
           "costNow": "Low.",
-          "costLater": "High."
+          "costLater": "High.",
+          "simple": {
+            "label": "One well-organised place for the data",
+            "meaning": "Orders, stock and money need clear links between records, and changes that either fully happen or not at all. Reports are simple."
+          }
         },
         {
           "id": "relational-search",
           "label": "Relational database plus a search service",
           "description": "Adds fast search and filters over a large catalog.",
           "costNow": "Medium: a second system to run.",
-          "costLater": "Medium: it can be added later without moving records."
+          "costLater": "Medium: it can be added later without moving records.",
+          "simple": {
+            "label": "A well-organised place plus a search tool",
+            "meaning": "Adds fast search and filters over a large catalog."
+          }
         },
         {
           "id": "document",
           "label": "A document database",
           "description": "Fast to start. Weaker for reports and for stock and money records that must stay consistent.",
           "costNow": "Low.",
-          "costLater": "High."
+          "costLater": "High.",
+          "simple": {
+            "label": "A flexible place for loose records",
+            "meaning": "Fast to start. Weaker for reports and for stock and money records that must stay consistent."
+          }
         }
       ]
     },
     {
       "id": "deployment",
       "title": "One program or separate services?",
+      "explain": "A program is one thing you deploy. Separate services are many programs that deploy on their own.",
+      "simple": {
+        "what": "Decides whether the shop runs as one piece or many pieces.",
+        "meaning": "One piece is cheaper and faster to run. Splitting a live shop later takes weeks."
+      },
       "expensive": true,
       "affects": [
         "cart",
@@ -1044,11 +1187,6 @@
         "inventory",
         "payments"
       ],
-      "explain": "A program is one thing you deploy. Separate services are many programs that deploy on their own.",
-      "simple": {
-        "what": "Decides whether the shop runs as one piece or many pieces.",
-        "meaning": "One piece is cheaper and faster to run. Splitting a live shop later takes weeks."
-      },
       "options": [
         {
           "id": "one",
@@ -1056,20 +1194,33 @@
           "recommended": true,
           "description": "One thing to deploy, watch and pay for. Modules mark where to split later.",
           "costNow": "Low.",
-          "costLater": "High. Splitting a live system takes weeks."
+          "costLater": "High. Splitting a live system takes weeks.",
+          "simple": {
+            "label": "One program, split into parts inside",
+            "meaning": "One thing to put online, watch and pay for. The parts inside are marked, so you can split them later."
+          }
         },
         {
           "id": "many",
           "label": "Separate services from day one",
           "description": "Each part deploys alone. Fits teams that release on their own schedule.",
           "costNow": "About twice the setup. Needs someone to run it.",
-          "costLater": "High."
+          "costLater": "High.",
+          "simple": {
+            "label": "Many small programs from day one",
+            "meaning": "Each part goes online on its own. Fits teams that release on their own schedule."
+          }
         }
       ]
     },
     {
       "id": "variants",
       "title": "How are products modelled?",
+      "explain": "A simple product has one price and one stock count. A product with variants has versions (size, colour) that each have their own stock and sometimes their own price. Orders refer to what was sold, so changing the model after orders exist means rewriting those records.",
+      "simple": {
+        "what": "Decides if each item is one thing or a product with sizes and colours.",
+        "meaning": "Starting simple and adding variants later means rewriting old orders."
+      },
       "expensive": false,
       "expensiveAfter": "first-users",
       "affects": [
@@ -1077,11 +1228,6 @@
         "inventory",
         "orders"
       ],
-      "explain": "A simple product has one price and one stock count. A product with variants has versions (size, colour) that each have their own stock and sometimes their own price. Orders refer to what was sold, so changing the model after orders exist means rewriting those records.",
-      "simple": {
-        "what": "Decides if each item is one thing or a product with sizes and colours.",
-        "meaning": "Starting simple and adding variants later means rewriting old orders."
-      },
       "options": [
         {
           "id": "variants",
@@ -1103,6 +1249,11 @@
     {
       "id": "stock",
       "title": "How is stock counted at checkout?",
+      "explain": "A hold keeps items for a shopper while they pay. Without a hold, two shoppers can buy the last item. Without stock counting at all, you sell items you may not have.",
+      "simple": {
+        "what": "Decides how you avoid selling the same last item twice.",
+        "meaning": "Selling stock you do not have means refunds and unhappy buyers."
+      },
       "expensive": false,
       "expensiveAfter": "first-users",
       "affects": [
@@ -1110,11 +1261,6 @@
         "cart",
         "orders"
       ],
-      "explain": "A hold keeps items for a shopper while they pay. Without a hold, two shoppers can buy the last item. Without stock counting at all, you sell items you may not have.",
-      "simple": {
-        "what": "Decides how you avoid selling the same last item twice.",
-        "meaning": "Selling stock you do not have means refunds and unhappy buyers."
-      },
       "options": [
         {
           "id": "hold",
@@ -1143,16 +1289,16 @@
     {
       "id": "auth",
       "title": "How do customers and staff sign in?",
-      "expensive": false,
-      "expensiveAfter": "first-users",
-      "affects": [
-        "identity"
-      ],
       "explain": "A sign-in service checks who a person is, resets passwords and blocks attacks. Changing it after launch is costly, because every account must move.",
       "simple": {
         "what": "Decides who runs the sign-in: a ready service or your own code.",
         "meaning": "Moving accounts after launch means asking every shopper to reset their password."
       },
+      "expensive": false,
+      "expensiveAfter": "first-users",
+      "affects": [
+        "identity"
+      ],
       "options": [
         {
           "id": "hosted",
@@ -1160,20 +1306,33 @@
           "recommended": true,
           "description": "Email link, password and social sign-in. Multi-factor for staff. You still own your customer records.",
           "costNow": "About 2 days.",
-          "costLater": "Low before launch. High after."
+          "costLater": "Low before launch. High after.",
+          "simple": {
+            "label": "Managed sign-in service",
+            "meaning": "Email link, password and social sign-in. A second sign-in step for staff. You still own your customer records."
+          }
         },
         {
           "id": "own",
           "label": "Your own login",
           "description": "Full control of data. You carry password reset, lockout and breach duty.",
           "costNow": "About 2 to 3 weeks.",
-          "costLater": "Medium before launch. High after."
+          "costLater": "Medium before launch. High after.",
+          "simple": {
+            "label": "Your own login",
+            "meaning": "Full control of the data. You build password reset and the blocking of repeated wrong guesses, and you carry the duty if data leaks."
+          }
         }
       ]
     },
     {
       "id": "payments",
       "title": "How does the shopper pay?",
+      "explain": "A hosted checkout is a payment page run by the provider, so card numbers never reach your system. A card form inside your own page keeps the look, but you take on more of the card-industry security rules. Changing provider later means new payment records and new refund paths.",
+      "simple": {
+        "what": "Decides where the shopper types their card details.",
+        "meaning": "A provider page keeps card data out of your system. Changing provider later is hard."
+      },
       "expensive": false,
       "expensiveAfter": "first-users",
       "affects": [
@@ -1181,11 +1340,6 @@
         "cart",
         "payment"
       ],
-      "explain": "A hosted checkout is a payment page run by the provider, so card numbers never reach your system. A card form inside your own page keeps the look, but you take on more of the card-industry security rules. Changing provider later means new payment records and new refund paths.",
-      "simple": {
-        "what": "Decides where the shopper types their card details.",
-        "meaning": "A provider page keeps card data out of your system. Changing provider later is hard."
-      },
       "options": [
         {
           "id": "hosted",
@@ -1193,14 +1347,22 @@
           "recommended": true,
           "description": "The provider shows the payment page or a secure card form. The least security work for you.",
           "costNow": "About 1 week.",
-          "costLater": "Low before launch. High after: refunds and records must move."
+          "costLater": "Low before launch. High after: refunds and records must move.",
+          "simple": {
+            "label": "Payment page run by the provider",
+            "meaning": "The provider shows the payment page or a secure card form. The least security work for you."
+          }
         },
         {
           "id": "embedded",
           "label": "Card form embedded in your page",
           "description": "Fits a custom look. More security checks for you.",
           "costNow": "About 2 weeks.",
-          "costLater": "High."
+          "costLater": "High.",
+          "simple": {
+            "label": "Card form inside your own page",
+            "meaning": "Fits a custom look. More security checks for you."
+          }
         },
         {
           "id": "local",
@@ -1214,6 +1376,11 @@
     {
       "id": "legal-seller",
       "title": "Who is the legal seller to the shopper?",
+      "explain": "The legal seller is the party that sells the goods to the shopper. It owes the sales tax or VAT, issues the invoice, and carries returns, refunds and chargebacks. A chargeback is a reversal that the shopper's bank starts. It is costly to change after launch, because invoices, registrations and payment accounts must move. Rules differ by country and by kind of goods. Ptah gives no tax or legal advice. Confirm this with a tax adviser or a lawyer before you decide.",
+      "simple": {
+        "what": "Decides which company sells to the shopper and owns tax, invoices and disputes.",
+        "meaning": "Changing it after launch means new registrations and moving every record. Ptah gives no tax or legal advice."
+      },
       "expensive": true,
       "affects": [
         "payments",
@@ -1221,38 +1388,50 @@
         "returns",
         "backoffice"
       ],
-      "explain": "The legal seller is the party that sells the goods to the shopper. It owes the sales tax or VAT, issues the invoice, and carries returns, refunds and chargebacks. A chargeback is a reversal that the shopper's bank starts. It is costly to change after launch, because invoices, registrations and payment accounts must move. Rules differ by country and by kind of goods. Ptah gives no tax or legal advice. Confirm this with a tax adviser or a lawyer before you decide.",
-      "simple": {
-        "what": "Decides which company sells to the shopper and owns tax, invoices and disputes.",
-        "meaning": "Changing it after launch means new registrations and moving every record. Ptah gives no tax or legal advice."
-      },
       "options": [
         {
           "id": "your-company",
           "label": "Your company, with a tax tool",
           "description": "You sell to the shopper. You register for tax where required, issue invoices and handle chargebacks. A tax tool calculates the rates.",
           "costNow": "Medium to high: tax registration, invoice set-up and professional advice.",
-          "costLater": "Low before launch. High after: records and registrations must move."
+          "costLater": "Low before launch. High after: records and registrations must move.",
+          "simple": {
+            "label": "Your company, with a tax tool",
+            "meaning": "You sell to the shopper. You register for tax where required, send invoices and handle disputed card payments. A tax tool calculates the rates."
+          }
         },
         {
           "id": "merchant-of-record",
           "label": "A merchant-of-record service",
           "description": "A service sells to the shopper in its own name and handles tax, invoices and chargebacks. It takes a higher fee. Such services mostly serve digital goods; whether yours supports physical goods and your countries is not confirmed.",
           "costNow": "Medium: a higher fee on each sale.",
-          "costLater": "Low before launch. High after."
+          "costLater": "Low before launch. High after.",
+          "simple": {
+            "label": "A service sells for you",
+            "meaning": "A service sells to the shopper in its own name and handles tax, invoices and disputed card payments. It takes a higher fee. Such services mostly serve digital goods; whether yours supports physical goods and your countries is not confirmed."
+          }
         },
         {
           "id": "supplier",
           "label": "Your supplier sells and ships (dropshipping)",
           "description": "The supplier ships; you or the supplier sell. Who owes tax and handles returns depends on the contract. Ask a lawyer.",
           "costNow": "Medium: contracts and professional advice.",
-          "costLater": "High."
+          "costLater": "High.",
+          "simple": {
+            "label": "Your supplier sells and ships",
+            "meaning": "The supplier ships; you or the supplier sell. Who owes tax and handles returns depends on the contract. Ask a lawyer."
+          }
         }
       ]
     },
     {
       "id": "prices-tax",
       "title": "Are prices shown with tax included?",
+      "explain": "In some countries shoppers expect the tax to be in the price; in others it is added at checkout. The choice changes every price, every invoice and every refund amount. It must follow your countries' rules. Ptah gives no tax or legal advice. Confirm this with a tax adviser or a lawyer before you decide.",
+      "simple": {
+        "what": "Decides whether the shelf price already includes tax.",
+        "meaning": "It changes every price and invoice. Ptah gives no tax or legal advice."
+      },
       "expensive": false,
       "expensiveAfter": "first-users",
       "affects": [
@@ -1260,11 +1439,6 @@
         "cart",
         "tax"
       ],
-      "explain": "In some countries shoppers expect the tax to be in the price; in others it is added at checkout. The choice changes every price, every invoice and every refund amount. It must follow your countries' rules. Ptah gives no tax or legal advice. Confirm this with a tax adviser or a lawyer before you decide.",
-      "simple": {
-        "what": "Decides whether the shelf price already includes tax.",
-        "meaning": "It changes every price and invoice. Ptah gives no tax or legal advice."
-      },
       "options": [
         {
           "id": "included",
@@ -1285,6 +1459,11 @@
     {
       "id": "fulfilment",
       "title": "Who packs and ships?",
+      "explain": "You can pack and ship yourself, hand stock to a fulfilment company that ships for you, or let a supplier ship. Each choice changes where stock is counted and how tracking reaches the shopper.",
+      "simple": {
+        "what": "Decides who puts the parcel in the post.",
+        "meaning": "It sets your costs, your delivery times and where your stock count comes from."
+      },
       "expensive": false,
       "expensiveAfter": "first-users",
       "affects": [
@@ -1293,11 +1472,6 @@
         "shipping",
         "carrier"
       ],
-      "explain": "You can pack and ship yourself, hand stock to a fulfilment company that ships for you, or let a supplier ship. Each choice changes where stock is counted and how tracking reaches the shopper.",
-      "simple": {
-        "what": "Decides who puts the parcel in the post.",
-        "meaning": "It sets your costs, your delivery times and where your stock count comes from."
-      },
       "options": [
         {
           "id": "self",
@@ -1326,16 +1500,16 @@
     {
       "id": "files",
       "title": "How are pictures and invoices stored?",
-      "expensive": false,
-      "affects": [
-        "catalog",
-        "storage"
-      ],
       "explain": "Object storage keeps files outside the database. Pictures can be public. Invoices need links that expire.",
       "simple": {
         "what": "Decides where product pictures and invoices are kept.",
         "meaning": "Pictures slow the shop if badly stored; invoices must stay private."
       },
+      "expensive": false,
+      "affects": [
+        "catalog",
+        "storage"
+      ],
       "options": [
         {
           "id": "object",
@@ -1343,7 +1517,11 @@
           "recommended": true,
           "description": "Size and type limits. Pictures served by a content network. Invoices through expiring links.",
           "costNow": "About 2 days.",
-          "costLater": "Low."
+          "costLater": "Low.",
+          "simple": {
+            "label": "Stored files: public pictures, private invoices",
+            "meaning": "Size and type limits. Pictures load fast from nearby copies. Invoices are reached through links that expire."
+          }
         },
         {
           "id": "none",
@@ -1494,78 +1672,103 @@
       "why": "The smaller first version is the recommendation. Each optional feature you turn on adds a part to the map and weeks to the roadmap."
     }
   ],
+  "needs": {
+    "relationalData": "high",
+    "liveScreens": "low",
+    "specialRules": "high"
+  },
   "features": [
     {
       "id": "catalog",
       "label": "Catalog",
+      "summary": "Products, variants, prices and pictures.",
       "kind": "core",
-      "default": "in",
-      "partId": "catalog",
-      "summary": "Products, variants, prices and pictures."
+      "partIds": [
+        "catalog"
+      ],
+      "roadmapItemIds": []
     },
     {
       "id": "checkout",
       "label": "Cart and checkout",
+      "summary": "Basket, address, shipping, tax and payment.",
       "kind": "core",
-      "default": "in",
-      "partId": "cart",
-      "summary": "Basket, address, shipping, tax and payment."
+      "partIds": [
+        "cart"
+      ],
+      "roadmapItemIds": []
     },
     {
       "id": "orders",
       "label": "Orders and fulfilment",
+      "summary": "From payment to delivery.",
       "kind": "core",
-      "default": "in",
-      "partId": "orders",
-      "summary": "From payment to delivery."
+      "partIds": [
+        "orders"
+      ],
+      "roadmapItemIds": []
     },
     {
       "id": "returns",
       "label": "Returns, refunds and chargebacks",
+      "summary": "The process when a buyer wants money back.",
       "kind": "core",
-      "default": "in",
-      "partId": "returns",
-      "summary": "The process when a buyer wants money back."
+      "partIds": [
+        "returns"
+      ],
+      "roadmapItemIds": []
     },
     {
       "id": "discounts",
       "label": "Discounts",
-      "kind": "optional",
-      "default": "out",
-      "partId": "discounts",
       "summary": "Promo codes and automatic offers.",
-      "weeksAdded": 2,
-      "roadmapItemId": "r7"
+      "kind": "optional",
+      "partIds": [
+        "discounts"
+      ],
+      "roadmapItemIds": [
+        "r7"
+      ],
+      "weeksAdded": 2
     },
     {
       "id": "reviews",
       "label": "Reviews",
-      "kind": "optional",
-      "default": "out",
-      "partId": "reviews",
       "summary": "Buyers rate and review products.",
-      "weeksAdded": 2,
-      "roadmapItemId": "r8"
+      "kind": "optional",
+      "partIds": [
+        "reviews"
+      ],
+      "roadmapItemIds": [
+        "r8"
+      ],
+      "weeksAdded": 2
     },
     {
       "id": "subscriptions",
       "label": "Subscriptions",
-      "kind": "optional",
-      "default": "out",
-      "partId": "subscriptions",
       "summary": "Repeat orders on a schedule.",
-      "weeksAdded": 3,
-      "roadmapItemId": "r9"
+      "kind": "optional",
+      "partIds": [
+        "subscriptions"
+      ],
+      "roadmapItemIds": [
+        "r9"
+      ],
+      "weeksAdded": 3
     },
     {
       "id": "currency",
       "label": "Multi-currency",
-      "kind": "optional",
-      "default": "out",
-      "partId": "currency",
       "summary": "Prices and checkout in more than one currency.",
-      "weeksAdded": 3,
-      "roadmapItemId": "r10"
+      "kind": "optional",
+      "partIds": [
+        "currency"
+      ],
+      "roadmapItemIds": [
+        "r10"
+      ],
+      "weeksAdded": 3
     }
   ],
   "scope": {
@@ -1581,6 +1784,7 @@
       "Back office for products, orders and refunds, with an audit log",
       "Order notices by email"
     ],
+    "v1Note": "The smaller first version has no optional feature. This is the recommendation. Add discounts, reviews, subscriptions or more currencies after launch, or turn them on in the next step.",
     "notYet": [
       {
         "item": "Mobile app",
@@ -1617,8 +1821,7 @@
         "reason": "No outside caller yet.",
         "unblocks": "When a partner needs it."
       }
-    ],
-    "v1Note": "The smaller first version has no optional feature. This is the recommendation. Add discounts, reviews, subscriptions or more currencies after launch, or turn them on in the next step."
+    ]
   },
   "roadmap": [
     {
@@ -1638,7 +1841,70 @@
       "dependsOnParts": [
         "identity",
         "backoffice"
-      ]
+      ],
+      "startWeek": 1,
+      "endWeek": 2
+    },
+    {
+      "id": "r1-access-rules",
+      "label": "Access rules and tests",
+      "weeks": "Weeks 2 to 3",
+      "items": [
+        "Write access rules for customer and order data",
+        "Test that one shopper cannot read another shopper's orders"
+      ],
+      "dependsOnDecisions": [
+        "build-path"
+      ],
+      "dependsOnParts": [
+        "identity"
+      ],
+      "paths": [
+        "supabase"
+      ],
+      "startWeek": 2,
+      "endWeek": 3
+    },
+    {
+      "id": "r1-function-checks",
+      "label": "Access checks in code",
+      "weeks": "Weeks 2 to 3",
+      "items": [
+        "Write the access check in every function",
+        "Test that one shopper cannot read another shopper's orders"
+      ],
+      "dependsOnDecisions": [
+        "build-path"
+      ],
+      "dependsOnParts": [
+        "identity"
+      ],
+      "paths": [
+        "convex"
+      ],
+      "startWeek": 2,
+      "endWeek": 3
+    },
+    {
+      "id": "r1-custom",
+      "label": "Set up your own services",
+      "weeks": "Weeks 1 to 4",
+      "items": [
+        "Choose and set up your own sign-in, data, files and hosting",
+        "Write the access rules in your own code"
+      ],
+      "dependsOnDecisions": [
+        "build-path",
+        "deployment"
+      ],
+      "dependsOnParts": [
+        "identity"
+      ],
+      "paths": [
+        "custom"
+      ],
+      "startWeek": 1,
+      "endWeek": 4
     },
     {
       "id": "r2",
@@ -1657,7 +1923,9 @@
         "catalog",
         "inventory",
         "storage"
-      ]
+      ],
+      "startWeek": 3,
+      "endWeek": 4
     },
     {
       "id": "r3",
@@ -1675,7 +1943,9 @@
       "dependsOnParts": [
         "cart",
         "payments"
-      ]
+      ],
+      "startWeek": 5,
+      "endWeek": 7
     },
     {
       "id": "r4",
@@ -1695,7 +1965,9 @@
         "shipping",
         "tax",
         "carrier"
-      ]
+      ],
+      "startWeek": 8,
+      "endWeek": 9
     },
     {
       "id": "r5",
@@ -1711,7 +1983,9 @@
       "dependsOnParts": [
         "orders",
         "notify"
-      ]
+      ],
+      "startWeek": 10,
+      "endWeek": 11
     },
     {
       "id": "r6",
@@ -1729,7 +2003,9 @@
       ],
       "dependsOnParts": [
         "returns"
-      ]
+      ],
+      "startWeek": 12,
+      "endWeek": 13
     },
     {
       "id": "r7",
@@ -1743,9 +2019,8 @@
       "dependsOnParts": [
         "discounts"
       ],
-      "optional": true,
-      "featureId": "discounts",
-      "weeksAdded": 2
+      "startWeek": 16,
+      "endWeek": 17
     },
     {
       "id": "r8",
@@ -1759,9 +2034,8 @@
       "dependsOnParts": [
         "reviews"
       ],
-      "optional": true,
-      "featureId": "reviews",
-      "weeksAdded": 2
+      "startWeek": 18,
+      "endWeek": 19
     },
     {
       "id": "r9",
@@ -1776,9 +2050,8 @@
       "dependsOnParts": [
         "subscriptions"
       ],
-      "optional": true,
-      "featureId": "subscriptions",
-      "weeksAdded": 3
+      "startWeek": 20,
+      "endWeek": 22
     },
     {
       "id": "r10",
@@ -1796,9 +2069,8 @@
       "dependsOnParts": [
         "currency"
       ],
-      "optional": true,
-      "featureId": "currency",
-      "weeksAdded": 3
+      "startWeek": 23,
+      "endWeek": 25
     },
     {
       "id": "r11",
@@ -1812,7 +2084,44 @@
       ],
       "dependsOnDecisions": [],
       "dependsOnParts": [],
-      "followsOptional": true
+      "followsOptional": true,
+      "startWeek": 14,
+      "endWeek": 15
     }
-  ]
+  ],
+  "risks": [
+    {
+      "id": "risk-tax",
+      "label": "Tax and prices are not settled",
+      "kind": "money",
+      "level": "high",
+      "why": "Tax rates, tax-inclusive prices and who sells to the shopper are not settled (estimate). Rules differ by country. Ptah gives no tax or legal advice. Ask a tax adviser or a lawyer.",
+      "decisionId": "prices-tax"
+    },
+    {
+      "id": "risk-stock",
+      "label": "Two shoppers can buy the last item",
+      "kind": "money",
+      "level": "medium",
+      "why": "Without a stock hold at checkout, two shoppers can buy the last item. Refunds and apologies cost money (estimate).",
+      "decisionId": "stock"
+    },
+    {
+      "id": "risk-time",
+      "label": "The core plan fills about 15 weeks",
+      "kind": "time",
+      "level": "medium",
+      "why": "The core plan fills about 15 weeks (estimate). Each optional feature adds weeks and moves the launch.",
+      "decisionId": "build-path"
+    },
+    {
+      "id": "risk-cost",
+      "label": "Platform cost grows with orders",
+      "kind": "money",
+      "level": "medium",
+      "why": "Free plans do not fit a live shop. Cost grows with orders, pictures and traffic (estimate). Check current terms.",
+      "decisionId": "build-path"
+    }
+  ],
+  "terms": []
 }

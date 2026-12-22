@@ -7,7 +7,8 @@
     "maintainer": "Ptah",
     "reviewedOn": "2026-12-22",
     "sourceLabel": "From blueprint: B2B SaaS workspace, v0.1.0",
-    "note": "Draft for the user's review. Not yet checked against a real project. Costs in days and weeks are estimates. Build-path notes come from research dated 2026-12-22; plans, prices and limits change, and items marked \"not confirmed\" were not found in the sources."
+    "note": "Draft for the user's review. Not yet checked against a real project. Costs in days and weeks are estimates. Build-path notes come from research dated 2026-12-22; plans, prices and limits change, and items marked \"not confirmed\" were not found in the sources.",
+    "estimateNote": "Days, weeks and the cost words Low, Medium and High are draft estimates, not quotes. Check them against your own team and prices."
   },
   "title": "B2B SaaS workspace",
   "shortName": "B2B workspace",
@@ -149,7 +150,7 @@
         "sso"
       ],
       "removable": false,
-      "color": "identity",
+      "color": "c1",
       "glyph": "I",
       "grid": {
         "col": 1,
@@ -193,7 +194,7 @@
         "data-io"
       ],
       "removable": false,
-      "color": "orgs",
+      "color": "c2",
       "glyph": "O",
       "grid": {
         "col": 2,
@@ -233,7 +234,7 @@
         "data-io"
       ],
       "removable": false,
-      "color": "core",
+      "color": "c3",
       "glyph": "W",
       "grid": {
         "col": 3,
@@ -270,7 +271,7 @@
         "admin"
       ],
       "removable": false,
-      "color": "invites",
+      "color": "c4",
       "glyph": "T",
       "grid": {
         "col": 2,
@@ -310,7 +311,7 @@
         "payment"
       ],
       "removable": false,
-      "color": "billing",
+      "color": "c5",
       "glyph": "B",
       "grid": {
         "col": 1,
@@ -349,7 +350,7 @@
         "email"
       ],
       "removable": false,
-      "color": "notify",
+      "color": "c6",
       "glyph": "N",
       "grid": {
         "col": 3,
@@ -388,7 +389,7 @@
         "roles"
       ],
       "removable": false,
-      "color": "admin",
+      "color": "c7",
       "glyph": "A",
       "grid": {
         "col": 2,
@@ -424,7 +425,7 @@
         "audit"
       ],
       "removable": false,
-      "color": "staff",
+      "color": "c8",
       "glyph": "S",
       "grid": {
         "col": 1,
@@ -464,7 +465,7 @@
         "data-io"
       ],
       "removable": false,
-      "color": "audit",
+      "color": "c1",
       "glyph": "U",
       "grid": {
         "col": 2,
@@ -605,9 +606,7 @@
         "customer-idp"
       ],
       "removable": true,
-      "optional": true,
-      "featureId": "sso",
-      "color": "sso",
+      "color": "c2",
       "glyph": "X",
       "grid": {
         "col": 1,
@@ -641,8 +640,6 @@
         "sso"
       ],
       "removable": true,
-      "optional": true,
-      "featureId": "sso",
       "color": "outside",
       "glyph": "Y",
       "grid": {
@@ -679,9 +676,7 @@
         "audit"
       ],
       "removable": true,
-      "optional": true,
-      "featureId": "integrations",
-      "color": "integrations",
+      "color": "c3",
       "glyph": "G",
       "grid": {
         "col": 2,
@@ -716,9 +711,7 @@
         "admin"
       ],
       "removable": true,
-      "optional": true,
-      "featureId": "roles",
-      "color": "roles",
+      "color": "c4",
       "glyph": "R",
       "grid": {
         "col": 3,
@@ -755,9 +748,7 @@
         "storage"
       ],
       "removable": true,
-      "optional": true,
-      "featureId": "data-io",
-      "color": "dataio",
+      "color": "c5",
       "glyph": "Z",
       "grid": {
         "col": 2,
@@ -787,109 +778,238 @@
     {
       "id": "account",
       "name": "Account",
-      "owner": "identity",
+      "ownerPartId": "identity",
       "note": "One person. Email, display name. Credentials live with the sign-in service."
     },
     {
       "id": "organization",
       "name": "Organization",
-      "owner": "orgs",
+      "ownerPartId": "orgs",
       "note": "Name, slug, owner, status, plan. The tenant key for every other row."
     },
     {
       "id": "member",
       "name": "Member",
-      "owner": "orgs",
+      "ownerPartId": "orgs",
       "note": "An account in an organization with a role (owner, admin, member) and a state (invited, active, removed)."
     },
     {
       "id": "invitation",
       "name": "Invitation",
-      "owner": "invites",
+      "ownerPartId": "invites",
       "note": "Email, role, who invited, expiry, state. The link works once."
     },
     {
       "id": "item",
       "name": "Workspace item",
-      "owner": "core",
+      "ownerPartId": "core",
       "note": "The thing teams create. Organization, creator, content, state. Shape depends on your product."
     },
     {
       "id": "file",
       "name": "File",
-      "owner": "storage",
+      "ownerPartId": "storage",
       "note": "Storage key, size, type, uploader, organization."
     },
     {
       "id": "plan",
       "name": "Plan",
-      "owner": "billing",
+      "ownerPartId": "billing",
       "note": "Price, interval, seat rule, limits. Provider price id."
     },
     {
       "id": "subscription",
       "name": "Subscription",
-      "owner": "billing",
+      "ownerPartId": "billing",
       "note": "Organization, plan, seat count, state, period end. Provider ids only. Never a card number."
     },
     {
       "id": "invoice",
       "name": "Invoice, payment and dispute",
-      "owner": "billing",
+      "ownerPartId": "billing",
       "note": "Amount, tax data, state, provider id. A refund keeps its reason. A chargeback keeps its state and the evidence deadline."
     },
     {
       "id": "notice",
       "name": "Notice",
-      "owner": "notify",
+      "ownerPartId": "notify",
       "note": "Template, recipient, send state. No message body kept beyond the retention period."
     },
     {
       "id": "audit",
       "name": "Audit entry",
-      "owner": "audit",
+      "ownerPartId": "audit",
       "note": "Who, what, when, why, organization. Append only."
     },
     {
       "id": "connection",
       "name": "Single sign-on connection",
-      "owner": "sso",
+      "ownerPartId": "sso",
       "note": "Organization, identity system, state, whether it is required."
     },
     {
       "id": "api-key",
       "name": "API key and webhook",
-      "owner": "integrations",
+      "ownerPartId": "integrations",
       "note": "Organization, scope, last used, target address, delivery log. Keys are stored hashed."
     },
     {
       "id": "role",
       "name": "Custom role",
-      "owner": "roles",
+      "ownerPartId": "roles",
       "note": "Organization, name, permission list."
     },
     {
       "id": "export",
       "name": "Export or import job",
-      "owner": "data-io",
+      "ownerPartId": "data-io",
       "note": "Organization, kind, state, file, expiry of the download link."
     }
   ],
   "decisions": [
     {
+      "id": "build-path",
+      "title": "How do you want to build it?",
+      "explain": "Pick what the product stands on. A ready-made platform gives you sign-in, a database and file storage on day one. Your own code gives full control but takes longer. Price and limit lines were read on 2026-12-22. Check current terms before you pay. Scores are estimates.",
+      "simple": {
+        "what": "Choose what your product stands on.",
+        "meaning": "A ready-made platform gets you to a first version sooner. Moving to another base later means rewriting much of the code.",
+        "example": "Like renting a furnished flat or building a house: the flat is ready sooner, the house is all yours."
+      },
+      "expensive": true,
+      "affects": [
+        "identity",
+        "orgs",
+        "core",
+        "billing",
+        "storage"
+      ],
+      "options": [
+        {
+          "id": "supabase",
+          "label": "Supabase",
+          "description": "Hosted Postgres database with sign-in, file storage, live updates and access rules inside the database. Payouts and subscription logic stay custom.",
+          "costNow": "Low to medium (estimate). Pro starts at $25 a month. Read 2026-12-22; check current terms.",
+          "costLater": "Medium (estimate). Cost grows with members, files and traffic. You can self-host if you leave.",
+          "simple": {
+            "label": "Ready-made data platform",
+            "meaning": "Sign-in, data and files come ready. Your team writes the rules for who may see what, and the money logic."
+          },
+          "profile": {
+            "cost": "Free: 500 MB data, no backups, paused after 1 week idle. Pro from $25 a month, 100,000 monthly active users, daily backups for 7 days. Read 2026-12-22; check current terms.",
+            "limits": "Upload cap 50 MB on Free. Queues is in public alpha and Cron is in beta. Edge functions stop after 150 s (Free) or 400 s (Pro). Pro includes 500 peak live connections. Read 2026-12-22; check current terms.",
+            "lockIn": "The repository is Apache-2.0. Self-hosting with Docker Compose is supported, without branching, managed backups or official support. Component licences were not confirmed.",
+            "leave": "Download a copy with a database dump. Backups cannot be downloaded and do not include stored files."
+          },
+          "examples": [
+            {
+              "name": "Supabase",
+              "type": "Hosted database platform. Example only. Check current terms."
+            }
+          ],
+          "scoreNow": 2,
+          "scoreLater": 3
+        },
+        {
+          "id": "convex",
+          "label": "Convex",
+          "description": "Hosted live-data platform. The data model and the server code are TypeScript. Screens update live by default.",
+          "costNow": "Low to medium (estimate). Professional starts at $25 per developer a month. Read 2026-12-22; check current terms.",
+          "costLater": "Medium to high (estimate). Extra calls cost about $2 per 1M. Leaving means a large rewrite.",
+          "simple": {
+            "label": "Ready-made live-data platform",
+            "meaning": "Screens update live without extra work. Your team writes everything in one programming language. Leaving later takes a rewrite."
+          },
+          "profile": {
+            "cost": "Free and Starter from $0. Professional $25 per developer a month. Extra calls about $2 per 1M. Read 2026-12-22; check current terms.",
+            "limits": "Free: 1M calls, 0.5 GB data, 1 GB files. Queries run up to 1 s and read up to 16 MiB. Built-in sign-in v2 has no second step and no company sign-in. Read 2026-12-22; check current terms.",
+            "lockIn": "Open source with self-hosting. The licence is described as fair source (FSL Apache 2.0); the licence file was not read, so this is not confirmed.",
+            "leave": "Export a zip from the dashboard or by command line. Whether the zip holds files is not confirmed. Streaming export needs Professional."
+          },
+          "examples": [
+            {
+              "name": "Convex",
+              "type": "Hosted live-data platform. Example only. Check current terms."
+            }
+          ],
+          "scoreNow": 2,
+          "scoreLater": 4
+        },
+        {
+          "id": "custom",
+          "label": "Custom application",
+          "description": "Your own services for sign-in, data, files, payments and hosting. Nothing is limited by a platform. Not researched.",
+          "costNow": "High (estimate). Build time for every part. The slowest to a first version.",
+          "costLater": "Medium (estimate). The lowest cost to leave, but you run and secure every part.",
+          "simple": {
+            "label": "Build it all yourself",
+            "meaning": "Full control and the lowest cost to leave. The longest time to a first version."
+          },
+          "profile": {
+            "cost": "No platform fee. You pay for hosting and build time (estimate). Not researched.",
+            "limits": "No platform limits. Your own team sets and meets them. Not researched.",
+            "lockIn": "The lowest lock-in. Not researched.",
+            "leave": "You hold all code and data. Not researched."
+          },
+          "examples": [
+            {
+              "name": "Your own services",
+              "type": "Built and run by your team"
+            }
+          ],
+          "scoreNow": 5,
+          "scoreLater": 3
+        }
+      ],
+      "learn": {
+        "explain": "Each platform gives you sign-in, data storage, files and access rules. They differ in how you write the rules, how you leave and what each part costs. Your own code has no platform limits and takes the longest to start. Price and limit lines were read on 2026-12-22; check current terms.",
+        "compare": [
+          "Supabase: tables you query with SQL, access rules in the data, a plain Postgres exit.",
+          "Convex: TypeScript only, live screens by default, a rewrite to leave.",
+          "Custom: full control, the longest build, the lowest exit cost."
+        ],
+        "mistakes": [
+          "Choosing on price alone. Check the limits at your expected seats and organizations.",
+          "Skipping the test that one organization cannot read another.",
+          "Forgetting that single sign-on for a customer needs extra work on every path."
+        ],
+        "ask": "Compare Supabase, Convex and a custom build for my B2B workspace. Which fits best and why?",
+        "sources": [
+          {
+            "title": "Supabase pricing",
+            "url": "https://supabase.com/pricing"
+          },
+          {
+            "title": "Supabase self-hosting",
+            "url": "https://supabase.com/docs/guides/self-hosting"
+          },
+          {
+            "title": "Convex pricing",
+            "url": "https://www.convex.dev/pricing"
+          },
+          {
+            "title": "Convex limits",
+            "url": "https://docs.convex.dev/production/state/limits"
+          }
+        ]
+      },
+      "kind": "build-path",
+      "blocksStage": true
+    },
+    {
       "id": "tenancy",
       "title": "How are customer organizations kept apart?",
+      "explain": "A tenant is one customer organization. This choice decides how data from different organizations is separated. Changing it later means moving every record.",
+      "simple": {
+        "what": "Decides how one company's data is kept apart from another's.",
+        "meaning": "It cannot be changed cheaply once customers have data in the system."
+      },
       "expensive": true,
       "affects": [
         "orgs",
         "identity",
         "core"
       ],
-      "explain": "A tenant is one customer organization. This choice decides how data from different organizations is separated. Changing it later means moving every record.",
-      "simple": {
-        "what": "Decides how one company's data is kept apart from another's.",
-        "meaning": "It cannot be changed cheaply once customers have data in the system."
-      },
       "options": [
         {
           "id": "shared",
@@ -897,27 +1017,44 @@
           "recommended": true,
           "description": "One database. A check in one place stops reads across organizations, and an automated test proves it.",
           "costNow": "Low.",
-          "costLater": "High. Changing the model means moving data."
+          "costLater": "High. Changing the model means moving data.",
+          "simple": {
+            "label": "One shared store, each customer labelled",
+            "meaning": "Everything sits in one place and every item says which customer it belongs to. One check in one place stops reads across customers, and an automated test proves it."
+          }
         },
         {
           "id": "schema",
           "label": "A separate schema for each organization",
           "description": "One database server, one set of tables for each customer. Easier to explain to a cautious buyer, harder to update: every change runs once for each customer.",
           "costNow": "Medium: scripts for each new customer and each update.",
-          "costLater": "High."
+          "costLater": "High.",
+          "simple": {
+            "label": "One store, a separate section for each customer",
+            "meaning": "Each customer gets its own section inside one store. Easier to explain to a cautious buyer, harder to update: every change runs once for each customer."
+          }
         },
         {
           "id": "database",
           "label": "A separate database for each organization",
           "description": "The strongest separation. Fits a few large customers, not hundreds of small ones.",
           "costNow": "High: set-up and updates for each customer.",
-          "costLater": "High."
+          "costLater": "High.",
+          "simple": {
+            "label": "A separate store for each customer",
+            "meaning": "The strongest separation. Fits a few large customers, not hundreds of small ones."
+          }
         }
       ]
     },
     {
       "id": "auth",
       "title": "How do people sign in and belong to organizations?",
+      "explain": "The authentication model says who an account is and how it relates to organizations. A person can have one account that joins several organizations, or a separate account in each. A sign-in service checks identity, resets passwords and blocks attacks. Changing the model after launch is costly, because every account must move.",
+      "simple": {
+        "what": "Decides whether one person has one account for all their companies, and who runs the sign-in.",
+        "meaning": "Moving people to a different model after launch means asking every customer to sign up again."
+      },
       "expensive": true,
       "affects": [
         "identity",
@@ -925,11 +1062,6 @@
         "invites",
         "sso"
       ],
-      "explain": "The authentication model says who an account is and how it relates to organizations. A person can have one account that joins several organizations, or a separate account in each. A sign-in service checks identity, resets passwords and blocks attacks. Changing the model after launch is costly, because every account must move.",
-      "simple": {
-        "what": "Decides whether one person has one account for all their companies, and who runs the sign-in.",
-        "meaning": "Moving people to a different model after launch means asking every customer to sign up again."
-      },
       "options": [
         {
           "id": "hosted-many",
@@ -951,13 +1083,22 @@
           "label": "Your own login",
           "description": "Full control of data. You carry password reset, lockout, multi-factor and breach duty.",
           "costNow": "About 3 to 4 weeks.",
-          "costLater": "Medium before launch. High after."
+          "costLater": "Medium before launch. High after.",
+          "simple": {
+            "label": "Your own login",
+            "meaning": "Full control of the data. You build password reset, a second sign-in step and the blocking of repeated wrong guesses, and you carry the duty if data leaks."
+          }
         }
       ]
     },
     {
       "id": "datastore",
       "title": "Which data store holds the core records?",
+      "explain": "The data store keeps organizations, members, plans, workspace items and the audit log. Moving it later means moving every record.",
+      "simple": {
+        "what": "Decides where all your records live.",
+        "meaning": "Switching later is a migration project that can take weeks."
+      },
       "expensive": true,
       "affects": [
         "orgs",
@@ -965,11 +1106,6 @@
         "billing",
         "audit"
       ],
-      "explain": "The data store keeps organizations, members, plans, workspace items and the audit log. Moving it later means moving every record.",
-      "simple": {
-        "what": "Decides where all your records live.",
-        "meaning": "Switching later is a migration project that can take weeks."
-      },
       "options": [
         {
           "id": "relational",
@@ -977,27 +1113,44 @@
           "recommended": true,
           "description": "Organizations, members, plans and money need clear relations and all-or-nothing updates. It handles reports for customers well.",
           "costNow": "Low.",
-          "costLater": "High."
+          "costLater": "High.",
+          "simple": {
+            "label": "One well-organised store",
+            "meaning": "Organizations, members, plans and money need clear links between records, and changes that either fully happen or not at all. Reports for customers are easy."
+          }
         },
         {
           "id": "relational-search",
           "label": "Relational database plus a search service",
           "description": "Adds fast full-text search inside a workspace.",
           "costNow": "Medium: a second system to run.",
-          "costLater": "Medium: it can be added later without moving records."
+          "costLater": "Medium: it can be added later without moving records.",
+          "simple": {
+            "label": "A well-organised store plus a search tool",
+            "meaning": "Adds fast search inside a workspace."
+          }
         },
         {
           "id": "document",
           "label": "A document database",
           "description": "Fast to start when the shape of the data changes often. Weaker for reports and for money records that must stay consistent.",
           "costNow": "Low.",
-          "costLater": "High."
+          "costLater": "High.",
+          "simple": {
+            "label": "A flexible store for loose records",
+            "meaning": "Fast to start when the shape of the data changes often. Weaker for reports and for money records that must stay consistent."
+          }
         }
       ]
     },
     {
       "id": "deployment",
       "title": "One program or separate services?",
+      "explain": "A program is one thing you deploy. Separate services are many programs that deploy on their own.",
+      "simple": {
+        "what": "Decides whether the product runs as one piece or many pieces.",
+        "meaning": "One piece is cheaper and faster to run. Splitting a live system later takes weeks."
+      },
       "expensive": true,
       "affects": [
         "orgs",
@@ -1005,11 +1158,6 @@
         "billing",
         "integrations"
       ],
-      "explain": "A program is one thing you deploy. Separate services are many programs that deploy on their own.",
-      "simple": {
-        "what": "Decides whether the product runs as one piece or many pieces.",
-        "meaning": "One piece is cheaper and faster to run. Splitting a live system later takes weeks."
-      },
       "options": [
         {
           "id": "one",
@@ -1017,31 +1165,39 @@
           "recommended": true,
           "description": "One thing to deploy, watch and pay for. Modules mark where to split later.",
           "costNow": "Low.",
-          "costLater": "High. Splitting a live system takes weeks."
+          "costLater": "High. Splitting a live system takes weeks.",
+          "simple": {
+            "label": "One program, split into parts inside",
+            "meaning": "One thing to put online, watch and pay for. The parts inside are marked, so you can split them later."
+          }
         },
         {
           "id": "many",
           "label": "Separate services from day one",
           "description": "Each part deploys alone. Fits teams that release on their own schedule.",
           "costNow": "About twice the setup. Needs someone to run it.",
-          "costLater": "High."
+          "costLater": "High.",
+          "simple": {
+            "label": "Many small programs from day one",
+            "meaning": "Each part goes online on its own. Fits teams that release on their own schedule."
+          }
         }
       ]
     },
     {
       "id": "legal-seller",
       "title": "Who is the legal seller and billing owner?",
+      "explain": "The legal seller is the party that sells the subscription to the customer company. It owes the sales tax or VAT, issues the invoice, and carries refunds and chargebacks. A chargeback is a reversal that the customer's bank starts. It is costly to change after launch, because subscriptions, invoices and contracts must move. Rules differ by country. Ptah gives no tax or legal advice. Confirm this with a tax adviser or a lawyer before you decide.",
+      "simple": {
+        "what": "Decides which company sells to your customers and owns tax, invoices and disputes.",
+        "meaning": "Changing it after launch means new contracts and moving every subscription. Ptah gives no tax or legal advice."
+      },
       "expensive": true,
       "affects": [
         "billing",
         "staff",
         "admin"
       ],
-      "explain": "The legal seller is the party that sells the subscription to the customer company. It owes the sales tax or VAT, issues the invoice, and carries refunds and chargebacks. A chargeback is a reversal that the customer's bank starts. It is costly to change after launch, because subscriptions, invoices and contracts must move. Rules differ by country. Ptah gives no tax or legal advice. Confirm this with a tax adviser or a lawyer before you decide.",
-      "simple": {
-        "what": "Decides which company sells to your customers and owns tax, invoices and disputes.",
-        "meaning": "Changing it after launch means new contracts and moving every subscription. Ptah gives no tax or legal advice."
-      },
       "options": [
         {
           "id": "merchant-of-record",
@@ -1049,14 +1205,22 @@
           "recommended": true,
           "description": "A service sells to the customer in its own name. It handles tax, invoices and chargebacks for you. It takes a higher fee. Check that it supports business customers, invoices and your countries.",
           "costNow": "Medium: a higher fee on each sale.",
-          "costLater": "Low before launch. High after: subscriptions and invoices must move."
+          "costLater": "Low before launch. High after: subscriptions and invoices must move.",
+          "simple": {
+            "label": "A service sells for you",
+            "meaning": "A service sells to the customer in its own name. It handles tax, invoices and disputed card payments for you. It takes a higher fee. Check that it supports business customers, invoices and your countries."
+          }
         },
         {
           "id": "your-company",
           "label": "Your company, with the provider's tax tool",
           "description": "You sell to the customer. You register for tax, issue invoices and handle chargebacks. A tax tool calculates the rates. In some countries a business customer reports the tax itself; whether that applies is for a tax adviser.",
           "costNow": "Medium to high: tax registration, invoice set-up and professional advice.",
-          "costLater": "Low before launch. High after: subscriptions and invoices must move."
+          "costLater": "Low before launch. High after: subscriptions and invoices must move.",
+          "simple": {
+            "label": "Your company, with the provider's tax tool",
+            "meaning": "You sell to the customer. You register for tax, send invoices and handle disputed card payments. A tax tool calculates the rates. In some countries a business customer reports the tax itself; whether that applies is for a tax adviser."
+          }
         },
         {
           "id": "your-company-manual",
@@ -1070,6 +1234,11 @@
     {
       "id": "pricing",
       "title": "How do you charge?",
+      "explain": "A seat is one person who uses the product in an organization. A plan is a fixed package with a price and limits. Changing how you charge after customers have signed up usually needs their agreement.",
+      "simple": {
+        "what": "Decides if customers pay per person, per package, or a mix.",
+        "meaning": "It sets your income and how it grows. Changing it later affects existing customers."
+      },
       "expensive": false,
       "expensiveAfter": "first-users",
       "affects": [
@@ -1077,11 +1246,6 @@
         "admin",
         "core"
       ],
-      "explain": "A seat is one person who uses the product in an organization. A plan is a fixed package with a price and limits. Changing how you charge after customers have signed up usually needs their agreement.",
-      "simple": {
-        "what": "Decides if customers pay per person, per package, or a mix.",
-        "meaning": "It sets your income and how it grows. Changing it later affects existing customers."
-      },
       "options": [
         {
           "id": "per-seat",
@@ -1110,17 +1274,17 @@
     {
       "id": "payments",
       "title": "How do customers pay?",
+      "explain": "A payment provider holds card data and keeps your system out of card-industry security rules. Large customers often want a yearly invoice and a bank transfer instead of a card.",
+      "simple": {
+        "what": "Decides how money reaches you: card, invoice or both.",
+        "meaning": "Large customers often refuse to pay by card. Adding invoices later is possible but needs new set-up."
+      },
       "expensive": false,
       "expensiveAfter": "first-users",
       "affects": [
         "billing",
         "payment"
       ],
-      "explain": "A payment provider holds card data and keeps your system out of card-industry security rules. Large customers often want a yearly invoice and a bank transfer instead of a card.",
-      "simple": {
-        "what": "Decides how money reaches you: card, invoice or both.",
-        "meaning": "Large customers often refuse to pay by card. Adding invoices later is possible but needs new set-up."
-      },
       "options": [
         {
           "id": "card",
@@ -1149,17 +1313,17 @@
     {
       "id": "region",
       "title": "Where is customer data stored?",
+      "explain": "Some customers need their data to stay in a country or a region. The place where the database and files run is chosen when you set up hosting. Moving later means moving all data and telling customers. Ptah gives no legal advice. Ask a lawyer which data-location rules apply to your customers.",
+      "simple": {
+        "what": "Decides in which part of the world customer data is kept.",
+        "meaning": "Some customers will not sign without a region they trust. Moving later is slow."
+      },
       "expensive": false,
       "expensiveAfter": "first-users",
       "affects": [
         "core",
         "orgs"
       ],
-      "explain": "Some customers need their data to stay in a country or a region. The place where the database and files run is chosen when you set up hosting. Moving later means moving all data and telling customers. Ptah gives no legal advice. Ask a lawyer which data-location rules apply to your customers.",
-      "simple": {
-        "what": "Decides in which part of the world customer data is kept.",
-        "meaning": "Some customers will not sign without a region they trust. Moving later is slow."
-      },
       "options": [
         {
           "id": "one-region",
@@ -1174,23 +1338,27 @@
           "label": "A separate set-up for each region",
           "description": "Fits when contracts require local storage. Every region needs its own deployment.",
           "costNow": "High.",
-          "costLater": "High."
+          "costLater": "High.",
+          "simple": {
+            "label": "A separate set-up for each region",
+            "meaning": "Fits when contracts require local storage. Every region needs its own set-up to put online and run."
+          }
         }
       ]
     },
     {
       "id": "files",
       "title": "How are uploaded files stored?",
-      "expensive": false,
-      "affects": [
-        "core",
-        "storage"
-      ],
       "explain": "Object storage keeps files outside the database and hands out time-limited links.",
       "simple": {
         "what": "Decides where attachments are kept.",
         "meaning": "Files are customer data: choose a place that can hide them from other organizations."
       },
+      "expensive": false,
+      "affects": [
+        "core",
+        "storage"
+      ],
       "options": [
         {
           "id": "object",
@@ -1198,7 +1366,11 @@
           "recommended": true,
           "description": "Size and type limits. Files sit under the organization id. Optional virus scan.",
           "costNow": "About 2 days.",
-          "costLater": "Low."
+          "costLater": "Low.",
+          "simple": {
+            "label": "Stored files with private download links",
+            "meaning": "Files are kept apart for each organization. Size and type limits. Optional virus scan."
+          }
         },
         {
           "id": "none",
@@ -1351,70 +1523,94 @@
       "why": "The smaller first version is the recommendation. Each optional feature you turn on adds a part to the map and weeks to the roadmap."
     }
   ],
+  "needs": {
+    "relationalData": "high",
+    "liveScreens": "medium",
+    "specialRules": "medium"
+  },
   "features": [
     {
       "id": "workspace",
       "label": "Core workspace",
+      "summary": "The product itself.",
       "kind": "core",
-      "default": "in",
-      "partId": "core",
-      "summary": "The product itself."
+      "partIds": [
+        "core"
+      ],
+      "roadmapItemIds": []
     },
     {
       "id": "members",
       "label": "Organizations, members and invitations",
+      "summary": "People join organizations with a role.",
       "kind": "core",
-      "default": "in",
-      "partId": "orgs",
-      "summary": "People join organizations with a role."
+      "partIds": [
+        "orgs"
+      ],
+      "roadmapItemIds": []
     },
     {
       "id": "audit-log",
       "label": "Audit log",
+      "summary": "A record of important actions, per organization.",
       "kind": "core",
-      "default": "in",
-      "partId": "audit",
-      "summary": "A record of important actions, per organization."
+      "partIds": [
+        "audit"
+      ],
+      "roadmapItemIds": []
     },
     {
       "id": "sso",
       "label": "Single sign-on",
-      "kind": "optional",
-      "default": "out",
-      "partId": "sso",
       "summary": "Staff of a customer company sign in with their work account.",
-      "weeksAdded": 3,
-      "roadmapItemId": "r5"
+      "kind": "optional",
+      "partIds": [
+        "sso",
+        "customer-idp"
+      ],
+      "roadmapItemIds": [
+        "r5"
+      ],
+      "weeksAdded": 3
     },
     {
       "id": "integrations",
       "label": "Integrations and webhooks",
-      "kind": "optional",
-      "default": "out",
-      "partId": "integrations",
       "summary": "API keys, a public API and outgoing messages for customer systems.",
-      "weeksAdded": 3,
-      "roadmapItemId": "r6"
+      "kind": "optional",
+      "partIds": [
+        "integrations"
+      ],
+      "roadmapItemIds": [
+        "r6"
+      ],
+      "weeksAdded": 3
     },
     {
       "id": "roles",
       "label": "Custom roles",
-      "kind": "optional",
-      "default": "out",
-      "partId": "roles",
       "summary": "Admins build their own roles from permissions.",
-      "weeksAdded": 2,
-      "roadmapItemId": "r7"
+      "kind": "optional",
+      "partIds": [
+        "roles"
+      ],
+      "roadmapItemIds": [
+        "r7"
+      ],
+      "weeksAdded": 2
     },
     {
       "id": "data-io",
       "label": "Data import and export",
-      "kind": "optional",
-      "default": "out",
-      "partId": "data-io",
       "summary": "Customers take data out or bring it in.",
-      "weeksAdded": 2,
-      "roadmapItemId": "r8"
+      "kind": "optional",
+      "partIds": [
+        "data-io"
+      ],
+      "roadmapItemIds": [
+        "r8"
+      ],
+      "weeksAdded": 2
     }
   ],
   "scope": {
@@ -1429,6 +1625,7 @@
       "Support tools for refund, suspend and audit",
       "Receipts, invitations and warnings by email"
     ],
+    "v1Note": "The smaller first version has no optional feature. This is the recommendation. Add single sign-on, integrations, custom roles or data import and export after launch, or turn them on in the next step.",
     "notYet": [
       {
         "item": "Mobile app",
@@ -1465,8 +1662,7 @@
         "reason": "Needs months of recorded practice. A specialist leads it.",
         "unblocks": "When a customer needs the report to sign."
       }
-    ],
-    "v1Note": "The smaller first version has no optional feature. This is the recommendation. Add single sign-on, integrations, custom roles or data import and export after launch, or turn them on in the next step."
+    ]
   },
   "roadmap": [
     {
@@ -1487,7 +1683,72 @@
       "dependsOnParts": [
         "identity",
         "orgs"
-      ]
+      ],
+      "startWeek": 1,
+      "endWeek": 2
+    },
+    {
+      "id": "r1-access-rules",
+      "label": "Access rules and tests",
+      "weeks": "Weeks 2 to 3",
+      "items": [
+        "Write access rules for every table",
+        "Test that one organization cannot read another"
+      ],
+      "dependsOnDecisions": [
+        "build-path",
+        "tenancy"
+      ],
+      "dependsOnParts": [
+        "orgs"
+      ],
+      "paths": [
+        "supabase"
+      ],
+      "startWeek": 2,
+      "endWeek": 3
+    },
+    {
+      "id": "r1-function-checks",
+      "label": "Access checks in code",
+      "weeks": "Weeks 2 to 3",
+      "items": [
+        "Write the access check in every function",
+        "Test that one organization cannot read another"
+      ],
+      "dependsOnDecisions": [
+        "build-path",
+        "tenancy"
+      ],
+      "dependsOnParts": [
+        "orgs"
+      ],
+      "paths": [
+        "convex"
+      ],
+      "startWeek": 2,
+      "endWeek": 3
+    },
+    {
+      "id": "r1-custom",
+      "label": "Set up your own services",
+      "weeks": "Weeks 1 to 4",
+      "items": [
+        "Choose and set up your own sign-in, data, files and hosting",
+        "Write the access rules in your own code"
+      ],
+      "dependsOnDecisions": [
+        "build-path",
+        "deployment"
+      ],
+      "dependsOnParts": [
+        "orgs"
+      ],
+      "paths": [
+        "custom"
+      ],
+      "startWeek": 1,
+      "endWeek": 4
     },
     {
       "id": "r2",
@@ -1503,7 +1764,9 @@
         "invites",
         "admin",
         "notify"
-      ]
+      ],
+      "startWeek": 3,
+      "endWeek": 4
     },
     {
       "id": "r3",
@@ -1521,7 +1784,9 @@
       ],
       "dependsOnParts": [
         "billing"
-      ]
+      ],
+      "startWeek": 5,
+      "endWeek": 7
     },
     {
       "id": "r4",
@@ -1539,7 +1804,9 @@
       "dependsOnParts": [
         "core",
         "storage"
-      ]
+      ],
+      "startWeek": 8,
+      "endWeek": 11
     },
     {
       "id": "r5",
@@ -1554,9 +1821,8 @@
       "dependsOnParts": [
         "sso"
       ],
-      "optional": true,
-      "featureId": "sso",
-      "weeksAdded": 3
+      "startWeek": 16,
+      "endWeek": 18
     },
     {
       "id": "r6",
@@ -1571,9 +1837,8 @@
       "dependsOnParts": [
         "integrations"
       ],
-      "optional": true,
-      "featureId": "integrations",
-      "weeksAdded": 3
+      "startWeek": 19,
+      "endWeek": 21
     },
     {
       "id": "r7",
@@ -1588,9 +1853,8 @@
       "dependsOnParts": [
         "roles"
       ],
-      "optional": true,
-      "featureId": "roles",
-      "weeksAdded": 2
+      "startWeek": 22,
+      "endWeek": 23
     },
     {
       "id": "r8",
@@ -1605,9 +1869,8 @@
       "dependsOnParts": [
         "data-io"
       ],
-      "optional": true,
-      "featureId": "data-io",
-      "weeksAdded": 2
+      "startWeek": 24,
+      "endWeek": 25
     },
     {
       "id": "r9",
@@ -1623,7 +1886,9 @@
       "dependsOnParts": [
         "audit",
         "staff"
-      ]
+      ],
+      "startWeek": 12,
+      "endWeek": 13
     },
     {
       "id": "r10",
@@ -1639,7 +1904,55 @@
         "region"
       ],
       "dependsOnParts": [],
-      "followsOptional": true
+      "followsOptional": true,
+      "startWeek": 14,
+      "endWeek": 15
+    }
+  ],
+  "risks": [
+    {
+      "id": "risk-tax",
+      "label": "Tax and invoices are not settled",
+      "kind": "money",
+      "level": "high",
+      "why": "Nobody has chosen who sells and bills the customer. That party owes the tax, and rules differ by country (estimate). Ptah gives no tax or legal advice. Ask a tax adviser or a lawyer.",
+      "decisionId": "legal-seller"
+    },
+    {
+      "id": "risk-time",
+      "label": "The core plan fills about 15 weeks",
+      "kind": "time",
+      "level": "medium",
+      "why": "The core plan fills about 15 weeks (estimate). Single sign-on for a customer adds about 3 weeks and needs extra work on every build path. Each optional feature moves the launch.",
+      "decisionId": "build-path"
+    },
+    {
+      "id": "risk-cost",
+      "label": "Platform cost grows with customers",
+      "kind": "money",
+      "level": "medium",
+      "why": "Free plans do not fit a live product. Cost grows with customers, seats and traffic (estimate). Check current terms.",
+      "decisionId": "build-path"
+    },
+    {
+      "id": "risk-region",
+      "label": "Data location is not chosen",
+      "kind": "time",
+      "level": "medium",
+      "why": "Where customer data is stored is not chosen. Moving it after launch means moving every customer (estimate).",
+      "decisionId": "region"
+    }
+  ],
+  "terms": [
+    {
+      "id": "migration",
+      "term": "migration",
+      "plain": "Moving every record and every user from one setup to another."
+    },
+    {
+      "id": "webhook",
+      "term": "webhook",
+      "plain": "A message that your product sends to another system when something happens, for example when an invoice is paid."
     }
   ]
 }
