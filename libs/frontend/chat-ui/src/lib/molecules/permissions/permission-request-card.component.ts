@@ -60,6 +60,7 @@ interface ApprovalDetailsModel {
 
 const FIELD_PRIORITY: readonly string[] = [
   'command',
+  'rights',
   'effectiveMode',
   'model',
   'provider',

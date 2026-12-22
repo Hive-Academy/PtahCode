@@ -320,6 +320,16 @@ describe(PermissionRequestCardComponent.name, () => {
     ]);
   });
 
+  it('shows the rights note of a Pi file card above its diff', () => {
+    const labels = piRows('write', {
+      target: '/workspace/repo/.git/config',
+      diff: { before: '', after: 'line\n'.repeat(200) },
+      rights: 'Git can start programs from this file.',
+    }).map(([label]) => label);
+    expect(labels[0]).toBe('Rights');
+    expect(labels).toContain('diff');
+  });
+
   it('shows the model, effort, role and files of a lane from its options', () => {
     const rows = piRows('lane', {
       ...lane,
