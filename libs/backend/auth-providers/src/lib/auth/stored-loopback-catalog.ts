@@ -15,6 +15,7 @@ const row = z.object({
   loaded_context_length: tokens,
   max_model_len: tokens,
   // Unsloth: the loaded size of a loaded model only.
+  // degradation-audit: optional-capability — Zod drops an invalid optional flag, so the model counts as not reported.
   loaded: z.boolean().optional().catch(undefined),
   context_length: tokens,
 });
