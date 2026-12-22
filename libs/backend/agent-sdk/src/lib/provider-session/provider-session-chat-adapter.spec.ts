@@ -2066,6 +2066,19 @@ describe('ProviderSessionChatAdapter durable usage', () => {
     await h.adapter.setSessionEffort(id, 'high');
     expect(live.setEffort).toHaveBeenCalledWith('high');
   });
+  it('keeps an effort change of an idle Pi chat for its next process', async () => {
+    const h = setup();
+    jest.mocked(h.ports.prepare).mockResolvedValue({
+      seed: { ...seed, profile: 'pi', providerId: 'ptah-pi' },
+    });
+    const { id, live } = await startCompleted(h);
+    // The pool closed the idle process.
+    h.pool.delete(id);
+    await h.adapter.setSessionEffort(id, 'high');
+    expect(live.setEffort).not.toHaveBeenCalled();
+    await h.adapter.sendMessageToSession(id, 'next');
+    expect(h.lives[1].setEffort).toHaveBeenCalledWith('high');
+  });
   it('keeps Pi user refusals on send and steer without logging or requeueing', async () => {
     const h = setup();
     jest.mocked(h.ports.prepare).mockResolvedValue({

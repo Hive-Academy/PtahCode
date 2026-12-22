@@ -391,9 +391,12 @@ export class ProviderSessionSessionControls {
     ...[id, effort]: Parameters<IAgentAdapter['setSessionEffort']>
   ): Promise<void> {
     const session = this.deps.session(id);
+    // Without a process, the next one gets the saved effort when it starts.
+    const live = this.deps.current(session);
     if (
       session.prepared.seed.profile === 'pi' &&
-      !session.live?.capabilities().setEffort
+      live &&
+      !live.capabilities().setEffort
     )
       throw new RpcUserError(
         'Reasoning effort is not available for this model.',
