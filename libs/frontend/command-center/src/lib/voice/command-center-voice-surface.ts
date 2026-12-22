@@ -9,14 +9,15 @@ import type {
 export function commandCenterVoiceSurface(
   store: CommandCenterStore,
   coordinator: CommandCenterSessionCoordinator,
-  options: VoiceLoopOptions,
+  options: VoiceLoopOptions &
+    Pick<
+      VoiceSurfacePort,
+      'beforeOpenCapture' | 'isStillOwner' | 'onStartAbandoned'
+    >,
 ): VoiceSurfacePort {
   return {
     ...options,
     state: store,
-    // The Command Center is the only voice surface until the app-wide owner exists.
-    beforeOpenCapture: async () => true,
-    isStillOwner: () => true,
     holdSends: () => coordinator.startVoice(),
     releaseSends: () => coordinator.stopVoiceLocally(),
   };

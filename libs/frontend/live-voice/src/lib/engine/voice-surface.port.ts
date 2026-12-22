@@ -88,6 +88,8 @@ export interface VoiceSurfacePort extends VoiceLoopOptions {
   readonly beforeOpenCapture: () => Promise<boolean>;
   /** False once another surface took the voice; checked after every await of a capture start. */
   readonly isStillOwner: () => boolean;
+  /** A start failed or was cancelled while voice is not on: give up the claim, if any. */
+  readonly onStartAbandoned?: () => void;
   /** The mic is open: hold other sends to this session. */
   readonly holdSends: () => void;
   /** The mic is closed: release that hold. Never aborts the turn. */

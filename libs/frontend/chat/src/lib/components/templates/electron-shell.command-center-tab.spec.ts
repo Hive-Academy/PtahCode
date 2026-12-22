@@ -42,7 +42,10 @@ import {
   VSCodeService,
 } from '@ptah-extension/core';
 import { ClosedTabSessionEnderService } from '../../services/closed-tab-session-ender.service';
-import { CommandCenterVoiceSessionService } from '@ptah-extension/chat-state';
+import {
+  VoiceOwnerService,
+  type VoicePresenceState,
+} from '@ptah-extension/chat-state';
 import { CommandCenterVoiceIndicatorComponent } from './command-center-voice-indicator.component';
 import { ElectronShellComponent } from './electron-shell.component';
 
@@ -172,25 +175,37 @@ describe('ElectronShellComponent Command Center tab', () => {
     expect(commandCenterTab().getAttribute('aria-selected')).toBe('false');
   });
 
+  function publishVoice(presence: VoicePresenceState): void {
+    const owner = TestBed.inject(VoiceOwnerService);
+    void owner.claim('command-center', 'root', {
+      toggleMute: () => undefined,
+      release: async () => undefined,
+    });
+    owner.publishPresence(owner.owner()?.token ?? '', presence);
+  }
+
   it.each([
     ['chat', true],
     ['command-center', false],
-  ] as const)('shows active voice on %s only outside Command Center', (surface, visible) => {
-    surfaceRouterStub.currentSurface.set(surface);
-    TestBed.inject(CommandCenterVoiceSessionService).publishPresence({
-      state: 'listening',
-      micOpen: true,
-      muted: false,
-    });
-    fixture.detectChanges();
-    const status = (fixture.nativeElement as HTMLElement).querySelector(
-      '[data-glass-surface="bar"] > ptah-command-center-voice-indicator [role="status"]',
-    );
-    expect(Boolean(status)).toBe(visible);
-  });
+  ] as const)(
+    'shows active voice on %s only outside Command Center',
+    (surface, visible) => {
+      surfaceRouterStub.currentSurface.set(surface);
+      publishVoice({
+        state: 'listening',
+        micOpen: true,
+        muted: false,
+      });
+      fixture.detectChanges();
+      const status = (fixture.nativeElement as HTMLElement).querySelector(
+        '[data-glass-surface="bar"] > ptah-command-center-voice-indicator [role="status"]',
+      );
+      expect(Boolean(status)).toBe(visible);
+    },
+  );
 
   it('keeps active voice visible when the workspace tab strip disappears', () => {
-    TestBed.inject(CommandCenterVoiceSessionService).publishPresence({
+    publishVoice({
       state: 'listening',
       micOpen: true,
       muted: false,
@@ -205,8 +220,12 @@ describe('ElectronShellComponent Command Center tab', () => {
     fixture.detectChanges();
 
     expect(host.querySelector('.electron-tabs')).toBeNull();
-    expect(host.querySelector('ptah-command-center-voice-indicator')).toBe(indicator);
-    expect(indicator?.querySelector('[role="status"]')?.textContent).toContain('Listening');
+    expect(host.querySelector('ptah-command-center-voice-indicator')).toBe(
+      indicator,
+    );
+    expect(indicator?.querySelector('[role="status"]')?.textContent).toContain(
+      'Listening',
+    );
   });
 
   it('requests the Command Center view on click', () => {

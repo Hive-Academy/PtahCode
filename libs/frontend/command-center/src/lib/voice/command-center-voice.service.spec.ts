@@ -4,12 +4,16 @@ import {
   COMMAND_CENTER_ENDPOINT_MS_KEY,
   COMMAND_CENTER_SEND_WAIT_MS_KEY,
 } from '@ptah-extension/core';
-import { CommandCenterVoiceSessionService } from '@ptah-extension/chat-state';
+import { VoiceOwnerService } from '@ptah-extension/chat-state';
 import { CommandCenterPageComponent } from '../components/command-center-page.component';
 import { CommandCenterProjectionSource } from '../components/command-center-projection.source';
 import { createHarness } from '../integration/integration-harness.testing';
 import { CommandCenterVoiceService } from './command-center-voice.service';
-import { PcmCapture, VoiceSessionLoop } from '@ptah-extension/live-voice';
+import {
+  CaptureError,
+  PcmCapture,
+  VoiceSessionLoop,
+} from '@ptah-extension/live-voice';
 
 describe('CommandCenterVoiceService', () => {
   const create = URL.createObjectURL;
@@ -41,7 +45,7 @@ describe('CommandCenterVoiceService', () => {
     const h = createHarness();
     const page = h.fixture.componentInstance.page;
     const service = TestBed.inject(CommandCenterVoiceService);
-    const port = TestBed.inject(CommandCenterVoiceSessionService);
+    const port = TestBed.inject(VoiceOwnerService);
     h.rpc.call.mockImplementation(async (method) => ({
       success: true,
       data: {
@@ -71,6 +75,8 @@ describe('CommandCenterVoiceService', () => {
     expect(port.presence()).not.toBeNull();
     TestBed.tick();
     expect(port.presence()).toEqual({
+      ownerTabId: tabId,
+      surface: 'command-center',
       state: 'listening',
       muted: false,
       micOpen: true,
@@ -233,6 +239,85 @@ describe('CommandCenterVoiceService', () => {
     page.store.setToast({ message: 'Open a workspace.', tone: 'error' });
     service.pageEntered();
     expect(page.store.toast()).toBeNull();
+  });
+
+  describe('app-wide voice owner', () => {
+    const chatControls = (
+      release: () => Promise<void> = async () => undefined,
+    ) => ({
+      toggleMute: jest.fn(),
+      release: jest.fn(release),
+    });
+
+    it('releases a chat session before it opens the microphone', async () => {
+      const { page, service, port, tabId } = await prepare();
+      let finish: () => void = () => undefined;
+      const chat = chatControls(() => new Promise((r) => (finish = r)));
+      await port.claim('chat', 'chat-tab', chat);
+      const starting = service.startVoice();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(chat.release).toHaveBeenCalledWith('preempted');
+      expect(PcmCapture.prototype.start).not.toHaveBeenCalled();
+      expect(page.store.captureOpen()).toBe(false);
+      finish();
+      expect(await starting).toBe(true);
+      expect(port.owner()).toMatchObject({
+        surface: 'command-center',
+        tabId,
+      });
+    });
+
+    it('goes silent, closes the microphone and keeps the draft when a chat session takes over', async () => {
+      const { rpc, page, service, port, expectStopped } = await start();
+      await service.sendCommand('Check the build.');
+      page.voice.editDraft('Half a thought');
+      const claim = port.claim('chat', 'chat-tab', chatControls());
+      expect(PcmCapture.prototype.stop).toHaveBeenCalledTimes(1);
+      expect((await claim).ok).toBe(true);
+      expect(port.owner()?.surface).toBe('chat');
+      expect(port.presence()).toBeNull();
+      expect(page.store.draft().text).toBe('Half a thought');
+      expectStopped();
+      // The reply that was on its way arrives after the handover.
+      const synthesized = () =>
+        rpc.call.mock.calls.filter(([m]) => m === 'voice:synthesize').length;
+      const before = synthesized();
+      page.voice.onTurnBoundary('The build passes.', 1);
+      TestBed.tick();
+      expect(synthesized()).toBe(before);
+      expect(service.stopAvailable()).toBe(false);
+    });
+
+    it('gives the claim back and keeps the draft and the error when the microphone fails', async () => {
+      const { page, service, port } = await prepare();
+      page.voice.editDraft('Keep this draft');
+      jest
+        .mocked(PcmCapture.prototype.start)
+        .mockRejectedValueOnce(new CaptureError('denied'));
+      expect(await service.startVoice()).toBe(false);
+      expect(port.owner()).toBeNull();
+      expect(page.store.voiceError()?.kind).toBe('mic-denied');
+      expect(page.store.micState()).toBe('error');
+      expect(page.store.draft().text).toBe('Keep this draft');
+    });
+
+    it('opens nothing when voice ends while the claim waits', async () => {
+      const { service, port } = await prepare();
+      let finish: () => void = () => undefined;
+      await port.claim(
+        'chat',
+        'chat-tab',
+        chatControls(() => new Promise((r) => (finish = r))),
+      );
+      const starting = service.startVoice();
+      await new Promise((r) => setTimeout(r, 0));
+      const ending = service.endVoice();
+      finish();
+      expect(await starting).toBe(false);
+      await ending;
+      expect(port.owner()).toBeNull();
+      expect(PcmCapture.prototype.start).not.toHaveBeenCalled();
+    });
   });
 
   it('starts unmuted after repeated Stop, including playback of the next reply', async () => {

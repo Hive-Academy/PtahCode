@@ -1,8 +1,8 @@
 import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import {
-  type CommandCenterVoicePresence,
-  CommandCenterVoiceSessionService,
+  type VoicePresenceState,
+  VoiceOwnerService,
 } from '@ptah-extension/chat-state';
 import { AppStateManager, SurfaceRouterService } from '@ptah-extension/core';
 import { CommandCenterVoiceIndicatorComponent } from './command-center-voice-indicator.component';
@@ -10,17 +10,21 @@ import { CommandCenterVoiceIndicatorComponent } from './command-center-voice-ind
 describe('CommandCenterVoiceIndicatorComponent', () => {
   let fixture: ComponentFixture<CommandCenterVoiceIndicatorComponent>;
   let host: HTMLElement;
-  let sessions: CommandCenterVoiceSessionService;
+  let sessions: VoiceOwnerService;
   const currentSurface = signal('chat');
   const setCurrentView = jest.fn();
-  const listening: CommandCenterVoicePresence = {
+  const controls = {
+    toggleMute: jest.fn(),
+    release: jest.fn(async () => undefined),
+  };
+  const listening: VoicePresenceState = {
     state: 'listening',
     micOpen: true,
     muted: false,
   };
 
-  function render(voice: CommandCenterVoicePresence | null) {
-    sessions.publishPresence(voice);
+  function render(voice: VoicePresenceState | null) {
+    sessions.publishPresence(sessions.owner()?.token ?? '', voice);
     fixture.detectChanges();
   }
 
@@ -40,7 +44,10 @@ describe('CommandCenterVoiceIndicatorComponent', () => {
         { provide: SurfaceRouterService, useValue: { currentSurface } },
       ],
     });
-    sessions = TestBed.inject(CommandCenterVoiceSessionService);
+    sessions = TestBed.inject(VoiceOwnerService);
+    controls.toggleMute.mockReset();
+    controls.release.mockClear();
+    void sessions.claim('command-center', 'root', controls);
     fixture = TestBed.createComponent(CommandCenterVoiceIndicatorComponent);
     host = fixture.nativeElement;
   });
@@ -91,8 +98,6 @@ describe('CommandCenterVoiceIndicatorComponent', () => {
   });
 
   it('delegates mute and stop separately and reflects published mute state', () => {
-    const controls = { toggleMute: jest.fn(), stop: jest.fn() };
-    const unregister = sessions.registerControls(controls);
     render(listening);
     const mute = button('button[aria-pressed]');
     expect(mute.getAttribute('aria-label')).toBe("Mute Ptah's voice");
@@ -102,16 +107,18 @@ describe('CommandCenterVoiceIndicatorComponent', () => {
     expect(mute.getAttribute('aria-pressed')).toBe('false');
     mute.click();
     expect(controls.toggleMute).toHaveBeenCalledTimes(1);
-    expect(controls.stop).not.toHaveBeenCalled();
+    expect(controls.release).not.toHaveBeenCalled();
     render({ ...listening, muted: true });
     expect(mute.getAttribute('aria-pressed')).toBe('true');
     expect(mute.title).toBe("Unmute Ptah's voice");
-    const stop = button('button[aria-label="Stop voice and release microphone"]');
+    const stop = button(
+      'button[aria-label="Stop voice and release microphone"]',
+    );
     expect(stop.title).toBe('Stop voice and release microphone');
     expect(stop.querySelector('lucide-angular')).not.toBeNull();
     expect(stop.textContent?.trim()).toBe('');
     stop.click();
-    expect(controls.stop).toHaveBeenCalledTimes(1);
-    unregister();
+    expect(controls.release).toHaveBeenCalledTimes(1);
+    expect(controls.release).toHaveBeenCalledWith('user');
   });
 });

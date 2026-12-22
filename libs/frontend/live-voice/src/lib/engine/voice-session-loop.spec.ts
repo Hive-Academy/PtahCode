@@ -2989,6 +2989,51 @@ describe('VoiceSessionLoop', () => {
     });
   });
 
+  describe('exit that keeps the draft (handover)', () => {
+    it('keeps the text, fills a clip that settles later and sends nothing', async () => {
+      const h = createHarness();
+      await h.loop.start();
+      h.loop.editDraft('First');
+      void h.loop['onClip'](clip('late'));
+      const finished = h.loop.finishDraft();
+      await flush();
+      await h.loop.exit({ keepDraft: true });
+      expect(h.store.draft().text).toBe('First');
+      expect(h.store.micState()).toBe('idle');
+      await h.transcribe('late', 'second. Done');
+      expect(await finished).toBeNull();
+      expect(h.store.draft().text).toContain('First second');
+      expect(h.store.caption()).toBeNull();
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      expect(h.store.micState()).toBe('idle');
+    });
+
+    it('lets a send already handed over settle once and then clears the draft', async () => {
+      const h = createHarness();
+      const sending = deferred<SubmitDraftResult>();
+      h.submitDraft.mockReturnValue(sending.promise);
+      h.loop.editDraft('Ship it');
+      const finished = h.loop.finishDraft();
+      await flush();
+      expect(h.submitDraft).toHaveBeenCalledTimes(1);
+      await h.loop.exit({ keepDraft: true });
+      expect(h.store.draft().text).toBe('Ship it');
+      void h.loop.finishDraft();
+      sending.resolve('sent');
+      expect(await finished).toBe('sent');
+      expect(h.submitDraft).toHaveBeenCalledTimes(1);
+      expect(h.store.draft().text).toBe('');
+      expect(h.store.micState()).toBe('idle');
+    });
+
+    it('drops the draft on an ordinary exit', async () => {
+      const h = createHarness();
+      h.loop.editDraft('Gone');
+      await h.loop.exit();
+      expect(h.store.draft().text).toBe('');
+    });
+  });
+
   describe('PtahReview fixes', () => {
     it('exit clears a stale send error and undo toast (CodeRabbit review: obsolete draft-recovery controls after End voice)', async () => {
       const h = createHarness('tap');

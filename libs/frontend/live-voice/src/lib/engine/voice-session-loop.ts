@@ -165,6 +165,8 @@ export class VoiceSessionLoop {
   /** Outstanding transcriptions, keyed to the draft generation they belong to. */
   private readonly inFlight = new Map<Promise<void>, number>();
   private readonly submitWindow = new SubmitWindow();
+  /** Rises on every exit, so a finish that still waits for a transcript sends nothing after one. */
+  private exits = 0;
   /** The draft generation that opened the submit window, so a stale send cannot close a later one. */
   private submitWindowOwnerGeneration: number | null = null;
   private cancelled: CancelledDraft | null = null;
@@ -970,6 +972,8 @@ export class VoiceSessionLoop {
     if (!this.starting) {
       const starting = this.openCapture().finally(() => {
         if (this.starting === starting) this.starting = null;
+        // A newer start keeps the claim it shares with this one.
+        if (!this.active && !this.starting) this.port.onStartAbandoned?.();
       });
       this.starting = starting;
     }
@@ -1420,13 +1424,13 @@ export class VoiceSessionLoop {
     if (text) {
       this.lastClipOpenClause = openClause;
       this.draft.settleClip(slot, { state: 'text', text });
-      this.showCaption('user', text);
+      if (this.active) this.showCaption('user', text);
     } else {
       this.draft.removeClip(slot);
     }
     this.publishDraft();
     this.updateCaptureHold();
-    if (done) void this.finishDraft();
+    if (done && this.active) void this.finishDraft();
   }
 
   /** Waits for the transcriptions of one draft generation; a cancelled draft's are not awaited. */
@@ -1541,12 +1545,15 @@ export class VoiceSessionLoop {
     const mode = this.port.state.micMode();
     const from = this.port.state.micState();
     const generation = this.draft.snapshot().generation;
+    const exits = this.exits;
+    const retired = (): boolean =>
+      this.draft.snapshot().generation !== generation || this.exits !== exits;
     const failedBefore = this.failedSlots();
     this.port.state.setSendError(null);
     this.settleMic('sending');
     await this.closeUtterance();
     await this.settleInFlight(generation);
-    if (this.draft.snapshot().generation !== generation) return null;
+    if (retired()) return null;
     const failedNow = this.failedSlots();
     const newlyFailed = [...failedNow].some((key) => !failedBefore.has(key));
     if (newlyFailed || (auto && failedNow.size > 0)) {
@@ -1562,7 +1569,7 @@ export class VoiceSessionLoop {
     }
     if (mode !== 'hands-free') await this.releaseDevice();
     const snapshot = this.draft.snapshot();
-    if (snapshot.generation !== generation) return null;
+    if (retired()) return null;
     const text = snapshot.text.trim();
     if (!text) {
       if (!auto)
@@ -1764,12 +1771,22 @@ export class VoiceSessionLoop {
     return true;
   }
 
-  public async exit(): Promise<void> {
+  /**
+   * Ends the voice session. `keepDraft` is for a handover to another surface:
+   * the draft stays as editable text, clips still in transcription fill their
+   * slots later, and nothing is sent. A send already handed over settles as usual.
+   */
+  public async exit(options: { keepDraft?: boolean } = {}): Promise<void> {
+    const keepDraft = options.keepDraft === true;
+    this.exits++;
     this.active = false;
     this.port.state.setVoiceActive(false);
     this.port.onTurnsAbandoned?.();
     this.resetTurnState();
-    this.completion = null;
+    if (!keepDraft || !this.submitWindow.isOpen) {
+      this.completion = null;
+      this.submitWindow.discard();
+    }
     this.recentSpoken.length = 0;
     this.lastSpokenGroup = null;
     // A pin or cached text from this session must never leak into the next
@@ -1777,9 +1794,10 @@ export class VoiceSessionLoop {
     // transition must not clear these, so this lives here, not in
     // `resetTurnState()`.
     this.replies.clear();
-    this.draft.reset();
-    this.retainedClips.clear();
-    this.submitWindow.discard();
+    if (!keepDraft) {
+      this.draft.reset();
+      this.retainedClips.clear();
+    }
     this.cancelled = null;
     this.pttPressedAt = null;
     this.publishDraft();

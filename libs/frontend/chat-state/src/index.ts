@@ -115,4 +115,13 @@ export {
   CommandCenterSendLockService,
   type CommandCenterSendLockState,
 } from './lib/command-center-send-lock.service';
-export { CommandCenterVoiceSessionService, type CommandCenterVoicePresence } from './lib/command-center-voice-session.service';
+export {
+  VoiceOwnerService,
+  type VoiceClaim,
+  type VoiceControls,
+  type VoiceOwner,
+  type VoicePresence,
+  type VoicePresenceState,
+  type VoiceReleaseReason,
+  type VoiceSurface,
+} from './lib/voice-owner.service';

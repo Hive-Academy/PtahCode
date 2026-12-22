@@ -273,6 +273,24 @@ Every mutator takes the `token` and **no-ops when it is stale**. That is the fix
 last-writer-wins `controls` slot, where a second owner would silently steal `stop()` from the
 titlebar chip.
 
+**As built in B2 (2026-12-22). Where this differs from the text around it, this wins.**
+
+- `release(token, reason)` clears `owner()` and `presence()` **at once**, then runs the surface's
+  `controls.release(reason)`. The next claim waits for it, at most 1.5 s. A stale token is never the
+  owner, so no separate force-revoke step exists, and a hung release cannot wedge the voice.
+- The owner service refuses a claim only with `superseded`: the newest waiting claim wins.
+  `no-provider` and `send-locked` are decided by the surface **before** it claims (B3).
+  `release-failed` does not occur, because a failed release does not stop the next claim.
+- `VoiceControls` is `toggleMute()` and `release(reason)`. The shared `stop()` ends live voice, as
+  the titlebar chip does today ("Stop voice and release microphone"). To stop only the speech, a
+  surface uses its own loop (`interruptSpeech` / `silenceSpeech`).
+- `rebind(token, tabId)` exists because Command Center push-to-talk can claim before it has a tab.
+- `isActive(tabId)` stays, for the notification sound policy.
+- A start that fails or is cancelled while voice is off calls the port's `onStartAbandoned`, which
+  gives the claim back and leaves the draft and the error as they are.
+- A `preempted` release calls `loop.exit({ keepDraft: true })`: clips still in transcription fill
+  their slots later and nothing is sent. Speech in an utterance that is still open is lost.
+
 ### 2.3 Claiming before the microphone opens
 
 Review finding 2: today the microphone opens *before* ownership is recorded. `openCapture` calls
