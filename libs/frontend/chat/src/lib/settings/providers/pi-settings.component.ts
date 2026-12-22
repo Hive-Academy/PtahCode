@@ -46,13 +46,13 @@ import {
     } @else if (state(); as s) {
       @if (s.supported) {
         <details
-          class="border-t border-base-content/10 pt-3"
+          class="border-t border-base-content/10 pt-[var(--ptah-gap-heading)]"
           [open]="initiallyOpen()"
         >
           <summary class="cursor-pointer break-words font-medium">
             {{ label() }}
           </summary>
-          <p class="mt-2">
+          <p class="mt-[var(--ptah-gap-controls)]">
             Pi runs the chat. Choose the connection that supplies its model.
           </p>
           <p role="status">
@@ -69,11 +69,11 @@ import {
             <p role="alert">{{ error() }}</p>
           }
           <fieldset
-            class="mt-3 grid min-w-0 grid-cols-1 gap-3"
+            class="mt-[var(--ptah-gap-heading)] grid min-w-0 grid-cols-1 gap-[var(--ptah-gap-heading)]"
             [attr.aria-disabled]="busy()"
             [attr.aria-busy]="busy()"
           >
-            <label class="flex items-center gap-2">
+            <label class="flex items-center gap-[var(--ptah-gap-inline)]">
               <input
                 #toggle
                 ptahToggle
@@ -89,7 +89,7 @@ import {
               To use a Claude subscription, select the Claude Agent SDK. Pi
               needs an API key.
             </p>
-            <label class="grid grid-cols-1 gap-1"
+            <label class="grid grid-cols-1 gap-[var(--ptah-gap-label)]"
               >Runs on
               <select
                 #source
@@ -118,7 +118,7 @@ import {
               }
             }
             @if (connection()) {
-              <label class="grid grid-cols-1 gap-1"
+              <label class="grid grid-cols-1 gap-[var(--ptah-gap-label)]"
                 >Model
                 <select
                   #model
@@ -164,7 +164,7 @@ import {
                   models to verify it before changing the saved limits.
                 </p>
               }
-              <label class="grid grid-cols-1 gap-1"
+              <label class="grid grid-cols-1 gap-[var(--ptah-gap-label)]"
                 >Context window (tokens)
                 <input
                   #window
@@ -184,7 +184,7 @@ import {
                   you loaded it with, up to 2,000,000 tokens.
                 </p>
               }
-              <label class="grid grid-cols-1 gap-1"
+              <label class="grid grid-cols-1 gap-[var(--ptah-gap-label)]"
                 >Output limit (tokens)
                 <input
                   #limit
@@ -208,7 +208,9 @@ import {
               </button>
             }
             @if (s.choice; as saved) {
-              <div class="flex flex-wrap items-center gap-2">
+              <div
+                class="flex flex-wrap items-center gap-[var(--ptah-gap-inline)]"
+              >
                 <span role="status"
                   >Consent for {{ savedName() ?? 'the saved connection' }}:
                   {{ s.consent ? 'Granted' : 'Required on first chat' }}</span
