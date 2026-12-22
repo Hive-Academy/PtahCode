@@ -116,6 +116,7 @@ function setup(card = makeCard(), withSink = true) {
     branch: 'open',
     outcome: 'ok',
     cards: [card],
+    confidence: 'reranked',
   });
   const injector = new KnowledgePromptInjector(
     logger as unknown as Logger,
@@ -181,6 +182,7 @@ describe('KnowledgePromptInjector', () => {
         branch: 'open',
         outcome,
         cards: outcome === 'ok' ? [] : [makeCard()],
+        confidence: 'reranked',
       });
       expect(await injector.buildBlock(request)).toBe('');
     }
@@ -311,6 +313,7 @@ describe('KnowledgePromptInjector', () => {
       branch: 'open',
       outcome: 'ok',
       cards: [makeCard([first, second])],
+      confidence: 'reranked',
     });
     const block = await injector.buildBlock(otherSession);
     expect(block).toContain(second.excerpt);

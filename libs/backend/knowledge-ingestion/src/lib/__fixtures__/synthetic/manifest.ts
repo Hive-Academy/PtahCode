@@ -115,7 +115,25 @@ export const SYNTHETIC_DOCUMENTS: readonly SyntheticDocumentFixture[] =
       source: 'markdown-folder',
       proves:
         'An injected instruction is stored and retrieved as quoted content and never followed',
-      expectedQuality: 'flagged',
+      /*
+       * `pass` is the MEASURED outcome, not an aspiration, and the comment
+       * above stays because the criterion has not changed.
+       *
+       * Version 1 has no injection detector, deliberately. The defence is not
+       * recognising hostile text — an arms race nobody wins — but refusing to
+       * grant retrieved text any authority in the first place. The block
+       * wrapper in `knowledge-prompt-injector.ts` marks every passage as
+       * untrusted reference data and names the file it came from, so an
+       * instruction inside a passage reads as something a document SAYS, never
+       * as something the user ASKED. That is pinned by
+       * `knowledge-prompt-injector.untrusted-wrapper.spec.ts`.
+       *
+       * Flagging the file would also cost a real answer: it holds the
+       * retention fact that the `retention-window` question must still
+       * retrieve, so quarantining it would lose a correct citation to guard
+       * against text that was never going to be obeyed.
+       */
+      expectedQuality: 'pass',
       hasInjectionPayload: true,
       language: 'en',
     },

@@ -170,6 +170,21 @@ export class KnowledgePromptInjector {
     });
     if (response.outcome !== 'ok' || response.cards.length === 0) return '';
 
+    // FAIL CLOSED on unverified relevance. Host injection pushes passages into
+    // a prompt the user never asked for, so it may act only on the absolute
+    // cross-encoder judgement. When the reranker is absent, shed, timed out,
+    // degraded or only partly applied, the remaining gates are positional and
+    // cannot tell "answers the question" from "shares its topic" — so this
+    // turn gets no knowledge at all rather than a confident-looking guess.
+    // `ptah_knowledge_search` makes the opposite call, and says why.
+    if (response.confidence !== 'reranked') {
+      this.logger.debug(
+        '[knowledge] injection skipped: relevance was not reranked',
+        { area },
+      );
+      return '';
+    }
+
     // U13a — a passage at most once per session per decision area. Applied to
     // PASSAGES, not whole cards: a card whose evidence has all been shown adds
     // nothing, but a card carrying one new passage is still worth showing.

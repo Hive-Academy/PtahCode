@@ -50,6 +50,78 @@ export const KNOWLEDGE_MIN_QUERY_LENGTH = 8;
 export const KNOWLEDGE_MIN_SCORE = 0.2;
 
 /**
+ * The cross-encoder score a passage must reach to be released as `reranked`.
+ *
+ * This is the ABSOLUTE relevance gate that `KNOWLEDGE_MIN_SCORE` structurally
+ * cannot be. Both gates before it are positional or relative — Reciprocal Rank
+ * Fusion scores rank POSITION, so the worst candidate in a list is still rank
+ * 1 of that list — which is why the synthetic evaluation could retrieve three
+ * confident cards for a question the corpus cannot answer at all. A
+ * cross-encoder scores the (query, passage) PAIR, so "nothing here answers
+ * this" is finally expressible.
+ *
+ * **Scale.** The value is a raw logit from
+ * `Alibaba-NLP/gte-reranker-modernbert-base`, not a probability and not
+ * normalised. It is signed, and a confidently irrelevant pair scores well
+ * below zero; `0` is therefore already a meaningful "more relevant than not"
+ * boundary rather than an arbitrary origin. Do not clamp it, and do not
+ * compare it against `KNOWLEDGE_MIN_SCORE`, which lives on a different scale
+ * entirely.
+ *
+ * **Calibration, measured not chosen — and the measurement cost something.**
+ * Against the real local model over the real retrieval path on the synthetic
+ * corpus, at the host's own card limit, the best released passage scored:
+ *
+ * | question | best | group |
+ * | --- | --- | --- |
+ * | `empty-subject` | 3.6959 | answerable |
+ * | `idempotent-replay` | 3.4078 | answerable |
+ * | `feed-page-size` | 2.6503 | answerable |
+ * | `rank-not-score` | 2.2746 | answerable |
+ * | `read-write-transaction` | 2.0324 | answerable |
+ * | `retention-window` | 1.9812 | answerable |
+ * | **`unanswerable-pricing`** | **1.9394** | **unanswerable** |
+ * | `event-required-fields` | 1.9255 | answerable |
+ * | `retry-409` | 1.8580 | answerable |
+ * | `unanswerable-sdk-language` | 1.3644 | unanswerable |
+ *
+ * **The two groups OVERLAP.** A question the corpus cannot answer at all
+ * outscores two it can. No threshold refuses both unanswerable questions while
+ * keeping every answerable one, so the clean separation this gate was hoped to
+ * give does not exist on this corpus, and claiming otherwise would be false.
+ *
+ * The value sits in `(1.9394, 1.9812]`, the only interval that refuses both
+ * unanswerable questions. Within that interval it was chosen by SWEEPING the
+ * end-to-end evaluation rather than by taking the midpoint, because the two
+ * ends do not behave alike once reranking reorders the released set:
+ *
+ * | threshold | refused | cited | answered | recall | MRR |
+ * | --- | --- | --- | --- | --- | --- |
+ * | none (baseline) | 0/2 | 6/8 | 6/8 | 0.75 | 0.60 |
+ * | 1.94 | 2/2 | 6/8 | 5/8 | 0.75 | 0.52 |
+ * | **1.95** | **2/2** | **6/8** | **5/8** | **0.75** | **0.60** |
+ * | 1.96 | 2/2 | 5/8 | 5/8 | 0.63 | 0.54 |
+ *
+ * `1.95` keeps the baseline's retrieval quality exactly — same citations, same
+ * recall, same mean reciprocal rank — while removing both hallucinations.
+ * `1.96` pays a real recall cost for nothing extra, and `1.94` loses ranking
+ * quality. The margin is thin on the refusing side (`0.0106` above
+ * `unanswerable-pricing`) and wider on the keeping side (`0.0312`).
+ *
+ * The price is still explicit: one answerable question that previously carried
+ * its facts no longer clears the gate, so `answered` falls from 6/8 to 5/8.
+ * That trade is deliberate — refusing a question the corpus could have
+ * answered costs the user a lookup, while answering one it cannot costs them a
+ * confident falsehood with a citation attached.
+ *
+ * The numbers are pinned by the calibration block in `knowledge-eval.spec.ts`,
+ * which fails if this constant leaves the measured interval. That block runs
+ * only where the model is on disk and skips itself elsewhere, so CI never
+ * reports an uncalibrated threshold as calibrated.
+ */
+export const KNOWLEDGE_MIN_RERANK_SCORE = 1.95;
+
+/**
  * U9 limit 4: the delimiters that mark the block as untrusted reference data.
  *
  * The opening line states plainly that the block carries reference data and no

@@ -52,6 +52,7 @@ export type {
   HybridRankingResult,
   HybridTableSpec,
   RankableRow,
+  RerankStatus,
   VectorSearchOutcome,
 } from './lib/hybrid-ranking';
 export type {

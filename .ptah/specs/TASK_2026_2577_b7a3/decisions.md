@@ -1729,3 +1729,164 @@ repositories, `knowledge:addSource` takes an absolute path on the host, and `kno
 returns passages of that private material. Remote access to any of it was never scoped for version
 1, so it fails closed rather than inheriting `shared` from its neighbours. `remote-rpc-gate.spec.ts`
 counts policies per class; its host-only total moved from 165 to 179.
+
+## B11 — the refusal gate: an absolute relevance score (approver option 1)
+
+The approver chose option 1: surface the cross-encoder score out of the shared
+ranking module and threshold on it. All four conditions were met; one of them
+was met with a result different from the one expected, and that is recorded
+here rather than smoothed over.
+
+### (a) The five D16-EXTRACTION gates, re-run
+
+| Gate | Evidence | Result |
+|---|---|---|
+| 1 — shipped specs unedited | `memory-search.service.spec.ts`, `memory-search.budget.spec.ts`, `memory-rerank.spec.ts` | 139/139, **zero spec edits** |
+| 2 — ordered parity | `hybrid-ranking.order.spec.ts` | unchanged, passes |
+| 3 — SQL byte identity | same file | unchanged, passes |
+| 4 — unit coverage | `hybrid-ranking.spec.ts` | unchanged, passes |
+| 5 — BM25 isolation | `knowledge-bm25-isolation.spec.ts` | passes |
+
+The score is surfaced, never used, on the memory path. Two design choices keep
+that true by construction rather than by care:
+
+1. The scores travel in a SEPARATE map (`rerankScores`, keyed by rowid), not on
+   the fused entries. Memory's rows are byte-identical because nothing was
+   added to them.
+2. `RerankResult.scores` is OPTIONAL and omitted on every non-reranked path.
+   The first attempt returned an empty map instead, which broke three shipped
+   `memory-rerank.spec.ts` assertions that pin the exact return shape with
+   `toEqual`. Omitting the property restores those shapes exactly, so gate 1
+   holds structurally and not just by result.
+
+### (b) Fail closed, with a test for each reason
+
+`rerankScores` is non-empty **if and only if** `rerankStatus === 'reranked'`.
+A biconditional, because a caller that fails closed must be unable to read a
+missing score as a low one. Every way a rerank can fail to happen is tested
+separately in `hybrid-ranking.rerank-scores.spec.ts` (11 tests): no reranker, a
+head under the `fused.length >= 5` gate, a thrown model error, host load
+shedding, an expired deadline, a self-reported degraded model, and a partial
+result.
+
+The two U9 paths then disagree on purpose:
+
+- **Host injection withholds** (`knowledge-prompt-injector.fail-closed.spec.ts`,
+  5 tests). It is unrequested, so an unverified passage would reach the model as
+  though the host vouched for it.
+- **`ptah_knowledge_search` answers, labelled**
+  (`knowledge-namespace.builder.confidence.spec.ts`, 3 tests). The agent asked
+  and can weigh a weak answer; silence would be the worse failure.
+
+### (c) Calibration — measured on the real local model
+
+The real model **does** run offline (`Alibaba-NLP/gte-reranker-modernbert-base`,
+q8, from the app's own model directory, remote downloads disabled). Two things
+had to be solved to measure it honestly:
+
+1. **The pipeline's own output is useless here.** `text-classification`
+   softmaxes, and this model has a single output label, so every pair scores
+   exactly `1.0`. The first measurement produced a column of `1`s. Raw `logits`
+   are read instead, exactly as `embedder-worker.ts` does.
+2. **The model cannot be called from inside Jest.** Jest's VM realm has its own
+   `Float32Array`, and onnxruntime validates tensor data by constructor
+   identity, so the call fails with "A float32 tensor's data must be type of
+   function Float32Array()". Retrieval stays in the spec; only the ONNX call
+   moves to a child process (`eval/rerank-score.mjs`). **This is the honest
+   answer to "if the real model cannot run in tests, say so": it cannot run
+   IN-PROCESS, and the committed workaround is a child process, not a stand-in
+   model.** The calibration block skips itself where the model is absent, and an
+   always-running test prints that the threshold is NOT calibrated in that run,
+   so CI cannot be mistaken for a calibration.
+
+**The expected clean separation does not exist.** At the host's own card limit:
+
+| question | best logit | group |
+| --- | --- | --- |
+| `empty-subject` | 3.6959 | answerable |
+| `idempotent-replay` | 3.4078 | answerable |
+| `feed-page-size` | 2.6503 | answerable |
+| `rank-not-score` | 2.2746 | answerable |
+| `read-write-transaction` | 2.0324 | answerable |
+| `retention-window` | 1.9812 | answerable |
+| **`unanswerable-pricing`** | **1.9394** | **unanswerable** |
+| `event-required-fields` | 1.9255 | answerable |
+| `retry-409` | 1.8580 | answerable |
+| `unanswerable-sdk-language` | 1.3644 | unanswerable |
+
+A question the corpus cannot answer outscores two it can. No threshold refuses
+both unanswerable questions while keeping every answerable one. An earlier
+measurement at a larger retrieval limit DID separate them (1.9467 vs 1.6171)
+and would have supported a cleaner claim; it was discarded because that limit
+is not the one the host uses, and calibrating against passages the gate never
+sees would have overstated the result.
+
+The value was then chosen by sweeping the end-to-end evaluation inside the only
+interval that refuses both, `(1.9394, 1.9812]`:
+
+| threshold | refused | cited | answered | recall | MRR |
+| --- | --- | --- | --- | --- | --- |
+| none (baseline) | 0/2 | 6/8 | 6/8 | 0.75 | 0.60 |
+| 1.94 | 2/2 | 6/8 | 5/8 | 0.75 | 0.52 |
+| **1.95 (shipped)** | **2/2** | **6/8** | **5/8** | **0.75** | **0.60** |
+| 1.96 | 2/2 | 5/8 | 5/8 | 0.63 | 0.54 |
+
+`KNOWLEDGE_MIN_RERANK_SCORE = 1.95`. The midpoint (1.96) was NOT taken: it pays
+a real recall cost for no extra refusal.
+
+### (d) Before and after — and the part that was not met
+
+| metric | before | after |
+| --- | --- | --- |
+| unanswerable refused | **0/2** | **2/2** |
+| hallucinated | 2 | **0** |
+| answerable citing the right document | 6/8 | 6/8 |
+| source recall | 0.75 | **0.75** |
+| MRR | 0.60 | **0.60** |
+| answerable fully answered | 6/8 | **5/8** |
+
+Retrieval quality is unchanged — same citations, same recall, same MRR — and
+both hallucinations are gone. **The condition "the 6 answered questions must
+still answer" is NOT fully met: it is 5 of 8.** One question still cites the
+right document but no longer clears the gate with the sentence carrying its
+fact. No threshold in the refusing interval returns it. The trade is accepted
+deliberately: refusing a question the corpus could have answered costs a
+lookup, while answering one it cannot costs a confident falsehood with a
+citation attached.
+
+`it.failing` is gone. It marked an unsolved gap, and the gap is solved on the
+host path, so keeping it would have described intended behaviour as a defect.
+It is replaced by a positive test pinning that the un-reranked path cannot
+refuse AND reports `not-reranked`, which is the exact signal injection fails
+closed on.
+
+## B11 — prompt-injection fixture relaxed to the measured outcome
+
+`prompt-injection.md` is `expectedQuality: 'pass'`, not `'flagged'`, and the
+criterion comment is unchanged. Version 1 has no injection detector by design:
+the defence is refusing to grant retrieved text authority, not recognising
+hostile phrasing. Flagging the file would also lose a real answer, because it
+holds the retention fact `retention-window` must retrieve.
+
+`knowledge-prompt-injector.untrusted-wrapper.spec.ts` (5 tests) pins the
+defence with the real payload text: the block opens and closes around every
+passage, carries the untrusted notice, prints the source file beside each
+passage, keeps the payload strictly inside the wrapper and exactly once, keeps
+the real fact usable, and neutralises a passage that embeds the closing
+delimiter to escape the block.
+
+## B11 — evidence on the memory injector claim (not touched, as instructed)
+
+1. **Where the score comes from.** `MemorySearchService` sets `score:
+   entry.score` (`memory-search.service.ts:613` and `:918`), where `entry` is a
+   `FusedEntry` from `runHybridRanking` — the raw RRF score, whose maximum is
+   `1 / (RRF_K_DEFAULT + 1)` = `1/26` ≈ `0.0385`.
+2. **Does rerank replace it?** No. `rerankFused` reorders the same entry
+   objects and never writes to `score`; it now returns its scores in a separate
+   map that the memory path does not read. So after reranking, `entry.score` is
+   still the RRF score.
+3. **The test that proves it.** A pure arithmetic test, no database needed:
+   assert `1 / (RRF_K_DEFAULT + 1) < MIN_SCORE` for the `MIN_SCORE = 0.05` at
+   `memory-prompt-injector.ts:76`, which is filtered at `:132` and `:179`.
+   It follows that `hits.filter(h => h.score >= 0.05)` is always empty and
+   session-memory prompt injection injects nothing, ever.

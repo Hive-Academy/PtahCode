@@ -127,6 +127,8 @@ describe('KnowledgeSearchService', () => {
       outcome: 'query-too-short',
       cards: [],
       branch: request.decision.branch,
+      // No reranker in this harness, so no absolute score was established.
+      confidence: 'not-reranked',
     });
     expect(prepare).not.toHaveBeenCalled();
     expect(vectors.candidates).not.toHaveBeenCalled();
@@ -284,6 +286,7 @@ describe('KnowledgeSearchService', () => {
       outcome: 'below-threshold',
       cards: [],
       branch: 'open',
+      confidence: 'not-reranked',
     });
   });
 
@@ -294,6 +297,7 @@ describe('KnowledgeSearchService', () => {
       outcome: 'deadline',
       cards: [],
       branch: 'open',
+      confidence: 'not-reranked',
     });
     expect(vectors.candidates).toHaveBeenCalledTimes(1);
   });

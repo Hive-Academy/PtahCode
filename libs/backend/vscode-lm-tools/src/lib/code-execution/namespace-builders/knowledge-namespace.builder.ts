@@ -61,6 +61,18 @@ export type KnowledgeSearchToolResult =
       readonly cards: readonly KnowledgeConceptCard[];
       /** True when the decision record could not be read and `open` was assumed. */
       readonly decisionAssumedOpen: boolean;
+      /**
+       * Set only when the cross-encoder did NOT score these cards, so their
+       * relevance rests on positional gates alone and may be topical rather
+       * than answering. The agent asked for this search and can weigh a weak
+       * answer, so the result is returned labelled instead of withheld — the
+       * opposite of host injection, which fails closed on the same signal.
+       *
+       * It is a human-readable sentence rather than a flag because it is read
+       * by a model: the tool result is what the agent sees, and a bare
+       * `false` would carry none of the meaning.
+       */
+      readonly confidenceNote?: string;
     }
   | { readonly cards: readonly []; readonly error: string };
 
@@ -137,6 +149,15 @@ export function buildKnowledgeNamespace(
           outcome: result.outcome,
           cards: result.cards,
           decisionAssumedOpen: decision.resolvedByFallback,
+          ...(result.confidence === 'reranked'
+            ? {}
+            : {
+                confidenceNote:
+                  'low confidence: not reranked. These passages were ranked ' +
+                  'by keyword and embedding position only, so they may share ' +
+                  'the topic of the query without answering it. Check each ' +
+                  'cited source before relying on it.',
+              }),
         };
       } catch (error: unknown) {
         // degradation-audit: reported - a failed search returns a named error

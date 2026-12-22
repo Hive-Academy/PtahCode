@@ -17,21 +17,32 @@
  *    carry a citation, and `assertCardCitations` checks the coverage pairing
  *    before anything leaves this file. A card with no evidence reports
  *    `neither` and says so; it never invents a recommendation.
- *  - **Two independent gates on relevance.** `KNOWLEDGE_MAX_VECTOR_DISTANCE`
- *    decides whether a neighbour is evidence at all, applied to the candidates
- *    before ranking; `KNOWLEDGE_MIN_SCORE` decides whether the ranked result is
- *    strong enough to release, applied to a score normalised by
- *    {@link MAX_FUSED_SCORE}. Neither can do the other's job: RRF scores rank
- *    POSITION, so the furthest neighbour in the index is still rank 1 of its
- *    own list. Each constant's own note gives the arithmetic.
+ *  - **Three independent gates on relevance, and only the third is absolute.**
+ *    `KNOWLEDGE_MAX_VECTOR_DISTANCE` decides whether a neighbour is evidence at
+ *    all, applied to the candidates before ranking; `KNOWLEDGE_MIN_SCORE`
+ *    decides whether the ranked result is strong enough to release, applied to
+ *    a score normalised by {@link MAX_FUSED_SCORE}; `KNOWLEDGE_MIN_RERANK_SCORE`
+ *    decides whether the passage actually ANSWERS the query, applied to the
+ *    cross-encoder's score for the (query, passage) pair.
+ *
+ *    No two of them can do each other's job. The first two are positional or
+ *    relative — RRF scores rank POSITION, so the furthest neighbour in the
+ *    index is still rank 1 of its own list — which is why a question the corpus
+ *    cannot answer still came back with three confident cards until the third
+ *    gate existed. The third is only available when the cross-encoder really
+ *    ran, so the response reports `confidence` and the host injection path
+ *    fails closed on `not-reranked`. Each constant's own note gives the
+ *    arithmetic and the scale.
  */
 import {
   assertCardCitations,
   bindingsForBranch,
   KNOWLEDGE_MAX_VECTOR_DISTANCE,
   KNOWLEDGE_MIN_QUERY_LENGTH,
+  KNOWLEDGE_MIN_RERANK_SCORE,
   KNOWLEDGE_MIN_SCORE,
   type IKnowledgeSearch,
+  type KnowledgeSearchConfidence,
   type KnowledgeBinding,
   type KnowledgeCardConflict,
   type KnowledgeCodeCitation,
@@ -181,7 +192,12 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
     if (query.length < KNOWLEDGE_MIN_QUERY_LENGTH) {
       // Mirrors the memory injector's MIN_QUERY_LENGTH: a two-word query
       // retrieves noise, and noise with a citation is worse than nothing.
-      return { outcome: 'query-too-short', cards: [], branch };
+      return {
+        outcome: 'query-too-short',
+        cards: [],
+        branch,
+        confidence: 'not-reranked',
+      };
     }
 
     const bindings = bindingsForBranch(branch);
@@ -200,9 +216,26 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
 
     // The score is normalised BEFORE the comparison: `KNOWLEDGE_MIN_SCORE` is a
     // fraction of a perfect hit, not a raw RRF score.
-    const scored = result.fused
+    const positional = result.fused
       .map((entry) => ({ row: entry.row, score: relevanceOf(entry.score) }))
       .filter((entry) => entry.score >= KNOWLEDGE_MIN_SCORE);
+
+    // The third gate, and the only absolute one. It applies ONLY when the
+    // cross-encoder really scored the whole head: `rerankScores` is non-empty
+    // exactly then, so a skipped, shed, timed-out, partial or failed pass
+    // cannot be mistaken for a set of low scores. See `RerankResult.scores`.
+    const reranked = result.rerankStatus === 'reranked';
+    const scored = reranked
+      ? positional.filter(
+          (entry) =>
+            (result.rerankScores.get(entry.row.rowid) ?? -Infinity) >=
+            KNOWLEDGE_MIN_RERANK_SCORE,
+        )
+      : positional;
+    const confidence: KnowledgeSearchConfidence = reranked
+      ? 'reranked'
+      : 'not-reranked';
+
     if (scored.length === 0) {
       // U9's "add nothing when no passage is relevant enough": an empty answer,
       // never a filler passage.
@@ -210,12 +243,13 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
         outcome: result.degraded ? 'deadline' : 'below-threshold',
         cards: [],
         branch,
+        confidence,
       };
     }
 
     const cards = this.buildCards(scored, request.limit);
     for (const card of cards) assertCardCitations(card, 'KnowledgeSearchService');
-    return { outcome: 'ok', cards, branch };
+    return { outcome: 'ok', cards, branch, confidence };
   }
 
   /**

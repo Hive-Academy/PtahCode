@@ -143,6 +143,19 @@ export interface KnowledgeEvalInput {
   /** Cards per question. Defaults to the host-injection card limit. */
   readonly limit?: number;
   readonly budgetMs?: number;
+  /**
+   * Score the HOST INJECTION path rather than the agent tool path.
+   *
+   * The two U9 paths answer differently on purpose, so a single number cannot
+   * describe both. With this set, a response whose `confidence` is not
+   * `reranked` is scored as though it returned nothing, which is exactly what
+   * `KnowledgePromptInjector` does with it. Without it, the response is scored
+   * as returned, which is what `ptah_knowledge_search` hands the agent.
+   *
+   * Measuring the host path any other way would overstate it: the cards an
+   * un-reranked search produces are real cards that the host never injects.
+   */
+  readonly requireReranked?: boolean;
 }
 
 /**
@@ -167,8 +180,17 @@ export async function runKnowledgeEval(
       decision: input.decision,
       budgetMs: input.budgetMs,
     });
+    // Fail closed exactly as the injector does, so the host path is measured
+    // as it actually behaves and not as its retriever would have behaved.
+    const withheld =
+      input.requireReranked === true && response.confidence !== 'reranked';
     results.push(
-      scoreQuestion(question, response.outcome, response.cards, input.sourceNameById),
+      scoreQuestion(
+        question,
+        withheld ? 'below-threshold' : response.outcome,
+        withheld ? [] : response.cards,
+        input.sourceNameById,
+      ),
     );
   }
 

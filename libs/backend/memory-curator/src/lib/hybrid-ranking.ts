@@ -28,6 +28,9 @@ import type { VectorCandidate } from './scoped-vector-search';
 /** Smoothing constant of the RRF score. Lower keeps more rank separation. */
 export const RRF_K_DEFAULT = 25;
 
+/** Shared empty map, so a skipped rerank allocates nothing. */
+const EMPTY_SCORES: ReadonlyMap<number, number> = new Map();
+
 /**
   * Any row this pipeline can rank. `rowid` is the fusion key, and `text` is what
   * the cross-encoder reranks, so both stores must supply them.
@@ -233,6 +236,16 @@ export interface HybridRankingInput<TRow extends RankableRow> {
   readonly deadlineMs: number | undefined;
 }
 
+/**
+ * What the optional cross-encoder pass actually did.
+ *
+ * `skipped` covers every reason the pass was never attempted: no reranker, a
+ * head shorter than the `fused.length >= 5` gate, or an already degraded
+ * answer. It is deliberately not merged with `partial`, so a caller can tell
+ * "there was nothing to rerank" from "the model was asked and under-delivered".
+ */
+export type RerankStatus = 'reranked' | 'skipped' | 'partial' | 'failed';
+
 export interface HybridRankingResult<TRow extends RankableRow> {
   readonly fused: FusedEntry<TRow>[];
   /** The answer used BM25 alone. */
@@ -241,6 +254,18 @@ export interface HybridRankingResult<TRow extends RankableRow> {
   readonly degraded: boolean;
   /** Dirty coverage or a skipped rerank. Answer, but never cache as full. */
   readonly partial: boolean;
+  /** Whether the cross-encoder really scored the head. */
+  readonly rerankStatus: RerankStatus;
+  /**
+   * The cross-encoder's score per `rowid`, non-empty only when
+   * `rerankStatus` is `reranked`. See {@link RerankResult.scores}.
+   *
+   * Session memory ignores both of these fields: they are added for a caller
+   * that needs an ABSOLUTE relevance signal, which RRF cannot give because it
+   * scores rank position. Nothing on the memory path reads them, so memory
+   * ranking, order and scores are unchanged (D16-EXTRACTION).
+   */
+  readonly rerankScores: ReadonlyMap<number, number>;
 }
 
 /**
@@ -297,6 +322,8 @@ export async function runHybridRanking<TRow extends RankableRow>(
     weights,
   });
   const reranker = input.reranker(localFallback);
+  let rerankStatus: RerankStatus = 'skipped';
+  let rerankScores: ReadonlyMap<number, number> = EMPTY_SCORES;
   if (!degraded && fused.length >= 5 && reranker !== null) {
     const reranked = await rerankFused(
       reranker,
@@ -307,8 +334,17 @@ export async function runHybridRanking<TRow extends RankableRow>(
       logger,
     );
     fused = reranked.fused;
+    rerankStatus = reranked.outcome;
+    rerankScores = reranked.scores ?? EMPTY_SCORES;
     if (reranked.outcome === 'partial') partial = true;
     if (reranked.outcome === 'failed') degraded = true;
   }
-  return { fused: fused.slice(0, limit), bm25Only, degraded, partial };
+  return {
+    fused: fused.slice(0, limit),
+    bm25Only,
+    degraded,
+    partial,
+    rerankStatus,
+    rerankScores,
+  };
 }

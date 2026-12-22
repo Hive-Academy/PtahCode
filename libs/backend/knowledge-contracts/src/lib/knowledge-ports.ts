@@ -14,6 +14,7 @@ import type {
 } from './knowledge-retrieval.types';
 import type { KnowledgeDecisionArea } from './knowledge-decision-areas';
 import type { KnowledgePipelineStage } from './knowledge-domain.types';
+import type { IKnowledgeInjectionSink } from './knowledge-injection';
 
 /**
  * Why a search returned nothing. `null` results and empty results are
@@ -30,11 +31,38 @@ export type KnowledgeSearchOutcome =
   /** The request deadline expired; what was ranked so far is returned. */
   | 'deadline';
 
+/**
+ * How far the relevance of these cards was actually established.
+ *
+ * `reranked` means the cross-encoder scored every released passage and each
+ * one cleared `KNOWLEDGE_MIN_RERANK_SCORE` — an ABSOLUTE judgement of whether
+ * the passage answers the query. `not-reranked` means only the positional
+ * gates ran, which can rank a corpus's best non-answer first, because
+ * Reciprocal Rank Fusion scores rank POSITION: the worst candidate in a list
+ * is still rank 1 of that list.
+ *
+ * The two paths of U9 treat it differently on purpose:
+ *
+ *  - **Host injection fails closed.** It injects only `reranked` results, so
+ *    unverified passages are never pushed into a prompt the user did not ask
+ *    for.
+ *  - **`ptah_knowledge_search` still answers**, labelled low confidence. The
+ *    agent asked for this search and can weigh a weak answer; silently
+ *    returning nothing would be a worse failure for a tool call.
+ */
+export type KnowledgeSearchConfidence = 'reranked' | 'not-reranked';
+
 export interface KnowledgeSearchResponse {
   readonly outcome: KnowledgeSearchOutcome;
   readonly cards: readonly KnowledgeConceptCard[];
   /** The branch the cards were filtered under, for the honest UI statement. */
   readonly branch: KnowledgeDecisionContext['branch'];
+  /**
+   * Required, never optional and never defaulted: a caller that must fail
+   * closed has to be unable to forget it. An absent field would read as
+   * "fine", which is the exact mistake this field exists to prevent.
+   */
+  readonly confidence: KnowledgeSearchConfidence;
 }
 
 /**
@@ -159,6 +187,40 @@ export class NullKnowledgeSearch implements IKnowledgeSearch {
       outcome: 'no-enabled-base',
       cards: [],
       branch: request.decision.branch,
+      confidence: 'not-reranked',
     };
+  }
+}
+
+/**
+ * The remaining ports in their absent form.
+ *
+ * Same reason as {@link NullKnowledgeSearch}: a host with knowledge off still
+ * constructs the injector, and an unbound token throws at resolve time in a
+ * surface that has nothing to do with knowledge. Every one of these returns
+ * the answer that means "nothing here", and each of those answers is a normal
+ * value in its port's contract rather than an error.
+ */
+export class NullKnowledgeProjectBinding implements IKnowledgeProjectBinding {
+  /** No base is ever enabled, which is the documented normal answer. */
+  async enabledBaseId(): Promise<string | null> {
+    return null;
+  }
+}
+
+export class NullKnowledgeDecisionGate implements IKnowledgeDecisionGate {
+  /** Every question is unrecognised, which is the safe direction: no injection. */
+  matchDecisionArea(): KnowledgeDecisionArea | null {
+    return null;
+  }
+}
+
+export class NullKnowledgeInjectionSink implements IKnowledgeInjectionSink {
+  /**
+   * Drops the announcement. Only the "Knowledge used" strip reads it, and a
+   * host with knowledge off has no strip to fill.
+   */
+  publish(): void {
+    /* intentionally empty */
   }
 }

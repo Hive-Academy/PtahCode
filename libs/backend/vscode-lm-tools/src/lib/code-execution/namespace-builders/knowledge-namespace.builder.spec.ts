@@ -47,6 +47,10 @@ function setup(
     outcome: 'ok',
     branch: (options.decisionContext ?? decision()).branch,
     cards: [{ conceptId: 'c1' }],
+    // The default is the reranked case, so the assertions below stay about
+    // the base, the branch and the decision gate. The `not-reranked` label is
+    // covered on its own in `knowledge-namespace.builder.confidence.spec.ts`.
+    confidence: 'reranked',
   });
   if (options.searchThrows) search.mockRejectedValue(options.searchThrows);
   const enabledBaseId = jest

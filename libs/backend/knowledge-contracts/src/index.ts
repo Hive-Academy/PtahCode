@@ -77,6 +77,7 @@ export {
   KNOWLEDGE_INJECTION_MAX_EXCERPT_CHARS,
   KNOWLEDGE_INJECTION_TOKEN_CEILING,
   KNOWLEDGE_MIN_QUERY_LENGTH,
+  KNOWLEDGE_MIN_RERANK_SCORE,
   KNOWLEDGE_MIN_SCORE,
   knowledgeInjectionRefusal,
   KNOWLEDGE_ASK_USER_QUESTION_TOOL,
@@ -96,6 +97,9 @@ export type {
 export {
   KNOWLEDGE_CONTRACT_TOKENS,
   KNOWLEDGE_SEARCH_TOKEN,
+  NullKnowledgeDecisionGate,
+  NullKnowledgeInjectionSink,
+  NullKnowledgeProjectBinding,
   NullKnowledgeSearch,
 } from './lib/knowledge-ports';
 export type {
@@ -105,6 +109,7 @@ export type {
   IKnowledgeProjectBinding,
   IKnowledgeSearch,
   KnowledgeProgressTick,
+  KnowledgeSearchConfidence,
   KnowledgeSearchOutcome,
   KnowledgeSearchResponse,
 } from './lib/knowledge-ports';
