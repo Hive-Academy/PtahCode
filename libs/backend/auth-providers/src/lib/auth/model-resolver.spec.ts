@@ -231,7 +231,7 @@ describe('ModelResolver', () => {
     }
 
     it('names exactly the registry entries the docs say are exposed', () => {
-      // The "3 of 11" figure in skill-synthesis/CLAUDE.md and in
+      // The provider list in skill-synthesis/CLAUDE.md and in
       // `resolveJudgeModel`'s docblock. Derived from the registry rather than
       // restated, so adding `defaultTiers` to one of these fails HERE and
       // sends whoever did it to the prose. Provider-session entries
@@ -247,6 +247,7 @@ describe('ModelResolver', () => {
         'lm-studio',
         'openrouter',
         'requesty',
+        'unsloth',
       ]);
       expect(
         getAnthropicProvider(MAPPED_PROVIDER_ID)?.defaultTiers,

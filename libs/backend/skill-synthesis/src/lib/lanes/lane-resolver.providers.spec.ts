@@ -173,9 +173,9 @@ describe.each(PROVIDER_IDS)('lane pointed at registry provider %s', (id) => {
     //
     // What the alias resolves to downstream is the PROVIDER'S business, not
     // this lib's, and it is not guaranteed: `ModelResolver` maps it through the
-    // entry's `defaultTiers`, which three registry entries deliberately omit
-    // (`openrouter`, `lm-studio`, `requesty` — dynamic catalogue, locally
-    // loaded model, unverifiable tier map respectively). On those the alias
+    // entry's `defaultTiers`, which four registry entries deliberately omit
+    // (`openrouter`, `lm-studio` and `unsloth`, `requesty` — dynamic catalogue,
+    // locally loaded model, unverifiable tier map respectively). On those the alias
     // goes out verbatim too. That is a product-wide gap for dynamic-catalogue
     // providers — the foreground chat sends a bare `'opus'` in the same
     // situation — and NOT something a different value here would fix. Pinned in
