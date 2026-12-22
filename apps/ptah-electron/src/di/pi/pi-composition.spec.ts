@@ -418,12 +418,32 @@ async function fixture(instructions?: string) {
       if (frame?.type !== 'toolResult') throw new Error();
       return frame.result;
     };
+    /** Act as the worker: report the output of an approved Pi tool. */
+    const report = async (output: string) => {
+      const approved = child.messages.at(-1);
+      if (approved?.type !== 'toolResult') throw new Error();
+      const { requestId } = approved;
+      const count = child.messages.length;
+      child.send({
+        ...turn,
+        type: 'toolDone',
+        requestId,
+        output,
+        isError: false,
+      });
+      await until(() => child.messages.length > count);
+      const clean = child.messages.at(-1);
+      if (clean?.type !== 'toolResult' || clean.requestId !== requestId)
+        throw new Error();
+      return clean.result;
+    };
     return {
       child,
       session,
       request,
       turn,
       invoke,
+      report,
       finish: async () => {
         child.send({ ...turn, type: 'settled', status: 'completed' });
         await until(() => !session.isTurnRunning());
@@ -652,7 +672,10 @@ describe('Pi Electron host', () => {
       expect(f.requests).toHaveLength(0);
       a.child.exit();
       await new Promise((resolve) => setImmediate(resolve));
-      expect(await b.invoke('read', { path: 'source.ts' })).toContain(sample);
+      expect(await b.invoke('read', { path: 'source.ts' })).toContain(
+        'source.ts',
+      );
+      await b.report(sample);
       await b.finish();
     } finally {
       jest.useRealTimers();
@@ -841,7 +864,7 @@ describe('Pi Electron host', () => {
     });
   });
   it('opens a real catalog and runs coding tools and search', async () => {
-    const { invoke, child } = await f.open();
+    const { invoke, report, child } = await f.open();
     const msg = child.messages[0];
     if (msg.type !== 'open') throw new Error();
     expect(msg.catalog.length).toBeGreaterThan(10);
@@ -858,10 +881,14 @@ describe('Pi Electron host', () => {
     expect(
       await invoke('tool_search', { query: 'test', limit: 17 }),
     ).toMatchObject({ error: expect.stringContaining('512') });
-    expect(await invoke('read', { path: 'source.ts' })).toContain(sample);
-    expect(await invoke('bash', { command: 'printf success' })).toContain(
-      'success',
-    );
+    expect(
+      JSON.parse(String(await invoke('read', { path: 'source.ts' }))),
+    ).toEqual({ path: join(f.root, 'source.ts') });
+    await report(sample);
+    expect(
+      JSON.parse(String(await invoke('bash', { command: 'printf success' }))),
+    ).toEqual({ cwd: f.root, timeout: 120 });
+    expect(await report('success')).toBe('success');
   });
 
   it.each([
@@ -1383,9 +1410,8 @@ describe('Pi Electron host', () => {
     );
     expect(f.requests.length).toBe(1);
     writeFileSync(join(f.root, 'protected.txt'), key);
-    expect(await a.invoke('read', { path: 'protected.txt' })).toContain(
-      '[redacted]',
-    );
+    await a.invoke('read', { path: 'protected.txt' });
+    expect(await a.report('before ' + key)).toBe('before [redacted]');
     expect(JSON.parse(f.requests[0])).toEqual({
       ...body,
       stream_options: { include_usage: true },
@@ -1408,7 +1434,10 @@ describe('Pi Electron host', () => {
     });
     await a.finish();
     await f.ports.release('one' as never, 'tab-closed');
-    expect(await b.invoke('read', { path: 'source.ts' })).toContain(sample);
+    expect(await b.invoke('read', { path: 'source.ts' })).toContain(
+      'source.ts',
+    );
+    expect(await b.report(sample)).toBe(sample);
     const resumed = await f.open('one', a.session.nativeSessionId);
     const msg = resumed.child.messages[0];
     if (msg.type !== 'open') throw new Error();

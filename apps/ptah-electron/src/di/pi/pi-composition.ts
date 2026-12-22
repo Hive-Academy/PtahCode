@@ -716,6 +716,7 @@ export function createPiComposition(options: {
         selection: source.selection,
         journal,
         gate,
+        redact: redactText,
         lifecycle,
         compacted: source.retryChange,
         spawn: services.spawn,

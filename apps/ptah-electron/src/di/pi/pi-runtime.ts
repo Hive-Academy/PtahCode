@@ -34,7 +34,9 @@ import {
   PiChannel,
   PI_CHUNK_BYTES,
   PI_INFERENCE_REQUEST_BYTES,
+  PI_NATIVE_TOOLS,
   PI_RECORD_BYTES,
+  PI_TOOL_REASON_BYTES,
   type PiHostMessage,
   type PiOpenMessage,
   type PiWorkerMessage,
@@ -114,6 +116,8 @@ export interface PiRuntimePorts {
   ): Promise<PiTokenCounts | undefined>;
   compacted?(native: string): void;
   journal: PiJournalPort;
+  /** Remove stored keys from tool output before the chat shows it. */
+  redact?(text: string): string;
 }
 export class PiLiveSession implements ProviderSession {
   readonly replay = [];
@@ -470,6 +474,30 @@ export class PiLiveSession implements ProviderSession {
               phase: 'delta',
             },
       );
+    } else if (msg.type === 'toolDone') {
+      requireState(turn.requestIds.has(msg.requestId));
+      const call = turn.calls.get(msg.requestId);
+      // A timeout or a cancel already closed this call.
+      if (!call) return;
+      requireState(call.running);
+      call.deadline.clear();
+      turn.calls.delete(msg.requestId);
+      const output = this.ports.redact?.(msg.output) ?? msg.output;
+      this.send({
+        type: 'toolResult',
+        turnId: turn.id,
+        requestId: msg.requestId,
+        result: output,
+      });
+      this.toolEnd(
+        call,
+        msg.requestId,
+        msg.isError ? 'failed' : 'completed',
+        msg.isError
+          ? { output, errorText: output.slice(-PI_TOOL_REASON_BYTES) }
+          : { output },
+      );
+      this.watchIdle(turn);
     } else if (msg.type === 'replyCredit') {
       if (turn.expiredCredits.get(msg.requestId) === msg.index) {
         turn.expiredCredits.delete(msg.requestId);
@@ -707,9 +735,11 @@ export class PiLiveSession implements ProviderSession {
       } else if (msg.type === 'invoke') {
         const result = await this.ports.gate(op, msg.name, msg.args);
         if (!op.signal.aborted) {
-          if (result.outcome === 'completed')
+          if (result.outcome === 'completed') {
+            call.running = PI_NATIVE_TOOLS.has(msg.name);
             this.send({ type: 'toolResult', ...ids, result: result.output });
-          else
+            if (call.running) return;
+          } else
             this.send({
               type: 'refused',
               ...ids,
@@ -745,8 +775,11 @@ export class PiLiveSession implements ProviderSession {
         this.toolEnd(call, msg.requestId, 'failed');
       }
     } finally {
-      call.deadline.clear();
-      turn.calls.delete(msg.requestId);
+      // An approved Pi tool stays open until the worker reports its end.
+      if (!call.running) {
+        call.deadline.clear();
+        turn.calls.delete(msg.requestId);
+      }
       if (this.turn === turn) this.watchIdle(turn);
     }
   }

@@ -443,6 +443,7 @@ export interface PiOperation {
 export type Call = {
   abort: AbortController;
   toolName?: string;
+  running?: boolean;
   deadline: PiOperationDeadline;
   credit?: {
     index: number;

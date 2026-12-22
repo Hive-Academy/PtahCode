@@ -2061,7 +2061,14 @@ describe('Pi session supervision', () => {
           expect(
             Buffer.byteLength(required(refused.reason)),
           ).toBeLessThanOrEqual(8192);
-      }
+      } else
+        child.send({
+          type: 'toolDone',
+          ...turn,
+          requestId: 'call',
+          output: '界'.repeat(70000),
+          isError: false,
+        });
       expect((await events.next()).value).toMatchObject({
         type: 'toolStarted',
         input: { command: 'fixture' },

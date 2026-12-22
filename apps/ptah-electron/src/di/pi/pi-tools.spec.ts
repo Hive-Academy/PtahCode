@@ -168,7 +168,7 @@ describe('Pi native catalog', () => {
       mapped.decode('ptah_grep', { rows: [{ 'bad/key': true }] }),
     ).toThrow();
   });
-  it('previews the real diff before applying a flat small edit and rejects ambiguous matches', async () => {
+  it('previews the real diff of a flat small edit and rejects ambiguous matches', async () => {
     const root = mkdtempSync(join(tmpdir(), 'pi-flat-edit-'));
     const path = join(root, 'file');
     try {
@@ -205,12 +205,10 @@ describe('Pi native catalog', () => {
           await prepared.dispose?.();
         }
       };
-      writeFileSync(path, 'one');
-      await apply('one', 'two');
-      expect(readFileSync(path, 'utf8')).toBe('two');
       const long = 'repeat '.repeat(4000);
-      await apply('two', long);
-      expect(readFileSync(path, 'utf8')).toBe(long);
+      writeFileSync(path, 'two');
+      await expect(apply('two', long)).resolves.toEqual({ path });
+      writeFileSync(path, long);
       await expect(apply('repeat', 'other')).rejects.toThrow();
       expect(readFileSync(path, 'utf8')).toBe(long);
     } finally {

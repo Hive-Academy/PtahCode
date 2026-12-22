@@ -17,6 +17,7 @@ import {
   piEnvironment,
   PI_SMALL_EDIT_SCHEMA,
   PI_CHUNK_BYTES,
+  PI_TOOL_OUTPUT_CHARS,
   PI_CREDITS,
   PI_INFERENCE_REQUEST_BYTES,
   type PiHostMessage,
@@ -184,7 +185,39 @@ function flushEntries(owner: Turn) {
   });
   return owner.writes;
 }
-async function invoke(name: string, id: string) {
+/** An approved Pi tool. It keeps its host credit until the host has its output. */
+class RunningTool {
+  requestId?: string;
+  readonly stop = new AbortController();
+  private settle?: { resolve(text: string): void; reject(): void };
+  accept(reply: Reply) {
+    // Before the output is sent, a reply can only be a time limit.
+    if (reply.type === 'toolResult' && this.settle)
+      this.settle.resolve(String(reply.result));
+    else this.reject();
+  }
+  reject() {
+    this.stop.abort();
+    this.settle?.reject();
+  }
+  /** The host returns the output without stored keys. Only that copy is used. */
+  report(owner: Turn, output: string, isError: boolean) {
+    const requestId = this.requestId;
+    if (!requestId || this.stop.signal.aborted || active() !== owner)
+      throw refused();
+    return new Promise<string>((resolve, reject) => {
+      this.settle = { resolve, reject: () => reject(refused()) };
+      send({
+        type: 'toolDone',
+        turnId: owner.id,
+        requestId,
+        output: output.slice(-PI_TOOL_OUTPUT_CHARS),
+        isError,
+      });
+    });
+  }
+}
+async function invoke(name: string, id: string, running?: RunningTool) {
   const owner = active();
   if (owner.kind !== 'prompt') throw refused();
   const parsed = object.parse(owner.rawArgs.get(id));
@@ -196,8 +229,14 @@ async function invoke(name: string, id: string) {
     if (
       !register(owner, requestId, {
         accept(reply) {
+          if (running && !running.requestId && reply.type === 'toolResult') {
+            running.requestId = requestId;
+            resolve(reply.result);
+            return;
+          }
           release(owner, requestId);
-          if (reply.type === 'toolResult') resolve(reply.result);
+          if (running?.requestId) running.accept(reply);
+          else if (reply.type === 'toolResult') resolve(reply.result);
           else
             reject(
               reply.type === 'refused' && reply.reason
@@ -205,7 +244,10 @@ async function invoke(name: string, id: string) {
                 : refused(),
             );
         },
-        reject: () => reject(refused()),
+        reject: () => {
+          running?.reject();
+          reject(refused());
+        },
       })
     )
       return;
@@ -216,6 +258,85 @@ async function invoke(name: string, id: string) {
 async function proxy(name: string, id: string) {
   const result = await invoke(name, id);
   const text = typeof result === 'string' ? result : JSON.stringify(result);
+  return { content: [{ type: 'text' as const, text }], details: undefined };
+}
+const approvedTool = z.union([
+  z.strictObject({ path: z.string() }),
+  z.strictObject({ cwd: z.string(), timeout: z.number() }),
+]);
+const flatEdit = z.strictObject({
+  path: z.string(),
+  oldText: z.string(),
+  newText: z.string(),
+});
+type ToolContext = Parameters<ToolDefinition['execute']>[4];
+function nativeTool(sdk: Sdk, name: string, cwd: string): ToolDefinition {
+  // Each SDK definition has its own argument type. The host checked the values.
+  const define: Record<string, () => unknown> = {
+    read: () => sdk.createReadToolDefinition(cwd),
+    edit: () => sdk.createEditToolDefinition(cwd),
+    write: () => sdk.createWriteToolDefinition(cwd),
+    bash: () =>
+      sdk.createBashToolDefinition(cwd, {
+        exposeSessionEnvironment: false,
+        // The SDK session itself runs in the scratch folder.
+        spawnHook: (spawn) => ({ ...spawn, cwd }),
+      }),
+  };
+  const make = define[name];
+  if (!make) throw refused();
+  return make() as ToolDefinition;
+}
+/** Ask the host first, then let Pi's own tool do the work. */
+async function runNative(
+  sdk: Sdk,
+  name: string,
+  id: string,
+  signal: AbortSignal | undefined,
+  context: ToolContext,
+) {
+  const owner = active();
+  const raw = object.parse(owner.rawArgs.get(id));
+  const running = new RunningTool();
+  const reply = await invoke(name, id, running);
+  let output: string;
+  let isError: boolean;
+  try {
+    const approved = approvedTool.parse(
+      typeof reply === 'string' ? JSON.parse(reply) : reply,
+    );
+    const flat = name === 'edit' ? flatEdit.safeParse(raw) : undefined;
+    const args = flat?.success
+      ? { edits: [{ oldText: flat.data.oldText, newText: flat.data.newText }] }
+      : raw;
+    const result = await nativeTool(
+      sdk,
+      name,
+      'cwd' in approved ? approved.cwd : root,
+    ).execute(
+      id,
+      {
+        ...args,
+        ...('path' in approved
+          ? { path: approved.path }
+          : { timeout: approved.timeout }),
+      },
+      AbortSignal.any([running.stop.signal, ...(signal ? [signal] : [])]),
+      undefined,
+      context,
+    );
+    output = result.content
+      .map((part) =>
+        part.type === 'text' ? part.text : '[Image content is not supported]',
+      )
+      .join('\n');
+    isError = 'isError' in result && result.isError === true;
+  } catch (error) {
+    output = error instanceof Error ? error.message : 'Tool failed';
+    isError = true;
+  }
+  const text = await running.report(owner, output, isError);
+  if (isError) throw new Error(text);
   return { content: [{ type: 'text' as const, text }], details: undefined };
 }
 function relayFetch(open: PiOpenMessage): typeof fetch {
@@ -498,7 +619,8 @@ function proxyTools(
           ? PI_SMALL_EDIT_SCHEMA
           : parameters,
       executionMode: 'parallel',
-      execute: (id) => proxy(name, id),
+      execute: (id, _args, signal, _update, context) =>
+        runNative(sdk, name, id, signal, context),
     }),
   );
   for (const tool of customTools)

@@ -116,14 +116,20 @@ function launch() {
     ],
     env: {
       ...(process.platform === 'win32'
-        ? { SystemRoot: process.env['SystemRoot'] }
+        ? {
+            SystemRoot: process.env['SystemRoot'],
+            ProgramFiles: process.env['ProgramFiles'],
+            TEMP: scratch,
+            TMP: scratch,
+          }
         : {}),
       HOME: home,
       USERPROFILE: home,
       TMPDIR: scratch,
       ANTHROPIC_API_KEY: 'synthetic-worker-poison',
       DBUS_SESSION_BUS_ADDRESS: 'synthetic-bus',
-      PATH: '/usr/bin:/bin',
+      PATH:
+        process.platform === 'win32' ? process.env['PATH'] : '/usr/bin:/bin',
       ...loaderEnv,
     },
     serialization: 'advanced',
@@ -164,6 +170,7 @@ function harness(
   const { child, scratch, project, forbidden, errors, mark, check } = launch();
   const cancelled = new Set<string>();
   const messages: PiWorkerMessage[] = [];
+  let autoOutput: string | undefined;
 
   const wire = new PiChannel(
     'host',
@@ -184,6 +191,15 @@ function harness(
       return;
     }
     const msg = wire.receive(frame);
+    if (msg?.type === 'toolDone' && autoOutput !== undefined) {
+      wire.send({
+        type: 'toolResult',
+        turnId: msg.turnId,
+        requestId: msg.requestId,
+        result: autoOutput,
+      });
+      return;
+    }
     if (msg) {
       if (msg.type === 'entry' && !cancelled.has(msg.turnId))
         wire.send({
@@ -297,6 +313,11 @@ function harness(
     }
   };
   return {
+    project,
+    /** Answer each finished tool with this text. */
+    answerTools: (text: string) => {
+      autoOutput = text;
+    },
     messages,
     send,
     next,
@@ -589,6 +610,7 @@ describe('pinned Pi worker', () => {
     });
     try {
       await h.ready();
+      h.answerTools('ok');
       const turnId = await h.admit('prompt');
       const req = await h.next('inference');
       expect(req.body['tools']).toContainEqual(
@@ -967,6 +989,7 @@ describe('pinned Pi worker', () => {
     const h = harness();
     try {
       await h.ready();
+      h.answerTools('ok');
       const turnId = await h.admit('prompt');
       const words = Array.from({ length: 400 }, (_, i) => `w${i} `);
       const chunk = (delta: object) =>
@@ -1019,6 +1042,7 @@ describe('pinned Pi worker', () => {
     const h = harness();
     try {
       await h.ready();
+      h.answerTools('ok');
       const turnId = await h.admit('prompt');
       const ids = [
         undefined,
@@ -1125,7 +1149,15 @@ describe('pinned Pi worker', () => {
           call.name === 'write'
         )
           h.send({ type: 'refused', ...ids, reason: errors[call.name] });
-        else h.send({ type: 'toolResult', ...ids, result: 'host-result' });
+        else {
+          h.send({
+            type: 'toolResult',
+            ...ids,
+            result: JSON.stringify({ path: join(h.project, 'absent') }),
+          });
+          expect(await h.next('toolDone')).toMatchObject({ isError: true });
+          h.send({ type: 'toolResult', ...ids, result: 'host-result' });
+        }
       }
       const follow = await h.next('inference');
       expect(JSON.stringify(follow.body)).toContain('host-result');
@@ -1173,6 +1205,112 @@ describe('pinned Pi worker', () => {
       await h.dispose();
     }
   });
+  it("runs Pi's own tools after approval and uses only the cleaned output", async () => {
+    const h = harness();
+    try {
+      await h.ready();
+      const turnId = await h.admit('prompt');
+      const file = join(h.project, 'nested', 'file.txt');
+      const bash = (command: string) => ({ command });
+      const steps = [
+        ['write', { path: 'x', content: 'one\n' }, { path: file }, 'Success'],
+        [
+          'edit',
+          { path: 'x', edits: [{ oldText: 'one', newText: 'two' }] },
+          { path: file },
+          'Success',
+        ],
+        ['read', { path: 'x' }, { path: file }, 'two'],
+        [
+          'bash',
+          bash('cat nested/file.txt; echo "offline=$PI_OFFLINE"'),
+          { cwd: h.project, timeout: 60 },
+          'two\noffline=1',
+        ],
+        [
+          'bash',
+          bash('echo broken; exit 3'),
+          { cwd: h.project, timeout: 60 },
+          'broken',
+        ],
+        ['bash', bash('sleep 60'), { cwd: h.project, timeout: 1 }, 'timed out'],
+      ] as const;
+      let request = await h.next('inference');
+      for (const [index, [name, args, approved, expected]] of steps.entries()) {
+        await h.stream(
+          request,
+          completion('', [{ name, args }], ['call_step_' + index]),
+        );
+        const { requestId } = await h.next('invoke');
+        const ids = { turnId, requestId };
+        h.send({
+          type: 'toolResult',
+          ...ids,
+          result: JSON.stringify(approved),
+        });
+        const done = await h.next('toolDone');
+        expect(done).toMatchObject({ requestId, isError: index > 3 });
+        expect(done.output).toContain(expected);
+        h.send({ type: 'toolResult', ...ids, result: 'cleaned-' + index });
+        request = await h.next('inference');
+        expect(JSON.stringify(request.body)).toContain('cleaned-' + index);
+      }
+      expect(JSON.stringify(request.body)).not.toContain('offline=1');
+      expect(readFileSync(file, 'utf8')).toBe('two\n');
+      await h.stream(request, completion('Done.'));
+      expect(await h.next('settled')).toMatchObject({ status: 'completed' });
+      await h.close();
+    } finally {
+      await h.dispose();
+    }
+  });
+  it.each(['cancel', 'refused'] as const)(
+    'stops a running command and its children after %s',
+    async (type) => {
+      const h = harness();
+      try {
+        await h.ready();
+        const turnId = await h.admit('prompt');
+        await h.stream(
+          await h.next('inference'),
+          completion('', [
+            {
+              name: 'bash',
+              args: {
+                command:
+                  '(sleep 4; echo late > late.txt) & echo up > up.txt; wait',
+              },
+            },
+          ]),
+        );
+        const { requestId } = await h.next('invoke');
+        h.send({
+          type: 'toolResult',
+          turnId,
+          requestId,
+          result: JSON.stringify({ cwd: h.project, timeout: 60 }),
+        });
+        const limit = Date.now() + 10_000;
+        while (!existsSync(join(h.project, 'up.txt')) && Date.now() < limit)
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(existsSync(join(h.project, 'up.txt'))).toBe(true);
+        if (type === 'cancel') {
+          h.send({ type, turnId });
+          expect(await h.next('settled')).toMatchObject({
+            status: 'interrupted',
+          });
+        } else {
+          h.send({ type, turnId, requestId, reason: 'The tool timed out' });
+          await h.next('inference');
+        }
+        await new Promise((resolve) => setTimeout(resolve, 4500));
+        expect(existsSync(join(h.project, 'late.txt'))).toBe(false);
+      } finally {
+        await h.dispose();
+      }
+    },
+    30_000,
+  );
   it('preserves signed reasoning across a tool continuation', async () => {
     const api = 'anthropic-messages';
     const h = harness(api, 16384, {

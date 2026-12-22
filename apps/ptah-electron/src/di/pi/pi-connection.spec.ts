@@ -267,10 +267,10 @@ describe('Pi main connection', () => {
     await expect(f.send(req)).rejects.toThrow('no-consent');
   });
   it('keeps the unsupported reason and hides the selection', async () => {
-    f.ports.support = () => ({ supported: false, reason: 'proc-unavailable' });
+    f.ports.support = () => ({ supported: false, reason: 'platform' });
     await enable();
     expect(f.host.generation()).toBeUndefined();
-    expect(f.host.unsupportedReason()).toBe('proc-unavailable');
+    expect(f.host.unsupportedReason()).toBe('platform');
     expect(f.host.selection(input)).toBeUndefined();
   });
   it.each(['cancel', 'close', 'missing', 'error', 'no answer', 'expired'])(

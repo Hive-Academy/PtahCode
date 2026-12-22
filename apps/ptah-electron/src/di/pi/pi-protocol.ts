@@ -63,6 +63,15 @@ export function localToolStream(used: Set<string>) {
   };
 }
 
+/** Pi's own tools. The host approves each call and the worker runs it. */
+export const PI_NATIVE_TOOLS: ReadonlySet<string> = new Set([
+  'read',
+  'bash',
+  'edit',
+  'write',
+]);
+export const PI_TOOL_OUTPUT_CHARS = 128 * 1024;
+
 export function piEnvironment(root: string): Record<string, string> {
   const windows = process.platform === 'win32';
   const system = windows ? process.env['SystemRoot'] : undefined;
@@ -85,8 +94,22 @@ export function piEnvironment(root: string): Record<string, string> {
     // Never contact pi.dev for version checks or model catalogs.
     PI_OFFLINE: '1',
     PI_SKIP_VERSION_CHECK: '1',
-    PATH: system ? join(system, 'System32') : '/usr/bin:/bin',
+    // Shell commands need the user's tools. No other host value passes, except
+    // the Windows locations that Pi uses to find Git Bash.
+    PATH:
+      process.env['PATH'] ||
+      (system ? join(system, 'System32') : '/usr/bin:/bin'),
     ...(system ? { SystemRoot: system } : {}),
+    ...(windows
+      ? Object.fromEntries(
+          ['ProgramFiles', 'ProgramFiles(x86)', 'ComSpec', 'PATHEXT'].flatMap(
+            (name) => {
+              const value = process.env[name];
+              return value ? [[name, value]] : [];
+            },
+          ),
+        )
+      : {}),
   };
 }
 
@@ -261,6 +284,13 @@ const worker = z.discriminatedUnion('type', [
     text: str.max(PI_CHUNK_BYTES),
   }),
   obj({ type: z.literal('invoke'), ...call, name: id, args: jsonObject }),
+  // Pi's own tool finished after the host approved it.
+  obj({
+    type: z.literal('toolDone'),
+    ...call,
+    output: str.max(PI_TOOL_OUTPUT_CHARS),
+    isError: z.boolean(),
+  }),
   obj({
     type: z.literal('inference'),
     ...call,

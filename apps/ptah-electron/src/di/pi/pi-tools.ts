@@ -21,10 +21,7 @@ import {
 } from './pi-question';
 import { piFetchOperation, piFetchTool } from './pi-fetch';
 import { piTodoOperation, piTodoTool } from './pi-todo';
-import {
-  createPiNativeOperations,
-  type PiNativeOperationOptions,
-} from './pi-operations';
+import { createPiNativeOperations } from './pi-operations';
 
 import {
   PI_SMALL_EDIT_SCHEMA,
@@ -212,7 +209,6 @@ interface ResolverOptions {
   turnId: string;
   workspaceRoots: readonly string[];
   toolProfile: 'coding' | 'apps' | 'disabled';
-  nativeOptions?: PiNativeOperationOptions;
   /** Host routing and ownership lookup, required for each outbound instruction. */
   agentProcessManager: Pick<AgentProcessManager, 'previewPiLane'>;
 }
@@ -222,7 +218,7 @@ export function createPiToolResolver(
 ): (name: string) => PiHostOperation<unknown> | undefined {
   const native =
     options.toolProfile === 'coding'
-      ? createPiNativeOperations(options.workspaceRoots, options.nativeOptions)
+      ? createPiNativeOperations(options.workspaceRoots)
       : undefined;
   const names = new Set(options.catalog.entries.map((entry) => entry.name));
   return (name) => {
