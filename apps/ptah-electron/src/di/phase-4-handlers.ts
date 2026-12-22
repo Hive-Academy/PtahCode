@@ -67,6 +67,7 @@ import {
   MemoryRpcHandlers,
   MemRpcHandlers,
   CorpusRpcHandlers,
+  KnowledgeRpcHandlers,
   SkillsSynthesisRpcHandlers,
   CronRpcHandlers,
   GatewayRpcHandlers,
@@ -188,6 +189,7 @@ export function registerPhase4Handlers(
   container.registerSingleton(MemoryRpcHandlers);
   container.registerSingleton(MemRpcHandlers);
   container.registerSingleton(CorpusRpcHandlers);
+  container.registerSingleton(KnowledgeRpcHandlers);
   container.registerSingleton(SkillsSynthesisRpcHandlers);
   container.registerSingleton(CronRpcHandlers);
   container.registerSingleton(GatewayRpcHandlers);
@@ -235,6 +237,7 @@ export function registerPhase4Handlers(
       'MemoryRpcHandlers',
       'MemRpcHandlers',
       'CorpusRpcHandlers',
+      'KnowledgeRpcHandlers',
       'SkillsSynthesisRpcHandlers',
       'CronRpcHandlers',
       'GatewayRpcHandlers',

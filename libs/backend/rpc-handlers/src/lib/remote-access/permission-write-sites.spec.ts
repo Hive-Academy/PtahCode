@@ -347,6 +347,9 @@ const safeReceivers: Record<string, string[]> = {
     ['this.regenerationsInFlight.set = new Map'],
   'handlers/indexing-rpc.handlers.ts › IndexingRpcHandlers.register.indexing:start':
     ['this.forcedFollowUps.set = new Map'],
+  'handlers/knowledge-rpc.handlers.ts › KnowledgeRpcHandlers.start': [
+    'this.runs.set = new Map',
+  ],
   'handlers/plugin-rpc.handlers.ts › PluginRpcHandlers.registerReplaceKeptItems.plugins:replace-kept-items':
     ['byFamily.set = new Map', 'offered.set = new Map'],
   'handlers/review-rpc.handlers.ts › ReviewRpcHandlers.register.review:refresh':
@@ -408,6 +411,12 @@ const reviewed: Record<string, Review> = {
       count: 1,
       reviewedSafe:
         'forcedFollowUps is a Map of pending indexing requests (indexing-rpc.handlers.ts:102).',
+    },
+  'handlers/knowledge-rpc.handlers.ts › KnowledgeRpcHandlers.start › set:dynamic':
+    {
+      count: 1,
+      reviewedSafe:
+        'runs is a Map of in-flight preparation runs keyed by knowledge_source.id, used to cancel one and to refuse a second run of the same source. It holds no permission key and is never read as one.',
     },
   'handlers/llm-rpc-app.handlers.ts › LlmRpcHandlers.registerSetDefaultModel.llm:setDefaultModel › set:dynamic':
     {

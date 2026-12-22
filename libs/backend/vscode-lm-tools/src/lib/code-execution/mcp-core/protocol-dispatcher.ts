@@ -174,6 +174,7 @@ import {
   buildGetDependenciesTool,
   buildCodeSearchSymbolsTool,
   buildCodeReindexTool,
+  buildKnowledgeSearchTool,
   buildMemorySearchTool,
   buildRelevanceRankFilesTool,
   buildProjectDetectMonorepoTool,
@@ -785,6 +786,8 @@ const IDE_EAGER_TOOLS: readonly string[] = [
 const SQLITE_EAGER_TOOLS: readonly string[] = [
   'ptah_code_search_symbols',
   'ptah_memory_search',
+  // Knowledge lives in the same SQLite file, in its own tables (D15).
+  'ptah_knowledge_search',
 ];
 
 /**
@@ -3448,6 +3451,38 @@ async function handleIndividualTool(
             ? { maxResults }
             : { workspace: true, maxResults },
         );
+        return await createToolSuccessResponse(
+          request,
+          JSON.stringify(result),
+          deps,
+        );
+      }
+
+      case 'ptah_knowledge_search': {
+        if (!ptahAPI.knowledge) {
+          return await createToolSuccessResponse(
+            request,
+            JSON.stringify({
+              cards: [],
+              error: 'Knowledge is not available on this runtime.',
+            }),
+            deps,
+          );
+        }
+        const { query, capability, limit } = args as {
+          query: string;
+          capability?: string;
+          limit?: number;
+        };
+        if (!query || typeof query !== 'string' || !query.trim()) {
+          return missingStringArgResponse(request, 'query');
+        }
+        const result = await ptahAPI.knowledge.search(query.trim(), {
+          ...(typeof capability === 'string' && capability.trim()
+            ? { capability: capability.trim() }
+            : {}),
+          ...(typeof limit === 'number' ? { limit } : {}),
+        });
         return await createToolSuccessResponse(
           request,
           JSON.stringify(result),

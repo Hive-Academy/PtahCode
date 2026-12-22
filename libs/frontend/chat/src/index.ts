@@ -34,6 +34,16 @@ export {
   type ChangeSetMarks,
 } from './lib/services/change-set/change-set.store';
 export { ChangeSetActionsService } from './lib/services/change-set/change-set-actions.service';
+/**
+ * `KnowledgeInjectionStore` is a `MESSAGE_HANDLERS` entry for
+ * `knowledge:injected` and must register at bootstrap: the host injects from a
+ * hook, so a turn can carry knowledge before the transcript asks for any.
+ */
+export {
+  KnowledgeInjectionStore,
+  type KnowledgeInjectionRecord,
+} from './lib/services/knowledge-injection.store';
+export { KnowledgeUsedStripComponent } from './lib/components/molecules/turn/knowledge-used-strip.component';
 export {
   SessionGitStatsStore,
   sessionWorkingRoot,

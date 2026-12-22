@@ -7,7 +7,7 @@ import {
 import { RouterLink } from '@angular/router';
 import { Router } from '@angular/router';
 import { SetupStatusStore } from '@ptah-extension/chat-ui';
-import { AppStateManager } from '@ptah-extension/core';
+import { AppStateManager, VSCodeService } from '@ptah-extension/core';
 import {
   BookOpen,
   CircleCheck,
@@ -32,6 +32,7 @@ import { WorkspaceHeaderComponent } from '../shell/workspace-header.component';
 import { OnboardingWorkspaceStore } from '../shell/onboarding-workspace.store';
 import { OnboardingPathTileComponent } from './path-tile.component';
 import { SetupRunsListComponent } from './setup-runs-list.component';
+import { KnowledgeBaseSelectorComponent } from './knowledge-base-selector.component';
 import { PtahButtonDirective } from '@ptah-extension/ui';
 
 const NO_WORKSPACE_REASON = 'Open a folder to use this path.';
@@ -54,6 +55,7 @@ const NO_WORKSPACE_REASON = 'Open a folder to use this path.';
     ConnectionReadinessBannerComponent,
     SetupRunsListComponent,
     WorkspaceHeaderComponent,
+    KnowledgeBaseSelectorComponent,
     PtahButtonDirective,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -278,6 +280,10 @@ const NO_WORKSPACE_REASON = 'Open a folder to use this path.';
         />
       </div>
 
+      @if (knowledgeAvailable) {
+        <ptah-knowledge-base-selector class="mt-6 block" />
+      }
+
       <div
         class="mt-6 flex flex-wrap items-center justify-between gap-4 text-sm"
       >
@@ -314,6 +320,11 @@ export class OnboardingHomeComponent {
   private readonly readinessStore = inject(ProviderReadinessStore);
   private readonly router = inject(Router);
   private readonly workspace = inject(OnboardingWorkspaceStore);
+  private readonly vscode = inject(VSCodeService);
+
+  /** Only the local Electron window can reach the `knowledge:*` methods. */
+  protected readonly knowledgeAvailable =
+    this.vscode.isElectron && !this.vscode.isRemoteClient;
 
   /** The Get ready strip, banner and footer link exist only in Electron. */
   protected readonly readyAvailable = this.readinessStore.available;

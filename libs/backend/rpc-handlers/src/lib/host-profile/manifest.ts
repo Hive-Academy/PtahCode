@@ -52,6 +52,7 @@ import {
   ContextRpcHandlers,
   CorpusRpcHandlers,
   CronRpcHandlers,
+  KnowledgeRpcHandlers,
   ReviewRpcHandlers,
   EmbedderRpcHandlers,
   EditorRpcHandlers,
@@ -502,6 +503,15 @@ export const RPC_HANDLER_MANIFEST = [
     methods: CorpusRpcHandlers.METHODS,
     requires: ['memory'],
     handler: CorpusRpcHandlers,
+  },
+  {
+    key: 'knowledge',
+    methods: KnowledgeRpcHandlers.METHODS,
+    // Both: knowledge keeps its own tables and vector namespace registry (D15,
+    // D16-REVISED) but reuses the memory subsystem's embedder and vector stack,
+    // so a host serving `knowledge:*` without `memory` could not embed.
+    requires: ['memory', 'knowledge'],
+    handler: KnowledgeRpcHandlers,
   },
   {
     key: 'embedder',

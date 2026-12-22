@@ -15,11 +15,60 @@ import type { NewProjectPromptContext } from './harness-constants';
 function skillsOf(...profileIds: StackProfileId[]): string[] {
   return profileIds.flatMap((id) => {
     const { skills } = getStackProfile(id);
-    return [skills.initializer, skills.architect, skills.domain];
+    return [
+      skills.initializer,
+      skills.architect,
+      skills.domain,
+      skills.design,
+      skills.surface,
+    ];
   });
 }
 
 /** Every shipped profile's skills present — the healthy machine. */
+/** The 1-based ordinals of the numbered steps, in file order. */
+function stepOrdinals(prompt: string): number[] {
+  return prompt
+    .split('\n')
+    .filter((line) => /^\d+\. /.test(line))
+    .map((line) => Number.parseInt(line, 10));
+}
+
+/**
+ * A short marker per step, in order, identifying WHICH step each one is.
+ *
+ * Counting ordinals is not enough on its own: deleting a step or swapping two
+ * renumbers the rest, so the count assertions still pass. This names them, so
+ * a lost or reordered step fails loudly (review finding, TASK_2026_2576).
+ */
+const STEP_MARKERS: readonly (readonly [string, RegExp])[] = [
+  ['stage-a', /run its Stage A|generic Stage A contract|no preset here/],
+  ['round-1', /Round 1 \(business\)/],
+  ['round-2a', /the frontend and the API/],
+  ['nx-decision', /In that same discovery/],
+  ['domain-model', /name the bounded contexts|to name the bounded contexts/],
+  ['topology', /how many deployment units/],
+  ['sourcing', /Now the sourcing pass/],
+  ['record', /Record every decision/],
+  ['status', /Give every recorded decision a status/],
+  ['layout', /derive the library layout/],
+  ['design', /one visual direction/],
+  ['roadmap', /roadmap\.md/],
+  ['scaffold', /Scaffold ONLY the foundation/],
+  ['ai-team', /design this project's AI team/],
+];
+
+/** The marker names of the numbered steps, in the order they appear. */
+function stepNames(prompt: string): string[] {
+  return prompt
+    .split('\n')
+    .filter((line) => /^\d+\. /.test(line))
+    .map((line) => {
+      const hit = STEP_MARKERS.find(([, pattern]) => pattern.test(line));
+      return hit ? hit[0] : `UNRECOGNIZED: ${line.slice(0, 60)}`;
+    });
+}
+
 const ALL_INSTALLED: NewProjectPromptContext = {
   availableSkillIds: skillsOf('node-ts', 'dotnet', 'python'),
 };
@@ -194,10 +243,45 @@ describe('buildNewProjectSeedPrompt', () => {
     }
   });
 
-  it('numbers exactly six steps, as it did before profiles existed', () => {
+  it('numbers every step, and stops at the AI-team step', () => {
+    // Ten without a design skill installed. The count is asserted so a step
+    // silently lost or duplicated fails here rather than in a real run
+    // (TASK_2026_2576).
     const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
-    expect(prompt).toMatch(/^6\. /m);
-    expect(prompt).not.toMatch(/^7\. /m);
+    const ordinals = stepOrdinals(prompt);
+    const last = ordinals[ordinals.length - 1];
+    expect(prompt).not.toMatch(new RegExp(`^${last + 1}\\. `, 'm'));
+    // The AI-team step is the LAST step, not merely present somewhere.
+    const lastStep = prompt
+      .split('\n')
+      .filter((line) => /^\d+\. /.test(line))
+      .at(-1);
+    expect(lastStep).toContain("design this project's AI team");
+  });
+
+  it('adds the design step only when the design skill is installed', () => {
+    const withDesign = buildNewProjectSeedPrompt(BASE_INTAKE, {
+      availableSkillIds: ['ui-ux-designer'],
+    });
+    const without = buildNewProjectSeedPrompt(BASE_INTAKE);
+    expect(stepOrdinals(withDesign).length).toBe(
+      stepOrdinals(without).length + 1,
+    );
+    expect(withDesign).toContain('`ui-ux-designer`');
+
+    expect(without).not.toContain('ui-ux-designer');
+  });
+
+  it('carries the architect identity ahead of the numbered steps', () => {
+    const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
+    expect(prompt).toContain('## Who you are here');
+    expect(prompt.indexOf('## Who you are here')).toBeLessThan(
+      prompt.indexOf('## How to proceed'),
+    );
+    // The commitment that the recorded baseline violated.
+    expect(prompt).toContain('Name the pattern before the tool');
+    // No vendor, price or policy is frozen into the prompt.
+    expect(prompt).not.toMatch(/stripe|paddle|prisma|clerk|auth0/i);
   });
 });
 
@@ -282,7 +366,7 @@ describe('buildNewProjectSeedPrompt — skills that are not installed', () => {
 
   const GENERIC_INITIALIZER = 'No preset Stage A skill is installed';
   const GENERIC_ARCHITECT =
-    'then derive the library layout from them using the conventions of the platform we settled on';
+    'derive the library layout from them, using the conventions of the platform we settled on';
 
   it('names both skills when both are installed, exactly as it did before', () => {
     const prompt = buildNewProjectSeedPrompt(PYTHON_INTAKE, {
@@ -339,13 +423,19 @@ describe('buildNewProjectSeedPrompt — skills that are not installed', () => {
     expect(prompt).toContain(GENERIC_ARCHITECT);
 
     // Still a coherent brief: the platform is stated, the contract is spelled
-    // out, and the step count is the one this platform always had.
+    // out, and the step count is the full guided sequence.
     expect(prompt).toContain('**Platform:** Python');
     expect(prompt).toContain(
       'discovery, then domain model, then roadmap, then a foundation-only scaffold',
     );
-    expect(prompt).toMatch(/^6\. /m);
-    expect(prompt).not.toMatch(/^7\. /m);
+    // Counted relative to the installed-skill prompt rather than pinned to an
+    // ordinal: a generic run has the same steps, only without the design one.
+    const ordinals = stepOrdinals(prompt);
+    expect(ordinals).toEqual(ordinals.map((_, index) => index + 1));
+    expect(ordinals.length).toBe(
+      stepOrdinals(buildNewProjectSeedPrompt(BASE_INTAKE, ALL_INSTALLED))
+        .length - 1,
+    );
     // The `other`-platform prose asks what language this is. Here we know.
     expect(prompt).not.toContain(
       'ask me which language, runtime and package manager',
@@ -416,12 +506,194 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
     expect(prompt).toContain('take my answer, whichever way it goes');
   });
 
-  it('adds a seventh step for .NET and leaves the rest in order', () => {
-    const prompt = buildNewProjectSeedPrompt(DOTNET_INTAKE, ALL_INSTALLED);
-    expect(prompt).toMatch(/^7\. /m);
-    expect(prompt.indexOf('In that same discovery')).toBeLessThan(
-      prompt.indexOf('`ddd-architecture`'),
+  it('adds exactly one step for .NET and leaves the rest in order', () => {
+    // Asserted as a difference, not an absolute ordinal. The earlier version
+    // checked `/^7\. /` and kept passing once every prompt had more than seven
+    // steps, so it would not have failed if the .NET step were deleted.
+    const dotnet = buildNewProjectSeedPrompt(DOTNET_INTAKE, ALL_INSTALLED);
+    const base = buildNewProjectSeedPrompt(BASE_INTAKE, ALL_INSTALLED);
+    expect(stepOrdinals(dotnet).length).toBe(stepOrdinals(base).length + 1);
+    expect(dotnet).toContain('In that same discovery');
+    expect(base).not.toContain('In that same discovery');
+    expect(dotnet.indexOf('In that same discovery')).toBeLessThan(
+      dotnet.indexOf('`ddd-architecture`'),
     );
+  });
+
+  it('keeps every step, in order, in each branch', () => {
+    // Named, not counted. Deleting the record step or swapping topology and
+    // sourcing leaves the ordinals [1..N] intact, so only this test catches it.
+    const base = [
+      'stage-a', 'round-1', 'round-2a', 'domain-model', 'topology',
+      'sourcing', 'record', 'status', 'layout', 'roadmap', 'scaffold', 'ai-team',
+    ];
+    expect(stepNames(buildNewProjectSeedPrompt(BASE_INTAKE))).toEqual(base);
+
+    // The design step is inserted after the layout, and nothing else moves.
+    expect(
+      stepNames(buildNewProjectSeedPrompt(BASE_INTAKE, ALL_INSTALLED)),
+    ).toEqual([
+      'stage-a', 'round-1', 'round-2a', 'domain-model', 'topology',
+      'sourcing', 'record', 'status', 'layout', 'design', 'roadmap', 'scaffold',
+      'ai-team',
+    ]);
+
+    // .NET inserts the Nx question inside discovery, after Round 2a.
+    expect(
+      stepNames(buildNewProjectSeedPrompt(DOTNET_INTAKE, ALL_INSTALLED)),
+    ).toEqual([
+      'stage-a', 'round-1', 'round-2a', 'nx-decision', 'domain-model',
+      'topology', 'sourcing', 'record', 'status', 'layout', 'design', 'roadmap',
+      'scaffold', 'ai-team',
+    ]);
+
+    // .NET without the design skill: the Nx question stays, the design step
+    // goes. Review finding: a reorder confined to this branch escaped the
+    // cases above, which all carried ALL_INSTALLED.
+    expect(stepNames(buildNewProjectSeedPrompt(DOTNET_INTAKE))).toEqual([
+      'stage-a', 'round-1', 'round-2a', 'nx-decision', 'domain-model',
+      'topology', 'sourcing', 'record', 'status', 'layout', 'roadmap', 'scaffold',
+      'ai-team',
+    ]);
+
+    // `other` resolves no profile, so it keeps the base sequence.
+    expect(
+      stepNames(buildNewProjectSeedPrompt({ ...BASE_INTAKE, platform: 'other' })),
+    ).toEqual(base);
+  });
+
+  it('numbers every branch as one unbroken list', () => {
+    // Review finding: single-list numbering was only covered for BASE_INTAKE.
+    const prompts = [
+      buildNewProjectSeedPrompt(BASE_INTAKE),
+      buildNewProjectSeedPrompt(BASE_INTAKE, ALL_INSTALLED),
+      buildNewProjectSeedPrompt(DOTNET_INTAKE, ALL_INSTALLED),
+      buildNewProjectSeedPrompt(DOTNET_INTAKE),
+      buildNewProjectSeedPrompt({ ...BASE_INTAKE, platform: 'other' }),
+    ];
+    for (const prompt of prompts) {
+      const ordinals = stepOrdinals(prompt);
+      expect(ordinals.length).toBeGreaterThan(0);
+      expect(ordinals).toEqual(ordinals.map((_, index) => index + 1));
+    }
+  });
+
+  it('updates a page in place and keeps the content when no surface exists', () => {
+    // Approver requirement 1: the page is updated in place, and the flow says
+    // what it does when `ptah_artifact_publish` is not available to it.
+    const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
+    // The identity block joins its lines with newlines, so each assertion must
+    // sit inside one line of it.
+    //
+    // `ptah_artifact_publish` takes only a title plus html or path, mints a
+    // new id on every call, and cannot replace or delete. So the prompt must
+    // tell the agent to supersede a page by name; telling it to republish
+    // "under the same title" produces the two indistinguishable cards the
+    // rule exists to prevent.
+    expect(prompt).toContain('Each publish makes a new page');
+    expect(prompt).toContain('cannot replace or delete one');
+    expect(prompt).toContain('supersedes the old by name');
+    expect(prompt).toContain('Never reuse the exact title');
+    expect(prompt).not.toContain('republish that same page updated');
+    // The fallback, and the failure mode worth naming: dropping the content,
+    // or claiming a page that was never published.
+    expect(prompt).toContain('If the artifact tool is not');
+    expect(prompt).toContain('put the same content');
+    expect(prompt).toContain('never claim to have');
+    expect(prompt).toContain('published a page you did not publish');
+  });
+
+  it('makes going deeper cost the same as accepting', () => {
+    // Approver requirement 6: the three-reply path stays, but it is not the
+    // measure of success.
+    const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
+    expect(prompt).toContain('Explain this first');
+    expect(prompt).toContain('no more than accepting does');
+    expect(prompt).toContain('Three replies is a path through this');
+    // Review finding: `AskUserQuestion` caps a card at four options. Making the
+    // explaining option mandatory pushed the design card and the product
+    // comparison cards over that cap, which would have dropped a real choice.
+    expect(prompt).toContain('two to four options');
+    expect(prompt).toContain('do not drop a real choice');
+    expect(prompt).toContain('only on a card that has room for it');
+  });
+
+  it('names the same costly-to-reverse set in both places that list it', () => {
+    // The prompt spells the costly set out twice: once to define which cards
+    // are consequential, once in the status rule that brings unconfirmed ones
+    // back. Nothing structural keeps the two copies in step, and an item
+    // present in only one of them is treated as cheap by half the prompt's
+    // reasoning — which is how a provider or a tenant model slips through as
+    // an unreviewed default.
+    const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
+    for (const item of [
+      'deployment topology',
+      'persistence engine',
+      'tenancy model',
+      'authentication approach',
+      'frontend or API framework',
+      'workspace tool',
+    ]) {
+      const occurrences = prompt.split(item).length - 1;
+      expect({ item, occurrences: occurrences >= 2 }).toEqual({
+        item,
+        occurrences: true,
+      });
+    }
+  });
+
+  it('records an unconfirmed costly decision as proposed, not accepted', () => {
+    // The timer is unchanged, so a card nobody answered resolves to its first
+    // option. The flow cannot tell that apart from a deliberate click, so it
+    // reads the ambiguity the safe way and re-asks before the roadmap is final.
+    const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
+    expect(prompt).toContain('`accepted`, `proposed` or');
+    // A card returning only its deferring first option is unanswered, so its
+    // decision is `open` and the flow stops there. This has to agree with the
+    // option-order rule, which calls the same reply unanswered; the two
+    // disagreeing is how an unanswered card becomes a settled technology.
+    expect(prompt).toContain('its decision is `open` and you do not proceed');
+    expect(prompt).toContain('deferring first option');
+    // `proposed` turns on whether a choice is confirmed, not on whether a
+    // question was asked. It has to cover both the decision the agent settled
+    // unasked and the card reply nobody can be shown to have made — a low-cost
+    // card leads with its recommendation, so its first-option reply is the
+    // second case.
+    expect(prompt).toContain('no confirmed choice of');
+    expect(prompt).toContain('Asking is not the test');
+    expect(prompt).toContain('never write it as `accepted`');
+    // The re-ask happens before the steps that consume the decisions, not at
+    // the roadmap, and an unsure call counts as costly.
+    expect(prompt).toContain('not at the roadmap, which is too late');
+    expect(prompt).toContain('it is costly');
+  });
+
+  it('leads with the deferral only on consequential cards, not on cheap ones', () => {
+    // Deferring-first belongs only on consequential cards. Applied to every
+    // card it spends the idle timer's one useful behaviour on questions nobody
+    // minds getting wrong, so the stall stays where a wrong default is
+    // expensive and cheap cards keep their default.
+    const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
+    expect(prompt).toContain('In a consequential card, make the first option');
+    expect(prompt).toContain('In a low-cost card, put the recommended option first');
+    // "Consequential" has to be decidable without asking the user, so the
+    // prompt names the costly set and resolves ties against the cheap branch.
+    expect(prompt).toContain('asks permission to scaffold');
+    expect(prompt).toContain('If you are unsure whether a card is');
+    expect(prompt).toContain('consequential, it is');
+    // The low-cost branch must not become an excuse to skip the label.
+    expect(prompt).toContain('reverse it later for the price of an edit');
+    expect(prompt).toContain('Never buy safety on a cheap question with a stall');
+    // The unanswered-card rule still only fires on the consequential branch.
+    expect(prompt).toContain('If a consequential card comes back with that');
+  });
+
+  it('recommends one deployment unit, and treats a split as needing a reason', () => {
+    const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
+    expect(prompt).toContain('modular monolith');
+    expect(prompt).toContain('a reason you can state and I can check');
+    // The baseline failure: a user saying "microservices" settled the topology.
+    expect(prompt).toContain('that is a goal to weigh, never the answer');
   });
 
   it('asks nothing where the tool is settled by the stack itself', () => {

@@ -54,7 +54,8 @@ export interface StatsLimitLaneRun {
 }
 
 export interface StatsLimitViewModelInput {
-  readonly sessionId: string;
+  /** `null` before the first turn: account limits do not need a session. */
+  readonly sessionId: string | null;
   /** The session's current owner key; `null` while unresolved. */
   readonly sessionOwnerKey: string | null;
   /** The session's resolved model scope; `null` when unknown. */

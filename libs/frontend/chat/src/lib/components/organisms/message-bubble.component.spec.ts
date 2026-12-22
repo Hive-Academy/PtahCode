@@ -265,6 +265,100 @@ describe('MessageBubbleComponent — branch/rewind action buttons', () => {
     fixture.detectChanges();
   }
 
+  describe('Knowledge used strip (U9 limit 5)', () => {
+    const injection = () => ({
+      sessionId: 's1',
+      baseId: 'b1',
+      decisionArea: 'billing-model',
+      toolName: 'AskUserQuestion',
+      tokenCount: 120,
+      injectedAt: 1_000,
+      passages: [
+        {
+          chunkId: 'c1',
+          conceptSlug: 'billing-model',
+          heading: 'Charging per seat',
+          excerpt: 'Seats are counted at the end of the period.',
+          score: 0.8,
+          vendors: [],
+          classes: [],
+          citation: {
+            kind: 'document' as const,
+            chunkId: 'c1',
+            title: 'Pricing',
+            url: null,
+            relativePath: 'docs/pricing.md',
+            anchor: null,
+            startLine: null,
+            endLine: null,
+            commitSha: null,
+            language: null,
+            origin: 'user-authored' as const,
+            extractedAt: 1,
+          },
+        },
+      ],
+    });
+
+    it('renders no strip without injections', () => {
+      setSettledTurn(
+        createExecutionChatMessage({ id: 'k-none', role: 'assistant', rawContent: 'Answer' }),
+      );
+
+      expect(
+        (fixture.nativeElement as HTMLElement).querySelector(
+          '[data-testid="knowledge-used-strip"]',
+        ),
+      ).toBeNull();
+    });
+
+    it('renders the strip on a turn that used knowledge', () => {
+      setSettledTurn(
+        createExecutionChatMessage({ id: 'k-one', role: 'assistant', rawContent: 'Answer' }),
+      );
+      fixture.componentRef.setInput('knowledgeInjections', [injection()]);
+      fixture.detectChanges();
+
+      const strip = (fixture.nativeElement as HTMLElement).querySelector(
+        '[data-testid="knowledge-used-strip"]',
+      );
+      expect(strip?.textContent).toContain('Knowledge used');
+      expect(
+        (fixture.nativeElement as HTMLElement)
+          .querySelector('[data-testid="knowledge-used-toggle"]')
+          ?.getAttribute('aria-controls'),
+      ).toBe('turn-knowledge-k-one');
+    });
+
+    it('shows one strip per turn, on its last message', () => {
+      const first = createExecutionChatMessage({ id: 'k-first', role: 'assistant', rawContent: 'First' });
+      const second = createExecutionChatMessage({ id: 'k-second', role: 'assistant', rawContent: 'Second' });
+      const turns = buildTurnContexts([first, second]);
+      fixture = TestBed.createComponent(MessageBubbleComponent);
+      fixture.componentRef.setInput('message', first);
+      fixture.componentRef.setInput('turn', turns.get(first.id) ?? null);
+      fixture.componentRef.setInput('knowledgeInjections', [injection()]);
+      fixture.detectChanges();
+
+      // The first of two assistant messages is not the turn's last.
+      expect(
+        (fixture.nativeElement as HTMLElement).querySelector(
+          '[data-testid="knowledge-used-strip"]',
+        ),
+      ).toBeNull();
+
+      fixture.componentRef.setInput('message', second);
+      fixture.componentRef.setInput('turn', turns.get(second.id) ?? null);
+      fixture.detectChanges();
+
+      expect(
+        (fixture.nativeElement as HTMLElement).querySelector(
+          '[data-testid="knowledge-used-strip"]',
+        ),
+      ).not.toBeNull();
+    });
+  });
+
   it('shows one compact Ptah header per turn, including the turn after a lane report', () => {
     const first = createExecutionChatMessage({ id: 'assistant-first', role: 'assistant', rawContent: 'First' });
     const second = createExecutionChatMessage({ id: 'assistant-second', role: 'assistant', rawContent: 'Second' });

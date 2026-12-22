@@ -67,7 +67,7 @@ export interface VoiceLoopOptions {
   readonly isIndependentSpeech?: (samples: Float32Array) => boolean;
   /** Silence that ends a hands-free utterance. Defaults to `DEFAULT_COMMAND_ENDPOINT_MS`. */
   readonly endpointMs?: number;
-  /** Extra wait after a clip, in which more speech joins the same draft. Defaults to 600 ms. */
+  /** Extra wait after a clip, in which more speech joins the same draft. Defaults to 2700 ms. */
   readonly continueWindowMs?: number;
   readonly now?: () => number;
 }
@@ -115,15 +115,30 @@ const USER_CAPTION_LINGER_MS = 800;
 const FINAL_CLIP_TIMEOUT_MS = 1500;
 const UNDO_WINDOW_MS = 6000;
 const PTT_MIN_HOLD_MS = 250;
-/** After a hands-free clip, speech that starts inside this window joins the same draft. */
-const DEFAULT_CONTINUE_WINDOW_MS = 600;
+/**
+ * After a hands-free clip, speech that starts inside this window joins the same draft.
+ * Used only as a fallback before the Voice settings "Wait before sending" value arrives
+ * via {@link CommandVoiceLoop.setContinueWindowMs}; in practice that value (its default
+ * total hands-free wait is about 4 s: VAD endpoint plus this window) always wins. This
+ * window, not the VAD endpoint, carries the configurable wait: the clip has already
+ * ended and transcription already started by the time this window opens, so
+ * transcription stays as responsive as before, and speech that resumes inside the
+ * window still joins the same draft.
+ */
+export const DEFAULT_CONTINUE_WINDOW_MS = 2700;
 /** While the draft ends in an open clause, the send re-checks this often... */
 const OPEN_CLAUSE_RECHECK_MS = 400;
 /** ...and while speech has begun but the VAD has not yet confirmed it. */
 const ONSET_RECHECK_MS = 100;
 /** A pending onset defers the send at most this long, even when frames stop arriving. */
 const ONSET_DEFER_MAX_MS = 1500;
-/** ...and waits at most this long in total, so a dangling "and" cannot block the send. */
+/**
+ * ...and waits at most this long in total, so a dangling "and" cannot block the send.
+ * Only a draft already recognized as an open clause pays this cost, so a complete
+ * sentence is never slowed down by it. Added to the now-larger default wait above, an
+ * open clause already waits clearly longer than a complete sentence, so this value is
+ * unchanged.
+ */
 const OPEN_CLAUSE_HOLD_MAX_MS = 2500;
 const RECENT_SPOKEN_LIMIT = 6;
 /**
@@ -267,6 +282,8 @@ export class CommandVoiceLoop {
   >();
   /** The latest clip ended in an open clause, read from the transcript before noise cleanup. */
   private lastClipOpenClause = false;
+  /** Live continue window from Voice settings; `undefined` until `setContinueWindowMs` runs. */
+  private continueWindowMsOverride: number | undefined;
 
   public constructor(
     private readonly store: CommandCenterStore,
@@ -448,6 +465,11 @@ export class CommandVoiceLoop {
   /** Applies a new hands-free endpoint; the next utterance end uses it. */
   public setEndpointMs(ms: number): void {
     this.vad.setSilenceHangoverMs(ms);
+  }
+
+  /** Applies a new continue window; the next scheduled auto-finish uses it. */
+  public setContinueWindowMs(ms: number): void {
+    this.continueWindowMsOverride = ms;
   }
 
   private updateOutputState(): void {
@@ -1247,7 +1269,9 @@ export class CommandVoiceLoop {
   }
 
   private scheduleAutoFinish(
-    delayMs = this.options.continueWindowMs ?? DEFAULT_CONTINUE_WINDOW_MS,
+    delayMs = this.continueWindowMsOverride ??
+      this.options.continueWindowMs ??
+      DEFAULT_CONTINUE_WINDOW_MS,
   ): void {
     this.clearAutoFinish();
     this.autoFinishTimer = setTimeout(() => {

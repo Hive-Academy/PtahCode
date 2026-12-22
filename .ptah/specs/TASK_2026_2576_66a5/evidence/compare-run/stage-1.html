@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stage 2 of 6 - Deployment units</title>
+<style>
+  :root { --bg:#ffffff; --fg:#1d232b; --muted:#5b6674; --line:#d9dee5; --card:#f6f8fa; --accent:#2b6cb0; --warn:#9a5b00; }
+  html[data-theme="dark"] { --bg:#15191f; --fg:#e7ebf0; --muted:#9aa5b1; --line:#2c343e; --card:#1c222a; --accent:#7fb2e8; --warn:#e8b56a; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width:860px; margin:0 auto; padding:24px 18px 48px; }
+  h1 { font-size:1.6rem; margin:.2rem 0 .4rem; }
+  h2 { font-size:1.2rem; margin:2rem 0 .5rem; border-bottom:1px solid var(--line); padding-bottom:.25rem; }
+  h3 { font-size:1rem; margin:1.2rem 0 .3rem; }
+  .stage { color:var(--accent); font-weight:600; font-size:.9rem; text-transform:uppercase; letter-spacing:.04em; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px 16px; margin:12px 0; }
+  .muted { color:var(--muted); }
+  table { width:100%; border-collapse:collapse; margin:8px 0; font-size:.95rem; }
+  th, td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:600; }
+  code, pre { font-family: ui-monospace, Menlo, Consolas, monospace; font-size:.88em; }
+  pre { background:var(--card); border:1px solid var(--line); border-radius:6px; padding:10px 12px; overflow-x:auto; white-space:pre; }
+  .rec { border-left:4px solid var(--accent); }
+  .warn { border-left:4px solid var(--warn); }
+  ul, ol { padding-left:1.2rem; }
+</style>
+</head>
+<body>
+<main>
+<div class="stage">Stage 2 of 6</div>
+<h1>How many deployment units</h1>
+<p class="muted">Accepted domain model: five bounded contexts (Community, Membership &amp; Payments, Courses, Identity, Notifications).</p>
+
+<h2>What is true whichever layout you choose</h2>
+<p>The five contexts stay separate in the code. Each owns its own data and rules, and talks to the others only through a defined door. That part is the same in both layouts below. What changes is how many programs you release and run.</p>
+
+<h2>Terms used on this page</h2>
+<div class="card">
+<p><strong>Module</strong> - a folder of code with one public door (its interface) and private internals. Other modules may only call the door, never reach inside. Example: the Community module exposes <code>canMemberPost(memberId, communityId)</code> and hides how it looks that up.</p>
+<p><strong>Deployment unit</strong> - one program you build, release and run as a single thing. Example: one API server that you deploy with one version number.</p>
+<p><strong>Modular monolith</strong> - one deployment unit made of several modules. Example: one API server that contains the Community, Courses and Membership modules.</p>
+<p><strong>Microservices</strong> - several deployment units, one per area, each with its own database and talking over the network. Example: a Membership service and a Community service, each deployed separately.</p>
+<p><strong>Transaction</strong> - a group of database writes that all succeed or all fail together.</p>
+</div>
+
+<h2>One real story, in both layouts</h2>
+<p>Maya's payment succeeds. Her membership must become active and her community access must be granted. Same business event, two layouts:</p>
+<div class="card">
+<p><strong>Modular monolith:</strong> the Membership module changes Maya's membership and calls the Community module's door in the same process. Both writes sit in one transaction. If anything fails, both roll back. Maya either has full access or has not been charged.</p>
+<p><strong>Microservices:</strong> the Membership service saves "active" and publishes an event. The Community service receives it over a message broker later. If the broker is down, or the event is delivered twice, Maya may have paid with no access for a while. You then need a retry system, an outbox (a table that stores events until they are safely sent), and idempotency (handling the same event twice without granting access twice).</p>
+</div>
+
+<h2>The two layouts side by side</h2>
+<table>
+<tr><th>What you care about</th><th>A: Modular monolith</th><th>B: Microservices from day one</th></tr>
+<tr><td>Deployment units</td><td>1 API (background jobs run in it too)</td><td>5 services, plus a gateway and a web app</td></tr>
+<tr><td>A change that touches two areas</td><td>One change, one release.</td><td>Two services released in a planned order; old and new versions must work together during the switch.</td></tr>
+<tr><td>Debugging one member's problem</td><td>One log, one search, one stack trace.</td><td>Logs from several services; you need tracing tools to follow one request across them.</td></tr>
+<tr><td>Consistency across areas</td><td>One transaction.</td><td>No shared transaction. You build retries, outboxes and compensating steps.</td></tr>
+<tr><td>Running it on your laptop</td><td>One process and one database.</td><td>Several services, a broker and several databases running together.</td></tr>
+<tr><td>Scaling one hot area</td><td>Scale the whole API, or cache and index the hot path first.</td><td>Scale only that service.</td></tr>
+<tr><td>Setup before the first feature</td><td>Small: one pipeline, one deploy.</td><td>Larger: pipelines per service, service-to-service auth, broker, tracing. Estimate, not measured: likely a meaningful share of a three-month schedule.</td></tr>
+<tr><td>Splitting out one area later</td><td>Possible if modules only talk through their doors and own their tables.</td><td>Already split.</td></tr>
+</table>
+
+<h2>Recommendation: start with a modular monolith</h2>
+<div class="card rec">
+<p><strong>Choose A, the modular monolith, with strict module borders.</strong> Reasons you can check:</p>
+<ul>
+<li>One release, one transaction across the areas where money and access meet, one log to search.</li>
+<li>Each module still owns its data and is reached only through its door, so a module can move out later without rewriting the rest.</li>
+<li>Your launch is about three months. Microservices spend that time on plumbing that no member sees.</li>
+</ul>
+<p>Split into separate deployment units only when you can name one of these reasons:</p>
+<ul>
+<li>More than one team ships code that must release on its own schedule.</li>
+<li>One area has a genuinely different load shape, for example heavy real-time traffic in the feed.</li>
+<li>A compliance boundary. For example, if you ever hold card data yourself, isolating the payments area can shrink the audit scope. With a hosted payment provider, card data stays with the provider, so this trigger is unlikely.</li>
+</ul>
+</div>
+
+<div class="card warn">
+<h3 style="margin-top:0">On your "microservices from day one so it can scale" request</h3>
+<p><strong>What you want:</strong> the product must handle growth without a rewrite. That is a sound goal.</p>
+<p><strong>What the choice costs:</strong> a longer path to the first launch, more places for bugs where money and access disagree, and more to operate with a small team.</p>
+<p><strong>The option you were not shown:</strong> a modular monolith that scales the usual way first. Add caching for the feed, indexes on the hot queries, read copies of the database, and move the heavy generic work (video, email) to hosted services. Most growth in a community app is solved by those steps, not by splitting services.</p>
+<p><strong>What changing later costs:</strong> with strict modules, moving one area out is a bounded piece of work, roughly a few weeks per area, and the modular layout makes it the safe path. If modules are loose, the same move means untangling shared tables, which is expensive. Going the other way, from microservices back to one unit, is harder still.</p>
+<p>You can keep microservices from day one if you choose it. The architect's recommendation is still A.</p>
+</div>
+
+<h2>What is not known yet</h2>
+<ul>
+<li>How many people will build the product, and whether that changes after launch. Assumed one small team.</li>
+<li>Expected load at launch. Not stated; it will shape when caching is needed, not whether to split.</li>
+</ul>
+</main>
+<script>
+let nonce = null;
+const sendHeight = () => {
+  if (!nonce) return;
+  const px = Math.max(160, Math.min(1600, Math.ceil(document.documentElement.scrollHeight)));
+  parent.postMessage({ type: 'height', px, nonce }, '*');
+};
+addEventListener('message', (event) => {
+  if (event.source !== parent) return;
+  const data = event.data;
+  if (data?.type !== 'theme' || !['light', 'dark'].includes(data.mode) ||
+      typeof data.nonce !== 'string' || !data.vars || typeof data.vars !== 'object') return;
+  nonce = data.nonce;
+  document.documentElement.dataset.theme = data.mode;
+  for (const [name, value] of Object.entries(data.vars)) {
+    if (typeof value === 'string') document.documentElement.style.setProperty(name, value);
+  }
+  sendHeight();
+});
+new ResizeObserver(sendHeight).observe(document.documentElement);
+addEventListener('click', (event) => {
+  const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
+  if (!link) return;
+  const url = new URL(link.href, location.href);
+  if (!['http:', 'https:'].includes(url.protocol)) return;
+  event.preventDefault();
+  if (nonce) parent.postMessage({ type: 'open-link', url: url.href, nonce }, '*');
+});
+</script>
+</body>
+</html>

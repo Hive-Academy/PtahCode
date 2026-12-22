@@ -1,0 +1,532 @@
+/**
+ * KnowledgeLibraryPaneComponent — the version 1 journey, rendered.
+ *
+ * The pane is driven by a stubbed `KnowledgeStateService`, so the suite checks
+ * what the user sees and which state method a click reaches, not the RPC
+ * plumbing (that is `knowledge-state.service.spec.ts`).
+ */
+import { TestBed } from '@angular/core/testing';
+import type { ComponentFixture } from '@angular/core/testing';
+import { signal } from '@angular/core';
+import type {
+  KnowledgeBaseEntry,
+  KnowledgeProgressPayload,
+  KnowledgeReviewDocument,
+  KnowledgeSourceEntry,
+} from '@ptah-extension/shared';
+
+import { KnowledgeStateService } from '../services/knowledge-state.service';
+import { KnowledgeLibraryPaneComponent } from './knowledge-library-pane.component';
+
+const baseEntry = (
+  overrides: Partial<KnowledgeBaseEntry> = {},
+): KnowledgeBaseEntry => ({
+  id: 'b1',
+  name: 'Product handbook',
+  description: null,
+  sourceCount: 1,
+  documentCount: 12,
+  chunkCount: 140,
+  conceptCount: 8,
+  lastPreparedAt: null,
+  createdAt: 1,
+  ...overrides,
+});
+
+const sourceEntry = (
+  overrides: Partial<KnowledgeSourceEntry> = {},
+): KnowledgeSourceEntry => ({
+  id: 's1',
+  baseId: 'b1',
+  kind: 'markdown-folder',
+  title: 'Handbook',
+  rootPath: '/tmp/fixture/handbook',
+  sourceUrl: null,
+  capturedDate: '2026-01-02',
+  revision: null,
+  enabled: true,
+  syncState: 'idle',
+  lastError: null,
+  lastSyncedAt: null,
+  documentCount: 12,
+  chunkCount: 140,
+  ...overrides,
+});
+
+const reviewDoc = (
+  overrides: Partial<KnowledgeReviewDocument> = {},
+): KnowledgeReviewDocument => ({
+  id: 'd1',
+  relativePath: 'docs/intro.md',
+  title: 'Introduction',
+  qualityStatus: 'pass',
+  qualityReason: null,
+  origin: 'user-authored',
+  language: 'en',
+  chunkCount: 4,
+  duplicateOfDocumentId: null,
+  containmentRatio: null,
+  redactedSecretCount: 0,
+  decision: null,
+  preview: 'A short extract.',
+  ...overrides,
+});
+
+/** A stub with the same signal surface the pane reads. */
+function makeStateStub() {
+  const bases = signal<readonly KnowledgeBaseEntry[]>([]);
+  const selectedBaseId = signal<string | null>(null);
+  const sources = signal<readonly KnowledgeSourceEntry[]>([]);
+  const reviewSourceId = signal<string | null>(null);
+  const reviewDocuments = signal<readonly KnowledgeReviewDocument[]>([]);
+  const progress = signal<KnowledgeProgressPayload | null>(null);
+  const progressLabel = signal<string | null>(null);
+  const error = signal<string | null>(null);
+
+  return {
+    bases,
+    basesState: signal<'idle' | 'loading' | 'ready' | 'error'>('ready'),
+    selectedBaseId,
+    selectedBase: signal<KnowledgeBaseEntry | null>(null),
+    sources,
+    sourcesState: signal<'idle' | 'loading' | 'ready' | 'error'>('ready'),
+    reviewSourceId,
+    reviewDocuments,
+    reviewState: signal<'idle' | 'loading' | 'ready' | 'error'>('idle'),
+    reviewRejectedCount: signal(0),
+    reviewFlaggedCount: signal(0),
+    reviewPendingChunkCount: signal(0),
+    progress,
+    progressLabel,
+    busySourceId: signal<string | null>(null),
+    error,
+    commitReceipt: signal<Record<string, unknown> | null>(null),
+    deletionReceipt: signal<Record<string, unknown> | null>(null),
+    boundBaseId: signal<string | null>(null),
+    bindingEnabled: signal(false),
+    disclosureAckAt: signal<number | null>(null),
+    excludedCount: signal(0),
+    keptCount: signal(0),
+    refreshBases: jest.fn().mockResolvedValue(undefined),
+    refreshBinding: jest.fn().mockResolvedValue(undefined),
+    refreshSources: jest.fn().mockResolvedValue(undefined),
+    createBase: jest.fn().mockResolvedValue(undefined),
+    selectBase: jest.fn().mockResolvedValue(undefined),
+    addSource: jest.fn().mockResolvedValue(undefined),
+    prepareSource: jest.fn().mockResolvedValue(undefined),
+    cancelPrepare: jest.fn().mockResolvedValue(undefined),
+    deleteSource: jest.fn().mockResolvedValue(undefined),
+    openReview: jest.fn().mockResolvedValue(undefined),
+    closeReview: jest.fn(),
+    setDecision: jest.fn().mockResolvedValue(undefined),
+    commitSource: jest.fn().mockResolvedValue(undefined),
+    dismissError: jest.fn(),
+    dismissReceipts: jest.fn(),
+  };
+}
+
+type StateStub = ReturnType<typeof makeStateStub>;
+
+describe('KnowledgeLibraryPaneComponent', () => {
+  let state: StateStub;
+  let fixture: ComponentFixture<KnowledgeLibraryPaneComponent>;
+
+  function render(): HTMLElement {
+    fixture = TestBed.createComponent(KnowledgeLibraryPaneComponent);
+    fixture.detectChanges();
+    return fixture.nativeElement as HTMLElement;
+  }
+
+  function query<T extends Element = HTMLElement>(testId: string): T | null {
+    return (fixture.nativeElement as HTMLElement).querySelector<T>(
+      `[data-testid="${testId}"]`,
+    );
+  }
+
+  beforeEach(() => {
+    state = makeStateStub();
+    TestBed.configureTestingModule({
+      imports: [KnowledgeLibraryPaneComponent],
+      providers: [{ provide: KnowledgeStateService, useValue: state }],
+    });
+  });
+
+  it('reads the bases and the project binding on init', () => {
+    render();
+
+    expect(state.refreshBases).toHaveBeenCalledTimes(1);
+    expect(state.refreshBinding).toHaveBeenCalledTimes(1);
+  });
+
+  it('says preparation stays on this machine', () => {
+    const host = render();
+
+    expect(host.textContent).toContain('prepared on this machine');
+  });
+
+  it('explains an empty library instead of showing a blank pane', () => {
+    const host = render();
+
+    expect(host.textContent).toContain('No knowledge base yet');
+    // With no base selected the sources section stays out of the way.
+    expect(query('knowledge-add-source-form')).toBeNull();
+  });
+
+  it('creates a base from the form and clears the field', () => {
+    render();
+    const input = query<HTMLInputElement>('knowledge-new-base-name');
+    if (input === null) throw new Error('name field missing');
+    input.value = '  Handbook  ';
+    input.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    query<HTMLButtonElement>('knowledge-create-base')?.click();
+    fixture.detectChanges();
+
+    expect(state.createBase).toHaveBeenCalledWith('  Handbook  ');
+    expect(query<HTMLInputElement>('knowledge-new-base-name')?.value).toBe('');
+  });
+
+  it('does not create a base from an empty name', () => {
+    render();
+
+    const button = query<HTMLButtonElement>('knowledge-create-base');
+    expect(button?.disabled).toBe(true);
+    button?.click();
+
+    expect(state.createBase).not.toHaveBeenCalled();
+  });
+
+  it('shows each base as a chip and selects the clicked one', () => {
+    state.bases.set([baseEntry(), baseEntry({ id: 'b2', name: 'Payments' })]);
+    state.selectedBaseId.set('b1');
+    state.selectedBase.set(baseEntry());
+    render();
+
+    expect(query('knowledge-base-chip-b1')?.getAttribute('aria-pressed')).toBe(
+      'true',
+    );
+    expect(query('knowledge-base-counts')?.textContent).toContain(
+      '12 documents',
+    );
+
+    query<HTMLButtonElement>('knowledge-base-chip-b2')?.click();
+
+    expect(state.selectBase).toHaveBeenCalledWith('b2');
+  });
+
+  it('marks the base that is on for this project', () => {
+    state.bases.set([baseEntry()]);
+    state.selectedBaseId.set('b1');
+    state.boundBaseId.set('b1');
+    state.bindingEnabled.set(true);
+    const host = render();
+
+    expect(host.textContent).toContain('On for this project');
+  });
+
+  it('adds a source with the chosen kind, name and folder', () => {
+    state.bases.set([baseEntry()]);
+    state.selectedBaseId.set('b1');
+    render();
+
+    const kind = query<HTMLSelectElement>('knowledge-new-source-kind');
+    const title = query<HTMLInputElement>('knowledge-new-source-title');
+    const path = query<HTMLInputElement>('knowledge-new-source-path');
+    if (!kind || !title || !path) throw new Error('add-source form missing');
+    kind.value = 'local-repo';
+    kind.dispatchEvent(new Event('change'));
+    title.value = 'App';
+    title.dispatchEvent(new Event('input'));
+    path.value = '/tmp/fixture/app';
+    path.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    query<HTMLButtonElement>('knowledge-add-source')?.click();
+
+    expect(state.addSource).toHaveBeenCalledWith({
+      kind: 'local-repo',
+      title: 'App',
+      rootPath: '/tmp/fixture/app',
+      capturedDate: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+    });
+  });
+
+  it('keeps Add source disabled until a name and a folder are given', () => {
+    state.bases.set([baseEntry()]);
+    state.selectedBaseId.set('b1');
+    render();
+
+    expect(query<HTMLButtonElement>('knowledge-add-source')?.disabled).toBe(
+      true,
+    );
+
+    const title = query<HTMLInputElement>('knowledge-new-source-title');
+    if (title === null) throw new Error('title field missing');
+    title.value = 'App';
+    title.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    // A name alone is not enough: there is nothing to read without a folder.
+    expect(query<HTMLButtonElement>('knowledge-add-source')?.disabled).toBe(
+      true,
+    );
+  });
+
+  it('offers the three version 1 source kinds', () => {
+    state.bases.set([baseEntry()]);
+    state.selectedBaseId.set('b1');
+    render();
+
+    const options = Array.from(
+      query<HTMLSelectElement>('knowledge-new-source-kind')?.options ?? [],
+    ).map((option) => option.value);
+    expect(options).toEqual(['markdown-folder', 'html-folder', 'local-repo']);
+  });
+
+  it('shows a source row with its folder, counts and state', () => {
+    state.bases.set([baseEntry()]);
+    state.selectedBaseId.set('b1');
+    state.sources.set([
+      sourceEntry({ syncState: 'ready', revision: 'abcdef1234567' }),
+    ]);
+    render();
+
+    const row = query('knowledge-source-row-s1');
+    expect(row?.textContent).toContain('Handbook');
+    expect(row?.textContent).toContain('/tmp/fixture/handbook');
+    expect(row?.textContent).toContain('Stored');
+    expect(row?.textContent).toContain('Markdown folder');
+    // The revision is shortened, as a commit is everywhere else in Ptah.
+    expect(row?.textContent).toContain('abcdef12');
+  });
+
+  it('shows the error of a failed source', () => {
+    state.bases.set([baseEntry()]);
+    state.selectedBaseId.set('b1');
+    state.sources.set([
+      sourceEntry({
+        syncState: 'error',
+        lastError: 'The folder is unreadable',
+      }),
+    ]);
+    const host = render();
+
+    expect(host.textContent).toContain('The folder is unreadable');
+    expect(host.textContent).toContain('Failed');
+  });
+
+  it('starts a prepare run from the row', () => {
+    state.bases.set([baseEntry()]);
+    state.selectedBaseId.set('b1');
+    state.sources.set([sourceEntry()]);
+    render();
+
+    query<HTMLButtonElement>('knowledge-prepare-s1')?.click();
+
+    expect(state.prepareSource).toHaveBeenCalledWith('s1', false);
+  });
+
+  it.each([
+    ['idle', false],
+    ['running', false],
+    ['ready', true],
+    ['review', true],
+    ['error', true],
+  ] as const)(
+    'restarts a %s source: %s, and labels the button to match',
+    (syncState, restart) => {
+      state.bases.set([baseEntry()]);
+      state.selectedBaseId.set('b1');
+      state.sources.set([sourceEntry({ syncState })]);
+      render();
+
+      const button = query<HTMLButtonElement>('knowledge-prepare-s1');
+      expect(button?.textContent?.trim()).toBe(
+        restart ? 'Prepare again' : 'Prepare',
+      );
+      button?.click();
+
+      // Without a restart the host skips every finished stage, so changed and
+      // new files would never be read.
+      expect(state.prepareSource).toHaveBeenCalledWith('s1', restart);
+    },
+  );
+
+  it('offers Stop only while a run is going', () => {
+    state.bases.set([baseEntry()]);
+    state.selectedBaseId.set('b1');
+    state.sources.set([sourceEntry()]);
+    render();
+    expect(query('knowledge-cancel-s1')).toBeNull();
+
+    state.sources.set([sourceEntry({ syncState: 'running' })]);
+    fixture.detectChanges();
+    query<HTMLButtonElement>('knowledge-cancel-s1')?.click();
+
+    expect(state.cancelPrepare).toHaveBeenCalledWith('s1');
+  });
+
+  it('offers Review only once the run is waiting for it', () => {
+    state.bases.set([baseEntry()]);
+    state.selectedBaseId.set('b1');
+    state.sources.set([sourceEntry()]);
+    render();
+    expect(query('knowledge-review-s1')).toBeNull();
+
+    state.sources.set([sourceEntry({ syncState: 'review' })]);
+    fixture.detectChanges();
+    expect(query('knowledge-source-row-s1')?.textContent).toContain(
+      'Waiting for your review',
+    );
+    query<HTMLButtonElement>('knowledge-review-s1')?.click();
+
+    expect(state.openReview).toHaveBeenCalledWith('s1');
+  });
+
+  it('shows the live progress bar and the file in flight', () => {
+    state.bases.set([baseEntry()]);
+    state.selectedBaseId.set('b1');
+    state.progressLabel.set('Reading text — 3 of 10');
+    state.progress.set({
+      runId: 'r1',
+      sourceId: 's1',
+      baseId: 'b1',
+      stage: 'extract',
+      done: 3,
+      total: 10,
+      current: 'docs/intro.md',
+      at: 1,
+    });
+    render();
+
+    const progress = query('knowledge-progress');
+    expect(progress?.textContent).toContain('Reading text — 3 of 10');
+    expect(progress?.textContent).toContain('docs/intro.md');
+  });
+
+  it('hides the progress bar when nothing is running', () => {
+    state.bases.set([baseEntry()]);
+    state.selectedBaseId.set('b1');
+    render();
+
+    expect(query('knowledge-progress')).toBeNull();
+  });
+
+  it('confirms before deleting a source and reports what went', () => {
+    state.bases.set([baseEntry()]);
+    state.selectedBaseId.set('b1');
+    state.sources.set([sourceEntry()]);
+    const confirmSpy = jest.spyOn(window, 'confirm').mockReturnValue(false);
+    render();
+
+    query<HTMLButtonElement>('knowledge-delete-s1')?.click();
+    expect(confirmSpy).toHaveBeenCalledWith(
+      expect.stringContaining('everything Ptah derived from it'),
+    );
+    expect(state.deleteSource).not.toHaveBeenCalled();
+
+    confirmSpy.mockReturnValue(true);
+    query<HTMLButtonElement>('knowledge-delete-s1')?.click();
+    expect(state.deleteSource).toHaveBeenCalledWith('s1');
+
+    confirmSpy.mockRestore();
+  });
+
+  it('renders the review and forwards a verdict', () => {
+    state.bases.set([baseEntry()]);
+    state.selectedBaseId.set('b1');
+    state.sources.set([sourceEntry({ syncState: 'review' })]);
+    state.reviewSourceId.set('s1');
+    state.reviewDocuments.set([reviewDoc()]);
+    state.keptCount.set(1);
+    render();
+
+    expect(query('knowledge-review-section')).not.toBeNull();
+    query<HTMLButtonElement>('knowledge-review-exclude-d1')?.click();
+
+    expect(state.setDecision).toHaveBeenCalledWith('d1', 'exclude');
+  });
+
+  it('stores the kept documents and names the count on the button', () => {
+    state.reviewSourceId.set('s1');
+    state.reviewDocuments.set([reviewDoc(), reviewDoc({ id: 'd2' })]);
+    state.keptCount.set(2);
+    render();
+
+    const commit = query<HTMLButtonElement>('knowledge-commit');
+    expect(commit?.textContent).toContain('Store 2 kept documents');
+    commit?.click();
+
+    expect(state.commitSource).toHaveBeenCalledTimes(1);
+  });
+
+  it('cannot store when everything is excluded', () => {
+    state.reviewSourceId.set('s1');
+    state.reviewDocuments.set([reviewDoc({ decision: 'exclude' })]);
+    state.keptCount.set(0);
+    state.excludedCount.set(1);
+    const host = render();
+
+    expect(query<HTMLButtonElement>('knowledge-commit')?.disabled).toBe(true);
+    expect(host.textContent).toContain('1 excluded so far');
+  });
+
+  it('closes the review on demand', () => {
+    state.reviewSourceId.set('s1');
+    state.reviewDocuments.set([reviewDoc()]);
+    render();
+
+    query<HTMLButtonElement>('knowledge-close-review')?.click();
+
+    expect(state.closeReview).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows and dismisses an error', () => {
+    state.error.set('The folder is unreadable');
+    render();
+
+    expect(query('knowledge-error')?.textContent).toContain(
+      'The folder is unreadable',
+    );
+    (
+      (fixture.nativeElement as HTMLElement).querySelector(
+        'ptah-alert button',
+      ) as HTMLButtonElement
+    ).click();
+
+    expect(state.dismissError).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports what a commit stored', () => {
+    state.commitReceipt.set({
+      sourceTitle: 'Handbook',
+      storedDocumentCount: 4,
+      storedChunkCount: 52,
+      conceptCount: 7,
+      excludedDocumentCount: 1,
+    });
+    render();
+
+    const receipt = query('knowledge-commit-receipt');
+    expect(receipt?.textContent).toContain('Stored 4 documents');
+    expect(receipt?.textContent).toContain('52 passages');
+    expect(receipt?.textContent).toContain('1 excluded');
+  });
+
+  it('reports the whole cascade a delete removed', () => {
+    state.deletionReceipt.set({
+      sourceTitle: 'Handbook',
+      documentCount: 3,
+      chunkCount: 40,
+      conceptCount: 2,
+      linkCount: 6,
+      vectorCount: 40,
+    });
+    render();
+
+    const receipt = query('knowledge-deletion-receipt');
+    expect(receipt?.textContent).toContain('Deleted everything from Handbook');
+    expect(receipt?.textContent).toContain('40 index');
+  });
+});

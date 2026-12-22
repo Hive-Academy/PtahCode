@@ -70,6 +70,7 @@ const READ_TOOLS: ReadonlySet<string> = new Set([
   'ptah_get_symbol_index',
   'ptah_code_search_symbols',
   'ptah_memory_search',
+  'ptah_knowledge_search',
   'ptah_relevance_rank_files',
   'ptah_project_detect_monorepo',
   'ptah_lsp_references',

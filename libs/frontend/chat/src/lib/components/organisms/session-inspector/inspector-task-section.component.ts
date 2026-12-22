@@ -1617,15 +1617,12 @@ let nextTaskSectionId = 0;
     .task-block-card {
       background: var(--surface-block-fill);
       border: var(--ptah-border-width) solid var(--elev-block-ink);
-      box-shadow: var(--elev-block-shadow);
       transition: background-color var(--ptah-duration-fast) var(--ptah-ease-standard),
-                  border-color var(--ptah-duration-fast) var(--ptah-ease-standard),
-                  box-shadow var(--ptah-duration-fast) var(--ptah-ease-standard);
+                  border-color var(--ptah-duration-fast) var(--ptah-ease-standard);
     }
     .task-block-card:hover { background: var(--surface-block-fill-hover); }
     .task-block-card:has(:focus-visible) {
       border-color: var(--elev-block-ink-strong);
-      box-shadow: var(--elev-block-shadow-strong);
     }
     @media (prefers-reduced-motion: reduce) { .task-block-card { transition: none; } }
     /* :hover is named here for the same reason as on the plan-limit block: \`.task-block-card\`
@@ -1672,14 +1669,6 @@ let nextTaskSectionId = 0;
     }
     .pending-stat ::ng-deep .tabular-nums {
       padding-inline: 0.875rem 0;
-    }
-    @container (max-width: 380px) {
-      .task-block-card { box-shadow: var(--elev-block-shadow-sm); }
-      /* The focus rule must be repeated here. Outside the query,
-         \`.task-block-card:has(:focus-visible)\` is (0,2,0) and outranks the (0,1,0) resting rule
-         above, so a focused narrow card would keep the 4px offset while its resting neighbour
-         shows 3px. This selector matches that specificity and comes later, so it wins. */
-      .task-block-card:has(:focus-visible) { box-shadow: var(--elev-block-shadow-strong-sm); }
     }
     @container (max-width: 319px) {
       .task-stats {

@@ -20,7 +20,11 @@ import {
   rootWorkState,
 } from '../model/work-projection';
 import { CommandCenterProjectionSource } from '../components/command-center-projection.source';
-import { ClaudeRpcService, injectWallClock } from '@ptah-extension/core';
+import {
+  AppStateManager,
+  ClaudeRpcService,
+  injectWallClock,
+} from '@ptah-extension/core';
 import { CommandCenterStore } from '../model/command-center.store';
 import { summarizeVoiceProviders } from '../model/voice-provider-summary';
 import { CommandCenterSessionCoordinator } from '../model/session-coordinator';
@@ -49,6 +53,7 @@ export class CommandCenterVoiceService {
     this.coordinator,
   );
   private readonly rpc = inject(ClaudeRpcService);
+  private readonly appState = inject(AppStateManager, { optional: true });
   private readonly destroyRef = inject(DestroyRef);
   private readonly chat = inject(ChatStore);
   private readonly voiceSessions = inject(CommandCenterVoiceSessionService);
@@ -221,6 +226,23 @@ export class CommandCenterVoiceService {
       unsubscribe();
       void this.endVoice();
       unregister();
+    });
+
+    // Follows the saved endpoint and send-wait settings, so a change applies to
+    // the next pause with no restart, even while the Command Center page is
+    // closed (this service is root-scoped and outlives the page). The applied
+    // endpoint is capped at the selected send wait, so an endpoint saved before
+    // this setting existed (up to the old 2500 ms maximum) cannot push the real
+    // total wait past the number the settings UI shows.
+    effect(() => {
+      const sendWaitMs = this.appState?.commandCenterSendWaitMs();
+      const rawEndpointMs = this.appState?.commandCenterEndpointMs();
+      if (sendWaitMs === undefined || rawEndpointMs === undefined) return;
+      const endpointMs = Math.min(rawEndpointMs, sendWaitMs);
+      untracked(() => {
+        this.voice.setEndpointMs(endpointMs);
+        this.voice.setContinueWindowMs(Math.max(0, sendWaitMs - endpointMs));
+      });
     });
 
     let previousWorkspace = this.tabs.activeWorkspacePath;

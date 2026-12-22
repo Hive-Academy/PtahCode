@@ -9587,7 +9587,8 @@ describe('MCP tool profile listing, eager loading and dispatch', () => {
       // ptah_grep); the five write tools are hidden from a
       // caller whose credential has no `cronWriteApproval`. +1:
       // ptah_lane_usage (TASK_2026_2405). +1: ptah_session_close (P6).
-      expect(coding).toHaveLength(hasIDECapabilities ? 82 : 79);
+      // +1: ptah_knowledge_search (TASK_2026_2577).
+      expect(coding).toHaveLength(hasIDECapabilities ? 83 : 80);
       expect(coding.map((tool) => tool.name)).toContain(
         'ptah_artifact_publish',
       );

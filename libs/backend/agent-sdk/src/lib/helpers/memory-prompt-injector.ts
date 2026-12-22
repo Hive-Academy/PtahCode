@@ -30,6 +30,8 @@ import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import {
   MEMORY_CONTRACT_TOKENS,
   MemoryOwnershipError,
+  RRF_SEARCH_K,
+  MIN_SOURCE_WEIGHT,
   assertAdmitted,
   type AdmittedBotAccess,
   type IBotMemoryAccess,
@@ -73,7 +75,28 @@ export interface CorpusReader {
 const MAX_HITS = 5;
 const MAX_CHUNK_CHARS = 400;
 const MIN_QUERY_LENGTH = 8;
-const MIN_SCORE = 0.05;
+
+/**
+ * MemorySearchService's search() scores hits by Reciprocal Rank Fusion:
+ * sum(weight / (RRF_SEARCH_K + rank)) over the contributing lists, with
+ * per-source weights summing to 1 but NOT split evenly — the weight given
+ * to BM25 vs. vector depends on query length (see MIN_SOURCE_WEIGHT's doc
+ * comment). The maximum reachable score — a hit ranked #1 in every
+ * contributing list — is 1 / (RRF_SEARCH_K + 1), e.g. 1/26 ≈ 0.0385 for
+ * RRF_SEARCH_K = 25, regardless of the weight split (the weights still sum
+ * to 1). The previous floor of 0.05 sat above that ceiling, so no hit could
+ * ever qualify and recall never injected.
+ *
+ * The floor is set to the worst case of "ranked #1 in a single channel
+ * alone": MIN_SOURCE_WEIGHT / (RRF_SEARCH_K + 1) ≈ 0.0115. Using the equal
+ * 0.5/0.5 split instead would set the floor too high — a BM25-only top hit
+ * on a query of 4+ tokens (BM25 weight 0.3) would then score below it and
+ * be wrongly filtered. A memory that is the top hit of at least one
+ * retrieval channel, under any weight split the search side uses, clears
+ * this floor; a memory that never ranks #1 in any channel is treated as
+ * noise and filtered.
+ */
+const MIN_SCORE = MIN_SOURCE_WEIGHT / (RRF_SEARCH_K + 1);
 
 const SESSION_START_SECTION = 'ptah';
 const SESSION_START_INJECTION_ENABLED_KEY =

@@ -228,7 +228,9 @@ it('classifies every catalog method once and preserves the expected totals', () 
   }
   expect(counts).toEqual({
     allowed: 382,
-    HOST_ONLY: 166,
+    // 165 before the knowledge library; its fourteen methods are all host-only,
+    // because a base is built from the user's own documents and local paths.
+    HOST_ONLY: 182,
     REMOTE_FORBIDDEN: REMOTE_ACCESS_RPC_METHOD_NAMES.length,
   });
 });

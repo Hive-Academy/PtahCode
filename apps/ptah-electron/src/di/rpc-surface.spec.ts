@@ -43,6 +43,7 @@ import {
 } from '@ptah-extension/rpc-handlers';
 
 import { createElectronRpcHostProfile } from '../rpc-host-profile';
+import { KNOWLEDGE_COMPOSITION_FAILED } from './knowledge-unavailable';
 
 describe('Electron RPC surface', () => {
   const container = {
@@ -65,6 +66,24 @@ describe('Electron RPC surface', () => {
   ]).sort();
   it('excludes nothing', () => {
     expect(surface.excluded).toEqual([]);
+  });
+
+  it('turns knowledge off for the run when its composition failed', () => {
+    const failed = {
+      isRegistered: jest.fn(
+        (token: unknown) => token === KNOWLEDGE_COMPOSITION_FAILED,
+      ),
+      resolve: jest.fn(),
+    } as unknown as Parameters<typeof createElectronRpcHostProfile>[0];
+    const failedSurface = deriveRpcSurface(
+      createElectronRpcHostProfile(failed, logger),
+    );
+    expect(
+      failedSurface.registered.some((m) => m.startsWith('knowledge:')),
+    ).toBe(false);
+    expect(surface.registered.some((m) => m.startsWith('knowledge:'))).toBe(
+      true,
+    );
   });
 
   it('serves the routing evidence RPC on Electron', () => {

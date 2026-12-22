@@ -62,6 +62,8 @@ import {
 import { toUserMessageMarkdown } from '../../utils/user-message-markdown.utils';
 import { TurnDisclosureRowComponent } from '../molecules/turn/turn-disclosure-row.component';
 import { TurnActivityPanelComponent } from '../molecules/turn/turn-activity-panel.component';
+import { KnowledgeUsedStripComponent } from '../molecules/turn/knowledge-used-strip.component';
+import type { KnowledgeInjectionRecord } from '../../services/knowledge-injection.store';
 import { SESSION_EMBED_CHROME } from '../../tokens/session-embed-chrome.token';
 
 /** Rail clamp height for assistant prose (design-spec §1: 16 lines, 20 rem). */
@@ -136,6 +138,7 @@ function turnHasActivityData(turn: TurnContext): boolean {
     AgentAvatarComponent,
     ReportResponseButtonComponent,
     TurnDisclosureRowComponent,
+    KnowledgeUsedStripComponent,
     TurnActivityPanelComponent,
     LucideAngularModule,
     PtahIconButtonDirective,
@@ -215,6 +218,13 @@ export class MessageBubbleComponent {
    * without a disclosure row or `Show activity`.
    */
   readonly turn = input<TurnContext | null>(null);
+
+  /**
+   * What the host injected into this turn from the user's own knowledge
+   * (U9 limit 5). Passed in rather than read from a store, so the bubble stays
+   * presentational and a transcript without knowledge pays nothing.
+   */
+  readonly knowledgeInjections = input<readonly KnowledgeInjectionRecord[]>([]);
 
   /** The tab's density preference (design-spec §3.8). */
   readonly viewMode = input<'full' | 'compact'>('full');
@@ -388,6 +398,11 @@ export class MessageBubbleComponent {
       ? `turn-log-${turn.turnId}`
       : `turn-log-${turn.turnId}-${turn.index}`;
   });
+
+  /** `aria-controls` target of the Knowledge used strip. */
+  protected readonly knowledgePanelId = computed(
+    () => `turn-knowledge-${this.turn()?.turnId ?? this.message().id}`,
+  );
 
   /** `aria-controls` target of `Show activity`. */
   protected readonly panelId = computed(
