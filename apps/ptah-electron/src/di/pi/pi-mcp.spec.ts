@@ -1,5 +1,11 @@
 import 'reflect-metadata';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -26,6 +32,8 @@ import { validPiCatalogEntry } from './pi-protocol';
 const SECRET_BEARER = 'not a real token';
 const SECRET_URL_KEY = 'not-a-real-url-key';
 const SECRET_STDIO_ENV = 'not-a-real-env-value';
+const STORED = 'plain words as a stored key';
+const redact = (text: string) => text;
 
 function capabilityPolicy(
   workspaceRoot: string,
@@ -264,6 +272,7 @@ describe('pi-mcp', () => {
     try {
       // Slow server times out at the short list wait; fast + local still load.
       const firstPromise = loadPiMcpTools({
+        redact,
         gateway,
         workspaceRoot: root,
         toolProfile: 'coding',
@@ -350,6 +359,7 @@ describe('pi-mcp', () => {
       endpoints = endpoints.filter((e) => e.serverName !== 'local');
 
       const nextChat = await loadPiMcpTools({
+        redact,
         gateway,
         workspaceRoot: root,
         toolProfile: 'coding',
@@ -370,6 +380,7 @@ describe('pi-mcp', () => {
       const { logger, warn } = makeLogger();
 
       const disabled = await loadPiMcpTools({
+        redact,
         gateway: makeMockGateway([]),
         workspaceRoot: root,
         toolProfile: 'disabled',
@@ -422,6 +433,7 @@ describe('pi-mcp', () => {
       ]);
 
       const set = await loadPiMcpTools({
+        redact,
         gateway,
         workspaceRoot: root,
         toolProfile: 'coding',
@@ -471,6 +483,7 @@ describe('pi-mcp', () => {
         content: [{ type: 'text', text: 'updated' }],
       });
       const set = await loadPiMcpTools({
+        redact,
         gateway,
         workspaceRoot: root,
         toolProfile: 'coding',
@@ -530,6 +543,7 @@ describe('pi-mcp', () => {
         content: [{ type: 'text', text: 'ok' }],
       });
       const set = await loadPiMcpTools({
+        redact,
         gateway,
         workspaceRoot: root,
         toolProfile: 'coding',
@@ -656,6 +670,7 @@ describe('pi-mcp', () => {
         ],
       });
       const set = await loadPiMcpTools({
+        redact,
         gateway,
         workspaceRoot: root,
         toolProfile: 'coding',
@@ -698,6 +713,35 @@ describe('pi-mcp', () => {
       });
     });
 
+    it('removes stored keys before it saves a large result to a file', async () => {
+      const root = workspace();
+      const line = 'payload-data '.repeat(6);
+      const text = [...Array(400).fill(line), STORED, ...Array(400).fill(line)];
+      const gateway = makeMockGateway([tool], {
+        content: [{ type: 'text', text: text.join('\n') }],
+      });
+      const set = await loadPiMcpTools({
+        gateway,
+        workspaceRoot: root,
+        redact: (value) => value.replaceAll(STORED, '[redacted]'),
+        toolProfile: 'coding',
+      });
+      await makeGate('yolo').gate.call(
+        'res-key',
+        'demo__run',
+        {},
+        new AbortController().signal,
+        (name) => set.resolve(name),
+      );
+      const dir = join(root, '.ptah', 'tmp', 'mcp-out');
+      const saved = readdirSync(dir)
+        .filter((name) => name.endsWith('.txt'))
+        .map((name) => readFileSync(join(dir, name), 'utf8'));
+      expect(saved).toHaveLength(1);
+      expect(saved[0]).toContain('[redacted]');
+      expect(saved[0]).not.toContain(STORED);
+    });
+
     it('reduces and spools large text results using the shared output reducer', async () => {
       const root = workspace();
       const largeText = Array.from(
@@ -708,6 +752,7 @@ describe('pi-mcp', () => {
         content: [{ type: 'text', text: largeText }],
       });
       const set = await loadPiMcpTools({
+        redact,
         gateway,
         workspaceRoot: root,
         toolProfile: 'coding',
@@ -735,6 +780,7 @@ describe('pi-mcp', () => {
         isError: true,
       });
       const errSet = await loadPiMcpTools({
+        redact,
         gateway: errGateway,
         workspaceRoot: root,
         toolProfile: 'coding',
@@ -756,6 +802,7 @@ describe('pi-mcp', () => {
         new Error(`ECONNREFUSED Bearer ${SECRET_BEARER}`),
       );
       const throwSet = await loadPiMcpTools({
+        redact,
         gateway: throwGateway,
         workspaceRoot: root,
         toolProfile: 'coding',
@@ -793,6 +840,7 @@ describe('pi-mcp', () => {
         () => new Promise<McpGatewayCallResult>(() => undefined),
       );
       const set = await loadPiMcpTools({
+        redact,
         gateway,
         workspaceRoot: root,
         toolProfile: 'coding',
@@ -887,6 +935,7 @@ describe('pi-mcp', () => {
         () => new Promise<readonly McpGatewayTool[]>(() => undefined),
       );
       const hungPromise = loadPiMcpTools({
+        redact,
         gateway: hung,
         workspaceRoot: root,
         toolProfile: 'coding',
@@ -901,6 +950,7 @@ describe('pi-mcp', () => {
       expect(
         (
           await loadPiMcpTools({
+            redact,
             gateway: failing,
             workspaceRoot: root,
             toolProfile: 'coding',
@@ -912,6 +962,7 @@ describe('pi-mcp', () => {
 
       const openAbort = new AbortController();
       const cancelled = loadPiMcpTools({
+        redact,
         gateway: hung,
         workspaceRoot: root,
         toolProfile: 'coding',

@@ -96,6 +96,7 @@ async function formatResult(
   result: McpGatewayCallResult,
   toolName: string,
   root: string,
+  redact: (text: string) => string,
 ): Promise<PiMcpToolResult> {
   const texts: string[] = [];
   const images: PiToolImage[] = [];
@@ -129,7 +130,8 @@ async function formatResult(
   }
   if (!texts.length && !images.length && result.structuredContent !== undefined)
     texts.push(JSON.stringify(result.structuredContent));
-  const raw = texts.join('\n');
+  // A long result is saved to a file and then cut, so remove stored keys first.
+  const raw = redact(texts.join('\n'));
   if (!raw) return images.length ? { output: '', images } : { output: '' };
   const { text: output } = await applyOutputBudget({
     text: raw,
@@ -187,6 +189,8 @@ async function listTools(
 export async function loadPiMcpTools(options: {
   readonly gateway?: PiMcpGatewayPort;
   readonly workspaceRoot: string;
+  /** Removes stored keys from tool output. */
+  readonly redact: (text: string) => string;
   readonly toolProfile: 'coding' | 'apps' | 'disabled';
   readonly existingNames?: ReadonlySet<string>;
   readonly logger?: Logger;
@@ -263,7 +267,12 @@ export async function loadPiMcpTools(options: {
               }
               signal.throwIfAborted();
               recheck();
-              const formatted = await formatResult(result, name, root);
+              const formatted = await formatResult(
+                result,
+                name,
+                root,
+                options.redact,
+              );
               signal.throwIfAborted();
               recheck();
               if (result.isError === true)

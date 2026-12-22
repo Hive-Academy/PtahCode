@@ -714,6 +714,7 @@ export function createPiComposition(options: {
           live.mcp = await loadPiMcpTools({
             gateway: services.mcpGateway,
             workspaceRoot: cwd,
+            redact: redactText,
             toolProfile,
             existingNames: new Set(live.catalog.entries.map((t) => t.name)),
             logger: services.logger,
