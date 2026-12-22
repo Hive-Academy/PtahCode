@@ -82,7 +82,8 @@ export class VoiceInputService {
     inject(DestroyRef).onDestroy(() => this.teardownRecording());
   }
 
-  async startRecording(): Promise<void> {
+  /** `onLimit` stops a recording that reaches the time limit, in place of the plain stop. */
+  async startRecording(onLimit?: () => void): Promise<void> {
     if (this._state() !== 'idle') return;
 
     this._error.set(null);
@@ -130,10 +131,13 @@ export class VoiceInputService {
     this.recorder.start();
     this._state.set('recording');
     this.stoppedSeconds.set(0);
-    this.startTimers();
+    this.startTimers(onLimit ?? (() => void this.stopRecording()));
   }
 
-  async stopRecording(): Promise<VoiceTranscriptionResult | null> {
+  /** `refusal` runs before the audio leaves; a message from it stops the upload. */
+  async stopRecording(
+    refusal?: () => Promise<string | null>,
+  ): Promise<VoiceTranscriptionResult | null> {
     if (this._state() !== 'recording' || !this.recorder) {
       this.teardownRecording();
       return null;
@@ -164,7 +168,10 @@ export class VoiceInputService {
 
     this._state.set('transcribing');
     try {
-      const result = await this.transcribe(blob);
+      const refused = await refusal?.();
+      const result = refused
+        ? { ok: false, error: refused }
+        : await this.transcribe(blob);
       this._state.set('idle');
       if (!result.ok && result.error) {
         this._error.set(result.error);
@@ -234,12 +241,10 @@ export class VoiceInputService {
     return '';
   }
 
-  private startTimers(): void {
+  private startTimers(onLimit: () => void): void {
     this.releaseClock = this.clock.acquire();
     this.recordingStartedAt.set(this.clock.now());
-    this.autoStopTimer = setTimeout(() => {
-      void this.stopRecording();
-    }, MAX_RECORDING_MS);
+    this.autoStopTimer = setTimeout(onLimit, MAX_RECORDING_MS);
   }
 
   private clearTimers(): void {

@@ -1392,7 +1392,13 @@ export class VoiceSessionLoop {
     const exits = this.exits;
     const { beforeSendClip } = this.port;
     try {
-      if (beforeSendClip) consent = await beforeSendClip();
+      if (beforeSendClip) {
+        consent = await beforeSendClip();
+        // Also for a cancelled draft: an open microphone would bring the question back.
+        if (consent === 'declined') this.closeRefusedMic();
+        // Removed or cancelled while the question was open: the audio must not leave.
+        if (this.retainedClips.get(slotKey(slot)) !== clip) return;
+      }
       if (consent === 'allowed') {
         const result = await this.rpc.call('voice:transcribe', clip, {
           timeout: 30_000,
@@ -1406,8 +1412,6 @@ export class VoiceSessionLoop {
       // degradation-audit: reported — a failed clip stays in the draft with Retry and Remove
       transcript = null;
     }
-    // Also for a cancelled draft: an open microphone would bring the question back.
-    if (consent === 'declined') this.closeRefusedMic();
     // The sent snapshot is read-only: a result that arrives mid-submit applies after it.
     if (this.submitWindow.isOpen) await this.submitWindow.settled();
     // A result for a cancelled or retired draft is dropped.

@@ -22,13 +22,14 @@ function setup(options: { electron?: boolean } = {}) {
     cancelRecording: jest.fn(() => state.set('idle')),
     elapsedSeconds: elapsed,
     error,
-    startRecording: jest.fn(async () => {
+    startRecording: jest.fn(async (_onLimit?: () => void) => {
       error.set(startError);
       if (!startError) state.set('recording');
     }),
-    stopRecording: jest.fn(async () => {
+    stopRecording: jest.fn(async (refusal?: () => Promise<string | null>) => {
+      const refused = await refusal?.();
       state.set('idle');
-      return stopResult;
+      return refused ? { ok: false, error: refused } : stopResult;
     }),
   };
   TestBed.configureTestingModule({
@@ -134,6 +135,47 @@ describe('ComposerVoiceButtonComponent', () => {
     expect(voice.stopRecording).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['declined', 'The recording was not sent for transcription.'],
+    [
+      'unknown',
+      'Could not read the voice settings. The recording was not sent.',
+    ],
+  ] as const)(
+    'checks the consent again before the upload: %s',
+    async (answer, message) => {
+      const { component, consent, state, transcripts, failures } = setup();
+      state.set('recording');
+      consent.check.mockResolvedValueOnce(answer);
+      await component.toggle();
+      expect(transcripts).toEqual([]);
+      expect(failures).toEqual([message]);
+    },
+  );
+
+  it('checks the consent and keeps the words at the time limit', async () => {
+    const { component, consent, voice, transcripts, setStopResult } = setup();
+    await component.toggle();
+    setStopResult({ ok: true, transcript: 'a long thought' });
+    voice.startRecording.mock.calls[0][0]?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(consent.check).toHaveBeenCalledTimes(2);
+    expect(transcripts).toEqual(['a long thought']);
+  });
+
+  it('uploads nothing when the composer closes during the second question', async () => {
+    const { component, consent, fixture, voice, state } = setup();
+    state.set('recording');
+    consent.check.mockImplementationOnce(async () => {
+      fixture.destroy();
+      return 'allowed';
+    });
+    await component.toggle();
+    expect(await voice.stopRecording.mock.results[0].value).toMatchObject({
+      ok: false,
+    });
+  });
+
   it('emits nothing for an empty transcript', async () => {
     const { component, state, transcripts, failures, setStopResult } = setup();
     state.set('recording');
@@ -186,7 +228,7 @@ describe('ComposerVoiceButtonComponent', () => {
       release: async () => undefined,
     });
     fixture.detectChanges();
-    await fixture.whenStable();
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(voice.stopRecording).toHaveBeenCalledTimes(1);
     expect(transcripts).toEqual(['half a thought']);
   });

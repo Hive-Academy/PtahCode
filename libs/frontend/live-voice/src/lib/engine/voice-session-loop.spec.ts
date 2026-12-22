@@ -1738,6 +1738,68 @@ describe('VoiceSessionLoop', () => {
       expect(h.store.captureOpen()).toBe(false);
     });
 
+    it.each(['cancel', 'remove'] as const)(
+      'never sends a clip after %s, also if the user then accepts the question',
+      async (action) => {
+        const answer = deferred<ClipConsent>();
+        const h = createHarness(
+          'tap',
+          {},
+          { beforeSendClip: () => answer.promise },
+        );
+        await h.loop.start();
+        const sent = h.loop['onClip'](clip('a'));
+        const segment = h.store.draft().segments.find((s) => s.kind === 'clip');
+        if (segment?.kind !== 'clip') throw new Error('The clip is not kept.');
+        if (action === 'cancel') h.loop.cancelDraft();
+        else h.loop.removeClip(segment.id);
+        answer.resolve('allowed');
+        await sent;
+        expect(h.rpc.call).not.toHaveBeenCalledWith(
+          'voice:transcribe',
+          expect.anything(),
+          expect.anything(),
+        );
+        expect(h.store.voiceError()).toBeNull();
+      },
+    );
+
+    it('lands the words of a clip that is allowed after a handover', async () => {
+      const answer = deferred<ClipConsent>();
+      const h = createHarness(
+        'tap',
+        {},
+        { beforeSendClip: () => answer.promise },
+      );
+      await h.loop.start();
+      const sent = h.loop['onClip'](clip('a'));
+      await h.loop.exit({ keepDraft: true });
+      answer.resolve('allowed');
+      await flush();
+      await h.transcribe('a', 'half a thought');
+      await sent;
+      expect(h.store.draft().text).toBe('half a thought');
+    });
+
+    it('reports nothing for a removed clip that the user then refuses', async () => {
+      const answer = deferred<ClipConsent>();
+      const h = createHarness(
+        'tap',
+        {},
+        { beforeSendClip: () => answer.promise },
+      );
+      await h.loop.start();
+      const sent = h.loop['onClip'](clip('a'));
+      const segment = h.store.draft().segments.find((s) => s.kind === 'clip');
+      if (segment?.kind !== 'clip') throw new Error('The clip is not kept.');
+      h.loop.removeClip(segment.id);
+      answer.resolve('declined');
+      await sent;
+      expect(h.store.captureOpen()).toBe(false);
+      expect(h.store.voiceError()).toBeNull();
+      expect(h.store.toast()).toBeNull();
+    });
+
     it('closes the microphone when the refused clip is of a cancelled draft', async () => {
       const answer = deferred<ClipConsent>();
       const h = createHarness(

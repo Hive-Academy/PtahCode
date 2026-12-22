@@ -126,8 +126,10 @@ export class ComposerVoiceButtonComponent {
     if (this.isTranscribing()) return;
 
     if (this.isRecording()) {
-      const result = await this.voiceInput.stopRecording();
-      if (!result) return;
+      const result = await this.voiceInput.stopRecording(() =>
+        this.uploadRefusal(),
+      );
+      if (!result || this.destroyed) return;
       const text = result.transcript?.trim() ?? '';
       if (result.ok && text) {
         this.transcript.emit(text);
@@ -146,7 +148,8 @@ export class ComposerVoiceButtonComponent {
       // Live voice or another recording can start while the question is open.
       if (consent !== 'allowed' || this.destroyed) return;
       if (this.liveVoiceOn() || this.voiceInput.isBusy()) return;
-      await this.voiceInput.startRecording();
+      // The stop at the time limit asks for consent and keeps the words, like a click.
+      await this.voiceInput.startRecording(() => void this.toggle());
       // No control is left to stop this recording.
       if (this.destroyed) return this.voiceInput.cancelRecording();
     } finally {
@@ -154,5 +157,15 @@ export class ComposerVoiceButtonComponent {
     }
     const error = this.voiceInput.error();
     if (error) this.failed.emit(error);
+  }
+
+  /** The provider can change to a cloud one while the recording runs. */
+  private async uploadRefusal(): Promise<string | null> {
+    const consent = await this.consent.check();
+    // A closed composer has no place for the words, so the audio stays here.
+    if (consent === 'allowed' && !this.destroyed) return null;
+    return consent !== 'unknown'
+      ? 'The recording was not sent for transcription.'
+      : 'Could not read the voice settings. The recording was not sent.';
   }
 }

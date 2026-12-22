@@ -134,6 +134,30 @@ describe('VoiceInputService', () => {
     );
   });
 
+  it('leaves the stop at the time limit to the caller that asks for it', async () => {
+    jest.useFakeTimers();
+    try {
+      configure();
+      const onLimit = jest.fn();
+      await service.startRecording(onLimit);
+      jest.advanceTimersByTime(120_000);
+      expect(onLimit).toHaveBeenCalledTimes(1);
+      expect(service.isRecording()).toBe(true);
+      expect(rpcCall).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('uploads nothing when the check before the upload refuses', async () => {
+    configure();
+    await service.startRecording();
+    const result = await service.stopRecording(async () => 'Not sent.');
+    expect(result).toEqual({ ok: false, error: 'Not sent.' });
+    expect(service.state()).toBe('idle');
+    expect(rpcCall).not.toHaveBeenCalled();
+  });
+
   it('stops all media stream tracks after stop', async () => {
     configure();
     await service.startRecording();

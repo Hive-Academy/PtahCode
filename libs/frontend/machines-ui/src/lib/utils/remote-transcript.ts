@@ -25,6 +25,9 @@ import { remoteMarkdown } from './remote-markdown';
 /** File paths whose tool content the shared renderers show as markdown. */
 const MARKDOWN_PATH = /\.(md|mdx|markdown)$/i;
 
+/** What a host adds to a user prompt for the model. The local bubble hides it too. */
+const HOST_REMINDER = /\s*<system-reminder>[\s\S]*?<\/system-reminder>/g;
+
 /** One top-level message of a remote transcript, as the view renders it. */
 export interface RemoteTranscriptItem {
   readonly id: string;
@@ -95,7 +98,7 @@ function accumulate(state: StreamingState, event: FlatStreamEventUnion): void {
         remoteMarkdown(
           findMessageStartEvent(state, event.messageId)?.role === 'assistant'
             ? stripSpokenBlock(event.delta)
-            : event.delta,
+            : event.delta.replace(HOST_REMINDER, ''),
         ),
       );
       break;
