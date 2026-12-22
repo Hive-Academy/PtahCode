@@ -550,6 +550,10 @@ jobs:
       # tool must work the same everywhere. The main job covers Linux.
       - name: ptah-electron Pi specs
         if: matrix.os != 'ubuntu-latest'
+        env:
+          # The first type check of these specs needs more than 2 GB, which is
+          # the default heap limit of the macOS runner.
+          NODE_OPTIONS: --max-old-space-size=4096
         run: node_modules/.bin/nx test ptah-electron --testPathPatterns=di.pi.pi- --passWithNoTests=false
 
       # TASK_2026_576 Batch 57: real-process spec for openMergeTool. It writes
