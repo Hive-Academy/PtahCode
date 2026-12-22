@@ -1296,7 +1296,9 @@ neither covered a mixed configuration. Corrected:
   one. Each clip, retries included, passes the same check before it leaves: a refused clip stays
   as a failed part and closes the microphone. If the voice settings cannot be read, the clip also
   stays as a failed part, but the microphone stays open. An accepted answer covers only the
-  provider setup that its question named. Two callers share one question. The Command Center keeps its own flow and has no gate.
+  provider setup that its question named. The upload names the approved provider. If another one is
+  active when the host is about to transcribe, the host sends nothing and the app asks again. Two
+  callers share one question. The Command Center keeps its own flow and has no gate.
 - `voicePrivacyOf(provider)` gives the text for the gate and for the toggle tooltip.
 - A device that ends its own stream (unplugged) shows "The microphone was disconnected" with
   **Retry microphone**. The session keeps the voice, so replies can still be spoken. This is in the

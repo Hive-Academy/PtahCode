@@ -3,6 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import { VoiceOwnerService } from '@ptah-extension/chat-state';
 import { VSCodeService } from '@ptah-extension/core';
 import {
+  type UploadApproval,
   VoiceInputService,
   type VoiceTranscriptionResult,
 } from '../../../services/voice-input.service';
@@ -22,14 +23,16 @@ function setup(options: { electron?: boolean } = {}) {
     cancelRecording: jest.fn(() => state.set('idle')),
     elapsedSeconds: elapsed,
     error,
-    startRecording: jest.fn(async (_onLimit?: () => void) => {
+    startRecording: jest.fn(async (_onLimit: () => void) => {
       error.set(startError);
       if (!startError) state.set('recording');
     }),
-    stopRecording: jest.fn(async (refusal?: () => Promise<string | null>) => {
-      const refused = await refusal?.();
+    stopRecording: jest.fn(async (approve: () => Promise<UploadApproval>) => {
+      const approval = await approve();
       state.set('idle');
-      return refused ? { ok: false, error: refused } : stopResult;
+      return 'refused' in approval
+        ? { ok: false, error: approval.refused }
+        : stopResult;
     }),
   };
   TestBed.configureTestingModule({
@@ -41,7 +44,7 @@ function setup(options: { electron?: boolean } = {}) {
       { provide: VoiceInputService, useValue: voice },
       {
         provide: CloudSpeechConsentService,
-        useValue: { check: jest.fn(async () => 'allowed') },
+        useValue: { check: jest.fn(async () => ({ providerId: 'local' })) },
       },
     ],
   });
@@ -157,7 +160,7 @@ describe('ComposerVoiceButtonComponent', () => {
     const { component, consent, voice, transcripts, setStopResult } = setup();
     await component.toggle();
     setStopResult({ ok: true, transcript: 'a long thought' });
-    voice.startRecording.mock.calls[0][0]?.();
+    voice.startRecording.mock.calls[0][0]();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(consent.check).toHaveBeenCalledTimes(2);
     expect(transcripts).toEqual(['a long thought']);
@@ -168,7 +171,7 @@ describe('ComposerVoiceButtonComponent', () => {
     state.set('recording');
     consent.check.mockImplementationOnce(async () => {
       fixture.destroy();
-      return 'allowed';
+      return { providerId: 'local' };
     });
     await component.toggle();
     expect(await voice.stopRecording.mock.results[0].value).toMatchObject({
@@ -235,13 +238,13 @@ describe('ComposerVoiceButtonComponent', () => {
 
   it('opens no microphone when it is destroyed while the question is open', async () => {
     const { component, fixture, voice, consent } = setup();
-    let answer: (value: 'allowed') => void = () => undefined;
+    let answer: (value: { providerId: 'local' }) => void = () => undefined;
     consent.check.mockReturnValueOnce(
       new Promise((resolve) => (answer = resolve)),
     );
     const toggled = component.toggle();
     fixture.destroy();
-    answer('allowed');
+    answer({ providerId: 'local' });
     await toggled;
     expect(voice.startRecording).not.toHaveBeenCalled();
   });

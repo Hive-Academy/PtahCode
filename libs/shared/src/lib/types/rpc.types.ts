@@ -3499,7 +3499,15 @@ export interface VoiceTranscribeParams {
   audioBase64: string;
   /** MIME type of the recording, e.g. 'audio/webm' or 'audio/webm;codecs=opus'. */
   mimeType: string;
+  /**
+   * The provider that the user agreed to. If another one is active when the
+   * host is about to transcribe, the audio is not sent and the result has the
+   * code `VOICE_PROVIDER_CHANGED`. Absent: the active provider is used.
+   */
+  expectedProviderId?: 'local' | 'elevenlabs';
 }
+
+export const VOICE_PROVIDER_CHANGED = 'VOICE_PROVIDER_CHANGED';
 
 export type VoiceTranscribeResult =
   | { ok: true; transcript: string }

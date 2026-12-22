@@ -7,6 +7,9 @@ import {
   type MediaRecorderFactory,
 } from './voice-input.service';
 
+const noop = () => undefined;
+const toLocal = async () => ({ providerId: 'local' as const });
+
 class FakeMediaStreamTrack {
   stopped = false;
   stop(): void {
@@ -109,21 +112,21 @@ describe('VoiceInputService', () => {
 
   it('derives elapsed seconds from the shared clock and releases it on stop', async () => {
     configure();
-    await service.startRecording();
+    await service.startRecording(noop);
     expect(acquireClock).toHaveBeenCalledTimes(1);
     now.set(103_250);
     expect(service.elapsedSeconds()).toBe(3);
-    await service.stopRecording();
+    await service.stopRecording(toLocal);
     expect(service.elapsedSeconds()).toBe(3);
     expect(releaseClock).toHaveBeenCalledTimes(1);
   });
 
   it('record -> stop -> transcribe happy path returns transcript', async () => {
     configure();
-    await service.startRecording();
+    await service.startRecording(noop);
     expect(service.state()).toBe('recording');
 
-    const result = await service.stopRecording();
+    const result = await service.stopRecording(toLocal);
 
     expect(result).toEqual({ ok: true, transcript: 'hello world' });
     expect(service.state()).toBe('idle');
@@ -149,10 +152,32 @@ describe('VoiceInputService', () => {
     }
   });
 
+  it('asks again when the provider changed after the approval', async () => {
+    configure();
+    rpcCall.mockResolvedValueOnce({
+      success: true,
+      data: { ok: false, code: 'VOICE_PROVIDER_CHANGED', error: 'changed' },
+    });
+    const approve = jest
+      .fn()
+      .mockResolvedValueOnce({ providerId: 'local' })
+      .mockResolvedValueOnce({ refused: 'Not sent.' });
+    await service.startRecording(noop);
+    const result = await service.stopRecording(approve);
+    expect(result).toEqual({ ok: false, error: 'Not sent.' });
+    expect(approve).toHaveBeenCalledTimes(2);
+    expect(rpcCall).toHaveBeenCalledTimes(1);
+    expect(rpcCall.mock.calls[0][1]).toMatchObject({
+      expectedProviderId: 'local',
+    });
+  });
+
   it('uploads nothing when the check before the upload refuses', async () => {
     configure();
-    await service.startRecording();
-    const result = await service.stopRecording(async () => 'Not sent.');
+    await service.startRecording(noop);
+    const result = await service.stopRecording(async () => ({
+      refused: 'Not sent.',
+    }));
     expect(result).toEqual({ ok: false, error: 'Not sent.' });
     expect(service.state()).toBe('idle');
     expect(rpcCall).not.toHaveBeenCalled();
@@ -160,8 +185,8 @@ describe('VoiceInputService', () => {
 
   it('stops all media stream tracks after stop', async () => {
     configure();
-    await service.startRecording();
-    await service.stopRecording();
+    await service.startRecording(noop);
+    await service.stopRecording(toLocal);
 
     expect(lastStream.getTracks().every((t) => t.stopped)).toBe(true);
   });
@@ -171,7 +196,7 @@ describe('VoiceInputService', () => {
       getUserMedia: jest.fn().mockRejectedValue(new Error('Permission denied')),
     });
 
-    await service.startRecording();
+    await service.startRecording(noop);
 
     expect(service.state()).toBe('idle');
     expect(service.error()).toBe('Permission denied');
@@ -184,8 +209,8 @@ describe('VoiceInputService', () => {
       data: { ok: false, error: 'whisper unavailable' },
     });
 
-    await service.startRecording();
-    const result = await service.stopRecording();
+    await service.startRecording(noop);
+    const result = await service.stopRecording(toLocal);
 
     expect(result).toEqual({ ok: false, error: 'whisper unavailable' });
     expect(service.error()).toBe('whisper unavailable');
@@ -196,8 +221,8 @@ describe('VoiceInputService', () => {
     configure();
     rpcCall.mockResolvedValue({ success: false, error: 'timeout' });
 
-    await service.startRecording();
-    const result = await service.stopRecording();
+    await service.startRecording(noop);
+    const result = await service.stopRecording(toLocal);
 
     expect(result?.ok).toBe(false);
     expect(result?.error).toBe('timeout');
@@ -206,8 +231,8 @@ describe('VoiceInputService', () => {
   it('falls back to audio/webm when opus is unsupported', async () => {
     configure({ isTypeSupported: (mt: string) => mt === 'audio/webm' });
 
-    await service.startRecording();
-    await service.stopRecording();
+    await service.startRecording(noop);
+    await service.stopRecording(toLocal);
 
     expect(rpcCall).toHaveBeenCalledWith(
       'voice:transcribe',
@@ -218,7 +243,7 @@ describe('VoiceInputService', () => {
 
   it('cancelRecording stops tracks and resets state', async () => {
     configure();
-    await service.startRecording();
+    await service.startRecording(noop);
 
     service.cancelRecording();
 

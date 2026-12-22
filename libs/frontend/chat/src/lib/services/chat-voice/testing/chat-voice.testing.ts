@@ -25,27 +25,46 @@ export function voiceProviderConfig(
 /** Transcriptions resolve by hand; synthesis and provider checks answer at once. */
 export function voiceRpc() {
   const transcriptions: ((text: string | null) => void)[] = [];
-  const state = { ready: true, stt: 'local' as 'local' | 'elevenlabs' };
-  const call = jest.fn(async (method: string): Promise<unknown> => {
-    if (method === 'voice:getProviderConfig')
-      return voiceProviderConfig(state.ready, state.stt);
-    if (method === 'voice:transcribe')
-      return new Promise((resolve) =>
-        transcriptions.push((transcript) =>
-          resolve(
-            transcript === null
-              ? { success: false }
-              : { success: true, data: { ok: true, transcript } },
+  const state = {
+    ready: true,
+    stt: 'local' as 'local' | 'elevenlabs',
+    beforeUpload: undefined as (() => void) | undefined,
+  };
+  const call = jest.fn(
+    async (
+      method: string,
+      params?: { expectedProviderId?: string },
+    ): Promise<unknown> => {
+      // A remote client can change the provider just before the upload.
+      if (method === 'voice:transcribe') state.beforeUpload?.();
+      if (
+        method === 'voice:transcribe' &&
+        params?.expectedProviderId !== state.stt
+      )
+        return {
+          success: true,
+          data: { ok: false, code: 'VOICE_PROVIDER_CHANGED', error: 'changed' },
+        };
+      if (method === 'voice:getProviderConfig')
+        return voiceProviderConfig(state.ready, state.stt);
+      if (method === 'voice:transcribe')
+        return new Promise((resolve) =>
+          transcriptions.push((transcript) =>
+            resolve(
+              transcript === null
+                ? { success: false }
+                : { success: true, data: { ok: true, transcript } },
+            ),
           ),
-        ),
-      );
-    if (method === 'voice:synthesize')
-      return {
-        success: true,
-        data: { ok: true, audioBase64: btoa('x'), mimeType: 'audio/mpeg' },
-      };
-    return { success: false, isSuccess: () => false, data: null };
-  });
+        );
+      if (method === 'voice:synthesize')
+        return {
+          success: true,
+          data: { ok: true, audioBase64: btoa('x'), mimeType: 'audio/mpeg' },
+        };
+      return { success: false, isSuccess: () => false, data: null };
+    },
+  );
   return { call, transcriptions, state };
 }
 

@@ -5,6 +5,7 @@ export * from './lib/engine/sentence-chunker';
 export * from './lib/engine/speech-echo';
 export * from './lib/engine/spoken-text';
 export * from './lib/engine/submit-window';
+export * from './lib/engine/transcribe-approved';
 export * from './lib/engine/transcript-noise';
 export * from './lib/engine/tts-playback-queue';
 export * from './lib/engine/vad';

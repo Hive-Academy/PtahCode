@@ -7,8 +7,16 @@ import {
   inject,
 } from '@angular/core';
 import { ClaudeRpcService, ClockService } from '@ptah-extension/core';
+import {
+  type ClipConsent,
+  transcribeApproved,
+} from '@ptah-extension/live-voice';
 
 export type VoiceInputState = 'idle' | 'recording' | 'transcribing';
+
+/** The provider that a recording may go to, or the message that says why it may not. */
+export type UploadApproval =
+  Exclude<ClipConsent, string> | { readonly refused: string };
 
 export interface VoiceTranscriptionResult {
   readonly ok: boolean;
@@ -82,8 +90,8 @@ export class VoiceInputService {
     inject(DestroyRef).onDestroy(() => this.teardownRecording());
   }
 
-  /** `onLimit` stops a recording that reaches the time limit, in place of the plain stop. */
-  async startRecording(onLimit?: () => void): Promise<void> {
+  /** `onLimit` runs at the time limit; it must stop the recording. */
+  async startRecording(onLimit: () => void): Promise<void> {
     if (this._state() !== 'idle') return;
 
     this._error.set(null);
@@ -131,12 +139,12 @@ export class VoiceInputService {
     this.recorder.start();
     this._state.set('recording');
     this.stoppedSeconds.set(0);
-    this.startTimers(onLimit ?? (() => void this.stopRecording()));
+    this.startTimers(onLimit);
   }
 
-  /** `refusal` runs before the audio leaves; a message from it stops the upload. */
+  /** `approve` runs before the audio leaves; a refusal from it stops the upload. */
   async stopRecording(
-    refusal?: () => Promise<string | null>,
+    approve: () => Promise<UploadApproval>,
   ): Promise<VoiceTranscriptionResult | null> {
     if (this._state() !== 'recording' || !this.recorder) {
       this.teardownRecording();
@@ -168,10 +176,7 @@ export class VoiceInputService {
 
     this._state.set('transcribing');
     try {
-      const refused = await refusal?.();
-      const result = refused
-        ? { ok: false, error: refused }
-        : await this.transcribe(blob);
+      const result = await this.transcribe(blob, approve);
       this._state.set('idle');
       if (!result.ok && result.error) {
         this._error.set(result.error);
@@ -193,16 +198,24 @@ export class VoiceInputService {
     this.recordingStartedAt.set(null);
   }
 
-  private async transcribe(blob: Blob): Promise<VoiceTranscriptionResult> {
+  private async transcribe(
+    blob: Blob,
+    approve: () => Promise<UploadApproval>,
+  ): Promise<VoiceTranscriptionResult> {
     const audioBase64 = await this.blobToBase64(blob);
-    const result = await this.rpcService.call(
-      'voice:transcribe',
-      {
-        audioBase64,
-        mimeType: this.mimeType,
+    let refused = '';
+    const result = await transcribeApproved(
+      this.rpcService,
+      { audioBase64, mimeType: this.mimeType },
+      TRANSCRIBE_TIMEOUT_MS,
+      async () => {
+        const approval = await approve();
+        if ('providerId' in approval) return approval.providerId;
+        refused = approval.refused;
+        return null;
       },
-      { timeout: TRANSCRIBE_TIMEOUT_MS },
     );
+    if (!result) return { ok: false, error: refused };
 
     if (!result.success || !result.data) {
       return {

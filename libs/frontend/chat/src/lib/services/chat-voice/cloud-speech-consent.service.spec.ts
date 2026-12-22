@@ -33,8 +33,8 @@ function setup() {
 describe('CloudSpeechConsentService', () => {
   it('asks again when the spoken replies also go to a cloud provider', async () => {
     const { config, confirm, consent } = setup();
-    expect(await consent.check()).toBe('allowed');
-    expect(await consent.check()).toBe('allowed');
+    expect(await consent.check()).toEqual({ providerId: 'elevenlabs' });
+    expect(await consent.check()).toEqual({ providerId: 'elevenlabs' });
     expect(confirm).toHaveBeenCalledTimes(1);
 
     config.ttsProvider = 'elevenlabs';
@@ -47,15 +47,15 @@ describe('CloudSpeechConsentService', () => {
   it('asks nothing for local speech-to-text', async () => {
     const { config, confirm, consent } = setup();
     config.sttProvider = 'local';
-    expect(await consent.check()).toBe('allowed');
+    expect(await consent.check()).toEqual({ providerId: 'local' });
     expect(confirm).not.toHaveBeenCalled();
   });
 
   it('asks one question for callers that wait at the same time', async () => {
     const { confirm, consent } = setup();
     expect(await Promise.all([consent.check(), consent.check()])).toEqual([
-      'allowed',
-      'allowed',
+      { providerId: 'elevenlabs' },
+      { providerId: 'elevenlabs' },
     ]);
     expect(confirm).toHaveBeenCalledTimes(1);
   });

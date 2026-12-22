@@ -13,7 +13,10 @@ import { VoiceOwnerService } from '@ptah-extension/chat-state';
 import { VSCodeService } from '@ptah-extension/core';
 import { COMPOSER_ICON_BUTTON_CLASS } from '@ptah-extension/chat-ui';
 import { CloudSpeechConsentService } from '../../../services/chat-voice/cloud-speech-consent.service';
-import { VoiceInputService } from '../../../services/voice-input.service';
+import {
+  type UploadApproval,
+  VoiceInputService,
+} from '../../../services/voice-input.service';
 
 const RECORDING_BUTTON_CLASS =
   'inline-flex items-center justify-center h-7 w-7 flex-shrink-0 rounded-md transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))] disabled:opacity-50 text-error bg-error/10 animate-pulse';
@@ -127,7 +130,7 @@ export class ComposerVoiceButtonComponent {
 
     if (this.isRecording()) {
       const result = await this.voiceInput.stopRecording(() =>
-        this.uploadRefusal(),
+        this.approveUpload(),
       );
       if (!result || this.destroyed) return;
       const text = result.transcript?.trim() ?? '';
@@ -146,7 +149,7 @@ export class ComposerVoiceButtonComponent {
       if (consent === 'unknown')
         this.failed.emit('Could not read the voice settings. Try again.');
       // Live voice or another recording can start while the question is open.
-      if (consent !== 'allowed' || this.destroyed) return;
+      if (typeof consent === 'string' || this.destroyed) return;
       if (this.liveVoiceOn() || this.voiceInput.isBusy()) return;
       // The stop at the time limit asks for consent and keeps the words, like a click.
       await this.voiceInput.startRecording(() => void this.toggle());
@@ -160,12 +163,16 @@ export class ComposerVoiceButtonComponent {
   }
 
   /** The provider can change to a cloud one while the recording runs. */
-  private async uploadRefusal(): Promise<string | null> {
+  private async approveUpload(): Promise<UploadApproval> {
     const consent = await this.consent.check();
+    if (consent === 'unknown')
+      return {
+        refused:
+          'Could not read the voice settings. The recording was not sent.',
+      };
     // A closed composer has no place for the words, so the audio stays here.
-    if (consent === 'allowed' && !this.destroyed) return null;
-    return consent !== 'unknown'
-      ? 'The recording was not sent for transcription.'
-      : 'Could not read the voice settings. The recording was not sent.';
+    if (consent === 'declined' || this.destroyed)
+      return { refused: 'The recording was not sent for transcription.' };
+    return consent;
   }
 }

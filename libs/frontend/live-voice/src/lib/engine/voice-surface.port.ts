@@ -8,6 +8,7 @@ import type {
   VoiceError,
   VoiceOutputState,
   DraftSendError,
+  VoiceProviderDirection,
 } from '../state/voice-state.types';
 import type {
   DraftSource,
@@ -76,8 +77,14 @@ export interface VoiceLoopOptions {
   readonly now?: () => number;
 }
 
-/** `unknown`: the voice settings could not be read, so nothing was asked. */
-export type ClipConsent = 'allowed' | 'declined' | 'unknown';
+/**
+ * The provider that the speech may go to, or why it may not go.
+ * `unknown`: the voice settings could not be read, so nothing was asked.
+ */
+export type ClipConsent =
+  | { readonly providerId: VoiceProviderDirection['providerId'] }
+  | 'declined'
+  | 'unknown';
 
 /** What a surface (Command Center, a chat session) gives the voice loop that runs for it. */
 export interface VoiceSurfacePort extends VoiceLoopOptions {
@@ -90,9 +97,10 @@ export interface VoiceSurfacePort extends VoiceLoopOptions {
    */
   readonly beforeOpenCapture: () => Promise<boolean>;
   /**
-   * Runs before each clip leaves the renderer, retries included. Any answer but
-   * `allowed` keeps the clip as a failed one; `declined` also closes the
-   * microphone. Absent: every clip is sent.
+   * Runs before each clip leaves the renderer, retries included, and again if
+   * the host has another provider by then. `declined` and `unknown` keep the
+   * clip as a failed one; `declined` also closes the microphone. Absent: every
+   * clip is sent.
    */
   readonly beforeSendClip?: () => Promise<ClipConsent>;
   /** False once another surface took the voice; checked after every await of a capture start. */

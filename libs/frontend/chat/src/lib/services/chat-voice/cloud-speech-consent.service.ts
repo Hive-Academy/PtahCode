@@ -2,6 +2,7 @@ import { inject, Injectable } from '@angular/core';
 import { ConfirmationDialogService } from '@ptah-extension/chat-state';
 import { AppStateManager, ClaudeRpcService } from '@ptah-extension/core';
 import {
+  type ClipConsent,
   summarizeVoiceProviders,
   voicePrivacyOf,
   type VoiceProviderReadiness,
@@ -49,7 +50,7 @@ export class CloudSpeechConsentService {
   }
 
   /** For a caller that does not know the provider. `unknown`: the setup could not be read. */
-  public async check(): Promise<'allowed' | 'declined' | 'unknown'> {
+  public async check(): Promise<ClipConsent> {
     try {
       const response = await this.rpc.call(
         'voice:getProviderConfig',
@@ -57,8 +58,10 @@ export class CloudSpeechConsentService {
         { timeout: 10_000 },
       );
       if (!response.success || !response.data?.ok) return 'unknown';
-      return (await this.allows(summarizeVoiceProviders(response.data.config)))
-        ? 'allowed'
+      const provider = summarizeVoiceProviders(response.data.config);
+      if (!provider.stt) return 'unknown';
+      return (await this.allows(provider))
+        ? { providerId: provider.stt.providerId }
         : 'declined';
     } catch {
       // degradation-audit: reported — the caller says that dictation could not start

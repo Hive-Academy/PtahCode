@@ -1670,7 +1670,7 @@ describe('VoiceSessionLoop', () => {
       expect(h.store.draft().failedClip).toBe(true);
       expect(h.store.voiceError()?.message).toContain('was not sent');
 
-      beforeSendClip.mockResolvedValue('allowed');
+      beforeSendClip.mockResolvedValue({ providerId: 'local' });
       const retried = h.loop.retryClip(segment.id);
       await flush();
       await h.transcribe('a', 'hello');
@@ -1698,6 +1698,66 @@ describe('VoiceSessionLoop', () => {
         expect(await h.loop.start()).toBe(true);
       },
     );
+
+    it('sends a clip to the approved provider only, and asks again when it changed', async () => {
+      const beforeSendClip = jest
+        .fn<Promise<ClipConsent>, []>()
+        .mockResolvedValueOnce({ providerId: 'local' })
+        .mockResolvedValueOnce({ providerId: 'elevenlabs' });
+      const h = createHarness('hands-free', {}, { beforeSendClip });
+      await h.loop.start();
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: false, code: 'VOICE_PROVIDER_CHANGED', error: 'changed' },
+      });
+      void h.loop['onClip'](clip('a'));
+      await flush();
+      await h.transcribe('a', 'hello');
+      expect(
+        h.rpc.call.mock.calls
+          .filter(([method]) => method === 'voice:transcribe')
+          .map(([, params]) => params),
+      ).toEqual([
+        expect.objectContaining({ expectedProviderId: 'local' }),
+        expect.objectContaining({ expectedProviderId: 'elevenlabs' }),
+      ]);
+      expect(h.store.draft().text).toContain('hello');
+    });
+
+    it('does not ask again for a clip that the user removed during the upload', async () => {
+      const beforeSendClip = jest.fn(async (): Promise<ClipConsent> => ({
+        providerId: 'local',
+      }));
+      const h = createHarness('hands-free', {}, { beforeSendClip });
+      await h.loop.start();
+      const upload = deferred<unknown>();
+      h.rpc.call.mockReturnValueOnce(upload.promise as never);
+      const sent = h.loop['onClip'](clip('a'));
+      await flush();
+      h.loop.cancelDraft();
+      upload.resolve({
+        success: true,
+        data: { ok: false, code: 'VOICE_PROVIDER_CHANGED', error: 'changed' },
+      });
+      await sent;
+      expect(beforeSendClip).toHaveBeenCalledTimes(1);
+      expect(h.store.voiceError()).toBeNull();
+    });
+
+    it('keeps the clip as failed when the provider never settles', async () => {
+      const beforeSendClip = jest.fn(async (): Promise<ClipConsent> => ({
+        providerId: 'local',
+      }));
+      const h = createHarness('hands-free', {}, { beforeSendClip });
+      await h.loop.start();
+      h.rpc.call.mockResolvedValue({
+        success: true,
+        data: { ok: false, code: 'VOICE_PROVIDER_CHANGED', error: 'changed' },
+      });
+      await h.loop['onClip'](clip('a'));
+      expect(beforeSendClip).toHaveBeenCalledTimes(3);
+      expect(h.store.draft().failedClip).toBe(true);
+    });
 
     it('leaves the microphone closed after a Done whose clip the user refuses', async () => {
       const answer = deferred<ClipConsent>();
@@ -1753,7 +1813,7 @@ describe('VoiceSessionLoop', () => {
         if (segment?.kind !== 'clip') throw new Error('The clip is not kept.');
         if (action === 'cancel') h.loop.cancelDraft();
         else h.loop.removeClip(segment.id);
-        answer.resolve('allowed');
+        answer.resolve({ providerId: 'local' });
         await sent;
         expect(h.rpc.call).not.toHaveBeenCalledWith(
           'voice:transcribe',
@@ -1774,7 +1834,7 @@ describe('VoiceSessionLoop', () => {
       await h.loop.start();
       const sent = h.loop['onClip'](clip('a'));
       await h.loop.exit({ keepDraft: true });
-      answer.resolve('allowed');
+      answer.resolve({ providerId: 'local' });
       await flush();
       await h.transcribe('a', 'half a thought');
       await sent;

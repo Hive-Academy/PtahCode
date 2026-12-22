@@ -26,6 +26,7 @@ import {
 import { SentenceChunker } from './sentence-chunker';
 import { toSpokenText } from './spoken-text';
 import { SubmitWindow } from './submit-window';
+import { transcribeApproved } from './transcribe-approved';
 import {
   filterTranscriptNoise,
   splitNarrationEndPhrase,
@@ -1388,26 +1389,32 @@ export class VoiceSessionLoop {
   private async transcribe(slot: ClipSlotId, clip: PcmClip): Promise<void> {
     let transcript: string | null = null;
     let remediation: string | undefined;
-    let consent: ClipConsent = 'allowed';
+    let consent = null as ClipConsent | null;
+    let gone = false as boolean;
     const exits = this.exits;
     const { beforeSendClip } = this.port;
+    const approve = async () => {
+      // Removed or cancelled during an upload that the host refused.
+      gone = this.retainedClips.get(slotKey(slot)) !== clip;
+      if (gone) return null;
+      consent = beforeSendClip ? await beforeSendClip() : null;
+      // Also for a cancelled draft: an open microphone would bring the question back.
+      if (consent === 'declined') this.closeRefusedMic();
+      // Removed or cancelled while the question was open: the audio must not leave.
+      gone = this.retainedClips.get(slotKey(slot)) !== clip;
+      return gone || !consent || typeof consent === 'string'
+        ? null
+        : consent.providerId;
+    };
     try {
-      if (beforeSendClip) {
-        consent = await beforeSendClip();
-        // Also for a cancelled draft: an open microphone would bring the question back.
-        if (consent === 'declined') this.closeRefusedMic();
-        // Removed or cancelled while the question was open: the audio must not leave.
-        if (this.retainedClips.get(slotKey(slot)) !== clip) return;
-      }
-      if (consent === 'allowed') {
-        const result = await this.rpc.call('voice:transcribe', clip, {
-          timeout: 30_000,
-        });
-        if (result.success && result.data?.ok)
-          transcript = result.data.transcript;
-        else if (result.data?.ok === false)
-          remediation = result.data.remediation;
-      }
+      const result = beforeSendClip
+        ? await transcribeApproved(this.rpc, clip, 30_000, approve)
+        : await this.rpc.call('voice:transcribe', clip, { timeout: 30_000 });
+      if (gone) return;
+      if (result?.success && result.data?.ok)
+        transcript = result.data.transcript;
+      else if (result?.data?.ok === false)
+        remediation = result.data.remediation;
     } catch {
       // degradation-audit: reported — a failed clip stays in the draft with Retry and Remove
       transcript = null;

@@ -607,6 +607,19 @@ describe('ChatVoiceRegistry', () => {
       expect(devices.start).toHaveBeenCalledTimes(1);
     });
 
+    it('asks again when the provider becomes a cloud one between the check and the upload', async () => {
+      const { registry, rpc, confirm } = setup();
+      await registry.turnOn('a', () => '');
+      const session = registry.activeFor('a');
+      if (!session) throw new Error('Live voice is off.');
+      rpc.state.beforeUpload = () => (rpc.state.stt = 'elevenlabs');
+      confirm.mockResolvedValueOnce(false);
+      await speakClip(session);
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(rpc.transcriptions).toHaveLength(0);
+      expect(session.store.draft().failedClip).toBe(true);
+    });
+
     it('asks before a clip leaves when the provider changed under an open microphone', async () => {
       const { registry, rpc, confirm } = setup();
       await registry.turnOn('a', () => '');
