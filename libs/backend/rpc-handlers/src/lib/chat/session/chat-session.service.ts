@@ -55,6 +55,7 @@ import {
 import { CodeExecutionMCP } from '@ptah-extension/vscode-lm-tools';
 import {
   SessionMetadataStore,
+  sessionQuestionCards,
   SDK_TOKENS,
   type SdkModelService,
   SlashCommandInterceptor,
@@ -1910,6 +1911,12 @@ export class ChatSessionService {
         workspaceRoot,
         cwd,
       );
+      // The successor keeps the source's question mode (project-page sessions).
+      const questionCards = sessionQuestionCards(
+        params.sourceSessionId
+          ? await this.sessionMetadataStore.get(params.sourceSessionId)
+          : undefined,
+      );
       const mcpServerRunning = this.codeExecutionMcp.getPort() !== null;
       this.logger.info('[ptah.main] handoff session - session config', {
         tabId,
@@ -1936,6 +1943,7 @@ export class ChatSessionService {
         surfaceMode: undefined,
         accountSelection,
         ...(sessionRole ? { sessionRole } : {}),
+        ...(questionCards ? { questionCards } : {}),
       });
 
       return { success: true };
@@ -4244,6 +4252,10 @@ export class ChatSessionService {
               workspaceRoot: workspacePath,
             });
           const metadata = await this.sessionMetadataStore.get(sessionId);
+          // The stored mode survives recovery, rewind and restart, which
+          // re-send no questionCards (a wizard session never shows cards).
+          const questionCards =
+            params.questionCards ?? sessionQuestionCards(metadata);
           const knownSessionChild =
             !!this.sessionChildren?.get(sessionId) || metadata?.isChildSession === true;
           const identity = this.runtimeProfile
@@ -4275,9 +4287,7 @@ export class ChatSessionService {
               ? { systemPrompt: params.systemPrompt }
               : {}),
             ...(params.sessionRole ? { sessionRole: params.sessionRole } : {}),
-            ...(params.questionCards
-              ? { questionCards: params.questionCards }
-              : {}),
+            ...(questionCards ? { questionCards } : {}),
             ...(params.mcpToolProfile
               ? { mcpToolProfile: params.mcpToolProfile }
               : {}),

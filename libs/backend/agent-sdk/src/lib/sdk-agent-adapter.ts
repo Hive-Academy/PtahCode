@@ -1,4 +1,5 @@
 import type {
+  ChatQuestionCards,
   ProviderAccountSelection,
   PhaseDispatchV1,
   PhaseSkillV1,
@@ -1376,6 +1377,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
       usageProviderId,
       config.pluginConfigAncestorRoots,
       config.phase,
+      config.questionCards,
     );
 
     if (config.prompt) {
@@ -2079,6 +2081,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
     providerId?: string,
     pluginConfigAncestorRoots?: readonly string[],
     phase?: PhaseDispatchV1,
+    questionCards?: ChatQuestionCards,
   ): (tabId: string | undefined, realSessionId: string) => void {
     return async (
       _tabIdFromCallback: string | undefined,
@@ -2142,6 +2145,10 @@ export class SdkAgentAdapter implements IAgentAdapter {
         );
       } else {
         await this.metadataStore.create(...metadataArgs);
+      }
+      // Only a `page` session is marked, so a normal chat never carries the flag.
+      if (questionCards === 'page') {
+        await this.metadataStore.setQuestionCards(realSessionId, questionCards);
       }
 
       if (tabId) {

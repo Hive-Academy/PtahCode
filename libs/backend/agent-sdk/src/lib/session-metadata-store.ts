@@ -43,6 +43,7 @@ import {
   isCodexConnectionId,
   nativeSessionCredentialKind,
   resolveNativeSessionProvider,
+  type ChatQuestionCards,
   type NativeSessionRestoreInput,
   type PhaseDispatchV1,
   type SessionCredentialKind,
@@ -764,6 +765,25 @@ export interface SessionMetadata extends SessionEvidence {
   /** When true, this session is a child/subagent session (e.g., Ptah CLI agent spawned
    *  by a parent orchestrator). Child sessions are hidden from the sidebar session list. */
   readonly isChildSession?: boolean;
+
+  /**
+   * `page` for a session that started with its questions on the project page
+   * (the New Project wizard). Written only for such sessions, so a normal chat
+   * never carries it. Optional: older records and older readers ignore it. Read
+   * it through {@link sessionQuestionCards}, which drops any other value.
+   */
+  readonly questionCards?: ChatQuestionCards;
+}
+
+/**
+ * The stored question-card mode of a session, or `undefined` when the record
+ * has none or holds a value this build does not know. An unknown value is
+ * dropped, never an error: the record stays readable.
+ */
+export function sessionQuestionCards(
+  metadata: Pick<SessionMetadata, 'questionCards'> | null | undefined,
+): ChatQuestionCards | undefined {
+  return metadata?.questionCards === 'page' ? 'page' : undefined;
 }
 
 export type SessionPluginConfigAncestorRootsRead =
@@ -2367,6 +2387,9 @@ export class SessionMetadataStore {
       ...(existing?.isChildSession && !metadata.isChildSession
         ? { isChildSession: true }
         : {}),
+      ...(metadata.questionCards === undefined && sessionQuestionCards(existing)
+        ? { questionCards: sessionQuestionCards(existing) }
+        : {}),
       ...(existing?.cliSessions && !metadata.cliSessions
         ? { cliSessions: existing.cliSessions }
         : {}),
@@ -3477,6 +3500,25 @@ export class SessionMetadataStore {
       );
     });
     if (workspaceId) this.emitChange('updated', sessionId, workspaceId);
+  }
+
+  /**
+   * Record that a session asks its questions on the project page, so every
+   * later resume (recovery, rewind, restart, handoff) keeps that mode. Only
+   * the `page` mode is ever stored. A missing record is left alone.
+   */
+  async setQuestionCards(
+    sessionId: string,
+    questionCards: ChatQuestionCards,
+  ): Promise<void> {
+    let updated: SessionMetadata | undefined;
+    await this.enqueueWrite(async () => {
+      const existing = await this.get(sessionId);
+      if (!existing || sessionQuestionCards(existing) === questionCards) return;
+      updated = { ...existing, questionCards };
+      await this._saveInternal(updated);
+    });
+    if (updated) this.emitChange('updated', updated.sessionId, updated.workspaceId);
   }
 
   /**
