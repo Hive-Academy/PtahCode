@@ -83,6 +83,14 @@ export interface KnowledgePassage {
    * rather than only that it compares something.
    */
   readonly vendors: readonly string[];
+  /**
+   * Option classes named in the passage, as preparation tagged them.
+   *
+   * A `class-bound` passage is released under an OPEN choice, so it has to say
+   * what it is scoped to or it reads as general advice. These feed
+   * `classLabel`, which turns them into `applies to: managed auth`.
+   */
+  readonly classes: readonly string[];
   readonly citation: KnowledgeCitation;
 }
 

@@ -191,8 +191,10 @@ export class UserPromptSubmitHookHandler {
         sessionId,
         workspaceRoot,
         onError: (error: unknown) =>
-          // degradation-audit: optional-capability - the prompt is sent
-          // without the block.
+          // No degradation-audit marker here on purpose: this is the REPORTING
+          // half, not the catch. `buildKnowledgePromptBlock` owns the catch and
+          // carries the marker; a second one here attaches to nothing and the
+          // audit calls it orphaned, correctly.
           this.logger.warn(
             '[UserPromptSubmitHookHandler] Knowledge injection failed, skipping',
             { errorType: callbackErrorType(error) },

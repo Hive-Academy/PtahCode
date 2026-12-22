@@ -20,6 +20,7 @@ const passage = (chunkId = 'c1') => ({
   excerpt: 'Seats are counted at the end of the period.',
   score: 0.8,
   vendors: [],
+  classes: [],
   citation: {
     kind: 'document' as const,
     chunkId,

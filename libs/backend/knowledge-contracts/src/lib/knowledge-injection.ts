@@ -190,6 +190,14 @@ export interface KnowledgeInjectedPassage {
    * that reached the model.
    */
   readonly vendors: readonly string[];
+  /**
+   * The option classes a `class-bound` passage is scoped to, empty otherwise.
+   *
+   * Carried for the same reason as `vendors`: a class-bound passage reaches the
+   * model under an OPEN choice, so both the model and the strip must read
+   * `applies to: managed auth` rather than take it as general advice.
+   */
+  readonly classes: readonly string[];
   readonly citation: KnowledgeCitation;
 }
 

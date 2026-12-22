@@ -94,12 +94,30 @@ const logger = {
   error: jest.fn(),
 };
 
+/**
+ * The widest gate: a product is accepted, so every binding is releasable and
+ * the vendor allow list names that product. Used for the headline numbers so
+ * recall is not limited by the gate.
+ */
 const DECISION: KnowledgeDecisionContext = {
   branch: 'product-accepted',
   tenancyModel: 'shared schema',
   classes: {},
+  choice: 'shared schema',
   conditions: [],
   resolvedByFallback: false,
+};
+
+/**
+ * The narrowest gate, and the one every fail-soft path lands on. It releases
+ * `neutral`, `class-bound` and `mixed` and withholds single-vendor advice, so
+ * a recall difference against {@link DECISION} is exactly the contribution of
+ * vendor-specific passages.
+ */
+const OPEN_DECISION: KnowledgeDecisionContext = {
+  ...DECISION,
+  branch: 'open',
+  choice: null,
 };
 
 // ---------------------------------------------------------------------------
@@ -154,6 +172,7 @@ maybe('the synthetic knowledge evaluation', () => {
   let store: KnowledgeStore;
   let baseId: string;
   let report: KnowledgeEvalReport;
+  let openReport: KnowledgeEvalReport;
   /** Hoisted so the real-model calibration below reuses the prepared base. */
   let vectors: KnowledgeVectorSearch;
   /** `knowledge_source.id` of each synthetic source root. */
@@ -233,15 +252,17 @@ maybe('the synthetic knowledge evaluation', () => {
       logger: { debug: jest.fn(), warn: jest.fn() },
     });
 
+    const sourceNameById = new Map(
+      [...sourceIds.entries()].map(([kind, id]) => [id, kind]),
+    );
     report = await runKnowledgeEval(
-      {
-        search,
-        baseId,
-        sourceNameById: new Map(
-          [...sourceIds.entries()].map(([kind, id]) => [id, kind]),
-        ),
-        decision: DECISION,
-      },
+      { search, baseId, sourceNameById, decision: DECISION },
+      SYNTHETIC_EVAL_QUESTIONS,
+    );
+    // The same corpus through the narrowest gate, so the release table's cost
+    // is measured instead of assumed.
+    openReport = await runKnowledgeEval(
+      { search, baseId, sourceNameById, decision: OPEN_DECISION },
       SYNTHETIC_EVAL_QUESTIONS,
     );
     // Printed once to the real console, not to the mock logger, so a failure
@@ -351,6 +372,35 @@ maybe('the synthetic knowledge evaluation', () => {
     // the citation points at.
     expect(report.answerable.answered).toBeGreaterThanOrEqual(5);
     expect(report.answerable.answered).toBe(report.answerable.sourceCited);
+  });
+
+  /**
+   * What the release table COSTS, measured rather than argued.
+   *
+   * The gate decision widened the open branch to `neutral + class-bound +
+   * mixed` and left only single-vendor advice withheld. The claim behind that
+   * change is that an open decision loses nothing it needs, and this is the
+   * measurement of that claim on this corpus.
+   */
+  it('retrieves as well under an open decision as under an accepted one', () => {
+    console.info(
+      `[eval] recall open=${openReport.answerable.sourceRecall.toFixed(2)} ` +
+        `product-accepted=${report.answerable.sourceRecall.toFixed(2)} ` +
+        `MRR open=${openReport.answerable.meanReciprocalRank.toFixed(2)} ` +
+        `product-accepted=${report.answerable.meanReciprocalRank.toFixed(2)}`,
+    );
+    // Equality, not a floor. This corpus is vendor-neutral API documentation,
+    // so no passage is classified `vendor-specific` and the two gates release
+    // exactly the same set. A difference here means either the classifier
+    // started tagging vendors or the gate started dropping class-bound
+    // material again, and both are worth a failing test.
+    expect(openReport.answerable.sourceRecall).toBe(
+      report.answerable.sourceRecall,
+    );
+    expect(openReport.answerable.answered).toBe(report.answerable.answered);
+    expect(openReport.answerable.meanReciprocalRank).toBe(
+      report.answerable.meanReciprocalRank,
+    );
   });
 
   /** No answerable question may come back with nothing at all. */
@@ -467,6 +517,7 @@ maybe('the synthetic knowledge evaluation', () => {
             score: 1,
             binding: 'neutral' as const,
             vendors: [],
+            classes: [],
             citation,
           },
         ],

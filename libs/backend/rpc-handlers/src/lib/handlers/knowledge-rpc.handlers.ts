@@ -490,6 +490,7 @@ export class KnowledgeRpcHandlers {
     let decision: KnowledgeDecisionContext = {
       branch: 'open',
       tenancyModel: null,
+      choice: null,
       classes: {},
       conditions: [],
       resolvedByFallback: true,

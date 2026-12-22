@@ -37,6 +37,7 @@
 import {
   assertCardCitations,
   bindingsForBranch,
+  vendorAllowList,
   KNOWLEDGE_MAX_VECTOR_DISTANCE,
   KNOWLEDGE_MIN_QUERY_LENGTH,
   KNOWLEDGE_MIN_RERANK_SCORE,
@@ -79,6 +80,7 @@ export interface KnowledgeRow extends RankableRow {
   readonly section_path: string;
   readonly binding: KnowledgeBinding;
   readonly vendors_json: string | null;
+  readonly classes_json: string | null;
   readonly origin: KnowledgeOrigin;
   readonly doc_date: string | null;
   readonly doc_version: string | null;
@@ -159,6 +161,42 @@ export function relevanceOf(fusedScore: number): number {
 const { chunkTable, ftsTable } = HYBRID_TABLES.knowledge;
 
 /**
+ * The SQL release predicate, and the bound values that go with it.
+ *
+ * It is SQL rather than a `.filter()` on the results for the reason stated at
+ * the top of this file: a withheld passage must never occupy a slot that a
+ * releasable one could have taken, so the gate runs before ranking on BOTH
+ * engines.
+ *
+ * `vendor-specific` needs the second half. Its binding being listed only means
+ * the branch may release SOME vendor passage; which ones is decided by the
+ * vendor allow list, so the clause reads "any other releasable binding, OR a
+ * vendor passage one of whose vendors is licensed". `json_each` walks
+ * `vendors_json`, and an empty allow list drops the clause entirely rather
+ * than emitting `IN ()`, which SQLite rejects.
+ */
+function releaseClause(
+  bindings: readonly KnowledgeBinding[],
+  allowedVendors: readonly string[],
+): { sql: string; params: string[] } {
+  const others = bindings.filter((binding) => binding !== 'vendor-specific');
+  const canVendor =
+    bindings.includes('vendor-specific') && allowedVendors.length > 0;
+  const otherSql = others.length
+    ? `kc.binding IN (${others.map(() => '?').join(', ')})`
+    : '0';
+  if (!canVendor) return { sql: `(${otherSql})`, params: [...others] };
+  const vendorSql =
+    `kc.binding = 'vendor-specific' AND EXISTS (` +
+    `SELECT 1 FROM json_each(kc.vendors_json) AS v ` +
+    `WHERE lower(v.value) IN (${allowedVendors.map(() => '?').join(', ')}))`;
+  return {
+    sql: `(${otherSql} OR (${vendorSql}))`,
+    params: [...others, ...allowedVendors],
+  };
+}
+
+/**
  * The row projection both engines share.
  *
  * `LEFT JOIN` on the concept link: a chunk with no concept yet is still a
@@ -169,6 +207,7 @@ const ROW_COLUMNS = `
         kc.source_id AS source_id, kc.text AS text, kc.heading AS heading,
         kc.anchor AS anchor, kc.section_path AS section_path,
         kc.binding AS binding, kc.vendors_json AS vendors_json,
+        kc.classes_json AS classes_json,
         kc.origin AS origin, kc.doc_date AS doc_date,
         kc.doc_version AS doc_version,
         kd.title AS title, kd.relative_path AS relative_path,
@@ -201,14 +240,19 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
     }
 
     const bindings = bindingsForBranch(branch);
-    const bm25Rows = this.bm25(query, bindings, request);
+    // Which vendors this decision licenses. Empty on an open or proposed
+    // branch, which is what keeps single-vendor advice out while class-bound
+    // comparison material flows.
+    const allowedVendors = vendorAllowList(request.decision);
+    const bm25Rows = this.bm25(query, bindings, allowedVendors, request);
 
     const result = await runHybridRanking<KnowledgeRow>({
       query,
       limit: Math.max(request.limit, 1) * 3,
       bm25Rows,
       vectorAvailable: true,
-      vectorSearch: () => this.vectorSearch(query, bindings, request),
+      vectorSearch: () =>
+        this.vectorSearch(query, bindings, allowedVendors, request),
       reranker: this.deps.reranker ?? (() => null),
       logger: this.deps.logger as never,
       deadlineMs: request.budgetMs,
@@ -262,9 +306,10 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
   private bm25(
     query: string,
     bindings: readonly KnowledgeBinding[],
+    allowedVendors: readonly string[],
     request: KnowledgeSearchRequest,
   ): KnowledgeRow[] {
-    const placeholders = bindings.map(() => '?').join(', ');
+    const release = releaseClause(bindings, allowedVendors);
     const capabilityClause = request.capability ? 'AND kc.capability = ?' : '';
     const sql = `
       SELECT ${ROW_COLUMNS}
@@ -274,7 +319,7 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
       WHERE ${ftsTable} MATCH ?
       AND kc.base_id = ?
       AND kc.is_searchable = 1
-      AND kc.binding IN (${placeholders})
+      AND ${release.sql}
       ${capabilityClause}
       ORDER BY bm25(${ftsTable}) ASC
       LIMIT ?
@@ -289,7 +334,7 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
         statement.all(
           match,
           request.baseId,
-          ...bindings,
+          ...release.params,
           ...(request.capability ? [request.capability] : []),
           CANDIDATE_LIMIT,
         ) as KnowledgeRow[],
@@ -309,6 +354,7 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
   private async vectorSearch(
     query: string,
     bindings: readonly KnowledgeBinding[],
+    allowedVendors: readonly string[],
     request: KnowledgeSearchRequest,
   ): Promise<VectorSearchOutcome<KnowledgeRow>> {
     const result = await this.deps.vectors.candidates({
@@ -335,7 +381,7 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
       };
     }
 
-    const placeholders = bindings.map(() => '?').join(', ');
+    const release = releaseClause(bindings, allowedVendors);
     const rowidPlaceholders = near.map(() => '?').join(', ');
     const hydrated = this.deps.db
       .prepare(
@@ -345,13 +391,13 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
          WHERE kc.rowid IN (${rowidPlaceholders})
          AND kc.base_id = ?
          AND kc.is_searchable = 1
-         AND kc.binding IN (${placeholders})
+         AND ${release.sql}
          ${request.capability ? 'AND kc.capability = ?' : ''}`,
       )
       .all(
         ...near.map((candidate) => candidate.rowid),
         request.baseId,
-        ...bindings,
+        ...release.params,
         ...(request.capability ? [request.capability] : []),
       ) as KnowledgeRow[];
 
@@ -397,6 +443,7 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
         score: entry.score,
         binding: entry.row.binding,
         vendors: vendorsOf(entry.row.vendors_json),
+        classes: classesOf(entry.row.classes_json),
         citation,
       };
       if (existing) {
@@ -454,6 +501,28 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
  * its result. Anything that is not an array of strings is discarded rather
  * than coerced, so a label can never name something that is not a vendor.
  */
+/**
+ * The option classes preparation tagged, from `classes_json`.
+ *
+ * The column holds an OBJECT whose keys are the class terms and whose values
+ * record how the term appeared (`mentioned`), so the keys are the label. Same
+ * fail-soft rule as {@link vendorsOf}: a passage with no class list keeps its
+ * text and loses only its `applies to:` label.
+ */
+function classesOf(json: string | null): readonly string[] {
+  if (!json) return [];
+  try {
+    const parsed: unknown = JSON.parse(json);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? Object.keys(parsed)
+      : [];
+  } catch {
+    // degradation-audit: optional-capability - the passage stays usable; only
+    // the class label is lost.
+    return [];
+  }
+}
+
 function vendorsOf(json: string | null): readonly string[] {
   if (!json) return [];
   try {

@@ -281,6 +281,7 @@ describe('MessageBubbleComponent — branch/rewind action buttons', () => {
           excerpt: 'Seats are counted at the end of the period.',
           score: 0.8,
           vendors: [],
+          classes: [],
           citation: {
             kind: 'document' as const,
             chunkId: 'c1',

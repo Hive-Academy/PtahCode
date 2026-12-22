@@ -42,6 +42,7 @@ function setup(confidence: KnowledgeSearchResponse['confidence']) {
         resolveForTool: jest.fn().mockResolvedValue({
           branch: 'product-accepted',
           tenancyModel: 'pooled',
+          choice: 'pooled',
           classes: {},
           conditions: [],
           resolvedByFallback: false,

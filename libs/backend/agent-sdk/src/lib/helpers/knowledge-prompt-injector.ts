@@ -51,6 +51,7 @@ import {
   KNOWLEDGE_INJECTION_MAX_CARDS,
   KNOWLEDGE_INJECTION_MAX_EXCERPT_CHARS,
   KNOWLEDGE_MIN_QUERY_LENGTH,
+  classLabel,
   comparisonLabel,
   knowledgeInjectionRefusal,
   type IKnowledgeDecisionGate,
@@ -211,6 +212,7 @@ export class KnowledgePromptInjector {
           excerpt: clip(passage.excerpt),
           score: passage.score,
           vendors: passage.binding === 'mixed' ? passage.vendors : [],
+          classes: passage.binding === 'class-bound' ? passage.classes : [],
           citation: passage.citation,
         });
       }
@@ -338,11 +340,16 @@ function renderBlock(
       (candidate) => candidate.conceptSlug === card.slug,
     )) {
       const compares = comparisonLabel(passage.vendors);
+      const applies = classLabel(passage.classes);
       lines.push(
         `- ${escapeDelimiters(passage.excerpt)}`,
         // A `mixed` passage is released rather than withheld, so it must say
         // what it is: evidence that WEIGHS options, not one that settles them.
         ...(compares ? [`  ${escapeDelimiters(compares)}`] : []),
+        // Same contract for `class-bound`, which an OPEN choice now releases:
+        // the label is what keeps "this is how managed auth behaves" from
+        // reading as "this is what you should do".
+        ...(applies ? [`  ${escapeDelimiters(applies)}`] : []),
         `  source: ${escapeDelimiters(renderCitation(passage.citation))}`,
       );
     }

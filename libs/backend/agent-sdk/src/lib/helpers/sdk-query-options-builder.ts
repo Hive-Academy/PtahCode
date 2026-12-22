@@ -1869,8 +1869,10 @@ export class SdkQueryOptionsBuilder {
             workspaceRoot: () => sessionConfig.projectPath ?? null,
             decisions: this.knowledgeDecisions,
             onError: (error, toolName) =>
-              // degradation-audit: optional-capability - the block is omitted
-              // and the decision step still runs with no knowledge.
+              // No degradation-audit marker here on purpose: this is the
+              // REPORTING half, not the catch. `createKnowledgeInjectionGate`
+              // owns the catch and carries the marker; a second one here
+              // attaches to nothing and the audit calls it orphaned.
               this.logger.warn(
                 '[SdkQueryOptionsBuilder] Knowledge injection failed; continuing without it',
                 {

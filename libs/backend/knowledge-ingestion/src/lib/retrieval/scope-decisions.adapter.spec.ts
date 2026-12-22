@@ -57,6 +57,10 @@ describe('a well-formed v2 record', () => {
     expect(result.context).toEqual({
       branch: 'product-accepted',
       tenancyModel: 'schema-per-tenant',
+      // Same value as `tenancyModel` here, and deliberately carried twice: the
+      // tenancy model is the one decision whose choice has a named field, while
+      // `choice` is what `vendorAllowList` reads for EVERY area.
+      choice: 'schema-per-tenant',
       classes: { isolation: 'schema' },
       conditions: ['no cross-tenant joins'],
       resolvedByFallback: false,
@@ -143,6 +147,7 @@ describe('every failure resolves to open, and none of them throws', () => {
       branch: 'open',
       tenancyModel: null,
       classes: {},
+      choice: null,
       conditions: [],
       resolvedByFallback: true,
     });

@@ -236,6 +236,7 @@ function passage(
   excerpt: string,
   citation: Record<string, unknown>,
   vendors: readonly string[] = [],
+  classes: readonly string[] = [],
 ) {
   return {
     chunkId,
@@ -244,6 +245,7 @@ function passage(
     excerpt,
     score: 0.72,
     vendors,
+    classes,
     citation,
   };
 }
@@ -277,6 +279,10 @@ function knowledgeInjected(sessionId: string, injectedAt: number) {
             origin: 'user-authored',
             extractedAt: 1_700_000_000_000,
           },
+          [],
+          // Class-bound: released while the billing choice is still open, so
+          // the strip has to carry its `applies to:` scope label.
+          ['per-seat billing'],
         ),
         passage(
           'chunk-billing-ts-40',
@@ -474,6 +480,10 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(panel).toContainText(
       'compares payment processor and merchant of record',
     );
+    // The class label the gate decision added: a class-bound passage reaches
+    // the model under an open choice, so the strip must say what it is scoped
+    // to.
+    await expect(panel).toContainText('applies to: per-seat billing');
     await capture(
       page,
       page.locator('[data-testid="chat-tool-output"]').first(),

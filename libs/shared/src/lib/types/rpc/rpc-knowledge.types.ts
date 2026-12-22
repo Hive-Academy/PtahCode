@@ -540,6 +540,14 @@ export interface KnowledgeInjectedPassageWire {
    * model.
    */
   readonly vendors: readonly string[];
+  /**
+   * The option classes a `class-bound` passage is scoped to, empty otherwise.
+   *
+   * Same contract as `vendors`: the strip shows the `applies to: <class>` label
+   * the model saw, so the user cannot read class-scoped evidence as a general
+   * recommendation.
+   */
+  readonly classes: readonly string[];
   readonly citation: KnowledgeCitationWire;
 }
 

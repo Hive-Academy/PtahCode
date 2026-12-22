@@ -26,6 +26,7 @@ function decision(
   return {
     branch: 'product-accepted',
     tenancyModel: 'pooled',
+    choice: 'pooled',
     classes: {},
     conditions: [],
     resolvedByFallback: false,

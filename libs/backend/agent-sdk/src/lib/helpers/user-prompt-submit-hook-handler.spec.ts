@@ -846,6 +846,7 @@ describe('UserPromptSubmitHookHandler — knowledge chat seam', () => {
         resolveForTool: jest.fn().mockResolvedValue({
           branch: 'product-accepted',
           tenancyModel: null,
+          choice: null,
           classes: {},
           conditions: [],
           resolvedByFallback: false,

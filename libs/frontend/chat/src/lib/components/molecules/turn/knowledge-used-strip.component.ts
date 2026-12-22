@@ -18,6 +18,8 @@ interface PassageRow {
   readonly url: string | null;
   /** `compares Stripe and Paddle`, or `''`. */
   readonly comparison: string;
+  /** `applies to: managed auth`, or `''`. */
+  readonly scope: string;
 }
 
 /**
@@ -85,6 +87,11 @@ interface PassageRow {
                     {{ row.comparison }}
                   </p>
                 }
+                @if (row.scope) {
+                  <p class="mt-0.5 italic text-base-content-muted">
+                    {{ row.scope }}
+                  </p>
+                }
                 <p class="mt-0.5 text-[11px] text-base-content-muted">
                   @if (row.url) {
                     <a
@@ -127,6 +134,7 @@ export class KnowledgeUsedStripComponent {
         source: sourceLabel(passage.citation),
         url: passage.citation.url,
         comparison: comparisonOf(passage.vendors),
+        scope: scopeOf(passage.classes),
       })),
     ),
   );
@@ -150,6 +158,20 @@ function sourceLabel(citation: {
   if (citation.startLine === null) return citation.relativePath;
   const end = citation.endLine ?? citation.startLine;
   return `${citation.relativePath}:${citation.startLine}-${end}`;
+}
+
+/**
+ * `applies to: managed auth`, or `''`.
+ *
+ * Mirrors {@link comparisonOf}. The gate releases a class-bound passage while
+ * the choice is still open, so the strip has to show the same scope label the
+ * model read, or the user sees a general recommendation where the model saw a
+ * scoped one.
+ */
+function scopeOf(classes: readonly string[] | undefined): string {
+  const named = (classes ?? []).filter((value) => value.trim() !== '');
+  if (named.length === 0) return '';
+  return `applies to: ${named.join(', ')}`;
 }
 
 /**

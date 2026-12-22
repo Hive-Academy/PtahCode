@@ -1890,3 +1890,87 @@ delimiter to escape the block.
    `memory-prompt-injector.ts:76`, which is filtered at `:132` and `:179`.
    It follows that `hits.filter(h => h.score >= 0.05)` is always empty and
    session-memory prompt injection injects nothing, ever.
+
+## D10-REVISED — the fail-safe withholds single-vendor advice only
+
+**Approved by the orchestrator. Supersedes the release table D10 shipped with.**
+It keeps D10's rule unchanged — a capability absent from the record is still
+treated as `open` — and changes only WHAT `open` withholds.
+
+### The release table now
+
+| Branch | Released bindings | Vendor allow list |
+| --- | --- | --- |
+| `open` | `neutral`, `class-bound`, `mixed` | empty |
+| `proposed` | `neutral`, `class-bound`, `mixed` | empty |
+| `class-accepted` | + `vendor-specific` | the accepted class values |
+| `product-accepted` | + `vendor-specific` | the chosen product |
+
+### Why `class-bound` moved
+
+The earlier table withheld `class-bound` until a class was accepted, which
+inverted the purpose of the gate. **An open decision is exactly the moment the
+agent has to COMPARE classes** — managed auth against self-hosted, a payment
+processor against a merchant of record — and class-bound passages are the
+material that comparison is made of. Withholding them left the open branch with
+nothing but `neutral` background, so the agent reasoned from its own priors
+instead of from the user's documents, which is the failure this feature exists
+to prevent. The user's rule is "keep the concept, do not take the tool for
+granted": a class is a concept, a product is a tool.
+
+What stays withheld under `open` or `proposed` is therefore exactly one thing:
+a passage advising on a SINGLE vendor, which would read as a recommendation of
+that vendor before anyone chose it.
+
+### The honesty cost is paid by labelling, not by hiding
+
+A `class-bound` passage carries `applies to: <class>` (`classLabel`), beside
+the `compares X and Y` label D31 gave `mixed`. Both reach the model in the
+injected block AND the user in the "Knowledge used" strip, so the user never
+reads a stronger claim than the model got.
+
+### Binding list vs vendor allow list
+
+`bindingsForBranch` cannot express the whole gate any more. `vendor-specific`
+being listed for an accepted branch means the branch MAY release some vendor
+passage; `vendorAllowList` says which, and `isPassageReleasable` is the
+conjunction. In SQL the predicate is one clause:
+
+```sql
+(kc.binding IN (?, ?, ?) OR (kc.binding = 'vendor-specific' AND EXISTS (
+   SELECT 1 FROM json_each(kc.vendors_json) AS v
+   WHERE lower(v.value) IN (?))))
+```
+
+An EMPTY allow list drops the vendor half entirely rather than emitting
+`IN ()`, which SQLite rejects. That is also the fail-closed path: an accepted
+branch whose record names no choice releases no vendor passage at all, pinned
+by `withholds every vendor passage when no product or class was accepted`.
+
+### Known limit of version 1, stated rather than hidden
+
+**There is no vendor-to-class map in the corpus.** A chunk records the vendors
+its TEXT names, not which class each vendor belongs to. So on `class-accepted`
+a vendor passage is released only when the record's class value literally names
+the vendor: accepting "managed auth" does not release an Auth0 passage, because
+nothing in the data says Auth0 is managed auth. The gate fails closed in that
+case, which is the safe direction. Closing the gap needs a vendor taxonomy, not
+a wider rule here, and is a follow-up.
+
+### Measured cost
+
+The eval ran the same corpus through both gates (`knowledge-eval.spec.ts`,
+`retrieves as well under an open decision as under an accepted one`):
+
+| Gate | answered | cited | recall | MRR |
+| --- | --- | --- | --- | --- |
+| `open` | 6/8 | 6/8 | 0.75 | 0.60 |
+| `product-accepted` | 6/8 | 6/8 | 0.75 | 0.60 |
+
+Identical, and the test asserts EQUALITY rather than a floor. The synthetic
+corpus is vendor-neutral API documentation, so no passage classifies as
+`vendor-specific` and the two gates release the same set. A difference there
+means either the classifier started tagging vendors or the gate started
+dropping class-bound material again — both worth a failing test. The honest
+reading: this corpus cannot measure the vendor narrowing, only prove the
+class-bound widening costs nothing.

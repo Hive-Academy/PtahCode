@@ -12,35 +12,51 @@ import type { KnowledgeBinding } from './knowledge-domain.types';
 /**
  * Which `binding` values a release branch may return.
  *
- * - `open` (and every fail-soft resolution): `neutral` only. The choice is
- *   open, so vendor-specific guidance is withheld.
- * - `proposed`: `neutral` only as well. A proposal is not an acceptance, so
- *   the caller shows the provisional plan and waits; it does not get to quote
- *   class-bound material as settled.
- * - `class-accepted`: `neutral` and `class-bound`, still withholding
- *   `vendor-specific`.
- * - `product-accepted`: all four.
+ * - `open` (and every fail-soft resolution): `neutral`, `class-bound` and
+ *   `mixed`. Only single-vendor advice is withheld.
+ * - `proposed`: the same as `open`. A proposal is not an acceptance, so it
+ *   releases no more than an open choice does.
+ * - `class-accepted`: adds `vendor-specific`, narrowed to vendors inside the
+ *   accepted class by {@link vendorAllowList}.
+ * - `product-accepted`: adds `vendor-specific`, narrowed to the chosen
+ *   product.
  *
- * **`mixed` is released on EVERY branch, and that is a deliberate reversal.**
- * An earlier draft withheld it and had the rule backwards. A passage that
- * names two vendors in the same breath is a COMPARISON — a payment processor
- * against a merchant of record, two auth products — and a comparison asserts
- * no settled choice, so none of the reasons to withhold `vendor-specific`
- * under an open branch applies to it. It is also the single most useful thing
- * a base can say precisely WHILE the choice is open, which is when `open` and
- * `proposed` are the branches in force. Withholding it starved the decision
- * steps of the one kind of passage they exist to consume.
+ * **`class-bound` is released on EVERY branch, and that is a correction.**
+ * The earlier table withheld it until a class was accepted, which inverted the
+ * purpose of the gate. An OPEN decision is precisely the moment the agent has
+ * to COMPARE classes — managed auth against self-hosted, a payment processor
+ * against a merchant of record — and class-bound passages are the material
+ * that comparison is made of. Withholding them left the open branch with
+ * nothing but `neutral` background, so the agent reasoned from its own priors
+ * instead of from the user's documents, which is the exact failure the feature
+ * exists to prevent. The rule is "keep the concept, do not take the tool for
+ * granted": a class is a concept, a product is a tool.
  *
- * The honesty cost is paid by labelling, not by hiding: a `mixed` passage
- * carries `compares X and Y` (see `comparisonLabel`) so a reader cannot
- * mistake "here are the trade-offs" for "here is the answer".
+ * **`mixed` is released on EVERY branch too**, for the same reason stated
+ * one level up: a passage naming two vendors in the same breath is a
+ * COMPARISON, and a comparison asserts no settled choice.
+ *
+ * What stays withheld under an open or proposed branch is therefore exactly
+ * one thing: a passage advising on a SINGLE vendor, which would read as a
+ * recommendation of that vendor before anyone chose it.
+ *
+ * The honesty cost is paid by labelling, not by hiding. A `class-bound`
+ * passage carries `applies to: <class>` (see {@link classLabel}) and a `mixed`
+ * one carries `compares X and Y` (see `comparisonLabel`), so a reader cannot
+ * mistake "this is how managed auth behaves" or "here are the trade-offs" for
+ * "here is the answer".
  */
 const BINDINGS_BY_BRANCH: Readonly<
   Record<KnowledgeReleaseBranch, readonly KnowledgeBinding[]>
 > = Object.freeze({
-  open: Object.freeze(['neutral', 'mixed'] as const),
-  proposed: Object.freeze(['neutral', 'mixed'] as const),
-  'class-accepted': Object.freeze(['neutral', 'class-bound', 'mixed'] as const),
+  open: Object.freeze(['neutral', 'class-bound', 'mixed'] as const),
+  proposed: Object.freeze(['neutral', 'class-bound', 'mixed'] as const),
+  'class-accepted': Object.freeze([
+    'neutral',
+    'class-bound',
+    'vendor-specific',
+    'mixed',
+  ] as const),
   'product-accepted': Object.freeze([
     'neutral',
     'class-bound',
@@ -49,19 +65,88 @@ const BINDINGS_BY_BRANCH: Readonly<
   ] as const),
 });
 
-/** The bindings a branch releases. Always includes `neutral` and `mixed`. */
+/**
+ * The bindings a branch MAY release.
+ *
+ * `vendor-specific` appearing here is a necessary condition and not a
+ * sufficient one: on the two accepted branches it is narrowed further by
+ * {@link vendorAllowList}, because "the class is settled" licenses the vendors
+ * of THAT class and not every vendor in the base.
+ */
 export function bindingsForBranch(
   branch: KnowledgeReleaseBranch,
 ): readonly KnowledgeBinding[] {
   return BINDINGS_BY_BRANCH[branch];
 }
 
-/** Whether one passage may be released under one branch. */
+/**
+ * The vendor names a decision licenses, lower-cased. Empty means no
+ * single-vendor passage may be released at all.
+ *
+ * - `open` / `proposed`: empty. Nothing is settled, so no vendor is endorsed.
+ * - `product-accepted`: the chosen product, from the decision row's `choice`.
+ * - `class-accepted`: the accepted class values.
+ *
+ * **A known limit of version 1, stated rather than hidden.** There is no
+ * vendor-to-class map in the corpus: a chunk records the vendors its text
+ * names, not which class each vendor belongs to. So on `class-accepted` a
+ * vendor passage is released only when the record's class value NAMES the
+ * vendor. Accepting "managed auth" does not by itself release an Auth0
+ * passage, because nothing in the data says Auth0 is managed auth. The gate
+ * fails closed in that case, which is the safe direction, and closing the gap
+ * needs a vendor taxonomy rather than a wider rule here.
+ */
+export function vendorAllowList(
+  decision: Pick<
+    KnowledgeDecisionContext,
+    'branch' | 'choice' | 'classes'
+  >,
+): readonly string[] {
+  if (decision.branch === 'product-accepted') {
+    return decision.choice ? [decision.choice.toLowerCase()] : [];
+  }
+  if (decision.branch === 'class-accepted') {
+    return Object.values(decision.classes).map((value) => value.toLowerCase());
+  }
+  return [];
+}
+
+/** Whether one passage's BINDING may be released under one branch. */
 export function isReleasable(
   binding: KnowledgeBinding,
   branch: KnowledgeReleaseBranch,
 ): boolean {
   return bindingsForBranch(branch).includes(binding);
+}
+
+/**
+ * Whether one passage may be released, binding AND vendors together.
+ *
+ * `isReleasable` alone is not enough for `vendor-specific`: it answers "may
+ * this branch ever release a vendor passage", and this answers "may it release
+ * THIS one".
+ */
+export function isPassageReleasable(
+  binding: KnowledgeBinding,
+  vendors: readonly string[],
+  decision: Pick<KnowledgeDecisionContext, 'branch' | 'choice' | 'classes'>,
+): boolean {
+  if (!isReleasable(binding, decision.branch)) return false;
+  if (binding !== 'vendor-specific') return true;
+  const allowed = new Set(vendorAllowList(decision));
+  return vendors.some((vendor) => allowed.has(vendor.toLowerCase()));
+}
+
+/**
+ * The label a `class-bound` passage carries, or `null` when it names no class.
+ *
+ * Mirrors `comparisonLabel` for `mixed`: the passage is released under an open
+ * choice, so it has to say what it is scoped to.
+ */
+export function classLabel(classes: readonly string[]): string | null {
+  const named = classes.filter((value) => value.trim().length > 0);
+  if (named.length === 0) return null;
+  return `applies to: ${named.join(', ')}`;
 }
 
 /**
@@ -102,6 +187,15 @@ export interface KnowledgeDecisionContext {
   readonly branch: KnowledgeReleaseBranch;
   /** The accepted or proposed tenancy model, when the record states one. */
   readonly tenancyModel: string | null;
+  /**
+   * The product this decision settled on, from the decision row's `choice`.
+   *
+   * Only meaningful on `product-accepted`, where it is the single vendor whose
+   * passages {@link vendorAllowList} licenses. `null` on every other branch,
+   * and `null` on `product-accepted` only when the record omitted the choice —
+   * which licenses no vendor at all rather than all of them.
+   */
+  readonly choice: string | null;
   /** Required class dimensions, as `classes` of the accepted decision. */
   readonly classes: Readonly<Record<string, string>>;
   /** Extra conditions the record attached to the decision. */

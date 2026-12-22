@@ -60,6 +60,9 @@ export type {
 export {
   KNOWLEDGE_MAX_VECTOR_DISTANCE,
   bindingsForBranch,
+  classLabel,
+  isPassageReleasable,
+  vendorAllowList,
   isReleasable,
 } from './lib/knowledge-retrieval.types';
 export type {

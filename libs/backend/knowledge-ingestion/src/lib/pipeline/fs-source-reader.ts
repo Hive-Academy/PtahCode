@@ -169,6 +169,10 @@ export class FsKnowledgeSourceReader implements KnowledgeSourceReader {
       ).trim();
       return /^[0-9a-f]{40}$/i.test(resolved) ? resolved : null;
     } catch {
+      // degradation-audit: optional-capability - a repository whose HEAD
+      // cannot be read is prepared without a commit revision. Code citations
+      // then carry no commit, which the citation renderer handles, and the
+      // alternative is refusing to prepare the repository at all.
       return null;
     }
   }

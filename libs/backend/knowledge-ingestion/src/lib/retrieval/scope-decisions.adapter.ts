@@ -121,6 +121,7 @@ function openContext(): KnowledgeDecisionContext {
   return {
     branch: 'open',
     tenancyModel: null,
+    choice: null,
     classes: {},
     conditions: [],
     resolvedByFallback: true,
@@ -182,6 +183,7 @@ export class ScopeDecisionsAdapter {
         // Read from the `tenancy-model` row specifically, so the capability
         // name and the P1 class dimension never drift apart.
         tenancyModel: tenancyRow?.choice ?? null,
+        choice: row.choice ?? null,
         classes: row.classes ?? {},
         conditions: row.conditions ?? [],
         resolvedByFallback: false,
@@ -249,8 +251,9 @@ export class ScopeDecisionsAdapter {
     try {
       return await this.reader.read(workspaceRoot);
     } catch {
-      // A read error is indistinguishable from an absent file for the caller's
-      // purposes, and both resolve to `open`.
+      // degradation-audit: optional-capability - a read error is
+      // indistinguishable from an absent file for the caller's purposes, and
+      // both resolve to `open`, which is the narrowest gate there is.
       return null;
     }
   }

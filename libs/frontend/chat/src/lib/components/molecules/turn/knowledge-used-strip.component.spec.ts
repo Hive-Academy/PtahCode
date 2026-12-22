@@ -37,6 +37,7 @@ const passage = (overrides: Record<string, unknown> = {}) => ({
   excerpt: 'Seats are counted at the end of the period.',
   score: 0.8,
   vendors: [],
+  classes: [],
   citation: citation(),
   ...overrides,
 });
@@ -243,6 +244,29 @@ describe('KnowledgeUsedStripComponent', () => {
     toggle();
 
     expect(query('knowledge-used-panel')?.textContent).not.toContain('compares');
+  });
+
+  it('shows the scope label a class-bound passage carried', () => {
+    // The gate now releases class-bound material while the choice is still
+    // open, so the strip has to show the same `applies to:` scope the model
+    // read. The user must never see a stronger claim than the model got.
+    render([
+      record({ passages: [passage({ classes: ['managed auth'] })] }),
+    ]);
+    toggle();
+
+    expect(query('knowledge-used-panel')?.textContent).toContain(
+      'applies to: managed auth',
+    );
+  });
+
+  it('shows no scope label when preparation tagged no class', () => {
+    render([record({ passages: [passage({ classes: [] })] })]);
+    toggle();
+
+    expect(query('knowledge-used-panel')?.textContent).not.toContain(
+      'applies to',
+    );
   });
 
   it('claims nothing about Ptah declining to answer', () => {

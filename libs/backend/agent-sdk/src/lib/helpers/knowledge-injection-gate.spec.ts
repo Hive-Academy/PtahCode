@@ -59,6 +59,7 @@ function acceptedDecision(): KnowledgeDecisionContext {
     branch: 'product-accepted',
     tenancyModel: 'pooled',
     classes: {},
+    choice: 'pooled',
     conditions: [],
     resolvedByFallback: false,
   };

@@ -49,6 +49,7 @@ const request: KnowledgeInjectionRequest = {
   decision: {
     branch: 'open',
     tenancyModel: null,
+    choice: null,
     classes: {},
     conditions: [],
     resolvedByFallback: false,
@@ -78,6 +79,7 @@ const passage: KnowledgePassage = {
   score: 0.9,
   binding: 'neutral',
   vendors: [],
+  classes: [],
   citation,
 };
 

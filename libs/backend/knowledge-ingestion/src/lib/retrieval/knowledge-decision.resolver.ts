@@ -53,6 +53,7 @@ function openContext(): KnowledgeDecisionContext {
     branch: 'open',
     tenancyModel: null,
     classes: {},
+    choice: null,
     conditions: [],
     resolvedByFallback: true,
   };

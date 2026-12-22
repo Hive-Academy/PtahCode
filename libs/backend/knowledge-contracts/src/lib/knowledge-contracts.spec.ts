@@ -13,7 +13,11 @@ import {
 } from './knowledge-decision-areas';
 import {
   bindingsForBranch,
+  classLabel,
+  isPassageReleasable,
   isReleasable,
+  vendorAllowList,
+  type KnowledgeDecisionContext,
 } from './knowledge-retrieval.types';
 import {
   assertCardCitations,
@@ -93,17 +97,28 @@ describe('the decision gate releases bindings in one order', () => {
     }
   });
 
-  it('still withholds vendor-specific guidance until a product is accepted', () => {
-    // The guard that matters now that `mixed` is released: the reversal must
-    // not have loosened the progression it sits outside of.
+  it('releases class-bound material under every branch, open included', () => {
+    // Corrected deliberately. The earlier table withheld `class-bound` until a
+    // class was accepted, which inverted the gate: an OPEN decision is exactly
+    // when the agent has to COMPARE classes, and class-bound passages are the
+    // material that comparison is made of. Withholding them left the open
+    // branch with nothing but `neutral` background, so the agent reasoned from
+    // its own priors instead of the user's documents.
+    for (const branch of KNOWLEDGE_RELEASE_BRANCHES) {
+      expect(bindingsForBranch(branch)).toContain('class-bound');
+      expect(isReleasable('class-bound', branch)).toBe(true);
+      expect(isReleasable('neutral', branch)).toBe(true);
+    }
+  });
+
+  it('keeps single-vendor advice out until a class or product is accepted', () => {
+    // The ONE thing an open or proposed branch still withholds: a passage
+    // advising on a single vendor, which reads as a recommendation of that
+    // vendor before anyone chose it.
     for (const branch of KNOWLEDGE_RELEASE_BRANCHES) {
       expect(isReleasable('vendor-specific', branch)).toBe(
-        branch === 'product-accepted',
-      );
-      expect(isReleasable('class-bound', branch)).toBe(
         branch === 'class-accepted' || branch === 'product-accepted',
       );
-      expect(isReleasable('neutral', branch)).toBe(true);
     }
   });
 
@@ -117,19 +132,96 @@ describe('the decision gate releases bindings in one order', () => {
       const narrower = bindingsForBranch(order[i - 1]);
       const wider = bindingsForBranch(order[i]);
       for (const binding of narrower) expect(wider).toContain(binding);
-      expect(wider.length).toBeGreaterThan(narrower.length);
     }
+    // `class-accepted` and `product-accepted` carry the SAME binding list; what
+    // separates them is how narrow the vendor allow list is, which the binding
+    // list cannot express. That is why the length is not asserted here and
+    // `isPassageReleasable` is tested separately.
+    expect(bindingsForBranch('product-accepted').length).toBeGreaterThan(
+      bindingsForBranch('open').length,
+    );
   });
 
   it('treats proposed as no wider than open', () => {
     // A proposal is not an acceptance: the caller shows a provisional plan and
-    // waits, it does not get to quote class-bound material as settled.
+    // waits, it does not get to quote single-vendor advice as settled.
     expect(bindingsForBranch('proposed')).toEqual(bindingsForBranch('open'));
   });
+});
 
-  it('withholds vendor-specific material until a product is accepted', () => {
-    expect(isReleasable('vendor-specific', 'class-accepted')).toBe(false);
-    expect(isReleasable('vendor-specific', 'product-accepted')).toBe(true);
+describe('the vendor allow list narrows what vendor-specific means', () => {
+  function decision(
+    overrides: Partial<
+      Pick<KnowledgeDecisionContext, 'branch' | 'choice' | 'classes'>
+    >,
+  ): Pick<KnowledgeDecisionContext, 'branch' | 'choice' | 'classes'> {
+    return { branch: 'open', choice: null, classes: {}, ...overrides };
+  }
+
+  it('licenses nothing while the choice is open or merely proposed', () => {
+    for (const branch of ['open', 'proposed'] as const) {
+      expect(vendorAllowList(decision({ branch, choice: 'Stripe' }))).toEqual(
+        [],
+      );
+      expect(
+        isPassageReleasable('vendor-specific', ['stripe'], decision({ branch })),
+      ).toBe(false);
+    }
+  });
+
+  it('licenses only the chosen product once one is accepted', () => {
+    const accepted = decision({
+      branch: 'product-accepted',
+      choice: 'Stripe',
+      classes: { billing: 'payment processor' },
+    });
+    expect(vendorAllowList(accepted)).toEqual(['stripe']);
+    expect(isPassageReleasable('vendor-specific', ['Stripe'], accepted)).toBe(
+      true,
+    );
+    expect(isPassageReleasable('vendor-specific', ['Paddle'], accepted)).toBe(
+      false,
+    );
+  });
+
+  it('licenses the accepted class names, which is all a class can say', () => {
+    // Known limit, recorded rather than papered over: a chunk tags the vendors
+    // its TEXT names, not their class, so "vendor belongs to the accepted
+    // class" is only decidable when the class value itself names the vendor.
+    // The gate fails closed otherwise, and that is the safe direction.
+    const accepted = decision({
+      branch: 'class-accepted',
+      classes: { auth: 'managed auth' },
+    });
+    expect(vendorAllowList(accepted)).toEqual(['managed auth']);
+    expect(
+      isPassageReleasable('vendor-specific', ['Managed Auth'], accepted),
+    ).toBe(true);
+    expect(isPassageReleasable('vendor-specific', ['Auth0'], accepted)).toBe(
+      false,
+    );
+  });
+
+  it('never narrows a binding the allow list has no say over', () => {
+    const open = decision({ branch: 'open' });
+    for (const binding of ['neutral', 'class-bound', 'mixed'] as const) {
+      expect(isPassageReleasable(binding, [], open)).toBe(true);
+    }
+  });
+});
+
+describe('a class-bound passage says what it is scoped to', () => {
+  it('labels the classes it names', () => {
+    expect(classLabel(['managed auth'])).toBe('applies to: managed auth');
+    expect(classLabel(['managed auth', 'self-hosted auth'])).toBe(
+      'applies to: managed auth, self-hosted auth',
+    );
+  });
+
+  it('has no label to give when preparation tagged no class', () => {
+    // Fail-soft, not fail-loud: the passage is still usable without a label.
+    expect(classLabel([])).toBeNull();
+    expect(classLabel(['  '])).toBeNull();
   });
 });
 
@@ -195,6 +287,7 @@ describe('a card cannot claim coverage it has no citation for', () => {
               score: 1,
               binding: 'neutral',
               vendors: [],
+              classes: [],
               citation: documentCitation,
             },
           ],

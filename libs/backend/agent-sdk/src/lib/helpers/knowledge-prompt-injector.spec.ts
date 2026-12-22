@@ -31,6 +31,7 @@ const request: KnowledgeInjectionRequest = {
   decision: {
     branch: 'open',
     tenancyModel: null,
+    choice: null,
     classes: {},
     conditions: [],
     resolvedByFallback: false,
@@ -45,6 +46,7 @@ function passage(chunkId: string, excerpt: string): KnowledgePassage {
     score: 0.9,
     binding: 'neutral',
     vendors: [],
+    classes: [],
     citation: {
       kind: 'document',
       chunkId,
@@ -221,6 +223,41 @@ describe('KnowledgePromptInjector', () => {
       'auth0',
       'okta',
     ]);
+  });
+
+  it('labels the class a class-bound passage is scoped to', async () => {
+    const bound: KnowledgePassage = {
+      ...passage('scoped', 'Managed auth bills per monthly active user.'),
+      binding: 'class-bound',
+      classes: ['managed auth'],
+    };
+    const { injector, sink } = setup(makeCard([bound]));
+
+    const block = await injector.buildBlock(request);
+
+    // An open choice releases this, so the label is what keeps "this is how
+    // managed auth behaves" from reading as "this is what you should do".
+    expect(block).toContain(bound.excerpt);
+    expect(block).toContain('applies to: managed auth');
+    expect(sink.publish.mock.calls[0][0].passages[0].classes).toEqual([
+      'managed auth',
+    ]);
+  });
+
+  it('adds no scope label to a passage of another binding', async () => {
+    // The class list is carried on the row regardless of binding; only a
+    // class-bound passage is SCOPED to it, so only that one is labelled.
+    const neutral: KnowledgePassage = {
+      ...passage('general', 'Rotate signing keys every 90 days.'),
+      binding: 'neutral',
+      classes: ['managed auth'],
+    };
+    const { injector } = setup(makeCard([neutral]));
+
+    const block = await injector.buildBlock(request);
+
+    expect(block).toContain(neutral.excerpt);
+    expect(block).not.toContain('applies to');
   });
 
   it('adds no comparison label to a single-vendor passage', async () => {

@@ -5,7 +5,6 @@
 import 'reflect-metadata';
 import {
   assertCardCitations,
-  bindingsForBranch,
   comparisonLabel,
   KNOWLEDGE_MAX_VECTOR_DISTANCE,
   KNOWLEDGE_MIN_QUERY_LENGTH,
@@ -29,6 +28,7 @@ const request: KnowledgeSearchRequest = {
     branch: 'open',
     tenancyModel: null,
     classes: {},
+    choice: null,
     conditions: [],
     resolvedByFallback: false,
   },
@@ -50,6 +50,7 @@ function makeRow(overrides: Partial<KnowledgeRow> = {}): KnowledgeRow {
     section_path: 'Guide > Pages',
     binding: 'neutral',
     vendors_json: null,
+    classes_json: null,
     origin: 'third-party',
     doc_date: null,
     doc_version: null,
@@ -141,23 +142,62 @@ describe('KnowledgeSearchService', () => {
       const { search, prepare, all } = setup();
       await search({ decision: { ...request.decision, branch } });
       const sql = prepare.mock.calls[0][0];
-      const bindings = bindingsForBranch(branch);
       expect(sql).toContain('kc.base_id = ?');
       expect(sql).toContain('kc.is_searchable = 1');
-      expect(sql).toContain(
-        `kc.binding IN (${bindings.map(() => '?').join(', ')})`,
-      );
+      // Non-vendor bindings go in as a plain `IN`. `vendor-specific` is NOT
+      // among them: it needs the vendor allow list, and this request carries
+      // no accepted choice, so the clause is dropped rather than widened.
+      expect(sql).toContain('kc.binding IN (?, ?, ?)');
+      expect(sql).not.toContain('json_each');
       const args = all.mock.calls[0];
-      expect(args.slice(2, -1)).toEqual(bindings);
+      expect(args.slice(2, -1)).toEqual(['neutral', 'class-bound', 'mixed']);
       // `mixed` is released on EVERY branch: it marks a comparison, which
       // settles nothing and is most useful while the choice is still open.
       expect(args).toContain('mixed');
-      if (branch === 'class-accepted')
-        expect(args).not.toContain('vendor-specific');
-      if (branch === 'open' || branch === 'proposed')
-        expect(args).not.toContain('class-bound');
+      // `class-bound` likewise, and that is the correction: an OPEN decision is
+      // exactly when the agent has to compare classes.
+      expect(args).toContain('class-bound');
+      // Nothing here licenses a vendor, on any branch.
+      expect(args).not.toContain('vendor-specific');
     },
   );
+
+  /**
+   * The vendor half of the predicate, which the binding list alone cannot
+   * express: `vendor-specific` being listed says the branch MAY release some
+   * vendor passage, and the allow list says which.
+   */
+  it('narrows vendor-specific passages to the accepted product', async () => {
+    const { search, prepare, all } = setup();
+    await search({
+      decision: {
+        ...request.decision,
+        branch: 'product-accepted',
+        choice: 'Stripe',
+      },
+    });
+
+    const sql = prepare.mock.calls[0][0];
+    expect(sql).toContain("kc.binding = 'vendor-specific'");
+    expect(sql).toContain('FROM json_each(kc.vendors_json)');
+    expect(sql).toContain('lower(v.value) IN (?)');
+    // Lower-cased, because the stored vendor list is not case-normalised.
+    expect(all.mock.calls[0]).toContain('stripe');
+  });
+
+  it('withholds every vendor passage when no product or class was accepted', async () => {
+    // Fail closed, and this is the case that matters: `bindingsForBranch`
+    // lists `vendor-specific` for an accepted branch, so only the empty allow
+    // list keeps single-vendor advice out when the record names no choice.
+    const { search, prepare } = setup();
+    await search({
+      decision: { ...request.decision, branch: 'product-accepted' },
+    });
+
+    const sql = prepare.mock.calls[0][0];
+    expect(sql).not.toContain('vendor-specific');
+    expect(sql).not.toContain('json_each');
+  });
 
   // The decision the orchestrator reversed, pinned so it cannot drift back.
   it.each(['open', 'proposed', 'class-accepted', 'product-accepted'] as const)(
@@ -216,7 +256,11 @@ describe('KnowledgeSearchService', () => {
       else expect(sql).not.toContain('kc.capability');
       const params = [
         request.baseId,
-        ...bindingsForBranch(decision.branch),
+        // No accepted choice on this request, so the vendor clause is dropped
+        // and only the three non-vendor bindings are bound.
+        'neutral',
+        'class-bound',
+        'mixed',
         ...(capability ? [capability] : []),
         CANDIDATE_LIMIT,
       ];

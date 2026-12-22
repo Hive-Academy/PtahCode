@@ -308,6 +308,9 @@ export class KnowledgeStateService implements MessageHandler {
       this._sources.set(sources);
       this._sourcesState.set('ready');
     } catch (error: unknown) {
+      // degradation-audit: reported - the error reaches the user through
+      // `_error` and the `error` state; the bare `return` above only drops a
+      // response the user has already navigated away from.
       if (this._selectedBaseId() !== baseId) return;
       this._sourcesState.set('error');
       this._error.set(messageOf(error, 'The sources could not be read.'));
