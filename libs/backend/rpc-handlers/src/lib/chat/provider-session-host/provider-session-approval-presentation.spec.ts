@@ -141,6 +141,9 @@ describe('Provider-session approval presentation', () => {
     expect(
       h.ports.handlePermissionResponse({ id: wireId, decision: 'allow' }),
     ).toBe(false);
+    // One card, one removal, one decision.
+    expect(h.broadcastMessage).toHaveBeenCalledTimes(2);
+    expect(h.respond).toHaveBeenCalledTimes(1);
   });
 
   it('accepts a response and clears the timer', () => {
@@ -163,6 +166,7 @@ describe('Provider-session approval presentation', () => {
     expect(jest.getTimerCount()).toBe(0);
     jest.advanceTimersByTime(60_000);
     expect(h.respond).toHaveBeenCalledTimes(1);
+    expect(h.broadcastMessage).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -233,6 +237,7 @@ describe('Provider-session approval presentation', () => {
     expect(jest.getTimerCount()).toBe(0);
     jest.advanceTimersByTime(60_000);
     expect(h.respond).not.toHaveBeenCalled();
+    expect(h.broadcastMessage).toHaveBeenCalledTimes(2);
   });
 
   it('ignores a cancellation for another request', () => {

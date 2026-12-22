@@ -36,6 +36,7 @@ import {
   type AskUserQuestionRequest,
   type AskUserQuestionResponse,
 } from '@ptah-extension/shared';
+import { isAgentDispatchStart } from '@ptah-extension/chat-execution-tree';
 import { TabManagerService } from '@ptah-extension/chat-state';
 import type { StreamingState } from '@ptah-extension/chat-types';
 import { NotificationService, VSCodeService } from '@ptah-extension/core';
@@ -252,7 +253,10 @@ export class PermissionHandlerService {
     return [...state.toolCallMap].flatMap(([toolCallId, eventIds]) =>
       eventIds.some((id) => {
         const event = state.events.get(id);
-        return event?.eventType === 'tool_start' && event.isTaskTool;
+        return (
+          event?.eventType === 'tool_start' &&
+          isAgentDispatchStart(event, state)
+        );
       })
         ? []
         : [toolCallId],
@@ -262,9 +266,9 @@ export class PermissionHandlerService {
   /**
    * Cache keys for toolIdsInExecutionTree memoization.
    * The computed re-evaluates on every activeTab() change (frequent during streaming).
-   * We track message count and a fingerprint of toolCallMap keys to skip the full
-   * traversal when nothing relevant has changed. Using a key fingerprint (sorted+joined)
-   * instead of just `.size` avoids stale cache when keys change but size stays the same.
+   * We track message count and a fingerprint of the live tool IDs to skip the full
+   * traversal when nothing relevant has changed. The fingerprint (sorted+joined) also
+   * changes when a streamed input turns a tool call into an agent.
    */
   private _lastToolIdsTabId: string | null = null;
   private _lastToolIdsMsgCount = -1;
@@ -351,10 +355,8 @@ export class PermissionHandlerService {
     const streamingState = this.tabManager.activeTabStreamingState();
 
     const msgCount = messages.length;
-    const toolCallMap = streamingState?.toolCallMap;
-    const keyFingerprint = toolCallMap
-      ? Array.from(toolCallMap.keys()).sort().join(',')
-      : '';
+    const liveToolIds = this.liveToolIds(streamingState);
+    const keyFingerprint = [...liveToolIds].sort().join(',');
     if (
       tabId === this._lastToolIdsTabId &&
       msgCount === this._lastToolIdsMsgCount &&
@@ -369,7 +371,7 @@ export class PermissionHandlerService {
         this.extractToolIds(msg.streamingState, toolIds);
       }
     });
-    for (const id of this.liveToolIds(streamingState)) toolIds.add(id);
+    for (const id of liveToolIds) toolIds.add(id);
     this._lastToolIdsTabId = tabId;
     this._lastToolIdsMsgCount = msgCount;
     this._lastToolIdsKeyFingerprint = keyFingerprint;
