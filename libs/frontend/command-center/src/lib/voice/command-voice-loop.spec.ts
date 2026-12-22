@@ -1,5 +1,6 @@
 import {
   CommandVoiceLoop,
+  DEFAULT_CONTINUE_WINDOW_MS,
   type SubmitDraftResult,
   type VoiceLoopOptions,
 } from './command-voice-loop';
@@ -13,7 +14,11 @@ import {
 } from '../model/command-center.store';
 import type { CommandCenterSessionCoordinator } from '../model/session-coordinator';
 import type { DraftSource } from '../model/narration-draft';
-import type { ClaudeRpcService } from '@ptah-extension/core';
+import {
+  DEFAULT_COMMAND_ENDPOINT_MS,
+  DEFAULT_COMMAND_SEND_WAIT_MS,
+  type ClaudeRpcService,
+} from '@ptah-extension/core';
 
 interface Deferred<T> {
   readonly promise: Promise<T>;
@@ -857,6 +862,130 @@ describe('CommandVoiceLoop', () => {
       expect(spy.mock.calls.every(([delay]) => (delay as number) <= 100)).toBe(
         true,
       );
+    });
+
+    it('holds the real cutoff phrase and joins the resumed Arabic speech into one draft', async () => {
+      // TASK_2026: "أنا شايف إن الـ" ("I think that the") was sent cut off mid-article.
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      say(h, 'a');
+      await h.transcribe('a', 'أنا شايف إن الـ');
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      say(h, 'b');
+      await h.transcribe('b', 'مشروع لازم يتغير');
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(h.submitDraft).toHaveBeenCalledTimes(1);
+      expect(h.submitDraft).toHaveBeenCalledWith(
+        'أنا شايف إن الـ مشروع لازم يتغير',
+        'voice',
+      );
+    });
+
+    it('sends a dangling Arabic clause after the hold limit instead of blocking forever', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      say(h, 'a');
+      await h.transcribe('a', 'أنا شايف إن الـ');
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      h.advance(3000);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(h.submitDraft).toHaveBeenCalledWith('أنا شايف إن الـ', 'voice');
+    });
+
+    it('sends a complete Arabic sentence at the normal pause, without the open-clause hold', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      say(h, 'a');
+      await h.transcribe('a', 'خلصت الشغل دلوقتي.');
+      await flush();
+      expect(h.submitDraft).toHaveBeenCalledWith('خلصت الشغل دلوقتي.', 'voice');
+    });
+
+    it('falls back to a continue window that matches the core default send wait of 4 s', () => {
+      // Production always calls setContinueWindowMs with the live Voice settings value;
+      // this constant is only the fallback used before that call lands. It still has to
+      // sum to the same 4 s the settings control shows as its default.
+      expect(DEFAULT_COMMAND_ENDPOINT_MS + DEFAULT_CONTINUE_WINDOW_MS).toBe(
+        DEFAULT_COMMAND_SEND_WAIT_MS,
+      );
+    });
+
+    it('applies a live continue window to the real total wait, replacing the fallback', async () => {
+      const h = createHarness('hands-free', { continueWindowMs: 5000 });
+      h.loop.setContinueWindowMs(300);
+      await h.loop.start();
+      say(h, 'a');
+      await h.transcribe('a', 'Run the tests now');
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(h.submitDraft).toHaveBeenCalledWith('Run the tests now', 'voice');
+    });
+
+    it(
+      'sends a complete sentence only after the real default continue window elapses',
+      async () => {
+        const h = createHarness('hands-free', {
+          continueWindowMs: DEFAULT_CONTINUE_WINDOW_MS,
+        });
+        await h.loop.start();
+        say(h, 'a');
+        await h.transcribe('a', 'Run the tests now');
+        await new Promise((resolve) =>
+          setTimeout(resolve, DEFAULT_CONTINUE_WINDOW_MS - 400),
+        );
+        expect(h.submitDraft).not.toHaveBeenCalled();
+        await new Promise((resolve) => setTimeout(resolve, 800));
+        expect(h.submitDraft).toHaveBeenCalledWith('Run the tests now', 'voice');
+      },
+      10000,
+    );
+
+    it(
+      'adds the open-clause hold on top of the real default wait, not inside it',
+      async () => {
+        const h = createHarness('hands-free', {
+          continueWindowMs: DEFAULT_CONTINUE_WINDOW_MS,
+        });
+        await h.loop.start();
+        say(h, 'a');
+        await h.transcribe('a', 'Run the tests and');
+        // Just past the real default wait: the clause is open, so it must not have sent yet.
+        await new Promise((resolve) =>
+          setTimeout(resolve, DEFAULT_CONTINUE_WINDOW_MS + 300),
+        );
+        expect(h.submitDraft).not.toHaveBeenCalled();
+        // Jump the logical clock past the open-clause hold limit; the next short real
+        // recheck (scheduled in real time) then forces the send.
+        h.advance(3000);
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        expect(h.submitDraft).toHaveBeenCalledWith('Run the tests and', 'voice');
+      },
+      10000,
+    );
+
+    it('sends a dangling joiner-plus-full-stop clause after the hold limit, not before', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      say(h, 'a');
+      await h.transcribe('a', 'Run the tests and.');
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      h.advance(3000);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(h.submitDraft).toHaveBeenCalledWith('Run the tests and.', 'voice');
+    });
+
+    it('sends a manual finish immediately, without waiting for the continue window', async () => {
+      const h = createHarness('hands-free', {
+        continueWindowMs: DEFAULT_CONTINUE_WINDOW_MS,
+      });
+      await h.loop.start();
+      say(h, 'a');
+      await h.transcribe('a', 'Run the tests now');
+      // A manual finish right after the clip must not wait for the continue window.
+      await expect(h.loop.finishDraft()).resolves.toBe('sent');
+      expect(h.submitDraft).toHaveBeenCalledWith('Run the tests now', 'voice');
     });
 
     it('still sends after a noise blip that ends in a discard', async () => {
