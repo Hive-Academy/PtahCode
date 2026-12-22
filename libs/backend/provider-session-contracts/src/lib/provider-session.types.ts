@@ -9,6 +9,8 @@
  */
 import type {
   AppliedSettings,
+  SessionRewindResult,
+  MessageAnchorHint,
   ProviderSessionProfileId,
   SessionCredentialKind,
 } from '@ptah-extension/shared';
@@ -155,8 +157,37 @@ export interface PiProviderSessionOpenRequest extends Pick<
 export type ProviderSessionOpenRequest =
   AcpProviderSessionOpenRequest | PiProviderSessionOpenRequest;
 
+export interface PiBranchSource {
+  session: string;
+  nativeId: string;
+  workspacePath: string;
+}
+
+export interface PiBranchAnchor {
+  messageId: string;
+  hint?: MessageAnchorHint;
+}
+
+export interface PiBranchPort {
+  fork(
+    source: PiBranchSource,
+    session: string,
+    anchor?: PiBranchAnchor,
+  ): {
+    nativeId: string;
+    discard(): void;
+  };
+  rewind(
+    source: PiBranchSource,
+    anchor: PiBranchAnchor,
+    dryRun: boolean,
+  ): SessionRewindResult;
+  remove(source: PiBranchSource): void;
+}
+
 /** Host-owned selection, including stored chat bindings. No credential material crosses this port. */
 export interface PiChatRuntimePort {
+  readonly branches?: PiBranchPort;
   /** Return undefined when disabled. Every enable uses a new generation. */
   generation(): number | undefined;
   /** Resolve only a validated, nonsecret host binding. A resume uses its stored source. */

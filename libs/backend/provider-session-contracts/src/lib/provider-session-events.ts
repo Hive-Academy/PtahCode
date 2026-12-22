@@ -102,17 +102,21 @@ export type ProviderSessionEventBody =
     }
   | {
       readonly type: 'textDelta';
+      readonly parentToolUseId?: string;
       readonly itemId: string;
       readonly delta: string;
     }
   | {
       readonly type: 'reasoning';
+      readonly parentToolUseId?: string;
       readonly itemId: string;
       readonly text: string;
       readonly phase: 'delta' | 'final';
     }
   | {
       readonly type: 'toolStarted';
+      readonly isTaskTool?: boolean;
+      readonly parentToolUseId?: string;
       readonly toolId: string;
       /** The name to show: the tool title, or the kind for `edit` / `delete`. */
       readonly toolName: string;
@@ -129,6 +133,7 @@ export type ProviderSessionEventBody =
     }
   | {
       readonly type: 'toolCompleted';
+      readonly parentToolUseId?: string;
       readonly toolId: string;
       readonly status: 'completed' | 'failed' | 'cancelled';
       /** The tool title remembered from `toolStarted`, when known. */
