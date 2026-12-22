@@ -251,8 +251,16 @@ const PI_CHILD_SESSION_WRITES: ReadonlySet<string> = new Set([
   'ptah_session_close',
 ]);
 
+// Browser methods can start a session, and screenshots can also write files.
+// Keep the whole family behind the effect gate, including future methods.
+export function piChatTool(name: string) {
+  return name === 'execute_code' || name.startsWith('ptah_browser_');
+}
+
 /** Explicit Pi classification. Unknown host names have no native executor. */
 export function nativeToolKind(name: string) {
+  if (name === 'execute_code') return 'shell';
+  if (name.startsWith('ptah_browser_')) return 'ordinary';
   if (PI_CHILD_SESSION_WRITES.has(name)) return 'session';
   if (name.startsWith('ptah_session_') && !READ_TOOLS.has(name))
     return undefined;

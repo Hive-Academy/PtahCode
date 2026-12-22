@@ -12,9 +12,13 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import Ajv, { type ValidateFunction } from 'ajv';
 import picomatch from 'picomatch';
 import { DEFAULT_WORKSPACE_EXCLUDES } from '@ptah-extension/workspace-intelligence';
-import { canonicalPathInsideRoot } from '../namespace-builders/browser-file-url';
+import {
+  canonicalPathInsideRoot,
+  evaluateFileUrl,
+} from '../namespace-builders/browser-file-url';
 import { validateWorkspaceGlob } from './glob-pattern-validation';
 import {
+  isGatewayRoutingId,
   walkGlobMatches,
   type McpCallerBinding,
 } from '@ptah-extension/platform-core';
@@ -25,7 +29,11 @@ import {
 } from './protocol-dispatcher';
 import { ARTIFACT_ERROR_TEXTS } from './artifact-tool-handlers';
 import { nativeEffectiveTools } from './effective-tool-list';
-import { nativeToolKind, MCP_REQUEST_BYTE_LIMIT } from './mcp-caller-policy';
+import {
+  nativeToolKind,
+  piChatTool,
+  MCP_REQUEST_BYTE_LIMIT,
+} from './mcp-caller-policy';
 import { AgentSpawnArgsSchema } from './agent-spawn-args.schema';
 import { AgentMessageArgsSchema } from './agent-message-args.schema';
 import {
@@ -83,6 +91,7 @@ export function createNativeSkillSource(
   };
 }
 export interface NativeToolSession {
+  readonly piChat?: true;
   readonly port: object;
   readonly generation: number;
   readonly sessionId: string;
@@ -367,12 +376,70 @@ function childArguments(name: string, args: Record<string, unknown>) {
   return deny();
 }
 
+// Only these wrappers cross the engine membrane. Never spread the host API:
+// agent, session, orchestration, browser and future namespaces need their own
+// tool authorization. The dispatcher itself adds route and cron wrappers, so
+// give those no service to call either.
+function piCodeApi(
+  api: ProtocolHandlerDependencies['ptahAPI'],
+  root: string,
+  signal: AbortSignal,
+  validate: (tool: string, input: Record<string, unknown>) => void,
+) {
+  const path = (file: string) => {
+    if (typeof file !== 'string' || !file) deny();
+    validate('ptah_read_symbol', { file });
+    // The files API accepts only paths relative to the workspace.
+    return relative(root, resolve(root, file)) || '.';
+  };
+  const unavailable = () => deny('Use a separate tool for this operation.');
+  type Api = ProtocolHandlerDependencies['ptahAPI'];
+  const scoped: { [K in keyof Api]?: Partial<Api[K]> } = {
+    workspace: {
+      getInfo: async () => {
+        validate('ptah_workspace_analyze', {});
+        const info = await api.workspace.getInfo();
+        if (!info || realpathSync(info.path) !== root) deny();
+        return info;
+      },
+      analyze: async () => {
+        validate('ptah_workspace_analyze', {});
+        const result = await api.workspace.analyze();
+        if (!result.info || realpathSync(result.info.path) !== root) deny();
+        return result;
+      },
+    },
+    files: {
+      read: (file: string) => api.files.read(path(file)),
+      readJson: (file: string) => api.files.readJson(path(file)),
+      list: (directory: string) => api.files.list(path(directory)),
+    },
+    search: {
+      findFiles: (pattern: string, limit = 20) => {
+        validate('ptah_search_files', { pattern, limit });
+        return findNativeFiles(root, pattern, limit, signal);
+      },
+    },
+    route: { decide: unavailable },
+    cron: {
+      list: unavailable,
+      get: unavailable,
+      runs: unavailable,
+      nextFire: unavailable,
+    },
+  };
+  // ProtocolHandlerDependencies describes the full host. The engine enumerates
+  // the actual object to build its per-call API.
+  return scoped as Api;
+}
+
 /** Reserved on main for one open. The lookup is bound to its worker port. */
 export class NativeToolBridge {
   private readonly childCards = new WeakMap<PiInstruction, string>();
   private readonly initial: Pick<
     NativeToolSession,
     | 'port'
+    | 'piChat'
     | 'generation'
     | 'sessionId'
     | 'workspaceRoot'
@@ -395,6 +462,7 @@ export class NativeToolBridge {
     private readonly dependencies: () => ProtocolHandlerDependencies,
   ) {
     const {
+      piChat,
       port,
       generation,
       sessionId,
@@ -403,6 +471,7 @@ export class NativeToolBridge {
       capability,
     } = current() ?? deny();
     this.initial = {
+      piChat,
       port,
       generation,
       sessionId,
@@ -450,6 +519,7 @@ export class NativeToolBridge {
     if (canonicalRoot !== s.workspaceRoot) deny();
     const binding: McpCallerBinding = {
       kind: 'session',
+      ...(s.piChat && { browserApproval: !isGatewayRoutingId(s.sessionId) }),
       sessionId: s.sessionId,
       workspaceRoot: s.workspaceRoot,
       toolProfile: s.toolProfile,
@@ -512,7 +582,8 @@ export class NativeToolBridge {
       ),
     );
     this.admitted();
-    return result['tools'] as MCPToolDefinition[];
+    const tools = result['tools'] as MCPToolDefinition[];
+    return s.piChat ? tools : tools.filter((tool) => !piChatTool(tool.name));
   }
   validate(turnId: string, name: string, args: unknown): void {
     this.prepareRequest(turnId, name, args);
@@ -530,6 +601,7 @@ export class NativeToolBridge {
   private prepareRequest(turnId: string, name: string, input: unknown) {
     if (typeof turnId !== 'string' || !turnId.trim()) deny();
     const { s, binding, deps } = this.admitted(turnId);
+    if (piChatTool(name) && !s.piChat) deny();
     validateNativeArguments(input);
     const args = { ...input };
     if (args['workspaceRoot'] === s.workspaceRoot + sep)
@@ -585,7 +657,10 @@ export class NativeToolBridge {
     const key = JSON.stringify(definition.inputSchema);
     let schema = this.schemas.get(name);
     if (schema?.key !== key) {
-      schema = { key, validate: this.ajv.compile(definition.inputSchema) };
+      const inputSchema = piChatTool(name)
+        ? { ...definition.inputSchema, additionalProperties: false }
+        : definition.inputSchema;
+      schema = { key, validate: this.ajv.compile(inputSchema) };
       this.schemas.set(name, schema);
     }
     if (!schema.validate(args)) {
@@ -725,6 +800,28 @@ export class NativeToolBridge {
       check();
       this.validate(turnId, name, args);
     };
+    if (name === 'ptah_browser_navigate' && typeof args['url'] === 'string') {
+      const url = args['url'].trim();
+      if (
+        URL.canParse(url) &&
+        new URL(url).protocol === 'file:' &&
+        !(await evaluateFileUrl(url, [s.workspaceRoot])).allowed
+      )
+        deny('The file URL must be inside this chat workspace.');
+      recheck();
+    }
+    if (name === 'execute_code') {
+      recheck();
+      deps.ptahAPI = piCodeApi(
+        deps.ptahAPI,
+        s.workspaceRoot,
+        live,
+        (tool, input) => {
+          recheck();
+          this.validate(turnId, tool, input);
+        },
+      );
+    }
     const reply = await AgentSpawnEnvironment.withPiCall(
       {
         ownerId: s.sessionId,
@@ -734,6 +831,7 @@ export class NativeToolBridge {
       },
       () => handleMCPRequest({ ...request, _abortSignal: live }, deps),
     );
+    if (name === 'execute_code') live.throwIfAborted();
     const result = unwrap(reply);
     // After an effect, policy changes are advisory. Never re-run target checks here.
     try {

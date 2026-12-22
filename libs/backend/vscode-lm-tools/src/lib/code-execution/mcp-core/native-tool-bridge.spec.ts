@@ -10,9 +10,11 @@ import {
   rmSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
 import { join, resolve, sep } from 'node:path';
 import { buildAgentNamespace } from '../namespace-builders/agent-namespace.builder';
-import { walkGlobMatches } from '@ptah-extension/platform-core';
+import { buildFilesNamespace } from '../namespace-builders/system-namespace.builders';
+import { FileType, walkGlobMatches } from '@ptah-extension/platform-core';
 import type { IStateStorage } from '@ptah-extension/platform-core';
 import {
   startHttpServer,
@@ -29,7 +31,11 @@ import {
   type ProtocolHandlerDependencies,
 } from './protocol-dispatcher';
 import * as dispatcher from './protocol-dispatcher';
-import { getCallerSessionId } from './mcp-request-context';
+import {
+  getCallerBinding,
+  getCallerSessionId,
+  getCallerWorkspaceRoot,
+} from './mcp-request-context';
 import { nativeToolKind, MCP_REQUEST_BYTE_LIMIT } from './mcp-caller-policy';
 
 const root = realpathSync(process.cwd());
@@ -40,6 +46,7 @@ function fixture(
   const controller = new AbortController();
   const readSkill = jest.fn(async () => 'Use the fixture.');
   let session: NativeToolSession | undefined = {
+    piChat: true,
     sessionId: 'owner',
     workspaceRoot: workspace,
     turnId: 'turn',
@@ -91,6 +98,154 @@ function fixture(
   };
 }
 describe('native Ptah bridge', () => {
+  it('keeps browser and code out of other native callers', async () => {
+    const f = fixture();
+    const current = { ...f.session, piChat: undefined };
+    const bridge = new NativeToolBridge(
+      () => current,
+      () => f.deps,
+    );
+    const names = (await bridge.list()).map((t) => t.name);
+    for (const name of ['ptah_browser_status', 'execute_code']) {
+      expect(names).not.toContain(name);
+      expect(() => bridge.validate('turn', name, {})).toThrow(
+        NativeToolFailure,
+      );
+    }
+  });
+
+  it('uses the bound browser and refuses caller overrides and other roots', async () => {
+    const f = fixture();
+    const screenshot = jest.fn(async () => {
+      expect(getCallerBinding()).toMatchObject({
+        kind: 'session',
+        browserApproval: true,
+      });
+      expect(getCallerSessionId()).toBe('owner');
+      expect(getCallerWorkspaceRoot()).toBe(root);
+      return { data: 'YQ==', format: 'png' };
+    });
+    const navigate = jest.fn(async ({ url }: { url: string }) => ({
+      url,
+      title: 'Preview',
+      success: true,
+    }));
+    Object.assign(f.deps.ptahAPI, { browser: { screenshot, navigate } });
+    for (const key of ['sessionId', 'workspaceRoot', 'tabId', 'profileId']) {
+      await expect(
+        f.call('ptah_browser_screenshot', { [key]: 'other' }),
+      ).rejects.toThrow();
+    }
+    await expect(
+      f.call('ptah_browser_navigate', {
+        url: pathToFileURL(join(root, '..', 'outside.html')).href,
+      }),
+    ).rejects.toThrow('inside this chat workspace');
+    expect(navigate).not.toHaveBeenCalled();
+    const url = pathToFileURL(join(root, 'package.json')).href;
+    await f.call('ptah_browser_navigate', { url });
+    expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ url }));
+    expect(await f.call('ptah_browser_screenshot', {})).toMatchObject({
+      content: [
+        { type: 'image', mimeType: 'image/png', data: 'YQ==' },
+        { type: 'text', text: expect.stringContaining('Screenshot captured') },
+      ],
+    });
+    expect(screenshot).toHaveBeenCalledTimes(1);
+    f.deps.disabledMcpNamespaces = ['browser'];
+    await expect(f.call('ptah_browser_screenshot', {})).rejects.toThrow();
+  });
+
+  it('runs code with scoped reads and no control namespaces, including dynamic calls', async () => {
+    const f = fixture();
+    const read = jest.fn(async () =>
+      [getCallerSessionId(), getCallerWorkspaceRoot()].join('|'),
+    );
+    const effect = jest.fn();
+    Object.assign(f.deps.ptahAPI, {
+      files: { read },
+      agent: { spawn: effect },
+      session: { start: effect },
+      browser: { click: effect },
+      route: { decide: effect },
+      cron: { list: effect },
+    });
+    expect(
+      await f.call('execute_code', {
+        code: 'return await ptah.files.read("file.ts")',
+      }),
+    ).toMatchObject({
+      content: [{ text: expect.stringContaining('owner|' + root) }],
+    });
+    expect(read).toHaveBeenCalledWith('file.ts');
+    for (const code of [
+      'return await ptah.files.read("../outside")',
+      'return await ptah["ag"+"ent"].spawn({})',
+      'return await ptah.session.start({})',
+      'return await ptah.browser.click({})',
+      'return await ptah.route.decide({})',
+      'return await ptah.cron.list({})',
+    ])
+      await expect(f.call('execute_code', { code })).rejects.toThrow(
+        NativeToolFailure,
+      );
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(effect).not.toHaveBeenCalled();
+    f.change({ ...f.session, permits: (name) => name !== 'ptah_read_symbol' });
+    await expect(
+      f.call('execute_code', {
+        code: 'return await ptah.files.read("file.ts")',
+      }),
+    ).rejects.toThrow(NativeToolFailure);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads and lists workspace files through the real files API', async () => {
+    const f = fixture();
+    const readFile = jest.fn(async () => '{"a":1}');
+    const readDirectory = jest.fn(async () => []);
+    Object.assign(f.deps.ptahAPI, {
+      files: buildFilesNamespace({
+        workspaceProvider: { getWorkspaceRoot: () => root },
+        fileSystemProvider: {
+          exists: async () => true,
+          stat: async () => ({ type: FileType.Directory }),
+          readFile,
+          readDirectory,
+        },
+      } as unknown as Parameters<typeof buildFilesNamespace>[0]),
+    });
+    for (const file of ['file.ts', join(root, 'file.ts')])
+      await f.call('execute_code', {
+        code: `return await ptah.files.readJson(${JSON.stringify(file)})`,
+      });
+    expect(readFile.mock.calls).toEqual([
+      [join(root, 'file.ts')],
+      [join(root, 'file.ts')],
+    ]);
+    await f.call('execute_code', { code: 'return await ptah.files.list(".")' });
+    expect(readDirectory).toHaveBeenCalled();
+  });
+
+  it('cancels an in-flight engine run on session abort', async () => {
+    const f = fixture();
+    const started = new Promise<void>((resolve) => {
+      Object.assign(f.deps.ptahAPI, {
+        files: {
+          read: () => {
+            resolve();
+            return new Promise(() => undefined);
+          },
+        },
+      });
+    });
+    const run = f.call('execute_code', {
+      code: 'return await ptah.files.read("file.ts")',
+    });
+    await started;
+    f.controller.abort();
+    await expect(run).rejects.toMatchObject({ name: 'AbortError' });
+  });
   it('binds route decisions and cancellations to the Pi parent and denies lane acknowledgments', async () => {
     const f = fixture();
     const decide = jest
