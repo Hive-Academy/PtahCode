@@ -749,6 +749,19 @@ describe('KnowledgeStateService', () => {
       expect(rpc.listSources.mock.calls.length).toBe(reads);
     });
 
+    it('reloads the base totals when a watched run ends', async () => {
+      await openWithRunning();
+      rpc.listSources.mockResolvedValue({
+        sources: [{ ...source('s1'), syncState: 'review' as const }],
+      });
+      const bases = rpc.listBases.mock.calls.length;
+
+      await jest.advanceTimersByTimeAsync(1500);
+
+      expect(rpc.listBases.mock.calls.length).toBe(bases + 1);
+      service.stopWatching();
+    });
+
     it('keeps reading while a source runs and stops when none does', async () => {
       await openWithRunning();
       rpc.listSources
@@ -768,6 +781,51 @@ describe('KnowledgeStateService', () => {
       await jest.advanceTimersByTimeAsync(10_000);
       expect(rpc.listSources.mock.calls.length).toBe(reads);
     });
+  });
+
+  it('setDecision() refreshes the excluded totals after the verdict is saved', async () => {
+    rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
+    rpc.listSources.mockResolvedValue({ sources: [source('s1')] });
+    rpc.getReview.mockResolvedValue({
+      sourceId: 's1',
+      syncState: 'review',
+      documents: [reviewDoc('d1')],
+      rejectedCount: 0,
+      flaggedCount: 0,
+      pendingChunkCount: 0,
+    });
+    await service.refreshBases();
+    await service.openReview('s1');
+    const sourceReads = rpc.listSources.mock.calls.length;
+    const baseReads = rpc.listBases.mock.calls.length;
+
+    await service.setDecision('d1', 'exclude');
+    await Promise.resolve();
+
+    expect(rpc.listSources.mock.calls.length).toBe(sourceReads + 1);
+    expect(rpc.listBases.mock.calls.length).toBe(baseReads + 1);
+  });
+
+  it('setDecision() reads nothing again when the host refuses the verdict', async () => {
+    rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
+    rpc.listSources.mockResolvedValue({ sources: [source('s1')] });
+    rpc.getReview.mockResolvedValue({
+      sourceId: 's1',
+      syncState: 'review',
+      documents: [reviewDoc('d1')],
+      rejectedCount: 0,
+      flaggedCount: 0,
+      pendingChunkCount: 0,
+    });
+    await service.refreshBases();
+    await service.openReview('s1');
+    const sourceReads = rpc.listSources.mock.calls.length;
+    rpc.setReviewDecision.mockRejectedValue(new Error('refused'));
+
+    await service.setDecision('d1', 'exclude');
+
+    expect(rpc.listSources.mock.calls.length).toBe(sourceReads);
+    expect(service.reviewDocuments()[0].decision).toBeNull();
   });
 
   it('deleteSource() records the whole cascade as a receipt', async () => {

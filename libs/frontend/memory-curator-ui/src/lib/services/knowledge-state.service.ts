@@ -404,7 +404,10 @@ export class KnowledgeStateService implements MessageHandler {
       this._sources.set(sources);
       this._sourcesState.set('ready');
       this.pollErrorShown = false;
-      this.reportFinishedRuns(before, sources);
+      if (this.reportFinishedRuns(before, sources)) {
+        // A finished run changes the base totals the header shows.
+        void this.reloadBaseTotals();
+      }
       this.watchRunningSources(sources);
     } catch (error: unknown) {
       // degradation-audit: reported - the error reaches the user through
@@ -467,17 +470,34 @@ export class KnowledgeStateService implements MessageHandler {
   private reportFinishedRuns(
     before: readonly KnowledgeSourceEntry[],
     after: readonly KnowledgeSourceEntry[],
-  ): void {
+  ): boolean {
+    let finished = false;
     for (const source of after) {
       if (source.syncState === 'running') continue;
       const previous = before.find((entry) => entry.id === source.id);
       if (previous?.syncState !== 'running') continue;
+      finished = true;
       if (this._progress()?.sourceId === source.id) this._progress.set(null);
       if (source.syncState === 'error') {
         this._error.set(
           `Preparing "${source.title}" failed: ${source.lastError ?? 'the cause is not known'}.`,
         );
       }
+    }
+    return finished;
+  }
+
+  /**
+   * Re-reads only the base totals (documents, excluded, passages). It does not
+   * read the sources, so it cannot start a read loop with `refreshSources`.
+   */
+  private async reloadBaseTotals(): Promise<void> {
+    try {
+      const { bases } = await this.rpc.listBases();
+      this._bases.set(bases);
+    } catch {
+      // degradation-audit: optional-capability - the totals stay as they were
+      // until the next base read; every explicit read reports its own error.
     }
   }
 
@@ -616,6 +636,9 @@ export class KnowledgeStateService implements MessageHandler {
         decision,
         ...(reason?.trim() ? { reason: reason.trim() } : {}),
       });
+      // The source row and the base header count the excluded documents.
+      void this.refreshSources();
+      void this.reloadBaseTotals();
     } catch (error: unknown) {
       this._reviewDocuments.set(previous);
       this._error.set(messageOf(error, 'The decision was not saved.'));
