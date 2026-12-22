@@ -21,6 +21,9 @@ import {
   PtahToggleDirective,
 } from '@ptah-extension/ui';
 
+/** Longer than the host's 120 second permission dialog plus the model request. */
+const ASK_TIMEOUT_MS = 150_000;
+
 @Component({
   selector: 'ptah-pi-settings',
   host: { class: 'block min-w-0' },
@@ -309,7 +312,12 @@ export class PiSettingsComponent implements OnInit {
     this.error.set('');
     this.notice.set('');
     try {
-      const reply = await this.rpc.call('provider:piSettings', action);
+      const asks = action.action === 'models' || action.action === 'save';
+      const reply = asks
+        ? await this.rpc.call('provider:piSettings', action, {
+            timeout: ASK_TIMEOUT_MS,
+          })
+        : await this.rpc.call('provider:piSettings', action);
       if (sequence !== this.sequence) return;
       if (!reply.isSuccess()) throw Error(reply.error);
       const s = reply.data;

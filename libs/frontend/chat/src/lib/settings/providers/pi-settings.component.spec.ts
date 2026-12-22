@@ -307,13 +307,17 @@ describe('Pi settings', () => {
         .find((b) => b.textContent?.includes('Save Pi model'))
         ?.click();
       await settle();
-      expect(rpc.call).toHaveBeenCalledWith('provider:piSettings', {
-        action: 'save',
-        connectionId: 'studio',
-        model: 'fixture',
-        contextWindow: 8192,
-        outputLimit: 4096,
-      });
+      expect(rpc.call).toHaveBeenCalledWith(
+        'provider:piSettings',
+        {
+          action: 'save',
+          connectionId: 'studio',
+          model: 'fixture',
+          contextWindow: 8192,
+          outputLimit: 4096,
+        },
+        { timeout: 150_000 },
+      );
     },
   );
   it.each([true, false])(
