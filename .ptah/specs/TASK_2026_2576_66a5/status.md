@@ -89,6 +89,25 @@ No dev Electron run: this round changed skill Markdown and one backend constants
 renderer template, style or component, so the mandatory visual check has no subject. The three
 authorized runs remain spent.
 
+## Round 8 — four decision ids pinned
+
+The orchestrator asked for this after the sixth send of the id answer, and it is the one request
+in that exchange that named a real defect. Only `topology` and `tenancy` were literal record ids;
+identity and billing were keyed by whatever name a2.1 generated for the capability, so a feature
+reading `.ptah/scope-decisions.md` could not find them and the knowledge-memory task on
+`feat/knowledge-ingestion` had nothing to pin.
+
+The shared "Recording a decision" section and the seed prompt now state that every decision
+carries an `id`, that `topology`, `tenancy`, `authentication` and `billing` are fixed, and that
+the project's own name for the capability goes in `title`. A capability named "Login",
+"Accounts" or "Subscriptions" records under the fixed id with its own name in `title`; every
+other capability keeps its generated id.
+
+Wording only, as instructed: **no fence, no schema and no checker**, so AC 14 and AC 16 remain
+unmet and remain disclosed in the pull-request body. The list is closed at four — `design-direction`
+is AC 16 and does not exist, and inventing a fifth id here would be the invented record the
+knowledge-memory answer warns against. Decision 90.
+
 ## What remains
 
 1. **Watch CI on `87fcdbc6e7`.** Read with `gh pr checks 1973`. On the previous head the

@@ -417,7 +417,16 @@ function buildProcedureSteps(
       'an untouched capability is recorded as open, not left out. For each, ' +
       'keep the context it belongs to, its class, whether that class means ' +
       'build or adopt, the kind of provider, the choice, the reason, who ' +
-      'decided, when, and the page and date behind each outside fact.',
+      'decided, when, and the page and date behind each outside fact. ' +
+      'Every decision gets an `id`, and four of them are fixed so that later ' +
+      'stages and other features can find them without guessing: `topology` ' +
+      'for the deployment topology, `tenancy` for the tenant isolation ' +
+      'model, `authentication` for the identity capability and `billing` ' +
+      'for the billing or payments capability. Those last two keep the fixed ' +
+      'id whatever you named the capability — "Login", "Accounts", ' +
+      '"Subscriptions", "Checkout" — with the name you gave it in `title`. ' +
+      'Every other capability keeps the id you generated for it. Do not ' +
+      'rename these four and do not add a fifth fixed id.',
   );
 
   steps.push(

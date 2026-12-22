@@ -147,6 +147,24 @@ All four outputs seed Step b's roadmap: the bounded contexts become Phase 3 (Dom
 
 Every decision from Round 1, Round 2a and the sourcing pass goes in `.ptah/scope-decisions.md`. Four lines are visible to a reader — recommendation, final choice, project reason, override — and the detail block carries the rest as one JSON object.
 
+**Every decision carries an `id`, and four of them are fixed.** Later stages and other features
+read this record, and they cannot guess a name the domain model invented. The `id` is the key they
+look up; the project's own name for the capability goes in `title`, which is what a reader sees.
+
+| Decision | `id` | Recorded by |
+|---|---|---|
+| Deployment topology | `topology` | a2.2 |
+| Tenant isolation model | `tenancy` | a2.3, the tenancy pass |
+| The identity capability | `authentication` | a2.3, under whatever name a2.1 gave it |
+| The billing or payments capability | `billing` | a2.3, under whatever name a2.1 gave it |
+
+The last two are the point of this list. a2.1 names capabilities for the project, so identity may
+arrive as "Login", "Accounts" or "Member access" and billing as "Subscriptions", "Checkout" or
+"Payouts" — each is recorded under the fixed `id` above, with the project's own name in `title`.
+Every other capability keeps the id a2.1 generated for it. Do not rename these four and do not
+invent a fifth fixed id: a reader that cannot find `authentication` has to be able to conclude the
+decision was never recorded, rather than wonder whether it was filed under another name.
+
 A sourcing decision carries three fields beyond the usual ones:
 
 | Field | Value |
