@@ -45,7 +45,7 @@ describe('NewProjectFactsService', () => {
         },
         {
           id: 'earning',
-          value: 'Monthly fee',
+          value: 'Pay monthly',
           quote: 'Members pay\n monthly',
         },
       ],
@@ -72,7 +72,7 @@ describe('NewProjectFactsService', () => {
       source: 'text',
     });
     expect(result.facts.find((fact) => fact.id === 'earning')?.value).toBe(
-      'Monthly fee',
+      'Pay monthly',
     );
     const platform = result.facts.find((fact) => fact.id === 'platform');
     expect(platform).toMatchObject({ value: null, source: 'unknown' });
@@ -198,6 +198,80 @@ describe('NewProjectFactsService', () => {
     expect(value('platform')).toBe('Online');
     expect(value('what')).toBe('Artists post their work');
     expect(value('scale')).toBe('Art with ads');
+  });
+
+  it('drops a group whose label the quote does not support', async () => {
+    const text = 'I want to sell art online with ads. Artists post their work.';
+    const { service } = setup(async () => ({
+      facts: [],
+      groups: [
+        // A real quote of the text with an invented group hung on it.
+        {
+          label: 'Children under 13',
+          description: 'Sell art online',
+          quote: 'sell art online with ads',
+        },
+        { label: 'Artists', quote: 'Artists post their work' },
+      ],
+    }));
+
+    const result = await service.extract(text);
+
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.groups.map((group) => group.label)).toEqual(['Artists']);
+  });
+
+  it('drops a fact that sits inside a longer number or word of its quote', async () => {
+    const text = 'We have 15 users today and want to email customers.';
+    const { service } = setup(async () => ({
+      facts: [
+        { id: 'scale', value: '5 users', quote: 'We have 15 users today' },
+        {
+          id: 'platform',
+          value: 'AI',
+          quote: 'want to email customers',
+        },
+      ],
+      groups: [],
+    }));
+
+    const result = await service.extract(text);
+
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.facts.find((fact) => fact.id === 'scale')?.value).toBeNull();
+    expect(
+      result.facts.find((fact) => fact.id === 'platform')?.value,
+    ).toBeNull();
+  });
+
+  it('keeps honest facts written as a plural, a number form or another script', async () => {
+    const text =
+      'A tool for teacher. We expect 10,000 users. 我想做一个宠物店的预约系统';
+    const { service } = setup(async () => ({
+      facts: [
+        { id: 'what', value: 'Teachers', quote: 'A tool for teacher' },
+        { id: 'scale', value: '10k users', quote: '10,000 users' },
+        {
+          id: 'platform',
+          value: '宠物店',
+          quote: '我想做一个宠物店的预约系统',
+        },
+      ],
+      groups: [{ label: 'Teachers', quote: 'A tool for teacher' }],
+    }));
+
+    const result = await service.extract(text);
+
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    const value = (id: string) =>
+      result.facts.find((fact) => fact.id === id)?.value;
+    expect(value('what')).toBe('Teachers');
+    expect(value('scale')).toBe('10k users');
+    expect(value('platform')).toBe('宠物店');
+    expect(result.groups.map((group) => group.label)).toEqual(['Teachers']);
   });
 
   it('runs without tools and in one turn, in the open workspace', async () => {
