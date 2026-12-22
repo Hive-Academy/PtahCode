@@ -11,10 +11,10 @@ import type { TaskEndCurationResult } from '@ptah-extension/shared';
  * them and reads the sessions that already succeeded back from the stored
  * detail, so a retry curates only the sessions that still need it.
  *
- * Nothing here carries transcript text. Result codes come from the curation
- * port's closed vocabulary. The only free text is the message of an exception
- * that the port itself throws, and that goes through
- * {@link sanitizeCloseOutError} first.
+ * Nothing here carries transcript text or free text. Result codes come from
+ * the curation port's closed vocabulary. For an exception that the port
+ * itself throws, {@link describeCloseOutError} gives the class name and the
+ * error code only, never the message.
  */
 
 export type MemoryResultKind = TaskEndCurationResult['kind'];
@@ -27,7 +27,7 @@ export interface SessionCurationOutcome {
   readonly kind: MemoryResultKind;
   /** Short code: gate, curator reason or stage. `null` for `ran`. */
   readonly code: string | null;
-  /** Sanitized exception text. Set only for an exception from the port. */
+  /** Class name and error code of an exception from the port, else `null`. */
   readonly error: string | null;
   /** `true` when an earlier attempt already curated this session. */
   readonly carried: boolean;
@@ -43,8 +43,6 @@ const KINDS: readonly MemoryResultKind[] = [
 
 /** Issues listed in the detail. The counts still cover every session. */
 const MAX_LISTED_ISSUES = 6;
-const MAX_ERROR_CHARS = 120;
-const MAX_SCAN_CHARS = 500;
 
 /**
  * A short, stable, non-reversible reference for a session. The detail and the
@@ -55,83 +53,49 @@ export function sessionRef(sessionId: string): string {
   return createHash('sha256').update(sessionId).digest('hex').slice(0, 10);
 }
 
-const SECRET_RULES: readonly RegExp[] = [
-  // A key name with a separator and a value: the key may carry a prefix or
-  // suffix, the value may be quoted, and an authorization scheme word may come
-  // first. A quoted value is consumed whole. An unquoted value runs to the next
-  // space or quote, so a comma or a semicolon inside a secret does not end it.
-  /[\w-]*(?:authorization|token|secret|password|passwd|pwd|api[_-]?key|access[_-]?key|private[_-]?key|session[_-]?(?:id|key))[\w-]*(?:\\?["'])?\s*[:=]\s*(?:(?:bearer|basic|token|apikey|api-key|digest|negotiate|ntlm)\s+)?(?:\\?"(?:[^"\\\r\n]|\\.)*"?|'(?:[^'\\\r\n]|\\.)*'?|[^\s"']+)/gi,
-  // A command-line flag with a secret name and its value after a space.
-  /(?<![\w-])--?[\w-]*(?:token|secret|password|passwd|pwd|api[_-]?key|access[_-]?key|private[_-]?key)[\w-]*[ \t]+(?:"[^"\r\n]*"?|'[^'\r\n]*'?|[^\s"'-][^\s"']*)/gi,
-  // A cookie header carries several values: redact the rest of the line.
-  /\b(?:set-)?cookie(?:\\?["'])?\s*[:=][^\r\n]*/gi,
-  // User information (the part before the `@`) in a URL with a scheme.
-  /\b[a-z][a-z0-9+.-]*:\/\/[^\s/]+@/gi,
-  /\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
-  // Provider token prefixes and JSON web tokens.
-  /\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|glpat-[A-Za-z0-9_-]{20,})/g,
-  /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g,
-  // Long hex runs and long mixed-case base64 runs.
-  /\b[0-9a-f]{32,}\b/gi,
-  /(?<![A-Za-z0-9+/_-])(?=[A-Za-z0-9+/_-]*\d)(?=[A-Za-z0-9+/_-]*[a-z])(?=[A-Za-z0-9+/_-]*[A-Z])[A-Za-z0-9+/_-]{32,}={0,2}/g,
-];
+const NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,39}$/;
+const CODE_PATTERN = /^[A-Z][A-Z0-9_]{1,39}$/;
+
+/** The class name and the error code of one value. Never its message. */
+function describeOne(value: unknown): string {
+  try {
+    if (!(value instanceof Error)) return 'NonError';
+    const name = NAME_PATTERN.test(value.name) ? value.name : 'Error';
+    const code = (value as { code?: unknown }).code;
+    return typeof code === 'string' && CODE_PATTERN.test(code)
+      ? `${name}/${code}`
+      : name;
+  } catch {
+    // degradation-audit: reported - a getter that throws on an odd error
+    // object gives the generic class name; the outcome is still recorded.
+    return 'Error';
+  }
+}
 
 /**
- * Paths can hold spaces (`C:\Users\Jane Doe\x`) and apostrophes. Node quotes
- * such a path in its error text, so a quoted span with a separator is
- * replaced whole, up to the closing quote that is followed by a delimiter. A
- * path that is not quoted is read segment by segment, so a space inside a
- * folder name does not end it. The name of the user folder under `/home`,
- * `/Users` and `C:\Users` may hold spaces and runs to the next separator or
- * the end of the line, or to a `:`, `,`, `;` or bracket. The last rule catches any other token with a
- * separator and a second segment.
- */
-const PATH_RULES: readonly RegExp[] = [
-  /(["'`])[^\r\n]*?[\\/][^\r\n]*?\1(?=[\s,;:)\]}.]|$)/gm,
-  /(?:\/(?:home|Users)\/|[A-Za-z]:[\\/][Uu]sers[\\/])[^\\/\r\n"'`<>|:,;()]*(?:[\\/](?:[^"'`<>|\r\n\\/]+[\\/])*[^\s"'`<>|,;()\\/]*)?/g,
-  /(?:[A-Za-z]:[\\/]|~[\\/]|\/root\/)(?:[^"'`<>|\r\n\\/]+[\\/])*[^\s"'`<>|,;()\\/]*/g,
-  /(?:[A-Za-z]:)?[\\/][^\s"'`<>|,;()]+[\\/][^\s"'`<>|,;()]*/g,
-];
-
-const EMAIL_RULE = /[^\s@"'<>]+@[^\s@"'<>]+\.[^\s@"'<>]+/g;
-
-/**
- * A short, single-line description of an exception that is safe to store and
- * to log: the error class name plus a bounded message with paths, e-mail
- * addresses and credential-shaped values replaced.
+ * A short, fixed-shape description of an exception that is safe to store and
+ * to log: the class name, the error code when it has the strict form
+ * (`EACCES`, `SQLITE_BUSY`) and the same two facts for `error.cause`, one
+ * level only. Example: `TypeError/ERR_INVALID_ARG_TYPE<-SyntaxError`.
  *
- * The task-end hook cannot import the memory curator's own redaction helper
- * (the curation port is the only link between the two), so this repeats the
- * same credential shapes on purpose.
+ * The message is never read. A filter that searches free text for secrets
+ * cannot be complete, so no free text reaches the stored detail or the log
+ * line. The curator logs the full message of an exception in its own code
+ * (`task-end curate failed unexpectedly`), and an engine that is not
+ * registered throws a class with a fixed name.
  */
-export function sanitizeCloseOutError(error: unknown): string {
-  const name =
-    error instanceof Error && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(error.name)
-      ? error.name
-      : 'Error';
-  let text =
-    error instanceof Error
-      ? error.message
-      : typeof error === 'string'
-        ? error
-        : '';
-  // Bound the input first: some rules scan a long word more than once. Runs of
-  // spaces shrink before the cut so padding cannot push a secret out of the
-  // window. A word that the cut splits is dropped, because a secret that is cut
-  // in two may no longer match its rule.
-  text = text.slice(0, MAX_SCAN_CHARS * 4).replace(/[ \t]{2,}/g, ' ');
-  if (text.length > MAX_SCAN_CHARS)
-    text = text.slice(0, MAX_SCAN_CHARS).replace(/\S+$/, '');
-  for (const rule of SECRET_RULES) text = text.replace(rule, '[redacted]');
-  for (const rule of PATH_RULES) text = text.replace(rule, '<path>');
-  text = text
-    .replace(EMAIL_RULE, '<email>')
-    .replace(/\s+/g, ' ')
-    .replace(/\|/g, '/')
-    .trim();
-  if (text.length > MAX_ERROR_CHARS)
-    text = `${text.slice(0, MAX_ERROR_CHARS)}...`;
-  return text ? `${name}: ${text}` : name;
+export function describeCloseOutError(error: unknown): string {
+  const head = describeOne(error);
+  let cause: unknown;
+  try {
+    cause = (error as { cause?: unknown } | null | undefined)?.cause;
+  } catch {
+    // degradation-audit: optional-capability - the cause is extra detail.
+    cause = undefined;
+  }
+  return cause === undefined || cause === null
+    ? head
+    : `${head}<-${describeOne(cause)}`;
 }
 
 function isKnownKind(value: unknown): value is MemoryResultKind {
@@ -158,7 +122,11 @@ export function classifyCurationResult(
     case 'gated':
       return { kind, code: codeOf(value['gate']) ?? 'no-gate', error: null };
     case 'stalled':
-      return { kind, code: codeOf(value['reason']) ?? 'no-reason', error: null };
+      return {
+        kind,
+        code: codeOf(value['reason']) ?? 'no-reason',
+        error: null,
+      };
     case 'failed': {
       const parts = [
         codeOf(value['reason']) ?? 'no-reason',

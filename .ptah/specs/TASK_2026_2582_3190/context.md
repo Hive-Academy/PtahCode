@@ -22,7 +22,7 @@ The queue capacity is a separate problem and is not changed here.
 
 ## Change
 
-- `memory-step-outcome.ts`: one outcome per session (kind, short code, sanitized exception text),
+- `memory-step-outcome.ts`: one outcome per session (kind, short code, and for an exception only its class name and error code),
   the `detail` format, and the reader for the sessions that already succeeded.
 - `task-close-out.service.ts`: `curateMemory` curates every session on its own. An exception from
   the port is a `threw` outcome for that session only. Each session that did not succeed is logged

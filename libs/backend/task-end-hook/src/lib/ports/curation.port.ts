@@ -13,10 +13,9 @@ import type { TaskEndCurationResult } from '@ptah-extension/shared';
  * - the close-curate step records `failed/curator-failed` and keeps the error
  *   text in a debug log line only;
  * - the close-out `memory` step records a `threw` outcome for that session
- *   (code `port-rejected`) and stores a short exception text in the step
- *   detail and the warn log line. The text first goes through
- *   `sanitizeCloseOutError`, which bounds it and replaces paths, e-mail
- *   addresses and credential-shaped values.
+ *   (code `port-rejected`) and stores only the class name and the error code
+ *   in the step detail and the warn log line (`describeCloseOutError`). The
+ *   exception message is never stored or logged there.
  */
 export interface CurationPort {
   curateEndedSession(

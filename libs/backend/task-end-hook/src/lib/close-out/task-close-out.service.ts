@@ -15,7 +15,7 @@ import {
   isSuccess,
   parseDoneRefs,
   parseTodoRefs,
-  sanitizeCloseOutError,
+  describeCloseOutError,
   sessionRef,
   type SessionCurationOutcome,
 } from './memory-step-outcome';
@@ -121,7 +121,8 @@ type StepResult = {
    * recorded. An `ok` with no detail hid a harvest that wrote nothing 46 times
    * out of 46 (TASK_2026_2554), so a step that can produce nothing MUST report
    * its count here. The `memory` step also lists its failed sessions, with a
-   * sanitized exception text (see `memory-step-outcome.ts`).
+   * short code each and, for an exception, its class name and error code (see
+   * `memory-step-outcome.ts`).
    */
   readonly detail?: string | null;
 };
@@ -250,7 +251,10 @@ export class TaskCloseOutService {
       { ...request, ...pr },
       () => this.drainLaneWrites(),
       undefined,
-      (reason) => this.logger.warn('[task-close-out] PR outcome enrichment incomplete', { reason }),
+      (reason) =>
+        this.logger.warn('[task-close-out] PR outcome enrichment incomplete', {
+          reason,
+        }),
     );
   }
 
@@ -516,7 +520,7 @@ export class TaskCloseOutService {
       // sessions; only crash safety is lost for this session.
       this.warnSafely('[task-close-out] memory progress not saved', {
         runId,
-        reason: sanitizeCloseOutError(error),
+        reason: describeCloseOutError(error),
       });
     }
   }
@@ -542,17 +546,22 @@ export class TaskCloseOutService {
         mainRoot,
         new AbortController().signal,
       );
-      return { sessionId, ref, ...classifyCurationResult(result), carried: false };
+      return {
+        sessionId,
+        ref,
+        ...classifyCurationResult(result),
+        carried: false,
+      };
     } catch (error: unknown) {
       // degradation-audit: reported - the exception becomes this session's
-      // `threw` outcome (sanitized text, logged by the caller) and the other
+      // `threw` outcome (class name and code, logged by the caller) and the other
       // sessions still run.
       return {
         sessionId,
         ref,
         kind: 'threw',
         code: 'port-rejected',
-        error: sanitizeCloseOutError(error),
+        error: describeCloseOutError(error),
         carried: false,
       };
     }

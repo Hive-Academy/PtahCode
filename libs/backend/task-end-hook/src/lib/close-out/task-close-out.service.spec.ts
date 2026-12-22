@@ -131,7 +131,8 @@ class Store implements ITaskCloseOutStore {
     detail: string,
   ): void {
     const entry = this.record?.steps.find((item) => item.step === step);
-    if (entry?.state !== 'running') throw new Error('close-out step unavailable');
+    if (entry?.state !== 'running')
+      throw new Error('close-out step unavailable');
     this.change(step, 'running', entry.reason, false, detail);
   }
   finishCloseOutStep(
@@ -355,45 +356,76 @@ describe('TaskCloseOutService', () => {
   // held 12 grades in total. A harvest that records nothing is a skip with a
   // count, never a success.
   it.each([
-    ['nothing recorded', { outcome: 'harvested', reconciled: 0, graded: 0 },
-      { state: 'skipped', reason: 'no-grade-evidence', detail: 'graded=0 reconciled=0' }],
-    ['a port that reports no count', { outcome: 'harvested' },
-      { state: 'skipped', reason: 'no-grade-evidence', detail: 'graded=0 reconciled=0' }],
-    ['a grade written', { outcome: 'harvested', reconciled: 0, graded: 3 },
-      { state: 'ok', reason: null, detail: 'graded=3 reconciled=0' }],
-    ['only a reconcile', { outcome: 'harvested', reconciled: 5, graded: 0 },
-      { state: 'ok', reason: null, detail: 'graded=0 reconciled=5' }],
+    [
+      'nothing recorded',
+      { outcome: 'harvested', reconciled: 0, graded: 0 },
+      {
+        state: 'skipped',
+        reason: 'no-grade-evidence',
+        detail: 'graded=0 reconciled=0',
+      },
+    ],
+    [
+      'a port that reports no count',
+      { outcome: 'harvested' },
+      {
+        state: 'skipped',
+        reason: 'no-grade-evidence',
+        detail: 'graded=0 reconciled=0',
+      },
+    ],
+    [
+      'a grade written',
+      { outcome: 'harvested', reconciled: 0, graded: 3 },
+      { state: 'ok', reason: null, detail: 'graded=3 reconciled=0' },
+    ],
+    [
+      'only a reconcile',
+      { outcome: 'harvested', reconciled: 5, graded: 0 },
+      { state: 'ok', reason: null, detail: 'graded=0 reconciled=5' },
+    ],
     // An earlier pass already graded this spec, so the marker matches and this
     // call writes nothing. Its zero counts mean "not written here", never "no
     // evidence": reporting a skip would be a NEW false zero, and `skipped` is
     // terminal, so the wrong row would stay.
-    ['a spec an earlier pass already graded',
+    [
+      'a spec an earlier pass already graded',
       { outcome: 'already-harvested', reconciled: 0, graded: 0 },
-      { state: 'ok', reason: 'already-harvested', detail: 'graded=0 reconciled=0' }],
-  ])('reports the learning step counts for %s', async (_name, harvest, expected) => {
-    const store = new Store();
-    const service = new TaskCloseOutService(
-      store,
-      { curateEndedSession: jest.fn() },
-      { harvestTask: jest.fn().mockResolvedValue(harvest) },
       {
-        inspectTaskWorktree: jest.fn(),
-        removeWorktree: jest.fn(),
-        deleteBranch: jest.fn(),
+        state: 'ok',
+        reason: 'already-harvested',
+        detail: 'graded=0 reconciled=0',
       },
-      logger(),
-    );
+    ],
+  ])(
+    'reports the learning step counts for %s',
+    async (_name, harvest, expected) => {
+      const store = new Store();
+      const service = new TaskCloseOutService(
+        store,
+        { curateEndedSession: jest.fn() },
+        { harvestTask: jest.fn().mockResolvedValue(harvest) },
+        {
+          inspectTaskWorktree: jest.fn(),
+          removeWorktree: jest.fn(),
+          deleteBranch: jest.fn(),
+        },
+        logger(),
+      );
 
-    const run = await service.run(input);
+      const run = await service.run(input);
 
-    expect(run.steps.find((step) => step.step === 'learning')).toMatchObject(
-      expected,
-    );
-  });
+      expect(run.steps.find((step) => step.step === 'learning')).toMatchObject(
+        expected,
+      );
+    },
+  );
 
   it('skips worktree and branch as a clean no-op for an unlinked (evidence-only) run, never probing disk', async () => {
     const store = new Store();
-    const harvestTask = jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 });
+    const harvestTask = jest
+      .fn()
+      .mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 });
     const inspectTaskWorktree = jest.fn();
     const removeWorktree = jest.fn();
     const deleteBranch = jest.fn();
@@ -438,7 +470,9 @@ describe('TaskCloseOutService', () => {
     'bypasses the readiness backoff and respects cleanup opt-in %s',
     async (optedIn) => {
       const store = new Store();
-      const harvestTask = jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 });
+      const harvestTask = jest
+        .fn()
+        .mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 });
       const inspectTaskWorktree = jest
         .fn()
         .mockResolvedValue({ kind: 'already-removed' });
@@ -530,7 +564,11 @@ describe('TaskCloseOutService', () => {
     const harvestTask = jest
       .fn()
       .mockResolvedValueOnce({ outcome: 'harvest-failed' })
-      .mockResolvedValueOnce({ outcome: 'harvested', reconciled: 2, graded: 1 });
+      .mockResolvedValueOnce({
+        outcome: 'harvested',
+        reconciled: 2,
+        graded: 1,
+      });
     const inspectTaskWorktree = jest
       .fn()
       .mockResolvedValue({ kind: 'already-removed' });
@@ -648,7 +686,9 @@ describe('TaskCloseOutService', () => {
     const now = jest.spyOn(Date, 'now').mockReturnValue(0);
     try {
       const store = new Store();
-      const harvestTask = jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 });
+      const harvestTask = jest
+        .fn()
+        .mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 });
       const service = new TaskCloseOutService(
         store,
         { curateEndedSession: jest.fn() },
@@ -755,7 +795,9 @@ describe('TaskCloseOutService', () => {
     const store = new Store();
     store.getOrCreateCloseOut(input);
     const log = logger();
-    const harvestTask = jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 });
+    const harvestTask = jest
+      .fn()
+      .mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 });
     const service = new TaskCloseOutService(
       store,
       { curateEndedSession: jest.fn() },
@@ -799,7 +841,15 @@ describe('TaskCloseOutService', () => {
     const service = new TaskCloseOutService(
       store,
       { curateEndedSession: jest.fn() },
-      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }) },
+      {
+        harvestTask: jest
+          .fn()
+          .mockResolvedValue({
+            outcome: 'harvested',
+            reconciled: 2,
+            graded: 1,
+          }),
+      },
       {
         inspectTaskWorktree: jest.fn(),
         removeWorktree: jest.fn(),
@@ -884,7 +934,15 @@ describe('TaskCloseOutService', () => {
     const service = new TaskCloseOutService(
       store,
       { curateEndedSession: jest.fn() },
-      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }) },
+      {
+        harvestTask: jest
+          .fn()
+          .mockResolvedValue({
+            outcome: 'harvested',
+            reconciled: 2,
+            graded: 1,
+          }),
+      },
       cleanup,
       logger(),
     );
@@ -1077,7 +1135,15 @@ describe('TaskCloseOutService', () => {
     const service = new TaskCloseOutService(
       store,
       { curateEndedSession: jest.fn() },
-      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }) },
+      {
+        harvestTask: jest
+          .fn()
+          .mockResolvedValue({
+            outcome: 'harvested',
+            reconciled: 2,
+            graded: 1,
+          }),
+      },
       cleanup,
       logger(),
     );
@@ -1094,7 +1160,9 @@ describe('TaskCloseOutService', () => {
   it('journals a failed removal after unlink and deletes the branch only after a safe manual retry', async () => {
     const store = new Store();
     const harvest = {
-      harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }),
+      harvestTask: jest
+        .fn()
+        .mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }),
     };
     const reason = 'Dependency link removed, but Git worktree removal failed';
     const cleanup: GitCleanupPort = {
@@ -1159,7 +1227,15 @@ describe('TaskCloseOutService', () => {
     const service = new TaskCloseOutService(
       store,
       { curateEndedSession: jest.fn() },
-      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }) },
+      {
+        harvestTask: jest
+          .fn()
+          .mockResolvedValue({
+            outcome: 'harvested',
+            reconciled: 2,
+            graded: 1,
+          }),
+      },
       cleanup,
       logger(),
     );
@@ -1215,7 +1291,15 @@ describe('TaskCloseOutService', () => {
     const service = new TaskCloseOutService(
       store,
       curation,
-      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }) },
+      {
+        harvestTask: jest
+          .fn()
+          .mockResolvedValue({
+            outcome: 'harvested',
+            reconciled: 2,
+            graded: 1,
+          }),
+      },
       {
         inspectTaskWorktree: jest.fn(),
         removeWorktree: jest.fn(),
@@ -1236,7 +1320,15 @@ describe('TaskCloseOutService', () => {
     const service = new TaskCloseOutService(
       store,
       { curateEndedSession: jest.fn() },
-      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }) },
+      {
+        harvestTask: jest
+          .fn()
+          .mockResolvedValue({
+            outcome: 'harvested',
+            reconciled: 2,
+            graded: 1,
+          }),
+      },
       {
         inspectTaskWorktree: jest.fn(),
         removeWorktree: jest.fn(),
@@ -1267,7 +1359,15 @@ describe('TaskCloseOutService', () => {
     const service = new TaskCloseOutService(
       store,
       { curateEndedSession: jest.fn() },
-      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }) },
+      {
+        harvestTask: jest
+          .fn()
+          .mockResolvedValue({
+            outcome: 'harvested',
+            reconciled: 2,
+            graded: 1,
+          }),
+      },
       {
         inspectTaskWorktree: jest.fn(),
         removeWorktree: jest.fn(),
@@ -1332,7 +1432,15 @@ describe('TaskCloseOutService', () => {
     const service = new TaskCloseOutService(
       store,
       { curateEndedSession: jest.fn() },
-      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }) },
+      {
+        harvestTask: jest
+          .fn()
+          .mockResolvedValue({
+            outcome: 'harvested',
+            reconciled: 2,
+            graded: 1,
+          }),
+      },
       {
         inspectTaskWorktree: jest.fn(),
         removeWorktree: jest.fn(),
@@ -1358,7 +1466,15 @@ describe('TaskCloseOutService', () => {
     const service = new TaskCloseOutService(
       store,
       { curateEndedSession: jest.fn() },
-      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }) },
+      {
+        harvestTask: jest
+          .fn()
+          .mockResolvedValue({
+            outcome: 'harvested',
+            reconciled: 2,
+            graded: 1,
+          }),
+      },
       {
         inspectTaskWorktree: jest.fn(),
         removeWorktree: jest.fn(),
@@ -1399,7 +1515,15 @@ describe('TaskCloseOutService', () => {
       new TaskCloseOutService(
         store,
         { curateEndedSession: jest.fn() },
-        { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }) },
+        {
+          harvestTask: jest
+            .fn()
+            .mockResolvedValue({
+              outcome: 'harvested',
+              reconciled: 2,
+              graded: 1,
+            }),
+        },
         {
           inspectTaskWorktree: jest.fn(),
           removeWorktree: jest.fn(),
@@ -1462,7 +1586,11 @@ describe('TaskCloseOutService', () => {
         {
           harvestTask: jest
             .fn()
-            .mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }),
+            .mockResolvedValue({
+              outcome: 'harvested',
+              reconciled: 2,
+              graded: 1,
+            }),
         },
         {
           inspectTaskWorktree: jest.fn(),
@@ -1553,12 +1681,17 @@ describe('TaskCloseOutService', () => {
     });
 
     it('turns an exception into a threw outcome without stopping the other sessions', async () => {
+      const text = [
+        'cannot read /home/someone/.ptah/db.sqlite for someone@example.com',
+        ['token', 'abc123def456'].join('='),
+        ['ghp', 'abcdefghijklmnopqrstuvwxyz0123'].join('_'),
+      ].join(' ');
       const curate = jest
         .fn()
         .mockRejectedValueOnce(
-          new TypeError(
-            `cannot read /home/someone/.ptah/db.sqlite for someone@example.com token=abc123def456 ${['ghp', 'abcdefghijklmnopqrstuvwxyz0123'].join('_')}`,
-          ),
+          Object.assign(new TypeError(text, { cause: new RangeError(text) }), {
+            code: 'ERR_SAMPLE',
+          }),
         )
         .mockResolvedValueOnce(ran);
       const { log, service } = memoryHost(curate);
@@ -1571,17 +1704,18 @@ describe('TaskCloseOutService', () => {
       const detail = memoryOf(run)?.detail ?? '';
       const [, issue] = detail.split(' | ');
       expect(issue).toBe(
-        `threw:${sessionRef('s1')}:port-rejected:TypeError: cannot read <path> for <email> [redacted] [redacted]`,
+        `threw:${sessionRef('s1')}:port-rejected:TypeError/ERR_SAMPLE<-RangeError`,
       );
-      expect(JSON.stringify([detail, jest.mocked(log.warn).mock.calls])).not.toMatch(
-        /someone|abc123|ghp_|\.ptah/,
-      );
+      expect(
+        JSON.stringify([detail, jest.mocked(log.warn).mock.calls]),
+      ).not.toMatch(/someone|abc123|ghp_|\.ptah|cannot read/);
       expect(log.warn).toHaveBeenCalledWith(
         '[task-close-out] memory curation did not succeed',
         expect.objectContaining({
           sessionId: 's1',
           kind: 'threw',
           code: 'port-rejected',
+          error: 'TypeError/ERR_SAMPLE<-RangeError',
         }),
       );
     });
@@ -1616,7 +1750,10 @@ describe('TaskCloseOutService', () => {
       const mixed = memoryHost(
         jest.fn().mockResolvedValueOnce(gated).mockResolvedValueOnce(ran),
       );
-      const ok = await mixed.service.run({ ...input, sessionIds: ['s1', 's2'] });
+      const ok = await mixed.service.run({
+        ...input,
+        sessionIds: ['s1', 's2'],
+      });
       expect(memoryOf(ok)).toMatchObject({ state: 'ok', reason: null });
       expect(memoryOf(ok)?.detail).toContain('ran=1 gated=1');
     });
@@ -1701,7 +1838,9 @@ describe('TaskCloseOutService', () => {
     });
 
     it('does not leave the step running when the error log throws', async () => {
-      const { log, store, service } = memoryHost(jest.fn().mockResolvedValue(ran));
+      const { log, store, service } = memoryHost(
+        jest.fn().mockResolvedValue(ran),
+      );
       jest.mocked(log.error).mockImplementation(() => {
         throw new Error('log sink failed');
       });
@@ -1867,12 +2006,17 @@ describe('TaskCloseOutService', () => {
         .mockResolvedValueOnce(ran);
       const { service } = memoryHost(curate);
       await service.run({ ...input, sessionIds: ['s1', 's2'] });
-      const gatedRetry = await service.run({ ...input, sessionIds: ['s1', 's2'] });
+      const gatedRetry = await service.run({
+        ...input,
+        sessionIds: ['s1', 's2'],
+      });
       expect(memoryOf(gatedRetry)).toMatchObject({
         state: 'failed',
         reason: 'curation-partial',
       });
-      expect(memoryOf(gatedRetry)?.detail).toContain(`todo=${sessionRef('s2')}`);
+      expect(memoryOf(gatedRetry)?.detail).toContain(
+        `todo=${sessionRef('s2')}`,
+      );
       const last = await service.run({ ...input, sessionIds: ['s1', 's2'] });
       expect(memoryOf(last)).toMatchObject({ state: 'ok', reason: null });
     });
