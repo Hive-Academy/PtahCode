@@ -5,6 +5,7 @@ import {
   type VoiceLoopOptions,
   type VoiceSurfacePort,
 } from './voice-session-loop';
+import type { ClipConsent } from './voice-surface.port';
 import { PcmCapture, type PcmClip } from './pcm-capture';
 import { SubmitWindow } from './submit-window';
 import type { PlaybackHandle } from './tts-playback-queue';
@@ -1651,7 +1652,9 @@ describe('VoiceSessionLoop', () => {
     });
 
     it('sends no clip, and no retry of it, that the surface refuses', async () => {
-      const beforeSendClip = jest.fn(async () => false);
+      const beforeSendClip = jest.fn(
+        async (): Promise<ClipConsent> => 'declined',
+      );
       const h = createHarness('hands-free', {}, { beforeSendClip });
       await h.loop.start();
       await h.loop['onClip'](clip('a'));
@@ -1667,12 +1670,101 @@ describe('VoiceSessionLoop', () => {
       expect(h.store.draft().failedClip).toBe(true);
       expect(h.store.voiceError()?.message).toContain('was not sent');
 
-      beforeSendClip.mockResolvedValue(true);
+      beforeSendClip.mockResolvedValue('allowed');
       const retried = h.loop.retryClip(segment.id);
       await flush();
       await h.transcribe('a', 'hello');
       await retried;
       expect(h.store.draft().text).toBe('hello');
+    });
+
+    it.each([
+      ['tap', 'idle'],
+      ['hands-free', 'hands-free-paused'],
+    ] as const)(
+      'closes the %s microphone when the user refuses to send a clip',
+      async (mode, resting) => {
+        const h = createHarness(
+          mode,
+          {},
+          { beforeSendClip: async () => 'declined' },
+        );
+        await h.loop.start();
+        h.frame('start');
+        await h.loop['onClip'](clip('a'));
+        expect(h.store.captureOpen()).toBe(false);
+        expect(h.store.micState()).toBe(resting);
+        expect(h.store.voiceActive()).toBe(true);
+        expect(await h.loop.start()).toBe(true);
+      },
+    );
+
+    it('leaves the microphone closed after a Done whose clip the user refuses', async () => {
+      const answer = deferred<ClipConsent>();
+      const h = createHarness(
+        'tap',
+        {},
+        { beforeSendClip: () => answer.promise },
+      );
+      await h.loop.start();
+      void h.loop['onClip'](clip('a'));
+      const finished = h.loop.finishDraft();
+      answer.resolve('declined');
+      expect(await finished).toBeNull();
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      expect(h.store.captureOpen()).toBe(false);
+      expect(h.store.micState()).toBe('idle');
+    });
+
+    it('cancels a microphone start that runs when the user refuses a retry', async () => {
+      const h = createHarness(
+        'tap',
+        {},
+        { beforeSendClip: async () => 'declined' },
+      );
+      await h.loop.start();
+      await h.loop['onClip'](clip('a'));
+      const segment = h.store.draft().segments.find((s) => s.kind === 'clip');
+      if (segment?.kind !== 'clip') throw new Error('The clip is not kept.');
+      const device = deferred<void>();
+      jest
+        .spyOn(PcmCapture.prototype, 'start')
+        .mockReturnValueOnce(device.promise);
+      const starting = h.loop.start();
+      await flush();
+      await h.loop.retryClip(segment.id);
+      device.resolve();
+      expect(await starting).toBe(false);
+      expect(h.store.captureOpen()).toBe(false);
+    });
+
+    it('closes the microphone when the refused clip is of a cancelled draft', async () => {
+      const answer = deferred<ClipConsent>();
+      const h = createHarness(
+        'hands-free',
+        {},
+        { beforeSendClip: () => answer.promise },
+      );
+      await h.loop.start();
+      const sent = h.loop['onClip'](clip('a'));
+      h.loop.cancelDraft();
+      answer.resolve('declined');
+      await sent;
+      expect(h.store.captureOpen()).toBe(false);
+      expect(h.store.voiceError()).toBeNull();
+    });
+
+    it('keeps the microphone open and names the settings when they cannot be read', async () => {
+      const h = createHarness(
+        'tap',
+        {},
+        { beforeSendClip: async () => 'unknown' },
+      );
+      await h.loop.start();
+      await h.loop['onClip'](clip('a'));
+      expect(h.store.captureOpen()).toBe(true);
+      expect(h.store.voiceError()?.message).toContain('voice settings');
+      expect(h.store.draft().failedClip).toBe(true);
     });
 
     it('ignores Retry once a newer message has superseded the failed reply (TASK_2026_2553_03d0 #2 / R2 review §4)', async () => {

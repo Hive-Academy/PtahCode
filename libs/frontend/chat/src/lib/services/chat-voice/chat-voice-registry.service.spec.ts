@@ -583,6 +583,8 @@ describe('ChatVoiceRegistry', () => {
       expect(confirm).toHaveBeenCalledTimes(1);
       expect(rpc.transcriptions).toHaveLength(0);
       expect(session.store.draft().failedClip).toBe(true);
+      expect(session.store.micState()).toBe('idle');
+      expect(session.store.voiceActive()).toBe(true);
     });
   });
 });

@@ -39,6 +39,7 @@ import {
 } from './tts-playback-queue';
 import type {
   SubmitDraftResult,
+  ClipConsent,
   VoiceLoopOptions,
   VoiceSurfacePort,
 } from './voice-surface.port';
@@ -1387,12 +1388,12 @@ export class VoiceSessionLoop {
   private async transcribe(slot: ClipSlotId, clip: PcmClip): Promise<void> {
     let transcript: string | null = null;
     let remediation: string | undefined;
-    let refused = false;
+    let consent: ClipConsent = 'allowed';
     const exits = this.exits;
     const { beforeSendClip } = this.port;
     try {
-      if (beforeSendClip && !(await beforeSendClip())) refused = true;
-      else {
+      if (beforeSendClip) consent = await beforeSendClip();
+      if (consent === 'allowed') {
         const result = await this.rpc.call('voice:transcribe', clip, {
           timeout: 30_000,
         });
@@ -1405,6 +1406,8 @@ export class VoiceSessionLoop {
       // degradation-audit: reported — a failed clip stays in the draft with Retry and Remove
       transcript = null;
     }
+    // Also for a cancelled draft: an open microphone would bring the question back.
+    if (consent === 'declined') this.closeRefusedMic();
     // The sent snapshot is read-only: a result that arrives mid-submit applies after it.
     if (this.submitWindow.isOpen) await this.submitWindow.settled();
     // A result for a cancelled or retired draft is dropped.
@@ -1414,9 +1417,11 @@ export class VoiceSessionLoop {
       this.publishDraft();
       const message =
         remediation ??
-        (refused
-          ? 'This part was not sent for transcription. Retry or remove it.'
-          : 'Transcription failed. Retry the clip or use text.');
+        (consent === 'declined'
+          ? 'This part was not sent for transcription. The microphone is off. Retry the part or remove it.'
+          : consent === 'unknown'
+            ? 'Could not read the voice settings. Retry the part or remove it.'
+            : 'Transcription failed. Retry the clip or use text.');
       this.port.state.setVoiceError({
         kind: remediation ? 'assets' : 'stt',
         message,
@@ -1482,6 +1487,17 @@ export class VoiceSessionLoop {
     this.publishDraft();
     this.updateCaptureHold();
     if (done && this.exits === exits) void this.finishDraft();
+  }
+
+  /** The user refused to send speech: what the microphone still hears has nowhere to go. */
+  private closeRefusedMic(): void {
+    if (!this.capture && !this.starting) return;
+    if (this.utteranceOpen) this.capture?.discardUtterance();
+    void this.releaseDevice();
+    if (this.port.state.micMode() === 'hands-free')
+      this.settleMic('hands-free-paused');
+    // A running send settles its own microphone state.
+    else if (this.port.state.micState() !== 'sending') this.settleMic('idle');
   }
 
   /** Waits for the transcriptions of one draft generation; a cancelled draft's are not awaited. */

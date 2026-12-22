@@ -324,7 +324,7 @@ export class ChatVoiceRegistry {
           (await this.consent.allows(session.store.provider())) &&
           this.claim(session),
         // It can also change while the microphone is open or a clip waits for Retry.
-        beforeSendClip: async () => (await this.consent.check()) === 'allowed',
+        beforeSendClip: () => this.consent.check(),
         isStillOwner: () => this.owns(session),
         onStartAbandoned: () => this.abandonClaim(session),
         onCaptureOpened: (justActivated) => {
