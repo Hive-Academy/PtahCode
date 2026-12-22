@@ -8,6 +8,16 @@ import { stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { TASK_END_TOKENS } from '../di/tokens';
+import {
+  classifyCurationResult,
+  formatMemoryDetail,
+  isIssue,
+  isSuccess,
+  parseDoneRefs,
+  sanitizeCloseOutError,
+  sessionRef,
+  type SessionCurationOutcome,
+} from './memory-step-outcome';
 import type {
   CloseOutLookup,
   CloseOutRunRecord,
@@ -106,10 +116,11 @@ type StepResult = {
   readonly state: 'ok' | 'failed' | 'refused' | 'skipped';
   readonly reason: string | null;
   /**
-   * Counts only, never free text: what the step actually recorded. An `ok`
-   * with no detail hid a harvest that wrote nothing 46 times out of 46
-   * (TASK_2026_2554), so a step that can produce nothing MUST report its
-   * count here.
+   * Counts and short codes, never transcript text: what the step actually
+   * recorded. An `ok` with no detail hid a harvest that wrote nothing 46 times
+   * out of 46 (TASK_2026_2554), so a step that can produce nothing MUST report
+   * its count here. The `memory` step also lists its failed sessions, with a
+   * sanitized exception text (see `memory-step-outcome.ts`).
    */
   readonly detail?: string | null;
 };
@@ -339,32 +350,7 @@ export class TaskCloseOutService {
     await this.step(
       runId,
       'memory',
-      async () => {
-        const sessions = new Set(sessionIds);
-        if (sessions.size === 0)
-          return { state: 'skipped', reason: 'no-linked-sessions' };
-        let failed = false;
-        let gated = 0;
-        for (const sessionId of sessions) {
-          const result = await this.curation.curateEndedSession(
-            sessionId,
-            mainRoot,
-            new AbortController().signal,
-          );
-          if (
-            result.kind === 'failed' ||
-            result.kind === 'threw' ||
-            result.kind === 'stalled'
-          ) {
-            failed = true;
-          }
-          if (result.kind === 'gated') gated++;
-        }
-        if (failed) return { state: 'failed', reason: 'curation-failed' };
-        if (gated === sessions.size)
-          return { state: 'skipped', reason: 'all-sessions-gated' };
-        return { state: 'ok', reason: null };
-      },
+      () => this.curateMemory(runId, run.taskId, mainRoot, sessionIds),
       false,
       manual,
     );
@@ -373,6 +359,99 @@ export class TaskCloseOutService {
       await this.closeLinkedSessions(this.requireRun(runId), closeIds);
     await this.cleanupSteps(this.requireRun(runId), allowRemoval, manual);
     return this.requireRun(runId);
+  }
+
+  /**
+   * Curates each linked session on its own and reports every outcome.
+   *
+   * - One session that fails, stalls or throws never stops the others.
+   * - The step is `failed` when at least one session did not succeed:
+   *   `curation-failed` when none succeeded, `curation-partial` when some did.
+   *   The step has no partial state, and `failed` is the state that the
+   *   attempt cap and the manual retry already handle.
+   * - The detail lists the sessions that succeeded. A retry reads that list
+   *   from the stored detail and curates only the other sessions, so a session
+   *   with a finished pass is not sent to the curator a second time.
+   */
+  private async curateMemory(
+    runId: string,
+    taskId: string,
+    mainRoot: string,
+    sessionIds: readonly string[],
+  ): Promise<StepResult> {
+    const sessions = new Set(sessionIds);
+    if (sessions.size === 0)
+      return { state: 'skipped', reason: 'no-linked-sessions' };
+    const done = parseDoneRefs(
+      this.store.getCloseOut(runId)?.steps.find((s) => s.step === 'memory')
+        ?.detail ?? null,
+    );
+    const outcomes: SessionCurationOutcome[] = [];
+    for (const sessionId of sessions) {
+      const ref = sessionRef(sessionId);
+      if (done.has(ref)) {
+        outcomes.push({
+          sessionId,
+          ref,
+          kind: 'ran',
+          code: null,
+          error: null,
+          carried: true,
+        });
+        continue;
+      }
+      const outcome = await this.curateSession(sessionId, ref, mainRoot);
+      outcomes.push(outcome);
+      if (isIssue(outcome)) {
+        this.logger.warn('[task-close-out] memory curation did not succeed', {
+          runId,
+          taskId,
+          sessionId,
+          sessionRef: ref,
+          kind: outcome.kind,
+          code: outcome.code,
+          error: outcome.error,
+        });
+      }
+    }
+    const detail = formatMemoryDetail(outcomes);
+    const ran = outcomes.filter(isSuccess).length;
+    if (outcomes.some(isIssue))
+      return {
+        state: 'failed',
+        reason: ran > 0 ? 'curation-partial' : 'curation-failed',
+        detail,
+      };
+    if (ran === 0)
+      return { state: 'skipped', reason: 'all-sessions-gated', detail };
+    return { state: 'ok', reason: null, detail };
+  }
+
+  private async curateSession(
+    sessionId: string,
+    ref: string,
+    mainRoot: string,
+  ): Promise<SessionCurationOutcome> {
+    try {
+      const result = await this.curation.curateEndedSession(
+        sessionId,
+        mainRoot,
+        new AbortController().signal,
+      );
+      return { sessionId, ref, ...classifyCurationResult(result), carried: false };
+    } catch (error: unknown) {
+      // degradation-audit: reported - the exception becomes this session's
+      // `threw` outcome (sanitized text, logged by the caller) and the other
+      // sessions still run.
+      return {
+        sessionId,
+        ref,
+        kind: 'threw',
+        code: 'port-rejected',
+        error: sanitizeCloseOutError(error),
+        carried: false,
+      };
+    }
   }
 
   private snapshotSessionIds(
