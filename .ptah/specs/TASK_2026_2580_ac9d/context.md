@@ -45,3 +45,14 @@ frame of the Electron renderer.
 
 4. A card with more than one model family or tile (Antigravity, Ollama Cloud) takes a full row and lays
    its blocks side by side. Other cards keep two per row. Checked at 300 px and 540 px, both themes.
+
+## Added request: the same providers as Analytics
+
+5. The sidebar listed an unused provider only when it was Ollama Cloud or Grok (hardcoded ids, commit
+   `bcf68f5115`). The host already sent every account. Decision: list each configured account that has
+   a reading, from the start. An account without a reading (Grok "n/a", a missing key) shows only when
+   the session uses it; Analytics still lists it with its reason. The section no longer waits for a
+   session id, but the inspector itself still needs the first message.
+6. Unused accounts list the windows of every model scope. A credit balance or allowance shows only when
+   the account reports no window, to keep the cards short. Review round 4 approved; its three open items
+   (false "Limits not tracked", rule comment, retired account that sticks) are fixed.

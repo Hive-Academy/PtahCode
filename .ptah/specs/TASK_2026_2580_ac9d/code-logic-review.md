@@ -178,3 +178,80 @@ Jest results: title-tooltip plus tooltip directive 17/18, task section 77/78, `i
 
 - `inspector-limits-dials.component.ts` (CSS only): no logic defect found. Text size is now fixed at 13px while the ring still shrinks below 56px, so check `100%` in the narrowest rail in the visual check. No jsdom spec can show that.
 - `.task-block-card` shadow: no behaviour change beyond the spec above. Focus on the card is now shown by the border colour and by each control's own focus style. The `--elev-block-shadow*` tokens in `apps/ptah-extension-webview/src/styles.css:262-282` have no remaining consumer found by search.
+
+## Round 3: provider list
+
+Verdict: **NEEDS_REVISION** (REVISE). 0 blocking, 2 serious, 1 moderate, 1 minor. Score 6/10: the list and the dedupe hold, but two kinds of Analytics reading are lost for unused accounts.
+
+Scope: the uncommitted diff and commit `693cc0055c`. Focused Jest: 112/112 (view model, lanes, dials) and 21/21 (session stats source). The specs cover neither serious case. Both were found by reading; no probe or Electron run.
+
+Paths below: `VM` = `libs/frontend/chat-ui/src/lib/molecules/session/plan-limits/stats-limit-view-model.ts`, `TILES` = `plan-limit-tiles.ts` in the same folder.
+
+### Serious 1: model-scoped windows of an unused account are dropped, at-limit included
+
+- Evidence: `VM:210` builds the account plan with `sessionModelScope: null`. `libs/shared/src/lib/utils/plan-limits/lane-state.ts:82` then keeps only unscoped windows for an unpooled provider. The Claude reader scopes `Weekly · Opus` and `Weekly · Sonnet` (`claude-plan-usage.reader.ts:125-140`).
+- Scenario: the chat runs on Codex and the Claude account has Opus weekly at 100 percent. The sidebar Claude card shows only the 5-hour and weekly windows, with room and no at-limit state. Analytics shows the Opus window.
+- Second effect: `hasReading` (`VM:321-329`) reads all `snapshot.windows`, so an account whose only reading is a scoped window gets a card with "Usage unknown".
+- Fix: for an account card with no session and no run, render every window of the account (for example `mergePlans` over `null` and each window scope). Keep the session card scoped.
+
+### Serious 2: credits and individual allowances do not count as a reading
+
+- Evidence: `allowanceTiles` emits `kind: 'status'` with `plan-allowance:` ids (`TILES:191-216`). The row filter at `VM:228-235` keeps only `plan-status:` status tiles, so `hasReading` never sees them. It tests spend, limit-reached and non-window, non-status tiles only. Analytics counts `view.accounting.length > 0` (`provider-account-grouping.model.ts`; `plan-accounting.model.ts` `accountingViews`).
+- Scenario: an unused account reports a credit balance or an individual allowance and no window percentage. Analytics lists it under its reading accounts; the sidebar omits it. It appears only after the session uses it.
+- Fix: in `hasReading`, also test `snapshot.credits`, `snapshot.individualAllowance` and `snapshot.allowances`, and keep the `plan-allowance:` tiles in the row so the card shows the figure.
+
+### Moderate: an expired or estimate-only limit hit counts as a reading
+
+- Evidence: `VM:321-329` accepts any `evidence` tile. `TILES:457-475` builds them for expired and estimated marks too. Analytics requires `isActiveLimitEvidence` or an active estimate on a window.
+- Scenario: an unused Grok account with an old limit hit in the ledger appears in the sidebar as n/a with "Limit hit · expired". The request says an unused provider with nothing to report must not show, and Analytics puts it under "without readings".
+- Fix: count only `isActiveLimitEvidence(mark, now)`, or decide explicitly that estimates count.
+
+### Minor: a chat with no id shows a main-provider account chosen by list order
+
+- Evidence: `session-stats-source.ts:165-168` takes the first owner of the main provider, including a `configured: false` or stale one. The `limits` computed now runs without a session id.
+- Scenario: two Claude accounts, the retired one listed first. A new chat shows the retired one as the session card; the current one is still listed below, so none is missed. A Grok main provider also shows the `local-cli` totals of another chat on that session card.
+- This existed for a session with an unresolved id. Reach without an id is small, because the inspector needs the first message.
+
+### Checked, no defect found
+
+- Duplicates: the store dedupes by connection, including `antigravity` to `antigravity-cli` (`plan-limits.store.ts:83-118`). `codex-api` has its own owner key, and a shared key with two connections gets two distinct row ids.
+- Several accounts of one lane group ("Multiple accounts"): each account with a reading now has its own card.
+- Retired and ledger-only accounts (`configured: false`) are skipped by the loop.
+- No leak into session warnings: `sessionLimitSummary` reads only `vm.indicator` and `laneTiles`.
+- Removing `limits === null` without an id: `session-inspector.component.html:222` only shows the section earlier.
+- `693cc0055c`: `grid-auto-flow: row dense` pairs the narrow cards in filtered order, so `alignsToFamily` matches the layout.
+- Not listed by design: a `codex-api` account with no recorded spend, which Analytics lists with "no spend".
+
+## Round 4
+
+Verdict: **APPROVED**. 0 blocking, 0 serious, 1 moderate, 2 minor. Score 8/10: all four Round 3 findings are closed; what remains is wording and narrow cases.
+
+Scope: the uncommitted diff of the view model and session stats source, with their specs. Focused Jest: 115/115 and 22/22. No probe or Electron run. `VM` as in Round 3.
+
+### Round 3 findings
+
+| Finding | Result |
+| --- | --- |
+| Scoped windows dropped | Closed. The account loop merges the plan of each window and evidence scope (`VM:212-216`). |
+| Credits and allowances not a reading | Closed. `hasReading` (`VM:336`) reads them, and the row keeps the tiles when it has no window tile. |
+| Expired limit hit counted | Closed. Only active evidence, active estimates and a running cooldown count. |
+| Retired account chosen without an id | Closed for a first choice (`session-stats-source.ts:165-171`). |
+
+### Moderate: a balance-only card also says "Limits not tracked"
+
+- Evidence: for an account with status `available`, no window and only an allowance, `cardNotice` returns null (allowance tiles are not `plan-status:`), and `provider-limit-card-vm.ts` then sets the fallback "Limits not tracked" (`!hasSpendTile && windows.length === 0`). `reasonOf` in `inspector-limit-presentation.ts` shows the card notice first.
+- Scenario: the card shows "40% remaining" of an individual allowance, and the line below reads "Codex: Limits not tracked". The session card already had this; the account loop and lane rows now reach it too.
+- Fix: suppress the fallback when the row carries a `plan-allowance:` tile, as `hasSpendTile` does for spend. Add the assertion to the balance spec.
+
+### Minor
+
+- `hasReading` does not count `owner.activity` (lifetime or daily tokens), which `accountingViews` lists, so an activity-only account is on Analytics and not in the sidebar. The sidebar has no tile for activity, so this can be accepted; the doc comment "the rule of the Analytics page" should name the exception.
+- `session-stats-source.ts:164` still returns a previous retired owner of the main provider before it looks for a configured one. It happens only if the view first showed it while no configured account was listed.
+
+### Checked, no defect found
+
+- Antigravity pools: the `null` scope already yields every pool; a legacy or evidence scope adds tiles with the same ids, which `mergePlans` deduplicates. No pool appears twice.
+- Lane rows: `plan-allowance:` tiles pass only without a window tile, so rows with windows are unchanged. `repeatsSession` still compares tile ids.
+- Card notices: allowance tiles add no notice line; a scoped active hit now reaches the account card only, not `vm.indicator`.
+- Codex top-level `credits` and `individualAllowance` come from a bucket that is also in `allowances`, so a listed account has a tile to show.
+- By design: beside plan windows, an unused account hides its allowance tiles, an exhausted allowance included.

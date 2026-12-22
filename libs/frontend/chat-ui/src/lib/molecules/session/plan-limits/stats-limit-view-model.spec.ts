@@ -1387,10 +1387,12 @@ describe('inspector owner supplement', () => {
     expect(model(snapshot(retired, { configured: false })).providerLimits).toEqual([]);
   });
 
-  it('explains a missing Ollama Cloud API key', () => {
-    const vm = model(snapshot(cloud, {
+  it('explains a missing Ollama Cloud API key only when the session uses the account', () => {
+    const entry = snapshot(cloud, {
       status: 'unsupported-config', unknownReason: 'missing-api-key', windows: [],
-    }));
+    });
+    expect(model(entry).providerLimits).toEqual([]);
+    const vm = model(entry, [run({ quotaOwner: cloud })]);
     expect(vm.providerLimits[0]?.card?.notice).toBe('API key missing. Add it in Settings.');
   });
 
@@ -1421,7 +1423,7 @@ describe('inspector owner supplement', () => {
   });
 
   it('explains Grok without quota or invented usage', () => {
-    const rows = model(noSource).providerLimits;
+    const rows = model(noSource, [run({ quotaOwner: grok, cli: 'grok', cliLabel: 'Grok', usageTotals: null })]).providerLimits;
     expect(rows).toHaveLength(1);
     expect(rows[0].windows).toEqual([]);
     expect(rows[0].card?.pools).toEqual([]);
@@ -1444,14 +1446,8 @@ describe('inspector owner supplement', () => {
         observedAt: NOW, tokens: 720, estimatedCostUsd: 0.42,
       },
     });
-    const rows = model(foreign).providerLimits;
-    expect(rows).toHaveLength(1);
-    expect(rows[0].card?.usageOnly?.summary).toBe('Usage only');
-    expect(JSON.stringify(rows)).not.toContain('720');
-    expect(JSON.stringify(rows)).not.toContain('0.42');
-    // One reading is never presented twice: the inspector row keeps no
-    // local-usage tile beside the card summary.
-    expect(rows[0].windows.filter(tile => tile.kind === 'local-usage')).toEqual([]);
+    // Without those totals the account has no reading, so it gets no card.
+    expect(model(foreign).providerLimits).toEqual([]);
   });
 
   it('keeps the account request meter of a configured Ollama Cloud card', () => {
@@ -1481,7 +1477,8 @@ describe('inspector owner supplement', () => {
       unavailableReason: 'no-open-session', windows: [], windowSetEstablished: false,
     });
     const reason = 'No subscription quota for API-key login; local usage only';
-    const row = model(entry).providerLimits[0];
+    expect(model(entry).providerLimits).toEqual([]);
+    const row = model(entry, [run({ quotaOwner: credential, cli: 'grok', cliLabel: 'Grok' })]).providerLimits[0];
     expect(row.message).toBe(reason);
     expect(row.card?.usageOnly?.reason).toBe(reason);
     expect(row.card?.notice).toBeNull();
@@ -1490,15 +1487,13 @@ describe('inspector owner supplement', () => {
     expect(session.sessionProviderCard?.notice).toBe(reason);
   });
 
-  it('explains a Grok CLI store with or without a matching lane and never shows a percentage', () => {
+  it('explains a Grok CLI store of a lane and never shows a percentage', () => {
     const lane = run({ quotaOwner: grok, cli: 'grok', cliLabel: 'Grok' });
-    for (const runs of [[], [lane]]) {
-      const rows = model(noSource, runs).providerLimits;
-      expect(rows).toHaveLength(1);
-      expect(rows[0].message).toContain('Grok does not report plan limits');
-      expect(rows[0].card?.usageOnly?.reason).toBe(rows[0].message);
-      expect(JSON.stringify(rows)).not.toMatch(/No open session|%/i);
-    }
+    const rows = model(noSource, [lane]).providerLimits;
+    expect(rows).toHaveLength(1);
+    expect(rows[0].message).toContain('Grok does not report plan limits');
+    expect(rows[0].card?.usageOnly?.reason).toBe(rows[0].message);
+    expect(JSON.stringify(rows)).not.toMatch(/No open session|%/i);
     const session = buildStatsLimitViewModel(input({ sessionOwnerKey: grok.key, owners: [noSource] }));
     expect(session.planTiles[0].value).toBe('No usage source');
     expect(session.planTiles[0].detailLines[0]).toContain('does not report plan usage');
@@ -1517,11 +1512,11 @@ describe('inspector owner supplement', () => {
     });
     for (const runs of [[], [run({ quotaOwner: grok, cliLabel: 'Grok' })]]) {
       const rows = model(entry, runs).providerLimits;
-      expect(rows).toHaveLength(1);
+      expect(rows).toHaveLength(runs.length);
       expect(JSON.stringify(rows)).not.toContain('720');
       expect(JSON.stringify(rows)).not.toContain('0.42');
       // One reading is never presented twice beside the card summary.
-      expect(rows[0].windows.filter(tile => tile.kind === 'local-usage')).toEqual([]);
+      expect(rows.flatMap(row => row.windows).filter(tile => tile.kind === 'local-usage')).toEqual([]);
     }
   });
 
@@ -1535,7 +1530,61 @@ describe('inspector owner supplement', () => {
     ]);
   });
 
-  it('excludes unrelated ledger owners', () => {
-    expect(model(snapshot(CODEX)).providerLimits).toEqual([]);
+  it('shows every configured account with a reading before any run, and no ledger-only account', () => {
+    const agy = owner('antigravity', 'cli-store', 'abababababababab', 'Antigravity');
+    const vm = buildStatsLimitViewModel(input({
+      sessionId: null, sessionOwnerKey: CLAUDE_A.key,
+      owners: [snapshot(CLAUDE_A), snapshot(CODEX), snapshot(agy), noSource, snapshot(cloud, { configured: false })],
+    }));
+    expect(vm.providerLimits.map(row => row.card?.providerId)).toEqual(['openai-codex', 'antigravity']);
+    for (const row of vm.providerLimits) expect(row.windows.length).toBeGreaterThan(0);
+  });
+
+  it('lists the model windows of an unused account', () => {
+    const rows = buildStatsLimitViewModel(input({
+      sessionOwnerKey: CODEX.key,
+      owners: [snapshot(CODEX), snapshot(CLAUDE_A, { windows: [planWindow(), weekly(), weeklyOpusExhausted()] })],
+    })).providerLimits;
+    expect(rows).toHaveLength(1);
+    expect(rows[0].windows.map(tile => tile.label)).toEqual(['5-hour', 'Weekly', 'Weekly · Opus']);
+    expect(rows[0].windows[2].window?.state).toBe('limit-reached');
+  });
+
+  it('shows the balance of an unused account that reports no window', () => {
+    const credits = { hasCredits: true, unlimited: false, balance: '12.50' };
+    const bare = snapshot(CODEX, { windows: [], credits });
+    const rows = model(bare).providerLimits;
+    expect(rows).toHaveLength(1);
+    expect(rows[0].windows.map(tile => tile.value)).toContain('12.50 remaining');
+    expect(rows[0].card?.notice).toBeNull();
+    // Beside plan windows the balance would only make the card taller.
+    expect(model(snapshot(CODEX, { credits })).providerLimits[0].windows.every(tile => tile.kind === 'window')).toBe(true);
+  });
+
+  it('hides an unused account whose only limit hit expired', () => {
+    const hit = (resetsAt: number) => snapshot(grok, {
+      status: 'no-usage-source', windows: [],
+      ownerEvidence: [{ source: 'error-derived', observedAt: NOW - 2 * HOUR, resetsAt, resetSource: 'error-derived' }],
+    });
+    expect(model(hit(NOW - HOUR)).providerLimits).toEqual([]);
+    expect(model(hit(NOW + HOUR)).providerLimits).toHaveLength(1);
+  });
+
+  it('keeps the plan and the API spend of one Codex home apart', () => {
+    const period = {
+      startAt: 0, endAt: NOW, estimatedCostUsd: 1.5, costBasis: 'estimated-at-api-rates', pricedEvents: 2,
+      unpricedEvents: 0, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreationTokens: 0,
+    };
+    const spend = snapshot(CODEX, {
+      windows: [], windowSetEstablished: false,
+      apiKeyUsage: {
+        kind: 'api-spend', availability: 'available', revision: 1, asOf: NOW, coverage: 'complete', budget: null,
+        creditEvidence: [], cumulative: period, periods: { today: period, '7d': period, '30d': period },
+      } as unknown as PlanLimitOwnerSnapshot['apiKeyUsage'],
+    });
+    const rows = buildStatsLimitViewModel(input({ owners: [snapshot(CLAUDE_A), snapshot(CODEX), spend] })).providerLimits;
+    expect(rows).toHaveLength(2);
+    expect(new Set(rows.map(row => row.id)).size).toBe(2);
+    expect(rows[1].windows.map(tile => tile.label)).toEqual(['Spend']);
   });
 });

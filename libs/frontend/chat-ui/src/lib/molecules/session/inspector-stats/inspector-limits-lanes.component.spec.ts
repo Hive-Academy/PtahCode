@@ -435,7 +435,11 @@ describe('InspectorLimitsLanesComponent dedupe (M8)', () => {
 
   it('shows a Claude lane on the session account once, not twice', () => {
     const rows = renderRows(claude);
-    expect(rows).toHaveLength(1);
+    // One Claude cell, then the configured Codex account that no lane uses.
+    expect(rows).toHaveLength(2);
+    expect(rows.map(row => row.getAttribute('data-provider-id'))).toEqual([
+      'session-provider', `provider:owner:${codex.key}`,
+    ]);
     expect(rows[0].querySelector('.dial-value')?.textContent?.trim()).toBe('81');
   });
 
