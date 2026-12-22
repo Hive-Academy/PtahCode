@@ -58,11 +58,11 @@ describe('sanitizeCloseOutError', () => {
     ['a cookie header', 'Cookie: session=abc; theme=dark', '[redacted]'],
     [
       'a path with an apostrophe in quotes',
-      "open 'C:\\Users\\O'Brien\\x.json' failed",
+      "open 'C:\\Users\\dev's\\x.json' failed",
       'open <path> failed',
     ],
     ['a user folder with a space and no more segments', 'open /home/dev team', 'open <path>'],
-    ['a user folder before a colon', 'EACCES /home/dev: permission denied', 'EACCES <path>: permission denied'],
+    ['a user folder before a colon', 'EACCES /home/dev team: permission denied', 'EACCES <path>: permission denied'],
     ['a URL password with an at sign', 'open https://user:p@ss@host/x failed', 'open [redacted]host/x failed'],
     ['a long hex digest', `id ${'a1'.repeat(20)} bad`, 'id [redacted] bad'],
   ])('replaces %s', (_label, message, expected) => {
