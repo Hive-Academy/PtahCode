@@ -171,11 +171,10 @@ describe('PtahFileSettingsManager', () => {
 
     // The store writes settings.json in the nested form.
     writeSettingsFile(
-      JSON.stringify({ provider: { 'ptah-pi': { enabled: true, selection } } }),
+      JSON.stringify({ provider: { 'ptah-pi': { selection } } }),
     );
     const nested = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
     expect(nested.get('provider.ptah-pi.selection')).toEqual(selection);
-    expect(nested.get('provider.ptah-pi.enabled')).toBe(true);
   });
 
   it('counts a laneRotation write as a routing configuration change', async () => {

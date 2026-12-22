@@ -19,7 +19,6 @@ const model = z.string().regex(/^[a-zA-Z0-9_.:@/-]{1,256}$/);
 const tokens = z.number().int().positive();
 const request = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('read') }),
-  z.strictObject({ action: z.literal('enable'), enabled: z.boolean() }),
   z.strictObject({ action: z.literal('models'), connectionId }),
   z.strictObject({ action: z.literal('withdraw'), connectionId }),
   z.strictObject({
@@ -36,10 +35,9 @@ type Connection = Pick<
   | 'settingsSources'
   | 'settingsSource'
   | 'withdraw'
-  | 'generation'
+  | 'recover'
   | 'reportCatalogDialogFailure'
 >;
-const enabledKey = 'provider.ptah-pi.enabled';
 const choiceKey = 'provider.ptah-pi.selection';
 
 const catalogReasons = {
@@ -104,7 +102,7 @@ async function askToList(
 
 export function createPiSettings(
   connection: () => Connection | undefined,
-  store: Pick<ISettingsStore, 'writeGlobal' | 'readGlobal'>,
+  store: Pick<ISettingsStore, 'writeGlobal'>,
   listStoredModels: ReturnType<typeof createStoredLoopbackCatalog>,
   show: ShowListDialog = async () => undefined,
 ) {
@@ -113,7 +111,6 @@ export function createPiSettings(
   return async function handle(raw: unknown): Promise<PiSettingsResult> {
     const action = request.parse(raw);
     const unavailable: PiSettingsResult = {
-      enabled: false,
       supported: true,
       sources: [],
       consent: false,
@@ -123,7 +120,7 @@ export function createPiSettings(
     if (!conn)
       return { ...unavailable, reason: 'Pi settings are unavailable.' };
     const sources = conn.settingsSources();
-    const choice = conn.settingsChoice();
+    const { choice, exists } = conn.settingsChoice();
     const current = sources.find(
       (s) =>
         !s.reason &&
@@ -131,31 +128,22 @@ export function createPiSettings(
         s.sourceId === choice?.sourceId,
     );
     const details = current && conn.settingsSource(current);
-    const enabled = store.readGlobal(enabledKey) === true;
     const state: PiSettingsResult = {
-      enabled,
       supported: true,
       sources,
       choice,
       consent: details?.consent ?? false,
-      status: !enabled
-        ? 'disabled'
-        : !choice
-          ? store.readGlobal(choiceKey) === undefined
-            ? 'unconfigured'
-            : 'stale'
-          : !details
-            ? 'stale'
-            : !details.present
-              ? 'missing-key'
-              : 'ready',
+      status: !choice
+        ? exists
+          ? 'stale'
+          : 'unconfigured'
+        : !details
+          ? 'stale'
+          : !details.present
+            ? 'missing-key'
+            : 'ready',
     };
     if (action.action === 'read') return state;
-    if (action.action === 'enable') {
-      await store.writeGlobal(enabledKey, action.enabled);
-      conn.generation();
-      return handle({ action: 'read' });
-    }
     if (action.action === 'save' && action.contextWindow > 2_000_000)
       return {
         ...state,
@@ -179,6 +167,12 @@ export function createPiSettings(
     }
     if (source.reason)
       return { ...state, status: 'stale', reason: source.reason };
+    if (!conn.recover())
+      return {
+        ...state,
+        status: 'unavailable',
+        reason: 'Could not save the Pi permissions on this disk. Try again.',
+      };
     const target = conn.settingsSource(source);
     if (!target)
       return { ...state, status: 'stale', reason: 'The connection changed.' };
@@ -308,13 +302,7 @@ export async function piPickerModels(
   settings: ReturnType<typeof createPiSettings>,
 ): Promise<ProviderModelInfo[]> {
   const state = await settings({ action: 'read' });
-  if (
-    !state.enabled ||
-    !state.supported ||
-    !state.choice ||
-    state.status !== 'ready'
-  )
-    return [];
+  if (!state.supported || !state.choice || state.status !== 'ready') return [];
   const { model, contextWindow, outputLimit, sourceId } = state.choice;
   if (
     contextWindow > 2_000_000 ||

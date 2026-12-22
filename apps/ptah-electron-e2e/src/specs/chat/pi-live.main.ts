@@ -303,7 +303,11 @@ function install(
         string,
         unknown
       >;
-      data['provider.ptah-pi.enabled'] = false;
+      delete data['provider.ptah-pi.selection'];
+      // The app can also store the same key as nested objects.
+      const provider = data['provider'] as
+        Record<string, Record<string, unknown> | undefined> | undefined;
+      delete provider?.['ptah-pi']?.['selection'];
       fs.writeFileSync(file, JSON.stringify(data));
     },
     scan() {

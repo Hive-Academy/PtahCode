@@ -54,7 +54,7 @@ import {
 } from '@ptah-extension/vscode-lm-tools';
 import { expandPiCommand, type PiDiscoverCommands } from './pi-command';
 import { acceptsImages } from './pi-capabilities';
-import { createPiConnection } from './pi-connection';
+import { createPiConnection, isPiChoice } from './pi-connection';
 import { PiGate, PiGateRefusal, type PiLaneLeaseState } from './pi-gate';
 import { PiHistory } from './pi-history';
 import { piProcessFactory, turnText } from './pi-isolation';
@@ -303,7 +303,7 @@ export function createPiComposition(options: {
     try {
       if (
         !connection &&
-        options.settings.readGlobal('provider.ptah-pi.enabled') !== true
+        !isPiChoice(options.settings.readGlobal('provider.ptah-pi.selection'))
       )
         return undefined;
       return settingsConnection()?.generation();
@@ -493,7 +493,9 @@ export function createPiComposition(options: {
     const version = generation();
     const source = connection;
     if (!source || version === undefined)
-      throw new Error('Pi is disabled or unavailable on this host.');
+      throw new Error(
+        'Pi is not ready. Choose a model for it in the provider settings.',
+      );
     const owner = owners.get(id);
     if (!owner || owner.signal.aborted)
       throw new Error('Reopen Pi from the original chat window.');
@@ -860,7 +862,11 @@ export function createPiComposition(options: {
       async prepare(config, id) {
         let capture: ReturnType<typeof options.capture> | undefined;
         try {
-          if (options.settings.readGlobal('provider.ptah-pi.enabled') === true)
+          if (
+            isPiChoice(
+              options.settings.readGlobal('provider.ptah-pi.selection'),
+            )
+          )
             capture = options.capture();
         } catch {
           /* Only Pi requires a window. */
@@ -964,31 +970,34 @@ export function isPiPolicyRoot(policyRoot: string, workspace: string) {
 /**
  * Settings straight from the file layer. The shared settings store caches each
  * value and does not see an edit of the file by the user or another process,
- * so a running chat would continue after Pi is switched off there.
+ * so a running chat would continue after the Pi model is removed there.
  *
- * Pi is on only while the file says so too. An unfinished write, a missed
- * change event or an unreadable file cannot keep it on.
+ * Pi runs only while the file holds a model for it. An unfinished write, a
+ * missed change event or an unreadable file cannot keep it running.
  */
 export function piSettings(
   files: Pick<PtahFileSettingsManager, 'get' | 'watch' | 'readStored'>,
 ): Host['settings'] {
-  // Each worker message asks for the switch, so one look at the file that says
-  // "on" counts for a short time. Change events do not wait for it.
-  let confirmed = -Infinity;
+  // Each worker message asks for the saved model, so one look at the file that
+  // has it counts for a short time. A change event or another value in memory
+  // needs a new look: a write that is not finished can still fail.
+  let last: { value: unknown; stored: unknown; at: number } | undefined;
   return {
     readGlobal: <T>(key: string) => {
       const value = files.get<T>(key);
-      if (key !== 'provider.ptah-pi.enabled') return value;
-      if (value === true && performance.now() - confirmed < 250) return value;
-      const stored =
-        value === true ? (files.readStored(key) as T | undefined) : value;
-      confirmed = stored === true ? performance.now() : -Infinity;
-      return stored;
+      if (key !== 'provider.ptah-pi.selection') return value;
+      if (value == null) return value;
+      if (last && last.value === value && performance.now() - last.at < 250)
+        return last.stored as T;
+      const stored = files.readStored(key);
+      last =
+        stored == null ? undefined : { value, stored, at: performance.now() };
+      return stored as T | undefined;
     },
     watchGlobal: (key, listener) =>
       files.watch(key, (value) => {
-        // Two quick writes can hide a saved "off" behind a pending "on".
-        confirmed = -Infinity;
+        // Two quick writes can hide a removal behind a pending new value.
+        last = undefined;
         listener(value);
       }),
   };

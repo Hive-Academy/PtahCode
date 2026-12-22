@@ -563,10 +563,10 @@ export const PI_ON_STATUS = {
   signInHint: 'Choose a Pi model source.',
 } as const;
 
-export const PI_OFF_STATUS = {
+export const PI_UNCONFIGURED_STATUS = {
   installed: false,
   authenticated: false,
-  signInHint: 'Off. Choose a model source to use Pi.',
+  signInHint: 'Choose a model to use Pi.',
 } as const;
 
 export interface PiSettingsChoice {
@@ -591,7 +591,6 @@ export interface PiSettingsModel {
 export type PiSettingsAction =
   | { action: 'read' }
   | { action: 'models' | 'withdraw'; connectionId: string }
-  | { action: 'enable'; enabled: boolean }
   | {
       action: 'save';
       connectionId: string;
@@ -603,14 +602,7 @@ export interface PiSettingsResult {
   supported: boolean;
   cancelled?: boolean;
   reason?: string;
-  enabled: boolean;
-  status:
-    | 'disabled'
-    | 'ready'
-    | 'unavailable'
-    | 'missing-key'
-    | 'stale'
-    | 'unconfigured';
+  status: 'ready' | 'unavailable' | 'missing-key' | 'stale' | 'unconfigured';
   sources: PiSettingsSource[];
   choice?: PiSettingsChoice;
   consent: boolean;

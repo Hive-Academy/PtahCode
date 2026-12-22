@@ -328,8 +328,8 @@ export const FILE_BASED_SETTINGS_KEYS = new Set<string>([
   ]),
   // Session budget (TASK_2026_597 N7): ten keys spread from the shared table.
   ...Object.keys(SESSION_BUDGET_SETTINGS_DEFAULTS),
-  // Built-in Pi chat harness (TASK_2026_2549_3549). Off unless set to true.
-  'provider.ptah-pi.enabled',
+  // Built-in Pi chat harness (TASK_2026_2549_3549). Unused until a
+  // model is saved here.
   'provider.ptah-pi.selection',
 ]);
 

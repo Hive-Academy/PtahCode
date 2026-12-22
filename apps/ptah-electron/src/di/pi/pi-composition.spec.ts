@@ -140,7 +140,16 @@ async function until(check: () => boolean) {
   throw new Error('Missing Pi frame');
 }
 const key = 'fake-local-only-123456789';
-const enabled = 'provider.ptah-pi.enabled';
+const saved = 'provider.ptah-pi.selection';
+const choice = {
+  sourceId: 'unsloth-local',
+  connectionId: 'studio',
+  model: 'qwen',
+  contextWindow: 8192,
+  outputLimit: 1024,
+  toolProfile: 'coding',
+  promptProfile: 'small',
+};
 const sample =
   "const password = 'token'; const key = 'data:image/png;base64," +
   'A'.repeat(2048) +
@@ -170,18 +179,7 @@ async function fixture(instructions?: string) {
   const addr = server.address();
   if (!addr || typeof addr === 'string') throw new Error('No port');
   const values = new Map<string, unknown>([
-    [
-      'provider.ptah-pi.selection',
-      {
-        sourceId: 'unsloth-local',
-        connectionId: 'studio',
-        model: 'qwen',
-        contextWindow: 8192,
-        outputLimit: 1024,
-        toolProfile: 'coding',
-        promptProfile: 'small',
-      },
-    ],
+    [saved, choice],
     [
       'provider.custom.entries',
       [
@@ -375,7 +373,8 @@ async function fixture(instructions?: string) {
     savedOnly = false,
   ) {
     const sessionId = id as NonNullable<Parameters<typeof ports.prepare>[1]>;
-    await settings.writeGlobal(enabled, true);
+    if (settings.readGlobal(saved) == null)
+      await settings.writeGlobal(saved, choice);
     const request = jest
       .fn<
         ReturnType<ProviderApprovalSink['request']>,
@@ -649,7 +648,7 @@ describe('Pi Electron host', () => {
     a.child.kill.mockImplementation(() => undefined);
     jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'setImmediate'] });
     try {
-      await f.settings.writeGlobal(enabled, false);
+      await f.settings.writeGlobal(saved, undefined);
       await jest.advanceTimersByTimeAsync(4000);
       expect(f.logger.warn).toHaveBeenCalledWith(
         'Pi could not confirm worker shutdown.',
@@ -692,7 +691,7 @@ describe('Pi Electron host', () => {
       .mockReturnValue(pending);
     jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'setImmediate'] });
     try {
-      await f.settings.writeGlobal(enabled, false);
+      await f.settings.writeGlobal(saved, undefined);
       const cancel = new AbortController();
       const cancelled = expect(
         f.open('cancel', undefined, cancel.signal),
@@ -825,18 +824,20 @@ describe('Pi Electron host', () => {
       live.child.messages.filter((m) => m.type === 'prompt').map((m) => m.text),
     ).toEqual(['hello', 'Task one']);
   });
-  it('is inert until enabled', () => {
+  it('is inert until a model is saved', async () => {
+    await f.settings.writeGlobal(saved, undefined);
     expect(f.host.generation()).toBeUndefined();
     expect(f.services).not.toHaveBeenCalled();
     expect(readdirSync(f.userData)).toEqual([]);
   });
-  it('shares one lazy settings connection across enablement', async () => {
+  it('shares one lazy settings connection before and after a model is saved', async () => {
+    await f.settings.writeGlobal(saved, undefined);
     expect(f.host.generation()).toBeUndefined();
     expect(f.services).not.toHaveBeenCalled();
     const connection = f.host.settingsConnection();
     expect(connection).toBeDefined();
     expect(f.host.generation()).toBeUndefined();
-    await f.settings.writeGlobal(enabled, true);
+    await f.settings.writeGlobal(saved, choice);
     expect(f.host.generation()).toBeDefined();
     expect(f.host.generation()).toBe(connection?.generation());
     expect(f.host.settingsConnection()).toBe(connection);
@@ -844,7 +845,8 @@ describe('Pi Electron host', () => {
     await f.host.dispose();
     expect(f.host.settingsConnection()).toBeUndefined();
   });
-  it('returns no settings connection when host initialization fails', () => {
+  it('returns no settings connection when host initialization fails', async () => {
+    await f.settings.writeGlobal(saved, undefined);
     f.services.mockImplementationOnce(() => {
       throw new Error('Unavailable');
     });
@@ -1032,14 +1034,14 @@ describe('Pi Electron host', () => {
     });
   });
   it.each([false, true])(
-    'disables and re-enables with running=%s',
+    'removes and saves the model again with running=%s',
     async (running) => {
       const a = await f.open();
       await a.invoke('ptah_agent_spawn', spawn);
       const lease = required(f.contexts[0]?.lease);
       if (!running) await a.finish();
       lease();
-      await f.settings.writeGlobal(enabled, false);
+      await f.settings.writeGlobal(saved, undefined);
       await a.child.exited;
       expect(f.pool.holds('one', a.session)).toBe(false);
       const b = await f.open('one', a.session.nativeSessionId);
@@ -1138,7 +1140,7 @@ describe('Pi Electron host', () => {
           },
         };
       }
-      await f.settings.writeGlobal(enabled, true);
+      await f.settings.writeGlobal(saved, choice);
       const first = connect(f);
       const session = await first.acquire();
       const nativeSessionId = session.nativeSessionId;
@@ -1220,7 +1222,7 @@ describe('Pi Electron host', () => {
           ),
         ).toEqual([nativeSessionId + '.jsonl']);
         await chat.ports.release(id, 'tab-closed');
-        await f.settings.writeGlobal(enabled, false);
+        await f.settings.writeGlobal(saved, undefined);
         const offline = createPiComposition({
           logger: f.logger,
           settings: f.settings,
@@ -1528,26 +1530,25 @@ it.each([
   expect(isPiPolicyRoot(policyRoot, workspace)).toBe(covered);
 });
 
-it('sees a switch-off that another program writes to the settings file', async () => {
-  const key = 'provider.ptah-pi.enabled';
+it('sees that another program removes the model from the settings file', async () => {
+  const key = 'provider.ptah-pi.selection';
   const dir = mkdtempSync(join(tmpdir(), 'pi-settings-'));
   const file = join(dir, 'settings.json');
   writeFileSync(
     file,
-    JSON.stringify({ provider: { 'ptah-pi': { enabled: true } } }),
+    JSON.stringify({
+      provider: { 'ptah-pi': { selection: { model: 'qwen' } } },
+    }),
   );
   const files = new PtahFileSettingsManager({}, dir);
   const watch = files.enableCrossProcessWatch();
   try {
     const settings = piSettings(files);
-    expect(settings.readGlobal(key)).toBe(true);
+    expect(settings.readGlobal(key)).toEqual({ model: 'qwen' });
     const seen = new Promise((resolve) => settings.watchGlobal(key, resolve));
-    writeFileSync(
-      file,
-      JSON.stringify({ provider: { 'ptah-pi': { enabled: false } } }),
-    );
-    expect(await seen).toBe(false);
-    expect(settings.readGlobal(key)).toBe(false);
+    writeFileSync(file, JSON.stringify({ provider: {} }));
+    expect(await seen).toBeUndefined();
+    expect(settings.readGlobal(key)).toBeUndefined();
   } finally {
     watch.dispose();
     rmSync(dir, { recursive: true });
@@ -1610,46 +1611,63 @@ it('sees a new address during its change event, from the app and from outside', 
   }
 });
 
-it('is on only while the settings file says so', async () => {
-  const key = 'provider.ptah-pi.enabled';
+it('runs only while the settings file holds a model', async () => {
+  const key = 'provider.ptah-pi.selection';
+  const model = { model: 'qwen' };
   const dir = mkdtempSync(join(tmpdir(), 'pi-settings-'));
   const file = join(dir, 'settings.json');
-  const write = (enabled: boolean) =>
+  const write = (selection?: object) =>
     writeFileSync(
       file,
-      JSON.stringify({ provider: { 'ptah-pi': { enabled } } }),
+      JSON.stringify({ provider: { 'ptah-pi': { selection } } }),
     );
-  write(false);
+  write();
   const files = new PtahFileSettingsManager({}, dir);
   const settings = piSettings(files);
   try {
-    const saved = files.set(key, true);
+    const saved = files.set(key, model);
     // The shared value changes before the write ends.
-    expect(files.get(key)).toBe(true);
-    expect(settings.readGlobal(key)).not.toBe(true);
+    expect(files.get(key)).toEqual(model);
+    expect(settings.readGlobal(key)).toBeUndefined();
     await saved;
-    expect(settings.readGlobal(key)).toBe(true);
+    expect(settings.readGlobal(key)).toEqual(model);
     // No watcher runs here, so each change event is missed.
     const seen: unknown[] = [];
     settings.watchGlobal(key, () => seen.push(settings.readGlobal(key)));
-    expect(settings.readGlobal(key)).toBe(true);
-    await Promise.all([files.set(key, false), files.set(key, true)]);
-    expect(seen).toEqual([false, true]);
+    expect(settings.readGlobal(key)).toEqual(model);
+    await Promise.all([files.set(key, undefined), files.set(key, model)]);
+    expect(seen).toEqual([undefined, model]);
     const now = performance.now();
     const clock = jest.spyOn(performance, 'now').mockReturnValue(now + 300);
-    write(false);
-    expect(files.get(key)).toBe(true);
-    expect(settings.readGlobal(key)).toBe(false);
-    write(true);
-    expect(settings.readGlobal(key)).toBe(true);
-    writeFileSync(file, '{"provider":');
+    // A replacement that is not on the disk yet does not count.
+    const next = { model: 'next' };
+    const replaced = files.set(key, next);
+    expect(files.get(key)).toEqual(next);
+    expect(settings.readGlobal(key)).toEqual(model);
+    await replaced;
+    expect(settings.readGlobal(key)).toEqual(next);
+    await files.set(key, model);
+    // Another program replaces it and the event is missed.
+    write(next);
+    clock.mockReturnValue(now + 301);
+    expect(settings.readGlobal(key)).toEqual(model);
     clock.mockReturnValue(now + 600);
-    expect(settings.readGlobal(key)).toBeUndefined();
-    write(true);
-    expect(settings.readGlobal(key)).toBe(true);
-    rmSync(file);
-    expect(settings.readGlobal(key)).toBe(true);
+    expect(settings.readGlobal(key)).toEqual(next);
+    expect(settings.readGlobal(key)).toEqual(next);
     clock.mockReturnValue(now + 900);
+    write();
+    expect(files.get(key)).toEqual(model);
+    expect(settings.readGlobal(key)).toBeUndefined();
+    write(model);
+    expect(settings.readGlobal(key)).toEqual(model);
+    writeFileSync(file, '{"provider":');
+    clock.mockReturnValue(now + 1200);
+    expect(settings.readGlobal(key)).toBeUndefined();
+    write(model);
+    expect(settings.readGlobal(key)).toEqual(model);
+    rmSync(file);
+    expect(settings.readGlobal(key)).toEqual(model);
+    clock.mockReturnValue(now + 1500);
     expect(settings.readGlobal(key)).toBeUndefined();
     clock.mockRestore();
   } finally {

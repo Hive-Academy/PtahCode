@@ -8,7 +8,6 @@ async function setup(patch: Partial<PiSettingsResult> = {}, failure?: string) {
   const rpc = createMockRpcService();
   const state: PiSettingsResult = {
     supported: true,
-    enabled: true,
     status: 'ready',
     sources: [
       { sourceId: 'unsloth-local', connectionId: 'studio', name: 'Studio' },
@@ -51,7 +50,7 @@ describe('Pi settings', () => {
     expect(root.textContent).toContain(
       'To use a Claude subscription, select the Claude Agent SDK. Pi needs an API key.',
     );
-    expect(root.querySelector('[role=switch]')).toBeTruthy();
+    expect(root.querySelector('[role=switch]')).toBeNull();
   });
   it('shows an incompatible saved source disabled with the address rule', async () => {
     const reason = 'Use http://127.0.0.1:<port>/v1';
@@ -174,7 +173,7 @@ describe('Pi settings', () => {
     expect(rpc.call).toHaveBeenCalledTimes(3);
     finish();
     await settle();
-    expect(root.querySelector('[role=switch]')).toBeTruthy();
+    expect(root.querySelector('fieldset')).toBeTruthy();
     expect(root.querySelector('[role=alert]')).toBeNull();
   });
 
@@ -192,7 +191,7 @@ describe('Pi settings', () => {
       action: 'withdraw',
       connectionId: 'studio',
     });
-    expect(document.activeElement).toBe(root.querySelector('[role=switch]'));
+    expect(document.activeElement).toBe(root.querySelector('select'));
     expect(root.textContent).toContain('Consent for Studio');
     expect(root.textContent).toContain(
       'Short instructions for small local models',
@@ -226,11 +225,7 @@ describe('Pi settings', () => {
       );
       const count = rpc.call.mock.calls.length;
       load.click();
-      root.querySelector<HTMLInputElement>('[role=switch]')?.click();
       expect(rpc.call).toHaveBeenCalledTimes(count);
-      expect(
-        root.querySelector<HTMLInputElement>('[role=switch]')?.checked,
-      ).toBe(true);
       expect(select.getAttribute('aria-disabled')).toBe('true');
       select.value = '';
       select.dispatchEvent(new Event('change'));
@@ -320,44 +315,80 @@ describe('Pi settings', () => {
       );
     },
   );
-  it.each([true, false])(
-    'restores the switch after a failed write from %s',
-    async (enabled) => {
-      const { root, rpc, settle } = await setup({ enabled });
-      const toggle = root.querySelector<HTMLInputElement>('[role=switch]');
-      if (!toggle) throw Error('Missing switch');
-      rpc.call.mockRejectedValueOnce(Error());
-      toggle.focus();
-      toggle.click();
+  it.each(['saved', 'not saved', 'unknown'])(
+    'reads the settings back when a save has no reply (%s)',
+    async (result) => {
+      const { root, rpc, state, settle } = await setup({
+        choice: undefined,
+        status: 'unconfigured',
+      });
+      const source = root.querySelector('select');
+      if (!source) throw Error('Missing source');
+      source.value = 'studio';
+      source.dispatchEvent(new Event('change'));
+      await settle();
+      const button = (text: string) =>
+        Array.from(root.querySelectorAll('button')).find((b) =>
+          b.textContent?.includes(text),
+        );
+      rpc.call.mockResolvedValueOnce(
+        rpcSuccess({
+          ...state,
+          models: [{ id: 'fixture', contextWindow: 8192 }],
+        }),
+      );
+      button('Load models')?.click();
+      await settle();
+      const model = root.querySelectorAll('select')[1];
+      model.value = 'fixture';
+      model.dispatchEvent(new Event('change'));
+      await settle();
+      rpc.call.mockRejectedValueOnce(Error('timeout'));
+      if (result === 'unknown') rpc.call.mockRejectedValueOnce(Error());
+      if (result === 'saved')
+        rpc.call.mockImplementationOnce(async () => {
+          const [, sent] = rpc.call.mock.calls[rpc.call.mock.calls.length - 2];
+          const { contextWindow, outputLimit } =
+            sent as PiSettingsResult['choice'] & object;
+          return rpcSuccess({
+            ...state,
+            status: 'ready' as const,
+            choice: {
+              sourceId: 'unsloth-local' as const,
+              connectionId: 'studio',
+              model: 'fixture',
+              contextWindow,
+              outputLimit,
+              toolProfile: 'coding' as const,
+              promptProfile: 'small' as const,
+            },
+          });
+        });
+      button('Save Pi model')?.click();
+      await settle();
       await settle();
       expect(rpc.call).toHaveBeenLastCalledWith('provider:piSettings', {
         action: 'read',
       });
-      expect(toggle.checked).toBe(enabled);
-      expect(document.activeElement).toBe(toggle);
-      expect(root.querySelector('[role=alert]')).toBeTruthy();
+      const alert = root.querySelector('[role=alert]')?.textContent?.trim();
+      if (result === 'unknown') {
+        expect(alert).toContain('Could not check whether the model was saved');
+        expect(button('Reload Pi settings')).toBeTruthy();
+        return;
+      }
+      expect(root.querySelectorAll('select')[1].value).toBe('fixture');
+      if (result === 'saved') {
+        expect(alert ?? '').toBe('');
+        expect(root.textContent).toContain('Pi, using Studio · fixture');
+      } else expect(alert).toContain('Try again');
     },
   );
-  it('uses the value read back when the failed write actually reached disk', async () => {
-    const { root, rpc, state, settle } = await setup();
-    rpc.call
-      .mockRejectedValueOnce(Error())
-      .mockResolvedValueOnce(
-        rpcSuccess({ ...state, enabled: false, status: 'disabled' }),
-      );
-    const toggle = root.querySelector<HTMLInputElement>('[role=switch]');
-    toggle?.click();
-    await settle();
-    expect(toggle?.checked).toBe(false);
-    expect(root.textContent).toContain('Pi is disabled.');
-    expect(root.querySelector('[role=alert]')).toBeTruthy();
-  });
   it('announces failed host writes', async () => {
-    const { root, rpc, settle } = await setup();
+    const { root, rpc, settle } = await setup({ consent: true });
     rpc.call.mockRejectedValueOnce(Error());
-    root
-      .querySelector<HTMLInputElement>('[role=switch]')
-      ?.dispatchEvent(new Event('change'));
+    Array.from(root.querySelectorAll('button'))
+      .find((b) => b.textContent?.trim() === 'Withdraw')
+      ?.click();
     await settle();
     expect(root.querySelector('[role=alert]')?.textContent).toContain(
       'Try again',

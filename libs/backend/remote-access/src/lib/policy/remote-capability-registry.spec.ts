@@ -37,7 +37,7 @@ import {
 import { checkRemoteRpc } from './remote-rpc-gate';
 
 describe('remote capability registry', () => {
-  it.each(['provider.ptah-pi.enabled', 'provider.ptah-pi.selection'])(
+  it.each(['provider.ptah-pi.selection'])(
     'refuses generic remote settings writes to %s',
     (key) => {
       expect(
@@ -48,7 +48,7 @@ describe('remote capability registry', () => {
       });
     },
   );
-  it.each(['read', 'models', 'save', 'enable', 'withdraw'])(
+  it.each(['read', 'models', 'save', 'withdraw'])(
     'refuses remote Pi settings %s',
     (action) => {
       expect(checkRemoteRpc('provider:piSettings', { action })).toMatchObject({

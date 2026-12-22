@@ -190,7 +190,7 @@ describe('Electron provider-session composition', () => {
     const off = {
       installed: false,
       authenticated: false,
-      signInHint: 'Off. Choose a model source to use Pi.',
+      signInHint: 'Choose a model to use Pi.',
     };
     expect((await probe.probe()).pi).toEqual(off);
     expect(binding.profiles).not.toContain('pi');

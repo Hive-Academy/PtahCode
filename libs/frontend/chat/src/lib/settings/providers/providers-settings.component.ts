@@ -35,7 +35,7 @@ import {
 } from '@ptah-extension/core';
 import {
   isProviderSessionProviderId,
-  PI_OFF_STATUS,
+  PI_UNCONFIGURED_STATUS,
 } from '@ptah-extension/shared';
 import type {
   SettingScope,
@@ -593,7 +593,7 @@ function apiUsageRows(
                 [sourceLabel]="
                   entry.connection.id === 'ptah-pi' &&
                   !entry.connection.configured
-                    ? piOffHint
+                    ? piSetupHint
                     : (labels?.cardSubtitle ?? null)
                 "
                 [authModalityText]="
@@ -961,7 +961,7 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
   });
   /** Accounts is Electron only (D34): elsewhere the drawer tab is absent and the account reads never run. */
   protected readonly accountsAvailable = inject(VSCodeService).isElectron;
-  protected readonly piOffHint = PI_OFF_STATUS.signInHint;
+  protected readonly piSetupHint = PI_UNCONFIGURED_STATUS.signInHint;
   /** embedder:settings is host-only: a paired browser never mounts the key card. */
   protected readonly isRemoteClient = inject(VSCodeService).isRemoteClient;
   private readonly accounts = this.accountsAvailable
@@ -1922,11 +1922,21 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
     );
     if (node) this.drawerOpener = node;
   }
+  private async refreshPi(): Promise<void> {
+    await this.state.refreshConnections();
+    const isPi = ({ id }: { id: string }) => id === 'ptah-pi';
+    // The route was read before the first model was saved.
+    if (
+      this.state.connections().data?.find(isPi)?.configured &&
+      this.state.route().data?.providers.find(isPi)?.status === 'not-installed'
+    )
+      await this.state.refreshRoute();
+  }
   protected closeDrawer(): void {
     const opener = this.drawerOpener;
     this.drawerOpener = null;
     // The Pi drawer saves its own settings, so its card must read them again.
-    if (this.drawerId() === 'ptah-pi') void this.state.refreshConnections();
+    if (this.drawerId() === 'ptah-pi') void this.refreshPi();
     this.drawerId.set(null);
     if (this.requestedDrawer()) this.requestedDrawerConsumed.emit();
     this.resetDrawerSession();

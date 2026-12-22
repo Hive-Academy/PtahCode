@@ -29,7 +29,7 @@ import {
 } from '@ptah-extension/core';
 import {
   CONNECTION_DISPLAY_NAMES,
-  PI_OFF_STATUS,
+  PI_UNCONFIGURED_STATUS,
   PI_ON_STATUS,
 } from '@ptah-extension/shared';
 import type {
@@ -4130,7 +4130,43 @@ describe('ProvidersSettingsComponent named Claude accounts (P5 F5, D41)', () => 
       expect(card('ptah-pi')).toBeNull();
     });
 
-    it('opens Enable Pi from the off card before setup and again after disable', async () => {
+    it('reads the route again when the first Pi model was saved in the drawer', async () => {
+      const pi = {
+        ...connection('ptah-pi'),
+        name: 'Pi',
+        authMode: 'cli' as const,
+        hasKey: false,
+      };
+      stateStub.connections.set(ready([{ ...pi, configured: false }]));
+      const route = stateStub.route();
+      stateStub.route.set({
+        ...route,
+        data: route.data && {
+          ...route.data,
+          providers: [
+            { ...route.data.providers[0], id: pi.id, status: 'not-installed' },
+          ],
+        },
+      });
+      await render();
+      for (const configured of [false, true]) {
+        stateStub.refreshRoute.mockClear();
+        card(pi.id)
+          ?.querySelector<HTMLButtonElement>(
+            '[data-testid="provider-card-details-trigger"]',
+          )
+          ?.click();
+        await render();
+        stateStub.connections.set(ready([{ ...pi, configured }]));
+        await closeDrawerFromFooter();
+        await render();
+        expect(stateStub.refreshRoute).toHaveBeenCalledTimes(
+          configured ? 1 : 0,
+        );
+      }
+    });
+
+    it('opens the Pi model choice from its card before setup and again after removal', async () => {
       const pi = {
         ...connection('ptah-pi'),
         name: 'Pi',
@@ -4138,7 +4174,11 @@ describe('ProvidersSettingsComponent named Claude accounts (P5 F5, D41)', () => 
         hasKey: false,
       };
       const triggers = ['provider-card-details-trigger', 'btn-setup'];
-      for (const row of [PI_OFF_STATUS, PI_ON_STATUS, PI_OFF_STATUS]) {
+      for (const row of [
+        PI_UNCONFIGURED_STATUS,
+        PI_ON_STATUS,
+        PI_UNCONFIGURED_STATUS,
+      ]) {
         const configured =
           row.installed &&
           (row.authenticated || 'authenticationCheckedOnOpen' in row);
@@ -4153,11 +4193,9 @@ describe('ProvidersSettingsComponent named Claude accounts (P5 F5, D41)', () => 
           )
           ?.click();
         await render();
-        const toggle = element.querySelector<HTMLInputElement>(
-          'ptah-pi-settings [role="switch"]',
-        );
-        expect(toggle?.closest('label')?.textContent).toContain('Enable Pi');
-        expect(toggle?.checked).toBe(false);
+        const settings = element.querySelector('ptah-pi-settings');
+        expect(settings).toBeTruthy();
+        expect(settings?.querySelector('[role="switch"]')).toBeNull();
         stateStub.refreshConnections.mockClear();
         await closeDrawerFromFooter();
         expect(stateStub.refreshConnections).toHaveBeenCalledTimes(1);

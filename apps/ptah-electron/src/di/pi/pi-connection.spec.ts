@@ -37,7 +37,6 @@ const entry = {
   baseUrl: 'http://127.0.0.1:8080/v1',
   lane: 'openai',
 };
-const enabled = 'provider.ptah-pi.enabled';
 const selection = 'provider.ptah-pi.selection';
 const entries = 'provider.custom.entries';
 const key = 'fake-local-only-123456789';
@@ -57,10 +56,7 @@ const payload = (model: string) =>
 type Ports = Parameters<typeof createPiConnection>[0];
 
 function fixture(userData: string) {
-  const values = new Map<string, unknown>([
-    [selection, local],
-    [entries, [entry]],
-  ]);
+  const values = new Map<string, unknown>([[entries, [entry]]]);
   const unused = () => {
     throw new Error('Unexpected settings access');
   };
@@ -205,7 +201,10 @@ describe('Pi main connection', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
-  const enable = () => f.settings.writeGlobal(enabled, true);
+  const enable = async () => {
+    if (f.settings.readGlobal(selection) == null)
+      await f.settings.writeGlobal(selection, local);
+  };
   it.each([
     'http://localhost:8888/v1',
     'http://127.0.0.1:8888',
@@ -270,13 +269,13 @@ describe('Pi main connection', () => {
     f.host.withdraw(entry.id);
     expect(signal?.aborted).toBe(true);
     signal = lifetime();
-    await f.settings.writeGlobal(enabled, false);
+    await f.settings.writeGlobal(selection, undefined);
     expect(signal?.aborted).toBe(true);
     signal = lifetime();
     f.restart();
     expect(signal?.aborted).toBe(true);
   });
-  it('starts off, invalidates live leases on disable and gives each enable a new generation', async () => {
+  it('starts off, invalidates live leases on removal and gives a model saved again a new generation', async () => {
     expect(f.host.generation()).toBeUndefined();
     expect(f.host.selection(input)).toBeUndefined();
     await enable();
@@ -284,7 +283,7 @@ describe('Pi main connection', () => {
     expect(generation).toBeDefined();
     const req = await f.open();
     const lease = f.host.grants.current(req.runId, req.model);
-    await f.settings.writeGlobal(enabled, false);
+    await f.settings.writeGlobal(selection, undefined);
     expect(lease?.signal.aborted).toBe(true);
     expect(f.onDisable).toHaveBeenCalledTimes(1);
     expect(f.host.generation()).toBeUndefined();
@@ -486,7 +485,8 @@ describe('Pi main connection', () => {
     if (action === 'closed chat') f.host.close(req.runId);
     if (action === 'rotation') f.rotate();
     if (action === 'withdrawal') f.host.withdraw('studio');
-    if (action === 'disable') await f.settings.writeGlobal(enabled, false);
+    if (action === 'disable')
+      await f.settings.writeGlobal(selection, undefined);
     if (action === 'origin') await f.settings.writeGlobal(entries, []);
     if (action === 'selection') await f.settings.writeGlobal(selection, paid);
     expect(await answer).toBe(false);
@@ -641,7 +641,7 @@ describe('Pi main connection', () => {
       expect(f.showMessageBox).toHaveBeenCalledTimes(4);
     },
   );
-  it('aborts and requires explicit re-enable if a rotation cannot be persisted', async () => {
+  it('stops when a rotation cannot be persisted and asks again after the model is saved again', async () => {
     await enable();
     const req = await f.open();
     const lease = f.host.grants.current(req.runId, req.model);
@@ -654,10 +654,49 @@ describe('Pi main connection', () => {
     expect(f.host.generation()).toBeUndefined();
     expect(f.host.selection(input)).toBeUndefined();
     await expect(f.send(req)).rejects.toThrow('no-consent');
-    await f.settings.writeGlobal(enabled, false);
+    await f.settings.writeGlobal(selection, undefined);
     await enable();
     await f.open();
     expect(f.showMessageBox).toHaveBeenCalledTimes(2);
+  });
+  it('recovers from a failed consent write without a new model and asks again', async () => {
+    await enable();
+    await f.open();
+    rmSync(join(dir, 'pi'), { recursive: true });
+    writeFileSync(join(dir, 'pi'), 'blocked');
+    f.rotate();
+    expect(f.host.recover()).toBe(false);
+    expect(f.host.generation()).toBeUndefined();
+    rmSync(join(dir, 'pi'));
+    expect(f.host.recover()).toBe(true);
+    expect(f.host.generation()).toBeDefined();
+    expect(
+      f.host.settingsSource({
+        sourceId: 'unsloth-local',
+        connectionId: 'studio',
+      }),
+    ).toMatchObject({
+      consent: false,
+      catalog: expect.any(AbortSignal),
+    });
+    await f.open();
+    expect(f.showMessageBox).toHaveBeenCalledTimes(2);
+  });
+  it('stops live chats when the saved model becomes unreadable but not when it is replaced', async () => {
+    await enable();
+    const req = await f.open();
+    const lease = f.host.grants.current(req.runId, req.model);
+    const generation = f.host.generation();
+    await f.settings.writeGlobal(selection, { ...local, model: 'next' });
+    expect(f.host.generation()).toBe(generation);
+    expect(lease?.signal.aborted).toBe(false);
+    await f.settings.writeGlobal(selection, {});
+    expect(lease?.signal.aborted).toBe(true);
+    expect(f.host.generation()).toBeUndefined();
+    expect(f.host.settingsChoice()).toEqual({
+      exists: true,
+      choice: undefined,
+    });
   });
   it('ignores unrelated key changes and requires fresh consent for another destination', async () => {
     await enable();

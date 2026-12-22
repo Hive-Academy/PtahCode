@@ -4,7 +4,6 @@ import { createPiSettings, piPickerModels } from './pi-settings';
 
 function setup(name = 'Studio') {
   let choice: PiSettingsChoice | undefined;
-  let enabled = true;
   const source = {
     sourceId: 'unsloth-local',
     connectionId: 'studio',
@@ -22,9 +21,9 @@ function setup(name = 'Studio') {
     reportCatalogDialogFailure: jest.fn(),
     settingsSources: () => [source],
     settingsSource: () => ({ ...target }),
-    settingsChoice: () => choice,
+    settingsChoice: () => ({ choice, exists: choice !== undefined }),
     withdraw: jest.fn(() => true),
-    generation: jest.fn(() => (enabled ? 1 : undefined)),
+    recover: jest.fn(() => true),
   };
   const get = jest
     .fn<
@@ -34,17 +33,12 @@ function setup(name = 'Studio') {
     .mockResolvedValue({
       models: [{ id: 'test-model', contextWindow: 65536 }],
     });
-  const write = jest.fn(async (key: string, value: unknown) => {
-    if (key.endsWith('.enabled')) enabled = value === true;
-    else choice = value as PiSettingsChoice;
+  const write = jest.fn(async (_key: string, value: unknown) => {
+    choice = value as PiSettingsChoice;
   });
   const handle = createPiSettings(
     () => connection,
-    {
-      readGlobal: <T>(key: string) =>
-        (key.endsWith('.enabled') ? enabled : choice) as T,
-      writeGlobal: write,
-    },
+    { writeGlobal: write },
     get,
     show,
   );
@@ -73,6 +67,17 @@ describe('Pi desktop settings', () => {
     expect((await h.handle(save)).cancelled).toBe(true);
     expect(h.connection.reportCatalogDialogFailure.mock.calls).toEqual([[]]);
     expect(h.get).not.toHaveBeenCalled();
+    expect(h.write).not.toHaveBeenCalled();
+  });
+
+  it('asks and saves nothing while the permission file cannot be written', async () => {
+    const h = setup();
+    h.connection.recover.mockReturnValueOnce(false);
+    expect(await h.handle(save)).toMatchObject({
+      status: 'unavailable',
+      reason: expect.stringContaining('Could not save the Pi permissions'),
+    });
+    expect(h.show).not.toHaveBeenCalled();
     expect(h.write).not.toHaveBeenCalled();
   });
 
@@ -169,10 +174,6 @@ describe('Pi desktop settings', () => {
     expect(await h.handle({ action: 'read' })).toMatchObject({
       status: 'missing-key',
     });
-    expect(await h.handle({ action: 'enable', enabled: false })).toMatchObject({
-      status: 'disabled',
-    });
-    expect(h.connection.generation).toHaveBeenCalled();
     await h.handle({ action: 'withdraw', connectionId: 'studio' });
     expect(h.connection.withdraw).toHaveBeenCalledWith('studio');
   });
@@ -234,7 +235,7 @@ describe('Pi desktop settings', () => {
     } as const;
     const settings = createPiSettings(
       () => ({ ...h.connection, settingsSources: () => [source] }),
-      { readGlobal: () => undefined, writeGlobal: h.write },
+      { writeGlobal: h.write },
       h.get,
     );
     const result = await settings({
@@ -278,9 +279,6 @@ describe('Pi desktop settings', () => {
       }),
     ]);
     h.target.present = false;
-    expect(await piPickerModels(h.handle)).toEqual([]);
-    h.target.present = true;
-    await h.handle({ action: 'enable', enabled: false });
     expect(await piPickerModels(h.handle)).toEqual([]);
     expect(h.get).not.toHaveBeenCalled();
     expect(h.show).toHaveBeenCalledTimes(1);

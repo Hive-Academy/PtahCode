@@ -39,7 +39,6 @@ import {
 } from './pi-consent';
 import { isPrivateMode } from './pi-files';
 
-const enabledKey = 'provider.ptah-pi.enabled';
 const selectionKey = 'provider.ptah-pi.selection';
 const positive = z.number().int().positive();
 const identity = {
@@ -58,6 +57,9 @@ const choiceSchema = z.strictObject({
   promptProfile: z.enum(['small', 'full']),
 });
 type Choice = z.infer<typeof choiceSchema>;
+/** Pi is in use only while a readable model choice is saved for it. */
+export const isPiChoice = (value: unknown) =>
+  choiceSchema.safeParse(value).success;
 const grantSchema = z.strictObject({
   ...identity,
   origin: z.string().max(256),
@@ -291,11 +293,12 @@ export function createPiConnection(ports: Ports) {
     for (const id of live.keys()) close(id);
     ports.onDisable();
   }
+  const configured = () => isPiChoice(ports.settings.readGlobal(selectionKey));
   function generation() {
     if (stopped || failed || updating) return undefined;
     try {
       reason = undefined;
-      if (ports.settings.readGlobal(enabledKey) === true) {
+      if (configured()) {
         enabled ??= ++serial;
         return enabled;
       }
@@ -325,6 +328,18 @@ export function createPiConnection(ports: Ports) {
       return false;
     }
     return true;
+  }
+  /** Tries the failed consent write again. */
+  function recover() {
+    if (!failed) return true;
+    // Key changes were not recorded while the file could not be written, so
+    // every connection must ask again.
+    approved.clear();
+    for (const state of slots.values()) {
+      state.keyRevision = revision();
+      state.present = present(state);
+    }
+    return commit(approved);
   }
   function revoke(id: string) {
     forgetCatalog(id);
@@ -836,16 +851,13 @@ export function createPiConnection(ports: Ports) {
   }
   const subscriptions = [
     ports.secrets.onDidChange(changedSecret),
-    ports.settings.watchGlobal(enabledKey, () => {
-      if (ports.settings.readGlobal(enabledKey) !== true) clearCatalogs();
-      if (failed && ports.settings.readGlobal(enabledKey) === true)
-        commit(approved);
-      generation();
-    }),
     ports.settings.watchGlobal(selectionKey, () => {
       refusedChanges.clear();
       for (const id of asks.keys()) cancel(id);
       proposed.clear();
+      if (!configured()) clearCatalogs();
+      else recover();
+      generation();
     }),
     ports.settings.watchGlobal(CUSTOM_PROVIDER_ENTRIES_KEY, refresh),
   ];
@@ -893,9 +905,13 @@ export function createPiConnection(ports: Ports) {
       return result;
     },
     settingsChoice() {
-      return choiceSchema.safeParse(ports.settings.readGlobal(selectionKey))
-        .data;
+      const saved = ports.settings.readGlobal<unknown>(selectionKey);
+      return {
+        exists: saved != null,
+        choice: choiceSchema.safeParse(saved).data,
+      };
     },
+    recover,
     settingsSource(source: Identity) {
       const target = destination(source);
       if (!target) return undefined;

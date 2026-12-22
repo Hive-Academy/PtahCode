@@ -171,7 +171,6 @@ function prepare(root: string) {
       // With both off, the app does not download its text search model.
       'memory.enabled': false,
       'skillSynthesis.enabled': false,
-      'provider.ptah-pi.enabled': true,
       'provider.custom.entries': [
         { id: 'studio', name: 'Studio', lane: 'openai', baseUrl },
       ],

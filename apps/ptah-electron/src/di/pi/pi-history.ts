@@ -1334,7 +1334,7 @@ export class PiHistory implements RuntimeJournal {
   /**
    * The writer for the records that close started work. `beginTurn` and
    * `pending` checked the binding, and the state accepts only the active turn.
-   * Do not read the live consent again: a switch-off or a close removes it
+   * Do not read the live consent again: a removed model or a close ends it
    * before the turn ends.
    */
   private closingWriter(op: PiOperation) {

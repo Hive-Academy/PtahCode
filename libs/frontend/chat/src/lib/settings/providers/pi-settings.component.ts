@@ -18,7 +18,6 @@ import {
   PtahButtonDirective,
   PtahInputDirective,
   PtahSelectDirective,
-  PtahToggleDirective,
 } from '@ptah-extension/ui';
 
 /** Longer than the host's 120 second permission dialog plus the model request. */
@@ -28,12 +27,7 @@ const ASK_TIMEOUT_MS = 150_000;
   selector: 'ptah-pi-settings',
   host: { class: 'block min-w-0' },
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [
-    PtahButtonDirective,
-    PtahInputDirective,
-    PtahSelectDirective,
-    PtahToggleDirective,
-  ],
+  imports: [PtahButtonDirective, PtahInputDirective, PtahSelectDirective],
   template: `
     @if (retryRead()) {
       <p role="alert">{{ error() }}</p>
@@ -76,18 +70,6 @@ const ASK_TIMEOUT_MS = 150_000;
             [attr.aria-disabled]="busy()"
             [attr.aria-busy]="busy()"
           >
-            <label class="flex items-center gap-[var(--ptah-gap-inline)]">
-              <input
-                #toggle
-                ptahToggle
-                type="checkbox"
-                role="switch"
-                [attr.aria-disabled]="busy()"
-                [checked]="s.enabled"
-                (change)="toggleEnabled(toggle)"
-              />
-              Enable Pi
-            </label>
             <p>
               To use a Claude subscription, select the Claude Agent SDK. Pi
               needs an API key.
@@ -229,7 +211,7 @@ const ASK_TIMEOUT_MS = 150_000;
                           action: 'withdraw',
                           connectionId: saved.connectionId,
                         },
-                        toggle
+                        source
                       )
                     "
                   >
@@ -284,7 +266,6 @@ export class PiSettingsComponent implements OnInit {
       : 'Short instructions for small local models',
   );
   protected readonly statusText = {
-    disabled: 'Pi is disabled.',
     ready: 'Ready.',
     unavailable: 'Source unavailable.',
     'missing-key': 'Add the API key in connection settings.',
@@ -295,16 +276,7 @@ export class PiSettingsComponent implements OnInit {
     void this.change({ action: 'read' });
   }
 
-  protected toggleEnabled(toggle: HTMLInputElement) {
-    const enabled = toggle.checked;
-    toggle.checked = this.state()?.enabled ?? false;
-    return this.change({ action: 'enable', enabled });
-  }
-
-  protected async change(
-    action: PiSettingsAction,
-    fallback?: HTMLInputElement,
-  ) {
+  protected async change(action: PiSettingsAction, fallback?: HTMLElement) {
     if (this.busy()) return;
     const sequence = ++this.sequence;
     this.loadingModels.set(action.action === 'models');
@@ -363,7 +335,7 @@ export class PiSettingsComponent implements OnInit {
       }
       if (action.action === 'models') this.chooseSource(action.connectionId);
       this.error.set('Could not load or save Pi settings. Try again.');
-      if (action.action === 'enable') await this.refreshSwitch(sequence);
+      if (action.action === 'save') await this.readBack(action, sequence);
     } finally {
       if (sequence === this.sequence) {
         this.busy.set(false);
@@ -371,24 +343,35 @@ export class PiSettingsComponent implements OnInit {
       }
     }
   }
-  private async refreshSwitch(sequence: number) {
+  /** The host can save the model although its reply is lost. */
+  private async readBack(
+    action: Extract<PiSettingsAction, { action: 'save' }>,
+    sequence: number,
+  ) {
     try {
-      const current = await this.rpc.call('provider:piSettings', {
+      const reply = await this.rpc.call('provider:piSettings', {
         action: 'read',
       });
       if (sequence !== this.sequence) return;
-      if (!current.isSuccess() || current.data.reason) throw Error();
-      this.state.set(current.data);
+      if (!reply.isSuccess() || reply.data.reason) throw Error();
+      this.state.set(reply.data);
+      const saved = reply.data.choice;
+      if (
+        saved?.connectionId === action.connectionId &&
+        saved.model === action.model &&
+        saved.contextWindow === action.contextWindow &&
+        saved.outputLimit === action.outputLimit
+      )
+        this.error.set('');
     } catch {
-      if (sequence === this.sequence) {
-        this.retryRead.set(true);
-        this.error.set(
-          'Could not verify whether Pi is enabled. Reload settings to check.',
-        );
-      }
+      // degradation-audit: reported — the form shows the failed check and offers a reload.
+      if (sequence !== this.sequence) return;
+      this.retryRead.set(true);
+      this.error.set(
+        'Could not check whether the model was saved. Reload settings to check.',
+      );
     }
   }
-
   private showModels(s: PiSettingsResult, id: string) {
     if (!s.models?.length) {
       this.chooseSource(id);
