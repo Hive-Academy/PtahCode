@@ -13,6 +13,7 @@ import {
   type OrbAction,
   orbInkVar,
   orbStateOf,
+  type OrbView,
   VoiceCaptionStripComponent,
   VoiceOrbComponent,
   VoiceOutputControlsComponent,
@@ -32,6 +33,7 @@ export type ChatVoiceStageAction =
   | 'skip'
   | 'toggleMute'
   | 'retrySpeech'
+  | 'undoCancel'
   | 'focusDraft';
 
 interface StageAlert {
@@ -39,6 +41,28 @@ interface StageAlert {
   readonly message: string;
   readonly action: ChatVoiceStageAction | null;
   readonly actionLabel: string;
+}
+
+/** The orb of a chat session: the stage and the folded bar show the same state. */
+export function chatVoiceOrb(
+  store: VoiceSurfaceStore,
+  answersQuestion: boolean,
+): OrbView {
+  const draft = store.draft();
+  return orbStateOf({
+    micMode: store.micMode(),
+    micState: store.micState(),
+    voiceOutputState: store.voiceOutputState(),
+    sessionStatus: store.sessionStatus(),
+    draftText: draft.text,
+    pendingClips: draft.pendingClips,
+    answersQuestion,
+    sendError: store.sendError(),
+    voiceError: store.voiceError(),
+    provider: store.provider(),
+    followUp: false,
+    agents: 0,
+  });
 }
 
 /**
@@ -81,8 +105,8 @@ interface StageAlert {
       />
       <p
         class="m-0 text-xs"
-        role="status"
-        aria-live="polite"
+        [attr.role]="announce() ? 'status' : null"
+        [attr.aria-live]="announce() ? 'polite' : null"
         data-testid="chat-voice-status"
       >
         <span class="font-semibold" [style.color]="ink()">{{
@@ -97,6 +121,7 @@ interface StageAlert {
       >
         <ptah-voice-output-controls
           [state]="store().voiceOutputState()"
+          [muteAlways]="true"
           (togglePause)="action.emit('togglePause')"
           (skip)="action.emit('skip')"
           (toggleMute)="action.emit('toggleMute')"
@@ -153,26 +178,14 @@ export class ChatVoiceStageComponent {
   /** The id of the text field that holds the draft. */
   public readonly draftId = input.required<string>();
 
+  /** False while the composer is folded: its bar then announces the state. */
+  public readonly announce = input(true);
+
   public readonly action = output<ChatVoiceStageAction>();
 
-  protected readonly orb = computed(() => {
-    const store = this.store();
-    const draft = store.draft();
-    return orbStateOf({
-      micMode: store.micMode(),
-      micState: store.micState(),
-      voiceOutputState: store.voiceOutputState(),
-      sessionStatus: store.sessionStatus(),
-      draftText: draft.text,
-      pendingClips: draft.pendingClips,
-      answersQuestion: this.answersQuestion(),
-      sendError: store.sendError(),
-      voiceError: store.voiceError(),
-      provider: store.provider(),
-      followUp: false,
-      agents: 0,
-    });
-  });
+  protected readonly orb = computed(() =>
+    chatVoiceOrb(this.store(), this.answersQuestion()),
+  );
   protected readonly ink = computed(() => orbInkVar(this.orb().ink));
   protected readonly micOpen = computed(() =>
     isMicOpen(this.store().micState(), this.store().micMode()),
@@ -193,13 +206,13 @@ export class ChatVoiceStageComponent {
     if (alert) return alert;
     const toast = store.toast();
     if (!toast) return null;
-    const retry = toast.action === 'retry-speech';
-    return {
-      tone: toast.tone,
-      message: toast.message,
-      action: retry ? 'retrySpeech' : null,
-      actionLabel: retry ? 'Retry voice' : '',
-    };
+    const [action, actionLabel]: [ChatVoiceStageAction | null, string] =
+      toast.action === 'retry-speech'
+        ? ['retrySpeech', 'Retry voice']
+        : toast.action === 'undo'
+          ? ['undoCancel', 'Undo']
+          : [null, ''];
+    return { tone: toast.tone, message: toast.message, action, actionLabel };
   });
 
   protected onOrb(): void {

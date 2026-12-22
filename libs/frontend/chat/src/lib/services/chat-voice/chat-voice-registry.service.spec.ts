@@ -329,4 +329,118 @@ describe('ChatVoiceRegistry', () => {
     expect(registry.muted()).toBe(true);
     expect(registry.activeFor('b')?.store.muted()).toBe(true);
   });
+
+  describe('a turn that leaves background work running', () => {
+    const reply = (id: string, content: string) => ({
+      id,
+      role: 'assistant',
+      streamingState: {
+        type: 'message',
+        children: [{ type: 'text', content }],
+      },
+    });
+    const show = (
+      harness: ReturnType<typeof setup>,
+      status: string,
+      ...messages: ReturnType<typeof reply>[]
+    ) =>
+      harness.tabs.tabs.set([
+        { id: 'a', status, claudeSessionId: 'sa', messages },
+      ]);
+
+    it('speaks its reply at once, and not again when the work ends', async () => {
+      const harness = setup();
+      const old = reply('m0', 'Old reply.');
+      show(harness, 'loaded', old);
+      await harness.registry.turnOn('a', () => '');
+      show(harness, 'streaming', old);
+      await flush();
+      const first = reply('m1', 'I started the lanes.');
+      show(harness, 'awaiting-background', old, first);
+      await flush();
+      expect(harness.spoken()).toEqual(['I started the lanes.']);
+
+      show(harness, 'loaded', old, first);
+      harness.tabs.finishTurn('a', 'I started the lanes.', {
+        finalAssistantMessageId: 'm1',
+      });
+      await flush();
+      expect(harness.spoken()).toHaveLength(1);
+
+      harness.tabs.finishTurn('a', 'All lanes are done.', {
+        finalAssistantMessageId: 'm2',
+      });
+      await flush();
+      expect(harness.spoken()).toEqual([
+        'I started the lanes.',
+        'All lanes are done.',
+      ]);
+    });
+
+    it('does not speak a reply from before live voice was on', async () => {
+      const harness = setup();
+      show(harness, 'awaiting-background', reply('m1', 'Earlier.'));
+      await harness.registry.turnOn('a', () => '');
+      await flush();
+      expect(harness.spoken()).toEqual([]);
+    });
+  });
+
+  it('reads a request that was already waiting when the microphone opens', async () => {
+    const { registry, questions, devices, spoken } = setup();
+    questions.set([
+      { id: 'q', tabId: 'a', questions: [{ question: 'Which branch?' }] },
+    ]);
+    let open: () => void = () => undefined;
+    devices.start.mockReturnValueOnce(
+      new Promise<void>((resolve) => (open = resolve)),
+    );
+    const on = registry.turnOn('a', () => '');
+    await flush();
+    open();
+    await on;
+    // Speech waits while the user talks.
+    await registry.activeFor('a')?.loop.finishDraft();
+    await flush();
+    expect(spoken()).toEqual(['Which branch?']);
+  });
+
+  it('opens the microphone after a send that was running when voice came back', async () => {
+    const { registry, chat, devices, owner } = setup();
+    let accept: () => void = () => undefined;
+    chat.sendOrQueueMessage.mockReturnValueOnce(
+      new Promise<void>((resolve) => (accept = resolve)),
+    );
+    await registry.turnOn('a', () => 'one');
+    void registry.activeFor('a')?.loop.finishDraft();
+    await flush();
+    await registry.turnOff();
+    expect(await registry.turnOn('a', () => '')).toBe('on');
+    expect(devices.start).toHaveBeenCalledTimes(1);
+    accept();
+    await flush();
+    expect(devices.start).toHaveBeenCalledTimes(2);
+    expect(owner.owner()?.tabId).toBe('a');
+    expect(chat.sendOrQueueMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('tells the next composer about speech lost after live voice was turned off', async () => {
+    const { registry, rpc } = setup();
+    await registry.turnOn('a', () => '');
+    const session = registry.activeFor('a');
+    if (!session) throw new Error('live voice is off');
+    speakClip(session);
+    await registry.turnOff();
+    rpc.transcriptions[0](null);
+    await flush();
+    const composer = {
+      send: jest.fn(),
+      takeDraft: jest.fn(),
+      reportLostWords: jest.fn(),
+      dropAttachments: jest.fn(),
+    };
+    registry.bindComposer('a', composer)();
+    registry.bindComposer('a', composer);
+    expect(composer.reportLostWords).toHaveBeenCalledTimes(1);
+  });
 });

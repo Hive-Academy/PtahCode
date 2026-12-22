@@ -76,6 +76,7 @@ export interface VoiceTab {
   id: string;
   status: string;
   claudeSessionId?: string;
+  messages?: { id: string; role: string; streamingState?: unknown }[];
 }
 
 export function voiceTabs(initial: VoiceTab[]) {

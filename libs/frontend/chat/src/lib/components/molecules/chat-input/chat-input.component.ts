@@ -25,6 +25,8 @@ import {
   AudioLines,
   Mic,
   MicOff,
+  Pause,
+  Play,
 } from 'lucide-angular';
 import type { EffortLevel } from '@ptah-extension/shared';
 import { ChatStore } from '../../../services/chat.store';
@@ -42,6 +44,7 @@ import {
   SESSION_CONTEXT,
   SESSION_START_GUARD,
   SESSION_STOP_HANDLER,
+  SESSION_VISIBLE,
 } from '../../../tokens/session-context.token';
 import { ComposerCompactStore } from '../../../services/composer-compact.store';
 import { ComposerActivityDirective } from '../../../directives/composer-activity.directive';
@@ -55,6 +58,7 @@ import {
   AutopilotStateService,
   CommandDiscoveryFacade,
   AppStateManager,
+  SURFACE_ACTIVE,
   VSCodeService,
 } from '@ptah-extension/core';
 import {
@@ -73,6 +77,11 @@ import {
   COMPOSER_CARD_BORDER_CLASS,
   COMPOSER_CARD_CLASS,
 } from '@ptah-extension/chat-ui';
+import {
+  OUTPUT_ACTIVE_STATES,
+  resolveDockKeydown,
+  VoiceOrbComponent,
+} from '@ptah-extension/live-voice';
 import { PtahIconButtonDirective } from '@ptah-extension/ui';
 import type { ChatFile } from '../../../services/file-picker.service';
 import { UnifiedSuggestionsDropdownComponent } from '../../file-suggestions/unified-suggestions-dropdown.component';
@@ -90,6 +99,7 @@ import { McpStatusChipComponent } from '../mcp-status-chip.component';
 import { PeerSessionSendComponent } from '../peer-session-send';
 import { ComposerAttachMenuComponent } from '../composer-controls/composer-attach-menu.component';
 import {
+  chatVoiceOrb,
   type ChatVoiceStageAction,
   ChatVoiceStageComponent,
 } from './chat-voice-stage.component';
@@ -154,6 +164,7 @@ function folderName(root: string): string {
     ComposerAttachMenuComponent,
     PtahIconButtonDirective,
     ChatVoiceStageComponent,
+    VoiceOrbComponent,
   ],
   providers: [
     ComposerCompactStore,
@@ -328,6 +339,7 @@ function folderName(root: string): string {
             [store]="session.store"
             [answersQuestion]="voice.answersQuestion()"
             [draftId]="inputId"
+            [announce]="!isCompact()"
             (action)="onVoiceAction($event)"
           />
         }
@@ -521,17 +533,57 @@ function folderName(root: string): string {
           [attr.inert]="isCompact() ? null : ''"
         >
           <ptah-composer-compact-bar
-            [statusLabel]="compactStatusLabel()"
+            [statusLabel]="compactVoiceLabel() || compactStatusLabel()"
+            [customMark]="voiceMode()"
             [modelLabel]="compactModelLabel()"
             [controlsId]="composerFullId"
             [showStop]="isActiveTabStreaming() && isCompact()"
             [collapsed]="!isCompact()"
             (expandRequested)="expandComposer()"
             (stopRequested)="stopFromCompact()"
-          />
+          >
+            @if (voiceOrb(); as orb) {
+              <ptah-voice-orb
+                compactMark
+                size="sm"
+                class="flex-shrink-0"
+                [decorative]="true"
+                [view]="orb"
+              />
+            }
+            @if (voiceOutputActive()) {
+              <button
+                compactAction
+                type="button"
+                ptahIconButton
+                class="flex-shrink-0"
+                [label]="voicePaused() ? 'Resume' : 'Pause'"
+                aria-keyshortcuts="Control+Shift+Period"
+                data-testid="chat-voice-compact-pause"
+                (click)="onVoiceAction('togglePause')"
+              >
+                <lucide-angular
+                  [img]="voicePaused() ? PlayIcon : PauseIcon"
+                  class="w-4 h-4"
+                  aria-hidden="true"
+                />
+              </button>
+            }
+          </ptah-composer-compact-bar>
         </div>
       </div>
       </div>
+
+      @if (isCompact() && voiceOrb(); as orb) {
+        <p
+          class="sr-only"
+          role="status"
+          aria-live="polite"
+          data-testid="chat-voice-compact-status"
+        >
+          {{ orb.word }}
+        </p>
+      }
 
       <!-- Announces the fold politely; empty until the first change. -->
       <div
@@ -751,6 +803,28 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   protected readonly voiceSending = computed(
     () => this.draftSession()?.store.micState() === 'sending',
   );
+  protected readonly voiceOrb = computed(() => {
+    const session = this.voiceSession();
+    return session && chatVoiceOrb(session.store, this.voice.answersQuestion());
+  });
+  /** What the folded bar says instead of "Ptah is working…" while voice has news. */
+  protected readonly compactVoiceLabel = computed(() => {
+    const orb = this.voiceOrb();
+    return !orb || orb.state === 'idle' || orb.state === 'working'
+      ? ''
+      : orb.word;
+  });
+  protected readonly voiceOutputActive = computed(() => {
+    const store = this.voiceSession()?.store;
+    return !!store && OUTPUT_ACTIVE_STATES.includes(store.voiceOutputState());
+  });
+  protected readonly voicePaused = computed(
+    () => this.voiceSession()?.store.voiceOutputState() === 'paused',
+  );
+  protected readonly PauseIcon = Pause;
+  protected readonly PlayIcon = Play;
+  private readonly surfaceActive = inject(SURFACE_ACTIVE, { optional: true });
+  private readonly sessionVisible = inject(SESSION_VISIBLE, { optional: true });
   protected readonly voiceStarting = signal(false);
   protected readonly voiceToggleIcon = computed(() => {
     if (!this.voice.providerReady()) return MicOff;
@@ -815,6 +889,8 @@ export class ChatInputComponent implements OnInit, OnDestroy {
         return this.voice.toggleMute();
       case 'retrySpeech':
         return loop.retrySpeech();
+      case 'undoCancel':
+        return this.undoCancelledCapture();
       case 'openVoiceSettings':
         return this.appState.setCurrentView('settings');
       case 'goToRequest':
@@ -827,6 +903,72 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       case 'pauseListening':
         return;
     }
+  }
+
+  /** The text that was in the field when the microphone opened. */
+  private textBeforeCapture = '';
+  private cancelledText = '';
+
+  /** Escape: closes the microphone and drops the words since it opened. Older text stays. */
+  private cancelCapture(): void {
+    const session = this.voiceSession();
+    if (!session) return;
+    this.syncVoiceDraft();
+    const text = this._currentMessage();
+    const kept = this.textBeforeCapture;
+    this.cancelledText = text;
+    session.loop.cancelDraft();
+    if (!kept.trim()) return;
+    session.loop.editDraft(kept);
+    session.store.setToast(
+      text === kept
+        ? null
+        : { message: 'New words discarded.', tone: 'info', action: 'undo' },
+    );
+  }
+
+  private undoCancelledCapture(): void {
+    const session = this.voiceSession();
+    if (!session) return;
+    if (!this.textBeforeCapture.trim()) return session.loop.undoCancel();
+    // Never replace words that arrived after the cancel.
+    if (this._currentMessage() === this.textBeforeCapture)
+      session.loop.editDraft(this.cancelledText);
+    session.store.setToast(null);
+  }
+
+  /** The voice shortcuts work anywhere on the page that shows the owning session. */
+  private onVoiceKeydown(event: KeyboardEvent): void {
+    const session = this.voiceSession();
+    const field = this.textareaRef()?.nativeElement;
+    if (!session || !field || event.defaultPrevented) return;
+    if (this.surfaceActive?.() === false || this.sessionVisible?.() === false) return;
+    const { store } = session;
+    const action = resolveDockKeydown(event, {
+      micMode: store.micMode(),
+      micState: store.micState(),
+      voiceOutputState: store.voiceOutputState(),
+      hasDraft: this._currentMessage().length > 0,
+      orbAction: this.voiceOrb()?.action ?? null,
+      host: field,
+    });
+    // Ctrl+Shift+T and Ctrl+Shift+A belong to the Command Center only.
+    if (!action || action === 'openTyping' || action === 'requestStatus')
+      return;
+    if (action === 'cancelDraft') {
+      // Escape in a dialog or another field belongs to that place.
+      const target = event.target;
+      if (
+        target !== this.document.body &&
+        !(target instanceof Element && target.closest('.ptah-composer'))
+      )
+        return;
+      event.preventDefault();
+      return this.cancelCapture();
+    }
+    if (action === 'pttStart' || action === 'pttEnd') return;
+    event.preventDefault();
+    this.onVoiceAction(action);
   }
 
   /** Moves focus to the card that waits for the user in this session. */
@@ -881,6 +1023,17 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   private setupVoice(): void {
     if (!this.voice.available) return;
     void this.voice.refreshProvider();
+    effect(() => {
+      if (!this.voiceSession()?.store.captureOpen()) return;
+      this.textBeforeCapture = untracked(() => this._currentMessage());
+    });
+    // Listens only while this tab owns the voice, so other key presses cost nothing.
+    effect((onCleanup) => {
+      if (!this.voiceMode()) return;
+      const listener = (event: KeyboardEvent) => this.onVoiceKeydown(event);
+      this.document.addEventListener('keydown', listener);
+      onCleanup(() => this.document.removeEventListener('keydown', listener));
+    });
     effect((onCleanup) => {
       const tabId = this.composerTabId();
       if (!tabId) return;
@@ -891,6 +1044,15 @@ export class ChatInputComponent implements OnInit, OnDestroy {
           if (this._currentMessage() === this.syncedText) this.showDraft(text);
           this.syncedText = text;
         },
+        reportLostWords: () =>
+          this.showComposerError(
+            'Some of your speech could not be transcribed. Say it again or type it.',
+          ),
+        dropAttachments: ({ files, images }) =>
+          this.attachments.restore(
+            this._selectedFiles().filter((file) => !files.includes(file)),
+            this._pastedImages().filter((image) => !images.includes(image)),
+          ),
       };
       onCleanup(this.voice.bindComposer(tabId, composer));
     });
@@ -1196,7 +1358,16 @@ export class ChatInputComponent implements OnInit, OnDestroy {
         session.store.captureOpen() ||
         session.store.draft().text.trim() !== '')
     ) {
-      await session.loop.finishDraft();
+      const blockReason = this.sessionStartGuard?.();
+      if (blockReason) {
+        this.showComposerError(blockReason);
+        return;
+      }
+      const result = await session.loop.finishDraft();
+      // Nothing was said, but the message still has its image.
+      if (result !== 'empty' || this._pastedImages().length === 0) return;
+      session.store.setToast(null);
+      await this.sendMessage();
       return;
     }
     const tabId = this.composerTabId();
@@ -1378,6 +1549,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     effect(() => {
       const tabId = this._sessionContext?.() ?? this.tabManager.activeTabId();
       if (!tabId || this.composerRestore.pendingFor(tabId) === null) return;
+      if (this.voiceSending()) return;
       untracked(() => {
         if (tabId === this.draftTabId) this.applyComposerRestore(tabId);
       });
@@ -1385,6 +1557,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     effect(() => {
       const tabId = this._sessionContext?.() ?? this.tabManager.activeTabId();
       if (!tabId || this.composerRestore.pendingAttachmentsFor(tabId) === null) return;
+      if (this.voiceSending()) return;
       untracked(() => {
         if (tabId !== this.draftTabId) return;
         const restored = this.composerRestore.mergeAttachments(
@@ -1437,6 +1610,10 @@ export class ChatInputComponent implements OnInit, OnDestroy {
    * (it was typed earlier), so neither is lost.
    */
   private applyComposerRestore(tabId: string): void {
+    // A voice send owns the draft; the restore waits until it settles.
+    if (this.voiceSending()) return;
+    // Join the voice draft first, so neither text replaces the other.
+    this.syncVoiceDraft();
     const restored = this.composerRestore.consume(tabId);
     if (restored === null) return;
     const current = this._currentMessage();
@@ -1445,6 +1622,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
 ${current}` : restored,
       { replace: true },
     );
+    this.syncVoiceDraft();
   }
 
   private restoreDraft(tabId: string): void {

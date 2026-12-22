@@ -18,6 +18,10 @@ export class ChatVoiceSession {
   public ownerToken: string | null = null;
   /** The last finished turn already handled, so no older reply is ever spoken. */
   public deliveredPulseSeq = 0;
+  /** The last reply handled, by message; a turn that waits for background work ends twice. */
+  public handledReplyId: string | null = null;
+  /** The request already read aloud. */
+  public announcedRequestId: string | null = null;
   /** The user asked to stop the running turn. */
   public stopped = false;
   /** The turn the loop awaits; a chat turn is armed only when its reply is complete. */
@@ -49,6 +53,15 @@ export class ChatVoiceSession {
     return (
       this.store.micState() === 'sending' || this.store.draft().pendingClips > 0
     );
+  }
+
+  /** Speech that could not be transcribed; its audio goes with this session. */
+  public get lostWords(): boolean {
+    return this.store
+      .draft()
+      .segments.some(
+        (segment) => segment.kind === 'clip' && segment.state === 'failed',
+      );
   }
 
   /**

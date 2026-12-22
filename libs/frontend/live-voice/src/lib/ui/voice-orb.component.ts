@@ -1,3 +1,4 @@
+import { NgTemplateOutlet } from '@angular/common';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -62,7 +63,7 @@ type HoldSource = 'pointer' | 'key' | null;
 @Component({
   selector: 'ptah-voice-orb',
   standalone: true,
-  imports: [LucideAngularModule, PtahTooltipDirective],
+  imports: [LucideAngularModule, NgTemplateOutlet, PtahTooltipDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: `
     :host {
@@ -114,10 +115,13 @@ type HoldSource = 'pointer' | 'key' | null;
       cursor: pointer;
       transition: transform 150ms;
     }
-    .core:hover {
+    span.core {
+      cursor: inherit;
+    }
+    button.core:hover {
       transform: scale(1.04);
     }
-    .core:active {
+    button.core:active {
       transform: scale(0.97);
     }
     .core:focus-visible {
@@ -356,32 +360,41 @@ type HoldSource = 'pointer' | 'key' | null;
           ></span>
         }
       </span>
-      <button
-        type="button"
-        class="core"
-        data-testid="orb-button"
-        aria-keyshortcuts="Control+Shift+Space"
-        [attr.aria-label]="label()"
-        [attr.aria-busy]="view().busy ? 'true' : null"
-        [attr.aria-disabled]="view().busy ? 'true' : null"
-        [ptahTooltip]="tooltip()"
-        (click)="onClick()"
-        (pointerdown)="onPointerDown($event)"
-        (pointerup)="onPointerUp($event)"
-        (pointercancel)="onPointerLost()"
-        (lostpointercapture)="onPointerLost()"
-        (keydown)="onKeydown($event)"
-        (keyup)="onKeyup($event)"
-        (blur)="onBlur()"
-      >
-        <lucide-angular class="glyph" [img]="glyph()" aria-hidden="true" />
-        <span class="bars" aria-hidden="true">
-          @for (bar of bars; track bar) {
-            <span class="bar"></span>
-          }
+      @if (decorative()) {
+        <span class="core">
+          <ng-container [ngTemplateOutlet]="face" />
         </span>
-      </button>
+      } @else {
+        <button
+          type="button"
+          class="core"
+          data-testid="orb-button"
+          aria-keyshortcuts="Control+Shift+Space"
+          [attr.aria-label]="label()"
+          [attr.aria-busy]="view().busy ? 'true' : null"
+          [attr.aria-disabled]="view().busy ? 'true' : null"
+          [ptahTooltip]="tooltip()"
+          (click)="onClick()"
+          (pointerdown)="onPointerDown($event)"
+          (pointerup)="onPointerUp($event)"
+          (pointercancel)="onPointerLost()"
+          (lostpointercapture)="onPointerLost()"
+          (keydown)="onKeydown($event)"
+          (keyup)="onKeyup($event)"
+          (blur)="onBlur()"
+        >
+          <ng-container [ngTemplateOutlet]="face" />
+        </button>
+      }
     </div>
+    <ng-template #face>
+      <lucide-angular class="glyph" [img]="glyph()" aria-hidden="true" />
+      <span class="bars" aria-hidden="true">
+        @for (bar of bars; track bar) {
+          <span class="bar"></span>
+        }
+      </span>
+    </ng-template>
   `,
 })
 export class VoiceOrbComponent {
@@ -395,6 +408,9 @@ export class VoiceOrbComponent {
 
   /** `lg` is the Command Center dock; `md` a chat composer; `sm` its folded bar. */
   public readonly size = input<'sm' | 'md' | 'lg'>('lg');
+
+  /** Shows the state only: no button, for a place inside another control. */
+  public readonly decorative = input(false);
 
   /** A tap (click, Enter or Space) outside push-to-talk. */
   public readonly activate = output<void>();

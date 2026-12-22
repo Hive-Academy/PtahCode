@@ -68,4 +68,40 @@ describe('VoiceOutputControlsComponent (Ptah voice)', () => {
       'Control+Shift+M',
     );
   });
+
+  describe('with muteAlways (a chat composer)', () => {
+    function renderAlways(state: VoiceOutputState): void {
+      render(state);
+      fixture.componentRef.setInput('muteAlways', true);
+      fixture.detectChanges();
+    }
+
+    it.each(['silent', 'speaking', 'held', 'paused', 'muted'] as const)(
+      'keeps Mute on screen while %s and reports its state',
+      (state) => {
+        renderAlways(state);
+        const mute = q('[data-output-mute]');
+        expect(mute?.getAttribute('aria-pressed')).toBe(
+          String(state === 'muted'),
+        );
+        expect(mute?.getAttribute('aria-label')).toBe('Mute');
+        mute?.click();
+        expect(events).toEqual(['toggleMute']);
+      },
+    );
+
+    it('keeps Pause and Skip unavailable with nothing to say', () => {
+      renderAlways('silent');
+      for (const selector of ['[data-output-pause]', '[data-output-skip]']) {
+        expect(q(selector)?.getAttribute('aria-disabled')).toBe('true');
+        q(selector)?.click();
+      }
+      expect(events).toEqual([]);
+      fixture.componentRef.setInput('state', 'speaking');
+      fixture.detectChanges();
+      expect(q('[data-output-pause]')?.hasAttribute('aria-disabled')).toBe(
+        false,
+      );
+    });
+  });
 });

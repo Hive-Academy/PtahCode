@@ -143,6 +143,39 @@ test('Chat composer with live voice', async ({
     await capture(name);
   }
 
+  // The folded bar: the tab streams and the composer is idle.
+  await show({});
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => (document.activeElement as HTMLElement)?.blur());
+  await composer.evaluate((host) => {
+    const { ng } = window as unknown as {
+      ng: {
+        getComponent(element: Element): {
+          tabManager: {
+            activeTabId(): string;
+            markStreaming(tabId: string): void;
+          };
+          voiceSession(): { loop: { cancelDraft(): void } };
+        };
+      };
+    };
+    const input = ng.getComponent(host.closest('ptah-chat-input') as Element);
+    input.voiceSession().loop.cancelDraft();
+    input.tabManager.markStreaming(input.tabManager.activeTabId());
+  });
+  await expect(composer.getByTestId('chat-composer-full')).toHaveAttribute(
+    'inert',
+    '',
+  );
+  for (const [name, state] of Object.entries({
+    working: STATES['working'],
+    speaking: STATES['speaking'],
+  })) {
+    await show(state);
+    await capture(`folded-${name}`);
+  }
+  await composer.getByTestId('composer-compact-expand').click();
+
   // Container widths of design-spec 3.8; the orb must shrink and nothing may overflow.
   for (const width of [600, 380]) {
     await composer.evaluate((host, px) => {

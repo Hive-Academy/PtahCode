@@ -25,7 +25,10 @@ import {
 } from '@ptah-extension/live-voice';
 import { ChatStore } from '../chat.store';
 import { fileForSend, imageForSend } from '../composer-attachments.service';
-import { ComposerDraftStore } from '../composer-draft.store';
+import {
+  type ComposerDraft,
+  ComposerDraftStore,
+} from '../composer-draft.store';
 import { SessionFolderUnavailableStore } from '../message-sender.service';
 import { CHAT_LIVE_VOICE } from './chat-live-voice.flag';
 import { ChatVoiceSession } from './chat-voice-session';
@@ -36,6 +39,10 @@ export interface ChatVoiceComposer {
   send(text: string): Promise<boolean>;
   /** Takes the draft back when its voice session is gone. */
   takeDraft(text: string): void;
+  /** Some speech of an ended voice session could not be transcribed. */
+  reportLostWords(): void;
+  /** A send for this tab took these attachments from the stored draft. */
+  dropAttachments(sent: Pick<ComposerDraft, 'files' | 'images'>): void;
 }
 
 export type ChatVoiceStart = 'on' | 'no-provider' | 'send-locked' | 'cancelled';
@@ -65,7 +72,11 @@ export class ChatVoiceRegistry {
   /** Ended sessions whose last clip or send has not settled; their words must still land. */
   private readonly settling = signal<readonly ChatVoiceSession[]>([]);
   private readonly composers = new Map<string, ChatVoiceComposer[]>();
+  /** Tabs whose lost words no composer has reported yet. */
+  private readonly lostWords = new Set<string>();
   private startRequest = 0;
+  /** Turned on again while its last send still ran; the microphone opens after it. */
+  private readonly startAfterSend = signal<ChatVoiceSession | null>(null);
 
   private readonly _provider = signal<VoiceProviderReadiness | null>(null);
   /** False once a check found no usable speech provider. */
@@ -116,6 +127,14 @@ export class ChatVoiceRegistry {
           void this.end(session, 'preempted');
       });
     });
+    effect(() => {
+      const session = this.startAfterSend();
+      if (!session || session.store.micState() === 'sending') return;
+      untracked(() => {
+        this.startAfterSend.set(null);
+        if (this.current() === session) void session.loop.start();
+      });
+    });
     effect(() => this.publishPresence());
     effect(() => {
       const session = this.current();
@@ -134,18 +153,30 @@ export class ChatVoiceRegistry {
       if (!pulse || pulse.seq <= session.deliveredPulseSeq) return;
       untracked(() => this.speak(session, pulse));
     });
-    const announced = new Set<string>();
+    // A turn that leaves background work running has its reply complete now;
+    // the terminal pulse comes only when that work ends.
+    effect(() => {
+      const session = this.current();
+      if (!session?.store.voiceActive()) return;
+      const tab = this.tabs.findTabByIdAcrossWorkspaces(session.tabId)?.tab;
+      if (tab?.status !== 'awaiting-background' && tab?.status !== 'sleeping')
+        return;
+      untracked(() => this.speakWaitingTurn(session));
+    });
     effect(() => {
       const session = this.current();
       const pending = this.pending();
       const refused = session?.store.sendError();
+      // Before the microphone opens the loop cannot speak.
+      const active = session?.store.voiceActive();
       untracked(() => {
         if (!session) return;
         // The refusal ends with the request that caused it.
         if (!pending && (refused === 'question' || refused === 'approval'))
           session.store.setSendError(null);
-        if (!pending || announced.has(pending.id)) return;
-        announced.add(pending.id);
+        if (!active || !pending || session.announcedRequestId === pending.id)
+          return;
+        session.announcedRequestId = pending.id;
         session.loop.onPendingPrompt(pending.prompt);
       });
     });
@@ -180,6 +211,7 @@ export class ChatVoiceRegistry {
   /** Registers the composer that shows `tabId`; the newest one wins. */
   public bindComposer(tabId: string, composer: ChatVoiceComposer): () => void {
     this.composers.set(tabId, [...(this.composers.get(tabId) ?? []), composer]);
+    if (this.lostWords.delete(tabId)) composer.reportLostWords();
     return () => {
       const rest = (this.composers.get(tabId) ?? []).filter(
         (entry) => entry !== composer,
@@ -234,7 +266,10 @@ export class ChatVoiceRegistry {
     if (this._muted() && !session.store.muted())
       session.loop.toggleOutputMute();
     this.current.set(session);
-    await session.loop.start();
+    // The microphone cannot open while the last send of this draft still runs.
+    if (session.store.micState() === 'sending')
+      this.startAfterSend.set(session);
+    else await session.loop.start();
     return 'on';
   }
 
@@ -274,11 +309,13 @@ export class ChatVoiceRegistry {
         onCaptureOpened: (justActivated) => {
           // Replies that finished before voice was on are history. Later
           // microphone openings must not hide a reply that waits to be spoken.
-          if (justActivated)
+          if (justActivated) {
             session.deliveredPulseSeq = Math.max(
               session.deliveredPulseSeq,
               this.tabs.lastTerminalPulseByTab().get(tabId)?.seq ?? 0,
             );
+            session.handledReplyId = this.lastReplyId(tabId);
+          }
           this.publishPresence();
         },
       }),
@@ -351,8 +388,10 @@ export class ChatVoiceRegistry {
     const { tabId } = session;
     const text = session.store.draft().text;
     const composers = this.composers.get(tabId);
+    if (session.lostWords && !composers) this.lostWords.add(tabId);
     if (composers) {
       for (const composer of composers) composer.takeDraft(text);
+      if (session.lostWords) composers.at(-1)?.reportLostWords();
       return;
     }
     const stored = this.drafts.get(tabId);
@@ -417,6 +456,10 @@ export class ChatVoiceRegistry {
     // The missing folder is the one failure that withdraws the message.
     if (this.folders.forTab(tabId) !== null) return false;
     if (this.drafts.get(tabId) === stored) this.drafts.clear(tabId);
+    // The user can have come back to the tab while the send ran.
+    if (stored)
+      for (const composer of this.composers.get(tabId) ?? [])
+        composer.dropAttachments(stored);
     return true;
   }
 
@@ -458,8 +501,51 @@ export class ChatVoiceRegistry {
     };
   }
 
+  private lastReplyId(tabId: string): string | null {
+    return (
+      this.tabs
+        .findTabByIdAcrossWorkspaces(tabId)
+        ?.tab.messages.filter((message) => message.role === 'assistant')
+        .at(-1)?.id ?? null
+    );
+  }
+
+  private speakWaitingTurn(session: ChatVoiceSession): void {
+    const { tabId, loop } = session;
+    const tab = this.tabs.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    const replyId = this.lastReplyId(tabId);
+    if (!tab?.claudeSessionId || !replyId || replyId === session.handledReplyId)
+      return;
+    session.handledReplyId = replyId;
+    const { text } = voiceReplySource(
+      {
+        tabId,
+        sessionId: tab.claudeSessionId,
+        finalAssistantMessageId: replyId,
+        lastAssistantMessage: null,
+      },
+      tab,
+    );
+    if (!text) return;
+    const token = session.armFinishedTurn(session.deliveredPulseSeq);
+    if (token !== null) loop.onTurnBoundary(text, token);
+  }
+
   private speak(session: ChatVoiceSession, pulse: TerminalTurnPulse): void {
     const { loop } = session;
+    const replyId =
+      pulse.finalAssistantMessageId ?? this.lastReplyId(session.tabId);
+    if (
+      pulse.classification === 'success' &&
+      replyId !== null &&
+      replyId === session.handledReplyId
+    ) {
+      // Spoken when the turn began to wait for its background work.
+      session.deliveredPulseSeq = pulse.seq;
+      session.stopped = false;
+      return;
+    }
+    session.handledReplyId = replyId;
     const token = session.armFinishedTurn(pulse.seq);
     if (token === null) return;
     if (pulse.classification !== 'success') {

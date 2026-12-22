@@ -22,6 +22,7 @@ import {
   AutopilotStateService,
   ClaudeRpcService,
   CommandDiscoveryFacade,
+  SURFACE_ACTIVE,
   VSCodeService,
 } from '@ptah-extension/core';
 import {
@@ -29,6 +30,8 @@ import {
   TabManagerService,
   VoiceOwnerService,
 } from '@ptah-extension/chat-state';
+import { ComposerCompactBarComponent } from '@ptah-extension/chat-ui';
+import { VoiceOrbComponent } from '@ptah-extension/live-voice';
 import { PtahIconButtonDirective } from '@ptah-extension/ui';
 import { ComposerActivityDirective } from '../../../directives/composer-activity.directive';
 import { CHAT_LIVE_VOICE } from '../../../services/chat-voice/chat-live-voice.flag';
@@ -43,6 +46,7 @@ import { ChatStore } from '../../../services/chat.store';
 import { SESSION_FOLDER_UNAVAILABLE_CODE } from '../../../services/message-sender.service';
 import { ComposerAttachmentsService } from '../../../services/composer-attachments.service';
 import { ComposerCompactStore } from '../../../services/composer-compact.store';
+import { ComposerRestoreService } from '../../../services/composer-restore.service';
 import { ComposerInputController } from '../../../services/composer-input.controller';
 import { FilePickerService } from '../../../services/file-picker.service';
 import { SESSION_CONTEXT } from '../../../tokens/session-context.token';
@@ -53,6 +57,7 @@ import { ComposerTypeToExpandDirective } from './composer-type-to-expand.directi
 describe('ChatInputComponent live voice', () => {
   const activeTabId = signal<string | null>('a');
   const held = signal<string | null>(null);
+  const pageActive = signal(true);
   let tabs: ReturnType<typeof voiceTabs>;
   let rpc: ReturnType<typeof voiceRpc>;
   let devices: ReturnType<typeof stubVoiceDevices>;
@@ -76,6 +81,7 @@ describe('ChatInputComponent live voice', () => {
       providers: [
         provideZonelessChangeDetection(),
         { provide: CHAT_LIVE_VOICE, useValue: flag },
+        { provide: SURFACE_ACTIVE, useValue: pageActive },
         { provide: ChatStore, useValue: chat },
         {
           provide: TabManagerService,
@@ -123,6 +129,8 @@ describe('ChatInputComponent live voice', () => {
           ComposerTypeToExpandDirective,
           PtahIconButtonDirective,
           ChatVoiceStageComponent,
+          ComposerCompactBarComponent,
+          VoiceOrbComponent,
         ],
         providers: [
           ComposerCompactStore,
@@ -137,6 +145,7 @@ describe('ChatInputComponent live voice', () => {
   beforeEach(() => {
     activeTabId.set('a');
     held.set(null);
+    pageActive.set(true);
     vscode.isElectron = true;
     appState.setCurrentView.mockClear();
     chat.sendOrQueueMessage.mockReset().mockResolvedValue({ success: true });
@@ -410,5 +419,298 @@ describe('ChatInputComponent live voice', () => {
     expect(part(right, 'chat-voice-stage')).toBeNull();
     left.destroy();
     right.destroy();
+  });
+
+  describe('mute', () => {
+    const mute = () => query<HTMLButtonElement>('[data-output-mute]');
+
+    it('is always on screen, keeps the microphone open and survives a handover', async () => {
+      configure();
+      await create();
+      await toggle();
+      expect(mute()?.getAttribute('aria-pressed')).toBe('false');
+      mute()?.click();
+      await settle();
+      expect(mute()?.getAttribute('aria-pressed')).toBe('true');
+      expect(session().store.captureOpen()).toBe(true);
+      session().store.setCaption('agent', 'not spoken');
+      tabs.finishTurn('a', 'A reply.');
+      await settle();
+      expect(
+        rpc.call.mock.calls.some(([method]) => method === 'voice:synthesize'),
+      ).toBe(false);
+
+      activeTabId.set('b');
+      await settle();
+      await toggle();
+      expect(session('b').store.voiceActive()).toBe(true);
+      expect(mute()?.getAttribute('aria-pressed')).toBe('true');
+    });
+  });
+
+  describe('shortcuts', () => {
+    function press(
+      init: KeyboardEventInit,
+      target: EventTarget = document.body,
+    ): KeyboardEvent {
+      const event = new KeyboardEvent('keydown', {
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      });
+      target.dispatchEvent(event);
+      return event;
+    }
+    const chord = (code: string): KeyboardEventInit => ({
+      code,
+      key: code,
+      ctrlKey: true,
+      shiftKey: true,
+    });
+
+    it('do nothing while voice is off', async () => {
+      configure();
+      await create();
+      expect(press(chord('KeyM')).defaultPrevented).toBe(false);
+      await toggle();
+      expect(press(chord('KeyM')).defaultPrevented).toBe(true);
+      await toggle();
+      expect(press(chord('KeyM')).defaultPrevented).toBe(false);
+    });
+
+    it('do nothing while another page is in front', async () => {
+      configure();
+      await create();
+      await toggle();
+      pageActive.set(false);
+      expect(press(chord('KeyM')).defaultPrevented).toBe(false);
+      expect(session().store.muted()).toBe(false);
+    });
+
+    it('tap the orb, mute, pause and skip', async () => {
+      configure();
+      await create();
+      await toggle();
+      const { loop, store } = session();
+      press(chord('KeyM'));
+      expect(store.muted()).toBe(true);
+      press(chord('KeyM'));
+      expect(store.muted()).toBe(false);
+
+      const pause = jest.spyOn(loop, 'toggleOutputPause');
+      const skip = jest.spyOn(loop, 'interruptSpeech');
+      press(chord('Period'));
+      expect(pause).not.toHaveBeenCalled();
+      store.setVoiceOutputState('speaking');
+      press(chord('Period'));
+      store.setVoiceOutputState('speaking');
+      press(chord('KeyS'));
+      expect(pause).toHaveBeenCalledTimes(1);
+      expect(skip).toHaveBeenCalledTimes(1);
+
+      type('typed words');
+      await settle();
+      press(chord('Space'));
+      await settle();
+      expect(chat.sendOrQueueMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it('leave a bare Space and the Command Center keys alone', async () => {
+      configure();
+      await create();
+      await toggle();
+      for (const init of [{ key: ' ' }, chord('KeyT'), chord('KeyA')])
+        expect(press(init).defaultPrevented).toBe(false);
+    });
+
+    it('Escape drops the dictated words, keeps the typed ones and offers Undo', async () => {
+      configure();
+      await create();
+      type('typed first');
+      await toggle();
+      speakClip(session());
+      rpc.transcriptions[0]('and dictated');
+      await settle();
+      expect(field().value).toBe('typed first and dictated');
+
+      press({ key: 'Escape' }, field());
+      await settle();
+      expect(field().value).toBe('typed first');
+      expect(session().store.captureOpen()).toBe(false);
+      expect(chat.sendOrQueueMessage).not.toHaveBeenCalled();
+
+      expect(byId('chat-voice-alert-action')?.textContent).toContain('Undo');
+      byId('chat-voice-alert-action')?.click();
+      await settle();
+      expect(field().value).toBe('typed first and dictated');
+    });
+
+    it('Escape in another field does not touch the draft', async () => {
+      configure();
+      await create();
+      await toggle();
+      const other = document.body.appendChild(document.createElement('input'));
+      expect(press({ key: 'Escape' }, other).defaultPrevented).toBe(false);
+      expect(session().store.captureOpen()).toBe(true);
+      other.remove();
+    });
+  });
+
+  describe('the folded bar', () => {
+    async function fold(): Promise<void> {
+      await create();
+      await toggle();
+      session().loop.cancelDraft();
+      tabs.tabs.set([
+        { id: 'a', status: 'streaming' },
+        { id: 'b', status: 'loaded' },
+      ]);
+      await settle();
+    }
+    const announcers = () =>
+      (fixture.nativeElement as HTMLElement).querySelectorAll(
+        '[data-testid="chat-voice-status"][role="status"], [data-testid="chat-voice-compact-status"][role="status"]',
+      );
+
+    it('shows the voice state and Pause, and announces once', async () => {
+      configure();
+      await create();
+      await toggle();
+      expect(announcers()).toHaveLength(1);
+      fixture.destroy();
+      TestBed.resetTestingModule();
+      configure();
+      await fold();
+      expect(byId('chat-composer-full')?.hasAttribute('inert')).toBe(true);
+      expect(announcers()).toHaveLength(1);
+      expect(byId('chat-voice-compact-pause')).toBeNull();
+
+      const { loop, store } = session();
+      store.setVoiceOutputState('speaking');
+      await settle();
+      const bar = byId('composer-compact-bar');
+      expect(byId('composer-compact-status')?.textContent).toContain(
+        'Ptah is speaking',
+      );
+      expect(bar?.querySelector('button button')).toBeNull();
+      expect(bar?.querySelector('[data-testid="voice-orb"]')).not.toBeNull();
+      const pause = jest.spyOn(loop, 'toggleOutputPause');
+      byId('chat-voice-compact-pause')?.click();
+      expect(pause).toHaveBeenCalledTimes(1);
+      expect(byId('chat-composer-full')?.hasAttribute('inert')).toBe(true);
+      expect(byId('chat-stop-btn')).not.toBeNull();
+    });
+
+    it('opens when the user starts to talk', async () => {
+      configure();
+      await fold();
+      expect(byId('chat-composer-full')?.hasAttribute('inert')).toBe(true);
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          code: 'Space',
+          key: ' ',
+          ctrlKey: true,
+          shiftKey: true,
+          cancelable: true,
+        }),
+      );
+      await settle();
+      expect(session().store.captureOpen()).toBe(true);
+      expect(byId('chat-composer-full')?.hasAttribute('inert')).toBe(false);
+    });
+  });
+
+  describe('text and files that change around a voice send', () => {
+    const restore = (tabId: string, text: string) =>
+      TestBed.inject(ComposerRestoreService).restore(tabId, [text]);
+
+    it('joins a withdrawn follow-up to the voice draft of its tab', async () => {
+      configure();
+      await create();
+      await toggle();
+      type('draft a');
+      await settle();
+      activeTabId.set('b');
+      await settle();
+      restore('a', 'queued follow-up');
+      activeTabId.set('a');
+      await settle();
+      expect(field().value).toBe('queued follow-up\ndraft a');
+      expect(session().store.draft().text).toBe('queued follow-up\ndraft a');
+    });
+
+    it('holds a withdrawn follow-up until the running send settles', async () => {
+      configure();
+      await create();
+      await toggle();
+      speakClip(session());
+      byId('chat-send-btn')?.click();
+      await settle();
+      restore('a', 'queued follow-up');
+      await settle();
+      rpc.transcriptions[0]('look at this');
+      await settle();
+      expect(chat.sendOrQueueMessage).toHaveBeenCalledTimes(1);
+      expect(chat.sendOrQueueMessage.mock.calls[0][0]).toBe('look at this');
+      expect(field().value).toBe('queued follow-up');
+    });
+
+    it('sends an image alone while the microphone is open', async () => {
+      configure();
+      await create();
+      const attachments = fixture.debugElement.injector.get(
+        ComposerAttachmentsService,
+      );
+      attachments.images.set([
+        { name: 'a.png', data: 'x', mediaType: 'image/png' } as never,
+      ]);
+      await toggle();
+      byId('chat-send-btn')?.click();
+      await settle();
+      expect(chat.sendOrQueueMessage).toHaveBeenCalledTimes(1);
+      expect(session().store.toast()).toBeNull();
+      expect(attachments.images()).toEqual([]);
+    });
+
+    it('clears a sent file when the user comes back before the send ends', async () => {
+      configure();
+      await create();
+      const attachments = fixture.debugElement.injector.get(
+        ComposerAttachmentsService,
+      );
+      attachments.files.set([{ path: '/ws/a.ts', name: 'a.ts' } as never]);
+      let accept: () => void = () => undefined;
+      chat.sendOrQueueMessage.mockReturnValueOnce(
+        new Promise<void>((resolve) => (accept = resolve)),
+      );
+      await toggle();
+      speakClip(session());
+      byId('chat-send-btn')?.click();
+      await settle();
+      activeTabId.set('b');
+      await settle();
+      rpc.transcriptions[0]('look');
+      await settle();
+      expect(chat.sendOrQueueMessage).toHaveBeenCalledTimes(1);
+      activeTabId.set('a');
+      await settle();
+      accept();
+      await settle();
+      expect(field().value).toBe('');
+      expect(attachments.files()).toEqual([]);
+    });
+
+    it('says when speech was lost after live voice was turned off', async () => {
+      configure();
+      await create();
+      await toggle();
+      speakClip(session());
+      await toggle();
+      rpc.transcriptions[0](null);
+      await settle();
+      expect(
+        fixture.debugElement.injector.get(ComposerAttachmentsService).error(),
+      ).toContain('could not be transcribed');
+    });
   });
 });

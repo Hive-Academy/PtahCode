@@ -585,6 +585,20 @@ Rules:
 4. Skip, Mute and the typing toggle live only on the expanded stage; the compact bar's orb expands
    on click.
 
+**As built in B4 (2026-12-22). Where this differs from the text around it, this wins.**
+
+- Pause and Skip stay on screen but unavailable (`aria-disabled`) while Ptah does not speak, so the
+  row never moves and focus is never lost. Only Mute is always active.
+- The bar's orb is a picture inside the expand button (`decorative`), so a click on it expands. The
+  bar keeps "Ptah is working…" for the idle and working states and shows the voice word otherwise.
+- The rule of one `role="status"` region covers the voice state. The caption strip keeps its own
+  announcer for finished sentences, as in the dock.
+- The shortcuts work anywhere on the page that shows the owning session. `Ctrl/Cmd+Shift+T` and `+A`
+  stay Command Center keys. `Escape` acts only in the composer or on the page background.
+- `Escape` drops the words since the microphone opened and offers Undo. Older text stays.
+- A turn that leaves background work running is spoken when it starts to wait, and not again when
+  that work ends.
+
 ```
 FOLDED (streaming, composer idle)
  ┌──────────────────────────────────────────────────┐
