@@ -108,6 +108,8 @@ export class KnowledgeStateService implements MessageHandler {
   private readonly _reviewState = signal<KnowledgeLoadState>('idle');
 
   private sourceWatch: ReturnType<typeof setTimeout> | null = null;
+  /** Bumped when the pane closes, so a read still in flight cannot re-arm. */
+  private watchGeneration = 0;
 
   private readonly _progress = signal<KnowledgeProgressPayload | null>(null);
   private readonly _busySourceId = signal<string | null>(null);
@@ -323,6 +325,10 @@ export class KnowledgeStateService implements MessageHandler {
       }
       if (this._selectedBaseId() === null && bases.length > 0) {
         await this.selectBase(bases[0].id);
+      } else if (this._selectedBaseId() !== null) {
+        // A pane that reopens keeps its selection, and a run may have ended
+        // while it was closed. Reading again also restarts the watch.
+        await this.refreshSources();
       }
     } catch (error: unknown) {
       this._basesState.set('error');
@@ -364,6 +370,7 @@ export class KnowledgeStateService implements MessageHandler {
 
   public async refreshSources(): Promise<void> {
     this.stopWatchingSources();
+    const generation = this.watchGeneration;
     const baseId = this._selectedBaseId();
     if (baseId === null) {
       this._sources.set([]);
@@ -380,7 +387,7 @@ export class KnowledgeStateService implements MessageHandler {
       this._sources.set(sources);
       this._sourcesState.set('ready');
       this.reportFinishedRuns(before, sources);
-      this.watchRunningSources(sources);
+      this.watchRunningSources(sources, generation);
     } catch (error: unknown) {
       // degradation-audit: reported - the error reaches the user through
       // `_error` and the `error` state; the bare `return` above only drops a
@@ -389,7 +396,7 @@ export class KnowledgeStateService implements MessageHandler {
       this._sourcesState.set('error');
       this._error.set(messageOf(error, 'The sources could not be read.'));
       // One failed read must not freeze a run that is still going.
-      this.watchRunningSources(this._sources());
+      this.watchRunningSources(this._sources(), generation);
     }
   }
 
@@ -399,8 +406,12 @@ export class KnowledgeStateService implements MessageHandler {
    * "Preparing" until the user refreshed by hand, so the pane asks again while
    * any source is still running.
    */
-  private watchRunningSources(sources: readonly KnowledgeSourceEntry[]): void {
+  private watchRunningSources(
+    sources: readonly KnowledgeSourceEntry[],
+    generation: number,
+  ): void {
     this.stopWatchingSources();
+    if (generation !== this.watchGeneration) return;
     if (!sources.some((source) => source.syncState === 'running')) return;
     this.sourceWatch = setTimeout(() => {
       this.sourceWatch = null;
@@ -410,6 +421,7 @@ export class KnowledgeStateService implements MessageHandler {
 
   /** The pane calls this when it closes: nothing is left to watch for. */
   public stopWatching(): void {
+    this.watchGeneration += 1;
     this.stopWatchingSources();
   }
 

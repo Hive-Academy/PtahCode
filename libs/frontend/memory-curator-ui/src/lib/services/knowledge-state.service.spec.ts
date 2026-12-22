@@ -611,6 +611,42 @@ describe('KnowledgeStateService', () => {
       expect(rpc.listSources.mock.calls.length).toBe(reads);
     });
 
+    it('does not re-arm from a read that was in flight when the pane closed', async () => {
+      await openWithRunning();
+      let release: (value: { sources: unknown[] }) => void = () => undefined;
+      rpc.listSources.mockImplementationOnce(
+        () => new Promise((resolve) => (release = resolve)),
+      );
+      await jest.advanceTimersByTimeAsync(1500);
+
+      service.stopWatching();
+      release({ sources: [{ ...source('s1'), syncState: 'running' }] });
+      await jest.advanceTimersByTimeAsync(0);
+      const reads = rpc.listSources.mock.calls.length;
+      await jest.advanceTimersByTimeAsync(10_000);
+
+      expect(rpc.listSources.mock.calls.length).toBe(reads);
+    });
+
+    it('reads the sources again when the pane reopens on a kept selection', async () => {
+      await openWithRunning();
+      service.stopWatching();
+      rpc.listSources.mockResolvedValue({
+        sources: [
+          {
+            ...source('s1'),
+            syncState: 'error' as const,
+            lastError: 'Source preparation failed',
+          },
+        ],
+      });
+
+      await service.refreshBases();
+
+      expect(service.sources()[0].syncState).toBe('error');
+      expect(service.error()).toContain('failed');
+    });
+
     it('keeps reading while a source runs and stops when none does', async () => {
       await openWithRunning();
       rpc.listSources
