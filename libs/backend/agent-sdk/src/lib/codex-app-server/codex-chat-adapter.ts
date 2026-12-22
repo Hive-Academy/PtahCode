@@ -1476,6 +1476,11 @@ export class CodexChatAdapter implements NativeChatAdapter {
     const session = this.sessions.get(id);
     return session ? this.peerQueue.listFollowUps(session) : [];
   }
+  /** Follow-ups and peer messages that wait for a turn of this session. */
+  queuedInputCount(id: SessionId): number {
+    const session = this.sessions.get(id);
+    return session ? this.peerQueue.pendingCount(session) : 0;
+  }
   steerQueuedFollowUp(
     id: SessionId,
     clientMessageId: string,
