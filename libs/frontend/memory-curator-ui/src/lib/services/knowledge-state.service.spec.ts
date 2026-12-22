@@ -647,7 +647,7 @@ describe('KnowledgeStateService', () => {
       expect(service.error()).toContain('failed');
     });
 
-    it('keeps the watch of a reopened pane when an older read ends late', async () => {
+    it('keeps the watch and the rows of a reopened pane when an older read ends late', async () => {
       await openWithRunning();
       let releaseOld: (value: { sources: unknown[] }) => void = () => undefined;
       rpc.listSources.mockImplementationOnce(
@@ -661,25 +661,52 @@ describe('KnowledgeStateService', () => {
       });
       await service.refreshSources(); // pane reopens: read B arms the watch
 
-      releaseOld({ sources: [{ ...source('s1'), syncState: 'running' }] });
+      // The old read ends late with OLDER rows: they must not replace B's.
+      releaseOld({ sources: [{ ...source('s1'), syncState: 'idle' }] });
       await jest.advanceTimersByTimeAsync(0);
+      expect(service.sources()[0].syncState).toBe('running');
+      expect(service.sourcesState()).toBe('ready');
       const reads = rpc.listSources.mock.calls.length;
       await jest.advanceTimersByTimeAsync(1500);
 
       expect(rpc.listSources.mock.calls.length).toBe(reads + 1);
+      service.stopWatching();
     });
 
-    it('does not replace a message on screen when a poll fails', async () => {
+    it('drops a read that ends after a newer one in the same pane', async () => {
+      await openWithRunning();
+      let releaseSlow: (value: { sources: unknown[] }) => void = () =>
+        undefined;
+      rpc.listSources.mockImplementationOnce(
+        () => new Promise((resolve) => (releaseSlow = resolve)),
+      );
+      const slow = service.refreshSources(); // older, slow
+      rpc.listSources.mockResolvedValue({
+        sources: [{ ...source('s1'), syncState: 'running' as const }],
+      });
+      await service.refreshSources(); // newer, fast: arms the watch
+
+      releaseSlow({ sources: [{ ...source('s1'), syncState: 'idle' }] });
+      await slow;
+      expect(service.sources()[0].syncState).toBe('running');
+      const reads = rpc.listSources.mock.calls.length;
+      await jest.advanceTimersByTimeAsync(1500);
+
+      expect(rpc.listSources.mock.calls.length).toBe(reads + 1);
+      service.stopWatching();
+    });
+
+    it('shows a failed poll once, and never replaces a message on screen', async () => {
       await openWithRunning();
       service.dismissError();
-      rpc.listSources.mockRejectedValueOnce(new Error('first poll failed'));
+      rpc.listSources.mockRejectedValue(new Error('first poll failed'));
       await jest.advanceTimersByTimeAsync(1500);
       expect(service.error()).toBe('first poll failed');
 
-      rpc.listSources.mockRejectedValueOnce(new Error('second poll failed'));
+      // The user dismisses it: the next failed poll does not bring it back.
+      service.dismissError();
       await jest.advanceTimersByTimeAsync(1500);
-
-      expect(service.error()).toBe('first poll failed');
+      expect(service.error()).toBeNull();
       service.stopWatching();
     });
 

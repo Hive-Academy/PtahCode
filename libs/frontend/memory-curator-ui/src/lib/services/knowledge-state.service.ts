@@ -110,6 +110,10 @@ export class KnowledgeStateService implements MessageHandler {
   private sourceWatch: ReturnType<typeof setTimeout> | null = null;
   /** Bumped when the pane closes, so a read still in flight cannot re-arm. */
   private watchGeneration = 0;
+  /** Numbers each source read; only the newest one may write its result. */
+  private readSeq = 0;
+  /** True once a failed poll has shown its error, until a read succeeds. */
+  private pollErrorShown = false;
 
   private readonly _progress = signal<KnowledgeProgressPayload | null>(null);
   private readonly _busySourceId = signal<string | null>(null);
@@ -322,6 +326,7 @@ export class KnowledgeStateService implements MessageHandler {
       if (selected !== null && !bases.some((base) => base.id === selected)) {
         this._selectedBaseId.set(null);
         this._sources.set([]);
+        this._sourcesState.set('idle');
       }
       if (this._selectedBaseId() === null && bases.length > 0) {
         await this.selectBase(bases[0].id);
@@ -373,6 +378,8 @@ export class KnowledgeStateService implements MessageHandler {
   ): Promise<void> {
     this.stopWatchingSources();
     const generation = this.watchGeneration;
+    const seq = ++this.readSeq;
+    if (!options.poll) this.pollErrorShown = false;
     const baseId = this._selectedBaseId();
     if (baseId === null) {
       this._sources.set([]);
@@ -384,13 +391,16 @@ export class KnowledgeStateService implements MessageHandler {
       const { sources } = await this.rpc.listSources(baseId);
       // A slower earlier response must not land under a newer selection: the
       // rows carry the ids that Prepare, Review and Delete then act on.
-      // A read that began before the pane closed is older than the one the
-      // reopened pane started, so it must not write or touch the watch.
+      // Only the newest read writes: an older one that ends late (after a
+      // pane reopen, or behind a slower start-up read) must neither replace
+      // newer rows nor clear the timer a newer read armed. The newer read
+      // sets the load state, so a dropped one leaves nothing stuck.
       if (this._selectedBaseId() !== baseId) return;
-      if (generation !== this.watchGeneration) return;
+      if (seq !== this.readSeq) return;
       const before = this._sources();
       this._sources.set(sources);
       this._sourcesState.set('ready');
+      this.pollErrorShown = false;
       this.reportFinishedRuns(before, sources);
       this.watchRunningSources(sources, generation);
     } catch (error: unknown) {
@@ -398,11 +408,15 @@ export class KnowledgeStateService implements MessageHandler {
       // `_error` and the `error` state; the bare `return` above only drops a
       // response the user has already navigated away from.
       if (this._selectedBaseId() !== baseId) return;
-      if (generation !== this.watchGeneration) return;
+      if (seq !== this.readSeq) return;
       this._sourcesState.set('error');
-      // A background poll that fails must not bring back an error the user
-      // dismissed, or replace the message that is on screen.
-      if (!options.poll || this._error() === null) {
+      // A background poll shows its failure once, and only when no message is
+      // on screen: it must not replace a message, and a dismissed one must not
+      // come back every 1.5 s while the host keeps failing.
+      if (!options.poll) {
+        this._error.set(messageOf(error, 'The sources could not be read.'));
+      } else if (!this.pollErrorShown && this._error() === null) {
+        this.pollErrorShown = true;
         this._error.set(messageOf(error, 'The sources could not be read.'));
       }
       // One failed read must not freeze a run that is still going.
