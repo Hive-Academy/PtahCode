@@ -585,12 +585,11 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
     // The identity block joins its lines with newlines, so each assertion must
     // sit inside one line of it.
     //
-    // Review finding, Blocking: an earlier draft told the agent to republish
-    // the same page "under the same title". `ptah_artifact_publish` takes only
-    // a title plus html or path, mints a new id on every call and cannot
-    // replace or delete, so that instruction produced exactly the two
-    // indistinguishable cards it claimed to prevent. The prompt now tells the
-    // agent what the tool can actually do.
+    // `ptah_artifact_publish` takes only a title plus html or path, mints a
+    // new id on every call, and cannot replace or delete. So the prompt must
+    // tell the agent to supersede a page by name; telling it to republish
+    // "under the same title" produces the two indistinguishable cards the
+    // rule exists to prevent.
     expect(prompt).toContain('Each publish makes a new page');
     expect(prompt).toContain('cannot replace or delete one');
     expect(prompt).toContain('supersedes the old by name');
@@ -619,22 +618,49 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
     expect(prompt).toContain('only on a card that has room for it');
   });
 
+  it('names the same costly-to-reverse set in both places that list it', () => {
+    // The prompt spells the costly set out twice: once to define which cards
+    // are consequential, once in the status rule that brings unconfirmed ones
+    // back. Nothing structural keeps the two copies in step, and an item
+    // present in only one of them is treated as cheap by half the prompt's
+    // reasoning — which is how a provider or a tenant model slips through as
+    // an unreviewed default.
+    const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
+    for (const item of [
+      'deployment topology',
+      'persistence engine',
+      'tenancy model',
+      'authentication approach',
+      'frontend or API framework',
+      'workspace tool',
+    ]) {
+      const occurrences = prompt.split(item).length - 1;
+      expect({ item, occurrences: occurrences >= 2 }).toEqual({
+        item,
+        occurrences: true,
+      });
+    }
+  });
+
   it('records an unconfirmed costly decision as proposed, not accepted', () => {
     // The timer is unchanged, so a card nobody answered resolves to its first
     // option. The flow cannot tell that apart from a deliberate click, so it
     // reads the ambiguity the safe way and re-asks before the roadmap is final.
     const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
     expect(prompt).toContain('`accepted`, `proposed` or');
-    // Review finding: an earlier draft made a first-option-only reply
-    // `proposed` and let the flow proceed on it, which contradicted the
-    // option-order rule that calls the same reply unanswered. The run showed
-    // the agent following the option-order rule, so the statuses now agree
-    // with it: an unanswered card leaves its decision `open`.
+    // A card returning only its deferring first option is unanswered, so its
+    // decision is `open` and the flow stops there. This has to agree with the
+    // option-order rule, which calls the same reply unanswered; the two
+    // disagreeing is how an unanswered card becomes a settled technology.
     expect(prompt).toContain('its decision is `open` and you do not proceed');
     expect(prompt).toContain('deferring first option');
-    // `proposed` is now the agent's own unasked decision, which is the case
-    // that actually needs surfacing.
-    expect(prompt).toContain('a decision you had to settle');
+    // `proposed` turns on whether a choice is confirmed, not on whether a
+    // question was asked. It has to cover both the decision the agent settled
+    // unasked and the card reply nobody can be shown to have made — a low-cost
+    // card leads with its recommendation, so its first-option reply is the
+    // second case.
+    expect(prompt).toContain('no confirmed choice of');
+    expect(prompt).toContain('Asking is not the test');
     expect(prompt).toContain('never write it as `accepted`');
     // The re-ask happens before the steps that consume the decisions, not at
     // the roadmap, and an unsure call counts as costly.
@@ -643,10 +669,10 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
   });
 
   it('leads with the deferral only on consequential cards, not on cheap ones', () => {
-    // User condition of 2026-12-22: the deferring-first rule was applied to
-    // every card, which spent the idle timer's one useful behaviour on
-    // questions nobody minds getting wrong. The split keeps the stall where a
-    // wrong default is expensive and gives the cheap cards their default back.
+    // Deferring-first belongs only on consequential cards. Applied to every
+    // card it spends the idle timer's one useful behaviour on questions nobody
+    // minds getting wrong, so the stall stays where a wrong default is
+    // expensive and cheap cards keep their default.
     const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
     expect(prompt).toContain('In a consequential card, make the first option');
     expect(prompt).toContain('In a low-cost card, put the recommended option first');

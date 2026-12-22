@@ -174,6 +174,51 @@ the decision page and one question card in both themes — which is capture for 
 since this branch changes no renderer template, style or component, so those screenshots would
 show `main`'s UI. The expiry observation is the part with real evidentiary value.
 
+## Round 11 — the independent local review, and why it was worth running
+
+Ptah Review never ran on this head and CodeRabbit's last pass was four heads back, so an
+independent logic review and style review were commissioned on `0fc78cc1b5..465a1cc53c`. They
+were briefed with the code and the host facts but **without my conclusions and without any mention
+of the eight CodeRabbit findings I had already fixed**, so the read could not come back as a
+confirmation of mine.
+
+**Nine valid defects, seven of them in wording this task added in rounds 7 to 9** — which is
+precisely where my own review was weakest, because I had just written it. Eight are fixed in one
+commit; two are deferred. Decision 93.
+
+The two worth understanding:
+
+- **The `proposed` contradiction.** Fixing CodeRabbit's low-cost-status hole in round 7 recorded a
+  timer-resolved answer as `proposed`, while the definition two paragraphs away still read "a
+  decision you had to settle **without asking**". My own fix contradicted the field it used.
+  `proposed` now turns on whether a choice is *confirmed*, not on whether a question was asked.
+  The spec asserted the old phrase, which is how the focused test caught it.
+- **The four-option cap.** Tenancy offers four isolation models, and a consequential card must
+  lead with a deferral: five options against a hard cap of four. An agent following the text had
+  to drop something, and the likeliest casualty was the deferral — the one mechanism AC 13 exists
+  to protect. The .NET skill already carried a grouping rule for this; the shared contract did
+  not. New rule 7 in "Option order in a timed card": the deferral never gives way, the card
+  carries deferral plus recommendation plus strongest alternative, the page lists everything, and
+  a typed option name is not capped at four.
+
+Also fixed: the stale "Four lines are visible" count (now five, naming `status`); reclassification
+timing, downstream layout revision and superseding; one reserved id claimed by two capabilities;
+`open` at the a2.4 and design gate; an eligibility-gating unknown that *is* the vendor class; the
+broken "this" antecedent in the .NET skill; two over-long spliced lines; a regression test locking
+the two costly-to-reverse lists together; and spec comments trimmed from review history to
+invariant.
+
+**Deferred on purpose, both recorded rather than silently dropped:** the mirror gate passes a
+skill that exists on only one side, so a renamed plugin skill leaves a stale `.claude` copy that
+agents read at runtime while CI stays green — real, but a script and test change on a frozen
+branch in final review, so it joins the AC 14/16 follow-up. And the dash-style mix in the .NET
+skill is cosmetic in a file that already contains both; the new prose there uses that file's own
+`--`.
+
+**Both reviewers independently confirmed the vendor gate is byte-identical across all 14 copies**,
+including that the angular pair's only difference is its trailing tagline — the same measurement I
+made in round 7, arrived at separately.
+
 ## Two items that need the user's decision — do not act on them
 
 1. **A private path is in the public history of this branch.** Commit `9bb7b765d0`

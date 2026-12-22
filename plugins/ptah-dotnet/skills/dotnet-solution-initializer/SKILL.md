@@ -117,16 +117,9 @@ persistence and identity:
 Never silently keep an answer the classification contradicts. A class that changes nothing is not
 a classification, and this is the .NET path's version of that rule.
 
-**Reclassification happens on the published page, not on a card**, exactly as in the shared
-contract. The Step a2 page lists every capability with its class and one plain sentence of why,
-and both the page and the sentence announcing it tell the user: to move a capability to another
-class, reply with its name and the class. Record the new class with status `accepted` — the user
-chose it — and re-run the sourcing pass for that capability alone. Add nothing to any Round 2
-card for this: those cards are already at the two-to-four option cap, and the reconciliation
-above is a separate mechanism for a contradiction the user has not yet seen.
-
-The Node/TypeScript path handles this by asking these two questions after the domain model rather
-than before it (see `saas-workspace-initializer/references/stage-a-workflow.md`, Step a2.3). The
+The provisional answers above are handled on the Node/TypeScript path by asking these two
+questions after the domain model rather than before it (see
+`saas-workspace-initializer/references/stage-a-workflow.md`, Step a2.3). The
 .NET path keeps its single Round 2 because `dotnet-solution-architect` needs the target framework,
 app shape and test framework together; the reconciliation above is what keeps the shared contract
 honest without splitting that card.
@@ -134,6 +127,17 @@ honest without splitting that card.
 The reconciliation runs in part 3 of Step a2, after the classes and the topology exist and before
 the solution layout reads anything. It never runs in part 1: a class without a topology cannot
 settle how many deployment units a capability serves.
+
+**Reclassification happens on the published page, not on a card**, exactly as in the shared
+contract, and it is a different mechanism from the reconciliation above: that one resolves a
+contradiction the user has not yet seen, this one lets the user move a class they have. The Step
+a2 page lists every capability with its class and one plain sentence of why, and both the page and
+the sentence announcing it tell the user: to move a capability to another class, reply with its
+name and the class. Record the new class with status `accepted` -- the user chose it -- and re-run
+the sourcing pass for that capability alone. If the solution layout has already been published,
+re-derive it and publish the revision, and record any decision the new class overturns as
+superseded rather than deleting it. Add nothing to any Round 2 card for this: those cards are
+already at the two-to-four option cap.
 
 ## Step a2) Domain + Solution Layout Design
 

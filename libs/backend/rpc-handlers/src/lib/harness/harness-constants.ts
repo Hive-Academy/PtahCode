@@ -378,9 +378,16 @@ function buildProcedureSteps(
       'class. Then say, on the page and in the sentence you announce it with: ' +
       'to move a capability to another class, reply with its name and the ' +
       'class. When I do, record the new class with status `accepted` — it is ' +
-      'my own choice — and re-run the sourcing step for that one capability ' +
-      'and nothing else. Do not turn this into a card option; the page is ' +
-      'where it happens.',
+      'my own choice — and re-run the sourcing step for that one capability. ' +
+      'Leave every other capability where it is, but do follow the change ' +
+      'where it actually reaches: if the library layout is already ' +
+      'published, re-derive it and publish the revision, because that page ' +
+      'reads the sourcing outcomes. A decision the new class overturns is ' +
+      'recorded as superseded with the new one beside it, never deleted or ' +
+      'quietly overwritten. My reply can arrive at any point, including ' +
+      'after you have moved on; accept it whenever it comes rather than ' +
+      'holding the flow open waiting for it. Do not turn this into a card ' +
+      'option; the page is where it happens.',
   );
 
   steps.push(
@@ -433,7 +440,12 @@ function buildProcedureSteps(
       'id whatever you named the capability — "Login", "Accounts", ' +
       '"Subscriptions", "Checkout" — with the name you gave it in `title`. ' +
       'Every other capability keeps the id you generated for it. Do not ' +
-      'rename these four and do not add a fifth fixed id.',
+      'rename these four and do not add a fifth fixed id. If two ' +
+      'capabilities could both claim one reserved id — subscriptions and ' +
+      'seller payouts in a marketplace both being billing — the one my own ' +
+      'customer transacts through takes the id, the other keeps its ' +
+      'generated id, and you say on the page which took it and why. One id ' +
+      'never covers two decisions.',
   );
 
   steps.push(
@@ -442,8 +454,10 @@ function buildProcedureSteps(
       'made yet, including every card that came back carrying only its ' +
       'deferring first option — that card is unanswered, as the rule above ' +
       'says, so its decision is `open` and you do not proceed on it. ' +
-      '`proposed` is narrower and it is yours: a decision you had to settle ' +
-      'to keep going, without asking me, because the step depended on it. ' +
+      '`proposed` covers every decision that carries no confirmed choice of ' +
+      'mine: one you had to settle to keep going because the step depended ' +
+      'on it, and one a card handed back that I cannot be shown to have ' +
+      'made. Asking is not the test — a confirmed answer is. ' +
       'Mark it `proposed`, name it in the chat sentence of that stage, and ' +
       'never write it as `accepted`. Before the library layout and before ' +
       'the design stage — not at the roadmap, which is too late, because ' +

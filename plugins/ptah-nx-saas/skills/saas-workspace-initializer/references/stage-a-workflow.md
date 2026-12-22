@@ -18,6 +18,7 @@ If the seed prompt already contains an intake block (product, users, constraints
 4. **A consequential question is never satisfied by its default.** Jurisdiction and tax facts, vendor-class confirmation, "accept all recommendations", and permission to scaffold each need a non-first option or a typed reply.
 5. **Every consequential option list in this file is already written deferring-first.** Keep it that way when you copy one into a card, and when you write a consequential question this file does not list. A consequential list that reads naturally — the commitment first, "not sure" last — is the broken one. A low-cost list reads naturally on purpose.
 6. **A deferring answer ends your turn.** Do not re-ask: you cannot tell a timeout from a user who meant to defer, and on a lost webview a re-ask loops instantly. State in one sentence what is still open, then stop and wait for a normal message. Dependent work stays pending, never approved.
+7. **Four options is the hard cap, and the deferral is never what gives way.** A consequential card that needs a deferral plus more real choices than fit — the four tenancy isolation models, or three or four compared products — does not drop the deferral and does not silently drop a choice. It carries the deferral, the recommendation and the strongest alternative, and the page published beside it lists every option in full with the comparison rows. Say on the card that the page holds the rest and that the user can reply with the name of any option on it. A typed name is not capped at four; a card is.
 
 ### Round 1 — Business (ask first, always)
 
@@ -70,7 +71,15 @@ capability with its class and one plain sentence of why it has that class. The p
 sentence that announces it, both tell the user the same thing: *to move a capability to another
 class, reply with its name and the class.* When they do, record the new class with status
 `accepted` — it is the user's own choice — and re-run a2.3 for that capability alone, leaving
-every other decision as it stands.
+every other capability where it is.
+
+Follow the change as far as it actually reaches, though. **If a2.4 has already published the
+library layout, re-derive it and publish the revision**, because that page reads the sourcing
+outcomes and a moved capability can change which libraries exist. A decision the new class
+overturns is recorded as **superseded**, with the replacement beside it — never deleted and never
+quietly overwritten, because the record exists to show what changed and when. The reply can arrive
+at any point, including after the flow has moved on; accept it when it comes rather than holding
+the flow open to wait for it.
 
 Nothing is added to any card for this. The `AskUserQuestion` cap of two to four options is
 unchanged, and the real choices on a sourcing card keep their places: a card already carrying
@@ -130,6 +139,7 @@ For each capability the rule sends to a question, run these seven steps **in thi
 
 - A fact that moves a comparison row — cost, effort, lock-in — lets the decision proceed. Record it as open, recommend the option that is cheapest to change, and name the row that would move.
 - A fact that gates eligibility — business country, payee regions, tax liability — does not. Leave the decision open with `finalChoice: "undecided"`, show the shortlist with the eligibility row marked `unknown`, and state the one fact that would resolve it. Recommending here means recommending a vendor that may not lawfully serve this business.
+  - **When the unknown fact is what decides the class itself**, there is no single shortlist to show: tax liability is exactly what separates a payment processor from a merchant of record, so with it unknown step 3 has not resolved and step 4 has no chosen class to compare inside. Show one short list per candidate class instead, say that the class is open too, and name the fact that closes both. Do not pick a class to make the comparison fit.
 
 **Never state an outside fact you did not check.** Prices, supported-country lists and acceptable-use policies change without notice, and a remembered one is confidently wrong. Re-check price and policy at decision time, every time. Treat country and payout-region lists as good for about thirty days, and which products sit in a vendor class for about ninety. An obligation that belongs to the class — a merchant of record owes the tax, a processor does not — does not expire.
 
@@ -147,8 +157,10 @@ scale this product expects — rows the project can reason about, not vendor pag
 has no product documentation to read, so what stands in its place is naming the enforcement point
 in the code that the chosen model depends on — the row filter, the schema switch, the connection
 per tenant — and the test that proves it holds. Steps 1, 5 and 6 are unchanged. Record it as
-decision `tenancy` with `sourcingRule` and `vendorClass` omitted. **Do this before Step c**: the foundation table there branches on the tenant model, so a
-tenancy decision nobody asked for leaves that table without its input.
+decision `tenancy` with `sourcingRule` and `vendorClass` omitted.
+
+**Do this before Step c.** The foundation table there branches on the tenant model, so a tenancy
+decision nobody asked for leaves that table without its input.
 
 ### a2.4 Library layout
 
@@ -158,7 +170,7 @@ All four outputs seed Step b's roadmap: the bounded contexts become Phase 3 (Dom
 
 ### Recording a decision
 
-Every decision from Round 1, Round 2a and the sourcing pass goes in `.ptah/scope-decisions.md`. Four lines are visible to a reader — recommendation, final choice, project reason, override — and the detail block carries the rest as one JSON object.
+Every decision from Round 1, Round 2a and the sourcing pass goes in `.ptah/scope-decisions.md`. Five lines are visible to a reader — recommendation, final choice, project reason, override, and the `status` defined below — and the detail block carries the rest as one JSON object.
 
 **Every decision carries an `id`, and four of them are fixed.** Later stages and other features
 read this record, and they cannot guess a name the domain model invented. The `id` is the key they
@@ -177,6 +189,13 @@ arrive as "Login", "Accounts" or "Member access" and billing as "Subscriptions",
 Every other capability keeps the id a2.1 generated for it. Do not rename these four and do not
 invent a fifth fixed id: a reader that cannot find `authentication` has to be able to conclude the
 decision was never recorded, rather than wonder whether it was filed under another name.
+
+**One reserved id never covers two decisions.** A product can hold two capabilities that both look
+like one of these — subscriptions and seller payouts in a marketplace are both billing; end-user
+login and workforce SSO are both identity. The capability the product's own customer transacts
+through takes the reserved id, the other keeps its generated id, and the page says which took it
+and why. Splitting one id across two decisions would give a later reader a duplicate key, which is
+worse than a generated name it has to look up.
 
 A sourcing decision carries three fields beyond the usual ones:
 
@@ -198,15 +217,27 @@ decision may not carry is a **final choice** that names a product: `Final choice
 recommendation and conditional on the facts it rests on, which is exactly what the unknown-fact
 rule in a2.3 asks for when the missing fact only moves a comparison row. The exception is an
 unknown that gates eligibility: there nothing is named, not even as a recommendation, because the
-shortlist itself may not lawfully serve this business. `proposed` is a choice this skill had to
-settle to keep going, without asking: mark it `proposed`, name it in the chat sentence of the
-stage that settled it, and never write it as `accepted`. Before a2.4 and before the design stage, both of which read
+shortlist itself may not lawfully serve this business.
+
+`proposed` covers every decision that carries no confirmed choice by the user: one this skill had
+to settle to keep going because the step depended on it, and one a card handed back that the user
+cannot be shown to have made. Whether the question was asked is not the test; whether the answer
+is confirmed is. Mark it `proposed`, name it in the chat sentence of the stage that settled it,
+and never write it as `accepted`. Before a2.4 and before the design stage, both of which read
 these decisions, bring every `proposed` decision that is costly to reverse back to the user in one
 short list and say plainly that they never confirmed it. Costly to reverse means the topology, any
 provider, the persistence engine, the tenant model, the authentication approach, the frontend or
 API framework, and the workspace tool; if you are unsure whether something is costly, it is costly.
 Without this field a later reader cannot tell a confirmed decision from an unresolved one, and will
 treat the unresolved one as settled.
+
+**An `open` decision is not brought back in that list** — nobody needs telling they never
+confirmed a choice nobody made — but a2.4 and the design stage still have to know what to do with
+one, so say it here: they proceed without it. They name it as pending on the page they publish,
+and they leave every library, module or screen that depends on it unbuilt rather than guessing a
+model or a provider the record does not hold. Neither stage settles it on the user's behalf, and
+neither stalls the whole run for it. This is the same rule the orchestration strategies apply to a
+capability left open at Phase 0b.
 
 ## Step b) Roadmap
 
