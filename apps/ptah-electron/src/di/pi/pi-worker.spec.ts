@@ -168,7 +168,11 @@ function harness(
   const wire = new PiChannel(
     'host',
     { generation: 1, nonce: randomUUID() },
-    (frame) => child.send(frame as object),
+    // A reply can follow a message that arrives while the worker closes.
+    // Such a write to a closed channel can fail with EPIPE; the test ignores it.
+    (frame) => {
+      if (child.connected) child.send(frame as object, () => undefined);
+    },
   );
   child.on('message', (frame) => {
     if (typeof frame === 'object' && frame && 'forbidden' in frame) {
