@@ -1,8 +1,8 @@
 {
   "$schema": "https://ptah.live/schemas/content-manifest.json",
   "version": "1.0.0",
-  "contentHash": "sha256:3439e559432bf994489aa685d23958ffdd7a05a3c9a4159d9fab605f691c64eb",
-  "generatedAt": "2026-12-22T02:05:25.100Z",
+  "contentHash": "sha256:efc36673858d657a21343e945600ca1df9bb74c860b9bffa4add658f13ca6806",
+  "generatedAt": "2026-12-22T19:12:50.467Z",
   "baseUrl": "https://raw.githubusercontent.com/Hive-Academy/PtahCode/main",
   "plugins": {
     "basePath": "plugins",
@@ -86,6 +86,7 @@
       "ptah-core/skills/ptah-surface-authoring/SKILL.md",
       "ptah-core/skills/ptah-surface-authoring/references/catalog.md",
       "ptah-core/skills/ptah-surface-authoring/references/ptah-ui.md",
+      "ptah-core/skills/ptah-surface-authoring/references/report-template.html",
       "ptah-core/skills/session-handoff/SKILL.md",
       "ptah-core/skills/skill-creator/LICENSE.txt",
       "ptah-core/skills/skill-creator/SKILL.md",
