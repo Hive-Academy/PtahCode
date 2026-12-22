@@ -78,6 +78,11 @@ describe('publish-electron version-bump pull request detection', () => {
     expect(tagStep).toContain('select(.state != "CLOSED")');
   });
 
+  it('counts only pull requests from this repository', () => {
+    expect(tagStep).toMatch(/--json state,isCrossRepository/);
+    expect(tagStep).toContain('select(.isCrossRepository | not)');
+  });
+
   it('still looks at every state so a merged bump is found', () => {
     expect(tagStep).toMatch(
       /gh pr list --head "\$BRANCH" --base main --state all/,
