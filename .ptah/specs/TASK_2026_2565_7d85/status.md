@@ -1,5 +1,9 @@
 # Status — TASK_2026_2565_7d85
 
+**Update of 2026-12-22:** batches B1a to B7 are implemented and reviewed in pull request #1979. The
+"As built" notes in `design-spec.md` record each difference from the design. The text below is the
+status of the design phase.
+
 Written on 2026-12-21 because the report to the parent session was refused with
 `unattributed-caller`. CLAUDE.md requires the same text here.
 

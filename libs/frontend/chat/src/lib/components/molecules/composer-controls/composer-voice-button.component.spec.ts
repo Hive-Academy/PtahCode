@@ -6,6 +6,7 @@ import {
   VoiceInputService,
   type VoiceTranscriptionResult,
 } from '../../../services/voice-input.service';
+import { CloudSpeechConsentService } from '../../../services/chat-voice/cloud-speech-consent.service';
 import { ComposerVoiceButtonComponent } from './composer-voice-button.component';
 
 function setup(options: { electron?: boolean } = {}) {
@@ -35,8 +36,13 @@ function setup(options: { electron?: boolean } = {}) {
         useValue: { isElectron: options.electron ?? true },
       },
       { provide: VoiceInputService, useValue: voice },
+      {
+        provide: CloudSpeechConsentService,
+        useValue: { check: jest.fn(async () => 'allowed') },
+      },
     ],
   });
+  const consent = TestBed.inject(CloudSpeechConsentService);
   const fixture = TestBed.createComponent(ComposerVoiceButtonComponent);
   fixture.detectChanges();
   const component = fixture.componentInstance;
@@ -49,6 +55,7 @@ function setup(options: { electron?: boolean } = {}) {
   return {
     fixture,
     component,
+    consent: jest.mocked(consent),
     voice,
     state,
     elapsed,
@@ -143,12 +150,42 @@ describe('ComposerVoiceButtonComponent', () => {
     });
     fixture.detectChanges();
     expect(button()?.getAttribute('aria-disabled')).toBe('true');
-    expect(button()?.title).toBe('Live voice is on in another session');
+    expect(button()?.title).toBe(
+      'Live voice is on. Turn it off to dictate here',
+    );
     await component.toggle();
     expect(voice.startRecording).not.toHaveBeenCalled();
     if (claim.ok) await owner.release(claim.token, 'user');
     fixture.detectChanges();
     expect(button()?.getAttribute('aria-disabled')).toBeNull();
     expect(button()?.title).toBe('Dictate');
+  });
+
+  it.each([
+    ['declined', []],
+    ['unknown', ['Could not read the voice settings. Try again.']],
+  ] as const)(
+    'opens no microphone when the consent is %s',
+    async (answer, messages) => {
+      const { component, voice, consent, failures } = setup();
+      consent.check.mockResolvedValueOnce(answer);
+      await component.toggle();
+      expect(voice.startRecording).not.toHaveBeenCalled();
+      expect(failures).toEqual(messages);
+    },
+  );
+
+  it('ends a recording and keeps its words when live voice starts', async () => {
+    const { component, fixture, voice, transcripts, setStopResult } = setup();
+    await component.toggle();
+    setStopResult({ ok: true, transcript: 'half a thought' });
+    await TestBed.inject(VoiceOwnerService).claim('chat', 'a', {
+      toggleMute: () => undefined,
+      release: async () => undefined,
+    });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(voice.stopRecording).toHaveBeenCalledTimes(1);
+    expect(transcripts).toEqual(['half a thought']);
   });
 });

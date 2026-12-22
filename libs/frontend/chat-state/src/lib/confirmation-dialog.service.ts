@@ -53,6 +53,7 @@ export class ConfirmationDialogService {
   confirmWithCheckboxes(
     options: ConfirmationDialogOptions,
   ): Promise<ConfirmationDialogResult> {
+    if (this._isOpen()) this.handleCancel();
     return new Promise((resolve) => {
       this.resolveResult = resolve;
       this.resolveBoolean = null;

@@ -1622,6 +1622,31 @@ describe('VoiceSessionLoop', () => {
       expect(h.audio.play).toHaveBeenCalledTimes(sentences.length);
     });
 
+    it('says how to repair missing speech files, for speech and for dictation', async () => {
+      const missing = {
+        success: true,
+        data: {
+          ok: false,
+          error: 'missing',
+          remediation: 'Install the files.',
+        },
+      };
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.rpc.call.mockResolvedValueOnce(missing);
+      await speakReply(h, 'The build failed.');
+      expect(h.store.voiceError()).toEqual({
+        kind: 'assets',
+        message: 'Install the files.',
+      });
+      expect(h.store.toast()?.action).toBe('retry-speech');
+      h.store.setVoiceError(null);
+      h.rpc.call.mockResolvedValueOnce(missing);
+      await h.loop['onClip'](clip('a'));
+      expect(h.store.voiceError()?.kind).toBe('assets');
+      expect(h.store.draft().failedClip).toBe(true);
+    });
+
     it('ignores Retry once a newer message has superseded the failed reply (TASK_2026_2553_03d0 #2 / R2 review §4)', async () => {
       const h = createHarness('hands-free');
       await h.loop.start();

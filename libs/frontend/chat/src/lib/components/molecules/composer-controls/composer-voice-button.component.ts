@@ -2,13 +2,16 @@ import {
   ChangeDetectionStrategy,
   Component,
   computed,
+  effect,
   inject,
   output,
+  untracked,
 } from '@angular/core';
 import { LucideAngularModule, Mic, Square } from 'lucide-angular';
 import { VoiceOwnerService } from '@ptah-extension/chat-state';
 import { VSCodeService } from '@ptah-extension/core';
 import { COMPOSER_ICON_BUTTON_CLASS } from '@ptah-extension/chat-ui';
+import { CloudSpeechConsentService } from '../../../services/chat-voice/cloud-speech-consent.service';
 import { VoiceInputService } from '../../../services/voice-input.service';
 
 const RECORDING_BUTTON_CLASS =
@@ -36,9 +39,9 @@ const RECORDING_BUTTON_CLASS =
       <button
         [class]="buttonClass()"
         [disabled]="isTranscribing()"
-        [attr.aria-disabled]="liveVoiceElsewhere() ? 'true' : null"
-        [class.opacity-50]="liveVoiceElsewhere()"
-        [class.cursor-not-allowed]="liveVoiceElsewhere()"
+        [attr.aria-disabled]="liveVoiceOn() ? 'true' : null"
+        [class.opacity-50]="liveVoiceOn()"
+        [class.cursor-not-allowed]="liveVoiceOn()"
         (click)="toggle()"
         [title]="label()"
         [attr.aria-label]="label()"
@@ -66,6 +69,8 @@ const RECORDING_BUTTON_CLASS =
 export class ComposerVoiceButtonComponent {
   private readonly voiceInput = inject(VoiceInputService);
   private readonly voiceOwner = inject(VoiceOwnerService);
+  private readonly consent = inject(CloudSpeechConsentService);
+  private starting = false;
 
   /** A transcript (trimmed, non-empty) for the owner to insert at the caret. */
   readonly transcript = output<string>();
@@ -77,7 +82,7 @@ export class ComposerVoiceButtonComponent {
   readonly isTranscribing = this.voiceInput.isTranscribing;
 
   /** Two open microphones would write Ptah's own speech into this draft. */
-  protected readonly liveVoiceElsewhere = computed(
+  protected readonly liveVoiceOn = computed(
     () => this.voiceOwner.owner() !== null && !this.isRecording(),
   );
 
@@ -93,8 +98,8 @@ export class ComposerVoiceButtonComponent {
       ? 'Stop recording'
       : this.isTranscribing()
         ? 'Transcribing...'
-        : this.liveVoiceElsewhere()
-          ? 'Live voice is on in another session'
+        : this.liveVoiceOn()
+          ? 'Live voice is on. Turn it off to dictate here'
           : 'Dictate',
   );
 
@@ -105,6 +110,14 @@ export class ComposerVoiceButtonComponent {
 
   protected readonly MicIcon = Mic;
   protected readonly SquareIcon = Square;
+
+  constructor() {
+    // Live voice took the microphone: end this recording, and keep its words.
+    effect(() => {
+      if (this.voiceOwner.owner() === null || !this.isRecording()) return;
+      untracked(() => void this.toggle());
+    });
+  }
 
   async toggle(): Promise<void> {
     if (this.isTranscribing()) return;
@@ -121,8 +134,18 @@ export class ComposerVoiceButtonComponent {
       return;
     }
 
-    if (this.liveVoiceElsewhere()) return;
-    await this.voiceInput.startRecording();
+    if (this.liveVoiceOn() || this.starting) return;
+    this.starting = true;
+    try {
+      const consent = await this.consent.check();
+      if (consent === 'unknown')
+        this.failed.emit('Could not read the voice settings. Try again.');
+      // Live voice can start while the question is open.
+      if (consent !== 'allowed' || this.liveVoiceOn()) return;
+      await this.voiceInput.startRecording();
+    } finally {
+      this.starting = false;
+    }
     const error = this.voiceInput.error();
     if (error) this.failed.emit(error);
   }

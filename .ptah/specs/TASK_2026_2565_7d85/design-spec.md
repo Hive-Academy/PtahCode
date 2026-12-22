@@ -1300,8 +1300,10 @@ neither covered a mixed configuration. Corrected:
   shared engine, so the Command Center gets it too.
 - Missing local speech files are a new error kind, `assets`, with **Open Voice settings**.
 - A clip without a transcript has a row with **Retry** and **Remove** in the stage.
-- The lane dictate buttons use `aria-disabled`, so the reason stays reachable by keyboard. A
-  recording that already runs can still be stopped.
+- The lane dictate buttons ask the same consent question (`CloudSpeechConsentService`). While live
+  voice is on they use `aria-disabled`, so the reason stays reachable by keyboard; the owner can be
+  any session, so the text is "Live voice is on. Turn it off to dictate here". When live voice
+  starts, a running lane recording stops and its words go into the lane draft.
 
 ---
 

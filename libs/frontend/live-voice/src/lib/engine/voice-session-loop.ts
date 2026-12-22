@@ -142,6 +142,9 @@ function slotKey(id: ClipSlotId): string {
   return `${id.generation}:${id.seq}`;
 }
 
+/** Local speech files are missing; the message says how to repair it. */
+class SpeechFilesMissingError extends Error {}
+
 /** Voice transport for the marked Command Center session across page visits. */
 export class VoiceSessionLoop {
   private readonly vad = new EnergyVad();
@@ -269,15 +272,13 @@ export class VoiceSessionLoop {
     this.playback = new TtsPlaybackQueue(
       (text, sentence) => this.synthesize(text, sentence),
       port.audioFactory ?? browserAudioFactory,
-      (_text, _error, sentence, stage) => this.onSpeechFailure(sentence, stage),
+      (_text, error, sentence, stage) =>
+        this.onSpeechFailure(error, sentence, stage),
       (event) => this.onPlaybackState(event),
     );
   }
 
   // ---------------------------------------------------------------- output
-
-  /** How to repair local speech files that the last synthesis did not find. */
-  private speechRemediation: string | undefined;
 
   private async synthesize(
     text: string,
@@ -288,8 +289,8 @@ export class VoiceSessionLoop {
       { text },
       { timeout: 30_000 },
     );
-    this.speechRemediation =
-      result.data?.ok === false ? result.data.remediation : undefined;
+    if (result.data?.ok === false && result.data.remediation)
+      throw new SpeechFilesMissingError(result.data.remediation);
     if (!result.success || !result.data?.ok)
       throw new Error('Speech unavailable');
     const { audioBase64, mimeType } = result.data;
@@ -300,6 +301,7 @@ export class VoiceSessionLoop {
   }
 
   private onSpeechFailure(
+    error: unknown,
     sentence: SpeechSentence,
     stage: 'synthesis' | 'playback',
   ): void {
@@ -344,6 +346,7 @@ export class VoiceSessionLoop {
     this.reportSpeechFailure(
       stage === 'synthesis' ? 'tts' : 'playback',
       isReply,
+      error instanceof SpeechFilesMissingError ? error.message : null,
     );
   }
 
@@ -488,18 +491,17 @@ export class VoiceSessionLoop {
   private reportSpeechFailure(
     kind: 'tts' | 'playback',
     showRetry: boolean,
+    remediation: string | null,
   ): void {
-    if (kind === 'tts' && this.speechRemediation) {
-      const message = this.speechRemediation;
-      this.port.state.setVoiceError({ kind: 'assets', message });
-      this.port.state.setToast({ message, tone: 'error' });
-      return;
-    }
     const message =
-      kind === 'tts'
+      remediation ??
+      (kind === 'tts'
         ? 'Speech synthesis failed. Text is still available; retry voice when ready.'
-        : 'Speech playback failed. Text is still available; retry voice when ready.';
-    this.port.state.setVoiceError({ kind, message });
+        : 'Speech playback failed. Text is still available; retry voice when ready.');
+    this.port.state.setVoiceError({
+      kind: remediation ? 'assets' : kind,
+      message,
+    });
     this.port.state.setToast(
       showRetry
         ? { message, tone: 'error', action: 'retry-speech' }

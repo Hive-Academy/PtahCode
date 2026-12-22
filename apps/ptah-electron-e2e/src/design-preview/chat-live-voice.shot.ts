@@ -241,6 +241,10 @@ test('Chat composer with live voice', async ({
   const rail = page.locator('ptah-canvas-rail:visible').first();
   const mark = 'ptah-session-voice-mark';
   await expect(rail.locator(mark)).toHaveCount(1);
+  // The owner is in view, so the titlebar has nothing to add.
+  await expect(
+    page.locator('ptah-command-center-voice-indicator button'),
+  ).toHaveCount(0);
   await rail
     .locator('[data-testid="rail-new-session"]')
     .or(page.getByRole('button', { name: 'New session' }))
