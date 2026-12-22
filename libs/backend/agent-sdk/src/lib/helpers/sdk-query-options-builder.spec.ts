@@ -3187,7 +3187,7 @@ describe('getActiveProviderId — retired Codex proxy', () => {
   });
 
   it.each([
-    ['http://127.0.0.1:8888', 'unsloth'],
+    ['http://127.0.0.1:8888', 'unsloth-studio'],
     ['http://127.0.0.1:11434', 'ollama'],
   ])('tells local servers on one host apart (%s)', (baseUrl, id) => {
     expect(

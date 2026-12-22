@@ -247,7 +247,7 @@ describe('resolveStrategy — live ANTHROPIC_PROVIDERS registry', () => {
     expect(nativeAuthProviders).toEqual(['claude-cli']);
   });
 
-  it('the API-key provider set is exactly {openrouter, z-ai, sakana, requesty, unsloth, opencode-zen, opencode-go} — regression guard for acceptance criterion 2', () => {
+  it('the API-key provider set is exactly {openrouter, z-ai, sakana, requesty, unsloth-studio, opencode-zen, opencode-go} — regression guard for acceptance criterion 2', () => {
     const apiKeyRouted = SDK_REGISTRY.filter(
       (p) => resolveStrategy('thirdParty', p) === 'api-key',
     )
