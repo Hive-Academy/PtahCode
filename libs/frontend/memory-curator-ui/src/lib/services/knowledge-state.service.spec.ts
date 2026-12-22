@@ -828,6 +828,76 @@ describe('KnowledgeStateService', () => {
     expect(service.reviewDocuments()[0].decision).toBeNull();
   });
 
+  it('an older base read that ends late does not hide a base created since', async () => {
+    let releaseOld: (value: { bases: unknown[] }) => void = () => undefined;
+    rpc.listBases.mockImplementationOnce(
+      () => new Promise((resolve) => (releaseOld = resolve)),
+    );
+    const older = service.refreshBases(); // read starts before the base exists
+    rpc.createBase.mockResolvedValue({ base: base('b-new') });
+    rpc.listSources.mockResolvedValue({ sources: [] });
+    await service.createBase('New');
+
+    releaseOld({ bases: [base('b1')] });
+    await older;
+
+    expect(service.bases().map((b) => b.id)).toEqual(['b-new']);
+    expect(service.selectedBaseId()).toBe('b-new');
+  });
+
+  it('an older totals read does not bring back older totals', async () => {
+    rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
+    rpc.listSources.mockResolvedValue({ sources: [source('s1')] });
+    rpc.getReview.mockResolvedValue({
+      sourceId: 's1',
+      syncState: 'review',
+      documents: [reviewDoc('d1'), reviewDoc('d2')],
+      rejectedCount: 0,
+      flaggedCount: 0,
+      pendingChunkCount: 0,
+    });
+    await service.refreshBases();
+    await service.openReview('s1');
+    const newer = { ...base('b1'), documentCount: 2, excludedDocumentCount: 2 };
+    const older = { ...base('b1'), documentCount: 2, excludedDocumentCount: 1 };
+    const releases: ((value: { bases: unknown[] }) => void)[] = [];
+    rpc.listBases.mockImplementation(
+      () => new Promise((resolve) => releases.push(resolve)),
+    );
+
+    await service.setDecision('d1', 'exclude');
+    await service.setDecision('d2', 'exclude');
+    releases[1]({ bases: [newer] }); // the later read answers first
+    await Promise.resolve();
+    releases[0]({ bases: [older] }); // the earlier read answers last
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(service.bases()[0].excludedDocumentCount).toBe(2);
+  });
+
+  it('shows an error when the totals read fails after a saved verdict', async () => {
+    rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
+    rpc.listSources.mockResolvedValue({ sources: [source('s1')] });
+    rpc.getReview.mockResolvedValue({
+      sourceId: 's1',
+      syncState: 'review',
+      documents: [reviewDoc('d1')],
+      rejectedCount: 0,
+      flaggedCount: 0,
+      pendingChunkCount: 0,
+    });
+    await service.refreshBases();
+    await service.openReview('s1');
+    rpc.listBases.mockRejectedValue(new Error('host busy'));
+
+    await service.setDecision('d1', 'exclude');
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(service.error()).toBe('host busy');
+  });
+
   it('deleteSource() records the whole cascade as a receipt', async () => {
     rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
     rpc.listSources.mockResolvedValue({ sources: [source('s1')] });

@@ -116,6 +116,12 @@ export class KnowledgeStateService implements MessageHandler {
   private watchers = 0;
   /** Numbers each source read; only the newest one may write its result. */
   private readSeq = 0;
+  /**
+   * Numbers every base list read and every local change to the list. Only the
+   * newest read may write `_bases`, so an older read that ends late cannot hide
+   * a base that was created since, or bring back older totals.
+   */
+  private baseReadSeq = 0;
   /** True once a failed poll has shown its error, until a read succeeds. */
   private pollErrorShown = false;
 
@@ -322,12 +328,20 @@ export class KnowledgeStateService implements MessageHandler {
 
   public async refreshBases(): Promise<void> {
     this._basesState.set('loading');
+    const seq = ++this.baseReadSeq;
     try {
       const { bases } = await this.rpc.listBases();
-      this._bases.set(bases);
+      // An older answer must not replace newer rows, and must not drop the
+      // selection because it predates a base that was created since.
+      const newest = seq === this.baseReadSeq;
+      if (newest) this._bases.set(bases);
       this._basesState.set('ready');
       const selected = this._selectedBaseId();
-      if (selected !== null && !bases.some((base) => base.id === selected)) {
+      if (
+        newest &&
+        selected !== null &&
+        !bases.some((base) => base.id === selected)
+      ) {
         this._selectedBaseId.set(null);
         this._sources.set([]);
         this._sourcesState.set('idle');
@@ -358,6 +372,8 @@ export class KnowledgeStateService implements MessageHandler {
         trimmed,
         description?.trim() || undefined,
       );
+      // A read that began before this change would hide the new base.
+      this.baseReadSeq += 1;
       this._bases.update((bases) => [...bases, base]);
       this._basesState.set('ready');
       await this.selectBase(base.id);
@@ -492,12 +508,18 @@ export class KnowledgeStateService implements MessageHandler {
    * read the sources, so it cannot start a read loop with `refreshSources`.
    */
   private async reloadBaseTotals(): Promise<void> {
+    const seq = ++this.baseReadSeq;
     try {
       const { bases } = await this.rpc.listBases();
-      this._bases.set(bases);
-    } catch {
-      // degradation-audit: optional-capability - the totals stay as they were
-      // until the next base read; every explicit read reports its own error.
+      if (seq === this.baseReadSeq) this._bases.set(bases);
+    } catch (error: unknown) {
+      // The header would keep old totals with nothing to say so: show it, but
+      // never replace a message that is already on screen.
+      if (this._error() === null) {
+        this._error.set(
+          messageOf(error, 'The knowledge base totals could not be refreshed.'),
+        );
+      }
     }
   }
 
