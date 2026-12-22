@@ -30,6 +30,7 @@ import {
   GREP_MAX_FILES_VISITED,
   GREP_TIMEOUT_MS,
 } from './grep.limits';
+import { SAFE_GIT } from './safe-git';
 
 export type GrepEngineName = 'rg' | 'git' | 'node';
 
@@ -486,7 +487,7 @@ export function isGitWorkTree(
     probe = new Promise<boolean>((resolve) => {
       execFile(
         gitBinary,
-        ['-C', rootReal, 'rev-parse', '--is-inside-work-tree'],
+        [...SAFE_GIT, '-C', rootReal, 'rev-parse', '--is-inside-work-tree'],
         { timeout: GIT_PROBE_TIMEOUT_MS, windowsHide: true },
         // A failed probe (not a
         // repository, git broken) means "not a work tree": the Node walk runs.
@@ -522,7 +523,7 @@ export function canGitGrepSearchRoot(
   return new Promise<boolean>((resolve) => {
     execFile(
       gitBinary,
-      ['-C', rootReal, 'check-ignore', '-q', '--', '.'],
+      [...SAFE_GIT, '-C', rootReal, 'check-ignore', '-q', '--', '.'],
       { timeout: GIT_PROBE_TIMEOUT_MS, windowsHide: true },
       (error) => {
         const exitCode =
@@ -812,6 +813,7 @@ export function buildGitGrepArgs(
   relativeTarget: string,
 ): string[] {
   const args = [
+    ...SAFE_GIT,
     '-C',
     request.rootReal,
     '-c',

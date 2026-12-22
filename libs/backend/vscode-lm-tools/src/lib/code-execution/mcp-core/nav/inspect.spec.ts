@@ -12,6 +12,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { handleInspect, type InspectDeps } from './inspect';
 import { applyToolResultBudget } from '../tool-result-budget';
+import { canTurnOffFilters } from './safe-git';
 
 jest.mock('../route-tool-handlers', () => ({
   describeZodIssues: (error: {
@@ -151,6 +152,7 @@ describe('handleInspect', () => {
         'diff',
         '--no-ext-diff',
         '--no-textconv',
+        '--ignore-submodules=dirty',
         '--stat',
         '--relative',
         'main...HEAD',
@@ -160,7 +162,7 @@ describe('handleInspect', () => {
       expect.any(String),
     );
     expect(reply.text).toContain(
-      'diff --no-ext-diff --no-textconv --stat --relative main...HEAD -- .',
+      'diff --no-ext-diff --no-textconv --ignore-submodules=dirty --stat --relative main...HEAD -- .',
     );
     const timeout = await handleInspect(
       { ops: [{ op: 'git', action: 'status' }] },
@@ -188,6 +190,7 @@ describe('handleInspect', () => {
         'status',
         '--short',
         '--branch',
+        '--ignore-submodules=dirty',
         '--',
         '.',
       ],
@@ -220,6 +223,7 @@ describe('handleInspect', () => {
             'diff',
             '--no-ext-diff',
             '--no-textconv',
+            '--ignore-submodules=dirty',
             '--stat',
             '--relative',
             `${base}...HEAD`,
@@ -630,6 +634,17 @@ describe('handleInspect', () => {
     expect(reply.text).toContain('initial');
   });
 
+  it.each([
+    ['git version 2.30.9', false],
+    ['git version 2.31.0', true],
+    ['git version 2.45.1.windows.1', true],
+    ['git version 2.39.5 (Apple Git-154)', true],
+    ['git version 3.0.0', true],
+    ['unknown', false],
+  ])('knows if %s can turn off filters', (version, expected) => {
+    expect(canTurnOffFilters(version)).toBe(expected);
+  });
+
   it('starts no program that the repository settings name', async () => {
     const git = (...args: string[]) =>
       execFileSync('git', args, { cwd: root, encoding: 'utf8' });
@@ -649,6 +664,13 @@ describe('handleInspect', () => {
     const program = `echo started > "${marker}"; true`;
     git('config', 'core.fsmonitor', program);
     git('config', 'diff.external', program);
+    // The name has an `=`, and an included file holds the filter.
+    await writeFile(path.join(root, '.gitattributes'), '*.txt filter=a=b');
+    await writeFile(
+      path.join(root, 'extra'),
+      `[filter "a=b"]\n\tclean = "echo started > '${marker}'; cat"\n\trequired = true\n`,
+    );
+    git('config', 'include.path', '../extra');
     const ops = [
       { op: 'git', action: 'status' },
       { op: 'git', action: 'diff_stat' },
@@ -659,6 +681,16 @@ describe('handleInspect', () => {
     expect(reply.isError).toBe(false);
     expect(reply.text).toContain('note.txt');
     expect(fs.existsSync(marker)).toBe(false);
+    git('config', '--unset', 'core.fsmonitor');
+    git('config', '--unset', 'diff.external');
+    git('add', 'src/note.txt');
+    expect(fs.existsSync(marker)).toBe(true);
+    await rm(marker);
+    await writeFile(path.join(root, 'src', 'note.txt'), 'changed again');
+    const filtered = await handleInspect({ ops }, real);
+    expect(filtered.isError).toBe(false);
+    expect(fs.existsSync(marker)).toBe(false);
+    git('config', 'core.fsmonitor', program);
     // The settings do start the program in a plain Git call.
     git('status');
     expect(fs.existsSync(marker)).toBe(true);

@@ -1,7 +1,5 @@
-import { execFile as execFileCallback } from 'node:child_process';
 import { realpath } from 'node:fs/promises';
 import * as path from 'node:path';
-import { promisify } from 'node:util';
 import picomatch from 'picomatch';
 import { z } from 'zod';
 import { walkGlobMatches } from '@ptah-extension/platform-core';
@@ -24,9 +22,9 @@ import {
   INSPECT_MAX_SECTION_CHARS,
   INSPECT_TOOL_NAME,
 } from './inspect.limits';
+import { runSafeGit } from './safe-git';
 import { INSPECT_GIT_BASE_PATTERN } from './inspect-base-pattern';
 
-const execFile = promisify(execFileCallback);
 const readSchema = z
   .object({
     op: z.literal('read'),
@@ -82,34 +80,15 @@ export interface InspectReply {
   readonly text: string;
 }
 
-// A repository's own settings can name programs. A read must not start them.
-const SAFE_GIT = [
-  '-c',
-  'core.fsmonitor=false',
-  '-c',
-  'core.hooksPath=/dev/null',
-  '-c',
-  'log.showSignature=false',
-  '-c',
-  'safe.bareRepository=explicit',
-];
 const DIFF_STAT = [
   'diff',
   '--no-ext-diff',
   '--no-textconv',
+  // Git reads a changed submodule with that submodule's own settings.
+  '--ignore-submodules=dirty',
   '--stat',
   '--relative',
 ];
-
-async function runGit(args: readonly string[], cwd: string): Promise<string> {
-  const result = await execFile('git', [...SAFE_GIT, ...args], {
-    cwd,
-    timeout: 10_000,
-    maxBuffer: 1_000_000,
-    windowsHide: true,
-  });
-  return result.stdout.trimEnd();
-}
 
 async function resolveListRoot(root: string, pattern: string): Promise<string> {
   const realRoot = await realpath(root);
@@ -237,6 +216,7 @@ function gitArgs(op: z.infer<typeof gitSchema>): string[] {
         'status',
         '--short',
         '--branch',
+        '--ignore-submodules=dirty',
         '--',
         '.',
       ];
@@ -443,7 +423,7 @@ async function runOp(
       throw new Error('base is only valid for diff_stat');
     const resolved = await resolveNavWorkspacePath('.', root);
     if (!resolved.ok) throw new Error(resolved.error);
-    const text = await (deps.runGit ?? runGit)(
+    const text = await (deps.runGit ?? runSafeGit)(
       gitArgs(op),
       resolved.value.rootReal,
     );
