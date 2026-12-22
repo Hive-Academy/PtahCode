@@ -646,6 +646,26 @@ describe('PermissionHandlerService', () => {
       expect(service.unmatchedPermissions()).toEqual([req]);
     });
 
+    it('shows the approval that starts an agent, which its tile does not show', () => {
+      const state = emptyStreamingState();
+      state.toolCallMap.set('agent-call', ['start']);
+      const start = { eventType: 'tool_start', isTaskTool: true };
+      state.events.set('start', start as never);
+      tabSignals.tabs.set([
+        { id: 'tab-1', claudeSessionId: 'sess-1', streamingState: state },
+      ]);
+      tabSignals.activeTabStreamingState.set(state);
+      const request = makePermissionRequest({
+        toolName: 'ordinary',
+        toolUseId: 'agent-call',
+      });
+      service.handlePermissionRequest(request);
+      service.attachPromptTargets(request.id, ['tab-1']);
+
+      expect(service.unmatchedPermissions()).toEqual([request]);
+      expect(service.unmatchedPermissionsForTab('tab-1')).toEqual([request]);
+    });
+
     it('projects an inactive pane from its own tool tree and verified targets', () => {
       const paneState = emptyStreamingState();
       tabSignals.tabs.set([

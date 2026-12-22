@@ -72,7 +72,14 @@ describe('Provider-session approval presentation', () => {
         throw new Error('Invalid permission request id');
       return payload.id;
     };
-    return { ports, present, respond, broadcastMessage, resolveAttention, logger };
+    return {
+      ports,
+      present,
+      respond,
+      broadcastMessage,
+      resolveAttention,
+      logger,
+    };
   }
 
   const address = { sessionId, threadId: 'native-thread', requestId: 'req-5' };
@@ -99,7 +106,10 @@ describe('Provider-session approval presentation', () => {
   it('omits the tab when it is the session id', () => {
     const h = harness(sessionId);
     h.present();
-    const payload = h.broadcastMessage.mock.calls[0][1] as Record<string, unknown>;
+    const payload = h.broadcastMessage.mock.calls[0][1] as Record<
+      string,
+      unknown
+    >;
     expect(payload).not.toHaveProperty('tabId');
   });
 
@@ -119,23 +129,35 @@ describe('Provider-session approval presentation', () => {
           'Permission request timed out after 60000ms without an answer from the UI. This was a timeout, not a user denial.',
       },
     });
+    // The expired card leaves the chat.
+    expect(h.broadcastMessage).toHaveBeenLastCalledWith(
+      'permission:auto-resolved',
+      expect.objectContaining({ id: wireId, sessionId }),
+    );
     expect(h.resolveAttention).toHaveBeenCalledWith(
       attentionRequestKey('permission', wireId),
       now,
     );
-    expect(h.ports.handlePermissionResponse({ id: wireId, decision: 'allow' })).toBe(false);
+    expect(
+      h.ports.handlePermissionResponse({ id: wireId, decision: 'allow' }),
+    ).toBe(false);
   });
 
   it('accepts a response and clears the timer', () => {
     const h = harness();
     const wireId = h.present();
     expect(jest.getTimerCount()).toBe(1);
-    expect(h.ports.handlePermissionResponse({ id: wireId, decision: 'allow' })).toBe(true);
+    expect(
+      h.ports.handlePermissionResponse({ id: wireId, decision: 'allow' }),
+    ).toBe(true);
     expect(h.respond).toHaveBeenCalledWith(
       address,
       expect.objectContaining({
         kind: 'provider-session',
-        response: expect.objectContaining({ decision: 'accept', contextId: 'context' }),
+        response: expect.objectContaining({
+          decision: 'accept',
+          contextId: 'context',
+        }),
       }),
     );
     expect(jest.getTimerCount()).toBe(0);
@@ -150,10 +172,17 @@ describe('Provider-session approval presentation', () => {
   ] as const)('maps %s to %s and keeps the reason', (decision, expected) => {
     const h = harness();
     const wireId = h.present();
-    h.ports.handlePermissionResponse({ id: wireId, decision, reason: 'because' });
+    h.ports.handlePermissionResponse({
+      id: wireId,
+      decision,
+      reason: 'because',
+    });
     expect(h.respond).toHaveBeenCalledWith(address, {
       kind: 'provider-session',
-      response: expect.objectContaining({ decision: expected, reason: 'because' }),
+      response: expect.objectContaining({
+        decision: expected,
+        reason: 'because',
+      }),
     });
   });
 
@@ -169,7 +198,9 @@ describe('Provider-session approval presentation', () => {
       } else {
         h.respond.mockReturnValueOnce(false);
       }
-      expect(h.ports.handlePermissionResponse({ id: wireId, decision: 'allow' })).toBe(true);
+      expect(
+        h.ports.handlePermissionResponse({ id: wireId, decision: 'allow' }),
+      ).toBe(true);
       expect(h.broadcastMessage).toHaveBeenLastCalledWith(
         MESSAGE_TYPES.PERMISSION_AUTO_RESOLVED,
         { id: wireId, sessionId, toolName: 'execute' },
@@ -181,7 +212,9 @@ describe('Provider-session approval presentation', () => {
             : 'approval-response-rejected',
       });
       expect(jest.getTimerCount()).toBe(0);
-      expect(h.ports.handlePermissionResponse({ id: wireId, decision: 'allow' })).toBe(false);
+      expect(
+        h.ports.handlePermissionResponse({ id: wireId, decision: 'allow' }),
+      ).toBe(false);
     },
   );
 
@@ -205,7 +238,11 @@ describe('Provider-session approval presentation', () => {
   it('ignores a cancellation for another request', () => {
     const h = harness();
     h.present();
-    h.ports.presentation.cancelPrompt({ sessionId, requestId: 'other', reason: 'timeout' });
+    h.ports.presentation.cancelPrompt({
+      sessionId,
+      requestId: 'other',
+      reason: 'timeout',
+    });
     expect(jest.getTimerCount()).toBe(1);
   });
 
@@ -219,7 +256,9 @@ describe('Provider-session approval presentation', () => {
       { id: first, sessionId, toolName: 'execute' },
     );
     expect(jest.getTimerCount()).toBe(1);
-    expect(h.ports.handlePermissionResponse({ id: first, decision: 'allow' })).toBe(false);
+    expect(
+      h.ports.handlePermissionResponse({ id: first, decision: 'allow' }),
+    ).toBe(false);
   });
 
   it('declines when the card cannot be delivered', async () => {
@@ -231,7 +270,9 @@ describe('Provider-session approval presentation', () => {
     expect(h.logger.error).toHaveBeenCalled();
     expect(h.respond).toHaveBeenCalledWith(
       address,
-      expect.objectContaining({ response: expect.objectContaining({ decision: 'decline' }) }),
+      expect.objectContaining({
+        response: expect.objectContaining({ decision: 'decline' }),
+      }),
     );
     expect(jest.getTimerCount()).toBe(0);
   });
@@ -239,7 +280,10 @@ describe('Provider-session approval presentation', () => {
   it('names a request without a kind as a neutral tool', () => {
     const h = harness();
     const base = prompt();
-    h.present({ ...base, request: { requestId: 'req-5', title: 'Do it', input: 'raw' } });
+    h.present({
+      ...base,
+      request: { requestId: 'req-5', title: 'Do it', input: 'raw' },
+    });
     expect(h.broadcastMessage).toHaveBeenCalledWith(
       MESSAGE_TYPES.PERMISSION_REQUEST,
       expect.objectContaining({ toolName: 'tool', toolInput: {} }),

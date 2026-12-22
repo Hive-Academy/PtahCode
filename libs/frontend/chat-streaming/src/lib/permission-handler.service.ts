@@ -37,6 +37,7 @@ import {
   type AskUserQuestionResponse,
 } from '@ptah-extension/shared';
 import { TabManagerService } from '@ptah-extension/chat-state';
+import type { StreamingState } from '@ptah-extension/chat-types';
 import { NotificationService, VSCodeService } from '@ptah-extension/core';
 import { attentionRequestKey } from '@ptah-extension/shared';
 
@@ -235,10 +236,27 @@ export class PermissionHandlerService {
    * Helper to extract tool IDs from execution tree (finalized messages)
    */
   private extractToolIds(node: ExecutionNode, set: Set<string>): void {
-    if (node.toolCallId) {
+    if (node.toolCallId && node.type !== 'agent') {
       set.add(node.toolCallId);
     }
     node.children?.forEach((child) => this.extractToolIds(child, set));
+  }
+
+  /**
+   * Live tool calls whose own card shows an approval. An agent tile or bubble
+   * shows only the approvals of its child tools, so the approval that starts
+   * the agent needs the fallback card.
+   */
+  private liveToolIds(state: StreamingState | null | undefined): string[] {
+    if (!state) return [];
+    return [...state.toolCallMap].flatMap(([toolCallId, eventIds]) =>
+      eventIds.some((id) => {
+        const event = state.events.get(id);
+        return event?.eventType === 'tool_start' && event.isTaskTool;
+      })
+        ? []
+        : [toolCallId],
+    );
   }
 
   /**
@@ -351,11 +369,7 @@ export class PermissionHandlerService {
         this.extractToolIds(msg.streamingState, toolIds);
       }
     });
-    if (streamingState?.toolCallMap) {
-      for (const toolCallId of streamingState.toolCallMap.keys()) {
-        toolIds.add(toolCallId);
-      }
-    }
+    for (const id of this.liveToolIds(streamingState)) toolIds.add(id);
     this._lastToolIdsTabId = tabId;
     this._lastToolIdsMsgCount = msgCount;
     this._lastToolIdsKeyFingerprint = keyFingerprint;
@@ -433,9 +447,7 @@ export class PermissionHandlerService {
       if (message.streamingState)
         this.extractToolIds(message.streamingState, toolIds);
     }
-    for (const toolId of tab.streamingState?.toolCallMap?.keys() ?? []) {
-      toolIds.add(toolId);
-    }
+    for (const id of this.liveToolIds(tab.streamingState)) toolIds.add(id);
     return targetRequests.filter(
       (request) => !request.toolUseId || !toolIds.has(request.toolUseId),
     );

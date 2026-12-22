@@ -189,6 +189,8 @@ export function createProviderSessionApprovalPresentation(
             current,
             `Permission request timed out after ${timeoutMs}ms without an answer from the UI. This was a timeout, not a user denial.`,
           );
+          // The expired card must not stay in the chat.
+          autoResolved(id, current);
         }, timeoutMs);
         // The manager's attention observer raises the host notice.
         void ports.webviewManager
