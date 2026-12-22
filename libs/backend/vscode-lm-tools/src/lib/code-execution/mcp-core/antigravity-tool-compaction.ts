@@ -11,10 +11,37 @@ export const ANTIGRAVITY_TOOL_DECLARATION_BUDGET = 1400;
 /** The `cli` query marker Antigravity's Ptah MCP attachment is tagged with. */
 export const ANTIGRAVITY_CALLER_CLI = 'antigravity';
 
+/**
+ * The tools an agy lane gets directly. In `agy acp`, a client's MCP tools
+ * load lazily: the model sees only their names, must read a schema file, and
+ * calls them through `call_mcp_tool`, so it falls back to its native tools.
+ * agy loads a tool up front when its declaration carries
+ * `_meta["antigravity/alwaysLoad"]`. Keep this to the frequent read tools:
+ * each one costs up to the declaration budget in every prompt.
+ */
+const ANTIGRAVITY_EAGER_TOOLS: ReadonlySet<string> = new Set([
+  'ptah_search_files',
+  'ptah_grep',
+  'ptah_read_symbol',
+  'ptah_inspect',
+]);
+
 interface SizedToolDeclaration {
   name: string;
   description: string;
   inputSchema?: unknown;
+  _meta?: Record<string, unknown>;
+}
+
+/** Mark the host's frequent read tools for up-front loading by agy. */
+export function markAntigravityEagerTools(
+  tools: readonly SizedToolDeclaration[],
+): SizedToolDeclaration[] {
+  return tools.map((tool) =>
+    ANTIGRAVITY_EAGER_TOOLS.has(tool.name)
+      ? { ...tool, _meta: { ...tool._meta, 'antigravity/alwaysLoad': true } }
+      : tool,
+  );
 }
 
 /** Approximate the Go cache size, including HTML and line-separator escapes. */
