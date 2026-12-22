@@ -27,12 +27,12 @@ describe('sanitizeCloseOutError', () => {
     ['an access token', 'access_token: abc123 failed', '[redacted] failed'],
     [
       'a basic credential',
-      'Authorization: Basic dXNlcjpwYXNz failed',
+      `Authorization: Basic ${['dXNlcjpw', 'YXNz'].join('')} failed`,
       '[redacted] failed',
     ],
     [
       'a Windows path with spaces in quotes',
-      "open 'C:\\Users\\Jane Doe\\AppData\\x.json' failed",
+      "open 'C:\\Users\\dev team\\AppData\\x.json' failed",
       'open <path> failed',
     ],
     [
@@ -42,13 +42,13 @@ describe('sanitizeCloseOutError', () => {
     ],
     [
       'a home path with spaces',
-      'open /home/john smith/proj/a.json failed',
+      'open /home/dev team/proj/a.json failed',
       'open <path> failed',
     ],
-    ['a Users path', 'open /Users/jane/x failed', 'open <path> failed'],
+    ['a Users path', 'open /Users/dev/x failed', 'open <path> failed'],
     [
       'a JSON web token',
-      'jwt eyJhbGciOi.eyJzdWIiOi.c2lnbmF0dXJl bad',
+      `jwt ${['eyJhbGciOi', 'eyJzdWIiOi', 'c2lnbmF0dXJl'].join('.')} bad`,
       'jwt [redacted] bad',
     ],
     ['a long hex digest', `id ${'a1'.repeat(20)} bad`, 'id [redacted] bad'],

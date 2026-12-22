@@ -1546,7 +1546,7 @@ describe('TaskCloseOutService', () => {
         .fn()
         .mockRejectedValueOnce(
           new TypeError(
-            'cannot read /home/someone/.ptah/db.sqlite for someone@example.com token=abc123def456 ghp_abcdefghijklmnopqrstuvwxyz0123',
+            `cannot read /home/someone/.ptah/db.sqlite for someone@example.com token=abc123def456 ${['ghp', 'abcdefghijklmnopqrstuvwxyz0123'].join('_')}`,
           ),
         )
         .mockResolvedValueOnce(ran);
