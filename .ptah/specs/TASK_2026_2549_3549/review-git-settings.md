@@ -1,10 +1,11 @@
 # Review: programs named in Git settings (Pi auto-edit)
 
-An independent reviewer checked the fix for the Critical finding of the PtahCode review in two rounds.
+An independent reviewer checked the fix for the Critical finding of the PtahCode review in three rounds.
 
 - **Round one:** the first fix was not complete. The search tools and content filters were not covered.
 - **Round two:** the confirmed findings of this pull request were closed, except four small gaps.
-- **After round two:** these gaps are fixed too. The author tested these last changes; the reviewer did not see them.
+- **Round three (`a234e04a09`):** approved. The four gaps are closed and no regression was found. One Low note is fixed after
+  it: the approval card now shows the rights text above the diff, so a long diff does not hide it.
 
 The result:
 
