@@ -1877,6 +1877,22 @@ describe('TaskCloseOutService', () => {
       expect(memoryOf(last)).toMatchObject({ state: 'ok', reason: null });
     });
 
+    it('saves the removal of a session that was only gated on its first attempt', async () => {
+      const gated = { kind: 'gated', gate: 'in-flight' };
+      const curate = jest.fn().mockResolvedValue(gated);
+      const { store, service } = memoryHost(curate);
+      const progress = jest.spyOn(store, 'recordCloseOutStepProgress');
+      const run = await service.run({ ...input, sessionIds: ['s1'] });
+      expect(progress.mock.calls.map(([, , detail]) => detail)).toEqual([
+        `in-progress done= todo=${sessionRef('s1')}`,
+        'in-progress done=',
+      ]);
+      expect(memoryOf(run)).toMatchObject({
+        state: 'skipped',
+        reason: 'all-sessions-gated',
+      });
+    });
+
     it('keeps the step failed when the session that was running at a crash has no link', async () => {
       const curate = jest.fn().mockResolvedValue(ran);
       const { store, service } = memoryHost(curate);

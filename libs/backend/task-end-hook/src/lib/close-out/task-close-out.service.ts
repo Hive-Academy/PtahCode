@@ -446,7 +446,10 @@ export class TaskCloseOutService {
       } else if (outcome.kind === 'gated') {
         // A gate on a first attempt is not a failure, as before. A session
         // that failed earlier keeps its place on the list.
-        if (!earlier.has(ref)) todo.delete(ref);
+        if (!earlier.has(ref)) {
+          todo.delete(ref);
+          this.saveProgress(runId, finished, todo);
+        }
       } else if (isIssue(outcome)) {
         this.saveProgress(runId, finished, todo);
         this.warnSafely('[task-close-out] memory curation did not succeed', {
