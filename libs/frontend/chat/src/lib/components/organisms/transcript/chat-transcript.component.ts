@@ -111,6 +111,13 @@ import { LaneEventRowComponent } from '../../molecules/lane-event/lane-event-row
 
 import { PtahButtonDirective } from '@ptah-extension/ui';
 import { mergeTranscriptMessages } from './transcript-message-order';
+import {
+  KnowledgeInjectionStore,
+  type KnowledgeInjectionRecord,
+} from '../../../services/knowledge-injection.store';
+
+/** One shared empty list, so a turn without knowledge changes no input. */
+const EMPTY_KNOWLEDGE: readonly KnowledgeInjectionRecord[] = Object.freeze([]);
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set<string>();
 const EMPTY_MESSAGES: readonly ExecutionChatMessage[] = [];
 const EMPTY_TREES: readonly ExecutionNode[] = [];
@@ -298,6 +305,7 @@ export class ChatTranscriptComponent {
   });
   private readonly ngZone = inject(NgZone);
   private readonly changeSetStore = inject(ChangeSetStore);
+  private readonly knowledgeInjections = inject(KnowledgeInjectionStore);
   private readonly changeSetActions = inject(ChangeSetActionsService);
 
   /**
@@ -964,6 +972,26 @@ export class ChatTranscriptComponent {
    * so every message of a streaming turn agrees with its disclosure row.
    * `null` leaves the bubble's own auto rule (closed once settled).
    */
+  /**
+   * What the host injected into one turn from the user's own knowledge
+   * (U9 limit 5).
+   *
+   * Attributed by arrival time: the `knowledge:injected` payload carries
+   * `injectedAt` and no turn id, because the host injects from a hook that
+   * knows nothing about the renderer's turn grouping. A live turn has no
+   * settled end, so its window stays open.
+   */
+  protected knowledgeFor(
+    turn: TurnContext | null,
+  ): readonly KnowledgeInjectionRecord[] {
+    if (!turn) return EMPTY_KNOWLEDGE;
+    return this.knowledgeInjections.forTurn(
+      this.sessionId(),
+      turn.startTs,
+      turn.settledEndTs,
+    );
+  }
+
   protected logOpenFor(turn: TurnContext | null): boolean | null {
     if (!turn) return null;
     return turnLogOpenOf(

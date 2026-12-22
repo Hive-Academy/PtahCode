@@ -518,13 +518,39 @@ export interface KnowledgeProgressPayload {
   readonly at: number;
 }
 
+/**
+ * One passage as it entered a turn.
+ *
+ * NOT `KnowledgePassageWire`: an injected passage carries the concept it came
+ * from and the options a `mixed` one compares, and it carries no `binding`,
+ * because the strip shows what the model was told rather than how the gate
+ * classified it. Mirrors `KnowledgeInjectedPassage` in `knowledge-contracts`.
+ */
+export interface KnowledgeInjectedPassageWire {
+  readonly chunkId: string;
+  readonly conceptSlug: string;
+  readonly heading: string;
+  readonly excerpt: string;
+  readonly score: number;
+  /**
+   * The options a `mixed` passage compares, empty for every other binding.
+   *
+   * The strip shows the same `compares X and Y` label the model saw: the user
+   * should never read a stronger claim in the UI than the one that reached the
+   * model.
+   */
+  readonly vendors: readonly string[];
+  readonly citation: KnowledgeCitationWire;
+}
+
 /** `knowledge:injected` — U9 limit 5, the "Knowledge used" turn strip. */
 export interface KnowledgeInjectedEventPayload {
   readonly sessionId: string;
   readonly baseId: string;
   readonly decisionArea: string;
   readonly toolName: string;
-  readonly passages: readonly KnowledgePassageWire[];
+  readonly passages: readonly KnowledgeInjectedPassageWire[];
+  /** Tokens the block actually cost, always at or under the ceiling. */
   readonly tokenCount: number;
   readonly injectedAt: number;
 }

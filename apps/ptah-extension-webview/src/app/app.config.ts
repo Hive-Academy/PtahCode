@@ -72,6 +72,7 @@ import {
   VoiceDownloadProgressService,
   VoiceProviderErrorService,
   ChangeSetStore,
+  KnowledgeInjectionStore,
   SessionGitStatsStore,
   ChatAgentFeedbackSender,
   provideHarnessChatProposalStore,
@@ -326,6 +327,14 @@ export const appConfig: ApplicationConfig = {
     // Eager because a push for the open session must merge before any chip
     // chunk loads; the store imports nothing from git-ui.
     { provide: MESSAGE_HANDLERS, useExisting: ChangeSetStore, multi: true },
+    // Knowledge used in a turn (TASK_2026_2577, U9 limit 5): `knowledge:injected`
+    // arrives from a host hook, so a turn can carry knowledge before the
+    // transcript asks for any. Eager for the same reason the change-set store is.
+    {
+      provide: MESSAGE_HANDLERS,
+      useExisting: KnowledgeInjectionStore,
+      multi: true,
+    },
     {
       provide: MESSAGE_HANDLERS,
       useExisting: SessionGitStatsStore,
