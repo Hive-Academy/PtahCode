@@ -338,6 +338,7 @@ export class PiSettingsComponent implements OnInit {
         this.chooseSource(s.choice?.connectionId ?? '');
       }
     } catch (error) {
+      // degradation-audit: optional-capability — Older hosts may lack the settings RPC. Current request failures set the UI error.
       if (sequence !== this.sequence) return;
       if (action.action === 'read') {
         if (

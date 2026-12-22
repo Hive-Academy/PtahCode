@@ -143,12 +143,13 @@ function registered(services: Services, root: string) {
     try {
       return realpathSync(path) === root;
     } catch {
+      // degradation-audit: optional-capability — An unresolved workspace entry cannot establish root membership.
       return false;
     }
   });
 }
 function permitted(
-  manager: Services['manager'],
+  { manager, logger }: Services,
   owner: string,
   args: Readonly<Record<string, unknown>>,
 ) {
@@ -167,6 +168,8 @@ function permitted(
       )
     );
   } catch {
+    // degradation-audit: reported — logger.warn records the failed ownership lookup before denial.
+    logger.warn('PI_AGENT_STATUS_FAILED');
     return false;
   }
 }
@@ -194,6 +197,7 @@ function result(value: unknown) {
 export function createPiComposition(options: {
   userData: string;
   settings: Host['settings'];
+  logger: Services['logger'];
   services(): Services;
   capture(): () => Owner | undefined;
   support?: Host['support'];
@@ -293,6 +297,8 @@ export function createPiComposition(options: {
       }
       return connection;
     } catch {
+      // degradation-audit: reported — the host logger covers failures before services are ready.
+      options.logger.warn('PI_CONNECTION_INIT_FAILED');
       return undefined;
     }
   }
@@ -306,6 +312,8 @@ export function createPiComposition(options: {
         return undefined;
       return settingsConnection()?.generation();
     } catch {
+      // degradation-audit: reported — the host logger records failed generation lookups.
+      options.logger.warn('PI_GENERATION_READ_FAILED');
       return undefined;
     }
   }
@@ -340,7 +348,7 @@ export function createPiComposition(options: {
               current(chat, live) &&
               (modeController === live.modeController ||
                 nativeToolKind(name) === 'read') &&
-              permitted(services.manager, request.runId, args),
+              permitted(services, request.runId, args),
           }
         : undefined,
     );
@@ -519,6 +527,8 @@ export function createPiComposition(options: {
           try {
             canonical = realpathSync(folder);
           } catch {
+            // degradation-audit: reported — logger.warn records the failed history check without the path.
+            services.logger.warn('PI_HISTORY_ROOT_CHECK_FAILED');
             return false;
           }
           const rel = relative(canonical, dir);
@@ -1020,9 +1030,11 @@ export function createElectronPiRuntime(
     IWorkspaceProvider & { fileSettings: PtahFileSettingsManager }
   >(PLATFORM_TOKENS.WORKSPACE_PROVIDER);
   const settings = piSettings(fileSettings);
+  const logger = container.resolve<Logger>(TOKENS.LOGGER);
   const runtime = createPiComposition({
     userData: electron.userData,
     settings,
+    logger,
     capture() {
       const window = electron.getMainWindow();
       const frame =
@@ -1071,7 +1083,7 @@ export function createElectronPiRuntime(
       return {
         userData: electron.userData,
         fetch,
-        logger: container.resolve<Logger>(TOKENS.LOGGER),
+        logger,
         connections: piConnections(settings),
         keys: container.resolve<AuthSecretsService>(
           TOKENS.AUTH_SECRETS_SERVICE,

@@ -306,6 +306,7 @@ function relayFetch(open: PiOpenMessage): typeof fetch {
               try {
                 if (normalize && data) data = normalize(data);
               } catch {
+                // degradation-audit: reported — fail() errors the response stream and rejects the inference request.
                 fail();
                 return;
               }
@@ -616,6 +617,7 @@ function subscribeToDeltas(created: AgentSession) {
           owner.duplicateToolId = true;
           owner.failed = true;
           // Keep journal acknowledgements live while the SDK stops.
+          // degradation-audit: optional-capability — SDK abort is best effort once duplicate tool IDs have failed the turn.
           void created.abort().catch(() => undefined);
           return;
         }
@@ -653,6 +655,7 @@ function abort() {
   turn.changed.emit('release');
   session?.clearQueue();
   session?.abortCompaction();
+  // degradation-audit: optional-capability — SDK abort is best effort after revoking the turn signal and pending calls.
   void session?.abort().catch(() => undefined);
 }
 async function handle(message: PiHostMessage) {
@@ -802,6 +805,7 @@ port.on('message', ({ data }) => {
       port.postMessage(frame),
     );
     const message = channel.receive(data);
+    // degradation-audit: reported — fault() sends a fault frame to the host and schedules worker exit.
     if (message) void handle(message).catch(fault);
   } catch {
     if (channel) fault();

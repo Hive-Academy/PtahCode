@@ -177,6 +177,7 @@ export function buildPiCatalog(
         decoders.set(tool.name, mapped.decode);
         return entry;
       } catch {
+        // degradation-audit: reported — buildPiCatalog returns skipped names for the warning in pi-composition describe().
         skipped.push(definition.name);
         return [];
       }

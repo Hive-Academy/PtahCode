@@ -462,6 +462,7 @@ export class NativeToolBridge {
         try {
           return realpathSync(folder) === s.workspaceRoot;
         } catch {
+          // degradation-audit: optional-capability — A folder that cannot be resolved cannot prove workspace membership.
           return false;
         }
       })

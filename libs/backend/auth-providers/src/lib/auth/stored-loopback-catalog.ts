@@ -8,6 +8,7 @@ type CatalogResult =
   | { models: PiSettingsModel[]; skippedIds?: boolean }
   | { failure: 'missing-key' | 'refused' | 'unavailable' | 'stale' | 'empty' };
 
+// degradation-audit: optional-capability — Zod drops invalid optional context limits while retaining the model ID.
 const tokens = z.number().int().positive().optional().catch(undefined);
 const row = z.object({
   id: z.string().regex(/^[a-zA-Z0-9_.:@/-]{1,256}$/),

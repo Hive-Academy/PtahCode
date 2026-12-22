@@ -238,8 +238,13 @@ export class ProviderSessionSessionControls {
               session.pendingInterrupt = false;
               void live
                 .interrupt(turnId)
-                .catch(() => this.close(session, 'broken'))
-                .catch(() => undefined);
+                .catch(() => {
+                  this.deps.logger.warn('PROVIDER_COMPACT_INTERRUPT_FAILED');
+                  return this.close(session, 'broken');
+                })
+                .catch(() => {
+                  this.deps.logger.warn('PROVIDER_COMPACT_RELEASE_FAILED');
+                });
             }
           },
           usage: (turnId, usage) =>

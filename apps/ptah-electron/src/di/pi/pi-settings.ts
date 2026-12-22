@@ -38,6 +38,7 @@ type Connection = Pick<
   | 'settingsSource'
   | 'withdraw'
   | 'generation'
+  | 'reportCatalogDialogFailure'
 >;
 const enabledKey = 'provider.ptah-pi.enabled';
 const choiceKey = 'provider.ptah-pi.selection';
@@ -67,6 +68,7 @@ async function askToList(
   origin: string,
   name: string,
   lifetime: AbortSignal,
+  reportFailure: Connection['reportCatalogDialogFailure'],
 ) {
   const controller = new AbortController();
   const signal = AbortSignal.any([
@@ -93,6 +95,8 @@ async function askToList(
     if (answer === 'no-window') return 'no-window' as const;
     return answer === 1 && !signal.aborted && Date.now() - start < 120000;
   } catch {
+    // degradation-audit: reported — reportCatalogDialogFailure warns unless consent already expired or was revoked.
+    if (!signal.aborted) reportFailure();
     return false;
   } finally {
     controller.abort();
@@ -215,6 +219,7 @@ export function createPiSettings(
             target.origin,
             source.name,
             lifetime,
+            conn.reportCatalogDialogFailure,
           ).finally(() => pending.delete(lifetime));
           pending.set(lifetime, answer);
         }

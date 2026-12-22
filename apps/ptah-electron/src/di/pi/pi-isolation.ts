@@ -490,6 +490,7 @@ export class Turn {
   ) {
     if (timeoutMs !== undefined)
       this.timer = new PiOperationDeadline(timeoutMs, expire);
+    // degradation-audit: reported — PiLiveSession.complete signals failure via admission, terminal event or compact().
     void this.completion.promise.catch(() => undefined);
   }
   overCapacity() {

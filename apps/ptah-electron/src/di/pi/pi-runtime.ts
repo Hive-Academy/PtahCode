@@ -170,6 +170,7 @@ export class PiLiveSession implements ProviderSession {
         requireState(this.bytes <= 2 * PI_RECORD_BYTES);
       },
     );
+    // degradation-audit: reported — close() returns the original closed promise, including shutdown failures.
     void this.closed.promise.catch(() => undefined);
   }
   private notify(
@@ -341,6 +342,7 @@ export class PiLiveSession implements ProviderSession {
       this.channel.send(message, guard);
       return true;
     } catch {
+      // degradation-audit: reported — stop() fails startup or the active turn and signals session closure.
       this.stop();
       return false;
     }
@@ -650,6 +652,7 @@ export class PiLiveSession implements ProviderSession {
             summary ? 'compaction' : turn.prompted ? 'continuation' : 'prompt',
           );
         } catch {
+          // degradation-audit: reported — stop('journal-failed') reports the failure through turn completion.
           turn.journalFailed = true;
           this.stop('journal-failed');
           return;
@@ -670,6 +673,7 @@ export class PiLiveSession implements ProviderSession {
           );
           call.deadline.renew(660_000);
           const ack = deferred<void>();
+          // degradation-audit: reported — The chunk sender awaits the original ack promise after sending.
           void ack.promise.catch(() => undefined);
           call.credit = { index, ack, end };
           this.send({
@@ -911,6 +915,7 @@ export class PiLiveSession implements ProviderSession {
       try {
         this.child?.kill();
       } catch {
+        // degradation-audit: reported — unconfirmed() rejects the session close promise on kill failure.
         unconfirmed();
         return;
       }
@@ -933,6 +938,7 @@ export class PiLiveSession implements ProviderSession {
     this.stop();
     clearTimeout(this.killer);
     clearTimeout(this.killDeadline);
+    // degradation-audit: optional-capability — Exit waits for turn settlement solely to order journal cleanup.
     if (this.turn) await this.turn.completion.promise.catch(() => undefined);
     try {
       this.closeJournal();
@@ -1218,6 +1224,7 @@ export class PiChatRuntime implements PiChatRuntimePort {
   }
   async open(request: Request, signal?: AbortSignal) {
     const stopped = this.sessions.get(request.runId)?.stopping;
+    // degradation-audit: optional-capability — Reopening waits for prior shutdown to settle and checks session ownership again.
     if (stopped) await stopped.catch(() => undefined);
     if (signal?.aborted) throw failure('cancelled');
     requireState(

@@ -294,6 +294,7 @@ async function fixture(instructions?: string) {
   function compose() {
     const host = createPiComposition({
       userData,
+      logger,
       settings,
       services,
       support: () => ({ supported: true }),
@@ -826,6 +827,7 @@ describe('Pi Electron host', () => {
       throw new Error('Unavailable');
     });
     expect(f.host.settingsConnection()).toBeUndefined();
+    expect(f.logger.warn).toHaveBeenCalledWith('PI_CONNECTION_INIT_FAILED');
     expect(f.host.generation()).toBeUndefined();
   });
   it('opens this repository’s long rules with the production catalog', async () => {
@@ -1194,6 +1196,7 @@ describe('Pi Electron host', () => {
         await chat.ports.release(id, 'tab-closed');
         await f.settings.writeGlobal(enabled, false);
         const offline = createPiComposition({
+          logger: f.logger,
           settings: f.settings,
           userData: f.userData,
           services: () => {

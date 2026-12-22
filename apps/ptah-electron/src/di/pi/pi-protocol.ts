@@ -380,6 +380,7 @@ export class PiChannel<Side extends 'host' | 'worker'> {
         try {
           guard.check();
         } catch (error) {
+          // degradation-audit: reported — guard.refused receives the check error before any chunk is sent.
           this.pending.shift();
           this.queuedBytes -= item.bytes.length;
           guard.refused(error);

@@ -52,6 +52,7 @@ function executable(path: string): boolean {
     accessSync(path, fs.X_OK);
     return statSync(path).isFile();
   } catch {
+    // degradation-audit: optional-capability — A missing or inaccessible executable fails the host support probe.
     return false;
   }
 }
@@ -67,6 +68,7 @@ function procAvailable(): boolean {
       closeSync(fd);
     }
   } catch {
+    // degradation-audit: optional-capability — Unreadable procfs entries make process tracking unavailable.
     return false;
   }
 }
@@ -577,6 +579,7 @@ async function runBash(
           env: { PATH: searchPath, HOME: home, LANG: 'C.UTF-8' },
           detached: true,
           stdio: ['pipe', 'pipe', 'pipe'],
+          windowsHide: true,
         },
       );
       const output = new BashOutput();
@@ -673,6 +676,7 @@ function readDirectoryInfo(path: string): DirectoryInfo | undefined {
   try {
     return { mode: lstatSync(path).mode, canonicalPath: realpathSync(path) };
   } catch {
+    // degradation-audit: optional-capability — Only PATH directories with verifiable mode and canonical path qualify.
     return undefined;
   }
 }

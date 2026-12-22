@@ -1022,6 +1022,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         try {
           this.checkPiStart(pi, guard.caller, plannedPath, task);
         } catch (error) {
+          // degradation-audit: reported — cancelAdmission saves the refusal reason for runAcceptedStart to surface.
           this.cancelAdmission(admission, errorMessage(error));
           return;
         }

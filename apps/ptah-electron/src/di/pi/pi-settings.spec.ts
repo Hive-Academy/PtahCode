@@ -19,6 +19,7 @@ function setup(name = 'Studio') {
     consent: false,
   };
   const connection = {
+    reportCatalogDialogFailure: jest.fn(),
     settingsSources: () => [source],
     settingsSource: () => ({ ...target }),
     settingsChoice: () => choice,
@@ -65,6 +66,15 @@ describe('Pi desktop settings', () => {
         detail: `Ptah sends the saved key to ${h.target.origin} to read the model list. No chat text is sent.\nConnection: Studio${'x'.repeat(74)}`,
       }),
     );
+  });
+
+  it('reports a failed dialog without forwarding its error or granting access', async () => {
+    const h = setup();
+    h.show.mockRejectedValueOnce(new Error('private dialog details'));
+    expect((await h.handle(save)).cancelled).toBe(true);
+    expect(h.connection.reportCatalogDialogFailure.mock.calls).toEqual([[]]);
+    expect(h.get).not.toHaveBeenCalled();
+    expect(h.write).not.toHaveBeenCalled();
   });
 
   it('distinguishes a missing focused window from Cancel and grants nothing', async () => {

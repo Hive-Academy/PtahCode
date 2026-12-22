@@ -40,6 +40,7 @@ async function applyOne(
       );
     }
   } catch (error) {
+    // degradation-audit: optional-capability — Providers may omit effort support. Other failures reach logger.warn below.
     if (
       what === 'effort' &&
       error instanceof RpcUserError &&

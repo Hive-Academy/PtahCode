@@ -314,6 +314,7 @@ export function createPiConnection(ports: Ports) {
       failed = false;
       revoked = false;
     } catch {
+      // degradation-audit: reported — commit logs PI_CONSENT_PERSIST_FAILED before shutting down.
       failed = true;
       reason = 'consent-storage';
       ports.logger.warn('PI_CONSENT_PERSIST_FAILED');
@@ -343,6 +344,7 @@ export function createPiConnection(ports: Ports) {
       const protection = ports.secrets.getValueProtection?.(slot(state));
       return protection !== undefined && protection !== 'missing';
     } catch {
+      // degradation-audit: reported — warn() logs the secret protection lookup failure without reading the key.
       warn();
       return false;
     }
@@ -427,6 +429,7 @@ export function createPiConnection(ports: Ports) {
         present(state)
       );
     } catch {
+      // degradation-audit: reported — warn() logs unavailable connection state before rejecting the grant.
       warn();
       return false;
     }
@@ -551,6 +554,7 @@ export function createPiConnection(ports: Ports) {
       if (model && choice.model !== model) return undefined;
       return resolve(choice);
     } catch {
+      // degradation-audit: reported — warn() logs the failed choice lookup before returning no candidate.
       warn();
       return undefined;
     }
@@ -604,6 +608,7 @@ export function createPiConnection(ports: Ports) {
       proposed.delete(id);
       return true;
     } catch {
+      // degradation-audit: reported — warn() logs the consent prompt failure before denying approval.
       warn();
       return false;
     }
@@ -632,6 +637,7 @@ export function createPiConnection(ports: Ports) {
         consentRevision,
       };
     } catch {
+      // degradation-audit: reported — warn() logs the failed child consent lookup before withholding the grant.
       warn();
       return undefined;
     }
@@ -719,6 +725,7 @@ export function createPiConnection(ports: Ports) {
         });
       return true;
     } catch {
+      // degradation-audit: reported — warn() logs the authorization failure before refusing the session.
       warn();
       return false;
     } finally {
@@ -761,6 +768,7 @@ export function createPiConnection(ports: Ports) {
       chat.nativeSessionId = nativeSessionId;
       return true;
     } catch {
+      // degradation-audit: reported — warn() logs the failed chat binding update before returning false.
       warn();
       return false;
     }
@@ -837,6 +845,9 @@ export function createPiConnection(ports: Ports) {
   );
   refresh();
   return {
+    reportCatalogDialogFailure() {
+      ports.logger.warn('PI_CATALOG_DIALOG_FAILED');
+    },
     settingsSources(): PiSettingsSource[] {
       const result: PiSettingsSource[] = [
         { sourceId: 'anthropic', connectionId: 'anthropic', name: 'Anthropic' },
@@ -881,6 +892,7 @@ export function createPiConnection(ports: Ports) {
           target.apiRoot,
         );
       } catch {
+        // degradation-audit: optional-capability — Only origins accepted by piSourceOrigin qualify as settings sources.
         return undefined;
       }
       const id = source.connectionId;
@@ -944,6 +956,7 @@ export function createPiConnection(ports: Ports) {
       try {
         disk.remove(filename(nativeSessionId));
       } catch {
+        // degradation-audit: reported — warn() logs the failed removal of the saved chat binding.
         warn();
         return false;
       }
