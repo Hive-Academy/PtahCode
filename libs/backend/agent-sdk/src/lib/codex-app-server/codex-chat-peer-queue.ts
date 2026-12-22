@@ -32,6 +32,19 @@ export class CodexChatPeerQueue {
     return this.active.has(session) || (this.queued.get(session)?.length ?? 0) > 0;
   }
 
+  /**
+   * Messages that wait for a turn: every queued entry, plus a started entry
+   * whose turn the runtime has not admitted yet. An admitted entry is the
+   * running turn, not queued input.
+   */
+  pendingCount(session: QueueSession): number {
+    const starting = this.active.get(session);
+    return (
+      (this.queued.get(session)?.length ?? 0) +
+      (starting && !starting.admitted ? 1 : 0)
+    );
+  }
+
   enqueueFollowUp(
     session: QueueSession,
     threadId: string,
