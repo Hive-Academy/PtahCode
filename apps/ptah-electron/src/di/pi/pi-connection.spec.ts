@@ -215,14 +215,41 @@ describe('Pi main connection', () => {
     async (baseUrl) => {
       await f.settings.writeGlobal(entries, [{ ...entry, baseUrl }]);
       const sources = f.host.settingsSources();
-      expect(sources[1]).toMatchObject({
+      const source = sources.find((row) => row.connectionId === entry.id);
+      if (!source) throw new Error('Missing connection');
+      expect(source).toMatchObject({
         name: entry.name,
         reason: expect.stringContaining('http://127.0.0.1:<port>/v1'),
       });
       expect(JSON.stringify(sources)).not.toContain('user:pass');
-      expect(f.host.settingsSource(sources[1])).toBeUndefined();
+      expect(f.host.settingsSource(source)).toBeUndefined();
     },
   );
+  it('offers the built-in Unsloth provider with its default or saved address', async () => {
+    const source = f.host
+      .settingsSources()
+      .find((row) => row.connectionId === 'unsloth');
+    expect(source).toEqual({
+      sourceId: 'unsloth-local',
+      connectionId: 'unsloth',
+      name: 'Unsloth',
+    });
+    if (!source) return;
+    const origin = () => f.host.settingsSource(source)?.origin;
+    expect(origin()).toBe('http://127.0.0.1:8888');
+    for (const saved of [
+      'http://127.0.0.1:9000',
+      'http://127.0.0.1:9000/v1/',
+    ]) {
+      await f.settings.writeGlobal('provider.unsloth.baseUrl', saved);
+      expect(origin()).toBe('http://127.0.0.1:9000');
+    }
+    await f.settings.writeGlobal(
+      'provider.unsloth.baseUrl',
+      'https://example.test',
+    );
+    expect(origin()).toBeUndefined();
+  });
   it('expires model list permission on key, endpoint, withdrawal, disable and restart', async () => {
     await enable();
     const lifetime = () =>

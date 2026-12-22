@@ -5,6 +5,7 @@ import {
 import {
   isBuiltInProviderId,
   piDefaultOutputLimit,
+  UNSLOTH_PROVIDER_ENTRY,
 } from '@ptah-extension/shared';
 
 /** Reviewed host routing data. Stored connections must be explicitly bound at setup. */
@@ -81,7 +82,8 @@ export function piSourceOrigin(
   let origin: string;
   if (record.origin === 'loopback') {
     if (
-      isBuiltInProviderId(connectionId) ||
+      (isBuiltInProviderId(connectionId) &&
+        connectionId !== UNSLOTH_PROVIDER_ENTRY.id) ||
       authProviderIdOfSecretKey(PROVIDER_KEY_SECRET_PREFIX + connectionId) !==
         connectionId
     )

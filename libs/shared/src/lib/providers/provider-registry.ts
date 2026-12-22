@@ -44,6 +44,7 @@ import { CLAUDE_CLI_PROVIDER_ENTRY } from './entries/claude-cli-provider-entry';
 import { ANTHROPIC_API_LANE_ENTRY } from './entries/anthropic-api-lane-entry';
 import { SAKANA_PROVIDER_ENTRY } from './entries/sakana-provider-entry';
 import { REQUESTY_PROVIDER_ENTRY } from './entries/requesty-provider-entry';
+import { UNSLOTH_PROVIDER_ENTRY } from './entries/unsloth-provider-entry';
 import {
   OPENCODE_ZEN_PROVIDER_ENTRY,
   OPENCODE_GO_PROVIDER_ENTRY,
@@ -256,6 +257,7 @@ export const ANTHROPIC_PROVIDERS = [
   OLLAMA_PROVIDER_ENTRY,
   OLLAMA_CLOUD_PROVIDER_ENTRY,
   LM_STUDIO_PROVIDER_ENTRY,
+  UNSLOTH_PROVIDER_ENTRY,
   CLAUDE_CLI_PROVIDER_ENTRY,
   SAKANA_PROVIDER_ENTRY,
   REQUESTY_PROVIDER_ENTRY,
@@ -280,6 +282,7 @@ export type AnthropicProviderId =
   | 'ollama'
   | 'ollama-cloud'
   | 'lm-studio'
+  | 'unsloth'
   | typeof CLAUDE_CLI_PROVIDER_ID
   | 'sakana'
   | 'requesty'

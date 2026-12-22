@@ -41,6 +41,10 @@ describe('Pi stored source', () => {
       }).endpoint,
     ).toBe('https://api.anthropic.com/v1/messages');
   });
+  it('accepts the built-in Unsloth provider', () =>
+    expect(
+      bindPiModel({ ...local, connectionId: 'unsloth' }).connectionId,
+    ).toBe('unsloth'));
   it.each([
     'http://localhost/v1',
     'http://127.1/v1',

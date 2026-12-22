@@ -19,18 +19,19 @@ The **Main agent** section at the top of the Providers tab shows which provider 
 
 ## Supported providers
 
-| Provider                                     | How you connect                         |
-| -------------------------------------------- | --------------------------------------- |
-| [Claude](/providers/claude/)                 | Claude Code sign-in, or an API key      |
-| [OpenAI Codex](/providers/codex/)            | **Sign in with Codex** (ChatGPT plan)   |
-| [GitHub Copilot](/providers/copilot/)        | Copilot CLI sign-in                      |
-| Kimi Code                                  | Kimi Code CLI sign-in                     |
-| [Z.AI (GLM)](/providers/z-ai/)               | API key                                 |
-| [OpenRouter](/providers/openrouter/)         | API key                                 |
-| [Requesty](/providers/requesty/)             | API key                                 |
-| [Sakana (Fugu)](/providers/sakana/)          | API key                                 |
-| [Ollama](/providers/ollama/)                 | Local server, no key                    |
-| [LM Studio](/providers/lm-studio/)           | Local server, no key                    |
+| Provider                              | How you connect                       |
+| ------------------------------------- | ------------------------------------- |
+| [Claude](/providers/claude/)          | Claude Code sign-in, or an API key    |
+| [OpenAI Codex](/providers/codex/)     | **Sign in with Codex** (ChatGPT plan) |
+| [GitHub Copilot](/providers/copilot/) | Copilot CLI sign-in                   |
+| Kimi Code                             | Kimi Code CLI sign-in                 |
+| [Z.AI (GLM)](/providers/z-ai/)        | API key                               |
+| [OpenRouter](/providers/openrouter/)  | API key                               |
+| [Requesty](/providers/requesty/)      | API key                               |
+| [Sakana (Fugu)](/providers/sakana/)   | API key                               |
+| [Ollama](/providers/ollama/)          | Local server, no key                  |
+| [LM Studio](/providers/lm-studio/)    | Local server, no key                  |
+| [Unsloth](/providers/unsloth/)        | Local server, API key                 |
 
 Ptah also has Ollama Cloud, OpenCode Zen, OpenCode Go, and a custom endpoint for any Anthropic- or OpenAI-compatible server. See [Providers](/providers/).
 

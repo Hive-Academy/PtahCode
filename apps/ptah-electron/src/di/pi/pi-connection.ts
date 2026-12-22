@@ -28,6 +28,7 @@ import {
   findExactModelPricing,
   getModelContextWindow,
   CustomProviderEntrySchema,
+  UNSLOTH_PROVIDER_ENTRY,
   type PiSettingsSource,
 } from '@ptah-extension/shared';
 import {
@@ -402,6 +403,13 @@ export function createPiConnection(ports: Ports) {
     let stored: unknown;
     if (record.selector === 'anthropic') {
       apiRoot = record.origin + record.root;
+    } else if (value.connectionId === UNSLOTH_PROVIDER_ENTRY.id) {
+      const { id, baseUrl } = UNSLOTH_PROVIDER_ENTRY;
+      const saved = ports.settings.readGlobal<unknown>(
+        `provider.${id}.baseUrl`,
+      );
+      const base = typeof saved === 'string' && saved.trim();
+      apiRoot = (base || baseUrl).replace(/\/(v1\/?)?$/, '') + record.root;
     } else {
       const entry = ports.connections.get(value.connectionId);
       if (entry?.id !== value.connectionId || entry.lane !== 'openai')
@@ -853,11 +861,16 @@ export function createPiConnection(ports: Ports) {
     settingsSources(): PiSettingsSource[] {
       const result: PiSettingsSource[] = [
         { sourceId: 'anthropic', connectionId: 'anthropic', name: 'Anthropic' },
+        {
+          sourceId: 'unsloth-local',
+          connectionId: UNSLOTH_PROVIDER_ENTRY.id,
+          name: UNSLOTH_PROVIDER_ENTRY.name,
+        },
       ];
       const entries = ports.settings.readGlobal<unknown>(
         CUSTOM_PROVIDER_ENTRIES_KEY,
       );
-      const seen = new Set(['anthropic']);
+      const seen = new Set(result.map((source) => source.connectionId));
       for (const raw of Array.isArray(entries) ? entries : []) {
         const parsed = CustomProviderEntrySchema.safeParse(raw);
         if (!parsed.success || seen.has(parsed.data.id)) continue;

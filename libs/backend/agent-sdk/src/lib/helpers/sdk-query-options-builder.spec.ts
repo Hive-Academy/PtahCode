@@ -3185,6 +3185,18 @@ describe('getActiveProviderId — retired Codex proxy', () => {
       }),
     ).toBe('openai-codex');
   });
+
+  it.each([
+    ['http://127.0.0.1:8888', 'unsloth'],
+    ['http://127.0.0.1:11434', 'ollama'],
+  ])('tells local servers on one host apart (%s)', (baseUrl, id) => {
+    expect(
+      getActiveProviderId({
+        ANTHROPIC_BASE_URL: baseUrl,
+        ANTHROPIC_AUTH_TOKEN: 'fixture',
+      }),
+    ).toBe(id);
+  });
 });
 
 // ---------------------------------------------------------------------------

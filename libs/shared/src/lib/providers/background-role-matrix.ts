@@ -78,6 +78,7 @@ const SDK_CELLS = {
   ollama: SDK_CELL,
   'ollama-cloud': SDK_CELL,
   'lm-studio': SDK_CELL,
+  unsloth: SDK_CELL,
   [CLAUDE_CLI_PROVIDER_ID]: SDK_CELL,
   sakana: SDK_CELL,
   requesty: SDK_CELL,
