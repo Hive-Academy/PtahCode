@@ -1,4 +1,5 @@
 import { acceptsImages } from './pi-capabilities';
+import { isPrivateMode } from './pi-files';
 import { journalImage, validImages } from './pi-images';
 import { piBillingBasis } from './pi-billing';
 import { createHash, randomUUID } from 'node:crypto';
@@ -837,7 +838,7 @@ function load(
   saved?: PiHistoryBinding,
 ): JournalState {
   const stat = fstatSync(fd);
-  if (!stat.isFile() || (stat.mode & 0o077) !== 0) refuse('unsafe');
+  if (!stat.isFile() || !isPrivateMode(stat.mode)) refuse('unsafe');
   if (stat.size > MAX_FILE) refuse('limit');
   const bytes = readFileSync(fd),
     state = new JournalState();
@@ -889,30 +890,14 @@ function load(
 const readFlags =
   constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW;
 
-// Keep the parent pinned until its child has been checked and read.
-function withPrivateDirectory<T>(
-  path: string,
-  entry: string,
-  use: (dir: string) => T,
-): T {
-  const fd = openSync(entry, readFlags | constants.O_DIRECTORY);
-  try {
-    const pinned = process.platform === 'linux' ? '/proc/self/fd/' + fd : path;
-    const current = lstatSync(path);
-    const stat = fstatSync(fd);
-    if (
-      !stat.isDirectory() ||
-      stat.mode & 0o077 ||
-      realpathSync(pinned) !== path ||
-      realpathSync(path) !== path ||
-      current.dev !== stat.dev ||
-      current.ino !== stat.ino
-    )
-      refuse('unsafe');
-    return use(pinned);
-  } finally {
-    closeSync(fd);
-  }
+function checkPrivateDirectory(path: string) {
+  const stat = lstatSync(path);
+  if (
+    !stat.isDirectory() ||
+    !isPrivateMode(stat.mode) ||
+    realpathSync(path) !== path
+  )
+    refuse('unsafe');
 }
 
 function syncDir(path: string) {
@@ -988,7 +973,7 @@ export class PiHistory implements RuntimeJournal {
         mkdirSync(directory, { recursive: true, mode: 0o700 });
       if (
         realpathSync(directory) !== directory ||
-        (lstatSync(directory).mode & 0o077) !== 0
+        !isPrivateMode(lstatSync(directory).mode)
       )
         refuse('unsafe');
       if (mode !== 'read-only') syncDir(join(directory, '..'));
@@ -1203,7 +1188,7 @@ export class PiHistory implements RuntimeJournal {
     try {
       const a = fstatSync(fd),
         b = lstatSync(index);
-      if (!a.isFile() || a.mode & 0o077) refuse('unsafe');
+      if (!a.isFile() || !isPrivateMode(a.mode)) refuse('unsafe');
       if (a.ino !== b.ino || a.dev !== b.dev || !b.isFile()) refuse('foreign');
       if (writer) {
         const live = fstatSync(writer.fd);
@@ -1444,14 +1429,18 @@ export class PiHistory implements RuntimeJournal {
           this.mode === 'read-only' ? ([] as RecordBody[]) : undefined;
         const writer = host?.writers.get(binding.nativeId);
         const parent = dirname(this.directory);
+        if (rows) {
+          checkPrivateDirectory(parent);
+          checkPrivateDirectory(this.directory);
+        }
         const { fd, state } = rows
-          ? withPrivateDirectory(parent, parent, (pi) =>
-              withPrivateDirectory(
-                this.directory,
-                join(pi, basename(this.directory)),
-                (dir) =>
-                  this.openBound(binding, false, undefined, rows, dir, writer),
-              ),
+          ? this.openBound(
+              binding,
+              false,
+              undefined,
+              rows,
+              this.directory,
+              writer,
             )
           : this.openBound(binding, false);
         closeSync(fd);

@@ -19,6 +19,8 @@ import type { PiProviderSessionOpenRequest as Request } from '@ptah-extension/pr
 import type { PiOperation } from './pi-runtime';
 import { PiHistory, PiHistoryError } from './pi-history';
 
+// Windows has no Unix mode bits and restricts file links.
+const unixOnly = process.platform === 'win32' ? it.skip : it;
 const secret = 'synthetic-private-value-19374';
 let home: string, dir: string, store: PiHistory;
 const natives: string[] = [];
@@ -346,47 +348,53 @@ it('limits replay to recent messages and leaves restore complete', async () => {
   expect(store.restore(c.resume)).toHaveLength(5);
 });
 
-it('rejects a replaced or public parent and linked or nonregular journals', () => {
-  const c = chat();
-  store.close(c.op.nativeId);
-  const reader = new PiHistory(dir, 'read-only');
-  chmodSync(home, 0o755);
-  refused(() => reader.read(c.binding), 'unsafe');
-  chmodSync(home, 0o700);
-  const moved = home + '-moved';
-  renameSync(home, moved);
-  try {
-    symlinkSync(moved, home);
+unixOnly(
+  'rejects a replaced or public parent and linked or nonregular journals',
+  () => {
+    const c = chat();
+    store.close(c.op.nativeId);
+    const reader = new PiHistory(dir, 'read-only');
+    chmodSync(home, 0o755);
+    refused(() => reader.read(c.binding), 'unsafe');
+    chmodSync(home, 0o700);
+    const moved = home + '-moved';
+    renameSync(home, moved);
+    try {
+      symlinkSync(moved, home);
+      expect(() => reader.read(c.binding)).toThrow(PiHistoryError);
+    } finally {
+      rmSync(home, { force: true });
+      renameSync(moved, home);
+    }
+    renameSync(c.path, c.path + '.old');
+    symlinkSync(c.path + '.old', c.path);
     expect(() => reader.read(c.binding)).toThrow(PiHistoryError);
-  } finally {
-    rmSync(home, { force: true });
-    renameSync(moved, home);
-  }
-  renameSync(c.path, c.path + '.old');
-  symlinkSync(c.path + '.old', c.path);
-  expect(() => reader.read(c.binding)).toThrow(PiHistoryError);
-  rmSync(c.path);
-  mkdirSync(c.path);
-  expect(() => reader.read(c.binding)).toThrow(PiHistoryError);
-});
+    rmSync(c.path);
+    mkdirSync(c.path);
+    expect(() => reader.read(c.binding)).toThrow(PiHistoryError);
+  },
+);
 
-it('opens pinned directories and the offline journal without following links or waiting for a writer', () => {
-  const c = chat();
-  store.close(c.op.nativeId);
-  const spy = jest.spyOn(
-    jest.requireActual<typeof import('node:fs')>('node:fs'),
-    'openSync',
-  );
-  try {
-    new PiHistory(dir, 'read-only').read(c.binding);
-    const flags = constants.O_NONBLOCK | constants.O_NOFOLLOW;
-    expect(
-      spy.mock.calls.filter(([, mode]) => (Number(mode) & flags) === flags),
-    ).toHaveLength(3);
-  } finally {
-    spy.mockRestore();
-  }
-});
+unixOnly(
+  'opens the offline journal without following links or waiting for a writer',
+  () => {
+    const c = chat();
+    store.close(c.op.nativeId);
+    const spy = jest.spyOn(
+      jest.requireActual<typeof import('node:fs')>('node:fs'),
+      'openSync',
+    );
+    try {
+      new PiHistory(dir, 'read-only').read(c.binding);
+      const flags = constants.O_NONBLOCK | constants.O_NOFOLLOW;
+      expect(
+        spy.mock.calls.filter(([, mode]) => (Number(mode) & flags) === flags),
+      ).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
+  },
+);
 
 it('restores TodoWrite input and result for the todo view after resume', async () => {
   const c = chat();
@@ -627,133 +635,146 @@ it.each(['entry', 'begin'])(
     expect(store.read(c.binding).warning).toBeUndefined();
   },
 );
-it('restores the SDK session ID, leaf and compacted context while offline display retains old text', async () => {
-  const c = chat();
-  const sdkEnv = {
-    HOME: home,
-    PI_CODING_AGENT_DIR: home,
-    PATH: process.env['PATH'],
-  };
-  const generate = `
+unixOnly(
+  'restores the SDK session ID, leaf and compacted context while offline display retains old text',
+  async () => {
+    const c = chat();
+    const sdkEnv = {
+      HOME: home,
+      PI_CODING_AGENT_DIR: home,
+      PATH: process.env['PATH'],
+    };
+    const generate = `
     import {SessionManager} from '@earendil-works/pi-coding-agent';
     const m=SessionManager.inMemory(process.argv[1],{id:process.argv[2]});
     m.appendMessage({role:'user',content:'original detail',timestamp:1});
     const keep=m.appendMessage({role:'user',content:'recent',timestamp:2});
     m.appendCompaction('planted fact violet',keep,99);
     console.log(JSON.stringify(m.getEntries()));`;
-  const entries: Parameters<PiHistory['append']>[1][] = JSON.parse(
-    execFileSync(
-      process.execPath,
-      [
-        '--input-type=module',
-        '-e',
-        generate,
-        c.binding.root,
-        c.binding.nativeId,
-      ],
-      { encoding: 'utf8', env: sdkEnv },
-    ),
-  );
-  store.beginTurn(c.op);
-  for (const e of entries) await store.append(c.op, e);
-  store.endTurn(c.op, 'completed');
-  store.close(c.binding.nativeId);
-  const restored = store.restore(c.resume);
-  expect(restored.slice(1)).toEqual(entries);
-  const script = `
+    const entries: Parameters<PiHistory['append']>[1][] = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          generate,
+          c.binding.root,
+          c.binding.nativeId,
+        ],
+        { encoding: 'utf8', env: sdkEnv },
+      ),
+    );
+    store.beginTurn(c.op);
+    for (const e of entries) await store.append(c.op, e);
+    store.endTurn(c.op, 'completed');
+    store.close(c.binding.nativeId);
+    const restored = store.restore(c.resume);
+    expect(restored.slice(1)).toEqual(entries);
+    const script = `
     import {SessionManager} from '@earendil-works/pi-coding-agent';
     import {readFileSync} from 'node:fs';
     const entries=JSON.parse(readFileSync(0,'utf8'));
     const h=entries[0], m=SessionManager.inMemory(h.cwd,{id:h.id},entries);
     console.log(JSON.stringify({id:m.getSessionId(),leaf:m.getLeafId(),context:m.buildSessionContext()}));`;
-  const sdk = JSON.parse(
-    execFileSync(process.execPath, ['--input-type=module', '-e', script], {
-      input: JSON.stringify(restored),
-      encoding: 'utf8',
-      env: { HOME: home, PI_CODING_AGENT_DIR: home, PATH: process.env['PATH'] },
-    }),
-  );
-  expect(sdk.id).toBe(c.binding.nativeId);
-  expect(sdk.leaf).toBe(entries.at(-1)?.['id']);
-  expect(JSON.stringify(sdk.context)).toContain('planted fact violet');
-  expect(JSON.stringify(sdk.context)).not.toContain('original detail');
-  expect(
-    journal()
-      .read(c.binding)
-      .events.map((e) => e.text),
-  ).toEqual(['original detail', 'recent', 'Conversation compacted.']);
-});
-it('refuses invalid entries, foreign identity, damaged records, unsafe rights and closed roots', async () => {
-  const c = chat();
-  store.beginTurn(c.op);
-  const e = message('a', null, 'hello');
-  for (const raw of [
-    { ...e, parentId: 'absent' },
-    { ...e, type: 'unsupported' },
-    { ...e, message: { role: 'assistant' } },
-    { ...e, headers: { authorization: secret } },
-    message('bad', null, 'x'.repeat(1024 * 1024)),
-  ]) {
-    await expect(store.append(c.op, raw)).rejects.toBeInstanceOf(
-      PiHistoryError,
-    );
-  }
-  await store.append(c.op, e);
-  await expect(
-    store.append(
-      { ...c.op, processGeneration: 2 },
-      message('next', 'a', 'stale'),
-    ),
-  ).rejects.toMatchObject({ reason: 'invalid-turn' });
-  await expect(store.append(c.op, e)).rejects.toMatchObject({
-    reason: 'invalid-entry',
-  });
-  await store.append(c.op, message('later', 'a', 'retain this record'));
-  expect(statSync(dir).mode & 0o777).toBe(0o700);
-  expect(statSync(c.path).mode & 0o777).toBe(0o600);
-  for (const f of readdirSync(dir))
-    expect(readFileSync(join(dir, f)).includes(secret)).toBe(false);
-  store.close(c.op.nativeId);
-  refused(() => store.restore({ ...c.resume, model: 'different' }), 'mismatch');
-  refused(() => store.restore({ ...c.resume, runId: 'foreign' }), 'foreign');
-  refused(
-    () =>
-      store.restore({
-        ...c.resume,
-        attach: {
-          method: 'resume',
-          onFailure: 'error',
-          nativeSessionId: randomUUID(),
+    const sdk = JSON.parse(
+      execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+        input: JSON.stringify(restored),
+        encoding: 'utf8',
+        env: {
+          HOME: home,
+          PI_CODING_AGENT_DIR: home,
+          PATH: process.env['PATH'],
         },
       }),
-    'missing',
-  );
-  refused(
-    () =>
-      store.restore({
-        ...c.resume,
-        source: { ...c.resume.source, connectionId: 'other' },
-      }),
-    'mismatch',
-  );
-  chmodSync(c.path, 0o644);
-  refused(() => store.restore(c.resume), 'unsafe');
-  chmodSync(c.path, 0o600);
-  const bytes = readFileSync(c.path);
-  writeFileSync(c.path, bytes.toString().replace('hello', 'hullo'));
-  refused(() => store.restore(c.resume), 'corrupt');
-  expect(readFileSync(c.path, 'utf8')).toBe(
-    bytes.toString().replace('hello', 'hullo'),
-  );
-  expect(store.read(c.binding).warning).toBe('corrupt');
-  expect(
-    store.read(c.binding).events.some((event) => event.text === 'hullo'),
-  ).toBe(false);
-  writeFileSync(c.path, bytes);
-  rmSync(c.binding.root, { recursive: true });
-  refused(() => store.restore(c.resume), 'closed-root');
-  expect(journal().read(c.binding).events.at(-1)?.kind).toBe('interrupted');
-});
+    );
+    expect(sdk.id).toBe(c.binding.nativeId);
+    expect(sdk.leaf).toBe(entries.at(-1)?.['id']);
+    expect(JSON.stringify(sdk.context)).toContain('planted fact violet');
+    expect(JSON.stringify(sdk.context)).not.toContain('original detail');
+    expect(
+      journal()
+        .read(c.binding)
+        .events.map((e) => e.text),
+    ).toEqual(['original detail', 'recent', 'Conversation compacted.']);
+  },
+);
+unixOnly(
+  'refuses invalid entries, foreign identity, damaged records, unsafe rights and closed roots',
+  async () => {
+    const c = chat();
+    store.beginTurn(c.op);
+    const e = message('a', null, 'hello');
+    for (const raw of [
+      { ...e, parentId: 'absent' },
+      { ...e, type: 'unsupported' },
+      { ...e, message: { role: 'assistant' } },
+      { ...e, headers: { authorization: secret } },
+      message('bad', null, 'x'.repeat(1024 * 1024)),
+    ]) {
+      await expect(store.append(c.op, raw)).rejects.toBeInstanceOf(
+        PiHistoryError,
+      );
+    }
+    await store.append(c.op, e);
+    await expect(
+      store.append(
+        { ...c.op, processGeneration: 2 },
+        message('next', 'a', 'stale'),
+      ),
+    ).rejects.toMatchObject({ reason: 'invalid-turn' });
+    await expect(store.append(c.op, e)).rejects.toMatchObject({
+      reason: 'invalid-entry',
+    });
+    await store.append(c.op, message('later', 'a', 'retain this record'));
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+    expect(statSync(c.path).mode & 0o777).toBe(0o600);
+    for (const f of readdirSync(dir))
+      expect(readFileSync(join(dir, f)).includes(secret)).toBe(false);
+    store.close(c.op.nativeId);
+    refused(
+      () => store.restore({ ...c.resume, model: 'different' }),
+      'mismatch',
+    );
+    refused(() => store.restore({ ...c.resume, runId: 'foreign' }), 'foreign');
+    refused(
+      () =>
+        store.restore({
+          ...c.resume,
+          attach: {
+            method: 'resume',
+            onFailure: 'error',
+            nativeSessionId: randomUUID(),
+          },
+        }),
+      'missing',
+    );
+    refused(
+      () =>
+        store.restore({
+          ...c.resume,
+          source: { ...c.resume.source, connectionId: 'other' },
+        }),
+      'mismatch',
+    );
+    chmodSync(c.path, 0o644);
+    refused(() => store.restore(c.resume), 'unsafe');
+    chmodSync(c.path, 0o600);
+    const bytes = readFileSync(c.path);
+    writeFileSync(c.path, bytes.toString().replace('hello', 'hullo'));
+    refused(() => store.restore(c.resume), 'corrupt');
+    expect(readFileSync(c.path, 'utf8')).toBe(
+      bytes.toString().replace('hello', 'hullo'),
+    );
+    expect(store.read(c.binding).warning).toBe('corrupt');
+    expect(
+      store.read(c.binding).events.some((event) => event.text === 'hullo'),
+    ).toBe(false);
+    writeFileSync(c.path, bytes);
+    rmSync(c.binding.root, { recursive: true });
+    refused(() => store.restore(c.resume), 'closed-root');
+    expect(journal().read(c.binding).events.at(-1)?.kind).toBe('interrupted');
+  },
+);
 
 type StoredEntry = Parameters<PiHistory['append']>[1];
 function runSdk<T>(script: string, input: unknown): T {

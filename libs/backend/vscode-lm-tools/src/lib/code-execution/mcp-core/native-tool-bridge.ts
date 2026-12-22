@@ -6,9 +6,9 @@ import {
   type SessionSpawnerService,
 } from '@ptah-extension/cli-agent-runtime';
 import { randomUUID } from 'node:crypto';
-import { constants, lstatSync, realpathSync } from 'node:fs';
-import { open } from 'node:fs/promises';
-import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { lstatSync, realpathSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import Ajv, { type ValidateFunction } from 'ajv';
 import picomatch from 'picomatch';
 import { DEFAULT_WORKSPACE_EXCLUDES } from '@ptah-extension/workspace-intelligence';
@@ -70,53 +70,14 @@ export function createNativeSkillSource(
     async read(name, signal) {
       signal.throwIfAborted();
       const directory = directories.get(name) ?? deny();
-      const parent = await open(
-        directory,
-        constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
-      );
-      try {
-        const pinned = '/proc/self/fd/' + parent.fd;
-        if (realpathSync(pinned) !== directory) deny();
-        const target = realpathSync(pinned + '/SKILL.md');
-        if (!canonicalPathInsideRoot(target, directory)) deny();
-        const file = await open(
-          target,
-          constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-        );
-        try {
-          if (realpathSync('/proc/self/fd/' + file.fd) !== target) deny();
-          const before = await file.stat({ bigint: true });
-          if (!before.isFile() || before.size < 1n || before.size > 262144n)
-            deny();
-          const bytes = Buffer.alloc(Number(before.size) + 1);
-          let offset = 0;
-          while (offset < bytes.length) {
-            signal.throwIfAborted();
-            const { bytesRead } = await file.read(
-              bytes,
-              offset,
-              bytes.length - offset,
-              offset,
-            );
-            if (!bytesRead) break;
-            offset += bytesRead;
-          }
-          const after = await file.stat({ bigint: true });
-          if (
-            BigInt(offset) !== before.size ||
-            after.ctimeNs !== before.ctimeNs
-          )
-            deny();
-          signal.throwIfAborted();
-          return new TextDecoder('utf-8', { fatal: true }).decode(
-            bytes.subarray(0, offset),
-          );
-        } finally {
-          await file.close();
-        }
-      } finally {
-        await parent.close();
-      }
+      if (realpathSync(directory) !== directory) deny();
+      const target = realpathSync(join(directory, 'SKILL.md'));
+      if (!canonicalPathInsideRoot(target, directory)) deny();
+      const stat = lstatSync(target);
+      const { size } = stat;
+      if (!stat.isFile() || size < 1 || size > 262144) deny();
+      const bytes = await readFile(target, { signal });
+      return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     },
   };
 }

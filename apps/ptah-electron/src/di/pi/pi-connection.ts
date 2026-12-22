@@ -37,6 +37,7 @@ import {
   type PiSendHost,
 } from './pi-consent';
 import { checkPiHostSupport } from './pi-operations';
+import { isPrivateMode } from './pi-files';
 
 const enabledKey = 'provider.ptah-pi.enabled';
 const selectionKey = 'provider.ptah-pi.selection';
@@ -147,7 +148,7 @@ function files({ userData, logger }: Ports) {
     if (
       !stat.isDirectory() ||
       fs.realpathSync(dir) !== dir ||
-      stat.mode & 0o077
+      !isPrivateMode(stat.mode)
     )
       throw new Error('Unsafe Pi directory');
   }
@@ -158,7 +159,11 @@ function files({ userData, logger }: Ports) {
         check();
         const file = join(dir, name);
         const stat = fs.lstatSync(file);
-        if (!stat.isFile() || stat.mode & 0o077 || stat.size > 1024 * 1024)
+        if (
+          !stat.isFile() ||
+          !isPrivateMode(stat.mode) ||
+          stat.size > 1024 * 1024
+        )
           throw new Error('Unsafe Pi state');
         return JSON.parse(fs.readFileSync(file, 'utf8'));
       } catch (error) {
