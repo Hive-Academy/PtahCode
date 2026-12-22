@@ -73,8 +73,8 @@ function sameVersion(a: ProjectState | null, b: ProjectState): boolean {
  *
  * Order rule: a pull and a push apply when their `stateId` differs from the
  * held state (a new project: reset) or their `revision` is not lower. A
- * push needs a higher revision. A slow pull that answers after a newer push
- * is ignored, so the page never goes back to an older state.
+ * push needs a higher revision. A pull that answers after a push was applied
+ * meanwhile is ignored, so the page never goes back to an older state.
  */
 @Injectable({ providedIn: 'root' })
 export class ProjectStateStore {
@@ -85,6 +85,8 @@ export class ProjectStateStore {
   private readonly views = new Map<string, Signal<ProjectStateEntry>>();
   private readonly inFlight = new Map<string, Promise<void>>();
   private readonly pageTabs = new Map<string, number>();
+  /** Count of applied pushes per root. A pull that sees it change is stale. */
+  private readonly pushCount = new Map<string, number>();
 
   public readonly entries = this._entries.asReadonly();
 
@@ -143,6 +145,7 @@ export class ProjectStateStore {
   }
 
   private async pull(rootKey: string, workspaceRoot: string): Promise<void> {
+    const pushesBefore = this.pushCount.get(rootKey) ?? 0;
     try {
       const response = await this.rpc.call('harness:get-project-state', {
         workspaceRoot,
@@ -157,6 +160,12 @@ export class ProjectStateStore {
       const data = response.data;
       if (!data.success) {
         this.patch(rootKey, { loading: false, error: data.error });
+        return;
+      }
+      if ((this.pushCount.get(rootKey) ?? 0) !== pushesBefore) {
+        // A push arrived while the read was in flight. It is newer, so the
+        // reply must not replace it (even a missing or other-project reply).
+        this.patch(rootKey, { loading: false, error: null });
         return;
       }
       this.applyPull(rootKey, data.result);
@@ -239,6 +248,7 @@ export class ProjectStateStore {
     ) {
       return false;
     }
+    this.pushCount.set(rootKey, (this.pushCount.get(rootKey) ?? 0) + 1);
     this.set({
       ...current,
       phase: 'ok',

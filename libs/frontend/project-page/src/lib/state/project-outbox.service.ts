@@ -77,7 +77,12 @@ export class ProjectOutboxService {
         const state = entries.get(rootKey)?.state;
         if (!state) continue;
         const next = reconcileOutbox(record, state);
-        if (next !== record) untracked(() => this.write(rootKey, next));
+        if (next !== record) {
+          untracked(() => {
+            this.dropQueuedText(rootKey, record, next);
+            this.write(rootKey, next);
+          });
+        }
       }
     });
 
@@ -348,6 +353,24 @@ export class ProjectOutboxService {
     for (const old of replaced) this.takeFromComposerQueue(rootKey, old.text);
     this.write(rootKey, next);
     return true;
+  }
+
+  /**
+   * Reconciliation removed these `in-composer` entries. Take their text out
+   * of the composer queue too, so an obsolete answer is not sent later. Text
+   * the user already has in the editable chat box is not ours to change.
+   */
+  private dropQueuedText(
+    rootKey: string,
+    before: OutboxRecord,
+    after: OutboxRecord,
+  ): void {
+    const kept = new Set(after.entries.map((e) => e.id));
+    for (const entry of before.entries) {
+      if (entry.phase === 'in-composer' && !kept.has(entry.id)) {
+        this.takeFromComposerQueue(rootKey, entry.text);
+      }
+    }
   }
 
   /** Whether `text` still waits in the composer queue of the workspace's tab. */

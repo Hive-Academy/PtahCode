@@ -440,6 +440,51 @@ describe('ProjectOutboxService', () => {
       expect(outbox.viewFor(ROOT)()?.decisions[0].standing).toBe('decided');
     });
 
+    it('takes the queued text out of the composer when the file contradicts the answer', () => {
+      outbox.draftDecision(ROOT, auth(), 'sso');
+      outbox.draftPartRemoval(ROOT, { id: 'api', name: 'API' });
+      outbox.composeDrafted(ROOT, 'tab-1');
+      store.applyPush(ROOT, {
+        kind: 'ok',
+        state: makeState({
+          revision: 2,
+          decisions: [auth({ status: 'decided', answer: 'pw' })],
+        }),
+      });
+      TestBed.tick();
+      expect(record().entries).toHaveLength(1);
+      expect(queue.get('tab-1')).toBe(
+        'Remove the part "API" from the project.',
+      );
+    });
+
+    it('takes the queued text out of the composer when the file is a new project', () => {
+      outbox.draftDecision(ROOT, auth(), 'sso');
+      outbox.composeDrafted(ROOT, 'tab-1');
+      store.applyPush(ROOT, {
+        kind: 'ok',
+        state: makeState({ stateId: B, revision: 1 }),
+      });
+      TestBed.tick();
+      expect(record().entries).toEqual([]);
+      expect(queue.has('tab-1')).toBe(false);
+    });
+
+    it('leaves text the chat box already took, and does not throw', () => {
+      outbox.draftDecision(ROOT, auth(), 'sso');
+      outbox.composeDrafted(ROOT, 'tab-1');
+      queue.clear(); // the chat box took the text
+      store.applyPush(ROOT, {
+        kind: 'ok',
+        state: makeState({
+          revision: 2,
+          decisions: [auth({ status: 'decided', answer: 'pw' })],
+        }),
+      });
+      TestBed.tick();
+      expect(record().entries).toEqual([]);
+    });
+
     it('discards the record when the file is a new project', () => {
       outbox.draftDecision(ROOT, auth(), 'sso');
       outbox.confirmChoice(ROOT, 'auth', 'sso');

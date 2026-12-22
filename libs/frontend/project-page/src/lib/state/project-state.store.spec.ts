@@ -150,6 +150,60 @@ describe('ProjectStateStore', () => {
       expect(entry.loading).toBe(false);
     });
 
+    describe('a pull in flight while a push arrives', () => {
+      let release: (value: unknown) => void;
+      let pending: Promise<void>;
+
+      beforeEach(() => {
+        call.mockReturnValue(new Promise((resolve) => (release = resolve)));
+        pending = store.refresh(ROOT);
+      });
+
+      it('keeps the push when the pull says missing', async () => {
+        store.applyPush(ROOT, { kind: 'ok', state: makeState({ revision: 2 }) });
+        release(ok({ success: true, result: { kind: 'missing' } }));
+        await pending;
+        const entry = store.entry(ROOT)();
+        expect(entry.phase).toBe('ok');
+        expect(entry.state?.revision).toBe(2);
+        expect(entry.loading).toBe(false);
+      });
+
+      it('keeps the push when the pull is another project', async () => {
+        store.applyPush(ROOT, { kind: 'ok', state: makeState({ revision: 2 }) });
+        release(
+          ok({
+            success: true,
+            result: {
+              kind: 'ok',
+              state: makeState({ stateId: B, revision: 1 }),
+            },
+          }),
+        );
+        await pending;
+        expect(store.entry(ROOT)().state?.stateId).toBe(A);
+      });
+
+      it('keeps the push when the pull is invalid', async () => {
+        store.applyPush(ROOT, { kind: 'ok', state: makeState({ revision: 2 }) });
+        release(
+          ok({
+            success: true,
+            result: { kind: 'invalid', issues: [], newerVersion: false },
+          }),
+        );
+        await pending;
+        expect(store.entry(ROOT)().phase).toBe('ok');
+      });
+    });
+
+    it('still applies a pull that started after the push', async () => {
+      store.applyPush(ROOT, { kind: 'ok', state: makeState({ revision: 2 }) });
+      call.mockResolvedValue(ok({ success: true, result: { kind: 'missing' } }));
+      await store.refresh(ROOT);
+      expect(store.entry(ROOT)().phase).toBe('missing');
+    });
+
     it('lets a pull of another project replace a higher revision', () => {
       store.applyPush(ROOT, { kind: 'ok', state: makeState({ revision: 5 }) });
       store.applyPull(ROOT, {
