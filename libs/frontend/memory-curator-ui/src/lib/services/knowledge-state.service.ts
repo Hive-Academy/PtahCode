@@ -368,7 +368,9 @@ export class KnowledgeStateService implements MessageHandler {
   // Sources
   // -------------------------------------------------------------------------
 
-  public async refreshSources(): Promise<void> {
+  public async refreshSources(
+    options: { readonly poll?: boolean } = {},
+  ): Promise<void> {
     this.stopWatchingSources();
     const generation = this.watchGeneration;
     const baseId = this._selectedBaseId();
@@ -382,7 +384,10 @@ export class KnowledgeStateService implements MessageHandler {
       const { sources } = await this.rpc.listSources(baseId);
       // A slower earlier response must not land under a newer selection: the
       // rows carry the ids that Prepare, Review and Delete then act on.
+      // A read that began before the pane closed is older than the one the
+      // reopened pane started, so it must not write or touch the watch.
       if (this._selectedBaseId() !== baseId) return;
+      if (generation !== this.watchGeneration) return;
       const before = this._sources();
       this._sources.set(sources);
       this._sourcesState.set('ready');
@@ -393,8 +398,13 @@ export class KnowledgeStateService implements MessageHandler {
       // `_error` and the `error` state; the bare `return` above only drops a
       // response the user has already navigated away from.
       if (this._selectedBaseId() !== baseId) return;
+      if (generation !== this.watchGeneration) return;
       this._sourcesState.set('error');
-      this._error.set(messageOf(error, 'The sources could not be read.'));
+      // A background poll that fails must not bring back an error the user
+      // dismissed, or replace the message that is on screen.
+      if (!options.poll || this._error() === null) {
+        this._error.set(messageOf(error, 'The sources could not be read.'));
+      }
       // One failed read must not freeze a run that is still going.
       this.watchRunningSources(this._sources(), generation);
     }
@@ -410,12 +420,12 @@ export class KnowledgeStateService implements MessageHandler {
     sources: readonly KnowledgeSourceEntry[],
     generation: number,
   ): void {
-    this.stopWatchingSources();
     if (generation !== this.watchGeneration) return;
+    this.stopWatchingSources();
     if (!sources.some((source) => source.syncState === 'running')) return;
     this.sourceWatch = setTimeout(() => {
       this.sourceWatch = null;
-      void this.refreshSources();
+      void this.refreshSources({ poll: true });
     }, SOURCE_WATCH_MS);
   }
 
