@@ -815,7 +815,10 @@ describe('Plan Limits provider states', () => {
       const tile = root.querySelectorAll('[data-testid="limit-cell"]')[0];
       expect(tile.querySelectorAll('.gauge')).toHaveLength(windows.length);
       expect(tile.querySelectorAll('.stat-row[data-window-key]')).toHaveLength(windows.length);
+      // Families stand side by side in a full-row card, so the section stays short.
+      expect(tile.querySelector('.cell')?.hasAttribute('data-wide')).toBe(tile.querySelectorAll('.family-row').length > 1);
       if (windows.includes(othersWeekly)) {
+        expect(tile.querySelector('.cell')?.hasAttribute('data-wide')).toBe(true);
         const families = [...tile.querySelectorAll('.family-row')];
         expect(families.map(row => row.getAttribute('data-family'))).toEqual([
           'Gemini models', 'Claude and GPT models',

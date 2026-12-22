@@ -28,13 +28,13 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="dial-grid" data-testid="limits-dials">
-      @for (provider of providers(); track provider.id; let index = $index) {
+      @for (provider of providers(); track provider.id) {
         @let open = isOpen(provider.id);
         @let source = sharedSource(provider);
         <div class="provider" data-testid="limit-cell" [attr.data-provider-id]="provider.id">
-        <div class="cell" [attr.data-open]="open ? '' : null">
+        <div class="cell" [attr.data-open]="open ? '' : null" [attr.data-wide]="isWide(provider) ? '' : null">
           <div class="cell-main">
-            @if (alignsToFamily(index)) {
+            @if (alignsToFamily(provider)) {
               <span class="fam-label fam-space" aria-hidden="true">&nbsp;</span>
             }
             @for (family of provider.families; track family.group) {
@@ -195,7 +195,7 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
     }
     .dial-grid {
       display: grid;
-      /* Always two cards per row, so every card and every dial has one size. */
+      /* Two cards per row. A card with several blocks takes a full row (data-wide). */
       grid-template-columns: repeat(2, minmax(0, 1fr));
       /* Dense: the next cell fills the row above an open panel. */
       grid-auto-flow: row dense;
@@ -221,6 +221,22 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
       color: var(--base-content, oklch(var(--bc)));
       font-size: 11px;
       line-height: 1.3;
+    }
+    /* Several families or tiles stand side by side: the section grows across, not down. */
+    .cell[data-wide] {
+      grid-column: 1 / -1;
+    }
+    .cell[data-wide] .cell-main {
+      flex-flow: row wrap;
+      justify-content: space-evenly;
+      align-items: center;
+    }
+    .cell[data-wide] .family-row {
+      width: auto;
+      min-width: 0;
+    }
+    .cell[data-wide] .family-row + .family-row {
+      border-top: 0;
     }
     .cell:hover,
     .cell[data-open] {
@@ -511,12 +527,20 @@ export class InspectorLimitsDialsComponent {
     return shortProviderLabel(provider.label, this.providers());
   }
 
+  /** A card with more than one family or tile takes a full row and lays them side by side. */
+  protected isWide(provider: InspectorLimitProvider): boolean {
+    const families = provider.families.filter((family) => family.cells.length).length;
+    return families + provider.extraTiles.length > 1;
+  }
+
   /** True when the other card of the row starts with a family name and this one does not. */
-  protected alignsToFamily(index: number): boolean {
-    const providers = this.providers();
-    const startsWithFamily = (provider?: InspectorLimitProvider): boolean =>
-      !!provider?.families.find((family) => family.cells.length)?.group;
-    return !startsWithFamily(providers[index]) && startsWithFamily(providers[index ^ 1]);
+  protected alignsToFamily(provider: InspectorLimitProvider): boolean {
+    if (this.isWide(provider)) return false;
+    // Wide cards own their row, so only the other cards pair up.
+    const paired = this.providers().filter((other) => !this.isWide(other));
+    const startsWithFamily = (other?: InspectorLimitProvider): boolean =>
+      !!other?.families.find((family) => family.cells.length)?.group;
+    return !startsWithFamily(provider) && startsWithFamily(paired[paired.indexOf(provider) ^ 1]);
   }
 
   /**

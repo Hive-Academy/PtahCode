@@ -40,3 +40,8 @@ frame of the Electron renderer.
   desktop mouse as it crossed the test window. A run that hovered each control six times had no miss.
 - Dials, three providers at 540 px: section height 906 to 630 device px (dark) and 783 to 630 (light).
 - Not covered: SVG `<title>` in charts. It is still a system tooltip.
+
+## Added request: use the row, not the height
+
+4. A card with more than one model family or tile (Antigravity, Ollama Cloud) takes a full row and lays
+   its blocks side by side. Other cards keep two per row. Checked at 300 px and 540 px, both themes.
