@@ -111,10 +111,15 @@ describe('project-state-io', () => {
       expect(JSON.stringify(result)).toContain('newer Ptah');
     });
 
-    it('refuses a file over maxFileBytes without reading it', async () => {
+    it('refuses a file over maxFileBytes through the bounded read', async () => {
       store(fs, ' '.repeat(PROJECT_STATE_LIMITS.maxFileBytes + 1));
       const result = await readProjectState(fs, ROOT);
       expect(result.kind).toBe('invalid');
+      expect(JSON.stringify(result)).toContain('larger than');
+      expect(fs.readFileBoundedNoFollow).toHaveBeenCalledWith(
+        FILE,
+        PROJECT_STATE_LIMITS.maxFileBytes,
+      );
       expect(fs.readFile).not.toHaveBeenCalled();
     });
   });
@@ -153,17 +158,40 @@ describe('project-state-io', () => {
     });
 
     it('refuses a file that grew past the cap after the size was known', async () => {
-      // `lstat` reports a small size; the bounded read is what enforces the cap.
+      // Every stat call reports size 0 (as a stale or device answer would), so
+      // only the truncated flag of the bounded read can refuse the file.
       store(fs, ' '.repeat(PROJECT_STATE_LIMITS.maxFileBytes + 1));
-      fs.lstat.mockImplementation(async () => ({
-        type: FileType.File,
-        ctime: 0,
-        mtime: 0,
-        size: 10,
-      }));
+      const realStat =
+        fs.stat.getMockImplementation() ??
+        (async () => ({
+          type: FileType.Directory,
+          ctime: 0,
+          mtime: 0,
+          size: 0,
+        }));
+      const small = async (target: string) =>
+        target === FILE
+          ? { type: FileType.File, ctime: 0, mtime: 0, size: 0 }
+          : realStat(target);
+      fs.stat.mockImplementation(small);
+      fs.lstat.mockImplementation(small);
       const result = await readProjectState(fs, ROOT);
       expect(result.kind).toBe('invalid');
       expect(JSON.stringify(result)).toContain('larger than');
+      expect(fs.readFileBoundedNoFollow).toHaveBeenCalledWith(
+        FILE,
+        PROJECT_STATE_LIMITS.maxFileBytes,
+      );
+    });
+
+    it('does not read a state file when the .ptah folder is a link', async () => {
+      store(fs, JSON.stringify(seed()));
+      plantLinks(fs, [`${ROOT}/.ptah`]);
+      const result = await readProjectState(fs, ROOT);
+      expect(result.kind).toBe('invalid');
+      expect(JSON.stringify(result)).toContain('.ptah');
+      expect(fs.readFileBoundedNoFollow).not.toHaveBeenCalled();
+      expect(fs.readFile).not.toHaveBeenCalled();
     });
 
     it('reports a file that vanishes between the check and the read as missing', async () => {
@@ -486,7 +514,9 @@ describe('project-state-io', () => {
         patch({ upsert: { facts: [newFact('goal')] } }),
         options,
       );
-      expect(result).toMatchObject({ kind: 'io-error' });
+      // The read now refuses the link first, so the patch is rejected before
+      // any write is tried.
+      expect(result).toMatchObject({ kind: 'rejected' });
       expect(JSON.stringify(result)).not.toContain('/work/shop');
       expect(fs.createDirectory).not.toHaveBeenCalled();
       expect(fs.writeFileExclusive).not.toHaveBeenCalled();

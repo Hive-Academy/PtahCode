@@ -132,6 +132,74 @@ describe('NewProjectFactsService', () => {
     expect(result.groups).toEqual([]);
   });
 
+  it('drops a value that shares only one word with a real quote', async () => {
+    const text = 'I want to sell art online with ads. Artists post their work.';
+    const { service } = setup(async () => ({
+      facts: [
+        // "ads" and "sell" are in the quote; the rest of the value is invented.
+        {
+          id: 'earning',
+          value: 'Sells ads to children; subscription 50/month',
+          quote: 'sell art online with ads',
+        },
+        // The value holds the whole quote and adds a claim the text never made.
+        {
+          id: 'platform',
+          value: 'Sell art online with ads and collect user data',
+          quote: 'sell art online with ads',
+        },
+      ],
+      groups: [],
+    }));
+
+    const result = await service.extract(text);
+
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    for (const id of ['earning', 'platform']) {
+      expect(result.facts.find((fact) => fact.id === id)).toMatchObject({
+        value: null,
+        source: 'unknown',
+      });
+    }
+  });
+
+  it('keeps a value that is the quote, a slice of it, or its words', async () => {
+    const text = 'I want to sell art online with ads. Artists post their work.';
+    const { service } = setup(async () => ({
+      facts: [
+        {
+          id: 'earning',
+          value: 'Sell art online with ads',
+          quote: 'sell art online with ads',
+        },
+        { id: 'platform', value: 'Online', quote: 'sell art online with ads' },
+        {
+          id: 'what',
+          value: 'Artists post their work',
+          quote: 'Artists post their\nwork',
+        },
+        {
+          id: 'scale',
+          value: 'Art with ads',
+          quote: 'sell art online with ads',
+        },
+      ],
+      groups: [],
+    }));
+
+    const result = await service.extract(text);
+
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    const value = (id: string) =>
+      result.facts.find((fact) => fact.id === id)?.value;
+    expect(value('earning')).toBe('Sell art online with ads');
+    expect(value('platform')).toBe('Online');
+    expect(value('what')).toBe('Artists post their work');
+    expect(value('scale')).toBe('Art with ads');
+  });
+
   it('runs without tools and in one turn, in the open workspace', async () => {
     const { service, run } = setup(async () => ({ facts: [], groups: [] }));
 

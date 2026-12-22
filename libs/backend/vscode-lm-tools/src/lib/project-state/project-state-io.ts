@@ -115,15 +115,25 @@ const NOT_A_REGULAR_FILE: ProjectStateReadResult = {
   issues: [
     {
       path: '',
-      message: 'the state path is a link or not a regular file and was not read',
+      message:
+        'the state file or the .ptah folder is a link or not a regular file and was not read',
     },
   ],
 };
 
 async function readRaw(
   fs: IFileSystemProvider,
-  filePath: string,
+  workspaceRoot: string,
 ): Promise<ProjectStateReadResult> {
+  const filePath = projectStateFilePath(workspaceRoot);
+  // The `.ptah` folder gets the same check as the writes: a link there would
+  // redirect the read to a folder outside the workspace.
+  try {
+    await requireRealStateDir(fs, path.join(workspaceRoot, STATE_DIR));
+  } catch (error: unknown) {
+    if (error instanceof UnsafeStatePathError) return NOT_A_REGULAR_FILE;
+    throw error;
+  }
   // `lstat` does not follow a link: a committed link to a device or to a file
   // elsewhere must neither be read nor hang the root's write queue.
   const entry = await lstatIfPresent(fs, filePath);
@@ -171,7 +181,7 @@ export function readProjectState(
   fs: IFileSystemProvider,
   workspaceRoot: string,
 ): Promise<ProjectStateReadResult> {
-  return readRaw(fs, projectStateFilePath(workspaceRoot));
+  return readRaw(fs, workspaceRoot);
 }
 
 async function renameWithRetry(

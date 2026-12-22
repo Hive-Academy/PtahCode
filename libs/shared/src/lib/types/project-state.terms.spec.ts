@@ -39,6 +39,15 @@ const part = (id: string, what: string) => ({
   simple: { what, meaning: 'Saves time' },
 });
 
+describe('TECHNICAL_TERM_LIST plain words', () => {
+  it('does not report the ordinary word "rest" as a technical term', () => {
+    const rows = listSimpleViewTerms(
+      state({ parts: [part('p1', 'The rest of the plan stays the same')] }),
+    );
+    expect(rows.map((row) => row.term)).not.toContain('rest');
+  });
+});
+
 describe('TECHNICAL_TERM_LIST', () => {
   it('has about 60 unique lower-case entries', () => {
     expect(TECHNICAL_TERM_LIST.length).toBeGreaterThanOrEqual(55);

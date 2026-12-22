@@ -17,7 +17,6 @@ export const TECHNICAL_TERM_LIST: readonly string[] = [
   'nosql',
   'orm',
   'json',
-  'rest',
   'graphql',
   'webhook',
   'websocket',

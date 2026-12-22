@@ -729,6 +729,42 @@ describe('applyProjectStateUpdate costly decisions', () => {
     expect(messages(result)).toContain('answer cannot be changed');
   });
 
+  it('refuses to reword or unblock a decided costly decision', () => {
+    const state = base();
+    state.decisions[0] = {
+      ...state.decisions[0],
+      status: 'decided',
+      answer: 'a',
+      blocksStage: true,
+    };
+    for (const [field, value] of [
+      ['title', 'Something else'],
+      ['explain', 'A different explanation'],
+      ['blocksStage', false],
+    ] as const) {
+      const result = run(
+        ok(state),
+        parse({
+          upsert: { decisions: [{ id: 'deployment', [field]: value }] },
+        }),
+      );
+      expect(result.kind).toBe('rejected');
+      expect(messages(result)).toContain(`its ${field} cannot be changed`);
+    }
+  });
+
+  it('lets the agent reword a decision that is open or not costly', () => {
+    const next = written(
+      run(
+        ok(base()),
+        parse({
+          upsert: { decisions: [{ id: 'deployment', title: 'New wording' }] },
+        }),
+      ),
+    );
+    expect(next.decisions[0]?.title).toBe('New wording');
+  });
+
   it('still lets the agent decide an open costly decision', () => {
     const next = written(
       run(

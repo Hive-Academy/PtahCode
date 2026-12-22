@@ -123,7 +123,8 @@ function foldForQuote(text: string): string {
 /** A quote shorter than this proves nothing: "a" is in every text. */
 const MIN_QUOTE_CHARS = 8;
 const MIN_QUOTE_WORDS = 3;
-const MIN_SHARED_WORD_CHARS = 3;
+/** A value word shorter than this ("fee", "and") is too common to prove anything; digits always count. */
+const MIN_SIGNIFICANT_WORD_CHARS = 4;
 
 function wordsOf(folded: string): string[] {
   return folded.match(/[\p{L}\p{N}]+/gu) ?? [];
@@ -139,23 +140,34 @@ function isSupported(foldedText: string, quote: string): boolean {
 }
 
 /**
- * The quote must be about the value: they share a word (or one holds the
- * other, which covers languages written without spaces). A real quote that
- * says nothing about the value is the model attaching evidence it made up.
+ * The value must come from its quote: the quote holds the whole value, or
+ * every significant word of the value is in the quote (a stem still counts:
+ * "month" in "monthly"). One shared word is not enough, so a model cannot hang
+ * an invented value on a real quote. The quote itself is checked against the
+ * user text by `isSupported`.
  */
 function quoteMatchesValue(value: string, quote: string): boolean {
   const foldedValue = foldForQuote(value);
   const foldedQuote = foldForQuote(quote);
   if (foldedValue === '' || foldedQuote === '') return false;
-  if (foldedQuote.includes(foldedValue) || foldedValue.includes(foldedQuote)) {
-    return true;
-  }
+  // Also covers languages written without spaces.
+  if (foldedQuote.includes(foldedValue)) return true;
   const quoted = new Set(wordsOf(foldedQuote));
-  return wordsOf(foldedValue).some(
-    (word) =>
-      quoted.has(word) &&
-      (word.length >= MIN_SHARED_WORD_CHARS || /\p{N}/u.test(word)),
+  const words = wordsOf(foldedValue);
+  const significant = words.filter(
+    (word) => word.length >= MIN_SIGNIFICANT_WORD_CHARS || hasDigit(word),
   );
+  // A value made only of short words ("ads and art") must have all of them.
+  const required = significant.length > 0 ? significant : words;
+  if (required.length === 0) return false;
+  return required.every(
+    (word) =>
+      quoted.has(word) || (!hasDigit(word) && foldedQuote.includes(word)),
+  );
+}
+
+function hasDigit(word: string): boolean {
+  return /\p{N}/u.test(word);
 }
 
 function clamp(text: string): string {

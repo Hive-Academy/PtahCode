@@ -423,6 +423,19 @@ function guardCostlyDecisions(
         message: `decision "${patch.id}" is costly and already decided; its answer cannot be changed`,
       });
     }
+    // The user answered this wording, and `blocksStage` gates the stage check
+    // that runs on the merged draft. A costly decided decision cannot be
+    // reopened above, so these fields stay as the user saw them.
+    if (isCostlyDecision(previous) && previous.status === 'decided') {
+      for (const field of ['title', 'explain', 'blocksStage'] as const) {
+        if (next[field] !== previous[field]) {
+          issues.push({
+            path: `${path}.${field}`,
+            message: `decision "${patch.id}" is costly and already decided; its ${field} cannot be changed`,
+          });
+        }
+      }
+    }
   });
 }
 
