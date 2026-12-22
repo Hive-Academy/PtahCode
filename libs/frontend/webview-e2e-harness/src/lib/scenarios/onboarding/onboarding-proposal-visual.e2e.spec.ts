@@ -208,9 +208,11 @@ for (const theme of ONBOARDING_CAPTURE_THEMES) {
           .click();
 
         await expect(page.getByTestId('onboarding-shell')).toHaveCount(0);
+        // A wizard tab opens on its Page tab when the pane is narrow, so the
+        // chat pane can be hidden: the text only has to reach the new chat.
         await expect(
           page.getByText('Build an internal incident response workspace.'),
-        ).toBeVisible();
+        ).toBeAttached();
       });
 
       test(`${size.prefix}team-builder-launches-chat`, async ({
