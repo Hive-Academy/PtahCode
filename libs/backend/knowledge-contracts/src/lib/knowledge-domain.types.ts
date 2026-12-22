@@ -52,8 +52,13 @@ export type KnowledgeOrigin = (typeof KNOWLEDGE_ORIGINS)[number];
 /**
  * `knowledge_chunk.binding` — how tightly a passage is tied to one technology
  * choice. The decision-state filter in `knowledge-retrieval.types.ts` releases
- * these progressively, so the order matters: `neutral` is always releasable,
- * `mixed` never is.
+ * the first three progressively, so their order matters: `neutral` is always
+ * releasable, `vendor-specific` only once a product is accepted.
+ *
+ * `mixed` sits outside that progression rather than at the end of it. It means
+ * "names two or more vendors", which is a COMPARISON, and a comparison claims
+ * no settled choice — so it is releasable on every branch and is labelled
+ * `compares X and Y` instead of being withheld.
  */
 export const KNOWLEDGE_BINDINGS = [
   'neutral',

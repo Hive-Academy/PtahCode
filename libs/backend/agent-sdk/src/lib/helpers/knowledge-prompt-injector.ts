@@ -51,6 +51,7 @@ import {
   KNOWLEDGE_INJECTION_MAX_CARDS,
   KNOWLEDGE_INJECTION_MAX_EXCERPT_CHARS,
   KNOWLEDGE_MIN_QUERY_LENGTH,
+  comparisonLabel,
   knowledgeInjectionRefusal,
   type IKnowledgeDecisionGate,
   type IKnowledgeInjectionSink,
@@ -194,6 +195,7 @@ export class KnowledgePromptInjector {
           heading: passage.heading,
           excerpt: clip(passage.excerpt),
           score: passage.score,
+          vendors: passage.binding === 'mixed' ? passage.vendors : [],
           citation: passage.citation,
         });
       }
@@ -320,8 +322,12 @@ function renderBlock(
     for (const passage of passages.filter(
       (candidate) => candidate.conceptSlug === card.slug,
     )) {
+      const compares = comparisonLabel(passage.vendors);
       lines.push(
         `- ${escapeDelimiters(passage.excerpt)}`,
+        // A `mixed` passage is released rather than withheld, so it must say
+        // what it is: evidence that WEIGHS options, not one that settles them.
+        ...(compares ? [`  ${escapeDelimiters(compares)}`] : []),
         `  source: ${escapeDelimiters(renderCitation(passage.citation))}`,
       );
     }

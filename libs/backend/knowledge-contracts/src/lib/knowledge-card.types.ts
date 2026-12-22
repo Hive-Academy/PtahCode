@@ -75,6 +75,14 @@ export interface KnowledgePassage {
   /** Fused retrieval score. Higher is better. */
   readonly score: number;
   readonly binding: KnowledgeBinding;
+  /**
+   * Vendors named in the passage, as preparation tagged them.
+   *
+   * Two or more is what makes a passage `mixed`, and they are carried here so
+   * the reader can be told WHICH options it compares (see `comparisonLabel`)
+   * rather than only that it compares something.
+   */
+  readonly vendors: readonly string[];
   readonly citation: KnowledgeCitation;
 }
 

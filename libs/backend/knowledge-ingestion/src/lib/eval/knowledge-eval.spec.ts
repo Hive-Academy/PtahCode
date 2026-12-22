@@ -452,6 +452,7 @@ maybe('the synthetic knowledge evaluation', () => {
             excerpt,
             score: 1,
             binding: 'neutral' as const,
+            vendors: [],
             citation,
           },
         ],

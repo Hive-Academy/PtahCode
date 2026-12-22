@@ -255,9 +255,12 @@ export function classifyPassage(
         ? matchedAreas[0][0]
         : 'unclassified';
 
-  // A passage naming two or more vendors in the same breath mixes guidance the
-  // decision gate cannot release safely: splitting it needs judgement, so
-  // version 1 stores it, withholds it and shows it in review.
+  // A passage naming two or more vendors in the same breath is tagged `mixed`
+  // and stays SEARCHABLE. An earlier draft withheld it, which had the rule
+  // exactly backwards: a passage comparing a payment processor with a merchant
+  // of record, or two auth products, is the single most useful thing a base can
+  // say while that choice is still open. It is labelled "compares X and Y" so
+  // the reader knows it weighs options rather than stating a settled one.
   const binding: KnowledgeBinding =
     vendors.length > 1
       ? 'mixed'
@@ -272,6 +275,8 @@ export function classifyPassage(
     binding,
     vendors,
     classes: Object.fromEntries(classTerms.map((term) => [term, 'mentioned'])),
-    isSearchable: binding !== 'mixed',
+    // Classification never withholds. Only a document the USER excluded in
+    // review, or one the quality gate dropped, stays out of search.
+    isSearchable: true,
   };
 }

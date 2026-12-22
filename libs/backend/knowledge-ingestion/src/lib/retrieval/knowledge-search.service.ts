@@ -67,6 +67,7 @@ export interface KnowledgeRow extends RankableRow {
   readonly anchor: string;
   readonly section_path: string;
   readonly binding: KnowledgeBinding;
+  readonly vendors_json: string | null;
   readonly origin: KnowledgeOrigin;
   readonly doc_date: string | null;
   readonly doc_version: string | null;
@@ -156,7 +157,8 @@ const ROW_COLUMNS = `
         kc.rowid AS rowid, kc.id AS chunk_id, kc.document_id AS document_id,
         kc.source_id AS source_id, kc.text AS text, kc.heading AS heading,
         kc.anchor AS anchor, kc.section_path AS section_path,
-        kc.binding AS binding, kc.origin AS origin, kc.doc_date AS doc_date,
+        kc.binding AS binding, kc.vendors_json AS vendors_json,
+        kc.origin AS origin, kc.doc_date AS doc_date,
         kc.doc_version AS doc_version,
         kd.title AS title, kd.relative_path AS relative_path,
         kd.source_url AS source_url, kd.extracted_at AS extracted_at,
@@ -360,6 +362,7 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
         excerpt: entry.row.text,
         score: entry.score,
         binding: entry.row.binding,
+        vendors: vendorsOf(entry.row.vendors_json),
         citation,
       };
       if (existing) {
@@ -406,6 +409,28 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
           conflicts: findConflicts(group.passages),
         };
       });
+  }
+}
+
+/**
+ * The vendors preparation tagged, from `vendors_json`.
+ *
+ * Fail-soft to `[]`: a malformed or missing column costs the passage its
+ * `compares X and Y` label, which is far better than costing the whole search
+ * its result. Anything that is not an array of strings is discarded rather
+ * than coerced, so a label can never name something that is not a vendor.
+ */
+function vendorsOf(json: string | null): readonly string[] {
+  if (!json) return [];
+  try {
+    const parsed: unknown = JSON.parse(json);
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === 'string')
+      : [];
+  } catch {
+    // degradation-audit: optional-capability - a passage without its vendor
+    // list is still a usable passage; only the comparison label is lost.
+    return [];
   }
 }
 

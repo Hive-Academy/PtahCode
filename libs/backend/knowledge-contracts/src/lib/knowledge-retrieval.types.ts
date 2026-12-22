@@ -19,25 +19,37 @@ import type { KnowledgeBinding } from './knowledge-domain.types';
  *   class-bound material as settled.
  * - `class-accepted`: `neutral` and `class-bound`, still withholding
  *   `vendor-specific`.
- * - `product-accepted`: all three.
+ * - `product-accepted`: all four.
  *
- * `mixed` is absent from every branch on purpose. A passage that survived
- * preparation as `mixed` stays withheld (`is_searchable = 0`).
+ * **`mixed` is released on EVERY branch, and that is a deliberate reversal.**
+ * An earlier draft withheld it and had the rule backwards. A passage that
+ * names two vendors in the same breath is a COMPARISON — a payment processor
+ * against a merchant of record, two auth products — and a comparison asserts
+ * no settled choice, so none of the reasons to withhold `vendor-specific`
+ * under an open branch applies to it. It is also the single most useful thing
+ * a base can say precisely WHILE the choice is open, which is when `open` and
+ * `proposed` are the branches in force. Withholding it starved the decision
+ * steps of the one kind of passage they exist to consume.
+ *
+ * The honesty cost is paid by labelling, not by hiding: a `mixed` passage
+ * carries `compares X and Y` (see `comparisonLabel`) so a reader cannot
+ * mistake "here are the trade-offs" for "here is the answer".
  */
 const BINDINGS_BY_BRANCH: Readonly<
   Record<KnowledgeReleaseBranch, readonly KnowledgeBinding[]>
 > = Object.freeze({
-  open: Object.freeze(['neutral'] as const),
-  proposed: Object.freeze(['neutral'] as const),
-  'class-accepted': Object.freeze(['neutral', 'class-bound'] as const),
+  open: Object.freeze(['neutral', 'mixed'] as const),
+  proposed: Object.freeze(['neutral', 'mixed'] as const),
+  'class-accepted': Object.freeze(['neutral', 'class-bound', 'mixed'] as const),
   'product-accepted': Object.freeze([
     'neutral',
     'class-bound',
     'vendor-specific',
+    'mixed',
   ] as const),
 });
 
-/** The bindings a branch releases. Never includes `mixed`. */
+/** The bindings a branch releases. Always includes `neutral` and `mixed`. */
 export function bindingsForBranch(
   branch: KnowledgeReleaseBranch,
 ): readonly KnowledgeBinding[] {

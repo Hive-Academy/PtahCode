@@ -1376,3 +1376,61 @@ is not shown again when the user answers in chat.
 bounded, not leaking: the dedupe map evicts at `DEDUPE_MAX_AREAS = 256`, and an evicted entry only
 re-allows a passage that was already shown. Wiring it to the session-end hook is a tidy-up, so it
 is recorded here rather than bolted onto this batch.
+
+---
+
+## D31 — REVERSED: a `mixed` passage is released and labelled, never withheld
+
+**Approved 2026-12-22. This overturns the B5b rule "two vendors means mixed with
+`is_searchable = 0`", and the orchestrator is right that the old rule had it backwards.**
+
+A passage naming two or more vendors is a COMPARISON — a payment processor against a merchant of
+record, two auth products, two tenancy models. A comparison asserts no settled choice, so not one
+of the reasons to withhold `vendor-specific` guidance under an open branch applies to it. Worse,
+the branches where it was withheld (`open`, `proposed`) are exactly the states in which a
+comparison is the most useful thing a base can say. The old rule starved the decision steps of the
+one kind of passage they exist to consume.
+
+### What changed
+
+| Place | Before | After |
+| --- | --- | --- |
+| `classifyPassage` | `isSearchable: binding !== 'mixed'` | `isSearchable: true`, always |
+| `BINDINGS_BY_BRANCH` | `mixed` absent from all four branches | `mixed` present in all four |
+| `KnowledgePassage` | no vendor list | `vendors: readonly string[]` |
+| `KnowledgeInjectedPassage` | no vendor list | `vendors`, so the UI strip shows what the model saw |
+| the injected block | excerpt + source | excerpt + `compares X and Y` + source |
+
+**Classification no longer withholds anything.** `isSearchable` now has exactly one owner: a
+document the USER excluded in review, or one the quality gate dropped. That is a better division
+than the old one, where a keyword heuristic could silently hide a passage nobody chose to hide.
+
+### The honesty is paid by labelling, not by hiding
+
+`comparisonLabel(vendors)` renders `compares auth0 and okta` and is carried into BOTH the injected
+block and the `knowledge:injected` payload. The user must never read a stronger claim in the
+"Knowledge used" strip than the one that reached the model, so the same label serves both.
+
+### `mixed` sits outside the progression, it is not the end of it
+
+The progression `neutral` → `class-bound` → `vendor-specific` is about how settled a choice must be
+before guidance is released. `mixed` is not further along that line; it is a different axis
+entirely, which is why it is released everywhere. A spec now pins BOTH directions: `mixed`
+releasable on every branch, and `vendor-specific` still withheld until `product-accepted`. The
+second guard matters more than the first — a reversal is the easiest place to loosen something by
+accident.
+
+### Tests added
+
+- `knowledge-search.service.spec.ts`: the requested test — a two-vendor comparison passage is
+  returned for its decision area with the mixed label, run across ALL FOUR branches, not just one.
+  Plus: unreadable `vendors_json` costs the label and not the result.
+- `dedup.spec.ts`: the two-vendor passage is `mixed` AND searchable, with its vendors; and a
+  four-case check that classification never withholds on any binding.
+- `knowledge-contracts.spec.ts`: `mixed` releasable under every branch; the progression still
+  intact; `comparisonLabel` for two, three, none, one and blank-only vendor lists.
+- `knowledge-prompt-injector.spec.ts`: the block carries `compares auth0 and okta` and the sink
+  receives the same vendors; a single-vendor passage gets NO label.
+
+Five existing specs asserted the old rule and were rewritten to the new one rather than deleted, so
+the reversal is visible in the diff instead of silently disappearing.

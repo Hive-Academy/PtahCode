@@ -66,6 +66,27 @@ export const KNOWLEDGE_BLOCK_NOTICE =
   'cite the source when you use a claim.';
 
 /**
+ * The label a `mixed` passage carries: `compares X and Y`.
+ *
+ * `mixed` passages are RELEASED on every branch rather than withheld, because a
+ * passage naming two vendors is a comparison and a comparison settles nothing.
+ * The honesty is paid for here instead: the reader is told which options the
+ * passage weighs, so "here are the trade-offs" cannot read as "here is the
+ * answer".
+ *
+ * Returns `''` for fewer than two vendors, so a caller can join it
+ * unconditionally. Vendors are listed in the order preparation found them, and
+ * more than two read as an Oxford-free list — `compares a, b and c` — because
+ * this is a label, not prose.
+ */
+export function comparisonLabel(vendors: readonly string[]): string {
+  const named = vendors.filter((vendor) => vendor.trim() !== '');
+  if (named.length < 2) return '';
+  const head = named.slice(0, -1).join(', ');
+  return `compares ${head} and ${named[named.length - 1]}`;
+}
+
+/**
  * U8: shown at the exact moment the user turns a base on for a project, before
  * `knowledge_project_binding.enabled` is set. Preparation and embedding are
  * local, but RETRIEVED PASSAGES reach the chat model, and the user has to be
@@ -88,6 +109,15 @@ export interface KnowledgeInjectedPassage {
   readonly heading: string;
   readonly excerpt: string;
   readonly score: number;
+  /**
+   * The options a `mixed` passage compares, empty for every other binding.
+   *
+   * Carried into the `knowledge:injected` payload as well as the block, so the
+   * "Knowledge used" strip can show the same `compares X and Y` label the model
+   * saw. The user should never read a stronger claim in the UI than the one
+   * that reached the model.
+   */
+  readonly vendors: readonly string[];
   readonly citation: KnowledgeCitation;
 }
 

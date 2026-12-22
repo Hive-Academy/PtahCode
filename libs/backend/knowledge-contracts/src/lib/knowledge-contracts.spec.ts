@@ -27,6 +27,7 @@ import {
   KNOWLEDGE_INJECTION_MAX_CARDS,
   KNOWLEDGE_INJECTION_TOKEN_CEILING,
   knowledgeInjectionRefusal,
+  comparisonLabel,
 } from './knowledge-injection';
 
 const documentCitation: KnowledgeDocumentCitation = {
@@ -78,10 +79,29 @@ function card(
 }
 
 describe('the decision gate releases bindings in one order', () => {
-  it('never releases a mixed passage, under any branch', () => {
+  it('releases a mixed passage under every branch, including open', () => {
+    // Reversed deliberately. `mixed` means "names two or more vendors", which
+    // is a COMPARISON, and a comparison asserts no settled choice — so the
+    // reasons to withhold `vendor-specific` while the choice is open do not
+    // apply to it. It is the passage those branches most need, and it is
+    // labelled `compares X and Y` rather than hidden.
     for (const branch of KNOWLEDGE_RELEASE_BRANCHES) {
-      expect(bindingsForBranch(branch)).not.toContain('mixed');
-      expect(isReleasable('mixed', branch)).toBe(false);
+      expect(bindingsForBranch(branch)).toContain('mixed');
+      expect(isReleasable('mixed', branch)).toBe(true);
+    }
+  });
+
+  it('still withholds vendor-specific guidance until a product is accepted', () => {
+    // The guard that matters now that `mixed` is released: the reversal must
+    // not have loosened the progression it sits outside of.
+    for (const branch of KNOWLEDGE_RELEASE_BRANCHES) {
+      expect(isReleasable('vendor-specific', branch)).toBe(
+        branch === 'product-accepted',
+      );
+      expect(isReleasable('class-bound', branch)).toBe(
+        branch === 'class-accepted' || branch === 'product-accepted',
+      );
+      expect(isReleasable('neutral', branch)).toBe(true);
     }
   });
 
@@ -172,6 +192,7 @@ describe('a card cannot claim coverage it has no citation for', () => {
               excerpt: 'text',
               score: 1,
               binding: 'neutral',
+              vendors: [],
               citation: documentCitation,
             },
           ],
@@ -218,4 +239,23 @@ describe('the U9 injection ceilings', () => {
       /sent to the chat model you selected/,
     );
   });
+});
+
+describe('comparisonLabel', () => {
+  it('names both options of a two-vendor comparison', () => {
+    expect(comparisonLabel(['auth0', 'okta'])).toBe('compares auth0 and okta');
+  });
+
+  it('lists three or more without an Oxford comma, because it is a label', () => {
+    expect(comparisonLabel(['stripe', 'paddle', 'lemonsqueezy'])).toBe(
+      'compares stripe, paddle and lemonsqueezy',
+    );
+  });
+
+  it.each([[[]], [['stripe']], [['', '  ']], [['stripe', ' ']]])(
+    'returns an empty label for %j so a caller can join it unconditionally',
+    (vendors: string[]) => {
+      expect(comparisonLabel(vendors)).toBe('');
+    },
+  );
 });

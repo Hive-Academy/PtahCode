@@ -177,14 +177,30 @@ describe('deterministic classification', () => {
     expect(result.isSearchable).toBe(true);
   });
 
-  it('withholds a passage that mixes two vendors', () => {
+  it('tags a two-vendor passage mixed and keeps it searchable', () => {
     const result = classifyPassage(
       'Compare Auth0 and Okta before choosing an identity provider.',
     );
-    // `mixed` is stored and NOT searchable: releasing it needs a judgement the
-    // decision gate cannot make, so the review screen shows it instead.
+    // A comparison settles nothing, so there is nothing to withhold. It is the
+    // single most useful passage while this choice is open, and it is labelled
+    // rather than hidden.
     expect(result.binding).toBe('mixed');
-    expect(result.isSearchable).toBe(false);
+    expect(result.vendors).toEqual(['auth0', 'okta']);
+    expect(result.isSearchable).toBe(true);
+  });
+
+  it('never withholds a passage on classification alone', () => {
+    const texts = [
+      'Compare Auth0 and Okta before choosing an identity provider.',
+      'Configure Auth0 as the identity provider for the tenant login flow.',
+      'Row-level security isolates tenants inside one shared schema.',
+      'The feed endpoint returns at most fifty entries.',
+    ];
+    // Only a document the user excluded in review, or one the quality gate
+    // dropped, stays out of search. The classifier is not a gate.
+    for (const text of texts) {
+      expect(classifyPassage(text).isSearchable).toBe(true);
+    }
   });
 
   it('labels class-level guidance class-bound', () => {

@@ -44,6 +44,7 @@ function passage(chunkId: string, excerpt: string): KnowledgePassage {
     excerpt,
     score: 0.9,
     binding: 'neutral',
+    vendors: [],
     citation: {
       kind: 'document',
       chunkId,
@@ -197,6 +198,41 @@ describe('KnowledgePromptInjector', () => {
     expect(block).toContain(card.concept);
     expect(block).toContain(first.excerpt);
     expect(block).toMatch(/^ +source: .+/m);
+  });
+
+  it('labels a two-vendor comparison instead of hiding it', async () => {
+    const mixed: KnowledgePassage = {
+      ...passage('compare', 'Auth0 manages users; Okta adds workforce SSO.'),
+      binding: 'mixed',
+      vendors: ['auth0', 'okta'],
+    };
+    const { injector, sink } = setup(makeCard([mixed]));
+
+    const block = await injector.buildBlock(request);
+
+    // Released, not withheld: the excerpt is there …
+    expect(block).toContain(mixed.excerpt);
+    // … and it says what it is, so trade-offs cannot read as an answer.
+    expect(block).toContain('compares auth0 and okta');
+    // The strip shows the user the same label the model saw.
+    expect(sink.publish.mock.calls[0][0].passages[0].vendors).toEqual([
+      'auth0',
+      'okta',
+    ]);
+  });
+
+  it('adds no comparison label to a single-vendor passage', async () => {
+    const single: KnowledgePassage = {
+      ...passage('one-vendor', 'Auth0 manages users.'),
+      binding: 'vendor-specific',
+      vendors: ['auth0'],
+    };
+    const { injector } = setup(makeCard([single]));
+
+    const block = await injector.buildBlock(request);
+
+    expect(block).toContain(single.excerpt);
+    expect(block).not.toContain('compares');
   });
 
   it('follows every passage with its source line (U9 limit 4, criterion 19a)', async () => {

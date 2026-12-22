@@ -6,6 +6,7 @@ import 'reflect-metadata';
 import {
   assertCardCitations,
   bindingsForBranch,
+  comparisonLabel,
   KNOWLEDGE_MAX_VECTOR_DISTANCE,
   KNOWLEDGE_MIN_QUERY_LENGTH,
   KNOWLEDGE_MIN_SCORE,
@@ -48,6 +49,7 @@ function makeRow(overrides: Partial<KnowledgeRow> = {}): KnowledgeRow {
     anchor: 'pages',
     section_path: 'Guide > Pages',
     binding: 'neutral',
+    vendors_json: null,
     origin: 'third-party',
     doc_date: null,
     doc_version: null,
@@ -145,11 +147,57 @@ describe('KnowledgeSearchService', () => {
       );
       const args = all.mock.calls[0];
       expect(args.slice(2, -1)).toEqual(bindings);
-      expect(args).not.toContain('mixed');
+      // `mixed` is released on EVERY branch: it marks a comparison, which
+      // settles nothing and is most useful while the choice is still open.
+      expect(args).toContain('mixed');
       if (branch === 'class-accepted')
         expect(args).not.toContain('vendor-specific');
+      if (branch === 'open' || branch === 'proposed')
+        expect(args).not.toContain('class-bound');
     },
   );
+
+  // The decision the orchestrator reversed, pinned so it cannot drift back.
+  it.each(['open', 'proposed', 'class-accepted', 'product-accepted'] as const)(
+    'returns a two-vendor comparison for its decision area on %s',
+    async (branch) => {
+      const mixed = makeRow({
+        rowid: 7,
+        binding: 'mixed',
+        vendors_json: JSON.stringify(['auth0', 'okta']),
+        concept_id: 'authentication',
+        concept_slug: 'authentication',
+        concept_name: 'Authentication',
+        text: 'Compare Auth0 and Okta before choosing an identity provider.',
+      });
+      const { search } = setup([mixed], [mixed]);
+
+      const result = await search({
+        query: 'which identity provider should we choose',
+        decision: {
+          ...request.decision,
+          branch,
+          classes: { capability: 'authentication' },
+        },
+      });
+
+      expect(result.outcome).toBe('ok');
+      const passage = result.cards[0]?.passages[0];
+      expect(passage?.binding).toBe('mixed');
+      // The label the reader gets instead of the passage being hidden.
+      expect(comparisonLabel(passage?.vendors ?? [])).toBe(
+        'compares auth0 and okta',
+      );
+    },
+  );
+
+  it('leaves vendors empty when the stored list is unreadable', async () => {
+    const broken = makeRow({ binding: 'mixed', vendors_json: '{not json' });
+    const { search } = setup([broken], []);
+    const result = await search();
+    // A lost label must not cost the search its result.
+    expect(result.cards[0]?.passages[0]?.vendors).toEqual([]);
+  });
 
   // A capability occupies exactly one position between the bindings and limit.
   it.each([undefined, 'paging'])(
