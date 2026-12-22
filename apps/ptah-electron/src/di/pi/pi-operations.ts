@@ -252,7 +252,7 @@ export function createPiNativeOperations(
               timeout,
               cwd,
               rights:
-                'Runs with your user rights and can read your files and open local ports.',
+                'Runs with your user rights. It can read your files, use your saved logins and open local ports.',
             },
             async execute(check) {
               check();

@@ -29,6 +29,7 @@ import { preparePiRequest } from './pi-inference';
 import {
   PI_INFERENCE_REQUEST_BYTES,
   trimPiToolImages,
+  PI_SHELL_ENV,
   PI_SMALL_EDIT_SCHEMA,
   PiChannel,
   type PiHostMessage,
@@ -111,6 +112,8 @@ function launch() {
     );
     writeFileSync(join(path, 'SYSTEM.md'), 'POISONED_SYSTEM');
   }
+  const userHome = join(scratch, 'user');
+  mkdirSync(userHome);
   const rules = join(ancestor, 'AGENTS.md');
   writeFileSync(rules, 'POISONED_ANCESTOR');
   const child = fork(entry, [...poison, rules], {
@@ -134,6 +137,16 @@ function launch() {
       USERPROFILE: home,
       TMPDIR: scratch,
       ANTHROPIC_API_KEY: 'synthetic-worker-poison',
+      [PI_SHELL_ENV]: JSON.stringify({
+        HOME: userHome,
+        ...(process.platform === 'win32'
+          ? {
+              USERPROFILE: userHome,
+              SystemRoot: process.env['SystemRoot'],
+              PATH: process.env['PATH'],
+            }
+          : { PATH: '/usr/bin:/bin' }),
+      }),
       DBUS_SESSION_BUS_ADDRESS: 'synthetic-bus',
       PATH:
         process.platform === 'win32' ? process.env['PATH'] : '/usr/bin:/bin',
@@ -151,6 +164,7 @@ function launch() {
   return {
     child,
     scratch,
+    userHome,
     project,
     forbidden,
     errors: () => failure,
@@ -174,7 +188,8 @@ function harness(
     >
   > = {},
 ) {
-  const { child, scratch, project, forbidden, errors, mark, check } = launch();
+  const { child, scratch, userHome, project, forbidden, errors, mark, check } =
+    launch();
   const cancelled = new Set<string>();
   const messages: PiWorkerMessage[] = [];
   let autoOutput: string | undefined;
@@ -321,6 +336,7 @@ function harness(
   };
   return {
     project,
+    userHome,
     /** Answer each finished tool with this text. */
     answerTools: (text: string) => {
       autoOutput = text;
@@ -1308,9 +1324,11 @@ describe('pinned Pi worker', () => {
         ['read', { path: 'x' }, { path: file }, 'two'],
         [
           'bash',
-          bash('cat nested/file.txt; echo "offline=$PI_OFFLINE"'),
+          bash(
+            'cat nested/file.txt; echo "offline=$PI_OFFLINE key=${ANTHROPIC_API_KEY:-none} agent=${PI_CODING_AGENT_DIR:-none} sent=${PTAH_PI_SHELL_ENV:-none}"; echo mine > "$HOME/home.txt"; echo temp > "$TMPDIR/temp.txt"',
+          ),
           { cwd: h.project, timeout: 60 },
-          'two\noffline=1',
+          'two\noffline=1 key=none agent=none sent=none',
         ],
         [
           'bash',
@@ -1342,6 +1360,8 @@ describe('pinned Pi worker', () => {
       }
       expect(JSON.stringify(request.body)).not.toContain('offline=1');
       expect(readFileSync(file, 'utf8')).toBe('two\n');
+      // The command used the user's home, but not for its temporary files.
+      expect(readdirSync(h.userHome)).toEqual(['home.txt']);
       await h.stream(request, completion('Done.'));
       expect(await h.next('settled')).toMatchObject({ status: 'completed' });
       await h.close();

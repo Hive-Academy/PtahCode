@@ -153,6 +153,37 @@ export function piEnvironment(root: string): Record<string, string> {
   };
 }
 
+/** Carries the environment of approved shell commands to the worker. */
+export const PI_SHELL_ENV = 'PTAH_PI_SHELL_ENV';
+
+/**
+ * The environment of an approved shell command: the user's own home folder and
+ * settings, but the scratch folder for temporary files. Pi itself keeps the
+ * private environment, so it never reads the user's `~/.pi`.
+ */
+export function piShellEnvironment(
+  own: Readonly<Record<string, string>>,
+  sent: string | undefined,
+): Record<string, string> {
+  if (!sent) return { ...own };
+  const user = z.record(z.string(), z.string()).parse(JSON.parse(sent));
+  const kept = ['TMPDIR', 'TEMP', 'TMP', 'PI_OFFLINE', 'PI_SKIP_VERSION_CHECK'];
+  // A Windows name can have another case, for example `Path`.
+  const has = (name: string) =>
+    Object.keys(user).some((key) => key.toUpperCase() === name);
+  if (!has('PATH')) kept.push('PATH');
+  if (!has('LANG') && !has('LC_ALL')) kept.push('LANG');
+  return {
+    ...user,
+    ...Object.fromEntries(
+      kept.flatMap((name) => {
+        const value = own[name];
+        return value ? [[name, value]] : [];
+      }),
+    ),
+  };
+}
+
 /** Call synchronously before dynamically importing any Pi package. */
 export function preparePiBootstrap(env: NodeJS.ProcessEnv): void {
   delete env['DBUS_SESSION_BUS_ADDRESS'];

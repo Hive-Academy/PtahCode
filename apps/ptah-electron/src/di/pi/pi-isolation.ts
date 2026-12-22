@@ -20,13 +20,15 @@ import {
   PI_CHUNK_BYTES,
   PI_RECORD_BYTES,
   PI_TOOL_REASON_BYTES,
+  PI_SHELL_ENV,
   piEnvironment,
   type PiWorkerMessage,
 } from './pi-protocol';
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import type { UtilityProcess } from 'electron';
+import { hostEnvAllowlist } from '@ptah-extension/agent-sdk';
 
 export interface PiProcess {
   readonly pid: number | undefined;
@@ -42,6 +44,59 @@ export function piBundleDir(dir: string, packaged: boolean): string {
   return packaged
     ? dir.replace(/(^|[\\/])app\.asar(?=[\\/]|$)/, '$1app.asar.unpacked')
     : dir;
+}
+
+// Settings of this app or temporary folders. The user's commands need neither.
+const NOT_FOR_SHELL = new Set([
+  'TMPDIR',
+  'TEMP',
+  'TMP',
+  'NODE_OPTIONS',
+  'NODE_PATH',
+  'NODE_ENV',
+]);
+// Saved logins, and the usual lower-case proxy names of Linux and macOS.
+const SHELL_NAMES = [
+  'DBUS_SESSION_BUS_ADDRESS',
+  'SSH_AUTH_SOCK',
+  'GNUPGHOME',
+  'XDG_STATE_HOME',
+  'http_proxy',
+  'https_proxy',
+  'all_proxy',
+  'no_proxy',
+];
+
+/**
+ * What a shell command gets from the user's computer: the home folder, the
+ * settings folders, PATH, language, proxy and certificates. Only listed names
+ * pass, so API keys in the environment of the app do not reach the shell.
+ */
+export function piUserEnvironment(
+  host: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  home: () => string = homedir,
+): Record<string, string> {
+  const env = Object.fromEntries(
+    Object.entries(hostEnvAllowlist(host, platform)).filter(
+      ([name]) => !NOT_FOR_SHELL.has(name.toUpperCase()),
+    ),
+  );
+  // Windows ignores the case of a name, so do not add a name twice there.
+  const has = (name: string) =>
+    Object.keys(env).some((key) =>
+      platform === 'win32'
+        ? key.toUpperCase() === name.toUpperCase()
+        : key === name,
+    );
+  for (const name of SHELL_NAMES) {
+    const value = host[name];
+    if (value && !has(name)) env[name] = value;
+  }
+  // An app that starts without a terminal can miss the home folder.
+  const name = platform === 'win32' ? 'USERPROFILE' : 'HOME';
+  if (!has(name) || env[name] === '') env[name] = home();
+  return env;
 }
 
 /** Pass Electron's utilityProcess at composition time. Only this factory owns the scratch tree. */
@@ -67,7 +122,10 @@ export function piProcessFactory(
         mkdirSync(join(root, name), { mode: 0o700 });
       child = utility.fork(file, [], {
         cwd: root,
-        env: piEnvironment(root),
+        env: {
+          ...piEnvironment(root),
+          [PI_SHELL_ENV]: JSON.stringify(piUserEnvironment()),
+        },
         execArgv: [],
         stdio: 'pipe',
         serviceName: 'ptah-pi',

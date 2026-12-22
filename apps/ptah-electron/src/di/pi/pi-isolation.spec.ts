@@ -3,8 +3,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
 import type { UtilityProcess } from 'electron';
-import { piBundleDir, piEnvironment, piProcessFactory } from './pi-isolation';
-import { preparePiBootstrap } from './pi-protocol';
+import {
+  piBundleDir,
+  piEnvironment,
+  piProcessFactory,
+  piUserEnvironment,
+} from './pi-isolation';
+import {
+  preparePiBootstrap,
+  PI_SHELL_ENV,
+  piShellEnvironment,
+} from './pi-protocol';
 
 describe('Pi worker launch', () => {
   it.each(['/', '\\'])(
@@ -18,6 +27,75 @@ describe('Pi worker launch', () => {
       expect(piBundleDir('other-app.asar', true)).toBe('other-app.asar');
     },
   );
+
+  it.each([
+    ['linux', '/home/example'],
+    ['darwin', '/Users/example'],
+  ] as const)('gives shell commands the user home on %s', (platform, home) => {
+    const user = {
+      HOME: home,
+      PATH: '/opt/tools:/usr/bin',
+      XDG_CONFIG_HOME: home + '/settings',
+      SSH_AUTH_SOCK: '/run/agent',
+      https_proxy: 'http://proxy.example:8080',
+      HTTPS_PROXY: 'http://proxy.example:8080',
+    };
+    const app = {
+      ANTHROPIC_API_KEY: 'plain words',
+      PI_FIXTURE_SECRET: 'plain words',
+      NODE_ENV: 'production',
+      NODE_OPTIONS: '--inspect',
+      TMPDIR: '/tmp/app',
+    };
+    expect(piUserEnvironment({ ...user, ...app }, platform)).toEqual(user);
+    // An app that starts from the desktop can miss HOME.
+    expect(piUserEnvironment({}, platform, () => home)).toEqual({ HOME: home });
+    expect(piUserEnvironment({ HOME: '' }, platform, () => home)).toEqual({
+      HOME: home,
+    });
+  });
+
+  it('gives shell commands the user profile on Windows', () => {
+    const home = 'C:\\Users\\example';
+    const user = {
+      Path: 'C:\\Tools',
+      UserProfile: home,
+      APPDATA: home + '\\AppData\\Roaming',
+      LOCALAPPDATA: home + '\\AppData\\Local',
+      SystemRoot: 'C:\\Windows',
+      HTTPS_PROXY: 'http://proxy.example:8080',
+    };
+    expect(
+      piUserEnvironment(
+        {
+          ...user,
+          Temp: 'C:\\Temp',
+          OPENAI_API_KEY: 'plain words',
+        },
+        'win32',
+      ),
+    ).toEqual(user);
+    expect(piUserEnvironment({}, 'win32', () => home)).toEqual({
+      USERPROFILE: home,
+    });
+  });
+
+  it('keeps temporary files private and does not add a second PATH', () => {
+    const own = piEnvironment(join(tmpdir(), 'private'));
+    const sent = JSON.stringify({ HOME: '/home/example', Path: '/opt/tools' });
+    const env = piShellEnvironment(own, sent);
+    expect(env).toEqual({
+      HOME: '/home/example',
+      Path: '/opt/tools',
+      TMPDIR: own['TMPDIR'],
+      TEMP: own['TEMP'],
+      TMP: own['TMP'],
+      LANG: own['LANG'],
+      PI_OFFLINE: '1',
+      PI_SKIP_VERSION_CHECK: '1',
+    });
+    expect(piShellEnvironment(own, undefined)).toEqual(own);
+  });
 
   it('replaces inherited launch and secret variables, then strips Electron session bus before SDK import', () => {
     const prev = process.env['PI_FIXTURE_SECRET'];
@@ -131,6 +209,9 @@ describe('Pi worker launch', () => {
       const root = String(options.cwd);
       expect(root).not.toBe(bundle);
       expect(options.env).toMatchObject({ HOME: root });
+      expect(JSON.parse(String(Object(options.env)[PI_SHELL_ENV]))).toEqual(
+        piUserEnvironment(),
+      );
       expect(existsSync(join(root, 'agent'))).toBe(true);
       expect(child.stdout.resume).toHaveBeenCalledTimes(1);
       expect(child.stderr.resume).toHaveBeenCalledTimes(1);

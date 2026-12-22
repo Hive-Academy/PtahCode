@@ -54,6 +54,7 @@
 | 50 | A Pi card shows its input details only when the input has a string `chatMode`. Another provider can also send a `chatMode` field, but then the card shows only the fields of that same input, in full and as text. The card adds nothing that the input does not contain: the Pi host sends the "agent default" model text itself, and the file path replaces the header only for the Pi kinds `file` and `read`. The answer and the approval rules do not change (Codex renderer reviews 1 and 2; finding 3 of review 1 disputed, the parts of review 2 fixed) | Codex renderer reviews of the card code | Coordinator |
 | 51 | Remove the "Enable Pi" switch. Pi is ready when the user saves a model for it, and nothing of Pi runs before that. The removal of the saved model stops live chats, as the switch did | Yes to the proposal on 2026-12-22 | User, direct |
 | 52 | Build round 2 now, in PR #1974, with Codex and Gemini lanes in parallel. It is part of the next release | User message on 2026-12-22: no more postponement of the remaining features | User, direct |
+| 53 | An approved Pi shell command gets the home folder and settings of the user who runs Ptah, on each system. Pi itself keeps its private folder and does not read `~/.pi`. Only listed names pass, so API keys in the environment of the app do not reach the shell. This replaces the `HOME` part of decision 26 | Git, `gh` and `npm` need the user's settings. The other chat tools work in the same way | User comment on 2026-12-22 |
 
 ## Open for the user
 
