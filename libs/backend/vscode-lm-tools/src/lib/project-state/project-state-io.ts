@@ -366,8 +366,8 @@ export function seedProjectStateFile(
         const finalPath = projectStateFilePath(workspaceRoot);
         const stateDir = path.join(workspaceRoot, STATE_DIR);
         // Both checks run before the old file is archived, so a refused seed
-        // never moves anything and a failed write cannot leave the project
-        // without a state file.
+        // never moves anything. If the new write fails after the archive, the
+        // old state stays in the `.previous.json` file.
         serializeForFile(state);
         await requireRealStateDir(fs, stateDir);
         let archivedPrevious = false;
