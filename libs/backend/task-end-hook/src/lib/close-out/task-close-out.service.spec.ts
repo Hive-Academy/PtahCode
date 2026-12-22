@@ -1750,7 +1750,7 @@ describe('TaskCloseOutService', () => {
       expect(memoryOf(last)?.state).toBe('ok');
     });
 
-    it('saves progress after each session that succeeds', async () => {
+    it('saves progress after each session that succeeds or fails', async () => {
       const curate = jest
         .fn()
         .mockResolvedValueOnce(ran)
@@ -1761,6 +1761,7 @@ describe('TaskCloseOutService', () => {
       await service.run({ ...input, sessionIds: ['s1', 's2', 's3'] });
       expect(progress.mock.calls.map(([, , detail]) => detail)).toEqual([
         `in-progress done=${sessionRef('s1')}`,
+        `in-progress done=${sessionRef('s1')} todo=${sessionRef('s2')}`,
         `in-progress done=${sessionRef('s1')},${sessionRef('s3')} todo=${sessionRef('s2')}`,
       ]);
     });
@@ -1830,6 +1831,26 @@ describe('TaskCloseOutService', () => {
       expect(curate.mock.calls.map(([id]) => id)).toEqual(['s1', 's2', 's2']);
       expect(memoryOf(last)).toMatchObject({ state: 'ok', reason: null });
       expect(memoryOf(last)?.detail).not.toContain('todo=');
+    });
+
+    it('saves a failed session in the progress detail, also when it is not processed yet', async () => {
+      const curate = jest
+        .fn()
+        .mockResolvedValueOnce(ran)
+        .mockResolvedValueOnce(stalled)
+        .mockResolvedValueOnce(stalled)
+        .mockResolvedValueOnce(ran)
+        .mockResolvedValueOnce(ran);
+      const { store, service } = memoryHost(curate);
+      // Attempt 1 leaves s1 done, and s2 and s3 failed.
+      await service.run({ ...input, sessionIds: ['s1', 's2', 's3'] });
+      const progress = jest.spyOn(store, 'recordCloseOutStepProgress');
+      // Attempt 2 lists s2 before s3 and lets s3 succeed first: the progress
+      // detail must still hold the failed s2 that is not processed yet.
+      await service.run({ ...input, sessionIds: ['s3', 's2'] });
+      expect(progress.mock.calls[0][2]).toBe(
+        `in-progress done=${sessionRef('s1')},${sessionRef('s3')} todo=${sessionRef('s2')}`,
+      );
     });
 
     it('still skips a first attempt with no linked sessions', async () => {

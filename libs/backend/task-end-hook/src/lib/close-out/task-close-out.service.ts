@@ -417,7 +417,9 @@ export class TaskCloseOutService {
     // and keep the step failed, so a later retry can reach them again.
     const missing = [...parseTodoRefs(stored)].filter((ref) => !refs.has(ref));
     const finished = new Set(done);
-    const todo = new Set(missing);
+    // Every session that failed before stays on the list until a pass of it
+    // succeeds, also in the progress detail, so a crash cannot drop it.
+    const todo = new Set(parseTodoRefs(stored));
     const outcomes: SessionCurationOutcome[] = [];
     for (const sessionId of sessions) {
       const ref = sessionRef(sessionId);
@@ -440,6 +442,7 @@ export class TaskCloseOutService {
         this.saveProgress(runId, finished, todo);
       } else if (isIssue(outcome)) {
         todo.add(ref);
+        this.saveProgress(runId, finished, todo);
         this.warnSafely('[task-close-out] memory curation did not succeed', {
           runId,
           taskId,

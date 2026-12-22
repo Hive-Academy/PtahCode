@@ -44,7 +44,7 @@ const KINDS: readonly MemoryResultKind[] = [
 /** Issues listed in the detail. The counts still cover every session. */
 const MAX_LISTED_ISSUES = 6;
 const MAX_ERROR_CHARS = 120;
-const MAX_SCAN_CHARS = 2_000;
+const MAX_SCAN_CHARS = 500;
 
 /**
  * A short, stable, non-reversible reference for a session. The detail and the
@@ -62,7 +62,7 @@ const SECRET_RULES: readonly RegExp[] = [
   // A cookie header carries several values: redact the rest of the line.
   /\b(?:set-)?cookie\s*[:=][^\r\n]*/gi,
   // User information in a URL: `scheme://user:pass@host`.
-  /\b[a-z][a-z0-9+.-]*:\/\/[^\s/@]+@/gi,
+  /\b[a-z][a-z0-9+.-]*:\/\/[^\s/]+@/gi,
   /\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
   // Provider token prefixes and JSON web tokens.
   /\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|glpat-[A-Za-z0-9_-]{20,})/g,
@@ -79,12 +79,12 @@ const SECRET_RULES: readonly RegExp[] = [
  * path that is not quoted is read segment by segment, so a space inside a
  * folder name does not end it. The name of the user folder under `/home`,
  * `/Users` and `C:\Users` may hold spaces and runs to the next separator or
- * the end of the line. The last rule catches any other token with a
+ * the end of the line, or to a `:`, `,`, `;` or bracket. The last rule catches any other token with a
  * separator and a second segment.
  */
 const PATH_RULES: readonly RegExp[] = [
   /(["'`])[^\r\n]*?[\\/][^\r\n]*?\1(?=[\s,;:)\]}.]|$)/gm,
-  /(?:\/(?:home|Users)\/|[A-Za-z]:[\\/]Users[\\/])[^\\/\r\n"'`<>|]*(?:[\\/](?:[^"'`<>|\r\n\\/]+[\\/])*[^\s"'`<>|,;()\\/]*)?/g,
+  /(?:\/(?:home|Users)\/|[A-Za-z]:[\\/]Users[\\/])[^\\/\r\n"'`<>|:,;()]*(?:[\\/](?:[^"'`<>|\r\n\\/]+[\\/])*[^\s"'`<>|,;()\\/]*)?/g,
   /(?:[A-Za-z]:[\\/]|~[\\/]|\/root\/)(?:[^"'`<>|\r\n\\/]+[\\/])*[^\s"'`<>|,;()\\/]*/g,
   /(?:[A-Za-z]:)?[\\/][^\s"'`<>|,;()]+[\\/][^\s"'`<>|,;()]*/g,
 ];
