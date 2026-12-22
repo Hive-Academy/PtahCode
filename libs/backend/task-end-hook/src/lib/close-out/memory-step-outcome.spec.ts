@@ -98,6 +98,59 @@ describe('sanitizeCloseOutError', () => {
     });
   });
 
+  describe('a scheme word, a delimiter, a flag or a long text', () => {
+    const word = (...parts: string[]): string => parts.join('');
+    const authKey = word('Author', 'ization');
+    const pwKey = word('pass', 'word');
+
+    it.each(['Token', 'ApiKey', 'Digest', 'Negotiate'])(
+      'redacts the value after the %s scheme',
+      (scheme) => {
+        expect(
+          sanitizeCloseOutError(
+            new Error(`${authKey}=${scheme} sample-value-1 rejected`),
+          ),
+        ).toBe('Error: [redacted] rejected');
+      },
+    );
+
+    it.each([
+      ['an ampersand', `${pwKey}=sample&tail-1 end`],
+      ['a semicolon', `${pwKey}=sample;tail-1 end`],
+      ['a comma', `${pwKey}=sample,tail-1 end`],
+    ])('redacts a value that holds %s', (_label, message) => {
+      expect(sanitizeCloseOutError(new Error(message))).toBe(
+        'Error: [redacted] end',
+      );
+    });
+
+    it.each([
+      [`--${word('to', 'ken')} sample-value-1 rejected`, 'Error: [redacted] rejected'],
+      [`--${pwKey} sample-value-1 rejected`, 'Error: [redacted] rejected'],
+      [`-${word('api', '-key')} "two words" rejected`, 'Error: [redacted] rejected'],
+      ['--verbose --token --force', 'Error: --verbose --token --force'],
+    ])('handles the flag text %s', (message, expected) => {
+      expect(sanitizeCloseOutError(new Error(message))).toBe(expected);
+    });
+
+    it('redacts a URL with user information after a long run of spaces', () => {
+      const url = urlWithUserInfo(['app', 'sample1'].join(':'), 'db:5432');
+      const out = sanitizeCloseOutError(
+        new Error(`${' '.repeat(485)}${url} failed`),
+      );
+      expect(out).not.toContain('sample1');
+      expect(out).not.toContain('app:');
+    });
+
+    it('drops a word that the scan limit cuts in two', () => {
+      const url = urlWithUserInfo(['app', 'sample1'].join(':'), 'db:5432');
+      const lead = 'x '.repeat(247);
+      const out = sanitizeCloseOutError(new Error(`${lead}${url}`));
+      expect(out).not.toContain('sample');
+      expect(out).not.toContain('app:');
+    });
+  });
+
   it('keeps the class name, joins lines and removes the separator character', () => {
     expect(sanitizeCloseOutError(new RangeError('a\n b | c'))).toBe(
       'RangeError: a b / c',

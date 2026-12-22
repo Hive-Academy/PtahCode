@@ -57,9 +57,12 @@ export function sessionRef(sessionId: string): string {
 
 const SECRET_RULES: readonly RegExp[] = [
   // A key name with a separator and a value: the key may carry a prefix or
-  // suffix, the value may be quoted, and `Basic` or `Bearer` may come first.
-  // A quoted value is consumed whole.
-  /[\w-]*(?:authorization|token|secret|password|passwd|pwd|api[_-]?key|access[_-]?key|private[_-]?key|session[_-]?(?:id|key))[\w-]*(?:\\?["'])?\s*[:=]\s*(?:(?:bearer|basic)\s+)?(?:\\?"(?:[^"\\\r\n]|\\.)*"?|'(?:[^'\\\r\n]|\\.)*'?|[^\s"',;&]+)/gi,
+  // suffix, the value may be quoted, and an authorization scheme word may come
+  // first. A quoted value is consumed whole. An unquoted value runs to the next
+  // space or quote, so a comma or a semicolon inside a secret does not end it.
+  /[\w-]*(?:authorization|token|secret|password|passwd|pwd|api[_-]?key|access[_-]?key|private[_-]?key|session[_-]?(?:id|key))[\w-]*(?:\\?["'])?\s*[:=]\s*(?:(?:bearer|basic|token|apikey|api-key|digest|negotiate|ntlm)\s+)?(?:\\?"(?:[^"\\\r\n]|\\.)*"?|'(?:[^'\\\r\n]|\\.)*'?|[^\s"']+)/gi,
+  // A command-line flag with a secret name and its value after a space.
+  /(?<![\w-])--?[\w-]*(?:token|secret|password|passwd|pwd|api[_-]?key|access[_-]?key|private[_-]?key)[\w-]*[ \t]+(?:"[^"\r\n]*"?|'[^'\r\n]*'?|[^\s"'-][^\s"']*)/gi,
   // A cookie header carries several values: redact the rest of the line.
   /\b(?:set-)?cookie(?:\\?["'])?\s*[:=][^\r\n]*/gi,
   // User information (the part before the `@`) in a URL with a scheme.
@@ -112,8 +115,13 @@ export function sanitizeCloseOutError(error: unknown): string {
       : typeof error === 'string'
         ? error
         : '';
-  // Bound the input first: some rules scan a long word more than once.
-  text = text.slice(0, MAX_SCAN_CHARS);
+  // Bound the input first: some rules scan a long word more than once. Runs of
+  // spaces shrink before the cut so padding cannot push a secret out of the
+  // window. A word that the cut splits is dropped, because a secret that is cut
+  // in two may no longer match its rule.
+  text = text.slice(0, MAX_SCAN_CHARS * 4).replace(/[ \t]{2,}/g, ' ');
+  if (text.length > MAX_SCAN_CHARS)
+    text = text.slice(0, MAX_SCAN_CHARS).replace(/\S+$/, '');
   for (const rule of SECRET_RULES) text = text.replace(rule, '[redacted]');
   for (const rule of PATH_RULES) text = text.replace(rule, '<path>');
   text = text
