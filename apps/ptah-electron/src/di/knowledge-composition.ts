@@ -27,6 +27,7 @@ import {
   type KnowledgeInjectedPayload,
   type KnowledgeProgressTick,
 } from '@ptah-extension/knowledge-contracts';
+import { toWireInjectedPayload } from '@ptah-extension/rpc-handlers';
 import { MESSAGE_TYPES } from '@ptah-extension/shared';
 import {
   KnowledgeDecisionGate,
@@ -68,16 +69,21 @@ class WebviewKnowledgeSinks
   ) {}
 
   publish(payload: KnowledgeProgressTick | KnowledgeInjectedPayload): void {
-    // A progress tick has no session; an injection always does.
-    const type =
-      'sessionId' in payload
-        ? MESSAGE_TYPES.KNOWLEDGE_INJECTED
-        : MESSAGE_TYPES.KNOWLEDGE_PROGRESS;
+    // A progress tick has no session; an injection always does. An injection
+    // is redacted into its wire form first, like every knowledge payload: the
+    // renderer reads `relativePath` and `anchor`, not the raw citation.
+    const injected = 'sessionId' in payload;
+    const type = injected
+      ? MESSAGE_TYPES.KNOWLEDGE_INJECTED
+      : MESSAGE_TYPES.KNOWLEDGE_PROGRESS;
     try {
       if (!this.container.isRegistered(TOKENS.WEBVIEW_MANAGER, true)) return;
       void this.container
         .resolve<BroadcastSurface>(TOKENS.WEBVIEW_MANAGER)
-        .broadcastMessage(type, payload)
+        .broadcastMessage(
+          type,
+          injected ? toWireInjectedPayload(payload) : payload,
+        )
         .catch((error: unknown) => this.dropped(type, error));
     } catch (error: unknown) {
       this.dropped(type, error);

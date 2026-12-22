@@ -207,7 +207,9 @@ describe('Electron DI — knowledge composition', () => {
     const embedder = makeEmbedder();
     const { baseId, sourceId } = await boot(embedder);
 
-    const outcome = await container.resolve(KnowledgePipeline).prepare(sourceId);
+    const outcome = await container
+      .resolve(KnowledgePipeline)
+      .prepare(sourceId);
     expect(outcome.chunkCount).toBeGreaterThan(0);
     expect(embedder.embed).toHaveBeenCalledWith(expect.any(Array), {
       inputType: 'document',
@@ -313,23 +315,72 @@ describe('Electron DI — knowledge composition', () => {
       });
       container.registerInstance(TOKENS.WEBVIEW_MANAGER, { broadcastMessage });
       compose();
-      return container.resolve<IKnowledgeInjectionSink & IKnowledgeProgressSink>(
-        KNOWLEDGE_CONTRACT_TOKENS.KNOWLEDGE_INJECTION_SINK,
-      );
+      return container.resolve<
+        IKnowledgeInjectionSink & IKnowledgeProgressSink
+      >(KNOWLEDGE_CONTRACT_TOKENS.KNOWLEDGE_INJECTION_SINK);
     }
 
-    it('pushes an injection and a progress tick under their own message types', () => {
+    it('pushes a redacted injection and a progress tick under their own message types', () => {
       const broadcastMessage = jest.fn(async () => undefined);
       const sink = composeWithManager(broadcastMessage);
-      const injected = { sessionId: 's1', passages: [] } as never;
-      const tick = { sourceId: 'a', stage: 'embed' } as never;
+      const injected = {
+        sessionId: 's1',
+        baseId: 'b1',
+        decisionArea: 'authentication',
+        toolName: 'AskUserQuestion',
+        tokenCount: 10,
+        injectedAt: 1,
+        passages: [
+          {
+            chunkId: 'c1',
+            conceptSlug: 'auth',
+            heading: 'Sessions',
+            excerpt: 'See /private/notes/auth.md for more',
+            score: 0.5,
+            vendors: [],
+            classes: ['managed auth'],
+            citation: {
+              kind: 'document',
+              documentId: 'd1',
+              chunkId: 'c1',
+              sourceId: 's',
+              title: 'Auth',
+              url: 'https://user:secret@example.test/auth',
+              relativePath: '/private/notes/auth.md',
+              anchor: 'sessions',
+              sectionPath: 'Auth',
+              docDate: null,
+              docVersion: null,
+              origin: 'user-authored',
+              extractedAt: 2,
+            },
+          },
+        ],
+      } as never;
+      const tick = { runId: 'r1', sourceId: 'a', stage: 'embed' } as never;
       sink.publish(injected);
       sink.publish(tick);
-      expect(broadcastMessage).toHaveBeenNthCalledWith(
-        1,
-        MESSAGE_TYPES.KNOWLEDGE_INJECTED,
-        injected,
-      );
+      const [firstType, wire] = broadcastMessage.mock.calls[0] as unknown as [
+        string,
+        {
+          passages: {
+            excerpt: string;
+            citation: Record<string, unknown>;
+          }[];
+        },
+      ];
+      expect(firstType).toBe(MESSAGE_TYPES.KNOWLEDGE_INJECTED);
+      // The wire citation has the fields the strip reads, never the raw ones.
+      expect(wire.passages[0].citation).toMatchObject({
+        relativePath: 'auth.md',
+        url: null,
+        anchor: 'sessions',
+        startLine: null,
+        endLine: null,
+      });
+      expect(wire.passages[0].citation).not.toHaveProperty('documentId');
+      expect(wire.passages[0].excerpt).toBe('See [path] for more');
+      expect(JSON.stringify(wire)).not.toContain('/private');
       expect(broadcastMessage).toHaveBeenNthCalledWith(
         2,
         MESSAGE_TYPES.KNOWLEDGE_PROGRESS,
@@ -343,7 +394,9 @@ describe('Electron DI — knowledge composition', () => {
           throw new Error('window gone');
         }),
       );
-      expect(() => sink.publish({ sessionId: 's1' } as never)).not.toThrow();
+      expect(() =>
+        sink.publish({ sessionId: 's1', passages: [] } as never),
+      ).not.toThrow();
       await new Promise((resolve) => setImmediate(resolve));
       expect(logger.warn).toHaveBeenCalledWith(
         '[Electron DI] Knowledge push dropped',
@@ -357,7 +410,9 @@ describe('Electron DI — knowledge composition', () => {
       path.join(__dirname, 'phase-2-libraries.ts'),
       'utf8',
     );
-    const call = source.indexOf('registerKnowledgeComposition(container, logger);');
+    const call = source.indexOf(
+      'registerKnowledgeComposition(container, logger);',
+    );
     for (const earlier of [
       'registerSdkServices(container, logger, {',
       'registerMemoryCuratorServices(container, logger);',

@@ -116,7 +116,9 @@ export class KnowledgeStore {
 
   listBases(): readonly KnowledgeBaseRow[] {
     return (
-      this.db.prepare(`SELECT * FROM knowledge_base ORDER BY name`).all() as Row[]
+      this.db
+        .prepare(`SELECT * FROM knowledge_base ORDER BY name`)
+        .all() as Row[]
     ).map(toBase);
   }
 
@@ -164,7 +166,8 @@ export class KnowledgeStore {
         at,
       );
     const source = this.getSource(id);
-    if (!source) throw new Error(`knowledge source ${id} vanished after insert`);
+    if (!source)
+      throw new Error(`knowledge source ${id} vanished after insert`);
     return source;
   }
 
@@ -323,7 +326,9 @@ export class KnowledgeStore {
   ): number {
     const kept = new Set(keptRelativePaths);
     const rows = this.db
-      .prepare(`SELECT id, relative_path FROM knowledge_document WHERE source_id = ?`)
+      .prepare(
+        `SELECT id, relative_path FROM knowledge_document WHERE source_id = ?`,
+      )
       .all(sourceId) as Row[];
     const remove = rows.filter((r) => !kept.has(String(r['relative_path'])));
     const stmt = this.db.prepare(`DELETE FROM knowledge_document WHERE id = ?`);
@@ -412,12 +417,64 @@ export class KnowledgeStore {
       .run(documentId).changes;
   }
 
+  /**
+   * Replaces the chunks of one document and keeps the embed cursor honest.
+   *
+   * `knowledge_chunk` has no AUTOINCREMENT, so SQLite gives a new row
+   * `MAX(rowid) + 1` and hands out the rowids of deleted chunks again. A new
+   * chunk can therefore land at or below the embed cursor, where the embed
+   * stage would never look. Every insert is above the highest rowid left after
+   * the delete, so lowering the cursor to that rowid is exactly enough: all
+   * new chunks are selected and no surviving, already embedded chunk is.
+   *
+   * One transaction, so a failure cannot leave a document half chunked or new
+   * chunks behind an old cursor. Both would look complete to the next run.
+   */
+  replaceChunksOfDocument(
+    sourceId: string,
+    documentId: string,
+    chunks: readonly KnowledgeChunkInsert[],
+  ): void {
+    const run = this.db.transaction(() => {
+      this.deleteChunksOfDocument(documentId);
+      const highest = count(
+        this.db,
+        `SELECT COALESCE(MAX(rowid), 0) AS n FROM knowledge_chunk`,
+      );
+      this.insertChunks(chunks);
+      const embed = this.getStageCursor(sourceId, 'embed');
+      if (chunks.length > 0 && Number(embed?.cursor ?? 0) > highest) {
+        this.setStageCursor({
+          sourceId,
+          stage: 'embed',
+          cursor: String(highest),
+          state: 'pending',
+        });
+      }
+    });
+    run();
+  }
+
+  /** The documents of a source that have at least one chunk. */
+  documentIdsWithChunks(sourceId: string): ReadonlySet<string> {
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT document_id FROM knowledge_chunk WHERE source_id = ?`,
+      )
+      .all(sourceId) as Row[];
+    return new Set(rows.map((row) => String(row['document_id'])));
+  }
+
   /** Chunks that may be searched, with their rowid, for embedding. */
   searchableChunks(
     sourceId: string,
     limit = 500,
     afterRowid = 0,
-  ): readonly { readonly rowid: number; readonly id: string; readonly text: string }[] {
+  ): readonly {
+    readonly rowid: number;
+    readonly id: string;
+    readonly text: string;
+  }[] {
     return (
       this.db
         .prepare(
@@ -470,7 +527,9 @@ export class KnowledgeStore {
     // `ON CONFLICT` keeps the FIRST id, so read it back rather than assuming
     // the one generated here. A concept seen in two sources must stay one row.
     const row = this.db
-      .prepare(`SELECT id FROM knowledge_concept WHERE base_id = ? AND slug = ?`)
+      .prepare(
+        `SELECT id FROM knowledge_concept WHERE base_id = ? AND slug = ?`,
+      )
       .get(input.baseId, input.slug) as Row | undefined;
     return row ? String(row['id']) : id;
   }
@@ -561,9 +620,11 @@ export class KnowledgeStore {
           ? `SELECT id FROM knowledge_review_decision WHERE source_id = ? AND document_id IS NULL`
           : `SELECT id FROM knowledge_review_decision WHERE source_id = ? AND document_id = ?`,
       )
-      .get(...(documentId === null ? [input.sourceId] : [input.sourceId, documentId])) as
-      | Row
-      | undefined;
+      .get(
+        ...(documentId === null
+          ? [input.sourceId]
+          : [input.sourceId, documentId]),
+      ) as Row | undefined;
 
     if (existing) {
       this.db
@@ -709,7 +770,9 @@ export class KnowledgeStore {
     return {
       baseId: String(row['base_id']),
       disclosureAckAt:
-        row['disclosure_ack_at'] === null ? null : num(row['disclosure_ack_at']),
+        row['disclosure_ack_at'] === null
+          ? null
+          : num(row['disclosure_ack_at']),
       decisionBranch: releaseBranchOf(row['decision_branch']),
     };
   }
@@ -751,7 +814,9 @@ export class KnowledgeStore {
       baseId: enabled ? String(row['base_id']) : null,
       enabled,
       disclosureAckAt:
-        row['disclosure_ack_at'] === null ? null : num(row['disclosure_ack_at']),
+        row['disclosure_ack_at'] === null
+          ? null
+          : num(row['disclosure_ack_at']),
       decisionBranch: releaseBranchOf(row['decision_branch']),
     };
   }
@@ -784,7 +849,8 @@ export class KnowledgeStore {
           area,
           branch,
           choice: row['choice'] === null ? null : String(row['choice']),
-          className: row['class_name'] === null ? null : String(row['class_name']),
+          className:
+            row['class_name'] === null ? null : String(row['class_name']),
           updatedAt: num(row['updated_at']),
         },
       ];
@@ -831,7 +897,8 @@ export class KnowledgeStore {
     // Only the branch that uses a field keeps it. A product left behind by an
     // earlier `product-accepted` must not silently license a vendor once the
     // user moves the area back to `open`.
-    const choice = state.branch === 'product-accepted' ? trimmed(state.choice) : null;
+    const choice =
+      state.branch === 'product-accepted' ? trimmed(state.choice) : null;
     const className =
       state.branch === 'class-accepted' ? trimmed(state.className) : null;
     this.db
@@ -940,7 +1007,11 @@ export class KnowledgeStore {
           at,
         );
     }
-    return { enabled: input.enabled, disclosureAckAt: ackAt, decisionBranch: branch };
+    return {
+      enabled: input.enabled,
+      disclosureAckAt: ackAt,
+      decisionBranch: branch,
+    };
   }
 
   // -- deletion ------------------------------------------------------------

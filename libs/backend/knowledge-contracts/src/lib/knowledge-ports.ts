@@ -137,6 +137,8 @@ export interface IKnowledgeDecisionResolver {
 
 /** One intra-run progress tick, pushed on `knowledge:progress`. */
 export interface KnowledgeProgressTick {
+  /** The run this tick belongs to, as `knowledge:prepareSource` returned it. */
+  readonly runId: string;
   readonly sourceId: string;
   readonly baseId: string;
   readonly stage: KnowledgePipelineStage;

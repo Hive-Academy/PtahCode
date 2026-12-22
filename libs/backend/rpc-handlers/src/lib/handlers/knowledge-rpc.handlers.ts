@@ -19,6 +19,7 @@ import {
   type KnowledgeConceptCard,
   type KnowledgeDecisionContext,
   type KnowledgeDecisionState,
+  type KnowledgeInjectedPayload,
 } from '@ptah-extension/knowledge-contracts';
 import {
   FsKnowledgeSourceReader,
@@ -27,6 +28,8 @@ import {
   KnowledgeStore,
   KnowledgeVectorIndexUnavailableError,
   ScopeDecisionsAdapter,
+  redactPath,
+  redactUrl,
   type KnowledgeBaseRow,
   type KnowledgeDbProvider,
   type KnowledgeSourceRow,
@@ -44,6 +47,7 @@ import {
   type KnowledgeListDecisionStatesResult,
   type KnowledgeSetDecisionStateParams,
   type KnowledgeGetReviewResult,
+  type KnowledgeInjectedEventPayload,
   type KnowledgeRpcMethodName,
   type KnowledgeRpcMethodRegistry,
   type KnowledgeSearchParams,
@@ -70,10 +74,16 @@ function display(text: string): string {
 
 function relativePath(path: string): string {
   const normalized = path.trim().replaceAll('\\', '/');
-  return /^(?:\/|[a-z]+:)/i.test(normalized) ||
-    normalized.split('/').includes('..')
-    ? (normalized.split('/').filter((part) => part !== '..').pop() ?? '')
-    : normalized;
+  const relative =
+    /^(?:\/|[a-z]+:)/i.test(normalized) || normalized.split('/').includes('..')
+      ? (normalized
+          .split('/')
+          .filter((part) => part !== '..')
+          .pop() ?? '')
+      : normalized;
+  // The store keeps the raw path as its key, so a credential in a file name is
+  // removed here.
+  return redactPath(relative);
 }
 
 function publicUrl(url: string | null): string | null {
@@ -82,11 +92,12 @@ function publicUrl(url: string | null): string | null {
   return /^https?:$/.test(parsed.protocol) &&
     !parsed.username &&
     !parsed.password
-    ? url
+    ? // Source rows keep the URL the user typed, query string included.
+      redactUrl(url)
     : null;
 }
 
-function toWireCitation(c: KnowledgeCitation): KnowledgeCitationWire {
+export function toWireCitation(c: KnowledgeCitation): KnowledgeCitationWire {
   return {
     kind: c.kind,
     chunkId: c.chunkId,
@@ -117,6 +128,34 @@ function toWireCard(card: KnowledgeConceptCard): KnowledgeConceptCardWire {
       excerpt: display(p.excerpt),
       score: p.score,
       binding: p.binding,
+      citation: toWireCitation(p.citation),
+    })),
+  };
+}
+
+/**
+ * The `knowledge:injected` push, redacted like every other knowledge payload:
+ * the citation goes through the same path and URL rules as a search result,
+ * and the free text through the same path masking.
+ */
+export function toWireInjectedPayload(
+  payload: KnowledgeInjectedPayload,
+): KnowledgeInjectedEventPayload {
+  return {
+    sessionId: payload.sessionId,
+    baseId: payload.baseId,
+    decisionArea: payload.decisionArea,
+    toolName: payload.toolName,
+    tokenCount: payload.tokenCount,
+    injectedAt: payload.injectedAt,
+    passages: payload.passages.map((p) => ({
+      chunkId: p.chunkId,
+      conceptSlug: display(p.conceptSlug),
+      heading: display(p.heading),
+      excerpt: display(p.excerpt),
+      score: p.score,
+      vendors: p.vendors.map(display),
+      classes: p.classes.map(display),
       citation: toWireCitation(p.citation),
     })),
   };

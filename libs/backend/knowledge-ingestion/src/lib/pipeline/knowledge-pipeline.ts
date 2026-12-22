@@ -46,6 +46,7 @@ import {
   type DedupInput,
 } from './dedup';
 import { chunkDocument, classifyPassage } from './chunker';
+import { redactPath, redactUrl } from './display-redaction';
 
 /** One file the walker found. */
 export interface DiscoveredFile {
@@ -160,6 +161,16 @@ export class KnowledgePipeline {
     this.deps.store.setSourceState(sourceId, 'running');
 
     try {
+      if (options.restart) {
+        // A restart rewrites every chunk, so no earlier embedding counts.
+        this.deps.store.setStageCursor({
+          sourceId,
+          stage: 'embed',
+          cursor: null,
+          state: 'pending',
+        });
+      }
+
       // -- phase 1: write-once extraction -----------------------------------
       if (this.shouldRun(sourceId, 'extract', options.restart)) {
         const extracted = await this.runExtraction(source, runId, cancelled);
@@ -198,13 +209,18 @@ export class KnowledgePipeline {
       }
 
       // -- phase 2: chunk, classify, embed ----------------------------------
-      if (this.shouldRun(sourceId, 'chunk', options.restart)) {
-        outcome.chunkCount = this.runChunking(source, kept, runId);
-        this.commit(sourceId, 'chunk', outcome.chunkCount);
-        this.commit(sourceId, 'classify', outcome.chunkCount);
-      } else {
-        outcome.chunkCount = this.deps.store.countChunks(sourceId);
-      }
+      // A finished chunk stage covers only the documents that were kept when it
+      // ran. The user can keep a rejected document, or lift an exclusion,
+      // afterwards; such a document has no chunks yet and is chunked now, while
+      // the documents that already have chunks are left alone.
+      const chunked = this.deps.store.documentIdsWithChunks(sourceId);
+      const toChunk = this.shouldRun(sourceId, 'chunk', options.restart)
+        ? kept
+        : kept.filter((document) => !chunked.has(document.id));
+      this.runChunking(source, toChunk, runId);
+      outcome.chunkCount = this.deps.store.countChunks(sourceId);
+      this.commit(sourceId, 'chunk', outcome.chunkCount);
+      this.commit(sourceId, 'classify', outcome.chunkCount);
       lastStage = 'classify';
       if (cancelled()) return this.cancelledOutcome(runId, lastStage, outcome);
 
@@ -216,6 +232,7 @@ export class KnowledgePipeline {
       if (options.stopAtReview) {
         this.deps.store.setSourceState(sourceId, 'review');
         this.publish({
+          runId,
           sourceId,
           baseId: source.baseId,
           stage: 'review',
@@ -256,7 +273,10 @@ export class KnowledgePipeline {
    */
   keptDocuments(source: KnowledgeSourceRow): readonly KnowledgeDocumentRow[] {
     return this.deps.store.listDocuments(source.id).filter((document) => {
-      const decision = this.deps.store.effectiveDecision(source.id, document.id);
+      const decision = this.deps.store.effectiveDecision(
+        source.id,
+        document.id,
+      );
       if (decision === 'exclude') return false;
       if (decision === 'keep') return true;
       return document.qualityStatus !== 'rejected';
@@ -290,7 +310,11 @@ export class KnowledgePipeline {
   }
 
   private publish(tick: KnowledgeProgressTick): void {
-    this.deps.progress?.publish(tick);
+    // `current` is a file path shown in the UI, so it is a display form.
+    this.deps.progress?.publish({
+      ...tick,
+      current: tick.current === null ? null : redactPath(tick.current),
+    });
   }
 
   private cancelledOutcome(
@@ -329,17 +353,24 @@ export class KnowledgePipeline {
         { ...extracted, text: secrets.text },
         secrets.redactedCount,
       );
+      const sourceUrl = extracted.sourceUrl ?? source.sourceUrl;
+      // The metadata reaches citations and the injected prompt just as the text
+      // does. The path stays raw because it is the upsert key; it is redacted
+      // wherever it is shown.
       const { document } = this.deps.store.upsertDocument({
         sourceId: source.id,
         relativePath: file.relativePath,
-        title: extracted.title,
-        sourceUrl: extracted.sourceUrl ?? source.sourceUrl,
+        title: scanSecrets(extracted.title).text,
+        sourceUrl: sourceUrl === null ? null : redactUrl(sourceUrl),
         contentHash: extracted.contentHash,
         extractedText: secrets.text,
         language: 'en',
         origin: extracted.origin,
         docDate: extracted.docDate,
-        docVersion: extracted.docVersion,
+        docVersion:
+          extracted.docVersion === null
+            ? null
+            : scanSecrets(extracted.docVersion).text,
         qualityStatus: verdict.status,
         qualityReason: verdict.message,
       });
@@ -354,6 +385,7 @@ export class KnowledgePipeline {
         state: done === files.length ? 'done' : 'running',
       });
       this.publish({
+        runId,
         sourceId: source.id,
         baseId: source.baseId,
         stage: 'extract',
@@ -370,7 +402,6 @@ export class KnowledgePipeline {
       this.deps.store.deleteDocumentsNotIn(source.id, seen);
       this.commit(source.id, 'quality', done);
     }
-    void runId;
     return done;
   }
 
@@ -426,21 +457,21 @@ export class KnowledgePipeline {
     }
   }
 
-  /** Chunks and classifies the kept documents. Excluded ones never arrive. */
+  /** Chunks and classifies the given kept documents, replacing old chunks. */
   private runChunking(
     source: KnowledgeSourceRow,
-    kept: readonly KnowledgeDocumentRow[],
+    documents: readonly KnowledgeDocumentRow[],
     runId: string,
-  ): number {
-    let total = 0;
+  ): void {
     let done = 0;
-    for (const document of kept) {
+    for (const document of documents) {
       const { data } = parseFrontMatter(document.extractedText);
       const drafts = chunkDocument(document.extractedText);
       // Replace, never append: a re-run of the chunk stage for the same
       // document must not double its chunks.
-      this.deps.store.deleteChunksOfDocument(document.id);
-      this.deps.store.insertChunks(
+      this.deps.store.replaceChunksOfDocument(
+        source.id,
+        document.id,
         drafts.map((draft) => {
           const classification = classifyPassage(draft.text, data);
           return {
@@ -464,20 +495,18 @@ export class KnowledgePipeline {
           };
         }),
       );
-      total += drafts.length;
       done += 1;
       this.publish({
+        runId,
         sourceId: source.id,
         baseId: source.baseId,
         stage: 'chunk',
         done,
-        total: kept.length,
+        total: documents.length,
         current: document.relativePath,
         at: this.now(),
       });
     }
-    void runId;
-    return total;
   }
 
   /**
@@ -486,7 +515,9 @@ export class KnowledgePipeline {
    *
    * The rowid cursor is what makes a mid-embedding interrupt cheap: the next
    * run asks the store for searchable chunks after that rowid and writes only
-   * those, so no vector is written twice and none is skipped.
+   * those, so no vector is written twice and none is skipped. The cursor is only
+   * valid while the chunks below it stay put; `replaceChunksOfDocument` lowers
+   * it when it writes new chunks.
    */
   private async runEmbedding(
     source: KnowledgeSourceRow,
@@ -533,6 +564,7 @@ export class KnowledgePipeline {
         state: 'running',
       });
       this.publish({
+        runId,
         sourceId: source.id,
         baseId: source.baseId,
         stage: 'embed',
@@ -553,7 +585,6 @@ export class KnowledgePipeline {
         state: 'done',
       });
     }
-    void runId;
     return embedded;
   }
 }

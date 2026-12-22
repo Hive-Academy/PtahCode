@@ -91,7 +91,9 @@ const FILES: readonly DiscoveredFile[] = [
     bytes: Buffer.concat([
       Buffer.from('# Damaged\n\nThis capture is broken: '),
       Buffer.from([0xc3, 0x28, 0xa0, 0xa1, 0x01]),
-      Buffer.from('\n\nand the bytes above are not valid text at all, truly.\n'),
+      Buffer.from(
+        '\n\nand the bytes above are not valid text at all, truly.\n',
+      ),
     ]),
   },
 ];
@@ -120,10 +122,42 @@ class RecordingEmbedder implements LocalKnowledgeEmbedder {
 
 class RecordingVectorSink implements KnowledgeVectorSink {
   readonly rowids: number[] = [];
+
+  /**
+   * Keeps a table of the rowids that hold a vector, with the same
+   * `AFTER DELETE` trigger the real index installs. Without it a reused rowid
+   * would look embedded because its deleted predecessor was.
+   */
+  constructor(private readonly db: SqliteDatabase) {
+    db.exec(`
+      CREATE TABLE fake_vector (chunk_rowid INTEGER PRIMARY KEY);
+      CREATE TRIGGER fake_vector_ad AFTER DELETE ON knowledge_chunk BEGIN
+        DELETE FROM fake_vector WHERE chunk_rowid = old.rowid;
+      END;
+    `);
+  }
+
   async write(
     rows: readonly { readonly rowid: number; readonly vector: Float32Array }[],
   ): Promise<void> {
     this.rowids.push(...rows.map((row) => row.rowid));
+    const insert = this.db.prepare(
+      `INSERT OR REPLACE INTO fake_vector(chunk_rowid) VALUES (?)`,
+    );
+    for (const row of rows) insert.run(row.rowid);
+  }
+
+  /** Searchable chunks with no vector. Must be empty once a source is ready. */
+  missing(): string[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT text FROM knowledge_chunk
+            WHERE is_searchable = 1
+              AND rowid NOT IN (SELECT chunk_rowid FROM fake_vector)`,
+        )
+        .all() as { text: string }[]
+    ).map((row) => row.text);
   }
 }
 
@@ -149,15 +183,17 @@ maybe('the knowledge pipeline', () => {
     // vector sink is faked, so the spec needs the relational and FTS5 tables
     // only. Loading the extension would add a native dependency to a test
     // about SQL cascades.
-    await new SqliteMigrationRunner(db, logger as never, undefined, root).applyAll(
-      MIGRATIONS,
-      { vecExtensionLoaded: false },
-    );
+    await new SqliteMigrationRunner(
+      db,
+      logger as never,
+      undefined,
+      root,
+    ).applyAll(MIGRATIONS, { vecExtensionLoaded: false });
 
     store = new KnowledgeStore({ db });
     reader = new FakeReader();
     embedder = new RecordingEmbedder();
-    vectors = new RecordingVectorSink();
+    vectors = new RecordingVectorSink(db);
     ticks = [];
     pipeline = new KnowledgePipeline({
       store,
@@ -184,9 +220,9 @@ maybe('the knowledge pipeline', () => {
 
   function chunkTexts(): string[] {
     return (
-      db
-        .prepare(`SELECT text FROM knowledge_chunk ORDER BY rowid`)
-        .all() as { text: string }[]
+      db.prepare(`SELECT text FROM knowledge_chunk ORDER BY rowid`).all() as {
+        text: string;
+      }[]
     ).map((row) => row.text);
   }
 
@@ -219,6 +255,9 @@ maybe('the knowledge pipeline', () => {
     expect(stages.every((s) => s.state === 'done')).toBe(true);
     expect(ticks.some((tick) => tick.stage === 'extract')).toBe(true);
     expect(ticks.some((tick) => tick.stage === 'embed')).toBe(true);
+    // `knowledge:progress` ties a tick to the run `prepare` returned.
+    expect(ticks.length).toBeGreaterThan(0);
+    expect(ticks.every((tick) => tick.runId === outcome.runId)).toBe(true);
   });
 
   it('stops at the review boundary and leaves the source waiting for the user', async () => {
@@ -294,7 +333,9 @@ maybe('the knowledge pipeline', () => {
     }
     expect(
       db
-        .prepare(`SELECT COUNT(*) AS n FROM knowledge_chunk WHERE document_id = ?`)
+        .prepare(
+          `SELECT COUNT(*) AS n FROM knowledge_chunk WHERE document_id = ?`,
+        )
         .get(excluded?.id) as { n: number },
     ).toEqual({ n: 0 });
   });
@@ -327,7 +368,9 @@ maybe('the knowledge pipeline', () => {
     });
     await pipeline.prepare(sourceId, { restart: true });
     expect(
-      embedder.texts.some((text) => text.includes('the user does not want in the base')),
+      embedder.texts.some((text) =>
+        text.includes('the user does not want in the base'),
+      ),
     ).toBe(true);
   });
 
@@ -374,6 +417,161 @@ maybe('the knowledge pipeline', () => {
     expect(new Set(vectors.rowids).size).toBe(vectors.rowids.length);
   });
 
+  function documentAt(relativePath: string) {
+    const document = store
+      .listDocuments(sourceId)
+      .find((d) => d.relativePath === relativePath);
+    if (!document) throw new Error(`no document ${relativePath}`);
+    return document;
+  }
+
+  function decide(relativePath: string, decision: 'keep' | 'exclude'): void {
+    store.setReviewDecision({
+      sourceId,
+      documentId: documentAt(relativePath).id,
+      decision,
+    });
+  }
+
+  function chunkIdsOf(relativePath: string): string[] {
+    return (
+      db
+        .prepare(
+          `SELECT id FROM knowledge_chunk WHERE document_id = ? ORDER BY ord`,
+        )
+        .all(documentAt(relativePath).id) as { id: string }[]
+    ).map((row) => row.id);
+  }
+
+  it('chunks and embeds a rejected document the user keeps, on commit', async () => {
+    await pipeline.prepare(sourceId, { stopAtReview: true });
+    const untouched = chunkIdsOf('keep-one.md');
+    expect(chunkIdsOf('damaged.md')).toEqual([]);
+
+    decide('damaged.md', 'keep');
+    const outcome = await pipeline.prepare(sourceId);
+
+    expect(outcome.keptDocumentCount).toBe(4);
+    expect(chunkIdsOf('damaged.md').length).toBeGreaterThan(0);
+    expect(outcome.chunkCount).toBe(chunkTexts().length);
+    expect(vectors.missing()).toEqual([]);
+    // The documents that already had chunks were not rewritten.
+    expect(chunkIdsOf('keep-one.md')).toEqual(untouched);
+  });
+
+  it('restores a document whose exclusion is lifted, on commit', async () => {
+    await pipeline.prepare(sourceId, { stopAtReview: true });
+    decide('keep-two.md', 'exclude');
+    await pipeline.prepare(sourceId);
+    expect(chunkIdsOf('keep-two.md')).toEqual([]);
+
+    embedder.texts.length = 0;
+    decide('keep-two.md', 'keep');
+    const outcome = await pipeline.prepare(sourceId);
+
+    const restored = chunkIdsOf('keep-two.md');
+    expect(restored.length).toBeGreaterThan(0);
+    expect(vectors.missing()).toEqual([]);
+    // Only the restored document is embedded; the others keep their vectors.
+    expect(outcome.embeddedChunkCount).toBe(restored.length);
+    expect(embedder.texts.every((t) => t.includes('Ranking fuses'))).toBe(true);
+  });
+
+  it('embeds a chunk that reuses the rowid of a deleted one', async () => {
+    reader.files = [FILES[0]];
+    await pipeline.prepare(sourceId);
+    const firstRowids = [...vectors.rowids];
+    vectors.rowids.length = 0;
+
+    const outcome = await pipeline.prepare(sourceId, { restart: true });
+
+    // The rowids really are reused, which is what makes the cursor unsafe.
+    expect(vectors.rowids).toEqual(firstRowids);
+    expect(outcome.embeddedChunkCount).toBe(firstRowids.length);
+    expect(vectors.missing()).toEqual([]);
+  });
+
+  it('embeds every chunk when one of two documents changed', async () => {
+    reader.files = [FILES[0], FILES[1]];
+    await pipeline.prepare(sourceId);
+
+    reader.files = [
+      FILES[0],
+      {
+        relativePath: 'keep-two.md',
+        bytes: Buffer.from(
+          '# Keep two\n\nThe ranker now fuses three scores instead of two, which is a ' +
+            'different claim from the one this document carried before.\n',
+        ),
+      },
+    ];
+    const outcome = await pipeline.prepare(sourceId, { restart: true });
+
+    expect(outcome.embeddedChunkCount).toBeGreaterThan(0);
+    expect(vectors.missing()).toEqual([]);
+  });
+
+  it('embeds a reused rowid without a restart', async () => {
+    // The highest rowids are freed by an exclusion and taken again by the
+    // document that comes back, so they sit at the cursor of the first run.
+    reader.files = [FILES[0], FILES[1]];
+    await pipeline.prepare(sourceId);
+    const last = Math.max(...vectors.rowids);
+    decide('keep-two.md', 'exclude');
+    await pipeline.prepare(sourceId);
+    decide('keep-two.md', 'keep');
+    vectors.rowids.length = 0;
+
+    await pipeline.prepare(sourceId);
+
+    expect(vectors.rowids).toEqual([last]);
+    expect(vectors.missing()).toEqual([]);
+  });
+
+  it('stores no credential from a title, a version or a URL', async () => {
+    // Joined at runtime so a secret scanner does not flag this file.
+    const token = ['sk', 'ant', 'api03', 'FAKE0000000000000000'].join('-');
+    const prose =
+      'The feed endpoint returns at most fifty entries per page, and never a partial page.\n';
+    const relativePath = `${token}.md`;
+    reader.files = [
+      {
+        relativePath,
+        bytes: Buffer.from(
+          `---\nversion: ${token}\nurl: https://user:opaque-pass@docs.example.com/${token}/page?sig=opaque-value#opaque-fragment\n---\n\n# Deploy ${token}\n\n${prose}`,
+        ),
+      },
+      {
+        relativePath: 'page.html',
+        bytes: Buffer.from(
+          `<html><head><title>Admin ${token}</title></head><body><p>${prose}</p></body></html>`,
+        ),
+      },
+      {
+        relativePath: 'plain.md',
+        bytes: Buffer.from(
+          `---\nversion: 2.1.0\nurl: https://docs.example.com/Guides/v2/getting-started-with-the-widget-feed\n---\n\n# Paging the feed\n\nAn event needs a subject, a kind and a timestamp in milliseconds.\n`,
+        ),
+      },
+    ];
+    await pipeline.prepare(sourceId);
+
+    // The path is the upsert key, so it stays raw and the lookup still works.
+    const markdown = documentAt(relativePath);
+    expect(markdown.title).toBe('Deploy [REDACTED]');
+    expect(markdown.sourceUrl).toBe('https://docs.example.com/[REDACTED]/page');
+    expect(markdown.docVersion).toBe('[REDACTED]');
+    expect(documentAt('page.html').title).toBe('Admin [REDACTED]');
+    expect(JSON.stringify(ticks)).not.toContain(token);
+
+    expect(documentAt('plain.md')).toMatchObject({
+      title: 'Paging the feed',
+      sourceUrl:
+        'https://docs.example.com/Guides/v2/getting-started-with-the-widget-feed',
+      docVersion: '2.1.0',
+    });
+  });
+
   it('re-running the whole pipeline does not duplicate chunks or documents', async () => {
     await pipeline.prepare(sourceId);
     const firstChunks = chunkTexts();
@@ -382,7 +580,9 @@ maybe('the knowledge pipeline', () => {
     await pipeline.prepare(sourceId, { restart: true });
     expect(chunkTexts()).toEqual(firstChunks);
     // The ids are stable too, so review verdicts and citations survive.
-    expect(store.listDocuments(sourceId).map((d) => d.id)).toEqual(firstDocuments);
+    expect(store.listDocuments(sourceId).map((d) => d.id)).toEqual(
+      firstDocuments,
+    );
   });
 
   it('reuses an unchanged document and re-extracts a changed one', async () => {
@@ -423,7 +623,9 @@ maybe('the knowledge pipeline', () => {
     expect(store.getDocument(removed?.id ?? '')).toBeNull();
     expect(
       db
-        .prepare(`SELECT COUNT(*) AS n FROM knowledge_chunk WHERE document_id = ?`)
+        .prepare(
+          `SELECT COUNT(*) AS n FROM knowledge_chunk WHERE document_id = ?`,
+        )
         .get(removed?.id) as { n: number },
     ).toEqual({ n: 0 });
   });
@@ -441,7 +643,9 @@ maybe('the knowledge pipeline', () => {
     const flagged = documents.filter((d) => d.qualityStatus === 'flagged');
     expect(flagged).toHaveLength(1);
     expect(flagged[0].qualityReason).toMatch(/identical/i);
-    const canonical = documents.find((d) => d.id === flagged[0].canonicalDocumentId);
+    const canonical = documents.find(
+      (d) => d.id === flagged[0].canonicalDocumentId,
+    );
     expect(canonical).toBeDefined();
     expect(canonical?.id).not.toBe(flagged[0].id);
   });
@@ -464,10 +668,12 @@ maybe('the knowledge store', () => {
     // vector sink is faked, so the spec needs the relational and FTS5 tables
     // only. Loading the extension would add a native dependency to a test
     // about SQL cascades.
-    await new SqliteMigrationRunner(db, logger as never, undefined, root).applyAll(
-      MIGRATIONS,
-      { vecExtensionLoaded: false },
-    );
+    await new SqliteMigrationRunner(
+      db,
+      logger as never,
+      undefined,
+      root,
+    ).applyAll(MIGRATIONS, { vecExtensionLoaded: false });
     store = new KnowledgeStore({ db });
     baseId = store.createBase({ name: 'Base' }).id;
     sourceId = store.addSource({
@@ -584,7 +790,13 @@ maybe('the knowledge store', () => {
       slug: 'shared',
       concept: 'Shared concept',
     });
-    store.insertLink({ conceptId, sourceId, role: 'explains', documentId, chunkId });
+    store.insertLink({
+      conceptId,
+      sourceId,
+      role: 'explains',
+      documentId,
+      chunkId,
+    });
     store.insertLink({
       conceptId,
       sourceId: other,
@@ -606,7 +818,11 @@ maybe('the knowledge store', () => {
   it('keeps one review row per target and lets a verdict be changed', () => {
     const { documentId } = seedDocumentWithChunk();
     store.setReviewDecision({ sourceId, decision: 'keep' });
-    store.setReviewDecision({ sourceId, decision: 'exclude', reason: 'changed mind' });
+    store.setReviewDecision({
+      sourceId,
+      decision: 'exclude',
+      reason: 'changed mind',
+    });
     store.setReviewDecision({ sourceId, documentId, decision: 'keep' });
 
     expect(store.countDerived(sourceId).reviewDecisionCount).toBe(2);
@@ -765,7 +981,13 @@ maybe('the knowledge store', () => {
   it('marks implements links stale when the repository commit advances', () => {
     const { documentId, chunkId } = seedDocumentWithChunk();
     const conceptId = store.insertConcept({ baseId, slug: 's', concept: 'S' });
-    store.insertLink({ conceptId, sourceId, role: 'explains', documentId, chunkId });
+    store.insertLink({
+      conceptId,
+      sourceId,
+      role: 'explains',
+      documentId,
+      chunkId,
+    });
     const implementsId = store.insertLink({
       conceptId,
       sourceId,
@@ -790,8 +1012,16 @@ maybe('the knowledge store', () => {
   });
 
   it('keeps one concept row per slug across sources', () => {
-    const first = store.insertConcept({ baseId, slug: 'same', concept: 'Same' });
-    const second = store.insertConcept({ baseId, slug: 'same', concept: 'Same again' });
+    const first = store.insertConcept({
+      baseId,
+      slug: 'same',
+      concept: 'Same',
+    });
+    const second = store.insertConcept({
+      baseId,
+      slug: 'same',
+      concept: 'Same again',
+    });
     expect(second).toBe(first);
     expect(
       db.prepare(`SELECT COUNT(*) AS n FROM knowledge_concept`).get() as {

@@ -56,6 +56,8 @@ export {
   SKIPPED_DIRECTORIES,
 } from './lib/pipeline/fs-source-reader';
 export type { FsReaderReport } from './lib/pipeline/fs-source-reader';
+/** Display redaction, shared so the wire and the store apply the same rules. */
+export { redactPath, redactUrl } from './lib/pipeline/display-redaction';
 
 // -- retrieval --------------------------------------------------------------
 export {

@@ -70,6 +70,7 @@ export {
   MemRpcHandlers,
   CorpusRpcHandlers,
   KnowledgeRpcHandlers,
+  toWireInjectedPayload,
   SkillsSynthesisRpcHandlers,
   CronRpcHandlers,
   ReviewRpcHandlers,

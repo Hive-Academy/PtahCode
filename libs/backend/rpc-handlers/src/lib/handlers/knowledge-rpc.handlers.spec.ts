@@ -30,7 +30,7 @@ import {
   type Logger,
   type RpcHandler,
 } from '@ptah-extension/vscode-core';
-import { KnowledgeRpcHandlers } from './knowledge-rpc.handlers';
+import { KnowledgeRpcHandlers, toWireCitation } from './knowledge-rpc.handlers';
 
 const Database = require('better-sqlite3') as new (
   file: string,
@@ -158,7 +158,11 @@ describe('KnowledgeRpcHandlers', () => {
   });
 
   it('enables a base only with the disclosure acknowledged', async () => {
-    const enable = { baseId: seedBase(), workspaceRoot: 'project', enabled: true };
+    const enable = {
+      baseId: seedBase(),
+      workspaceRoot: 'project',
+      enabled: true,
+    };
     await expect(call('knowledge:setBinding', enable)).rejects.toThrow(
       KNOWLEDGE_CHAT_MODEL_DISCLOSURE,
     );
@@ -173,7 +177,10 @@ describe('KnowledgeRpcHandlers', () => {
 
   it('answers no-enabled-base without searching', async () => {
     expect(
-      await call('knowledge:search', { query: 'paging', workspaceRoot: 'project' }),
+      await call('knowledge:search', {
+        query: 'paging',
+        workspaceRoot: 'project',
+      }),
     ).toMatchObject({ outcome: 'no-enabled-base', cards: [] });
     expect(search).not.toHaveBeenCalled();
   });
@@ -218,6 +225,69 @@ describe('KnowledgeRpcHandlers', () => {
     });
   });
 
+  describe('credentials in citation metadata', () => {
+    // Joined at runtime so a secret scanner does not flag this file.
+    const token = ['sk', 'ant', 'api03', 'FAKE0000000000000000'].join('-');
+    const citation = {
+      kind: 'document',
+      chunkId: 'c',
+      documentId: 'd',
+      sourceId: 's',
+      relativePath: 'Guides/v2/getting-started-with-the-widget-feed.md',
+      title: 'Getting started',
+      url: 'https://docs.example.com/Guides/v2/getting-started-with-the-widget-feed',
+      anchor: 'intro',
+      origin: 'user-authored',
+      extractedAt: 1,
+    } as unknown as Parameters<typeof toWireCitation>[0];
+
+    it('redacts the path and drops the query and fragment of the URL', () => {
+      const wire = toWireCitation({
+        ...citation,
+        relativePath: `exports/${token}/notes.md`,
+        url: `https://docs.example.com/${token}/page?sig=opaque-value#${token}`,
+      } as typeof citation);
+      expect(wire.relativePath).toBe('exports/[REDACTED]/notes.md');
+      expect(wire.url).toBe('https://docs.example.com/[REDACTED]/page');
+    });
+
+    it('leaves an ordinary path and URL unchanged', () => {
+      expect(toWireCitation(citation)).toMatchObject({
+        relativePath: 'Guides/v2/getting-started-with-the-widget-feed.md',
+        title: 'Getting started',
+        url: 'https://docs.example.com/Guides/v2/getting-started-with-the-widget-feed',
+      });
+    });
+
+    it('redacts the path in the review and the URL of a source', async () => {
+      const baseId = seedBase();
+      const sourceId = store.addSource({
+        baseId,
+        kind: 'markdown-folder',
+        title: 'Docs',
+        rootPath: PRIVATE_PATH,
+        sourceUrl: 'https://docs.example.com/handbook?sig=opaque-value',
+        capturedDate: '2026-01-01',
+      }).id;
+      store.upsertDocument({
+        sourceId,
+        relativePath: `${token}.md`,
+        title: 'Notes',
+        contentHash: 'h',
+        extractedText: 'text',
+        language: 'en',
+        origin: 'unknown',
+        qualityStatus: 'pass',
+      });
+      const review = await call('knowledge:getReview', { sourceId });
+      expect(JSON.stringify(review)).not.toContain(token);
+      const sources = await call('knowledge:listSources', { baseId });
+      expect(JSON.stringify(sources)).toContain(
+        '"sourceUrl":"https://docs.example.com/handbook"',
+      );
+    });
+  });
+
   it('hides an internal failure from the caller and the log', async () => {
     const baseId = seedBase();
     search.mockRejectedValue(new Error(`cannot open ${PRIVATE_PATH}`));
@@ -233,12 +303,16 @@ describe('KnowledgeRpcHandlers', () => {
   it('names an unavailable local embedder instead of a generic failure', async () => {
     const baseId = seedBase();
     search.mockRejectedValue(
-      new KnowledgeEmbedderUnavailableError('The local knowledge embedder failed'),
+      new KnowledgeEmbedderUnavailableError(
+        'The local knowledge embedder failed',
+      ),
     );
     await expect(
       call('knowledge:search', { query: 'paging', baseId }),
     ).rejects.toMatchObject({
-      message: expect.stringContaining('local embedding model is not available'),
+      message: expect.stringContaining(
+        'local embedding model is not available',
+      ),
       errorCode: 'PERSISTENCE_UNAVAILABLE',
     });
     expect(JSON.stringify(logger.error.mock.calls)).toContain(
