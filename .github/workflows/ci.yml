@@ -546,6 +546,12 @@ jobs:
             node_modules/.bin/nx test ptah-electron --testPathPatterns=real-git --passWithNoTests=false --testNamePattern='^(?!.*\[slow\]).*$'
           fi
 
+      # Pi chat: real worker, real shell and real files on each system. A Pi
+      # tool must work the same everywhere. The main job covers Linux.
+      - name: ptah-electron Pi specs
+        if: matrix.os != 'ubuntu-latest'
+        run: node_modules/.bin/nx test ptah-electron --testPathPatterns=di.pi.pi- --passWithNoTests=false
+
       # TASK_2026_576 Batch 57: real-process spec for openMergeTool. It writes
       # its own fake `code` (POSIX, chmod 755) / `code.cmd` (Windows) shim into
       # a temp dir and passes its own PATH/PATHEXT to the spawn, so it needs no
