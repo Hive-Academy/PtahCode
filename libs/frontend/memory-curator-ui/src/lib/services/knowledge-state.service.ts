@@ -23,6 +23,9 @@ import {
 } from '@ptah-extension/shared';
 import { KnowledgeRpcService } from './knowledge-rpc.service';
 
+/** How often the pane re-reads the sources while one is still preparing. */
+const SOURCE_WATCH_MS = 1500;
+
 /** What the pane is doing, so the template never guesses from empty arrays. */
 export type KnowledgeLoadState = 'idle' | 'loading' | 'ready' | 'error';
 
@@ -103,6 +106,8 @@ export class KnowledgeStateService implements MessageHandler {
   private readonly _reviewFlaggedCount = signal(0);
   private readonly _reviewPendingChunkCount = signal(0);
   private readonly _reviewState = signal<KnowledgeLoadState>('idle');
+
+  private sourceWatch: ReturnType<typeof setTimeout> | null = null;
 
   private readonly _progress = signal<KnowledgeProgressPayload | null>(null);
   private readonly _busySourceId = signal<string | null>(null);
@@ -358,6 +363,7 @@ export class KnowledgeStateService implements MessageHandler {
   // -------------------------------------------------------------------------
 
   public async refreshSources(): Promise<void> {
+    this.stopWatchingSources();
     const baseId = this._selectedBaseId();
     if (baseId === null) {
       this._sources.set([]);
@@ -370,8 +376,11 @@ export class KnowledgeStateService implements MessageHandler {
       // A slower earlier response must not land under a newer selection: the
       // rows carry the ids that Prepare, Review and Delete then act on.
       if (this._selectedBaseId() !== baseId) return;
+      const before = this._sources();
       this._sources.set(sources);
       this._sourcesState.set('ready');
+      this.reportFinishedRuns(before, sources);
+      this.watchRunningSources(sources);
     } catch (error: unknown) {
       // degradation-audit: reported - the error reaches the user through
       // `_error` and the `error` state; the bare `return` above only drops a
@@ -379,6 +388,47 @@ export class KnowledgeStateService implements MessageHandler {
       if (this._selectedBaseId() !== baseId) return;
       this._sourcesState.set('error');
       this._error.set(messageOf(error, 'The sources could not be read.'));
+    }
+  }
+
+  /**
+   * Preparation runs in the background, and a run that fails, is stopped or is
+   * cancelled sends no `review` tick. Without a re-read the row would say
+   * "Preparing" until the user refreshed by hand, so the pane asks again while
+   * any source is still running.
+   */
+  private watchRunningSources(sources: readonly KnowledgeSourceEntry[]): void {
+    if (!sources.some((source) => source.syncState === 'running')) return;
+    this.sourceWatch = setTimeout(() => {
+      this.sourceWatch = null;
+      void this.refreshSources();
+    }, SOURCE_WATCH_MS);
+  }
+
+  private stopWatchingSources(): void {
+    if (this.sourceWatch === null) return;
+    clearTimeout(this.sourceWatch);
+    this.sourceWatch = null;
+  }
+
+  /**
+   * A source that stopped running since the last read: drop its stale progress
+   * bar, and say why a failed run failed instead of leaving only a badge.
+   */
+  private reportFinishedRuns(
+    before: readonly KnowledgeSourceEntry[],
+    after: readonly KnowledgeSourceEntry[],
+  ): void {
+    for (const source of after) {
+      if (source.syncState === 'running') continue;
+      const previous = before.find((entry) => entry.id === source.id);
+      if (previous?.syncState !== 'running') continue;
+      if (this._progress()?.sourceId === source.id) this._progress.set(null);
+      if (source.syncState === 'error') {
+        this._error.set(
+          `Preparing "${source.title}" failed: ${source.lastError ?? 'the cause is not known'}.`,
+        );
+      }
     }
   }
 

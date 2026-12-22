@@ -215,6 +215,18 @@ describe('KnowledgeLibraryPaneComponent', () => {
     expect(state.selectBase).toHaveBeenCalledWith('b2');
   });
 
+  it('says how many documents a count leaves out, so it adds up to the receipt', () => {
+    const counted = baseEntry({ documentCount: 40, excludedDocumentCount: 1 });
+    state.bases.set([counted]);
+    state.selectedBaseId.set('b1');
+    state.selectedBase.set(counted);
+    render();
+
+    expect(query('knowledge-base-counts')?.textContent).toContain(
+      '40 documents (1 excluded)',
+    );
+  });
+
   it('marks the base that is on for this project', () => {
     state.bases.set([baseEntry()]);
     state.selectedBaseId.set('b1');

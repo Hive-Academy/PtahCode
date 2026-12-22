@@ -541,6 +541,78 @@ describe('KnowledgeStateService', () => {
     expect(service.sources().map((s) => s.id)).toEqual(['s-of-b2']);
   });
 
+  describe('a background run that does not finish well', () => {
+    afterEach(() => jest.useRealTimers());
+
+    async function openWithRunning() {
+      jest.useFakeTimers();
+      rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
+      rpc.listSources.mockResolvedValueOnce({
+        sources: [{ ...source('s1'), syncState: 'running' as const }],
+      });
+      await service.refreshBases();
+      service.handleMessage({
+        type: MESSAGE_TYPES.KNOWLEDGE_PROGRESS,
+        payload: progressTick(),
+      });
+      expect(service.sources()[0].syncState).toBe('running');
+    }
+
+    it('shows the failed state and its cause, and clears the progress bar', async () => {
+      await openWithRunning();
+      rpc.listSources.mockResolvedValue({
+        sources: [
+          {
+            ...source('s1'),
+            syncState: 'error' as const,
+            lastError: 'Source preparation failed',
+          },
+        ],
+      });
+
+      await jest.advanceTimersByTimeAsync(1500);
+
+      expect(service.sources()[0].syncState).toBe('error');
+      expect(service.progress()).toBeNull();
+      expect(service.error()).toBe(
+        'Preparing "Source s1" failed: Source preparation failed.',
+      );
+    });
+
+    it('shows the review state after a cancelled or stopped run', async () => {
+      await openWithRunning();
+      rpc.listSources.mockResolvedValue({
+        sources: [{ ...source('s1'), syncState: 'review' as const }],
+      });
+
+      await jest.advanceTimersByTimeAsync(1500);
+
+      expect(service.sources()[0].syncState).toBe('review');
+      expect(service.progress()).toBeNull();
+      expect(service.error()).toBeNull();
+    });
+
+    it('keeps reading while a source runs and stops when none does', async () => {
+      await openWithRunning();
+      rpc.listSources
+        .mockResolvedValueOnce({
+          sources: [{ ...source('s1'), syncState: 'running' as const }],
+        })
+        .mockResolvedValue({
+          sources: [{ ...source('s1'), syncState: 'ready' as const }],
+        });
+
+      await jest.advanceTimersByTimeAsync(1500);
+      expect(service.sources()[0].syncState).toBe('running');
+      await jest.advanceTimersByTimeAsync(1500);
+      expect(service.sources()[0].syncState).toBe('ready');
+      const reads = rpc.listSources.mock.calls.length;
+
+      await jest.advanceTimersByTimeAsync(10_000);
+      expect(rpc.listSources.mock.calls.length).toBe(reads);
+    });
+  });
+
   it('deleteSource() records the whole cascade as a receipt', async () => {
     rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
     rpc.listSources.mockResolvedValue({ sources: [source('s1')] });
