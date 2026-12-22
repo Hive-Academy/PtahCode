@@ -117,6 +117,7 @@ export function buildSeedProjectState(
     updatedAt: now,
     stage: { ...PROJECT_STATE_SEED_STAGE },
     status: 'working',
+    ...(intake.blueprint === undefined ? {} : { blueprint: intake.blueprint }),
     facts,
     groups: intake.groups ?? [],
     parts: [],

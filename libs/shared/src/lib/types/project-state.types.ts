@@ -27,7 +27,8 @@ export const PROJECT_STATE_LIMITS = {
 } as const;
 
 /** Where a value came from. `user` is set by the host only. */
-export type ProjectValueSource = 'text' | 'user' | 'agent' | 'unknown';
+export type ProjectValueSource =
+  'text' | 'blueprint' | 'user' | 'agent' | 'unknown';
 export type ProjectPartClass = 'build' | 'adopt' | 'outside';
 /** Palette slots; the renderer maps them to theme tokens. */
 export type ProjectPartColor =
@@ -84,6 +85,8 @@ export interface ProjectRisk {
   level: ProjectRiskLevel;
   why: string;
   decisionId?: string;
+  /** `blueprint` for a risk the blueprint seed wrote; absent when the agent wrote it. */
+  source?: ProjectValueSource;
 }
 
 /** An estimate, not a promise: `source` says who gave the number. */
@@ -121,6 +124,18 @@ export interface ProjectEntity {
   /** Entity ids. */
   relatesTo: string[];
   note?: string;
+}
+
+/** `draft` blueprint content is not yet checked against a real project. */
+export type ProjectBlueprintStatus = 'draft' | 'reviewed';
+
+export interface ProjectBlueprintRef {
+  id: string;
+  version: string;
+  /** Set by the blueprint seed; the page shows a draft label. */
+  status?: ProjectBlueprintStatus;
+  /** Why the days, weeks and cost words are estimates. */
+  estimateNote?: string;
 }
 
 /** A concern that touches every part (sign-in, tax, backups) and how it is met. */
@@ -266,6 +281,7 @@ export interface ProjectState {
   summary?: string;
   stage: ProjectStage;
   status: ProjectStatus;
+  blueprint?: ProjectBlueprintRef;
   facts: ProjectFact[];
   groups: ProjectGroup[];
   parts: ProjectPart[];
@@ -279,6 +295,7 @@ export interface ProjectState {
   journeys?: ProjectJourney[];
   entities?: ProjectEntity[];
   features?: ProjectFeature[];
+  /** Written by the blueprint seed; the agent does not patch these two. */
   crossCutting?: ProjectCrossCutting[];
   scope?: ProjectScope;
 }

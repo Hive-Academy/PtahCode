@@ -26,6 +26,7 @@ import {
   toProjectStateIssues,
 } from './project-state.schemas';
 import type { ProjectStateUpdate } from './project-state.schemas';
+import { refreshBuildPathSuggestionForState } from '../blueprints/build-path.refresh.blueprint';
 import { isCostlyDecision } from './project-state.build-path';
 import {
   PROJECT_STATE_ARRAY_KEYS,
@@ -725,6 +726,7 @@ export function applyProjectStateUpdate(
   if (set?.summary !== undefined) draft.summary = set.summary;
   if (set?.stage !== undefined) draft.stage = set.stage;
   if (set?.status !== undefined) draft.status = set.status;
+  if (set?.blueprint !== undefined) draft.blueprint = set.blueprint;
   if (set?.deadline !== undefined) {
     if (set.deadline.source === 'user') {
       issues.push({
@@ -899,9 +901,12 @@ export function applyProjectStateUpdate(
   });
   if (issues.length > 0) return reject(issues);
 
-  draft.revision = recovered ? 1 : base.revision + 1;
-  draft.updatedAt = now;
-  const checked = ProjectStateSchema.safeParse(draft);
+  // The suggestion follows the facts the patch just wrote, so the file the
+  // page reads is already refreshed. It runs before the check below.
+  const refreshed = refreshBuildPathSuggestionForState(draft);
+  refreshed.revision = recovered ? 1 : base.revision + 1;
+  refreshed.updatedAt = now;
+  const checked = ProjectStateSchema.safeParse(refreshed);
   return checked.success
     ? { kind: 'written', state: checked.data }
     : reject(toProjectStateIssues(checked.error));

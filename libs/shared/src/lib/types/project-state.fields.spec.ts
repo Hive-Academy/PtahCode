@@ -27,7 +27,7 @@ function part(id: string): ProjectPart {
     included: true,
     color: 'c1',
     glyph: 'P',
-    source: 'agent',
+    source: 'blueprint',
   };
 }
 

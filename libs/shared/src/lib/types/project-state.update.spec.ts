@@ -31,7 +31,7 @@ function part(id: string, talksTo: string[] = []): ProjectPart {
     included: true,
     color: 'c1',
     glyph: 'P',
-    source: 'agent',
+    source: 'blueprint',
   };
 }
 
@@ -47,7 +47,7 @@ function decision(id: string, affects: string[] = []): ProjectDecision {
       { id: 'b', label: 'B', description: 'd', costNow: 'n', costLater: 'l' },
     ],
     status: 'open',
-    source: 'agent',
+    source: 'blueprint',
   };
 }
 

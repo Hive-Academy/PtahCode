@@ -102,6 +102,9 @@ export * from './lib/types/project-state.types';
 export * from './lib/types/project-state.root';
 export * from './lib/types/project-state.build-path';
 export * from './lib/types/project-state.terms';
+export * from './lib/blueprints/blueprint.types';
+export * from './lib/blueprints/build-path.suggestion';
+export * from './lib/blueprints/build-path.refresh';
 export * from './lib/types/rpc/rpc-error-codes.types';
 export * from './lib/types/rpc/rpc-persistence.types';
 export * from './lib/types/rpc/rpc-readiness.types';
@@ -134,7 +137,12 @@ export type {
 } from './lib/types/rpc/rpc-auth.types';
 export { SCOPED_SETTING_KEYS } from './lib/types/rpc/rpc-auth.types';
 
-export type { ApiLaneSpend, LaneSpend, LaneSpendPeriod, PlanLaneUsage } from './lib/types/rpc-lane-spend.types';
+export type {
+  ApiLaneSpend,
+  LaneSpend,
+  LaneSpendPeriod,
+  PlanLaneUsage,
+} from './lib/types/rpc-lane-spend.types';
 
 export type { AgentLaneSpendResult } from './lib/types/rpc/rpc-lane-plan-limits.types';
 
