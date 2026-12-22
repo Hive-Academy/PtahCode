@@ -9,8 +9,7 @@ import { CommandCenterPageComponent } from '../components/command-center-page.co
 import { CommandCenterProjectionSource } from '../components/command-center-projection.source';
 import { createHarness } from '../integration/integration-harness.testing';
 import { CommandCenterVoiceService } from './command-center-voice.service';
-import { CommandVoiceLoop } from './command-voice-loop';
-import { PcmCapture } from './pcm-capture';
+import { PcmCapture, VoiceSessionLoop } from '@ptah-extension/live-voice';
 
 describe('CommandCenterVoiceService', () => {
   const create = URL.createObjectURL;
@@ -675,9 +674,12 @@ describe('CommandCenterVoiceService', () => {
     it('applies the saved endpoint and derives the continue window from it', async () => {
       localStorage.setItem(COMMAND_CENTER_SEND_WAIT_MS_KEY, '4000');
       localStorage.setItem(COMMAND_CENTER_ENDPOINT_MS_KEY, '1300');
-      const setEndpointMs = jest.spyOn(CommandVoiceLoop.prototype, 'setEndpointMs');
+      const setEndpointMs = jest.spyOn(
+        VoiceSessionLoop.prototype,
+        'setEndpointMs',
+      );
       const setContinueWindowMs = jest.spyOn(
-        CommandVoiceLoop.prototype,
+        VoiceSessionLoop.prototype,
         'setContinueWindowMs',
       );
       await prepare();
@@ -690,9 +692,12 @@ describe('CommandCenterVoiceService', () => {
       // with the new minimum 2 s send wait.
       localStorage.setItem(COMMAND_CENTER_SEND_WAIT_MS_KEY, '2000');
       localStorage.setItem(COMMAND_CENTER_ENDPOINT_MS_KEY, '2500');
-      const setEndpointMs = jest.spyOn(CommandVoiceLoop.prototype, 'setEndpointMs');
+      const setEndpointMs = jest.spyOn(
+        VoiceSessionLoop.prototype,
+        'setEndpointMs',
+      );
       const setContinueWindowMs = jest.spyOn(
-        CommandVoiceLoop.prototype,
+        VoiceSessionLoop.prototype,
         'setContinueWindowMs',
       );
       await prepare();
@@ -704,7 +709,7 @@ describe('CommandCenterVoiceService', () => {
       localStorage.setItem(COMMAND_CENTER_SEND_WAIT_MS_KEY, '4000');
       localStorage.setItem(COMMAND_CENTER_ENDPOINT_MS_KEY, '1300');
       const setContinueWindowMs = jest.spyOn(
-        CommandVoiceLoop.prototype,
+        VoiceSessionLoop.prototype,
         'setContinueWindowMs',
       );
       const { h } = await prepare();

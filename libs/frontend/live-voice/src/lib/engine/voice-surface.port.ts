@@ -1,0 +1,95 @@
+import type {
+  VoiceCaption,
+  VoiceCaptionExit,
+  VoiceMicMode,
+  VoiceMicState,
+  VoiceProviderReadiness,
+  VoiceToast,
+  VoiceError,
+  VoiceOutputState,
+  DraftSendError,
+} from '../state/voice-state.types';
+import type {
+  DraftSource,
+  NarrationDraftSnapshot,
+} from '../model/narration-draft';
+import type { CaptureFactories } from './pcm-capture';
+import type { AudioElementFactory } from './tts-playback-queue';
+
+export type SubmitDraftResult =
+  'empty' | 'answered' | 'refused' | 'sent' | 'failed';
+
+/** The voice state of one surface: everything the loop reads, and every write it makes. */
+export interface VoiceSurfaceState {
+  micMode(): VoiceMicMode;
+  micState(): VoiceMicState;
+  voiceOutputState(): VoiceOutputState;
+  /** Reactive: a `computed` built on `hasPendingSpeechWork` tracks it. */
+  voiceSpeechQueued(): boolean;
+  provider(): VoiceProviderReadiness;
+  caption(): VoiceCaption | null;
+  toast(): VoiceToast | null;
+  voiceError(): VoiceError | null;
+  sendError(): DraftSendError;
+
+  setMicMode(mode: VoiceMicMode): void;
+  setMicState(state: VoiceMicState): void;
+  setCaptureOpen(open: boolean): void;
+  setVoiceActive(active: boolean): void;
+  setVoiceOutputState(state: VoiceOutputState): void;
+  setVoiceSpeechQueued(queued: boolean): void;
+  setProvider(readiness: VoiceProviderReadiness): void;
+  setCaption(role: VoiceCaption['role'], text: string): void;
+  clearCaption(exit?: VoiceCaptionExit): void;
+  setToast(toast: VoiceToast | null): void;
+  setVoiceError(error: VoiceError | null): void;
+  setSendError(error: DraftSendError): void;
+  setDraft(draft: NarrationDraftSnapshot): void;
+  updateLevels(input: number, output: number): void;
+  resetLevels(): void;
+}
+
+export interface VoiceLoopOptions {
+  /** Routes a finished draft: pending question, refusal, or an ordinary send. */
+  readonly submitDraft: (
+    text: string,
+    source: DraftSource,
+  ) => Promise<SubmitDraftResult>;
+  readonly captureFactories?: CaptureFactories;
+  readonly audioFactory?: AudioElementFactory;
+  /** Identifies an armed turn so the service can correlate its terminal event. */
+  readonly onVoiceSend?: (turnToken: number, minPulseSeq?: number) => void;
+  /**
+   * Publish the first presence synchronously, including push-to-talk starts.
+   * `justActivated` is true only on the inactive-to-active transition, so a
+   * later reopen in the same voice session (e.g. the next tap/ptt utterance)
+   * does not re-baseline over a pulse an already-armed turn is waiting for.
+   */
+  readonly onCaptureOpened?: (justActivated: boolean) => void;
+  readonly onTurnsAbandoned?: () => void;
+  /** Optional echo rejection override; browser AEC plus playback-mode VAD handles the default. */
+  readonly isIndependentSpeech?: (samples: Float32Array) => boolean;
+  /** Silence that ends a hands-free utterance. Defaults to `DEFAULT_COMMAND_ENDPOINT_MS`. */
+  readonly endpointMs?: number;
+  /** Extra wait after a clip, in which more speech joins the same draft. Defaults to 2700 ms. */
+  readonly continueWindowMs?: number;
+  readonly now?: () => number;
+}
+
+/** What a surface (Command Center, a chat session) gives the voice loop that runs for it. */
+export interface VoiceSurfacePort extends VoiceLoopOptions {
+  readonly state: VoiceSurfaceState;
+  /**
+   * Claims the app-wide voice. Runs before every microphone access, reopens
+   * included, so it must be idempotent for a surface that already owns the
+   * voice. `false` means the claim was lost: the loop opens nothing and
+   * changes no state. Must not reject.
+   */
+  readonly beforeOpenCapture: () => Promise<boolean>;
+  /** False once another surface took the voice; checked after every await of a capture start. */
+  readonly isStillOwner: () => boolean;
+  /** The mic is open: hold other sends to this session. */
+  readonly holdSends: () => void;
+  /** The mic is closed: release that hold. Never aborts the turn. */
+  readonly releaseSends: () => void;
+}

@@ -32,13 +32,7 @@ import { CommandCenterVoiceService } from '../voice/command-center-voice.service
 import { CommandSceneComponent } from '../scene/command-scene.component';
 import { CommandOverlayComponent } from './command-overlay.component';
 import { CommandPendingInputComponent } from './command-pending-input.component';
-import {
-  CommandDockComponent,
-  isBackgroundSpace,
-  isMicOpen,
-  resolveDockKeydown,
-  type DockKeyAction,
-} from './command-dock.component';
+import { CommandDockComponent } from './command-dock.component';
 import { CommandCenterHeaderComponent } from './command-center-header.component';
 import { CommandWorkListComponent } from './command-work-list.component';
 import { CommandCenterPageController } from './command-center-page.controller';
@@ -66,7 +60,13 @@ import {
   PtahStatePanelComponent,
 } from '@ptah-extension/ui';
 import { ChartColumn } from 'lucide-angular';
-import { CommandCaptionStripComponent } from './command-caption-strip.component';
+import {
+  type DockKeyAction,
+  isBackgroundSpace,
+  isMicOpen,
+  resolveDockKeydown,
+  VoiceCaptionStripComponent,
+} from '@ptah-extension/live-voice';
 import {
   CommandRailTabsComponent,
   railPanelId,
@@ -115,7 +115,7 @@ import {
     CommandRailHeaderComponent,
     CommandNodeStatsComponent,
     CommandSessionStatsComponent,
-    CommandCaptionStripComponent,
+    VoiceCaptionStripComponent,
     CommandRailTabsComponent,
     CommandLivePanelComponent,
     CommandRailDisplayComponent,

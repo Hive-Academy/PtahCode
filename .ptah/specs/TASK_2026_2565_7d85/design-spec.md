@@ -131,6 +131,12 @@ exported pure functions, so the cut is mechanical, but it is a cut.
 `command-center.store.ts` re-exports them under their old names
 (`export type CommandMicState = VoiceMicState;` …) so no Command Center call site changes.
 
+**As built (2026-12-22).** The dock functions live in `state/dock-alert.ts` and
+`state/dock-keys.ts`. The voice half of `CommandCenterStore` moved into `VoiceSurfaceStore`
+(`state/voice-surface.store.ts`), and `CommandCenterStore` extends it. The loop spec needs a state
+that does not import `command-center`, and the chat surface of B3 uses the same class, so no signal
+is duplicated. The worklet asset moved too and is served from `assets/live-voice/`.
+
 ### 1.3 What stays in `command-center`
 
 `command-center.store.ts` (minus the moved types), `session-coordinator.ts`,

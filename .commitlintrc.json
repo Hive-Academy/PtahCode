@@ -80,6 +80,7 @@
         "git-ui",
         "chat",
         "command-center",
+        "live-voice",
         "chat-state",
         "chat-streaming",
         "chat-routing",

@@ -19,7 +19,7 @@ import { ChatStore } from '@ptah-extension/chat';
 import { CommandCenterStore } from '../model/command-center.store';
 import { CommandCenterVoiceService } from '../voice/command-center-voice.service';
 import { CommandCenterSessionCoordinator } from '../model/session-coordinator';
-import { replyExcerpt } from '../voice/spoken-text';
+import { replyExcerpt } from '@ptah-extension/live-voice';
 import {
   CommandCenterPageController,
   liveDurationAnchor,

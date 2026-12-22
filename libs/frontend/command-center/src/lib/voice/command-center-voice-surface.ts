@@ -1,6 +1,9 @@
 import type { CommandCenterStore } from '../model/command-center.store';
 import type { CommandCenterSessionCoordinator } from '../model/session-coordinator';
-import type { VoiceLoopOptions, VoiceSurfacePort } from './voice-surface.port';
+import type {
+  VoiceLoopOptions,
+  VoiceSurfacePort,
+} from '@ptah-extension/live-voice';
 
 /** The Command Center as a voice surface: its store holds the state, its coordinator the send lock. */
 export function commandCenterVoiceSurface(

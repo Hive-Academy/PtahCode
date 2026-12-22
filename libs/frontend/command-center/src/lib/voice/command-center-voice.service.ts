@@ -26,12 +26,15 @@ import {
   injectWallClock,
 } from '@ptah-extension/core';
 import { CommandCenterStore } from '../model/command-center.store';
-import { summarizeVoiceProviders } from '../model/voice-provider-summary';
+import {
+  type DraftSource,
+  replyExcerpt,
+  type SubmitDraftResult,
+  summarizeVoiceProviders,
+  VoiceSessionLoop,
+} from '@ptah-extension/live-voice';
 import { CommandCenterSessionCoordinator } from '../model/session-coordinator';
-import type { DraftSource } from '../model/narration-draft';
-import { CommandVoiceLoop, type SubmitDraftResult } from './command-voice-loop';
 import { commandCenterVoiceSurface } from './command-center-voice-surface';
-import { replyExcerpt } from './spoken-text';
 import {
   CommandCenterQuestionProvider,
   isIdleWithoutPendingRequest,
@@ -111,7 +114,7 @@ export class CommandCenterVoiceService {
   /**
    * A send started before any tab was marked, so its destination tab is
    * still unknown. A single flag, not a set: relies on `sendCommand` callers
-   * single-flighting through `CommandVoiceLoop`'s own submit window, so at
+   * single-flighting through `VoiceSessionLoop`'s own submit window, so at
    * most one unbound send is ever in flight at a time.
    */
   private pendingUnboundSend = false;
@@ -124,7 +127,7 @@ export class CommandCenterVoiceService {
   public readonly ordinaryChoices = this.questions.ordinaryChoices;
   public readonly permissionRequest = this.questions.permissionRequest;
   public readonly shownInput = this.questions.shownInput;
-  public readonly voice: CommandVoiceLoop = new CommandVoiceLoop(
+  public readonly voice: VoiceSessionLoop = new VoiceSessionLoop(
     commandCenterVoiceSurface(this.store, this.coordinator, {
       submitDraft: (text, source) => this.submitDraft(text, source),
       onVoiceSend: (token, minPulseSeq) => {
@@ -607,7 +610,7 @@ export class CommandCenterVoiceService {
       this.voice.armTypedTurn(minPulseSeq, { origin: 'user' });
     return sent;
   }
-  public getLatencyMarks(): ReturnType<CommandVoiceLoop['getLatencyMarks']> {
+  public getLatencyMarks(): ReturnType<VoiceSessionLoop['getLatencyMarks']> {
     return this.voice.getLatencyMarks();
   }
 
