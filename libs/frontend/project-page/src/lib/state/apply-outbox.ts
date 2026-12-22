@@ -308,6 +308,12 @@ export interface ProjectView {
   parts: PartView[];
   /** Ids of costly decisions that block Create. */
   createBlockers: string[];
+  /**
+   * A blueprint project without its `build-path` decision. The file is
+   * untrusted: with no such decision no costly step would be asked, so Create
+   * stays blocked until the agent records it.
+   */
+  buildPathMissing: boolean;
   /** Entries on the page the agent has not recorded yet. */
   unsentCount: number;
   canCreate: boolean;
@@ -401,16 +407,21 @@ export function applyOutbox(
   const createBlockers = costlyFirst
     .filter((v) => v.blocksCreate)
     .map((v) => v.decision.id);
+  const buildPathMissing =
+    state.blueprint !== undefined &&
+    !state.decisions.some((decision) => decision.kind === 'build-path');
   return {
     state,
     decisions: costlyFirst,
     questions,
     parts,
     createBlockers,
+    buildPathMissing,
     unsentCount: scoped.entries.length,
     canCreate:
       state.gate.briefConfirmed &&
       !state.gate.created &&
-      createBlockers.length === 0,
+      createBlockers.length === 0 &&
+      !buildPathMissing,
   };
 }

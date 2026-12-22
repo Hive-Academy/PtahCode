@@ -121,7 +121,7 @@ describe('RoadmapComponent', () => {
       ],
       deadline: { label: 'Launch', weeks: 5, source: 'text' },
       features: [
-        { id: 'courses', label: 'Courses', description: 'x', partIds: ['pay'], roadmapItemIds: ['r9'], included: false, recommended: false, source: 'text' },
+        { id: 'courses', label: 'Courses', description: 'x', partIds: ['pay'], roadmapItemIds: ['r9'], included: false, recommended: false, source: 'blueprint' },
       ],
     });
 

@@ -41,8 +41,8 @@ export const depthTestState: ProjectState = {
       id: 'f-scale',
       label: 'Members in year one',
       value: 'Up to about 50,000 (estimate)',
-      source: 'text',
-      why: 'The plan is sized for this. It changes hosting and cost.',
+      source: 'blueprint',
+      why: 'The blueprint is sized for this. It changes hosting and cost.',
       simple: {
         what: 'How many people you expect in the first year.',
         meaning: 'More members mean a higher bill and more care for speed.',
@@ -56,19 +56,19 @@ export const depthTestState: ProjectState = {
       id: 'members',
       label: 'Members',
       description: 'People who pay to join and take part.',
-      source: 'text',
+      source: 'blueprint',
     },
     {
       id: 'creators',
       label: 'Creators',
       description: 'People who run a community and get paid.',
-      source: 'text',
+      source: 'blueprint',
     },
     {
       id: 'staff',
       label: 'Platform staff',
       description: 'Your own team.',
-      source: 'text',
+      source: 'blueprint',
     },
   ],
   parts: [
@@ -87,7 +87,7 @@ export const depthTestState: ProjectState = {
         col: 1,
         row: 1,
       },
-      source: 'text',
+      source: 'blueprint',
       simple: {
         what: 'How people create an account and sign in.',
         meaning: 'Members join with little effort. Staff get stronger checks.',
@@ -118,7 +118,7 @@ export const depthTestState: ProjectState = {
         col: 2,
         row: 1,
       },
-      source: 'text',
+      source: 'blueprint',
       simple: {
         what: 'The communities, who belongs to each and what each person may do.',
         meaning:
@@ -146,7 +146,7 @@ export const depthTestState: ProjectState = {
         col: 3,
         row: 1,
       },
-      source: 'text',
+      source: 'blueprint',
       simple: {
         what: 'Posts, comments and reactions.',
         meaning: 'This is why members stay and keep paying.',
@@ -174,7 +174,7 @@ export const depthTestState: ProjectState = {
         col: 1,
         row: 2,
       },
-      source: 'text',
+      source: 'blueprint',
       simple: {
         what: 'Plans, payments, refunds and creator payouts.',
         meaning:
@@ -254,7 +254,7 @@ export const depthTestState: ProjectState = {
         },
       ],
       status: 'open',
-      source: 'text',
+      source: 'blueprint',
       simple: {
         what: 'Choose what your product stands on.',
         meaning:
@@ -336,7 +336,7 @@ export const depthTestState: ProjectState = {
         },
       ],
       status: 'open',
-      source: 'text',
+      source: 'blueprint',
       simple: {
         what: 'Decide how one community stays out of reach of the others.',
         meaning:

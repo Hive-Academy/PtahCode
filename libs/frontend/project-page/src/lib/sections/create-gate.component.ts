@@ -75,6 +75,14 @@ export class CreateGateComponent {
         note: 'Waiting for Ptah to confirm your brief',
       },
     ];
+    if (view.buildPathMissing) {
+      checks.push({
+        key: 'build-path',
+        label: 'Way to build it chosen',
+        done: false,
+        note: 'Blocks create',
+      });
+    }
     for (const item of view.decisions) {
       if (!isCostlyDecision(item.decision)) continue;
       // Costly means `expensive` or costly after launch. Decided in the file is

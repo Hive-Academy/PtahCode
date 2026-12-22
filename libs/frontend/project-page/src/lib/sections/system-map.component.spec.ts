@@ -219,7 +219,7 @@ describe('SystemMapComponent', () => {
       parts: [parts[0], parts[1], parts[2], events],
       decisions: [],
       features: [
-        { id: 'ev', label: 'Events', description: 'x', partIds: ['events'], roadmapItemIds: [], included: false, recommended: false, source: 'text' },
+        { id: 'ev', label: 'Events', description: 'x', partIds: ['events'], roadmapItemIds: [], included: false, recommended: false, source: 'blueprint' },
       ],
     });
     const fixture = render(state);

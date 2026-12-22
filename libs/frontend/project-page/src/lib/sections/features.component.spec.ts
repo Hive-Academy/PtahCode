@@ -4,8 +4,8 @@ import { FeaturesComponent } from './features.component';
 import { makePart, makeState, viewOf } from './section-test-data';
 
 const features = [
-  { id: 'courses', label: 'Courses', description: 'Lessons. Adds about 4 weeks (estimate).', partIds: ['com', 'gone'], roadmapItemIds: [], included: false, recommended: false, source: 'text' as const },
-  { id: 'chat', label: 'Chat', description: 'Talk.', partIds: [], roadmapItemIds: [], included: true, recommended: true, source: 'text' as const },
+  { id: 'courses', label: 'Courses', description: 'Lessons. Adds about 4 weeks (estimate).', partIds: ['com', 'gone'], roadmapItemIds: [], included: false, recommended: false, source: 'blueprint' as const },
+  { id: 'chat', label: 'Chat', description: 'Talk.', partIds: [], roadmapItemIds: [], included: true, recommended: true, source: 'blueprint' as const },
 ];
 
 describe('FeaturesComponent', () => {

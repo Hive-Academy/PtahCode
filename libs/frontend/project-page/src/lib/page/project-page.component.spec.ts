@@ -97,16 +97,19 @@ describe('ProjectPageComponent', () => {
   });
 
   describe('header and states', () => {
-    it('shows the title, the stage and the status as text', async () => {
+    it('shows the title, the stage, the status as text and the draft label', async () => {
       const { root } = await setup({
         kind: 'state',
         state: stateOf({
           title: 'Paid community',
+          blueprint: { id: 'b', version: '1', status: 'draft', estimateNote: 'Numbers are rough.' },
         }),
       });
       expect(text(root, 'page-title')).toBe('Paid community');
       expect(text(root, 'page-stage')).toBe('Stage 1 of 4');
       expect(text(root, 'page-status')).toBe('Waiting: costly decision');
+      expect(text(root, 'page-draft')).toBe('Draft estimate');
+      expect(text(root, 'page-estimate-note')).toBe('Numbers are rough.');
     });
 
     it('says plainly when no deadline is set', async () => {
@@ -117,7 +120,7 @@ describe('ProjectPageComponent', () => {
     it('shows a deadline as an estimate', async () => {
       const { root } = await setup({
         kind: 'state',
-        state: stateOf({ deadline: { label: 'Launch', weeks: 12, source: 'text' } }),
+        state: stateOf({ deadline: { label: 'Launch', weeks: 12, source: 'blueprint' } }),
       });
       expect(text(root, 'dh-deadline')).toBe('Launch: 12 weeks (estimate)');
     });

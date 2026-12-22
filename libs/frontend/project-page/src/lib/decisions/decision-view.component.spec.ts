@@ -92,7 +92,7 @@ const FILES = {
   included: true,
   color: 'c1',
   glyph: 'F',
-  source: 'text',
+  source: 'blueprint',
   pathMap: {
     supabase: { how: 'covered', note: 'Storage comes ready.' },
     convex: { how: 'partly', note: 'File limits are not confirmed.' },
@@ -324,9 +324,7 @@ describe('DecisionViewComponent', () => {
     expect(text).toContain('4 of 5');
     expect(text).toContain('Now a');
     expect(text).toContain('Later a');
-    expect(text).toContain(
-      'Costs more later than now: 2 steps more (estimate)',
-    );
+    expect(text).toContain('Costs more later than now: 2 steps more (estimate)');
     expect(text).toContain('Cheaper later than now: 1 step less (estimate)');
     expect(el.querySelectorAll('ptah-cost-bar')).toHaveLength(4);
   });

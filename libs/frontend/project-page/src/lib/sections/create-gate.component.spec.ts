@@ -107,6 +107,20 @@ describe('CreateGateComponent', () => {
     expect(label).toBe('Decide: How do people sign in?');
   });
 
+  it('blocks a blueprint project that has no build-path decision', () => {
+    const { button, root } = render(
+      makeState({
+        decisions: [decided],
+        blueprint: { id: 'community', title: 'Community', version: 1 },
+      } as Partial<ProjectState>),
+      { auth: 'sso' },
+    );
+    expect(button?.getAttribute('aria-disabled')).toBe('true');
+    expect(
+      root.querySelector('[data-check="build-path"]')?.textContent,
+    ).toContain('Blocks create');
+  });
+
   it('blocks while a costly decision is not decided', () => {
     const { button, root } = render(makeState());
     expect(button?.getAttribute('aria-disabled')).toBe('true');

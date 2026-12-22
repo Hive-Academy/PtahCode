@@ -129,7 +129,8 @@
   margin: 0;
 }
 
-.words-note {
+.words-note,
+.page-footnote {
   margin: 0.25rem 0 0;
   color: var(--sec-muted);
 }
