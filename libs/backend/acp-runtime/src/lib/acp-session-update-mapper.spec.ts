@@ -776,6 +776,18 @@ describe('ACP chat tool cards', () => {
     ).toMatchObject({ toolName, toolInput });
   });
 
+  it('names a Ptah tool that agy calls directly', () => {
+    expect(
+      projectUpdates()({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'direct',
+        kind: 'other',
+        title: 'Run mcp_ptah_lane_ptah_grep',
+        rawInput: { pattern: 'x' },
+      })[1],
+    ).toMatchObject({ toolName: 'mcp__ptah__ptah_grep', toolInput: { pattern: 'x' } });
+  });
+
   it('opens a new thinking and text block after a tool call when chunks carry no message id', () => {
     const project = projectUpdates();
     const chunk = (sessionUpdate: 'agent_thought_chunk' | 'agent_message_chunk', text: string) =>

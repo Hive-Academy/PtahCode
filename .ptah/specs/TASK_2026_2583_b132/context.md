@@ -23,3 +23,15 @@ thinking at the top.
 - Replace a tool row when its start is sent again.
 - Start a new block after a tool call when the agent sends chunks without a message id
   (found in review).
+
+## Follow-ups in the same pull request
+
+- Skills: `agy` finds skills only in `.agents/skills`, which git ignores, so a worktree has
+  none. The first prompt of a lane with the Ptah server now lists the project skills and
+  their folders. It writes no file.
+- Direct tools: `ptah_search_files`, `ptah_grep`, `ptah_read_symbol` and `ptah_inspect` carry
+  `antigravity/alwaysLoad`, so `agy` calls them without a schema read first.
+- Policy: `PTAH_LANE_POLICY` names only skills that the lane lists.
+- Size: a list row keeps one sentence of at most 80 characters, and the list stops at 4 KB.
+  In this repository it is 2.3 KB for 28 skills. The direct tools add about 3.4 KB, and a
+  spec caps them at 4 KB.

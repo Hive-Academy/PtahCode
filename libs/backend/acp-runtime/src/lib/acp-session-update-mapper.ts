@@ -129,6 +129,9 @@ function toolDiffs(content: unknown): ToolDiff[] {
 /** agy names Ptah's own MCP attachment `ptah_lane`; its cards read `mcp__ptah__*`. */
 const AGY_PTAH_SERVER = 'ptah_lane';
 
+/** The title of a Ptah tool agy loaded up front and calls directly. */
+const AGY_DIRECT_PTAH_TITLE = /^Run mcp_ptah_lane_(\w+)$/;
+
 /** A string field that agy may send JSON-quoted (`"\"ptah_lane\""`). */
 function unquoted(value: unknown): string | undefined {
   const text = stringValue(value);
@@ -152,11 +155,14 @@ function mcpArguments(value: unknown): Record<string, unknown> | undefined {
  * The card of an Antigravity MCP call. agy reports each one as
  * `MCP Tool <tool>` with kind `execute` and the server and arguments in its
  * input, so without this the call would show as a `Bash` row with no command.
+ * A tool agy loaded up front is titled `Run mcp_ptah_lane_<tool>` instead.
  */
 function presentAgyMcpTool(
   title: string | undefined,
   input: Record<string, unknown> | undefined,
 ): { toolName: string; input?: Record<string, unknown> } | undefined {
+  const direct = title && AGY_DIRECT_PTAH_TITLE.exec(title)?.[1];
+  if (direct) return { toolName: `mcp__ptah__${direct}`, input };
   const tool = title && antigravityMcpToolName(title, input);
   if (!tool) return undefined;
   const server = unquoted(input?.['ServerName']);

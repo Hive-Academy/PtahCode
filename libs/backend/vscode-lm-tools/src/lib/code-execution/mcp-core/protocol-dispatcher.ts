@@ -280,6 +280,7 @@ import { composeEffectiveToolList } from './effective-tool-list';
 import {
   ANTIGRAVITY_CALLER_CLI,
   compactToolsForAntigravity,
+  markAntigravityEagerTools,
 } from './antigravity-tool-compaction';
 import { childPhasePolicyRefusal } from './child-phase-policy';
 import {
@@ -662,9 +663,11 @@ async function handleToolsList(
       tools:
         request._callerCli === ANTIGRAVITY_CALLER_CLI
           ? [
-              ...compactToolsForAntigravity(tools, warnOversized, {
-                hostValidated: true,
-              }),
+              ...markAntigravityEagerTools(
+                compactToolsForAntigravity(tools, warnOversized, {
+                  hostValidated: true,
+                }),
+              ),
               ...compactToolsForAntigravity(gatewayTools, warnOversized),
             ]
           : [...tools, ...gatewayTools],

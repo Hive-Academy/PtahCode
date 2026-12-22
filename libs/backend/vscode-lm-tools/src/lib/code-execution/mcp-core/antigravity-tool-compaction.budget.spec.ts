@@ -138,6 +138,27 @@ describe('Antigravity tool-size compaction', () => {
     });
   });
 
+  it('marks only the frequent read tools for up-front loading, and only for agy', async () => {
+    const eager = (tools: MCPToolDefinition[]) =>
+      tools
+        .filter((tool) => tool._meta?.['antigravity/alwaysLoad'] === true)
+        .map((tool) => tool.name)
+        .sort();
+    const agyTools = await toolsFor('antigravity');
+    const eagerBytes = agyTools
+      .filter((tool) => tool._meta?.['antigravity/alwaysLoad'] === true)
+      .reduce((total, tool) => total + cachedSize(tool), 0);
+    // Every prompt of an agy lane carries these declarations.
+    expect(eagerBytes).toBeLessThanOrEqual(4_000);
+    expect(eager(agyTools)).toEqual([
+      'ptah_grep',
+      'ptah_inspect',
+      'ptah_read_symbol',
+      'ptah_search_files',
+    ]);
+    expect(eager(await toolsFor('codex'))).toEqual([]);
+  });
+
   it('projects the parity echo pair and keeps homogeneous tuples on a single item type', async () => {
     const fixture: McpGatewayTool = {
       name: 'parity_echo__big_schema',
@@ -199,7 +220,14 @@ describe('Antigravity tool-size compaction', () => {
     const compacted = await toolsFor('antigravity');
     expect(JSON.stringify(await toolsFor('codex'))).toBe(plainList);
     expect(JSON.stringify(await toolsFor())).toBe(plainList);
-    expect(compacted.map(({ _meta }) => _meta)).toEqual(before.map(({ _meta }) => _meta));
+    // The agy list keeps every key and adds only its own up-front marker.
+    expect(
+      compacted.map(({ _meta }) =>
+        _meta && Object.fromEntries(
+          Object.entries(_meta).filter(([key]) => key !== 'antigravity/alwaysLoad'),
+        ),
+      ),
+    ).toEqual(before.map(({ _meta }) => _meta));
 
     const canonical = before.find(({ name }) => name === 'ptah_route_decide');
     const projected = compacted.find(({ name }) => name === 'ptah_route_decide');
