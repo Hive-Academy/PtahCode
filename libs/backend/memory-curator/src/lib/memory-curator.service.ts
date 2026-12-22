@@ -521,6 +521,14 @@ export class MemoryCuratorService {
     // and the running one ends at its next window, with its input untouched.
     this.lifecycle++;
     this.jobQueue.cancelAll();
+    // Passes still waiting for the governor are not in the queue. End their
+    // waits now, and forget their coalescing entries: a request after
+    // `start()` for the same session must start a fresh pass, not join one
+    // that is already finishing as `host-shutdown`.
+    for (const key of this.admission.cancelPending()) {
+      this.inFlight.delete(key);
+      this.passes.delete(key);
+    }
     if (this.disposer) {
       this.disposer();
       this.disposer = null;
@@ -579,11 +587,12 @@ export class MemoryCuratorService {
             if (outcome === 'promoted') state.userInitiated = true;
             return this.enqueue(input, state, key);
           });
-    const work = admitted.finally(() => {
-      if (key !== null) {
-        this.inFlight.delete(key);
-        this.passes.delete(key);
-      }
+    const work: Promise<CuratorRunStats> = admitted.finally(() => {
+      // Identity-checked: after `stop()` and `start()` the key can belong to a
+      // newer pass, and this stale continuation must not remove its entry.
+      if (key === null) return;
+      if (this.inFlight.get(key) === work) this.inFlight.delete(key);
+      if (this.passes.get(key) === state) this.passes.delete(key);
     });
     if (key !== null) this.inFlight.set(key, work);
     return work;

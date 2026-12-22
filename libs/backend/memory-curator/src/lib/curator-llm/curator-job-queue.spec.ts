@@ -734,7 +734,7 @@ describe('CuratorJobQueue', () => {
       expect((seen as unknown as CuratorTurnStats).priority).toBe('close-out');
     });
 
-    it('gives a promoted waiting pass the later deadline', async () => {
+    it('gives a promoted waiting pass a fresh window of the new class', async () => {
       const queue = new CuratorJobQueue();
       const blocker = deferred();
 
@@ -745,7 +745,7 @@ describe('CuratorJobQueue', () => {
       });
       const rejection = outcome(waiter);
 
-      // close-out deadline: 600 s. At 500 s a user ceiling would end at 680 s.
+      // close-out deadline: 600 s. Promoted at 500 s, a user window ends at 680 s.
       await tick(500_000);
       expect(queue.promote('w', 'user')).toBe(true);
       await tick(179_999);
@@ -759,7 +759,7 @@ describe('CuratorJobQueue', () => {
       await first;
     });
 
-    it('keeps the old deadline when the new ceiling is shorter', async () => {
+    it('times a background pass promoted to user out one user ceiling after the promotion', async () => {
       const queue = new CuratorJobQueue();
       const blocker = deferred();
 
@@ -767,15 +767,43 @@ describe('CuratorJobQueue', () => {
       const waiter = queue.run(() => Promise.resolve(), { key: 'w' });
       const rejection = outcome(waiter);
 
-      // A user ceiling from 100 s would end at 280 s; the old deadline wins.
-      await tick(100_000);
+      // The background deadline would be 1200 s; the user must not wait for it.
+      await tick(10_000);
       expect(queue.promote('w', 'user')).toBe(true);
-      await tick(1_099_999);
+      await tick(CURATOR_QUEUE_CEILING_MS.user - 1);
+      expect(queue.pending).toBe(2);
+      await tick(1);
+      const error = await rejection;
+      expect(error).toBeInstanceOf(CuratorQueueWaitTimeoutError);
+      expect((error as CuratorQueueWaitTimeoutError).waitedMs).toBe(
+        10_000 + CURATOR_QUEUE_CEILING_MS.user,
+      );
+      expect(queue.pending).toBe(1);
+
+      blocker.resolve();
+      await first;
+    });
+
+    it('does not drop a pass at once that was promoted after a long background wait', async () => {
+      const queue = new CuratorJobQueue();
+      const blocker = deferred();
+
+      const first = queue.run(() => blocker.promise);
+      const waiter = queue.run(() => Promise.resolve(), { key: 'w' });
+      const rejection = outcome(waiter);
+
+      // 600 s in, a user ceiling counted from submission would be long past.
+      await tick(600_000);
+      expect(queue.promote('w', 'user')).toBe(true);
+      await tick(0);
+      expect(queue.pending).toBe(2);
+      await tick(CURATOR_QUEUE_CEILING_MS.user - 1);
       expect(queue.pending).toBe(2);
       await tick(1);
       await expect(rejection).resolves.toBeInstanceOf(
         CuratorQueueWaitTimeoutError,
       );
+      expect(queue.pending).toBe(1);
 
       blocker.resolve();
       await first;

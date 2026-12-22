@@ -531,6 +531,83 @@ describe('MemoryCuratorService — a governed pass parks outside the slot betwee
     turn.governor.dispose();
   });
 
+  it('stop() ends a pass waiting for the busy governor at once, and a later request for the same session runs a fresh pass', async () => {
+    const logger = makeLogger();
+    const turn = controllableTurn(logger);
+    const resolve = jest.fn().mockResolvedValue([]);
+    const extract = jest.fn().mockResolvedValue(EXTRACTED);
+    const svc = build({ logger, extract, governor: turn.governor, resolve });
+    const input = {
+      sessionId: 'stopped-wait',
+      workspaceRoot: '/ws',
+      transcript: TRANSCRIPT,
+    };
+
+    turn.setBusy(true);
+    const first = svc.curate(input);
+    await flush();
+    svc.stop();
+
+    // The governor is still busy: only stop() can have ended the wait.
+    await expect(first).resolves.toMatchObject({ outcome: 'stalled' });
+    expect(extract).not.toHaveBeenCalled();
+    expect(resolve).not.toHaveBeenCalled();
+    expect(svc.recentEvents(1)[0]).toMatchObject({
+      kind: 'rate-limited',
+      stats: { reason: 'host-shutdown' },
+    });
+
+    turn.setBusy(false);
+    svc.start();
+    await expect(svc.curate(input)).resolves.toMatchObject({ outcome: 'ran' });
+    expect(extract).toHaveBeenCalledTimes(1);
+    turn.governor.dispose();
+  });
+
+  it('a stale continuation of a stopped pass does not remove the pass of the new lifecycle', async () => {
+    const logger = makeLogger();
+    const turn = controllableTurn(logger);
+    let release!: () => void;
+    const hold = new Promise<void>((resolveHold) => {
+      release = resolveHold;
+    });
+    const extract = jest.fn(async (): Promise<CuratorExtraction> => {
+      await hold;
+      return EXTRACTED;
+    });
+    const svc = build({ logger, extract, governor: turn.governor });
+    const input = {
+      sessionId: 'stopped-stale',
+      workspaceRoot: '/ws',
+      transcript: TRANSCRIPT,
+    };
+
+    turn.setBusy(true);
+    const first = svc.curate(input);
+    await flush();
+    svc.stop();
+    turn.setBusy(false);
+    svc.start();
+    // Started before the first pass's continuation has run: a fresh pass, not a join.
+    const second = svc.curate(input);
+
+    await expect(first).resolves.toMatchObject({ outcome: 'stalled' });
+    await flush();
+    expect(extract).toHaveBeenCalledTimes(1);
+
+    // The second pass is still running: a third request must coalesce onto it,
+    // so extraction runs once for both. A removed entry would start a pass more.
+    const third = svc.curate(input);
+    await flush();
+    expect(extract).toHaveBeenCalledTimes(1);
+
+    release();
+    await expect(second).resolves.toMatchObject({ outcome: 'ran' });
+    await expect(third).resolves.toMatchObject({ outcome: 'ran' });
+    expect(extract).toHaveBeenCalledTimes(1);
+    turn.governor.dispose();
+  });
+
   it('ends a pass the caller cancelled while the final checkpoint was parked', async () => {
     const logger = makeLogger();
     const turn = controllableTurn(logger);

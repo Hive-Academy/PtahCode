@@ -166,6 +166,24 @@ export class CuratorPassAdmission {
   }
 
   /**
+   * End every pending governor wait as `cancelled`, for a host that stops the
+   * curator while passes still wait for clearance. The governor is not
+   * disposed then (memory is only switched off), so without this the waits
+   * would stay parked until the governor clears. Returns the keys of the
+   * ended waits so the caller can drop the coalescing entries that still
+   * point at them. The entries leave `pending` through their own `finally`,
+   * so nothing is cleared here.
+   */
+  cancelPending(): readonly string[] {
+    const keys: string[] = [];
+    for (const [key, entry] of this.pending) {
+      keys.push(key);
+      entry.controller.abort();
+    }
+    return keys;
+  }
+
+  /**
    * Milliseconds an open network back-off window still holds a pass; `0` when
    * the pass may dispatch. Always `0` for a user-initiated pass.
    */

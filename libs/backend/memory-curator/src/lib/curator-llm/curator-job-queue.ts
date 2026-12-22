@@ -65,7 +65,10 @@
  *   within its own ceiling.
  * - Promotion. {@link CuratorJobQueue.promote} raises a live entry (waiting,
  *   yielded, parked or running) when a user joins a pass that is already
- *   queued. It never lowers a class.
+ *   queued. It never lowers a class. A pass that has not started gets a fresh
+ *   first-turn window of its new class, counted from the promotion: the user
+ *   who joined waits at most the user ceiling, not what is left of the
+ *   background one (the `memory:runNow` RPC has no abort signal).
  * - Shutdown. {@link CuratorJobQueue.cancelAll} settles everything that is not
  *   running and makes the running pass fail at its next checkpoint, then the
  *   queue accepts new work again (an epoch counter, not a closed flag): the
@@ -333,10 +336,11 @@ export class CuratorJobQueue {
    * Raise the class of every live entry with `key`. Never lowers. Returns true
    * when an entry with that key is live (waiting, running or parked).
    *
-   * A waiting entry that has not started gets the later of its old deadline and
-   * a full ceiling of the new class, so a promoted pass is not dropped sooner
-   * than it would have been. A started entry only changes the class of its
-   * next re-entry.
+   * A waiting entry that has not started gets exactly one ceiling of the new
+   * class from now, shorter or longer than its old deadline: the caller who
+   * raised it must not wait out the deadline of the class it left. A promoted
+   * pass that then times out is deferred like any other timed-out pass. A
+   * started entry only changes the class of its next re-entry.
    */
   promote(key: string, priority: CuratorPriority): boolean {
     let found = false;
@@ -346,10 +350,7 @@ export class CuratorJobQueue {
       if (PRIORITY_RANK[priority] <= PRIORITY_RANK[entry.priority]) continue;
       entry.priority = priority;
       if (!entry.started) {
-        entry.deadline = Math.max(
-          entry.deadline,
-          Date.now() + this.ceilingOf(priority),
-        );
+        entry.deadline = Date.now() + this.ceilingOf(priority);
         this.armTimer(entry);
       }
     }
