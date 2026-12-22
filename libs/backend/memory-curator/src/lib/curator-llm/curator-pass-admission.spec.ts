@@ -122,6 +122,25 @@ describe('CuratorPassAdmission — clearance', () => {
     await expect(wait).resolves.toBe('cancelled');
   });
 
+  it('cancelPending() ends the wait of a pass without a key, and promote(null) stays false', async () => {
+    const logger = makeLogger();
+    const { governor } = busyGovernor(logger);
+    const admission = new CuratorPassAdmission(logger, governor);
+
+    const unkeyed = admission.clearance(null, false, undefined);
+    const second = admission.clearance(null, false, undefined);
+    const keyed = admission.clearance('ws::s1', false, undefined);
+    expect(admission.promote(null)).toBe(false);
+
+    // The governor stays busy: only cancelPending can end these waits.
+    expect(admission.cancelPending()).toHaveLength(3);
+    await expect(unkeyed).resolves.toBe('cancelled');
+    await expect(second).resolves.toBe('cancelled');
+    await expect(keyed).resolves.toBe('cancelled');
+    expect(admission.cancelPending()).toEqual([]);
+    governor.dispose();
+  });
+
   it('lets a caller-aborted pass proceed to dispatch, where it defers as caller-aborted', async () => {
     const logger = makeLogger();
     const { governor } = busyGovernor(logger);

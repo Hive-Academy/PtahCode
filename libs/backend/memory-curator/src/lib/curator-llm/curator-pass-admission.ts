@@ -83,6 +83,8 @@ interface PendingClearance {
 
 export class CuratorPassAdmission {
   private readonly pending = new Map<string, PendingClearance>();
+  /** Numbers the synthetic keys of passes that have no coalescing key. */
+  private unkeyedCounter = 0;
   private readonly backoff: NetworkBackoff;
 
   constructor(
@@ -119,7 +121,12 @@ export class CuratorPassAdmission {
     const onCallerAbort = (): void => entry.controller.abort();
     signal?.addEventListener('abort', onCallerAbort, { once: true });
     if (signal?.aborted) entry.controller.abort();
-    if (key !== null) this.pending.set(key, entry);
+    // A pass without a coalescing key (blank session id) still has to be
+    // visible to `cancelPending`, or a host stop would leave its wait parked.
+    // `promote` rejects a null key before the lookup, so only a shutdown
+    // reaches these entries.
+    const pendingKey = key ?? `unkeyed:${this.unkeyedCounter++}`;
+    this.pending.set(pendingKey, entry);
 
     return this.governor
       .whenClear({
@@ -144,8 +151,8 @@ export class CuratorPassAdmission {
       )
       .finally(() => {
         signal?.removeEventListener('abort', onCallerAbort);
-        if (key !== null && this.pending.get(key) === entry) {
-          this.pending.delete(key);
+        if (this.pending.get(pendingKey) === entry) {
+          this.pending.delete(pendingKey);
         }
       });
   }

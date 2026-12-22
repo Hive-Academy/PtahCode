@@ -1001,6 +1001,49 @@ describe('CuratorJobQueue', () => {
       expect(queue.waiting).toBe(0);
     });
 
+    it('ensureOpen is a no-op while open and never gives the slot back', async () => {
+      const queue = new CuratorJobQueue();
+      const log: string[] = [];
+
+      const a = queue.run(async (turn) => {
+        await sleep(CURATOR_SLICE_MS + 1);
+        // The slice is spent and a pass of the same class waits: a yield
+        // would hand the slot over, ensureOpen must not.
+        turn.ensureOpen();
+        log.push('a-after-ensureOpen');
+        return 'a';
+      });
+      const b = queue.run(() => {
+        log.push('b');
+        return Promise.resolve('b');
+      });
+      await tick(CURATOR_SLICE_MS + 1);
+
+      await expect(a).resolves.toBe('a');
+      await expect(b).resolves.toBe('b');
+      // b ran only after a ended: the slot was never given back mid-pass.
+      expect(log).toEqual(['a-after-ensureOpen', 'b']);
+    });
+
+    it('ensureOpen throws CuratorQueueClosedError after the cancel', async () => {
+      const queue = new CuratorJobQueue();
+      const gate = deferred();
+
+      const running = outcome(
+        queue.run(async (turn) => {
+          await gate.promise;
+          turn.ensureOpen();
+          return 'unreachable';
+        }),
+      );
+      await tick();
+      queue.cancelAll();
+      gate.resolve();
+
+      await expect(running).resolves.toBeInstanceOf(CuratorQueueClosedError);
+      expect(queue.pending).toBe(0);
+    });
+
     it('stays usable afterwards', async () => {
       const queue = new CuratorJobQueue();
       const blocker = deferred();

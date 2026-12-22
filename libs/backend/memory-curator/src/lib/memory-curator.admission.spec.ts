@@ -656,6 +656,69 @@ describe('MemoryCuratorService — a governed pass parks outside the slot betwee
     expect(extract).toHaveBeenCalledTimes(2);
   });
 
+  it('stop() during the last model call: an empty result is the host-shutdown deferral, not a run', async () => {
+    const logger = makeLogger();
+    const insert = jest.fn().mockResolvedValue(undefined);
+    const resolve = jest.fn().mockResolvedValue([]);
+    let finishWindow!: () => void;
+    const lastWindow = new Promise<void>((resolveWindow) => {
+      finishWindow = resolveWindow;
+    });
+    // The only window: no checkpoint follows its model call.
+    const extract = jest.fn(async (): Promise<CuratorExtraction> => {
+      await lastWindow;
+      return EXTRACTED;
+    });
+    const svc = build({ logger, extract, resolve, insert });
+
+    const pass = svc.curate({
+      sessionId: 'stopped-last-call',
+      workspaceRoot: '/ws',
+      transcript: TRANSCRIPT,
+    });
+    await flush();
+    expect(extract).toHaveBeenCalledTimes(1);
+    svc.stop();
+    finishWindow();
+
+    await expect(pass).resolves.toMatchObject({
+      outcome: 'stalled',
+      deferral: 'host-shutdown',
+    });
+    expect(resolve).not.toHaveBeenCalled();
+    expect(insert).not.toHaveBeenCalled();
+    expect(svc.recentEvents(1)[0]).toMatchObject({
+      kind: 'rate-limited',
+      stats: { reason: 'host-shutdown' },
+    });
+  });
+
+  it('stop() ends a pass without a coalescing key that waits for the busy governor', async () => {
+    const logger = makeLogger();
+    const turn = controllableTurn(logger);
+    const extract = jest.fn().mockResolvedValue(EXTRACTED);
+    const svc = build({ logger, extract, governor: turn.governor });
+
+    turn.setBusy(true);
+    // A blank session id has no coalescing key.
+    const pass = svc.curate({
+      sessionId: '',
+      workspaceRoot: '/ws',
+      transcript: TRANSCRIPT,
+    });
+    await flush();
+    svc.stop();
+
+    // The governor is still busy: only stop() can have ended the wait.
+    await expect(pass).resolves.toMatchObject({ outcome: 'stalled' });
+    expect(extract).not.toHaveBeenCalled();
+    expect(svc.recentEvents(1)[0]).toMatchObject({
+      kind: 'rate-limited',
+      stats: { reason: 'host-shutdown' },
+    });
+    turn.governor.dispose();
+  });
+
   it('ends a pass the caller cancelled while the final checkpoint was parked', async () => {
     const logger = makeLogger();
     const turn = controllableTurn(logger);

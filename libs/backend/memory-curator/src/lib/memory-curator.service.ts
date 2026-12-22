@@ -1018,6 +1018,11 @@ export class MemoryCuratorService {
     if (extraction.status === 'no-output') {
       return this.activity.recordNoOutput(input.sessionId, extraction);
     }
+    // The last model call has no checkpoint after it, so a stop() during it
+    // would otherwise end an empty pass as `ran` and mark its observations
+    // processed. A closed queue leaves through the enqueue catch as the
+    // `host-shutdown` deferral instead.
+    turn.ensureOpen();
     const drafts = extraction.drafts;
     if (drafts.length === 0) {
       return this.activity.recordRun(

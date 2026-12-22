@@ -184,6 +184,13 @@ export interface CuratorTurn {
    * after `cancelAll`.
    */
   parkWhile<T>(gate: Promise<T>): Promise<T>;
+  /**
+   * Throws {@link CuratorQueueClosedError} when `cancelAll` ran since this
+   * pass was submitted, and returns otherwise. It never yields, parks or
+   * waits, so a job can call it at any point to learn that the queue closed
+   * during a call that has no checkpoint of its own (a model call).
+   */
+  ensureOpen(): void;
   stats(): CuratorTurnStats;
 }
 
@@ -538,6 +545,9 @@ export class CuratorJobQueue {
     return {
       yieldIfDue: () => this.yieldIfDue(entry),
       parkWhile: <T>(gate: Promise<T>) => this.parkWhile(entry, gate),
+      ensureOpen: () => {
+        if (entry.epoch !== this.epoch) throw new CuratorQueueClosedError();
+      },
       stats: () => this.statsOf(entry),
     };
   }
