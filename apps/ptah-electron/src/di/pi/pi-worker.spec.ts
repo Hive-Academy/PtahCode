@@ -29,7 +29,7 @@ import { preparePiRequest } from './pi-inference';
 import {
   PI_INFERENCE_REQUEST_BYTES,
   trimPiToolImages,
-  PI_SHELL_ENV,
+  PI_SHELL_PREFIX,
   PI_SMALL_EDIT_SCHEMA,
   PiChannel,
   type PiHostMessage,
@@ -137,16 +137,13 @@ function launch() {
       USERPROFILE: home,
       TMPDIR: scratch,
       ANTHROPIC_API_KEY: 'synthetic-worker-poison',
-      [PI_SHELL_ENV]: JSON.stringify({
-        HOME: userHome,
-        ...(process.platform === 'win32'
-          ? {
-              USERPROFILE: userHome,
-              SystemRoot: process.env['SystemRoot'],
-              PATH: process.env['PATH'],
-            }
-          : { PATH: '/usr/bin:/bin' }),
-      }),
+      // On Windows, Git Bash must find HOME from the profile.
+      ...(process.platform === 'win32'
+        ? {
+            [PI_SHELL_PREFIX + 'USERPROFILE']: userHome,
+            [PI_SHELL_PREFIX + 'SystemRoot']: process.env['SystemRoot'],
+          }
+        : { [PI_SHELL_PREFIX + 'HOME']: userHome }),
       DBUS_SESSION_BUS_ADDRESS: 'synthetic-bus',
       PATH:
         process.platform === 'win32' ? process.env['PATH'] : '/usr/bin:/bin',
@@ -1325,7 +1322,7 @@ describe('pinned Pi worker', () => {
         [
           'bash',
           bash(
-            'cat nested/file.txt; echo "offline=$PI_OFFLINE key=${ANTHROPIC_API_KEY:-none} agent=${PI_CODING_AGENT_DIR:-none} sent=${PTAH_PI_SHELL_ENV:-none}"; echo mine > "$HOME/home.txt"; echo temp > "$TMPDIR/temp.txt"',
+            'cat nested/file.txt; echo "offline=$PI_OFFLINE key=${ANTHROPIC_API_KEY:-none} agent=${PI_CODING_AGENT_DIR:-none} sent=${PTAH_PI_SHELL_HOME:-none}"; echo mine > "$HOME/home.txt"; echo temp > "$TMPDIR/temp.txt"',
           ),
           { cwd: h.project, timeout: 60 },
           'two\noffline=1 key=none agent=none sent=none',

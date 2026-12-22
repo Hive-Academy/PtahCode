@@ -20,12 +20,12 @@ import {
   PI_CHUNK_BYTES,
   PI_RECORD_BYTES,
   PI_TOOL_REASON_BYTES,
-  PI_SHELL_ENV,
+  PI_SHELL_PREFIX,
   piEnvironment,
   type PiWorkerMessage,
 } from './pi-protocol';
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { homedir, tmpdir, userInfo } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import type { UtilityProcess } from 'electron';
 import { hostEnvAllowlist } from '@ptah-extension/agent-sdk';
@@ -46,8 +46,10 @@ export function piBundleDir(dir: string, packaged: boolean): string {
     : dir;
 }
 
-// Settings of this app or temporary folders. The user's commands need neither.
+// The worker sets PATH and the temporary folders. The Node settings are for
+// this app: NODE_ENV=production, for example, changes what npm installs.
 const NOT_FOR_SHELL = new Set([
+  'PATH',
   'TMPDIR',
   'TEMP',
   'TMP',
@@ -55,31 +57,40 @@ const NOT_FOR_SHELL = new Set([
   'NODE_PATH',
   'NODE_ENV',
 ]);
-// Saved logins, and the usual lower-case proxy names of Linux and macOS.
+// Saved logins, settings files, and the usual lower-case proxy names of Linux
+// and macOS. No name here holds a key.
 const SHELL_NAMES = [
   'DBUS_SESSION_BUS_ADDRESS',
   'SSH_AUTH_SOCK',
   'GNUPGHOME',
   'XDG_STATE_HOME',
+  'GH_CONFIG_DIR',
+  'GH_HOST',
+  'GIT_CONFIG_GLOBAL',
+  'GIT_SSL_CAINFO',
+  'npm_config_userconfig',
+  'NPM_CONFIG_USERCONFIG',
   'http_proxy',
   'https_proxy',
   'all_proxy',
   'no_proxy',
 ];
+// With an empty HOME, homedir() is empty too. The account has the real folder.
+const accountHome = () => homedir() || userInfo().homedir;
 
 /**
  * What a shell command gets from the user's computer: the home folder, the
- * settings folders, PATH, language, proxy and certificates. Only listed names
- * pass, so API keys in the environment of the app do not reach the shell.
+ * settings folders, language, proxy and certificates. Only listed names pass,
+ * so API keys in the environment of the app do not reach the shell.
  */
 export function piUserEnvironment(
   host: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
-  home: () => string = homedir,
+  home: () => string = accountHome,
 ): Record<string, string> {
   const env = Object.fromEntries(
     Object.entries(hostEnvAllowlist(host, platform)).filter(
-      ([name]) => !NOT_FOR_SHELL.has(name.toUpperCase()),
+      ([name, value]) => value && !NOT_FOR_SHELL.has(name.toUpperCase()),
     ),
   );
   // Windows ignores the case of a name, so do not add a name twice there.
@@ -93,9 +104,10 @@ export function piUserEnvironment(
     const value = host[name];
     if (value && !has(name)) env[name] = value;
   }
-  // An app that starts without a terminal can miss the home folder.
+  // An app that starts without a terminal can miss the home folder. On Windows,
+  // Git Bash finds HOME from the profile, as in the user's own terminal.
   const name = platform === 'win32' ? 'USERPROFILE' : 'HOME';
-  if (!has(name) || env[name] === '') env[name] = home();
+  if (!has(name)) env[name] = home();
   return env;
 }
 
@@ -124,7 +136,12 @@ export function piProcessFactory(
         cwd: root,
         env: {
           ...piEnvironment(root),
-          [PI_SHELL_ENV]: JSON.stringify(piUserEnvironment()),
+          ...Object.fromEntries(
+            Object.entries(piUserEnvironment()).map(([name, value]) => [
+              PI_SHELL_PREFIX + name,
+              value,
+            ]),
+          ),
         },
         execArgv: [],
         stdio: 'pipe',

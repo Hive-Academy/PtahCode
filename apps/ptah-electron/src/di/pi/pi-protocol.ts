@@ -153,8 +153,11 @@ export function piEnvironment(root: string): Record<string, string> {
   };
 }
 
-/** Carries the environment of approved shell commands to the worker. */
-export const PI_SHELL_ENV = 'PTAH_PI_SHELL_ENV';
+/**
+ * Marks a value for approved shell commands. Each value is a separate variable,
+ * because one variable has a size limit on Linux and Windows.
+ */
+export const PI_SHELL_PREFIX = 'PTAH_PI_SHELL_';
 
 /**
  * The environment of an approved shell command: the user's own home folder and
@@ -163,20 +166,30 @@ export const PI_SHELL_ENV = 'PTAH_PI_SHELL_ENV';
  */
 export function piShellEnvironment(
   own: Readonly<Record<string, string>>,
-  sent: string | undefined,
+  launch: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
 ): Record<string, string> {
-  if (!sent) return { ...own };
-  const user = z.record(z.string(), z.string()).parse(JSON.parse(sent));
-  const kept = ['TMPDIR', 'TEMP', 'TMP', 'PI_OFFLINE', 'PI_SKIP_VERSION_CHECK'];
-  // A Windows name can have another case, for example `Path`.
-  const has = (name: string) =>
-    Object.keys(user).some((key) => key.toUpperCase() === name);
-  if (!has('PATH')) kept.push('PATH');
-  if (!has('LANG') && !has('LC_ALL')) kept.push('LANG');
+  const user: Record<string, string> = {};
+  for (const [name, value] of Object.entries(launch))
+    if (value && name.startsWith(PI_SHELL_PREFIX))
+      user[name.slice(PI_SHELL_PREFIX.length)] = value;
+  if (!Object.keys(user).length) return { ...own };
+  const shared = [
+    'PATH',
+    'TMPDIR',
+    'TEMP',
+    'TMP',
+    'PI_OFFLINE',
+    'PI_SKIP_VERSION_CHECK',
+  ];
   return {
+    // Some macOS versions do not have C.UTF-8.
+    ...(user['LANG'] || user['LC_ALL']
+      ? {}
+      : { LANG: platform === 'darwin' ? 'en_US.UTF-8' : 'C.UTF-8' }),
     ...user,
     ...Object.fromEntries(
-      kept.flatMap((name) => {
+      shared.flatMap((name) => {
         const value = own[name];
         return value ? [[name, value]] : [];
       }),

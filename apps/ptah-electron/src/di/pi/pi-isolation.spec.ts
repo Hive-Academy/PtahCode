@@ -1,5 +1,5 @@
 import { mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
 import type { UtilityProcess } from 'electron';
@@ -11,9 +11,14 @@ import {
 } from './pi-isolation';
 import {
   preparePiBootstrap,
-  PI_SHELL_ENV,
+  PI_SHELL_PREFIX,
   piShellEnvironment,
 } from './pi-protocol';
+
+const shellValues = (env: Record<string, string>) =>
+  Object.fromEntries(
+    Object.entries(env).map(([name, value]) => [PI_SHELL_PREFIX + name, value]),
+  );
 
 describe('Pi worker launch', () => {
   it.each(['/', '\\'])(
@@ -34,13 +39,18 @@ describe('Pi worker launch', () => {
   ] as const)('gives shell commands the user home on %s', (platform, home) => {
     const user = {
       HOME: home,
-      PATH: '/opt/tools:/usr/bin',
+      GH_CONFIG_DIR: home + '/gh',
+      GIT_CONFIG_GLOBAL: home + '/git/config',
+      NPM_CONFIG_USERCONFIG: home + '/npmrc',
       XDG_CONFIG_HOME: home + '/settings',
       SSH_AUTH_SOCK: '/run/agent',
       https_proxy: 'http://proxy.example:8080',
       HTTPS_PROXY: 'http://proxy.example:8080',
     };
     const app = {
+      PATH: '/opt/tools:/usr/bin',
+      LANG: '',
+      GH_TOKEN: 'plain words',
       ANTHROPIC_API_KEY: 'plain words',
       PI_FIXTURE_SECRET: 'plain words',
       NODE_ENV: 'production',
@@ -58,7 +68,6 @@ describe('Pi worker launch', () => {
   it('gives shell commands the user profile on Windows', () => {
     const home = 'C:\\Users\\example';
     const user = {
-      Path: 'C:\\Tools',
       UserProfile: home,
       APPDATA: home + '\\AppData\\Roaming',
       LOCALAPPDATA: home + '\\AppData\\Local',
@@ -69,6 +78,7 @@ describe('Pi worker launch', () => {
       piUserEnvironment(
         {
           ...user,
+          Path: 'C:\\Tools',
           Temp: 'C:\\Temp',
           OPENAI_API_KEY: 'plain words',
         },
@@ -80,22 +90,47 @@ describe('Pi worker launch', () => {
     });
   });
 
-  it('keeps temporary files private and does not add a second PATH', () => {
-    const own = piEnvironment(join(tmpdir(), 'private'));
-    const sent = JSON.stringify({ HOME: '/home/example', Path: '/opt/tools' });
-    const env = piShellEnvironment(own, sent);
-    expect(env).toEqual({
-      HOME: '/home/example',
-      Path: '/opt/tools',
-      TMPDIR: own['TMPDIR'],
-      TEMP: own['TEMP'],
-      TMP: own['TMP'],
-      LANG: own['LANG'],
-      PI_OFFLINE: '1',
-      PI_SKIP_VERSION_CHECK: '1',
-    });
-    expect(piShellEnvironment(own, undefined)).toEqual(own);
+  it('finds the account home when HOME is empty', () => {
+    const before = process.env['HOME'];
+    process.env['HOME'] = '';
+    try {
+      expect(piUserEnvironment({}, 'linux')).toEqual({
+        HOME: userInfo().homedir,
+      });
+    } finally {
+      if (before === undefined) delete process.env['HOME'];
+      else process.env['HOME'] = before;
+    }
   });
+
+  it.each([
+    ['linux', 'C.UTF-8'],
+    ['darwin', 'en_US.UTF-8'],
+  ] as const)(
+    'keeps temporary files private and sets a language on %s',
+    (platform, lang) => {
+      const own = piEnvironment(join(tmpdir(), 'private'));
+      const shared = {
+        PATH: own['PATH'],
+        TMPDIR: own['TMPDIR'],
+        TEMP: own['TEMP'],
+        TMP: own['TMP'],
+        PI_OFFLINE: '1',
+        PI_SKIP_VERSION_CHECK: '1',
+      };
+      const user = { HOME: '/home/example' };
+      const secret = { ANTHROPIC_API_KEY: 'plain words' };
+      expect(
+        piShellEnvironment(own, { ...shellValues(user), ...secret }, platform),
+      ).toEqual({ ...shared, ...user, LANG: lang });
+      const greek = { ...user, LC_ALL: 'el_GR.UTF-8' };
+      expect(piShellEnvironment(own, shellValues(greek), platform)).toEqual({
+        ...shared,
+        ...greek,
+      });
+      expect(piShellEnvironment(own, secret, platform)).toEqual(own);
+    },
+  );
 
   it('replaces inherited launch and secret variables, then strips Electron session bus before SDK import', () => {
     const prev = process.env['PI_FIXTURE_SECRET'];
@@ -209,9 +244,7 @@ describe('Pi worker launch', () => {
       const root = String(options.cwd);
       expect(root).not.toBe(bundle);
       expect(options.env).toMatchObject({ HOME: root });
-      expect(JSON.parse(String(Object(options.env)[PI_SHELL_ENV]))).toEqual(
-        piUserEnvironment(),
-      );
+      expect(options.env).toMatchObject(shellValues(piUserEnvironment()));
       expect(existsSync(join(root, 'agent'))).toBe(true);
       expect(child.stdout.resume).toHaveBeenCalledTimes(1);
       expect(child.stderr.resume).toHaveBeenCalledTimes(1);

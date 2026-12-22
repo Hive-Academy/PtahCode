@@ -15,7 +15,6 @@ import {
   piAddressFromOpen,
   preparePiBootstrap,
   piEnvironment,
-  PI_SHELL_ENV,
   piShellEnvironment,
   PI_SMALL_EDIT_SCHEMA,
   PI_CHUNK_BYTES,
@@ -33,7 +32,7 @@ if (!port) throw new Error('Pi worker requires an Electron parent port');
 preparePiBootstrap(process.env);
 const root = mkdtempSync(join(tmpdir(), 'pi-session-'));
 const env = piEnvironment(root);
-const shellEnv = piShellEnvironment(env, process.env[PI_SHELL_ENV]);
+const shellEnv = piShellEnvironment(env, process.env);
 for (const directory of ['agent', 'tmp', 'config', 'cache'])
   mkdirSync(join(root, directory), { mode: 0o700 });
 for (const key of Object.keys(process.env)) delete process.env[key];
