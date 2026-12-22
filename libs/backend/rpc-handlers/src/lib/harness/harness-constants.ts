@@ -373,7 +373,14 @@ function buildProcedureSteps(
       'machinery, and that is the part that quietly gets hand-written. ' +
       'Publish this as a page: the contexts, how they relate, one real story ' +
       'followed end to end, the aggregates and entities with the root marked, ' +
-      'and each term explained where it is first used.',
+      'and each term explained where it is first used. List every capability ' +
+      'on that page with its class and one plain sentence of why it got that ' +
+      'class. Then say, on the page and in the sentence you announce it with: ' +
+      'to move a capability to another class, reply with its name and the ' +
+      'class. When I do, record the new class with status `accepted` — it is ' +
+      'my own choice — and re-run the sourcing step for that one capability ' +
+      'and nothing else. Do not turn this into a card option; the page is ' +
+      'where it happens.',
   );
 
   steps.push(

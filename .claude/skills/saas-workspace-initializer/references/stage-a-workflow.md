@@ -65,6 +65,19 @@ Invoke the `ddd-architecture` skill (ptah-core plugin) with the Round 1 answers 
 
 It also classifies each context **and each capability inside it** as `core`, `supporting` or `generic`. Classify the capability, not only the context: a core context routinely contains generic capabilities. Billing may be core because the fee split and the ledger are this product's own rules, while card processing and payout rails inside it are generic and bought.
 
+**Reclassification happens on the published page, not on a card.** The a2.1 page lists every
+capability with its class and one plain sentence of why it has that class. The page, and the chat
+sentence that announces it, both tell the user the same thing: *to move a capability to another
+class, reply with its name and the class.* When they do, record the new class with status
+`accepted` — it is the user's own choice — and re-run a2.3 for that capability alone, leaving
+every other decision as it stands.
+
+Nothing is added to any card for this. The `AskUserQuestion` cap of two to four options is
+unchanged, and the real choices on a sourcing card keep their places: a card already carrying
+three or four products has no room for a reclassification option, and dropping a real choice to
+make room is the defect this avoids. A page has no option cap, which is why the move belongs
+there.
+
 ### a2.2 Topology — how many deployment units
 
 Decide this after the contexts exist and before the sourcing pass, and publish it as its own page.

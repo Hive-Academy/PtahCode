@@ -108,6 +108,25 @@ unmet and remain disclosed in the pull-request body. The list is closed at four 
 is AC 16 and does not exist, and inventing a fifth id here would be the invented record the
 knowledge-memory answer warns against. Decision 90.
 
+## Round 9 — decision 82 answered, and two user items closed
+
+Reclassification happens on the **published page**, not on a card. The a2.1 page lists every
+capability with its class and one plain sentence of why; the page and the chat sentence that
+announces it both say *to move a capability to another class, reply with its name and the class*;
+the agent records the new class with status `accepted` and re-runs a2.3 for that capability
+alone. In the seed prompt, both copies of a2.1, and the .NET initializer. Decision 91.
+
+This was the right surface rather than a compromise. A sourcing card already carries three or
+four products, so adding a reclassification option would have meant dropping a real choice — the
+defect decision 70 reversed. A page has no option cap, it already exists at this point in the
+flow, and a free-text reply can name a capability that no four-option card could enumerate.
+**The two-to-four option cap is untouched.**
+
+Two of the seven items that were waiting on the user are now closed by the orchestrator:
+decision 82's card-design answer (this round), and the `# Scope decisions v2` grammar, which is
+declared closed and **not needed in this PR** — so the knowledge-memory task on
+`feat/knowledge-ingestion` is no longer blocked on it. Five items remain.
+
 ## What remains
 
 1. **Watch CI on `87fcdbc6e7`.** Read with `gh pr checks 1973`. On the previous head the
