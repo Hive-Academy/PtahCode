@@ -290,7 +290,34 @@ const CLASS_ORDER = ['build', 'adopt', 'outside'] as const;
                 @for (part of zone.parts; track part.id) {
                   <li
                     class="flex items-start gap-2 rounded-lg p-2 np-body"
-                    [class]="partShape(zone.cls, part.optionalOff)"
+                    [class.border-2]="
+                      partShape(zone.cls, part.optionalOff) !== 'adopt'
+                    "
+                    [class.border-4]="
+                      partShape(zone.cls, part.optionalOff) === 'adopt'
+                    "
+                    [class.border-solid]="
+                      partShape(zone.cls, part.optionalOff) === 'build'
+                    "
+                    [class.border-primary]="
+                      partShape(zone.cls, part.optionalOff) === 'build'
+                    "
+                    [class.border-double]="
+                      partShape(zone.cls, part.optionalOff) === 'adopt'
+                    "
+                    [class.border-info]="
+                      partShape(zone.cls, part.optionalOff) === 'adopt'
+                    "
+                    [class.border-dashed]="
+                      partShape(zone.cls, part.optionalOff) === 'outside'
+                    "
+                    [class.border-dotted]="
+                      partShape(zone.cls, part.optionalOff) === 'dotted'
+                    "
+                    [class.border-base-content]="
+                      partShape(zone.cls, part.optionalOff) === 'outside' ||
+                      partShape(zone.cls, part.optionalOff) === 'dotted'
+                    "
                   >
                     <span
                       class="flex size-6 shrink-0 items-center justify-center rounded border border-base-300 np-meta font-semibold"
@@ -664,15 +691,7 @@ export class BlueprintPreviewComponent {
   protected partShape(
     cls: 'build' | 'adopt' | 'outside',
     optionalOff: boolean,
-  ): string {
-    if (optionalOff) return 'border-2 border-dotted border-base-content';
-    switch (cls) {
-      case 'build':
-        return 'border-2 border-solid border-primary';
-      case 'adopt':
-        return 'border-4 border-double border-info';
-      default:
-        return 'border-2 border-dashed border-base-content';
-    }
+  ): 'build' | 'adopt' | 'outside' | 'dotted' {
+    return optionalOff ? 'dotted' : cls;
   }
 }
