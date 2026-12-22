@@ -2,7 +2,7 @@
 
 Task: TASK_2026_2565_7d85. Branch: `feat/chat-live-voice`.
 Read `task-description.md` for the acceptance criteria and `design-spec.md` for the design.
-**Implementation starts only when the product owner releases it** (after the 2026-12-21 release).
+Implementation was released on 2026-12-22.
 
 Revision 2 after the independent review (`document-review.md`): B1 is split into a refactor and a
 move, the visual check runs per template batch, and the user-facing toggle is flag-gated until the
@@ -12,11 +12,18 @@ Revision 3 after three product inputs: B3 builds the **voice-first stage** rathe
 B5 adopts **PR #1953's** hiding mechanism and adds the `stop` turn, and the two settled product
 answers removed G2's questions.
 
+Revision 4 (2026-12-22) rechecks B1a, B1b and B2 against `main` after #1961 (reply coalescing) and
+#1972 (thinking pause). The corrections are in place below and in design-spec §1.4, §2.3, §2.4 and
+§9. The line numbers of B3 to B7 are rechecked when each batch starts.
+
+Delivery: the batches land as separate commits on `feat/chat-live-voice`, in one pull request
+against `main`, instead of one pull request each. Where a batch says "One PR", read "one commit".
+
 ## 0. Gate before any code
 
 | Gate | Condition |
 |---|---|
-| G1 | `feat/voice-reply-coalescing` (TASK_2026_2553_03d0) **PR 1** is merged to `main` — its owner is finishing it for the release. design-spec §9. **Blocking for B1a.** Before starting B1a, confirm with the branch owner whether a later PR of that series also touches `command-voice-loop.ts`; if so, wait for the last one that does. |
+| G1 | `feat/voice-reply-coalescing` (TASK_2026_2553_03d0) **PR 1** is merged to `main` — **met**: #1961 merged on 2026-12-21 and #1972 on 2026-12-22. No open PR touches the voice folder. The local branch `feat/voice-reply-join-window` still changes `command-voice-loop.ts`; it is unpublished and has had no commit since 2026-12-20, so it does not block. A later merge of it must be redone on the moved file. |
 | G2 | ~~Open questions~~ **Answered** — `task-description.md` §7 records the three product decisions, so nothing is pending here. |
 | G3 | Local `main` is current and this worktree is rebased on it. |
 
@@ -40,20 +47,21 @@ CLI lanes run focused checks only
 
 ## B1a — Parameterise the engine onto a surface port
 
-**Blocked by G1.** One PR. **This batch contains real logic edits** (review finding 1); the earlier
+One PR. **This batch contains real logic edits** (review finding 1); the earlier
 "move only" framing was false against the code.
 
 In `libs/frontend/command-center`, author `VoiceSurfacePort` and `VoiceSurfaceState`
-(design-spec §1.4) by enumerating all **89** `this.store.*` call sites plus
-`this.coordinator.startVoice()` (`command-voice-loop.ts:629`). Change the constructor from four
+(design-spec §1.4) by enumerating all **100** `this.store.*` uses plus the two coordinator calls,
+`startVoice()` and `stopVoiceLocally()`. Change the constructor from four
 parameters to `(port, rpc)`. Add the `beforeOpenCapture()` / `isStillOwner()` call sites of
 design-spec §2.3 — including at the existing `await this.providersReady()` seam
-(`:560`), which is the only point before microphone access. Add a thin
-`CommandCenterVoiceSurface` adapter implementing the port over `CommandCenterStore` and
+in `openCapture`, which is the only point before microphone access. Add a thin
+`commandCenterVoiceSurface` adapter function implementing the port over `CommandCenterStore` and
 `CommandCenterSessionCoordinator`; neither of those classes changes.
 
 Bounded diff, enforced at review: constructor signature, `this.store.x` → `this.port.state.x`,
-`this.coordinator.startVoice()` → `this.port.startWork()`, and the new hook call sites. **No
+`this.options.x` → `this.port.x`, the two coordinator calls → `this.port.holdSends()` /
+`releaseSends()`, and the new hook call sites. **No
 control-flow statement changes** — every `if`, loop, `await` and `return` stays byte-identical
 apart from the receiver rename.
 
@@ -122,7 +130,9 @@ Tests: single owner; idempotent re-claim; each `ClaimRefusal`; token-guarded mut
 stale; a claim during a handover queues; **release rejects**, **release hangs → force-revoke at
 1.5 s**, **double release**, **claim-then-immediate-preempt with a pending `getUserMedia` stream**;
 a force-revoked token never reports as owner again; release detaches the reply stream and chunker,
-clears armed turns and bumps the epoch, so no sentence arrives after a mid-stream preemption;
+clears armed turns and bumps the epoch, so no sentence arrives after a mid-stream preemption (the
+loop speaks from the terminal pulse, so this means: a pulse that lands after the release speaks
+nothing); a preempted draft stays editable, which `exit()` does not do today (it resets the draft);
 notification-sound suppression still holds for a chat owner (review finding 22); nothing written to
 `localStorage` or the tab envelope. Existing `command-center-voice.service.spec.ts` and
 `command-center-page.controller.spec.ts` stay green.

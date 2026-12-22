@@ -74,8 +74,8 @@ So a three-library split — `voice-types` (`type:util`), `voice-ui` (`type:ui`)
 (`type:core`) — **is legal** under `eslint.config.mjs:380-405`. It is not chosen for these
 reasons:
 
-1. The engine is one tightly coupled unit. `command-voice-loop.ts` makes **89** `this.store.*`
-   calls and holds the chunker, the VAD, the capture, the playback queue and the draft in one
+1. The engine is one tightly coupled unit. `command-voice-loop.ts` uses `this.store.*` 100
+   times and holds the chunker, the VAD, the capture, the playback queue and the draft in one
    object. Splitting its collaborators across three libraries buys no isolation, because nothing
    can use one without the others.
 2. Both consumers are `type:feature` and need the whole stack. No consumer wants only the UI.
@@ -153,9 +153,9 @@ public constructor(
 ) {
 ```
 
-It is bound to two concrete Command Center classes, makes **89** `this.store.*` calls — including
+It is bound to two concrete Command Center classes, uses `this.store.*` **100** times — including
 `setToast`, `setCaption`, `setDraft`, `setMicMode`, `setProvider`, `setSendError` — and calls
-`this.coordinator.startVoice()` at `:629`. `VoiceLoopOptions:43-70` holds callbacks only, so it
+`this.coordinator.startVoice()` and `stopVoiceLocally()`. `VoiceLoopOptions` holds callbacks only, so it
 **cannot** be renamed into the port; the port has to be authored.
 
 The refactor, which is real work with real logic edits:
@@ -167,37 +167,35 @@ export interface VoiceSurfaceState {
   provider(): VoiceProviderReadiness;  muted(): boolean;  captureOpen(): boolean;
   micMode(): VoiceMicMode;  micState(): VoiceMicState;  sessionStatus(): VoiceSessionStatus;
   voiceError(): VoiceError | null;  sendError(): DraftSendError | null;
-  // writes — every setter the loop calls today, all 20 of them
+  // plus voiceOutputState, voiceSpeechQueued, caption, toast
+  // writes — every setter the loop calls today, all 15 of them
   setVoiceActive(v: boolean): void;  setCaptureOpen(v: boolean): void;
   setMicState(s: VoiceMicState): void;  setProvider(p: VoiceProviderReadiness): void;
   setVoiceError(e: VoiceError | null): void;  setSendError(e: DraftSendError | null): void;
-  setToast(t: VoiceToast | null): void;  setCaption(c: VoiceCaption | null): void;
+  setToast(t: VoiceToast | null): void;  setCaption(role: VoiceCaption['role'], text: string): void;
   setDraft(d: NarrationDraftSnapshot): void;  setMicMode(m: VoiceMicMode): void;
-  /* … the remainder, enumerated in B1a from the 89 call sites */
+  // plus clearCaption, setVoiceOutputState, setVoiceSpeechQueued, updateLevels, resetLevels
 }
 
-export interface VoiceSurfacePort {
+export interface VoiceSurfacePort extends VoiceLoopOptions {  // submitDraft and the callbacks, unchanged
   readonly state: VoiceSurfaceState;
   /** Claim the app-wide voice before any microphone access. False = claim lost, do not open. */
   beforeOpenCapture(): Promise<boolean>;
   isStillOwner(): boolean;
-  startWork(): void;                                  // was coordinator.startVoice()
-  submitDraft(text: string, source: DraftSource): Promise<SubmitDraftResult>;
-  speaksReplies(): boolean;
-  onSpeechFailure(error: VoiceError): void;
-  // …the existing VoiceLoopOptions callbacks, unchanged
+  holdSends(): void;                                  // was coordinator.startVoice(): the send lock
+  releaseSends(): void;                               // was coordinator.stopVoiceLocally()
 }
 ```
 
 `CommandVoiceLoop` becomes `VoiceSessionLoop(port: VoiceSurfacePort, rpc: ClaudeRpcService)`.
-A thin `CommandCenterVoiceSurface` adapter in `command-center` implements the port over
+A thin `commandCenterVoiceSurface` adapter in `command-center` implements the port over
 `CommandCenterStore` and `CommandCenterSessionCoordinator`, so those two classes are untouched.
 
 **The no-regression guarantee (AC-R1), restated so it is checkable.** The earlier "zero statement
 changes" was unachievable. Instead:
 
 - **B1a** (refactor) permits logic edits, and they are bounded to: the constructor signature,
-  `this.store.x` → `this.port.state.x`, `this.coordinator.startVoice()` → `this.port.startWork()`,
+  `this.store.x` → `this.port.state.x`, the coordinator calls → `holdSends()` / `releaseSends()`, `this.options.x` → `this.port.x`,
   and the new `beforeOpenCapture` / `isStillOwner` call sites of §2.3. The reviewable invariant is
   that **no control-flow statement changes** — every `if`, loop, `await` and `return` in the file
   is byte-identical apart from the receiver rename. `command-voice-loop.spec.ts` (60 kB) has its
@@ -286,7 +284,7 @@ access. `beforeOpenCapture()` goes immediately after it:
 if (!(await this.providersReady())) return false;
 if (epoch !== this.captureEpoch) return false;
 if (!(await this.port.beforeOpenCapture())) return false;   // NEW — claim, or abandon
-if (epoch !== this.captureEpoch) return false;              // NEW — claim awaited; re-check
+if (!this.ownsCapture(epoch)) return false;                 // NEW — epoch unchanged and isStillOwner()
 ```
 
 Rules:
@@ -322,6 +320,11 @@ claim(surface, tabId, controls)
 showed that invalidating the playback queue alone is not enough, because `skipAll`
 (`tts-playback-queue.ts:185-191`) only reaches groups already pending or active, while the
 chunker and the reply-stream subscription sit outside it and can still enqueue afterwards:
+
+   *Rechecked 2026-12-22:* the loop does not subscribe to the reply stream. The voice service speaks
+   a reply from its terminal pulse, and `enqueueSpoken` builds a chunker per call and flushes it.
+   Step 1 is therefore met by steps 2 to 4 plus `active = false`, which makes `onTurnBoundary` and
+   `enqueueSpoken` no-ops. Step 6 is new work: `exit()` resets the draft today.
 
 1. detach the reply-stream subscription and discard the chunker's buffered tail;
 2. bump the loop's capture and speech epoch, so every in-flight callback is ignored;
@@ -1195,6 +1198,12 @@ neither covered a mixed configuration. Corrected:
 ---
 
 ## 9. Interaction with voice reply coalescing
+
+**Closed 2026-12-22:** the coalescing work merged as #1961, and #1972 followed. Two results differ
+from the text below. The merged code has no idle join window; each reply has an *epoch* and an
+*attempt*, and only a `'user'` arm invalidates earlier replies. Retry acts on one `ReplyRecord` per
+attempt, which `exit()` clears. Chat must arm turns with the correct `origin`. The rest of this
+section is history.
 
 **Status (2026-12-20): its owner is finishing PR 1 for the release, and PR 1 merges first.** That
 is confirmed and this task does not touch the branch. No pull request exists for
