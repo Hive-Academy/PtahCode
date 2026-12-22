@@ -3018,10 +3018,11 @@ describe('VoiceSessionLoop', () => {
       expect(h.submitDraft).toHaveBeenCalledTimes(1);
       await h.loop.exit({ keepDraft: true });
       expect(h.store.draft().text).toBe('Ship it');
+      expect(h.store.micState()).toBe('sending');
       const again = h.loop.finishDraft();
       sending.resolve('sent');
       expect(await finished).toBe('sent');
-      expect(await again).toBe('empty');
+      expect(await again).toBe('sent');
       expect(h.submitDraft).toHaveBeenCalledTimes(1);
       expect(h.store.draft().text).toBe('');
       expect(h.store.micState()).toBe('idle');
@@ -3044,9 +3045,12 @@ describe('VoiceSessionLoop', () => {
       expect(h.submitDraft).toHaveBeenCalledTimes(1);
     });
 
-    it.each(['before', 'after'])(
-      'closes a new push-to-talk hold released %s the old send settles',
-      async (order) => {
+    it.each<[SubmitDraftResult, string]>([
+      ['sent', ''],
+      ['failed', 'First'],
+    ])(
+      'locks the draft and refuses a new start until the old send is %s',
+      async (result, left) => {
         const h = createHarness('ptt');
         const sending = deferred<SubmitDraftResult>();
         h.submitDraft.mockReturnValueOnce(sending.promise);
@@ -3054,21 +3058,21 @@ describe('VoiceSessionLoop', () => {
         const finished = h.loop.finishDraft();
         await flush();
         await h.loop.exit({ keepDraft: true });
+        expect(h.store.captureOpen()).toBe(false);
+        h.loop.editDraft('Changed');
+        expect(await h.loop.setMicMode('hands-free')).toBe(false);
+        expect(await h.loop.startPtt()).toBe(false);
+        expect(h.store.draft().text).toBe('First');
+        sending.resolve(result);
+        await finished;
+        expect(h.store.micState()).toBe('idle');
+        expect(h.store.draft().text).toBe(left);
+        expect(h.submitDraft).toHaveBeenCalledTimes(1);
+
         expect(await h.loop.startPtt()).toBe(true);
         h.advance(1000);
-        if (order === 'after') {
-          sending.resolve('sent');
-          await finished;
-          expect(h.store.micState()).toBe('ptt-held');
-        }
-        const released = h.loop.releasePtt();
-        await flush();
-        sending.resolve('sent');
-        await released;
+        await h.loop.releasePtt();
         expect(h.store.captureOpen()).toBe(false);
-        expect(h.store.micState()).toBe('idle');
-        expect(h.submitDraft).toHaveBeenCalledTimes(1);
-        expect(h.store.draft().text).toBe('');
       },
     );
 

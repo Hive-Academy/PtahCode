@@ -290,10 +290,11 @@ titlebar chip.
   gives the claim back and leaves the draft and the error as they are.
 - A `preempted` release calls `loop.exit({ keepDraft: true })`: clips still in transcription fill
   their slots later and nothing is sent. Speech in an utterance that is still open is lost. A send
-  already handed over settles on its own; clips parked behind it join the kept draft, and a finish
-  in a later session waits for it, so no text goes out twice.
-- The kept draft belongs to its session. A Command Center session or workspace switch still clears
-  it, as it clears a typed draft today with voice off.
+  already handed over settles on its own. The mic state stays `sending` until then, so nothing can
+  edit the draft or start a new capture, and no text goes out twice. Clips parked behind that send
+  join the kept draft.
+- **Accepted exception to AC-3:** the kept draft belongs to its session. A Command Center session or
+  workspace switch still clears it, as it clears a typed draft today with voice off.
 
 ### 2.3 Claiming before the microphone opens
 

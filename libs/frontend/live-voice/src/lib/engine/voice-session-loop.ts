@@ -167,10 +167,6 @@ export class VoiceSessionLoop {
   private readonly submitWindow = new SubmitWindow();
   /** Rises on every exit, so a finish that still waits for a transcript sends nothing after one. */
   private exits = 0;
-  /** A send already handed over when `exit({ keepDraft })` ran; the next finish waits for it. */
-  private carriedSend: Promise<SubmitDraftResult | null> | null = null;
-  /** Clips parked during that send: they join the kept draft once it settles. */
-  private carriedClips: PcmClip[] = [];
   /** The draft generation that opened the submit window, so a stale send cannot close a later one. */
   private submitWindowOwnerGeneration: number | null = null;
   private cancelled: CancelledDraft | null = null;
@@ -1543,12 +1539,9 @@ export class VoiceSessionLoop {
   /** Clips that closed while a draft was submitting start the next draft, in capture order. */
   private releaseParkedClips(previous: SubmitDraftResult | null): void {
     const clips = this.submitWindow.close();
-    const carried = this.carriedClips;
-    this.carriedClips = [];
-    this.carriedSend = null;
-    for (const clip of carried) void this.addClip(clip);
+    // After a handover they still join the kept draft; an ordinary exit already dropped them.
+    for (const clip of clips) void this.addClip(clip);
     if (clips.length === 0 || !this.active) return;
-    for (const clip of clips) void this.onClip(clip);
     // Only a settled send continues hands-free; a kept (failed/refused) draft waits for the user.
     if (
       this.port.state.micState() === 'hands-free-listening' &&
@@ -1568,8 +1561,6 @@ export class VoiceSessionLoop {
     this.port.state.setSendError(null);
     this.settleMic('sending');
     await this.closeUtterance();
-    // The send that a handover left running clears its own words first, so none goes out twice.
-    if (this.carriedSend) await this.carriedSend;
     await this.settleInFlight(generation);
     if (retired()) return null;
     const failedNow = this.failedSlots();
@@ -1623,8 +1614,7 @@ export class VoiceSessionLoop {
         this.releaseParkedClips(result);
       return result;
     }
-    const handedOver = this.exits !== exits;
-    if (!handedOver) this.pendingSendOrigin = null;
+    this.pendingSendOrigin = null;
     if (threw) {
       this.port.state.setSendError('failed');
       this.port.state.setToast({
@@ -1641,8 +1631,7 @@ export class VoiceSessionLoop {
       )
         this.lingerCaption(USER_CAPTION_LINGER_MS);
     }
-    // After a handover the mic state belongs to whatever started since.
-    if (!handedOver) this.settleMic(this.restingMicState());
+    this.settleMic(this.restingMicState());
     // Runs after clearAccepted above so sendSettled() never resolves while
     // the draft still shows the sent text.
     this.releaseParkedClips(result);
@@ -1657,11 +1646,6 @@ export class VoiceSessionLoop {
     this.submitWindowOwnerGeneration = this.draft.snapshot().generation;
     this.submitWindow.open();
     return this.port.submitDraft(text, source);
-  }
-
-  private dropCarried(): void {
-    this.carriedSend = null;
-    this.carriedClips = [];
   }
 
   public editDraft(text: string): void {
@@ -1686,7 +1670,6 @@ export class VoiceSessionLoop {
     this.onsetDeferredSince = null;
     if (this.port.state.micMode() !== 'hands-free') void this.releaseDevice();
     this.completion = null;
-    this.dropCarried();
     this.cancelled = snapshot.text.trim()
       ? {
           text: snapshot.text,
@@ -1809,14 +1792,13 @@ export class VoiceSessionLoop {
     this.port.state.setVoiceActive(false);
     this.port.onTurnsAbandoned?.();
     this.resetTurnState();
-    if (keepDraft && this.submitWindow.isOpen) {
-      this.carriedSend ??= this.completion;
-      this.carriedClips.push(...this.submitWindow.takeParked());
-    } else {
-      this.dropCarried();
+    // The mic state then stays 'sending', so no edit, mode change or new start can
+    // touch the draft before the send settles and clears its own words.
+    const stillSending = keepDraft && this.submitWindow.isOpen;
+    if (!stillSending) {
+      this.completion = null;
       this.submitWindow.discard();
     }
-    this.completion = null;
     if (keepDraft) {
       // Clips still in transcription need these lines for their echo check.
       for (const entry of this.recentSpoken) entry.endedAt ??= this.now();
@@ -1845,7 +1827,7 @@ export class VoiceSessionLoop {
     if (this.outputMuted) this.toggleOutputMute();
     this.cutCaption();
     const released = this.releaseDevice();
-    this.settleMic('idle');
+    this.settleMic(stillSending ? 'sending' : 'idle');
     await released;
   }
 

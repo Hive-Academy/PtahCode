@@ -33,13 +33,6 @@ export class SubmitWindow {
     return this.closed ?? Promise.resolve();
   }
 
-  /** Hands back the clips parked so far and leaves the window as it is. */
-  public takeParked(): PcmClip[] {
-    const clips = this.parked;
-    this.parked = [];
-    return clips;
-  }
-
   /** Closes the window and hands back the clips parked inside it. */
   public close(): PcmClip[] {
     const clips = this.parked;
