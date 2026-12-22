@@ -30,6 +30,11 @@ import { createSshStdioTransport } from './ssh-stdio-transport';
 const WORKER_PORT = 41873;
 const WORKER_ADDRESS = '127.0.0.1:' + WORKER_PORT;
 const HELPER = '/opt/Ptah/resources/bin/ptah-tunnel-key';
+// `sudo -n` wording under LC_ALL=C. Ubuntu 26.04 ships sudo-rs as its default sudo.
+const SUDO_PASSWORD_REQUIRED: ReadonlySet<string> = new Set([
+  'sudo: a password is required',
+  'sudo: interactive authentication is required', // sudo-rs
+]);
 const READY = 'ptah-tunnel-key-ready\n';
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const PUBLIC_KEY =
@@ -339,7 +344,7 @@ async function runHelper(
   if (code === 43)
     return { status: 'failed', reason: 'sudo-denied', unchanged: true };
   if (code === 1) {
-    if (stderr.trim() === 'sudo: a password is required')
+    if (SUDO_PASSWORD_REQUIRED.has(stderr.trim()))
       return {
         status: 'failed',
         reason: 'sudo-password-required',
