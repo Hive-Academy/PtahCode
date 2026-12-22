@@ -907,7 +907,7 @@ describe('CommandCenterPageController', () => {
   it.each(['stopWork', 'endVoice'] as const)(
     'clears armed turns on %s',
     async (action) => {
-      page.voice['options'].onVoiceSend?.(1);
+      page.voice['port'].onVoiceSend?.(1);
       expect(service['armedTurns']).toHaveLength(1);
       jest.spyOn(page.voice, 'exit').mockResolvedValue(undefined);
       await service[action]();
@@ -972,7 +972,7 @@ describe('CommandCenterPageController', () => {
     });
     lastTerminalPulseByTab.set(new Map([['root-tab', pulse(1, 'Old reply')]]));
     TestBed.tick();
-    page.voice['options'].onVoiceSend?.(2);
+    page.voice['port'].onVoiceSend?.(2);
     TestBed.tick();
     expect(boundary).not.toHaveBeenCalled();
     lastTerminalPulseByTab.set(new Map([['root-tab', pulse(2, 'New reply')]]));
@@ -1027,7 +1027,7 @@ describe('CommandCenterPageController', () => {
         .spyOn(page.voice, 'onTurnBoundary')
         .mockImplementation();
       page.store.setSession('root-tab', 'session', '/workspace');
-      page.voice['options'].onVoiceSend?.(1);
+      page.voice['port'].onVoiceSend?.(1);
       TestBed.tick();
       const pulse: TerminalTurnPulse = {
         seq: 1,
@@ -1065,7 +1065,7 @@ describe('CommandCenterPageController', () => {
     page.voice['enqueueSpoken'] = jest.fn().mockReturnValue(1);
     const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
     const caption = jest.spyOn(page.voice, 'showReplyCaption');
-    page.voice['options'].onVoiceSend?.(1);
+    page.voice['port'].onVoiceSend?.(1);
     TestBed.tick();
     const pulse: TerminalTurnPulse = {
       seq: 1,
@@ -1163,7 +1163,7 @@ describe('CommandCenterPageController', () => {
     page.voice['enqueueSpoken'] = jest.fn().mockReturnValue(1);
     const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
     const caption = jest.spyOn(page.voice, 'showReplyCaption');
-    page.voice['options'].onVoiceSend?.(1);
+    page.voice['port'].onVoiceSend?.(1);
     TestBed.tick();
     const pulse: TerminalTurnPulse = {
       seq: 1,
@@ -1224,7 +1224,7 @@ describe('CommandCenterPageController', () => {
     page.voice['awaitingBoundary'] = true;
     page.voice['awaitingTurnToken'] = 1;
     page.voice['nextTurnToken'] = 1;
-    page.voice['options'].onVoiceSend?.(1);
+    page.voice['port'].onVoiceSend?.(1);
     const pulse = (
       seq: number,
       classification: TerminalTurnPulse['classification'],
@@ -1310,7 +1310,7 @@ describe('CommandCenterPageController', () => {
     page.voice['awaitingBoundary'] = true;
     page.voice['awaitingTurnToken'] = 1;
     page.voice['nextTurnToken'] = 1;
-    page.voice['options'].onVoiceSend?.(1);
+    page.voice['port'].onVoiceSend?.(1);
     expect(await page.sendCommand('Typed request')).toBe(true);
     expect(page.voice['awaitingTurnToken']).toBe(1);
     lastTerminalPulseByTab.set(
@@ -1602,7 +1602,7 @@ describe('CommandCenterPageController', () => {
       // setVoiceActive, before a zoneless host's deferred effect tick runs.
       page.store.setVoiceActive(true);
       page.voice['active'] = true;
-      page.voice['options'].onCaptureOpened?.(true);
+      page.voice['port'].onCaptureOpened?.(true);
       // The reply finishes in the gap before that first tick.
       lastTerminalPulseByTab.set(
         new Map([['root-tab', pulse(1, 'Finished during the gap.')]]),
@@ -1625,7 +1625,7 @@ describe('CommandCenterPageController', () => {
       );
       page.store.setVoiceActive(true);
       page.voice['active'] = true;
-      page.voice['options'].onCaptureOpened?.(true);
+      page.voice['port'].onCaptureOpened?.(true);
       TestBed.tick();
       expect(boundary).not.toHaveBeenCalled();
     });
@@ -1637,7 +1637,7 @@ describe('CommandCenterPageController', () => {
       page.store.setVoiceActive(true);
       page.voice['active'] = true;
       // First activation: nothing has finished yet.
-      page.voice['options'].onCaptureOpened?.(true);
+      page.voice['port'].onCaptureOpened?.(true);
       expect(await page.sendCommand('Start the task')).toBe(true);
       // The reply's terminal pulse lands before the matching effect's next
       // tick, while a tap/ptt reopen fires onCaptureOpened again for the
@@ -1646,7 +1646,7 @@ describe('CommandCenterPageController', () => {
       lastTerminalPulseByTab.set(
         new Map([['root-tab', pulse(1, 'Reply to the armed turn.')]]),
       );
-      page.voice['options'].onCaptureOpened?.(false);
+      page.voice['port'].onCaptureOpened?.(false);
       TestBed.tick();
       expect(boundary).toHaveBeenCalledTimes(1);
       expect(boundary).toHaveBeenCalledWith(
@@ -1810,7 +1810,7 @@ describe('CommandCenterPageController', () => {
       const abandon = jest
         .spyOn(page.voice, 'abandonTurn')
         .mockImplementation();
-      page.voice['options'].onVoiceSend?.(1, 0);
+      page.voice['port'].onVoiceSend?.(1, 0);
       TestBed.tick();
       jest.advanceTimersByTime(12_000);
       expect(abandon).not.toHaveBeenCalled();
@@ -1864,7 +1864,7 @@ describe('CommandCenterPageController', () => {
       const abandon = jest
         .spyOn(page.voice, 'abandonTurn')
         .mockImplementation();
-      page.voice['options'].onVoiceSend?.(1, 0);
+      page.voice['port'].onVoiceSend?.(1, 0);
       TestBed.tick();
       lastTerminalPulseByTab.set(
         new Map([
@@ -1895,7 +1895,7 @@ describe('CommandCenterPageController', () => {
   it('marks the root voice session only after capture starts and clears it on exit', async () => {
     page.store.setSession('root-tab', 'session', '/workspace');
     jest.spyOn(page.voice, 'start').mockImplementation(async () => {
-      page.voice['options'].onCaptureOpened?.(true);
+      page.voice['port'].onCaptureOpened?.(true);
       return true;
     });
     jest.spyOn(page.voice, 'exit').mockResolvedValue(undefined);

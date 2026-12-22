@@ -3,8 +3,10 @@ import {
   DEFAULT_CONTINUE_WINDOW_MS,
   type SubmitDraftResult,
   type VoiceLoopOptions,
+  type VoiceSurfacePort,
 } from './command-voice-loop';
 import { PcmCapture, type PcmClip } from './pcm-capture';
+import { commandCenterVoiceSurface } from './command-center-voice-surface';
 import { SubmitWindow } from './submit-window';
 import type { PlaybackHandle } from './tts-playback-queue';
 import type { VadTransition } from './vad';
@@ -23,14 +25,17 @@ import {
 interface Deferred<T> {
   readonly promise: Promise<T>;
   resolve(value: T): void;
+  reject(error: unknown): void;
 }
 
 function deferred<T>(): Deferred<T> {
   let resolve: (value: T) => void = () => undefined;
-  const promise = new Promise<T>((r) => {
+  let reject: (error: unknown) => void = () => undefined;
+  const promise = new Promise<T>((r, j) => {
     resolve = r;
+    reject = j;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -69,6 +74,9 @@ function createHarness(
     VoiceLoopOptions,
     'captureFactories' | 'onCaptureOpened' | 'continueWindowMs'
   > = {},
+  ownership: Partial<
+    Pick<VoiceSurfacePort, 'beforeOpenCapture' | 'isStillOwner'>
+  > = {},
 ): Harness {
   const store = new CommandCenterStore();
   store.setMicMode(mode);
@@ -104,23 +112,28 @@ function createHarness(
   };
   let clock = 1000;
   const loop = new CommandVoiceLoop(
-    store,
-    coordinator as unknown as CommandCenterSessionCoordinator,
-    rpc as unknown as ClaudeRpcService,
     {
-      continueWindowMs: 0,
-      ...options,
-      submitDraft,
-      onVoiceSend,
-      now: () => clock,
-      audioFactory: (): PlaybackHandle => ({
-        play: audio.play,
-        stop: jest.fn(),
-        onEnded: (callback) => {
-          audio.ended.push(callback);
+      ...commandCenterVoiceSurface(
+        store,
+        coordinator as unknown as CommandCenterSessionCoordinator,
+        {
+          continueWindowMs: 0,
+          ...options,
+          submitDraft,
+          onVoiceSend,
+          now: () => clock,
+          audioFactory: (): PlaybackHandle => ({
+            play: audio.play,
+            stop: jest.fn(),
+            onEnded: (callback) => {
+              audio.ended.push(callback);
+            },
+          }),
         },
-      }),
+      ),
+      ...ownership,
     },
+    rpc as unknown as ClaudeRpcService,
   );
   loop['providersReady'] = async () => true;
   let frameTime = 0;
@@ -256,6 +269,153 @@ describe('CommandVoiceLoop', () => {
       expect(h.store.captureOpen()).toBe(false);
     },
   );
+
+  describe('voice ownership', () => {
+    const track = () => {
+      const stop = jest.fn();
+      return {
+        stop,
+        stream: { getTracks: () => [{ stop }] } as unknown as MediaStream,
+      };
+    };
+    const audioContext = (addModule: jest.Mock) => () =>
+      ({
+        audioWorklet: { addModule },
+        close: jest.fn(),
+      }) as unknown as AudioContext;
+
+    it('claims the voice before any microphone access', async () => {
+      jest.mocked(PcmCapture.prototype.start).mockRestore();
+      jest.mocked(PcmCapture.prototype.stop).mockRestore();
+      const claim = deferred<boolean>();
+      const getUserMedia = jest.fn(
+        () => new Promise<MediaStream>(() => undefined),
+      );
+      const h = createHarness(
+        'tap',
+        {
+          captureFactories: {
+            getUserMedia,
+            audioContext: audioContext(jest.fn()),
+          },
+        },
+        { beforeOpenCapture: () => claim.promise },
+      );
+      void h.loop.start();
+      await flush();
+      expect(getUserMedia).not.toHaveBeenCalled();
+      claim.resolve(true);
+      await flush();
+      expect(getUserMedia).toHaveBeenCalledTimes(1);
+    });
+
+    it.each<CommandMicMode>(['tap', 'ptt', 'hands-free'])(
+      'opens no microphone and changes no state when the claim is lost in %s mode',
+      async (mode) => {
+        const onCaptureOpened = jest.fn();
+        const h = createHarness(
+          mode,
+          { onCaptureOpened },
+          { beforeOpenCapture: async () => false },
+        );
+        const read = () => ({
+          micState: h.store.micState(),
+          captureOpen: h.store.captureOpen(),
+          active: h.store.voiceActive(),
+          error: h.store.voiceError(),
+          toast: h.store.toast(),
+        });
+        const before = read();
+        const started = mode === 'ptt' ? h.loop.startPtt() : h.loop.start();
+        expect(await started).toBe(false);
+        expect(PcmCapture.prototype.start).not.toHaveBeenCalled();
+        expect(h.coordinator.startVoice).not.toHaveBeenCalled();
+        expect(onCaptureOpened).not.toHaveBeenCalled();
+        expect(read()).toEqual(before);
+      },
+    );
+
+    it.each(['claim', 'permission', 'worklet'])(
+      'drops the capture when the voice is lost during %s',
+      async (phase) => {
+        jest.mocked(PcmCapture.prototype.start).mockRestore();
+        jest.mocked(PcmCapture.prototype.stop).mockRestore();
+        const claim = deferred<boolean>();
+        const permission = deferred<MediaStream>();
+        const worklet = deferred<void>();
+        const { stop, stream } = track();
+        const getUserMedia = jest.fn(() => permission.promise);
+        const addModule = jest.fn(() => worklet.promise);
+        let owner = true;
+        const h = createHarness(
+          'tap',
+          {
+            captureFactories: {
+              getUserMedia,
+              audioContext: audioContext(addModule),
+            },
+          },
+          {
+            beforeOpenCapture: () => claim.promise,
+            isStillOwner: () => owner,
+          },
+        );
+        const starting = h.loop.start();
+        await flush();
+        if (phase === 'claim') owner = false;
+        claim.resolve(true);
+        await flush();
+        expect(getUserMedia).toHaveBeenCalledTimes(phase === 'claim' ? 0 : 1);
+        if (phase === 'permission') owner = false;
+        permission.resolve(stream);
+        await flush();
+        expect(addModule).toHaveBeenCalledTimes(phase === 'worklet' ? 1 : 0);
+        owner = false;
+        // The worklet node cannot be built in jsdom; a rejected load covers the same exit.
+        worklet.reject(new Error('worklet'));
+        expect(await starting).toBe(false);
+        expect(stop).toHaveBeenCalledTimes(phase === 'claim' ? 0 : 1);
+        expect(h.store.voiceError()).toBeNull();
+        expect(h.store.toast()).toBeNull();
+        expect(h.store.captureOpen()).toBe(false);
+        expect(h.store.voiceActive()).toBe(false);
+      },
+    );
+
+    it('closes a capture that finished opening after the voice was lost', async () => {
+      let owner = true;
+      const h = createHarness('tap', {}, { isStillOwner: () => owner });
+      jest.mocked(PcmCapture.prototype.start).mockImplementation(async () => {
+        owner = false;
+      });
+      expect(await h.loop.start()).toBe(false);
+      expect(PcmCapture.prototype.stop).toHaveBeenCalledTimes(1);
+      expect(h.store.captureOpen()).toBe(false);
+      expect(h.store.voiceActive()).toBe(false);
+      expect(h.coordinator.startVoice).not.toHaveBeenCalled();
+    });
+
+    it.each<CommandMicMode>(['tap', 'ptt'])(
+      'claims again on the next utterance in %s mode and stays closed when it loses',
+      async (mode) => {
+        let grant = true;
+        const beforeOpenCapture = jest.fn(async () => grant);
+        const h = createHarness(mode, {}, { beforeOpenCapture });
+        const open = () =>
+          mode === 'ptt' ? h.loop.startPtt() : h.loop.start();
+        expect(await open()).toBe(true);
+        h.advance(1000);
+        if (mode === 'ptt') await h.loop.releasePtt();
+        else await h.loop.finishDraft();
+        expect(h.store.captureOpen()).toBe(false);
+        grant = false;
+        expect(await open()).toBe(false);
+        expect(beforeOpenCapture).toHaveBeenCalledTimes(2);
+        expect(PcmCapture.prototype.start).toHaveBeenCalledTimes(1);
+        expect(h.store.captureOpen()).toBe(false);
+      },
+    );
+  });
 
   describe('transcript noise (R-P1-1)', () => {
     it('drops a noise-only clip and keeps meaningful speech', async () => {
@@ -922,47 +1082,39 @@ describe('CommandVoiceLoop', () => {
       expect(h.submitDraft).toHaveBeenCalledWith('Run the tests now', 'voice');
     });
 
-    it(
-      'sends a complete sentence only after the real default continue window elapses',
-      async () => {
-        const h = createHarness('hands-free', {
-          continueWindowMs: DEFAULT_CONTINUE_WINDOW_MS,
-        });
-        await h.loop.start();
-        say(h, 'a');
-        await h.transcribe('a', 'Run the tests now');
-        await new Promise((resolve) =>
-          setTimeout(resolve, DEFAULT_CONTINUE_WINDOW_MS - 400),
-        );
-        expect(h.submitDraft).not.toHaveBeenCalled();
-        await new Promise((resolve) => setTimeout(resolve, 800));
-        expect(h.submitDraft).toHaveBeenCalledWith('Run the tests now', 'voice');
-      },
-      10000,
-    );
+    it('sends a complete sentence only after the real default continue window elapses', async () => {
+      const h = createHarness('hands-free', {
+        continueWindowMs: DEFAULT_CONTINUE_WINDOW_MS,
+      });
+      await h.loop.start();
+      say(h, 'a');
+      await h.transcribe('a', 'Run the tests now');
+      await new Promise((resolve) =>
+        setTimeout(resolve, DEFAULT_CONTINUE_WINDOW_MS - 400),
+      );
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      expect(h.submitDraft).toHaveBeenCalledWith('Run the tests now', 'voice');
+    }, 10000);
 
-    it(
-      'adds the open-clause hold on top of the real default wait, not inside it',
-      async () => {
-        const h = createHarness('hands-free', {
-          continueWindowMs: DEFAULT_CONTINUE_WINDOW_MS,
-        });
-        await h.loop.start();
-        say(h, 'a');
-        await h.transcribe('a', 'Run the tests and');
-        // Just past the real default wait: the clause is open, so it must not have sent yet.
-        await new Promise((resolve) =>
-          setTimeout(resolve, DEFAULT_CONTINUE_WINDOW_MS + 300),
-        );
-        expect(h.submitDraft).not.toHaveBeenCalled();
-        // Jump the logical clock past the open-clause hold limit; the next short real
-        // recheck (scheduled in real time) then forces the send.
-        h.advance(3000);
-        await new Promise((resolve) => setTimeout(resolve, 500));
-        expect(h.submitDraft).toHaveBeenCalledWith('Run the tests and', 'voice');
-      },
-      10000,
-    );
+    it('adds the open-clause hold on top of the real default wait, not inside it', async () => {
+      const h = createHarness('hands-free', {
+        continueWindowMs: DEFAULT_CONTINUE_WINDOW_MS,
+      });
+      await h.loop.start();
+      say(h, 'a');
+      await h.transcribe('a', 'Run the tests and');
+      // Just past the real default wait: the clause is open, so it must not have sent yet.
+      await new Promise((resolve) =>
+        setTimeout(resolve, DEFAULT_CONTINUE_WINDOW_MS + 300),
+      );
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      // Jump the logical clock past the open-clause hold limit; the next short real
+      // recheck (scheduled in real time) then forces the send.
+      h.advance(3000);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(h.submitDraft).toHaveBeenCalledWith('Run the tests and', 'voice');
+    }, 10000);
 
     it('sends a dangling joiner-plus-full-stop clause after the hold limit, not before', async () => {
       const h = createHarness('hands-free');

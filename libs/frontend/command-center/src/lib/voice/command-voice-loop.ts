@@ -1,12 +1,10 @@
 import { ClaudeRpcService } from '@ptah-extension/core';
-import {
-  CommandCenterStore,
-  type CommandMicMode,
-  type CommandMicState,
-  type CommandVoiceOutputState,
+import type {
+  CommandMicMode,
+  CommandMicState,
+  CommandVoiceOutputState,
 } from '../model/command-center.store';
 import { summarizeVoiceProviders } from '../model/voice-provider-summary';
-import { CommandCenterSessionCoordinator } from '../model/session-coordinator';
 import {
   NarrationDraft,
   type ClipSlotId,
@@ -22,7 +20,6 @@ import { isEchoOfSpeech } from './speech-echo';
 import {
   CAPTURE_PRE_ROLL_MS,
   PcmCapture,
-  type CaptureFactories,
   type PcmClip,
   CaptureError,
 } from './pcm-capture';
@@ -35,42 +32,18 @@ import {
 } from './transcript-noise';
 import {
   TtsPlaybackQueue,
-  type AudioElementFactory,
   type SentencePlaybackEvent,
   type SpeechGroup,
   type SpeechSentence,
   browserAudioFactory,
 } from './tts-playback-queue';
+import type {
+  SubmitDraftResult,
+  VoiceLoopOptions,
+  VoiceSurfacePort,
+} from './voice-surface.port';
 
-export type SubmitDraftResult =
-  'empty' | 'answered' | 'refused' | 'sent' | 'failed';
-
-export interface VoiceLoopOptions {
-  /** Routes a finished draft: pending question, refusal, or an ordinary send. */
-  readonly submitDraft: (
-    text: string,
-    source: DraftSource,
-  ) => Promise<SubmitDraftResult>;
-  readonly captureFactories?: CaptureFactories;
-  readonly audioFactory?: AudioElementFactory;
-  /** Identifies an armed turn so the service can correlate its terminal event. */
-  readonly onVoiceSend?: (turnToken: number, minPulseSeq?: number) => void;
-  /**
-   * Publish the first presence synchronously, including push-to-talk starts.
-   * `justActivated` is true only on the inactive-to-active transition, so a
-   * later reopen in the same voice session (e.g. the next tap/ptt utterance)
-   * does not re-baseline over a pulse an already-armed turn is waiting for.
-   */
-  readonly onCaptureOpened?: (justActivated: boolean) => void;
-  readonly onTurnsAbandoned?: () => void;
-  /** Optional echo rejection override; browser AEC plus playback-mode VAD handles the default. */
-  readonly isIndependentSpeech?: (samples: Float32Array) => boolean;
-  /** Silence that ends a hands-free utterance. Defaults to `DEFAULT_COMMAND_ENDPOINT_MS`. */
-  readonly endpointMs?: number;
-  /** Extra wait after a clip, in which more speech joins the same draft. Defaults to 2700 ms. */
-  readonly continueWindowMs?: number;
-  readonly now?: () => number;
-}
+export type { SubmitDraftResult, VoiceLoopOptions, VoiceSurfacePort };
 
 export interface VoiceLatencyMark {
   readonly kind: 'cold-worker' | 'warm';
@@ -286,16 +259,14 @@ export class CommandVoiceLoop {
   private continueWindowMsOverride: number | undefined;
 
   public constructor(
-    private readonly store: CommandCenterStore,
-    private readonly coordinator: CommandCenterSessionCoordinator,
+    private readonly port: VoiceSurfacePort,
     private readonly rpc: ClaudeRpcService,
-    private readonly options: VoiceLoopOptions,
   ) {
-    if (options.endpointMs !== undefined)
-      this.vad.setSilenceHangoverMs(options.endpointMs);
+    if (port.endpointMs !== undefined)
+      this.vad.setSilenceHangoverMs(port.endpointMs);
     this.playback = new TtsPlaybackQueue(
       (text, sentence) => this.synthesize(text, sentence),
-      options.audioFactory ?? browserAudioFactory,
+      port.audioFactory ?? browserAudioFactory,
       (_text, _error, sentence, stage) => this.onSpeechFailure(sentence, stage),
       (event) => this.onPlaybackState(event),
     );
@@ -407,7 +378,7 @@ export class CommandVoiceLoop {
           this.replies.delete(attempt);
       }
       if (!this.playback.hasPending) {
-        const caption = this.store.caption();
+        const caption = this.port.state.caption();
         if (caption && caption.role !== 'user')
           this.lingerCaption(AGENT_CAPTION_LINGER_MS);
       }
@@ -482,16 +453,18 @@ export class CommandVoiceLoop {
     // Only synthesizing: "speaking" needs audible audio, so a gap between sentences keeps it.
     else
       state =
-        this.store.voiceOutputState() === 'speaking' ? 'speaking' : 'silent';
-    this.store.setVoiceOutputState(state);
+        this.port.state.voiceOutputState() === 'speaking'
+          ? 'speaking'
+          : 'silent';
+    this.port.state.setVoiceOutputState(state);
     // Reactive and true as soon as something is queued or synthesizing, even
     // before `state` itself turns audible — so Stop stays visible and able
     // to cancel it through that gap, not only once audio actually starts.
-    this.store.setVoiceSpeechQueued(this.playback.hasPending);
+    this.port.state.setVoiceSpeechQueued(this.playback.hasPending);
   }
 
   private updateCaptureHold(): void {
-    const mic = this.store.micState();
+    const mic = this.port.state.micState();
     const held =
       CAPTURING_STATES.includes(mic) ||
       (mic === 'hands-free-listening' &&
@@ -502,7 +475,7 @@ export class CommandVoiceLoop {
   }
 
   private now(): number {
-    return this.options.now?.() ?? performance.now();
+    return this.port.now?.() ?? performance.now();
   }
 
   private reportSpeechFailure(
@@ -513,8 +486,8 @@ export class CommandVoiceLoop {
       kind === 'tts'
         ? 'Speech synthesis failed. Text is still available; retry voice when ready.'
         : 'Speech playback failed. Text is still available; retry voice when ready.';
-    this.store.setVoiceError({ kind, message });
-    this.store.setToast(
+    this.port.state.setVoiceError({ kind, message });
+    this.port.state.setToast(
       showRetry
         ? { message, tone: 'error', action: 'retry-speech' }
         : { message, tone: 'error' },
@@ -523,7 +496,7 @@ export class CommandVoiceLoop {
 
   private showCaption(role: 'user' | 'agent' | 'held', text: string): void {
     this.clearCaptionTimer();
-    this.store.setCaption(role, text);
+    this.port.state.setCaption(role, text);
   }
 
   /** The line stays readable for `ms` after its audio or send ends, then fades. */
@@ -531,14 +504,14 @@ export class CommandVoiceLoop {
     this.clearCaptionTimer();
     this.captionTimer = setTimeout(() => {
       this.captionTimer = null;
-      this.store.clearCaption('fade');
+      this.port.state.clearCaption('fade');
     }, ms);
   }
 
   /** Skip, mute and exit remove the line at once. */
   private cutCaption(): void {
     this.clearCaptionTimer();
-    if (this.store.caption()) this.store.clearCaption('cut');
+    if (this.port.state.caption()) this.port.state.clearCaption('cut');
   }
 
   private clearCaptionTimer(): void {
@@ -604,7 +577,9 @@ export class CommandVoiceLoop {
 
   /** True when a finished reply will be spoken aloud rather than only shown. */
   public get speaksReplies(): boolean {
-    return this.active && !this.outputMuted && this.store.provider().synthesis;
+    return (
+      this.active && !this.outputMuted && this.port.state.provider().synthesis
+    );
   }
 
   /**
@@ -636,7 +611,7 @@ export class CommandVoiceLoop {
   public toggleOutputMute(): void {
     this.outputMuted = !this.outputMuted;
     this.playback.setMuted(this.outputMuted);
-    if (this.outputMuted && this.store.caption()?.role !== 'user')
+    if (this.outputMuted && this.port.state.caption()?.role !== 'user')
       this.cutCaption();
     this.updateOutputState();
   }
@@ -650,21 +625,21 @@ export class CommandVoiceLoop {
   /** Cancels the speech the user spoke over; a newer reply of the same key stays. */
   private cancelSpeechGroup(group: SpeechGroup): void {
     this.playback.invalidate(group);
-    if (this.store.caption()?.role !== 'user') this.cutCaption();
+    if (this.port.state.caption()?.role !== 'user') this.cutCaption();
     this.updateOutputState();
   }
 
   /** Skips the current reply's audio; later queued speech still plays. */
   public interruptSpeech(): void {
     this.playback.skipCurrent();
-    if (this.store.caption()?.role !== 'user') this.cutCaption();
+    if (this.port.state.caption()?.role !== 'user') this.cutCaption();
     this.updateOutputState();
   }
 
   /** Stop work: every queued and active reply or status falls silent; mute is unchanged. */
   public silenceSpeech(): void {
     this.playback.skipAll();
-    if (this.store.caption()?.role !== 'user') this.cutCaption();
+    if (this.port.state.caption()?.role !== 'user') this.cutCaption();
     this.updateOutputState();
   }
 
@@ -676,7 +651,7 @@ export class CommandVoiceLoop {
    * even before its audio is actually audible.
    */
   public get hasPendingSpeechWork(): boolean {
-    return this.store.voiceSpeechQueued();
+    return this.port.state.voiceSpeechQueued();
   }
 
   public retrySpeech(): void {
@@ -710,12 +685,12 @@ export class CommandVoiceLoop {
     // round 5b #2) — the next click, once unmuted, must still find this
     // same reply, not fall back to whatever was last spoken.
     if (!this.active || this.outputMuted) return;
-    this.store.setVoiceError(null);
+    this.port.state.setVoiceError(null);
     // The action is consumed on dispatch, not left clickable while this
     // retry is itself in flight or after it succeeds (TASK_2026_2553_03d0
     // round 7 finding 2).
-    if (this.store.toast()?.action === 'retry-speech')
-      this.store.setToast(null);
+    if (this.port.state.toast()?.action === 'retry-speech')
+      this.port.state.setToast(null);
     // Its own key (R2): bumping it only ever invalidates an earlier retry,
     // never the live 'reply' group, so retrying an old backend completion
     // can never cancel a newer reply already speaking under 'reply'. Re-keyed
@@ -835,8 +810,8 @@ export class CommandVoiceLoop {
       }
       // Nothing is left for Retry to act on once its record is swept
       // (TASK_2026_2553_03d0 round 7 finding 2).
-      if (sweptFailure && this.store.toast()?.action === 'retry-speech')
-        this.store.setToast(null);
+      if (sweptFailure && this.port.state.toast()?.action === 'retry-speech')
+        this.port.state.setToast(null);
     } else {
       epoch = this.replyEpoch();
     }
@@ -863,7 +838,7 @@ export class CommandVoiceLoop {
     this.currentReplyOrigin = turn.origin;
     this.currentReplyEpoch = turn.replyEpoch;
     this.currentReplyAttempt = turn.replyAttempt;
-    this.options.onVoiceSend?.(this.awaitingTurnToken, turn.minPulseSeq);
+    this.port.onVoiceSend?.(this.awaitingTurnToken, turn.minPulseSeq);
   }
 
   /**
@@ -909,8 +884,8 @@ export class CommandVoiceLoop {
       return;
     this.awaitingBoundary = false;
     this.awaitingTurnToken = null;
-    if (this.store.voiceError()?.kind === 'chat')
-      this.store.setVoiceError(null);
+    if (this.port.state.voiceError()?.kind === 'chat')
+      this.port.state.setVoiceError(null);
     if (speak) {
       const spokenText = toSpokenText(assistantText, 'reply');
       const group = this.replyGroupForTurn();
@@ -948,7 +923,7 @@ export class CommandVoiceLoop {
         outcome === 'timed-out'
           ? 'The turn stopped responding. Please try again.'
           : 'The turn could not finish. Please try again.';
-      this.store.setVoiceError({ kind: 'chat', message });
+      this.port.state.setVoiceError({ kind: 'chat', message });
       const group = this.replyGroupForTurn();
       if (group) {
         const spoken = toSpokenText(message, 'status');
@@ -975,7 +950,7 @@ export class CommandVoiceLoop {
     this.currentReplyOrigin = null;
     this.currentReplyEpoch = null;
     this.currentReplyAttempt = null;
-    if (this.store.caption()?.role === 'user' && !this.playback.hasPending)
+    if (this.port.state.caption()?.role === 'user' && !this.playback.hasPending)
       this.lingerCaption(USER_CAPTION_LINGER_MS);
     const next = this.queuedTurns.shift();
     if (next && this.active) this.beginAwaitingTurn(next);
@@ -985,10 +960,10 @@ export class CommandVoiceLoop {
 
   public async start(): Promise<boolean> {
     if (this.capture) return true;
-    if (this.store.micState() === 'sending') return false;
+    if (this.port.state.micState() === 'sending') return false;
     // PTT opens only under a hold; a bare start (Retry microphone) only clears the error.
-    if (this.store.micMode() === 'ptt' && this.pttPressedAt === null) {
-      this.store.setVoiceError(null);
+    if (this.port.state.micMode() === 'ptt' && this.pttPressedAt === null) {
+      this.port.state.setVoiceError(null);
       this.settleMic('idle');
       return false;
     }
@@ -1005,7 +980,9 @@ export class CommandVoiceLoop {
     const epoch = ++this.captureEpoch;
     if (!(await this.providersReady())) return false;
     if (epoch !== this.captureEpoch) return false;
-    const factories = this.options.captureFactories;
+    if (!(await this.port.beforeOpenCapture())) return false;
+    if (!this.ownsCapture(epoch)) return false;
+    const factories = this.port.captureFactories;
     const capture = new PcmCapture(
       (samples, timeMs) => this.onFrame(samples, timeMs),
       (clip) => this.onCaptureClip(clip, epoch),
@@ -1016,7 +993,7 @@ export class CommandVoiceLoop {
           const stream = await (
             factories ?? navigator.mediaDevices
           ).getUserMedia(constraints);
-          if (epoch !== this.captureEpoch) {
+          if (!this.ownsCapture(epoch)) {
             stream.getTracks().forEach((track) => track.stop());
             throw new CaptureError('unavailable');
           }
@@ -1031,7 +1008,7 @@ export class CommandVoiceLoop {
     } catch (error: unknown) {
       // degradation-audit: reported — typed capture failure is shown to the user with a text fallback
       // A cancelled start (Stop, reset) reports nothing: the user ended voice on purpose.
-      if (epoch !== this.captureEpoch) return false;
+      if (!this.ownsCapture(epoch)) return false;
       const reason =
         error instanceof CaptureError ? error.reason : 'unavailable';
       const voiceError =
@@ -1049,35 +1026,35 @@ export class CommandVoiceLoop {
                 kind: 'mic-unavailable' as const,
                 message: 'Microphone is unavailable.',
               };
-      this.store.setVoiceError(voiceError);
-      this.store.setMicState('error');
-      this.store.setToast({ message: voiceError.message, tone: 'error' });
+      this.port.state.setVoiceError(voiceError);
+      this.port.state.setMicState('error');
+      this.port.state.setToast({ message: voiceError.message, tone: 'error' });
       return false;
     } finally {
       if (epoch === this.captureEpoch) this.pendingStream = null;
     }
-    if (epoch !== this.captureEpoch) {
+    if (!this.ownsCapture(epoch)) {
       // A stream obtained after release or exit is closed at once.
       // degradation-audit: optional-capability - the stream is discarded either way
       await capture.stop().catch(() => undefined);
       return false;
     }
     this.capture = capture;
-    this.store.setCaptureOpen(true);
-    this.store.setVoiceError(null);
-    this.store.setSendError(null);
+    this.port.state.setCaptureOpen(true);
+    this.port.state.setVoiceError(null);
+    this.port.state.setSendError(null);
     const justActivated = !this.active;
     if (justActivated) {
       this.active = true;
-      this.store.setVoiceActive(true);
+      this.port.state.setVoiceActive(true);
       this.firstReplyAfterStart = true;
     }
-    this.coordinator.startVoice();
+    this.port.holdSends();
     this.vad.reset();
     this.utteranceOpen = false;
     this.speechDetected = false;
-    const mode = this.store.micMode();
-    this.store.setMicState(
+    const mode = this.port.state.micMode();
+    this.port.state.setMicState(
       mode === 'tap'
         ? 'narrating'
         : mode === 'ptt'
@@ -1085,8 +1062,13 @@ export class CommandVoiceLoop {
           : 'hands-free-listening',
     );
     this.updateCaptureHold();
-    this.options.onCaptureOpened?.(justActivated);
+    this.port.onCaptureOpened?.(justActivated);
     return true;
+  }
+
+  /** True while the capture start of `epoch` is not cancelled and this surface still owns the voice. */
+  private ownsCapture(epoch: number): boolean {
+    return epoch === this.captureEpoch && this.port.isStillOwner();
   }
 
   private async providersReady(): Promise<boolean> {
@@ -1102,17 +1084,17 @@ export class CommandVoiceLoop {
       config = null;
     }
     if (!config?.success || !config.data?.ok) {
-      this.store.setProvider(summarizeVoiceProviders(null));
-      this.store.setToast({
+      this.port.state.setProvider(summarizeVoiceProviders(null));
+      this.port.state.setToast({
         message: 'Voice provider unavailable. Open voice settings or use text.',
         tone: 'error',
       });
       return false;
     }
     const summary = summarizeVoiceProviders(config.data.config);
-    this.store.setProvider(summary);
+    this.port.state.setProvider(summary);
     if (!summary.transcription || !summary.synthesis) {
-      this.store.setToast({
+      this.port.state.setToast({
         message:
           'Set up the selected voice providers in voice settings, or use text.',
         tone: 'error',
@@ -1136,7 +1118,7 @@ export class CommandVoiceLoop {
     else this.captureEpoch++;
     const capture = this.capture;
     this.capture = null;
-    this.store.setCaptureOpen(false);
+    this.port.state.setCaptureOpen(false);
     this.utteranceOpen = false;
     this.clipPending = false;
     this.speechDetected = false;
@@ -1147,8 +1129,8 @@ export class CommandVoiceLoop {
     this.utteranceOverGroup = undefined;
     this.vad.reset();
     if (!capture) return Promise.resolve();
-    this.coordinator.stopVoiceLocally();
-    this.store.resetLevels();
+    this.port.releaseSends();
+    this.port.state.resetLevels();
     // degradation-audit: optional-capability - a device that fails to stop is already released from the loop
     return capture.stop().catch(() => undefined);
   }
@@ -1160,17 +1142,17 @@ export class CommandVoiceLoop {
     let energy = 0;
     for (const sample of samples) energy += sample * sample;
     const rms = Math.sqrt(energy / samples.length);
-    this.store.updateLevels(Math.min(1, rms * 5), playing ? 1 : 0);
+    this.port.state.updateLevels(Math.min(1, rms * 5), playing ? 1 : 0);
     // Hands-free keeps listening while a send is admitted; its clips park for the next draft.
     if (
-      this.store.micState() === 'sending' &&
-      this.store.micMode() !== 'hands-free'
+      this.port.state.micState() === 'sending' &&
+      this.port.state.micMode() !== 'hands-free'
     )
       return;
     const transition = this.vad.processFrame(samples, timeMs, playing);
-    const tap = this.store.micMode() === 'tap';
+    const tap = this.port.state.micMode() === 'tap';
     if (transition === 'start') {
-      if (playing && !(this.options.isIndependentSpeech?.(samples) ?? true)) {
+      if (playing && !(this.port.isIndependentSpeech?.(samples) ?? true)) {
         this.vad.reset();
         return;
       }
@@ -1199,7 +1181,7 @@ export class CommandVoiceLoop {
       capture.beginUtterance();
       this.utteranceOpen = true;
       this.speechDetected = true;
-      if (tap) this.store.setMicState('narrating');
+      if (tap) this.port.state.setMicState('narrating');
       this.updateCaptureHold();
     } else if (transition === 'end') {
       if (!this.utteranceOpen) return;
@@ -1208,7 +1190,7 @@ export class CommandVoiceLoop {
       this.utteranceClipEnd = this.captureEndedAt;
       this.clipPending = true;
       capture.endUtterance();
-      if (tap) this.store.setMicState('narration-paused');
+      if (tap) this.port.state.setMicState('narration-paused');
       this.updateCaptureHold();
     } else if (transition === 'discard') {
       if (!this.utteranceOpen) return;
@@ -1238,8 +1220,8 @@ export class CommandVoiceLoop {
       void this.onClip(clip);
       if (
         !waiter &&
-        this.store.micMode() === 'hands-free' &&
-        this.store.micState() === 'hands-free-listening'
+        this.port.state.micMode() === 'hands-free' &&
+        this.port.state.micState() === 'hands-free-listening'
       )
         this.scheduleAutoFinish();
     } else if (!clip && !waiter && epoch === this.captureEpoch) {
@@ -1252,8 +1234,8 @@ export class CommandVoiceLoop {
   private rearmAutoFinish(): void {
     if (
       this.active &&
-      this.store.micMode() === 'hands-free' &&
-      this.store.micState() === 'hands-free-listening' &&
+      this.port.state.micMode() === 'hands-free' &&
+      this.port.state.micState() === 'hands-free-listening' &&
       !this.utteranceOpen &&
       this.autoFinishTimer === null &&
       (this.draft.snapshot().text.trim() !== '' ||
@@ -1270,7 +1252,7 @@ export class CommandVoiceLoop {
 
   private scheduleAutoFinish(
     delayMs = this.continueWindowMsOverride ??
-      this.options.continueWindowMs ??
+      this.port.continueWindowMs ??
       DEFAULT_CONTINUE_WINDOW_MS,
   ): void {
     this.clearAutoFinish();
@@ -1288,8 +1270,8 @@ export class CommandVoiceLoop {
   private async autoFinishCheck(): Promise<void> {
     const ready = (): boolean =>
       this.active &&
-      this.store.micMode() === 'hands-free' &&
-      this.store.micState() === 'hands-free-listening' &&
+      this.port.state.micMode() === 'hands-free' &&
+      this.port.state.micState() === 'hands-free-listening' &&
       !this.utteranceOpen &&
       !this.clipPending &&
       this.autoFinishTimer === null;
@@ -1299,7 +1281,7 @@ export class CommandVoiceLoop {
       if (deferCapped) return false;
       if (
         !this.active ||
-        this.store.micMode() !== 'hands-free' ||
+        this.port.state.micMode() !== 'hands-free' ||
         !this.vad.isOnsetPending
       ) {
         this.onsetDeferredSince = null;
@@ -1325,7 +1307,7 @@ export class CommandVoiceLoop {
     if (this.autoFinishTimer === null && onsetPending()) return;
     if (!ready() || this.draft.snapshot().generation !== generation) return;
     // A manual send that ran meanwhile and kept the draft is for the user to retry.
-    if (this.completion || this.store.sendError()) return;
+    if (this.completion || this.port.state.sendError()) return;
     if (
       this.lastClipOpenClause ||
       endsInOpenClause(this.draft.snapshot().text)
@@ -1383,8 +1365,8 @@ export class CommandVoiceLoop {
       this.draft.settleClip(slot, { state: 'failed' });
       this.publishDraft();
       const message = 'Transcription failed. Retry the clip or use text.';
-      this.store.setVoiceError({ kind: 'stt', message });
-      this.store.setToast({ message, tone: 'error' });
+      this.port.state.setVoiceError({ kind: 'stt', message });
+      this.port.state.setToast({ message, tone: 'error' });
       this.updateCaptureHold();
       return;
     }
@@ -1432,7 +1414,7 @@ export class CommandVoiceLoop {
         this.cancelSpeechGroup(overGroup);
     }
     let done = false;
-    if (this.store.micMode() === 'tap')
+    if (this.port.state.micMode() === 'tap')
       ({ text, done } = splitNarrationEndPhrase(text));
     this.retainedClips.delete(slotKey(slot));
     if (text) {
@@ -1488,21 +1470,21 @@ export class CommandVoiceLoop {
   }
 
   private publishDraft(): void {
-    this.store.setDraft(this.draft.snapshot());
+    this.port.state.setDraft(this.draft.snapshot());
   }
 
   /** Hands-free paused during a send (device already released) stays paused afterwards. */
   private restingMicState(): CommandMicState {
-    if (this.store.micMode() !== 'hands-free') return 'idle';
+    if (this.port.state.micMode() !== 'hands-free') return 'idle';
     if (this.capture) return 'hands-free-listening';
-    return this.store.micState() === 'hands-free-paused'
+    return this.port.state.micState() === 'hands-free-paused'
       ? 'hands-free-paused'
       : 'idle';
   }
 
   private settleMic(state: CommandMicState): void {
-    this.store.setMicState(state);
-    if (state === 'idle') this.store.resetLevels();
+    this.port.state.setMicState(state);
+    if (state === 'idle') this.port.state.resetLevels();
     this.updateCaptureHold();
   }
 
@@ -1529,8 +1511,9 @@ export class CommandVoiceLoop {
       this.completion = null;
       // Every exit path, including a generation change mid-finish, leaves 'sending'
       // with the device released outside hands-free, so state and device agree.
-      if (this.store.micState() === 'sending') {
-        if (this.store.micMode() !== 'hands-free') void this.releaseDevice();
+      if (this.port.state.micState() === 'sending') {
+        if (this.port.state.micMode() !== 'hands-free')
+          void this.releaseDevice();
         this.settleMic(this.restingMicState());
       }
       // `sendNow` owns opening and closing the submit window around the
@@ -1548,18 +1531,18 @@ export class CommandVoiceLoop {
     for (const clip of clips) void this.onClip(clip);
     // Only a settled send continues hands-free; a kept (failed/refused) draft waits for the user.
     if (
-      this.store.micState() === 'hands-free-listening' &&
+      this.port.state.micState() === 'hands-free-listening' &&
       (previous === 'sent' || previous === 'empty')
     )
       this.scheduleAutoFinish();
   }
 
   private async runFinish(auto: boolean): Promise<SubmitDraftResult | null> {
-    const mode = this.store.micMode();
-    const from = this.store.micState();
+    const mode = this.port.state.micMode();
+    const from = this.port.state.micState();
     const generation = this.draft.snapshot().generation;
     const failedBefore = this.failedSlots();
-    this.store.setSendError(null);
+    this.port.state.setSendError(null);
     this.settleMic('sending');
     await this.closeUtterance();
     await this.settleInFlight(generation);
@@ -1583,7 +1566,10 @@ export class CommandVoiceLoop {
     const text = snapshot.text.trim();
     if (!text) {
       if (!auto)
-        this.store.setToast({ message: 'Nothing to send yet.', tone: 'info' });
+        this.port.state.setToast({
+          message: 'Nothing to send yet.',
+          tone: 'info',
+        });
       this.settleMic(this.restingMicState());
       return 'empty';
     }
@@ -1614,8 +1600,8 @@ export class CommandVoiceLoop {
     }
     this.pendingSendOrigin = null;
     if (threw) {
-      this.store.setSendError('failed');
-      this.store.setToast({
+      this.port.state.setSendError('failed');
+      this.port.state.setToast({
         message: 'Sending failed. Your draft is kept.',
         tone: 'error',
       });
@@ -1623,7 +1609,10 @@ export class CommandVoiceLoop {
     if (result === 'sent' || result === 'answered') {
       this.draft.clearAccepted(snapshot);
       this.publishDraft();
-      if (this.store.caption()?.role === 'user' && !this.playback.hasPending)
+      if (
+        this.port.state.caption()?.role === 'user' &&
+        !this.playback.hasPending
+      )
         this.lingerCaption(USER_CAPTION_LINGER_MS);
     }
     this.settleMic(this.restingMicState());
@@ -1640,13 +1629,13 @@ export class CommandVoiceLoop {
   ): Promise<SubmitDraftResult> {
     this.submitWindowOwnerGeneration = this.draft.snapshot().generation;
     this.submitWindow.open();
-    return this.options.submitDraft(text, source);
+    return this.port.submitDraft(text, source);
   }
 
   public editDraft(text: string): void {
-    if (this.store.micState() === 'sending') return;
+    if (this.port.state.micState() === 'sending') return;
     this.draft.edit(text);
-    this.store.setSendError(null);
+    this.port.state.setSendError(null);
     this.publishDraft();
   }
 
@@ -1663,7 +1652,7 @@ export class CommandVoiceLoop {
     this.holdStartedAt = null;
     this.lastClipOpenClause = false;
     this.onsetDeferredSince = null;
-    if (this.store.micMode() !== 'hands-free') void this.releaseDevice();
+    if (this.port.state.micMode() !== 'hands-free') void this.releaseDevice();
     this.completion = null;
     this.cancelled = snapshot.text.trim()
       ? {
@@ -1676,10 +1665,10 @@ export class CommandVoiceLoop {
     this.retainedClips.clear();
     this.submitWindow.discard();
     this.publishDraft();
-    this.store.setSendError(null);
+    this.port.state.setSendError(null);
     this.settleMic(this.restingMicState());
     if (this.cancelled)
-      this.store.setToast({
+      this.port.state.setToast({
         message: 'Draft discarded.',
         tone: 'info',
         action: 'undo',
@@ -1688,7 +1677,7 @@ export class CommandVoiceLoop {
 
   /** No-op while sending; the cancelled text stays so Undo works once the send settles. */
   public undoCancel(): void {
-    if (this.store.micState() === 'sending') return;
+    if (this.port.state.micState() === 'sending') return;
     const current = this.draft.snapshot();
     // Undo never overwrites words or clips that arrived after the cancel; the offer stays
     // for when the new draft is sent or cleared (NR-01).
@@ -1699,28 +1688,29 @@ export class CommandVoiceLoop {
     if (!cancelled || this.now() > cancelled.expiresAt) return;
     this.draft.reset(cancelled.text, cancelled.source);
     this.publishDraft();
-    if (this.store.toast()?.action === 'undo') this.store.setToast(null);
+    if (this.port.state.toast()?.action === 'undo')
+      this.port.state.setToast(null);
   }
 
   /** No-op while sending; a transcript that lands mid-submit waits for it (see transcribe). */
   public async retryClip(id: ClipSlotId): Promise<void> {
-    if (this.store.micState() === 'sending') return;
+    if (this.port.state.micState() === 'sending') return;
     const clip = this.retainedClips.get(slotKey(id));
     if (!clip || !this.draft.retryClip(id)) return;
-    this.store.setVoiceError(null);
+    this.port.state.setVoiceError(null);
     this.publishDraft();
     await this.track(this.transcribe(id, clip), id.generation);
   }
 
   public removeClip(id: ClipSlotId): void {
-    if (this.store.micState() === 'sending') return;
+    if (this.port.state.micState() === 'sending') return;
     this.retainedClips.delete(slotKey(id));
     if (this.draft.removeClip(id)) this.publishDraft();
     this.updateCaptureHold();
   }
 
   public async startPtt(): Promise<boolean> {
-    if (this.store.micMode() !== 'ptt' || this.capture) return false;
+    if (this.port.state.micMode() !== 'ptt' || this.capture) return false;
     this.pttPressedAt = this.now();
     const started = await this.start();
     if (!started) this.pttPressedAt = null;
@@ -1728,7 +1718,7 @@ export class CommandVoiceLoop {
   }
 
   public async releasePtt(): Promise<void> {
-    if (this.store.micState() !== 'ptt-held') {
+    if (this.port.state.micState() !== 'ptt-held') {
       // A release before the mic opens cancels that pending start.
       if (this.pttPressedAt !== null) this.cancelPendingStart();
       this.pttPressedAt = null;
@@ -1742,7 +1732,7 @@ export class CommandVoiceLoop {
       if (this.utteranceOpen) this.capture?.discardUtterance();
       await this.releaseDevice();
       this.settleMic('idle');
-      this.store.setToast({ message: 'Hold to talk.', tone: 'info' });
+      this.port.state.setToast({ message: 'Hold to talk.', tone: 'info' });
       return;
     }
     await this.finishDraft();
@@ -1753,7 +1743,7 @@ export class CommandVoiceLoop {
    * send the send still settles; clips parked so far go to the next draft unsent.
    */
   public async pauseListening(): Promise<void> {
-    if (this.store.micMode() !== 'hands-free') return;
+    if (this.port.state.micMode() !== 'hands-free') return;
     if (this.utteranceOpen) this.capture?.discardUtterance();
     await this.releaseDevice();
     this.settleMic('hands-free-paused');
@@ -1761,23 +1751,23 @@ export class CommandVoiceLoop {
 
   /** Refused while a capture or send is in progress; retires pending clip anchors. */
   public async setMicMode(mode: CommandMicMode): Promise<boolean> {
-    if (CAPTURING_STATES.includes(this.store.micState())) return false;
-    if (mode === this.store.micMode()) return true;
+    if (CAPTURING_STATES.includes(this.port.state.micState())) return false;
+    if (mode === this.port.state.micMode()) return true;
     if (this.utteranceOpen) this.capture?.discardUtterance();
     await this.releaseDevice();
     const snapshot = this.draft.snapshot();
     this.draft.reset(snapshot.text, snapshot.source);
     this.retainedClips.clear();
     this.publishDraft();
-    this.store.setMicMode(mode);
+    this.port.state.setMicMode(mode);
     this.settleMic('idle');
     return true;
   }
 
   public async exit(): Promise<void> {
     this.active = false;
-    this.store.setVoiceActive(false);
-    this.options.onTurnsAbandoned?.();
+    this.port.state.setVoiceActive(false);
+    this.port.onTurnsAbandoned?.();
     this.resetTurnState();
     this.completion = null;
     this.recentSpoken.length = 0;
@@ -1793,12 +1783,13 @@ export class CommandVoiceLoop {
     this.cancelled = null;
     this.pttPressedAt = null;
     this.publishDraft();
-    this.store.setSendError(null);
-    if (this.store.toast()?.action === 'undo') this.store.setToast(null);
+    this.port.state.setSendError(null);
+    if (this.port.state.toast()?.action === 'undo')
+      this.port.state.setToast(null);
     // Nothing is left for Retry to act on once the map above is cleared
     // (TASK_2026_2553_03d0 round 7 finding 2).
-    if (this.store.toast()?.action === 'retry-speech')
-      this.store.setToast(null);
+    if (this.port.state.toast()?.action === 'retry-speech')
+      this.port.state.setToast(null);
     this.playback.clear();
     if (this.outputMuted) this.toggleOutputMute();
     this.cutCaption();

@@ -30,6 +30,7 @@ import { summarizeVoiceProviders } from '../model/voice-provider-summary';
 import { CommandCenterSessionCoordinator } from '../model/session-coordinator';
 import type { DraftSource } from '../model/narration-draft';
 import { CommandVoiceLoop, type SubmitDraftResult } from './command-voice-loop';
+import { commandCenterVoiceSurface } from './command-center-voice-surface';
 import { replyExcerpt } from './spoken-text';
 import {
   CommandCenterQuestionProvider,
@@ -124,10 +125,7 @@ export class CommandCenterVoiceService {
   public readonly permissionRequest = this.questions.permissionRequest;
   public readonly shownInput = this.questions.shownInput;
   public readonly voice: CommandVoiceLoop = new CommandVoiceLoop(
-    this.store,
-    this.coordinator,
-    this.rpc,
-    {
+    commandCenterVoiceSurface(this.store, this.coordinator, {
       submitDraft: (text, source) => this.submitDraft(text, source),
       onVoiceSend: (token, minPulseSeq) => {
         const tabId = this.store.markedTabId() ?? '';
@@ -158,7 +156,8 @@ export class CommandCenterVoiceService {
         this.publishPresence();
       },
       onTurnsAbandoned: () => this.clearArmedTurns(),
-    },
+    }),
+    this.rpc,
   );
 
   public readonly active = this.store.voiceActive;
