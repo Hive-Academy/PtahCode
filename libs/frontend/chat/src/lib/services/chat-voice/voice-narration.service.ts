@@ -115,7 +115,9 @@ export class VoiceNarrationService {
       this.instructed.delete(tabId);
       return null;
     }
-    if (this.owner.presence()?.muted) return null;
+    // Without presence the microphone still opens, and voice can start muted.
+    const presence = this.owner.presence();
+    if (!presence || presence.muted) return null;
     // A rewind or a compaction removes the message that carried the instruction.
     return record && !record.stopMessageId && has(record.messageId)
       ? 'reminder'

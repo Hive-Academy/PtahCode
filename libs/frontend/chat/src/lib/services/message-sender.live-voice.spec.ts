@@ -189,6 +189,18 @@ describe('MessageSenderService live voice narration', () => {
     expect(await say('three')).toBe('three');
   });
 
+  it('adds nothing until the microphone is open', async () => {
+    await voiceOn();
+    voice.publishPresence(token, null);
+    expect(await say('one')).toBe('one');
+    voice.publishPresence(token, {
+      state: 'idle',
+      micOpen: true,
+      muted: false,
+    });
+    expect(await say('two')).toBe('two' + full);
+  });
+
   it('sends the instruction once, then a reminder, then one stop line', async () => {
     await voiceOn();
     expect(await say('one')).toBe('one' + full);

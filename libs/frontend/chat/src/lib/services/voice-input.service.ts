@@ -146,18 +146,24 @@ export class VoiceInputService {
   async stopRecording(
     approve: () => Promise<UploadApproval>,
   ): Promise<VoiceTranscriptionResult | null> {
+    // The first stop owns the audio; a second one must not discard it.
+    if (this._state() === 'transcribing') return null;
     if (this._state() !== 'recording' || !this.recorder) {
       this.teardownRecording();
       return null;
     }
 
     const recorder = this.recorder;
+    // The recorder delivers its last audio later, so the state changes first.
+    this._state.set('transcribing');
     const blob = await new Promise<Blob>((resolve) => {
       recorder.onstop = () => {
         resolve(new Blob(this.chunks, { type: this.mimeType }));
       };
       try {
-        recorder.stop();
+        // A disconnected microphone already ended the recorder: no event follows.
+        if (recorder.state === 'inactive') recorder.onstop(new Event('stop'));
+        else recorder.stop();
       } catch {
         resolve(new Blob(this.chunks, { type: this.mimeType }));
       }
@@ -174,7 +180,6 @@ export class VoiceInputService {
       return { ok: false, error: message };
     }
 
-    this._state.set('transcribing');
     try {
       const result = await this.transcribe(blob, approve);
       this._state.set('idle');

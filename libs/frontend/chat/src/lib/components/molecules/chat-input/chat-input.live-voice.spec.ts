@@ -576,6 +576,30 @@ describe('ChatInputComponent live voice', () => {
       expect(field().value).toBe('typed first and dictated');
     });
 
+    it('Enter and Escape belong to an open suggestion list', async () => {
+      configure();
+      await create();
+      await toggle();
+      await speakClip(session());
+      rpc.transcriptions[0]('dictated words');
+      await settle();
+      const { composerInput } = fixture.componentInstance;
+      const list = jest
+        .spyOn(composerInput, 'showSuggestions')
+        .mockReturnValue(true);
+      press({ key: 'Enter' }, field());
+      press({ key: 'Escape' }, field());
+      // The list itself is a stub here, so it cannot render.
+      list.mockRestore();
+      await settle();
+      expect(chat.sendOrQueueMessage).not.toHaveBeenCalled();
+      expect(field().value).toBe('dictated words');
+
+      press({ key: 'Enter' }, field());
+      await settle();
+      expect(chat.sendOrQueueMessage).toHaveBeenCalledTimes(1);
+    });
+
     it('Escape in another field does not touch the draft', async () => {
       configure();
       await create();

@@ -973,6 +973,13 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     if (!session || !field || event.defaultPrevented) return;
     if (this.surfaceActive?.() === false || this.sessionVisible?.() === false)
       return;
+    // An open suggestion list owns these keys, also while it still loads.
+    if (
+      event.target === field &&
+      this.composerInput.showSuggestions() &&
+      (event.key === 'Enter' || event.key === 'Escape')
+    )
+      return;
     const { store } = session;
     const action = resolveDockKeydown(event, {
       micMode: store.micMode(),

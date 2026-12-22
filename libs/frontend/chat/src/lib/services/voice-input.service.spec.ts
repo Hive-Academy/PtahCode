@@ -137,6 +137,42 @@ describe('VoiceInputService', () => {
     );
   });
 
+  it('keeps the audio when a second stop arrives before the recorder ends', async () => {
+    configure();
+    await service.startRecording(noop);
+    const stop = jest
+      .spyOn(lastRecorder, 'stop')
+      .mockImplementation(() => undefined);
+
+    const first = service.stopRecording(toLocal);
+    expect(service.isRecording()).toBe(false);
+    expect(service.isTranscribing()).toBe(true);
+    expect(await service.stopRecording(toLocal)).toBeNull();
+
+    lastRecorder.ondataavailable?.({ data: new Blob(['last words']) });
+    lastRecorder.onstop?.();
+    expect(await first).toEqual({ ok: true, transcript: 'hello world' });
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(rpcCall).toHaveBeenCalledTimes(1);
+    expect(service.state()).toBe('idle');
+  });
+
+  it('sends the words when a disconnected microphone already ended the recorder', async () => {
+    configure();
+    await service.startRecording(noop);
+    lastRecorder.stop();
+    const stop = jest
+      .spyOn(lastRecorder, 'stop')
+      .mockImplementation(() => undefined);
+
+    expect(await service.stopRecording(toLocal)).toEqual({
+      ok: true,
+      transcript: 'hello world',
+    });
+    expect(stop).not.toHaveBeenCalled();
+    expect(service.state()).toBe('idle');
+  });
+
   it('leaves the stop at the time limit to the caller that asks for it', async () => {
     jest.useFakeTimers();
     try {
