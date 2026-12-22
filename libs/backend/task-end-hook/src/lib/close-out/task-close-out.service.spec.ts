@@ -1759,10 +1759,14 @@ describe('TaskCloseOutService', () => {
       const { store, service } = memoryHost(curate);
       const progress = jest.spyOn(store, 'recordCloseOutStepProgress');
       await service.run({ ...input, sessionIds: ['s1', 's2', 's3'] });
+      const r = (id: string) => sessionRef(id);
       expect(progress.mock.calls.map(([, , detail]) => detail)).toEqual([
-        `in-progress done=${sessionRef('s1')}`,
-        `in-progress done=${sessionRef('s1')} todo=${sessionRef('s2')}`,
-        `in-progress done=${sessionRef('s1')},${sessionRef('s3')} todo=${sessionRef('s2')}`,
+        `in-progress done= todo=${r('s1')}`,
+        `in-progress done=${r('s1')}`,
+        `in-progress done=${r('s1')} todo=${r('s2')}`,
+        `in-progress done=${r('s1')} todo=${r('s2')}`,
+        `in-progress done=${r('s1')} todo=${r('s2')},${r('s3')}`,
+        `in-progress done=${r('s1')},${r('s3')} todo=${r('s2')}`,
       ]);
     });
 
@@ -1851,6 +1855,47 @@ describe('TaskCloseOutService', () => {
       expect(progress.mock.calls[0][2]).toBe(
         `in-progress done=${sessionRef('s1')},${sessionRef('s3')} todo=${sessionRef('s2')}`,
       );
+    });
+
+    it('keeps a session that failed before on the list when a retry is gated', async () => {
+      const gated = { kind: 'gated', gate: 'hourly-limit' };
+      const curate = jest
+        .fn()
+        .mockResolvedValueOnce(ran)
+        .mockResolvedValueOnce(stalled)
+        .mockResolvedValueOnce(gated)
+        .mockResolvedValueOnce(ran);
+      const { service } = memoryHost(curate);
+      await service.run({ ...input, sessionIds: ['s1', 's2'] });
+      const gatedRetry = await service.run({ ...input, sessionIds: ['s1', 's2'] });
+      expect(memoryOf(gatedRetry)).toMatchObject({
+        state: 'failed',
+        reason: 'curation-partial',
+      });
+      expect(memoryOf(gatedRetry)?.detail).toContain(`todo=${sessionRef('s2')}`);
+      const last = await service.run({ ...input, sessionIds: ['s1', 's2'] });
+      expect(memoryOf(last)).toMatchObject({ state: 'ok', reason: null });
+    });
+
+    it('keeps the step failed when the session that was running at a crash has no link', async () => {
+      const curate = jest.fn().mockResolvedValue(ran);
+      const { store, service } = memoryHost(curate);
+      const request = { ...input, sessionIds: ['s1'] };
+      const { record } = service.recordMerge(request);
+      // The process stopped while s2 was curated: s1 is done, s2 is on the list.
+      store.startCloseOutStep(record.runId, 'memory');
+      store.recordCloseOutStepProgress(
+        record.runId,
+        'memory',
+        `in-progress done=${sessionRef('s1')} todo=${sessionRef('s2')}`,
+      );
+      const run = await service.run(request);
+      expect(curate).not.toHaveBeenCalled();
+      expect(memoryOf(run)).toMatchObject({
+        state: 'failed',
+        reason: 'curation-partial',
+      });
+      expect(memoryOf(run)?.detail).toContain(`todo=${sessionRef('s2')}`);
     });
 
     it('still skips a first attempt with no linked sessions', async () => {

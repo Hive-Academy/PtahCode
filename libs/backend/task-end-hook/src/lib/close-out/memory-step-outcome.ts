@@ -60,7 +60,7 @@ const SECRET_RULES: readonly RegExp[] = [
   // `Authorization: Basic abc`. A quoted value is consumed whole.
   /[\w-]*(?:authorization|token|secret|password|passwd|pwd|api[_-]?key|access[_-]?key|private[_-]?key|session[_-]?(?:id|key))[\w-]*(?:\\?["'])?\s*[:=]\s*(?:(?:bearer|basic)\s+)?(?:\\?"(?:[^"\\\r\n]|\\.)*"?|'(?:[^'\\\r\n]|\\.)*'?|[^\s"',;&]+)/gi,
   // A cookie header carries several values: redact the rest of the line.
-  /\b(?:set-)?cookie\s*[:=][^\r\n]*/gi,
+  /\b(?:set-)?cookie(?:\\?["'])?\s*[:=][^\r\n]*/gi,
   // User information in a URL: `scheme://user:pass@host`.
   /\b[a-z][a-z0-9+.-]*:\/\/[^\s/]+@/gi,
   /\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
@@ -84,7 +84,7 @@ const SECRET_RULES: readonly RegExp[] = [
  */
 const PATH_RULES: readonly RegExp[] = [
   /(["'`])[^\r\n]*?[\\/][^\r\n]*?\1(?=[\s,;:)\]}.]|$)/gm,
-  /(?:\/(?:home|Users)\/|[A-Za-z]:[\\/]Users[\\/])[^\\/\r\n"'`<>|:,;()]*(?:[\\/](?:[^"'`<>|\r\n\\/]+[\\/])*[^\s"'`<>|,;()\\/]*)?/g,
+  /(?:\/(?:home|Users)\/|[A-Za-z]:[\\/][Uu]sers[\\/])[^\\/\r\n"'`<>|:,;()]*(?:[\\/](?:[^"'`<>|\r\n\\/]+[\\/])*[^\s"'`<>|,;()\\/]*)?/g,
   /(?:[A-Za-z]:[\\/]|~[\\/]|\/root\/)(?:[^"'`<>|\r\n\\/]+[\\/])*[^\s"'`<>|,;()\\/]*/g,
   /(?:[A-Za-z]:)?[\\/][^\s"'`<>|,;()]+[\\/][^\s"'`<>|,;()]*/g,
 ];

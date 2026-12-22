@@ -64,6 +64,8 @@ describe('sanitizeCloseOutError', () => {
     ['a user folder with a space and no more segments', 'open /home/dev team', 'open <path>'],
     ['a user folder before a colon', 'EACCES /home/dev team: permission denied', 'EACCES <path>: permission denied'],
     ['a URL password with an at sign', 'open https://user:p@ss@host/x failed', 'open [redacted]host/x failed'],
+    ['a quoted cookie key', '{"Cookie": "session=abc"} failed', '{"[redacted]'],
+    ['a lower-case Windows user folder', 'open c:\\users\\dev team\\x failed', 'open <path> failed'],
     ['a long hex digest', `id ${'a1'.repeat(20)} bad`, 'id [redacted] bad'],
   ])('replaces %s', (_label, message, expected) => {
     expect(sanitizeCloseOutError(new Error(message))).toBe(`Error: ${expected}`);

@@ -412,14 +412,13 @@ export class TaskCloseOutService {
       };
     const stored = this.storedMemoryDetail(runId);
     const done = parseDoneRefs(stored);
-    const refs = new Set([...sessions].map(sessionRef));
-    // Sessions that failed before and have no link now. They stay on the list
-    // and keep the step failed, so a later retry can reach them again.
-    const missing = [...parseTodoRefs(stored)].filter((ref) => !refs.has(ref));
+    const earlier = parseTodoRefs(stored);
     const finished = new Set(done);
     // Every session that failed before stays on the list until a pass of it
-    // succeeds, also in the progress detail, so a crash cannot drop it.
-    const todo = new Set(parseTodoRefs(stored));
+    // succeeds, also in the progress detail, so a crash cannot drop it. A
+    // session is on the list while its pass runs, so an interrupted pass is
+    // not lost either.
+    const todo = new Set(earlier);
     const outcomes: SessionCurationOutcome[] = [];
     for (const sessionId of sessions) {
       const ref = sessionRef(sessionId);
@@ -434,14 +433,21 @@ export class TaskCloseOutService {
         });
         continue;
       }
+      if (!todo.has(ref)) {
+        todo.add(ref);
+        this.saveProgress(runId, finished, todo);
+      }
       const outcome = await this.curateSession(sessionId, ref, mainRoot);
       outcomes.push(outcome);
       if (isSuccess(outcome)) {
         finished.add(ref);
         todo.delete(ref);
         this.saveProgress(runId, finished, todo);
+      } else if (outcome.kind === 'gated') {
+        // A gate on a first attempt is not a failure, as before. A session
+        // that failed earlier keeps its place on the list.
+        if (!earlier.has(ref)) todo.delete(ref);
       } else if (isIssue(outcome)) {
-        todo.add(ref);
         this.saveProgress(runId, finished, todo);
         this.warnSafely('[task-close-out] memory curation did not succeed', {
           runId,
@@ -455,13 +461,17 @@ export class TaskCloseOutService {
       }
     }
     const listed = new Set(outcomes.map((outcome) => outcome.ref));
+    const issueRefs = new Set(
+      outcomes.filter(isIssue).map((outcome) => outcome.ref),
+    );
+    const pending = [...todo].filter((ref) => !issueRefs.has(ref));
     const detail = formatMemoryDetail(
       outcomes,
       [...done].filter((ref) => !listed.has(ref)),
-      missing,
+      pending,
     );
     const ran = outcomes.filter(isSuccess).length;
-    if (outcomes.some(isIssue) || missing.length > 0)
+    if (outcomes.some(isIssue) || pending.length > 0)
       return {
         state: 'failed',
         reason:
