@@ -25,7 +25,7 @@ const MAX_WAV_BYTES = 18_000_000;
  * a clip's capture can start this long before the VAD onset that triggered it.
  * The worklet is a plain asset, not a TS module, so it cannot import this
  * constant; `pcm-capture.spec.ts` guards the two values against drift.
- * Also used outside this file (command-voice-loop.ts) to size the
+ * Also used outside this file (voice-session-loop.ts) to size the
  * echo-detection window around a captured clip (TASK_2026_2553_03d0
  * CodeRabbit #1961 finding 1 follow-up).
  */

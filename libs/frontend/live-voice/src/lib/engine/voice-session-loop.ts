@@ -167,6 +167,10 @@ export class VoiceSessionLoop {
   private readonly submitWindow = new SubmitWindow();
   /** Rises on every exit, so a finish that still waits for a transcript sends nothing after one. */
   private exits = 0;
+  /** A send already handed over when `exit({ keepDraft })` ran; the next finish waits for it. */
+  private carriedSend: Promise<SubmitDraftResult | null> | null = null;
+  /** Clips parked during that send: they join the kept draft once it settles. */
+  private carriedClips: PcmClip[] = [];
   /** The draft generation that opened the submit window, so a stale send cannot close a later one. */
   private submitWindowOwnerGeneration: number | null = null;
   private cancelled: CancelledDraft | null = null;
@@ -1306,7 +1310,10 @@ export class VoiceSessionLoop {
     if (this.autoFinishTimer === null && onsetPending()) return;
     if (!ready()) return;
     const generation = this.draft.snapshot().generation;
+    const exits = this.exits;
     await this.settleInFlight(generation);
+    // A check from before a handover must not send in the session that follows it.
+    if (this.exits !== exits) return;
     // Speech that arrived meanwhile owns the next check; a retired draft has nothing to send.
     if (this.autoFinishTimer === null && onsetPending()) return;
     if (!ready() || this.draft.snapshot().generation !== generation) return;
@@ -1333,6 +1340,10 @@ export class VoiceSessionLoop {
   /** Reserves the clip's slot in capture order, then transcribes it; parked while submitting. */
   private async onClip(clip: PcmClip): Promise<void> {
     if (!this.active || this.submitWindow.park(clip)) return;
+    await this.addClip(clip);
+  }
+
+  private async addClip(clip: PcmClip): Promise<void> {
     const slot = this.draft.reserveClip();
     this.retainedClips.set(slotKey(slot), clip);
     this.publishDraft();
@@ -1351,6 +1362,7 @@ export class VoiceSessionLoop {
 
   private async transcribe(slot: ClipSlotId, clip: PcmClip): Promise<void> {
     let transcript: string | null = null;
+    const exits = this.exits;
     try {
       const result = await this.rpc.call('voice:transcribe', clip, {
         timeout: 30_000,
@@ -1424,13 +1436,13 @@ export class VoiceSessionLoop {
     if (text) {
       this.lastClipOpenClause = openClause;
       this.draft.settleClip(slot, { state: 'text', text });
-      if (this.active) this.showCaption('user', text);
+      if (this.exits === exits) this.showCaption('user', text);
     } else {
       this.draft.removeClip(slot);
     }
     this.publishDraft();
     this.updateCaptureHold();
-    if (done && this.active) void this.finishDraft();
+    if (done && this.exits === exits) void this.finishDraft();
   }
 
   /** Waits for the transcriptions of one draft generation; a cancelled draft's are not awaited. */
@@ -1531,6 +1543,10 @@ export class VoiceSessionLoop {
   /** Clips that closed while a draft was submitting start the next draft, in capture order. */
   private releaseParkedClips(previous: SubmitDraftResult | null): void {
     const clips = this.submitWindow.close();
+    const carried = this.carriedClips;
+    this.carriedClips = [];
+    this.carriedSend = null;
+    for (const clip of carried) void this.addClip(clip);
     if (clips.length === 0 || !this.active) return;
     for (const clip of clips) void this.onClip(clip);
     // Only a settled send continues hands-free; a kept (failed/refused) draft waits for the user.
@@ -1552,6 +1568,8 @@ export class VoiceSessionLoop {
     this.port.state.setSendError(null);
     this.settleMic('sending');
     await this.closeUtterance();
+    // The send that a handover left running clears its own words first, so none goes out twice.
+    if (this.carriedSend) await this.carriedSend;
     await this.settleInFlight(generation);
     if (retired()) return null;
     const failedNow = this.failedSlots();
@@ -1605,7 +1623,8 @@ export class VoiceSessionLoop {
         this.releaseParkedClips(result);
       return result;
     }
-    this.pendingSendOrigin = null;
+    const handedOver = this.exits !== exits;
+    if (!handedOver) this.pendingSendOrigin = null;
     if (threw) {
       this.port.state.setSendError('failed');
       this.port.state.setToast({
@@ -1622,7 +1641,8 @@ export class VoiceSessionLoop {
       )
         this.lingerCaption(USER_CAPTION_LINGER_MS);
     }
-    this.settleMic(this.restingMicState());
+    // After a handover the mic state belongs to whatever started since.
+    if (!handedOver) this.settleMic(this.restingMicState());
     // Runs after clearAccepted above so sendSettled() never resolves while
     // the draft still shows the sent text.
     this.releaseParkedClips(result);
@@ -1637,6 +1657,11 @@ export class VoiceSessionLoop {
     this.submitWindowOwnerGeneration = this.draft.snapshot().generation;
     this.submitWindow.open();
     return this.port.submitDraft(text, source);
+  }
+
+  private dropCarried(): void {
+    this.carriedSend = null;
+    this.carriedClips = [];
   }
 
   public editDraft(text: string): void {
@@ -1661,6 +1686,7 @@ export class VoiceSessionLoop {
     this.onsetDeferredSince = null;
     if (this.port.state.micMode() !== 'hands-free') void this.releaseDevice();
     this.completion = null;
+    this.dropCarried();
     this.cancelled = snapshot.text.trim()
       ? {
           text: snapshot.text,
@@ -1783,11 +1809,18 @@ export class VoiceSessionLoop {
     this.port.state.setVoiceActive(false);
     this.port.onTurnsAbandoned?.();
     this.resetTurnState();
-    if (!keepDraft || !this.submitWindow.isOpen) {
-      this.completion = null;
+    if (keepDraft && this.submitWindow.isOpen) {
+      this.carriedSend ??= this.completion;
+      this.carriedClips.push(...this.submitWindow.takeParked());
+    } else {
+      this.dropCarried();
       this.submitWindow.discard();
     }
-    this.recentSpoken.length = 0;
+    this.completion = null;
+    if (keepDraft) {
+      // Clips still in transcription need these lines for their echo check.
+      for (const entry of this.recentSpoken) entry.endedAt ??= this.now();
+    } else this.recentSpoken.length = 0;
     this.lastSpokenGroup = null;
     // A pin or cached text from this session must never leak into the next
     // one (TASK_2026_2553_03d0 round 5b #4); an ordinary turn-to-turn

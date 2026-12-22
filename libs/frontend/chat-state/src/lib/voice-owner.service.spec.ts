@@ -42,7 +42,10 @@ describe('VoiceOwnerService', () => {
   it('returns the same token when the owner claims again', async () => {
     const own = controls();
     const first = await voice.claim('chat', 'a', own);
-    expect(await voice.claim('chat', 'a', own)).toEqual(first);
+    const recreated = controls();
+    expect(await voice.claim('chat', 'a', recreated)).toEqual(first);
+    voice.stop();
+    expect(recreated.release).toHaveBeenCalledWith('user');
     expect(own.release).not.toHaveBeenCalled();
   });
 

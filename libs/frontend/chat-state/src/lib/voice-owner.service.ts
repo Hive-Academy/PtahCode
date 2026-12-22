@@ -70,8 +70,10 @@ export class VoiceOwnerService {
   ): Promise<VoiceClaim> {
     const claim = ++this.lastClaim;
     const current = this._owner();
-    if (current && current.surface === surface && current.tabId === tabId)
+    if (current && current.surface === surface && current.tabId === tabId) {
+      this.controls = controls;
       return { ok: true, token: current.token };
+    }
     if (current) void this.release(current.token, 'preempted');
     while (this.releasing) {
       this._handingOver.set(true);

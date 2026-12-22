@@ -3018,12 +3018,96 @@ describe('VoiceSessionLoop', () => {
       expect(h.submitDraft).toHaveBeenCalledTimes(1);
       await h.loop.exit({ keepDraft: true });
       expect(h.store.draft().text).toBe('Ship it');
-      void h.loop.finishDraft();
+      const again = h.loop.finishDraft();
       sending.resolve('sent');
       expect(await finished).toBe('sent');
+      expect(await again).toBe('empty');
       expect(h.submitDraft).toHaveBeenCalledTimes(1);
       expect(h.store.draft().text).toBe('');
       expect(h.store.micState()).toBe('idle');
+    });
+
+    it('adds a clip parked during a send to the kept draft and does not send it', async () => {
+      const h = createHarness('hands-free');
+      const sending = deferred<SubmitDraftResult>();
+      h.submitDraft.mockReturnValue(sending.promise);
+      await h.loop.start();
+      h.loop.editDraft('First');
+      const finished = h.loop.finishDraft();
+      await flush();
+      void h.loop['onClip'](clip('parked'));
+      await h.loop.exit({ keepDraft: true });
+      sending.resolve('sent');
+      await finished;
+      await h.transcribe('parked', 'second');
+      expect(h.store.draft().text).toBe('second');
+      expect(h.submitDraft).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['before', 'after'])(
+      'closes a new push-to-talk hold released %s the old send settles',
+      async (order) => {
+        const h = createHarness('ptt');
+        const sending = deferred<SubmitDraftResult>();
+        h.submitDraft.mockReturnValueOnce(sending.promise);
+        h.loop.editDraft('First');
+        const finished = h.loop.finishDraft();
+        await flush();
+        await h.loop.exit({ keepDraft: true });
+        expect(await h.loop.startPtt()).toBe(true);
+        h.advance(1000);
+        if (order === 'after') {
+          sending.resolve('sent');
+          await finished;
+          expect(h.store.micState()).toBe('ptt-held');
+        }
+        const released = h.loop.releasePtt();
+        await flush();
+        sending.resolve('sent');
+        await released;
+        expect(h.store.captureOpen()).toBe(false);
+        expect(h.store.micState()).toBe('idle');
+        expect(h.submitDraft).toHaveBeenCalledTimes(1);
+        expect(h.store.draft().text).toBe('');
+      },
+    );
+
+    it('does not send in the next session for a hands-free check from before the handover', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      void h.loop['onClip'](clip('slow'));
+      void h.loop['autoFinishCheck']();
+      await h.loop.exit({ keepDraft: true });
+      expect(await h.loop.start()).toBe(true);
+      await h.transcribe('slow', 'Kept words');
+      expect(h.store.draft().text).toBe('Kept words');
+      expect(h.submitDraft).not.toHaveBeenCalled();
+    });
+
+    it('does not send in the next session for an end phrase from before the handover', async () => {
+      const h = createHarness('tap');
+      await h.loop.start();
+      void h.loop['onClip'](clip('slow'));
+      await h.loop.exit({ keepDraft: true });
+      expect(await h.loop.start()).toBe(true);
+      await h.transcribe('slow', 'Ship it. Done');
+      expect(h.store.draft().text).toContain('Ship it');
+      expect(h.submitDraft).not.toHaveBeenCalled();
+    });
+
+    it("still drops Ptah's own words from a clip that settles after the handover", async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.loop.onPendingPrompt('The build passed on every platform.');
+      await flush();
+      expect(h.audio.play).toHaveBeenCalled();
+      h.frame('start');
+      endUtteranceClip = clip('echo');
+      h.frame('end');
+      await h.loop.exit({ keepDraft: true });
+      await h.transcribe('echo', 'The build passed on every platform.');
+      expect(h.store.draft().text).toBe('');
+      expect(h.store.draft().pendingClips).toBe(0);
     });
 
     it('drops the draft on an ordinary exit', async () => {

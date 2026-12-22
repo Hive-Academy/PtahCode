@@ -22,7 +22,7 @@ describe('endsInOpenClause', () => {
     // A transcriber-added full stop must not hide a word still recognized as open.
     'أنا شايف إن الـ.',
     // A joiner plus a stray full stop: still an open clause, bounded by the hold limit
-    // (see command-voice-loop.spec.ts "sends a dangling joiner-plus-full-stop clause...").
+    // (see voice-session-loop.spec.ts "sends a dangling joiner-plus-full-stop clause...").
     'Run the tests and.',
     'كده تمام و.',
     // A vowelled (diacritic) spelling of a strong open word must hold the same as its

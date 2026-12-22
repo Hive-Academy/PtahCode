@@ -268,8 +268,11 @@ describe('CommandCenterVoiceService', () => {
     });
 
     it('goes silent, closes the microphone and keeps the draft when a chat session takes over', async () => {
-      const { rpc, page, service, port, expectStopped } = await start();
+      const { rpc, page, service, port, reply, expectStopped } = await start();
       await service.sendCommand('Check the build.');
+      await reply();
+      expect(service.stopAvailable()).toBe(true);
+      await service.sendCommand('Check it again.');
       page.voice.editDraft('Half a thought');
       const claim = port.claim('chat', 'chat-tab', chatControls());
       expect(PcmCapture.prototype.stop).toHaveBeenCalledTimes(1);
@@ -282,7 +285,7 @@ describe('CommandCenterVoiceService', () => {
       const synthesized = () =>
         rpc.call.mock.calls.filter(([m]) => m === 'voice:synthesize').length;
       const before = synthesized();
-      page.voice.onTurnBoundary('The build passes.', 1);
+      page.voice.onTurnBoundary('The build passes.', 2);
       TestBed.tick();
       expect(synthesized()).toBe(before);
       expect(service.stopAvailable()).toBe(false);

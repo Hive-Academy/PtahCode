@@ -11,7 +11,7 @@ export const DEFAULT_SPEECH_START_MS = 120;
 /**
  * Onset confirmation time while the agent is speaking; see
  * `EnergyVadOptions.playbackStartMs`. Also used outside this file
- * (command-voice-loop.ts) to size the echo-detection window around a
+ * (voice-session-loop.ts) to size the echo-detection window around a
  * captured clip: do not copy this number elsewhere (TASK_2026_2553_03d0
  * CodeRabbit #1961 finding 1 follow-up).
  */
