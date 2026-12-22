@@ -46,6 +46,7 @@
     "serve:webview": "nx serve ptah-extension-webview",
     "prepare": "husky || true",
     "validate-skill": "npx ts-node scripts/validate-orchestration-skill.ts",
+    "validate-skill-mirrors": "node scripts/validate-skill-mirrors.mjs",
     "manifest:generate": "node scripts/generate-content-manifest.js",
     "manifest:check": "node scripts/generate-content-manifest.js --check",
     "manifest:self-test": "node scripts/generate-content-manifest.js --self-test",

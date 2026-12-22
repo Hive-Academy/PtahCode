@@ -295,18 +295,29 @@ Invoke SAAS_INIT strategy when task involves:
 
 ```
 Phase 0: DISCOVERY (Orchestrator)
-         Run saas-workspace-initializer Step a: mandatory two-round
-         AskUserQuestion (Round 1 business, Round 2 stack)
+         Run saas-workspace-initializer Step a: mandatory
+         AskUserQuestion (Round 1 business, Round 2a delivery tech)
          |
          USER ANSWERS (clarifies business/technical context)
+         |
+Phase 0b: STEP a2 (Orchestrator) — runs BEFORE plan, not after
+         a2.1 domain model + a subdomain class per capability
+         a2.2 topology (modular monolith unless a stated reason)
+         a2.3 sourcing pass (persistence, auth, tenancy, payments…)
+         a2.4 library layout, from all of the above
+         |
+         Each stage published as a page; every decision written to
+         .ptah/scope-decisions.md
          |
          v
 Phase 1: plan + [saas-discovery-prompt]
          --> Creates SaaS PRD (task-description.md) with:
-             - Tenant model
-             - Domain boundaries
-             - Integration patterns
+             - Domain boundaries, each with its subdomain class
+             - Topology (deployment units and why)
              - MVP scope
+             - Non-functional requirements
+             (Tenancy, auth and integrations are NOT sections here:
+              Phase 0b settled them in .ptah/scope-decisions.md)
          |
          INDEPENDENT DOCUMENT REVIEW (other execution side; bounded revision per agent-lanes §6)
          |
@@ -342,10 +353,12 @@ Phase 5: `completion`
 
 ### Discovery (Phase 0)
 
-Single source of truth: `saas-workspace-initializer` Step a. Do not maintain a separate discovery question list here. Ask through the `AskUserQuestion` tool, in the skill's two rounds, before invoking `plan`:
+Single source of truth: `saas-workspace-initializer` Step a. Do not maintain a separate discovery question list here. Ask through the `AskUserQuestion` tool, in the skill's rounds, before invoking `plan`:
 
 - **Round 1 — business**: what is being built, customer type (B2B/B2C/internal), core jobs-to-be-done (2-3 candidate domains), MVP scope, monetization yes/no.
-- **Round 2 — stack**: frontend, API, DB/ORM, auth shape, tenancy — each with a "Recommend for me" option.
+- **Round 2a — delivery technology**: frontend and API only, each with a "Recommend for me" option.
+- **Persistence, authentication and tenancy are not discovery questions.** They are capabilities of the skill's Step a2 sourcing pass, asked after the domain model classifies them, because the subdomain class decides whether the capability is built or adopted at all.
+- **Write the deferring option first in every consequential card.** `AskUserQuestion` resolves an unanswered card by selecting the first option, so a recommendation placed first becomes consent granted by a timer. Consequential means costly to reverse: the topology, any provider, the persistence engine, the tenant model, the authentication approach, the frontend or API framework, the workspace tool. A **low-cost** card — a framework version, a test runner, a name — keeps its labelled recommendation first, because stalling a question nobody minds getting wrong wastes the timer's one useful behaviour; its first-option reply is recorded `proposed`, never `accepted`, and is not asked again. This matches `saas-workspace-initializer/references/stage-a-workflow.md`, "Option order in a timed card".
 
 See `saas-workspace-initializer/SKILL.md` Step a for the exact question wording and the "never proceed with unanswered required questions" rule.
 
@@ -357,12 +370,18 @@ When invoking `plan`, include in prompt:
 Reference skill: saas-workspace-initializer/SKILL.md
 
 The task-description.md MUST include sections for:
-1. TENANT MODEL - Identification and isolation strategy
-2. AUTHENTICATION - Provider choice with rationale
-3. DOMAIN BOUNDARIES - Bounded contexts list
-4. THIRD-PARTY INTEGRATIONS - Using Provider Pattern
-5. MVP FEATURE SCOPE - Must-have vs phase 2
-6. NON-FUNCTIONAL REQUIREMENTS - Scale, compliance
+1. DOMAIN BOUNDARIES - Bounded contexts, each with a subdomain class
+   (core / supporting / generic) per context AND per capability
+2. TOPOLOGY - Deployment units, with the reason for any split beyond one
+3. MVP FEATURE SCOPE - Must-have vs phase 2
+4. NON-FUNCTIONAL REQUIREMENTS - Scale, compliance
+
+Sections 1 and 2 come from Step a2; they are NOT discovery answers.
+TENANT MODEL, AUTHENTICATION and THIRD-PARTY INTEGRATIONS are deliberately
+absent: each is a sourcing decision taken in Step a2's sourcing pass, after
+its class is known, and recorded in .ptah/scope-decisions.md. Requiring a
+provider choice in task-description.md is what produced a named vendor
+nobody had been asked about.
 ```
 
 ### `architecture` Phase Brief
@@ -380,14 +399,20 @@ The implementation-plan.md MUST include:
 1. WORKSPACE STRUCTURE - All libraries with tags
 2. DOMAIN LAYER ORGANIZATION - Per bounded context
 3. SHARED INFRASTRUCTURE - Common libraries
-4. MULTITENANCY IMPLEMENTATION - Middleware + policies
-5. AUTHENTICATION SCAFFOLD - Provider pattern
+4. MULTITENANCY IMPLEMENTATION - Middleware + policies, from the tenancy
+   decision recorded in .ptah/scope-decisions.md. Omit the section when
+   that decision is still open; never invent a tenancy model here.
+5. AUTHENTICATION SCAFFOLD - The provider pattern for the identity decision
+   recorded in .ptah/scope-decisions.md. Omit the section when that
+   decision is still open; never name a provider the record does not hold.
 6. PHASE BREAKDOWN - Batched for the `batch` phase
 ```
 
 ### Batch Templates
 
-Batch structure follows the phase schema in `saas-workspace-initializer/references/roadmap-format.md` — do not duplicate a separate breakdown here. Batch 1 scaffolds exactly the Foundation phase (Nx workspace, ESLint, shared/domain, api-interfaces, plus tenant/auth/DB primitives only if Phase 0 discovery makes them load-bearing — see `saas-workspace-initializer/SKILL.md` Step c). Later batches implement roadmap Phase 2 (Tenancy & Auth) and Phase 3 (Domain Modules) items, one item per batch, in the dependency order given by each item's `Depends on:` field. A final batch always runs verification (build all, lint, typecheck, boundaries) before handoff.
+Batch structure follows the phase schema in `saas-workspace-initializer/references/roadmap-format.md` — do not duplicate a separate breakdown here. Batch 1 scaffolds exactly the Foundation phase (Nx workspace, ESLint, shared/domain, api-interfaces, plus tenant/auth/DB primitives only when the decision recorded by Phase 0b makes them load-bearing — see `saas-workspace-initializer/SKILL.md` Step c. Phase 0 discovery does not settle these: a capability Phase 0b left open is scaffolded by no batch). Later batches implement roadmap Phase 2 (Tenancy & Auth) and Phase 3 (Domain Modules) items, one item per batch, in the dependency order given by each item's `Depends on:` field. A final batch always runs verification (build all, lint, typecheck, boundaries) before handoff.
+
+A capability Phase 0b left open is scaffolded by no batch, and it is not dropped either. Carry it as a pending decision on the plan, name the one answer it waits for, and hold every batch that depends on it — never close the gap by choosing a model or a provider the record does not hold. When the user resolves it, the capability itself still has no batch: create that batch first, from the recorded answer, because holding dependents was never the same as scheduling the thing they depend on — and when nothing depended on it there were no held batches at all, so replanning alone would leave the resolved capability unbuilt. Then re-run the planning step for the held batches, with the recorded answer as input, and let them proceed in that order.
 
 ### Implementation Skill References
 

@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Community platform — how many programs should this be?</title>
+<style>
+:root{
+  --paper: var(--b1, #EDEEF0);
+  --card:  var(--b2, #FBFCFD);
+  --rule:  var(--b3, #C8CED6);
+  --ink:   var(--bc, #18222E);
+  --ink-soft: var(--bcm, #55636F);
+  --warn:  var(--state-ink-err, #B3123C);
+  --ok:    var(--state-ink-done, #0B6E4F);
+  --link:  var(--ptah-link, #1B4FA8);
+
+  --identity:#2563C9;
+  --community:#A4176F;
+  --content:#0E7A63;
+  --billing:#9A5B06;
+
+  --s0:.75rem; --s1:.875rem; --s2:1rem; --s3:1.333rem;
+  --s4:1.777rem; --s5:2.369rem; --s6:3.157rem;
+
+  --sign: "Helvetica Neue", Helvetica, Arial, ui-sans-serif, system-ui, sans-serif;
+  --read: ui-serif, Georgia, "Times New Roman", serif;
+}
+html[data-theme="dark"]{
+  --paper: var(--b1, #0F151C);
+  --card:  var(--b2, #161E28);
+  --rule:  var(--b3, #2B3744);
+  --ink:   var(--bc, #E7ECF2);
+  --ink-soft: var(--bcm, #95A3B2);
+  --warn:  var(--state-ink-err, #FF8098);
+  --ok:    var(--state-ink-done, #4ED4A4);
+  --link:  var(--ptah-link, #8FB6FF);
+  --identity:#7FA8F5; --community:#F07FBE; --content:#4FC9AC; --billing:#E0A54A;
+}
+*{box-sizing:border-box}
+body{
+  margin:0; background:var(--paper); color:var(--ink);
+  font-family:var(--read); font-size:var(--s2); line-height:1.6;
+}
+.wrap{max-width:52rem; margin:0 auto; padding:var(--s5) var(--s3) var(--s6)}
+h1,h2,h3,.sign{font-family:var(--sign)}
+h1{
+  font-size:var(--s5); line-height:1.1; letter-spacing:-.02em;
+  font-weight:700; margin:0 0 var(--s2);
+}
+h2{
+  font-size:var(--s3); line-height:1.25; margin:var(--s5) 0 var(--s2);
+  padding-bottom:.4rem; border-bottom:2px solid var(--ink);
+}
+h3{font-size:var(--s2); margin:var(--s3) 0 .4rem; letter-spacing:.01em}
+p{margin:0 0 var(--s2); max-width:40rem}
+.lede{font-size:var(--s3); line-height:1.45; color:var(--ink-soft); max-width:38rem}
+.card{
+  background:var(--card); border:1px solid var(--rule);
+  padding:var(--s3); margin:var(--s3) 0;
+}
+dfn{
+  font-style:normal; font-weight:700; border-bottom:2px dotted var(--ink-soft);
+  cursor:help;
+}
+dfn .gloss{
+  display:block; font-family:var(--sign); font-size:var(--s1); font-weight:400;
+  color:var(--ink-soft); border:0; margin:.25rem 0 0; line-height:1.45;
+}
+
+/* The claim strip: what the user said, held up next to what it is evidence of. */
+.claim{
+  display:grid; grid-template-columns:1fr; gap:1px;
+  background:var(--rule); border:1px solid var(--rule); margin:var(--s3) 0;
+}
+.claim > div{background:var(--card); padding:var(--s2) var(--s3)}
+.claim .said{border-left:4px solid var(--warn)}
+.claim .means{border-left:4px solid var(--ok)}
+.claim .k{
+  font-family:var(--sign); font-size:var(--s0); color:var(--ink-soft);
+  display:block; margin-bottom:.3rem;
+}
+@media (min-width:44rem){ .claim{grid-template-columns:1fr 1fr} }
+
+/* Deployment diagram, drawn with boxes rather than an image. */
+.deploy{margin:var(--s3) 0}
+.unit{
+  border:2px solid var(--ink); background:var(--card);
+  padding:var(--s2); margin-bottom:.75rem;
+}
+.unit > .sign{font-size:var(--s1); font-weight:700; display:block; margin-bottom:.6rem}
+.mods{display:flex; flex-wrap:wrap; gap:.4rem}
+.mod{
+  font-family:var(--sign); font-size:var(--s0); padding:.3rem .6rem;
+  border:1px solid currentColor; white-space:nowrap;
+}
+.mod.identity{color:var(--identity)} .mod.community{color:var(--community)}
+.mod.content{color:var(--content)} .mod.billing{color:var(--billing)}
+.split{display:grid; gap:.75rem; grid-template-columns:1fr}
+@media (min-width:40rem){ .split{grid-template-columns:repeat(4,1fr)} }
+.split .unit{margin:0; display:flex; flex-direction:column; justify-content:space-between}
+.pipes{
+  font-family:var(--sign); font-size:var(--s0); color:var(--warn);
+  text-align:center; padding:.5rem 0; line-height:1.5;
+}
+
+table{border-collapse:collapse; width:100%; margin:var(--s2) 0; font-size:var(--s1)}
+caption{
+  text-align:left; font-family:var(--sign); font-size:var(--s0);
+  color:var(--ink-soft); padding-bottom:.4rem;
+}
+th,td{border:1px solid var(--rule); padding:.55rem .7rem; text-align:left; vertical-align:top}
+th{font-family:var(--sign); font-weight:700; background:var(--paper)}
+td.num{font-variant-numeric:tabular-nums; white-space:nowrap}
+.cost{color:var(--warn); font-weight:700}
+.gain{color:var(--ok); font-weight:700}
+
+.rec{border:2px solid var(--ok); padding:var(--s3); margin:var(--s3) 0; background:var(--card)}
+.rec > .sign{
+  font-size:var(--s0); color:var(--ok); display:block;
+  margin-bottom:.5rem; font-weight:700;
+}
+.rec h3{margin-top:0; font-size:var(--s3)}
+.unless{border-left:4px solid var(--ink-soft); padding-left:var(--s2); margin:var(--s2) 0}
+.unless li{margin-bottom:.5rem}
+
+.choices{list-style:none; padding:0; margin:var(--s2) 0}
+.choices li{
+  border:1px solid var(--rule); background:var(--card);
+  padding:.7rem var(--s2); margin-bottom:.5rem; font-family:var(--sign);
+  font-size:var(--s1); display:flex; gap:.7rem; align-items:baseline;
+}
+.choices li:first-child{border-color:var(--ink); border-width:2px}
+.choices .tag{
+  font-size:var(--s0); color:var(--ink-soft); white-space:nowrap;
+}
+.src{font-family:var(--sign); font-size:var(--s0); color:var(--ink-soft)}
+.src a{color:var(--link)}
+footer{margin-top:var(--s5); padding-top:var(--s2); border-top:1px solid var(--rule)}
+@media (prefers-reduced-motion:no-preference){
+  .wrap{animation:rise .5s ease-out both}
+  @keyframes rise{from{opacity:0;transform:translateY(.5rem)}to{opacity:1;transform:none}}
+}
+a:focus-visible,dfn:focus-visible{outline:3px solid var(--link); outline-offset:2px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>How many programs should this be?</h1>
+<p class="lede">Stage 2 of 6 &middot; This page answers one question, and it is the question
+you raised when you said the platform should use microservices.</p>
+
+<h2>What you said, and what it tells me</h2>
+
+<div class="claim">
+  <div class="said">
+    <span class="k">You wrote</span>
+    &ldquo;It should use microservices so it can scale.&rdquo;
+  </div>
+  <div class="means">
+    <span class="k">What that is evidence of</span>
+    That you want the platform to keep working as it grows. That is the real
+    requirement, and I am taking it seriously.
+  </div>
+</div>
+
+<p>What it is <em>not</em> evidence of is that separate programs are how to get there.
+I am saying this plainly because you are paying me to: your words told me a goal,
+and I would be doing the job badly if I treated the goal as the solution and never
+showed you the comparison. If you still want separate programs after reading this,
+say so and I will build them.</p>
+
+<h2>The two words first</h2>
+
+<div class="card">
+  <p><dfn tabindex="0">Deployment unit
+    <span class="gloss">One program you start, stop and update on its own. Two deployment
+    units means two things to start, two to monitor, and a network call wherever they
+    talk.</span>
+  </dfn></p>
+  <p><dfn tabindex="0">Module
+    <span class="gloss">One named part of the code with its own rules and its own data,
+    which other parts reach only through its front door. A module is about how the code
+    is organised. It says nothing about how many programs run.</span>
+  </dfn></p>
+  <p><strong>The point of the distinction:</strong> you can have six well-separated
+  modules inside one program. Separation of the code and separation of the programs are
+  two different decisions, and only the second one costs you anything.</p>
+</div>
+
+<h2>The same six modules, laid out both ways</h2>
+
+<div class="deploy">
+  <div class="unit">
+    <span class="sign">One deployment unit &mdash; a modular monolith</span>
+    <div class="mods">
+      <span class="mod identity">Identity</span>
+      <span class="mod community">Community</span>
+      <span class="mod content">Content</span>
+      <span class="mod content">Learning</span>
+      <span class="mod billing">Billing</span>
+      <span class="mod">Notifications</span>
+    </div>
+  </div>
+
+  <p class="pipes">&darr; the same modules, each given its own program &darr;</p>
+
+  <div class="split">
+    <div class="unit"><span class="sign">Unit 1</span>
+      <div class="mods"><span class="mod identity">Identity</span></div></div>
+    <div class="unit"><span class="sign">Unit 2</span>
+      <div class="mods"><span class="mod community">Community</span></div></div>
+    <div class="unit"><span class="sign">Unit 3</span>
+      <div class="mods"><span class="mod content">Content</span></div></div>
+    <div class="unit"><span class="sign">Unit 4+</span>
+      <div class="mods"><span class="mod billing">Billing</span></div></div>
+  </div>
+  <p class="pipes">every arrow between them is now a network call that can fail,
+  arrive twice, or arrive out of order</p>
+</div>
+
+<h2>What the second layout costs, and what it buys</h2>
+
+<table>
+  <caption>Six modules, one team of one. Rows ordered by how much they affect you today.</caption>
+  <thead>
+    <tr><th>Row</th><th>One unit</th><th>One unit per module</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>A change that crosses two modules</td>
+      <td class="gain">One change, one test run, one release</td>
+      <td class="cost">Two releases, in a set order, each able to fail on its own</td>
+    </tr>
+    <tr>
+      <td>&ldquo;Did the payout reach the creator?&rdquo;</td>
+      <td class="gain">One log, one database query</td>
+      <td class="cost">Trace an identifier across four logs and four databases</td>
+    </tr>
+    <tr>
+      <td>A rule spanning modules, such as a refund after a payout</td>
+      <td class="gain">One transaction. Either both happen or neither does.</td>
+      <td class="cost">No shared transaction. You write the undo path yourself.</td>
+    </tr>
+    <tr>
+      <td>Running it locally</td>
+      <td class="gain">One command</td>
+      <td class="cost">Four programs, or stubs for the three you are not changing</td>
+    </tr>
+    <tr>
+      <td>Scaling the part under load</td>
+      <td>Run more copies of the whole unit. Wasteful, and usually enough for years.</td>
+      <td class="gain">Run more copies of just that module</td>
+    </tr>
+    <tr>
+      <td>Two teams shipping without waiting on each other</td>
+      <td>They share a release</td>
+      <td class="gain">They release independently</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>Read the last two rows carefully, because they are the real case for separate
+programs, and both describe a situation you are not in yet. You told me you are one
+person building the first version.</p>
+
+<div class="rec">
+  <span class="sign">My recommendation</span>
+  <h3>Start as one deployment unit with six strictly separated modules.</h3>
+  <p>You get the separation you were asking for &mdash; enforced in the build, so a module
+  cannot quietly reach into another module's data &mdash; without paying for distributed
+  transactions, cross-service tracing or four release pipelines while you are the only
+  person shipping.</p>
+  <p>This is reversible on purpose. Each module keeps its own data and talks through its
+  front door, so moving one out later is a deployment change rather than a rewrite. That
+  is the whole reason I am recommending modules this strictly: the cheap version of this
+  decision is the one that keeps the expensive version available.</p>
+</div>
+
+<h3>I would change this recommendation if any of these were true</h3>
+<ul class="unless">
+  <li><strong>More than one team ships this product.</strong> Independent releases stop
+  being a luxury once two groups block each other.</li>
+  <li><strong>One module has a genuinely different load shape</strong> &mdash; video
+  transcoding next to a text feed, for example. Split that one module, not all six.</li>
+  <li><strong>A compliance boundary requires separate processing or storage</strong> for
+  one kind of data.</li>
+  <li><strong>You already know the growth is coming and want to pay now.</strong> That is
+  a legitimate choice. It is your money and your time, and I will record the reason.</li>
+</ul>
+<p class="src">None of these needs a vendor or a price, so nothing on this page has an
+expiry date. It is a structural argument, and it holds whichever hosting you pick.</p>
+
+<h2>Your decision</h2>
+<p>I have not recorded anything yet. Reply with one of these, or write your own.</p>
+<ol class="choices">
+  <li><span class="tag">Default</span> Leave this open &mdash; I want to read it again first</li>
+  <li><span class="tag">Recommended</span> One unit, six modules, as recommended</li>
+  <li><span class="tag">Override</span> Separate programs &mdash; and here is my reason: &hellip;</li>
+  <li><span class="tag">Middle</span> One unit, except for &hellip; &mdash; name the module to split</li>
+</ol>
+<p>Taking the recommendation needs no explanation. Overriding it needs one sentence, not
+a defence &mdash; I record your reason so that in four months the file says why, instead of
+leaving the next person guessing.</p>
+
+<footer>
+  <p class="src">Stage 2 of 6. Next: which capabilities you build and which you adopt,
+  one page per capability. Your answer here is recorded in
+  <code>.ptah/scope-decisions.md</code> as decision <code>topology</code>, with your reason
+  if you override.</p>
+</footer>
+
+</div>
+<script>
+let nonce = null;
+const sendHeight = () => {
+  if (!nonce) return;
+  const px = Math.max(160, Math.min(1600,
+    Math.ceil(document.documentElement.scrollHeight)));
+  parent.postMessage({ type: 'height', px, nonce }, '*');
+};
+addEventListener('message', (event) => {
+  if (event.source !== parent) return;
+  const data = event.data;
+  if (data?.type !== 'theme' || !['light', 'dark'].includes(data.mode) ||
+      typeof data.nonce !== 'string' || !data.vars ||
+      typeof data.vars !== 'object') return;
+  nonce = data.nonce;
+  document.documentElement.dataset.theme = data.mode;
+  for (const [name, value] of Object.entries(data.vars)) {
+    if (typeof value === 'string') document.documentElement.style.setProperty(name, value);
+  }
+  sendHeight();
+});
+new ResizeObserver(sendHeight).observe(document.documentElement);
+addEventListener('click', (event) => {
+  const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
+  if (!link) return;
+  const url = new URL(link.href, location.href);
+  if (!['http:', 'https:'].includes(url.protocol)) return;
+  event.preventDefault();
+  if (nonce) parent.postMessage({ type: 'open-link', url: url.href, nonce }, '*');
+});
+</script>
+</body>
+</html>

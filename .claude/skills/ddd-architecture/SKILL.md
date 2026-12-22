@@ -39,10 +39,44 @@ Situations the score alone does not route:
 | Multiple teams | Bounded contexts, even when the rest of the score is low. |
 | High consistency needs | Aggregates + domain events. Load entities-aggregates.md and domain-events.md. |
 
+## Classify every context, and every capability inside it
+
+Naming the contexts is half the job. The other half decides what gets built at all, and it is the
+half that gets skipped.
+
+**"Skip DDD" above means skip the patterns, not this section.** A simple CRUD project still needs
+to know which of its capabilities are commodity and which are the product, because that is what
+the sourcing pass reads — and a project too simple for aggregates is exactly the one that should
+be buying its login rather than writing one. Both Stage A initializers invoke this skill to
+classify every capability before sourcing runs, whatever the warrant score said about entities,
+aggregates and domain events.
+
+| Class | Meaning | Sourcing rule |
+| ----- | ------- | ------------- |
+| `core` | This is what the product is. A competitor copying it copies the product. | `build` — not a question. Build it and say so. |
+| `supporting` | Specific to this business, but not what it competes on. | `build-or-outsource` — ask, with build as a real option. |
+| `generic` | Every product of this kind needs it, and solutions already exist. | `adopt` — ask, with adopt as the recommendation. Building needs a stated reason. |
+
+**Classify the capability, not only the context.** A core context routinely contains generic
+capabilities, and one label over the whole context hides them. Billing can be core because the fee
+split and the ledger are this product's own rules, while card processing and payout rails inside it
+are generic. Authentication is the standard trap in the other direction: a context labelled generic
+whose capabilities are then all built by hand anyway.
+
+**The class must have a consequence.** A capability classified `generic` and then built, or `core`
+and then outsourced, is a contradiction, not a nuance. It is legal — the user may decide it — but it
+is recorded as an override with their reason, where a reader will see it. A classification that
+changes nothing is not a classification.
+
+Record the class of each context and capability with the model. When this skill runs inside
+`saas-workspace-initializer` Step a2, these classes are the input to its sourcing pass (Step a2.3),
+and each one lands in `.ptah/scope-decisions.md` as `subdomainClass` and `sourcingRule`.
+
 ## Rules that break silently
 
 1. Copy `Entity`, `EntityId`, and `ValueObject` from the references below. Do not hand-roll a base class.
 2. One aggregate per transaction; refer to other aggregates by id. Home: [references/entities-aggregates.md](references/entities-aggregates.md).
+3. The domain layer names no persistence technology. An ORM type in a domain interface — including in a specification — means the domain cannot compile without the ORM, and the persistence choice can no longer be made after the model. Home: [references/repository-pattern.md](references/repository-pattern.md).
 
 ## References
 
