@@ -546,6 +546,7 @@ describe('KnowledgeStateService', () => {
 
     async function openWithRunning() {
       jest.useFakeTimers();
+      service.startWatching(); // the pane is open
       rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
       rpc.listSources.mockResolvedValueOnce({
         sources: [{ ...source('s1'), syncState: 'running' as const }],
@@ -631,6 +632,7 @@ describe('KnowledgeStateService', () => {
     it('reads the sources again when the pane reopens on a kept selection', async () => {
       await openWithRunning();
       service.stopWatching();
+      service.startWatching();
       rpc.listSources.mockResolvedValue({
         sources: [
           {
@@ -656,6 +658,7 @@ describe('KnowledgeStateService', () => {
       await jest.advanceTimersByTimeAsync(1500); // poll A is now in flight
 
       service.stopWatching(); // pane closes
+      service.startWatching(); // and opens again
       rpc.listSources.mockResolvedValue({
         sources: [{ ...source('s1'), syncState: 'running' as const }],
       });
@@ -708,6 +711,42 @@ describe('KnowledgeStateService', () => {
       await jest.advanceTimersByTimeAsync(1500);
       expect(service.error()).toBeNull();
       service.stopWatching();
+    });
+
+    it('does not poll when the pane closes while the base list is loading', async () => {
+      await openWithRunning();
+      service.stopWatching();
+      service.startWatching(); // a new pane starts a delayed base read
+      let releaseBases: (value: { bases: unknown[] }) => void = () => undefined;
+      rpc.listBases.mockImplementationOnce(
+        () => new Promise((resolve) => (releaseBases = resolve)),
+      );
+      rpc.listSources.mockResolvedValue({
+        sources: [{ ...source('s1'), syncState: 'running' as const }],
+      });
+      const loading = service.refreshBases();
+
+      service.stopWatching(); // closes before the list arrives
+      releaseBases({ bases: [base('b1')] });
+      await loading;
+      const reads = rpc.listSources.mock.calls.length;
+      await jest.advanceTimersByTimeAsync(10_000);
+
+      expect(rpc.listSources.mock.calls.length).toBe(reads);
+    });
+
+    it('does not poll for a base list read made without a library pane', async () => {
+      jest.useFakeTimers();
+      rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
+      rpc.listSources.mockResolvedValue({
+        sources: [{ ...source('s1'), syncState: 'running' as const }],
+      });
+
+      await service.refreshBases(); // for example the base selector
+      const reads = rpc.listSources.mock.calls.length;
+      await jest.advanceTimersByTimeAsync(10_000);
+
+      expect(rpc.listSources.mock.calls.length).toBe(reads);
     });
 
     it('keeps reading while a source runs and stops when none does', async () => {

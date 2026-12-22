@@ -108,8 +108,12 @@ export class KnowledgeStateService implements MessageHandler {
   private readonly _reviewState = signal<KnowledgeLoadState>('idle');
 
   private sourceWatch: ReturnType<typeof setTimeout> | null = null;
-  /** Bumped when the pane closes, so a read still in flight cannot re-arm. */
-  private watchGeneration = 0;
+  /**
+   * How many library panes are open. The watch arms only while this is above
+   * zero, so a read that ends after the pane closed, a base list read made by
+   * another component, and a push cannot start polling with no pane to show it.
+   */
+  private watchers = 0;
   /** Numbers each source read; only the newest one may write its result. */
   private readSeq = 0;
   /** True once a failed poll has shown its error, until a read succeeds. */
@@ -377,7 +381,6 @@ export class KnowledgeStateService implements MessageHandler {
     options: { readonly poll?: boolean } = {},
   ): Promise<void> {
     this.stopWatchingSources();
-    const generation = this.watchGeneration;
     const seq = ++this.readSeq;
     if (!options.poll) this.pollErrorShown = false;
     const baseId = this._selectedBaseId();
@@ -402,7 +405,7 @@ export class KnowledgeStateService implements MessageHandler {
       this._sourcesState.set('ready');
       this.pollErrorShown = false;
       this.reportFinishedRuns(before, sources);
-      this.watchRunningSources(sources, generation);
+      this.watchRunningSources(sources);
     } catch (error: unknown) {
       // degradation-audit: reported - the error reaches the user through
       // `_error` and the `error` state; the bare `return` above only drops a
@@ -420,7 +423,7 @@ export class KnowledgeStateService implements MessageHandler {
         this._error.set(messageOf(error, 'The sources could not be read.'));
       }
       // One failed read must not freeze a run that is still going.
-      this.watchRunningSources(this._sources(), generation);
+      this.watchRunningSources(this._sources());
     }
   }
 
@@ -430,11 +433,8 @@ export class KnowledgeStateService implements MessageHandler {
    * "Preparing" until the user refreshed by hand, so the pane asks again while
    * any source is still running.
    */
-  private watchRunningSources(
-    sources: readonly KnowledgeSourceEntry[],
-    generation: number,
-  ): void {
-    if (generation !== this.watchGeneration) return;
+  private watchRunningSources(sources: readonly KnowledgeSourceEntry[]): void {
+    if (this.watchers === 0) return;
     this.stopWatchingSources();
     if (!sources.some((source) => source.syncState === 'running')) return;
     this.sourceWatch = setTimeout(() => {
@@ -443,10 +443,15 @@ export class KnowledgeStateService implements MessageHandler {
     }, SOURCE_WATCH_MS);
   }
 
+  /** A library pane calls this when it opens: sources are on screen. */
+  public startWatching(): void {
+    this.watchers += 1;
+  }
+
   /** The pane calls this when it closes: nothing is left to watch for. */
   public stopWatching(): void {
-    this.watchGeneration += 1;
-    this.stopWatchingSources();
+    this.watchers = Math.max(0, this.watchers - 1);
+    if (this.watchers === 0) this.stopWatchingSources();
   }
 
   private stopWatchingSources(): void {

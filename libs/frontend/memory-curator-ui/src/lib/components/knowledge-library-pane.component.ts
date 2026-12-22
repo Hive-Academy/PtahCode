@@ -487,6 +487,8 @@ export class KnowledgeLibraryPaneComponent implements OnInit, OnDestroy {
   });
 
   public ngOnInit(): void {
+    // Before the first read, so that read can arm the watch.
+    this.state.startWatching();
     void this.state.refreshBases();
     void this.state.refreshBinding();
   }
