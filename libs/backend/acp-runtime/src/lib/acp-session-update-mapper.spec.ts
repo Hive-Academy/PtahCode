@@ -759,6 +759,65 @@ describe('ACP chat tool cards', () => {
     ).toMatchObject({ toolName: 'Bash', toolInput: { command: 'pwd' } });
   });
 
+  it.each([
+    ['ptah_lane', { pattern: 'x' }, 'mcp__ptah__ptah_grep', { pattern: 'x' }],
+    ['"ptah_lane"', '{"pattern":"x"}', 'mcp__ptah__ptah_grep', { pattern: 'x' }],
+    ['github', { pattern: 'x' }, 'mcp__github__ptah_grep', { pattern: 'x' }],
+  ])('names an agy MCP call on server %s instead of a blank Bash card', (ServerName, Arguments, toolName, toolInput) => {
+    const project = projectUpdates();
+    expect(
+      project({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'mcp',
+        kind: 'execute',
+        title: 'MCP Tool ptah_grep',
+        rawInput: { ServerName, ToolName: 'ptah_grep', Arguments },
+      })[1],
+    ).toMatchObject({ toolName, toolInput });
+  });
+
+  it('opens a new thinking and text block after a tool call when chunks carry no message id', () => {
+    const project = projectUpdates();
+    const chunk = (sessionUpdate: 'agent_thought_chunk' | 'agent_message_chunk', text: string) =>
+      project({ sessionUpdate, content: { type: 'text', text } });
+    const rows = [
+      ...chunk('agent_thought_chunk', 'A1'),
+      ...chunk('agent_thought_chunk', 'A2'),
+      ...chunk('agent_message_chunk', 'before'),
+      ...project({ sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Read' }),
+      ...chunk('agent_thought_chunk', 'B'),
+      ...chunk('agent_message_chunk', 'after'),
+    ].flatMap((row) =>
+      row.eventType === 'thinking_delta' || row.eventType === 'text_delta'
+        ? [[row.eventType, row.blockIndex, row.delta]]
+        : [],
+    );
+    expect(rows).toEqual([
+      ['thinking_delta', 0, 'A1'],
+      ['thinking_delta', 0, 'A2'],
+      ['text_delta', 0, 'before'],
+      ['thinking_delta', 1, 'B'],
+      ['text_delta', 1, 'after'],
+    ]);
+  });
+
+  it('keeps the title and the envelope of an agy MCP call it cannot fully read', () => {
+    const present = (rawInput?: Record<string, unknown>) =>
+      projectUpdates()({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'mcp',
+        kind: 'execute',
+        title: 'MCP Tool ptah_grep',
+        ...(rawInput ? { rawInput } : {}),
+      })[1];
+    expect(present()).toMatchObject({ toolName: 'MCP Tool ptah_grep' });
+    const broken = { ServerName: 'ptah_lane', Arguments: '{bad' };
+    expect(present(broken)).toMatchObject({
+      toolName: 'mcp__ptah__ptah_grep',
+      toolInput: broken,
+    });
+  });
+
   it('presents a command on the original Bash card when input arrives late, then completes cancellation', () => {
     const project = projectUpdates();
     const [message, start] = project({

@@ -1,5 +1,6 @@
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import type { ProviderSessionEventBody } from '@ptah-extension/provider-session-contracts';
+import { antigravityMcpToolName } from '@ptah-extension/shared';
 
 const MAX_TOOL_OUTPUT_CHARS = 64 * 1024;
 const TRUNCATION_MARKER = '\n… [output truncated]';
@@ -125,11 +126,54 @@ function toolDiffs(content: unknown): ToolDiff[] {
   });
 }
 
+/** agy names Ptah's own MCP attachment `ptah_lane`; its cards read `mcp__ptah__*`. */
+const AGY_PTAH_SERVER = 'ptah_lane';
+
+/** A string field that agy may send JSON-quoted (`"\"ptah_lane\""`). */
+function unquoted(value: unknown): string | undefined {
+  const text = stringValue(value);
+  return text?.replace(/^"(.*)"$/, '$1') || undefined;
+}
+
+/** The tool arguments inside an agy MCP envelope: an object, or its JSON text. */
+function mcpArguments(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value !== 'string') return isRecord(value) ? value : undefined;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return isRecord(parsed) ? parsed : undefined;
+  } catch {
+    // degradation-audit: optional-capability - unreadable arguments leave the
+    // caller to show the whole envelope, so nothing is hidden.
+    return undefined;
+  }
+}
+
+/**
+ * The card of an Antigravity MCP call. agy reports each one as
+ * `MCP Tool <tool>` with kind `execute` and the server and arguments in its
+ * input, so without this the call would show as a `Bash` row with no command.
+ */
+function presentAgyMcpTool(
+  title: string | undefined,
+  input: Record<string, unknown> | undefined,
+): { toolName: string; input?: Record<string, unknown> } | undefined {
+  const tool = title && antigravityMcpToolName(title, input);
+  if (!tool) return undefined;
+  const server = unquoted(input?.['ServerName']);
+  if (!server) return { toolName: title, input };
+  return {
+    toolName: `mcp__${server === AGY_PTAH_SERVER ? 'ptah' : server}__${tool}`,
+    input: mcpArguments(input?.['Arguments']) ?? input,
+  };
+}
+
 function presentTool(details: ToolCallDetails): {
   toolName: string;
   input?: Record<string, unknown>;
 } {
   const { kind, title, input } = details;
+  const mcpCall = presentAgyMcpTool(title, input);
+  if (mcpCall) return mcpCall;
   const diffs = Array.from(details.diffs?.values() ?? []);
   if (kind === 'execute') {
     const command =
@@ -254,6 +298,16 @@ export function createAcpSessionUpdateMapper(
    */
   let userTurns = 0;
   let lastWasUser = false;
+  /**
+   * Tool calls seen so far. Chunks without a message id on the two sides of a
+   * tool call are different blocks, so each side gets its own fallback id.
+   */
+  let toolCalls = 0;
+  const chunkItemId = (
+    update: Record<string, unknown>,
+    fallback: string,
+  ): string =>
+    itemIdOf(update, toolCalls === 0 ? fallback : `${fallback}-${toolCalls}`);
 
   /**
    * Remember what a non-final update carried; on a final status emit the
@@ -377,7 +431,7 @@ export function createAcpSessionUpdateMapper(
           return [
             {
               type: 'textDelta',
-              itemId: itemIdOf(update, AGENT_MESSAGE_ITEM),
+              itemId: chunkItemId(update, AGENT_MESSAGE_ITEM),
               delta: content['text'],
             },
           ];
@@ -396,7 +450,7 @@ export function createAcpSessionUpdateMapper(
           ? [
               {
                 type: 'reasoning',
-                itemId: itemIdOf(update, AGENT_THOUGHT_ITEM),
+                itemId: chunkItemId(update, AGENT_THOUGHT_ITEM),
                 text: content['text'],
                 phase: 'delta',
               },
@@ -422,6 +476,7 @@ export function createAcpSessionUpdateMapper(
       }
 
       case 'tool_call': {
+        toolCalls++;
         if (
           typeof update.toolCallId !== 'string' ||
           typeof update.title !== 'string'
