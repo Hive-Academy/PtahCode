@@ -105,6 +105,11 @@ test('Command Center overlays open at their trigger', async ({ electronApp, ui, 
     // One position per popup: a second entry means that the popup moved or resized after its first paint.
     expect(popups.filter(({ path }) => path.length > 1)).toEqual([]);
     expect(report.filter((entry) => entry.title && !entry.popups.length).map((entry) => entry.name)).toEqual([]);
+    const clicks = report.filter((entry) => entry.kind === 'click');
+    expect(clicks.length).toBeGreaterThan(0);
+    // Each clicked trigger opens a popup, and none paints in the window corner.
+    expect(clicks.filter((entry) => !entry.popups.length).map((entry) => entry.name)).toEqual([]);
+    expect(popups.filter(({ path }) => path[0][1] <= 1 && path[0][2] <= 1)).toEqual([]);
   }
   for (const theme of ['dark', 'light'] as const) {
     await setTheme(page, theme);

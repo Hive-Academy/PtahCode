@@ -40,6 +40,7 @@ import {
   ownerKeySuffix,
   resetPassage,
   usedPercent,
+  windowModelScope,
   windowObservedAt,
 } from '@ptah-extension/shared';
 import {
@@ -88,7 +89,8 @@ export function buildStatsLimitViewModel(
       freshnessMs: FRESHNESS_MS,
     },
   };
-  const session = sessionPlan(input, ctx);
+  // Before the session exists no model is resolved: show the whole account.
+  const session = input.sessionId === null ? everyScopePlan(input, ctx) : sessionPlan(input, ctx);
   const laneTiles = groupLaneRuns(input.laneRuns).map((runs) =>
     laneTile(runs, input.owners, session, ctx),
   );
@@ -209,11 +211,8 @@ export function buildStatsLimitViewModel(
     // chat. A `provider-api` reading counts the account on every machine
     // (Ollama Cloud's request meter), so the card keeps it.
     const shown = unclaimedLocalUsage(snapshot);
-    // No run names a model here, so the card lists the windows of every scope
-    // (Claude's Opus week), as the Analytics page does.
-    const scopes = new Set([null, ...[...shown.windows, ...shown.ownerEvidence].map(limit => limit.modelScope ?? null)]);
-    const plan = mergePlans([...scopes].map(sessionModelScope =>
-      sessionPlan({ ...input, owners: [shown], sessionOwnerKey: key, sessionModelScope }, ctx)));
+    // No run names a model here, so the card lists the windows of every scope.
+    const plan = everyScopePlan({ ...input, owners: [shown], sessionOwnerKey: key }, ctx);
     if (!plan.tiles.some(isSpendTile) && !hasReading(shown, input.now)) continue;
     const base = `provider:owner:${key}`;
     const id = rowIds.has(base) ? `${base}:${providerId}` : base;
@@ -434,6 +433,20 @@ function mergePlans(plans: readonly SessionPlan[]): SessionPlan {
     renderedEvidence,
     ...(indicator && { indicator }),
   };
+}
+
+/**
+ * The session owner's plan with the windows of every model scope (Claude's
+ * Opus week), as the Analytics page lists them.
+ */
+function everyScopePlan(input: StatsLimitViewModelInput, ctx: StatsLimitContext): SessionPlan {
+  const snapshot = input.owners.find(entry => entry.owner.key === input.sessionOwnerKey);
+  const scopes = new Set<string | null>([
+    null,
+    ...(snapshot?.windows ?? []).map(window => windowModelScope(window) ?? null),
+    ...(snapshot?.ownerEvidence ?? []).map(evidence => evidence.modelScope ?? null),
+  ]);
+  return mergePlans([...scopes].map(sessionModelScope => sessionPlan({ ...input, sessionModelScope }, ctx)));
 }
 
 function ownerNote(owner: string, note: string): OwnerLimitDetailRow {

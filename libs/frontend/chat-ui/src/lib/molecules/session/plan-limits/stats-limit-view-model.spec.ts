@@ -1550,6 +1550,17 @@ describe('inspector owner supplement', () => {
     expect(rows[0].windows[2].window?.state).toBe('limit-reached');
   });
 
+  it('lists the model windows of the main account before the session exists', () => {
+    // The scope can come from the window key alone.
+    const { modelScope: _scope, ...opus } = weeklyOpusExhausted();
+    const owners = [snapshot(CLAUDE_A, { windows: [planWindow(), opus] })];
+    const labels = (sessionId: string | null) => buildStatsLimitViewModel(input({
+      sessionId, sessionOwnerKey: CLAUDE_A.key, sessionModelScope: null, owners,
+    })).planTiles.map(tile => tile.label);
+    expect(labels(null)).toEqual(['5-hour', 'Weekly · Opus']);
+    expect(labels('s1')).toEqual(['5-hour']);
+  });
+
   it('shows the balance of an unused account that reports no window', () => {
     const credits = { hasCredits: true, unlimited: false, balance: '12.50' };
     const bare = snapshot(CODEX, { windows: [], credits });
