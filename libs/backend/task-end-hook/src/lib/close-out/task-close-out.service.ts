@@ -14,6 +14,7 @@ import {
   isIssue,
   isSuccess,
   parseDoneRefs,
+  parseTodoRefs,
   sanitizeCloseOutError,
   sessionRef,
   type SessionCurationOutcome,
@@ -409,8 +410,14 @@ export class TaskCloseOutService {
         reason: 'no-linked-sessions',
         detail: previous?.detail ?? null,
       };
-    const done = parseDoneRefs(this.storedMemoryDetail(runId));
+    const stored = this.storedMemoryDetail(runId);
+    const done = parseDoneRefs(stored);
+    const refs = new Set([...sessions].map(sessionRef));
+    // Sessions that failed before and have no link now. They stay on the list
+    // and keep the step failed, so a later retry can reach them again.
+    const missing = [...parseTodoRefs(stored)].filter((ref) => !refs.has(ref));
     const finished = new Set(done);
+    const todo = new Set(missing);
     const outcomes: SessionCurationOutcome[] = [];
     for (const sessionId of sessions) {
       const ref = sessionRef(sessionId);
@@ -429,8 +436,10 @@ export class TaskCloseOutService {
       outcomes.push(outcome);
       if (isSuccess(outcome)) {
         finished.add(ref);
-        this.saveProgress(runId, finished);
+        todo.delete(ref);
+        this.saveProgress(runId, finished, todo);
       } else if (isIssue(outcome)) {
+        todo.add(ref);
         this.warnSafely('[task-close-out] memory curation did not succeed', {
           runId,
           taskId,
@@ -446,12 +455,14 @@ export class TaskCloseOutService {
     const detail = formatMemoryDetail(
       outcomes,
       [...done].filter((ref) => !listed.has(ref)),
+      missing,
     );
     const ran = outcomes.filter(isSuccess).length;
-    if (outcomes.some(isIssue))
+    if (outcomes.some(isIssue) || missing.length > 0)
       return {
         state: 'failed',
-        reason: ran > 0 ? 'curation-partial' : 'curation-failed',
+        reason:
+          ran > 0 || done.size > 0 ? 'curation-partial' : 'curation-failed',
         detail,
       };
     if (ran === 0)
@@ -472,12 +483,17 @@ export class TaskCloseOutService {
    * final detail replaces it. This is best effort: a failed write costs a
    * repeat pass after a crash, and must not stop the loop.
    */
-  private saveProgress(runId: string, finished: ReadonlySet<string>): void {
+  private saveProgress(
+    runId: string,
+    finished: ReadonlySet<string>,
+    todo: ReadonlySet<string>,
+  ): void {
     try {
       this.store.recordCloseOutStepProgress(
         runId,
         'memory',
-        `in-progress done=${[...finished].join(',')}`,
+        `in-progress done=${[...finished].join(',')}` +
+          (todo.size > 0 ? ` todo=${[...todo].join(',')}` : ''),
       );
     } catch (error: unknown) {
       // degradation-audit: reported - the final detail still lists the

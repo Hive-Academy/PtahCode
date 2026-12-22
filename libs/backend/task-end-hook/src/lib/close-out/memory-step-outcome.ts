@@ -56,8 +56,13 @@ export function sessionRef(sessionId: string): string {
 }
 
 const SECRET_RULES: readonly RegExp[] = [
-  // `token=abc`, `client_secret=abc`, `"api_key": "abc"`, `Authorization: Basic abc`.
-  /[\w-]*(?:authorization|token|secret|password|passwd|api[_-]?key|access[_-]?key)(?:\\?["'])?\s*[:=]\s*(?:(?:bearer|basic)\s+)?(?:\\?"(?:[^"\\\r\n]|\\.)*"?|'(?:[^'\\\r\n]|\\.)*'?|[^\s"',;&]+)/gi,
+  // `token=abc`, `client_secret=abc`, `secretKey=abc`, `pwd=abc`, `"api_key": "abc"`,
+  // `Authorization: Basic abc`. A quoted value is consumed whole.
+  /[\w-]*(?:authorization|token|secret|password|passwd|pwd|api[_-]?key|access[_-]?key|private[_-]?key|session[_-]?(?:id|key))[\w-]*(?:\\?["'])?\s*[:=]\s*(?:(?:bearer|basic)\s+)?(?:\\?"(?:[^"\\\r\n]|\\.)*"?|'(?:[^'\\\r\n]|\\.)*'?|[^\s"',;&]+)/gi,
+  // A cookie header carries several values: redact the rest of the line.
+  /\b(?:set-)?cookie\s*[:=][^\r\n]*/gi,
+  // User information in a URL: `scheme://user:pass@host`.
+  /\b[a-z][a-z0-9+.-]*:\/\/[^\s/@]+@/gi,
   /\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
   // Provider token prefixes and JSON web tokens.
   /\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|glpat-[A-Za-z0-9_-]{20,})/g,
@@ -68,15 +73,19 @@ const SECRET_RULES: readonly RegExp[] = [
 ];
 
 /**
- * Paths can hold spaces (`C:\Users\Jane Doe\x`). Node quotes such a path in
- * its error text, so a quoted span with a separator is replaced whole. A path
- * that starts at a drive letter or a home folder and is not quoted is read
- * segment by segment, so a space inside a folder name does not end it. The
- * last rule catches any other token with a separator and a second segment.
+ * Paths can hold spaces (`C:\Users\Jane Doe\x`) and apostrophes. Node quotes
+ * such a path in its error text, so a quoted span with a separator is
+ * replaced whole, up to the closing quote that is followed by a delimiter. A
+ * path that is not quoted is read segment by segment, so a space inside a
+ * folder name does not end it. The name of the user folder under `/home`,
+ * `/Users` and `C:\Users` may hold spaces and runs to the next separator or
+ * the end of the line. The last rule catches any other token with a
+ * separator and a second segment.
  */
 const PATH_RULES: readonly RegExp[] = [
-  /(["'`])[^"'`\r\n]*[\\/][^"'`\r\n]*\1/g,
-  /(?:[A-Za-z]:[\\/]|~[\\/]|\/(?:home|Users|root)\/)(?:[^"'`<>|\r\n\\/]+[\\/])*[^\s"'`<>|,;()\\/]*/g,
+  /(["'`])[^\r\n]*?[\\/][^\r\n]*?\1(?=[\s,;:)\]}.]|$)/gm,
+  /(?:\/(?:home|Users)\/|[A-Za-z]:[\\/]Users[\\/])[^\\/\r\n"'`<>|]*(?:[\\/](?:[^"'`<>|\r\n\\/]+[\\/])*[^\s"'`<>|,;()\\/]*)?/g,
+  /(?:[A-Za-z]:[\\/]|~[\\/]|\/root\/)(?:[^"'`<>|\r\n\\/]+[\\/])*[^\s"'`<>|,;()\\/]*/g,
   /(?:[A-Za-z]:)?[\\/][^\s"'`<>|,;()]+[\\/][^\s"'`<>|,;()]*/g,
 ];
 
@@ -177,7 +186,11 @@ export function isIssue(outcome: SessionCurationOutcome): boolean {
  * (`done=`, which a retry reads back) and one entry per session that did not.
  * `keptDone` holds references that an earlier attempt curated for a session
  * that is not in the current list; they stay in `done=` so a later attempt
- * that lists the session again does not curate it a second time.
+ * that lists the session again does not curate it a second time. `todo=` lists
+ * every session that still needs a pass, with `keptTodo` for the sessions that
+ * failed earlier and are not in the current list. The step stays failed while
+ * `todo=` is not empty, so a failed session is never dropped because its link
+ * is gone for one attempt.
  *
  * `total=3 ran=1 gated=0 stalled=1 failed=0 threw=1 carried=0 done=ab12cd34ef
  *  | stalled:0f9e8d7c6b:curator-queue-wait-timeout | threw:1a2b3c4d5e:pass`
@@ -185,6 +198,7 @@ export function isIssue(outcome: SessionCurationOutcome): boolean {
 export function formatMemoryDetail(
   outcomes: readonly SessionCurationOutcome[],
   keptDone: readonly string[] = [],
+  keptTodo: readonly string[] = [],
 ): string {
   const count = (kind: MemoryResultKind): number =>
     outcomes.filter((outcome) => outcome.kind === kind).length;
@@ -192,13 +206,15 @@ export function formatMemoryDetail(
     ...outcomes.filter(isSuccess).map((outcome) => outcome.ref),
     ...keptDone,
   ];
+  const issues = outcomes.filter(isIssue);
+  const todo = [...issues.map((outcome) => outcome.ref), ...keptTodo];
   const head = [
     `total=${outcomes.length}`,
     ...KINDS.map((kind) => `${kind}=${count(kind)}`),
     `carried=${outcomes.filter((outcome) => outcome.carried).length}`,
     `done=${done.join(',')}`,
+    ...(todo.length > 0 ? [`todo=${todo.join(',')}`] : []),
   ].join(' ');
-  const issues = outcomes.filter(isIssue);
   const listed = issues.slice(0, MAX_LISTED_ISSUES).map((outcome) => {
     const parts = [outcome.kind, outcome.ref, outcome.code ?? 'no-code'];
     if (outcome.error) parts.push(outcome.error);
@@ -212,5 +228,11 @@ export function formatMemoryDetail(
 /** The session references that an earlier attempt already curated. */
 export function parseDoneRefs(detail: string | null): ReadonlySet<string> {
   const match = detail ? /(?:^|\s)done=([0-9a-f,]*)/.exec(detail) : null;
+  return new Set(match?.[1]?.split(',').filter(Boolean) ?? []);
+}
+
+/** The session references that still need a pass, from an earlier attempt. */
+export function parseTodoRefs(detail: string | null): ReadonlySet<string> {
+  const match = detail ? /(?:^|\s)todo=([0-9a-f,]*)/.exec(detail) : null;
   return new Set(match?.[1]?.split(',').filter(Boolean) ?? []);
 }

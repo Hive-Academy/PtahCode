@@ -51,6 +51,17 @@ describe('sanitizeCloseOutError', () => {
       `jwt ${['eyJhbGciOi', 'eyJzdWIiOi', 'c2lnbmF0dXJl'].join('.')} bad`,
       'jwt [redacted] bad',
     ],
+    ['a URL with a password and no path', 'connect postgres://app:pw1@db:5432 failed', 'connect [redacted]db:5432 failed'],
+    ['a camel-case secret key', 'secretKey=abc failed', '[redacted] failed'],
+    ['a private key assignment', 'private_key: abc failed', '[redacted] failed'],
+    ['a pwd assignment', 'pwd=abc failed', '[redacted] failed'],
+    ['a cookie header', 'Cookie: session=abc; theme=dark', '[redacted]'],
+    [
+      'a path with an apostrophe in quotes',
+      "open 'C:\\Users\\O'Brien\\x.json' failed",
+      'open <path> failed',
+    ],
+    ['a user folder with a space and no more segments', 'open /home/dev team', 'open <path>'],
     ['a long hex digest', `id ${'a1'.repeat(20)} bad`, 'id [redacted] bad'],
   ])('replaces %s', (_label, message, expected) => {
     expect(sanitizeCloseOutError(new Error(message))).toBe(`Error: ${expected}`);

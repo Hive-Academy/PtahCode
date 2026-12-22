@@ -1504,6 +1504,7 @@ describe('TaskCloseOutService', () => {
       });
       expect(memoryOf(run)?.detail).toBe(
         `total=3 ran=2 gated=0 stalled=1 failed=0 threw=0 carried=0 done=${sessionRef('s1')},${sessionRef('s3')}` +
+          ` todo=${sessionRef('s2')}` +
           ` | stalled:${sessionRef('s2')}:curator-queue-wait-timeout`,
       );
       expect(log.warn).toHaveBeenCalledTimes(1);
@@ -1543,6 +1544,7 @@ describe('TaskCloseOutService', () => {
       });
       expect(memoryOf(run)?.detail).toBe(
         `total=3 ran=0 gated=0 stalled=1 failed=1 threw=1 carried=0 done=` +
+          ` todo=${sessionRef('s1')},${sessionRef('s2')},${sessionRef('s3')}` +
           ` | stalled:${sessionRef('s1')}:no-reason` +
           ` | failed:${sessionRef('s2')}:no-reason+kept+transcript-read-failed` +
           ` | threw:${sessionRef('s3')}:unexpected`,
@@ -1759,7 +1761,7 @@ describe('TaskCloseOutService', () => {
       await service.run({ ...input, sessionIds: ['s1', 's2', 's3'] });
       expect(progress.mock.calls.map(([, , detail]) => detail)).toEqual([
         `in-progress done=${sessionRef('s1')}`,
-        `in-progress done=${sessionRef('s1')},${sessionRef('s3')}`,
+        `in-progress done=${sessionRef('s1')},${sessionRef('s3')} todo=${sessionRef('s2')}`,
       ]);
     });
 
@@ -1803,6 +1805,31 @@ describe('TaskCloseOutService', () => {
       const last = await service.run({ ...input, sessionIds: ['s1', 's2'] });
       expect(curate.mock.calls.map(([id]) => id)).toEqual(['s1', 's2', 's2']);
       expect(memoryOf(last)).toMatchObject({ state: 'ok', reason: null });
+    });
+
+    it('keeps the step failed while a failed session has no link, and retries it when the link is back', async () => {
+      const curate = jest
+        .fn()
+        .mockResolvedValueOnce(ran)
+        .mockResolvedValueOnce(stalled)
+        .mockResolvedValueOnce(ran);
+      const { service } = memoryHost(curate);
+      await service.run({ ...input, sessionIds: ['s1', 's2'] });
+      // The link of the failed session s2 is gone for one attempt.
+      const partial = await service.run({ ...input, sessionIds: ['s1'] });
+      expect(memoryOf(partial)).toMatchObject({
+        state: 'failed',
+        reason: 'curation-partial',
+      });
+      expect(memoryOf(partial)?.detail).toContain(
+        `done=${sessionRef('s1')} todo=${sessionRef('s2')}`,
+      );
+      expect(curate).toHaveBeenCalledTimes(2);
+      // The link is back: only s2 is curated, and the step completes.
+      const last = await service.run({ ...input, sessionIds: ['s1', 's2'] });
+      expect(curate.mock.calls.map(([id]) => id)).toEqual(['s1', 's2', 's2']);
+      expect(memoryOf(last)).toMatchObject({ state: 'ok', reason: null });
+      expect(memoryOf(last)?.detail).not.toContain('todo=');
     });
 
     it('still skips a first attempt with no linked sessions', async () => {
