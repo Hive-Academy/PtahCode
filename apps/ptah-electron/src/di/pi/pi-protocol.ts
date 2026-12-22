@@ -82,6 +82,9 @@ export function piEnvironment(root: string): Record<string, string> {
     XDG_CACHE_HOME: join(root, 'cache'),
     PI_CODING_AGENT_DIR: join(root, 'agent'),
     LANG: 'C.UTF-8',
+    // Never contact pi.dev for version checks or model catalogs.
+    PI_OFFLINE: '1',
+    PI_SKIP_VERSION_CHECK: '1',
     PATH: system ? join(system, 'System32') : '/usr/bin:/bin',
     ...(system ? { SystemRoot: system } : {}),
   };

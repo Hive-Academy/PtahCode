@@ -12,7 +12,12 @@ import whichLib from 'which';
 import { readFile } from 'fs/promises';
 import * as path from 'path';
 import type { ChildProcess } from 'child_process';
-import { defaultOrphanCleanupDependencies, killProcessTree, scheduleWindowsOrphanCleanup, terminateProcessHandle } from '@ptah-extension/platform-core';
+import {
+  defaultOrphanCleanupDependencies,
+  killProcessTree,
+  scheduleWindowsOrphanCleanup,
+  terminateProcessHandle,
+} from '@ptah-extension/platform-core';
 import type {
   IProcessSpawner,
   ProcessErrorListener,
@@ -124,7 +129,10 @@ class ChildProcessHandle implements SpawnedProcessHandle {
   readonly whenSpawned: Promise<number | null>;
   orphanCleanupDone?: Promise<void>;
 
-  constructor(private readonly child: ChildProcess, private readonly closeJob: () => void) {
+  constructor(
+    private readonly child: ChildProcess,
+    private readonly closeJob: () => void,
+  ) {
     this.whenSpawned = Promise.resolve(child.pid ?? null);
   }
 
@@ -361,8 +369,10 @@ export function spawnCli(
     });
   }
 
-  const startedAt = options.cleanupOrphanDescendants === true && process.platform === 'win32'
-    ? defaultOrphanCleanupDependencies.now() : undefined;
+  const startedAt =
+    options.cleanupOrphanDescendants === true && process.platform === 'win32'
+      ? defaultOrphanCleanupDependencies.now()
+      : undefined;
   const child = crossSpawn(binary, args, {
     cwd: options.cwd,
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -370,12 +380,23 @@ export function spawnCli(
     detached,
     windowsHide: !(options.needsConsole && process.platform === 'win32'),
   });
-  const closeJob = assignCliWindowsJob(child, options.windowsJobPolicy, options.windowsJob);
+  const closeJob = assignCliWindowsJob(
+    child,
+    options.windowsJobPolicy,
+    options.windowsJob,
+  );
   const handle = new ChildProcessHandle(child, closeJob);
   if (startedAt !== undefined) {
     child.once('exit', () => {
-      handle.orphanCleanupDone = scheduleWindowsOrphanCleanup(child.pid, startedAt, detached,
-        (error) => { process.emitWarning(error); }, defaultOrphanCleanupDependencies);
+      handle.orphanCleanupDone = scheduleWindowsOrphanCleanup(
+        child.pid,
+        startedAt,
+        detached,
+        (error) => {
+          process.emitWarning(error);
+        },
+        defaultOrphanCleanupDependencies,
+      );
     });
   }
   return handle;
@@ -395,6 +416,16 @@ export const CLI_NO_COLOR_ENV: Record<string, string> = {
   FORCE_COLOR: '0',
   NO_COLOR: '1',
   NODE_NO_READLINE: '1',
+};
+
+/**
+ * Keep the Pi CLI from contacting pi.dev for version checks and model
+ * catalogs. It sits in the shared base so that every Pi launch gets it: lanes,
+ * version probes, model lists and sign-in checks. Only Pi reads these names.
+ */
+const PI_OFFLINE_ENV: Record<string, string> = {
+  PI_OFFLINE: '1',
+  PI_SKIP_VERSION_CHECK: '1',
 };
 
 /**
@@ -456,9 +487,12 @@ export function cliLaneBaseEnv(
   seed: AmbientEnvSeed = sharedAmbientEnvSeed(),
 ): Record<string, string> {
   const base = composeChildEnv(hostEnv, seed, LANE_BASE_NO_RESOLUTION);
-  // `CLI_NO_COLOR_ENV` holds only strings, so the result is still positive —
+  // Both constants hold only strings, so the result is still positive —
   // the one place that is true by inspection rather than by the signature.
-  return applyLaneEnvOver(base, CLI_NO_COLOR_ENV) as Record<string, string>;
+  return applyLaneEnvOver(base, {
+    ...CLI_NO_COLOR_ENV,
+    ...PI_OFFLINE_ENV,
+  }) as Record<string, string>;
 }
 
 /**
@@ -561,7 +595,9 @@ export function probeCliVersion(
   timeoutMs = 5000,
   spawner?: IProcessSpawner,
 ): Promise<string | undefined> {
-  return probeCliVersionDetailed(binary, args, timeoutMs, spawner).then(({ version }) => version);
+  return probeCliVersionDetailed(binary, args, timeoutMs, spawner).then(
+    ({ version }) => version,
+  );
 }
 
 export function probeCliVersionDetailed(
@@ -571,47 +607,66 @@ export function probeCliVersionDetailed(
   spawner?: IProcessSpawner,
   waitForExit = false,
   logTerminationFailure = (error: unknown): void => {
-    process.emitWarning(error instanceof Error ? error : new Error(String(error)));
+    process.emitWarning(
+      error instanceof Error ? error : new Error(String(error)),
+    );
   },
 ): Promise<{ version: string | undefined; exitCode: number | null }> {
   return new Promise((resolve, reject) => {
     let stdout = '';
     const child = spawnCli(binary, args, {
-      spawner, detached: true, cleanupOrphanDescendants: waitForExit,
+      spawner,
+      detached: true,
+      cleanupOrphanDescendants: waitForExit,
     });
     let markExited: () => void = () => undefined;
-    const exited = new Promise<void>((resolveExit) => { markExited = resolveExit; });
+    const exited = new Promise<void>((resolveExit) => {
+      markExited = resolveExit;
+    });
     let processGone = false;
     const observeExit = (): void => {
       processGone = true;
       markExited();
     };
-    const onData = (data: string): void => { stdout += data; };
+    const onData = (data: string): void => {
+      stdout += data;
+    };
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
       child.stdout?.off('data', onData);
       const stop = terminateProcessHandle(
-        child, exited, () => processGone, killProcessTree, logTerminationFailure, waitForExit,
+        child,
+        exited,
+        () => processGone,
+        killProcessTree,
+        logTerminationFailure,
+        waitForExit,
       );
       if (!waitForExit) resolve({ version: undefined, exitCode: null });
       // degradation-audit: reported — reject forwards the failure to the caller.
-      void stop.then(async () => {
-        await child.orphanCleanupDone;
-        resolve({ version: undefined, exitCode: child.exitCode });
-      }).catch(reject);
+      void stop
+        .then(async () => {
+          await child.orphanCleanupDone;
+          resolve({ version: undefined, exitCode: child.exitCode });
+        })
+        .catch(reject);
     }, timeoutMs);
 
     child.stdout?.setEncoding('utf8');
     child.stdout?.on('data', onData);
     child.once('exit', observeExit);
-    const finish = (version: string | undefined, exitCode: number | null): void => {
+    const finish = (
+      version: string | undefined,
+      exitCode: number | null,
+    ): void => {
       observeExit();
       clearTimeout(timer);
       child.stdout?.off('data', onData);
       if (timedOut) return;
       void Promise.resolve(child.orphanCleanupDone).then(
-        () => resolve({ version, exitCode }), reject,
+        () => resolve({ version, exitCode }),
+        reject,
       );
     };
     child.once('close', (exitCode) => {
@@ -723,7 +778,12 @@ function carriesMessagingBlock(options: CliCommandOptions): boolean {
 export function fullPromptPreambles(
   options: CliCommandOptions,
 ): ResumeDeliveredPreambles {
-  return { lanePolicy: options.lanePolicyDelivery === undefined || options.lanePolicyDelivery === 'task-prompt', messaging: carriesMessagingBlock(options) };
+  return {
+    lanePolicy:
+      options.lanePolicyDelivery === undefined ||
+      options.lanePolicyDelivery === 'task-prompt',
+    messaging: carriesMessagingBlock(options),
+  };
 }
 
 /**
@@ -760,7 +820,10 @@ export function buildTaskPrompt(
   const delivered = restoredContext
     ? options.resumeDeliveredPreambles
     : undefined;
-  const omitToolPolicy = delivered?.lanePolicy === true || (options.lanePolicyDelivery !== undefined && options.lanePolicyDelivery !== 'task-prompt');
+  const omitToolPolicy =
+    delivered?.lanePolicy === true ||
+    (options.lanePolicyDelivery !== undefined &&
+      options.lanePolicyDelivery !== 'task-prompt');
   const omitMessaging = delivered?.messaging === true;
   let taskPrompt = '';
   const systemContext = options.projectGuidance;
@@ -805,7 +868,9 @@ export function buildTaskPrompt(
   }
 
   if (carriesMessagingBlock(options) && !omitMessaging) {
-    taskPrompt += PROMPT_SECTION_DELIMITER + renderLaneMessagingGuidance(options.ptahMcpDisplayName);
+    taskPrompt +=
+      PROMPT_SECTION_DELIMITER +
+      renderLaneMessagingGuidance(options.ptahMcpDisplayName);
   }
 
   // Last, so it is the closest instruction to the lane's final message
@@ -821,8 +886,14 @@ export function buildTaskPrompt(
 }
 
 /** Bound only the instruction preamble carried in an argv prompt. */
-export function buildArgvTaskPrompt(options: CliCommandOptions, cli: CliType): string {
-  const bare = buildTaskPrompt({ ...options, projectGuidance: undefined, role: undefined }, cli);
+export function buildArgvTaskPrompt(
+  options: CliCommandOptions,
+  cli: CliType,
+): string {
+  const bare = buildTaskPrompt(
+    { ...options, projectGuidance: undefined, role: undefined },
+    cli,
+  );
   const policyBytes = bare.includes(PTAH_LANE_POLICY)
     ? Buffer.byteLength(PTAH_LANE_POLICY, 'utf8') + 2
     : 0;
@@ -845,13 +916,21 @@ export function buildArgvTaskPrompt(options: CliCommandOptions, cli: CliType): s
     ? `\n[Role condensed for argv; read ${options.role.sourcePath}]`
     : '';
   // Reserve role space first: guidance gives way before role, and policy is immutable.
-  const rolePart = role && remaining > delimiterBytes
-    ? fit(role, remaining - delimiterBytes, roleMarker)
-    : '';
-  remaining -= rolePart ? Buffer.byteLength(rolePart, 'utf8') + delimiterBytes : 0;
-  const guidance = options.projectGuidance && remaining > delimiterBytes
-    ? fit(options.projectGuidance, remaining - delimiterBytes, '\n[Project guidance truncated for argv]')
-    : '';
+  const rolePart =
+    role && remaining > delimiterBytes
+      ? fit(role, remaining - delimiterBytes, roleMarker)
+      : '';
+  remaining -= rolePart
+    ? Buffer.byteLength(rolePart, 'utf8') + delimiterBytes
+    : 0;
+  const guidance =
+    options.projectGuidance && remaining > delimiterBytes
+      ? fit(
+          options.projectGuidance,
+          remaining - delimiterBytes,
+          '\n[Project guidance truncated for argv]',
+        )
+      : '';
   return `${guidance ? guidance + PROMPT_SECTION_DELIMITER : ''}${rolePart ? rolePart + PROMPT_SECTION_DELIMITER : ''}${bare}`;
 }
 

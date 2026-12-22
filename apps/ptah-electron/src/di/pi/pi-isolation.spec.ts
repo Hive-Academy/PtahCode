@@ -37,6 +37,8 @@ describe('Pi worker launch', () => {
           'XDG_CACHE_HOME',
           'PI_CODING_AGENT_DIR',
           'LANG',
+          'PI_OFFLINE',
+          'PI_SKIP_VERSION_CHECK',
           'PATH',
           ...(process.platform === 'win32' ? ['SystemRoot'] : []),
         ].sort(),
