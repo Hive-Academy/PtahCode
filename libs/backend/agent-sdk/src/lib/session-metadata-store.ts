@@ -3389,6 +3389,7 @@ export class SessionMetadataStore {
     providerId?: string,
     pluginConfigAncestorRoots?: readonly string[],
     phase?: PhaseDispatchV1,
+    questionCards?: ChatQuestionCards,
   ): Promise<SessionMetadata> {
     // Same invariant SessionRegistry.bindRealSessionId enforces on the same
     // value three lines away in SdkAgentAdapter. A record keyed by '' is not a
@@ -3409,6 +3410,7 @@ export class SessionMetadataStore {
       const updated = {
         ...existing,
         ...(phase ? { phase } : {}),
+        ...(questionCards === 'page' ? { questionCards: 'page' as const } : {}),
         phaseState: phase || existing.phase ? 'present' as const : existing.phaseState ?? 'none' as const,
         lastActiveAt: Date.now(),
         ...(knownProviderId ? { providerId: knownProviderId } : {}),
@@ -3443,6 +3445,9 @@ export class SessionMetadataStore {
         ? { pluginConfigAncestorRoots }
         : {}),
       ...(phase ? { phase } : {}),
+      // Written with the record itself, so a crash cannot leave a page
+      // session without its mode.
+      ...(questionCards === 'page' ? { questionCards: 'page' as const } : {}),
       phaseState: phase ? 'present' : 'none',
       ...(blankToUndefined(providerId)
         ? { providerId: blankToUndefined(providerId) }
@@ -3500,25 +3505,6 @@ export class SessionMetadataStore {
       );
     });
     if (workspaceId) this.emitChange('updated', sessionId, workspaceId);
-  }
-
-  /**
-   * Record that a session asks its questions on the project page, so every
-   * later resume (recovery, rewind, restart, handoff) keeps that mode. Only
-   * the `page` mode is ever stored. A missing record is left alone.
-   */
-  async setQuestionCards(
-    sessionId: string,
-    questionCards: ChatQuestionCards,
-  ): Promise<void> {
-    let updated: SessionMetadata | undefined;
-    await this.enqueueWrite(async () => {
-      const existing = await this.get(sessionId);
-      if (!existing || sessionQuestionCards(existing) === questionCards) return;
-      updated = { ...existing, questionCards };
-      await this._saveInternal(updated);
-    });
-    if (updated) this.emitChange('updated', updated.sessionId, updated.workspaceId);
   }
 
   /**

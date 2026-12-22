@@ -45,8 +45,7 @@ describe('SessionMetadataStore question cards', () => {
   });
 
   it('stores page mode on a record, and a new store instance reads it (restart)', async () => {
-    await store.create(ID, WORKSPACE, 'Wizard');
-    await store.setQuestionCards(ID, 'page');
+    await store.create(ID, WORKSPACE, 'Wizard', 'created', undefined, undefined, undefined, undefined, 'page');
     await store.flush();
 
     const restarted = new SessionMetadataStore(storage, logger);
@@ -59,8 +58,7 @@ describe('SessionMetadataStore question cards', () => {
   it('reads it back from a session record repository too', async () => {
     const records = createMockSessionRecordRepository();
     const first = new SessionMetadataStore(storage, logger, records);
-    await first.create(ID, WORKSPACE, 'Wizard');
-    await first.setQuestionCards(ID, 'page');
+    await first.create(ID, WORKSPACE, 'Wizard', 'created', undefined, undefined, undefined, undefined, 'page');
 
     const restarted = new SessionMetadataStore(storage, logger, records);
     expect(sessionQuestionCards(await restarted.get(ID))).toBe('page');
@@ -73,14 +71,25 @@ describe('SessionMetadataStore question cards', () => {
     expect(await store.get('normal')).not.toHaveProperty('questionCards');
   });
 
-  it('does nothing for a session without a record', async () => {
-    await store.setQuestionCards('missing', 'page');
-    expect(await store.get('missing')).toBeNull();
+  it('marks an existing record when it is created again with the mode', async () => {
+    await store.create(ID, WORKSPACE, 'Wizard');
+    await store.create(ID, WORKSPACE, 'Wizard', 'created', undefined, undefined, undefined, undefined, 'page');
+    expect(sessionQuestionCards(await store.get(ID))).toBe('page');
+  });
+
+  it('keeps the mode when the record is created again without it', async () => {
+    await store.create(ID, WORKSPACE, 'Wizard', 'created', undefined, undefined, undefined, undefined, 'page');
+    await store.create(ID, WORKSPACE, 'Wizard');
+    expect(sessionQuestionCards(await store.get(ID))).toBe('page');
+  });
+
+  it('ignores any mode other than page', async () => {
+    await store.create(ID, WORKSPACE, 'Chat', 'created', undefined, undefined, undefined, undefined, 'sidebar' as never);
+    expect(await store.get(ID)).not.toHaveProperty('questionCards');
   });
 
   it('survives later saves that omit it', async () => {
-    await store.create(ID, WORKSPACE, 'Wizard');
-    await store.setQuestionCards(ID, 'page');
+    await store.create(ID, WORKSPACE, 'Wizard', 'created', undefined, undefined, undefined, undefined, 'page');
     const current = (await store.get(ID)) as SessionMetadata;
     await store.save({ ...current, questionCards: undefined, name: 'Renamed' });
     const after = await store.get(ID);
@@ -99,24 +108,20 @@ describe('SessionMetadataStore question cards', () => {
     expect(sessionQuestionCards(read)).toBeUndefined();
     // Other writes still work, and a valid value replaces the damaged one.
     await store.rename(ID, 'Still fine');
-    await store.setQuestionCards(ID, 'page');
+    await store.create(ID, WORKSPACE, 'Still fine', 'created', undefined, undefined, undefined, undefined, 'page');
     expect(sessionQuestionCards(await store.get(ID))).toBe('page');
     expect((await store.get(ID))?.name).toBe('Still fine');
   });
 
-  it('keeps every field an older reader needs, so it can read a record with the new field', async () => {
-    await store.create(ID, WORKSPACE, 'Wizard');
-    await store.setQuestionCards(ID, 'page');
-    const read = (await store.get(ID)) as unknown as Record<string, unknown>;
-    // An older reader looks at the old keys and ignores unknown ones.
-    for (const key of REQUIRED) expect(read).toHaveProperty(key);
-    const { questionCards: _unknown, ...asOlderReaderSees } = read;
-    expect(Object.keys(asOlderReaderSees).sort()).toEqual(
-      Object.keys(read)
-        .filter((key) => key !== 'questionCards')
-        .sort(),
-    );
-    // Nothing else in the record depends on the new key.
-    expect(asOlderReaderSees['phaseState']).toBe('none');
+  it('adds exactly one key to a record: every other key matches a plain record', async () => {
+    const plain = (await store.create('plain', WORKSPACE, 'Wizard')) as unknown as Record<string, unknown>;
+    const page = (await store.create(ID, WORKSPACE, 'Wizard', 'created', undefined, undefined, undefined, undefined, 'page')) as unknown as Record<string, unknown>;
+    // The record as an older build would see it after a JSON round trip:
+    // the same keys as a plain record, plus one it does not know and ignores.
+    const stored = JSON.parse(JSON.stringify(await store.get(ID))) as Record<string, unknown>;
+    expect(Object.keys(page).sort()).toEqual([...Object.keys(plain), 'questionCards'].sort());
+    expect(Object.keys(stored).sort()).toEqual(Object.keys(page).sort());
+    for (const key of REQUIRED) expect(stored).toHaveProperty(key);
+    expect(stored['phaseState']).toBe(plain['phaseState']);
   });
 });

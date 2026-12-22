@@ -2132,7 +2132,17 @@ export class SdkAgentAdapter implements IAgentAdapter {
         workingDirectory === workspaceId ? undefined : workingDirectory,
         blankToUndefined(providerId),
       ] as const;
-      if (phase) {
+      // Only a `page` session is marked, so a normal chat never carries the
+      // flag. It is written with the record, not in a second write.
+      const pageQuestions = questionCards === 'page' ? questionCards : undefined;
+      if (pageQuestions) {
+        await this.metadataStore.create(
+          ...metadataArgs,
+          pluginConfigAncestorRoots,
+          phase,
+          pageQuestions,
+        );
+      } else if (phase) {
         await this.metadataStore.create(
           ...metadataArgs,
           pluginConfigAncestorRoots,
@@ -2145,10 +2155,6 @@ export class SdkAgentAdapter implements IAgentAdapter {
         );
       } else {
         await this.metadataStore.create(...metadataArgs);
-      }
-      // Only a `page` session is marked, so a normal chat never carries the flag.
-      if (questionCards === 'page') {
-        await this.metadataStore.setQuestionCards(realSessionId, questionCards);
       }
 
       if (tabId) {

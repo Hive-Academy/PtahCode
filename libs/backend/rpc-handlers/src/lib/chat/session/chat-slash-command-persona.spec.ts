@@ -23,7 +23,7 @@ const workspacePath = mkdtempSync(join(tmpdir(), 'ptah-slash-persona-'));
 afterAll(() => rmSync(workspacePath, { recursive: true, force: true }));
 const persona = 'Head of engineering persona';
 
-function harness(live: boolean) {
+function harness(live: boolean, stored?: { questionCards?: string }) {
   const executeSlashCommand = jest
     .fn()
     .mockResolvedValue((async function* () {})());
@@ -61,6 +61,7 @@ function harness(live: boolean) {
         selectedModel: { get: jest.fn().mockReturnValue('default') },
       },
       sdkAdapter,
+      metadata: { get: jest.fn().mockResolvedValue(stored) },
       slashCommandInterceptor: {
         intercept: jest.fn((prompt: string) =>
           prompt === '/clear'
@@ -153,6 +154,32 @@ describe('slash command persona on chat:continue', () => {
       ).not.toHaveProperty('systemPrompt');
     },
   );
+
+  it.each([
+    [
+      'the stored mode when the tab sends none',
+      { questionCards: 'page' },
+      undefined,
+      'page',
+    ],
+    ['no mode for a normal chat', undefined, undefined, undefined],
+    [
+      'a damaged stored value as none',
+      { questionCards: 'sidebar' },
+      undefined,
+      undefined,
+    ],
+    ['the mode the tab sends', undefined, 'page' as const, 'page'],
+  ])('a slash command carries %s', async (_name, stored, sent, expected) => {
+    const h = harness(false, stored);
+    await h.service.continueSession({
+      ...params('/compact'),
+      ...(sent ? { questionCards: sent } : {}),
+    });
+    const config = h.executeSlashCommand.mock.calls[0][2].sessionConfig;
+    if (expected) expect(config.questionCards).toBe(expected);
+    else expect(config).not.toHaveProperty('questionCards');
+  });
 
   it('keeps /clear native and never relaunches a query', async () => {
     const h = harness(false);
