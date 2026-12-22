@@ -50,6 +50,9 @@ interface GaugeRow {
   level: number;
 }
 
+/** Most bars the stage strip draws. */
+const MAX_STAGE_BARS = 12;
+
 /** A summary up to this length shows whole; a longer one folds to two lines. */
 const SUMMARY_SHORT_CHARS = 110;
 
@@ -90,10 +93,24 @@ export class DashboardHeaderComponent {
   );
   protected readonly waiting = computed(() => waitingCount(this.view()));
 
+  /**
+   * One bar per stage up to 12 bars. A longer plan keeps 12 bars and fills the
+   * same share of them, so stage 11 of 30 is not drawn as almost done. Only the
+   * last stage fills every bar; a started stage fills at least one.
+   */
   protected readonly stageBars = computed(() => {
     const { index, total } = this.state().stage;
-    const count = Math.max(1, Math.min(total, 12));
-    return Array.from({ length: count }, (_, i) => i + 1 <= index);
+    const count = Math.max(1, Math.min(total, MAX_STAGE_BARS));
+    const filled =
+      total <= MAX_STAGE_BARS
+        ? index
+        : index >= total
+          ? count
+          : Math.min(
+              count - 1,
+              Math.max(index > 0 ? 1 : 0, Math.round((index / total) * count)),
+            );
+    return Array.from({ length: count }, (_, i) => i + 1 <= filled);
   });
 
   protected readonly decisionsWaiting = computed(

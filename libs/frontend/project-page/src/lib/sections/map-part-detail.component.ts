@@ -1,6 +1,8 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  computed,
+  inject,
   input,
   output,
 } from '@angular/core';
@@ -13,9 +15,15 @@ import {
   ArrowLeft,
   type LucideIconData,
 } from 'lucide-angular';
-import type { ProjectPart, ProjectPathCoverage } from '@ptah-extension/shared';
+import type {
+  ProjectPart,
+  ProjectPathCoverage,
+  ProjectTerm,
+} from '@ptah-extension/shared';
 import { PtahBadgeDirective, PtahButtonDirective } from '@ptah-extension/ui';
 import { LearnMoreComponent } from '../depth/learn-more.component';
+import { SimpleTextComponent } from '../depth/simple-text.component';
+import { ViewDepthService } from '../depth/view-depth.service';
 import type { OutboxEntry } from '../state/apply-outbox';
 import { COVERAGE_WORDS, type PathOption } from './section-labels';
 
@@ -40,8 +48,9 @@ export const COVERAGE_ICONS: Readonly<
 };
 
 /**
- * The side panel of the system map: role, "Talks to" as text, how each build
- * path covers the part, and Remove part with Undo. It only shows data and
+ * The side panel of the system map: what the part is (plain words in Simple
+ * view, the technical role in Technical view), "Talks to" as text, how each
+ * build path covers the part, and Remove part with Undo. It only shows data and
  * reports button presses; the map owns the outbox.
  */
 @Component({
@@ -52,6 +61,7 @@ export const COVERAGE_ICONS: Readonly<
     LucideAngularModule,
     PtahBadgeDirective,
     PtahButtonDirective,
+    SimpleTextComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './map-part-detail.component.html',
@@ -65,12 +75,25 @@ export class MapPartDetailComponent {
   /** The wizard tab whose chat box gets a "Learn more" question. */
   public readonly tabId = input<string | null>(null);
   public readonly headingId = input.required<string>();
+  /** The glossary (`state.terms`): a listed word in the simple text gets a term button. */
+  public readonly terms = input<readonly ProjectTerm[]>([]);
+  /** Why Undo did nothing (the answer already sits in the chat box), or empty. */
+  public readonly undoBlock = input('');
 
   public readonly removeRequested = output<void>();
   public readonly undoRequested = output<void>();
   public readonly backRequested = output<void>();
   /** "Ask Ptah about this" put a question in the chat box. */
   public readonly composerFilled = output<void>();
+
+  private readonly depth = inject(ViewDepthService).depth;
+  /** Simple view shows the part's plain words; no simple text falls back to the role. */
+  protected readonly simpleText = computed(() =>
+    this.depth() === 'simple' ? (this.node().part.simple ?? null) : null,
+  );
+  protected readonly missingSimple = computed(
+    () => this.depth() === 'simple' && !this.node().part.simple,
+  );
 
   protected readonly backIcon = ArrowLeft;
   protected readonly icons = COVERAGE_ICONS;

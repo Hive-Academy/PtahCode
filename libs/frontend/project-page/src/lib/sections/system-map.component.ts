@@ -23,6 +23,7 @@ import {
   type MapNodeView,
 } from './map-part-detail.component';
 import { SectionFrameComponent } from './section-frame.component';
+import { isWaitingOnUser } from './waiting-on-user';
 import {
   COVERAGE_WORDS,
   optionalPartIds,
@@ -73,12 +74,15 @@ export class SystemMapComponent {
   private readonly injector = inject(Injector);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly wrap = viewChild<ElementRef<HTMLElement>>('wrap');
+  private readonly frame = viewChild(SectionFrameComponent);
 
   protected readonly headingId = `ptah-map-heading-${++nextMapId}`;
   protected readonly detailId = `ptah-map-detail-${nextMapId}`;
   protected readonly detailTitleId = `ptah-map-detail-title-${nextMapId}`;
   protected readonly selectedId = signal<string | null>(null);
   protected readonly width = signal(0);
+  /** Why Undo did nothing; shown in the panel. Cleared on the next action. */
+  protected readonly undoBlock = signal('');
   protected readonly overlayOn = signal(false);
   private readonly overlayChoice = signal<ProjectBuildPath | null>(null);
 
@@ -118,7 +122,7 @@ export class SystemMapComponent {
     const byId = new Map(ordered.map(({ part }) => [part.id, part]));
     const openFor = new Set(
       view.decisions
-        .filter((d) => d.waiting)
+        .filter(isWaitingOnUser)
         .flatMap((d) => d.decision.affects),
     );
     return ordered.map(({ part, removalEntry }) => ({
@@ -164,6 +168,7 @@ export class SystemMapComponent {
   }
 
   protected select(id: string): void {
+    this.undoBlock.set('');
     this.selectedId.update((current) => (current === id ? null : id));
     if (this.selectedId() !== null) this.revealPanel();
   }
@@ -171,6 +176,9 @@ export class SystemMapComponent {
   /** Opens a part from outside, for example from a journey step. */
   public showPart(id: string): void {
     if (!this.nodeViews().some((n) => n.part.id === id)) return;
+    // A collapsed section hides the panel: open it before the focus moves.
+    this.frame()?.show();
+    this.undoBlock.set('');
     this.selectedId.set(id);
     this.revealPanel();
   }
@@ -219,9 +227,14 @@ export class SystemMapComponent {
 
   protected undo(node: MapNodeView): void {
     if (!node.removalEntry) return;
-    if (this.outbox.withdraw(this.rootKey(), node.removalEntry.id)) {
-      this.focusAfterRender(`[data-remove="${node.part.id}"]`);
-    }
+    // A refused undo (Ptah already has it) or a removal sentence that may still
+    // sit in the chat box is told to the user, never dropped silently.
+    const { cleared, message } = this.outbox.clearAnswer(
+      this.rootKey(),
+      node.removalEntry.id,
+    );
+    this.undoBlock.set(message ?? '');
+    if (cleared) this.focusAfterRender(`[data-remove="${node.part.id}"]`);
   }
 
   /** Below the map the panel is out of sight: bring it in and move focus to it. */

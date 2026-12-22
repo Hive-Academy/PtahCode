@@ -16,6 +16,19 @@ class HostComponent {
   public readonly startOpen = signal(true);
 }
 
+@Component({
+  standalone: true,
+  imports: [SectionFrameComponent],
+  template: `
+    <div data-section="risks" tabindex="-1">
+      <ptah-section-frame heading="Risks" [startOpen]="false">
+        <p>Content</p>
+      </ptah-section-frame>
+    </div>
+  `,
+})
+class WrappedHostComponent {}
+
 describe('SectionFrameComponent', () => {
   beforeEach(() => FakeResizeObserver.install());
   afterEach(() => FakeResizeObserver.uninstall());
@@ -84,5 +97,50 @@ describe('SectionFrameComponent', () => {
     expect(observer.disconnected).toBe(false);
     fixture.destroy();
     expect(observer.disconnected).toBe(true);
+  });
+
+  describe('opened from outside', () => {
+    function renderWrapped() {
+      const fixture = TestBed.createComponent(WrappedHostComponent);
+      fixture.detectChanges();
+      const root = fixture.nativeElement as HTMLElement;
+      FakeResizeObserver.fire(root.querySelector('ptah-section-frame') as Element, 500);
+      fixture.detectChanges();
+      const body = root.querySelector('[data-testid="frame-body"]') as HTMLElement;
+      return { fixture, root, body };
+    }
+
+    it('opens a collapsed section when the page focuses its wrapper (nav, "See all risks", search)', () => {
+      const { fixture, root, body } = renderWrapped();
+      expect(body.hidden).toBe(true);
+      document.body.appendChild(root);
+      (root.querySelector('[data-section]') as HTMLElement).focus();
+      fixture.detectChanges();
+      expect(body.hidden).toBe(false);
+      root.remove();
+    });
+
+    it('does not reopen a section because its own toggle took focus', () => {
+      const { fixture, root, body } = renderWrapped();
+      const button = root.querySelector('h2 button') as HTMLButtonElement;
+      button.click();
+      fixture.detectChanges();
+      expect(body.hidden).toBe(false);
+      document.body.appendChild(root);
+      button.focus();
+      button.click();
+      fixture.detectChanges();
+      expect(body.hidden).toBe(true);
+      root.remove();
+    });
+
+    it('releases the wrapper listener on destroy', () => {
+      const { fixture, root, body } = renderWrapped();
+      fixture.destroy();
+      document.body.appendChild(root);
+      (root.querySelector('[data-section]') as HTMLElement).focus();
+      expect(body.hidden).toBe(true);
+      root.remove();
+    });
   });
 });

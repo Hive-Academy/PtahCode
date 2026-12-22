@@ -164,6 +164,8 @@
             [showBack]="!sideBySide()"
             [tabId]="tabId()"
             [headingId]="detailTitleId"
+            [terms]="view().state.terms ?? []"
+            [undoBlock]="undoBlock()"
             (removeRequested)="remove(chosen)"
             (undoRequested)="undo(chosen)"
             (backRequested)="backToMap()"

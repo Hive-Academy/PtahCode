@@ -20,6 +20,11 @@ let nextFrameId = 0;
  * the heading turns into a button (`aria-expanded`) that opens and closes the
  * content; the shell decides which sections start open with `startOpen`
  * (the first two). One resize observer per frame, released with the frame.
+ *
+ * A collapsed section opens when something moves focus to it from outside:
+ * `show()` is the explicit way, and a focus on the page's own section wrapper
+ * (the closest `[data-section]`, which the page nav, "See all risks" and
+ * search results focus) calls it, so the user never lands on a closed body.
  */
 @Component({
   selector: 'ptah-section-frame',
@@ -133,6 +138,11 @@ export class SectionFrameComponent {
   protected readonly open = linkedSignal(() => this.startOpen());
   protected readonly narrow = signal(false);
 
+  /** Opens the section. Harmless when it is not collapsed. */
+  public show(): void {
+    this.open.set(true);
+  }
+
   protected titleId(): string {
     return this.headingId() ?? `${this.ownId}-title`;
   }
@@ -147,6 +157,18 @@ export class SectionFrameComponent {
       });
       observer.observe(element);
       onCleanup(() => observer.disconnect());
+    });
+
+    // The page focuses the section wrapper to "go to" a section. Focus does
+    // not bubble, so listen on the wrapper itself; one listener per frame.
+    effect((onCleanup) => {
+      const wrapper = this.host.nativeElement.closest('[data-section]');
+      if (!wrapper) return;
+      const onFocus = (event: Event): void => {
+        if (event.target === wrapper) this.show();
+      };
+      wrapper.addEventListener('focus', onFocus);
+      onCleanup(() => wrapper.removeEventListener('focus', onFocus));
     });
   }
 }

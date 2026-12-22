@@ -5,8 +5,8 @@ import {
   ElementRef,
   inject,
   input,
+  linkedSignal,
   output,
-  signal,
 } from '@angular/core';
 import { ComposerRestoreService } from '@ptah-extension/chat';
 import { isCostlyDecision } from '@ptah-extension/shared';
@@ -14,6 +14,7 @@ import { Check, Circle, LucideAngularModule } from 'lucide-angular';
 import { PtahBadgeDirective, PtahButtonDirective } from '@ptah-extension/ui';
 import type { ProjectView } from '../state/apply-outbox';
 import { plainTitle } from './section-labels';
+import { isWaitingOnUser } from './waiting-on-user';
 
 /** The one sentence the gate puts in the chat box. The page never sends it. */
 export const CREATE_GATE_SENTENCE =
@@ -61,7 +62,6 @@ export class CreateGateComponent {
   private readonly composer = inject(ComposerRestoreService);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
 
-  protected readonly composed = signal(false);
   protected readonly doneIcon = Check;
   protected readonly todoIcon = Circle;
 
@@ -100,7 +100,7 @@ export class CreateGateComponent {
   protected readonly otherOpen = computed(
     () =>
       this.view().decisions.filter(
-        (d) => !isCostlyDecision(d.decision) && d.waiting,
+        (d) => !isCostlyDecision(d.decision) && isWaitingOnUser(d),
       ).length,
   );
 
@@ -108,6 +108,22 @@ export class CreateGateComponent {
   protected readonly ready = computed(
     () => !this.created() && this.checks().every((c) => c.done),
   );
+
+  /**
+   * The sentence was put in the chat box by this press. It is true only for
+   * the gate it was pressed on: when the gate state or the tab changes (a
+   * decision moves, the project is created) the note resets, so the page never
+   * claims a sentence that may no longer be in the box.
+   */
+  protected readonly composed = linkedSignal<string, boolean>({
+    source: () =>
+      [
+        this.tabId(),
+        this.created(),
+        ...this.checks().map((c) => `${c.key}:${c.done}`),
+      ].join('|'),
+    computation: () => false,
+  });
 
   protected readonly why = computed(() => {
     if (this.ready()) {

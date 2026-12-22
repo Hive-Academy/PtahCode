@@ -15,7 +15,22 @@
       <span> - Optional, off</span>
     }
   </p>
-  <p class="detail-role">{{ node().part.role }}</p>
+  @if (simpleText(); as simple) {
+    <div class="detail-simple" data-testid="part-simple">
+      <ptah-simple-text [text]="simple" [terms]="terms()" />
+    </div>
+    <details class="detail-technical" data-testid="part-technical">
+      <summary class="np-body">Technical details</summary>
+      <p class="detail-role">{{ node().part.role }}</p>
+    </details>
+  } @else {
+    <p class="detail-role" data-testid="part-role">{{ node().part.role }}</p>
+    @if (missingSimple()) {
+      <p class="detail-note" data-testid="part-no-simple">
+        No simple text yet.
+      </p>
+    }
+  }
   <p class="detail-talks" data-testid="map-talks">
     Talks to: {{ talksToText() }}.
   </p>
@@ -87,6 +102,11 @@
       >
         Remove part
       </button>
+    }
+    @if (undoBlock()) {
+      <p class="detail-note" role="status" data-testid="undo-note">
+        {{ undoBlock() }}
+      </p>
     }
     @if (showBack()) {
       <button

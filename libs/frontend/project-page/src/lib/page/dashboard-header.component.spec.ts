@@ -57,6 +57,20 @@ describe('DashboardHeaderComponent', () => {
     ).toContain('1 of 4');
   });
 
+  it('scales the stage bars when the plan has more than 12 stages', () => {
+    const bars = (index: number, total: number) => {
+      const { root } = render({
+        stage: { index, total, label: 'Build' },
+      });
+      const all = root.querySelectorAll('.bars .bar');
+      return [all.length, root.querySelectorAll('.bars .bar-on').length];
+    };
+    expect(bars(3, 4)).toEqual([4, 3]);
+    expect(bars(11, 30)).toEqual([12, 4]);
+    expect(bars(29, 30)).toEqual([12, 11]);
+    expect(bars(30, 30)).toEqual([12, 12]);
+  });
+
   it('shows risk levels as words with a count, and a link to the list', () => {
     const { fixture, root } = render({
       risks: [

@@ -55,6 +55,17 @@ describe('RoadmapComponent', () => {
     expect(root.querySelectorAll('.axis-week').length).toBeGreaterThanOrEqual(4);
   });
 
+  it('does not say a step waits for a decision the user put on hold', () => {
+    const state = makeState({ parts, roadmap });
+    const { root } = render(state, {
+      ...emptyOutboxRecord(state.stateId),
+      deferred: ['auth'],
+    });
+    expect(
+      root.querySelector('[data-testid="roadmap-r1"]')?.textContent,
+    ).not.toContain('Waits for');
+  });
+
   it('says in text which decision a step waits for', () => {
     const { root } = render();
     const row = root.querySelector('[data-testid="roadmap-r1"]') as HTMLElement;

@@ -105,3 +105,18 @@
   cursor: pointer;
   font-weight: 600;
 }
+
+.detail-simple {
+  margin-top: var(--np-space-group, 0.5rem);
+}
+.detail-technical {
+  margin-top: var(--np-space-group, 0.5rem);
+}
+.detail-technical > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.detail-actions .detail-note {
+  flex-basis: 100%;
+  margin: 0;
+}

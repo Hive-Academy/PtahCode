@@ -6,7 +6,7 @@ import {
   CREATE_GATE_SENTENCE,
   CreateGateComponent,
 } from './create-gate.component';
-import { makeDecision, makeState, viewOf } from './section-test-data';
+import { makeDecision, makeState, STATE_ID, viewOf } from './section-test-data';
 
 const TAB = 'tab-1';
 
@@ -208,5 +208,53 @@ describe('CreateGateComponent', () => {
       root.querySelector('[data-testid="gate-status"]')?.textContent,
     ).toContain('Nothing was sent');
     expect(Object.keys(composer)).not.toContain('send');
+  });
+
+  it('forgets "Put in your chat box" when the gate changes after the press', () => {
+    const { fixture, root, button } = render(
+      makeState({ decisions: [decided] }),
+      { auth: 'sso' },
+    );
+    const status = () =>
+      root.querySelector('[data-testid="gate-status"]')?.textContent ?? '';
+    button?.click();
+    fixture.detectChanges();
+    expect(status()).toContain('Nothing was sent');
+    // The user changed their mind: the decision is open again, the gate blocks.
+    fixture.componentRef.setInput(
+      'view',
+      viewOf(makeState({ decisions: [makeDecision()] }), {
+        ...emptyOutboxRecord(STATE_ID),
+      }),
+    );
+    fixture.detectChanges();
+    expect(status().trim()).toBe('');
+    // Ready again: the old press does not come back.
+    fixture.componentRef.setInput(
+      'view',
+      viewOf(makeState({ decisions: [decided] }), {
+        ...emptyOutboxRecord(STATE_ID),
+        confirmations: { auth: 'sso' },
+      }),
+    );
+    fixture.detectChanges();
+    expect(status().trim()).toBe('');
+  });
+
+  it('does not count a decision the user put on hold as one that stays open', () => {
+    const plain = makeDecision({ id: 'color', title: 'Which color?', expensive: false });
+    const state = makeState({ decisions: [plain] });
+    const open = render(state);
+    expect(open.root.querySelector('[data-testid="gate-other-open"]')).not.toBeNull();
+    const onHold = TestBed.createComponent(CreateGateComponent);
+    onHold.componentRef.setInput(
+      'view',
+      viewOf(state, { ...emptyOutboxRecord(STATE_ID), deferred: ['color'] }),
+    );
+    onHold.componentRef.setInput('tabId', TAB);
+    onHold.detectChanges();
+    expect(
+      (onHold.nativeElement as HTMLElement).querySelector('[data-testid="gate-other-open"]'),
+    ).toBeNull();
   });
 });

@@ -6,6 +6,7 @@ import {
 } from '@ptah-extension/shared';
 import type { ProjectView } from '../state/apply-outbox';
 import { pathOptions, plainTitle, removedPartIds } from './section-labels';
+import { isWaitingOnUser } from './waiting-on-user';
 
 export interface TimelineRow {
   item: ProjectRoadmapItem;
@@ -48,7 +49,7 @@ export function buildTimeline(view: ProjectView): Timeline {
   const removed = removedPartIds(view);
   const waiting = new Map(
     view.decisions
-      .filter((d) => d.waiting)
+      .filter(isWaitingOnUser)
       .map((d) => [d.decision.id, d.decision] as const),
   );
   const offFeatureItems = new Set(

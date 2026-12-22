@@ -1,7 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { TestBed } from '@angular/core/testing';
+import { ComposerRestoreService } from '@ptah-extension/chat';
+import { ViewDepthService } from '../depth/view-depth.service';
 import { ProjectOutboxService } from '../state/project-outbox.service';
+import { emptyOutboxRecord } from '../state/apply-outbox';
 import { ProjectStateStore } from '../state/project-state.store';
 import { SystemMapComponent } from './system-map.component';
 import {
@@ -258,6 +261,98 @@ describe('SystemMapComponent', () => {
     fixture.componentRef.setInput('view', outbox.viewFor(ROOT)());
     fixture.detectChanges();
     expect(el(fixture).querySelector('[data-remove="web"]')).not.toBeNull();
+  });
+
+  describe('Simple and Technical view', () => {
+    const simpleParts = [
+      makePart({
+        id: 'web',
+        name: 'Web app',
+        role: 'Next.js front end with server rendering.',
+        simple: { what: 'The pages people open.', meaning: 'It is what they see.' },
+        talksTo: [],
+      }),
+      makePart({ id: 'api', name: 'API', role: 'REST service.', talksTo: [], grid: { col: 2, row: 1 } }),
+    ];
+    const open = (fixture: { detectChanges(): void; nativeElement: HTMLElement }, id: string) => {
+      (node(fixture, id).querySelector('button') as HTMLButtonElement).click();
+      fixture.detectChanges();
+    };
+    const detail = (fixture: { nativeElement: HTMLElement }) =>
+      el(fixture).querySelector('[data-testid="map-detail"]') as HTMLElement;
+
+    it('shows the plain words first in Simple view and keeps the technical role behind a disclosure', () => {
+      const fixture = render(makeState({ parts: simpleParts, decisions: [] }));
+      open(fixture, 'web');
+      const simple = detail(fixture).querySelector('[data-testid="part-simple"]');
+      expect(simple?.textContent).toContain('The pages people open.');
+      expect(simple?.textContent).toContain('It is what they see.');
+      expect(detail(fixture).querySelector('[data-testid="part-role"]')).toBeNull();
+      const technical = detail(fixture).querySelector('[data-testid="part-technical"]') as HTMLDetailsElement;
+      expect(technical.open).toBe(false);
+      expect(technical.textContent).toContain('Next.js front end');
+    });
+
+    it('shows the technical role and no simple text in Technical view', () => {
+      TestBed.inject(ViewDepthService).set('technical');
+      const fixture = render(makeState({ parts: simpleParts, decisions: [] }));
+      open(fixture, 'web');
+      expect(detail(fixture).querySelector('[data-testid="part-role"]')?.textContent).toContain('Next.js front end');
+      expect(detail(fixture).querySelector('[data-testid="part-simple"]')).toBeNull();
+      expect(detail(fixture).querySelector('[data-testid="part-no-simple"]')).toBeNull();
+    });
+
+    it('falls back to the role with a note when a part has no simple text', () => {
+      const fixture = render(makeState({ parts: simpleParts, decisions: [] }));
+      open(fixture, 'api');
+      expect(detail(fixture).querySelector('[data-testid="part-role"]')?.textContent).toContain('REST service.');
+      expect(detail(fixture).querySelector('[data-testid="part-no-simple"]')?.textContent).toContain('No simple text yet');
+    });
+  });
+
+  it('tells the user when Undo cannot take a removal out of the chat box', () => {
+    const state = makeState({ parts, decisions: [] });
+    const fixture = render(state);
+    const outbox = TestBed.inject(ProjectOutboxService);
+    const composer = TestBed.inject(ComposerRestoreService);
+    (node(fixture, 'web').querySelector('button') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    (el(fixture).querySelector('[data-remove="web"]') as HTMLButtonElement).click();
+    outbox.composeDrafted(ROOT, 'tab-1');
+    // The chat box took the text out of the queue.
+    composer.consume('tab-1');
+    fixture.componentRef.setInput('view', outbox.viewFor(ROOT)());
+    fixture.detectChanges();
+    (el(fixture).querySelector('[data-undo="web"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(el(fixture).querySelector('[data-testid="undo-note"]')?.textContent).toContain('delete it there');
+  });
+
+  it('opens a collapsed section when showPart is called from outside', () => {
+    const fixture = TestBed.createComponent(SystemMapComponent);
+    fixture.componentRef.setInput('view', viewOf(makeState({ parts, decisions: [] })));
+    fixture.componentRef.setInput('rootKey', ROOT);
+    fixture.componentRef.setInput('startOpen', false);
+    fixture.detectChanges();
+    FakeResizeObserver.fire(el(fixture).querySelector('ptah-section-frame') as Element, 500);
+    fixture.detectChanges();
+    const body = el(fixture).querySelector('[data-testid="frame-body"]') as HTMLElement;
+    expect(body.hidden).toBe(true);
+    fixture.componentInstance.showPart('pay');
+    fixture.detectChanges();
+    expect(body.hidden).toBe(false);
+  });
+
+  it('does not mark a decision the user put on hold as open', () => {
+    const state = makeState({ parts, decisions: [makeDecision({ affects: ['pay'] })] });
+    const fixture = TestBed.createComponent(SystemMapComponent);
+    fixture.componentRef.setInput(
+      'view',
+      viewOf(state, { ...emptyOutboxRecord(state.stateId), deferred: ['auth'] }),
+    );
+    fixture.componentRef.setInput('rootKey', ROOT);
+    fixture.detectChanges();
+    expect(node(fixture, 'pay').textContent).not.toContain('Open decision');
   });
 
   describe('option overlay', () => {
