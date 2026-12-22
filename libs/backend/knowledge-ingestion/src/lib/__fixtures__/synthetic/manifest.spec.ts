@@ -110,7 +110,16 @@ describe('the synthetic corpus and its manifest agree', () => {
   });
 
   it('holds no home path, no client name and no private repository name (U7, U10)', () => {
-    const forbidden = [/\/home\//, /\/Users\//, /C:\\Users/i, /PtahCode/];
+    // Built from parts on purpose. Written out, the literal home-path forms
+    // would be hits for `scripts/check-home-paths.mjs`, which reads this file
+    // as text and cannot tell a pattern list from a leak.
+    const sep = String.raw`[\\/]`;
+    const forbidden = [
+      new RegExp(`${sep}home${sep}`),
+      new RegExp(`${sep}${'Users'}${sep}`, 'i'),
+      new RegExp(`[A-Za-z]:${sep}${'Users'}`, 'i'),
+      /PtahCode/,
+    ];
     for (const source of SOURCES) {
       for (const relative of filesOnDisk(source)) {
         const text = fs.readFileSync(
