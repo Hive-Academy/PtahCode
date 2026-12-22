@@ -18,7 +18,7 @@ import {
   realpathSync,
   statSync,
   unlinkSync,
-  writeFileSync,
+  writeSync,
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -1116,7 +1116,15 @@ export class PiHistory implements RuntimeJournal {
       refuse('limit');
     state.apply(body);
     try {
-      writeFileSync(writer.fd, line);
+      const bytes = Buffer.from(line);
+      for (let sent = 0; sent < size;)
+        sent += writeSync(
+          writer.fd,
+          bytes,
+          sent,
+          size - sent,
+          state.cursor + sent,
+        );
       fsyncSync(writer.fd);
     } catch {
       if (state.binding) this.close(state.binding.nativeId);
@@ -1137,7 +1145,7 @@ export class PiHistory implements RuntimeJournal {
         linked = false;
       try {
         if (existsSync(path) || existsSync(index)) refuse('foreign');
-        fd = openSync(path, 'ax+', 0o600);
+        fd = openSync(path, 'wx+', 0o600);
         const writer = { fd, lock, state: new JournalState() };
         this.commit(writer, {
           kind: 'open',
@@ -1182,7 +1190,8 @@ export class PiHistory implements RuntimeJournal {
     const fd = openSync(
       path,
       writable
-        ? constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW
+        ? // Not O_APPEND: Windows cannot truncate a damaged end in that mode.
+          constants.O_RDWR | constants.O_NOFOLLOW
         : readFlags,
     );
     try {
