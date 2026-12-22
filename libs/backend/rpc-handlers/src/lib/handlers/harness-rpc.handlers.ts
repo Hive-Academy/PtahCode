@@ -58,7 +58,6 @@ import {
   seedProjectStateFile,
 } from '@ptah-extension/vscode-lm-tools';
 import {
-  ProjectStateSchema,
   buildBlueprintSeedState,
   buildSeedProjectState,
   getBlueprint,
@@ -1244,6 +1243,7 @@ export class HarnessRpcHandlers {
           },
           ...(toolchain ? { toolchain } : {}),
           stateSeeded: seeded.stateSeeded,
+          blueprintSeeded: seeded.blueprintSeeded,
         };
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error);
@@ -1299,6 +1299,9 @@ export class HarnessRpcHandlers {
         // value the blueprint seed sets (the seed skips an id it already holds).
         ...(intake.facts === undefined ? {} : { facts: intake.facts }),
         ...(intake.unknown === undefined ? {} : { unknown: intake.unknown }),
+        ...(input.deadlineWeeks === undefined
+          ? {}
+          : { deadlineWeeks: input.deadlineWeeks }),
       },
       now,
       randomUUID,
@@ -1313,20 +1316,6 @@ export class HarnessRpcHandlers {
       );
       return undefined;
     }
-    if (input.deadlineWeeks === undefined) return built.state;
-    const withDeadline = ProjectStateSchema.safeParse({
-      ...built.state,
-      deadline: {
-        label: 'Time I can give',
-        weeks: input.deadlineWeeks,
-        source: 'user',
-      },
-    });
-    if (withDeadline.success) return withDeadline.data;
-    this.logger.warn(
-      '[harness:start-new-project] Deadline not recorded in the blueprint seed',
-      { paths: withDeadline.error.issues.map((issue) => issue.path.join('.')) },
-    );
     return built.state;
   }
 
@@ -1361,13 +1350,12 @@ export class HarnessRpcHandlers {
       blueprintState !== undefined
         ? { kind: 'ok' as const, state: blueprintState }
         : buildSeedProjectState(
-            // A blueprint start that could not seed must not leave its ref in
-            // the free-text file: the state would claim a blueprint it holds
-            // no values from.
-            intake.blueprint !== undefined &&
-              intake.blueprintInput !== undefined
-              ? { ...intake, blueprint: undefined }
-              : intake,
+            // A start that is not seeded from a blueprint must not leave its
+            // ref in the free-text file: the state would claim a blueprint it
+            // holds no values from.
+            intake.blueprint === undefined
+              ? intake
+              : { ...intake, blueprint: undefined },
             now,
             randomUUID,
           );

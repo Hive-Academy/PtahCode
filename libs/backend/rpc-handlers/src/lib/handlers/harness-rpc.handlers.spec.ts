@@ -2824,7 +2824,11 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
         },
       });
 
-      expect(result).toMatchObject({ success: true, stateSeeded: true });
+      expect(result).toMatchObject({
+        success: true,
+        stateSeeded: true,
+        blueprintSeeded: true,
+      });
       const state = readState(suite) as {
         blueprint: { id: string; version: string };
         title: string;
@@ -2846,6 +2850,21 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
         ),
       ).toBe(true);
       expect(state.deadline).toMatchObject({ weeks: 8, source: 'user' });
+    });
+
+    it('records the deadline once, with the label the seed writes', async () => {
+      const suite = buildSuite();
+      await start(suite, {
+        intake: {
+          ...INTAKE,
+          blueprint: BLUEPRINT,
+          blueprintInput: BLUEPRINT_INPUT,
+        },
+      });
+
+      const state = readState(suite) as { deadline: { label: string } };
+      expect(state.deadline.label).toBe('Launch in about 8 weeks');
+      expect(readFileText(suite, STATE_PATH)).not.toContain('Time I can give');
     });
 
     it('tells the agent the page holds the blueprint', async () => {
@@ -2922,7 +2941,12 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
         intake: { ...INTAKE, blueprint, blueprintInput: BLUEPRINT_INPUT },
       });
 
-      expect(result).toMatchObject({ success: true, stateSeeded: true });
+      // The file is written from the text, and the result says it is not the blueprint.
+      expect(result).toMatchObject({
+        success: true,
+        stateSeeded: true,
+        blueprintSeeded: false,
+      });
       const state = readState(suite) as { parts: unknown[] };
       expect(state).not.toHaveProperty('blueprint');
       expect(state.parts).toEqual([]);
@@ -2945,11 +2969,32 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
         },
       });
 
-      expect(result).toMatchObject({ success: true, stateSeeded: true });
+      expect(result).toMatchObject({
+        success: true,
+        stateSeeded: true,
+        blueprintSeeded: false,
+      });
       expect(readState(suite)).not.toHaveProperty('blueprint');
       expect(suite.logger.warn).toHaveBeenCalledWith(
         expect.stringContaining('Blueprint seed was invalid'),
         expect.objectContaining({ paths: ['gapAnswers.nope'] }),
+      );
+    });
+
+    it('does not write a blueprint ref into the text seed when there are no blueprint inputs', async () => {
+      const suite = buildSuite();
+      const result = await start(suite, {
+        intake: { ...INTAKE, blueprint: BLUEPRINT },
+      });
+
+      expect(result).toMatchObject({
+        success: true,
+        stateSeeded: true,
+        blueprintSeeded: false,
+      });
+      expect(readState(suite)).not.toHaveProperty('blueprint');
+      expect(result.success && result.seedPrompt).not.toContain(
+        'The page already holds the blueprint',
       );
     });
 
@@ -2971,7 +3016,11 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
       const suite = buildSuite();
       const result = await start(suite, { intake: INTAKE });
 
-      expect(result).toMatchObject({ success: true, stateSeeded: true });
+      expect(result).toMatchObject({
+        success: true,
+        stateSeeded: true,
+        blueprintSeeded: false,
+      });
       expect(readState(suite)).not.toHaveProperty('blueprint');
       expect(result.success && result.seedPrompt).not.toContain(
         'The page already holds the blueprint',

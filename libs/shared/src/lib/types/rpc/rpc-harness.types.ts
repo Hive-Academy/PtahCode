@@ -581,6 +581,12 @@ export type HarnessStartNewProjectResult =
       toolchain?: ToolchainProbeResult;
       /** False when the seed state file could not be written; the prompt then says to create it. */
       stateSeeded: boolean;
+      /**
+       * True when the file holds the chosen blueprint. False when the start
+       * was not a blueprint start, or when it fell back to the text seed
+       * because the blueprint could not be used.
+       */
+      blueprintSeeded?: boolean;
     }
   | { success: false; error: string };
 
