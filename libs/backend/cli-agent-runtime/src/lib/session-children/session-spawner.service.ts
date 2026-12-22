@@ -871,8 +871,10 @@ export class SessionSpawnerService implements ISessionSpawner {
 
     // The path the provisioner will create: the same deterministic function,
     // so task folder and deliverables are checked before any git work.
-    const plannedPath = resolveWorktreePath(root, branch);
     const pi = AgentSpawnEnvironment.piCall;
+    const plannedPath = pi
+      ? await plannedPiFolder(root, branch)
+      : resolveWorktreePath(root, branch);
     if (pi) this.checkPiStart(pi, guard.caller, plannedPath, task);
     if (request.attachToSessionId && !request.taskId) {
       return this.refuseStart(
@@ -1372,7 +1374,7 @@ export class SessionSpawnerService implements ISessionSpawner {
 
     const pi = AgentSpawnEnvironment.piCall;
     if (pi) {
-      const folder = resolveWorktreePath(root, branch);
+      const folder = await plannedPiFolder(root, branch);
       const route = await this.preparePiStart(
         guard.caller,
         root,
@@ -1665,7 +1667,8 @@ export class SessionSpawnerService implements ISessionSpawner {
         {
           tabId: childTabId,
           workspaceRoot: root,
-          worktreePath: worktree.worktreePath,
+          // The approval names the real path.
+          worktreePath: pi ? canonicalWorktreePath : worktree.worktreePath,
           prompt: composeSessionChildPrompt(
             contract,
             [...(!request.phase ? skillPrompts : []), task]
@@ -2035,7 +2038,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       this.logger,
     );
     if (!resolution.ok) throw this.piStartFailure(resolution.code);
-    const folder = resolveWorktreePath(root, branch);
+    const folder = await plannedPiFolder(root, branch);
     const route = await this.preparePiStart(
       eligible.caller,
       root,
@@ -5783,6 +5786,15 @@ async function childTaskError(
   return target
     ? taskCarrierError(root, target, request.taskId ?? basename(target))
     : undefined;
+}
+
+/**
+ * The folder of a new Pi child as the approval names it. The created worktree
+ * is recorded by its real path, so a linked or differently spelled workspace
+ * root must be resolved first.
+ */
+async function plannedPiFolder(root: string, branch: string): Promise<string> {
+  return resolveWorktreePath(await realpath(root), branch);
 }
 
 /**

@@ -8,7 +8,9 @@ import {
   mkdtempSync,
   rmSync,
   existsSync,
+  symlinkSync,
 } from 'node:fs';
+import fsPromises from 'node:fs/promises';
 import { container } from 'tsyringe';
 import {
   SDK_TOKENS,
@@ -36,6 +38,18 @@ import {
 import type { ProviderApprovalSink } from '@ptah-extension/provider-session-contracts';
 import { PiGate, type PiGateAuthority } from './pi-gate';
 import { buildPiCatalog, createPiToolResolver } from './pi-tools';
+
+// A plain copy, so that a test can replace one function.
+jest.mock('node:fs/promises', () => {
+  const actual = jest.requireActual('node:fs/promises');
+  return {
+    ...actual,
+    __esModule: true,
+    default: actual,
+    realpath: (path: string) => mockRealpath(path),
+  };
+});
+let mockRealpath = (path: string): Promise<string> => fsPromises.realpath(path);
 
 let root: string;
 beforeEach(() => {
@@ -304,6 +318,22 @@ describe('Pi child dispatch', () => {
     },
   );
 
+  it('starts a child when the system spells the workspace path differently', async () => {
+    // Windows can return the long name of a short path, for example.
+    const other = root + '-other';
+    symlinkSync(root, other, 'junction');
+    const resolvePath = mockRealpath;
+    const real = await resolvePath(root);
+    mockRealpath = async (path) =>
+      (await resolvePath(path)).replace(real, other);
+    try {
+      const f = await fixture();
+      await expect(f.launch()).resolves.toBeTruthy();
+    } finally {
+      mockRealpath = resolvePath;
+      rmSync(other, { force: true, recursive: true });
+    }
+  });
   it('starts and sends once with idle admission through the native catalog', async () => {
     const h = await fixture();
     const child = await h.launch();
