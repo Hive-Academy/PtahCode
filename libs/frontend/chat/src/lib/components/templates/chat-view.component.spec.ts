@@ -1930,6 +1930,55 @@ describe('ChatViewComponent — attemptRewindV2 (fork-and-switch)', () => {
     jest.clearAllMocks();
   });
 
+  it('reports a completed Pi restore when the subsequent fork fails', async () => {
+    const h = makeHarness();
+    h.findTabBySessionIdMock.mockReturnValue({
+      ...h.activeTabMock(),
+      providerId: 'ptah-pi',
+    });
+    h.rewindFilesMock.mockResolvedValue(
+      rpcOk({ canRewind: true, filesChanged: ['a.ts'] }),
+    );
+    h.forkSessionMock.mockResolvedValueOnce(rpcFail('Storage unavailable'));
+    await h.component.onRewindRequested('turn:user:entry/item');
+    expect(h.showErrorMock).toHaveBeenCalledWith(
+      expect.stringContaining('Files were restored'),
+      null,
+    );
+  });
+
+  it('enables offline rewind only for Pi and shows untracked shell changes', async () => {
+    const h = makeHarness({ sessionIsActive: false });
+    const tab = signal({ ...h.activeTabMock(), providerId: 'grok-cli' });
+    h.activeTabMock.mockImplementation(() => tab());
+    expect(h.component.resolvedSessionIsActive()).toBe(false);
+    tab.update((value) => ({ ...value, providerId: 'ptah-pi' }));
+    h.findTabBySessionIdMock.mockReturnValue(tab());
+    expect(h.component.resolvedSessionIsActive()).toBe(true);
+    h.rewindFilesMock
+      .mockResolvedValueOnce(
+        rpcOk({
+          canRewind: true,
+          filesChanged: ['a.ts'],
+          error:
+            'Changes made by shell commands and other tools cannot be restored.',
+        }),
+      )
+      .mockResolvedValueOnce(
+        rpcOk({ canRewind: false, error: 'Changed file' }),
+      );
+    await h.component.onRewindRequested('turn:user:entry/item');
+    expect(h.confirmWithCheckboxesMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        checkboxes: [],
+        message: expect.stringContaining(
+          'Changes made by shell commands and other tools cannot be restored.',
+        ),
+      }),
+    );
+    expect(h.forkSessionMock).not.toHaveBeenCalled();
+  });
+
   /** Wire up a successful dryRun + commit on rewindFiles and a successful fork. */
   function primeHappyPath(h: ReturnType<typeof makeHarness>): void {
     h.rewindFilesMock
