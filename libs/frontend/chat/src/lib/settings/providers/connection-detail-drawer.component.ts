@@ -184,6 +184,11 @@ const CREDENTIALS_COMPLETE: ReadonlySet<ConnectionKind> = new Set([
              takes 8px of the body padding on each side and the tab body resets both. -->
         @if (current.id === 'ptah-pi' && piSettingsAvailable()) {
           <ptah-pi-settings [initiallyOpen]="true" />
+        } @else if (current.id === 'ptah-pi') {
+          <p class="text-sm" data-testid="connection-drawer-pi-desktop-only">
+            You can change the Pi settings only in the Ptah desktop app, on the
+            computer that runs it.
+          </p>
         } @else {
           <ptah-native-tab-group
             class="-mx-2 block [&_[role=tablist]]:flex-wrap"
