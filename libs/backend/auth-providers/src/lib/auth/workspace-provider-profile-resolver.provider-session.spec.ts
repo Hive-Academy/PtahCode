@@ -9,6 +9,7 @@ jest.mock('@ptah-extension/shared', () => {
     'antigravity-cli': 'antigravity',
     'gemini-api': 'antigravity',
     'grok-cli': 'grok',
+    'ptah-pi': 'pi',
   };
   return {
     ...actual,
