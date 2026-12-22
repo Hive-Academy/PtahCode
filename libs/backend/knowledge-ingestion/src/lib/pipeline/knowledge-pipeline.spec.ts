@@ -616,6 +616,44 @@ maybe('the knowledge store', () => {
     expect(again.disclosureAckAt).toBe(result.disclosureAckAt);
   });
 
+  it('stores the decision state and keeps it across an enable and a disable', () => {
+    // Not set is its own state: version 1 has no writer for the workspace
+    // decision record, so the gate would resolve to `open` forever without it.
+    const first = store.setBinding({
+      baseId,
+      scopeKey: '/workspace/project',
+      enabled: false,
+      disclosureAcknowledged: false,
+    });
+    expect(first.decisionBranch).toBeNull();
+
+    store.setBinding({
+      baseId,
+      scopeKey: '/workspace/project',
+      enabled: true,
+      disclosureAcknowledged: true,
+      decisionBranch: 'product-accepted',
+    });
+    expect(store.enabledBinding('/workspace/project')?.decisionBranch).toBe(
+      'product-accepted',
+    );
+
+    // Turning the base off does not forget what the user decided.
+    store.setBinding({
+      baseId,
+      scopeKey: '/workspace/project',
+      enabled: false,
+      disclosureAcknowledged: false,
+    });
+    const back = store.setBinding({
+      baseId,
+      scopeKey: '/workspace/project',
+      enabled: true,
+      disclosureAcknowledged: false,
+    });
+    expect(back.decisionBranch).toBe('product-accepted');
+  });
+
   it('marks implements links stale when the repository commit advances', () => {
     const { documentId, chunkId } = seedDocumentWithChunk();
     const conceptId = store.insertConcept({ baseId, slug: 's', concept: 'S' });

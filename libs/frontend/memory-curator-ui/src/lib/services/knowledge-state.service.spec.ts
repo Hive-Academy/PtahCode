@@ -114,7 +114,12 @@ describe('KnowledgeStateService', () => {
       deleteSource: jest.fn(),
       getBinding: jest
         .fn()
-        .mockResolvedValue({ baseId: null, enabled: false, disclosureAckAt: null }),
+        .mockResolvedValue({
+          baseId: null,
+          enabled: false,
+          disclosureAckAt: null,
+          decisionBranch: null,
+        }),
       setBinding: jest.fn(),
       search: jest.fn(),
       coverage: jest.fn(),
@@ -521,7 +526,11 @@ describe('KnowledgeStateService', () => {
   });
 
   it('setBinding() sends the U8 acknowledgement when enabling', async () => {
-    rpc.setBinding.mockResolvedValue({ enabled: true, disclosureAckAt: 10 });
+    rpc.setBinding.mockResolvedValue({
+      enabled: true,
+      disclosureAckAt: 10,
+      decisionBranch: null,
+    });
 
     await service.setBinding('b1', true, true);
 
@@ -536,7 +545,11 @@ describe('KnowledgeStateService', () => {
   });
 
   it('setBinding() omits the acknowledgement when turning a base off', async () => {
-    rpc.setBinding.mockResolvedValue({ enabled: false, disclosureAckAt: 10 });
+    rpc.setBinding.mockResolvedValue({
+      enabled: false,
+      disclosureAckAt: 10,
+      decisionBranch: null,
+    });
 
     await service.setBinding('b1', false);
 
@@ -546,6 +559,89 @@ describe('KnowledgeStateService', () => {
       enabled: false,
     });
     expect(service.boundBaseId()).toBeNull();
+  });
+
+  it('reads the decision state the project is in', async () => {
+    rpc.getBinding.mockResolvedValue({
+      baseId: 'b1',
+      enabled: true,
+      disclosureAckAt: 10,
+      decisionBranch: 'class-accepted',
+    });
+
+    await service.refreshBinding();
+
+    expect(service.decisionBranch()).toBe('class-accepted');
+  });
+
+  it('reads an unset decision state as null, not as open', async () => {
+    await service.refreshBinding();
+
+    // null means the gate falls back to the workspace record; 'open' would
+    // claim the user chose the narrowest branch.
+    expect(service.decisionBranch()).toBeNull();
+  });
+
+  it('setDecisionBranch() records the state without turning a base on', async () => {
+    rpc.setBinding.mockResolvedValue({
+      enabled: false,
+      disclosureAckAt: null,
+      decisionBranch: 'proposed',
+    });
+
+    await service.setDecisionBranch('b1', 'proposed');
+
+    expect(rpc.setBinding).toHaveBeenCalledWith({
+      baseId: 'b1',
+      workspaceRoot: '/tmp/fixture/project',
+      enabled: false,
+      decisionBranch: 'proposed',
+    });
+    expect(service.decisionBranch()).toBe('proposed');
+    expect(service.bindingEnabled()).toBe(false);
+  });
+
+  it('setDecisionBranch() keeps an enabled base on', async () => {
+    rpc.getBinding.mockResolvedValue({
+      baseId: 'b1',
+      enabled: true,
+      disclosureAckAt: 10,
+      decisionBranch: null,
+    });
+    await service.refreshBinding();
+    rpc.setBinding.mockResolvedValue({
+      enabled: true,
+      disclosureAckAt: 10,
+      decisionBranch: 'product-accepted',
+    });
+
+    await service.setDecisionBranch('b1', 'product-accepted');
+
+    expect(rpc.setBinding).toHaveBeenCalledWith({
+      baseId: 'b1',
+      workspaceRoot: '/tmp/fixture/project',
+      enabled: true,
+      disclosureAcknowledged: true,
+      decisionBranch: 'product-accepted',
+    });
+    expect(service.bindingEnabled()).toBe(true);
+    expect(service.boundBaseId()).toBe('b1');
+  });
+
+  it('setDecisionBranch() reports a failure', async () => {
+    rpc.setBinding.mockRejectedValue(new Error('Unknown knowledge base'));
+
+    await service.setDecisionBranch('b1', 'open');
+
+    expect(service.error()).toBe('Unknown knowledge base');
+  });
+
+  it('hasWorkspace() follows the open folder', async () => {
+    expect(service.hasWorkspace()).toBe(true);
+
+    workspaceInfo.set(null);
+
+    expect(service.hasWorkspace()).toBe(false);
   });
 
   it('setBinding() reports a host refusal of an unacknowledged enable', async () => {

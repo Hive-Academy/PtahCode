@@ -69,6 +69,19 @@ export type KnowledgeCoverageStateWire =
 
 export type KnowledgeReviewDecisionWire = 'keep' | 'exclude';
 
+/**
+ * The four release branches of the decision gate, widest last.
+ *
+ * `open` releases `neutral` and `mixed` passages only; each later branch
+ * releases everything the one before it did and more. Mirrors
+ * `KNOWLEDGE_RELEASE_BRANCHES` in `knowledge-contracts`.
+ */
+export type KnowledgeReleaseBranchWire =
+  | 'open'
+  | 'proposed'
+  | 'class-accepted'
+  | 'product-accepted';
+
 export type KnowledgePipelineStageWire =
   | 'discover'
   | 'extract'
@@ -278,6 +291,16 @@ export interface KnowledgeGetBindingResult {
   readonly enabled: boolean;
   /** When the user acknowledged the U8 chat-model disclosure. */
   readonly disclosureAckAt: number | null;
+  /**
+   * The decision state the user set for this project, or `null` when they have
+   * not set one.
+   *
+   * `null` is not the same as `'open'`: it means the gate falls back to the
+   * workspace decision record, which in version 1 is almost always absent and
+   * therefore resolves to `open`. Telling the two apart is what lets the UI say
+   * "not set" instead of claiming the user chose the narrowest branch.
+   */
+  readonly decisionBranch: KnowledgeReleaseBranchWire | null;
 }
 
 export interface KnowledgeSetBindingParams {
@@ -290,11 +313,23 @@ export interface KnowledgeSetBindingParams {
    * user has seen that retrieved passages are sent to the chat model (U8).
    */
   readonly disclosureAcknowledged?: boolean;
+  /**
+   * The decision state for this project. Omit to leave the stored one
+   * unchanged; turning a base off never clears it.
+   *
+   * Version 1 has no writer for the workspace decision record, so without this
+   * control the gate would permanently resolve to `open` and withhold every
+   * `class-bound` and `vendor-specific` passage — much of a real SaaS corpus.
+   * Setting it here makes the gate mean something without depending on the
+   * unmerged wizard branch (U6).
+   */
+  readonly decisionBranch?: KnowledgeReleaseBranchWire;
 }
 
 export interface KnowledgeSetBindingResult {
   readonly enabled: boolean;
   readonly disclosureAckAt: number | null;
+  readonly decisionBranch: KnowledgeReleaseBranchWire | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -360,7 +395,7 @@ export interface KnowledgeSearchResult {
     | 'deadline';
   readonly cards: readonly KnowledgeConceptCardWire[];
   /** The release branch the cards were filtered under. */
-  readonly branch: 'open' | 'proposed' | 'class-accepted' | 'product-accepted';
+  readonly branch: KnowledgeReleaseBranchWire;
 }
 
 export interface KnowledgeCoverageRow {

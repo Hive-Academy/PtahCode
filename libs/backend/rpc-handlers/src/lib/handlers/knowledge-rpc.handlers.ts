@@ -299,6 +299,7 @@ export class KnowledgeRpcHandlers {
           enabled: !!binding,
           baseId: binding?.baseId ?? null,
           disclosureAckAt: binding?.disclosureAckAt ?? null,
+          decisionBranch: binding?.decisionBranch ?? null,
         };
       },
     );
@@ -319,6 +320,7 @@ export class KnowledgeRpcHandlers {
           scopeKey: scopeKey(p),
           enabled: p.enabled,
           disclosureAcknowledged: p.disclosureAcknowledged ?? false,
+          ...(p.decisionBranch ? { decisionBranch: p.decisionBranch } : {}),
         });
       },
     );

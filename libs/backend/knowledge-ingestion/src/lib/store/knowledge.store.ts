@@ -25,6 +25,7 @@ import type {
   KnowledgeOrigin,
   KnowledgePipelineStage,
   KnowledgeQualityStatus,
+  KnowledgeReleaseBranch,
   KnowledgeReviewDecision,
   KnowledgeSourceKind,
   KnowledgeStageState,
@@ -33,6 +34,7 @@ import type {
 import {
   count,
   num,
+  releaseBranchOf,
   toBase,
   toCursor,
   toDocument,
@@ -688,10 +690,12 @@ export class KnowledgeStore {
   enabledBinding(scopeKey: string): {
     readonly baseId: string;
     readonly disclosureAckAt: number | null;
+    readonly decisionBranch: KnowledgeReleaseBranch | null;
   } | null {
     const row = this.db
       .prepare(
-        `SELECT base_id, disclosure_ack_at FROM knowledge_project_binding
+        `SELECT base_id, disclosure_ack_at, decision_branch
+           FROM knowledge_project_binding
           WHERE scope_key = ? AND enabled = 1
           ORDER BY updated_at DESC LIMIT 1`,
       )
@@ -701,6 +705,7 @@ export class KnowledgeStore {
       baseId: String(row['base_id']),
       disclosureAckAt:
         row['disclosure_ack_at'] === null ? null : num(row['disclosure_ack_at']),
+      decisionBranch: releaseBranchOf(row['decision_branch']),
     };
   }
 
@@ -716,11 +721,17 @@ export class KnowledgeStore {
     readonly scopeKey: string;
     readonly enabled: boolean;
     readonly disclosureAcknowledged: boolean;
-  }): { readonly enabled: boolean; readonly disclosureAckAt: number | null } {
+    /** Omit to keep the stored decision state. There is no way to clear one. */
+    readonly decisionBranch?: KnowledgeReleaseBranch;
+  }): {
+    readonly enabled: boolean;
+    readonly disclosureAckAt: number | null;
+    readonly decisionBranch: KnowledgeReleaseBranch | null;
+  } {
     const at = this.now();
     const existing = this.db
       .prepare(
-        `SELECT disclosure_ack_at FROM knowledge_project_binding
+        `SELECT disclosure_ack_at, decision_branch FROM knowledge_project_binding
           WHERE base_id = ? AND scope_key = ?`,
       )
       .get(input.baseId, input.scopeKey) as Row | undefined;
@@ -728,6 +739,9 @@ export class KnowledgeStore {
       existing && existing['disclosure_ack_at'] !== null
         ? num(existing['disclosure_ack_at'])
         : null;
+    const branch =
+      input.decisionBranch ??
+      (existing ? releaseBranchOf(existing['decision_branch']) : null);
 
     if (input.enabled && !input.disclosureAcknowledged && priorAck === null) {
       throw new Error(
@@ -742,27 +756,37 @@ export class KnowledgeStore {
       this.db
         .prepare(
           `UPDATE knowledge_project_binding
-              SET enabled = ?, disclosure_ack_at = ?, updated_at = ?
+              SET enabled = ?, disclosure_ack_at = ?, decision_branch = ?,
+                  updated_at = ?
             WHERE base_id = ? AND scope_key = ?`,
         )
-        .run(input.enabled ? 1 : 0, ackAt, at, input.baseId, input.scopeKey);
+        .run(
+          input.enabled ? 1 : 0,
+          ackAt,
+          branch,
+          at,
+          input.baseId,
+          input.scopeKey,
+        );
     } else {
       this.db
         .prepare(
           `INSERT INTO knowledge_project_binding(
-             base_id, scope_key, enabled, disclosure_ack_at, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?)`,
+             base_id, scope_key, enabled, disclosure_ack_at, decision_branch,
+             created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           input.baseId,
           input.scopeKey,
           input.enabled ? 1 : 0,
           ackAt,
+          branch,
           at,
           at,
         );
     }
-    return { enabled: input.enabled, disclosureAckAt: ackAt };
+    return { enabled: input.enabled, disclosureAckAt: ackAt, decisionBranch: branch };
   }
 
   // -- deletion ------------------------------------------------------------

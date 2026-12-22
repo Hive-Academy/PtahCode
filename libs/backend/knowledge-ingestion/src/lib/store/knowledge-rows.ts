@@ -7,6 +7,7 @@
  * rename shows up here and nowhere else.
  */
 import type { SqliteDatabase } from '@ptah-extension/persistence-sqlite';
+import { KNOWLEDGE_RELEASE_BRANCHES } from '@ptah-extension/knowledge-contracts';
 import type {
   KnowledgeAgreement,
   KnowledgeBinding,
@@ -14,6 +15,7 @@ import type {
   KnowledgeOrigin,
   KnowledgePipelineStage,
   KnowledgeQualityStatus,
+  KnowledgeReleaseBranch,
   KnowledgeSourceKind,
   KnowledgeStageState,
   KnowledgeSyncState,
@@ -148,6 +150,20 @@ export type Row = Record<string, unknown>;
 
 export function num(value: unknown): number {
   return typeof value === 'bigint' ? Number(value) : (value as number);
+}
+
+/**
+ * Narrows a stored `decision_branch` to a release branch.
+ *
+ * The column has a CHECK constraint, so an unknown value means the row came
+ * from somewhere else. It reads as "not set" rather than being trusted: the
+ * fail-safe direction is the narrow branch, never a wider one.
+ */
+export function releaseBranchOf(value: unknown): KnowledgeReleaseBranch | null {
+  if (typeof value !== 'string') return null;
+  return (KNOWLEDGE_RELEASE_BRANCHES as readonly string[]).includes(value)
+    ? (value as KnowledgeReleaseBranch)
+    : null;
 }
 
 export function count(

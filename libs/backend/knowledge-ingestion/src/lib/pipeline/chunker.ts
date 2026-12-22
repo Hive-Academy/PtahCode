@@ -184,8 +184,15 @@ const CLASS_TERMS: readonly string[] = [
   'seat-based pricing',
 ];
 
-/** Keywords that map a passage to one Stage A decision area. */
-const CAPABILITY_TERMS: Readonly<Record<KnowledgeDecisionArea, readonly string[]>> =
+/**
+ * Keywords that map a passage to one Stage A decision area.
+ *
+ * Exported because the decision gate matches a QUESTION to an area with the
+ * same table (batch B8). One vocabulary for both sides is the point: a question
+ * matched by words the corpus was never classified by would look up a decision
+ * for material that cannot answer it.
+ */
+export const CAPABILITY_TERMS: Readonly<Record<KnowledgeDecisionArea, readonly string[]>> =
   {
     'tenancy-model': [
       'tenant',

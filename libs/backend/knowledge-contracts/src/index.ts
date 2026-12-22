@@ -79,6 +79,11 @@ export {
   KNOWLEDGE_MIN_QUERY_LENGTH,
   KNOWLEDGE_MIN_SCORE,
   knowledgeInjectionRefusal,
+  KNOWLEDGE_ASK_USER_QUESTION_TOOL,
+  KNOWLEDGE_MAX_QUERY_CHARS,
+  KNOWLEDGE_PROMPT_SEAM_TOOL,
+  KNOWLEDGE_PUBLISH_TOOL_PATTERN,
+  knowledgeQueryFromToolInput,
 } from './lib/knowledge-injection';
 export type {
   IKnowledgeInjectionSink,

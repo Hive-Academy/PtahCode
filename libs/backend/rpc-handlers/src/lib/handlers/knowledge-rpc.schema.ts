@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  KNOWLEDGE_RELEASE_BRANCHES,
   KNOWLEDGE_REVIEW_DECISIONS,
   KNOWLEDGE_SOURCE_KINDS,
 } from '@ptah-extension/knowledge-contracts';
@@ -49,6 +50,10 @@ export const KnowledgeSetBindingParamsSchema = z.strictObject({
   baseId: id,
   enabled: z.boolean(),
   disclosureAcknowledged: z.boolean().optional(),
+  // Omitted leaves the stored decision state alone; there is no way to clear
+  // one, because "not set" is the state a project starts in and going back to
+  // it would only hide a choice the user already made.
+  decisionBranch: z.enum(KNOWLEDGE_RELEASE_BRANCHES).optional(),
 });
 
 export const KnowledgeSearchParamsSchema = z.strictObject({

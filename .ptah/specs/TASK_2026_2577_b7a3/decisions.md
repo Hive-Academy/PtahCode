@@ -1499,3 +1499,76 @@ would assert a parity it does not have. The notice says "conditional" in those w
 
 The first draft of the notice cost 430 bytes and pushed `buildTaskPrompt` to 3482 against its 3400
 argv budget — a Windows `.cmd` command-line limit, not a style rule. Rewritten to 255 bytes.
+
+---
+
+## B8 — the Setup Hub selector and the decision-state control. Recorded 2026-12-22.
+
+Implements the approver's **option (b)** for the permanently-`open` gate, and the U8 disclosure
+control the plan put in Setup Hub.
+
+### Where the user's decision state is stored, and why not in the wizard's file
+
+Option (b) needed a signal the gate can read. Two places were possible:
+
+1. **Write a `tech-decisions` fence into `.ptah/scope-decisions.md`.** Rejected. That file's format
+   is owned by the unmerged wizard branch; a second writer means two writers of one file, and the
+   adapter already warns when it finds more than one block. U12 forbids a second parser for a
+   reason, and a second writer is the same hazard from the other end.
+2. **A column on the knowledge binding row (chosen).** `knowledge_project_binding.decision_branch`,
+   `NULL` by default. It is inside this feature's own tables (D15), additive (U5), needs no new RPC
+   method — `knowledge:setBinding` carries it, so the manifest partition is untouched — and depends
+   on nothing unmerged (U6).
+
+`NULL` is **not** the same as `'open'`. `NULL` means the user has not answered and the gate falls
+back to the decision record; `'open'` means they said they are still deciding. Both release the same
+passages today, but only one is a choice, and the UI says "Not set" for the first.
+
+When the wizard branch merges, its status field becomes a SECOND signal through the same adapter
+(U13b). **Precedence will then need its own decision.** Today the user's explicit choice wins
+because it is the only signal that exists.
+
+### What B8 built
+
+| Piece | Where |
+| --- | --- |
+| `decision_branch` column, with a CHECK on the four branches | `0104_knowledge_store.ts` (in the CREATE, not an ALTER: the migration has never shipped) |
+| store read and write, preserving the state across enable/disable | `knowledge.store.ts`, `releaseBranchOf` in `knowledge-rows.ts` |
+| `decisionBranch` on the binding wire types, `KnowledgeReleaseBranchWire` named once | `rpc-knowledge.types.ts` |
+| `KnowledgeDecisionGate` — question to decision area | `knowledge-decision.resolver.ts` |
+| `KnowledgeDecisionResolver` — stored state first, record second | `knowledge-decision.resolver.ts` |
+| Setup Hub selector with the U8 disclosure and the decision control | `knowledge-base-selector.component.ts` |
+
+**`IKnowledgeDecisionGate` and `IKnowledgeDecisionResolver` had NO implementation before this
+batch** — only consumers (`KnowledgePromptInjector` injects the gate; the three seams take the
+resolver). Phase-2 DI could not have bound them.
+
+### The tool-to-query mapping moved to the contract
+
+`knowledgeQueryFromToolInput` lived in `agent-sdk`'s hook. The decision gate in
+`knowledge-ingestion` needs the same fields, and `knowledge-ingestion` must not depend on
+`agent-sdk`. It moved to `knowledge-contracts/knowledge-injection.ts`, which both already depend on,
+and the hook re-exports it so its callers are unaffected. A question the gate cannot read is a
+question it silently files under no decision area, so one copy is the point.
+
+### One vocabulary for questions and passages
+
+`CAPABILITY_TERMS` in `chunker.ts` is now exported and the gate matches questions with it. A
+question matched by words the corpus was never classified by would look up a decision for material
+that cannot answer it. **Two areas in one question matches nothing**, the same rule the chunker
+uses: a question spanning tenancy and billing has no single decision, and guessing one injects the
+wrong half.
+
+### Setup Hub reads the SAME root state service as the Memory tab
+
+`@ptah-extension/memory-curator-ui/services` was added to `checkDynamicDependenciesExceptions` in
+`eslint.config.mjs`, alongside `machines-ui/services` and the others. The entry exports no
+component, and sharing the one root `KnowledgeStateService` is what stops the two surfaces
+disagreeing about which base is on.
+
+### Still not done, deliberately
+
+The selector does not offer "add a source" or "create a base" — that is the library pane's job and
+this surface links to it. There is also still **no folder picker**: no RPC opens a native directory
+dialog without side effects (`workspace:addFolder` opens one but also adds the folder to the
+workspace), so the library pane takes a typed path.

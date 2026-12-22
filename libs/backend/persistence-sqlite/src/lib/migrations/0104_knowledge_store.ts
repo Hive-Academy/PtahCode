@@ -266,11 +266,20 @@ CREATE INDEX idx_knowledge_link_source ON knowledge_concept_link(source_id);
 -- scope_key is the workspace root in version 1. U11 defers pre-workspace
 -- binding, so version 1 always has a workspace root to key on.
 -- ---------------------------------------------------------------------------
+-- decision_branch is the decision state the user set for this project. NULL
+-- means they have not set one, which is not the same as 'open': the gate then
+-- falls back to the workspace decision record. Version 1 has no writer for that
+-- record, so without this column the gate resolves to 'open' forever and
+-- withholds every class-bound and vendor-specific passage.
 CREATE TABLE knowledge_project_binding (
   base_id TEXT NOT NULL REFERENCES knowledge_base(id) ON DELETE CASCADE,
   scope_key TEXT NOT NULL,
   enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0,1)),
   disclosure_ack_at INTEGER,
+  decision_branch TEXT CHECK (
+    decision_branch IS NULL
+    OR decision_branch IN ('open','proposed','class-accepted','product-accepted')
+  ),
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   PRIMARY KEY(base_id, scope_key)

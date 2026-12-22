@@ -32,6 +32,7 @@ import { WorkspaceHeaderComponent } from '../shell/workspace-header.component';
 import { OnboardingWorkspaceStore } from '../shell/onboarding-workspace.store';
 import { OnboardingPathTileComponent } from './path-tile.component';
 import { SetupRunsListComponent } from './setup-runs-list.component';
+import { KnowledgeBaseSelectorComponent } from './knowledge-base-selector.component';
 import { PtahButtonDirective } from '@ptah-extension/ui';
 
 const NO_WORKSPACE_REASON = 'Open a folder to use this path.';
@@ -54,6 +55,7 @@ const NO_WORKSPACE_REASON = 'Open a folder to use this path.';
     ConnectionReadinessBannerComponent,
     SetupRunsListComponent,
     WorkspaceHeaderComponent,
+    KnowledgeBaseSelectorComponent,
     PtahButtonDirective,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -277,6 +279,8 @@ const NO_WORKSPACE_REASON = 'Open a folder to use this path.';
           [disabledReason]="disabledReason()"
         />
       </div>
+
+      <ptah-knowledge-base-selector class="mt-6 block" />
 
       <div
         class="mt-6 flex flex-wrap items-center justify-between gap-4 text-sm"

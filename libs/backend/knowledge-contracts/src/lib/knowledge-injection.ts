@@ -179,3 +179,68 @@ export function knowledgeInjectionRefusal(input: {
   }
   return null;
 }
+
+// ---------------------------------------------------------------------------
+// The tool-to-query mapping, shared by the seams and the decision gate
+// ---------------------------------------------------------------------------
+
+/** The built-in decision tool. Claude never MCP-prefixes it. */
+export const KNOWLEDGE_ASK_USER_QUESTION_TOOL = 'AskUserQuestion';
+
+/**
+ * The artifact publish tool, bare or MCP-prefixed depending on how the server
+ * is reached — the same allowance the renderer already makes.
+ */
+export const KNOWLEDGE_PUBLISH_TOOL_PATTERN =
+  /^(?:mcp__ptah__)?ptah_artifact_publish$/;
+
+/** The chat seam: the user answering a decision page in their own words. */
+export const KNOWLEDGE_PROMPT_SEAM_TOOL = 'UserPromptSubmit';
+
+/** Longest query built from a tool input. */
+export const KNOWLEDGE_MAX_QUERY_CHARS = 600;
+
+/**
+ * The text retrieval searches with, or `''` when the input carries none.
+ *
+ * Only the question and its option labels, the artifact TITLE, or the user's
+ * own prompt — never a published body. The body is the agent's own output, and
+ * feeding it back as a query retrieves what the agent already said instead of
+ * what it needs.
+ *
+ * It lives in the contract rather than in either consumer because the
+ * `PreToolUse` seam in `agent-sdk` and the decision gate in
+ * `knowledge-ingestion` must read the same fields: a question the gate cannot
+ * see is a question it silently files under no decision area.
+ */
+export function knowledgeQueryFromToolInput(
+  toolName: string,
+  toolInput: unknown,
+): string {
+  if (typeof toolInput !== 'object' || toolInput === null) return '';
+  const input = toolInput as Record<string, unknown>;
+  const parts: string[] = [];
+  if (toolName === KNOWLEDGE_ASK_USER_QUESTION_TOOL) {
+    const questions = Array.isArray(input['questions']) ? input['questions'] : [];
+    for (const raw of questions) {
+      if (typeof raw !== 'object' || raw === null) continue;
+      const question = raw as Record<string, unknown>;
+      if (typeof question['question'] === 'string')
+        parts.push(question['question']);
+      if (typeof question['header'] === 'string') parts.push(question['header']);
+      const options = Array.isArray(question['options'])
+        ? question['options']
+        : [];
+      for (const option of options) {
+        if (typeof option !== 'object' || option === null) continue;
+        const label = (option as Record<string, unknown>)['label'];
+        if (typeof label === 'string') parts.push(label);
+      }
+    }
+  } else if (KNOWLEDGE_PUBLISH_TOOL_PATTERN.test(toolName)) {
+    if (typeof input['title'] === 'string') parts.push(input['title']);
+  } else if (toolName === KNOWLEDGE_PROMPT_SEAM_TOOL) {
+    if (typeof input['prompt'] === 'string') parts.push(input['prompt']);
+  }
+  return parts.join(' ').trim().slice(0, KNOWLEDGE_MAX_QUERY_CHARS);
+}

@@ -3,6 +3,7 @@ import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { SetupStatusStore } from '@ptah-extension/chat-ui';
 import { AppStateManager, LoggingService } from '@ptah-extension/core';
+import { KnowledgeStateService } from '@ptah-extension/memory-curator-ui/services';
 import type { SetupStatusGetResponse } from '@ptah-extension/shared';
 import {
   OnboardingFlagService,
@@ -21,6 +22,22 @@ import {
   isTerminalSetupRunStatus,
   type SetupRunRecord,
 } from '@ptah-extension/setup-wizard';
+
+/** The `KnowledgeStateService` surface the knowledge section reads. */
+function knowledgeStateStub() {
+  return {
+    bases: signal([]),
+    hasWorkspace: signal(false),
+    boundBaseId: signal<string | null>(null),
+    bindingEnabled: signal(false),
+    decisionBranch: signal<null>(null),
+    error: signal<string | null>(null),
+    refreshBases: jest.fn().mockResolvedValue(undefined),
+    refreshBinding: jest.fn().mockResolvedValue(undefined),
+    setBinding: jest.fn().mockResolvedValue(undefined),
+    setDecisionBranch: jest.fn().mockResolvedValue(undefined),
+  };
+}
 
 /** The `SetupStatusStore` surface Home reads, as writable signals. */
 function createStatusStore() {
@@ -152,6 +169,10 @@ describe('OnboardingHomeComponent', () => {
       providers: [
         provideRouter([]),
         { provide: SetupStatusStore, useValue: store },
+        // The knowledge section is covered by its own spec. Here it would pull
+        // the real root `KnowledgeStateService`, which reads a part of
+        // `AppStateManager` this suite does not stub.
+        { provide: KnowledgeStateService, useValue: knowledgeStateStub() },
         { provide: OnboardingFlagService, useValue: { markDismissed, flag } },
         { provide: ProviderReadinessStore, useValue: readiness },
         { provide: AppStateManager, useValue: { setCurrentView } },

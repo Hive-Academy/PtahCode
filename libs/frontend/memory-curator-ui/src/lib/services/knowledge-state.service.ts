@@ -4,6 +4,7 @@ import {
   MESSAGE_TYPES,
   type KnowledgeBaseEntry,
   type KnowledgeProgressPayload,
+  type KnowledgeReleaseBranchWire,
   type KnowledgeReviewDecisionWire,
   type KnowledgeReviewDocument,
   type KnowledgeSourceEntry,
@@ -104,6 +105,9 @@ export class KnowledgeStateService implements MessageHandler {
   private readonly _boundBaseId = signal<string | null>(null);
   private readonly _bindingEnabled = signal(false);
   private readonly _disclosureAckAt = signal<number | null>(null);
+  private readonly _decisionBranch = signal<KnowledgeReleaseBranchWire | null>(
+    null,
+  );
 
   public readonly bases = this._bases.asReadonly();
   public readonly basesState = this._basesState.asReadonly();
@@ -126,6 +130,25 @@ export class KnowledgeStateService implements MessageHandler {
   public readonly boundBaseId = this._boundBaseId.asReadonly();
   public readonly bindingEnabled = this._bindingEnabled.asReadonly();
   public readonly disclosureAckAt = this._disclosureAckAt.asReadonly();
+  /**
+   * The decision state the user set for this project, or `null` for "not set".
+   *
+   * `null` is not `'open'`: it means the gate falls back to the workspace
+   * decision record, which version 1 never writes, so the effective branch is
+   * `open` either way — but only one of the two is a choice the user made.
+   */
+  public readonly decisionBranch = this._decisionBranch.asReadonly();
+
+  /**
+   * Whether a project is open at all.
+   *
+   * Version 1 binds knowledge per project and U11 defers pre-workspace
+   * binding, so a surface that offers the on/off control needs to know this
+   * before it offers one that cannot work.
+   */
+  public readonly hasWorkspace = computed(() =>
+    Boolean(this.appState.workspaceInfo()?.path),
+  );
 
   public readonly selectedBase = computed(() => {
     const id = this._selectedBaseId();
@@ -449,6 +472,7 @@ export class KnowledgeStateService implements MessageHandler {
       this._boundBaseId.set(binding.baseId);
       this._bindingEnabled.set(binding.enabled);
       this._disclosureAckAt.set(binding.disclosureAckAt);
+      this._decisionBranch.set(binding.decisionBranch);
     } catch (error: unknown) {
       this._error.set(messageOf(error, 'The project setting could not be read.'));
     }
@@ -473,14 +497,54 @@ export class KnowledgeStateService implements MessageHandler {
         enabled,
         ...(enabled ? { disclosureAcknowledged } : {}),
       });
-      this._bindingEnabled.set(result.enabled);
-      this._disclosureAckAt.set(result.disclosureAckAt);
-      this._boundBaseId.set(result.enabled ? baseId : null);
+      this.applyBinding(baseId, result);
     } catch (error: unknown) {
       this._error.set(
         messageOf(error, 'The project setting was not changed.'),
       );
     }
+  }
+
+  /**
+   * Records the decision state for this project.
+   *
+   * It rides on `setBinding` rather than a method of its own, because the state
+   * belongs to the same binding row: there is one answer per project, not one
+   * per base. Turning a base off never clears it.
+   */
+  public async setDecisionBranch(
+    baseId: string,
+    decisionBranch: KnowledgeReleaseBranchWire,
+  ): Promise<void> {
+    const enabled = this._bindingEnabled() && this._boundBaseId() === baseId;
+    try {
+      const result = await this.rpc.setBinding({
+        baseId,
+        workspaceRoot: this.workspaceRoot(),
+        enabled,
+        // Re-stating an enable needs the acknowledgement again; the host keeps
+        // the earlier one, so this only matters for a base enabled before.
+        ...(enabled ? { disclosureAcknowledged: true } : {}),
+        decisionBranch,
+      });
+      this.applyBinding(baseId, result);
+    } catch (error: unknown) {
+      this._error.set(messageOf(error, 'The decision state was not saved.'));
+    }
+  }
+
+  private applyBinding(
+    baseId: string,
+    result: {
+      readonly enabled: boolean;
+      readonly disclosureAckAt: number | null;
+      readonly decisionBranch: KnowledgeReleaseBranchWire | null;
+    },
+  ): void {
+    this._bindingEnabled.set(result.enabled);
+    this._disclosureAckAt.set(result.disclosureAckAt);
+    this._decisionBranch.set(result.decisionBranch);
+    this._boundBaseId.set(result.enabled ? baseId : null);
   }
 
   /**

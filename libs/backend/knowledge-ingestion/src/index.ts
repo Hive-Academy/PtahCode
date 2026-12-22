@@ -90,6 +90,11 @@ export type {
   ScopeDecisionsLogger,
   ScopeDecisionsResult,
 } from './lib/retrieval/scope-decisions.adapter';
+export {
+  KnowledgeDecisionGate,
+  KnowledgeDecisionResolver,
+} from './lib/retrieval/knowledge-decision.resolver';
+export type { KnowledgeProjectDecisionReader } from './lib/retrieval/knowledge-decision.resolver';
 
 // -- evaluation -------------------------------------------------------------
 export {

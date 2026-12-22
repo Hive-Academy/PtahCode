@@ -22,7 +22,14 @@ import type {
   HookCallbackMatcher,
   HookJSONOutput,
 } from '../types/sdk-types/claude-sdk.types';
-import type { IKnowledgeDecisionResolver } from '@ptah-extension/knowledge-contracts';
+import {
+  KNOWLEDGE_ASK_USER_QUESTION_TOOL,
+  KNOWLEDGE_MAX_QUERY_CHARS,
+  KNOWLEDGE_PROMPT_SEAM_TOOL,
+  KNOWLEDGE_PUBLISH_TOOL_PATTERN,
+  knowledgeQueryFromToolInput,
+  type IKnowledgeDecisionResolver,
+} from '@ptah-extension/knowledge-contracts';
 import type { KnowledgePromptInjector } from './knowledge-prompt-injector';
 
 /**
@@ -37,8 +44,8 @@ import type { KnowledgePromptInjector } from './knowledge-prompt-injector';
 export const KNOWLEDGE_INJECTION_HOOK_MATCHER =
   '^(?:AskUserQuestion|(?:mcp__ptah__)?ptah_artifact_publish)$';
 
-const ASK_USER_QUESTION = 'AskUserQuestion';
-const PUBLISH_TOOL = /^(?:mcp__ptah__)?ptah_artifact_publish$/;
+const ASK_USER_QUESTION = KNOWLEDGE_ASK_USER_QUESTION_TOOL;
+const PUBLISH_TOOL = KNOWLEDGE_PUBLISH_TOOL_PATTERN;
 
 /**
  * Milliseconds the hook gives retrieval before it gives up.
@@ -50,7 +57,7 @@ const PUBLISH_TOOL = /^(?:mcp__ptah__)?ptah_artifact_publish$/;
 export const KNOWLEDGE_INJECTION_BUDGET_MS = 1_500;
 
 /** Longest query the hook builds from a tool input. */
-const MAX_QUERY_CHARS = 600;
+const MAX_QUERY_CHARS = KNOWLEDGE_MAX_QUERY_CHARS;
 
 export interface KnowledgeInjectionGate {
   /** `PreToolUse` matcher; compose it with the other `PreToolUse` hooks. */
@@ -78,44 +85,11 @@ export function isKnowledgeInjectionTool(toolName: string): boolean {
 }
 
 /**
- * The text retrieval searches with, or `''` when the input carries none.
- *
- * Only the question and its option labels, or the artifact TITLE — never the
- * published body. The body is the agent's own output, and feeding it back as a
- * query retrieves what the agent already said instead of what it needs.
+ * Re-exported from the contract, where the seam and the decision gate both read
+ * it. Kept on this module's surface because every caller of the hook imports
+ * from here.
  */
-export function knowledgeQueryFromToolInput(
-  toolName: string,
-  toolInput: unknown,
-): string {
-  if (typeof toolInput !== 'object' || toolInput === null) return '';
-  const input = toolInput as Record<string, unknown>;
-  const parts: string[] = [];
-  if (toolName === ASK_USER_QUESTION) {
-    const questions = Array.isArray(input['questions'])
-      ? input['questions']
-      : [];
-    for (const raw of questions) {
-      if (typeof raw !== 'object' || raw === null) continue;
-      const question = raw as Record<string, unknown>;
-      if (typeof question['question'] === 'string')
-        parts.push(question['question']);
-      if (typeof question['header'] === 'string')
-        parts.push(question['header']);
-      const options = Array.isArray(question['options'])
-        ? question['options']
-        : [];
-      for (const option of options) {
-        if (typeof option !== 'object' || option === null) continue;
-        const label = (option as Record<string, unknown>)['label'];
-        if (typeof label === 'string') parts.push(label);
-      }
-    }
-  } else if (PUBLISH_TOOL.test(toolName)) {
-    if (typeof input['title'] === 'string') parts.push(input['title']);
-  }
-  return parts.join(' ').trim().slice(0, MAX_QUERY_CHARS);
-}
+export { knowledgeQueryFromToolInput };
 
 /** The seam name the injector records for this tool. */
 function seamOf(toolName: string): 'ask-user-question' | 'artifact-publish' {
@@ -132,7 +106,7 @@ function seamOf(toolName: string): 'ask-user-question' | 'artifact-publish' {
  * this one seam would mean two mappings to keep in step. The host's gate
  * recognises this name with `{ prompt }` as its input.
  */
-export const KNOWLEDGE_PROMPT_SEAM_TOOL = 'UserPromptSubmit';
+export { KNOWLEDGE_PROMPT_SEAM_TOOL };
 
 export interface KnowledgePromptBlockInput {
   readonly prompt: string;
