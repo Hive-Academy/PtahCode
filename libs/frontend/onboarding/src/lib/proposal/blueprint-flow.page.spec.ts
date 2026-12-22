@@ -235,6 +235,36 @@ describe('BlueprintFlowPage', () => {
       expect(stored().name).toBe('');
     });
 
+    it('clears the start text after a project started', async () => {
+      const ctx = setup();
+      TestBed.inject(BlueprintDraftStore).startText.set('A club for pebbles');
+      await toGaps(ctx);
+      submit(ctx.el);
+      await ctx.flush();
+      expect(launchNewProject).toHaveBeenCalledTimes(1);
+      expect(TestBed.inject(BlueprintDraftStore).startText()).toBe('');
+    });
+
+    it('keeps the start text when the launch failed or was cancelled', async () => {
+      const ctx = setup();
+      TestBed.inject(BlueprintDraftStore).startText.set('A club for pebbles');
+      launchNewProject.mockRejectedValueOnce(new Error('Could not start.'));
+      await toGaps(ctx);
+      submit(ctx.el);
+      await ctx.flush();
+      expect(TestBed.inject(BlueprintDraftStore).startText()).toBe(
+        'A club for pebbles',
+      );
+      launchNewProject.mockRejectedValueOnce(
+        new HarnessChatLaunchCancelledError(),
+      );
+      submit(ctx.el);
+      await ctx.flush();
+      expect(TestBed.inject(BlueprintDraftStore).startText()).toBe(
+        'A club for pebbles',
+      );
+    });
+
     it('does not start in a folder that is not empty until the user confirms it', async () => {
       const ctx = setup('paid-community', false);
       await toGaps(ctx);

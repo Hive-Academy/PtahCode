@@ -261,7 +261,9 @@ export class BlueprintFlowPage {
           authoredText: intake.what,
         },
       );
+      // The project started, so the idea typed on the start page is spent too.
       this.store.clear(bp);
+      this.store.startText.set('');
     } catch (cause: unknown) {
       // degradation-audit: reported - a cancelled launch is the user's own Back or
       // page exit, so there is no failure to show. Every other error is shown on the gaps step.

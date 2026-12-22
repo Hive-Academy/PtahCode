@@ -15,7 +15,8 @@ export class BlueprintDraftStore {
   /**
    * The text typed on the start page. Opening the blueprint list leaves that
    * page, so its text waits here and the page puts it back when the user
-   * returns. The start page clears it on Back and after a project started.
+   * returns. The start page clears it on Back and after a text start; the blueprint
+   * flow clears it after a project started.
    */
   readonly startText = signal('');
 
