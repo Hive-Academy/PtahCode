@@ -56,12 +56,13 @@ export function sessionRef(sessionId: string): string {
 }
 
 const SECRET_RULES: readonly RegExp[] = [
-  // `token=abc`, `client_secret=abc`, `secretKey=abc`, `pwd=abc`, `"api_key": "abc"`,
-  // `Authorization: Basic abc`. A quoted value is consumed whole.
+  // A key name with a separator and a value: the key may carry a prefix or
+  // suffix, the value may be quoted, and `Basic` or `Bearer` may come first.
+  // A quoted value is consumed whole.
   /[\w-]*(?:authorization|token|secret|password|passwd|pwd|api[_-]?key|access[_-]?key|private[_-]?key|session[_-]?(?:id|key))[\w-]*(?:\\?["'])?\s*[:=]\s*(?:(?:bearer|basic)\s+)?(?:\\?"(?:[^"\\\r\n]|\\.)*"?|'(?:[^'\\\r\n]|\\.)*'?|[^\s"',;&]+)/gi,
   // A cookie header carries several values: redact the rest of the line.
   /\b(?:set-)?cookie(?:\\?["'])?\s*[:=][^\r\n]*/gi,
-  // User information in a URL: `scheme://user:pass@host`.
+  // User information (the part before the `@`) in a URL with a scheme.
   /\b[a-z][a-z0-9+.-]*:\/\/[^\s/]+@/gi,
   /\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
   // Provider token prefixes and JSON web tokens.
