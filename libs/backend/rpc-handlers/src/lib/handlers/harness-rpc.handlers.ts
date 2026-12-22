@@ -30,6 +30,7 @@
 
 import { findOpenWorkspaceRoot } from '../utils/workspace-authorization';
 import { existsSync, readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { injectable, inject, DependencyContainer } from 'tsyringe';
 import { z } from 'zod';
@@ -49,7 +50,15 @@ import {
   type IWorkspaceProvider,
   type IPlatformCommands,
   type IHarnessProposalStore,
+  type IFileSystemProvider,
 } from '@ptah-extension/platform-core';
+import {
+  readProjectState,
+  seedProjectStateFile,
+} from '@ptah-extension/vscode-lm-tools';
+import {
+  buildSeedProjectState,
+} from '@ptah-extension/shared/schemas';
 import { probeStackToolchain } from '@ptah-extension/workspace-intelligence';
 import {
   PLUGIN_MARKETPLACE_TOKENS,
@@ -87,6 +96,11 @@ import type {
   HarnessAnalyzeIntentResponse,
   HarnessStartNewProjectParams,
   HarnessStartNewProjectResult,
+  HarnessExtractFactsParams,
+  HarnessExtractFactsResult,
+  HarnessGetProjectStateParams,
+  HarnessGetProjectStateResult,
+  NewProjectIntake,
   HarnessGetProposalParams,
   HarnessGetProposalResult,
   HarnessWorkflowPromptResponse,
@@ -142,6 +156,8 @@ import {
   HarnessRepairBlockedParamsSchema,
   HarnessSetSkillSelectionParamsSchema,
   HarnessStartNewProjectParamsSchema,
+  HarnessExtractFactsParamsSchema,
+  HarnessGetProjectStateParamsSchema,
   HarnessWorkflowPromptParamsSchema,
   HarnessWorkspacePinParamsSchema,
 } from './harness-rpc.schema';
@@ -159,6 +175,7 @@ import type { HarnessMcpInstallService } from '../harness/io/harness-mcp-install
 import type { HarnessSkillInstallService } from '../harness/io/harness-skill-install.service';
 import type { HarnessHealthRpcService } from '../harness/health/harness-health-rpc.service';
 import type { HarnessSkillSelectionRpcService } from '../harness/selection/harness-skill-selection-rpc.service';
+import type { NewProjectFactsService } from '../harness/ai/new-project-facts.service';
 
 interface WizardWebviewLifecycleLike {
   disposeWebview(viewType: string): void;
@@ -186,6 +203,15 @@ const RUNTIME_PROVIDED_PROFILE_IDS: readonly StackProfileId[] = ['node-ts'];
  * default before a workspace plugin config is saved.
  */
 const DEFAULT_BUNDLED_PLUGIN_ID = 'ptah-core';
+
+/**
+ * Lines the project's `.gitignore` needs so the state files and scratch files
+ * the New Project flow writes under `.ptah/` never reach version control.
+ */
+const PROJECT_STATE_GITIGNORE_RULES: readonly string[] = [
+  '.ptah/project-state*',
+  '.ptah/tmp/',
+];
 
 /** Type of the RPC handler callback used by every `rpcHandler.registerMethod`. */
 type RpcHandlerFn<TParams, TResp> = (params: TParams) => Promise<TResp>;
@@ -215,6 +241,10 @@ export class HarnessRpcHandlers {
     'harness:generate-document',
     'harness:analyze-intent',
     'harness:start-new-project',
+    // The visual New Project flow: understand a free-text description and
+    // read the project state file the page is drawn from.
+    'harness:extract-facts',
+    'harness:get-project-state',
     'harness:get-proposal',
     'harness:workflow-prompt',
     // The reconciler surface (TASK_2026_278 Batch 4). Registered here rather
@@ -280,6 +310,10 @@ export class HarnessRpcHandlers {
     private readonly skillSelection: HarnessSkillSelectionRpcService,
     @inject(HARNESS_SYNC_TOKENS.SKILL_SYNC_GATE)
     private readonly skillSyncGate: SkillSyncGate,
+    @inject(HARNESS_TOKENS.NEW_PROJECT_FACTS)
+    private readonly newProjectFacts: NewProjectFactsService,
+    @inject(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER)
+    private readonly fileSystem: IFileSystemProvider,
   ) {}
 
   /**
@@ -482,6 +516,8 @@ export class HarnessRpcHandlers {
     this.registerGenerateDocument();
     this.registerAnalyzeIntent();
     this.registerStartNewProject();
+    this.registerExtractFacts();
+    this.registerGetProjectState();
     this.registerGetProposal();
     this.registerWorkflowPrompt();
     this.registerHealth();
@@ -1078,13 +1114,26 @@ export class HarnessRpcHandlers {
       try {
         // Validate BEFORE any side effect: a malformed intake must not leave
         // a plugin half-enabled or the wizard panel disposed.
-        const { intake } = HarnessStartNewProjectParamsSchema.parse(params);
+        const { intake, workspaceRoot: requestedRoot } =
+          HarnessStartNewProjectParamsSchema.parse(params);
+        // The pinned folder is the one the seed, the allowlist and the prompt
+        // all use, so an Electron workspace switch between the start screen
+        // and this call cannot move the project. Refused before any side effect.
+        const pinnedFolder = requestedRoot
+          ? findOpenWorkspaceRoot(requestedRoot, this.workspaceProvider)
+          : undefined;
+        if (requestedRoot && !pinnedFolder) {
+          throw new Error(
+            'Pinned workspace root is not an open workspace folder.',
+          );
+        }
         const profile = resolveStackProfileForPlatform(intake.platform);
         const { bundled, missingExternal } =
           this.partitionRequiredPlugins(profile);
         const profileSkillSlugs = this.collectProfileSkillSlugs(profile);
 
-        const workspaceRoot = this.workspaceProvider.getWorkspaceRoot();
+        const workspaceRoot =
+          pinnedFolder ?? this.workspaceProvider.getWorkspaceRoot();
         const config =
           await this.pluginLoader.getWorkspacePluginConfigForWrite();
         const effectiveConfig =
@@ -1138,10 +1187,18 @@ export class HarnessRpcHandlers {
           allowlistReady && reconcileSucceeded
             ? await this.resolveAvailableSkillIds(workspaceRoot)
             : [];
+        // The seed file is written BEFORE the prompt is built: the prompt says
+        // whether the file exists, and a failure here changes what it says.
+        const seeded = await this.seedProjectState(intake, workspaceRoot);
         const seedPrompt = buildNewProjectSeedPrompt(intake, {
           toolchain,
           missingExternalPlugins: missingExternal,
           availableSkillIds,
+          ...(workspaceRoot ? { projectRoot: workspaceRoot } : {}),
+          stateSeeded: seeded.stateSeeded,
+          gitignoreCovered: seeded.gitignoreCovered,
+          // The start screen exists only where the project page does.
+          pageMode: true,
         });
 
         try {
@@ -1179,6 +1236,7 @@ export class HarnessRpcHandlers {
             availableSkillIds,
           },
           ...(toolchain ? { toolchain } : {}),
+          stateSeeded: seeded.stateSeeded,
         };
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error);
@@ -1195,6 +1253,138 @@ export class HarnessRpcHandlers {
         return { success: false, error: message };
       }
     });
+  }
+
+  /**
+   * Write the first project state for the intake, then make sure the project's
+   * `.gitignore` keeps the state files out of version control. Never throws:
+   * a failed seed is reported as `stateSeeded: false` and the prompt then tells
+   * the agent to create the file itself.
+   */
+  private async seedProjectState(
+    intake: NewProjectIntake,
+    workspaceRoot: string | undefined,
+  ): Promise<{
+    stateSeeded: boolean;
+    gitignoreCovered: boolean;
+  }> {
+    const notSeeded = {
+      stateSeeded: false,
+      gitignoreCovered: false,
+    };
+    if (!workspaceRoot) {
+      this.logger.warn(
+        '[harness:start-new-project] No workspace root open; project state not seeded',
+      );
+      return notSeeded;
+    }
+    const now = new Date().toISOString();
+    const built = buildSeedProjectState(intake, now, randomUUID);
+    if (built.kind === 'invalid') {
+      this.logger.warn(
+        '[harness:start-new-project] Seed project state was invalid; not written',
+        { paths: built.issues.map((issue) => issue.path) },
+      );
+      return notSeeded;
+    }
+    const written = await seedProjectStateFile(
+      this.fileSystem,
+      workspaceRoot,
+      built.state,
+    );
+    if (written.kind === 'io-error') {
+      this.logger.warn(
+        '[harness:start-new-project] Project state could not be written',
+        { error: written.message },
+      );
+      return notSeeded;
+    }
+    return {
+      stateSeeded: true,
+      gitignoreCovered: await this.ensureStateGitignore(workspaceRoot),
+    };
+  }
+
+  /**
+   * Append the state-file rules to an existing `.gitignore` when they are
+   * missing. Best effort: a failure is logged and the prompt asks the agent to
+   * add the rules to the scaffold's own `.gitignore`. A project with no
+   * `.gitignore` is left alone (the scaffold creates one).
+   */
+  private async ensureStateGitignore(workspaceRoot: string): Promise<boolean> {
+    const gitignorePath = join(workspaceRoot, '.gitignore');
+    try {
+      if (!(await this.fileSystem.exists(gitignorePath))) return false;
+      const current = await this.fileSystem.readFile(gitignorePath);
+      const present = new Set(
+        current.split(/\r?\n/).map((line) => line.trim()),
+      );
+      const missing = PROJECT_STATE_GITIGNORE_RULES.filter(
+        (rule) => !present.has(rule),
+      );
+      if (missing.length === 0) return true;
+      const eol = current.includes('\r\n') ? '\r\n' : '\n';
+      const separator = current === '' || current.endsWith('\n') ? '' : eol;
+      await this.fileSystem.writeFile(
+        gitignorePath,
+        `${current}${separator}${missing.join(eol)}${eol}`,
+      );
+      return true;
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged; the prompt asks the agent to add the rules.
+      this.logger.warn(
+        '[harness:start-new-project] Could not update .gitignore for the project state',
+        { error: error instanceof Error ? error.message : String(error) },
+      );
+      return false;
+    }
+  }
+
+  private registerExtractFacts(): void {
+    this.wire<HarnessExtractFactsParams, HarnessExtractFactsResult>(
+      'harness:extract-facts',
+      'registerExtractFacts',
+      async (params) => {
+        const { text } = HarnessExtractFactsParamsSchema.parse(params);
+        return this.newProjectFacts.extract(text);
+      },
+    );
+  }
+
+  private registerGetProjectState(): void {
+    this.wire<HarnessGetProjectStateParams, HarnessGetProjectStateResult>(
+      'harness:get-project-state',
+      'registerGetProjectState',
+      async (params) => {
+        const { workspaceRoot: requestedRoot } =
+          HarnessGetProjectStateParamsSchema.parse(params);
+        const workspaceRoot = findOpenWorkspaceRoot(
+          requestedRoot,
+          this.workspaceProvider,
+        );
+        if (!workspaceRoot) {
+          return {
+            success: false,
+            error: 'Workspace root is not an open workspace folder.',
+          };
+        }
+        try {
+          return {
+            success: true,
+            result: await readProjectState(this.fileSystem, workspaceRoot),
+          };
+        } catch (error: unknown) {
+          // degradation-audit: reported - logged; the page shows a retryable error.
+          this.logger.warn('[harness:get-project-state] Read failed', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return {
+            success: false,
+            error: 'The project state file could not be read.',
+          };
+        }
+      },
+    );
   }
 
   private registerGetProposal(): void {

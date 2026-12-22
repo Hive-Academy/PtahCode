@@ -1,0 +1,310 @@
+/**
+ * File IO for `.ptah/project-state.json`.
+ *
+ * The host is the only writer: the MCP tool `ptah_project_state_update` and
+ * the start-project seed both go through this module, on one write queue per
+ * workspace root. Every write is a temp file plus a rename, so a crash leaves
+ * at most a `.tmp` file and never a half-written state.
+ *
+ * The path is built here from the workspace root. No caller supplies a path.
+ */
+
+import { randomUUID } from 'crypto';
+import * as path from 'path';
+
+import type { IFileSystemProvider } from '@ptah-extension/platform-core';
+import {
+  PROJECT_STATE_LIMITS,
+  PROJECT_STATE_RELATIVE_PATH,
+  normalizeProjectRoot,
+} from '@ptah-extension/shared';
+import type {
+  ProjectState,
+  ProjectStateReadResult,
+} from '@ptah-extension/shared';
+import {
+  applyProjectStateUpdate,
+  parseProjectStateFile,
+} from '@ptah-extension/shared/schemas';
+import type {
+  ProjectStateUpdate,
+  ProjectStateUpdateResult,
+} from '@ptah-extension/shared/schemas';
+
+const STATE_DIR = '.ptah';
+const TMP_SUFFIX = '.tmp';
+const PREVIOUS_FILE = 'project-state.previous.json';
+
+/** Windows holds a file open for a moment after antivirus or an indexer touched it. */
+const RENAME_RETRY_CODES: ReadonlySet<string> = new Set(['EPERM', 'EBUSY']);
+export const PROJECT_STATE_RENAME_RETRIES = 3;
+export const PROJECT_STATE_RENAME_RETRY_DELAY_MS = 50;
+
+/** What `updateProjectState` returns: the shared merge result, or a host failure. */
+export type ProjectStateIoUpdateResult =
+  | ProjectStateUpdateResult
+  /** The merge was fine but the file could not be read or written. Nothing was confirmed saved. */
+  | { kind: 'io-error'; message: string };
+
+export type ProjectStateSeedFileResult =
+  | { kind: 'ok'; archivedPrevious: boolean }
+  | { kind: 'io-error'; message: string };
+
+/** Test seams: clock, id source and the retry delay. Production uses the defaults. */
+export interface ProjectStateIoOptions {
+  now?: () => string;
+  newId?: () => string;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+export function projectStateFilePath(workspaceRoot: string): string {
+  return path.join(workspaceRoot, PROJECT_STATE_RELATIVE_PATH);
+}
+
+// One queue per normalized root: the tool and the seed share it, and two
+// spellings of one root (slashes, drive-letter case) share it too. An entry is
+// removed once its chain is idle, so the map does not grow with the number of
+// roots a process has seen.
+const writeQueues = new Map<string, Promise<void>>();
+
+function enqueue<T>(workspaceRoot: string, job: () => Promise<T>): Promise<T> {
+  const key = normalizeProjectRoot(workspaceRoot);
+  const previous = writeQueues.get(key) ?? Promise.resolve();
+  const run = previous.then(job);
+  // degradation-audit: queue-continuity - the chain outlives one failed job so
+  // the next writer still runs; the failure itself reaches this job's caller
+  // through `run`.
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  writeQueues.set(key, tail);
+  void tail.then(() => {
+    if (writeQueues.get(key) === tail) writeQueues.delete(key);
+  });
+  return run;
+}
+
+function errorCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null) return undefined;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === 'string' ? code : undefined;
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+const TOO_LARGE: ProjectStateReadResult = {
+  kind: 'invalid',
+  issues: [
+    {
+      path: '',
+      message: `the file is larger than ${PROJECT_STATE_LIMITS.maxFileBytes} bytes`,
+    },
+  ],
+};
+
+async function readRaw(
+  fs: IFileSystemProvider,
+  filePath: string,
+): Promise<ProjectStateReadResult> {
+  if (!(await fs.exists(filePath))) return { kind: 'missing' };
+  const { size } = await fs.stat(filePath);
+  if (size > PROJECT_STATE_LIMITS.maxFileBytes) {
+    return TOO_LARGE;
+  }
+  const text = await fs.readFile(filePath);
+  // A multi-byte file can pass the stat check only by a race; the byte count of
+  // the text read is the one that counts.
+  if (Buffer.byteLength(text, 'utf8') > PROJECT_STATE_LIMITS.maxFileBytes) {
+    return TOO_LARGE;
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    // Not a failure of this module: a file that is not JSON is a corrupt state
+    // and is reported to the caller as `invalid`. The text is never echoed.
+    return {
+      kind: 'invalid',
+      issues: [{ path: '', message: 'the file is not valid JSON' }],
+    };
+  }
+  return parseProjectStateFile(raw);
+}
+
+/**
+ * Read and check the state file. Missing file: `missing`. Corrupt, too large or
+ * from a newer Ptah: `invalid`. Throws only on an unexpected IO failure.
+ */
+export function readProjectState(
+  fs: IFileSystemProvider,
+  workspaceRoot: string,
+): Promise<ProjectStateReadResult> {
+  return readRaw(fs, projectStateFilePath(workspaceRoot));
+}
+
+async function renameWithRetry(
+  fs: IFileSystemProvider,
+  from: string,
+  to: string,
+  sleep: (ms: number) => Promise<void>,
+): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await fs.rename(from, to);
+      return;
+    } catch (error: unknown) {
+      const code = errorCode(error);
+      const retryable = code !== undefined && RENAME_RETRY_CODES.has(code);
+      if (!retryable || attempt >= PROJECT_STATE_RENAME_RETRIES) throw error;
+      await sleep(PROJECT_STATE_RENAME_RETRY_DELAY_MS);
+    }
+  }
+}
+
+/** The state would not fit the file cap the reader enforces. Nothing was written. */
+class StateTooLargeError extends Error {
+  constructor() {
+    super(
+      `the state is larger than ${PROJECT_STATE_LIMITS.maxFileBytes} bytes once saved`,
+    );
+    this.name = 'StateTooLargeError';
+  }
+}
+
+/**
+ * Indented JSON for readability; compact JSON when that is what keeps the file
+ * under the byte cap. The schema counts UTF-16 characters, the reader counts
+ * bytes, so multi-byte text can pass the schema and still be refused on read.
+ */
+function serializeForFile(state: ProjectState): string {
+  const indented = JSON.stringify(state, null, 2);
+  if (
+    Buffer.byteLength(indented, 'utf8') <= PROJECT_STATE_LIMITS.maxFileBytes
+  ) {
+    return indented;
+  }
+  const compact = JSON.stringify(state);
+  if (Buffer.byteLength(compact, 'utf8') <= PROJECT_STATE_LIMITS.maxFileBytes) {
+    return compact;
+  }
+  throw new StateTooLargeError();
+}
+
+/** Temp file, then rename. The temp file is removed when the write fails. */
+async function writeAtomic(
+  fs: IFileSystemProvider,
+  workspaceRoot: string,
+  state: ProjectState,
+  sleep: (ms: number) => Promise<void>,
+): Promise<void> {
+  const finalPath = projectStateFilePath(workspaceRoot);
+  const tmpPath = `${finalPath}${TMP_SUFFIX}`;
+  // Checked before any file is touched: a too-large state must never replace a
+  // file the reader can still open.
+  const serialized = serializeForFile(state);
+  await fs.createDirectory(path.join(workspaceRoot, STATE_DIR));
+  try {
+    await fs.writeFile(tmpPath, serialized);
+    await renameWithRetry(fs, tmpPath, finalPath, sleep);
+  } catch (error: unknown) {
+    try {
+      await fs.delete(tmpPath);
+    } catch {
+      // degradation-audit: best-effort-cleanup - the original write error is
+      // the one that matters; a leftover `.tmp` is overwritten by the next write.
+    }
+    throw error;
+  }
+}
+
+/**
+ * Apply one patch under the root's write queue: read, merge, check, write.
+ * A rejected patch writes nothing. Never throws: an IO failure is an
+ * `io-error` result whose message carries no file content.
+ */
+export function updateProjectState(
+  fs: IFileSystemProvider,
+  workspaceRoot: string,
+  update: ProjectStateUpdate,
+  options: ProjectStateIoOptions = {},
+): Promise<ProjectStateIoUpdateResult> {
+  const now = options.now ?? (() => new Date().toISOString());
+  const newId = options.newId ?? randomUUID;
+  const sleep = options.sleep ?? defaultSleep;
+  return enqueue(
+    workspaceRoot,
+    async (): Promise<ProjectStateIoUpdateResult> => {
+      try {
+        const current = await readProjectState(fs, workspaceRoot);
+        const result = applyProjectStateUpdate(current, update, now(), newId);
+        if (result.kind === 'written') {
+          await writeAtomic(fs, workspaceRoot, result.state, sleep);
+        }
+        return result;
+      } catch (error: unknown) {
+        if (error instanceof StateTooLargeError) {
+          // The agent must see why: the patch is valid but the saved file would
+          // be unreadable. Nothing was written.
+          return {
+            kind: 'rejected',
+            issues: [
+              {
+                path: '',
+                message: `${error.message}; shorten some text or remove items, then send the patch again`,
+              },
+            ],
+          };
+        }
+        return {
+          kind: 'io-error',
+          message: `the project state file could not be read or written (${errorCode(error) ?? 'unknown error'})`,
+        };
+      }
+    },
+  );
+}
+
+/**
+ * Write the first state of a new project. A file that is already there is moved
+ * to `.ptah/project-state.previous.json` first, so a second start never mixes
+ * two projects. Runs on the same queue as `updateProjectState`.
+ */
+export function seedProjectStateFile(
+  fs: IFileSystemProvider,
+  workspaceRoot: string,
+  state: ProjectState,
+  options: ProjectStateIoOptions = {},
+): Promise<ProjectStateSeedFileResult> {
+  const sleep = options.sleep ?? defaultSleep;
+  return enqueue(
+    workspaceRoot,
+    async (): Promise<ProjectStateSeedFileResult> => {
+      try {
+        const finalPath = projectStateFilePath(workspaceRoot);
+        let archivedPrevious = false;
+        if (await fs.exists(finalPath)) {
+          await renameWithRetry(
+            fs,
+            finalPath,
+            path.join(workspaceRoot, STATE_DIR, PREVIOUS_FILE),
+            sleep,
+          );
+          archivedPrevious = true;
+        }
+        await writeAtomic(fs, workspaceRoot, state, sleep);
+        return { kind: 'ok', archivedPrevious };
+      } catch (error: unknown) {
+        if (error instanceof StateTooLargeError) {
+          return { kind: 'io-error', message: error.message };
+        }
+        return {
+          kind: 'io-error',
+          message: `the project state file could not be written (${errorCode(error) ?? 'unknown error'})`,
+        };
+      }
+    },
+  );
+}

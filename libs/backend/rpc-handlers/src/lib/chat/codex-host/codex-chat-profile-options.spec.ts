@@ -37,6 +37,12 @@ describe('classifyCodexChatOptions', () => {
     expect(classifyCodexChatOptions(config).supported).not.toBe(config);
   });
 
+  it('strips questionCards instead of rejecting the start', () => {
+    expect(classifyCodexChatOptions({ tabId: 'tab', questionCards: 'page' })).toEqual({
+      supported: { tabId: 'tab' }, stripped: ['questionCards'], rejected: [],
+    });
+  });
+
   it('accepts the coding tool profile for the UI hint gate', () => {
     const mcpToolProfile = 'coding';
     expect(classifyCodexChatOptions({ ptahUiFence: true, mcpToolProfile })).toEqual({

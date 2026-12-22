@@ -184,6 +184,7 @@ interface AutoResumePreflight extends MainSessionAccountSelection {
   effort?: ChatContinueParams['effort'];
   surfaceMode?: ChatContinueParams['surfaceMode'];
   sessionRole?: ChatSessionRole;
+  questionCards?: ChatContinueParams['questionCards'];
   mcpToolProfile?: ChatContinueParams['mcpToolProfile'];
   ptahUiFence?: ChatContinueParams['ptahUiFence'];
   /** Attachments for a Codex resume turn. Claude resume does not receive them. */
@@ -280,6 +281,7 @@ interface SdkSessionLaunch {
   readonly surfaceMode: ChatStartParams['surfaceMode'];
   /** Only the Apps page sets `apps`; absent means the coding tool profile. */
   readonly sessionRole?: ChatSessionRole;
+  readonly questionCards?: ChatStartParams['questionCards'];
   readonly mcpToolProfile?: ChatStartParams['mcpToolProfile'];
   readonly ptahUiFence?: ChatStartParams['ptahUiFence'];
   /** The gate's resolved named selection; absent on the ambient path. */
@@ -1477,6 +1479,7 @@ export class ChatSessionService {
         mcpServersOverride: params.mcpServersOverride,
         surfaceMode: params.surfaceMode,
         ...(params.sessionRole ? { sessionRole: params.sessionRole } : {}),
+        ...(params.questionCards ? { questionCards: params.questionCards } : {}),
         mcpToolProfile: params.mcpToolProfile,
         ptahUiFence: params.ptahUiFence,
         accountSelection,
@@ -2084,6 +2087,9 @@ export class ChatSessionService {
             : {}),
           ...outputStyle,
           ...(input.sessionRole ? { sessionRole: input.sessionRole } : {}),
+          ...(input.questionCards
+            ? { questionCards: input.questionCards }
+            : {}),
           ...(input.mcpToolProfile
             ? { mcpToolProfile: input.mcpToolProfile }
             : {}),
@@ -3123,6 +3129,9 @@ export class ChatSessionService {
               workspacePath: resolvedWorkspacePath,
               systemPrompt: params.systemPrompt,
               ...(params.sessionRole ? { sessionRole: params.sessionRole } : {}),
+              ...(params.questionCards
+                ? { questionCards: params.questionCards }
+                : {}),
               ptahUiFence: params.ptahUiFence,
               accountSelection: params.accountSelection,
               admissionDeadline,
@@ -4266,6 +4275,9 @@ export class ChatSessionService {
               ? { systemPrompt: params.systemPrompt }
               : {}),
             ...(params.sessionRole ? { sessionRole: params.sessionRole } : {}),
+            ...(params.questionCards
+              ? { questionCards: params.questionCards }
+              : {}),
             ...(params.mcpToolProfile
               ? { mcpToolProfile: params.mcpToolProfile }
               : {}),

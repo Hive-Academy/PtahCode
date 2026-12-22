@@ -353,6 +353,9 @@ export class ChatSlashCommandRouterService {
           enhancedPromptsContent,
           tabId,
           ...(params.sessionRole ? { sessionRole: params.sessionRole } : {}),
+          ...(params.questionCards
+            ? { questionCards: params.questionCards }
+            : {}),
           ...(params.mcpToolProfile
             ? { mcpToolProfile: params.mcpToolProfile }
             : {}),
@@ -489,6 +492,9 @@ export class ChatSlashCommandRouterService {
                 ? { pluginConfigAncestorRoots: params.pluginConfigAncestorRoots }
                 : {}),
               ...(params.sessionRole ? { sessionRole: params.sessionRole } : {}),
+              ...(params.questionCards
+                ? { questionCards: params.questionCards }
+                : {}),
               ...(params.mcpToolProfile
                 ? { mcpToolProfile: params.mcpToolProfile }
                 : {}),

@@ -1710,6 +1710,20 @@ export class SdkQueryOptionsBuilder {
         sessionConfig?.tabId,
         sessionIdResolver,
       );
+    // A session that asks on the project page loses `AskUserQuestion` (see
+    // `disallowedTools` below). The tab stays registered with the permission
+    // handler while the query lives, so a call that still arrives is denied.
+    const pageQuestions = sessionConfig?.questionCards === 'page';
+    if (pageQuestions && sessionConfig?.tabId) {
+      const release = this.permissionHandler.holdPageQuestions(
+        sessionConfig.tabId,
+      );
+      if (abortController.signal.aborted) release();
+      else
+        abortController.signal.addEventListener('abort', release, {
+          once: true,
+        });
+    }
     // Silence while `canUseTool` is parked is Ptah's own doing, not the
     // provider's — see `QueryOptionsInput.activityHold`. The hold is taken for
     // every tool call, not just the blocking ones: an auto-approved tool
@@ -1949,6 +1963,7 @@ export class SdkQueryOptionsBuilder {
       ...builtinPolicy.disallowedTools,
       ...(phaseDisallowedTools ?? []),
       ...(commandCenter ? COMMAND_CENTER_DISALLOWED_TOOLS : []),
+      ...(pageQuestions ? ['AskUserQuestion'] : []),
     ]);
     // The host env var wins inside the SDK (it inherits `process.env` below);
     // `sdkValue` still follows the setting so clearing the env restores it.

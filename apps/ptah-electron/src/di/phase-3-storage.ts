@@ -28,6 +28,8 @@ import {
   IDE_CAPABILITIES_TOKEN,
   McpCallerWorkspaceResolver,
   ARTIFACT_NOTIFICATION_TOKEN,
+  PROJECT_STATE_NOTIFICATION_TOKEN,
+  type ProjectStateNotification,
 } from '@ptah-extension/vscode-lm-tools';
 import type { ArtifactPublishedNotification } from '@ptah-extension/shared/mcp-apps-contracts';
 import type { ICodeSymbolReader } from '@ptah-extension/memory-contracts';
@@ -72,6 +74,25 @@ export function registerArtifactNotification(
         );
       },
   });
+}
+
+/** Same send path as the artifact push; the renderer validates the payload on arrival. */
+export function registerProjectStateNotification(
+  container: DependencyContainer,
+): void {
+  const notify: (c: DependencyContainer) => ProjectStateNotification =
+    (c) => async (type, payload) => {
+      if (!c.isRegistered(TOKENS.WEBVIEW_MANAGER)) return;
+      const host = c.resolve<ElectronWebviewManagerAdapter>(
+        TOKENS.WEBVIEW_MANAGER,
+      );
+      await Promise.all(
+        host
+          .getActiveWebviews()
+          .map((viewType) => host.sendMessage(viewType, type, payload)),
+      );
+    };
+  container.register(PROJECT_STATE_NOTIFICATION_TOKEN, { useFactory: notify });
 }
 
 /** Global symbol the symbol-index reader is registered under (memory-curator). */
@@ -161,6 +182,7 @@ export function registerPhase3Storage(
   }
   registerVsCodeLmToolsServices(container, logger);
   registerArtifactNotification(container);
+  registerProjectStateNotification(container);
   // The caller-workspace port (TASK_2026_364): lets AgentProcessManager scope
   // spawns and status reads to the calling MCP request's workspace without
   // importing vscode-lm-tools. Registered only by hosts that run the

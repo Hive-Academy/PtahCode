@@ -1743,6 +1743,85 @@ describe('SdkPermissionHandler - per-session level resolver', () => {
     await askPending;
   });
 
+  describe('AskUserQuestion on a page-questions tab', () => {
+    const SESSION_ID = '22222222-3333-4444-8555-666666666666';
+    const TAB_ID = 'tab-page';
+    const QUESTION_INPUT = {
+      questions: [
+        {
+          question: 'Continue?',
+          header: 'Confirm',
+          options: [{ label: 'Yes' }, { label: 'No' }],
+        },
+      ],
+    };
+    const DENY_MESSAGE =
+      'Do not ask here. Add the question to the project page with ptah_project_state_update (questions) and go on.';
+
+    async function ask(
+      handler: ReturnType<typeof makeHandler>['handler'],
+      routingHint: string,
+      signal: AbortSignal,
+    ) {
+      const callback = handler.createCallback(
+        asSessionId(SESSION_ID),
+        undefined,
+        undefined,
+        undefined,
+        routingHint,
+      );
+      return callback('AskUserQuestion', QUESTION_INPUT, {
+        signal,
+        toolUseID: 'tool-page-ask',
+        requestId: 'tool-page-ask',
+      });
+    }
+
+    it('denies the call without a card for a registered tab', async () => {
+      const { handler, sent } = makeHandler();
+      handler.holdPageQuestions(TAB_ID);
+      const result = await ask(handler, TAB_ID, new AbortController().signal);
+      expect(result).toEqual({
+        behavior: 'deny',
+        message: DENY_MESSAGE,
+        interrupt: false,
+      });
+      expect(
+        sent.find((m) => m.type === MESSAGE_TYPES.ASK_USER_QUESTION_REQUEST),
+      ).toBeUndefined();
+    });
+
+    it('keeps the card for another tab and for a released tab', async () => {
+      const { handler, sent } = makeHandler();
+      const release = handler.holdPageQuestions(TAB_ID);
+      const ac = new AbortController();
+      const other = ask(handler, 'tab-other', ac.signal);
+      await flushMicrotasks();
+      expect(
+        sent.filter((m) => m.type === MESSAGE_TYPES.ASK_USER_QUESTION_REQUEST),
+      ).toHaveLength(1);
+      release();
+      const released = ask(handler, TAB_ID, ac.signal);
+      await flushMicrotasks();
+      expect(
+        sent.filter((m) => m.type === MESSAGE_TYPES.ASK_USER_QUESTION_REQUEST),
+      ).toHaveLength(2);
+      ac.abort();
+      await Promise.all([other, released]);
+    });
+
+    it('stays registered until every holder released the tab', async () => {
+      const { handler } = makeHandler();
+      const first = handler.holdPageQuestions(TAB_ID);
+      const second = handler.holdPageQuestions(TAB_ID);
+      first();
+      first();
+      const result = await ask(handler, TAB_ID, new AbortController().signal);
+      expect(result).toMatchObject({ behavior: 'deny', message: DENY_MESSAGE });
+      second();
+    });
+  });
+
   it('AskUserQuestion bypasses yolo auto-approval: a yolo session still routes the question to the UI', async () => {
     const { handler, sent } = makeHandler();
 

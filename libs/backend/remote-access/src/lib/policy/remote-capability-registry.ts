@@ -167,6 +167,8 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'harness:initialize': HOST_ONLY,
   'harness:load-presets': HOST_ONLY,
   'harness:start-new-project': HOST_ONLY,
+  'harness:extract-facts': HOST_ONLY,
+  'harness:get-project-state': HOST_ONLY,
   'skillSynthesis:applyProposal': HOST_ONLY,
   'skillSynthesis:rebaseClone': HOST_ONLY,
   'skillSynthesis:revertEnhancement': HOST_ONLY,

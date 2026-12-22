@@ -10,6 +10,16 @@
  */
 
 import 'reflect-metadata';
+
+// The `vscode-lm-tools` barrel pulls a module cycle that does not load under
+// Jest (the same reason `web-search-rpc.handlers.spec.ts` stubs it). The
+// project-state IO module has no such cycle, so the REAL read, seed and
+// archive code runs here against the in-memory file system mock.
+jest.mock('@ptah-extension/vscode-lm-tools', () =>
+  jest.requireActual(
+    '../../../../vscode-lm-tools/src/lib/project-state/project-state-io',
+  ),
+);
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 
 /**
@@ -53,6 +63,8 @@ import type {
 import {
   createMockWorkspaceProvider,
   createMockPlatformCommands,
+  createMockFileSystemProvider,
+  type MockFileSystemProvider,
   type MockPlatformCommands,
 } from '@ptah-extension/platform-core/testing';
 import { createMockLogger } from '@ptah-extension/shared/testing';
@@ -175,6 +187,8 @@ interface Suite {
   mcpInstall: Mocked<HarnessMcpInstallService>;
   skillInstall: Mocked<HarnessSkillInstallService>;
   skillSyncGate: jest.Mocked<Pick<SkillSyncGate, 'keepSelected' | 'resolve'>>;
+  fileSystem: MockFileSystemProvider;
+  newProjectFacts: { extract: jest.Mock };
 }
 
 /**
@@ -403,6 +417,9 @@ function buildSuite(folders: string[] = ['/ws']): Suite {
     })),
   } as unknown as Suite['skillSyncGate'];
 
+  const fileSystem = createMockFileSystemProvider();
+  const newProjectFacts = { extract: jest.fn() };
+
   const handlers = new HarnessRpcHandlers(
     logger as unknown as Logger,
     rpc as unknown as RpcHandler,
@@ -427,6 +444,8 @@ function buildSuite(folders: string[] = ['/ws']): Suite {
     healthService,
     skillSelection,
     skillSyncGate as unknown as SkillSyncGate,
+    newProjectFacts as never,
+    fileSystem,
   );
 
   return {
@@ -451,6 +470,8 @@ function buildSuite(folders: string[] = ['/ws']): Suite {
     mcpInstall,
     skillInstall,
     skillSyncGate,
+    fileSystem,
+    newProjectFacts,
   };
 }
 
@@ -1224,6 +1245,7 @@ describe('HarnessRpcHandlers (thin facade)', () => {
       what: 'A booking tool for physiotherapy clinics',
       audience: 'b2b',
       constraints: 'Must run on-premise',
+      platform: 'node-ts',
       stack: 'recommend',
     };
     const WEBVIEW_MANAGER = Symbol.for('WebviewManager');
@@ -1680,6 +1702,30 @@ describe('HarnessRpcHandlers (thin facade)', () => {
       expect(payload.seedPrompt).toContain('Elixir + Phoenix');
     });
 
+    it('enables nothing, probes nothing and tells the agent to ask when no platform was given', async () => {
+      const suite = buildSuite();
+      const broadcastMessage = withBroadcast(suite);
+      suite.handlers.register();
+      const { platform: _platform, ...withoutPlatform } = VALID_INTAKE;
+
+      const result = await getHandler(
+        suite.rpc,
+        'harness:start-new-project',
+      )({ intake: withoutPlatform });
+
+      expect(
+        suite.pluginLoader.saveWorkspacePluginConfig,
+      ).not.toHaveBeenCalled();
+      expect(probeStackToolchain).not.toHaveBeenCalled();
+      expect(broadcastMessage).not.toHaveBeenCalled();
+      const payload = result as Extract<
+        HarnessStartNewProjectResult,
+        { success: true }
+      >;
+      expect(payload.seedPrompt).toContain('I have not said which platform');
+      expect(payload.seedPrompt).not.toContain('**Platform:**');
+    });
+
     // ---- Stage A skills the machine does not have (TASK_2026_283) ----------
 
     it('reads the skill set AFTER the profile plugin is enabled and reconciled', async () => {
@@ -1863,9 +1909,7 @@ describe('HarnessRpcHandlers (thin facade)', () => {
         HarnessStartNewProjectResult,
         { success: true }
       >;
-      expect(payload.plugins.availableSkillIds).toEqual(
-        NODE_TS_PROFILE_SKILLS,
-      );
+      expect(payload.plugins.availableSkillIds).toEqual(NODE_TS_PROFILE_SKILLS);
       expect(payload.seedPrompt).toContain('ui-ux-designer');
       expect(payload.seedPrompt).toContain('one visual direction');
     });
@@ -2570,6 +2614,257 @@ describe('HarnessRpcHandlers (thin facade)', () => {
         mode: 'configure-harness',
         intent: 'build a CRM harness',
       });
+    });
+  });
+});
+
+describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
+  const INTAKE = {
+    what: 'A paid community',
+    facts: [
+      {
+        id: 'what',
+        label: 'What you are building',
+        value: 'A paid community',
+        source: 'text' as const,
+      },
+    ],
+  };
+  const STATE_PATH = '/ws/.ptah/project-state.json';
+
+  function readFileText(suite: Suite, path: string): string | undefined {
+    const bytes = suite.fileSystem.__state.files.get(path);
+    return bytes === undefined ? undefined : new TextDecoder().decode(bytes);
+  }
+
+  async function start(suite: Suite, params: Record<string, unknown>) {
+    suite.handlers.register();
+    return (await getHandler(
+      suite.rpc,
+      'harness:start-new-project',
+    )(params)) as HarnessStartNewProjectResult;
+  }
+
+  it('accepts an old payload with no workspaceRoot and seeds the active folder', async () => {
+    const suite = buildSuite();
+    const result = await start(suite, { intake: INTAKE });
+
+    expect(result).toMatchObject({ success: true, stateSeeded: true });
+    expect(readFileText(suite, STATE_PATH)).toContain('"stateId"');
+  });
+
+  it('builds the seed prompt in page mode', async () => {
+    const suite = buildSuite();
+    const result = await start(suite, { intake: INTAKE });
+
+    expect(result.success && result.seedPrompt).toContain(
+      'Never use AskUserQuestion here',
+    );
+  });
+
+  it('seeds the pinned folder, not the active one', async () => {
+    const suite = buildSuite(['/ws', '/other']);
+    const result = await start(suite, {
+      intake: INTAKE,
+      workspaceRoot: '/other',
+    });
+
+    expect(result).toMatchObject({ success: true, stateSeeded: true });
+    expect(
+      readFileText(suite, '/other/.ptah/project-state.json'),
+    ).toBeDefined();
+    expect(readFileText(suite, STATE_PATH)).toBeUndefined();
+    expect(result.success && result.seedPrompt).toContain(
+      'The project folder is `/other`',
+    );
+  });
+
+  it('refuses a workspaceRoot that is not an open folder before any side effect', async () => {
+    const suite = buildSuite();
+    const result = await start(suite, {
+      intake: INTAKE,
+      workspaceRoot: '/not/open',
+    });
+
+    expect(result).toMatchObject({ success: false });
+    expect(suite.pluginLoader.saveWorkspacePluginConfig).not.toHaveBeenCalled();
+    expect(suite.skillSyncGate.keepSelected).not.toHaveBeenCalled();
+    expect(suite.platformCommands.focusChat).not.toHaveBeenCalled();
+    expect(suite.fileSystem.__state.files.size).toBe(0);
+  });
+
+  it('writes the seed before the prompt is built', async () => {
+    const suite = buildSuite();
+    suite.fileSystem.rename.mockClear();
+    const written: string[] = [];
+    const original = suite.fileSystem.writeFile.getMockImplementation();
+    suite.fileSystem.writeFile.mockImplementation(async (path, content) => {
+      written.push(path);
+      return original?.(path, content);
+    });
+    const result = await start(suite, { intake: INTAKE });
+
+    expect(written.some((path) => path.includes('project-state'))).toBe(true);
+    // The prompt says the file exists, which is only true once it was written.
+    expect(result.success && result.seedPrompt).toContain(
+      'The file already exists',
+    );
+  });
+
+  it('moves an existing state file to project-state.previous.json', async () => {
+    const suite = buildSuite();
+    suite.fileSystem.__state.files.set(
+      STATE_PATH,
+      new TextEncoder().encode('{"old":true}'),
+    );
+
+    await start(suite, { intake: INTAKE });
+
+    expect(readFileText(suite, '/ws/.ptah/project-state.previous.json')).toBe(
+      '{"old":true}',
+    );
+    expect(readFileText(suite, STATE_PATH)).toContain('"stateId"');
+  });
+
+  it('appends the .gitignore rules once when the file exists and lacks them', async () => {
+    const suite = buildSuite();
+    suite.fileSystem.__state.files.set(
+      '/ws/.gitignore',
+      new TextEncoder().encode('node_modules'),
+    );
+
+    const first = await start(suite, { intake: INTAKE });
+    const afterFirst = readFileText(suite, '/ws/.gitignore');
+    await start(suite, { intake: INTAKE });
+
+    expect(afterFirst).toBe('node_modules\n.ptah/project-state*\n.ptah/tmp/\n');
+    expect(readFileText(suite, '/ws/.gitignore')).toBe(afterFirst);
+    expect(first.success && first.seedPrompt).toContain(
+      'already ignores the state files',
+    );
+  });
+
+  it('leaves a missing .gitignore alone and asks the agent to add the rules', async () => {
+    const suite = buildSuite();
+    const result = await start(suite, { intake: INTAKE });
+
+    expect(readFileText(suite, '/ws/.gitignore')).toBeUndefined();
+    expect(result.success && result.seedPrompt).toContain(
+      '`.ptah/project-state*` and `.ptah/tmp/`',
+    );
+  });
+
+  it('logs and ignores a .gitignore write failure', async () => {
+    const suite = buildSuite();
+    suite.fileSystem.__state.files.set(
+      '/ws/.gitignore',
+      new TextEncoder().encode('dist\n'),
+    );
+    const original = suite.fileSystem.writeFile.getMockImplementation();
+    suite.fileSystem.writeFile.mockImplementation(async (path, content) => {
+      if (path.endsWith('.gitignore')) throw new Error('read-only');
+      return original?.(path, content);
+    });
+
+    const result = await start(suite, { intake: INTAKE });
+
+    expect(result).toMatchObject({ success: true, stateSeeded: true });
+    expect(suite.logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('.gitignore'),
+      expect.objectContaining({ error: 'read-only' }),
+    );
+  });
+
+  it('sets stateSeeded false and tells the agent to create the file when the seed fails', async () => {
+    const suite = buildSuite();
+    const original = suite.fileSystem.writeFile.getMockImplementation();
+    suite.fileSystem.writeFile.mockImplementation(async (path, content) => {
+      if (path.includes('project-state')) throw new Error('disk full');
+      return original?.(path, content);
+    });
+
+    const result = await start(suite, { intake: INTAKE });
+
+    expect(result).toMatchObject({ success: true, stateSeeded: false });
+    expect(result.success && result.seedPrompt).toContain('`baseRevision: 0`');
+  });
+
+  describe('harness:extract-facts', () => {
+    it('delegates the validated text to the facts service', async () => {
+      const suite = buildSuite();
+      suite.newProjectFacts.extract.mockResolvedValue({
+        success: true,
+        facts: [],
+        groups: [],
+      });
+      suite.handlers.register();
+
+      const result = await getHandler(
+        suite.rpc,
+        'harness:extract-facts',
+      )({
+        text: '  A paid community  ',
+      });
+
+      expect(suite.newProjectFacts.extract).toHaveBeenCalledWith(
+        'A paid community',
+      );
+      expect(result).toEqual({ success: true, facts: [], groups: [] });
+    });
+
+    it('refuses empty or oversized text', async () => {
+      const suite = buildSuite();
+      suite.handlers.register();
+      const handler = getHandler(suite.rpc, 'harness:extract-facts');
+
+      await expect(handler({ text: ' ' })).rejects.toThrow();
+      await expect(handler({ text: 'a'.repeat(4001) })).rejects.toThrow();
+      expect(suite.newProjectFacts.extract).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('harness:get-project-state', () => {
+    it('reads the file of an open folder', async () => {
+      const suite = buildSuite();
+      await start(suite, { intake: INTAKE });
+
+      const result = await getHandler(
+        suite.rpc,
+        'harness:get-project-state',
+      )({ workspaceRoot: '/ws' });
+
+      expect(result).toMatchObject({
+        success: true,
+        result: { kind: 'ok', state: { revision: 1 } },
+      });
+    });
+
+    it('answers missing for an open folder with no file', async () => {
+      const suite = buildSuite();
+      suite.handlers.register();
+
+      expect(
+        await getHandler(
+          suite.rpc,
+          'harness:get-project-state',
+        )({
+          workspaceRoot: '/ws',
+        }),
+      ).toEqual({ success: true, result: { kind: 'missing' } });
+    });
+
+    it('refuses a root that is not an open folder', async () => {
+      const suite = buildSuite();
+      suite.handlers.register();
+
+      expect(
+        await getHandler(
+          suite.rpc,
+          'harness:get-project-state',
+        )({
+          workspaceRoot: '/not/open',
+        }),
+      ).toMatchObject({ success: false });
     });
   });
 });

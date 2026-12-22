@@ -130,7 +130,22 @@ export {
 export { ChromeLauncherBrowserCapabilities } from './lib/code-execution/services/chrome-launcher-browser-capabilities';
 export { ScreenRecorderService } from './lib/code-execution/services/screen-recorder.service';
 export { registerVsCodeLmToolsServices } from './lib/di';
-export { ARTIFACT_NOTIFICATION_TOKEN } from './lib/code-execution/mcp-http/http-mcp-server.service';
+export {
+  ARTIFACT_NOTIFICATION_TOKEN,
+  PROJECT_STATE_NOTIFICATION_TOKEN,
+} from './lib/code-execution/mcp-http/http-mcp-server.service';
+export type { ProjectStateNotification } from './lib/code-execution/mcp-core/project-state-tool-handlers';
+export {
+  projectStateFilePath,
+  readProjectState,
+  seedProjectStateFile,
+  updateProjectState,
+} from './lib/project-state/project-state-io';
+export type {
+  ProjectStateIoOptions,
+  ProjectStateIoUpdateResult,
+  ProjectStateSeedFileResult,
+} from './lib/project-state/project-state-io';
 
 // Surface delivery and state tokens
 export {
