@@ -1,5 +1,11 @@
 import 'reflect-metadata';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  realpathSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -169,7 +175,7 @@ describe('Pi native catalog', () => {
     ).toThrow();
   });
   it('previews the real diff of a flat small edit and rejects ambiguous matches', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'pi-flat-edit-'));
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'pi-flat-edit-')));
     const path = join(root, 'file');
     try {
       const edit = createPiToolResolver({

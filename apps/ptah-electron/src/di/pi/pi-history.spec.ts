@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import {
+  realpathSync,
   chmodSync,
   mkdirSync,
   renameSync,
@@ -32,7 +33,7 @@ function journal(modelRevision = 'r1') {
   });
 }
 beforeEach(() => {
-  home = mkdtempSync(join(tmpdir(), 'pi-history-'));
+  home = realpathSync(mkdtempSync(join(tmpdir(), 'pi-history-')));
   dir = join(home, 'journal');
   store = journal();
 });

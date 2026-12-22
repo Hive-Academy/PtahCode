@@ -398,6 +398,8 @@ export interface PiToolResult {
   output: string;
   exitCode?: number;
   errorText?: string;
+  /** Aborts when the mode that allowed a running Pi tool changes. */
+  modeSignal?: AbortSignal;
 }
 export function toolFailureReason(result: PiToolResult): string {
   if (result.outcome === 'cancelled') return 'Approval cancelled';

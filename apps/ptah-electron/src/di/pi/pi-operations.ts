@@ -97,12 +97,20 @@ function contents(path: string): string {
   );
 }
 
+// Pi matches edits without a byte order mark and with LF line endings, then
+// keeps the line endings of the file. The card shows the same LF text.
+function lines(text: string): string {
+  return text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+}
+
 function applyEdits(
   before: string,
   edits: z.infer<typeof editSchema>['edits'],
 ) {
   const matches = edits
-    .map(({ oldText, newText }) => {
+    .map((edit) => {
+      const oldText = lines(edit.oldText);
+      const newText = lines(edit.newText);
       const start = before.indexOf(oldText);
       if (start < 0 || before.indexOf(oldText, start + 1) !== -1)
         throw new Error('Pi edit requires exactly one match');
@@ -134,10 +142,14 @@ function fileOperation(
   const requested = resolve(roots[0], args.path);
   const target = canonical(requested);
   if (!roots.some((root) => root !== target && inside(root, target))) changed();
+  // Pi turns these into plain spaces, which can name a different file.
+  if (/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/.test(target))
+    throw new Error('Pi cannot use a path with special space characters');
   const revision = snapshot(target);
   if (revision === null && tool !== 'write')
     throw new Error('Pi target does not exist');
-  const before = revision === null ? '' : contents(target);
+  const original = revision === null ? '' : contents(target);
+  const before = tool === 'edit' ? lines(original) : original;
   const execute = async (recheck: () => void) => {
     recheck();
     if (canonical(requested) !== target || snapshot(target) !== revision)

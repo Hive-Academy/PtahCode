@@ -341,6 +341,32 @@ describe('Pi session supervision', () => {
       }
     },
   );
+  it('delivers the close after a turn timeout behind an outstanding ACK', async () => {
+    const child = new Child();
+    const { runtime } = fixture(child);
+    const session = await runtime.open({
+      ...request(),
+      promptTimeoutMs: 6000,
+    });
+    await session.prompt({ text: 'fixture' });
+    await tick();
+    const receive = required(child.listener);
+    const held: unknown[] = [];
+    child.listener = (frame) => held.push(frame);
+    jest.advanceTimersByTime(5000);
+    await tick();
+    jest.advanceTimersByTime(1000);
+    await tick();
+    expect(child.messages.at(-1)?.type).toBe('ping');
+    // Without a listener the worker never learns that it must stop its shell.
+    required(child.listener);
+    child.listener = receive;
+    for (const frame of held) receive(frame);
+    await tick();
+    expect(child.messages.at(-1)?.type).toBe('close');
+    expect(child.kill).not.toHaveBeenCalled();
+    await runtime.dispose();
+  });
   it('checks the approved route after command expansion', async () => {
     const child = new Child();
     const { runtime, ports } = fixture(child);

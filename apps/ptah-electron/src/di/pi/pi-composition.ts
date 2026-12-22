@@ -59,6 +59,7 @@ import { PiGate, PiGateRefusal, type PiLaneLeaseState } from './pi-gate';
 import { PiHistory } from './pi-history';
 import { piProcessFactory, turnText } from './pi-isolation';
 import { checkPiHostSupport } from './pi-operations';
+import { PI_NATIVE_TOOLS } from './pi-protocol';
 import {
   buildPiPrompt,
   piCommandFits,
@@ -443,6 +444,7 @@ export function createPiComposition(options: {
           return response.updatedInput?.['answers'];
         },
       });
+      const modeSignal = live.modeController.signal;
       const reply = result(
         await live.gate.call(
           op.requestId,
@@ -451,10 +453,15 @@ export function createPiComposition(options: {
           AbortSignal.any([op.signal, live.controller.signal]),
           resolve,
           op.request.approvals,
-          live.modeController.signal,
+          modeSignal,
         ),
       );
-      return { ...reply, output: redactText(reply.output) };
+      const output = redactText(reply.output);
+      if (!PI_NATIVE_TOOLS.has(name)) return { ...reply, output };
+      // This output is the approved path, so it must not change.
+      if (output !== reply.output)
+        throw new PiGateRefusal('failed', 'The path contains a stored key.');
+      return { ...reply, ...(name === 'read' ? {} : { modeSignal }) };
     } catch (error) {
       return {
         outcome: error instanceof PiGateRefusal ? error.outcome : 'failed',

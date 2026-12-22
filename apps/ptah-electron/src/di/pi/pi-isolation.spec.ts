@@ -40,7 +40,17 @@ describe('Pi worker launch', () => {
           'PI_OFFLINE',
           'PI_SKIP_VERSION_CHECK',
           'PATH',
-          ...(process.platform === 'win32' ? ['SystemRoot'] : []),
+          ...(process.platform === 'win32'
+            ? [
+                'SystemRoot',
+                ...[
+                  'ProgramFiles',
+                  'ProgramFiles(x86)',
+                  'ComSpec',
+                  'PATHEXT',
+                ].filter((name) => process.env[name]),
+              ]
+            : []),
         ].sort(),
       );
       env['DBUS_SESSION_BUS_ADDRESS'] = 'synthetic';

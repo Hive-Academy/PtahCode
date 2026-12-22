@@ -146,7 +146,7 @@ const sample =
   'A'.repeat(2048) +
   "';";
 async function fixture(instructions?: string) {
-  const temp = mkdtempSync(join(tmpdir(), 'pi-host-'));
+  const temp = realpathSync(mkdtempSync(join(tmpdir(), 'pi-host-')));
   const root = join(temp, 'root'),
     workspacePath = join(temp, 'link'),
     userData = join(temp, 'data');
@@ -591,14 +591,14 @@ describe('Pi Electron host', () => {
   });
   it('accepts a linked userData parent for consent and history', async () => {
     const link = join(f.root, 'parent');
-    symlinkSync(join(f.userData, '..'), link);
+    symlinkSync(join(f.userData, '..'), link, 'junction');
     const services = f.services();
     f.services.mockReturnValue({ ...services, userData: join(link, 'data') });
     await f.open();
     expect(existsSync(join(f.userData, 'pi', 'history'))).toBe(true);
   });
   it('refuses a linked pi directory', async () => {
-    symlinkSync(f.root, join(f.userData, 'pi'));
+    symlinkSync(f.root, join(f.userData, 'pi'), 'junction');
     await expect(f.open()).rejects.toThrow();
     expect(f.children).toHaveLength(0);
   });
@@ -1482,6 +1482,22 @@ describe('Pi Electron host', () => {
     lease();
     await f.ports.release('one' as never, 'tab-closed');
     expect(() => lease()).toThrow();
+  });
+  it('stops a running command, but not a read, when the mode changes', async () => {
+    const a = await f.open();
+    const refusals = () => a.child.messages.filter((m) => m.type === 'refused');
+    await a.invoke('read', { path: 'source.ts' });
+    await a.session.setPermission('yolo');
+    expect(refusals()).toEqual([]);
+    expect(await a.report('text')).toBe('text');
+    await a.invoke('bash', { command: 'sleep 60' });
+    await a.session.setPermission('plan');
+    expect(refusals()).toEqual([
+      expect.objectContaining({
+        reason: 'The permission mode changed. The tool was stopped.',
+      }),
+    ]);
+    await a.finish();
   });
   it('revokes an approval across a mode round trip', async () => {
     const a = await f.open();

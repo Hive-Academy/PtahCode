@@ -193,6 +193,35 @@ describe('Pi tool approval', () => {
     expect(f.request).not.toHaveBeenCalled();
   });
 
+  it('refuses a path that Pi would change to another file name', async () => {
+    await writeFile(join(root, 'June report'), 'other');
+    await writeFile(join(root, 'June\u00a0report'), 'shown');
+    const f = fixture();
+    for (const tool of ['read', 'write'])
+      await expect(
+        f.call(tool, {
+          path: 'June\u00a0report',
+          ...(tool === 'write' ? { content: 'x' } : {}),
+        }),
+      ).rejects.toThrow('special space');
+    expect(f.request).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['one\r\ntwo\r\n', 'one\ntwo'],
+    ['\uFEFFone\ntwo\n', 'one\r\ntwo'],
+  ])('previews edits with the line rules of Pi', async (content, oldText) => {
+    await writeFile(join(root, 'file'), content);
+    const f = fixture();
+    await f.call('edit', {
+      path: 'file',
+      edits: [{ oldText, newText: 'a\r\nb' }],
+    });
+    expect(f.request.mock.calls[0][0].input).toMatchObject({
+      diff: { before: 'one\ntwo\n', after: 'a\nb\n' },
+    });
+  });
+
   it('accepts new folders and a second workspace folder', async () => {
     const f = fixture('auto-edit', [root, outside]);
     await expect(

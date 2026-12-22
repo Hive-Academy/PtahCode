@@ -10,6 +10,7 @@ import { PiHistory } from './pi-history';
 import { fork, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
+  realpathSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -84,7 +85,9 @@ Object.defineProperty(process,'parentPort',{value:{
 require(process.argv[1]);
 `;
 function launch() {
-  const scratch = mkdtempSync(join(tmpdir(), 'ptah-worker-spec-'));
+  const scratch = realpathSync(
+    mkdtempSync(join(tmpdir(), 'ptah-worker-spec-')),
+  );
   const home = join(scratch, 'home'),
     ancestor = join(scratch, 'repo'),
     project = join(ancestor, 'project');
@@ -710,7 +713,7 @@ describe('pinned Pi worker', () => {
     },
   );
   it('journals fresh, resumed and cancelled parallel turns with the same SDK leaf', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'pi-join-'));
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'pi-join-')));
     const cwd = join(dir, 'project');
     mkdirSync(cwd);
     const history = new PiHistory(join(dir, 'history'), {

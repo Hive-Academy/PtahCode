@@ -364,7 +364,7 @@ export class PiLiveSession implements ProviderSession {
       const msg = this.channel.receive(frame);
       if (msg && !this.closing) this.handle(msg);
     } catch {
-      if (this.closing) this.unlisten?.();
+      this.unlisten?.();
       this.stop(
         this.turn && this.turn.receivedBytes > PI_TURN_TRAFFIC_BYTES
           ? 'turn-traffic-limit'
@@ -481,6 +481,7 @@ export class PiLiveSession implements ProviderSession {
       if (!call) return;
       requireState(call.running);
       call.deadline.clear();
+      call.abort.abort();
       turn.calls.delete(msg.requestId);
       const output = this.ports.redact?.(msg.output) ?? msg.output;
       this.send({
@@ -738,7 +739,10 @@ export class PiLiveSession implements ProviderSession {
           if (result.outcome === 'completed') {
             call.running = PI_NATIVE_TOOLS.has(msg.name);
             this.send({ type: 'toolResult', ...ids, result: result.output });
-            if (call.running) return;
+            if (call.running) {
+              this.watchMode(turn, call, msg.requestId, result.modeSignal);
+              return;
+            }
           } else
             this.send({
               type: 'refused',
@@ -782,6 +786,24 @@ export class PiLiveSession implements ProviderSession {
       }
       if (this.turn === turn) this.watchIdle(turn);
     }
+  }
+  /** Stop a running Pi tool when the permission mode that allowed it changes. */
+  private watchMode(turn: Turn, call: Call, id: string, mode?: AbortSignal) {
+    if (!mode) return;
+    const end = () => {
+      if (turn.calls.get(id) !== call) return;
+      const reason = 'The permission mode changed. The tool was stopped.';
+      turn.expireCall(id, call, false);
+      this.watchIdle(turn);
+      this.send({ type: 'refused', turnId: turn.id, requestId: id, reason });
+      this.toolEnd(call, id, 'failed', { output: '', errorText: reason });
+    };
+    if (mode.aborted) end();
+    else
+      mode.addEventListener('abort', end, {
+        once: true,
+        signal: AbortSignal.any([call.abort.signal, turn.abort.signal]),
+      });
   }
   private toolEnd(
     call: Call,
@@ -916,8 +938,8 @@ export class PiLiveSession implements ProviderSession {
     if (this.closing) return;
     this.closing = true;
     this.unabort?.();
-    // Graceful close may be queued behind a frame awaiting its transport ACK.
-    if (code !== 'cancelled') this.unlisten?.();
+    // Keep listening: the close can wait behind a frame that needs its ACK, and
+    // the worker must get it to stop a running shell.
     clearTimeout(this.deadline);
     clearInterval(this.heartbeat);
     this.finish(
