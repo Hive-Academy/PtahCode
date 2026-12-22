@@ -7,7 +7,7 @@ import {
   MESSAGE_HANDLERS, ThemeService, provideMessageRouter, provideVSCodeService,
   type GitSessionScopeCandidate, type GitSessionScopeSource, type MessageHandler,
 } from '@ptah-extension/core';
-import { PTAH_CLOCK } from '@ptah-extension/ui';
+import { providePtahTitleTooltips, PTAH_CLOCK } from '@ptah-extension/ui';
 import {
   FileContentChangesService, GIT_WINDOW_CONTEXT, GitBranchesService, GitDockScopeStore,
   GitOperationOutputService, GitStatusService, ReviewDiffService, WorktreeService,
@@ -70,6 +70,7 @@ export const gitWindowConfig: ApplicationConfig = {
   providers: [
     { provide: PTAH_CLOCK, useExisting: ClockService },
     provideBrowserGlobalErrorListeners(),
+    providePtahTitleTooltips(),
     useZoneChangeDetectionFallback() ? provideZoneChangeDetection() : provideZonelessChangeDetection(),
     provideVSCodeService(),
     provideMessageRouter(),

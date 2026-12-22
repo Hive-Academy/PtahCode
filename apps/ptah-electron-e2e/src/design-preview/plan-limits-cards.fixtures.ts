@@ -129,8 +129,14 @@ function familyWindows(now: number, group: string, weekly: number, hourly: numbe
 /** A configured owner with no run in the session: the rail adds a card for it. */
 export function nearLimitOwner(now: number): PlanLimitOwnerSnapshot {
   return owner(now, 'ollama-cloud:pro', 'ollama-cloud', 'Ollama Cloud', [
+    windowOf(now, { key: 'five_hour', kind: 'five_hour', label: '5 Hour', durationMins: 300 }, 12, 3 * 3_600_000),
     windowOf(now, { key: 'weekly', kind: 'weekly', label: 'Weekly', durationMins: 10_080 }, 88, 30 * 3_600_000),
-  ]);
+  ], {
+    localUsage: {
+      kind: 'local-usage', label: 'Ollama Cloud requests', tokens: 0, estimatedCostUsd: 0,
+      requests: 927, observedAt: now, source: 'provider-api',
+    },
+  });
 }
 
 export function fiveStateSnapshot(now: number): PlanLimitsSnapshot {

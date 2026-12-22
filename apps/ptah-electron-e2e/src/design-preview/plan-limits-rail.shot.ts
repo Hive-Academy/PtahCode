@@ -145,7 +145,7 @@ async function setTheme(page: Page, theme: 'dark' | 'light'): Promise<void> {
   await expect(page.locator('html')).toHaveAttribute('data-theme-mode', theme);
 }
 
-/** Three cards: the last card of an odd number keeps the size of the others. */
+/** Three cards: the families card and the card with a request count each take a full row. */
 const STATES = [
   ...PREVIEW_STATE_OWNERS.map((state) => ({ ...state, threeCards: false })),
   { key: 'antigravity:7855', slug: 'three-cards', threeCards: true },
@@ -293,7 +293,8 @@ for (const state of STATES) {
       const openNeighbor = await neighborBox();
       // The second card shares the row: same place, same size. A later card
       // can move down with its row, but it keeps its size.
-      expect(openNeighbor[0]).toEqual(closedNeighbor[0]);
+      // A wide session card has no neighbor in its row (its top is 0 in the grid).
+      if (closedNeighbor[0]?.[1] === 0) expect(openNeighbor[0]).toEqual(closedNeighbor[0]);
       expect(openNeighbor.map((box) => box.slice(2))).toEqual(closedNeighbor.map((box) => box.slice(2)));
       await sessionCell.getByTestId('limit-cell-disclose').click();
       await expect(sessionCell.getByTestId('limit-detail')).toBeHidden();

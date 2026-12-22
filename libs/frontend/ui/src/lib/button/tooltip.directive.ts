@@ -6,12 +6,15 @@ import { PtahTooltipPanelComponent } from './tooltip-panel.component';
 
 const SHOW_DELAY_MS = 250;
 const LEAVE_GRACE_MS = 100;
+/** Marks a host that already has an in-page tooltip. */
+export const TOOLTIP_HOST_ATTRIBUTE = 'data-ptah-tooltip';
 let nextTooltipId = 0;
 
 @Directive({
   selector: '[ptahTooltip]',
   standalone: true,
   host: {
+    '[attr.data-ptah-tooltip]': "ptahTooltip().trim() ? '' : null",
     '(pointerenter)': 'onPointerEnter($event)',
     '(pointerleave)': 'onPointerLeave()',
     '(focus)': 'onFocus()',

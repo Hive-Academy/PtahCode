@@ -48,7 +48,7 @@ import {
   SurfaceRouterService,
   withSurfaceViewTransitions,
 } from '@ptah-extension/core';
-import { PTAH_CLOCK } from '@ptah-extension/ui';
+import { providePtahTitleTooltips, PTAH_CLOCK } from '@ptah-extension/ui';
 import type { SetupGenerationWorkflow } from '@ptah-extension/shared';
 import { appRoutes } from './app.routes';
 import { SurfaceUpdateInbox } from '@ptah-extension/chat-routing';
@@ -194,6 +194,7 @@ export const appConfig: ApplicationConfig = {
     // the two element boundaries provide their narrower surface signals.
     { provide: SURFACE_ACTIVE, useFactory: surfaceActiveFor('chat') },
     provideBrowserGlobalErrorListeners(),
+    providePtahTitleTooltips(),
     // TODO(streaming-p6): remove zone fallback flag after one stable release
     changeDetectionProvider,
     { provide: ErrorHandler, useClass: WebviewErrorHandler },
