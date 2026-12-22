@@ -377,6 +377,35 @@ describe('ChatVoiceRegistry', () => {
       ]);
     });
 
+    it('does not speak the partial reply of a stopped turn', async () => {
+      const harness = setup();
+      show(harness, 'streaming');
+      await harness.registry.turnOn('a', () => '');
+      harness.registry.markStopped('a', true);
+      show(harness, 'awaiting-background', reply('m1', 'I started and'));
+      await flush();
+      expect(harness.spoken()).toEqual([]);
+    });
+
+    it('counts replies in a row that had no spoken block', async () => {
+      const harness = setup();
+      await harness.registry.turnOn('a', () => '');
+      const count = () => harness.registry.activeFor('a')?.blocklessReplies();
+      const finish = async (id: string, content: string) => {
+        show(harness, 'loaded', reply(id, content));
+        harness.tabs.finishTurn('a', 'recap', {
+          sessionId: 'sa' as never,
+          finalAssistantMessageId: id,
+        });
+        await flush();
+      };
+      for (const id of ['m1', 'm2', 'm3']) await finish(id, 'Plain reply.');
+      expect(count()).toBe(3);
+      await finish('m4', '<!-- spoken: Done. --> Written reply.');
+      expect(count()).toBe(0);
+      expect(harness.spoken().at(-1)).toBe('Done.');
+    });
+
     it('does not speak a reply from before live voice was on', async () => {
       const harness = setup();
       show(harness, 'awaiting-background', reply('m1', 'Earlier.'));
@@ -422,6 +451,23 @@ describe('ChatVoiceRegistry', () => {
     expect(devices.start).toHaveBeenCalledTimes(2);
     expect(owner.owner()?.tabId).toBe('a');
     expect(chat.sendOrQueueMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the failed send instead of opening the microphone over it', async () => {
+    const { registry, chat, devices } = setup();
+    let refuse: (error: Error) => void = () => undefined;
+    chat.sendOrQueueMessage.mockReturnValueOnce(
+      new Promise<void>((_resolve, reject) => (refuse = reject)),
+    );
+    await registry.turnOn('a', () => 'one');
+    void registry.activeFor('a')?.loop.finishDraft();
+    await flush();
+    await registry.turnOff();
+    await registry.turnOn('a', () => '');
+    refuse(new Error('offline'));
+    await flush();
+    expect(devices.start).toHaveBeenCalledTimes(1);
+    expect(registry.activeFor('a')?.store.sendError()).toBe('failed');
   });
 
   it('tells the next composer about speech lost after live voice was turned off', async () => {

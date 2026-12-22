@@ -713,4 +713,72 @@ describe('ChatInputComponent live voice', () => {
       ).toContain('could not be transcribed');
     });
   });
+
+  describe('a second tab or pane', () => {
+    const image = { name: 'a.png', data: 'x', mediaType: 'image/png' } as never;
+
+    it('never sends the draft of a tab the user moved to', async () => {
+      configure();
+      await create();
+      const attachments = fixture.debugElement.injector.get(
+        ComposerAttachmentsService,
+      );
+      attachments.images.set([image]);
+      await toggle();
+      speakClip(session());
+      byId('chat-send-btn')?.click();
+      await settle();
+      activeTabId.set('b');
+      await settle();
+      type('unfinished');
+      attachments.images.set([image]);
+      rpc.transcriptions[0]('');
+      await settle();
+      expect(chat.sendOrQueueMessage).not.toHaveBeenCalled();
+      expect(field().value).toBe('unfinished');
+    });
+
+    it('ignores Escape in the composer of another pane', async () => {
+      configure();
+      await create();
+      await toggle();
+      const pane = document.body.appendChild(document.createElement('div'));
+      pane.className = 'ptah-composer';
+      const other = pane.appendChild(document.createElement('textarea'));
+      other.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+      expect(session().store.captureOpen()).toBe(true);
+      pane.remove();
+    });
+
+    it('Escape drops all words of the capture, also those from before a tab switch', async () => {
+      configure();
+      await create();
+      type('typed');
+      await toggle();
+      speakClip(session());
+      rpc.transcriptions[0]('dictated');
+      await settle();
+      activeTabId.set('b');
+      await settle();
+      activeTabId.set('a');
+      await settle();
+      expect(field().value).toBe('typed dictated');
+      field().dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await settle();
+      // The fixture is not in the document, so the key reaches it from the page.
+      document.body.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+      await settle();
+      expect(field().value).toBe('typed');
+    });
+  });
 });

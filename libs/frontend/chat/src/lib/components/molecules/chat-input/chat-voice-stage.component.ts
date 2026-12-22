@@ -116,6 +116,15 @@ export function chatVoiceOrb(
           {{ orb().detail }}</span
         >
       </p>
+      @if (readsWrittenReply()) {
+        <p
+          class="ptah-voice-stage-detail m-0 text-xs text-base-content-muted"
+          data-testid="chat-voice-reads-reply"
+        >
+          This model isn't writing spoken summaries. Ptah reads the reply
+          instead.
+        </p>
+      }
       <div
         class="ptah-voice-stage-controls flex w-full items-center justify-between gap-2"
       >
@@ -175,6 +184,8 @@ export class ChatVoiceStageComponent {
   public readonly store = input.required<VoiceSurfaceStore>();
   /** A question waits in this session, so the next words answer it. */
   public readonly answersQuestion = input(false);
+  /** The model writes no spoken block, so Ptah reads the reply itself. */
+  public readonly readsWrittenReply = input(false);
   /** The id of the text field that holds the draft. */
   public readonly draftId = input.required<string>();
 

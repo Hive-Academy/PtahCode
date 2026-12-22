@@ -76,6 +76,7 @@ export interface VoiceTab {
   id: string;
   status: string;
   claudeSessionId?: string;
+  lastTerminalReason?: string;
   messages?: { id: string; role: string; streamingState?: unknown }[];
 }
 

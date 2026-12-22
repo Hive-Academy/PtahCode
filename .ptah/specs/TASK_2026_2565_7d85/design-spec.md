@@ -1039,6 +1039,24 @@ Turning voice **on** needs no such turn: `full` is sent on the first send, which
 On an *inactive* session the instruction also rides the resume `systemPrompt` as a free
 optimisation; the per-turn channel is what the design relies on, so that branch is optional.
 
+**As built in B5 (2026-12-22). Where this differs from the text around it, this wins.**
+
+- `VoiceNarrationService` (`libs/frontend/chat/src/lib/services/chat-voice/`) holds the text and the
+  phase rule. The Command Center text stays in `command-center-persona.ts`.
+- **Open deviation from AC-10.** A queued follow-up goes to the backend queue when the user sends it,
+  and the backend starts it later without the renderer. The backend does not know the voice owner. So
+  the block is stamped at submission, not at dequeue. If voice moves before the message starts, that
+  message still carries one hidden instruction, and the next send carries the stop line. A stamp at
+  dequeue needs a new backend contract.
+- The backend compares a repeated queue submission with the first one, so one message ID always
+  carries the same block.
+- The stored messages are clean, so the phase cannot come from the transcript text. The service
+  remembers the ID of the message that carried `full`. When a rewind, a compaction or a reload
+  removes that message from the tab, the next send carries `full` again. No compaction event is used.
+- A slash command carries no block, because the rest of its text is its arguments.
+- A muted session gets neither the instruction nor the stop line.
+- The backend queue gives the full prompt back in its snapshots. The renderer removes the block there.
+
 ### 5.3 The instruction text, and its token cost
 
 Review finding 10: the Command Center literal (`command-center-persona.ts:7-10`, ~531 characters)

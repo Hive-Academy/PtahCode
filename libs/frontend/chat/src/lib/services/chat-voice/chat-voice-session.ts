@@ -1,3 +1,4 @@
+import { signal } from '@angular/core';
 import type { ClaudeRpcService } from '@ptah-extension/core';
 import {
   type VoiceSurfacePort,
@@ -22,6 +23,12 @@ export class ChatVoiceSession {
   public handledReplyId: string | null = null;
   /** The request already read aloud. */
   public announcedRequestId: string | null = null;
+  /** Replies in a row whose model wrote no spoken block. */
+  public readonly blocklessReplies = signal(0);
+  /** The draft at the moment the microphone opened; Escape goes back to it. */
+  public textBeforeCapture = '';
+  /** The draft that Escape removed, for Undo. */
+  public cancelledText = '';
   /** The user asked to stop the running turn. */
   public stopped = false;
   /** The turn the loop awaits; a chat turn is armed only when its reply is complete. */

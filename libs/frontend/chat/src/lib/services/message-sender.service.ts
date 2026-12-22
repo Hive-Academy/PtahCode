@@ -60,6 +60,7 @@ import {
 } from '@ptah-extension/chat-streaming';
 import { MessageValidationService } from './message-validation.service';
 import { UltracodeStateService } from './ultracode-state.service';
+import { VoiceNarrationService } from './chat-voice/voice-narration.service';
 import type {
   SendMessageOptions,
   SessionStatus,
@@ -257,6 +258,7 @@ export class MessageSenderService {
   private readonly tabSessionBinding = inject(TabSessionBinding);
   private readonly authState = inject(AuthStateService);
   private readonly ultracode = inject(UltracodeStateService);
+  private readonly narration = inject(VoiceNarrationService);
   private readonly sendLock = inject(CommandCenterSendLockService);
   private readonly carryOver = inject(ProviderCarryOverService);
   private readonly resumeNotice = inject(ProviderSessionResumeNoticeService);
@@ -888,11 +890,21 @@ export class MessageSenderService {
         : undefined;
       const abortSignal = this.wireAbortDispatch(activeTabId);
       const folderKey = this.folderUnavailable.key(activeTabId);
+      const narration = this.narration.stamp(
+        activeTabId,
+        content,
+        options?.origin,
+      );
       const result = await this.claudeRpcService.call(
         'chat:start',
         {
           ...(sessionRole ? { sessionRole } : {}),
-          ...this.promptFields(content, backendPrompt, activeTab, options),
+          ...this.promptFields(
+            content,
+            narration.apply(backendPrompt),
+            activeTab,
+            options,
+          ),
           tabId: activeTabId, // Frontend correlation ID
           name: autoName, // Send message-derived name to backend (not stale activeTab reference)
           ...(workspacePath ? { workspacePath } : {}),
@@ -911,6 +923,8 @@ export class MessageSenderService {
         { signal: abortSignal },
       );
       this.recordRoleEnforcement(activeTabId, result.data?.sessionRoleEnforced);
+      if (result.success && result.data?.success)
+        narration.accepted(userMessage.id);
       if (result.success && result.data?.success && activeTab?.commandCenterOrigin) {
         this.tabManager.setCommandCenterRolePending(activeTabId, false);
       }
@@ -1080,9 +1094,15 @@ export class MessageSenderService {
     const systemPrompt = tab && commandCenterPersonaFor(tab);
     const sessionRole = tab && commandCenterSessionRoleFor(tab);
     const images = options?.images;
+    const narration = this.narration.stampQueued(
+      clientMessageId,
+      tabId,
+      content,
+      options?.origin,
+    );
     const result = await this.claudeRpcService.call('chat:continue', {
       ...(sessionRole ? { sessionRole } : {}),
-      ...this.promptFields(content, content, tab, options),
+      ...this.promptFields(content, narration.apply(content), tab, options),
       sessionId,
       tabId,
       clientMessageId,
@@ -1096,6 +1116,8 @@ export class MessageSenderService {
       ...(effectiveEffort ? { effort: effectiveEffort } : {}),
     });
     this.recordContinueRole(tabId, result, content);
+    if (result.success && result.data?.success)
+      narration.accepted(clientMessageId);
     if (tab?.claudeSessionId === sessionId) {
       if (
         (result.data?.errorCode ?? result.errorCode) === SESSION_FOLDER_UNAVAILABLE_CODE
@@ -1339,11 +1361,21 @@ export class MessageSenderService {
       const systemPrompt = activeTab
         ? commandCenterPersonaFor(activeTab)
         : undefined;
+      const narration = this.narration.stamp(
+        activeTabId,
+        content,
+        options?.origin,
+      );
       const result = await this.claudeRpcService.call(
         'chat:continue',
         {
           ...(sessionRole ? { sessionRole } : {}),
-          ...this.promptFields(content, content, activeTab, options),
+          ...this.promptFields(
+            content,
+            narration.apply(content),
+            activeTab,
+            options,
+          ),
           sessionId,
           tabId: activeTabId, // For event routing
           clientMessageId: userMessage.id,
@@ -1367,6 +1399,8 @@ export class MessageSenderService {
         { signal: abortSignal },
       );
       this.recordContinueRole(activeTabId, result, content);
+      if (result.success && result.data?.success)
+        narration.accepted(userMessage.id);
 
       // The tab was wiped to a fresh chat while this continue was in flight:
       // `/clear` resets it on its CHAT_COMPLETE before the RPC answers, which

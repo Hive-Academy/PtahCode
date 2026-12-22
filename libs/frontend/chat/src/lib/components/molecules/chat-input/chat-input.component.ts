@@ -338,6 +338,7 @@ function folderName(root: string): string {
           <ptah-chat-voice-stage
             [store]="session.store"
             [answersQuestion]="voice.answersQuestion()"
+            [readsWrittenReply]="session.blocklessReplies() >= 3"
             [draftId]="inputId"
             [announce]="!isCompact()"
             (action)="onVoiceAction($event)"
@@ -905,18 +906,14 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     }
   }
 
-  /** The text that was in the field when the microphone opened. */
-  private textBeforeCapture = '';
-  private cancelledText = '';
-
   /** Escape: closes the microphone and drops the words since it opened. Older text stays. */
   private cancelCapture(): void {
     const session = this.voiceSession();
     if (!session) return;
     this.syncVoiceDraft();
     const text = this._currentMessage();
-    const kept = this.textBeforeCapture;
-    this.cancelledText = text;
+    const kept = session.textBeforeCapture;
+    session.cancelledText = text;
     session.loop.cancelDraft();
     if (!kept.trim()) return;
     session.loop.editDraft(kept);
@@ -930,10 +927,10 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   private undoCancelledCapture(): void {
     const session = this.voiceSession();
     if (!session) return;
-    if (!this.textBeforeCapture.trim()) return session.loop.undoCancel();
+    if (!session.textBeforeCapture.trim()) return session.loop.undoCancel();
     // Never replace words that arrived after the cancel.
-    if (this._currentMessage() === this.textBeforeCapture)
-      session.loop.editDraft(this.cancelledText);
+    if (this._currentMessage() !== session.textBeforeCapture) return;
+    session.loop.editDraft(session.cancelledText);
     session.store.setToast(null);
   }
 
@@ -956,11 +953,14 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     if (!action || action === 'openTyping' || action === 'requestStatus')
       return;
     if (action === 'cancelDraft') {
-      // Escape in a dialog or another field belongs to that place.
+      // Escape in a dialog, another field or another pane belongs to that place.
       const target = event.target;
       if (
         target !== this.document.body &&
-        !(target instanceof Element && target.closest('.ptah-composer'))
+        !(
+          target instanceof Node &&
+          field.closest('.ptah-composer')?.contains(target)
+        )
       )
         return;
       event.preventDefault();
@@ -1023,10 +1023,6 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   private setupVoice(): void {
     if (!this.voice.available) return;
     void this.voice.refreshProvider();
-    effect(() => {
-      if (!this.voiceSession()?.store.captureOpen()) return;
-      this.textBeforeCapture = untracked(() => this._currentMessage());
-    });
     // Listens only while this tab owns the voice, so other key presses cost nothing.
     effect((onCleanup) => {
       if (!this.voiceMode()) return;
@@ -1363,9 +1359,12 @@ export class ChatInputComponent implements OnInit, OnDestroy {
         this.showComposerError(blockReason);
         return;
       }
+      const tabId = this.composerTabId();
       const result = await session.loop.finishDraft();
       // Nothing was said, but the message still has its image.
       if (result !== 'empty' || this._pastedImages().length === 0) return;
+      // The composer can show another tab by now.
+      if (this.composerTabId() !== tabId) return;
       session.store.setToast(null);
       await this.sendMessage();
       return;

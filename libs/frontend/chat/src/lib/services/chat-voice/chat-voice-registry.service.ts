@@ -23,6 +23,7 @@ import {
   type VoiceProviderReadiness,
   voiceReplySource,
 } from '@ptah-extension/live-voice';
+import { stripSpokenBlock } from '@ptah-extension/shared';
 import { ChatStore } from '../chat.store';
 import { fileForSend, imageForSend } from '../composer-attachments.service';
 import {
@@ -132,7 +133,9 @@ export class ChatVoiceRegistry {
       if (!session || session.store.micState() === 'sending') return;
       untracked(() => {
         this.startAfterSend.set(null);
-        if (this.current() === session) void session.loop.start();
+        // An open microphone would hide that the send failed.
+        if (this.current() === session && !session.store.sendError())
+          void session.loop.start();
       });
     });
     effect(() => this.publishPresence());
@@ -309,6 +312,7 @@ export class ChatVoiceRegistry {
         onCaptureOpened: (justActivated) => {
           // Replies that finished before voice was on are history. Later
           // microphone openings must not hide a reply that waits to be spoken.
+          session.textBeforeCapture = session.store.draft().text;
           if (justActivated) {
             session.deliveredPulseSeq = Math.max(
               session.deliveredPulseSeq,
@@ -517,6 +521,8 @@ export class ChatVoiceRegistry {
     if (!tab?.claudeSessionId || !replyId || replyId === session.handledReplyId)
       return;
     session.handledReplyId = replyId;
+    const reason = tab.lastTerminalReason;
+    if (session.stopped || (reason && reason !== 'completed')) return;
     const { text } = voiceReplySource(
       {
         tabId,
@@ -527,8 +533,15 @@ export class ChatVoiceRegistry {
       tab,
     );
     if (!text) return;
+    this.countSpokenBlock(session, text);
     const token = session.armFinishedTurn(session.deliveredPulseSeq);
     if (token !== null) loop.onTurnBoundary(text, token);
+  }
+
+  private countSpokenBlock(session: ChatVoiceSession, reply: string): void {
+    if (!session.loop.speaksReplies) return;
+    const hasBlock = stripSpokenBlock(reply) !== reply;
+    session.blocklessReplies.update((count) => (hasBlock ? 0 : count + 1));
   }
 
   private speak(session: ChatVoiceSession, pulse: TerminalTurnPulse): void {
@@ -558,10 +571,11 @@ export class ChatVoiceRegistry {
       return;
     }
     session.stopped = false;
-    const reply = voiceReplySource(
-      pulse,
-      this.tabs.findTabByIdAcrossWorkspaces(pulse.tabId)?.tab,
-    );
+    const tab = this.tabs.findTabByIdAcrossWorkspaces(pulse.tabId)?.tab;
+    const reply = voiceReplySource(pulse, tab);
+    // The recap never holds the block, so only the full reply tells.
+    if (tab?.messages.some((message) => message.id === replyId))
+      this.countSpokenBlock(session, reply.text);
     // A recap cut to its length limit can end inside a word: show it, do not speak it.
     const excerpt = reply.truncated ? replyExcerpt(reply.text) : '';
     if (excerpt && loop.speaksReplies) loop.showReplyCaption(excerpt);
