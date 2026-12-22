@@ -128,6 +128,11 @@ ptah-settings-export.json
 .ptah/specs/**/evidence/raw/
 .ptah/specs/**/*.jsonl
 .ptah/specs/**/transcript-*.txt
+# Default-deny above is deliberate: any JSONL under a task folder may be a
+# transcript, and guessing by filename is how the first sweep missed one.
+# Benchmark output is the one known exception - generated measurements, no
+# session content - so allow that folder back rather than narrowing the rule.
+!.ptah/specs/**/bench/*.jsonl
 # Screenshots stay local: they are large binary evidence, not history.
 .ptah/specs/**/*.png
 .ptah/specs/**/*.jpg

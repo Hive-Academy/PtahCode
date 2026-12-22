@@ -330,7 +330,17 @@ function buildProcedureSteps(
       'asks any of those three earlier anyway, as the .NET one does because ' +
       'its solution layout needs them together, then take the answer as ' +
       'provisional, say so when you ask, and still run the sourcing pass for ' +
-      'that capability once its class is known. Never name a step by its ' +
+      'that capability once its class is known. Tenancy is the exception ' +
+      'inside that exception: nobody sells a tenant model, so it never ' +
+      'resolves into a provider class and a product comparison the way ' +
+      'persistence and authentication do. Ask it as its own question before ' +
+      'the layout and the foundation — single-tenant, one shared schema with ' +
+      'a tenant column and a named row-isolation enforcement point, a schema ' +
+      'per tenant, or a database per tenant — recommend the shared schema ' +
+      'with row isolation, and record it as `tenancy` with no provider class ' +
+      'and no sourcing rule. If no initializer skill is available to do this ' +
+      'for you, it still has to happen, because the foundation branches on ' +
+      'the answer. Never name a step by its ' +
       'number here: the numbering shifts by platform, so refer to a step by ' +
       'what it does.',
   );

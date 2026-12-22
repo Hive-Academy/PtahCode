@@ -358,7 +358,7 @@ Single source of truth: `saas-workspace-initializer` Step a. Do not maintain a s
 - **Round 1 — business**: what is being built, customer type (B2B/B2C/internal), core jobs-to-be-done (2-3 candidate domains), MVP scope, monetization yes/no.
 - **Round 2a — delivery technology**: frontend and API only, each with a "Recommend for me" option.
 - **Persistence, authentication and tenancy are not discovery questions.** They are capabilities of the skill's Step a2 sourcing pass, asked after the domain model classifies them, because the subdomain class decides whether the capability is built or adopted at all.
-- **Write the deferring option first in every card.** `AskUserQuestion` resolves an unanswered card by selecting the first option, so a recommendation placed first becomes consent granted by a timer.
+- **Write the deferring option first in every consequential card.** `AskUserQuestion` resolves an unanswered card by selecting the first option, so a recommendation placed first becomes consent granted by a timer. Consequential means costly to reverse: the topology, any provider, the persistence engine, the tenant model, the authentication approach, the frontend or API framework, the workspace tool. A **low-cost** card — a framework version, a test runner, a name — keeps its labelled recommendation first, because stalling a question nobody minds getting wrong wastes the timer's one useful behaviour; its first-option reply is recorded `proposed`, never `accepted`, and is not asked again. This matches `saas-workspace-initializer/references/stage-a-workflow.md`, "Option order in a timed card".
 
 See `saas-workspace-initializer/SKILL.md` Step a for the exact question wording and the "never proceed with unanswered required questions" rule.
 

@@ -219,6 +219,44 @@ skill is cosmetic in a file that already contains both; the new prose there uses
 including that the angular pair's only difference is its trailing tagline — the same measurement I
 made in round 7, arrived at separately.
 
+## Round 12 — CodeRabbit's first real pass over the final head
+
+**Both reviewers finally covered the head.** Ptah Review returned after five heads absent and
+reported **no verified findings** — its `fail` state is the documented partial case, "3 of 4
+lenses ran", with `host-di-config` unavailable for budget. That is incomplete coverage, not a
+rejection, and it is reported as incomplete rather than clean.
+
+CodeRabbit passed in 10m41s **with ten threads open**. That is the third time on this pull request
+its check state has disagreed with its own threads: ten-open-on-`pass` at `ddbd96121e`,
+`skipping` on a docs-only head, and now this. **Query the threads; never read the check state as a
+verdict.**
+
+Nine of the ten are fixed. Decision 94. The two worth understanding:
+
+- **The `.gitignore` rule written to stop the transcript leak was too broad**, silently ignoring
+  every future benchmark JSONL artifact — and three such files are already tracked. Narrowing the
+  pattern by filename was the obvious fix and the wrong one: guessing which JSONL is a transcript
+  by its name is exactly how the first privacy sweep missed one. The default-deny stays and the
+  one known-safe folder is allowed back with `!.ptah/specs/**/bench/*.jsonl`. Verified both
+  directions: a session transcript is still ignored, `bench/runs.jsonl` is not.
+- **The .NET topology step recorded a decision it never asked for**, contradicting the
+  consequential-card rule this task spent four rounds building. Topology is now in the .NET
+  consequential list and gets a deferring-first card.
+
+Also fixed: three broken cross-plugin links in the .NET skill (all three, not only the flagged
+one); the .NET sourcing pass extended to every non-`core` capability rather than the two
+reconciled answers; reclassification now revises the roadmap as well as the layout; the
+no-initializer fallback gains its own tenant-isolation question; `strategies.md` deferring-first
+limited to consequential cards, which had contradicted the round-6 split since it shipped; the
+`repository-pattern.md` placement rule corrected; and `ddd-architecture/SKILL.md` now says "Skip
+DDD" means skip the patterns, not the classification both initializers depend on.
+
+**Still deferred, and now with the concrete reason:** the mirror gate passes a skill present on
+only one side. Closing it means failing on unmatched entries, and **14 skills are legitimately
+unpaired today** (6 plugin-only, 8 local-only), so each needs an allowlist entry first. That is a
+gate behaviour change with real CI risk on a branch in final review. It goes with the AC 14/16
+follow-up.
+
 ## Two items that need the user's decision — do not act on them
 
 1. **A private path is in the public history of this branch.** Commit `9bb7b765d0`

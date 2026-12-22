@@ -75,7 +75,10 @@ every other capability where it is.
 
 Follow the change as far as it actually reaches, though. **If a2.4 has already published the
 library layout, re-derive it and publish the revision**, because that page reads the sourcing
-outcomes and a moved capability can change which libraries exist. A decision the new class
+outcomes and a moved capability can change which libraries exist. **If Step b has already written
+the roadmap, revise it too**: a capability moved from `generic` to `core` is no longer an
+integration item to be adopted but a phase item to be built, and its `Depends on:` lines change
+with it. Leaving a stale roadmap behind is worse than leaving none, because Stage B follows it. A decision the new class
 overturns is recorded as **superseded**, with the replacement beside it — never deleted and never
 quietly overwritten, because the record exists to show what changed and when. The reply can arrive
 at any point, including after the flow has moved on; accept it when it comes rather than holding

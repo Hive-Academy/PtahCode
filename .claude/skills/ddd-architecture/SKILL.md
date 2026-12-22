@@ -44,6 +44,13 @@ Situations the score alone does not route:
 Naming the contexts is half the job. The other half decides what gets built at all, and it is the
 half that gets skipped.
 
+**"Skip DDD" above means skip the patterns, not this section.** A simple CRUD project still needs
+to know which of its capabilities are commodity and which are the product, because that is what
+the sourcing pass reads — and a project too simple for aggregates is exactly the one that should
+be buying its login rather than writing one. Both Stage A initializers invoke this skill to
+classify every capability before sourcing runs, whatever the warrant score said about entities,
+aggregates and domain events.
+
 | Class | Meaning | Sourcing rule |
 | ----- | ------- | ------------- |
 | `core` | This is what the product is. A competitor copying it copies the product. | `build` — not a question. Build it and say so. |

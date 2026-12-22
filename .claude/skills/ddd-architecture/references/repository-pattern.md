@@ -33,8 +33,11 @@ Every code sample from here down uses one ORM, because a sample has to use somet
 illustration of where the adapter sits, **not** this project's persistence choice. That choice is
 made in the Stage A sourcing pass and recorded in `.ptah/scope-decisions.md`; read it before you
 write any of this, and substitute throughout. What matters is the shape: the interface above lives
-in the domain layer and names no persistence technology, and everything below lives in
-infrastructure and may name one freely.
+in the domain layer and names no persistence technology, while the **adapter** examples below —
+the repository implementation, the criteria mapper, the module wiring and the adapter's own tests
+— live in infrastructure and may name one freely. Not everything below this line is
+infrastructure: the specification and repository-port examples further down are domain code, and
+each example names its own path in a comment, which is what tells you which layer it belongs to.
 
 ```typescript
 // libs/orders/infrastructure/src/lib/repositories/prisma-order.repository.ts
