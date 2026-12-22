@@ -63,6 +63,7 @@ describe('sanitizeCloseOutError', () => {
       ['single quotes with spaces', `${key}='two words here' failed`],
       ['an escaped quote inside', `${key}="two \\"words\\" here" failed`],
       ['a JSON member', `{"${key}": "two words here"} failed`],
+      ['an escaped JSON member', `{\\"${key}\\":\\"two words here\\"} failed`],
     ])('redacts %s whole', (_label, message) => {
       const out = sanitizeCloseOutError(new Error(message));
       expect(out).not.toMatch(/two|words|here/);

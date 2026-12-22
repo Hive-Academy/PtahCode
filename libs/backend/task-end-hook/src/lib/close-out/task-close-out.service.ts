@@ -348,14 +348,30 @@ export class TaskCloseOutService {
       }
     }
     const previousMemory = run.steps.find((step) => step.step === 'memory');
-    await this.step(
-      runId,
-      'memory',
-      () =>
-        this.curateMemory(runId, run.taskId, mainRoot, sessionIds, previousMemory),
-      false,
-      manual,
-    );
+    // A retry with no linked sessions (the links can be removed between two
+    // attempts) must not touch a step that has sessions left to curate: it
+    // would charge an attempt for nothing, and it would turn the step into a
+    // skipped one, which no retry can reopen. The step stays as it is until
+    // the links are back; a manual retry then reaches the failed sessions.
+    const keepForRetry =
+      sessionIds.length === 0 &&
+      (previousMemory?.state === 'failed' ||
+        previousMemory?.state === 'running');
+    if (!keepForRetry)
+      await this.step(
+        runId,
+        'memory',
+        () =>
+          this.curateMemory(
+            runId,
+            run.taskId,
+            mainRoot,
+            sessionIds,
+            previousMemory,
+          ),
+        false,
+        manual,
+      );
     await this.learn(this.requireRun(runId), manual, bypassBackoff ?? false);
     if (closeIds)
       await this.closeLinkedSessions(this.requireRun(runId), closeIds);
@@ -376,10 +392,8 @@ export class TaskCloseOutService {
    *   with a finished pass is not sent to the curator a second time.
    * - The list is saved after each session that succeeds, so a crash in the
    *   loop loses at most the session that was running.
-   * - A retry with no linked sessions (the links can be removed between two
-   *   attempts) never turns a failed step into a skipped one and never drops
-   *   the saved list: sessions that failed before still need a pass, and a
-   *   manual retry can reach them again once the links are back.
+   * - A retry with no linked sessions leaves a failed or running step as it
+   *   is (see `execute`), so the saved list is never dropped.
    */
   private async curateMemory(
     runId: string,
@@ -389,19 +403,12 @@ export class TaskCloseOutService {
     previous: CloseOutStepRecord | undefined,
   ): Promise<StepResult> {
     const sessions = new Set(sessionIds);
-    if (sessions.size === 0) {
-      if (previous?.state === 'failed' || previous?.state === 'running')
-        return {
-          state: 'failed',
-          reason: previous.reason ?? 'curation-failed',
-          detail: previous.detail,
-        };
+    if (sessions.size === 0)
       return {
         state: 'skipped',
         reason: 'no-linked-sessions',
         detail: previous?.detail ?? null,
       };
-    }
     const done = parseDoneRefs(this.storedMemoryDetail(runId));
     const finished = new Set(done);
     const outcomes: SessionCurationOutcome[] = [];

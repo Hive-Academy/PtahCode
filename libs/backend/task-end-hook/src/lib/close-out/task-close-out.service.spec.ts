@@ -1719,7 +1719,7 @@ describe('TaskCloseOutService', () => {
       });
     });
 
-    it('keeps the saved done list when the step itself fails after progress was saved', async () => {
+    it('keeps the saved done list when the step itself fails', async () => {
       const curate = jest
         .fn()
         .mockResolvedValueOnce(ran)
@@ -1781,7 +1781,7 @@ describe('TaskCloseOutService', () => {
       expect(memoryOf(run)).toMatchObject({ state: 'ok', reason: null });
     });
 
-    it('keeps a failed step and its done list when a retry has no linked sessions', async () => {
+    it('leaves a failed step, its attempts and its done list alone when a retry has no linked sessions', async () => {
       const curate = jest
         .fn()
         .mockResolvedValueOnce(ran)
@@ -1789,12 +1789,15 @@ describe('TaskCloseOutService', () => {
         .mockResolvedValueOnce(ran);
       const { service } = memoryHost(curate);
       const first = await service.run({ ...input, sessionIds: ['s1', 's2'] });
-      const empty = await service.run({ ...input, sessionIds: [] });
-      expect(memoryOf(empty)).toMatchObject({
-        state: 'failed',
-        reason: 'curation-partial',
-        detail: memoryOf(first)?.detail,
-      });
+      for (let scan = 0; scan < 6; scan++) {
+        const empty = await service.run({ ...input, sessionIds: [] });
+        expect(memoryOf(empty)).toMatchObject({
+          state: 'failed',
+          reason: 'curation-partial',
+          attempts: 1,
+          detail: memoryOf(first)?.detail,
+        });
+      }
       // The links come back, and a manual retry reaches the failed session.
       service.start({ ...input, sessionIds: ['s1', 's2'] }, true);
       const last = await service.run({ ...input, sessionIds: ['s1', 's2'] });

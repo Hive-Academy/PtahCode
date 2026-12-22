@@ -57,7 +57,7 @@ export function sessionRef(sessionId: string): string {
 
 const SECRET_RULES: readonly RegExp[] = [
   // `token=abc`, `client_secret=abc`, `"api_key": "abc"`, `Authorization: Basic abc`.
-  /[\w-]*(?:authorization|token|secret|password|passwd|api[_-]?key|access[_-]?key)["']?\s*[:=]\s*(?:(?:bearer|basic)\s+)?(?:"(?:[^"\\\r\n]|\\.)*"?|'(?:[^'\\\r\n]|\\.)*'?|[^\s"',;&]+)/gi,
+  /[\w-]*(?:authorization|token|secret|password|passwd|api[_-]?key|access[_-]?key)(?:\\?["'])?\s*[:=]\s*(?:(?:bearer|basic)\s+)?(?:\\?"(?:[^"\\\r\n]|\\.)*"?|'(?:[^'\\\r\n]|\\.)*'?|[^\s"',;&]+)/gi,
   /\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
   // Provider token prefixes and JSON web tokens.
   /\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|glpat-[A-Za-z0-9_-]{20,})/g,
