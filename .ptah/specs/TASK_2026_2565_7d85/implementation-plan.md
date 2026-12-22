@@ -197,6 +197,10 @@ Verify: `--related -p chat,live-voice`; `-t lint,typecheck -p chat,live-voice`;
 `-t typecheck-templates -p ptah-extension-webview`; **scoped visual check, both themes**. The docs
 app is content-only here, so no docs build is run.
 
+**As built (2026-12-22):** the "As built in B3" note in design-spec §3.3 lists the differences: the
+toggle is in the composer's top strip, the pressed toggle ends voice, and the auto-expand and the
+remembered mute of B4 are already in place.
+
 ---
 
 ## B4 — Speech controls, persistent mute, the fold, shortcuts

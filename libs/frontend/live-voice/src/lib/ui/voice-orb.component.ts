@@ -68,13 +68,33 @@ type HoldSource = 'pointer' | 'key' | null;
     :host {
       display: block;
     }
+    /* --ptah-orb-size is the whole orb; the rest is the ring space around the core. */
     .orb {
-      --sz: 76px;
+      --box: 112px;
+      --pad: 36px;
+      --glyph: 28px;
+      --sz: calc(var(--box) - var(--pad));
       position: relative;
-      width: calc(var(--sz) + 36px);
-      height: calc(var(--sz) + 36px);
+      width: var(--box);
+      height: var(--box);
       display: grid;
       place-items: center;
+    }
+    .orb[data-size='md'] {
+      --box: var(--ptah-orb-size, 72px);
+      --pad: 20px;
+      --glyph: 20px;
+    }
+    .orb[data-size='sm'] {
+      --box: var(--ptah-orb-size, 32px);
+      --pad: 8px;
+      --glyph: 14px;
+    }
+    .orb[data-size='md'] .bars {
+      transform: scale(0.7);
+    }
+    .orb[data-size='sm'] .bars {
+      transform: scale(0.42);
     }
     .core {
       width: var(--sz);
@@ -108,8 +128,8 @@ type HoldSource = 'pointer' | 'key' | null;
       cursor: progress;
     }
     .glyph {
-      width: 28px;
-      height: 28px;
+      width: var(--glyph);
+      height: var(--glyph);
       color: var(--ink);
     }
     .ring {
@@ -313,6 +333,7 @@ type HoldSource = 'pointer' | 'key' | null;
     <div
       class="orb"
       data-testid="voice-orb"
+      [attr.data-size]="size()"
       [attr.data-state]="view().state"
       [attr.data-ink]="view().ink"
       [attr.data-held]="view().held ? '' : null"
@@ -329,7 +350,9 @@ type HoldSource = 'pointer' | 'key' | null;
           <span
             class="sat"
             data-testid="orb-satellite"
-            [style.transform]="'rotate(' + angle + 'deg) translateY(-50px)'"
+            [style.transform]="
+              'rotate(' + angle + 'deg) translateY(calc(var(--box) * -0.446))'
+            "
           ></span>
         }
       </span>
@@ -369,6 +392,9 @@ export class VoiceOrbComponent {
   public readonly inputLevel = input(0);
   /** Running agents: one orbiting satellite each while working (max 4). */
   public readonly agents = input(0);
+
+  /** `lg` is the Command Center dock; `md` a chat composer; `sm` its folded bar. */
+  public readonly size = input<'sm' | 'md' | 'lg'>('lg');
 
   /** A tap (click, Enter or Space) outside push-to-talk. */
   public readonly activate = output<void>();

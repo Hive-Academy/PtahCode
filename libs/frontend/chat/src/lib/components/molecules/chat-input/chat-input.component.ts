@@ -22,6 +22,9 @@ import {
   Square,
   ImageIcon,
   Folder as FolderIcon,
+  AudioLines,
+  Mic,
+  MicOff,
 } from 'lucide-angular';
 import type { EffortLevel } from '@ptah-extension/shared';
 import { ChatStore } from '../../../services/chat.store';
@@ -54,7 +57,10 @@ import {
   AppStateManager,
   VSCodeService,
 } from '@ptah-extension/core';
-import { VoiceInputService } from '../../../services/voice-input.service';
+import {
+  type ChatVoiceComposer,
+  ChatVoiceRegistry,
+} from '../../../services/chat-voice/chat-voice-registry.service';
 import {
   SessionGitStatsStore,
   sessionBranch,
@@ -67,6 +73,7 @@ import {
   COMPOSER_CARD_BORDER_CLASS,
   COMPOSER_CARD_CLASS,
 } from '@ptah-extension/chat-ui';
+import { PtahIconButtonDirective } from '@ptah-extension/ui';
 import type { ChatFile } from '../../../services/file-picker.service';
 import { UnifiedSuggestionsDropdownComponent } from '../../file-suggestions/unified-suggestions-dropdown.component';
 import { AttachmentTrayComponent } from '../attachment-tray/attachment-tray.component';
@@ -82,7 +89,10 @@ import { EffortSelectorComponent } from './effort-selector.component';
 import { McpStatusChipComponent } from '../mcp-status-chip.component';
 import { PeerSessionSendComponent } from '../peer-session-send';
 import { ComposerAttachMenuComponent } from '../composer-controls/composer-attach-menu.component';
-import { ComposerVoiceButtonComponent } from '../composer-controls/composer-voice-button.component';
+import {
+  type ChatVoiceStageAction,
+  ChatVoiceStageComponent,
+} from './chat-voice-stage.component';
 
 /** Main chat lists the workspace command catalogue behind `/`. */
 const DISCOVERY_COMMANDS: ComposerCommandSource = { state: 'discovery' };
@@ -105,8 +115,8 @@ function folderName(root: string): string {
  * Layout ("card + status line", design-spec §6):
  * - One `<form aria-label="Message composer">` card holds the workspace /
  *   branch hint strip, attachments, a borderless textarea and a toolbar
- *   (`+` attach menu, approval chip | model + effort, voice, stop, round
- *   send). The card's 1px border carries the plan-mode / autopilot tint.
+ *   (`+` attach menu, approval chip | model + effort, stop, round send).
+ *   With live voice on, a voice stage sits above the textarea. The card's 1px border carries the plan-mode / autopilot tint.
  * - A quiet status line under the card holds MCP, peer send and the auth
  *   method label.
  *
@@ -142,11 +152,10 @@ function folderName(root: string): string {
     ComposerCompactBarComponent,
     ComposerTypeToExpandDirective,
     ComposerAttachMenuComponent,
-    ComposerVoiceButtonComponent,
+    PtahIconButtonDirective,
+    ChatVoiceStageComponent,
   ],
-  // VoiceInputService is per composer; the voice button uses this instance.
   providers: [
-    VoiceInputService,
     ComposerCompactStore,
     ComposerAttachmentsService,
     ComposerInputController,
@@ -215,6 +224,7 @@ function folderName(root: string): string {
         [class]="cardClasses()"
         data-glass-surface="tile"
         aria-label="Message composer"
+        [attr.data-composer-layout]="voiceMode() ? 'voice-first' : null"
         data-testid="chat-composer-form"
         (submit)="$event.preventDefault()"
       >
@@ -245,9 +255,9 @@ function folderName(root: string): string {
           </div>
         }
 
-        <!-- Top strip: workspace and branch hints. Non-interactive (no tab
-             stops, design D8); absent when neither is known. -->
-        @if (workspaceName() || branchName()) {
+        <!-- Top strip: workspace and branch hints (no tab stops, design D8),
+             then the session's live voice toggle. -->
+        @if (workspaceName() || branchName() || voice.available) {
           <div
             class="ptah-fold-fade h-[38px] flex items-center gap-3.5 px-3 min-w-0 border-b border-surface-border text-xs text-base-content-muted"
             data-testid="composer-top-strip"
@@ -284,10 +294,43 @@ function folderName(root: string): string {
                 }}</span>
               </span>
             }
+            @if (voice.available) {
+              <button
+                type="button"
+                ptahIconButton
+                size="xs"
+                class="ml-auto flex-shrink-0"
+                [class.text-base-content-muted]="!voiceMode()"
+                [style.color]="voiceMode() ? 'var(--ptah-state-you)' : null"
+                [label]="voiceToggleLabel()"
+                [selected]="voiceMode()"
+                [attr.aria-disabled]="
+                  commandCenterHeld() || (voiceStarting() && !voiceMode())
+                    ? 'true'
+                    : null
+                "
+                data-testid="chat-live-voice-toggle"
+                (click)="toggleLiveVoice()"
+              >
+                <lucide-angular
+                  [img]="voiceToggleIcon()"
+                  class="w-4 h-4"
+                  aria-hidden="true"
+                />
+              </button>
+            }
           </div>
         }
 
         <ptah-attachment-tray [showPickButtons]="false" [showError]="false" />
+        @if (voiceSession(); as session) {
+          <ptah-chat-voice-stage
+            [store]="session.store"
+            [answersQuestion]="voice.answersQuestion()"
+            [draftId]="inputId"
+            (action)="onVoiceAction($event)"
+          />
+        }
         <!-- Textarea + Suggestions Dropdown -->
         <div class="relative">
           <label class="sr-only" [attr.for]="inputId"
@@ -311,7 +354,7 @@ function folderName(root: string): string {
                   : 'Ask the orchestrator to plan, build or review...'
             "
             [value]="currentMessage()"
-            [readonly]="attachedReadOnly()"
+            [readonly]="attachedReadOnly() || voiceSending()"
             [class.opacity-60]="attachedReadOnly()"
             (input)="handleInput($event)"
             (keydown)="composerInput.handleKeyDown($event)"
@@ -360,7 +403,7 @@ function folderName(root: string): string {
         </div>
 
         <!-- In-card toolbar (design-spec §6.3 order): + -> approval chip ->
-             spacer -> model / effort group -> mic -> stop / send -->
+             spacer -> model / effort group -> stop / send -->
         <div class="ptah-composer-toolbar flex items-center gap-1 px-2 pr-2.5 pb-2 min-w-0">
           <div class="ptah-composer-toolbar-start flex items-center gap-1 min-w-0 flex-1">
             <ptah-composer-attach-menu
@@ -376,7 +419,7 @@ function folderName(root: string): string {
             />
           </div>
 
-          <!-- Right: model / effort, voice, stop, send -->
+          <!-- Right: model / effort, stop, send -->
           <div class="ptah-composer-toolbar-end flex items-center gap-1 min-w-0 flex-shrink">
             <!-- Both existing controls kept (Decision A2-5); below 640 px the
                  effort label hides and its icon trigger stays. -->
@@ -392,12 +435,6 @@ function folderName(root: string): string {
                 (effortChanged)="onEffortChange($event)"
               />
             </div>
-
-            <!-- Dictation (renders only in Electron) -->
-            <ptah-composer-voice-button
-              (transcript)="composerInput.insertTranscript($event)"
-              (failed)="composerInput.showError($event)"
-            />
 
             <!-- Stop Button (streaming only), same 28 px circle as Send.
                  Gated on the same busy predicate the dispatcher queues on, so
@@ -535,6 +572,8 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   private readonly gitStore = inject(SessionGitStatsStore);
   /** Textarea behaviour: `/` and `@` suggestions, paste, drop, keys, voice. */
   readonly composerInput = inject(ComposerInputController);
+  /** Live voice outlives this composer; the composer only shows its tab's session. */
+  protected readonly voice = inject(ChatVoiceRegistry);
   readonly commandDiscovery = inject(CommandDiscoveryFacade);
   private readonly authState = inject(AuthStateService);
 
@@ -698,6 +737,182 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     return tab != null && this.commandCenterSendLock.isHeld(tab.id);
   });
 
+  // ---- Live voice (the session lives in ChatVoiceRegistry) ----
+  /** This tab's live voice while it is on. */
+  protected readonly voiceSession = computed(() =>
+    this.voice.activeFor(this.composerTabId()),
+  );
+  protected readonly voiceMode = computed(() => this.voiceSession() !== null);
+  /** The session that holds the draft; it can outlive live voice until its last words land. */
+  private readonly draftSession = computed(() =>
+    this.voice.sessionFor(this.composerTabId()),
+  );
+  /** The draft is on its way out; an edit now would be lost. */
+  protected readonly voiceSending = computed(
+    () => this.draftSession()?.store.micState() === 'sending',
+  );
+  protected readonly voiceStarting = signal(false);
+  protected readonly voiceToggleIcon = computed(() => {
+    if (!this.voice.providerReady()) return MicOff;
+    return this.voiceMode() ? AudioLines : Mic;
+  });
+  protected readonly voiceToggleLabel = computed(() => {
+    if (this.commandCenterHeld())
+      return 'Live voice: Command Center uses this session';
+    if (this.voiceMode())
+      return this.voiceSession()?.store.muted()
+        ? 'Turn off live voice (dictation only, replies muted)'
+        : 'Turn off live voice';
+    return this.voice.providerReady()
+      ? 'Turn on live voice'
+      : 'Live voice: not set up. Open Voice settings';
+  });
+  /** The draft text both sides last agreed on, and the session it belongs to. */
+  private syncedText = '';
+  private syncedSession: unknown = null;
+
+  private composerTabId(): string | null {
+    return this._sessionContext?.() ?? this.tabManager.activeTabId();
+  }
+
+  protected async toggleLiveVoice(): Promise<void> {
+    if (this.voiceMode()) return this.voice.turnOff();
+    const tabId = this.composerTabId();
+    if (!tabId || this.voiceStarting() || this.commandCenterHeld()) return;
+    this.voiceStarting.set(true);
+    try {
+      const result = await this.voice.turnOn(tabId, () =>
+        this.composerTabId() === tabId
+          ? this._currentMessage()
+          : (this.draftStore.get(tabId)?.text ?? ''),
+      );
+      if (result === 'no-provider') this.appState.setCurrentView('settings');
+    } finally {
+      this.voiceStarting.set(false);
+    }
+  }
+
+  protected onVoiceAction(action: ChatVoiceStageAction): void {
+    const session = this.voiceSession();
+    if (!session) return;
+    const { loop, store } = session;
+    switch (action) {
+      case 'start':
+      case 'retryMic':
+        store.setToast(null);
+        store.setVoiceError(null);
+        void loop.start();
+        return;
+      case 'finish':
+      case 'retrySend':
+        void this.handleSend();
+        return;
+      case 'togglePause':
+        return loop.toggleOutputPause();
+      case 'skip':
+        return loop.interruptSpeech();
+      case 'toggleMute':
+        return this.voice.toggleMute();
+      case 'retrySpeech':
+        return loop.retrySpeech();
+      case 'openVoiceSettings':
+        return this.appState.setCurrentView('settings');
+      case 'goToRequest':
+        return this.goToRequest();
+      case 'focusDraft':
+        this.textareaRef()?.nativeElement.focus({ preventScroll: true });
+        return;
+      // Chat has one microphone mode, tap, so no hold and no listening pause.
+      case 'hold':
+      case 'pauseListening':
+        return;
+    }
+  }
+
+  /** Moves focus to the card that waits for the user in this session. */
+  private goToRequest(): void {
+    const card = this.textareaRef()
+      ?.nativeElement.closest('.cs-shell')
+      ?.querySelector<HTMLElement>(
+        '[data-request-id], ptah-question-card',
+      );
+    if (!card) return;
+    card.scrollIntoView({ block: 'nearest' });
+    card
+      .querySelector<HTMLElement>('button:not([disabled]), input, textarea')
+      ?.focus({ preventScroll: true });
+  }
+
+  /**
+   * Keeps the text field and the voice draft equal. The voice draft wins when
+   * a session appears here; after that, whichever side changed wins.
+   */
+  private syncVoiceDraft(): void {
+    const session = this.draftSession();
+    const text = this._currentMessage();
+    if (session !== this.syncedSession) {
+      this.syncedSession = session;
+      this.syncedText = text;
+    }
+    if (!session) return;
+    // The send owns the draft; the loop clears or keeps it when the send settles.
+    const sending = session.store.micState() === 'sending';
+    if (text !== this.syncedText && !sending) session.loop.editDraft(text);
+    const draft = session.store.draft().text;
+    if (text !== this.syncedText && sending && draft !== text) return;
+    this.syncedText = draft;
+    if (draft !== text) this.showDraft(draft);
+  }
+
+  /** Shows new draft text and keeps the caret at the same words. */
+  private showDraft(text: string): void {
+    const previous = this._currentMessage();
+    this._currentMessage.set(text);
+    const field = this.textareaRef()?.nativeElement;
+    if (!field || this.document.activeElement !== field) return;
+    const caret = field.selectionStart;
+    let same = 0;
+    while (same < caret && previous[same] === text[same]) same++;
+    const next = same === caret ? caret : caret + text.length - previous.length;
+    field.value = text;
+    field.setSelectionRange(next, next);
+  }
+
+  private setupVoice(): void {
+    if (!this.voice.available) return;
+    void this.voice.refreshProvider();
+    effect((onCleanup) => {
+      const tabId = this.composerTabId();
+      if (!tabId) return;
+      const composer: ChatVoiceComposer = {
+        send: (text) => this.sendVoiceDraft(text),
+        takeDraft: (text) => {
+          // Text typed since the last sync is newer than the voice draft.
+          if (this._currentMessage() === this.syncedText) this.showDraft(text);
+          this.syncedText = text;
+        },
+      };
+      onCleanup(this.voice.bindComposer(tabId, composer));
+    });
+    effect(() => {
+      this._currentMessage();
+      const store = this.draftSession()?.store;
+      store?.draft();
+      store?.micState();
+      // The tab-switch effect restores this tab's draft first.
+      if (this.composerTabId() !== this.draftTabId) return;
+      untracked(() => this.syncVoiceDraft());
+    });
+  }
+
+  /** The voice draft goes out as an ordinary message with the attachments shown here. */
+  private sendVoiceDraft(text: string): Promise<boolean> {
+    // The last clip can have landed after the latest sync.
+    this.syncedText = text;
+    if (this._currentMessage() !== text) this.showDraft(text);
+    return this.sendMessage();
+  }
+
   public openCommandCenter(): void {
     this.appState.setCurrentView('command-center');
   }
@@ -804,6 +1019,9 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       overlayOpen: computed(
         () =>
           this.composerInput.showSuggestions() ||
+          // Words that are captured or on their way must stay in view.
+          this.voiceSession()?.store.captureOpen() === true ||
+          this.draftSession()?.isSettling === true ||
           (this.attachMenu()?.isOpen() ?? false) ||
           (this.composerActivity()?.popoverOpen() ?? false),
       ),
@@ -899,6 +1117,9 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   readonly canSend = computed(
     () =>
       this.attachments.pendingReads() === 0 && (
+        // Words on their way count: the send waits for them.
+        this.voiceSession()?.store.captureOpen() === true ||
+        (this.draftSession()?.store.draft().pendingClips ?? 0) > 0 ||
         this.currentMessage().trim().length > 0 ||
         this._pastedImages().length > 0 ||
         this._selectedFiles().length > 0
@@ -923,6 +1144,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
    */
   handleInput(event: Event): void {
     this._currentMessage.set((event.target as HTMLTextAreaElement).value);
+    this.syncVoiceDraft();
   }
 
   /**
@@ -962,10 +1184,27 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   }
 
   /**
-   * Send message
-   * FIX #8: Delegate smart routing to ChatStore (SRP violation fixed)
+   * Sends the draft. While live voice holds it, the loop first waits for words
+   * still in transcription, then sends once through `sendVoiceDraft`.
    */
   async handleSend(): Promise<void> {
+    this.syncVoiceDraft();
+    const session = this.draftSession();
+    if (
+      session &&
+      (session.isSettling ||
+        session.store.captureOpen() ||
+        session.store.draft().text.trim() !== '')
+    ) {
+      await session.loop.finishDraft();
+      return;
+    }
+    const tabId = this.composerTabId();
+    if (await this.sendMessage()) this.voice.silenceSpeech(tabId);
+  }
+
+  /** False when nothing was sent and the draft is kept. */
+  private async sendMessage(): Promise<boolean> {
     // Composer is read-only while the session is attached to a messaging
     // binding — block sends; the user must "Resolve back to webview" first.
     if (
@@ -974,13 +1213,16 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       this.sessionFolderUnavailable() !== null ||
       this.attachments.pendingReads() > 0
     ) {
-      return;
+      return false;
     }
     const content = this.currentMessage().trim();
     const images = this._pastedImages();
-    if (!content && images.length === 0) return;
+    if (!content && images.length === 0) return false;
     const blockReason = this.sessionStartGuard?.();
-    if (blockReason) return this.showComposerError(blockReason);
+    if (blockReason) {
+      this.showComposerError(blockReason);
+      return false;
+    }
     const normalizedContent = content;
     // Captured before the await: the user may switch tabs while it runs, and
     // the draft effect then shows (and stores) another tab's draft.
@@ -998,7 +1240,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
         pending.tabId === sendingTabId &&
         this.isSubmittedDraft(submitted, pending.draft)
       ) {
-        return;
+        return false;
       }
     }
     const inFlight = { tabId: sendingTabId, draft: submitted };
@@ -1017,7 +1259,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       // When the session folder is unavailable, the sender withdrew the prompt
       // without appending a bubble; keep the draft so the user does not lose it.
       if (outcome?.errorCode === SESSION_FOLDER_UNAVAILABLE_CODE) {
-        return;
+        return false;
       }
       // A failed send also clears: the sender keeps the prompt as the user's
       // bubble, so a kept draft would duplicate it on retry.
@@ -1045,8 +1287,10 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       }
       // The emptied `[value]` binding plus `field-sizing: content` shrink the
       // textarea back to its resting height — no manual height reset.
+      return true;
     } catch (error) {
       console.error('[ChatInputComponent] Failed to send message:', error);
+      return false;
     } finally {
       this.sendsInFlight.delete(inFlight);
     }
@@ -1058,9 +1302,11 @@ export class ChatInputComponent implements OnInit, OnDestroy {
    */
   async handleStop(): Promise<void> {
     const tabId = this._sessionContext?.() ?? this.tabManager.activeTabId();
+    this.voice.markStopped(tabId, true);
     if (tabId && this.sessionStopHandler?.(tabId) === 'handled') return;
     try {
       const aborted = await this.chatStore.abortWithConfirmation();
+      if (!aborted) this.voice.markStopped(tabId, false);
       console.log('[ChatInputComponent] Stop requested, aborted:', aborted);
     } catch (error) {
       console.error('[ChatInputComponent] Failed to stop streaming:', error);
@@ -1150,6 +1396,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
         this.attachments.restore(restored.files, restored.images);
       });
     });
+    this.setupVoice();
     effect(() => {
       const currentTabId = this.tabManager.activeTabId();
       if (currentTabId !== this._lastSessionId) {

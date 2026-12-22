@@ -25,7 +25,24 @@
   }
 }
 
+/* The voice stage shrinks and drops its detail text; it never wraps (design-spec §3.8). */
+@container ptah-composer (max-width: 639px) {
+  :host ::ng-deep .ptah-voice-stage {
+    --ptah-orb-size: 56px;
+  }
+  :host ::ng-deep .ptah-voice-stage-detail,
+  :host ::ng-deep .ptah-voice-stage .output-label {
+    display: none;
+  }
+}
+
 @container ptah-composer (max-width: 400px) {
+  :host ::ng-deep .ptah-voice-stage {
+    --ptah-orb-size: 44px;
+  }
+  :host ::ng-deep .ptah-voice-stage-caption .caption-strip {
+    display: none;
+  }
   :host ::ng-deep .ptah-composer-label {
     display: none;
   }

@@ -1,0 +1,121 @@
+import { signal, type Signal } from '@angular/core';
+import type { TerminalTurnPulse } from '@ptah-extension/chat-state';
+import { PcmCapture } from '@ptah-extension/live-voice';
+import type { ChatVoiceSession } from '../chat-voice-session';
+
+/** Speech provider config of a machine with both engines ready, or neither. */
+export function voiceProviderConfig(ready = true) {
+  return {
+    success: true,
+    data: {
+      ok: true,
+      config: {
+        sttProvider: 'local',
+        ttsProvider: 'local',
+        local: { sttDownloaded: ready, ttsDownloaded: ready },
+        elevenlabs: { apiKeyConfigured: false },
+      },
+    },
+  };
+}
+
+/** Transcriptions resolve by hand; synthesis and provider checks answer at once. */
+export function voiceRpc() {
+  const transcriptions: ((text: string | null) => void)[] = [];
+  const state = { ready: true };
+  const call = jest.fn(async (method: string): Promise<unknown> => {
+    if (method === 'voice:getProviderConfig')
+      return voiceProviderConfig(state.ready);
+    if (method === 'voice:transcribe')
+      return new Promise((resolve) =>
+        transcriptions.push((transcript) =>
+          resolve(
+            transcript === null
+              ? { success: false }
+              : { success: true, data: { ok: true, transcript } },
+          ),
+        ),
+      );
+    if (method === 'voice:synthesize')
+      return {
+        success: true,
+        data: { ok: true, audioBase64: btoa('x'), mimeType: 'audio/mpeg' },
+      };
+    return { success: false, isSuccess: () => false, data: null };
+  });
+  return { call, transcriptions, state };
+}
+
+/** Browser capture and playback without a device. */
+export function stubVoiceDevices(): { start: jest.SpyInstance } {
+  const start = jest
+    .spyOn(PcmCapture.prototype, 'start')
+    .mockResolvedValue(undefined);
+  jest.spyOn(PcmCapture.prototype, 'stop').mockResolvedValue(undefined);
+  jest.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+  jest
+    .spyOn(HTMLMediaElement.prototype, 'pause')
+    .mockImplementation(() => undefined);
+  jest
+    .spyOn(HTMLMediaElement.prototype, 'load')
+    .mockImplementation(() => undefined);
+  URL.createObjectURL ??= () => 'blob:voice';
+  URL.revokeObjectURL ??= () => undefined;
+  return { start };
+}
+
+/** The microphone closes one utterance; its transcript is still open. */
+export function speakClip(session: ChatVoiceSession): void {
+  const loop = session.loop as unknown as {
+    onClip(clip: { audioBase64: string; mimeType: string }): Promise<void>;
+  };
+  void loop.onClip({ audioBase64: 'clip', mimeType: 'audio/wav' });
+}
+
+export interface VoiceTab {
+  id: string;
+  status: string;
+  claudeSessionId?: string;
+}
+
+export function voiceTabs(initial: VoiceTab[]) {
+  const tabs = signal(initial);
+  const pulses = signal<ReadonlyMap<string, TerminalTurnPulse>>(new Map());
+  const closed = new Set<(event: { tabId: string }) => void>();
+  let seq = 0;
+  return {
+    tabs,
+    lastTerminalPulseByTab: pulses as Signal<
+      ReadonlyMap<string, TerminalTurnPulse>
+    >,
+    isTabStreaming: jest.fn(() => false),
+    findTabByIdAcrossWorkspaces: jest.fn((id: string) => {
+      const tab = tabs().find((entry) => entry.id === id);
+      return tab
+        ? { tab: { messages: [], ...tab }, workspacePath: '/ws' }
+        : null;
+    }),
+    onTabClosed: jest.fn((listener: (event: { tabId: string }) => void) => {
+      closed.add(listener);
+      return () => closed.delete(listener);
+    }),
+    close(tabId: string): void {
+      closed.forEach((listener) => listener({ tabId }));
+    },
+    finishTurn(
+      tabId: string,
+      reply: string,
+      extra: Partial<TerminalTurnPulse> = {},
+    ): void {
+      const pulse = {
+        seq: ++seq,
+        tabId,
+        classification: 'success',
+        terminalReason: null,
+        lastAssistantMessage: reply,
+        ...extra,
+      } as TerminalTurnPulse;
+      pulses.update((map) => new Map(map).set(tabId, pulse));
+    },
+  };
+}

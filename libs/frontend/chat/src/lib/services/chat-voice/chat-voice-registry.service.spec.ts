@@ -1,0 +1,332 @@
+import { signal } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+
+jest.mock('ngx-markdown', () => ({
+  MarkdownModule: class MarkdownModule {},
+  MarkdownComponent: class MarkdownComponent {},
+  provideMarkdown: () => [],
+}));
+
+import {
+  CommandCenterSendLockService,
+  TabManagerService,
+  VoiceOwnerService,
+} from '@ptah-extension/chat-state';
+import { ClaudeRpcService, VSCodeService } from '@ptah-extension/core';
+import { CaptureError } from '@ptah-extension/live-voice';
+import { ChatStore } from '../chat.store';
+import { ComposerDraftStore } from '../composer-draft.store';
+import { SessionFolderUnavailableStore } from '../message-sender.service';
+import { CHAT_LIVE_VOICE } from './chat-live-voice.flag';
+import { ChatVoiceRegistry } from './chat-voice-registry.service';
+import {
+  speakClip,
+  stubVoiceDevices,
+  voiceRpc,
+  voiceTabs,
+} from './testing/chat-voice.testing';
+
+const flush = async () => {
+  for (let i = 0; i < 4; i++) {
+    TestBed.tick();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  }
+};
+
+function setup(options: { flag?: boolean; isElectron?: boolean } = {}) {
+  const devices = stubVoiceDevices();
+  const rpc = voiceRpc();
+  const tabs = voiceTabs([
+    { id: 'a', status: 'loaded', claudeSessionId: 'sa' },
+    { id: 'b', status: 'loaded', claudeSessionId: 'sb' },
+  ]);
+  const held = signal<string | null>(null);
+  const permissions = signal<object[]>([]);
+  const questions = signal<object[]>([]);
+  const chat = {
+    permissionRequests: permissions,
+    questionRequests: questions,
+    handleQuestionResponse: jest.fn(),
+    sendOrQueueMessage: jest.fn().mockResolvedValue({ success: true }),
+  };
+  const folder = { forTab: jest.fn((): string | null => null) };
+  TestBed.configureTestingModule({
+    providers: [
+      { provide: TabManagerService, useValue: tabs },
+      { provide: ChatStore, useValue: chat },
+      { provide: ClaudeRpcService, useValue: rpc },
+      {
+        provide: CommandCenterSendLockService,
+        useValue: { isHeld: (id: string) => held() === id },
+      },
+      { provide: SessionFolderUnavailableStore, useValue: folder },
+      {
+        provide: VSCodeService,
+        useValue: { isElectron: options.isElectron ?? true },
+      },
+      { provide: CHAT_LIVE_VOICE, useValue: options.flag ?? true },
+    ],
+  });
+  const registry = TestBed.inject(ChatVoiceRegistry);
+  const owner = TestBed.inject(VoiceOwnerService);
+  const drafts = TestBed.inject(ComposerDraftStore);
+  const spoken = () =>
+    rpc.call.mock.calls
+      .filter(([method]) => method === 'voice:synthesize')
+      .map((args) => (args as unknown as [string, { text: string }])[1].text);
+  return {
+    registry,
+    owner,
+    drafts,
+    rpc,
+    tabs,
+    held,
+    permissions,
+    questions,
+    chat,
+    folder,
+    devices,
+    spoken,
+  };
+}
+
+describe('ChatVoiceRegistry', () => {
+  afterEach(() => {
+    TestBed.resetTestingModule();
+    jest.restoreAllMocks();
+  });
+
+  it.each([
+    ['the flag is off', { flag: false }],
+    ['the host is not Electron', { isElectron: false }],
+  ])('never starts while %s', async (_name, options) => {
+    const { registry, devices, rpc } = setup(options);
+    expect(registry.available).toBe(false);
+    expect(await registry.turnOn('a', () => '')).toBe('cancelled');
+    expect(rpc.call).not.toHaveBeenCalled();
+    expect(devices.start).not.toHaveBeenCalled();
+  });
+
+  it('is off at start and opens the microphone only for the tab turned on', async () => {
+    const { registry, owner, devices } = setup();
+    expect(registry.activeFor('a')).toBeNull();
+    expect(await registry.turnOn('a', () => 'typed')).toBe('on');
+    expect(owner.owner()).toMatchObject({ surface: 'chat', tabId: 'a' });
+    expect(devices.start).toHaveBeenCalledTimes(1);
+    expect(registry.activeFor('a')?.store.draft().text).toBe('typed');
+    expect(registry.activeFor('b')).toBeNull();
+    await flush();
+    expect(owner.presence()).toMatchObject({
+      ownerTabId: 'a',
+      state: 'listening',
+      micOpen: true,
+    });
+  });
+
+  it('refuses before it claims: no provider, or a Command Center hold', async () => {
+    const { registry, owner, held, rpc, devices } = setup();
+    held.set('a');
+    expect(await registry.turnOn('a', () => '')).toBe('send-locked');
+    held.set(null);
+    rpc.state.ready = false;
+    expect(await registry.turnOn('a', () => '')).toBe('no-provider');
+    expect(registry.providerReady()).toBe(false);
+    expect(owner.owner()).toBeNull();
+    expect(devices.start).not.toHaveBeenCalled();
+  });
+
+  it('moves the voice between chat tabs and keeps the first draft as text', async () => {
+    const { registry, owner, drafts } = setup();
+    await registry.turnOn('a', () => 'half a thought');
+    const first = registry.activeFor('a');
+    await registry.turnOn('b', () => '');
+    await flush();
+    expect(registry.activeFor('a')).toBeNull();
+    expect(first?.store.voiceActive()).toBe(false);
+    expect(owner.owner()?.tabId).toBe('b');
+    expect(registry.activeFor('b')?.store.captureOpen()).toBe(true);
+    expect(drafts.get('a')?.text).toBe('half a thought');
+  });
+
+  it('gives the voice to the Command Center and takes it back', async () => {
+    const { registry, owner } = setup();
+    const release = jest.fn(async () => undefined);
+    await registry.turnOn('a', () => '');
+    await owner.claim('command-center', 'cc', {
+      toggleMute: jest.fn(),
+      release,
+    });
+    await flush();
+    expect(registry.activeFor('a')).toBeNull();
+    await registry.turnOn('a', () => '');
+    await flush();
+    expect(release).toHaveBeenCalledWith('preempted');
+    expect(registry.activeFor('a')?.store.captureOpen()).toBe(true);
+  });
+
+  it('keeps the stage and gives up the claim when the microphone is denied', async () => {
+    const { registry, owner, devices } = setup();
+    devices.start.mockRejectedValueOnce(new CaptureError('denied'));
+    await registry.turnOn('a', () => 'kept');
+    await flush();
+    const session = registry.activeFor('a');
+    expect(session?.store.voiceError()?.kind).toBe('mic-denied');
+    expect(session?.store.draft().text).toBe('kept');
+    expect(owner.owner()).toBeNull();
+    // It holds no claim, so only the new owner can end it.
+    await owner.claim('command-center', 'cc', {
+      toggleMute: jest.fn(),
+      release: async () => undefined,
+    });
+    await flush();
+    expect(registry.activeFor('a')).toBeNull();
+  });
+
+  it('lands words still in transcription after live voice is turned off, unsent', async () => {
+    const { registry, drafts, rpc, chat } = setup();
+    await registry.turnOn('a', () => 'one');
+    const session = registry.activeFor('a');
+    if (!session) throw new Error('live voice is off');
+    speakClip(session);
+    await registry.turnOff();
+    await flush();
+    expect(registry.activeFor('a')).toBeNull();
+    expect(registry.sessionFor('a')).toBe(session);
+    rpc.transcriptions[0]('two');
+    await flush();
+    expect(registry.sessionFor('a')).toBeNull();
+    expect(drafts.get('a')?.text).toBe('one two');
+    expect(chat.sendOrQueueMessage).not.toHaveBeenCalled();
+  });
+
+  it('drops the session and its draft when the tab closes', async () => {
+    const { registry, owner, tabs, drafts } = setup();
+    await registry.turnOn('a', () => 'gone');
+    tabs.close('a');
+    await flush();
+    expect(registry.sessionFor('a')).toBeNull();
+    expect(owner.owner()).toBeNull();
+    expect(drafts.get('a')).toBeUndefined();
+  });
+
+  it('speaks each reply that finishes while on, and no older one', async () => {
+    const { registry, tabs, spoken } = setup();
+    tabs.finishTurn('a', 'Old reply.');
+    await registry.turnOn('a', () => '');
+    await registry.activeFor('a')?.loop.finishDraft();
+    await flush();
+    expect(spoken()).toEqual([]);
+    tabs.finishTurn('b', 'Another session.');
+    tabs.finishTurn('a', 'First reply.');
+    await flush();
+    tabs.finishTurn('a', 'Second reply.');
+    await flush();
+    expect(spoken()).toEqual(['First reply.', 'Second reply.']);
+  });
+
+  it('reports a failed turn but not one the user stopped', async () => {
+    const { registry, tabs } = setup();
+    await registry.turnOn('a', () => '');
+    const store = registry.activeFor('a')?.store;
+    registry.markStopped('a', true);
+    tabs.finishTurn('a', '', { classification: 'error' });
+    await flush();
+    expect(store?.voiceError()).toBeNull();
+    tabs.finishTurn('a', '', { classification: 'error' });
+    await flush();
+    expect(store?.voiceError()?.kind).toBe('chat');
+  });
+
+  it('sends for a tab with no composer on screen and clears its stored draft', async () => {
+    const { registry, chat, drafts } = setup();
+    drafts.save('a', { text: 'send me', files: [], images: [] });
+    await registry.turnOn('a', () => 'send me');
+    const result = await registry.activeFor('a')?.loop.finishDraft();
+    expect(result).toBe('sent');
+    expect(chat.sendOrQueueMessage).toHaveBeenCalledWith(
+      'send me',
+      expect.objectContaining({ tabId: 'a' }),
+    );
+    expect(drafts.get('a')).toBeUndefined();
+    expect(registry.activeFor('a')?.store.draft().text).toBe('');
+  });
+
+  it('keeps the draft when the session folder is missing', async () => {
+    const { registry, chat, folder } = setup();
+    folder.forTab.mockReturnValue('Folder is missing');
+    await registry.turnOn('a', () => 'keep');
+    const session = registry.activeFor('a');
+    expect(await session?.loop.finishDraft()).toBe('failed');
+    expect(session?.store.sendError()).toBe('failed');
+    expect(session?.store.draft().text).toBe('keep');
+    expect(chat.sendOrQueueMessage).not.toHaveBeenCalled();
+  });
+
+  describe('a request that waits for the user', () => {
+    async function dictate(
+      harness: ReturnType<typeof setup>,
+      text: string,
+    ): Promise<string | null | undefined> {
+      await harness.registry.turnOn('a', () => '');
+      const session = harness.registry.activeFor('a');
+      if (!session) throw new Error('live voice is off');
+      speakClip(session);
+      harness.rpc.transcriptions[0](text);
+      await flush();
+      return session.loop.finishDraft();
+    }
+    const question = (text: string) => ({ question: text, options: [] });
+
+    it('answers a single question with the spoken words', async () => {
+      const harness = setup();
+      harness.questions.set([
+        { id: 'q1', tabId: 'a', questions: [question('Which branch?')] },
+      ]);
+      expect(await dictate(harness, 'main')).toBe('answered');
+      expect(harness.chat.handleQuestionResponse).toHaveBeenCalledWith(
+        { id: 'q1', answers: { 'Which branch?': 'main' } },
+        'a',
+      );
+      expect(harness.chat.sendOrQueueMessage).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['question', { questions: [question('One?'), question('Two?')] }],
+      ['approval', { toolName: 'Bash' }],
+    ])(
+      'refuses a voice send for an open %s, then clears',
+      async (kind, body) => {
+        const harness = setup();
+        const list =
+          kind === 'approval' ? harness.permissions : harness.questions;
+        list.set([{ id: 'r1', tabId: 'a', ...body }]);
+        expect(await dictate(harness, 'hello')).toBe('refused');
+        const store = harness.registry.activeFor('a')?.store;
+        expect(store?.sendError()).toBe(kind);
+        expect(store?.draft().text).toBe('hello');
+        list.set([]);
+        await flush();
+        expect(store?.sendError()).toBeNull();
+      },
+    );
+
+    it('still sends typed text', async () => {
+      const harness = setup();
+      harness.permissions.set([{ id: 'p', tabId: 'a', toolName: 'Bash' }]);
+      await harness.registry.turnOn('a', () => 'typed');
+      expect(await harness.registry.activeFor('a')?.loop.finishDraft()).toBe(
+        'sent',
+      );
+    });
+  });
+
+  it('keeps the mute choice for the next session of the app run', async () => {
+    const { registry } = setup();
+    await registry.turnOn('a', () => '');
+    registry.toggleMute();
+    await registry.turnOn('b', () => '');
+    await flush();
+    expect(registry.muted()).toBe(true);
+    expect(registry.activeFor('b')?.store.muted()).toBe(true);
+  });
+});

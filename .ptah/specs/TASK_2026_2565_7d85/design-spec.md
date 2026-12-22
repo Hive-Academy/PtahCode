@@ -495,6 +495,25 @@ header as one `ptahIconButton` with `aria-pressed`:
 - not set up: `MicOff`, muted ink, `aria-disabled`, `Live voice — not set up`; activating opens
   Voice settings (AC-19)
 
+**As built in B3 (2026-12-22). Where this differs from the text around it, this wins.**
+
+- There is no session header in the current code: a single session has none, and a split pane has
+  only a floating menu. The toggle sits at the right end of the composer's top strip (workspace and
+  branch). That strip now also renders when live voice is available.
+- There is no separate End voice button. The pressed toggle turns live voice off.
+- Chat has no armed-turn queue and no 12 s grace timer. Each finished turn is spoken at once, and an
+  accepted send silences the speech in progress.
+- Chat does not call `registerVisibleTab` for the owner tab. That call would stop the flushes of the
+  active tab in the single-tab view and would suppress snackbars. The pulse recap is the fallback.
+- A release always keeps the draft, except when the tab closes. Clips still in transcription land in
+  the draft later and are never sent.
+- The text field is read-only while the voice draft is being sent.
+- The question and approval guard applies only to voice drafts; typed sends keep their behavior. One
+  question is answered by voice. Several questions, or an approval, refuse the send.
+- While a capture is open or a draft settles, the composer stays expanded (part of B4, done early).
+- The mute choice already lasts for the app run (part of B4, done early).
+- The preview flag is `localStorage['ptah.preview.chatLiveVoice'] === '1'`. B7 removes it.
+
 ### 3.4 Voice stage anatomy
 
 ```

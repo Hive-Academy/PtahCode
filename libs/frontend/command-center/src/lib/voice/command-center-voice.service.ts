@@ -32,6 +32,8 @@ import {
   replyExcerpt,
   type SubmitDraftResult,
   summarizeVoiceProviders,
+  type VoiceReplySource,
+  voiceReplySource,
   VoiceSessionLoop,
 } from '@ptah-extension/live-voice';
 import { CommandCenterSessionCoordinator } from '../model/session-coordinator';
@@ -41,10 +43,6 @@ import {
   isIdleWithoutPendingRequest,
 } from '../components/command-center-question.provider';
 import { trackTurnStatus } from '../components/command-center-turn-status';
-import {
-  commandCenterSpokenSource,
-  type CommandCenterSpokenSource,
-} from '../components/command-center-spoken-source';
 import { trackWorkspaceBinding } from '../components/command-center-workspace-binding';
 
 @Injectable({ providedIn: 'root' })
@@ -708,11 +706,11 @@ export class CommandCenterVoiceService {
       this.deliveredPulseSeq = currentSeq;
   }
 
-  private replySource(pulse: TerminalTurnPulse): CommandCenterSpokenSource {
+  private replySource(pulse: TerminalTurnPulse): VoiceReplySource {
     const tab = untracked(
       () => this.tabs.findTabByIdAcrossWorkspaces(pulse.tabId)?.tab,
     );
-    return commandCenterSpokenSource(pulse, tab);
+    return voiceReplySource(pulse, tab);
   }
 
   /**

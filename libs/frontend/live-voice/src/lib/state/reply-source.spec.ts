@@ -4,9 +4,9 @@ import {
   TabId,
   SessionId,
 } from '@ptah-extension/shared';
-import { commandCenterSpokenSource } from './command-center-spoken-source';
+import { voiceReplySource } from './reply-source';
 
-describe('commandCenterSpokenSource', () => {
+describe('voiceReplySource', () => {
   const sessionId = SessionId.create();
   const tabId = TabId.create();
   const pulse = {
@@ -43,7 +43,7 @@ describe('commandCenterSpokenSource', () => {
 
   it('joins only root reply blocks in order with blank lines', () => {
     expect(
-      commandCenterSpokenSource(
+      voiceReplySource(
         pulse,
         tab([text('first'), ...privateBlocks, text('  '), text('last')]),
       ),
@@ -51,35 +51,29 @@ describe('commandCenterSpokenSource', () => {
   });
 
   it('falls back for private output, user messages and missing tabs', () => {
-    expect(commandCenterSpokenSource(pulse, tab(privateBlocks))).toEqual({
+    expect(voiceReplySource(pulse, tab(privateBlocks))).toEqual({
       text: 'preview',
       truncated: false,
     });
     const other = tab([text('user text')]);
     expect(
-      commandCenterSpokenSource(pulse, {
+      voiceReplySource(pulse, {
         ...other,
         messages: [{ ...other.messages[0], role: 'user' }],
       }),
     ).toEqual({ text: 'preview', truncated: false });
     expect(
-      commandCenterSpokenSource(
-        { ...pulse, lastAssistantMessage: null },
-        undefined,
-      ),
+      voiceReplySource({ ...pulse, lastAssistantMessage: null }, undefined),
     ).toEqual({ text: '', truncated: false });
   });
 
   it('flags a recap at the character cap as truncated, even as a fallback', () => {
     const cutRecap = 'x'.repeat(280);
     expect(
-      commandCenterSpokenSource(
-        { ...pulse, lastAssistantMessage: cutRecap },
-        undefined,
-      ),
+      voiceReplySource({ ...pulse, lastAssistantMessage: cutRecap }, undefined),
     ).toEqual({ text: cutRecap, truncated: true });
     expect(
-      commandCenterSpokenSource(
+      voiceReplySource(
         { ...pulse, lastAssistantMessage: cutRecap },
         tab(privateBlocks),
       ),
@@ -88,13 +82,13 @@ describe('commandCenterSpokenSource', () => {
 
   it('does not flag a short recap, or a resolved full reply, as truncated', () => {
     expect(
-      commandCenterSpokenSource(
+      voiceReplySource(
         { ...pulse, lastAssistantMessage: 'short preview' },
         undefined,
       ),
     ).toEqual({ text: 'short preview', truncated: false });
     expect(
-      commandCenterSpokenSource(
+      voiceReplySource(
         { ...pulse, lastAssistantMessage: 'x'.repeat(280) },
         tab([text('full reply text')]),
       ),

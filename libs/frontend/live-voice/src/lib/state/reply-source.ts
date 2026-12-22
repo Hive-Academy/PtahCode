@@ -3,18 +3,18 @@ import type { TabState } from '@ptah-extension/chat-types';
 import { TURN_RECAP_MAX_CHARS } from '@ptah-extension/shared';
 
 /** A reply source resolved for voice: the text to use, and whether it is the stripped recap cut to its character cap rather than the full reply. */
-export interface CommandCenterSpokenSource {
+export interface VoiceReplySource {
   readonly text: string;
   readonly truncated: boolean;
 }
 
-export function commandCenterSpokenSource(
+export function voiceReplySource(
   pulse: Pick<
     TerminalTurnPulse,
     'tabId' | 'sessionId' | 'finalAssistantMessageId' | 'lastAssistantMessage'
   >,
   tab: Pick<TabState, 'id' | 'claudeSessionId' | 'messages'> | undefined,
-): CommandCenterSpokenSource {
+): VoiceReplySource {
   const recap = pulse.lastAssistantMessage ?? '';
   // The recap is always cut to this cap server-side, so a recap at (or over)
   // the cap may have lost its tail mid-sentence or mid-word.
