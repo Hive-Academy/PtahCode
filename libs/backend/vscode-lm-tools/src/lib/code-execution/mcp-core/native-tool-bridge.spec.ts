@@ -258,6 +258,29 @@ describe('native Ptah bridge', () => {
       f.call('ptah_get_diagnostics', { files: [false] }),
     ).rejects.toMatchObject(generic);
   });
+  it('forwards the fixed error texts of the artifact tool', async () => {
+    const f = fixture();
+    const handle = jest.spyOn(dispatcher, 'handleMCPRequest');
+    const text =
+      'Invalid artifact input: provide a title and exactly one of html or path (maximum 2 MiB).';
+    try {
+      for (const [sent, message] of [
+        [text, text],
+        [text + ' /private/file', expect.stringContaining('execution failed')],
+      ]) {
+        handle.mockResolvedValueOnce({
+          jsonrpc: '2.0',
+          id: 1,
+          result: { isError: true, content: [{ type: 'text', text: sent }] },
+        });
+        await expect(
+          f.call('ptah_skill_read', { name: 'testing' }),
+        ).rejects.toMatchObject({ kind: 'failed', message });
+      }
+    } finally {
+      handle.mockRestore();
+    }
+  });
   it('keeps dispatcher secrets out of tool and protocol errors', async () => {
     const f = fixture();
     const handle = jest.spyOn(dispatcher, 'handleMCPRequest');

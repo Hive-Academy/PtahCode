@@ -23,6 +23,7 @@ import {
   handleMCPRequest,
   type ProtocolHandlerDependencies,
 } from './protocol-dispatcher';
+import { ARTIFACT_ERROR_TEXTS } from './artifact-tool-handlers';
 import { nativeEffectiveTools } from './effective-tool-list';
 import { nativeToolKind, MCP_REQUEST_BYTE_LIMIT } from './mcp-caller-policy';
 import { AgentSpawnArgsSchema } from './agent-spawn-args.schema';
@@ -312,6 +313,16 @@ async function findNativeFiles(
   return matches;
 }
 
+/** Tool errors stay hidden, except fixed texts that hold no paths or secrets. */
+function publicError(content: unknown): string | undefined {
+  const part: unknown =
+    Array.isArray(content) && content.length === 1 ? content[0] : undefined;
+  const text = record(part) ? part['text'] : undefined;
+  return typeof text === 'string' && ARTIFACT_ERROR_TEXTS.has(text)
+    ? text
+    : undefined;
+}
+
 function unwrap(reply: MCPResponse) {
   if (reply.error)
     throw new NativeToolFailure(
@@ -329,7 +340,8 @@ function unwrap(reply: MCPResponse) {
       unavailable ? 'unavailable' : 'failed',
       unavailable
         ? 'Native tool service unavailable'
-        : 'Native tool execution failed. Check arguments and workspace state.',
+        : (publicError(reply.result['content']) ??
+            'Native tool execution failed. Check arguments and workspace state.'),
     );
   }
   return reply.result;
