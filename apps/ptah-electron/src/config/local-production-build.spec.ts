@@ -96,6 +96,7 @@ describe('local-production packaging configuration', () => {
       'node apps/ptah-electron/scripts/verify-packed-native.js',
       'node apps/ptah-electron/scripts/verify-packed-wasm.js',
       'node apps/ptah-electron/scripts/verify-packed-onnx.js',
+      'node apps/ptah-electron/scripts/verify-packed-pi.js',
     ]);
   });
 
@@ -108,6 +109,7 @@ describe('local-production packaging configuration', () => {
       'node apps/ptah-electron/scripts/verify-packed-native.js',
       'node apps/ptah-electron/scripts/verify-packed-wasm.js',
       'node apps/ptah-electron/scripts/verify-packed-onnx.js',
+      'node apps/ptah-electron/scripts/verify-packed-pi.js',
     ]);
     expect(rootPackage.scripts['electron:package']).toBe(
       'nx package ptah-electron',

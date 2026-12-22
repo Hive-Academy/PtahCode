@@ -36,6 +36,9 @@ files:
   - '!**/{docs,examples,coverage,.github,.vscode}/**'
   - '!**/{CHANGELOG,HISTORY,AUTHORS,CONTRIBUTORS,NOTICE}*'
   - 'node_modules/@earendil-works/**'
+  # Clipboard helpers of the Pi terminal, for six systems. The worker has no
+  # terminal, and each native file would need a signature.
+  - '!**/node_modules/@earendil-works/pi-tui/native/**'
 
 # No Codex here on purpose (TASK_2025_261 unpacked it until
 # `.ptah/specs/drop-bundled-codex-sdk/`): Ptah no longer ships a Codex copy, so

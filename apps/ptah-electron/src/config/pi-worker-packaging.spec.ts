@@ -46,6 +46,10 @@ describe('Pi production worker configuration', () => {
       readFileSync(join(app, 'electron-builder.yml'), 'utf8'),
     ) as { asarUnpack: string[]; files: string[] };
     expect(config.files).toContain('node_modules/@earendil-works/**');
+    // The last pattern that matches wins, so the exclusion must come second.
+    expect(
+      config.files.indexOf('!**/node_modules/@earendil-works/pi-tui/native/**'),
+    ).toBeGreaterThan(config.files.indexOf('node_modules/@earendil-works/**'));
     expect(config.asarUnpack).toContain('pi-worker.mjs');
     const modules = realpathSync(resolve(app, '../../node_modules'));
     const roots = packages.map((name) => join(modules, name, 'package.json'));

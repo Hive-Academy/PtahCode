@@ -638,7 +638,8 @@
           "electron-builder --config electron-builder.yml --project dist/apps/ptah-electron",
           "node apps/ptah-electron/scripts/verify-packed-native.js",
           "node apps/ptah-electron/scripts/verify-packed-wasm.js",
-          "node apps/ptah-electron/scripts/verify-packed-onnx.js"
+          "node apps/ptah-electron/scripts/verify-packed-onnx.js",
+          "node apps/ptah-electron/scripts/verify-packed-pi.js"
         ],
         "parallel": false
       }
@@ -656,7 +657,8 @@
           "node apps/ptah-electron/scripts/package-local-production.js",
           "node apps/ptah-electron/scripts/verify-packed-native.js",
           "node apps/ptah-electron/scripts/verify-packed-wasm.js",
-          "node apps/ptah-electron/scripts/verify-packed-onnx.js"
+          "node apps/ptah-electron/scripts/verify-packed-onnx.js",
+          "node apps/ptah-electron/scripts/verify-packed-pi.js"
         ],
         "parallel": false
       }
