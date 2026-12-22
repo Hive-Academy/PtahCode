@@ -164,6 +164,7 @@ describe('CommandCenterPageComponent', () => {
     now,
     recordWriteFailure,
     turnAbortable: signal(false),
+    stopAvailable: signal(false),
     shownSessionStatus: computed(() => store.sessionStatus()),
     darkMode: signal(true),
     toggleTheme: jest.fn(),
@@ -222,7 +223,6 @@ describe('CommandCenterPageComponent', () => {
       releasePtt: jest.fn(async () => undefined),
       pauseListening: jest.fn(async () => undefined),
       setMicMode: jest.fn(async () => true),
-      setEndpointMs: jest.fn(),
       toggleOutputPause: jest.fn(),
       interruptSpeech: jest.fn(),
       toggleOutputMute: jest.fn(),
@@ -300,14 +300,12 @@ describe('CommandCenterPageComponent', () => {
     TestBed.overrideProvider(AppStateManager, {
       useValue: {
         commandCenterMicMode: () => 'hands-free',
-        commandCenterEndpointMs: () => 1500,
       },
     });
     store.setVoiceActive(true);
     const fixture = TestBed.createComponent(CommandCenterPageComponent);
     fixture.detectChanges();
     expect(controller.voice.setMicMode).not.toHaveBeenCalled();
-    expect(controller.voice.setEndpointMs).toHaveBeenCalledWith(1500);
     fixture.destroy();
   });
 

@@ -38,7 +38,7 @@ import {
   CHAT_ADMISSION_RPC_MARGIN_MS,
   sameStoredProvider,
 } from '@ptah-extension/shared';
-import type { ChatContinueResult } from '@ptah-extension/shared';
+import type { ChatContinueResult, ChatPromptProvenance } from '@ptah-extension/shared';
 import {
   ABORT_REASON_SUPERSEDED,
   ABORT_REASON_TAB_RESET,
@@ -892,11 +892,7 @@ export class MessageSenderService {
         'chat:start',
         {
           ...(sessionRole ? { sessionRole } : {}),
-          prompt: this.withCommandCenterStatus(
-            backendPrompt,
-            activeTab,
-            options?.commandCenterStatusContext,
-          ),
+          ...this.promptFields(content, backendPrompt, activeTab, options),
           tabId: activeTabId, // Frontend correlation ID
           name: autoName, // Send message-derived name to backend (not stale activeTab reference)
           ...(workspacePath ? { workspacePath } : {}),
@@ -1086,11 +1082,7 @@ export class MessageSenderService {
     const images = options?.images;
     const result = await this.claudeRpcService.call('chat:continue', {
       ...(sessionRole ? { sessionRole } : {}),
-      prompt: this.withCommandCenterStatus(
-        content,
-        tab,
-        options?.commandCenterStatusContext,
-      ),
+      ...this.promptFields(content, content, tab, options),
       sessionId,
       tabId,
       clientMessageId,
@@ -1141,6 +1133,18 @@ export class MessageSenderService {
     }
   }
 
+  private promptFields(
+    content: string,
+    backendPrompt: string,
+    tab: Parameters<typeof commandCenterPersonaFor>[0] | null | undefined,
+    options?: SendMessageOptions & { readonly commandCenterStatusContext?: string },
+  ): ChatPromptProvenance & { prompt: string } {
+    const prompt = this.withCommandCenterStatus(backendPrompt, tab, options?.commandCenterStatusContext);
+    if (options?.origin) return { prompt, origin: options.origin };
+    const authoredText = options?.authoredText ?? content;
+    return authoredText === prompt ? { prompt } : { prompt, authoredText };
+  }
+
   /**
    * The backend prompt of a send, with this send's Command Center status
    * context appended in a `<system-reminder>` block. The block goes last so a
@@ -1170,7 +1174,7 @@ export class MessageSenderService {
     return this.runContinueConversation(
       this.validator.sanitize(content),
       sessionId,
-      { tabId, idleOnly: true, checkBudgetAdvisory },
+      { tabId, idleOnly: true, checkBudgetAdvisory, origin: 'generated' },
       undefined,
     );
   }
@@ -1339,11 +1343,7 @@ export class MessageSenderService {
         'chat:continue',
         {
           ...(sessionRole ? { sessionRole } : {}),
-          prompt: this.withCommandCenterStatus(
-            content,
-            activeTab,
-            options?.commandCenterStatusContext,
-          ),
+          ...this.promptFields(content, content, activeTab, options),
           sessionId,
           tabId: activeTabId, // For event routing
           clientMessageId: userMessage.id,

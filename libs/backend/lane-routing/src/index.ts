@@ -98,12 +98,15 @@ export type {
   MatrixViewValue,
 } from './lib/matrix/capability-matrix.store';
 export type { RotationPick, RotationStore } from './lib/ranking/rotation.store';
+export { UserLanePinRegistry, userLaneInventory, type UserLaneIdentity, type UserLaneMessage } from './lib/route/user-lane-pin.registry';
 export type { RotationStateReader } from './lib/route-decide.service';
 export {
   gatePinAttestationKey,
   type RouteOwnershipStatus,
   type RoutePhaseContext,
   type RouteRecordReader,
+  type RouteLaneFallback,
+  type RouteLaneSelector,
   type SessionPhaseContext,
   type StoredSessionPhase,
   type StoredSessionPhasePin,
@@ -136,6 +139,7 @@ export {
 export {
   DECIDED_BY,
   DecisionBriefSchema,
+  withIgnoredLanePins,
   FALLBACK_TRIGGERS,
   REFRESH_TRIGGERS,
   RouteDecideWireSchema,

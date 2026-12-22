@@ -15,18 +15,6 @@ import type {
 } from './phase-plan';
 import { laneQuestion } from './phase-plan';
 
-/**
- * Causes that skipped the model pass before any answer existed. They stay on
- * an alternates-only row so the user sees why the model did not refine it.
- */
-const SKIP_CAUSES: ReadonlySet<FallbackCause> = new Set<FallbackCause>([
-  'deadline',
-  'question-limit',
-  'question-cap',
-  'model-cold',
-  'model-busy',
-]);
-
 export function isSendable(plan: PhasePlan): boolean {
   return (
     !plan.challenge &&
@@ -48,41 +36,42 @@ export function resolvePhase(
     }
     return rankingResolution(pinned, 'pin', null, null);
   }
-  if (plan.challenge) return rankingResolution(plan.ranked[0].candidate, 'ranking', null, null);
+  // A null cause means that no decision model is in use.
+  const unasked: FallbackCause | null =
+    context.mode === 'ranking' && !context.budgetSpent ? null : 'no-question';
+  if (plan.challenge) return rankingResolution(plan.ranked[0].candidate, 'ranking', unasked, null);
   const pick = rankingPick(plan);
   // Review finalization can leave one eligible executor after the model saw several.
   if (!isSendable(plan) && context.outcome?.offered.has(plan.phaseId) !== true) {
-    return rankingResolution(pick, 'ranking', null, null);
+    return rankingResolution(pick, 'ranking', unasked, null);
   }
-  const alternatesOnly =
-    laneQuestion(plan).primaryCount < MIN_OPTIONS_PER_PHASE;
-  const suppressCause = (cause: FallbackCause | null): boolean =>
-    alternatesOnly && (cause === null || !SKIP_CAUSES.has(cause));
   const fallback = (
     cause: FallbackCause | null,
     proposal: ChosenResolution['proposal'] = null,
-  ) =>
-    rankingResolution(
-      pick,
-      'ranking',
-      suppressCause(cause) ? null : cause,
-      suppressCause(cause) ? null : proposal,
-    );
-  if (context.limited.has(plan.phaseId)) {
+  ) => rankingResolution(pick, 'ranking', cause, proposal);
+  if (context.budgetSpent || context.limited.has(plan.phaseId)) {
     return fallback('question-limit');
   }
   if (context.mode === 'blocked') {
     return fallback(context.blockedCause);
   }
   if (context.mode === 'ranking' || context.outcome === null) {
-    return fallback(null);
+    return fallback(unasked);
   }
   const outcome = context.outcome;
   if (outcome.questionCap?.has(plan.phaseId)) return fallback('question-cap');
-  if (!outcome.sent || outcome.requestCause !== null) {
+  if (!outcome.sent) return fallback(outcome.requestCause);
+  // A deadline abort keeps no offered list, so its cause applies to every phase.
+  // Only RouteDecideService.requestWithinDeadline gives a sent outcome with no offered list.
+  if (outcome.requestCause !== null && outcome.offered.size === 0) {
     return fallback(outcome.requestCause);
   }
-  if (!outcome.offered.has(plan.phaseId)) return fallback(null);
+  if (!outcome.offered.has(plan.phaseId)) {
+    // The request did not hold this phase, so a failure of the request is not its cause.
+    // A new plan after the pass can need a question that the pass never had.
+    return fallback(context.requested?.has(plan.phaseId) === false ? 'no-question' : 'payload-too-large');
+  }
+  if (outcome.requestCause !== null) return fallback(outcome.requestCause);
   const validation = outcome.answers.get(plan.phaseId);
   const options = outcome.offered.get(plan.phaseId) ?? [];
   if (
@@ -110,14 +99,14 @@ export function resolvePhase(
     const authorConflict = plan.constraint.excluded.some(
       (entry) => entry.candidate === (option ?? selected).laneId && entry.rule === 'reviewer-family',
     );
-    return fallback(authorConflict ? null : 'bad-output');
+    return fallback(authorConflict ? 'author-conflict' : 'bad-output');
   }
   if (option !== selected && probabilities) {
     const probability = (candidate: DecisionOption) =>
       probabilities[`o${options.indexOf(candidate) + 1}`];
     const baseline = 1 / options.length;
     if (probability(option) <= Math.max(baseline, pickOption ? probability(pickOption) : 0)) {
-      return fallback(null);
+      return fallback('ranking-held');
     }
   }
   const alternate = plan.alternates?.find(

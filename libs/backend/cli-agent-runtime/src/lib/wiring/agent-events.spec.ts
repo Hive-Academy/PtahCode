@@ -1822,6 +1822,7 @@ describe('wireAgentEventListeners — running-output journal (P3-K)', () => {
       remove: jest.fn(async () => {
         order.push('remove');
       }),
+      discard: jest.fn(async () => undefined),
       pruneExpired: jest.fn(async () => 0),
     };
     const events = new EventEmitter();
@@ -1867,6 +1868,31 @@ describe('wireAgentEventListeners — running-output journal (P3-K)', () => {
     expect(journal.markDirty).toHaveBeenCalledWith('agent-42');
     expect(journal.checkpointNow).not.toHaveBeenCalled();
     expect(journal.pruneExpired).toHaveBeenCalledTimes(1);
+  });
+
+  it('never checkpoints a lane without a parent session and discards a leftover on exit', async () => {
+    let info = buildInfo({ cli: 'codex', status: 'running', parentSessionId: undefined, cliSessionId: 'cli-1' });
+    const addCliSession = jest.fn();
+    const { events, journal } = wireJournalLane(() => info, addCliSession);
+    events.emit('agent:output', { agentId: info.agentId });
+    expect(journal.markDirty).not.toHaveBeenCalled();
+    info = { ...info, status: 'completed' };
+    events.emit('agent:exited', info);
+    await drainMicrotasks();
+    expect(journal.checkpointNow).not.toHaveBeenCalled();
+    expect(journal.discard).toHaveBeenCalledWith('agent-42');
+    expect(addCliSession).not.toHaveBeenCalled();
+  });
+
+  it('checkpoints a running lane once it gets a parent, and skips a finished one', () => {
+    let info = buildInfo({ cli: 'codex', status: 'running', parentSessionId: PARENT_SESSION });
+    const { events, journal } = wireJournalLane(() => info, jest.fn());
+    const payload = { agentIds: ['agent-42'], parentSessionId: PARENT_SESSION };
+    events.emit('agent:reparented', payload);
+    expect(journal.markDirty).toHaveBeenCalledTimes(1);
+    info = { ...info, status: 'completed' };
+    events.emit('agent:reparented', payload);
+    expect(journal.markDirty).toHaveBeenCalledTimes(1);
   });
 
   it('checkpoints on exit and removes the checkpoint after the reference is persisted', async () => {

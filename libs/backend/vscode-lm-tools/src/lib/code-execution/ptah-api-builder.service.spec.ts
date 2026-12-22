@@ -235,6 +235,11 @@ import { buildCronNamespace } from './namespace-builders/cron-namespace.builder'
 import { HELP_DOCS } from './namespace-builders/system-namespace.builders';
 import { buildRouteNamespace } from './namespace-builders/route-namespace.builder';
 import {
+  LANE_ROUTING_TOKENS,
+  UserLanePinRegistry,
+  userLaneInventory,
+} from '@ptah-extension/lane-routing';
+import {
   PLATFORM_TOKENS,
   normalizeWorkspaceRoot,
 } from '@ptah-extension/platform-core';
@@ -649,6 +654,31 @@ describe('PtahAPIBuilder harness proposal wiring', () => {
         expect.objectContaining({ callerSessionId: expectedId }),
       );
     }
+  });
+
+  it.each([false, true])('binds route verification when the recording capability is %s', (recording) => {
+    const marker = Symbol.for('LaneRoutingUserPinRecording');
+    const agents = [{ id: 'pc-local', name: 'Local Helper' }];
+    const registry = new UserLanePinRegistry();
+    registry.noteUserMessage({ tabId: 'tab', sessionId: 'sdk', text: 'Use Local Helper or Gemini' }, userLaneInventory(agents));
+    const provider = makeRawWorkspaceProvider();
+    jest.spyOn(provider, 'getConfiguration').mockImplementation((section, key, fallback) =>
+      section === 'ptah' && key === 'ptahCliAgents' ? agents : fallback);
+    const isRegistered = jest.fn((token: symbol, recursive?: boolean) =>
+      recursive === true && (token === LANE_ROUTING_TOKENS.USER_LANE_PIN_REGISTRY || (recording && token === marker)));
+    const builder = buildTestBuilder(provider, makeSessionManager());
+    Object.assign(builder, { container: { isRegistered, resolve: () => registry } });
+    const { route } = builder.build();
+    expect(isRegistered).toHaveBeenCalledWith(marker, true);
+    if (!recording) {
+      expect(route).not.toHaveProperty('verifyUserPin');
+      return;
+    }
+    expect(route.verifyUserPin?.('sdk', { ptahCliId: 'pc-local' })).toBe('named');
+    expect(route.verifyUserPin?.('sdk', { cli: 'antigravity' })).toBe('named');
+    expect(route.verifyUserPin?.('child', { cli: 'antigravity' })).toBe('not-named');
+    expect(route.verifyUserPin?.(undefined, { ptahCliId: 'pc-local' })).toBe('not-named');
+    expect(route.verifyUserPin?.('sdk', { cli: 'pc-local' })).toBe('not-named');
   });
 
   it('passes the live native thread to the route child-session check', async () => {

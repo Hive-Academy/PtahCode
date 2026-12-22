@@ -208,6 +208,7 @@ describe('HarnessChatLauncherService', () => {
         {
           files: ['/ws/spec.md'],
           images: [{ data: 'YWJj', mediaType: 'image/png' }],
+          authoredText: VALID_INTAKE.what.trim(),
           tabId: 'tab-42',
           workspacePath: '/ws',
         },
@@ -503,6 +504,7 @@ describe('HarnessChatLauncherService', () => {
         {
           files: ['/ws/team.md'],
           images: undefined,
+          authoredText: 'Build a security review squad',
           tabId: 'tab-42',
           workspacePath: '/ws',
         },

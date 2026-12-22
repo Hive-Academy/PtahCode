@@ -102,7 +102,7 @@ test('captures the Analytics Plan limits grid in both themes at 1440px, six owne
         await expect(panel.locator(`[data-testid="provider-limit-chip"]${provider}`), owner.key).toBeVisible();
       } else {
         const card = panel.locator(`[data-testid="provider-limit-card"]${provider}`);
-        await expect(card.getByTestId('plan-limit-card'), owner.key).toBeVisible();
+        await expect(card.getByTestId('plan-limit-board-row'), owner.key).toBeVisible();
       }
     }
     const box = await panel.boundingBox();

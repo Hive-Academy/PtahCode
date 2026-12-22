@@ -68,12 +68,17 @@ export function renderUsageLine(usage: ReviewUsageTotal | null): string {
     + (split.length ? ` (${split.join(' · ')})` : '');
 }
 
+/** A lens finding that no verifier checked because the PR's lane budget ran out before verification. */
+export type UnverifiedFinding = Pick<ReviewFinding, 'severity' | 'title' | 'path' | 'line' | 'affectedBehavior'>;
+
 export function renderSummary(headSha: string, rows: readonly ReviewRunRow[], findings: readonly RenderedFinding[],
   suppressedCount: number, followUps: readonly string[], redact: (value: string) => string = value => value,
-  usage: ReviewUsageTotal | null = null): string {
+  usage: ReviewUsageTotal | null = null, unverified: readonly UnverifiedFinding[] = []): string {
   const safe = (value: string) => escapeText(redact(value));
-  const lines = [`## PtahCode review · ${headSha.slice(0, 12)}`, '',
-    `${findings.length} verified findings; ${suppressedCount} held locally.`, '',
+  const counts = unverified.length
+    ? `${findings.length} verified findings; ${unverified.length} not independently verified; ${suppressedCount} held locally.`
+    : `${findings.length} verified findings; ${suppressedCount} held locally.`;
+  const lines = [`## PtahCode review · ${headSha.slice(0, 12)}`, '', counts, '',
     '| Lens | Lane / family | Critical | Major | Minor | Nitpick | Lane status |',
     '| --- | --- | ---: | ---: | ---: | ---: | --- |'];
   for (const row of rows) {
@@ -84,6 +89,12 @@ export function renderSummary(headSha: string, rows: readonly ReviewRunRow[], fi
   const low = findings.filter(item => item.finding.severity === 'Minor' || item.finding.severity === 'Nitpick');
   if (low.length) lines.push('', `<details><summary>Low-severity findings (${low.length})</summary>`, '',
     ...low.map(item => `- ${badge[item.finding.severity]} ${safe(item.finding.title)}`), '', '</details>');
+  // Listed in the summary, never inline: without a verifier verdict there is no tracked finding identity.
+  if (unverified.length) lines.push('', `### Not independently verified (${unverified.length})`, '',
+    'The lane budget for this pull request ran out before a verifier could check these findings. '
+      + 'A lens reported each one; treat them as unconfirmed.', '',
+    ...unverified.map(item => `- ${badge[item.severity]} · ${safe(item.title)}`
+      + `${item.line === null ? ` — ${safe(item.path)}` : ` — ${safe(item.path)}:${item.line}`}: ${safe(item.affectedBehavior)}`));
   // Follow-up model text is escaped by the service before its trusted marker is appended.
   if (followUps.length) lines.push('', `### Finding follow-ups (${followUps.length})`, '', ...followUps.map(item => `- ${item}`));
   lines.push('', '<details><summary>Run metadata</summary>', '', `Head: \`${headSha}\`  `,

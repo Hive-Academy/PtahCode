@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import {
   SqliteConnectionService,
 } from '@ptah-extension/persistence-sqlite';
+import { subagentRunId } from '@ptah-extension/lane-outcomes';
 import { resolveOpener } from '../queue/queue-db.test-support';
 import { noopLogger } from '../queue/queue-db.test-support';
 import { SkillInvocationEventStore } from '../skill-invocation-event.store';
@@ -148,4 +149,53 @@ describe('SkillTelemetrySeamAdapter', () => {
       }
     },
   );
+
+  // The trigger stored the BARE agent id until TASK_2026_2554 and the shared lane
+  // form afterwards. Old rows are never rewritten, so the seam must match either
+  // spelling: probing one form alone silently drops the telemetry of every run
+  // stored in the other, which turns the lane verdict and its token costs to null.
+  maybe('matches a subagent event stored in either run id form', async () => {
+    if (!opener) throw new Error('SQLite opener unavailable');
+    const db = opener(':memory:');
+    try {
+      db.exec(`CREATE TABLE skill_invocation_events (
+        run_id TEXT, source TEXT, skill_slug TEXT, session_id TEXT,
+        invoked_at INTEGER, input_tokens INTEGER, output_tokens INTEGER,
+        cost_usd REAL, duration_ms INTEGER, task_id TEXT,
+        is_error INTEGER, verdict_source TEXT
+      );
+      CREATE TABLE skill_session_verdicts (session_id TEXT, evidence_class TEXT);`);
+      const insert = db.prepare(`INSERT INTO skill_invocation_events
+        (run_id, source, skill_slug, session_id, invoked_at, input_tokens,
+         output_tokens, cost_usd, duration_ms, task_id, is_error, verdict_source)
+        VALUES (?, 'subagent', 'reviewer', 'parent', 1000, ?, 2, 0.1, 100, 'TASK_1', 0, NULL)`);
+      insert.run('legacy-run', 11);
+      insert.run(subagentRunId('fixed-run'), 22);
+      const connection = Object.create(
+        SqliteConnectionService.prototype,
+      ) as SqliteConnectionService;
+      Object.defineProperty(connection, 'db', { value: db });
+      const adapter = new SkillTelemetrySeamAdapter(
+        new SkillInvocationEventStore(noopLogger, connection),
+        new SessionVerdictStore(noopLogger, connection),
+      );
+
+      const runs = await adapter.subagentRuns([
+        subagentRunId('legacy-run'),
+        subagentRunId('fixed-run'),
+      ]);
+      expect(runs.get(subagentRunId('legacy-run'))).toMatchObject({
+        match: 'matched',
+        inputTokens: 11,
+        taskId: 'TASK_1',
+      });
+      expect(runs.get(subagentRunId('fixed-run'))).toMatchObject({
+        match: 'matched',
+        inputTokens: 22,
+        taskId: 'TASK_1',
+      });
+    } finally {
+      db.close();
+    }
+  });
 });

@@ -22,6 +22,8 @@ import type {
 } from './sqlite-reader-deps.types';
 import { PLATFORM_TOKENS, type ITracer } from '@ptah-extension/platform-core';
 import {
+  RRF_SEARCH_K,
+  MIN_SOURCE_WEIGHT,
   type IMemoryReader,
   type MemoryHitPage,
   type MemoryPartition,
@@ -196,8 +198,13 @@ function parseStringArrayJson(raw: string | null): readonly string[] {
   return [];
 }
 
-/** Default k for RRF — lowered from 60 to 25 for tighter ranking at memory scales of 100-5000 chunks. */
-const RRF_K_DEFAULT = 25;
+/**
+ * Default k for RRF — lowered from 60 to 25 for tighter ranking at memory
+ * scales of 100-5000 chunks. Re-exported as `RRF_SEARCH_K` from
+ * memory-contracts so prompt-injection consumers derive their score floor
+ * from the same constant instead of duplicating it.
+ */
+const RRF_K_DEFAULT = RRF_SEARCH_K;
 
 /**
  * Quarantined memories (migration 0048) are hidden from every read this
@@ -595,9 +602,14 @@ export class MemorySearchService implements IMemoryReader {
       }
     }
     const tokenCount = trimmed.split(/\s+/).filter((t) => t.length > 0).length;
-    const bm25Weight = tokenCount < 4 ? 0.6 : 0.3;
+    // MIN_SOURCE_WEIGHT (0.3) doubles as the long-query bm25 weight here — it
+    // is the smallest weight either channel ever receives; see its doc comment.
+    const bm25Weight = tokenCount < 4 ? 0.6 : MIN_SOURCE_WEIGHT;
     const weights = { bm25: bm25Weight, vec: 1 - bm25Weight };
-    let fused = this.rrfFuse(bm25Rows, vecRows, limit * 4, { k: 25, weights });
+    let fused = this.rrfFuse(bm25Rows, vecRows, limit * 4, {
+      k: RRF_SEARCH_K,
+      weights,
+    });
     const reranker = localFallback
       ? isReranker(this.embedder)
         ? this.embedder
@@ -1342,7 +1354,7 @@ export class MemorySearchService implements IMemoryReader {
     vec: ReadonlyArray<{ memory_id: string; distance: number }>,
     limit: number,
   ): Array<{ memoryId: string; score: number }> {
-    const k = 25;
+    const k = RRF_SEARCH_K;
     const acc = new Map<string, number>();
     bm25.forEach((row, idx) => {
       const rank = idx + 1;

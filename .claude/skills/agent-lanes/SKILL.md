@@ -114,6 +114,17 @@ A lane shares none of your context and cannot ask the user anything. Every `task
     mechanism, renders the output, and checks it with `ptah_browser_navigate` (a `file://` URL
     inside the workspace is allowed) and `ptah_browser_screenshot`. The report states what it
     checked. If those browser tools are absent from the lane's tool list, say so.
+11. **Review lanes** (`taskKind: 'review'`, phase `review`, `document-review` or
+    `visual-review`): put `Reviewed-Run: <runId>` in the `task` as a given fact, where
+    `<runId>` is the exact `agentId` `ptah_agent_spawn` returned for the lane being reviewed —
+    never the review lane's own `agentId` from this spawn call (or that reviewed lane's kept
+    `ptah-run: runId=...` tag). Never construct or guess this value, and never substitute the
+    reviewer's own id: the parser refuses that as `self-review`, a silent false negative that
+    looks like a captured verdict's absence rather than a wiring mistake. Tell the lane to copy
+    it verbatim into its deliverable and reply, per the phase file's Return value contract — the
+    host's review capture refuses and counts a missing or wrong id rather than accept a guess.
+    When no id was kept for the reviewed lane, state that plainly in the `task` and omit the
+    fact; expect a counted refusal instead of a false verdict.
 
 Every lane receives `PTAH_LANE_POLICY`
 (`libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/cli-adapter.utils.ts`) on that

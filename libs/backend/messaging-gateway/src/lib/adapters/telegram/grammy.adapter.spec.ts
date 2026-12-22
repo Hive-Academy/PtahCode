@@ -128,7 +128,7 @@ function telegramMessage(text = 'hello'): TelegramContext {
     message: {
       message_id: 7,
       chat: { id: 123, username: 'alice' },
-      from: { id: 123, username: 'alice' },
+      from: { id: 123, username: 'alice', is_bot: false },
       text,
     },
   };
@@ -306,11 +306,30 @@ describe('GrammyTelegramAdapter — inbound', () => {
         externalChatId: '123',
         externalMsgId: '7',
         body: 'build me a thing',
+        userAuthoredText: 'build me a thing',
         conversationKey: 'telegram:123',
         allowListId: '123',
       }),
     );
   });
+
+  it.each([
+    { from: { id: 123, is_bot: true } },
+    { from: { id: 123 } },
+    { from: { id: 123, is_bot: false }, forward_origin: { type: 'user' } },
+    { from: { id: 123, is_bot: false }, via_bot: { id: 456 } },
+  ])(
+    'forwards unverified text without attributing it to the sender',
+    async (origin) => {
+      const { bot, inbound } = await startAdapter();
+      await bot.emitMessage({
+        message: { message_id: 7, chat: { id: 123 }, text: 'hello', ...origin },
+      });
+
+      expect(inbound[0].body).toBe('hello');
+      expect(inbound[0]).not.toHaveProperty('userAuthoredText');
+    },
+  );
 
   it('drops a sender that is not on the allow-list', async () => {
     const { bot, inbound } = await startAdapter({ allowedUserIds: ['999'] });

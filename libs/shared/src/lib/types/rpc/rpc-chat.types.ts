@@ -79,7 +79,14 @@ export interface InlineImageAttachment {
   mediaType: string;
 }
 
-export interface ChatStartParams {
+export interface ChatPromptProvenance {
+  /** Generated actions leave the session's last authored submission unchanged. */
+  readonly origin?: 'generated';
+  /** User input before formatting. Empty when the authored fragment is unavailable. */
+  readonly authoredText?: string;
+}
+
+export interface ChatStartParams extends ChatPromptProvenance {
   /** Initial prompt to send (optional) */
   prompt?: string;
   /**
@@ -192,7 +199,7 @@ export interface ChatStartResult {
   attachmentsNeverAdmitted?: true;
 }
 
-export interface ChatContinueParams {
+export interface ChatContinueParams extends ChatPromptProvenance {
   /** Opaque client id of the prompt bubble. */
   readonly clientMessageId?: string;
   /** Per-tab persona for an inactive SDK resume; ignored by an active turn. */

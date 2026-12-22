@@ -126,6 +126,7 @@ export type {
   CuratorWindow,
   CuratorWindowPlan,
 } from './lib/curator-llm/transcript-windows';
+export { embedderThreadBudget } from './lib/embedder/inference-budget';
 export { EmbedderWorkerClient } from './lib/embedder/embedder-worker-client';
 export { SearchWorkerClient } from './lib/search-worker.client';
 export type { SearchWorkerClientOptions } from './lib/search-worker.client';

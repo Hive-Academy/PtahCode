@@ -106,6 +106,22 @@ export interface ObservationDraftRow {
   readonly filePath: string | null;
 }
 
+/**
+ * One row of {@link ObservationQueueStore.listDeferredSessions}. `workspaceRoot`
+ * is always safe to dispatch by: a session whose unprocessed rows span more
+ * than one distinct non-null `workspace_root`, or mix a null root with a
+ * non-null one, is excluded by the query itself rather than reported here
+ * (TASK_2026_2561 review) — the drain that follows a dispatch has no root
+ * filter of its own, so a caller that fed it an arbitrary collapsed root
+ * would curate another workspace's rows under this one's.
+ */
+export interface DeferredSessionSummary {
+  readonly sessionId: string;
+  readonly workspaceRoot: string | null;
+  readonly unprocessedCount: number;
+  readonly oldestCapturedAt: number;
+}
+
 /** Maximum byte length of `tool_response_text` retained at capture time. */
 export const OBSERVATION_TOOL_RESPONSE_MAX_BYTES = 16 * 1024;
 
@@ -187,6 +203,40 @@ function markProcessedSql(predicate: string): string {
 
 function countUnprocessedSql(predicate: string): string {
   return `SELECT COUNT(*) AS n FROM observation_queue WHERE session_id = ? AND processed_at IS NULL AND ${predicate}`;
+}
+
+/**
+ * Distinct sessions carrying unprocessed rows, oldest first (TASK_2026_2561,
+ * finding B): the boot-scan recovery pass's only source of sessions that have
+ * no live trigger left to drain them.
+ *
+ * Two `HAVING` conditions run before `LIMIT`, so neither kind of excluded
+ * session ever occupies one of the limited rows fetched — not merely one of
+ * the smaller batch a caller later dispatches from (TASK_2026_2561 review,
+ * second round):
+ *
+ * - `oldest >= ?`: a session whose OWN oldest unprocessed row (across every
+ *   root it has any) is below the caller's bound is excluded whole, because
+ *   a dispatch drains every unprocessed row of a session id regardless of
+ *   which root fetched it.
+ * - The two `COUNT` conditions: a session whose unprocessed rows do not all
+ *   share one non-null `workspace_root` — two or more distinct non-null
+ *   roots, or a mix of a null root and a non-null one — is excluded whole.
+ *   `COUNT(DISTINCT workspace_root)` ignores NULL rows by itself, so a
+ *   session with only null roots is still selected (same as today); the
+ *   second condition is what catches a NULL/non-null mix that the first
+ *   alone would miss.
+ */
+function deferredSessionsSql(predicate: string): string {
+  return `SELECT session_id, workspace_root, COUNT(*) AS n, MIN(captured_at) AS oldest
+            FROM observation_queue
+           WHERE processed_at IS NULL AND ${predicate}
+           GROUP BY session_id
+           HAVING COUNT(DISTINCT workspace_root) <= 1
+              AND (COUNT(workspace_root) = 0 OR COUNT(workspace_root) = COUNT(*))
+              AND oldest >= ?
+           ORDER BY oldest ASC
+           LIMIT ?`;
 }
 
 /** Unscoped re-key: used only when no session association is bound, or for a refused session. */
@@ -1023,6 +1073,44 @@ export class ObservationQueueStore {
       countUnprocessedSql(pred.sql),
     ).get(sessionId, ...pred.params) as { n: number } | undefined;
     return row?.n ?? 0;
+  }
+
+  /**
+   * Sessions with unprocessed rows, oldest capture first (TASK_2026_2561,
+   * finding B). Every live trigger drains a session it still knows about; the
+   * boot-scan recovery pass uses this to find the sessions none of them will
+   * ever drain again — one whose last pass stalled or failed after the
+   * session ended. Ordinary scope only (default): a bot session's backlog is
+   * its own lifecycle's concern, not this pass's.
+   *
+   * `minOldestCapturedAt` excludes a session whose own oldest row is older
+   * than it, before `limit` is applied (TASK_2026_2561 review, second
+   * round) — the caller's one-time cutoff and transient-failure bound, so
+   * a session already too old to recover never takes one of the limited
+   * rows this call can return.
+   */
+  listDeferredSessions(
+    limit: number,
+    minOldestCapturedAt: number,
+    scope: QueueScope = ORDINARY_QUEUE_SCOPE,
+  ): readonly DeferredSessionSummary[] {
+    const pred = queueScopePredicate(scope);
+    this.flushAll();
+    const rows = this.statement(
+      this.connection.db,
+      deferredSessionsSql(pred.sql),
+    ).all(...pred.params, minOldestCapturedAt, Math.max(0, limit)) as {
+      session_id: string;
+      workspace_root: string | null;
+      n: number;
+      oldest: number;
+    }[];
+    return rows.map((r) => ({
+      sessionId: r.session_id,
+      workspaceRoot: r.workspace_root,
+      unprocessedCount: r.n,
+      oldestCapturedAt: r.oldest,
+    }));
   }
 }
 

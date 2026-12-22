@@ -410,6 +410,7 @@ function spendRow(row: ApiSpendPeriodRow): PlanLimitSpendRow {
     inputTokens: COMPACT.format(period.inputTokens),
     outputTokens: COMPACT.format(period.outputTokens),
     cacheReadTokens: COMPACT.format(period.cacheReadTokens),
+    cacheTokens: COMPACT.format(period.cacheReadTokens + period.cacheCreationTokens),
     cacheWriteTokens: COMPACT.format(period.cacheCreationTokens),
   };
 }
@@ -466,6 +467,7 @@ function apiKeyUsageOnly(
       // only the longer periods. Without this the card states the same figure
       // twice, once as the headline and once as its first row.
       spendRows: longerPeriods,
+      promotedSpendRow: today,
       // Today counts here even though its row moved to the metric: the metric
       // shows the same `≥` marker, so the sentence that explains it belongs
       // on the card whenever any period carries one.
@@ -590,17 +592,14 @@ function apiSpendCard(
   const body = missingKey ? missingKeyBody : apiKeyUsageOnly(spend, now, time, providerId);
   const retry = !missingKey && (!spend?.periods || spend.availability === 'unavailable');
   const inactive = !selected && (owner.status === 'stale' || owner.staleSince !== undefined);
-  const notice = [
-    inactive ? 'Not active' : null,
-    providerId === 'codex-api' ? 'Codex home total, all keys. Not split by key.' : null,
-  ].filter(Boolean).join(' · ');
+  const notice = providerId === 'codex-api' ? 'Codex home total, all keys. Not split by key.' : null;
   const vm: PlanLimitCardVm = {
     id: tile.key,
     providerId,
     title: providerId === 'codex-api'
       ? `${tile.titleName} · API key · pay-as-you-go`
       : tile.titleName,
-    accountLine: null,
+    accountLine: inactive ? 'Not active' : null,
     accountChip: null,
     selected,
     status: null,
@@ -611,7 +610,7 @@ function apiSpendCard(
     },
     pools: [],
     usageOnly: body.usageOnly,
-    notice: notice || null,
+    notice,
     updatedText: formatUpdatedAgo(spend?.asOf ?? null, now),
     updatedTitle: formatInstantTitle(spend?.asOf, time) ?? null,
     details: [

@@ -79,7 +79,7 @@ function harness(harvestTask: HarvestPort['harvestTask']) {
 
 const result = (
   outcome: TaskEndHarvestPortResult['outcome'],
-): TaskEndHarvestPortResult => ({ outcome, reconciled: 2 });
+): TaskEndHarvestPortResult => ({ outcome, reconciled: 2, graded: 1 });
 
 const TABLE: ReadonlyArray<
   readonly [TaskEndHarvestPortResult['outcome'], TaskEndHarvestOutcome | null]
