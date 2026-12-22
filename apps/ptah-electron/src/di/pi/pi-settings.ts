@@ -13,7 +13,6 @@ import {
   type PiSettingsResult,
 } from '@ptah-extension/shared';
 import type { createPiConnection } from './pi-connection';
-import { checkPiHostSupport } from './pi-operations';
 
 const connectionId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,255}$/);
 const model = z.string().regex(/^[a-zA-Z0-9_.:@/-]{1,256}$/);
@@ -107,22 +106,19 @@ export function createPiSettings(
   connection: () => Connection | undefined,
   store: Pick<ISettingsStore, 'writeGlobal' | 'readGlobal'>,
   listStoredModels: ReturnType<typeof createStoredLoopbackCatalog>,
-  support = checkPiHostSupport,
   show: ShowListDialog = async () => undefined,
 ) {
   const allowed = new WeakSet<AbortSignal>();
   const pending = new WeakMap<AbortSignal, ReturnType<typeof askToList>>();
   return async function handle(raw: unknown): Promise<PiSettingsResult> {
     const action = request.parse(raw);
-    const host = support();
     const unavailable: PiSettingsResult = {
       enabled: false,
-      supported: host.supported,
+      supported: true,
       sources: [],
       consent: false,
       status: 'unavailable',
     };
-    if (!host.supported) return { ...unavailable, reason: host.reason };
     const conn = connection();
     if (!conn)
       return { ...unavailable, reason: 'Pi settings are unavailable.' };

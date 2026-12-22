@@ -1,5 +1,4 @@
 import 'reflect-metadata';
-import * as piOperations from './pi/pi-operations';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import which from 'which';
@@ -170,10 +169,7 @@ const lookup = { lookup: jest.fn(() => undefined) };
 describe('Electron provider-session composition', () => {
   afterEach(() => jest.restoreAllMocks());
 
-  it('offers Pi setup before first use and after disable only on a supported host', async () => {
-    const support = jest
-      .spyOn(piOperations, 'checkPiHostSupport')
-      .mockReturnValue({ supported: true });
+  it('offers Pi setup before first use and after disable', async () => {
     const h = harness();
     let generation: number | undefined;
     const piRuntime = {
@@ -204,8 +200,6 @@ describe('Electron provider-session composition', () => {
     generation = undefined;
     expect((await probe.probe()).pi).toEqual(off);
     expect(binding.profiles).not.toContain('pi');
-    support.mockReturnValue({ supported: false, reason: 'platform' });
-    expect(await probe.probe()).not.toHaveProperty('pi');
     expect(piRuntime.open).not.toHaveBeenCalled();
     expect(piRuntime.selection).not.toHaveBeenCalled();
     await binding.dispose();

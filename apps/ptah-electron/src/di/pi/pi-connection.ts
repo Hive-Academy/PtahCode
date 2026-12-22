@@ -36,7 +36,6 @@ import {
   type PiGrantStore,
   type PiSendHost,
 } from './pi-consent';
-import { checkPiHostSupport } from './pi-operations';
 import { isPrivateMode } from './pi-files';
 
 const enabledKey = 'provider.ptah-pi.enabled';
@@ -108,7 +107,6 @@ interface Ports {
   now(): number;
   logger: { warn(message: string): void };
   onDisable(): void;
-  support?: () => ReturnType<typeof checkPiHostSupport>;
 }
 type Candidate = {
   choice: Choice;
@@ -295,9 +293,8 @@ export function createPiConnection(ports: Ports) {
   function generation() {
     if (stopped || failed || updating) return undefined;
     try {
-      const support = (ports.support ?? checkPiHostSupport)();
-      reason = support.supported ? undefined : support.reason;
-      if (support.supported && ports.settings.readGlobal(enabledKey) === true) {
+      reason = undefined;
+      if (ports.settings.readGlobal(enabledKey) === true) {
         enabled ??= ++serial;
         return enabled;
       }

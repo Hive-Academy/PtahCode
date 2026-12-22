@@ -16,20 +16,11 @@ import type {
   ProviderSessionPermission,
 } from '@ptah-extension/provider-session-contracts';
 import { PiGate } from './pi-gate';
-import { checkPiHostSupport, createPiNativeOperations } from './pi-operations';
+import { createPiNativeOperations } from './pi-operations';
 
 // Windows needs extra rights for file links, but not for folder junctions.
 const folderLink = process.platform === 'win32' ? 'junction' : 'dir';
 const linkFiles = process.platform === 'win32' ? it.skip : it;
-
-it('supports Linux only until the other systems pass their tests', () => {
-  expect(checkPiHostSupport('linux')).toEqual({ supported: true });
-  for (const platform of ['darwin', 'win32'] as const)
-    expect(checkPiHostSupport(platform)).toEqual({
-      supported: false,
-      reason: 'platform',
-    });
-});
 
 describe('Pi tool approval', () => {
   let root: string, outside: string;

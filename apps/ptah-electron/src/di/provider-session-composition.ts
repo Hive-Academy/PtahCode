@@ -12,7 +12,6 @@
 import { createPiSettings, piPickerModels } from './pi/pi-settings';
 import type { createPiConnection } from './pi/pi-connection';
 import { PI_OFF_STATUS, PI_ON_STATUS } from '@ptah-extension/shared';
-import { checkPiHostSupport } from './pi/pi-operations';
 import type { PiComposition } from './pi/pi-composition';
 import type { PiChatRuntimePort } from '@ptah-extension/provider-session-contracts';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -1070,13 +1069,10 @@ export function bindElectronProviderSessionChat(
         copilotAuthentication === 'deferred';
       return {
         ...rows,
-        ...(piRuntime &&
-          checkPiHostSupport().supported && {
-            pi:
-              piRuntime.generation() === undefined
-                ? PI_OFF_STATUS
-                : PI_ON_STATUS,
-          }),
+        ...(piRuntime && {
+          pi:
+            piRuntime.generation() === undefined ? PI_OFF_STATUS : PI_ON_STATUS,
+        }),
         copilot: {
           installed,
           authenticated: installed && copilotAuthentication === 'authenticated',
@@ -1160,7 +1156,6 @@ export function bindElectronProviderSessionChat(
           () => piRuntime.settingsConnection?.(),
           input.settingsStore,
           listStoredModels,
-          undefined,
           async (options) => {
             const { BrowserWindow, dialog } = await import('electron');
             // The IPC bridge admits this method only from the main renderer.

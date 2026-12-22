@@ -46,7 +46,6 @@ function setup(name = 'Studio') {
       writeGlobal: write,
     },
     get,
-    () => ({ supported: true }),
     show,
   );
   return { handle, connection, write, get, target, show };
@@ -237,7 +236,6 @@ describe('Pi desktop settings', () => {
       () => ({ ...h.connection, settingsSources: () => [source] }),
       { readGlobal: () => undefined, writeGlobal: h.write },
       h.get,
-      () => ({ supported: true }),
     );
     const result = await settings({
       action: 'models',
@@ -248,20 +246,11 @@ describe('Pi desktop settings', () => {
     );
     expect(h.get).not.toHaveBeenCalled();
   });
-  it('reports unsupported hosts without opening the connection and handles disposal', async () => {
+  it('handles disposal', async () => {
     const connection = jest.fn(() => undefined);
     const store = { readGlobal: () => undefined, writeGlobal: jest.fn() };
     expect(
-      await createPiSettings(connection, store, jest.fn(), () => ({
-        supported: false,
-        reason: 'platform',
-      }))({ action: 'read' }),
-    ).toMatchObject({ supported: false, reason: 'platform' });
-    expect(connection).not.toHaveBeenCalled();
-    expect(
-      await createPiSettings(connection, store, jest.fn(), () => ({
-        supported: true,
-      }))({ action: 'read' }),
+      await createPiSettings(connection, store, jest.fn())({ action: 'read' }),
     ).toMatchObject({ supported: true, status: 'unavailable' });
   });
   it('detects connection replacement during discovery and failed withdrawal', async () => {

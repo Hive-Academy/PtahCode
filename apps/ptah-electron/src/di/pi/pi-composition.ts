@@ -58,7 +58,6 @@ import { createPiConnection } from './pi-connection';
 import { PiGate, PiGateRefusal, type PiLaneLeaseState } from './pi-gate';
 import { PiHistory } from './pi-history';
 import { piProcessFactory, turnText } from './pi-isolation';
-import { checkPiHostSupport } from './pi-operations';
 import { PI_NATIVE_TOOLS } from './pi-protocol';
 import {
   buildPiPrompt,
@@ -201,7 +200,6 @@ export function createPiComposition(options: {
   logger: Services['logger'];
   services(): Services;
   capture(): () => Owner | undefined;
-  support?: Host['support'];
 }): PiComposition {
   let releasePi: (id?: string) => Promise<void> = async () => undefined;
   let currentTab: ProviderSessionChatHostPorts['tabId'] | undefined;
@@ -215,7 +213,6 @@ export function createPiComposition(options: {
   let history: PiHistory | undefined;
   let runtime: PiChatRuntime | undefined;
   let stopping = Promise.resolve();
-  const support = options.support ?? checkPiHostSupport;
   function close(id: string) {
     const chat = chats.get(id);
     chats.delete(id);
@@ -277,7 +274,6 @@ export function createPiComposition(options: {
     if (disposed) return undefined;
     try {
       if (!connection) {
-        if (!support().supported) return undefined;
         services = options.services();
         connection = createPiConnection({
           userData: services.userData,
@@ -287,7 +283,6 @@ export function createPiComposition(options: {
           secrets: services.secrets,
           settings: options.settings,
           now: Date.now,
-          support,
           keys: {
             getCredential: (slot) => protect(services.keys.getCredential(slot)),
             getProviderKey: (id) => protect(services.keys.getProviderKey(id)),

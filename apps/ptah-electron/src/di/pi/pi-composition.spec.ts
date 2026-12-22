@@ -297,7 +297,6 @@ async function fixture(instructions?: string) {
       logger,
       settings,
       services,
-      support: () => ({ supported: true }),
       capture: () => () => ({
         signal: owner.signal,
         showMessageBox,
@@ -1231,9 +1230,6 @@ describe('Pi Electron host', () => {
           },
           capture: () => {
             throw Error('unexpected owner');
-          },
-          support: () => {
-            throw Error('unexpected support check');
           },
         });
         expect(

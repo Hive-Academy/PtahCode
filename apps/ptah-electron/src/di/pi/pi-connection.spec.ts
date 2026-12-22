@@ -126,7 +126,6 @@ function fixture(userData: string) {
     logger,
     fetch: fetcher,
     onDisable,
-    support: () => ({ supported: true }),
   };
   let host = createPiConnection(ports);
   function request(runId = 'one', nativeSessionId?: string) {
@@ -265,13 +264,6 @@ describe('Pi main connection', () => {
     await enable();
     expect(f.host.generation()).toBeGreaterThan(generation ?? 0);
     await expect(f.send(req)).rejects.toThrow('no-consent');
-  });
-  it('keeps the unsupported reason and hides the selection', async () => {
-    f.ports.support = () => ({ supported: false, reason: 'platform' });
-    await enable();
-    expect(f.host.generation()).toBeUndefined();
-    expect(f.host.unsupportedReason()).toBe('platform');
-    expect(f.host.selection(input)).toBeUndefined();
   });
   it.each(['cancel', 'close', 'missing', 'error', 'no answer', 'expired'])(
     'denies %s without a lookup',

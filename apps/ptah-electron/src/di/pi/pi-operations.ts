@@ -10,18 +10,6 @@ import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { z } from 'zod';
 import type { PiHostOperation, PiPreparedOperation } from './pi-gate';
 
-export type PiHostSupport =
-  { supported: true } | { supported: false; reason: 'platform' };
-
-/** Windows and macOS stay off until their CI tests of the Pi tools pass. */
-export function checkPiHostSupport(
-  platform: NodeJS.Platform = process.platform,
-): PiHostSupport {
-  return platform === 'linux'
-    ? { supported: true }
-    : { supported: false, reason: 'platform' };
-}
-
 const FILE_BYTES = 1024 * 1024;
 const pathField = z
   .string()
