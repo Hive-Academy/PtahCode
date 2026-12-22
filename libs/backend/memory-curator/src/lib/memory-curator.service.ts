@@ -521,14 +521,15 @@ export class MemoryCuratorService {
     // and the running one ends at its next window, with its input untouched.
     this.lifecycle++;
     this.jobQueue.cancelAll();
-    // Passes still waiting for the governor are not in the queue. End their
-    // waits now, and forget their coalescing entries: a request after
-    // `start()` for the same session must start a fresh pass, not join one
-    // that is already finishing as `host-shutdown`.
-    for (const key of this.admission.cancelPending()) {
-      this.inFlight.delete(key);
-      this.passes.delete(key);
-    }
+    // Passes still waiting for the governor are not in the queue: end their
+    // waits now. Then forget every coalescing entry, waiting or running: a
+    // request after `start()` for the same session must start a fresh pass,
+    // not join one that is already finishing as `host-shutdown`. The cleanup
+    // of a finished pass removes only its own entries, so it cannot delete the
+    // entry of the fresh pass.
+    this.admission.cancelPending();
+    this.inFlight.clear();
+    this.passes.clear();
     if (this.disposer) {
       this.disposer();
       this.disposer = null;

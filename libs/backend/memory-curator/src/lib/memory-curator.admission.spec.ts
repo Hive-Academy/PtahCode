@@ -608,6 +608,54 @@ describe('MemoryCuratorService — a governed pass parks outside the slot betwee
     turn.governor.dispose();
   });
 
+  it('stop() and start() while a pass runs: a request for the same session starts a fresh pass instead of joining the cancelled one', async () => {
+    const logger = makeLogger();
+    let releaseFirst!: () => void;
+    const firstWindow = new Promise<void>((resolveWindow) => {
+      releaseFirst = resolveWindow;
+    });
+    const extract = jest
+      .fn<Promise<CuratorExtraction>, []>()
+      .mockImplementationOnce(async () => {
+        await firstWindow;
+        // A draft makes the pass reach the resolve step, where the cancel is seen.
+        return {
+          status: 'extracted',
+          drafts: [
+            { kind: 'fact', subject: 's', content: 'c', salienceHint: 0.5 },
+          ],
+        };
+      })
+      .mockResolvedValue(EXTRACTED);
+    const svc = build({ logger, extract });
+    const input = {
+      sessionId: 'running-restart',
+      workspaceRoot: '/ws',
+      transcript: TRANSCRIPT,
+    };
+
+    const first = svc.curate(input);
+    await flush();
+    expect(extract).toHaveBeenCalledTimes(1);
+
+    svc.stop();
+    svc.start();
+    // The first pass still runs inside its window and is finishing as
+    // `host-shutdown`: a join would return that result to the new lifecycle.
+    const second = svc.curate(input);
+    await flush();
+    // The single slot is held by the cancelling pass: the fresh pass is queued.
+    expect(extract).toHaveBeenCalledTimes(1);
+
+    releaseFirst();
+    await expect(first).resolves.toMatchObject({
+      outcome: 'stalled',
+      deferral: 'host-shutdown',
+    });
+    await expect(second).resolves.toMatchObject({ outcome: 'ran' });
+    expect(extract).toHaveBeenCalledTimes(2);
+  });
+
   it('ends a pass the caller cancelled while the final checkpoint was parked', async () => {
     const logger = makeLogger();
     const turn = controllableTurn(logger);
