@@ -134,7 +134,10 @@ import { TaskSessionLinksService } from '@ptah-extension/tasks-ui/services';
 import { TasksChangedFeed } from '@ptah-extension/tasks-ui/presentation';
 // Component-free entry: the Machines view itself loads through `loadComponent`.
 import { MachinesFeed } from '@ptah-extension/machines-ui/services';
-import { VecEmbedderRecoveryService } from '@ptah-extension/memory-curator-ui/services';
+import {
+  KnowledgeStateService,
+  VecEmbedderRecoveryService,
+} from '@ptah-extension/memory-curator-ui/services';
 import {
   MARKDOWN_FILE_LINK_HANDLER,
   provideMarkdownFileLinks,
@@ -428,6 +431,16 @@ export const appConfig: ApplicationConfig = {
     {
       provide: MESSAGE_HANDLERS,
       useExisting: VecEmbedderRecoveryService,
+      multi: true,
+    },
+    // Knowledge preparation (TASK_2026_2577): `knowledge:progress` ticks. Eager
+    // like the indexing panel's handler, because a prepare run started from the
+    // Memory tab keeps ticking after the tab is closed, and the review stage is
+    // where the run stops and waits for the user. Inert on a host without the
+    // `knowledge` RPC entry: no base exists, so no run can start.
+    {
+      provide: MESSAGE_HANDLERS,
+      useExisting: KnowledgeStateService,
       multi: true,
     },
     ...provideHarnessChatProposalStore(),

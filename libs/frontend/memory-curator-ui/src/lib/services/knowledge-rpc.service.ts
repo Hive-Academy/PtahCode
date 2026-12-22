@@ -1,0 +1,220 @@
+import { Injectable, inject } from '@angular/core';
+import { ClaudeRpcService } from '@ptah-extension/core';
+import type {
+  KnowledgeAddSourceParams,
+  KnowledgeAddSourceResult,
+  KnowledgeCancelPrepareResult,
+  KnowledgeCommitSourceResult,
+  KnowledgeCoverageResult,
+  KnowledgeCreateBaseResult,
+  KnowledgeDeleteSourceResult,
+  KnowledgeGetBindingParams,
+  KnowledgeGetBindingResult,
+  KnowledgeGetReviewResult,
+  KnowledgeListBasesResult,
+  KnowledgeListSourcesResult,
+  KnowledgePrepareSourceResult,
+  KnowledgeSearchParams,
+  KnowledgeSearchResult,
+  KnowledgeSetBindingParams,
+  KnowledgeSetBindingResult,
+  KnowledgeSetReviewDecisionParams,
+  KnowledgeSetReviewDecisionResult,
+} from '@ptah-extension/shared';
+
+/**
+ * Per-method timeout budget for `knowledge:*` calls.
+ *
+ * - `LIST_MS` — reads over bounded SQLite: bases, sources, review, binding,
+ *   coverage.
+ * - `SHORT_MS` — single-row writes: createBase, addSource, setReviewDecision,
+ *   setBinding, cancelPrepare.
+ * - `SEARCH_MS` — hybrid retrieval, which embeds the query locally first.
+ * - `PREPARE_MS` — `prepareSource` only STARTS the run and returns a `runId`;
+ *   the work itself is reported on `knowledge:progress`. The generous budget
+ *   covers the first stage's directory walk on a large folder, not the run.
+ * - `COMMIT_MS` — embeds and stores everything kept. This one really is the
+ *   whole job, and on a large source it is the longest call in the namespace.
+ *   A tighter budget would time the UI out on work that is still succeeding.
+ * - `DELETE_MS` — a cascade across five tables in one transaction.
+ */
+const KNOWLEDGE_RPC_TIMEOUTS = {
+  LIST_MS: 10_000,
+  SHORT_MS: 8_000,
+  SEARCH_MS: 20_000,
+  PREPARE_MS: 30_000,
+  COMMIT_MS: 600_000,
+  DELETE_MS: 60_000,
+} as const;
+
+/**
+ * Thin facade over the fourteen `knowledge:` RPC methods.
+ *
+ * Mirrors `MemoryRpcService`: every method returns the typed `result.data` on
+ * success and throws with the RPC error string on failure, so a caller never
+ * has to inspect the envelope. The state service above it turns those throws
+ * into signals the template can render.
+ *
+ * A knowledge BASE is not a knowledge BOARD. The board (`corpus:*`) is a
+ * workspace-scoped snapshot of session memories; a base is the user's own
+ * documents and repositories, prepared locally. They share the Memory tab and
+ * nothing else.
+ */
+@Injectable({ providedIn: 'root' })
+export class KnowledgeRpcService {
+  private readonly rpc = inject(ClaudeRpcService);
+
+  public async listBases(): Promise<KnowledgeListBasesResult> {
+    const result = await this.rpc.call(
+      'knowledge:listBases',
+      {},
+      { timeout: KNOWLEDGE_RPC_TIMEOUTS.LIST_MS },
+    );
+    if (result.isSuccess() && result.data) return result.data;
+    throw new Error(result.error || 'knowledge:listBases failed');
+  }
+
+  public async createBase(
+    name: string,
+    description?: string,
+  ): Promise<KnowledgeCreateBaseResult> {
+    const result = await this.rpc.call(
+      'knowledge:createBase',
+      { name, ...(description ? { description } : {}) },
+      { timeout: KNOWLEDGE_RPC_TIMEOUTS.SHORT_MS },
+    );
+    if (result.isSuccess() && result.data) return result.data;
+    throw new Error(result.error || 'knowledge:createBase failed');
+  }
+
+  public async addSource(
+    params: KnowledgeAddSourceParams,
+  ): Promise<KnowledgeAddSourceResult> {
+    const result = await this.rpc.call('knowledge:addSource', params, {
+      timeout: KNOWLEDGE_RPC_TIMEOUTS.SHORT_MS,
+    });
+    if (result.isSuccess() && result.data) return result.data;
+    throw new Error(result.error || 'knowledge:addSource failed');
+  }
+
+  public async listSources(
+    baseId: string,
+  ): Promise<KnowledgeListSourcesResult> {
+    const result = await this.rpc.call(
+      'knowledge:listSources',
+      { baseId },
+      { timeout: KNOWLEDGE_RPC_TIMEOUTS.LIST_MS },
+    );
+    if (result.isSuccess() && result.data) return result.data;
+    throw new Error(result.error || 'knowledge:listSources failed');
+  }
+
+  public async prepareSource(
+    sourceId: string,
+    restart = false,
+  ): Promise<KnowledgePrepareSourceResult> {
+    const result = await this.rpc.call(
+      'knowledge:prepareSource',
+      { sourceId, ...(restart ? { restart: true } : {}) },
+      { timeout: KNOWLEDGE_RPC_TIMEOUTS.PREPARE_MS },
+    );
+    if (result.isSuccess() && result.data) return result.data;
+    throw new Error(result.error || 'knowledge:prepareSource failed');
+  }
+
+  public async cancelPrepare(
+    sourceId: string,
+  ): Promise<KnowledgeCancelPrepareResult> {
+    const result = await this.rpc.call(
+      'knowledge:cancelPrepare',
+      { sourceId },
+      { timeout: KNOWLEDGE_RPC_TIMEOUTS.SHORT_MS },
+    );
+    if (result.isSuccess() && result.data) return result.data;
+    throw new Error(result.error || 'knowledge:cancelPrepare failed');
+  }
+
+  public async getReview(sourceId: string): Promise<KnowledgeGetReviewResult> {
+    const result = await this.rpc.call(
+      'knowledge:getReview',
+      { sourceId },
+      { timeout: KNOWLEDGE_RPC_TIMEOUTS.LIST_MS },
+    );
+    if (result.isSuccess() && result.data) return result.data;
+    throw new Error(result.error || 'knowledge:getReview failed');
+  }
+
+  public async setReviewDecision(
+    params: KnowledgeSetReviewDecisionParams,
+  ): Promise<KnowledgeSetReviewDecisionResult> {
+    const result = await this.rpc.call('knowledge:setReviewDecision', params, {
+      timeout: KNOWLEDGE_RPC_TIMEOUTS.SHORT_MS,
+    });
+    if (result.isSuccess() && result.data) return result.data;
+    throw new Error(result.error || 'knowledge:setReviewDecision failed');
+  }
+
+  public async commitSource(
+    sourceId: string,
+  ): Promise<KnowledgeCommitSourceResult> {
+    const result = await this.rpc.call(
+      'knowledge:commitSource',
+      { sourceId },
+      { timeout: KNOWLEDGE_RPC_TIMEOUTS.COMMIT_MS },
+    );
+    if (result.isSuccess() && result.data) return result.data;
+    throw new Error(result.error || 'knowledge:commitSource failed');
+  }
+
+  public async deleteSource(
+    sourceId: string,
+  ): Promise<KnowledgeDeleteSourceResult> {
+    const result = await this.rpc.call(
+      'knowledge:deleteSource',
+      { sourceId },
+      { timeout: KNOWLEDGE_RPC_TIMEOUTS.DELETE_MS },
+    );
+    if (result.isSuccess() && result.data) return result.data;
+    throw new Error(result.error || 'knowledge:deleteSource failed');
+  }
+
+  public async getBinding(
+    params: KnowledgeGetBindingParams = {},
+  ): Promise<KnowledgeGetBindingResult> {
+    const result = await this.rpc.call('knowledge:getBinding', params, {
+      timeout: KNOWLEDGE_RPC_TIMEOUTS.LIST_MS,
+    });
+    if (result.isSuccess() && result.data) return result.data;
+    throw new Error(result.error || 'knowledge:getBinding failed');
+  }
+
+  public async setBinding(
+    params: KnowledgeSetBindingParams,
+  ): Promise<KnowledgeSetBindingResult> {
+    const result = await this.rpc.call('knowledge:setBinding', params, {
+      timeout: KNOWLEDGE_RPC_TIMEOUTS.SHORT_MS,
+    });
+    if (result.isSuccess() && result.data) return result.data;
+    throw new Error(result.error || 'knowledge:setBinding failed');
+  }
+
+  public async search(
+    params: KnowledgeSearchParams,
+  ): Promise<KnowledgeSearchResult> {
+    const result = await this.rpc.call('knowledge:search', params, {
+      timeout: KNOWLEDGE_RPC_TIMEOUTS.SEARCH_MS,
+    });
+    if (result.isSuccess() && result.data) return result.data;
+    throw new Error(result.error || 'knowledge:search failed');
+  }
+
+  public async coverage(baseId: string): Promise<KnowledgeCoverageResult> {
+    const result = await this.rpc.call(
+      'knowledge:coverage',
+      { baseId },
+      { timeout: KNOWLEDGE_RPC_TIMEOUTS.LIST_MS },
+    );
+    if (result.isSuccess() && result.data) return result.data;
+    throw new Error(result.error || 'knowledge:coverage failed');
+  }
+}

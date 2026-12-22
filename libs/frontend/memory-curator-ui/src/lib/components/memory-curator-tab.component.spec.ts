@@ -18,6 +18,7 @@ import { MemoryDiagnosticsStateService } from '../services/memory-diagnostics-st
 
 import { MemoryCuratorTabComponent } from './memory-curator-tab.component';
 import { MemoryGraphViewComponent } from './graph/memory-graph-view.component';
+import { KnowledgeLibraryPaneComponent } from './knowledge-library-pane.component';
 
 @Component({
   selector: 'ptah-memory-graph-view',
@@ -32,6 +33,25 @@ function stubGraphView(): void {
   TestBed.overrideComponent(MemoryCuratorTabComponent, {
     remove: { imports: [MemoryGraphViewComponent] },
     add: { imports: [StubMemoryGraphViewComponent] },
+  });
+}
+
+/**
+ * The real pane reads its own `KnowledgeStateService`, which this TestBed does
+ * not provide. The chip and the switch are what this suite is about; the pane
+ * itself is covered by `knowledge-library-pane.component.spec.ts`.
+ */
+@Component({
+  selector: 'ptah-knowledge-library-pane',
+  standalone: true,
+  template: '<div data-testid="knowledge-library-stub"></div>',
+})
+class StubKnowledgeLibraryPaneComponent {}
+
+function stubKnowledgeLibraryPane(): void {
+  TestBed.overrideComponent(MemoryCuratorTabComponent, {
+    remove: { imports: [KnowledgeLibraryPaneComponent] },
+    add: { imports: [StubKnowledgeLibraryPaneComponent] },
   });
 }
 
@@ -339,6 +359,29 @@ describe('MemoryCuratorTabComponent', () => {
 
     expect(root.querySelector('ptah-corpus-list')).not.toBeNull();
     expect(root.querySelector('ptah-timeline-view')).toBeNull();
+  });
+
+  it('opens the Knowledge library pane from its own chip', () => {
+    stubKnowledgeLibraryPane();
+    const fixture = TestBed.createComponent(MemoryCuratorTabComponent);
+    fixture.detectChanges();
+
+    const root = fixture.nativeElement as HTMLElement;
+    const libraryTab = Array.from(root.querySelectorAll('button'))
+      .filter((b) => b.getAttribute('role') === 'tab')
+      .find((b) => (b.textContent ?? '').trim() === 'Knowledge library');
+    expect(libraryTab).toBeDefined();
+    // A base and a board are different stores; both chips exist side by side.
+    expect(root.querySelector('[data-testid="knowledge-library-stub"]')).toBeNull();
+
+    (libraryTab as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.view()).toBe('library');
+    expect(
+      root.querySelector('[data-testid="knowledge-library-stub"]'),
+    ).not.toBeNull();
+    expect(root.querySelector('ptah-corpus-list')).toBeNull();
   });
 
   it('shows desktop-only placeholder when not on Electron and skips RPC init', async () => {

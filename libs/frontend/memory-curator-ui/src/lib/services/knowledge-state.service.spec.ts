@@ -1,0 +1,604 @@
+/**
+ * KnowledgeStateService — pane state tests.
+ *
+ * Stubs `KnowledgeRpcService` and `AppStateManager`. What the suite proves:
+ *   - Reads fill the signals and select the first base.
+ *   - A failure becomes an `error` signal with the host's own message; nothing
+ *     here throws at the template.
+ *   - A `knowledge:progress` push updates the tick, is dropped for another
+ *     base, and opens the review when the run reaches the `review` stage.
+ *   - Review decisions are optimistic and roll back on refusal.
+ *   - `setBinding` sends the U8 acknowledgement only when enabling (U8).
+ *   - Commit and delete produce receipts the user can check.
+ */
+import { TestBed } from '@angular/core/testing';
+import { signal } from '@angular/core';
+import { AppStateManager } from '@ptah-extension/core';
+import { MESSAGE_TYPES } from '@ptah-extension/shared';
+import { KnowledgeRpcService } from './knowledge-rpc.service';
+import {
+  KnowledgeStateService,
+  knowledgeStageLabel,
+} from './knowledge-state.service';
+
+const base = (id: string, name = `Base ${id}`) => ({
+  id,
+  name,
+  description: null,
+  sourceCount: 0,
+  documentCount: 0,
+  chunkCount: 0,
+  conceptCount: 0,
+  lastPreparedAt: null,
+  createdAt: 1,
+});
+
+const source = (id: string, baseId = 'b1') => ({
+  id,
+  baseId,
+  kind: 'markdown-folder' as const,
+  title: `Source ${id}`,
+  rootPath: '/tmp/fixture/docs',
+  sourceUrl: null,
+  capturedDate: '2026-01-02',
+  revision: null,
+  enabled: true,
+  syncState: 'idle' as const,
+  lastError: null,
+  lastSyncedAt: null,
+  documentCount: 0,
+  chunkCount: 0,
+});
+
+const reviewDoc = (id: string, decision: 'keep' | 'exclude' | null = null) => ({
+  id,
+  relativePath: `docs/${id}.md`,
+  title: `Doc ${id}`,
+  qualityStatus: 'pass' as const,
+  qualityReason: null,
+  origin: 'user-authored' as const,
+  language: 'en',
+  chunkCount: 4,
+  duplicateOfDocumentId: null,
+  containmentRatio: null,
+  redactedSecretCount: 0,
+  decision,
+  preview: 'A short extract.',
+});
+
+const progressTick = (overrides: Record<string, unknown> = {}) => ({
+  runId: 'r1',
+  sourceId: 's1',
+  baseId: 'b1',
+  stage: 'extract' as const,
+  done: 3,
+  total: 10,
+  current: 'docs/a.md',
+  at: 1,
+  ...overrides,
+});
+
+describe('KnowledgeStateService', () => {
+  let service: KnowledgeStateService;
+  let rpc: {
+    listBases: jest.Mock;
+    createBase: jest.Mock;
+    addSource: jest.Mock;
+    listSources: jest.Mock;
+    prepareSource: jest.Mock;
+    cancelPrepare: jest.Mock;
+    getReview: jest.Mock;
+    setReviewDecision: jest.Mock;
+    commitSource: jest.Mock;
+    deleteSource: jest.Mock;
+    getBinding: jest.Mock;
+    setBinding: jest.Mock;
+    search: jest.Mock;
+    coverage: jest.Mock;
+  };
+  const workspaceInfo = signal<{ path: string } | null>({
+    path: '/tmp/fixture/project',
+  });
+
+  beforeEach(() => {
+    rpc = {
+      listBases: jest.fn().mockResolvedValue({ bases: [] }),
+      createBase: jest.fn(),
+      addSource: jest.fn(),
+      listSources: jest.fn().mockResolvedValue({ sources: [] }),
+      prepareSource: jest.fn().mockResolvedValue({ runId: 'r1', startedAt: 1 }),
+      cancelPrepare: jest.fn().mockResolvedValue({ cancelled: false, stage: null }),
+      getReview: jest.fn(),
+      setReviewDecision: jest.fn().mockResolvedValue({ affectedDocumentCount: 1 }),
+      commitSource: jest.fn(),
+      deleteSource: jest.fn(),
+      getBinding: jest
+        .fn()
+        .mockResolvedValue({ baseId: null, enabled: false, disclosureAckAt: null }),
+      setBinding: jest.fn(),
+      search: jest.fn(),
+      coverage: jest.fn(),
+    };
+    workspaceInfo.set({ path: '/tmp/fixture/project' });
+
+    TestBed.configureTestingModule({
+      providers: [
+        KnowledgeStateService,
+        { provide: KnowledgeRpcService, useValue: rpc },
+        { provide: AppStateManager, useValue: { workspaceInfo } },
+      ],
+    });
+    service = TestBed.inject(KnowledgeStateService);
+  });
+
+  // -------------------------------------------------------------------------
+  // Bases and sources
+  // -------------------------------------------------------------------------
+
+  it('refreshBases() fills the list and selects the first base', async () => {
+    rpc.listBases.mockResolvedValue({ bases: [base('b1'), base('b2')] });
+    rpc.listSources.mockResolvedValue({ sources: [source('s1')] });
+
+    await service.refreshBases();
+
+    expect(service.basesState()).toBe('ready');
+    expect(service.bases()).toHaveLength(2);
+    expect(service.selectedBaseId()).toBe('b1');
+    expect(service.selectedBase()?.name).toBe('Base b1');
+    expect(service.sources()).toHaveLength(1);
+  });
+
+  it('refreshBases() keeps an existing selection', async () => {
+    rpc.listBases.mockResolvedValue({ bases: [base('b1'), base('b2')] });
+    await service.refreshBases();
+    await service.selectBase('b2');
+
+    await service.refreshBases();
+
+    expect(service.selectedBaseId()).toBe('b2');
+  });
+
+  it('refreshBases() drops a selection the host no longer lists', async () => {
+    rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
+    await service.refreshBases();
+    rpc.listBases.mockResolvedValue({ bases: [base('b2')] });
+
+    await service.refreshBases();
+
+    // The stale id is cleared, then the first remaining base is selected.
+    expect(service.selectedBaseId()).toBe('b2');
+  });
+
+  it('refreshBases() reports a failure instead of throwing', async () => {
+    rpc.listBases.mockRejectedValue(new Error('knowledge:listBases exploded'));
+
+    await service.refreshBases();
+
+    expect(service.basesState()).toBe('error');
+    expect(service.error()).toBe('knowledge:listBases exploded');
+  });
+
+  it('createBase() refuses an empty name without calling the host', async () => {
+    await service.createBase('   ');
+
+    expect(rpc.createBase).not.toHaveBeenCalled();
+    expect(service.error()).toBe('A knowledge base needs a name.');
+  });
+
+  it('createBase() appends the new base and selects it', async () => {
+    rpc.createBase.mockResolvedValue({ base: base('b9', 'Handbook') });
+
+    await service.createBase('  Handbook  ', '  Public  ');
+
+    expect(rpc.createBase).toHaveBeenCalledWith('Handbook', 'Public');
+    expect(service.selectedBaseId()).toBe('b9');
+    expect(service.bases().map((b) => b.id)).toEqual(['b9']);
+  });
+
+  it('addSource() refuses without a selected base', async () => {
+    await service.addSource({
+      kind: 'markdown-folder',
+      title: 'Docs',
+      rootPath: '/tmp/fixture/docs',
+      capturedDate: '2026-01-02',
+    });
+
+    expect(rpc.addSource).not.toHaveBeenCalled();
+    expect(service.error()).toBe('Choose a knowledge base first.');
+  });
+
+  it('addSource() trims and forwards the folder', async () => {
+    rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
+    await service.refreshBases();
+    rpc.addSource.mockResolvedValue({ source: source('s1') });
+
+    await service.addSource({
+      kind: 'local-repo',
+      title: '  App  ',
+      rootPath: '  /tmp/fixture/app  ',
+      capturedDate: '2026-01-02',
+    });
+
+    expect(rpc.addSource).toHaveBeenCalledWith({
+      baseId: 'b1',
+      kind: 'local-repo',
+      title: 'App',
+      rootPath: '/tmp/fixture/app',
+      capturedDate: '2026-01-02',
+    });
+    expect(service.sources()).toHaveLength(1);
+  });
+
+  it('addSource() refuses an empty folder', async () => {
+    rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
+    await service.refreshBases();
+
+    await service.addSource({
+      kind: 'markdown-folder',
+      title: 'Docs',
+      rootPath: '   ',
+      capturedDate: '2026-01-02',
+    });
+
+    expect(rpc.addSource).not.toHaveBeenCalled();
+    expect(service.error()).toBe('A source needs a name and a folder.');
+  });
+
+  // -------------------------------------------------------------------------
+  // Progress pushes
+  // -------------------------------------------------------------------------
+
+  it('handles a knowledge:progress push into the tick and its label', () => {
+    service.handleMessage({
+      type: MESSAGE_TYPES.KNOWLEDGE_PROGRESS,
+      payload: progressTick(),
+    });
+
+    expect(service.progress()?.done).toBe(3);
+    expect(service.progressLabel()).toBe('Reading text — 3 of 10');
+  });
+
+  it('says the stage without counts while the total is unknown', () => {
+    service.handleMessage({
+      type: MESSAGE_TYPES.KNOWLEDGE_PROGRESS,
+      payload: progressTick({ stage: 'discover', total: null }),
+    });
+
+    expect(service.progressLabel()).toBe('Finding files…');
+  });
+
+  it('drops a progress push for another base', async () => {
+    rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
+    await service.refreshBases();
+
+    service.handleMessage({
+      type: MESSAGE_TYPES.KNOWLEDGE_PROGRESS,
+      payload: progressTick({ baseId: 'other' }),
+    });
+
+    expect(service.progress()).toBeNull();
+  });
+
+  it('ignores an unrelated message type and an empty payload', () => {
+    service.handleMessage({ type: 'indexing:progress', payload: progressTick() });
+    service.handleMessage({ type: MESSAGE_TYPES.KNOWLEDGE_PROGRESS });
+
+    expect(service.progress()).toBeNull();
+  });
+
+  it('opens the review when the run reaches the review stage', async () => {
+    rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
+    rpc.listSources.mockResolvedValue({ sources: [source('s1')] });
+    await service.refreshBases();
+    rpc.getReview.mockResolvedValue({
+      sourceId: 's1',
+      syncState: 'review',
+      documents: [reviewDoc('d1')],
+      rejectedCount: 1,
+      flaggedCount: 2,
+      pendingChunkCount: 0,
+    });
+
+    service.handleMessage({
+      type: MESSAGE_TYPES.KNOWLEDGE_PROGRESS,
+      payload: progressTick({ stage: 'review' }),
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(rpc.getReview).toHaveBeenCalledWith('s1');
+    expect(service.reviewSourceId()).toBe('s1');
+    expect(service.reviewFlaggedCount()).toBe(2);
+    // The bar is cleared: the run is waiting for the user, not working.
+    expect(service.progress()).toBeNull();
+  });
+
+  // -------------------------------------------------------------------------
+  // Prepare and cancel
+  // -------------------------------------------------------------------------
+
+  it('prepareSource() forwards restart and clears the busy flag', async () => {
+    await service.prepareSource('s1', true);
+
+    expect(rpc.prepareSource).toHaveBeenCalledWith('s1', true);
+    expect(service.busySourceId()).toBeNull();
+  });
+
+  it('prepareSource() reports a refusal', async () => {
+    rpc.prepareSource.mockRejectedValue(new Error('Folder is unreadable'));
+
+    await service.prepareSource('s1');
+
+    expect(service.error()).toBe('Folder is unreadable');
+    expect(service.busySourceId()).toBeNull();
+  });
+
+  it('cancelPrepare() stays quiet when nothing was in flight', async () => {
+    await service.cancelPrepare('s1');
+
+    expect(service.error()).toBeNull();
+  });
+
+  it('cancelPrepare() says where a real run stopped', async () => {
+    rpc.cancelPrepare.mockResolvedValue({ cancelled: true, stage: 'chunk' });
+
+    await service.cancelPrepare('s1');
+
+    expect(service.error()).toBe(
+      'Preparation stopped after splitting into passages.',
+    );
+  });
+
+  // -------------------------------------------------------------------------
+  // Review decisions
+  // -------------------------------------------------------------------------
+
+  it('setDecision() updates the row optimistically and counts the split', async () => {
+    rpc.getReview.mockResolvedValue({
+      sourceId: 's1',
+      syncState: 'review',
+      documents: [reviewDoc('d1'), reviewDoc('d2')],
+      rejectedCount: 0,
+      flaggedCount: 0,
+      pendingChunkCount: 0,
+    });
+    await service.openReview('s1');
+
+    await service.setDecision('d1', 'exclude', '  Draft page  ');
+
+    expect(rpc.setReviewDecision).toHaveBeenCalledWith({
+      sourceId: 's1',
+      documentId: 'd1',
+      decision: 'exclude',
+      reason: 'Draft page',
+    });
+    expect(service.excludedCount()).toBe(1);
+    expect(service.keptCount()).toBe(1);
+  });
+
+  it('setDecision() rolls the row back when the host refuses', async () => {
+    rpc.getReview.mockResolvedValue({
+      sourceId: 's1',
+      syncState: 'review',
+      documents: [reviewDoc('d1')],
+      rejectedCount: 0,
+      flaggedCount: 0,
+      pendingChunkCount: 0,
+    });
+    await service.openReview('s1');
+    rpc.setReviewDecision.mockRejectedValue(new Error('Source is locked'));
+
+    await service.setDecision('d1', 'exclude');
+
+    expect(service.reviewDocuments()[0].decision).toBeNull();
+    expect(service.error()).toBe('Source is locked');
+  });
+
+  it('setDecision() does nothing with no open review', async () => {
+    await service.setDecision('d1', 'exclude');
+
+    expect(rpc.setReviewDecision).not.toHaveBeenCalled();
+  });
+
+  it('openReview() reports a failure', async () => {
+    rpc.getReview.mockRejectedValue(new Error('No prepared run'));
+
+    await service.openReview('s1');
+
+    expect(service.reviewState()).toBe('error');
+    expect(service.error()).toBe('No prepared run');
+  });
+
+  // -------------------------------------------------------------------------
+  // Commit and delete receipts
+  // -------------------------------------------------------------------------
+
+  it('commitSource() records what was stored and closes the review', async () => {
+    rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
+    rpc.listSources.mockResolvedValue({ sources: [source('s1')] });
+    await service.refreshBases();
+    rpc.getReview.mockResolvedValue({
+      sourceId: 's1',
+      syncState: 'review',
+      documents: [reviewDoc('d1')],
+      rejectedCount: 0,
+      flaggedCount: 0,
+      pendingChunkCount: 0,
+    });
+    await service.openReview('s1');
+    rpc.commitSource.mockResolvedValue({
+      storedDocumentCount: 4,
+      storedChunkCount: 52,
+      conceptCount: 7,
+      excludedDocumentCount: 1,
+    });
+
+    await service.commitSource();
+
+    expect(service.commitReceipt()).toEqual({
+      sourceTitle: 'Source s1',
+      storedDocumentCount: 4,
+      storedChunkCount: 52,
+      conceptCount: 7,
+      excludedDocumentCount: 1,
+    });
+    expect(service.reviewSourceId()).toBeNull();
+  });
+
+  it('deleteSource() records the whole cascade as a receipt', async () => {
+    rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
+    rpc.listSources.mockResolvedValue({ sources: [source('s1')] });
+    await service.refreshBases();
+    rpc.deleteSource.mockResolvedValue({
+      documentCount: 3,
+      chunkCount: 40,
+      conceptCount: 2,
+      linkCount: 6,
+      vectorCount: 40,
+    });
+
+    await service.deleteSource('s1');
+
+    expect(service.deletionReceipt()).toEqual({
+      sourceTitle: 'Source s1',
+      documentCount: 3,
+      chunkCount: 40,
+      conceptCount: 2,
+      linkCount: 6,
+      vectorCount: 40,
+    });
+  });
+
+  it('deleteSource() closes an open review of that source', async () => {
+    rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
+    rpc.listSources.mockResolvedValue({ sources: [source('s1')] });
+    await service.refreshBases();
+    rpc.getReview.mockResolvedValue({
+      sourceId: 's1',
+      syncState: 'review',
+      documents: [reviewDoc('d1')],
+      rejectedCount: 0,
+      flaggedCount: 0,
+      pendingChunkCount: 0,
+    });
+    await service.openReview('s1');
+    rpc.deleteSource.mockResolvedValue({
+      documentCount: 1,
+      chunkCount: 4,
+      conceptCount: 0,
+      linkCount: 0,
+      vectorCount: 4,
+    });
+
+    await service.deleteSource('s1');
+
+    expect(service.reviewSourceId()).toBeNull();
+  });
+
+  // -------------------------------------------------------------------------
+  // Binding (U8)
+  // -------------------------------------------------------------------------
+
+  it('refreshBinding() treats no bound base as a state, not an error', async () => {
+    await service.refreshBinding();
+
+    expect(rpc.getBinding).toHaveBeenCalledWith({
+      workspaceRoot: '/tmp/fixture/project',
+    });
+    expect(service.boundBaseId()).toBeNull();
+    expect(service.bindingEnabled()).toBe(false);
+    expect(service.error()).toBeNull();
+  });
+
+  it('refreshBinding() sends a null root when no workspace is open', async () => {
+    workspaceInfo.set(null);
+
+    await service.refreshBinding();
+
+    expect(rpc.getBinding).toHaveBeenCalledWith({ workspaceRoot: null });
+  });
+
+  it('setBinding() sends the U8 acknowledgement when enabling', async () => {
+    rpc.setBinding.mockResolvedValue({ enabled: true, disclosureAckAt: 10 });
+
+    await service.setBinding('b1', true, true);
+
+    expect(rpc.setBinding).toHaveBeenCalledWith({
+      baseId: 'b1',
+      workspaceRoot: '/tmp/fixture/project',
+      enabled: true,
+      disclosureAcknowledged: true,
+    });
+    expect(service.boundBaseId()).toBe('b1');
+    expect(service.bindingEnabled()).toBe(true);
+  });
+
+  it('setBinding() omits the acknowledgement when turning a base off', async () => {
+    rpc.setBinding.mockResolvedValue({ enabled: false, disclosureAckAt: 10 });
+
+    await service.setBinding('b1', false);
+
+    expect(rpc.setBinding).toHaveBeenCalledWith({
+      baseId: 'b1',
+      workspaceRoot: '/tmp/fixture/project',
+      enabled: false,
+    });
+    expect(service.boundBaseId()).toBeNull();
+  });
+
+  it('setBinding() reports a host refusal of an unacknowledged enable', async () => {
+    rpc.setBinding.mockRejectedValue(
+      new Error('The disclosure must be acknowledged first.'),
+    );
+
+    await service.setBinding('b1', true);
+
+    expect(service.error()).toBe('The disclosure must be acknowledged first.');
+    expect(service.bindingEnabled()).toBe(false);
+  });
+
+  // -------------------------------------------------------------------------
+  // Dismissals and labels
+  // -------------------------------------------------------------------------
+
+  it('dismissError() and dismissReceipts() clear the banners', async () => {
+    rpc.listBases.mockRejectedValue(new Error('boom'));
+    await service.refreshBases();
+    expect(service.error()).toBe('boom');
+
+    service.dismissError();
+    service.dismissReceipts();
+
+    expect(service.error()).toBeNull();
+    expect(service.commitReceipt()).toBeNull();
+    expect(service.deletionReceipt()).toBeNull();
+  });
+
+  it('falls back to a plain sentence when the host gives no message', async () => {
+    rpc.listBases.mockRejectedValue(new Error('   '));
+
+    await service.refreshBases();
+
+    expect(service.error()).toBe('The knowledge bases could not be read.');
+  });
+
+  it.each([
+    ['discover', 'Finding files'],
+    ['extract', 'Reading text'],
+    ['quality', 'Checking quality'],
+    ['dedup', 'Removing duplicates'],
+    ['chunk', 'Splitting into passages'],
+    ['classify', 'Classifying passages'],
+    ['review', 'Waiting for your review'],
+    ['embed', 'Building the local index'],
+    ['link', 'Linking documents to code'],
+  ])('names the %s stage in plain words', (stage, label) => {
+    expect(knowledgeStageLabel(stage)).toBe(label);
+  });
+
+  it('passes an unknown stage through unchanged', () => {
+    expect(knowledgeStageLabel('future-stage')).toBe('future-stage');
+  });
+});

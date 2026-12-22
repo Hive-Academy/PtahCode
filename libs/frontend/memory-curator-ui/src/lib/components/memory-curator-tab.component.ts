@@ -43,9 +43,16 @@ import {
 import { MemoryGraphViewComponent } from './graph/memory-graph-view.component';
 import { MemoryCodePaneComponent } from './memory-code-pane.component';
 import { MemoryHealthPaneComponent } from './memory-health-pane.component';
+import { KnowledgeLibraryPaneComponent } from './knowledge-library-pane.component';
 
 export type MemoryTabView =
-  'graph' | 'list' | 'timeline' | 'boards' | 'code' | 'health';
+  | 'graph'
+  | 'list'
+  | 'timeline'
+  | 'boards'
+  | 'library'
+  | 'code'
+  | 'health';
 
 interface ViewChip {
   readonly id: MemoryTabView;
@@ -80,6 +87,7 @@ export const PURGE_JUNK_FAILED_MESSAGE =
     MemoryGraphViewComponent,
     MemoryCodePaneComponent,
     MemoryHealthPaneComponent,
+    KnowledgeLibraryPaneComponent,
   ],
   template: `
     @if (!isElectron()) {
@@ -180,6 +188,9 @@ export const PURGE_JUNK_FAILED_MESSAGE =
             @case ('boards') {
               <ptah-corpus-list />
             }
+            @case ('library') {
+              <ptah-knowledge-library-pane />
+            }
             @case ('code') {
               <ptah-memory-code-pane />
             }
@@ -233,6 +244,9 @@ export class MemoryCuratorTabComponent implements OnInit {
     { id: 'list', label: 'List' },
     { id: 'timeline', label: 'Timeline' },
     { id: 'boards', label: 'Knowledge boards' },
+    // A base is the user's own prepared documents and repositories; a board is
+    // a snapshot of session memories. Different stores, neighbouring chips.
+    { id: 'library', label: 'Knowledge library' },
     { id: 'code', label: 'Code index' },
     { id: 'health', label: 'Health' },
   ];
