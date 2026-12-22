@@ -71,9 +71,8 @@ function enqueue<T>(workspaceRoot: string, job: () => Promise<T>): Promise<T> {
   const key = normalizeProjectRoot(workspaceRoot);
   const previous = writeQueues.get(key) ?? Promise.resolve();
   const run = previous.then(job);
-  // degradation-audit: queue-continuity - the chain outlives one failed job so
-  // the next writer still runs; the failure itself reaches this job's caller
-  // through `run`.
+  // The chain outlives one failed job so the next writer still runs; the
+  // failure itself reaches this job's caller through `run`.
   const tail = run.then(
     () => undefined,
     () => undefined,
@@ -213,8 +212,8 @@ async function writeAtomic(
     try {
       await fs.delete(tmpPath);
     } catch {
-      // degradation-audit: best-effort-cleanup - the original write error is
-      // the one that matters; a leftover `.tmp` is overwritten by the next write.
+      // degradation-audit: reported - the original write error is rethrown
+      // below; a leftover `.tmp` is overwritten by the next write.
     }
     throw error;
   }

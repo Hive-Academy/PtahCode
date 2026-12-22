@@ -34,6 +34,8 @@ export class ViewDepthService {
       const stored = globalThis.localStorage.getItem(VIEW_DEPTH_STORAGE_KEY);
       return isDepth(stored) ? stored : 'simple';
     } catch {
+      // degradation-audit: optional-capability - storage may be blocked; the
+      // page starts in Simple view.
       return 'simple';
     }
   }
