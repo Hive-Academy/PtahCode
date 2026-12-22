@@ -1523,6 +1523,7 @@ it.each([
   ['/repo/app', '/repo', false],
   ['/repo', '/repository', false],
   ['/other', '/repo/app', false],
+  ['D:\\repo', 'C:\\data\\pi', false],
 ])('checks that policy root %s covers %s', (policyRoot, workspace, covered) => {
   expect(isPiPolicyRoot(policyRoot, workspace)).toBe(covered);
 });

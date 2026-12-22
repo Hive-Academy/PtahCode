@@ -533,8 +533,7 @@ export function createPiComposition(options: {
             services.logger.warn('PI_HISTORY_ROOT_CHECK_FAILED');
             return false;
           }
-          const rel = relative(canonical, dir);
-          return rel !== '..' && !rel.startsWith('..' + sep);
+          return isPiPolicyRoot(canonical, dir);
         })
       )
         throw new Error(reason);
@@ -956,7 +955,7 @@ export function createPiComposition(options: {
   };
 }
 
-/** A policy covers its project root and each folder below it. Both paths are canonical. */
+/** A root covers itself and each folder below it, never another Windows drive. Both paths are canonical. */
 export function isPiPolicyRoot(policyRoot: string, workspace: string) {
   const rel = relative(policyRoot, workspace);
   return rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel);
