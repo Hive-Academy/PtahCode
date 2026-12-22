@@ -227,10 +227,10 @@ describe('Pi main connection', () => {
   it('offers the built-in Unsloth provider with its default or saved address', async () => {
     const source = f.host
       .settingsSources()
-      .find((row) => row.connectionId === 'unsloth');
+      .find((row) => row.connectionId === 'unsloth-studio');
     expect(source).toEqual({
       sourceId: 'unsloth-local',
-      connectionId: 'unsloth',
+      connectionId: 'unsloth-studio',
       name: 'Unsloth',
     });
     if (!source) return;
@@ -240,11 +240,11 @@ describe('Pi main connection', () => {
       'http://127.0.0.1:9000',
       'http://127.0.0.1:9000/v1/',
     ]) {
-      await f.settings.writeGlobal('provider.unsloth.baseUrl', saved);
+      await f.settings.writeGlobal('provider.unsloth-studio.baseUrl', saved);
       expect(origin()).toBe('http://127.0.0.1:9000');
     }
     await f.settings.writeGlobal(
-      'provider.unsloth.baseUrl',
+      'provider.unsloth-studio.baseUrl',
       'https://example.test',
     );
     expect(origin()).toBeUndefined();

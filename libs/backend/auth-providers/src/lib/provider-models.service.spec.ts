@@ -109,9 +109,9 @@ describe('Anthropic API lane catalog and tiers', () => {
         .mockResolvedValue({ data: { data: [{ id: 'local' }] } });
       try {
         const { service } = makeService({
-          configValues: { 'provider.unsloth.baseUrl': set },
+          configValues: { 'provider.unsloth-studio.baseUrl': set },
         });
-        await service.fetchModels('unsloth', 'sk-test');
+        await service.fetchModels('unsloth-studio', 'sk-test');
         expect(get.mock.calls.map(([address]) => address)).toEqual([url]);
       } finally {
         get.mockRestore();

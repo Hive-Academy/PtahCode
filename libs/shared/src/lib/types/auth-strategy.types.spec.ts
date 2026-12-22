@@ -182,7 +182,7 @@ describe('resolveStrategy — live ANTHROPIC_PROVIDERS registry', () => {
     'z-ai': 'api-key', // authType undefined (defaults to key)
     sakana: 'api-key', // apiKey + requiresProxy true → proxy started inside ApiKeyStrategy
     requesty: 'api-key', // apiKey + requiresProxy FALSE → native Messages passthrough (TASK_2026_236)
-    unsloth: 'api-key', // local server that needs a key; native Messages
+    'unsloth-studio': 'api-key', // local server that needs a key; native Messages
     // OpenCode Zen / Go — apiKey + requiresProxy true, the Sakana route. The
     // proxy is NOT here to translate a single protocol: each subscription
     // serves its models over Anthropic Messages, OpenAI chat completions AND
@@ -259,7 +259,7 @@ describe('resolveStrategy — live ANTHROPIC_PROVIDERS registry', () => {
       'openrouter',
       'requesty',
       'sakana',
-      'unsloth',
+      'unsloth-studio',
       'z-ai',
     ]);
   });

@@ -282,7 +282,7 @@ export type AnthropicProviderId =
   | 'ollama'
   | 'ollama-cloud'
   | 'lm-studio'
-  | 'unsloth'
+  | 'unsloth-studio'
   | typeof CLAUDE_CLI_PROVIDER_ID
   | 'sakana'
   | 'requesty'

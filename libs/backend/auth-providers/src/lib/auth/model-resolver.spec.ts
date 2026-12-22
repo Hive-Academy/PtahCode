@@ -247,7 +247,7 @@ describe('ModelResolver', () => {
         'lm-studio',
         'openrouter',
         'requesty',
-        'unsloth',
+        'unsloth-studio',
       ]);
       expect(
         getAnthropicProvider(MAPPED_PROVIDER_ID)?.defaultTiers,

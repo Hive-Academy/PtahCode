@@ -43,8 +43,8 @@ describe('Pi stored source', () => {
   });
   it('accepts the built-in Unsloth provider', () =>
     expect(
-      bindPiModel({ ...local, connectionId: 'unsloth' }).connectionId,
-    ).toBe('unsloth'));
+      bindPiModel({ ...local, connectionId: 'unsloth-studio' }).connectionId,
+    ).toBe('unsloth-studio'));
   it.each([
     'http://localhost/v1',
     'http://127.1/v1',

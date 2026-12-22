@@ -99,7 +99,7 @@ function readSetting(ws: IWorkspaceProvider, key: string): string {
  * worse than no rationale. The substitution happens only where the active
  * provider has a tier mapping at all. Until TASK_2026_262 that meant: always,
  * EXCEPT on the four `ANTHROPIC_PROVIDERS` entries that declare no
- * `defaultTiers` — `openrouter`, `lm-studio`, `unsloth` and `requesty`, each
+ * `defaultTiers` — `openrouter`, `lm-studio`, `unsloth-studio` and `requesty`, each
  * for a documented reason (a 200-model dynamic catalogue; two local servers
  * holding whatever model the user loaded; a tier map Requesty's own docs contradict,
  * `requesty-provider-entry.ts:19-23`). On those,
