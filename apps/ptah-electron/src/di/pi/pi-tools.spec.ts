@@ -277,7 +277,15 @@ describe('Pi native catalog', () => {
     const check = jest.fn(),
       signal = new AbortController().signal;
     const lease = jest.fn();
-    await prepared.execute(check, signal, lease);
+    bridge.call.mockResolvedValueOnce({
+      content: [
+        { type: 'text', text: '{"id":"one"}' },
+        { type: 'text', text: 'Note' },
+      ],
+    });
+    await expect(prepared.execute(check, signal, lease)).resolves.toBe(
+      '{"id":"one"}\nNote',
+    );
     await expect(prepared.execute(check, signal, lease)).rejects.toThrow();
     expect(bridge.call).toHaveBeenCalledTimes(1);
     expect(bridge.call).toHaveBeenCalledWith(

@@ -200,6 +200,19 @@ export function buildPiCatalog(
   };
 }
 
+const textResult = z.object({
+  content: z
+    .array(z.object({ type: z.literal('text'), text: z.string() }))
+    .min(1),
+});
+/** The model and the chat read a tool's own text, not its MCP envelope. */
+function plainText(result: unknown): unknown {
+  const parsed = textResult.safeParse(result);
+  return parsed.success
+    ? parsed.data.content.map((part) => part.text).join('\n')
+    : result;
+}
+
 interface ResolverOptions {
   askQuestion?: PiAskQuestion;
   catalog: ReturnType<typeof buildPiCatalog>;
@@ -330,14 +343,16 @@ export function createPiToolResolver(
           execute: async (recheck, signal, lease) => {
             if (used) throw new PiToolRefusal('unavailable');
             used = true;
-            return options.bridge.call(
-              options.turnId,
-              name,
-              args,
-              signal,
-              recheck,
-              approved,
-              lease,
+            return plainText(
+              await options.bridge.call(
+                options.turnId,
+                name,
+                args,
+                signal,
+                recheck,
+                approved,
+                lease,
+              ),
             );
           },
         };
