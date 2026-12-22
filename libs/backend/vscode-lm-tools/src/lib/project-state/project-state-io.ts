@@ -121,6 +121,11 @@ const NOT_A_REGULAR_FILE: ProjectStateReadResult = {
   ],
 };
 
+/**
+ * Throws `UnsafeStatePathError` for a link or a non-regular file, so a writer
+ * answers `io-error` (nothing for the agent to fix) while a plain read still
+ * reports it as `invalid` for the page.
+ */
 async function readRaw(
   fs: IFileSystemProvider,
   workspaceRoot: string,
@@ -128,17 +133,12 @@ async function readRaw(
   const filePath = projectStateFilePath(workspaceRoot);
   // The `.ptah` folder gets the same check as the writes: a link there would
   // redirect the read to a folder outside the workspace.
-  try {
-    await requireRealStateDir(fs, path.join(workspaceRoot, STATE_DIR));
-  } catch (error: unknown) {
-    if (error instanceof UnsafeStatePathError) return NOT_A_REGULAR_FILE;
-    throw error;
-  }
+  await requireRealStateDir(fs, path.join(workspaceRoot, STATE_DIR));
   // `lstat` does not follow a link: a committed link to a device or to a file
   // elsewhere must neither be read nor hang the root's write queue.
   const entry = await lstatIfPresent(fs, filePath);
   if (entry === undefined) return { kind: 'missing' };
-  if (entry.type !== FileType.File) return NOT_A_REGULAR_FILE;
+  if (entry.type !== FileType.File) throw new UnsafeStatePathError();
   // The read itself is bounded and does not follow a link, so a swap after the
   // check above, or a file that grew since, cannot exceed the cap.
   let read: { bytes: Uint8Array; truncated: boolean };
@@ -177,11 +177,16 @@ async function readRaw(
  * Read and check the state file. Missing file: `missing`. Corrupt, too large or
  * from a newer Ptah: `invalid`. Throws only on an unexpected IO failure.
  */
-export function readProjectState(
+export async function readProjectState(
   fs: IFileSystemProvider,
   workspaceRoot: string,
 ): Promise<ProjectStateReadResult> {
-  return readRaw(fs, workspaceRoot);
+  try {
+    return await readRaw(fs, workspaceRoot);
+  } catch (error: unknown) {
+    if (error instanceof UnsafeStatePathError) return NOT_A_REGULAR_FILE;
+    throw error;
+  }
 }
 
 async function renameWithRetry(
@@ -327,7 +332,8 @@ export function updateProjectState(
     workspaceRoot,
     async (): Promise<ProjectStateIoUpdateResult> => {
       try {
-        const current = await readProjectState(fs, workspaceRoot);
+        // The throwing read: a link is an io-error here, not a corrupt file.
+        const current = await readRaw(fs, workspaceRoot);
         const result = applyProjectStateUpdate(current, update, now(), newId);
         if (result.kind === 'written') {
           await writeAtomic(fs, workspaceRoot, result.state, sleep, tmpToken);

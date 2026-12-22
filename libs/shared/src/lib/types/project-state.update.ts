@@ -385,6 +385,7 @@ function guardCostlyDecisions(
   before: readonly ProjectDecision[],
   after: readonly ProjectDecision[],
   patches: readonly (Partial<ProjectDecision> & { id: string })[],
+  removedParts: ReadonlySet<string>,
   issues: ProjectStateIssue[],
 ): void {
   patches.forEach((patch, index) => {
@@ -424,11 +425,34 @@ function guardCostlyDecisions(
       });
     }
     // The user answered this wording, and `blocksStage` gates the stage check
-    // that runs on the merged draft. A costly decided decision cannot be
-    // reopened above, so these fields stay as the user saw them.
+    // that runs on the merged draft. `kind` picks the build path, `affects`
+    // and `source` say what the decision touches and who stated it. A costly
+    // decided decision cannot be reopened above, so these fields stay as the
+    // user saw them. Values compare as JSON, so a list or object counts too.
+    // `affects` compares as a set, and may lose the parts that this same call
+    // removes, so a part can still be removed. `blocksStage` absent is false.
     if (isCostlyDecision(previous) && previous.status === 'decided') {
-      for (const field of ['title', 'explain', 'blocksStage'] as const) {
-        if (next[field] !== previous[field]) {
+      for (const field of [
+        'title',
+        'explain',
+        'blocksStage',
+        'simple',
+        'learn',
+        'kind',
+        'affects',
+        'source',
+        'expensiveAfter',
+      ] as const) {
+        const unchanged =
+          field === 'affects'
+            ? sameIds(
+                next.affects,
+                previous.affects.filter((id) => !removedParts.has(id)),
+              )
+            : field === 'blocksStage'
+              ? (next.blocksStage === true) === (previous.blocksStage === true)
+              : canonicalJson(next[field]) === canonicalJson(previous[field]);
+        if (!unchanged) {
           issues.push({
             path: `${path}.${field}`,
             message: `decision "${patch.id}" is costly and already decided; its ${field} cannot be changed`,
@@ -437,6 +461,12 @@ function guardCostlyDecisions(
       }
     }
   });
+}
+
+/** The same ids, in any order. */
+function sameIds(a: readonly string[], b: readonly string[]): boolean {
+  const sorted = (ids: readonly string[]) => [...ids].sort().join('\u0000');
+  return a.length === b.length && sorted(a) === sorted(b);
 }
 
 /** JSON with sorted keys, so two options that differ only in key order compare equal. */
@@ -767,6 +797,7 @@ export function applyProjectStateUpdate(
       base.decisions,
       draft.decisions,
       upsert.decisions ?? [],
+      new Set(update.remove?.parts ?? []),
       issues,
     );
     guardAnsweredOptions(

@@ -741,6 +741,12 @@ describe('applyProjectStateUpdate costly decisions', () => {
       ['title', 'Something else'],
       ['explain', 'A different explanation'],
       ['blocksStage', false],
+      ['simple', { what: 'Rewritten', meaning: 'Rewritten meaning' }],
+      ['learn', { explain: 'Rewritten', ask: 'Rewritten question' }],
+      ['kind', 'build-path'],
+      ['affects', []],
+      ['source', 'text'],
+      ['expensiveAfter', 'Never'],
     ] as const) {
       const result = run(
         ok(state),
@@ -751,6 +757,105 @@ describe('applyProjectStateUpdate costly decisions', () => {
       expect(result.kind).toBe('rejected');
       expect(messages(result)).toContain(`its ${field} cannot be changed`);
     }
+  });
+
+  describe('affects and blocksStage of a decided costly decision', () => {
+    function decided(over: Partial<ProjectDecision>): ProjectState {
+      const state = base();
+      state.decisions[0] = {
+        ...state.decisions[0],
+        status: 'decided',
+        answer: 'a',
+        affects: ['community', 'extra'],
+        ...over,
+      };
+      return state;
+    }
+
+    it('lets a part be removed when the same call drops it from affects', () => {
+      const next = written(
+        run(
+          ok(decided({})),
+          parse({
+            upsert: {
+              decisions: [{ id: 'deployment', affects: ['community'] }],
+            },
+            remove: { parts: ['extra'] },
+          }),
+        ),
+      );
+      expect(next.decisions[0]?.affects).toEqual(['community']);
+      expect(next.parts.map((item) => item.id)).not.toContain('extra');
+    });
+
+    it('still refuses to add to affects or to drop an id that stays', () => {
+      for (const [affects, remove] of [
+        [['community', 'extra', 'identity'], ['extra']],
+        [['community'], []],
+        [['community', 'extra', 'identity'], []],
+      ] as const) {
+        const result = run(
+          ok(decided({})),
+          parse({
+            upsert: { decisions: [{ id: 'deployment', affects }] },
+            ...(remove.length > 0 ? { remove: { parts: remove } } : {}),
+          }),
+        );
+        expect(result.kind).toBe('rejected');
+        expect(messages(result)).toContain('its affects cannot be changed');
+      }
+    });
+
+    it('does not let the removal of a part change other fields', () => {
+      const result = run(
+        ok(decided({})),
+        parse({
+          upsert: {
+            decisions: [
+              { id: 'deployment', affects: ['community'], title: 'Other' },
+            ],
+          },
+          remove: { parts: ['extra'] },
+        }),
+      );
+      expect(result.kind).toBe('rejected');
+      expect(messages(result)).toContain('its title cannot be changed');
+    });
+
+    it('accepts the same affects in another order', () => {
+      const next = written(
+        run(
+          ok(decided({})),
+          parse({
+            upsert: {
+              decisions: [
+                { id: 'deployment', affects: ['extra', 'community'] },
+              ],
+            },
+          }),
+        ),
+      );
+      expect(next.decisions[0]?.affects).toEqual(['extra', 'community']);
+    });
+
+    it('treats an absent blocksStage as false', () => {
+      const next = written(
+        run(
+          ok(decided({})),
+          parse({
+            upsert: { decisions: [{ id: 'deployment', blocksStage: false }] },
+          }),
+        ),
+      );
+      expect(next.decisions[0]?.blocksStage).toBe(false);
+      const result = run(
+        ok(decided({})),
+        parse({
+          upsert: { decisions: [{ id: 'deployment', blocksStage: true }] },
+        }),
+      );
+      expect(messages(result)).toContain('its blocksStage cannot be changed');
+    });
   });
 
   it('lets the agent reword a decision that is open or not costly', () => {

@@ -514,12 +514,29 @@ describe('project-state-io', () => {
         patch({ upsert: { facts: [newFact('goal')] } }),
         options,
       );
-      // The read now refuses the link first, so the patch is rejected before
-      // any write is tried.
-      expect(result).toMatchObject({ kind: 'rejected' });
+      // The read refuses the link first, so nothing is written. It is an
+      // io-error, not a rejection: the agent has no patch to fix.
+      expect(result).toMatchObject({ kind: 'io-error' });
       expect(JSON.stringify(result)).not.toContain('/work/shop');
       expect(fs.createDirectory).not.toHaveBeenCalled();
       expect(fs.writeFileExclusive).not.toHaveBeenCalled();
+      expect(stored(fs)).toEqual(before);
+    });
+
+    it('refuses an update when the state file itself is a link and writes nothing', async () => {
+      const before = seed();
+      store(fs, JSON.stringify(before));
+      plantLinks(fs, [FILE]);
+      const result = await updateProjectState(
+        fs,
+        ROOT,
+        patch({ upsert: { facts: [newFact('goal')] } }),
+        options,
+      );
+      expect(result).toMatchObject({ kind: 'io-error' });
+      expect(JSON.stringify(result)).not.toContain('/work/shop');
+      expect(fs.writeFileExclusive).not.toHaveBeenCalled();
+      expect(fs.rename).not.toHaveBeenCalled();
       expect(stored(fs)).toEqual(before);
     });
 
