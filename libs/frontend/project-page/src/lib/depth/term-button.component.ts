@@ -1,0 +1,129 @@
+import {
+  afterNextRender,
+  ChangeDetectionStrategy,
+  Component,
+  ElementRef,
+  inject,
+  Injector,
+  input,
+  signal,
+  viewChild,
+} from '@angular/core';
+import type { ProjectTerm } from '@ptah-extension/shared';
+
+let nextId = 0;
+
+/**
+ * A technical word with a dotted underline. Press it to read what it means in
+ * plain words. Escape closes the note and puts focus back on the word, and so
+ * does leaving the note with the keyboard or the pointer.
+ */
+@Component({
+  selector: 'ptah-term-button',
+  standalone: true,
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  host: {
+    class: 'relative inline',
+    '(keydown.escape)': 'closeAndRefocus($event)',
+    '(focusout)': 'onFocusOut($event)',
+  },
+  template: `
+    <button
+      #trigger
+      type="button"
+      class="m-0 inline cursor-help rounded-sm border-0 border-b-[1.5px] border-dotted border-current bg-transparent p-0 font-[inherit] text-inherit hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+      [attr.aria-expanded]="open()"
+      [attr.aria-controls]="open() ? panelId : null"
+      [attr.aria-label]="'What ' + term().term + ' means'"
+      (click)="toggle()"
+    >
+      {{ label() ?? term().term }}
+    </button>
+    @if (open()) {
+      <span
+        #panel
+        [id]="panelId"
+        role="dialog"
+        aria-modal="false"
+        [attr.aria-label]="'Meaning of ' + term().term"
+        data-testid="term-panel"
+        class="np-body absolute left-0 z-20 block w-64 max-w-[calc(100vw-1rem)] rounded-lg border border-base-content/20 bg-base-200 p-3 font-normal text-base-content shadow-lg"
+        [class.top-full]="!above()"
+        [class.mt-1]="!above()"
+        [class.bottom-full]="above()"
+        [class.mb-1]="above()"
+        [style.transform]="
+          shift() === 0 ? null : 'translateX(' + shift() + 'px)'
+        "
+      >
+        <strong class="np-item-title block">{{ term().term }}</strong>
+        <span class="block">{{ term().plain }}</span>
+        <button
+          type="button"
+          class="np-meta mt-2 min-h-6 cursor-pointer rounded-md border border-base-content/30 bg-base-100 px-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          (click)="closeAndRefocus()"
+        >
+          Close
+        </button>
+      </span>
+    }
+  `,
+})
+export class TermButtonComponent {
+  /** The glossary entry to explain. */
+  public readonly term = input.required<ProjectTerm>();
+  /** The text shown as the word, for example a plural. Defaults to the term. */
+  public readonly label = input<string | null>(null);
+
+  protected readonly open = signal(false);
+  /** Horizontal shift in px that keeps the note inside the window. */
+  protected readonly shift = signal(0);
+  /** The note opens above the word when there is no room below. */
+  protected readonly above = signal(false);
+  protected readonly panelId = `ptah-term-${nextId++}`;
+
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly injector = inject(Injector);
+  private readonly panel = viewChild<ElementRef<HTMLElement>>('panel');
+  private readonly trigger =
+    viewChild.required<ElementRef<HTMLButtonElement>>('trigger');
+
+  protected toggle(): void {
+    const next = !this.open();
+    this.open.set(next);
+    if (!next) return;
+    this.shift.set(0);
+    this.above.set(false);
+    afterNextRender(() => this.keepInView(), { injector: this.injector });
+  }
+
+  /** Measure the note once it is drawn; nudge it into the window or flip it above the word. */
+  private keepInView(): void {
+    const box = this.panel()?.nativeElement.getBoundingClientRect();
+    if (!box) return;
+    const margin = 8;
+    const width = document.documentElement.clientWidth || window.innerWidth;
+    const height = document.documentElement.clientHeight || window.innerHeight;
+    let dx = 0;
+    if (box.right > width - margin) dx = width - margin - box.right;
+    if (box.left + dx < margin) dx = margin - box.left;
+    this.shift.set(Math.round(dx));
+    if (box.bottom > height - margin) {
+      const word = this.trigger().nativeElement.getBoundingClientRect();
+      if (word.top - box.height - margin >= margin) this.above.set(true);
+    }
+  }
+
+  protected closeAndRefocus(event?: Event): void {
+    if (!this.open()) return;
+    event?.stopPropagation();
+    this.open.set(false);
+    this.trigger().nativeElement.focus();
+  }
+
+  protected onFocusOut(event: FocusEvent): void {
+    const next = event.relatedTarget;
+    if (next instanceof Node && this.host.nativeElement.contains(next)) return;
+    this.open.set(false);
+  }
+}

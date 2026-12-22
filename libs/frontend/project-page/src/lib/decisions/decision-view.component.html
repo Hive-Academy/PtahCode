@@ -1,0 +1,419 @@
+@if (item(); as v) {
+  @let d = v.decision;
+  <div class="grid min-w-0 gap-4 [overflow-wrap:anywhere]">
+    <p class="sr-only" role="status">{{ stagedNote() }}</p>
+    @if (clearBlock(); as block) {
+      <p
+        class="np-meta m-0 text-base-content-muted"
+        role="status"
+        data-testid="clear-blocked"
+      >
+        {{ block }}
+      </p>
+    }
+
+    <section
+      class="grid gap-2"
+      [attr.aria-labelledby]="'decision-view-h-' + d.id"
+    >
+      <div
+        class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1"
+      >
+        <h2
+          [id]="'decision-view-h-' + d.id"
+          class="np-title m-0 min-w-0 max-w-[40ch] text-balance"
+        >
+          {{ d.title }}
+        </h2>
+        <button
+          type="button"
+          class="np-meta m-0 cursor-pointer rounded-sm border-0 bg-transparent p-0 text-base-content-muted underline underline-offset-2 hover:text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          (click)="back.emit()"
+        >
+          Back to the page
+        </button>
+      </div>
+      <p class="np-body np-measure m-0 text-pretty">{{ lede() }}</p>
+      @if (d.simple?.example; as example) {
+        <p
+          class="np-meta np-measure m-0 border-l-2 border-base-content/20 pl-3 text-base-content-muted"
+        >
+          {{ example }}
+        </p>
+      }
+
+      <ul class="np-meta m-0 flex list-none flex-wrap gap-2 p-0 font-semibold">
+        <li
+          class="inline-flex items-center gap-1 rounded-full border border-base-content/30 px-2 py-px"
+        >
+          @if (status().kind === 'decided') {
+            <lucide-angular
+              [img]="CircleCheck"
+              class="size-3.5"
+              aria-hidden="true"
+            />
+          } @else if (status().kind === 'hold') {
+            <lucide-angular [img]="Pause" class="size-3.5" aria-hidden="true" />
+          } @else {
+            <lucide-angular
+              [img]="CircleDot"
+              class="size-3.5"
+              aria-hidden="true"
+            />
+          }
+          {{ status().word }}
+        </li>
+        @if (costly(); as label) {
+          <li
+            class="inline-flex items-center gap-1 rounded-full border border-state-need px-2 py-px text-state-need"
+            data-testid="costly-marker"
+          >
+            <lucide-angular [img]="Coins" class="size-3.5" aria-hidden="true" />
+            {{ label }}
+          </li>
+        }
+        @if (holdsStep(); as hold) {
+          <li
+            class="inline-flex items-center gap-1 rounded-full border border-base-content/30 px-2 py-px"
+          >
+            <lucide-angular [img]="Flag" class="size-3.5" aria-hidden="true" />
+            {{ hold }}
+          </li>
+        }
+      </ul>
+
+      @if (notice(); as text) {
+        <aside
+          class="np-measure flex items-start gap-2 rounded-lg border border-base-content/30 bg-base-100 p-3"
+          aria-label="Tax and legal notice"
+          data-testid="tax-callout"
+        >
+          <lucide-angular
+            [img]="Scale"
+            class="mt-0.5 size-4 shrink-0"
+            aria-hidden="true"
+          />
+          <p class="np-body m-0 font-semibold">{{ text }}</p>
+        </aside>
+      }
+
+      @if (showDetails()) {
+        <details class="np-measure">
+          <summary class="np-body cursor-pointer font-semibold">
+            Technical detail
+          </summary>
+          <p class="np-body m-0 mt-1">{{ d.explain }}</p>
+        </details>
+      }
+    </section>
+
+    @if (d.learn; as learn) {
+      <details class="np-measure" data-testid="decision-learn">
+        <summary class="np-body cursor-pointer font-semibold">
+          Learn more
+        </summary>
+        <div class="mt-2">
+          <ptah-learn-more
+            [learn]="learn"
+            [tabId]="tabId()"
+            heading="About this decision"
+          />
+        </div>
+      </details>
+    }
+
+    @if (suggestion() || d.options.some((o) => o.recommended)) {
+      <section
+        class="rounded-xl border border-base-300 bg-base-200 p-4"
+        aria-labelledby="decision-view-suggest"
+      >
+        <h3
+          id="decision-view-suggest"
+          class="np-item-title m-0 flex items-center gap-1.5"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            class="size-3.5 shrink-0"
+            fill="currentColor"
+            aria-hidden="true"
+          >
+            <path
+              d="M12 2.5l2.9 6.3 6.9.8-5.1 4.7 1.4 6.8L12 17.6 5.9 21.1l1.4-6.8L2.2 9.6l6.9-.8z"
+            />
+          </svg>
+          Ptah suggests
+        </h3>
+        @if (suggestion(); as text) {
+          <p class="np-body np-measure m-0 mt-1">{{ text }}</p>
+        }
+        <p class="np-meta m-0 mt-1 text-base-content-muted">
+          This is a suggestion and an estimate, not advice.
+          @if (isBuildPath()) {
+            Check current terms before you pay.
+          }
+        </p>
+      </section>
+    }
+
+    <div
+      class="options"
+      role="group"
+      aria-label="Options side by side"
+      [style.--cols]="columns()"
+      [style.--cols-mid]="columnsMid()"
+    >
+      @for (option of d.options; track option.id) {
+        <article
+          class="flex min-w-0 flex-col gap-2 rounded-xl border bg-base-200 p-4"
+          [class.border-primary]="option.recommended"
+          [class.border-base-300]="!option.recommended"
+          [attr.aria-labelledby]="'decision-option-' + d.id + '-' + option.id"
+        >
+          <div>
+            <h3
+              [id]="'decision-option-' + d.id + '-' + option.id"
+              class="np-item-title m-0 text-balance"
+            >
+              {{ titleOf(option) }}
+            </h3>
+            @if (option.recommended) {
+              <p
+                class="np-meta m-0 mt-0.5 inline-flex items-center gap-1 font-semibold"
+                data-testid="suggested"
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  class="size-3.5 shrink-0"
+                  fill="currentColor"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M12 2.5l2.9 6.3 6.9.8-5.1 4.7 1.4 6.8L12 17.6 5.9 21.1l1.4-6.8L2.2 9.6l6.9-.8z"
+                  />
+                </svg>
+                Ptah suggests this (estimate)
+              </p>
+            }
+          </div>
+          <p class="np-body m-0">{{ meaningOf(option) }}</p>
+          <ptah-cost-bar
+            heading="Cost now"
+            [score]="option.scoreNow"
+            [text]="option.costNow"
+          />
+          <ptah-cost-bar
+            heading="Cost later"
+            [score]="option.scoreLater"
+            [text]="option.costLater"
+            [later]="true"
+          />
+          @if (delta(option); as change) {
+            <p class="np-meta m-0 inline-flex items-center gap-1 font-semibold">
+              <lucide-angular
+                [img]="
+                  change.direction === 'up'
+                    ? TrendingUp
+                    : change.direction === 'down'
+                      ? TrendingDown
+                      : Minus
+                "
+                class="size-3.5 shrink-0"
+                aria-hidden="true"
+              />
+              {{ change.text }}
+            </p>
+          }
+          @if (d.kind === 'build-path' && option.examples?.length) {
+            <p class="np-meta m-0 text-base-content-muted">
+              Example:
+              <strong class="text-base-content">{{
+                option.examples![0].name
+              }}</strong
+              >, {{ option.examples![0].type.toLowerCase() }}. Example only.
+              Check current terms.
+            </p>
+          }
+          @if (canChoose()) {
+            <div class="mt-auto pt-1">
+              <button
+                ptahButton
+                type="button"
+                size="sm"
+                [variant]="option.recommended ? 'primary' : 'secondary'"
+                [attr.aria-label]="'Choose this option: ' + titleOf(option)"
+                (click)="choose(option, $event)"
+              >
+                Choose this option
+              </button>
+            </div>
+          }
+        </article>
+      }
+    </div>
+
+    <section class="grid gap-2" aria-label="Your answer">
+      @if (v.pendingOptionId; as picked) {
+        <p class="np-body m-0">
+          <strong>Your answer:</strong> {{ labelOf(picked) }}.
+          @if (v.standing === 'in-composer') {
+            It is in your chat box. Press Send there to give it to Ptah.
+          } @else if (v.standing === 'sent-seen') {
+            Sent. Waiting for Ptah to record it.
+          } @else {
+            It is saved on the page. Nothing is sent until you press Send.
+          }
+        </p>
+      }
+      @if (v.needsConfirmation) {
+        <p class="np-body m-0">
+          Ptah recorded <strong>{{ labelOf(d.answer ?? null) }}</strong
+          >. You have not said this choice yourself.
+        </p>
+        <div>
+          <button
+            ptahButton
+            type="button"
+            size="sm"
+            variant="primary"
+            (click)="confirm(d.answer ?? '')"
+          >
+            Yes, this is my choice
+          </button>
+        </div>
+      }
+      <div class="flex flex-wrap items-center gap-2">
+        @if (canChoose() && v.standing !== 'deferred') {
+          <button ptahButton type="button" size="sm" (click)="later()">
+            Decide later
+          </button>
+          <span class="np-meta text-base-content-muted"
+            >Later keeps this open. It never counts as a yes.</span
+          >
+        }
+        @if (v.entry; as entry) {
+          @if (entry.phase === 'in-composer') {
+            <button
+              ptahButton
+              type="button"
+              size="sm"
+              (click)="putBack(entry.id)"
+            >
+              Put back
+            </button>
+          }
+          @if (entry.phase !== 'sent-seen') {
+            <button
+              ptahButton
+              type="button"
+              size="sm"
+              variant="ghost"
+              (click)="clear(entry.id)"
+            >
+              Clear my answer
+            </button>
+          }
+        }
+        @if (v.standing === 'deferred') {
+          <span class="np-meta text-base-content-muted"
+            >Kept open. It never counts as a yes.</span
+          >
+        }
+      </div>
+    </section>
+
+    @if (unconfirmed().length > 0) {
+      <aside
+        class="flex items-start gap-2 rounded-lg border border-dashed border-base-content/40 p-3"
+        aria-labelledby="decision-view-unconfirmed"
+        data-testid="not-confirmed"
+      >
+        <lucide-angular
+          [img]="TriangleAlert"
+          class="mt-0.5 size-4 shrink-0"
+          aria-hidden="true"
+        />
+        <div>
+          <h3 id="decision-view-unconfirmed" class="np-item-title m-0">
+            Not confirmed
+          </h3>
+          <ul class="np-body m-0 mt-1 grid list-disc gap-1 pl-5">
+            @for (line of unconfirmed(); track line) {
+              <li>{{ line }}</li>
+            }
+          </ul>
+        </div>
+      </aside>
+    }
+
+    @if (isBuildPath() && hasProfile()) {
+      <details
+        open
+        class="rounded-xl border border-base-300 bg-base-200 p-4"
+        data-testid="profile"
+      >
+        <summary class="np-section cursor-pointer">
+          Cost, limits, lock-in and leaving
+        </summary>
+        <p class="np-meta m-0 mt-1 text-base-content-muted">
+          Example only. Check current terms. A line that says "not confirmed" or
+          "not researched" was not verified.
+        </p>
+        <div
+          class="options mt-3"
+          [style.--cols]="columns()"
+          [style.--cols-mid]="columnsMid()"
+        >
+          @for (option of d.options; track option.id) {
+            <div class="min-w-0">
+              <h4 class="np-item-title m-0">{{ option.label }}</h4>
+              <dl class="np-body m-0 mt-1 grid gap-2">
+                @for (line of profileLines; track line.key) {
+                  @if (option.profile?.[line.key]; as text) {
+                    <div>
+                      <dt class="np-meta font-semibold text-base-content-muted">
+                        {{ line.label }}
+                      </dt>
+                      <dd class="m-0">{{ text }}</dd>
+                    </div>
+                  }
+                }
+              </dl>
+            </div>
+          }
+        </div>
+      </details>
+    }
+
+    @if (matrixParts().length > 0) {
+      <details
+        open
+        class="rounded-xl border border-base-300 bg-base-200 p-4"
+        data-testid="matrix"
+      >
+        <summary class="np-section cursor-pointer">
+          What each option covers
+        </summary>
+        <p class="np-meta m-0 mt-1 text-base-content-muted">
+          For the {{ matrixParts().length }} parts this choice touches
+          (estimate).
+        </p>
+        <div class="mt-2">
+          <ptah-path-matrix
+            [parts]="matrixParts()"
+            [options]="d.options"
+            [work]="work()"
+          />
+        </div>
+      </details>
+    }
+
+    <ptah-costly-decision-dialog
+      [decision]="d"
+      [isOpen]="dialogOpen()"
+      [opener]="opener()"
+      [initialOptionId]="dialogOption()"
+      (saved)="saveFromDialog($event)"
+      (later)="closeDialog()"
+    />
+  </div>
+}
