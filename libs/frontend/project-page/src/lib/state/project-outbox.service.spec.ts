@@ -272,14 +272,24 @@ describe('ProjectOutboxService', () => {
       expect(queue.has('tab-1')).toBe(false);
     });
 
-    it('takes the first of two queued lines out and leaves the other line as it was', () => {
+    it('takes a line out of the queue by whole line, not out of the longer line before it', () => {
       twoQuestions();
-      outbox.draftQuestion(ROOT, { id: 'q1', label: 'Plan?' }, 'Free');
-      outbox.draftQuestion(ROOT, { id: 'q2', label: 'Meal Plan?' }, 'Free');
+      // The longer line is queued first and holds the shorter one as its tail.
+      outbox.draftQuestion(ROOT, { id: 'q1', label: 'Meal Plan?' }, 'Free');
+      outbox.draftQuestion(ROOT, { id: 'q2', label: 'Plan?' }, 'Free');
       outbox.composeDrafted(ROOT, 'tab-1');
-      const [plan] = record().entries;
+      const plan = record().entries[1];
       outbox.withdraw(ROOT, plan.id);
       expect(queue.get('tab-1')).toBe('Meal Plan: Free.');
+    });
+
+    it('cuts exactly one copy when the same line is queued twice', () => {
+      twoQuestions();
+      outbox.draftQuestion(ROOT, { id: 'q1', label: 'Plan?' }, 'Free');
+      outbox.draftQuestion(ROOT, { id: 'q2', label: 'Plan?' }, 'Free');
+      outbox.composeDrafted(ROOT, 'tab-1');
+      outbox.withdraw(ROOT, record().entries[0].id);
+      expect(queue.get('tab-1')).toBe('Plan: Free.');
     });
 
     it('does not count a text inside another queued line as still waiting', () => {

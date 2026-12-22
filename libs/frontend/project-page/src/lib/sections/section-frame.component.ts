@@ -181,13 +181,16 @@ export class SectionFrameComponent {
         if (event.target === wrapper && !fromPointer) this.show();
       };
       wrapper.addEventListener('pointerdown', onPointerDown, true);
-      wrapper.addEventListener('pointerup', onPointerEnd, true);
-      wrapper.addEventListener('pointercancel', onPointerEnd, true);
+      // On the document, so a press released outside the wrapper (a text
+      // selection drag, a mouse that has no implicit capture) still ends.
+      const doc = wrapper.ownerDocument;
+      doc.addEventListener('pointerup', onPointerEnd, true);
+      doc.addEventListener('pointercancel', onPointerEnd, true);
       wrapper.addEventListener('focus', onFocus);
       onCleanup(() => {
         wrapper.removeEventListener('pointerdown', onPointerDown, true);
-        wrapper.removeEventListener('pointerup', onPointerEnd, true);
-        wrapper.removeEventListener('pointercancel', onPointerEnd, true);
+        doc.removeEventListener('pointerup', onPointerEnd, true);
+        doc.removeEventListener('pointercancel', onPointerEnd, true);
         wrapper.removeEventListener('focus', onFocus);
       });
     });

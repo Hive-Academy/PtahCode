@@ -125,18 +125,29 @@ describe('SystemMapComponent', () => {
     }
   });
 
-  // jsdom does no layout, so card boxes cannot be measured here. What keeps
-  // cards from overlapping is that they stay in the normal flow of their zone.
-  it('keeps every card and zone in the normal flow, so cards cannot overlap', () => {
-    const css = readFileSync(join(__dirname, 'system-map.component.css'), 'utf8');
-    const flowRules = css
-      .split('}')
-      .map((block) => block.split('{'))
-      .filter(([selector]) => /^\s*\.(board|zone|zone-nodes|slot|node)\b[^:]*$/.test(selector ?? ''));
-    expect(flowRules.length).toBeGreaterThan(5);
-    const outOfFlow = flowRules
-      .filter(([, body]) => /position\s*:\s*(absolute|fixed)|(^|[;\s])float\s*:\s*(left|right)/.test(body ?? ''))
-      .map(([selector]) => selector.trim());
+  // jsdom does no layout, so card boxes cannot be measured here (the Electron
+  // shot scenario measures the real overlap). This only guards the CSS: no rule
+  // of the component takes a card out of the normal flow or pins it to a grid
+  // line. The one stretched hit area, `.node::after`, sits inside its `.slot`.
+  it('has no rule that takes a card out of the flow or pins it to a grid line', () => {
+    const css = readFileSync(join(__dirname, 'system-map.component.css'), 'utf8').replace(
+      /\/\*[\s\S]*?\*\//g,
+      '',
+    );
+    const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector, body]) => ({
+      selector: selector.trim(),
+      body,
+    }));
+    // The match must see real rules, including the board and its cards.
+    expect(rules.map((rule) => rule.selector)).toEqual(
+      expect.arrayContaining(['.slot', '.node::after']),
+    );
+    const outOfFlow = rules
+      .filter(({ body }) =>
+        /position\s*:\s*(absolute|fixed)|(^|[;\s])float\s*:\s*(left|right)|grid-(column|row)\s*:/.test(body),
+      )
+      .map(({ selector }) => selector)
+      .filter((selector) => selector !== '.node::after');
     expect(outOfFlow).toEqual([]);
   });
 

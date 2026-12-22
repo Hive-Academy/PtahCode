@@ -151,6 +151,22 @@ describe('SectionFrameComponent', () => {
       root.remove();
     });
 
+    it.each(['pointerup', 'pointercancel'])(
+      'opens on a script focus after a press that ended outside the wrapper (%s)',
+      (ending) => {
+        const { fixture, root, body } = renderWrapped();
+        document.body.appendChild(root);
+        const wrapper = root.querySelector('[data-section]') as HTMLElement;
+        // A text-selection drag that starts inside and is released elsewhere.
+        wrapper.dispatchEvent(new Event('pointerdown'));
+        document.body.dispatchEvent(new Event(ending, { bubbles: true }));
+        wrapper.focus();
+        fixture.detectChanges();
+        expect(body.hidden).toBe(false);
+        root.remove();
+      },
+    );
+
     it('does not reopen a section because its own toggle took focus', () => {
       const { fixture, root, body } = renderWrapped();
       const button = root.querySelector('h2 button') as HTMLButtonElement;
