@@ -5,6 +5,7 @@ import {
   decisionAnswerText,
   emptyOutboxRecord,
   parseOutboxRecord,
+  parseOutboxRecordCounting,
   partRemovalText,
   questionAnswerText,
   reconcileOutbox,
@@ -113,6 +114,20 @@ describe('outbox text', () => {
       'Remove the part "API" from the project.',
     );
   });
+
+  it('never writes text that the reader would reject', () => {
+    const long = 'x'.repeat(1_500);
+    const texts = [
+      questionAnswerText({ label: 'Who pays for all of it?' }, long),
+      decisionAnswerText({ title: 'T'.repeat(1_400) }, 'O'.repeat(400)),
+      partRemovalText({ name: 'P'.repeat(1_600) }),
+    ];
+    for (const text of texts) {
+      expect(text.length).toBeLessThanOrEqual(1_500);
+      const raw = JSON.stringify(record({ entries: [entry({ text })] }));
+      expect(parseOutboxRecordCounting(raw)?.dropped).toBe(0);
+    }
+  });
 });
 
 describe('parseOutboxRecord', () => {
@@ -133,10 +148,6 @@ describe('parseOutboxRecord', () => {
       JSON.stringify({ entries: [], confirmations: {}, deferred: [] }),
     ],
     [
-      'an entry with an unknown phase',
-      JSON.stringify(record({ entries: [entry({ phase: 'sent' as never })] })),
-    ],
-    [
       'a confirmation that is not text',
       JSON.stringify({ ...record(), confirmations: { auth: 3 } }),
     ],
@@ -146,6 +157,30 @@ describe('parseOutboxRecord', () => {
     ],
   ])('discards a record with %s', (_name, raw) => {
     expect(parseOutboxRecord(raw)).toBeNull();
+  });
+
+  it('leaves out an entry it cannot read and keeps the rest of the record', () => {
+    const good = entry({ id: 'good' });
+    const raw = JSON.stringify(
+      record({
+        entries: [
+          entry({ id: 'phase', phase: 'sent' as never }),
+          good,
+          entry({ id: 'long', text: 'x'.repeat(1_501) }),
+        ],
+        confirmations: { auth: 'sso' },
+        deferred: ['theme'],
+      }),
+    );
+    expect(parseOutboxRecordCounting(raw)).toEqual({
+      record: record({
+        entries: [good],
+        confirmations: { auth: 'sso' },
+        deferred: ['theme'],
+      }),
+      dropped: 2,
+    });
+    expect(parseOutboxRecord(raw)?.entries).toEqual([good]);
   });
 
   it('keeps a __proto__ key as data and never as a prototype', () => {

@@ -28,7 +28,10 @@ import type {
 import type { DecisionView, ProjectView } from '../state/apply-outbox';
 import { LearnMoreComponent } from '../depth/learn-more.component';
 import { ViewDepthService } from '../depth/view-depth.service';
-import { ProjectOutboxService } from '../state/project-outbox.service';
+import {
+  ProjectOutboxService,
+  PUT_BACK_MESSAGE,
+} from '../state/project-outbox.service';
 import { CostBarComponent } from './cost-bar.component';
 import { CostlyDecisionDialogComponent } from './costly-decision-dialog.component';
 import {
@@ -101,7 +104,7 @@ export class DecisionViewComponent {
   protected readonly opener = signal<HTMLElement | null>(null);
   /** Speaks once per staged answer. */
   protected readonly stagedNote = signal('');
-  /** Why "Clear my answer" did nothing: the text is already in the chat box. */
+  /** What to tell the user about an answer in the chat box: why it was refused, or that its text may remain. */
   protected readonly clearBlock = signal('');
 
   protected readonly item = computed<DecisionView | null>(
@@ -297,16 +300,19 @@ export class DecisionViewComponent {
   }
 
   protected clear(entryId: string): void {
-    const reason = this.outbox.withdrawBlockReason(this.rootKey(), entryId);
-    this.clearBlock.set(reason ?? '');
-    if (reason !== null) return;
-    this.outbox.withdraw(this.rootKey(), entryId);
-    this.stagedNote.set('');
+    const result = this.outbox.clearAnswer(this.rootKey(), entryId);
+    this.clearBlock.set(result.message ?? '');
+    if (result.cleared) this.stagedNote.set('');
   }
 
   protected putBack(entryId: string): void {
     const tabId = this.tabId();
-    if (tabId !== null) this.outbox.putBack(this.rootKey(), tabId, entryId);
+    if (tabId === null) return;
+    this.clearBlock.set(
+      this.outbox.putBack(this.rootKey(), tabId, entryId)
+        ? PUT_BACK_MESSAGE
+        : '',
+    );
   }
 
   protected confirm(optionId: string): void {
@@ -317,12 +323,17 @@ export class DecisionViewComponent {
     const d = this.decision();
     if (!d) return;
     if (stageAnswer(this.outbox, this.rootKey(), this.tabId(), d, optionId)) {
+      this.clearBlock.set('');
       this.stagedNote.set(
         this.tabId() === null
           ? 'Answer saved on the page. Not sent yet.'
           : 'Answer put in your chat box. Not sent yet. Press Send there.',
       );
       this.staged.emit({ decisionId: d.id, optionId });
+    } else {
+      this.clearBlock.set(
+        this.outbox.draftBlockReason(this.rootKey(), 'decision', d.id) ?? '',
+      );
     }
   }
 }

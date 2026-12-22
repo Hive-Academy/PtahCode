@@ -3,6 +3,7 @@ import { By } from '@angular/platform-browser';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { ComposerRestoreService } from '@ptah-extension/chat';
 import type { ProjectState } from '@ptah-extension/shared';
+import { CreateGateComponent } from '../sections/create-gate.component';
 import { JourneysComponent } from '../sections/journeys.component';
 import { SectionFrameComponent } from '../sections/section-frame.component';
 import {
@@ -173,6 +174,12 @@ describe('ProjectPageComponent', () => {
       (banner?.querySelector('button') as HTMLButtonElement).click();
       await flush(fixture);
       expect(call.mock.calls.length).toBe(before + 1);
+    });
+
+    it('does not say it is loading after the first read failed', async () => {
+      const { root } = await setup({ kind: 'failed' });
+      expect(root.querySelector('[data-testid="banner-read-failed"]')).not.toBeNull();
+      expect(root.querySelector('[data-testid="page-loading"]')).toBeNull();
     });
 
     it('"Ask Ptah to fix it" puts the sentence in the chat box and never sends', async () => {
@@ -372,6 +379,8 @@ describe('ProjectPageComponent', () => {
       expect(focus).toHaveBeenCalledTimes(1);
       const id = outbox.recordFor(ROOT)().entries[0].id;
       now.mockReturnValue(10_000_000_005_000);
+      // The chat box took the text, so putting it back is a real action.
+      TestBed.inject(ComposerRestoreService).consume(TAB);
       expect(outbox.putBack(ROOT, TAB, id)).toBe(true);
       await flush(fixture);
       expect(focus).toHaveBeenCalledTimes(2);
@@ -402,6 +411,15 @@ describe('ProjectPageComponent', () => {
       const { fixture, focus } = await setup({ kind: 'state', state: stateOf() });
       fixture.debugElement.query(By.directive(SystemMapComponent)).componentInstance.composerFilled.emit();
       expect(focus).toHaveBeenCalledTimes(1);
+    });
+
+    it('opens the decision that blocks the create gate', async () => {
+      const { fixture } = await setup({ kind: 'state', state: stateOf() });
+      fixture.debugElement
+        .query(By.directive(CreateGateComponent))
+        .componentInstance.blockerRequested.emit({ kind: 'decision', decisionId: 'auth' });
+      await flush(fixture);
+      expect(fixture.debugElement.query(By.css('ptah-decision-view'))).not.toBeNull();
     });
 
     it('does not ask for focus on a plain draft that stays on the page', async () => {

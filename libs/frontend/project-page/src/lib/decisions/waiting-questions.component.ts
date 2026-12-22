@@ -119,7 +119,7 @@ export class WaitingQuestionsComponent {
 
   protected readonly drafts = signal<Readonly<Record<string, string>>>({});
   protected readonly errors = signal<Readonly<Record<string, string>>>({});
-  /** Why "Clear my answer" did nothing: the text is already in the chat box. */
+  /** What to tell the user about an answer in the chat box: why it was refused, or that its text may remain. */
   protected readonly clearBlock = signal('');
 
   protected phaseText(phase: OutboxPhase): string {
@@ -143,13 +143,18 @@ export class WaitingQuestionsComponent {
       return;
     }
     if (this.outbox.draftQuestion(this.rootKey(), item.question, answer)) {
+      this.clearBlock.set('');
       this.drafts.update(({ [id]: _gone, ...rest }) => rest);
+    } else {
+      this.clearBlock.set(
+        this.outbox.draftBlockReason(this.rootKey(), 'question', id) ?? '',
+      );
     }
   }
 
   protected clear(entryId: string): void {
-    const reason = this.outbox.withdrawBlockReason(this.rootKey(), entryId);
-    this.clearBlock.set(reason ?? '');
-    if (reason === null) this.outbox.withdraw(this.rootKey(), entryId);
+    this.clearBlock.set(
+      this.outbox.clearAnswer(this.rootKey(), entryId).message ?? '',
+    );
   }
 }

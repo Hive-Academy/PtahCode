@@ -16,25 +16,41 @@ import type {
 } from '@ptah-extension/shared';
 import {
   applyOutbox,
+  clampEntryText,
   decisionAnswerText,
   emptyOutboxRecord,
-  parseOutboxRecord,
+  parseOutboxRecordCounting,
   partRemovalText,
   questionAnswerText,
   reconcileOutbox,
   type OutboxEntry,
+  type OutboxEntryKind,
   type OutboxRecord,
   type ProjectView,
 } from './apply-outbox';
 import { ProjectStateStore } from './project-state.store';
 
 const STORAGE_PREFIX = 'ptah.projectOutbox.v2:';
+const UNREADABLE_NOTICE =
+  'Some answers saved on this page could not be read, so they were removed. Answer them again if you still need them.';
 const STORAGE_NOTICE =
   'Your answers stay on this page for this session only. They could not be saved.';
 
-/** Shown when an answer already sits in the chat box and cannot be taken back from the page. */
+/**
+ * Shown when a new answer is refused because the earlier answer for the same
+ * item already sits in the chat box. The page cannot read that box, so it
+ * cannot tell whether the text is still there.
+ */
 export const COMPOSER_TEXT_MESSAGE =
-  'The answer is already in your chat box. Delete the text there.';
+  'Your earlier answer is already in your chat box. Clear it here, delete the text there, then answer again.';
+
+/** Shown after "Clear my answer" for text that already left the composer queue. */
+export const COMPOSER_TEXT_LEFT_MESSAGE =
+  'Cleared on this page. If the text is still in your chat box, delete it there so it is not sent.';
+
+/** Shown after "Put back": the page cannot see whether the text is still in the box. */
+export const PUT_BACK_MESSAGE =
+  'Put back in your chat box. If the answer is still there too, delete one copy.';
 
 let entrySequence = 0;
 
@@ -65,7 +81,7 @@ export class ProjectOutboxService {
   private readonly views = new Map<string, Signal<ProjectView | null>>();
   private readonly _storageNotice = signal<string | null>(null);
 
-  /** One line shown when `localStorage` is not usable. `null` otherwise. */
+  /** One line shown when `localStorage` is not usable or a saved answer was lost. `null` otherwise. */
   public readonly storageNotice = this._storageNotice.asReadonly();
 
   public constructor() {
@@ -188,51 +204,81 @@ export class ProjectOutboxService {
   }
 
   /**
-   * Why "Clear my answer" cannot work yet, or `null` when it can. An
-   * `in-composer` entry whose text already reached the chat box cannot be
-   * taken back from here: the user must delete the text there.
+   * Why a new answer for this item would be refused, or `null` when it can be
+   * drafted. An `in-composer` answer whose text already left the composer
+   * queue is in the chat box, where the page cannot replace it.
    */
+  public draftBlockReason(
+    rootKey: string,
+    kind: OutboxEntryKind,
+    targetId: string,
+  ): string | null {
+    this.ensureLoaded(rootKey);
+    const stuck = (this.records().get(rootKey)?.entries ?? []).some(
+      (e) =>
+        e.kind === kind &&
+        e.targetId === targetId &&
+        e.phase === 'in-composer' &&
+        !this.composerQueueHolds(rootKey, e.text),
+    );
+    return stuck ? COMPOSER_TEXT_MESSAGE : null;
+  }
+
+  /** Why "Clear my answer" cannot work, or `null` when it can. A seen answer stays. */
   public withdrawBlockReason(rootKey: string, entryId: string): string | null {
     this.ensureLoaded(rootKey);
     const entry = this.records()
       .get(rootKey)
       ?.entries.find((e) => e.id === entryId);
-    if (!entry) return null;
-    if (entry.phase === 'sent-seen') return 'Ptah already has this answer.';
-    if (entry.phase !== 'in-composer') return null;
-    return this.composerQueueHolds(rootKey, entry.text)
-      ? null
-      : COMPOSER_TEXT_MESSAGE;
+    return entry?.phase === 'sent-seen'
+      ? 'Ptah already has this answer.'
+      : null;
   }
 
   /**
    * "Clear my answer" and undo. Not possible once the message was seen. An
-   * `in-composer` entry is cleared only when its text is still waiting in the
-   * composer queue (it is taken out), or when the caller says the user
-   * deleted the text from the chat box (`composerTextDeleted`). Otherwise the
-   * answer could still be sent, so nothing changes and `false` comes back.
+   * `in-composer` entry is always taken off the page; its text is also taken
+   * out of the composer queue while it is still waiting there. Once the chat
+   * box has the text the page cannot remove it, so the user is told (see
+   * `clearAnswer`).
    */
-  public withdraw(
-    rootKey: string,
-    entryId: string,
-    options: { composerTextDeleted?: boolean } = {},
-  ): boolean {
+  public withdraw(rootKey: string, entryId: string): boolean {
     this.ensureLoaded(rootKey);
     const record = this.records().get(rootKey);
     const entry = record?.entries.find((e) => e.id === entryId);
     if (!record || !entry || entry.phase === 'sent-seen') return false;
-    if (
-      entry.phase === 'in-composer' &&
-      !this.takeFromComposerQueue(rootKey, entry.text) &&
-      options.composerTextDeleted !== true
-    ) {
-      return false;
+    if (entry.phase === 'in-composer') {
+      this.takeFromComposerQueue(rootKey, entry.text);
     }
     this.write(rootKey, {
       ...record,
       entries: record.entries.filter((e) => e.id !== entryId),
     });
     return true;
+  }
+
+  /**
+   * `withdraw` plus the line to show the user: why nothing was cleared, or
+   * that the text may still be in the chat box. `message` is `null` when
+   * there is nothing to say.
+   */
+  public clearAnswer(
+    rootKey: string,
+    entryId: string,
+  ): { cleared: boolean; message: string | null } {
+    const blocked = this.withdrawBlockReason(rootKey, entryId);
+    if (blocked !== null) return { cleared: false, message: blocked };
+    const entry = this.records()
+      .get(rootKey)
+      ?.entries.find((e) => e.id === entryId);
+    const left =
+      entry?.phase === 'in-composer' &&
+      !this.composerQueueHolds(rootKey, entry.text);
+    const cleared = this.withdraw(rootKey, entryId);
+    return {
+      cleared,
+      message: cleared && left ? COMPOSER_TEXT_LEFT_MESSAGE : null,
+    };
   }
 
   /**
@@ -262,14 +308,21 @@ export class ProjectOutboxService {
     return drafted.length;
   }
 
-  /** "Put back": queue one `in-composer` entry for the chat box again. */
+  /**
+   * "Put back": queue one `in-composer` entry for the chat box again. Does
+   * nothing while the text still waits in the queue. The page cannot read the
+   * chat box, so a text the box already holds comes in twice (the caller says
+   * so with `PUT_BACK_MESSAGE`).
+   */
   public putBack(rootKey: string, tabId: string, entryId: string): boolean {
     this.ensureLoaded(rootKey);
     const record = this.records().get(rootKey);
     const entry = record?.entries.find((e) => e.id === entryId);
     if (!record || !entry || entry.phase !== 'in-composer') return false;
-    const now = Date.now();
     this.bindTab(rootKey, tabId);
+    // Still waiting for the chat box: a second copy would be sent twice.
+    if (this.composerQueueHolds(rootKey, entry.text)) return false;
+    const now = Date.now();
     this.composer.restore(tabId, [entry.text]);
     this.write(rootKey, {
       ...record,
@@ -315,19 +368,22 @@ export class ProjectOutboxService {
     const record = this.records().get(rootKey) ?? emptyOutboxRecord();
     // A replaced draft must not leave its old sentence in the chat box. While
     // it is only queued it is taken out; once in the box it cannot be, so the
-    // answer is not replaced.
+    // answer is not replaced (`draftBlockReason` says why).
+    if (this.draftBlockReason(rootKey, input.kind, input.targetId) !== null) {
+      return false;
+    }
     const replaced = record.entries.filter(
       (e) =>
         e.kind === input.kind &&
         e.targetId === input.targetId &&
         e.phase === 'in-composer',
     );
-    if (replaced.some((e) => !this.composerQueueHolds(rootKey, e.text))) {
-      return false;
-    }
     const entry: OutboxEntry = {
       id: `a${Date.now().toString(36)}${(++entrySequence).toString(36)}`,
       ...input,
+      // One bound for what is written and what is read back (`parseOutboxRecord`).
+      value: clampEntryText(input.value),
+      text: clampEntryText(input.text),
       phase: 'drafted',
       createdAt: Date.now(),
     };
@@ -469,12 +525,14 @@ export class ProjectOutboxService {
       return null;
     }
     if (raw === null) return null;
-    const record = parseOutboxRecord(raw);
-    if (!record) {
+    const parsed = parseOutboxRecordCounting(raw);
+    if (!parsed) {
       this.removeStorage(rootKey);
+      this._storageNotice.set(UNREADABLE_NOTICE);
       return null;
     }
-    return record;
+    if (parsed.dropped > 0) this._storageNotice.set(UNREADABLE_NOTICE);
+    return parsed.record;
   }
 
   private writeStorage(rootKey: string, record: OutboxRecord): void {

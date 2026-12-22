@@ -4,8 +4,12 @@ import { ComposerRestoreService } from '@ptah-extension/chat';
 import { TabManagerService } from '@ptah-extension/chat-state';
 import { ClaudeRpcService } from '@ptah-extension/core';
 import type { ProjectDecision, ProjectState } from '@ptah-extension/shared';
-import { type OutboxRecord } from './apply-outbox';
-import { ProjectOutboxService } from './project-outbox.service';
+import { parseOutboxRecord, type OutboxRecord } from './apply-outbox';
+import {
+  COMPOSER_TEXT_LEFT_MESSAGE,
+  COMPOSER_TEXT_MESSAGE,
+  ProjectOutboxService,
+} from './project-outbox.service';
 import { ProjectStateStore } from './project-state.store';
 
 const A = '3f1c2d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f';
@@ -242,19 +246,57 @@ describe('ProjectOutboxService', () => {
       );
     });
 
-    it('refuses to clear an in-composer answer that already reached the chat box', () => {
+    it('clears an in-composer answer whose text already reached the chat box, and says the text may remain', () => {
       outbox.draftDecision(ROOT, auth(), 'sso');
       outbox.composeDrafted(ROOT, 'tab-1');
       const id = record().entries[0].id;
       queue.clear(); // the chat box took the text
-      expect(outbox.withdrawBlockReason(ROOT, id)).toContain('chat box');
-      expect(outbox.withdraw(ROOT, id)).toBe(false);
-      expect(record().entries).toHaveLength(1);
-      // The user deleted the text there and says so.
-      expect(outbox.withdraw(ROOT, id, { composerTextDeleted: true })).toBe(
-        true,
-      );
+      expect(outbox.withdrawBlockReason(ROOT, id)).toBeNull();
+      expect(outbox.clearAnswer(ROOT, id)).toEqual({
+        cleared: true,
+        message: COMPOSER_TEXT_LEFT_MESSAGE,
+      });
       expect(record().entries).toEqual([]);
+    });
+
+    it('withdraws such an answer too, so the part-removal undo works', () => {
+      outbox.draftPartRemoval(ROOT, { id: 'api', name: 'API' });
+      outbox.composeDrafted(ROOT, 'tab-1');
+      const id = record().entries[0].id;
+      queue.clear();
+      expect(outbox.withdraw(ROOT, id)).toBe(true);
+      expect(record().entries).toEqual([]);
+    });
+
+    it('says nothing extra when the cleared text was still in the composer queue, and takes it out', () => {
+      outbox.draftDecision(ROOT, auth(), 'sso');
+      outbox.composeDrafted(ROOT, 'tab-1');
+      const id = record().entries[0].id;
+      expect(outbox.clearAnswer(ROOT, id)).toEqual({
+        cleared: true,
+        message: null,
+      });
+      expect(queue.has('tab-1')).toBe(false);
+    });
+
+    it('never clears an answer Ptah already has, and says why', () => {
+      outbox.draftDecision(ROOT, auth(), 'sso');
+      outbox.composeDrafted(ROOT, 'tab-1');
+      const id = record().entries[0].id;
+      tabList.set([
+        {
+          id: 'tab-1',
+          messages: [
+            userMessage('How do people sign in: Single sign-on.', 2_000),
+          ],
+        },
+      ]);
+      TestBed.tick();
+      expect(outbox.clearAnswer(ROOT, id)).toEqual({
+        cleared: false,
+        message: 'Ptah already has this answer.',
+      });
+      expect(record().entries).toHaveLength(1);
     });
 
     it('removes the old queued text when a draft replaces an in-composer entry', () => {
@@ -269,15 +311,42 @@ describe('ProjectOutboxService', () => {
       });
     });
 
-    it('does not replace an in-composer draft whose text is already in the chat box', () => {
+    it('does not replace an in-composer draft whose text is already in the chat box, and says why', () => {
       outbox.draftDecision(ROOT, auth(), 'sso');
       outbox.composeDrafted(ROOT, 'tab-1');
+      expect(outbox.draftBlockReason(ROOT, 'decision', 'auth')).toBeNull();
       queue.clear();
+      expect(outbox.draftBlockReason(ROOT, 'decision', 'auth')).toBe(
+        COMPOSER_TEXT_MESSAGE,
+      );
+      expect(outbox.draftBlockReason(ROOT, 'question', 'q1')).toBeNull();
       expect(outbox.draftDecision(ROOT, auth(), 'pw')).toBe(false);
       expect(record().entries[0]).toMatchObject({
         value: 'sso',
         phase: 'in-composer',
       });
+    });
+
+    it('lets the user choose again after clearing an answer that is in the chat box', () => {
+      outbox.draftDecision(ROOT, auth(), 'sso');
+      outbox.composeDrafted(ROOT, 'tab-1');
+      queue.clear();
+      outbox.clearAnswer(ROOT, record().entries[0].id);
+      expect(outbox.draftDecision(ROOT, auth(), 'pw')).toBe(true);
+    });
+
+    it('keeps the text of a long answer within the bound the stored record accepts', () => {
+      const label = 'Who pays for the whole thing and why?';
+      expect(
+        outbox.draftQuestion(ROOT, { id: 'q1', label }, 'x'.repeat(1_500)),
+      ).toBe(true);
+      const [entry] = record().entries;
+      expect(entry.text.length).toBeLessThanOrEqual(1_500);
+      expect(entry.value.length).toBeLessThanOrEqual(1_500);
+      // What was written is read back: nothing is lost on the next load.
+      expect(parseOutboxRecord(localStorage.getItem(KEY) ?? '')).toEqual(
+        record(),
+      );
     });
   });
 
@@ -314,12 +383,23 @@ describe('ProjectOutboxService', () => {
       const id = record().entries[0].id;
       expect(outbox.putBack(ROOT, 'tab-1', id)).toBe(false);
       outbox.composeDrafted(ROOT, 'tab-1');
+      queue.clear(); // the chat box took the text
       restore.mockClear();
       expect(outbox.putBack(ROOT, 'tab-1', id)).toBe(true);
       expect(restore).toHaveBeenCalledWith('tab-1', [
         'How do people sign in: Single sign-on.',
       ]);
       expect(record().entries[0].phase).toBe('in-composer');
+    });
+
+    it('does not queue the text a second time while it still waits for the chat box', () => {
+      outbox.draftDecision(ROOT, auth(), 'sso');
+      outbox.composeDrafted(ROOT, 'tab-1');
+      const id = record().entries[0].id;
+      restore.mockClear();
+      expect(outbox.putBack(ROOT, 'tab-1', id)).toBe(false);
+      expect(restore).not.toHaveBeenCalled();
+      expect(queue.get('tab-1')).toBe('How do people sign in: Single sign-on.');
     });
 
     it('turns in-composer into sent-seen when a user message holds the text, and stores the confirmation', () => {
@@ -551,7 +631,33 @@ describe('ProjectOutboxService', () => {
       setup();
       expect(record().entries).toEqual([]);
       expect(localStorage.getItem(KEY)).toBeNull();
-      expect(outbox.storageNotice()).toBeNull();
+      expect(outbox.storageNotice()).toMatch(/could not be read/);
+    });
+
+    it('keeps the readable answers and tells the user when one stored answer is unreadable', () => {
+      const good = {
+        id: 'e1',
+        kind: 'question',
+        targetId: 'q1',
+        value: 'The buyer',
+        text: 'Who pays: The buyer.',
+        phase: 'drafted',
+        createdAt: 1,
+      };
+      localStorage.setItem(
+        KEY,
+        JSON.stringify({
+          stateId: A,
+          entries: [good, { ...good, id: 'e2', text: 'x'.repeat(1_501) }],
+          confirmations: { auth: 'sso' },
+          deferred: ['theme'],
+        }),
+      );
+      setup();
+      expect(record().entries.map((e) => e.id)).toEqual(['e1']);
+      expect(record().confirmations).toEqual({ auth: 'sso' });
+      expect(record().deferred).toEqual(['theme']);
+      expect(outbox.storageNotice()).toMatch(/could not be read/);
     });
 
     it('falls back to memory with a notice when storage cannot be written', () => {

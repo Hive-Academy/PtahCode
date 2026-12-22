@@ -136,7 +136,11 @@ describe('DecisionViewComponent', () => {
     TestBed.configureTestingModule({
       providers: [
         { provide: ClaudeRpcService, useValue: { call: jest.fn() } },
-        { provide: ComposerRestoreService, useValue: { restore } },
+        {
+          provide: ComposerRestoreService,
+          // Nothing waits in the queue: the chat box already took the text.
+          useValue: { restore, pendingFor: () => null, consume: () => null },
+        },
         {
           provide: TabManagerService,
           useValue: {
@@ -345,6 +349,18 @@ describe('DecisionViewComponent', () => {
     expect(el.querySelector('[role="status"]')?.textContent).toContain(
       'Not sent yet',
     );
+  });
+
+  it('clears an answer the chat box already took, and says the text may remain', () => {
+    setup([decision()]);
+    button('Choose this option')?.click();
+    bind();
+    button('Clear my answer')?.click();
+    fixture.detectChanges();
+    expect(record().entries).toEqual([]);
+    expect(
+      el.querySelector('[data-testid="clear-blocked"]')?.textContent,
+    ).toContain('If the text is still in your chat box');
   });
 
   it('keeps the answer on the page without a wizard tab', () => {

@@ -124,6 +124,9 @@ describe('WaitingPanelComponent', () => {
       (b.textContent ?? '').includes(text),
     );
   const record = () => outbox.recordFor(ROOT)();
+  const blocked = (): string =>
+    el.querySelector('[data-testid="clear-blocked"]')?.textContent?.trim() ??
+    '';
 
   beforeEach(() => {
     localStorage.clear();
@@ -316,10 +319,45 @@ describe('WaitingPanelComponent', () => {
     setup([decision('one')]);
     outbox.draftDecision(ROOT, decision('one'), 'a');
     outbox.composeDrafted(ROOT, 'tab-1');
+    queued = []; // the chat box took the text
     restore.mockClear();
     bind();
     button('Put back')?.click();
     expect(restore).toHaveBeenCalledWith('tab-1', ['Decision one: Option A.']);
+    fixture.detectChanges();
+    expect(blocked()).toContain('delete one copy');
+  });
+
+  it('does not queue the answer twice when Put back is pressed while it waits', () => {
+    setup([decision('one')]);
+    outbox.draftDecision(ROOT, decision('one'), 'a');
+    outbox.composeDrafted(ROOT, 'tab-1');
+    restore.mockClear();
+    bind();
+    button('Put back')?.click();
+    expect(restore).not.toHaveBeenCalled();
+    expect(queued).toEqual(['Decision one: Option A.']);
+  });
+
+  it('tells the user why another choice did nothing, then lets them clear and choose again', () => {
+    setup([decision('one')]);
+    (el.querySelectorAll('input[type="radio"]')[0] as HTMLInputElement).click();
+    queued = []; // the chat box took the text
+    bind();
+    (el.querySelectorAll('input[type="radio"]')[1] as HTMLInputElement).click();
+    fixture.detectChanges();
+    expect(blocked()).toContain('earlier answer is already in your chat box');
+    expect(record().entries.map((e) => e.value)).toEqual(['a']);
+
+    button('Clear my answer')?.click();
+    fixture.detectChanges();
+    expect(record().entries).toEqual([]);
+    expect(blocked()).toContain('If the text is still in your chat box');
+    bind();
+    (el.querySelectorAll('input[type="radio"]')[0] as HTMLInputElement).click();
+    expect(record().entries.map((e) => e.value)).toEqual(['a']);
+    fixture.detectChanges();
+    expect(blocked()).toBe('');
   });
 
   it('shows a decision recorded by Ptah and writes a confirmation on "Yes, this is my choice"', () => {

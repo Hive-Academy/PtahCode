@@ -31,7 +31,10 @@ import {
 } from '../depth/project-search.component';
 import { TermButtonComponent } from '../depth/term-button.component';
 import { ViewDepthService } from '../depth/view-depth.service';
-import { CreateGateComponent } from '../sections/create-gate.component';
+import {
+  CreateGateComponent,
+  type CreateGateBlocker,
+} from '../sections/create-gate.component';
 import { EntitiesComponent } from '../sections/entities.component';
 import { FeaturesComponent } from '../sections/features.component';
 import { JourneysComponent } from '../sections/journeys.component';
@@ -177,7 +180,10 @@ export class ProjectPageComponent {
     () => this.entry().phase === 'missing' && this.running(),
   );
   protected readonly loading = computed(
-    () => this.state() === null && this.entry().phase === 'unknown',
+    () =>
+      this.state() === null &&
+      this.entry().phase === 'unknown' &&
+      this.entry().error === null,
   );
 
   protected readonly status = computed((): { word: string; tone: PtahBadgeTone } => {
@@ -374,6 +380,11 @@ export class ProjectPageComponent {
   /** The create gate or "Learn more" put text in the chat box. */
   protected composerFilled(): void {
     this.focusComposer.emit();
+  }
+
+  /** The create gate named the first step that blocks it: show a blocking decision. */
+  protected gateBlocker(blocker: CreateGateBlocker): void {
+    if (blocker.kind === 'decision') this.openDecision(blocker.decisionId);
   }
 
   // ---- navigation -------------------------------------------------------

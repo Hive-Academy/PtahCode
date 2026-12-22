@@ -57,6 +57,15 @@ export function emptyOutboxRecord(stateId = ''): OutboxRecord {
 /** Up to 120 decisions, 120 questions and 120 parts, one entry each. */
 const MAX_ENTRIES = 400;
 const MAX_TEXT = 1_500;
+
+/**
+ * The one bound for an entry's `text` and `value`. The writer clamps with it
+ * and the reader rejects what is longer, so an entry the page wrote is always
+ * read back.
+ */
+export function clampEntryText(text: string): string {
+  return text.slice(0, MAX_TEXT);
+}
 const PHASES: readonly OutboxPhase[] = ['drafted', 'in-composer', 'sent-seen'];
 const KINDS: readonly OutboxEntryKind[] = [
   'decision',
@@ -100,6 +109,16 @@ function parseEntry(value: unknown): OutboxEntry | null {
 
 /** Reads what storage returned. `null` when the text is not a well-formed record. */
 export function parseOutboxRecord(raw: string): OutboxRecord | null {
+  return parseOutboxRecordCounting(raw)?.record ?? null;
+}
+
+/**
+ * Like `parseOutboxRecord`, and an entry that cannot be read is left out
+ * (and counted in `dropped`) instead of discarding the whole record.
+ */
+export function parseOutboxRecordCounting(
+  raw: string,
+): { record: OutboxRecord; dropped: number } | null {
   let data: unknown;
   try {
     data = JSON.parse(raw);
@@ -120,10 +139,11 @@ export function parseOutboxRecord(raw: string): OutboxRecord | null {
     return null;
   }
   const parsedEntries: OutboxEntry[] = [];
+  let dropped = 0;
   for (const candidate of entries) {
     const entry = parseEntry(candidate);
-    if (!entry) return null;
-    parsedEntries.push(entry);
+    if (entry) parsedEntries.push(entry);
+    else dropped += 1;
   }
   const pairs = Object.entries(confirmations);
   if (
@@ -134,11 +154,14 @@ export function parseOutboxRecord(raw: string): OutboxRecord | null {
   }
   if (deferred.some((id) => typeof id !== 'string')) return null;
   return {
-    stateId,
-    entries: parsedEntries,
-    // `fromEntries` defines own properties, so a `__proto__` key stays data.
-    confirmations: Object.fromEntries(pairs) as Record<string, string>,
-    deferred: deferred as string[],
+    record: {
+      stateId,
+      entries: parsedEntries,
+      // `fromEntries` defines own properties, so a `__proto__` key stays data.
+      confirmations: Object.fromEntries(pairs) as Record<string, string>,
+      deferred: deferred as string[],
+    },
+    dropped,
   };
 }
 
@@ -161,19 +184,23 @@ export function decisionAnswerText(
   decision: Pick<ProjectDecision, 'title'>,
   optionLabel: string,
 ): string {
-  return `${stripQuestionMark(decision.title)}: ${optionLabel}.`;
+  return clampEntryText(
+    `${stripQuestionMark(decision.title)}: ${optionLabel}.`,
+  );
 }
 
 export function questionAnswerText(
   question: Pick<ProjectQuestion, 'label'>,
   answer: string,
 ): string {
-  const trimmed = answer.trim().slice(0, MAX_TEXT);
-  return `${stripQuestionMark(question.label)}: ${trimmed}${/[.!?]$/.test(trimmed) ? '' : '.'}`;
+  const trimmed = clampEntryText(answer.trim());
+  return clampEntryText(
+    `${stripQuestionMark(question.label)}: ${trimmed}${/[.!?]$/.test(trimmed) ? '' : '.'}`,
+  );
 }
 
 export function partRemovalText(part: Pick<ProjectPart, 'name'>): string {
-  return `Remove the part "${part.name}" from the project.`;
+  return clampEntryText(`Remove the part "${part.name}" from the project.`);
 }
 
 /**

@@ -7,9 +7,12 @@ import {
   output,
   signal,
 } from '@angular/core';
-import { isCostlyDecision } from '@ptah-extension/shared';
+import { isCostlyDecision, type ProjectDecision } from '@ptah-extension/shared';
 import type { DecisionView, ProjectView } from '../state/apply-outbox';
-import { ProjectOutboxService } from '../state/project-outbox.service';
+import {
+  ProjectOutboxService,
+  PUT_BACK_MESSAGE,
+} from '../state/project-outbox.service';
 import { CostlyDecisionDialogComponent } from './costly-decision-dialog.component';
 import { stageAnswer } from './decision-text';
 import { DecisionRowComponent } from './decision-row.component';
@@ -56,7 +59,7 @@ export class WaitingPanelComponent {
   /** `undefined`: the first row is open. `null`: all closed. */
   private readonly openId = signal<string | null | undefined>(undefined);
   protected readonly dialogId = signal<string | null>(null);
-  /** Why "Clear my answer" did nothing: the text is already in the chat box. */
+  /** What to tell the user about an answer in the chat box: why it was refused, or that its text may remain. */
   protected readonly clearBlock = signal('');
   protected readonly opener = signal<HTMLElement | null>(null);
 
@@ -125,26 +128,12 @@ export class WaitingPanelComponent {
   }
 
   protected choose(view: DecisionView, optionId: string): void {
-    stageAnswer(
-      this.outbox,
-      this.rootKey(),
-      this.tabId(),
-      view.decision,
-      optionId,
-    );
+    this.stage(view.decision, optionId);
   }
 
   protected saveFromDialog(optionId: string): void {
     const decision = this.dialogDecision();
-    if (decision) {
-      stageAnswer(
-        this.outbox,
-        this.rootKey(),
-        this.tabId(),
-        decision,
-        optionId,
-      );
-    }
+    if (decision) this.stage(decision, optionId);
     this.dialogId.set(null);
   }
 
@@ -159,14 +148,41 @@ export class WaitingPanelComponent {
   }
 
   protected clear(entryId: string): void {
-    const reason = this.outbox.withdrawBlockReason(this.rootKey(), entryId);
-    this.clearBlock.set(reason ?? '');
-    if (reason === null) this.outbox.withdraw(this.rootKey(), entryId);
+    this.clearBlock.set(
+      this.outbox.clearAnswer(this.rootKey(), entryId).message ?? '',
+    );
   }
 
   protected putBack(entryId: string): void {
     const tabId = this.tabId();
-    if (tabId !== null) this.outbox.putBack(this.rootKey(), tabId, entryId);
+    if (tabId === null) return;
+    this.clearBlock.set(
+      this.outbox.putBack(this.rootKey(), tabId, entryId)
+        ? PUT_BACK_MESSAGE
+        : '',
+    );
+  }
+
+  private stage(
+    decision: Pick<ProjectDecision, 'id' | 'title' | 'options'>,
+    optionId: string,
+  ): void {
+    const staged = stageAnswer(
+      this.outbox,
+      this.rootKey(),
+      this.tabId(),
+      decision,
+      optionId,
+    );
+    this.clearBlock.set(
+      staged
+        ? ''
+        : (this.outbox.draftBlockReason(
+            this.rootKey(),
+            'decision',
+            decision.id,
+          ) ?? ''),
+    );
   }
 
   protected confirm(decisionId: string, optionId: string): void {

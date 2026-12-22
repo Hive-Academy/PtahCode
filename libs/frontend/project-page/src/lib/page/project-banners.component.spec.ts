@@ -57,6 +57,16 @@ describe('ProjectBannersComponent', () => {
     expect(out.stop).toHaveBeenCalledTimes(1);
   });
 
+  it('offers no Retry on the refused-change banner: a re-read cannot change it', () => {
+    const { root } = render({
+      rejection: { issues: [{ path: 'a', message: 'Nope' }], at: 'now' },
+    });
+    const labels = Array.from(
+      root.querySelectorAll('[data-testid="banner-rejected"] button'),
+    ).map((b) => b.textContent?.trim());
+    expect(labels).toEqual(['Ask Ptah to fix it']);
+  });
+
   it('does not offer a fix for a file written by a newer Ptah', () => {
     const { root } = render({ invalid: { newerVersion: true } });
     expect(root.textContent).toContain('newer');

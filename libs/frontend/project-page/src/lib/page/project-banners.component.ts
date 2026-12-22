@@ -93,9 +93,6 @@ const MAX_ISSUES_SHOWN = 3;
           </ul>
         }
         <div class="banner-actions">
-          <button ptahButton type="button" size="sm" (click)="retry.emit()">
-            Retry
-          </button>
           <button ptahButton type="button" size="sm" (click)="askFix.emit()">
             Ask Ptah to fix it
           </button>
