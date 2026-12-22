@@ -56,6 +56,7 @@ import type {
 } from '@ptah-extension/harness-sync';
 import type { HarnessHealth, SkillSummary } from '@ptah-extension/shared';
 import { summarizeHarnessHealth } from '@ptah-extension/shared';
+import { FileType } from '@ptah-extension/platform-core';
 import type {
   IWorkspaceProvider,
   IPlatformCommands,
@@ -2697,11 +2698,14 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
     const suite = buildSuite();
     suite.fileSystem.rename.mockClear();
     const written: string[] = [];
-    const original = suite.fileSystem.writeFile.getMockImplementation();
-    suite.fileSystem.writeFile.mockImplementation(async (path, content) => {
-      written.push(path);
-      return original?.(path, content);
-    });
+    const original =
+      suite.fileSystem.writeFileExclusive.getMockImplementation();
+    suite.fileSystem.writeFileExclusive.mockImplementation(
+      async (path, content) => {
+        written.push(path);
+        return original?.(path, content);
+      },
+    );
     const result = await start(suite, { intake: INTAKE });
 
     expect(written.some((path) => path.includes('project-state'))).toBe(true);
@@ -2754,6 +2758,28 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
     );
   });
 
+  it('does not append to a .gitignore that is a link', async () => {
+    const suite = buildSuite();
+    suite.fileSystem.__state.files.set(
+      '/ws/.gitignore',
+      new TextEncoder().encode('dist\n'),
+    );
+    const stat = suite.fileSystem.lstat.getMockImplementation();
+    suite.fileSystem.lstat.mockImplementation(async (path) =>
+      path.endsWith('.gitignore')
+        ? { type: FileType.SymbolicLink, ctime: 0, mtime: 0, size: 0 }
+        : (stat?.(path) as ReturnType<typeof suite.fileSystem.lstat>),
+    );
+
+    const result = await start(suite, { intake: INTAKE });
+
+    expect(readFileText(suite, '/ws/.gitignore')).toBe('dist\n');
+    expect(result).toMatchObject({ success: true });
+    expect(suite.logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('.gitignore is a link'),
+    );
+  });
+
   it('logs and ignores a .gitignore write failure', async () => {
     const suite = buildSuite();
     suite.fileSystem.__state.files.set(
@@ -2777,11 +2803,14 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
 
   it('sets stateSeeded false and tells the agent to create the file when the seed fails', async () => {
     const suite = buildSuite();
-    const original = suite.fileSystem.writeFile.getMockImplementation();
-    suite.fileSystem.writeFile.mockImplementation(async (path, content) => {
-      if (path.includes('project-state')) throw new Error('disk full');
-      return original?.(path, content);
-    });
+    const original =
+      suite.fileSystem.writeFileExclusive.getMockImplementation();
+    suite.fileSystem.writeFileExclusive.mockImplementation(
+      async (path, content) => {
+        if (path.includes('project-state')) throw new Error('disk full');
+        return original?.(path, content);
+      },
+    );
 
     const result = await start(suite, { intake: INTAKE });
 

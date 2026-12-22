@@ -12,7 +12,11 @@
 import { randomUUID } from 'crypto';
 import * as path from 'path';
 
-import type { IFileSystemProvider } from '@ptah-extension/platform-core';
+import { FileType } from '@ptah-extension/platform-core';
+import type {
+  FileStat,
+  IFileSystemProvider,
+} from '@ptah-extension/platform-core';
 import {
   PROJECT_STATE_LIMITS,
   PROJECT_STATE_RELATIVE_PATH,
@@ -55,6 +59,8 @@ export interface ProjectStateIoOptions {
   now?: () => string;
   newId?: () => string;
   sleep?: (ms: number) => Promise<void>;
+  /** Random part of the temp file name. */
+  tmpToken?: () => string;
 }
 
 export function projectStateFilePath(workspaceRoot: string): string {
@@ -192,28 +198,77 @@ function serializeForFile(state: ProjectState): string {
   throw new StateTooLargeError();
 }
 
-/** Temp file, then rename. The temp file is removed when the write fails. */
+/** A path the write needs is a link or not a directory. Nothing was written. */
+class UnsafeStatePathError extends Error {
+  readonly code = 'EUNSAFE_PATH';
+  constructor() {
+    super('the .ptah folder is a link or not a folder');
+    this.name = 'UnsafeStatePathError';
+  }
+}
+
+/** `lstat` that reports a missing path as `undefined` and rethrows anything else. */
+async function lstatIfPresent(
+  fs: IFileSystemProvider,
+  target: string,
+): Promise<FileStat | undefined> {
+  try {
+    return await fs.lstat(target);
+  } catch (error: unknown) {
+    if (errorCode(error) !== 'ENOENT') throw error;
+    // degradation-audit: optional-capability - a missing path is the normal first-write case.
+    return undefined;
+  }
+}
+
+/** Refuse a `.ptah` that exists as anything but a real directory (a link could redirect the write). */
+async function requireRealStateDir(
+  fs: IFileSystemProvider,
+  stateDir: string,
+): Promise<void> {
+  const stat = await lstatIfPresent(fs, stateDir);
+  if (stat && stat.type !== FileType.Directory)
+    throw new UnsafeStatePathError();
+}
+
+/**
+ * Temp file, then rename. The temp file has a random name and is created
+ * exclusively, so a planted file or link at that path is never written
+ * through. It is removed when the write fails.
+ */
 async function writeAtomic(
   fs: IFileSystemProvider,
   workspaceRoot: string,
   state: ProjectState,
   sleep: (ms: number) => Promise<void>,
+  tmpToken: () => string,
 ): Promise<void> {
   const finalPath = projectStateFilePath(workspaceRoot);
-  const tmpPath = `${finalPath}${TMP_SUFFIX}`;
+  const stateDir = path.join(workspaceRoot, STATE_DIR);
+  const tmpPath = path.join(
+    stateDir,
+    `${path.basename(finalPath)}.${tmpToken()}${TMP_SUFFIX}`,
+  );
   // Checked before any file is touched: a too-large state must never replace a
   // file the reader can still open.
   const serialized = serializeForFile(state);
-  await fs.createDirectory(path.join(workspaceRoot, STATE_DIR));
+  // Checked before and after the create: the first stops `createDirectory`
+  // from following a link, the second catches one planted in between.
+  await requireRealStateDir(fs, stateDir);
+  await fs.createDirectory(stateDir);
+  await requireRealStateDir(fs, stateDir);
   try {
-    await fs.writeFile(tmpPath, serialized);
+    await fs.writeFileExclusive(tmpPath, serialized);
     await renameWithRetry(fs, tmpPath, finalPath, sleep);
   } catch (error: unknown) {
-    try {
-      await fs.delete(tmpPath);
-    } catch {
-      // degradation-audit: reported - the original write error is rethrown
-      // below; a leftover `.tmp` is overwritten by the next write.
+    // EEXIST: the path was not created by this write, so it is not removed.
+    if (errorCode(error) !== 'EEXIST') {
+      try {
+        await fs.delete(tmpPath);
+      } catch {
+        // degradation-audit: reported - the original write error is rethrown
+        // below; a leftover `.tmp` has a random name and is harmless.
+      }
     }
     throw error;
   }
@@ -233,6 +288,7 @@ export function updateProjectState(
   const now = options.now ?? (() => new Date().toISOString());
   const newId = options.newId ?? randomUUID;
   const sleep = options.sleep ?? defaultSleep;
+  const tmpToken = options.tmpToken ?? randomUUID;
   return enqueue(
     workspaceRoot,
     async (): Promise<ProjectStateIoUpdateResult> => {
@@ -240,7 +296,7 @@ export function updateProjectState(
         const current = await readProjectState(fs, workspaceRoot);
         const result = applyProjectStateUpdate(current, update, now(), newId);
         if (result.kind === 'written') {
-          await writeAtomic(fs, workspaceRoot, result.state, sleep);
+          await writeAtomic(fs, workspaceRoot, result.state, sleep, tmpToken);
         }
         return result;
       } catch (error: unknown) {
@@ -278,6 +334,7 @@ export function seedProjectStateFile(
   options: ProjectStateIoOptions = {},
 ): Promise<ProjectStateSeedFileResult> {
   const sleep = options.sleep ?? defaultSleep;
+  const tmpToken = options.tmpToken ?? randomUUID;
   return enqueue(
     workspaceRoot,
     async (): Promise<ProjectStateSeedFileResult> => {
@@ -293,7 +350,7 @@ export function seedProjectStateFile(
           );
           archivedPrevious = true;
         }
-        await writeAtomic(fs, workspaceRoot, state, sleep);
+        await writeAtomic(fs, workspaceRoot, state, sleep, tmpToken);
         return { kind: 'ok', archivedPrevious };
       } catch (error: unknown) {
         if (error instanceof StateTooLargeError) {

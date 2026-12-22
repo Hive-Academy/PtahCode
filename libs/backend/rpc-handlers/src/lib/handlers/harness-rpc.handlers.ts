@@ -46,6 +46,7 @@ import {
   type SkillSyncGate,
 } from '@ptah-extension/harness-sync';
 import {
+  FileType,
   PLATFORM_TOKENS,
   type IWorkspaceProvider,
   type IPlatformCommands,
@@ -56,9 +57,7 @@ import {
   readProjectState,
   seedProjectStateFile,
 } from '@ptah-extension/vscode-lm-tools';
-import {
-  buildSeedProjectState,
-} from '@ptah-extension/shared/schemas';
+import { buildSeedProjectState } from '@ptah-extension/shared/schemas';
 import { probeStackToolchain } from '@ptah-extension/workspace-intelligence';
 import {
   PLUGIN_MARKETPLACE_TOKENS,
@@ -1315,6 +1314,14 @@ export class HarnessRpcHandlers {
     const gitignorePath = join(workspaceRoot, '.gitignore');
     try {
       if (!(await this.fileSystem.exists(gitignorePath))) return false;
+      // A link could send the append outside the workspace.
+      const { type } = await this.fileSystem.lstat(gitignorePath);
+      if (type === FileType.SymbolicLink) {
+        this.logger.warn(
+          '[harness:start-new-project] .gitignore is a link; the project state rules were not added',
+        );
+        return false;
+      }
       const current = await this.fileSystem.readFile(gitignorePath);
       const present = new Set(
         current.split(/\r?\n/).map((line) => line.trim()),

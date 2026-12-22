@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 
+import { FileType } from '@ptah-extension/platform-core';
 import { createMockFileSystemProvider } from '@ptah-extension/platform-core/testing';
 import type { MockFileSystemProvider } from '@ptah-extension/platform-core/testing';
 import { PROJECT_STATE_LIMITS } from '@ptah-extension/shared';
@@ -57,7 +58,20 @@ function errno(code: string): Error {
   return Object.assign(new Error(code), { code });
 }
 
-const options = { now: () => NOW, sleep: noSleep };
+const TOKEN = 'tok';
+const TMP = `${FILE}.${TOKEN}.tmp`;
+const options = { now: () => NOW, sleep: noSleep, tmpToken: () => TOKEN };
+
+/** Make `lstat` report these paths as links; every other path answers as before. */
+function plantLinks(fs: MockFileSystemProvider, links: string[]): void {
+  const original = fs.lstat.getMockImplementation();
+  fs.lstat.mockImplementation(async (target: string) => {
+    if (links.includes(target)) {
+      return { type: FileType.SymbolicLink, ctime: 0, mtime: 0, size: 0 };
+    }
+    return original ? original(target) : fs.stat(target);
+  });
+}
 
 describe('project-state-io', () => {
   let fs: MockFileSystemProvider;
@@ -115,12 +129,13 @@ describe('project-state-io', () => {
         options,
       );
       expect(result.kind).toBe('written');
-      expect(fs.writeFile).toHaveBeenCalledWith(
-        `${FILE}.tmp`,
+      expect(fs.writeFileExclusive).toHaveBeenCalledWith(
+        TMP,
         expect.any(String),
       );
-      expect(fs.rename).toHaveBeenCalledWith(`${FILE}.tmp`, FILE);
-      expect(fs.__state.files.has(`${FILE}.tmp`)).toBe(false);
+      expect(fs.writeFile).not.toHaveBeenCalled();
+      expect(fs.rename).toHaveBeenCalledWith(TMP, FILE);
+      expect(fs.__state.files.has(TMP)).toBe(false);
       expect(stored(fs).revision).toBe(2);
       expect(stored(fs).facts.map((fact) => fact.id)).toContain('goal');
     });
@@ -152,8 +167,8 @@ describe('project-state-io', () => {
       expect(result.kind).toBe('io-error');
       expect(fs.rename).toHaveBeenCalledTimes(PROJECT_STATE_RENAME_RETRIES + 1);
       expect(noSleep).toHaveBeenCalledTimes(PROJECT_STATE_RENAME_RETRIES);
-      expect(fs.delete).toHaveBeenCalledWith(`${FILE}.tmp`);
-      expect(fs.__state.files.has(`${FILE}.tmp`)).toBe(false);
+      expect(fs.delete).toHaveBeenCalledWith(TMP);
+      expect(fs.__state.files.has(TMP)).toBe(false);
       expect(stored(fs)).toEqual(before);
     });
 
@@ -177,9 +192,9 @@ describe('project-state-io', () => {
       const gate = new Promise<void>((resolve) => {
         release = resolve;
       });
-      const realWrite = fs.writeFile.getMockImplementation();
-      if (!realWrite) throw new Error('mock has no writeFile');
-      fs.writeFile.mockImplementationOnce(async (path, content) => {
+      const realWrite = fs.writeFileExclusive.getMockImplementation();
+      if (!realWrite) throw new Error('mock has no writeFileExclusive');
+      fs.writeFileExclusive.mockImplementationOnce(async (path, content) => {
         order.push('first-start');
         await gate;
         await realWrite(path, content);
@@ -388,6 +403,78 @@ describe('project-state-io', () => {
     });
   });
 
+  describe('link safety', () => {
+    it('refuses a temp path that already exists as a link and writes nothing through it', async () => {
+      store(fs, JSON.stringify(seed()));
+      fs.__state.files.set(TMP, new TextEncoder().encode('outside'));
+      plantLinks(fs, [TMP]);
+      const result = await updateProjectState(
+        fs,
+        ROOT,
+        patch({ upsert: { facts: [newFact('goal')] } }),
+        options,
+      );
+      expect(result.kind).toBe('io-error');
+      expect(new TextDecoder().decode(fs.__state.files.get(TMP))).toBe(
+        'outside',
+      );
+      expect(fs.delete).not.toHaveBeenCalledWith(TMP);
+      expect(fs.rename).not.toHaveBeenCalled();
+    });
+
+    it('refuses a .ptah folder that is a link', async () => {
+      const before = seed();
+      store(fs, JSON.stringify(before));
+      plantLinks(fs, ['/work/shop/.ptah']);
+      const result = await updateProjectState(
+        fs,
+        ROOT,
+        patch({ upsert: { facts: [newFact('goal')] } }),
+        options,
+      );
+      expect(result).toMatchObject({ kind: 'io-error' });
+      expect(JSON.stringify(result)).not.toContain('/work/shop');
+      expect(fs.createDirectory).not.toHaveBeenCalled();
+      expect(fs.writeFileExclusive).not.toHaveBeenCalled();
+      expect(stored(fs)).toEqual(before);
+    });
+
+    it('refuses a .ptah link on a seed write', async () => {
+      plantLinks(fs, ['/work/shop/.ptah']);
+      const result = await seedProjectStateFile(fs, ROOT, seed(), options);
+      expect(result).toMatchObject({ kind: 'io-error' });
+      expect(fs.writeFileExclusive).not.toHaveBeenCalled();
+    });
+
+    it('refuses a .ptah that is a link planted while the folder is created', async () => {
+      fs.createDirectory.mockImplementationOnce(async () => {
+        plantLinks(fs, ['/work/shop/.ptah']);
+      });
+      const result = await seedProjectStateFile(fs, ROOT, seed(), options);
+      expect(result).toMatchObject({ kind: 'io-error' });
+      expect(fs.writeFileExclusive).not.toHaveBeenCalled();
+    });
+
+    it('writes a missing state file normally when nothing is a link', async () => {
+      const result = await updateProjectState(
+        fs,
+        ROOT,
+        patch({
+          baseRevision: 0,
+          set: {
+            stage: { index: 1, total: 4, label: 'Start' },
+            status: 'working',
+          },
+        }),
+        options,
+      );
+      expect(result.kind).toBe('written');
+      expect(fs.createDirectory).toHaveBeenCalledWith('/work/shop/.ptah');
+      expect(fs.rename).toHaveBeenCalledWith(TMP, FILE);
+      expect(stored(fs).revision).toBe(1);
+    });
+  });
+
   describe('seedProjectStateFile', () => {
     it('writes the seed and shares the queue with updates', async () => {
       const state = seed();
@@ -420,7 +507,7 @@ describe('project-state-io', () => {
     });
 
     it('returns an io-error when the write fails', async () => {
-      fs.writeFile.mockRejectedValueOnce(errno('ENOSPC'));
+      fs.writeFileExclusive.mockRejectedValueOnce(errno('ENOSPC'));
       const result = await seedProjectStateFile(fs, ROOT, seed(), options);
       expect(result).toMatchObject({ kind: 'io-error' });
     });
