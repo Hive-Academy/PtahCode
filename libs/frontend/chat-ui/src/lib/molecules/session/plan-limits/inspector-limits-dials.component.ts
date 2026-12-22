@@ -211,10 +211,10 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
       align-items: center;
       min-width: 0;
       padding: var(--ptah-space-2) var(--ptah-space-1) var(--ptah-space-1);
-      /* The dial takes half of the card, so a pair of dials fills it. The ring
-         scales with the SVG and the value scales with the dial. */
+      /* Only the ring is large. It stops at 56px in a wide rail, and a pair
+         still fits a narrow card. Text keeps the sizes of the rail. */
       container-type: inline-size;
-      --dial-size: min(112px, calc((100cqi - var(--ptah-space-1)) / 2));
+      --dial-size: min(56px, calc((100cqi - var(--ptah-space-1)) / 2));
       border: 1px solid var(--surface-border);
       border-radius: var(--ptah-card-radius-inset);
       background: var(--surface-block-fill);
@@ -315,7 +315,7 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
     }
     .dial-value {
       position: absolute;
-      font-size: calc(var(--dial-size) * 0.28);
+      font-size: 13px;
       font-weight: 600;
       font-variant-numeric: tabular-nums;
       line-height: 1;
@@ -368,14 +368,8 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
       display: grid;
       place-items: center;
     }
-    .meter,
-    .cap-only {
-      justify-content: center;
-      min-height: var(--dial-size);
-    }
     .meter-value {
-      font-size: calc(var(--dial-size) * 0.32);
-      line-height: 1.1;
+      font-size: 13px;
       font-weight: 600;
       color: var(--base-content, oklch(var(--bc)));
     }
@@ -387,7 +381,6 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
       justify-content: center;
       width: 100%;
       min-height: 24px;
-      margin-top: var(--ptah-space-2);
     }
     .cell-foot {
       display: flex;
