@@ -120,7 +120,22 @@ function parseFrontmatter(content: string): {
   return {
     name: nameMatch ? nameMatch[1].trim().replace(/^['"]|['"]$/g, '') : '',
     description: descMatch
-      ? descMatch[1].trim().replace(/^['"]|['"]$/g, '')
+      ? (blockScalarText(frontmatter, descMatch) ??
+        descMatch[1].trim().replace(/^['"]|['"]$/g, ''))
       : '',
   };
+}
+
+/**
+ * The text of a YAML block scalar (`description: >-` or `|`) on one line, or
+ * undefined when the value is not one. Its text is the indented lines below.
+ */
+function blockScalarText(
+  frontmatter: string,
+  field: RegExpMatchArray,
+): string | undefined {
+  if (!/^[>|][+\-\d]{0,2}(\s+#.*)?$/.test(field[1].trim())) return undefined;
+  const below = frontmatter.slice((field.index ?? 0) + field[0].length);
+  const block = /^(?:\r?\n(?:[ \t]+.*|(?=\r?\n|$)))*/.exec(below)?.[0] ?? '';
+  return block.replace(/\s+/g, ' ').trim();
 }

@@ -26,10 +26,14 @@ const HEADER = `## Skills
 
 When a skill below matches your task, read its SKILL.md first and resolve its paths from its folder. Load skills that coordinate agents, lanes or sessions only if your task asks for that.`;
 
+/**
+ * A folder name the list may print. The name is repository content and goes
+ * into the prompt as is, so one with a line break or prose is left out.
+ */
+const SKILL_FOLDER_NAME = /^[\p{L}\p{N}][\p{L}\p{N}._-]{0,63}$/u;
+
 /** The first sentence of a description, cut at a word when it is still long. */
 function shortDescription(description: string): string {
-  // A YAML block scalar (`>-`, `|`) has its text on later lines; show the name alone.
-  if (/^[>|][+-]?$/.test(description)) return '';
   const sentence = /^.*?[.!?](?=\s|$)/.exec(description)?.[0] ?? description;
   if (sentence.length <= DESCRIPTION_MAX_CHARS) return sentence;
   const cut = sentence.slice(0, DESCRIPTION_MAX_CHARS - 1);
@@ -65,15 +69,18 @@ export function renderLaneSkillCatalog(workingDirectory: string): string | undef
 
   let text = HEADER;
   let omitted = 0;
+  const omittedFrom = new Set<string>();
   for (const parent of parents) {
-    let heading = `\n\nIn ${join(parent, 'skills')} (read <name>/SKILL.md):`;
+    const folder = join(parent, 'skills');
+    let heading = `\n\nIn ${folder} (read <name>/SKILL.md):`;
     for (const skill of discoverPluginSkills([parent])) {
-      if (listed.has(skill.skillId)) continue;
+      if (listed.has(skill.skillId) || !SKILL_FOLDER_NAME.test(skill.skillId)) continue;
       listed.add(skill.skillId);
       const description = shortDescription(skill.description);
       const row = `${heading}\n- ${skill.skillId}${description ? `: ${description}` : ''}`;
       if (Buffer.byteLength(text + row) > LANE_SKILL_CATALOG_MAX_BYTES) {
         omitted++;
+        omittedFrom.add(folder);
         continue;
       }
       text += row;
@@ -82,6 +89,6 @@ export function renderLaneSkillCatalog(workingDirectory: string): string | undef
   }
   if (text === HEADER) return undefined;
   return omitted > 0
-    ? `${text}\n\n${omitted} more skills are in these folders but not listed here.`
+    ? `${text}\n\n${omitted} more skills are not listed here. If none above matches your task, list the folder names in ${[...omittedFrom].join(' and ')} once.`
     : text;
 }
