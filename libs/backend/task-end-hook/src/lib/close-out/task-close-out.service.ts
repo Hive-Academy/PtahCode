@@ -347,10 +347,12 @@ export class TaskCloseOutService {
         this.recordSessionCloseFailure(runId, error);
       }
     }
+    const previousMemory = run.steps.find((step) => step.step === 'memory');
     await this.step(
       runId,
       'memory',
-      () => this.curateMemory(runId, run.taskId, mainRoot, sessionIds),
+      () =>
+        this.curateMemory(runId, run.taskId, mainRoot, sessionIds, previousMemory),
       false,
       manual,
     );
@@ -372,20 +374,36 @@ export class TaskCloseOutService {
    * - The detail lists the sessions that succeeded. A retry reads that list
    *   from the stored detail and curates only the other sessions, so a session
    *   with a finished pass is not sent to the curator a second time.
+   * - The list is saved after each session that succeeds, so a crash in the
+   *   loop loses at most the session that was running.
+   * - A retry with no linked sessions (the links can be removed between two
+   *   attempts) never turns a failed step into a skipped one and never drops
+   *   the saved list: sessions that failed before still need a pass, and a
+   *   manual retry can reach them again once the links are back.
    */
   private async curateMemory(
     runId: string,
     taskId: string,
     mainRoot: string,
     sessionIds: readonly string[],
+    previous: CloseOutStepRecord | undefined,
   ): Promise<StepResult> {
     const sessions = new Set(sessionIds);
-    if (sessions.size === 0)
-      return { state: 'skipped', reason: 'no-linked-sessions' };
-    const done = parseDoneRefs(
-      this.store.getCloseOut(runId)?.steps.find((s) => s.step === 'memory')
-        ?.detail ?? null,
-    );
+    if (sessions.size === 0) {
+      if (previous?.state === 'failed' || previous?.state === 'running')
+        return {
+          state: 'failed',
+          reason: previous.reason ?? 'curation-failed',
+          detail: previous.detail,
+        };
+      return {
+        state: 'skipped',
+        reason: 'no-linked-sessions',
+        detail: previous?.detail ?? null,
+      };
+    }
+    const done = parseDoneRefs(this.storedMemoryDetail(runId));
+    const finished = new Set(done);
     const outcomes: SessionCurationOutcome[] = [];
     for (const sessionId of sessions) {
       const ref = sessionRef(sessionId);
@@ -402,8 +420,11 @@ export class TaskCloseOutService {
       }
       const outcome = await this.curateSession(sessionId, ref, mainRoot);
       outcomes.push(outcome);
-      if (isIssue(outcome)) {
-        this.logger.warn('[task-close-out] memory curation did not succeed', {
+      if (isSuccess(outcome)) {
+        finished.add(ref);
+        this.saveProgress(runId, finished);
+      } else if (isIssue(outcome)) {
+        this.warnSafely('[task-close-out] memory curation did not succeed', {
           runId,
           taskId,
           sessionId,
@@ -429,6 +450,46 @@ export class TaskCloseOutService {
     if (ran === 0)
       return { state: 'skipped', reason: 'all-sessions-gated', detail };
     return { state: 'ok', reason: null, detail };
+  }
+
+  private storedMemoryDetail(runId: string): string | null {
+    return (
+      this.store
+        .getCloseOut(runId)
+        ?.steps.find((step) => step.step === 'memory')?.detail ?? null
+    );
+  }
+
+  /**
+   * Saves the sessions that finished, while the step is still running. The
+   * final detail replaces it. This is best effort: a failed write costs a
+   * repeat pass after a crash, and must not stop the loop.
+   */
+  private saveProgress(runId: string, finished: ReadonlySet<string>): void {
+    try {
+      this.store.recordCloseOutStepProgress(
+        runId,
+        'memory',
+        `in-progress done=${[...finished].join(',')}`,
+      );
+    } catch (error: unknown) {
+      // degradation-audit: reported - the final detail still lists the
+      // sessions; only crash safety is lost for this session.
+      this.warnSafely('[task-close-out] memory progress not saved', {
+        runId,
+        reason: sanitizeCloseOutError(error),
+      });
+    }
+  }
+
+  /** A logging failure must never lose an outcome or block a state write. */
+  private warnSafely(message: string, context: Record<string, unknown>): void {
+    try {
+      this.logger.warn(message, context);
+    } catch {
+      // degradation-audit: optional-capability - the outcome is also in the
+      // stored step detail, so a broken log sink loses only the log line.
+    }
   }
 
   private async curateSession(
@@ -729,17 +790,29 @@ export class TaskCloseOutService {
     try {
       result = await action();
     } catch (error: unknown) {
-      this.logger.error(
-        '[task-close-out] step failed',
-        error instanceof Error ? error : new Error(String(error)),
-      );
-      // The memory detail lists the sessions that already succeeded; keep it,
-      // or a retry would curate those sessions again.
-      result = {
-        state: 'failed',
-        reason: 'dependency-failed',
-        detail: name === 'memory' ? (current?.detail ?? null) : null,
-      };
+      try {
+        this.logger.error(
+          '[task-close-out] step failed',
+          error instanceof Error ? error : new Error(String(error)),
+        );
+      } catch {
+        // degradation-audit: optional-capability - a broken log sink must not
+        // leave the step running; the failed state below is the record.
+      }
+      // The memory detail lists the sessions that already succeeded, and the
+      // loop saves it while it runs; read the stored value, not the one from
+      // before this attempt, or a retry would curate those sessions again.
+      let detail: string | null = null;
+      if (name === 'memory') {
+        try {
+          detail = this.storedMemoryDetail(runId) ?? current?.detail ?? null;
+        } catch {
+          // degradation-audit: optional-capability - fall back to the detail
+          // read before the attempt.
+          detail = current?.detail ?? null;
+        }
+      }
+      result = { state: 'failed', reason: 'dependency-failed', detail };
     }
     this.store.finishCloseOutStep(
       runId,

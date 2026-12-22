@@ -125,6 +125,15 @@ class Store implements ITaskCloseOutStore {
   startCloseOutStep(_runId: string, step: CloseOutStep): void {
     this.change(step, 'running', null, true);
   }
+  recordCloseOutStepProgress(
+    _runId: string,
+    step: CloseOutStep,
+    detail: string,
+  ): void {
+    const entry = this.record?.steps.find((item) => item.step === step);
+    if (entry?.state !== 'running') throw new Error('close-out step unavailable');
+    this.change(step, 'running', entry.reason, false, detail);
+  }
   finishCloseOutStep(
     _runId: string,
     step: CloseOutStep,
@@ -1665,18 +1674,68 @@ describe('TaskCloseOutService', () => {
       expect(memoryOf(last)).toMatchObject({ state: 'ok', reason: null });
     });
 
-    it('keeps the done list when the step itself fails', async () => {
+    it('keeps the outcomes when the warning log throws', async () => {
       const curate = jest
         .fn()
         .mockResolvedValueOnce(ran)
         .mockResolvedValueOnce(stalled)
-        .mockResolvedValueOnce(stalled)
         .mockResolvedValueOnce(ran);
       const { log, service } = memoryHost(curate);
+      jest.mocked(log.warn).mockImplementation(() => {
+        throw new Error('log sink failed');
+      });
+      const run = await service.run({
+        ...input,
+        sessionIds: ['s1', 's2', 's3'],
+      });
+      expect(curate).toHaveBeenCalledTimes(3);
+      expect(memoryOf(run)).toMatchObject({
+        state: 'failed',
+        reason: 'curation-partial',
+      });
+      expect(memoryOf(run)?.detail).toContain(
+        `done=${sessionRef('s1')},${sessionRef('s3')}`,
+      );
+    });
+
+    it('does not leave the step running when the error log throws', async () => {
+      const { log, store, service } = memoryHost(jest.fn().mockResolvedValue(ran));
+      jest.mocked(log.error).mockImplementation(() => {
+        throw new Error('log sink failed');
+      });
+      const real = store.getCloseOut.bind(store);
+      let armed = true;
+      jest.spyOn(store, 'getCloseOut').mockImplementation(() => {
+        if (armed && new Error().stack?.includes('storedMemoryDetail')) {
+          armed = false;
+          throw new Error('store read failed');
+        }
+        return real();
+      });
+      const run = await service.run({ ...input, sessionIds: ['s1'] });
+      expect(memoryOf(run)).toMatchObject({
+        state: 'failed',
+        reason: 'dependency-failed',
+      });
+    });
+
+    it('keeps the saved done list when the step itself fails after progress was saved', async () => {
+      const curate = jest
+        .fn()
+        .mockResolvedValueOnce(ran)
+        .mockResolvedValueOnce(stalled)
+        .mockResolvedValueOnce(ran);
+      const { store, service } = memoryHost(curate);
       const sessionIds = ['s1', 's2'];
       await service.run({ ...input, sessionIds });
-      jest.mocked(log.warn).mockImplementationOnce(() => {
-        throw new Error('log sink failed');
+      const real = store.getCloseOut.bind(store);
+      let armed = true;
+      jest.spyOn(store, 'getCloseOut').mockImplementation(() => {
+        if (armed && new Error().stack?.includes('curateMemory')) {
+          armed = false;
+          throw new Error('store read failed');
+        }
+        return real();
       });
       const broken = await service.run({ ...input, sessionIds });
       expect(memoryOf(broken)).toMatchObject({
@@ -1685,13 +1744,72 @@ describe('TaskCloseOutService', () => {
       });
       expect(memoryOf(broken)?.detail).toContain(`done=${sessionRef('s1')}`);
       const last = await service.run({ ...input, sessionIds });
-      expect(curate.mock.calls.map(([id]) => id)).toEqual([
-        's1',
-        's2',
-        's2',
-        's2',
-      ]);
+      expect(curate.mock.calls.map(([id]) => id)).toEqual(['s1', 's2', 's2']);
       expect(memoryOf(last)?.state).toBe('ok');
+    });
+
+    it('saves progress after each session that succeeds', async () => {
+      const curate = jest
+        .fn()
+        .mockResolvedValueOnce(ran)
+        .mockResolvedValueOnce(stalled)
+        .mockResolvedValueOnce(ran);
+      const { store, service } = memoryHost(curate);
+      const progress = jest.spyOn(store, 'recordCloseOutStepProgress');
+      await service.run({ ...input, sessionIds: ['s1', 's2', 's3'] });
+      expect(progress.mock.calls.map(([, , detail]) => detail)).toEqual([
+        `in-progress done=${sessionRef('s1')}`,
+        `in-progress done=${sessionRef('s1')},${sessionRef('s3')}`,
+      ]);
+    });
+
+    it('does not curate a saved session again after a crash in the loop', async () => {
+      const curate = jest.fn().mockResolvedValue(ran);
+      const { store, service } = memoryHost(curate);
+      const request = { ...input, sessionIds: ['s1', 's2'] };
+      const { record } = service.recordMerge(request);
+      // The first attempt saved s1 and then the process stopped: the step is
+      // still running and its detail is the progress line.
+      store.startCloseOutStep(record.runId, 'memory');
+      store.recordCloseOutStepProgress(
+        record.runId,
+        'memory',
+        `in-progress done=${sessionRef('s1')}`,
+      );
+      const run = await service.run(request);
+      expect(curate.mock.calls.map(([id]) => id)).toEqual(['s2']);
+      expect(memoryOf(run)).toMatchObject({ state: 'ok', reason: null });
+    });
+
+    it('keeps a failed step and its done list when a retry has no linked sessions', async () => {
+      const curate = jest
+        .fn()
+        .mockResolvedValueOnce(ran)
+        .mockResolvedValueOnce(stalled)
+        .mockResolvedValueOnce(ran);
+      const { service } = memoryHost(curate);
+      const first = await service.run({ ...input, sessionIds: ['s1', 's2'] });
+      const empty = await service.run({ ...input, sessionIds: [] });
+      expect(memoryOf(empty)).toMatchObject({
+        state: 'failed',
+        reason: 'curation-partial',
+        detail: memoryOf(first)?.detail,
+      });
+      // The links come back, and a manual retry reaches the failed session.
+      service.start({ ...input, sessionIds: ['s1', 's2'] }, true);
+      const last = await service.run({ ...input, sessionIds: ['s1', 's2'] });
+      expect(curate.mock.calls.map(([id]) => id)).toEqual(['s1', 's2', 's2']);
+      expect(memoryOf(last)).toMatchObject({ state: 'ok', reason: null });
+    });
+
+    it('still skips a first attempt with no linked sessions', async () => {
+      const { service } = memoryHost(jest.fn());
+      const run = await service.run({ ...input, sessionIds: [] });
+      expect(memoryOf(run)).toMatchObject({
+        state: 'skipped',
+        reason: 'no-linked-sessions',
+        detail: null,
+      });
     });
 
     it('keeps the earlier successes across repeated failures and a manual retry', async () => {

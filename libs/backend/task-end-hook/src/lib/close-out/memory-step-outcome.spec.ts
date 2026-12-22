@@ -56,6 +56,28 @@ describe('sanitizeCloseOutError', () => {
     expect(sanitizeCloseOutError(new Error(message))).toBe(`Error: ${expected}`);
   });
 
+  describe('a quoted credential value', () => {
+    const key = ['pass', 'word'].join('');
+    it.each([
+      ['double quotes with spaces', `${key}="two words here" failed`],
+      ['single quotes with spaces', `${key}='two words here' failed`],
+      ['an escaped quote inside', `${key}="two \\"words\\" here" failed`],
+      ['a JSON member', `{"${key}": "two words here"} failed`],
+    ])('redacts %s whole', (_label, message) => {
+      const out = sanitizeCloseOutError(new Error(message));
+      expect(out).not.toMatch(/two|words|here/);
+      expect(out).toContain('[redacted]');
+    });
+
+    it('redacts an unterminated quote to the end of the line', () => {
+      const out = sanitizeCloseOutError(
+        new Error(`${key}="two words here\nnext line`),
+      );
+      expect(out).not.toMatch(/two|words|here/);
+      expect(out).toContain('next line');
+    });
+  });
+
   it('keeps the class name, joins lines and removes the separator character', () => {
     expect(sanitizeCloseOutError(new RangeError('a\n b | c'))).toBe(
       'RangeError: a b / c',
