@@ -448,6 +448,29 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     );
   }
 
+  askPiPlan(
+    input: Record<string, unknown>,
+    toolUseId: string,
+    sessionId: SessionId,
+    signal: AbortSignal,
+    tabId: TabId,
+  ): Promise<PermissionResult> {
+    if (!SessionId.validate(sessionId) || !TabId.validate(tabId)) {
+      return Promise.resolve({
+        behavior: 'deny' as const,
+        message: 'No active chat tab for this plan approval.',
+      });
+    }
+    return this.exitPlanMode.handleExitPlanMode(
+      input,
+      toolUseId,
+      sessionId,
+      signal,
+      tabId,
+      { broadcastPlanModeChange: false },
+    );
+  }
+
   getPendingPermissionCount(sessionId?: string): number {
     return [...this.pendingRequests.values()].filter(
       (request) =>
@@ -1532,7 +1555,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       description,
       timeoutAt,
       sessionId,
-      canAlwaysAllow: Boolean(sessionId),
+      canAlwaysAllow: Boolean(sessionId) && toolName !== 'ExitPlanMode',
       tabId,
       childLabel,
     };

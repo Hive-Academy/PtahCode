@@ -3407,3 +3407,228 @@ describe('SdkPermissionHandler - governor integration (approval wait)', () => {
     governor.dispose();
   });
 });
+
+describe('SdkPermissionHandler - askPiPlan', () => {
+  const SESSION_ID = '11111111-2222-4333-8444-555555555555';
+  const TAB_ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+
+  afterEach(() => {
+    container.clearInstances();
+    jest.clearAllMocks();
+  });
+
+  function makePlanHandler(options?: {
+    deliver?: (message: SentMessage) => boolean | Promise<boolean>;
+    notifyAll?: jest.Mock;
+  }) {
+    const logger = createMockLogger();
+    const sent: SentMessage[] = [];
+    const webviewManager = {
+      sendMessage: jest.fn(
+        async (
+          viewType: string,
+          type: string,
+          payload: Record<string, unknown>,
+        ) => {
+          sent.push({ viewType, type, payload });
+          return options?.deliver
+            ? options.deliver({ viewType, type, payload })
+            : true;
+        },
+      ),
+    };
+    const subagentRegistry = {
+      getToolCallIdByAgentId: jest.fn().mockReturnValue(null),
+      getToolCallIdByName: jest.fn().mockReturnValue(null),
+      get: jest.fn().mockReturnValue(undefined),
+    };
+    const planApprovals = options?.notifyAll
+      ? ({ notifyAll: options.notifyAll } as unknown as ConstructorParameters<
+          typeof SdkPermissionHandler
+        >[10])
+      : undefined;
+    const handler = new SdkPermissionHandler(
+      asLogger(logger),
+      subagentRegistry as unknown as ConstructorParameters<
+        typeof SdkPermissionHandler
+      >[1],
+      webviewManager as unknown as ConstructorParameters<
+        typeof SdkPermissionHandler
+      >[2],
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      planApprovals,
+    );
+    return { handler, sent, logger };
+  }
+
+  it('routes ExitPlanMode to the Pi tab, notifies planApprovals on approval, and does not broadcast global PLAN_MODE_CHANGED', async () => {
+    const notifyAll = jest.fn();
+    const { handler, sent } = makePlanHandler({ notifyAll });
+    const session = asSessionId(SESSION_ID);
+    const tab = asTabId(TAB_ID);
+    if (!session || !tab) throw new Error('Invalid fixture');
+
+    const pending = handler.askPiPlan(
+      { plan: '# Plan\n- Ship feature' },
+      'pi-plan-1',
+      session,
+      new AbortController().signal,
+      tab,
+    );
+    await flushMicrotasks();
+
+    const request = sent.find(
+      (m) => m.type === MESSAGE_TYPES.PERMISSION_REQUEST,
+    )?.payload;
+    expect(request).toMatchObject({
+      toolName: 'ExitPlanMode',
+      toolUseId: 'pi-plan-1',
+      sessionId: SESSION_ID,
+      tabId: TAB_ID,
+      canAlwaysAllow: false,
+      timeoutAt: 0,
+      toolInput: { plan: '# Plan\n- Ship feature' },
+    });
+
+    const requestId = String(request?.['id']);
+    handler.handleResponse(requestId, { id: requestId, decision: 'allow' });
+
+    await expect(pending).resolves.toMatchObject({
+      behavior: 'allow',
+      updatedInput: { plan: '# Plan\n- Ship feature' },
+    });
+    expect(notifyAll).toHaveBeenCalledWith({
+      sessionId: SESSION_ID,
+      tabId: TAB_ID,
+      plan: '# Plan\n- Ship feature',
+    });
+    expect(sent.some((m) => m.type === MESSAGE_TYPES.PLAN_MODE_CHANGED)).toBe(
+      false,
+    );
+  });
+
+  it('returns the user rejection reason without notifying planApprovals', async () => {
+    const notifyAll = jest.fn();
+    const { handler, sent } = makePlanHandler({ notifyAll });
+    const session = asSessionId(SESSION_ID);
+    const tab = asTabId(TAB_ID);
+    if (!session || !tab) throw new Error('Invalid fixture');
+
+    const pending = handler.askPiPlan(
+      { plan: '# Plan' },
+      'pi-plan-deny',
+      session,
+      new AbortController().signal,
+      tab,
+    );
+    await flushMicrotasks();
+
+    const requestId = String(
+      sent.find((m) => m.type === MESSAGE_TYPES.PERMISSION_REQUEST)?.payload[
+        'id'
+      ],
+    );
+    handler.handleResponse(requestId, {
+      id: requestId,
+      decision: 'deny_with_message',
+      reason: 'Add rollback steps first',
+    });
+
+    await expect(pending).resolves.toMatchObject({
+      behavior: 'deny',
+      message: expect.stringContaining('Add rollback steps first'),
+    });
+    expect(notifyAll).not.toHaveBeenCalled();
+  });
+
+  it('cancels cleanly on abort without disturbing other sessions pending prompts', async () => {
+    const notifyAll = jest.fn();
+    const { handler, sent } = makePlanHandler({ notifyAll });
+    const session = asSessionId(SESSION_ID);
+    const tab = asTabId(TAB_ID);
+    const otherSession = asSessionId('22222222-3333-4444-8555-666666666666');
+    const otherTab = asTabId('bbbbbbbb-cccc-4ddd-8eee-ffffffffffff');
+    if (!session || !tab || !otherSession || !otherTab)
+      throw new Error('Invalid fixture');
+
+    const otherPending = handler.createCallback(
+      otherSession,
+      undefined,
+      otherTab,
+    )(
+      'Bash',
+      { command: 'ls' },
+      {
+        signal: new AbortController().signal,
+        toolUseID: 'other-tool',
+        requestId: 'other-tool',
+      },
+    );
+    const ac = new AbortController();
+    const planPending = handler.askPiPlan(
+      { plan: '# Plan' },
+      'pi-plan-abort',
+      session,
+      ac.signal,
+      tab,
+    );
+    await flushMicrotasks();
+
+    ac.abort();
+    await expect(planPending).resolves.toMatchObject({
+      behavior: 'deny',
+    });
+    expect(notifyAll).not.toHaveBeenCalled();
+    expect(handler.getPendingPermissionCount(otherSession)).toBe(1);
+
+    handler.cleanupPendingPermissions(otherSession);
+    await otherPending;
+    expect(
+      sent.some(
+        (m) =>
+          m.type === MESSAGE_TYPES.PERMISSION_REQUEST &&
+          m.payload['toolUseId'] === 'pi-plan-abort',
+      ),
+    ).toBe(true);
+  });
+
+  it('denies cleanly when delivery to the webview fails or tabId is invalid', async () => {
+    const notifyAll = jest.fn();
+    const { handler, sent } = makePlanHandler({
+      deliver: () => false,
+      notifyAll,
+    });
+    const session = asSessionId(SESSION_ID);
+    const tab = asTabId(TAB_ID);
+    if (!session || !tab) throw new Error('Invalid fixture');
+
+    const badTabResult = await handler.askPiPlan(
+      { plan: '# Plan' },
+      'pi-plan-bad-tab',
+      session,
+      new AbortController().signal,
+      'not-a-uuid' as never,
+    );
+    expect(badTabResult).toMatchObject({
+      behavior: 'deny',
+      message: 'No active chat tab for this plan approval.',
+    });
+    expect(sent).toHaveLength(0);
+
+    const deliveryResult = await handler.askPiPlan(
+      { plan: '# Plan' },
+      'pi-plan-undelivered',
+      session,
+      new AbortController().signal,
+      tab,
+    );
+    expect(deliveryResult).toMatchObject({ behavior: 'deny' });
+    expect(notifyAll).not.toHaveBeenCalled();
+  });
+});

@@ -282,6 +282,69 @@ describe('AutopilotStateService', () => {
       consoleLog.mockRestore();
     });
 
+    it('refreshes only the named chat after its plan is approved', async () => {
+      rpc.call.mockResolvedValueOnce(
+        rpcSuccess({ enabled: true, permissionLevel: 'plan' }),
+      );
+      const service = createService();
+      const harness = makeSignalStoreHarness<AutopilotStoreState>(service);
+      await harness.flush();
+      const sessionId = SessionId.create();
+      rpc.call.mockResolvedValueOnce(
+        rpcSuccess({
+          enabled: true,
+          permissionLevel: 'plan',
+          sessionPermissionLevel: 'ask',
+        }),
+      );
+      service.handleMessage({
+        type: MESSAGE_TYPES.PLAN_MODE_CHANGED,
+        payload: { sessionId },
+      });
+      await harness.flush();
+      expect(service.stateFor(sessionId).permissionLevel).toBe('ask');
+      expect(service.stateFor(null).permissionLevel).toBe('plan');
+      expect(harness.signal('agentPlanMode')).toBe(false);
+    });
+
+    it('waits for a pending toggle before it reads the level of a chat', async () => {
+      rpc.call.mockResolvedValueOnce(
+        rpcSuccess({ enabled: true, permissionLevel: 'plan' }),
+      );
+      const service = createService();
+      const harness = makeSignalStoreHarness<AutopilotStoreState>(service);
+      await harness.flush();
+      const sessionId = SessionId.create();
+      let finish = (): void => undefined;
+      rpc.call.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = () =>
+            resolve(rpcSuccess({ enabled: true, permissionLevel: 'yolo' }));
+        }),
+      );
+      const toggle = service.setPermissionLevel('yolo', sessionId);
+      const calls = rpc.call.mock.calls.length;
+      service.handleMessage({
+        type: MESSAGE_TYPES.PLAN_MODE_CHANGED,
+        payload: { sessionId },
+      });
+      expect(rpc.call).toHaveBeenCalledTimes(calls);
+      rpc.call.mockResolvedValueOnce(
+        rpcSuccess({
+          enabled: true,
+          permissionLevel: 'yolo',
+          sessionPermissionLevel: 'yolo',
+        }),
+      );
+      finish();
+      await toggle;
+      await harness.flush();
+      expect(rpc.call).toHaveBeenLastCalledWith('config:autopilot-get', {
+        sessionId,
+      });
+      expect(service.stateFor(sessionId).permissionLevel).toBe('yolo');
+    });
+
     it('handleMessage ignores malformed payloads', async () => {
       rpc.call.mockResolvedValueOnce(
         rpcSuccess({ enabled: false, permissionLevel: 'ask' }),
