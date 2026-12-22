@@ -287,6 +287,35 @@ CREATE TABLE knowledge_project_binding (
 CREATE INDEX idx_knowledge_binding_scope ON knowledge_project_binding(scope_key);
 
 -- ---------------------------------------------------------------------------
+-- The per-area decision state the user sets in the Setup Hub.
+--
+-- Keyed on the SCOPE and the area, not on a base: which classes a project has
+-- accepted is a fact about the project, not about which knowledge base happens
+-- to be enabled for it.
+--
+-- It carries choice and class_name, not only a branch, and that is the point.
+-- vendorAllowList licenses vendors from the chosen product or the accepted
+-- class, so a branch on its own moves 'product-accepted' no further than
+-- 'open' and the setting would silently do nothing.
+--
+-- NEVER written back into .ptah/scope-decisions.md. That file is the user's
+-- document; this table is Ptah's own side of the same question, and the search
+-- response reports which of the two applied.
+-- ---------------------------------------------------------------------------
+CREATE TABLE knowledge_decision_state (
+  scope_key TEXT NOT NULL,
+  area TEXT NOT NULL,
+  branch TEXT NOT NULL CHECK (
+    branch IN ('open','proposed','class-accepted','product-accepted')
+  ),
+  choice TEXT,
+  class_name TEXT,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY(scope_key, area)
+);
+CREATE INDEX idx_knowledge_decision_scope ON knowledge_decision_state(scope_key);
+
+-- ---------------------------------------------------------------------------
 -- Workflow 3: the durable review boundary. Extraction is write-once; the
 -- user's keep/exclude verdict is repeatable and must survive a re-run.
 -- ---------------------------------------------------------------------------

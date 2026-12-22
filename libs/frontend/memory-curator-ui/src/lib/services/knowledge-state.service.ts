@@ -4,6 +4,7 @@ import {
   MESSAGE_TYPES,
   type KnowledgeBaseEntry,
   type KnowledgeProgressPayload,
+  type KnowledgeDecisionStateWire,
   type KnowledgeReleaseBranchWire,
   type KnowledgeReviewDecisionWire,
   type KnowledgeReviewDocument,
@@ -108,6 +109,10 @@ export class KnowledgeStateService implements MessageHandler {
   private readonly _decisionBranch = signal<KnowledgeReleaseBranchWire | null>(
     null,
   );
+  private readonly _decisionAreas = signal<readonly string[]>([]);
+  private readonly _decisionStates = signal<
+    readonly KnowledgeDecisionStateWire[]
+  >([]);
 
   public readonly bases = this._bases.asReadonly();
   public readonly basesState = this._basesState.asReadonly();
@@ -138,6 +143,21 @@ export class KnowledgeStateService implements MessageHandler {
    * `open` either way — but only one of the two is a choice the user made.
    */
   public readonly decisionBranch = this._decisionBranch.asReadonly();
+
+  /** Every area the gate knows, whether or not the user has set one. */
+  public readonly decisionAreas = this._decisionAreas.asReadonly();
+
+  /**
+   * Only the areas the user HAS set. An absent area means "not set", which is
+   * not the same as `open`: cleared falls back to the workspace decision
+   * record, and `open` is the user saying the question is still open.
+   */
+  public readonly decisionStates = this._decisionStates.asReadonly();
+
+  /** The state for one area, or `null` when the user has not set it. */
+  public decisionStateFor(area: string): KnowledgeDecisionStateWire | null {
+    return this._decisionStates().find((state) => state.area === area) ?? null;
+  }
 
   /**
    * Whether a project is open at all.
@@ -556,6 +576,68 @@ export class KnowledgeStateService implements MessageHandler {
         decisionBranch,
       });
       this.applyBinding(target, result);
+    } catch (error: unknown) {
+      this._error.set(messageOf(error, 'The decision state was not saved.'));
+    }
+  }
+
+  /** Loads every per-area decision state for the open project. */
+  public async refreshDecisionStates(): Promise<void> {
+    const root = this.workspaceRoot();
+    // U11: version 1 keys the states on the workspace root, so there is
+    // nothing to read without one. Silent, not an error: no project open is an
+    // ordinary state, not a failure.
+    if (!root) {
+      this._decisionAreas.set([]);
+      this._decisionStates.set([]);
+      return;
+    }
+    try {
+      const result = await this.rpc.listDecisionStates({ workspaceRoot: root });
+      // A slower earlier response must not land under a newer project.
+      if (this.workspaceRoot() !== root) return;
+      this._decisionAreas.set(result.areas);
+      this._decisionStates.set(result.states);
+    } catch (error: unknown) {
+      // degradation-audit: reported - the error reaches the user through
+      // `_error`; the bare `return` above only drops a response for a project
+      // they have already navigated away from.
+      if (this.workspaceRoot() !== root) return;
+      this._error.set(
+        messageOf(error, 'The decision states could not be read.'),
+      );
+    }
+  }
+
+  /**
+   * Sets or clears one area's state.
+   *
+   * `branch: null` CLEARS it. The class or product travels with the branch
+   * because the retrieval gate licenses vendors from those fields: a branch on
+   * its own moves `product-accepted` no further than `open`.
+   *
+   * This never writes to `.ptah/scope-decisions.md`. That file is the user's
+   * document and Ptah does not edit it.
+   */
+  public async setDecisionState(input: {
+    readonly area: string;
+    readonly branch: KnowledgeReleaseBranchWire | null;
+    readonly choice?: string | null;
+    readonly className?: string | null;
+  }): Promise<void> {
+    const root = this.workspaceRoot();
+    if (!root) return;
+    try {
+      const result = await this.rpc.setDecisionState({
+        workspaceRoot: root,
+        area: input.area,
+        branch: input.branch,
+        choice: input.choice ?? null,
+        className: input.className ?? null,
+      });
+      if (this.workspaceRoot() !== root) return;
+      this._decisionAreas.set(result.areas);
+      this._decisionStates.set(result.states);
     } catch (error: unknown) {
       this._error.set(messageOf(error, 'The decision state was not saved.'));
     }

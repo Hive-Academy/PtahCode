@@ -299,6 +299,8 @@ describe('KnowledgeRpcService', () => {
     ['deleteSource', () => service.deleteSource('s1')],
     ['getBinding', () => service.getBinding()],
     ['setBinding', () => service.setBinding({ baseId: 'b1', enabled: false })],
+    ['listDecisionStates', () => service.listDecisionStates()],
+    ['setDecisionState', () => service.setDecisionState({ area: 'authentication', branch: null })],
     ['search', () => service.search({ baseId: 'b1', query: 'q' })],
     ['coverage', () => service.coverage('b1')],
   ])('%s() throws the RPC error string on failure', async (name, invoke) => {
@@ -334,6 +336,8 @@ describe('KnowledgeRpcService', () => {
     await service.deleteSource('s1');
     await service.getBinding();
     await service.setBinding({ baseId: 'b1', enabled: false });
+    await service.listDecisionStates();
+    await service.setDecisionState({ area: 'authentication', branch: null });
     await service.search({ baseId: 'b1', query: 'q' });
     await service.coverage('b1');
 

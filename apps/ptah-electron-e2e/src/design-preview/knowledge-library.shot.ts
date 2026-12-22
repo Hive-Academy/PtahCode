@@ -206,6 +206,31 @@ const KNOWLEDGE_MOCKS = {
     disclosureAckAt: 1_700_000_100_000,
     decisionBranch: 'class-accepted',
   },
+  // The per-area decision states. `authentication` is product-accepted with a
+  // named product, so the shot shows the name field the gate actually needs.
+  'knowledge:listDecisionStates': {
+    areas: ['tenancy-model', 'authentication', 'billing-model'],
+    states: [
+      {
+        area: 'authentication',
+        branch: 'product-accepted',
+        choice: 'Auth0',
+        className: null,
+        updatedAt: 1_700_000_100_000,
+      },
+      {
+        area: 'billing-model',
+        branch: 'class-accepted',
+        choice: null,
+        className: 'payment processor',
+        updatedAt: 1_700_000_100_000,
+      },
+    ],
+  },
+  'knowledge:setDecisionState': {
+    areas: ['tenancy-model', 'authentication', 'billing-model'],
+    states: [],
+  },
   'knowledge:coverage': {
     rows: [],
     documentOnlyCount: 0,

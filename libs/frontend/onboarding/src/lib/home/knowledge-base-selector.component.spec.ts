@@ -16,7 +16,10 @@ import type { ComponentFixture } from '@angular/core/testing';
 import { signal } from '@angular/core';
 import { provideRouter } from '@angular/router';
 import { KnowledgeStateService } from '@ptah-extension/memory-curator-ui/services';
-import type { KnowledgeReleaseBranchWire } from '@ptah-extension/shared';
+import type {
+  KnowledgeDecisionStateWire,
+  KnowledgeReleaseBranchWire,
+} from '@ptah-extension/shared';
 
 import {
   KNOWLEDGE_DISCLOSURE_SENTENCE,
@@ -42,11 +45,35 @@ function makeStateStub() {
     boundBaseId: signal<string | null>(null),
     bindingEnabled: signal(false),
     decisionBranch: signal<KnowledgeReleaseBranchWire | null>(null),
+    decisionAreas: signal<readonly string[]>([
+      'tenancy-model',
+      'authentication',
+      'billing-model',
+    ]),
+    states: signal<readonly KnowledgeDecisionStateWire[]>([]),
     error: signal<string | null>(null),
     refreshBases: jest.fn().mockResolvedValue(undefined),
     refreshBinding: jest.fn().mockResolvedValue(undefined),
+    refreshDecisionStates: jest.fn().mockResolvedValue(undefined),
     setBinding: jest.fn().mockResolvedValue(undefined),
     setDecisionBranch: jest.fn().mockResolvedValue(undefined),
+    setDecisionState: jest.fn().mockResolvedValue(undefined),
+    decisionStateFor(area: string): KnowledgeDecisionStateWire | null {
+      return this.states().find((state) => state.area === area) ?? null;
+    },
+  };
+}
+
+function decisionState(
+  overrides: Partial<KnowledgeDecisionStateWire> = {},
+): KnowledgeDecisionStateWire {
+  return {
+    area: 'authentication',
+    branch: 'open',
+    choice: null,
+    className: null,
+    updatedAt: 1,
+    ...overrides,
   };
 }
 
@@ -186,30 +213,157 @@ describe('KnowledgeBaseSelectorComponent', () => {
     expect(query('knowledge-turn-on')).not.toBeNull();
   });
 
-  it('reads an unset decision state as its own state, not as the narrowest choice', () => {
+  it('offers one row per decision area, not one for the whole project', () => {
+    // Per AREA because "we picked Postgres for storage" says nothing about
+    // authentication, and the gate is asked per area.
     state.bases.set([baseEntry('b1')]);
     render();
 
-    const select = query<HTMLSelectElement>('knowledge-decision-select');
-    expect(select?.value).toBe('');
-    expect(query('knowledge-decision-detail')?.textContent).toContain(
-      'Not set, so Ptah releases only guidance',
-    );
+    expect(state.refreshDecisionStates).toHaveBeenCalledTimes(1);
+    for (const area of ['tenancy-model', 'authentication', 'billing-model']) {
+      expect(query('knowledge-decision-select-' + area)).not.toBeNull();
+    }
   });
 
-  it('records the chosen decision state', () => {
+  it('reads an unset area as its own state, not as the narrowest choice', () => {
     state.bases.set([baseEntry('b1')]);
     render();
 
-    const select = query<HTMLSelectElement>('knowledge-decision-select');
+    const select = query<HTMLSelectElement>(
+      'knowledge-decision-select-authentication',
+    );
+    expect(select?.value).toBe('');
+    expect(
+      query('knowledge-decision-detail-authentication')?.textContent,
+    ).toContain('Not set, so Ptah releases only guidance');
+  });
+
+  it('shows the branch already stored, not the first option', () => {
+    // Regression. A value binding on the select is applied BEFORE the control
+    // flow renders its options, so the select fell back to "Not set" for an
+    // area the user had already set — the stored decision was invisible and
+    // re-saving it was the only way to see it. Caught by the Electron visual
+    // check, pinned here.
+    state.bases.set([baseEntry('b1')]);
+    state.states.set([
+      decisionState({ branch: 'product-accepted', choice: 'Auth0' }),
+    ]);
+    render();
+
+    const select = query<HTMLSelectElement>(
+      'knowledge-decision-select-authentication',
+    );
+    expect(select?.value).toBe('product-accepted');
+    // And an area with nothing stored still reads as not set.
+    expect(
+      query<HTMLSelectElement>('knowledge-decision-select-billing-model')
+        ?.value,
+    ).toBe('');
+  });
+
+  it('records the chosen state against its own area', () => {
+    state.bases.set([baseEntry('b1')]);
+    render();
+
+    const select = query<HTMLSelectElement>(
+      'knowledge-decision-select-authentication',
+    );
     if (select === null) throw new Error('decision select missing');
     select.value = 'product-accepted';
     select.dispatchEvent(new Event('change'));
 
-    expect(state.setDecisionBranch).toHaveBeenCalledWith(
-      'b1',
-      'product-accepted',
+    expect(state.setDecisionState).toHaveBeenCalledWith({
+      area: 'authentication',
+      branch: 'product-accepted',
+      choice: '',
+    });
+  });
+
+  it('clears an area back to not set rather than to open', () => {
+    // Cleared hands the area back to the decision record; `open` is the user
+    // saying the question is still open. The gate releases the same bindings
+    // either way and the search reports a different provenance for each.
+    state.bases.set([baseEntry('b1')]);
+    state.states.set([decisionState({ branch: 'proposed' })]);
+    render();
+
+    const select = query<HTMLSelectElement>(
+      'knowledge-decision-select-authentication',
     );
+    if (select === null) throw new Error('decision select missing');
+    select.value = '';
+    select.dispatchEvent(new Event('change'));
+
+    expect(state.setDecisionState).toHaveBeenCalledWith({
+      area: 'authentication',
+      branch: null,
+    });
+  });
+
+  it('asks for the product once an area is product-accepted', () => {
+    // THE POINT OF THE CONTROL: the gate licenses vendors from the product,
+    // so a branch with no name behind it releases nothing a plain `open`
+    // would not have released.
+    state.bases.set([baseEntry('b1')]);
+    state.states.set([
+      decisionState({ branch: 'product-accepted', choice: 'Auth0' }),
+    ]);
+    render();
+
+    const name = query<HTMLInputElement>(
+      'knowledge-decision-name-authentication',
+    );
+    expect(name?.value).toBe('Auth0');
+    // And not on an area that cannot use one.
+    expect(query('knowledge-decision-name-billing-model')).toBeNull();
+  });
+
+  it('sends the product the user typed with its branch', () => {
+    state.bases.set([baseEntry('b1')]);
+    state.states.set([decisionState({ branch: 'product-accepted' })]);
+    render();
+
+    const name = query<HTMLInputElement>(
+      'knowledge-decision-name-authentication',
+    );
+    if (name === null) throw new Error('name input missing');
+    name.value = 'Okta';
+    name.dispatchEvent(new Event('change'));
+
+    expect(state.setDecisionState).toHaveBeenCalledWith({
+      area: 'authentication',
+      branch: 'product-accepted',
+      choice: 'Okta',
+    });
+  });
+
+  it('sends a class name as a class, never as a product', () => {
+    state.bases.set([baseEntry('b1')]);
+    state.states.set([decisionState({ branch: 'class-accepted' })]);
+    render();
+
+    const name = query<HTMLInputElement>(
+      'knowledge-decision-name-authentication',
+    );
+    if (name === null) throw new Error('name input missing');
+    name.value = 'managed auth';
+    name.dispatchEvent(new Event('change'));
+
+    expect(state.setDecisionState).toHaveBeenCalledWith({
+      area: 'authentication',
+      branch: 'class-accepted',
+      className: 'managed auth',
+    });
+  });
+
+  it('saves no name against an area with no branch set', () => {
+    // A name on "not set" would write a row the gate reads as a decision the
+    // user has not made.
+    state.bases.set([baseEntry('b1')]);
+    render();
+
+    expect(query('knowledge-decision-name-authentication')).toBeNull();
+    expect(state.setDecisionState).not.toHaveBeenCalled();
   });
 
   it('offers the four decision states in the order they widen', () => {
@@ -217,7 +371,8 @@ describe('KnowledgeBaseSelectorComponent', () => {
     render();
 
     const values = Array.from(
-      query<HTMLSelectElement>('knowledge-decision-select')?.options ?? [],
+      query<HTMLSelectElement>('knowledge-decision-select-authentication')
+        ?.options ?? [],
     ).map((option) => option.value);
     expect(values).toEqual([
       '',
@@ -228,14 +383,18 @@ describe('KnowledgeBaseSelectorComponent', () => {
     ]);
   });
 
-  it('explains the decision state the project is in', () => {
+  it('explains the state each area is in, separately', () => {
     state.bases.set([baseEntry('b1')]);
-    state.decisionBranch.set('class-accepted');
+    state.states.set([decisionState({ branch: 'class-accepted' })]);
     render();
 
-    expect(query('knowledge-decision-detail')?.textContent).toContain(
-      'a kind of tool, not a named product',
-    );
+    expect(
+      query('knowledge-decision-detail-authentication')?.textContent,
+    ).toContain('a kind of tool, not a named product');
+    // The other areas are untouched by it.
+    expect(
+      query('knowledge-decision-detail-billing-model')?.textContent,
+    ).toContain('Not set');
   });
 
   it('shows a failure from the host', () => {

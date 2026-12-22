@@ -100,6 +100,8 @@ const EXPECTED_ABSENT_METHOD_NAMES: readonly string[] = [
   'knowledge:prepareSource',
   'knowledge:search',
   'knowledge:setBinding',
+  'knowledge:listDecisionStates',
+  'knowledge:setDecisionState',
   'knowledge:setReviewDecision',
   // Remote machines (TASK_2026_858) — `remoteMachines` capability is
   // Electron-only, see expected-absent.ts.

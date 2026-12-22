@@ -31,6 +31,7 @@ const request: KnowledgeSearchRequest = {
     choice: null,
     conditions: [],
     resolvedByFallback: false,
+    provenance: 'record',
   },
 };
 
@@ -130,6 +131,7 @@ describe('KnowledgeSearchService', () => {
       branch: request.decision.branch,
       // No reranker in this harness, so no absolute score was established.
       confidence: 'not-reranked',
+      decisionProvenance: 'record',
     });
     expect(prepare).not.toHaveBeenCalled();
     expect(vectors.candidates).not.toHaveBeenCalled();
@@ -331,6 +333,7 @@ describe('KnowledgeSearchService', () => {
       cards: [],
       branch: 'open',
       confidence: 'not-reranked',
+      decisionProvenance: 'record',
     });
   });
 
@@ -342,6 +345,7 @@ describe('KnowledgeSearchService', () => {
       cards: [],
       branch: 'open',
       confidence: 'not-reranked',
+      decisionProvenance: 'record',
     });
     expect(vectors.candidates).toHaveBeenCalledTimes(1);
   });

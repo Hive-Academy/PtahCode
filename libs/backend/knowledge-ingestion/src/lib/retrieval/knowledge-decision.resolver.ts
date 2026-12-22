@@ -27,10 +27,12 @@
 import {
   KNOWLEDGE_DECISION_AREAS,
   knowledgeQueryFromToolInput,
+  mergeDecisionState,
   type IKnowledgeDecisionGate,
   type IKnowledgeDecisionResolver,
   type KnowledgeDecisionArea,
   type KnowledgeDecisionContext,
+  type KnowledgeDecisionState,
   type KnowledgeReleaseBranch,
 } from '@ptah-extension/knowledge-contracts';
 import { CAPABILITY_TERMS } from '../pipeline/chunker';
@@ -43,8 +45,24 @@ import type { ScopeDecisionsAdapter } from './scope-decisions.adapter';
  * test needs no migration.
  */
 export interface KnowledgeProjectDecisionReader {
-  /** The branch set for this scope, or `null` when none was set. */
+  /**
+   * The project-wide branch set for this scope, or `null` when none was set.
+   *
+   * Kept as the coarse fallback. A per-area state always wins over it, because
+   * "we accepted Postgres for storage" says nothing about authentication.
+   */
   decisionBranchFor(workspaceRoot: string): KnowledgeReleaseBranch | null;
+  /**
+   * The state the user set for ONE area, with its class or product, or `null`.
+   *
+   * Optional on the port so a host that has not wired the table yet still
+   * resolves: an absent method reads as "no state set", which falls through to
+   * the record and then to `open`.
+   */
+  decisionStateFor?(
+    workspaceRoot: string,
+    area: KnowledgeDecisionArea,
+  ): KnowledgeDecisionState | null;
 }
 
 /** The `open` answer every fail-soft path resolves to. */
@@ -56,6 +74,7 @@ function openContext(): KnowledgeDecisionContext {
     choice: null,
     conditions: [],
     resolvedByFallback: true,
+    provenance: 'fallback',
   };
 }
 
@@ -122,14 +141,42 @@ export class KnowledgeDecisionResolver implements IKnowledgeDecisionResolver {
     if (area === null) return openContext();
 
     const record = await this.adapter.resolve(input.workspaceRoot, area);
+
+    // Order: the per-area state the user set, then the project-wide branch,
+    // then the record. The user's own act in the Setup Hub is the most recent
+    // and most specific statement there is, and Ptah never writes it back into
+    // `.ptah/scope-decisions.md`, so without this precedence the setting would
+    // be unreachable in every workspace that has a record at all.
+    const state = this.safeDecisionState(input.workspaceRoot, area);
+    if (state !== null) return mergeDecisionState(record.context, state);
+
     const chosen = this.safeProjectBranch(input.workspaceRoot);
     if (chosen === null) return record.context;
 
-    // The user's own choice wins, and `resolvedByFallback` becomes false: the
-    // branch is now a stated decision rather than the absence of one. The other
-    // fields still come from the record, which is the only source for a tenancy
-    // model or a class dimension.
-    return { ...record.context, branch: chosen, resolvedByFallback: false };
+    // The coarse control: a branch with no class or product behind it. The
+    // other fields still come from the record, which is the only source for a
+    // tenancy model or a class dimension.
+    return {
+      ...record.context,
+      branch: chosen,
+      resolvedByFallback: false,
+      provenance: 'user-setting',
+    };
+  }
+
+  private safeDecisionState(
+    workspaceRoot: string,
+    area: KnowledgeDecisionArea,
+  ): KnowledgeDecisionState | null {
+    try {
+      return this.projects.decisionStateFor?.(workspaceRoot, area) ?? null;
+    } catch {
+      // degradation-audit: optional-capability - nothing is logged here on
+      // purpose; this runs on every tool call and a broken store would flood
+      // the log. A read failure falls through to the project branch and then
+      // the record, both of which withhold more rather than less.
+      return null;
+    }
   }
 
   private safeProjectBranch(

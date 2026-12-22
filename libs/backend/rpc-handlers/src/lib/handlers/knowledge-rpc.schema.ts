@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  KNOWLEDGE_DECISION_AREAS,
   KNOWLEDGE_RELEASE_BRANCHES,
   KNOWLEDGE_REVIEW_DECISIONS,
   KNOWLEDGE_SOURCE_KINDS,
@@ -54,6 +55,23 @@ export const KnowledgeSetBindingParamsSchema = z.strictObject({
   // one, because "not set" is the state a project starts in and going back to
   // it would only hide a choice the user already made.
   decisionBranch: z.enum(KNOWLEDGE_RELEASE_BRANCHES).optional(),
+});
+
+export const KnowledgeListDecisionStatesParamsSchema = z.strictObject(scope);
+
+/**
+ * `branch: null` CLEARS the state; it does not set `open`.
+ *
+ * `area` is a closed enum rather than a free string: an unknown area would
+ * write a row no reader can ever match, which would look to the user like a
+ * setting that silently does nothing.
+ */
+export const KnowledgeSetDecisionStateParamsSchema = z.strictObject({
+  ...scope,
+  area: z.enum(KNOWLEDGE_DECISION_AREAS),
+  branch: z.enum(KNOWLEDGE_RELEASE_BRANCHES).nullable(),
+  choice: z.string().trim().nullish(),
+  className: z.string().trim().nullish(),
 });
 
 export const KnowledgeSearchParamsSchema = z.strictObject({

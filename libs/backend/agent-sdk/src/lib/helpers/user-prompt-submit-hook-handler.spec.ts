@@ -782,6 +782,7 @@ describe('UserPromptSubmitHookHandler — knowledge chat seam', () => {
           classes: {},
           conditions: [],
           resolvedByFallback: false,
+          provenance: 'record',
         });
     const handler = new UserPromptSubmitHookHandler(
       logger,
@@ -850,6 +851,7 @@ describe('UserPromptSubmitHookHandler — knowledge chat seam', () => {
           classes: {},
           conditions: [],
           resolvedByFallback: false,
+          provenance: 'record',
         }),
       },
     );

@@ -58,15 +58,19 @@ export type {
 } from './lib/knowledge-card.types';
 
 export {
+  KNOWLEDGE_DECISION_PROVENANCE,
   KNOWLEDGE_MAX_VECTOR_DISTANCE,
   bindingsForBranch,
   classLabel,
   isPassageReleasable,
+  mergeDecisionState,
   vendorAllowList,
   isReleasable,
 } from './lib/knowledge-retrieval.types';
 export type {
   KnowledgeDecisionContext,
+  KnowledgeDecisionProvenance,
+  KnowledgeDecisionState,
   KnowledgeSearchRequest,
 } from './lib/knowledge-retrieval.types';
 

@@ -306,14 +306,18 @@ describe('the stored decision state narrows as well as widens', () => {
       workspaceRoot: '/tmp/fixture/project',
     };
 
-    // Both release the same branch, but only one of them is the user's answer.
+    // Both release the same branch, but only one of them is the user's answer,
+    // and `provenance` is now what says which: a stored `open` is the user
+    // setting, an absent one is the fail-soft fallback.
     expect(await stored.resolveForTool(question)).toMatchObject({
       branch: 'open',
       resolvedByFallback: false,
+      provenance: 'user-setting',
     });
     expect(await unset.resolveForTool(question)).toMatchObject({
       branch: 'open',
       resolvedByFallback: true,
+      provenance: 'fallback',
     });
   });
 });

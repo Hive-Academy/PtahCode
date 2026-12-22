@@ -35,6 +35,7 @@ const request: KnowledgeInjectionRequest = {
     classes: {},
     conditions: [],
     resolvedByFallback: false,
+    provenance: 'record',
   },
 };
 
@@ -119,6 +120,7 @@ function setup(card = makeCard(), withSink = true) {
     outcome: 'ok',
     cards: [card],
     confidence: 'reranked',
+    decisionProvenance: 'record',
   });
   const injector = new KnowledgePromptInjector(
     logger as unknown as Logger,
@@ -185,6 +187,7 @@ describe('KnowledgePromptInjector', () => {
         outcome,
         cards: outcome === 'ok' ? [] : [makeCard()],
         confidence: 'reranked',
+        decisionProvenance: 'record',
       });
       expect(await injector.buildBlock(request)).toBe('');
     }
@@ -351,6 +354,7 @@ describe('KnowledgePromptInjector', () => {
       outcome: 'ok',
       cards: [makeCard([first, second])],
       confidence: 'reranked',
+      decisionProvenance: 'record',
     });
     const block = await injector.buildBlock(otherSession);
     expect(block).toContain(second.excerpt);

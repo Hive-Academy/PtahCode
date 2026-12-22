@@ -11,11 +11,14 @@ import { PERSISTENCE_TOKENS } from '@ptah-extension/persistence-sqlite';
 import {
   KNOWLEDGE_CHAT_MODEL_DISCLOSURE,
   KNOWLEDGE_SEARCH_TOKEN,
+  KNOWLEDGE_DECISION_AREAS,
   isKnowledgeDecisionArea,
+  mergeDecisionState,
   type IKnowledgeSearch,
   type KnowledgeCitation,
   type KnowledgeConceptCard,
   type KnowledgeDecisionContext,
+  type KnowledgeDecisionState,
 } from '@ptah-extension/knowledge-contracts';
 import {
   FsKnowledgeSourceReader,
@@ -33,7 +36,11 @@ import {
   type KnowledgeCitationWire,
   type KnowledgeConceptCardWire,
   type KnowledgeCoverageRow,
+  type KnowledgeDecisionStateWire,
   type KnowledgeGetBindingParams,
+  type KnowledgeListDecisionStatesParams,
+  type KnowledgeListDecisionStatesResult,
+  type KnowledgeSetDecisionStateParams,
   type KnowledgeGetReviewResult,
   type KnowledgeRpcMethodName,
   type KnowledgeRpcMethodRegistry,
@@ -322,6 +329,16 @@ export class KnowledgeRpcHandlers {
         });
       },
     );
+    this.method(
+      'knowledge:listDecisionStates',
+      schemas.KnowledgeListDecisionStatesParamsSchema,
+      (p) => this.listDecisionStates(p),
+    );
+    this.method(
+      'knowledge:setDecisionState',
+      schemas.KnowledgeSetDecisionStateParamsSchema,
+      (p) => this.setDecisionState(p),
+    );
     this.method('knowledge:search', schemas.KnowledgeSearchParamsSchema, (p) =>
       this.search(p),
     );
@@ -484,7 +501,12 @@ export class KnowledgeRpcHandlers {
   ): Promise<KnowledgeSearchResult> {
     const baseId = p.baseId ?? this.store.enabledBinding(scopeKey(p))?.baseId;
     if (!baseId)
-      return { outcome: 'no-enabled-base', cards: [], branch: 'open' };
+      return {
+        outcome: 'no-enabled-base',
+        cards: [],
+        branch: 'open',
+        decisionProvenance: 'fallback',
+      };
     this.requireBase(baseId);
     // The wire has no separate decision area. Never infer a release from free text.
     let decision: KnowledgeDecisionContext = {
@@ -494,10 +516,22 @@ export class KnowledgeRpcHandlers {
       classes: {},
       conditions: [],
       resolvedByFallback: true,
+      provenance: 'fallback',
     };
     if (p.workspaceRoot && isKnowledgeDecisionArea(p.query)) {
       decision = (await this.decisions.resolve(p.workspaceRoot, p.query))
         .context;
+      // The user's own setting wins over the record, the same order the
+      // resolver uses on the host-injection path. Both paths must gate
+      // identically, or `ptah_knowledge_search` would see passages the
+      // injector withheld.
+      // The SAME merge the host injector uses, imported rather than copied:
+      // two gates that merged differently would let the agent tool see
+      // passages the injector withheld.
+      decision = mergeDecisionState(
+        decision,
+        this.store.decisionState(scopeKey(p), p.query),
+      );
     }
     const result = await this.searchService.search({
       baseId,
@@ -508,8 +542,48 @@ export class KnowledgeRpcHandlers {
     return {
       outcome: result.outcome,
       branch: result.branch,
+      decisionProvenance: result.decisionProvenance,
       cards: result.cards.map(toWireCard),
     };
+  }
+
+  /** Every area, plus the states the user has actually set. */
+  private listDecisionStates(
+    p: KnowledgeListDecisionStatesParams,
+  ): KnowledgeListDecisionStatesResult {
+    return {
+      areas: [...KNOWLEDGE_DECISION_AREAS],
+      states: this.store.decisionStates(scopeKey(p)).map(toWireDecisionState),
+    };
+  }
+
+  /**
+   * Sets or clears one area's state, then returns the whole list.
+   *
+   * The full list comes back rather than the single row so the caller cannot
+   * drift out of step with the store after a write it did not make.
+   */
+  private setDecisionState(
+    p: KnowledgeSetDecisionStateParams,
+  ): KnowledgeListDecisionStatesResult {
+    // The schema narrows `area` to the enum; the wire type keeps it a string
+    // so the renderer needs no backend import. The guard re-establishes the
+    // narrowing for the store rather than casting it away.
+    if (!isKnowledgeDecisionArea(p.area)) {
+      throw new RpcUserError('Unknown decision area', 'INVALID_PARAMS');
+    }
+    this.store.setDecisionState(
+      scopeKey(p),
+      p.area,
+      p.branch === null
+        ? null
+        : {
+            branch: p.branch,
+            choice: p.choice ?? null,
+            className: p.className ?? null,
+          },
+    );
+    return this.listDecisionStates(p);
   }
 
   // These read-only aggregates are absent from the store's row API.
@@ -566,4 +640,16 @@ export class KnowledgeRpcHandlers {
           : 'neither',
     }));
   }
+}
+
+function toWireDecisionState(
+  state: KnowledgeDecisionState,
+): KnowledgeDecisionStateWire {
+  return {
+    area: state.area,
+    branch: state.branch,
+    choice: state.choice,
+    className: state.className,
+    updatedAt: state.updatedAt,
+  };
 }

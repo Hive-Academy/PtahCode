@@ -106,6 +106,7 @@ const DECISION: KnowledgeDecisionContext = {
   choice: 'shared schema',
   conditions: [],
   resolvedByFallback: false,
+  provenance: 'record',
 };
 
 /**

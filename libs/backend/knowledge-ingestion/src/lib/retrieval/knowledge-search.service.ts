@@ -227,6 +227,11 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
 
   async search(request: KnowledgeSearchRequest): Promise<KnowledgeSearchResponse> {
     const branch = request.decision.branch;
+    // Reported on every return, including the refusals: a caller that is told
+    // "nothing was relevant" needs to know whether the gate it was filtered
+    // under came from the record, from the user's own setting, or from
+    // neither.
+    const decisionProvenance = request.decision.provenance;
     const query = request.query.trim();
     if (query.length < KNOWLEDGE_MIN_QUERY_LENGTH) {
       // Mirrors the memory injector's MIN_QUERY_LENGTH: a two-word query
@@ -236,6 +241,7 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
         cards: [],
         branch,
         confidence: 'not-reranked',
+        decisionProvenance,
       };
     }
 
@@ -288,12 +294,13 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
         cards: [],
         branch,
         confidence,
+        decisionProvenance,
       };
     }
 
     const cards = this.buildCards(scored, request.limit);
     for (const card of cards) assertCardCitations(card, 'KnowledgeSearchService');
-    return { outcome: 'ok', cards, branch, confidence };
+    return { outcome: 'ok', cards, branch, confidence, decisionProvenance };
   }
 
   /**

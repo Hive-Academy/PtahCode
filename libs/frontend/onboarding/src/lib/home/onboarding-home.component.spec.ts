@@ -32,10 +32,14 @@ function knowledgeStateStub() {
     bindingEnabled: signal(false),
     decisionBranch: signal<null>(null),
     error: signal<string | null>(null),
+    decisionAreas: signal<readonly string[]>([]),
     refreshBases: jest.fn().mockResolvedValue(undefined),
     refreshBinding: jest.fn().mockResolvedValue(undefined),
+    refreshDecisionStates: jest.fn().mockResolvedValue(undefined),
     setBinding: jest.fn().mockResolvedValue(undefined),
     setDecisionBranch: jest.fn().mockResolvedValue(undefined),
+    setDecisionState: jest.fn().mockResolvedValue(undefined),
+    decisionStateFor: () => null,
   };
 }
 

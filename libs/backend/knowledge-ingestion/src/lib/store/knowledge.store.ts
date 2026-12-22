@@ -20,6 +20,11 @@
  */
 import { ulid } from 'ulid';
 import type { SqliteDatabase } from '@ptah-extension/persistence-sqlite';
+import {
+  isKnowledgeDecisionArea,
+  type KnowledgeDecisionArea,
+  type KnowledgeDecisionState,
+} from '@ptah-extension/knowledge-contracts';
 import type {
   KnowledgeLinkConfirmation,
   KnowledgeOrigin,
@@ -752,6 +757,99 @@ export class KnowledgeStore {
   }
 
   /**
+   * Every per-area decision state the user set for a project.
+   *
+   * Returned as a list rather than a map so the caller decides the order; the
+   * UI shows one row per area and an area with no row is simply absent, which
+   * is the honest shape for "the user has not said".
+   */
+  decisionStates(scopeKey: string): readonly KnowledgeDecisionState[] {
+    const rows = this.db
+      .prepare(
+        `SELECT area, branch, choice, class_name, updated_at
+           FROM knowledge_decision_state
+          WHERE scope_key = ?
+          ORDER BY area`,
+      )
+      .all(scopeKey) as Row[];
+    return rows.flatMap((row) => {
+      const area = String(row['area']);
+      const branch = releaseBranchOf(row['branch']);
+      // A row whose area or branch no longer parses is DROPPED, not coerced.
+      // Coercing it to `open` would be a lie in the safe direction, and
+      // coercing it to anything else would be a lie in the unsafe one.
+      if (branch === null || !isKnowledgeDecisionArea(area)) return [];
+      return [
+        {
+          area,
+          branch,
+          choice: row['choice'] === null ? null : String(row['choice']),
+          className: row['class_name'] === null ? null : String(row['class_name']),
+          updatedAt: num(row['updated_at']),
+        },
+      ];
+    });
+  }
+
+  /** The state for ONE area, or `null` when the user has not set it. */
+  decisionState(
+    scopeKey: string,
+    area: KnowledgeDecisionArea,
+  ): KnowledgeDecisionState | null {
+    return (
+      this.decisionStates(scopeKey).find((state) => state.area === area) ?? null
+    );
+  }
+
+  /**
+   * Records, replaces or clears the state for one area.
+   *
+   * `null` clears it, which is NOT the same as setting `open`: cleared means
+   * "fall back to the decision record", and `open` means "the user says this
+   * is still open". The gate releases the same bindings either way, but the
+   * provenance the search reports differs, and that is what the user reads.
+   */
+  setDecisionState(
+    scopeKey: string,
+    area: KnowledgeDecisionArea,
+    state: {
+      readonly branch: KnowledgeReleaseBranch;
+      readonly choice?: string | null;
+      readonly className?: string | null;
+    } | null,
+    now = Date.now(),
+  ): KnowledgeDecisionState | null {
+    if (state === null) {
+      this.db
+        .prepare(
+          `DELETE FROM knowledge_decision_state
+            WHERE scope_key = ? AND area = ?`,
+        )
+        .run(scopeKey, area);
+      return null;
+    }
+    // Only the branch that uses a field keeps it. A product left behind by an
+    // earlier `product-accepted` must not silently license a vendor once the
+    // user moves the area back to `open`.
+    const choice = state.branch === 'product-accepted' ? trimmed(state.choice) : null;
+    const className =
+      state.branch === 'class-accepted' ? trimmed(state.className) : null;
+    this.db
+      .prepare(
+        `INSERT INTO knowledge_decision_state
+           (scope_key, area, branch, choice, class_name, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(scope_key, area) DO UPDATE SET
+           branch = excluded.branch,
+           choice = excluded.choice,
+           class_name = excluded.class_name,
+           updated_at = excluded.updated_at`,
+      )
+      .run(scopeKey, area, state.branch, choice, className, now);
+    return { area, branch: state.branch, choice, className, updatedAt: now };
+  }
+
+  /**
    * Turns a base on or off for a project.
    *
    * Enabling REQUIRES the U8 acknowledgement. The refusal lives here rather
@@ -907,4 +1005,16 @@ export class KnowledgeStore {
     run();
     return counts;
   }
+}
+
+/**
+ * A stored label, or `null` when the caller gave nothing usable.
+ *
+ * An empty or whitespace-only product name must become `null`, not `''`:
+ * `vendorAllowList` lower-cases whatever it is given, and `['']` would be an
+ * allow list that matches a vendor whose stored name is also empty.
+ */
+function trimmed(value: string | null | undefined): string | null {
+  const text = value?.trim() ?? '';
+  return text.length > 0 ? text : null;
 }

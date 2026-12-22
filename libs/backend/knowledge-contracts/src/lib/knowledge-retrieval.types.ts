@@ -6,7 +6,10 @@
  * have taken. `bindingsForBranch` is the whole gate, in one place, so the rule
  * cannot drift between the injector, the agent tool and the eval runner.
  */
-import type { KnowledgeReleaseBranch } from './knowledge-decision-areas';
+import type {
+  KnowledgeDecisionArea,
+  KnowledgeReleaseBranch,
+} from './knowledge-decision-areas';
 import type { KnowledgeBinding } from './knowledge-domain.types';
 
 /**
@@ -206,6 +209,53 @@ export interface KnowledgeDecisionContext {
    * implying the user chose nothing.
    */
   readonly resolvedByFallback: boolean;
+  /**
+   * WHERE this context came from, which the search response reports back.
+   *
+   * `resolvedByFallback` only answers "was this a real decision", and once the
+   * user can set a decision state in the UI that is no longer enough: a
+   * `product-accepted` branch read from `.ptah/scope-decisions.md` and one the
+   * user set in the Setup Hub are both real, and they are not the same thing.
+   * A reader that cannot tell them apart cannot explain why a passage was
+   * released.
+   */
+  readonly provenance: KnowledgeDecisionProvenance;
+}
+
+/**
+ * Where a resolved decision came from.
+ *
+ * - `record` — a row in the workspace's `tech-decisions` block.
+ * - `user-setting` — a per-area state the user set in the Setup Hub. Stored on
+ *   the adapter's side, NEVER written back into `.ptah/scope-decisions.md`:
+ *   the record is the user's document and Ptah does not edit it.
+ * - `fallback` — neither was available, so the gate resolved to `open` (D10).
+ */
+export const KNOWLEDGE_DECISION_PROVENANCE = Object.freeze([
+  'record',
+  'user-setting',
+  'fallback',
+] as const);
+
+export type KnowledgeDecisionProvenance =
+  (typeof KNOWLEDGE_DECISION_PROVENANCE)[number];
+
+/**
+ * One decision state the user set, for one area of one project.
+ *
+ * This is the shape the Setup Hub control writes and the resolver reads. It
+ * carries the CLASS or the PRODUCT, not only the branch, and that is the whole
+ * point: `vendorAllowList` licenses vendors from `choice` and `classes`, so a
+ * branch on its own moves `product-accepted` no further than `open`.
+ */
+export interface KnowledgeDecisionState {
+  readonly area: KnowledgeDecisionArea;
+  readonly branch: KnowledgeReleaseBranch;
+  /** The accepted product, for `product-accepted`. */
+  readonly choice: string | null;
+  /** The accepted class, for `class-accepted`. */
+  readonly className: string | null;
+  readonly updatedAt: number;
 }
 
 /** A knowledge search request, after the decision gate has been resolved. */
@@ -219,4 +269,33 @@ export interface KnowledgeSearchRequest {
   readonly capability?: string;
   /** Milliseconds the caller allows. Retrieval degrades, it does not hang. */
   readonly budgetMs?: number;
+}
+
+/**
+ * Merges a per-area state the user set over whatever the decision record said.
+ *
+ * ONE function for both gate paths. Host injection resolves through
+ * `KnowledgeDecisionResolver` and `ptah_knowledge_search` resolves through the
+ * RPC handler; if the two merged differently, the agent tool would see
+ * passages the injector withheld, and the "what did you read?" answer the
+ * whole feature rests on would stop being true.
+ *
+ * The state's class or product REPLACES the record's rather than adding to it.
+ * A user who states `product-accepted: Stripe` has named the choice; carrying
+ * the record's old classes alongside would license vendors they never named.
+ */
+export function mergeDecisionState(
+  base: KnowledgeDecisionContext,
+  state: KnowledgeDecisionState | null,
+): KnowledgeDecisionContext {
+  if (state === null) return base;
+  return {
+    ...base,
+    branch: state.branch,
+    choice: state.choice,
+    classes: state.className === null ? {} : { [state.area]: state.className },
+    // The user stated this, which is the opposite of an absent answer.
+    resolvedByFallback: false,
+    provenance: 'user-setting',
+  };
 }

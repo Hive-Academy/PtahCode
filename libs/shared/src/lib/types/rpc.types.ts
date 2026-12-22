@@ -4369,6 +4369,8 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'knowledge:deleteSource': true,
   'knowledge:getBinding': true,
   'knowledge:setBinding': true,
+  'knowledge:listDecisionStates': true,
+  'knowledge:setDecisionState': true,
   'knowledge:search': true,
   'knowledge:coverage': true,
 

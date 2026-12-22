@@ -62,6 +62,7 @@ function acceptedDecision(): KnowledgeDecisionContext {
     choice: 'pooled',
     conditions: [],
     resolvedByFallback: false,
+    provenance: 'record',
   };
 }
 

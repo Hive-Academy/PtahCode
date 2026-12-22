@@ -125,6 +125,7 @@ function openContext(): KnowledgeDecisionContext {
     classes: {},
     conditions: [],
     resolvedByFallback: true,
+    provenance: 'fallback',
   };
 }
 
@@ -187,6 +188,7 @@ export class ScopeDecisionsAdapter {
         classes: row.classes ?? {},
         conditions: row.conditions ?? [],
         resolvedByFallback: false,
+        provenance: 'record',
       },
       fallback: null,
       rows: parsed.rows,

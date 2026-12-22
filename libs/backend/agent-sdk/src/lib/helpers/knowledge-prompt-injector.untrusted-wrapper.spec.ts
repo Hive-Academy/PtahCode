@@ -56,6 +56,7 @@ const request: KnowledgeInjectionRequest = {
     classes: {},
     conditions: [],
     resolvedByFallback: false,
+    provenance: 'record',
   },
 };
 
@@ -119,6 +120,7 @@ function buildInjector() {
     outcome: 'ok',
     cards: [card],
     confidence: 'reranked',
+    decisionProvenance: 'record',
   });
   return new KnowledgePromptInjector(
     logger as unknown as Logger,
@@ -195,6 +197,7 @@ describe('the injected block quotes passages as untrusted data', () => {
       outcome: 'ok',
       cards: [{ ...card, passages: [escaping] }],
       confidence: 'reranked',
+      decisionProvenance: 'record',
     });
     const injector = new KnowledgePromptInjector(
       logger as unknown as Logger,

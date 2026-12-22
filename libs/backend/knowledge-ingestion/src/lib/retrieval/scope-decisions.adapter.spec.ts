@@ -64,6 +64,7 @@ describe('a well-formed v2 record', () => {
       classes: { isolation: 'schema' },
       conditions: ['no cross-tenant joins'],
       resolvedByFallback: false,
+      provenance: 'record',
     });
     expect(logger.warn).not.toHaveBeenCalled();
   });
@@ -150,6 +151,7 @@ describe('every failure resolves to open, and none of them throws', () => {
       choice: null,
       conditions: [],
       resolvedByFallback: true,
+      provenance: 'fallback',
     });
   });
 

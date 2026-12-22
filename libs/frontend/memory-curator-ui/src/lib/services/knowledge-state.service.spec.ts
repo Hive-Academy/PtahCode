@@ -93,12 +93,15 @@ describe('KnowledgeStateService', () => {
     deleteSource: jest.Mock;
     getBinding: jest.Mock;
     setBinding: jest.Mock;
+    listDecisionStates: jest.Mock;
+    setDecisionState: jest.Mock;
     search: jest.Mock;
     coverage: jest.Mock;
   };
   const workspaceInfo = signal<{ path: string } | null>({
     path: '/tmp/fixture/project',
   });
+  const AREAS = ['tenancy-model', 'authentication', 'billing-model'] as const;
 
   beforeEach(() => {
     rpc = {
@@ -121,6 +124,12 @@ describe('KnowledgeStateService', () => {
           decisionBranch: null,
         }),
       setBinding: jest.fn(),
+      listDecisionStates: jest
+        .fn()
+        .mockResolvedValue({ areas: AREAS, states: [] }),
+      setDecisionState: jest
+        .fn()
+        .mockResolvedValue({ areas: AREAS, states: [] }),
       search: jest.fn(),
       coverage: jest.fn(),
     };
@@ -821,5 +830,141 @@ describe('KnowledgeStateService', () => {
 
   it('passes an unknown stage through unchanged', () => {
     expect(knowledgeStageLabel('future-stage')).toBe('future-stage');
+  });
+
+  describe('the per-area decision states', () => {
+    it('reads them for the open project', async () => {
+      rpc.listDecisionStates.mockResolvedValue({
+        areas: AREAS,
+        states: [
+          {
+            area: 'authentication',
+            branch: 'product-accepted',
+            choice: 'Auth0',
+            className: null,
+            updatedAt: 5,
+          },
+        ],
+      });
+
+      await service.refreshDecisionStates();
+
+      expect(rpc.listDecisionStates).toHaveBeenCalledWith({
+        workspaceRoot: '/tmp/fixture/project',
+      });
+      expect(service.decisionAreas()).toEqual(AREAS);
+      expect(service.decisionStateFor('authentication')?.choice).toBe('Auth0');
+      // An area with no row is absent, not `open`: absent means "fall back to
+      // the decision record", which is a different fact.
+      expect(service.decisionStateFor('billing-model')).toBeNull();
+    });
+
+    it('asks for nothing when no project is open', async () => {
+      // U11 keys the states on the workspace root, so there is nothing to
+      // read without one. Silent, not an error.
+      workspaceInfo.set(null);
+
+      await service.refreshDecisionStates();
+
+      expect(rpc.listDecisionStates).not.toHaveBeenCalled();
+      expect(service.decisionAreas()).toEqual([]);
+    });
+
+    it('sends the product with the branch', async () => {
+      // The gate licenses vendors from the product, so a branch sent without
+      // one would move `product-accepted` no further than `open`.
+      await service.setDecisionState({
+        area: 'authentication',
+        branch: 'product-accepted',
+        choice: 'Auth0',
+      });
+
+      expect(rpc.setDecisionState).toHaveBeenCalledWith({
+        workspaceRoot: '/tmp/fixture/project',
+        area: 'authentication',
+        branch: 'product-accepted',
+        choice: 'Auth0',
+        className: null,
+      });
+    });
+
+    it('clears a state with a null branch', async () => {
+      await service.setDecisionState({
+        area: 'authentication',
+        branch: null,
+      });
+
+      expect(rpc.setDecisionState).toHaveBeenCalledWith({
+        workspaceRoot: '/tmp/fixture/project',
+        area: 'authentication',
+        branch: null,
+        choice: null,
+        className: null,
+      });
+    });
+
+    it('adopts the list the host returns after a write', async () => {
+      rpc.setDecisionState.mockResolvedValue({
+        areas: AREAS,
+        states: [
+          {
+            area: 'billing-model',
+            branch: 'class-accepted',
+            choice: null,
+            className: 'payment processor',
+            updatedAt: 7,
+          },
+        ],
+      });
+
+      await service.setDecisionState({
+        area: 'billing-model',
+        branch: 'class-accepted',
+        className: 'payment processor',
+      });
+
+      expect(service.decisionStateFor('billing-model')?.className).toBe(
+        'payment processor',
+      );
+    });
+
+    it('reports a failure instead of leaving a stale state on screen', async () => {
+      rpc.setDecisionState.mockRejectedValue(new Error('disk is full'));
+
+      await service.setDecisionState({
+        area: 'authentication',
+        branch: 'open',
+      });
+
+      expect(service.error()).toContain('disk is full');
+    });
+
+    it('drops a response that lands under a newer project', async () => {
+      // The states are keyed on the root; a slower earlier answer must not
+      // describe the project the user has since left.
+      let release: (value: unknown) => void = () => undefined;
+      rpc.listDecisionStates.mockReturnValue(
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+      );
+      const pending = service.refreshDecisionStates();
+      workspaceInfo.set({ path: '/tmp/fixture/other' });
+      release({
+        areas: AREAS,
+        states: [
+          {
+            area: 'authentication',
+            branch: 'product-accepted',
+            choice: 'Auth0',
+            className: null,
+            updatedAt: 5,
+          },
+        ],
+      });
+      await pending;
+
+      expect(service.decisionStateFor('authentication')).toBeNull();
+    });
   });
 });

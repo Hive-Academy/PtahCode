@@ -46,6 +46,7 @@ function setup(confidence: KnowledgeSearchResponse['confidence']) {
           classes: {},
           conditions: [],
           resolvedByFallback: false,
+          provenance: 'record',
         }),
       }) as unknown as IKnowledgeDecisionResolver,
     getWorkspaceRoot: () => '/ws',

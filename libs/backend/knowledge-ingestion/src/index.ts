@@ -95,6 +95,7 @@ export {
   KnowledgeDecisionResolver,
 } from './lib/retrieval/knowledge-decision.resolver';
 export type { KnowledgeProjectDecisionReader } from './lib/retrieval/knowledge-decision.resolver';
+export { KnowledgeStoreDecisionReader } from './lib/retrieval/store-decision-reader';
 
 // -- evaluation -------------------------------------------------------------
 export {

@@ -12,6 +12,9 @@ import type {
   KnowledgeGetBindingResult,
   KnowledgeGetReviewResult,
   KnowledgeListBasesResult,
+  KnowledgeListDecisionStatesParams,
+  KnowledgeListDecisionStatesResult,
+  KnowledgeSetDecisionStateParams,
   KnowledgeListSourcesResult,
   KnowledgePrepareSourceResult,
   KnowledgeSearchParams,
@@ -196,6 +199,29 @@ export class KnowledgeRpcService {
     });
     if (result.isSuccess() && result.data) return result.data;
     throw new Error(result.error || 'knowledge:setBinding failed');
+  }
+
+  public async listDecisionStates(
+    params: KnowledgeListDecisionStatesParams = {},
+  ): Promise<KnowledgeListDecisionStatesResult> {
+    const result = await this.rpc.call(
+      'knowledge:listDecisionStates',
+      params,
+      { timeout: KNOWLEDGE_RPC_TIMEOUTS.LIST_MS },
+    );
+    if (result.isSuccess() && result.data) return result.data;
+    throw new Error(result.error || 'knowledge:listDecisionStates failed');
+  }
+
+  /** `branch: null` clears the area's state; it does not set it to `open`. */
+  public async setDecisionState(
+    params: KnowledgeSetDecisionStateParams,
+  ): Promise<KnowledgeListDecisionStatesResult> {
+    const result = await this.rpc.call('knowledge:setDecisionState', params, {
+      timeout: KNOWLEDGE_RPC_TIMEOUTS.SHORT_MS,
+    });
+    if (result.isSuccess() && result.data) return result.data;
+    throw new Error(result.error || 'knowledge:setDecisionState failed');
   }
 
   public async search(

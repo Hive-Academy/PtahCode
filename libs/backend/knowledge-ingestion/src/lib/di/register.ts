@@ -31,6 +31,7 @@ import {
   type IKnowledgeDecisionResolver,
   type IKnowledgeProgressSink,
 } from '@ptah-extension/knowledge-contracts';
+import { KnowledgeStoreDecisionReader } from '../retrieval/store-decision-reader';
 import { KnowledgeStore, type KnowledgeDbProvider } from '../store/knowledge.store';
 import { KnowledgePipeline } from '../pipeline/knowledge-pipeline';
 import { FsKnowledgeSourceReader } from '../pipeline/fs-source-reader';
@@ -137,6 +138,13 @@ export function registerKnowledgeServices(
     new ScopeDecisionsAdapter(deps.decisionsReader, deps.logger),
   );
   container.registerInstance(KnowledgeStore, store);
+  // The one production reader of the per-area decision states. Registered
+  // unconditionally: a host that composes its own resolver still needs
+  // something to read the Setup Hub control out of the store.
+  container.registerInstance(
+    KnowledgeStoreDecisionReader,
+    new KnowledgeStoreDecisionReader(store),
+  );
   container.registerInstance(FsKnowledgeSourceReader, reader);
   container.registerInstance(KnowledgePipeline, pipeline);
   container.registerInstance(KNOWLEDGE_CONTRACT_TOKENS.KNOWLEDGE_SEARCH, search);

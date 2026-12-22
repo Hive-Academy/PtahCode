@@ -13,6 +13,7 @@ import {
   PtahAlertComponent,
   PtahButtonDirective,
   PtahCheckboxDirective,
+  PtahInputDirective,
   PtahSelectDirective,
   PtahSectionHeaderComponent,
 } from '@ptah-extension/ui';
@@ -63,6 +64,25 @@ const DECISION_CHOICES: readonly {
 ];
 
 /**
+ * What each decision area is called, and what to call the thing it settles on.
+ *
+ * The ids come from `KNOWLEDGE_DECISION_AREAS`; the labels live here because
+ * they are UI copy, not a contract. A missing id falls back to the raw area
+ * name rather than hiding the row: an area the gate asks about that the user
+ * cannot set would be the worse failure.
+ */
+const AREA_LABELS: Readonly<
+  Record<string, { readonly label: string; readonly placeholder: string }>
+> = {
+  'tenancy-model': {
+    label: 'Tenancy model',
+    placeholder: 'e.g. schema per tenant',
+  },
+  authentication: { label: 'Authentication', placeholder: 'e.g. Auth0' },
+  'billing-model': { label: 'Billing', placeholder: 'e.g. Stripe' },
+};
+
+/**
  * The Setup Hub's knowledge base selector.
  *
  * Does three things and refuses to do a fourth:
@@ -87,6 +107,7 @@ const DECISION_CHOICES: readonly {
     PtahAlertComponent,
     PtahButtonDirective,
     PtahCheckboxDirective,
+    PtahInputDirective,
     PtahSelectDirective,
     PtahSectionHeaderComponent,
   ],
@@ -178,30 +199,66 @@ const DECISION_CHOICES: readonly {
             </button>
           }
 
-          <!-- The decision state. Without it the gate stays at its narrowest. -->
+          <!--
+            The decision state, one row per area. Per AREA and not per project
+            because "we picked Postgres for storage" says nothing about
+            authentication, and the gate is asked per area.
+          -->
           <div class="border-t border-base-300 pt-3">
-            <label class="flex flex-col gap-1 text-sm">
-              <span class="text-base-content-muted">
-                How far are your technical decisions?
-              </span>
-              <select
-                ptahSelect
-                size="sm"
-                class="w-full max-w-sm"
-                name="decisionBranch"
-                [value]="state.decisionBranch() ?? ''"
-                (change)="onDecisionChange($event)"
-                data-testid="knowledge-decision-select"
-              >
-                <option value="" disabled>Not set</option>
-                @for (choice of decisionChoices; track choice.id) {
-                  <option [value]="choice.id">{{ choice.label }}</option>
-                }
-              </select>
-            </label>
-            <p class="mt-1 max-w-prose text-xs text-base-content-muted" data-testid="knowledge-decision-detail">
-              {{ decisionDetail() }}
+            <p class="text-sm text-base-content-muted">
+              How far are your technical decisions?
             </p>
+            <ul class="mt-2 flex flex-col gap-3" data-testid="knowledge-decision-areas">
+              @for (area of areaRows(); track area.id) {
+                <li class="flex flex-col gap-1 text-sm">
+                  <span class="font-medium">{{ area.label }}</span>
+                  <!--
+                    selected per option, not a value binding on the select:
+                    Angular applies a value binding BEFORE the control flow
+                    renders the options, so the select would fall back to the
+                    first option and show "Not set" for an area the user had
+                    already set. Caught by the Electron visual check.
+                  -->
+                  <select
+                    ptahSelect
+                    size="sm"
+                    class="w-full max-w-sm"
+                    [name]="'decision-' + area.id"
+                    (change)="onAreaBranchChange(area.id, $event)"
+                    [attr.data-testid]="'knowledge-decision-select-' + area.id"
+                  >
+                    <option value="" [selected]="area.branch === null">
+                      Not set
+                    </option>
+                    @for (choice of decisionChoices; track choice.id) {
+                      <option
+                        [value]="choice.id"
+                        [selected]="choice.id === area.branch"
+                      >
+                        {{ choice.label }}
+                      </option>
+                    }
+                  </select>
+                  @if (area.needsName) {
+                    <input
+                      ptahInput
+                      type="text"
+                      class="w-full max-w-sm"
+                      [name]="'decision-name-' + area.id"
+                      [placeholder]="area.namePlaceholder"
+                      [value]="area.name"
+                      (change)="onAreaNameChange(area.id, $event)"
+                      [attr.data-testid]="'knowledge-decision-name-' + area.id"
+                    />
+                  }
+                  <span
+                    class="max-w-prose text-xs text-base-content-muted"
+                    [attr.data-testid]="'knowledge-decision-detail-' + area.id"
+                    >{{ area.detail }}</span
+                  >
+                </li>
+              }
+            </ul>
           </div>
         </div>
       }
@@ -240,20 +297,38 @@ export class KnowledgeBaseSelectorComponent implements OnInit {
       this.state.boundBaseId() === this.chosenBaseId(),
   );
 
-  protected readonly decisionDetail = computed(() => {
-    const current = this.state.decisionBranch();
-    if (current === null) {
-      // "Not set" is its own state: the narrowest guidance, but not a choice.
-      return 'Not set, so Ptah releases only guidance that holds whatever you choose.';
-    }
-    return (
-      DECISION_CHOICES.find((choice) => choice.id === current)?.detail ?? ''
-    );
-  });
+  /**
+   * One row per decision area, with whatever the user has set for it.
+   *
+   * `branch: null` is "not set", which is NOT `open`: cleared falls back to
+   * the workspace decision record, and `open` is the user saying the question
+   * is still open. The gate releases the same bindings either way, and the
+   * search reports a different provenance for each.
+   */
+  protected readonly areaRows = computed(() =>
+    this.state.decisionAreas().map((id) => {
+      const state = this.state.decisionStateFor(id);
+      const branch = state?.branch ?? null;
+      const copy = AREA_LABELS[id];
+      return {
+        id,
+        label: copy?.label ?? id,
+        namePlaceholder: copy?.placeholder ?? '',
+        branch,
+        // The class on `class-accepted`, the product on `product-accepted`.
+        // One field, because exactly one of them is ever in play.
+        name: state?.className ?? state?.choice ?? '',
+        needsName:
+          branch === 'class-accepted' || branch === 'product-accepted',
+        detail: detailFor(branch),
+      };
+    }),
+  );
 
   public ngOnInit(): void {
     void this.state.refreshBases();
     void this.state.refreshBinding();
+    void this.state.refreshDecisionStates();
   }
 
   protected isChecked(event: Event): boolean {
@@ -266,14 +341,43 @@ export class KnowledgeBaseSelectorComponent implements OnInit {
     this.acknowledged.set(false);
   }
 
-  protected onDecisionChange(event: Event): void {
+  protected onAreaBranchChange(area: string, event: Event): void {
     const value = (event.target as HTMLSelectElement).value;
-    const baseId = this.chosenBaseId();
-    if (value === '' || baseId === null) return;
-    void this.state.setDecisionBranch(
-      baseId,
-      value as KnowledgeReleaseBranchWire,
-    );
+    if (value === '') {
+      // Back to "not set", which hands the area to the decision record again.
+      void this.state.setDecisionState({ area, branch: null });
+      return;
+    }
+    const branch = value as KnowledgeReleaseBranchWire;
+    // The name the user already typed is carried across a branch change, so
+    // switching between "approach" and "product" does not silently lose it.
+    // The store drops whichever field the new branch cannot use.
+    const name = this.nameFor(area);
+    void this.state.setDecisionState({
+      area,
+      branch,
+      ...(branch === 'product-accepted' ? { choice: name } : {}),
+      ...(branch === 'class-accepted' ? { className: name } : {}),
+    });
+  }
+
+  protected onAreaNameChange(area: string, event: Event): void {
+    const name = (event.target as HTMLInputElement).value;
+    const branch = this.state.decisionStateFor(area)?.branch ?? null;
+    // Nothing to attach a name to yet. Saving one against "not set" would
+    // write a row the gate reads as a decision the user has not made.
+    if (branch === null) return;
+    void this.state.setDecisionState({
+      area,
+      branch,
+      ...(branch === 'product-accepted' ? { choice: name } : {}),
+      ...(branch === 'class-accepted' ? { className: name } : {}),
+    });
+  }
+
+  private nameFor(area: string): string {
+    const state = this.state.decisionStateFor(area);
+    return state?.className ?? state?.choice ?? '';
   }
 
   protected turnOn(): void {
@@ -293,4 +397,13 @@ export class KnowledgeBaseSelectorComponent implements OnInit {
     const bases = this.state.bases();
     return bases.length > 0 ? bases[0].id : null;
   }
+}
+
+/** The sentence under one area's select, including the "not set" case. */
+function detailFor(branch: KnowledgeReleaseBranchWire | null): string {
+  if (branch === null) {
+    // "Not set" is its own state: the narrowest guidance, but not a choice.
+    return 'Not set, so Ptah releases only guidance that holds whatever you choose.';
+  }
+  return DECISION_CHOICES.find((choice) => choice.id === branch)?.detail ?? '';
 }

@@ -10,6 +10,7 @@
 import type { KnowledgeConceptCard } from './knowledge-card.types';
 import type {
   KnowledgeDecisionContext,
+  KnowledgeDecisionProvenance,
   KnowledgeSearchRequest,
 } from './knowledge-retrieval.types';
 import type { KnowledgeDecisionArea } from './knowledge-decision-areas';
@@ -63,6 +64,15 @@ export interface KnowledgeSearchResponse {
    * "fine", which is the exact mistake this field exists to prevent.
    */
   readonly confidence: KnowledgeSearchConfidence;
+  /**
+   * Where the branch above came from: the workspace decision record, a state
+   * the user set in the Setup Hub, or neither.
+   *
+   * Reported so the UI can say WHY a passage was released or withheld. "The
+   * choice is open" and "you set this to open" look the same to a reader and
+   * are not the same fact.
+   */
+  readonly decisionProvenance: KnowledgeDecisionProvenance;
 }
 
 /**
@@ -188,6 +198,7 @@ export class NullKnowledgeSearch implements IKnowledgeSearch {
       cards: [],
       branch: request.decision.branch,
       confidence: 'not-reranked',
+      decisionProvenance: request.decision.provenance,
     };
   }
 }

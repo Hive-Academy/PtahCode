@@ -470,6 +470,8 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'knowledge:deleteSource': HOST_ONLY,
   'knowledge:getBinding': HOST_ONLY,
   'knowledge:setBinding': HOST_ONLY,
+  'knowledge:listDecisionStates': HOST_ONLY,
+  'knowledge:setDecisionState': HOST_ONLY,
   'knowledge:search': HOST_ONLY,
   'knowledge:coverage': HOST_ONLY,
   'llm:getDefaultProvider': SHARED,

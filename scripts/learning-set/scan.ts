@@ -3,7 +3,12 @@
  * already keeps free text out, so any finding means a defect and stops the run.
  * Reports rule names only, never the text that matched.
  */
-import { redactSecrets } from '../../libs/backend/memory-curator/src/lib/triggers/redact-secrets';
+// Imported from its real home, not through the `memory-curator` re-export:
+// this module runs in a `ts-node --transpile-only` CHILD process (see the
+// spec's `spawnSync`), which applies no tsconfig `paths`, so the re-export's
+// `@ptah-extension/shared` specifier would not resolve there. This file has no
+// imports of its own, so the chain terminates here.
+import { redactSecrets } from '../../libs/shared/src/lib/providers/redact-secrets';
 
 export interface LocalIdentity {
   readonly username: string;

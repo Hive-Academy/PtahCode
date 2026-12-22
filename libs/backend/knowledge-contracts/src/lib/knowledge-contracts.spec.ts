@@ -16,6 +16,7 @@ import {
   classLabel,
   isPassageReleasable,
   isReleasable,
+  mergeDecisionState,
   vendorAllowList,
   type KnowledgeDecisionContext,
 } from './knowledge-retrieval.types';
@@ -432,5 +433,85 @@ describe('knowledgeQueryFromToolInput', () => {
     input: unknown,
   ) => {
     expect(knowledgeQueryFromToolInput(tool, input)).toBe('');
+  });
+});
+
+describe('one merge for both gate paths', () => {
+  const record: KnowledgeDecisionContext = {
+    branch: 'class-accepted',
+    tenancyModel: 'pooled',
+    choice: null,
+    classes: { authentication: 'self-hosted auth' },
+    conditions: ['no shared secrets'],
+    resolvedByFallback: false,
+    provenance: 'record',
+  };
+
+  it('leaves the record alone when the user set nothing', () => {
+    expect(mergeDecisionState(record, null)).toBe(record);
+  });
+
+  it('replaces the branch, the choice and the classes together', () => {
+    // Host injection and `ptah_knowledge_search` BOTH call this. If the two
+    // merged differently the agent tool would see passages the injector
+    // withheld, and "what did you read?" would stop being answerable.
+    const merged = mergeDecisionState(record, {
+      area: 'authentication',
+      branch: 'product-accepted',
+      choice: 'Auth0',
+      className: null,
+      updatedAt: 1,
+    });
+
+    expect(merged).toMatchObject({
+      branch: 'product-accepted',
+      choice: 'Auth0',
+      // Replaced, not merged: the user named the choice, so the record's old
+      // class must not license vendors alongside it.
+      classes: {},
+      provenance: 'user-setting',
+      resolvedByFallback: false,
+    });
+    expect(vendorAllowList(merged)).toEqual(['auth0']);
+    // The fields the state says nothing about survive.
+    expect(merged.tenancyModel).toBe('pooled');
+    expect(merged.conditions).toEqual(['no shared secrets']);
+  });
+
+  it('carries a class under its own area key', () => {
+    const merged = mergeDecisionState(record, {
+      area: 'billing-model',
+      branch: 'class-accepted',
+      choice: null,
+      className: 'payment processor',
+      updatedAt: 1,
+    });
+
+    expect(merged.classes).toEqual({ 'billing-model': 'payment processor' });
+    expect(vendorAllowList(merged)).toEqual(['payment processor']);
+  });
+
+  it('narrows as readily as it widens', () => {
+    // The control is not a widening device: moving an accepted area back to
+    // `open` must actually lose the vendor passages.
+    const accepted = mergeDecisionState(record, {
+      area: 'authentication',
+      branch: 'product-accepted',
+      choice: 'Auth0',
+      className: null,
+      updatedAt: 1,
+    });
+    const reopened = mergeDecisionState(accepted, {
+      area: 'authentication',
+      branch: 'open',
+      choice: null,
+      className: null,
+      updatedAt: 2,
+    });
+
+    expect(vendorAllowList(reopened)).toEqual([]);
+    expect(
+      isPassageReleasable('vendor-specific', ['Auth0'], reopened),
+    ).toBe(false);
   });
 });

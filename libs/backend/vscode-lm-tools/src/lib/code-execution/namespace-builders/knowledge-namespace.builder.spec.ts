@@ -30,6 +30,7 @@ function decision(
     classes: {},
     conditions: [],
     resolvedByFallback: false,
+    provenance: 'record',
     ...overrides,
   };
 }

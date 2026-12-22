@@ -53,6 +53,7 @@ const request: KnowledgeInjectionRequest = {
     classes: {},
     conditions: [],
     resolvedByFallback: false,
+    provenance: 'record',
   },
 };
 
@@ -125,6 +126,7 @@ const answer = (
   outcome: 'ok',
   cards: [card],
   confidence,
+  decisionProvenance: 'record',
 });
 
 describe('KnowledgePromptInjector fails closed without a reranked result', () => {

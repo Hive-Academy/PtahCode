@@ -303,6 +303,55 @@ export interface KnowledgeGetBindingResult {
   readonly decisionBranch: KnowledgeReleaseBranchWire | null;
 }
 
+/**
+ * One per-area decision state, as the Setup Hub shows and sets it.
+ *
+ * It carries the class or the product, not only the branch, because the
+ * retrieval gate licenses vendors from those fields. A control that sent only
+ * a branch would let the user pick "product accepted" and change nothing.
+ */
+export interface KnowledgeDecisionStateWire {
+  readonly area: string;
+  readonly branch: KnowledgeReleaseBranchWire;
+  /** The accepted product, for `product-accepted`. */
+  readonly choice: string | null;
+  /** The accepted class, for `class-accepted`. */
+  readonly className: string | null;
+  readonly updatedAt: number;
+}
+
+export interface KnowledgeListDecisionStatesParams {
+  readonly workspaceRoot?: string | null;
+  readonly sessionId?: string | null;
+}
+
+export interface KnowledgeListDecisionStatesResult {
+  /** Every area Ptah knows, whether or not the user has set a state. */
+  readonly areas: readonly string[];
+  /** Only the areas the user HAS set. An absent area means "not set". */
+  readonly states: readonly KnowledgeDecisionStateWire[];
+}
+
+/**
+ * Sets or clears one area's state.
+ *
+ * `branch: null` CLEARS it, which is not the same as setting `open`: cleared
+ * falls back to the workspace decision record, and `open` is the user saying
+ * the question is still open. Both release the same bindings; the provenance
+ * the search reports differs, and that is what the user reads.
+ *
+ * This never writes to `.ptah/scope-decisions.md`. That file is the user's
+ * document and Ptah does not edit it.
+ */
+export interface KnowledgeSetDecisionStateParams {
+  readonly workspaceRoot?: string | null;
+  readonly sessionId?: string | null;
+  readonly area: string;
+  readonly branch: KnowledgeReleaseBranchWire | null;
+  readonly choice?: string | null;
+  readonly className?: string | null;
+}
+
 export interface KnowledgeSetBindingParams {
   readonly baseId: string;
   readonly workspaceRoot?: string | null;
@@ -396,6 +445,14 @@ export interface KnowledgeSearchResult {
   readonly cards: readonly KnowledgeConceptCardWire[];
   /** The release branch the cards were filtered under. */
   readonly branch: KnowledgeReleaseBranchWire;
+  /**
+   * Where that branch came from: the workspace decision record, a state the
+   * user set in the Setup Hub, or neither.
+   *
+   * The UI needs it to explain the result. "The choice is open" and "you set
+   * this to open" look identical to a reader and are not the same fact.
+   */
+  readonly decisionProvenance: 'record' | 'user-setting' | 'fallback';
 }
 
 export interface KnowledgeCoverageRow {
@@ -486,6 +543,14 @@ export interface KnowledgeRpcMethodRegistry {
   'knowledge:setBinding': {
     params: KnowledgeSetBindingParams;
     result: KnowledgeSetBindingResult;
+  };
+  'knowledge:listDecisionStates': {
+    params: KnowledgeListDecisionStatesParams;
+    result: KnowledgeListDecisionStatesResult;
+  };
+  'knowledge:setDecisionState': {
+    params: KnowledgeSetDecisionStateParams;
+    result: KnowledgeListDecisionStatesResult;
   };
   'knowledge:search': {
     params: KnowledgeSearchParams;
@@ -586,6 +651,8 @@ export const KNOWLEDGE_RPC_METHOD_NAMES = [
   'knowledge:deleteSource',
   'knowledge:getBinding',
   'knowledge:setBinding',
+  'knowledge:listDecisionStates',
+  'knowledge:setDecisionState',
   'knowledge:search',
   'knowledge:coverage',
 ] as const;
