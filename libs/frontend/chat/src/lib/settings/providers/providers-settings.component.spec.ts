@@ -4137,6 +4137,7 @@ describe('ProvidersSettingsComponent named Claude accounts (P5 F5, D41)', () => 
         authMode: 'cli' as const,
         hasKey: false,
       };
+      const triggers = ['provider-card-details-trigger', 'btn-setup'];
       for (const row of [PI_OFF_STATUS, PI_ON_STATUS, PI_OFF_STATUS]) {
         const configured =
           row.installed &&
@@ -4148,7 +4149,7 @@ describe('ProvidersSettingsComponent named Claude accounts (P5 F5, D41)', () => 
         expect(element.querySelector('ptah-pi-settings')).toBeNull();
         card(pi.id)
           ?.querySelector<HTMLButtonElement>(
-            '[data-testid="provider-card-details-trigger"]',
+            `[data-testid="${triggers.shift()}"]`,
           )
           ?.click();
         await render();
@@ -4157,7 +4158,9 @@ describe('ProvidersSettingsComponent named Claude accounts (P5 F5, D41)', () => 
         );
         expect(toggle?.closest('label')?.textContent).toContain('Enable Pi');
         expect(toggle?.checked).toBe(false);
+        stateStub.refreshConnections.mockClear();
         await closeDrawerFromFooter();
+        expect(stateStub.refreshConnections).toHaveBeenCalledTimes(1);
       }
     });
 

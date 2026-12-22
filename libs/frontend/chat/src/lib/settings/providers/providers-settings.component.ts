@@ -626,7 +626,11 @@ function apiUsageRows(
                 "
                 (keyRetryRequested)="state.refreshConnections()"
                 (detailsRequested)="openDrawer(entry.connection.id)"
-                (setupRequested)="openWizard(entry.connection.id)"
+                (setupRequested)="
+                  entry.connection.id === 'ptah-pi'
+                    ? openDrawer('ptah-pi')
+                    : openWizard(entry.connection.id)
+                "
                 (addKeyRequested)="editKey(entry.connection.id)"
                 (replaceKeyRequested)="editKey(entry.connection.id)"
                 (saveKeyRequested)="
@@ -1921,6 +1925,8 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
   protected closeDrawer(): void {
     const opener = this.drawerOpener;
     this.drawerOpener = null;
+    // The Pi drawer saves its own settings, so its card must read them again.
+    if (this.drawerId() === 'ptah-pi') void this.state.refreshConnections();
     this.drawerId.set(null);
     if (this.requestedDrawer()) this.requestedDrawerConsumed.emit();
     this.resetDrawerSession();
