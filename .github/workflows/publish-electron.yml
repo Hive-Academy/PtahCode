@@ -664,9 +664,12 @@ jobs:
             git push origin "$BRANCH"
           fi
 
-          PR_COUNT="$(gh pr list --head "$BRANCH" --base main --state all --json number --jq 'length')"
+          # An open or merged PR means the bump is handled. A PR that someone
+          # closed without merging does not, so a re-run opens a new one.
+          PR_COUNT="$(gh pr list --head "$BRANCH" --base main --state all --json state \
+            --jq '[.[] | select(.state != "CLOSED")] | length')"
           if [ "$PR_COUNT" != "0" ]; then
-            echo "::notice::A PR for ${BRANCH} already exists; skipping PR creation."
+            echo "::notice::An open or merged PR for ${BRANCH} already exists; skipping PR creation."
           else
             gh pr create \
               --base main \
@@ -713,10 +716,17 @@ jobs:
 
           # The list includes drafts, so a draft left by an earlier attempt is
           # found. An API error stops the step instead of creating a second draft.
-          EXISTING="$(gh release list --limit 100 --json tagName \
-            --jq "map(select(.tagName == \"${TAG}\")) | length")"
-          if [ "$EXISTING" != "0" ]; then
-            echo "::notice::Release ${TAG} already exists; completing it."
+          STATE="$(gh release list --limit 100 --json tagName,isDraft \
+            --jq "map(select(.tagName == \"${TAG}\")) | if length == 0 then \"none\" elif any(.[]; .isDraft | not) then \"published\" else \"draft\" end")"
+          # This job publishes a release only after every asset is uploaded. A
+          # public release is therefore complete, and --clobber would remove
+          # live download assets (and the updater feed) while it uploads again.
+          if [ "$STATE" = "published" ]; then
+            echo "::notice::Release ${TAG} is already public; leaving its assets unchanged."
+            exit 0
+          fi
+          if [ "$STATE" = "draft" ]; then
+            echo "::notice::Release ${TAG} already exists as a draft; completing it."
           else
             gh release create "$TAG" --verify-tag --draft \
               --title "PtahCode v${VERSION}" \
