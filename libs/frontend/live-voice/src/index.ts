@@ -15,6 +15,7 @@ export * from './lib/state/dock-alert';
 export * from './lib/state/dock-keys';
 export * from './lib/state/orb-state';
 export * from './lib/state/reply-source';
+export * from './lib/state/voice-privacy';
 export * from './lib/state/voice-provider-summary';
 export * from './lib/state/voice-state.types';
 export * from './lib/state/voice-surface.store';

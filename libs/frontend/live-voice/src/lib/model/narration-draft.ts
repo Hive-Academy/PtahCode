@@ -36,6 +36,16 @@ export type ClipSettlement =
 
 type ClipSegment = Extract<DraftSegment, { kind: 'clip' }>;
 
+/** Clips without a transcript; the user retries or removes them. */
+export function failedClipsOf(
+  draft: NarrationDraftSnapshot,
+): readonly ClipSegment[] {
+  return draft.segments.filter(
+    (segment): segment is ClipSegment =>
+      segment.kind === 'clip' && segment.state === 'failed',
+  );
+}
+
 /** Characters before which a settled clip needs no separating space. */
 const NO_SPACE_BEFORE = /^[\s,.;:!?…)\]}]/u;
 

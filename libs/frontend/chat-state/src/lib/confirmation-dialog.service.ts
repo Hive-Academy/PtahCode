@@ -13,6 +13,8 @@ export interface ConfirmationDialogOptions {
   cancelLabel?: string;
   confirmStyle?: 'primary' | 'error' | 'warning';
   checkboxes?: ConfirmationDialogCheckbox[];
+  /** A way out beside Cancel, for example to a settings page. It cancels first. */
+  link?: { readonly label: string; readonly open: () => void };
 }
 
 export type ConfirmationDialogResult =
@@ -33,6 +35,8 @@ export class ConfirmationDialogService {
   private resolveResult: ResultResolver | null = null;
 
   confirm(options: ConfirmationDialogOptions): Promise<boolean> {
+    // A caller that a newer dialog replaces must not wait forever.
+    if (this._isOpen()) this.handleCancel();
     return new Promise((resolve) => {
       this.resolveBoolean = resolve;
       this.resolveResult = null;

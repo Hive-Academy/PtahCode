@@ -24,6 +24,7 @@ interface VoiceState {
   session?: 'idle' | 'running';
   caption?: string;
   denied?: boolean;
+  failedClip?: boolean;
 }
 
 interface VoiceStore {
@@ -32,6 +33,8 @@ interface VoiceStore {
   setSessionStatus(status: string): void;
   setCaption(role: string, text: string): void;
   clearCaption(): void;
+  setDraft(draft: object): void;
+  draft(): { segments: object[] };
   setVoiceError(error: { kind: string; message: string } | null): void;
   updateLevels(input: number, output: number): void;
 }
@@ -70,16 +73,13 @@ test('Chat composer with live voice', async ({
     'voice:getProviderConfig': {
       ok: true,
       config: {
-        sttProvider: 'local',
+        sttProvider: 'elevenlabs',
         ttsProvider: 'local',
         local: { sttDownloaded: true, ttsDownloaded: true },
-        elevenlabs: { apiKeyConfigured: false },
+        elevenlabs: { apiKeyConfigured: true },
       },
     },
   });
-  await page.evaluate(() =>
-    localStorage.setItem('ptah.preview.chatLiveVoice', '1'),
-  );
   await ui.prepare();
   await sizeForCapture(electronApp, page);
   await ui.goto('chat');
@@ -113,7 +113,14 @@ test('Chat composer with live voice', async ({
 
   await capture('off');
 
+  // Speech goes to a cloud provider, so the first microphone needs a consent.
   await composer.getByTestId('chat-live-voice-toggle').click();
+  const consent = page.getByRole('dialog', {
+    name: 'Send your voice to the cloud?',
+  });
+  await expect(consent).toBeVisible();
+  await capture('consent', consent.locator('.modal-box'));
+  await consent.getByRole('button', { name: 'Continue' }).click();
   const stage = composer.locator('ptah-chat-voice-stage');
   await expect(stage).toBeVisible();
   await expect(composer.getByTestId('chat-voice-status')).toContainText(
@@ -138,6 +145,18 @@ test('Chat composer with live voice', async ({
       );
       if (next.caption) store.setCaption('agent', next.caption);
       else store.clearCaption();
+      const draft = store.draft();
+      const segments = next.failedClip
+        ? [
+            {
+              kind: 'clip',
+              id: { generation: 0, seq: 1 },
+              state: 'failed',
+              text: '',
+            },
+          ]
+        : [];
+      store.setDraft({ ...draft, segments, failedClip: !!next.failedClip });
     }, state);
   }
 
@@ -191,6 +210,16 @@ test('Chat composer with live voice', async ({
     );
     expect(overflow).toBeLessThanOrEqual(0);
   }
+
+  await composer.evaluate((host) => {
+    host.style.width = '';
+  });
+  await show({ failedClip: true });
+  await expect(
+    composer.getByRole('button', { name: 'Retry the transcription' }),
+  ).toBeVisible();
+  await capture('failed-clip');
+  await show(STATES['speaking']);
 
   // The model stopped writing the spoken block.
   await composer.evaluate((host) => {

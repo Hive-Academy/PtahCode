@@ -131,6 +131,15 @@ function errorView(input: OrbStateInput): OrbView | null {
         'Tap to open Voice settings',
         'openVoiceSettings',
       );
+    if (error.kind === 'assets')
+      return view(
+        'error',
+        'err',
+        'mic-off',
+        'Speech files missing',
+        'Tap to open Voice settings',
+        'openVoiceSettings',
+      );
     if (CAPTURE_ERRORS.has(error.kind))
       return view(
         'error',

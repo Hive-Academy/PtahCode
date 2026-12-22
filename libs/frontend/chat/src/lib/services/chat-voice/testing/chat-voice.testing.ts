@@ -4,16 +4,19 @@ import { PcmCapture } from '@ptah-extension/live-voice';
 import type { ChatVoiceSession } from '../chat-voice-session';
 
 /** Speech provider config of a machine with both engines ready, or neither. */
-export function voiceProviderConfig(ready = true) {
+export function voiceProviderConfig(
+  ready = true,
+  stt: 'local' | 'elevenlabs' = 'local',
+) {
   return {
     success: true,
     data: {
       ok: true,
       config: {
-        sttProvider: 'local',
+        sttProvider: stt,
         ttsProvider: 'local',
         local: { sttDownloaded: ready, ttsDownloaded: ready },
-        elevenlabs: { apiKeyConfigured: false },
+        elevenlabs: { apiKeyConfigured: stt === 'elevenlabs' },
       },
     },
   };
@@ -22,10 +25,10 @@ export function voiceProviderConfig(ready = true) {
 /** Transcriptions resolve by hand; synthesis and provider checks answer at once. */
 export function voiceRpc() {
   const transcriptions: ((text: string | null) => void)[] = [];
-  const state = { ready: true };
+  const state = { ready: true, stt: 'local' as 'local' | 'elevenlabs' };
   const call = jest.fn(async (method: string): Promise<unknown> => {
     if (method === 'voice:getProviderConfig')
-      return voiceProviderConfig(state.ready);
+      return voiceProviderConfig(state.ready, state.stt);
     if (method === 'voice:transcribe')
       return new Promise((resolve) =>
         transcriptions.push((transcript) =>

@@ -3403,6 +3403,26 @@ describe('VoiceSessionLoop', () => {
     });
   });
 
+  describe('failures of B7', () => {
+    it('keeps the draft and offers a retry when the device is lost', async () => {
+      const h = createHarness('tap');
+      await h.loop.start();
+      h.loop.editDraft('Half a thought');
+      const capture = h.loop['capture'];
+      if (!capture) throw new Error('no capture');
+      await h.loop['onCaptureLost'](capture);
+      expect(h.store.micState()).toBe('error');
+      expect(h.store.voiceError()?.kind).toBe('mic-unavailable');
+      expect(h.store.captureOpen()).toBe(false);
+      expect(h.store.draft().text).toBe('Half a thought');
+      expect(await h.loop.start()).toBe(true);
+      expect(h.store.voiceError()).toBeNull();
+      // A late event of the old device does not close the new one.
+      await h.loop['onCaptureLost'](capture);
+      expect(h.store.captureOpen()).toBe(true);
+    });
+  });
+
   describe('turns and exit', () => {
     it('queues a second armed turn behind the first boundary', async () => {
       const h = createHarness('hands-free');

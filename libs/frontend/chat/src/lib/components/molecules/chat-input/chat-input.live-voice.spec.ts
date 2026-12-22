@@ -34,7 +34,6 @@ import { ComposerCompactBarComponent } from '@ptah-extension/chat-ui';
 import { VoiceOrbComponent } from '@ptah-extension/live-voice';
 import { PtahIconButtonDirective } from '@ptah-extension/ui';
 import { ComposerActivityDirective } from '../../../directives/composer-activity.directive';
-import { CHAT_LIVE_VOICE } from '../../../services/chat-voice/chat-live-voice.flag';
 import { ChatVoiceRegistry } from '../../../services/chat-voice/chat-voice-registry.service';
 import {
   speakClip,
@@ -75,12 +74,11 @@ describe('ChatInputComponent live voice', () => {
     isCompactingForTab: () => false,
   };
 
-  function configure(flag = true): void {
+  function configure(): void {
     TestBed.configureTestingModule({
       imports: [ChatInputComponent],
       providers: [
         provideZonelessChangeDetection(),
-        { provide: CHAT_LIVE_VOICE, useValue: flag },
         { provide: SURFACE_ACTIVE, useValue: pageActive },
         { provide: ChatStore, useValue: chat },
         {
@@ -197,11 +195,7 @@ describe('ChatInputComponent live voice', () => {
     return active;
   }
 
-  it('shows no toggle with the flag off or outside Electron', async () => {
-    configure(false);
-    await create();
-    expect(byId('chat-live-voice-toggle')).toBeNull();
-    TestBed.resetTestingModule();
+  it('shows no toggle outside Electron', async () => {
     vscode.isElectron = false;
     configure();
     await create();
@@ -214,7 +208,9 @@ describe('ChatInputComponent live voice', () => {
     const form = byId('chat-composer-form');
     const button = byId('chat-live-voice-toggle');
     expect(button?.getAttribute('aria-pressed')).toBe('false');
-    expect(button?.getAttribute('aria-label')).toBe('Turn on live voice');
+    expect(button?.getAttribute('aria-label')).toBe(
+      'Turn on live voice (on-device speech)',
+    );
     expect(form?.hasAttribute('data-composer-layout')).toBe(false);
     expect(byId('chat-voice-stage')).toBeNull();
 
@@ -366,6 +362,41 @@ describe('ChatInputComponent live voice', () => {
     await settle();
     expect(byId('caption-strip')?.textContent).toContain('Three tests fail.');
     expect(byId('caption-strip')?.getAttribute('aria-hidden')).toBe('true');
+  });
+
+  it('says where speech goes before the user turns it on', async () => {
+    rpc.state.stt = 'elevenlabs';
+    configure();
+    await create();
+    expect(byId('chat-live-voice-toggle')?.getAttribute('aria-label')).toBe(
+      'Turn on live voice (your voice goes to ElevenLabs)',
+    );
+  });
+
+  it('offers Retry and Remove for a part without a transcript', async () => {
+    configure();
+    await create();
+    await toggle();
+    const press = async (name: string) => {
+      query(`[aria-label="${name}"]`)?.click();
+      await settle();
+    };
+    speakClip(session());
+    await settle();
+    rpc.transcriptions[0](null);
+    await settle();
+    expect(byId('chat-voice-failed-clip')?.textContent).toContain(
+      "Couldn't transcribe the last part.",
+    );
+    expect(byId('chat-voice-alert')).toBeNull();
+    await press('Retry the transcription');
+    expect(byId('chat-voice-failed-clip')).toBeNull();
+    rpc.transcriptions[1](null);
+    await settle();
+    await press('Remove the part without text');
+    expect(byId('chat-voice-failed-clip')).toBeNull();
+    expect(byId('chat-voice-alert')).toBeNull();
+    expect(session().store.voiceError()).toBeNull();
   });
 
   it('offers the way out of a failed send', async () => {

@@ -41,6 +41,7 @@ export class PcmCapture {
   private sampleCount = 0;
   private utteranceId = 0;
   private readonly discardedIds = new Set<number>();
+  private lost = false;
 
   public constructor(
     private readonly onFrame: (samples: Float32Array, timeMs: number) => void,
@@ -50,6 +51,8 @@ export class PcmCapture {
         navigator.mediaDevices.getUserMedia(constraints),
       audioContext: () => new AudioContext(),
     },
+    /** The device ended the stream by itself, for example when it was unplugged. */
+    private readonly onLost: () => void = () => undefined,
   ) {}
 
   public async start(): Promise<void> {
@@ -69,6 +72,12 @@ export class PcmCapture {
           : 'unavailable',
       );
     }
+    this.lost = false;
+    for (const track of this.stream.getTracks())
+      track.onended = () => {
+        this.lost = true;
+        this.onLost();
+      };
     try {
       this.context = this.factories.audioContext();
       const moduleUrl = new URL(
@@ -111,6 +120,10 @@ export class PcmCapture {
     } catch {
       await this.stop();
       throw new CaptureError('worklet');
+    }
+    if (this.lost) {
+      await this.stop();
+      throw new CaptureError('unavailable');
     }
   }
 

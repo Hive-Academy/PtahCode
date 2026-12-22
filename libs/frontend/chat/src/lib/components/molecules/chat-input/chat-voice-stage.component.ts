@@ -7,8 +7,10 @@ import {
 } from '@angular/core';
 import { Keyboard, LucideAngularModule } from 'lucide-angular';
 import {
+  type ClipSlotId,
   type DockAlertAction,
   dockAlertOf,
+  failedClipsOf,
   isMicOpen,
   type OrbAction,
   orbInkVar,
@@ -151,6 +153,42 @@ export function chatVoiceOrb(
           />
         </button>
       </div>
+      @for (
+        clip of failedClips();
+        track clip.id.generation + ':' + clip.id.seq
+      ) {
+        <ptah-alert
+          class="w-full"
+          tone="error"
+          [compact]="true"
+          live="assertive"
+          data-testid="chat-voice-failed-clip"
+        >
+          <span>Couldn't transcribe the last part.</span>
+          <span alertAction class="flex gap-1">
+            <button
+              type="button"
+              ptahButton
+              variant="outline"
+              size="sm"
+              aria-label="Retry the transcription"
+              (click)="retryClip.emit(clip.id)"
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              ptahButton
+              variant="ghost"
+              size="sm"
+              aria-label="Remove the part without text"
+              (click)="removeClip.emit(clip.id)"
+            >
+              Remove
+            </button>
+          </span>
+        </ptah-alert>
+      }
       @if (alert(); as row) {
         <ptah-alert
           class="w-full"
@@ -193,6 +231,12 @@ export class ChatVoiceStageComponent {
   public readonly announce = input(true);
 
   public readonly action = output<ChatVoiceStageAction>();
+  public readonly retryClip = output<ClipSlotId>();
+  public readonly removeClip = output<ClipSlotId>();
+
+  protected readonly failedClips = computed(() =>
+    failedClipsOf(this.store().draft()),
+  );
 
   protected readonly orb = computed(() =>
     chatVoiceOrb(this.store(), this.answersQuestion()),
@@ -216,7 +260,12 @@ export class ChatVoiceStageComponent {
     );
     if (alert) return alert;
     const toast = store.toast();
-    if (!toast) return null;
+    // The row of the failed clip already says it and offers Retry.
+    if (
+      !toast ||
+      (store.voiceError()?.kind === 'stt' && this.failedClips().length)
+    )
+      return null;
     const [action, actionLabel]: [ChatVoiceStageAction | null, string] =
       toast.action === 'retry-speech'
         ? ['retrySpeech', 'Retry voice']

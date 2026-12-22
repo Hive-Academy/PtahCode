@@ -8,16 +8,20 @@ jest.mock('ngx-markdown', () => ({
 }));
 
 import {
+  ConfirmationDialogService,
   CommandCenterSendLockService,
   TabManagerService,
   VoiceOwnerService,
 } from '@ptah-extension/chat-state';
-import { ClaudeRpcService, VSCodeService } from '@ptah-extension/core';
+import {
+  AppStateManager,
+  ClaudeRpcService,
+  VSCodeService,
+} from '@ptah-extension/core';
 import { CaptureError } from '@ptah-extension/live-voice';
 import { ChatStore } from '../chat.store';
 import { ComposerDraftStore } from '../composer-draft.store';
 import { SessionFolderUnavailableStore } from '../message-sender.service';
-import { CHAT_LIVE_VOICE } from './chat-live-voice.flag';
 import { ChatVoiceRegistry } from './chat-voice-registry.service';
 import {
   speakClip,
@@ -33,7 +37,7 @@ const flush = async () => {
   }
 };
 
-function setup(options: { flag?: boolean; isElectron?: boolean } = {}) {
+function setup(options: { isElectron?: boolean } = {}) {
   const devices = stubVoiceDevices();
   const rpc = voiceRpc();
   const tabs = voiceTabs([
@@ -49,12 +53,16 @@ function setup(options: { flag?: boolean; isElectron?: boolean } = {}) {
     handleQuestionResponse: jest.fn(),
     sendOrQueueMessage: jest.fn().mockResolvedValue({ success: true }),
   };
+  const confirm = jest.fn(async () => true);
+  const setCurrentView = jest.fn();
   const folder = { forTab: jest.fn((): string | null => null) };
   TestBed.configureTestingModule({
     providers: [
       { provide: TabManagerService, useValue: tabs },
       { provide: ChatStore, useValue: chat },
       { provide: ClaudeRpcService, useValue: rpc },
+      { provide: ConfirmationDialogService, useValue: { confirm } },
+      { provide: AppStateManager, useValue: { setCurrentView } },
       {
         provide: CommandCenterSendLockService,
         useValue: { isHeld: (id: string) => held() === id },
@@ -64,7 +72,6 @@ function setup(options: { flag?: boolean; isElectron?: boolean } = {}) {
         provide: VSCodeService,
         useValue: { isElectron: options.isElectron ?? true },
       },
-      { provide: CHAT_LIVE_VOICE, useValue: options.flag ?? true },
     ],
   });
   const registry = TestBed.inject(ChatVoiceRegistry);
@@ -85,6 +92,8 @@ function setup(options: { flag?: boolean; isElectron?: boolean } = {}) {
     questions,
     chat,
     folder,
+    confirm,
+    setCurrentView,
     devices,
     spoken,
   };
@@ -96,11 +105,8 @@ describe('ChatVoiceRegistry', () => {
     jest.restoreAllMocks();
   });
 
-  it.each([
-    ['the flag is off', { flag: false }],
-    ['the host is not Electron', { isElectron: false }],
-  ])('never starts while %s', async (_name, options) => {
-    const { registry, devices, rpc } = setup(options);
+  it('never starts outside Electron', async () => {
+    const { registry, devices, rpc } = setup({ isElectron: false });
     expect(registry.available).toBe(false);
     expect(await registry.turnOn('a', () => '')).toBe('cancelled');
     expect(rpc.call).not.toHaveBeenCalled();
@@ -502,5 +508,68 @@ describe('ChatVoiceRegistry', () => {
     registry.bindComposer('a', composer)();
     registry.bindComposer('a', composer);
     expect(composer.reportLostWords).toHaveBeenCalledTimes(1);
+  });
+
+  describe('with cloud speech-to-text', () => {
+    function cloud() {
+      const harness = setup();
+      harness.rpc.state.stt = 'elevenlabs';
+      return harness;
+    }
+
+    it('asks before the first microphone and only once in an app run', async () => {
+      const { registry, confirm, devices, owner } = cloud();
+      confirm.mockImplementationOnce(async () => {
+        expect(devices.start).not.toHaveBeenCalled();
+        expect(owner.owner()).toBeNull();
+        return true;
+      });
+      expect(await registry.turnOn('a', () => '')).toBe('on');
+      expect(confirm).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: expect.stringContaining(
+            'Your voice will be sent to ElevenLabs',
+          ),
+        }),
+      );
+      await registry.turnOff();
+      expect(await registry.turnOn('b', () => '')).toBe('on');
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(devices.start).toHaveBeenCalledTimes(2);
+    });
+
+    it('claims nothing after a refusal, and asks again next time', async () => {
+      const { registry, confirm, devices, owner } = cloud();
+      confirm.mockResolvedValueOnce(false);
+      expect(await registry.turnOn('a', () => 'text')).toBe('cancelled');
+      expect(registry.activeFor('a')).toBeNull();
+      expect(owner.owner()).toBeNull();
+      expect(devices.start).not.toHaveBeenCalled();
+      expect(await registry.turnOn('a', () => 'text')).toBe('on');
+      expect(confirm).toHaveBeenCalledTimes(2);
+    });
+
+    it('leads to Voice settings', async () => {
+      const { registry, confirm, setCurrentView } = cloud();
+      await registry.turnOn('a', () => '');
+      const [options] = confirm.mock.calls[0] as unknown as [
+        { link: { open(): void } },
+      ];
+      options.link.open();
+      expect(setCurrentView).toHaveBeenCalledWith('settings');
+    });
+
+    it('asks when the provider becomes a cloud one while voice is on', async () => {
+      const { registry, confirm, devices, rpc } = setup();
+      await registry.turnOn('a', () => '');
+      expect(confirm).not.toHaveBeenCalled();
+      const loop = registry.activeFor('a')?.loop;
+      loop?.cancelDraft();
+      rpc.state.stt = 'elevenlabs';
+      confirm.mockResolvedValueOnce(false);
+      expect(await loop?.start()).toBe(false);
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(devices.start).toHaveBeenCalledTimes(1);
+    });
   });
 });

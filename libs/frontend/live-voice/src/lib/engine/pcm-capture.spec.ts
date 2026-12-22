@@ -175,4 +175,33 @@ describe('PcmCapture', () => {
       });
     }
   });
+
+  it('reports a device that ends its own stream', async () => {
+    const track = { stop: jest.fn(), onended: null as (() => void) | null };
+    const onLost = jest.fn();
+    const capture = new PcmCapture(
+      jest.fn(),
+      jest.fn(),
+      {
+        getUserMedia: async () =>
+          Object.assign(Object.create(null) as MediaStream, {
+            getTracks: () => [track],
+          }),
+        audioContext: () =>
+          Object.assign(Object.create(null) as AudioContext, {
+            audioWorklet: {
+              addModule: async () => {
+                track.onended?.();
+                throw new Error('gone');
+              },
+            },
+            close: async () => undefined,
+          }),
+      },
+      onLost,
+    );
+    await expect(capture.start()).rejects.toBeInstanceOf(CaptureError);
+    expect(onLost).toHaveBeenCalledTimes(1);
+    expect(track.stop).toHaveBeenCalled();
+  });
 });

@@ -62,6 +62,8 @@ export type VoiceErrorKind =
   | 'mic-denied'
   | 'mic-unavailable'
   | 'worklet'
+  /** Local speech files are missing; the message says how to repair it. */
+  | 'assets'
   | 'stt'
   | 'tts'
   | 'playback'

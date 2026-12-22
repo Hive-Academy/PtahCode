@@ -276,6 +276,9 @@ export class VoiceSessionLoop {
 
   // ---------------------------------------------------------------- output
 
+  /** How to repair local speech files that the last synthesis did not find. */
+  private speechRemediation: string | undefined;
+
   private async synthesize(
     text: string,
     _sentence: SpeechSentence,
@@ -285,6 +288,8 @@ export class VoiceSessionLoop {
       { text },
       { timeout: 30_000 },
     );
+    this.speechRemediation =
+      result.data?.ok === false ? result.data.remediation : undefined;
     if (!result.success || !result.data?.ok)
       throw new Error('Speech unavailable');
     const { audioBase64, mimeType } = result.data;
@@ -484,6 +489,12 @@ export class VoiceSessionLoop {
     kind: 'tts' | 'playback',
     showRetry: boolean,
   ): void {
+    if (kind === 'tts' && this.speechRemediation) {
+      const message = this.speechRemediation;
+      this.port.state.setVoiceError({ kind: 'assets', message });
+      this.port.state.setToast({ message, tone: 'error' });
+      return;
+    }
     const message =
       kind === 'tts'
         ? 'Speech synthesis failed. Text is still available; retry voice when ready.'
@@ -1006,6 +1017,7 @@ export class VoiceSessionLoop {
           return stream;
         },
       },
+      () => void this.onCaptureLost(capture),
     );
     try {
       await capture.start();
@@ -1068,6 +1080,20 @@ export class VoiceSessionLoop {
     this.updateCaptureHold();
     this.port.onCaptureOpened?.(justActivated);
     return true;
+  }
+
+  /** The open microphone went away. Words already spoken are kept; Retry opens it again. */
+  private async onCaptureLost(capture: PcmCapture): Promise<void> {
+    if (this.capture !== capture) return;
+    await this.closeUtterance();
+    if (this.capture !== capture) return;
+    void this.releaseDevice();
+    this.port.state.setVoiceError({
+      kind: 'mic-unavailable',
+      message: 'The microphone was disconnected. Your draft is kept.',
+    });
+    // A running send settles its own microphone state.
+    if (this.port.state.micState() !== 'sending') this.settleMic('error');
   }
 
   /** True while the capture start of `epoch` is not cancelled and this surface still owns the voice. */
@@ -1358,6 +1384,7 @@ export class VoiceSessionLoop {
 
   private async transcribe(slot: ClipSlotId, clip: PcmClip): Promise<void> {
     let transcript: string | null = null;
+    let remediation: string | undefined;
     const exits = this.exits;
     try {
       const result = await this.rpc.call('voice:transcribe', clip, {
@@ -1365,6 +1392,7 @@ export class VoiceSessionLoop {
       });
       if (result.success && result.data?.ok)
         transcript = result.data.transcript;
+      else if (result.data?.ok === false) remediation = result.data.remediation;
     } catch {
       // degradation-audit: reported — a failed clip stays in the draft with Retry and Remove
       transcript = null;
@@ -1376,8 +1404,12 @@ export class VoiceSessionLoop {
     if (transcript === null) {
       this.draft.settleClip(slot, { state: 'failed' });
       this.publishDraft();
-      const message = 'Transcription failed. Retry the clip or use text.';
-      this.port.state.setVoiceError({ kind: 'stt', message });
+      const message =
+        remediation ?? 'Transcription failed. Retry the clip or use text.';
+      this.port.state.setVoiceError({
+        kind: remediation ? 'assets' : 'stt',
+        message,
+      });
       this.port.state.setToast({ message, tone: 'error' });
       this.updateCaptureHold();
       return;

@@ -1289,6 +1289,20 @@ neither covered a mixed configuration. Corrected:
    Recordings exist only as in-memory blobs plus the temporary file the RPC handler needs
    (`voice-rpc.handlers.ts:872,896`), which it deletes.
 
+**As built in B7.** The preview flag is gone: every Electron user sees the toggle.
+
+- The gate is the app's confirm dialog, with Cancel, Continue and a link to Voice settings. It asks
+  before the claim, and again before a later microphone opening if the provider changed to a cloud
+  one. Two callers share one question. The Command Center keeps its own flow and has no gate.
+- `voicePrivacyOf(provider)` gives the text for the gate and for the toggle tooltip.
+- A device that ends its own stream (unplugged) shows "The microphone was disconnected" with
+  **Retry microphone**. The session keeps the voice, so replies can still be spoken. This is in the
+  shared engine, so the Command Center gets it too.
+- Missing local speech files are a new error kind, `assets`, with **Open Voice settings**.
+- A clip without a transcript has a row with **Retry** and **Remove** in the stage.
+- The lane dictate buttons use `aria-disabled`, so the reason stays reachable by keyboard. A
+  recording that already runs can still be stopped.
+
 ---
 
 ## 9. Interaction with voice reply coalescing

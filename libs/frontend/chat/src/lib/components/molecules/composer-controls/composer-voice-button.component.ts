@@ -6,6 +6,7 @@ import {
   output,
 } from '@angular/core';
 import { LucideAngularModule, Mic, Square } from 'lucide-angular';
+import { VoiceOwnerService } from '@ptah-extension/chat-state';
 import { VSCodeService } from '@ptah-extension/core';
 import { COMPOSER_ICON_BUTTON_CLASS } from '@ptah-extension/chat-ui';
 import { VoiceInputService } from '../../../services/voice-input.service';
@@ -35,6 +36,9 @@ const RECORDING_BUTTON_CLASS =
       <button
         [class]="buttonClass()"
         [disabled]="isTranscribing()"
+        [attr.aria-disabled]="liveVoiceElsewhere() ? 'true' : null"
+        [class.opacity-50]="liveVoiceElsewhere()"
+        [class.cursor-not-allowed]="liveVoiceElsewhere()"
         (click)="toggle()"
         [title]="label()"
         [attr.aria-label]="label()"
@@ -61,6 +65,7 @@ const RECORDING_BUTTON_CLASS =
 })
 export class ComposerVoiceButtonComponent {
   private readonly voiceInput = inject(VoiceInputService);
+  private readonly voiceOwner = inject(VoiceOwnerService);
 
   /** A transcript (trimmed, non-empty) for the owner to insert at the caret. */
   readonly transcript = output<string>();
@@ -70,6 +75,11 @@ export class ComposerVoiceButtonComponent {
   readonly isElectron = inject(VSCodeService).isElectron;
   readonly isRecording = this.voiceInput.isRecording;
   readonly isTranscribing = this.voiceInput.isTranscribing;
+
+  /** Two open microphones would write Ptah's own speech into this draft. */
+  protected readonly liveVoiceElsewhere = computed(
+    () => this.voiceOwner.owner() !== null && !this.isRecording(),
+  );
 
   readonly elapsedLabel = computed(() => {
     const total = this.voiceInput.elapsedSeconds();
@@ -83,7 +93,9 @@ export class ComposerVoiceButtonComponent {
       ? 'Stop recording'
       : this.isTranscribing()
         ? 'Transcribing...'
-        : 'Dictate',
+        : this.liveVoiceElsewhere()
+          ? 'Live voice is on in another session'
+          : 'Dictate',
   );
 
   /** Idle: the toolbar icon button. Recording: error tint and pulse, no hover fill. */
@@ -109,6 +121,7 @@ export class ComposerVoiceButtonComponent {
       return;
     }
 
+    if (this.liveVoiceElsewhere()) return;
     await this.voiceInput.startRecording();
     const error = this.voiceInput.error();
     if (error) this.failed.emit(error);

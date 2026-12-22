@@ -9,17 +9,23 @@ import {
 } from '@angular/core';
 import {
   CommandCenterSendLockService,
+  ConfirmationDialogService,
   TabManagerService,
   type TerminalTurnPulse,
   VoiceOwnerService,
   type VoiceReleaseReason,
 } from '@ptah-extension/chat-state';
-import { ClaudeRpcService, VSCodeService } from '@ptah-extension/core';
+import {
+  AppStateManager,
+  ClaudeRpcService,
+  VSCodeService,
+} from '@ptah-extension/core';
 import {
   type DraftSource,
   replyExcerpt,
   type SubmitDraftResult,
   summarizeVoiceProviders,
+  voicePrivacyOf,
   type VoiceProviderReadiness,
   voiceReplySource,
 } from '@ptah-extension/live-voice';
@@ -31,7 +37,6 @@ import {
   ComposerDraftStore,
 } from '../composer-draft.store';
 import { SessionFolderUnavailableStore } from '../message-sender.service';
-import { CHAT_LIVE_VOICE } from './chat-live-voice.flag';
 import { ChatVoiceSession } from './chat-voice-session';
 
 /** The mounted composer of a tab. Without one, the registry uses the stored draft. */
@@ -63,11 +68,12 @@ export class ChatVoiceRegistry {
   private readonly voiceOwner = inject(VoiceOwnerService);
   private readonly sendLock = inject(CommandCenterSendLockService);
   private readonly drafts = inject(ComposerDraftStore);
+  private readonly dialogs = inject(ConfirmationDialogService);
+  private readonly appState = inject(AppStateManager);
   private readonly folders = inject(SessionFolderUnavailableStore);
 
-  /** Live voice needs the Electron host; the flag holds it back until it is complete. */
-  public readonly available =
-    inject(CHAT_LIVE_VOICE) && inject(VSCodeService).isElectron;
+  /** Live voice needs the Electron host. */
+  public readonly available = inject(VSCodeService).isElectron;
 
   private readonly current = signal<ChatVoiceSession | null>(null);
   /** Ended sessions whose last clip or send has not settled; their words must still land. */
@@ -85,6 +91,15 @@ export class ChatVoiceRegistry {
     const provider = this._provider();
     return !provider || (provider.transcription && provider.synthesis);
   });
+
+  /** Where speech is processed, once the provider setup is known. */
+  public readonly privacy = computed(() => {
+    const provider = this._provider();
+    return provider && this.providerReady() ? voicePrivacyOf(provider) : null;
+  });
+  /** The user agreed, in this app run, that their voice goes to a cloud provider. */
+  private cloudSpeechAllowed = false;
+  private cloudSpeechQuestion: Promise<boolean> | null = null;
 
   /** Mutes replies in every chat session until the app restarts. */
   private readonly _muted = signal(false);
@@ -261,6 +276,9 @@ export class ChatVoiceRegistry {
     const ready = await this.refreshProvider();
     if (request !== this.startRequest) return 'cancelled';
     if (!ready) return 'no-provider';
+    if (!(await this.allowsSpeechProvider(this._provider())))
+      return 'cancelled';
+    if (request !== this.startRequest) return 'cancelled';
     if (!this.tabs.findTabByIdAcrossWorkspaces(tabId)) return 'cancelled';
     if (this.sendLock.isHeld(tabId)) return 'send-locked';
 
@@ -310,7 +328,10 @@ export class ChatVoiceRegistry {
       text,
       (session) => ({
         submitDraft: (content, source) => this.submit(session, content, source),
-        beforeOpenCapture: () => this.claim(session),
+        // The provider can change to a cloud one while live voice is on.
+        beforeOpenCapture: async () =>
+          (await this.allowsSpeechProvider(session.store.provider())) &&
+          this.claim(session),
         isStillOwner: () => this.owns(session),
         onStartAbandoned: () => this.abandonClaim(session),
         onCaptureOpened: (justActivated) => {
@@ -329,6 +350,27 @@ export class ChatVoiceRegistry {
       }),
       this.rpc,
     );
+  }
+
+  /** Asks once in each app run before a microphone sends speech to a cloud provider. */
+  private async allowsSpeechProvider(
+    provider: VoiceProviderReadiness | null,
+  ): Promise<boolean> {
+    const message = provider && voicePrivacyOf(provider).question;
+    if (!message || this.cloudSpeechAllowed) return true;
+    this.cloudSpeechQuestion ??= this.dialogs
+      .confirm({
+        title: 'Send your voice to the cloud?',
+        message,
+        confirmLabel: 'Continue',
+        link: {
+          label: 'Voice settings',
+          open: () => this.appState.setCurrentView('settings'),
+        },
+      })
+      .finally(() => (this.cloudSpeechQuestion = null));
+    if (await this.cloudSpeechQuestion) this.cloudSpeechAllowed = true;
+    return this.cloudSpeechAllowed;
   }
 
   private owns(session: ChatVoiceSession): boolean {

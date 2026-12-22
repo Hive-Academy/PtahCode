@@ -1,5 +1,6 @@
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { VoiceOwnerService } from '@ptah-extension/chat-state';
 import { VSCodeService } from '@ptah-extension/core';
 import {
   VoiceInputService,
@@ -77,8 +78,15 @@ describe('ComposerVoiceButtonComponent', () => {
   });
 
   it('starts recording, shows the elapsed time, then emits the trimmed transcript', async () => {
-    const { component, fixture, voice, elapsed, transcripts, button, setStopResult } =
-      setup();
+    const {
+      component,
+      fixture,
+      voice,
+      elapsed,
+      transcripts,
+      button,
+      setStopResult,
+    } = setup();
     await component.toggle();
     elapsed.set(65);
     fixture.detectChanges();
@@ -124,5 +132,23 @@ describe('ComposerVoiceButtonComponent', () => {
     await component.toggle();
     expect(transcripts).toEqual([]);
     expect(failures).toEqual([]);
+  });
+
+  it('does not record while live voice is on elsewhere', async () => {
+    const { component, fixture, voice, button } = setup();
+    const owner = TestBed.inject(VoiceOwnerService);
+    const claim = await owner.claim('chat', 'a', {
+      toggleMute: () => undefined,
+      release: async () => undefined,
+    });
+    fixture.detectChanges();
+    expect(button()?.getAttribute('aria-disabled')).toBe('true');
+    expect(button()?.title).toBe('Live voice is on in another session');
+    await component.toggle();
+    expect(voice.startRecording).not.toHaveBeenCalled();
+    if (claim.ok) await owner.release(claim.token, 'user');
+    fixture.detectChanges();
+    expect(button()?.getAttribute('aria-disabled')).toBeNull();
+    expect(button()?.title).toBe('Dictate');
   });
 });

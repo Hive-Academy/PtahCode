@@ -39,7 +39,7 @@ export function dockAlertOf(
       action: 'goToRequest',
     };
   }
-  if (voiceError?.kind === 'mic-denied')
+  if (voiceError?.kind === 'mic-denied' || voiceError?.kind === 'assets')
     return {
       tone: 'error',
       message: voiceError.message,

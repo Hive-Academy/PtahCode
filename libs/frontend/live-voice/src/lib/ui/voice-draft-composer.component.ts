@@ -15,13 +15,11 @@ import {
   PtahTextareaDirective,
 } from '@ptah-extension/ui';
 import type { VoiceMicState } from '../state/voice-state.types';
-import type {
-  ClipSlotId,
-  DraftSegment,
-  NarrationDraftSnapshot,
+import {
+  failedClipsOf,
+  type ClipSlotId,
+  type NarrationDraftSnapshot,
 } from '../model/narration-draft';
-
-type FailedClip = Extract<DraftSegment, { kind: 'clip' }>;
 
 /**
  * Mic states in which Esc belongs to the page (cancel), not the field. Hands-free listening
@@ -260,12 +258,7 @@ export class VoiceDraftComposerComponent {
   public readonly sending = computed(() => this.micState() === 'sending');
   public readonly hasText = computed(() => this.draft().text.trim().length > 0);
   public readonly showDraftRow = computed(() => !this.open() && this.hasText());
-  public readonly failedClips = computed(() =>
-    this.draft().segments.filter(
-      (segment): segment is FailedClip =>
-        segment.kind === 'clip' && segment.state === 'failed',
-    ),
-  );
+  public readonly failedClips = computed(() => failedClipsOf(this.draft()));
   public readonly placeholder = computed(() =>
     this.followUp()
       ? 'Add a follow-up. It never interrupts the work.'
