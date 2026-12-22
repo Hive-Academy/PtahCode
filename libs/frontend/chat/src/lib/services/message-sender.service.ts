@@ -832,7 +832,10 @@ export class MessageSenderService {
         return { success: false, error: 'Services not available' };
       }
       const workspacePath =
-        options?.workspacePath ?? this.vscodeService.config().workspaceRoot;
+        options?.workspacePath ??
+        // The user can leave the workspace before a voice send of this tab runs.
+        this.backgroundWorkspaceOf(activeTabId) ??
+        this.vscodeService.config().workspaceRoot;
       if (!activeTabId) {
         activeTabId = this.tabManager.createTab();
         this.tabManager.switchTab(activeTabId);
