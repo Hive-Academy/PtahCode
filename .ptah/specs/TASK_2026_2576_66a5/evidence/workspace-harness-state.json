@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "gitignoreBlockWritten": true,
+  "gitignoreSetting": true,
+  "agentSyncEnabled": false,
+  "skillSyncMode": "selected",
+  "enabledSkillSlugs": [
+    "ddd-architecture",
+    "nx-workspace-architect",
+    "saas-workspace-initializer"
+  ]
+}
