@@ -82,13 +82,16 @@ export function resolveProviderSessionExecution(
   }
   if (!input.hostCapabilities.providerSessions?.includes(profile)) {
     throw new AuthRequiredError(
-      // The desktop app lists Pi only after the user saved a model for it.
+      // Pi is built in. The desktop app lists it when a saved model is usable.
       profile === 'pi'
-        ? 'Choose a model to use Pi in the Ptah desktop app.'
+        ? 'Pi is not ready. In the Ptah desktop app, check that a model is selected for Pi.'
         : `This session requires a host with ${name} support.`,
       {
         providerId,
-        recoveryHint: `Use the Ptah desktop app with ${name} installed, or choose another provider in Settings.`,
+        recoveryHint:
+          profile === 'pi'
+            ? 'Open the Pi settings in the Ptah desktop app and check its model.'
+            : `Use the Ptah desktop app with ${name} installed, or choose another provider in Settings.`,
       },
     );
   }

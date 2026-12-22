@@ -268,7 +268,10 @@ describe('WorkspaceProviderProfileResolver provider-session branch', () => {
       }),
     ).rejects.toMatchObject({
       providerId: 'ptah-pi',
-      message: 'Choose a model to use Pi in the Ptah desktop app.',
+      message:
+        'Pi is not ready. In the Ptah desktop app, check that a model is selected for Pi.',
+      recoveryHint:
+        'Open the Pi settings in the Ptah desktop app and check its model.',
     });
   });
 

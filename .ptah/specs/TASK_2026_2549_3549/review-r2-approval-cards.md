@@ -79,4 +79,5 @@ Verdict — Approve. No new correctness findings in the two-file diff.
 - Window test with a fake server and a fake key: plan approval, sub-agent cards,
   an expired card, rewind and fork passed in both themes. The leak check passed.
 - That test also showed a wrong text for a Pi chat without a saved model. It now
-  says "Choose a model to use Pi in the Ptah desktop app."
+  asks the user to check the selected Pi model. Codex asked for this careful
+  wording, because a consent storage failure can also make Pi unavailable.
