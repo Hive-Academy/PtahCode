@@ -15,6 +15,13 @@ import type { FlatStreamEventUnion } from './execution';
  */
 export type ChatSessionRole = 'command-center';
 
+/**
+ * Where a session's questions to the user are asked. `page` means the project
+ * page shows them, so the host removes the `AskUserQuestion` tool for the
+ * session. Absent keeps the classic question cards.
+ */
+export type ChatQuestionCards = 'page';
+
 /** Causes passed through host-neutral adapter methods. */
 export type SessionEndCause =
   | 'user-stop'
@@ -234,6 +241,11 @@ export interface AISessionConfig {
    * engineering tools; absent means an ordinary session.
    */
   readonly sessionRole?: ChatSessionRole;
+  /**
+   * `page`: questions go to the project page, so `SdkQueryOptionsBuilder`
+   * denies `AskUserQuestion` and the permission handler refuses a call.
+   */
+  readonly questionCards?: ChatQuestionCards;
   /** Whether the Electron chat client can render `ptah-ui` blocks. */
   readonly ptahUiFence?: boolean;
   readonly projectPath?: string;

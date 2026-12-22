@@ -831,6 +831,12 @@ import type {
   HarnessGetProposalParams,
   HarnessGetProposalResult,
 } from './rpc/rpc-harness-proposal.types';
+import type {
+  HarnessExtractFactsParams,
+  HarnessExtractFactsResult,
+  HarnessGetProjectStateParams,
+  HarnessGetProjectStateResult,
+} from './rpc/rpc-project-state.types';
 
 // The reconciler's own surface (TASK_2026_278 Batch 4). It shares the
 // `harness:` namespace with the setup builder above but not its types: these
@@ -2662,6 +2668,14 @@ export interface RpcMethodRegistry
     params: HarnessGetProposalParams;
     result: HarnessGetProposalResult;
   };
+  'harness:get-project-state': {
+    params: HarnessGetProjectStateParams;
+    result: HarnessGetProjectStateResult;
+  };
+  'harness:extract-facts': {
+    params: HarnessExtractFactsParams;
+    result: HarnessExtractFactsResult;
+  };
   'harness:workflow-prompt': {
     params: HarnessWorkflowPromptParams;
     result: HarnessWorkflowPromptResponse;
@@ -4311,6 +4325,8 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'harness:analyze-intent': true,
   'harness:start-new-project': true,
   'harness:get-proposal': true,
+  'harness:get-project-state': true,
+  'harness:extract-facts': true,
   'harness:workflow-prompt': true,
   'harness:health': true,
   'harness:reconcile': true,

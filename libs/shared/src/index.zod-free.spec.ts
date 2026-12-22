@@ -53,6 +53,10 @@ describe('plain surface contract modules stay zod-free', () => {
     'mcp-apps-contracts/surface-catalog.ts',
     'lib/types/session-runtime.types.ts',
     'lib/types/phase-contract.types.ts',
+    'lib/types/project-state.types.ts',
+    'lib/types/project-state.root.ts',
+    'lib/types/project-state.build-path.ts',
+    'lib/types/project-state.terms.ts',
     'lib/cli-version-label.ts',
   ])(
     'walks every relative import and re-export from %s',
