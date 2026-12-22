@@ -72,3 +72,5 @@ addEventListener('click', (event) => {
 });
 </script>
 ```
+
+For a status or progress report, start from [references/report-template.html](references/report-template.html) (control-deck layout: summary cards, then sections). Replace the sample text with verified data; keep the theme bridge.

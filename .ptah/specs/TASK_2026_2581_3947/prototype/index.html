@@ -1,0 +1,1878 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>New project: visual flow and blueprints (prototype, sample data)</title>
+<style>
+/* Ptah tokens: values copied from the ptah-glass (dark) and ptah-glass-light themes. */
+:root, html[data-theme="dark"]{
+  color-scheme:dark;
+  --b1:#17191d; --b2:#202329; --b3:#2a2e35; --bc:#f2f2f1; --muted:#b4bac6; --line:#3b404a;
+  --primary:#e4b94a; --on-primary:#17191d; --accent:#45d0be; --accent-ink:#45d0be; --ring:#45d0be;
+  --run:#93bdff; --need:#ffb066; --err:#ff9696; --done:#5fe0a0;
+  --shadow:0 12px 40px rgba(0,0,0,.45);
+  --on-pc:#17191d;
+  --c-identity:#6FA2FF; --c-community:#F07BC0; --c-content:#3FC9A8; --c-events:#A98BFF;
+  --c-billing:#E0A54A; --c-notify:#B5CE5A; --c-staff:#5BC8E8; --c-outside:#AFBCC9;
+  --c-courses:#FF9E7A; --c-directory:#86E0A0; --c-leaderboard:#F2D95C;
+}
+html[data-theme="light"]{
+  color-scheme:light;
+  --b1:#f7f3fd; --b2:#eee8f8; --b3:#e2daf1; --bc:#1e1936; --muted:#4b4668; --line:#b9afd0;
+  --primary:#7c5700; --on-primary:#ffffff; --accent:#0b7f77; --accent-ink:#095f59; --ring:#0b7f77;
+  --run:#2449b0; --need:#7d4700; --err:#a31f26; --done:#0f6434;
+  --shadow:0 12px 40px rgba(30,25,54,.18);
+  --on-pc:#ffffff;
+  --c-identity:#2563C9; --c-community:#A4176F; --c-content:#0E7A63; --c-events:#5B2FBF;
+  --c-billing:#9A5B06; --c-notify:#5E7A0E; --c-staff:#0B6F8A; --c-outside:#3B4654;
+  --c-courses:#B4400F; --c-directory:#17703F; --c-leaderboard:#7A6400;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0}
+html{scroll-padding-bottom:7rem}
+body{background:var(--b1);color:var(--bc);font:15px/1.5 Inter,system-ui,-apple-system,"Segoe UI",sans-serif}
+h1,h2,h3,h4,p,ul,ol{margin:0}
+ul,ol{padding:0;list-style:none}
+:focus-visible{outline:3px solid var(--ring);outline-offset:2px;border-radius:6px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.muted{color:var(--muted)}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+code{font-family:ui-monospace,Menlo,monospace;font-size:.92em}
+
+.proto{display:flex;flex-wrap:wrap;gap:.5rem .75rem;align-items:center;padding:.5rem 1rem;background:var(--b3);border-bottom:1px dashed var(--line);font-size:13px}
+.proto strong{color:var(--primary)}
+.proto label{display:inline-flex;gap:.35rem;align-items:center}
+.proto select,.proto button{background:var(--b2);border:1px solid var(--line);border-radius:999px;padding:.2rem .7rem}
+
+.app{display:flex;flex-direction:column;min-height:calc(100vh - 44px)}
+.topbar{display:flex;align-items:center;gap:.75rem;padding:.6rem 1.25rem;border-bottom:1px solid var(--line);background:var(--b2)}
+.topbar .crumb{font-weight:600}
+.badge{display:inline-flex;align-items:center;gap:.3rem;border:1px solid currentColor;border-radius:999px;padding:.05rem .6rem;font-size:12.5px;font-weight:600;white-space:nowrap;background:color-mix(in srgb,currentColor 7%,transparent)}
+.b-need{color:var(--need)} .b-run{color:var(--run)} .b-err{color:var(--err)} .b-done{color:var(--done)} .b-plain{color:var(--muted)} .b-bp{color:var(--accent-ink)}
+.b-sample{color:var(--accent-ink)}
+.btn{border:1px solid var(--line);background:var(--b2);border-radius:999px;padding:.5rem 1.1rem;font-weight:600}
+.btn:hover{background:var(--b3)}
+.btn.primary{background:var(--primary);color:var(--on-primary);border-color:var(--primary)}
+.btn.primary:hover{filter:brightness(1.08)}
+.btn.ghost{background:transparent;border-color:transparent;text-decoration:underline;text-underline-offset:3px}
+.btn[aria-disabled="true"]{background:var(--b3);color:var(--muted);border-color:var(--line);cursor:not-allowed}
+.btn.sm{padding:.25rem .8rem;font-size:13.5px}
+.card{background:var(--b2);border:1px solid var(--line);border-radius:1.25rem;padding:1.1rem 1.25rem}
+.link{background:none;border:0;padding:0;text-decoration:underline;text-underline-offset:3px;color:var(--accent-ink);font-weight:600}
+
+/* Start */
+.center{width:min(46rem,100%);margin:0 auto;padding:2rem 1.25rem 5rem}
+.wide{width:min(70rem,100%);margin:0 auto;padding:2rem 1.25rem 5rem}
+.center h1,.wide h1{font-size:1.9rem;line-height:1.2;margin-bottom:.4rem}
+h1:focus{outline:none}
+.lead{color:var(--muted);margin-bottom:1.25rem;max-width:62ch}
+.paths{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:1.25rem;align-items:start}
+.path h2{font-size:1.15rem;margin-bottom:.5rem}
+.drop{background:var(--b2);border:1.5px solid var(--line);border-radius:1.5rem;padding:1rem}
+.drop:focus-within{border-color:var(--ring)}
+.drop textarea{width:100%;min-height:9rem;resize:vertical;background:transparent;border:0;outline:0;font-size:16px}
+.drop textarea::placeholder{color:var(--muted)}
+.drop-bar{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;border-top:1px solid var(--line);padding-top:.75rem;margin-top:.5rem}
+.chip{display:inline-flex;align-items:center;gap:.4rem;border:1px solid var(--line);background:var(--b3);border-radius:999px;padding:.15rem .7rem;font-size:13.5px}
+.chip button{border:0;background:none;padding:0 .1rem;font-weight:700;min-width:24px;min-height:24px}
+.examples{display:flex;flex-wrap:wrap;gap:.5rem;margin:1rem 0 .5rem}
+.examples .btn{font-weight:500;font-size:14px}
+.offer{border:1.5px solid var(--accent-ink);border-radius:1rem;padding:.6rem .9rem;margin:.6rem 0;display:flex;flex-wrap:wrap;gap:.5rem 1rem;align-items:center;justify-content:space-between;background:color-mix(in srgb,var(--accent) 8%,var(--b1))}
+.offer.none{border-color:var(--line);background:var(--b1)}
+details.adv{margin-top:1.25rem;border:1px solid var(--line);border-radius:1rem;padding:.6rem 1rem;background:var(--b2)}
+details.adv summary{cursor:pointer;font-weight:600}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:.75rem;margin-top:.75rem}
+.row2 label{display:grid;gap:.25rem;font-size:13.5px;color:var(--muted)}
+.row2 select{background:var(--b1);border:1px solid var(--line);border-radius:.75rem;padding:.45rem .6rem;color:var(--bc)}
+.actions{display:flex;flex-wrap:wrap;gap:.75rem;align-items:center;margin-top:1.25rem}
+.bpcards{display:grid;gap:.75rem}
+.bpcard{background:var(--b2);border:1px solid var(--line);border-radius:1.25rem;padding:.9rem 1.1rem;display:grid;gap:.35rem}
+.bpcard h3{font-size:1.02rem;display:flex;flex-wrap:wrap;gap:.4rem;align-items:center}
+.bpcard p{color:var(--muted);font-size:14px}
+.bpcard .btn{justify-self:start}
+.fit{font-size:13.5px;color:var(--muted);margin-top:.75rem}
+
+/* Facts */
+.facts{display:grid;gap:.75rem;margin:1rem 0}
+.fact{background:var(--b2);border:1px solid var(--line);border-radius:1rem;padding:.8rem 1rem;display:grid;gap:.35rem}
+.fact.unknown{border-style:dashed}
+.fact .head{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;justify-content:space-between}
+.fact label,.fact legend{font-weight:700}
+.fact input,.fact textarea{width:100%;resize:vertical;field-sizing:content;min-height:2.6rem;background:var(--b1);border:1px solid var(--line);border-radius:.75rem;padding:.45rem .7rem}
+.fact .why{font-size:13.5px;color:var(--muted)}
+.fact fieldset{border:0;margin:0;padding:0;display:grid;gap:.35rem}
+.groups{display:flex;flex-wrap:wrap;gap:.5rem}
+.feat{display:flex;gap:.6rem;align-items:flex-start;padding:.3rem 0}
+.feat .ft{display:grid;gap:.1rem;min-width:0}
+.fact label.feat{font-weight:400}
+.feat input{width:1.25rem;height:1.25rem;accent-color:var(--primary);flex:none;margin-top:.15rem}
+.facts h2{font-size:1.05rem;margin-top:.75rem}
+
+/* Blueprint preview */
+.pnav{position:sticky;top:0;z-index:6;display:flex;gap:.4rem;overflow-x:auto;padding:.5rem 0;background:var(--b1);border-bottom:1px solid var(--line);margin:1rem 0}
+.pnav a{white-space:nowrap;border:1px solid var(--line);border-radius:999px;padding:.2rem .8rem;color:var(--bc);text-decoration:none;font-size:13.5px;background:var(--b2)}
+.pnav a:hover{background:var(--b3)}
+.pnav a[aria-current]{border-color:var(--primary);font-weight:700}
+.bp h2{font-size:1.2rem;margin:2rem 0 .3rem;scroll-margin-top:4rem}
+.bp .sub{color:var(--muted);margin-bottom:.6rem;font-size:14px}
+.cols2{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
+.cols3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.75rem}
+.bp ul.dot{list-style:disc;padding-left:1.2rem;display:grid;gap:.2rem}
+.notfor li{margin-bottom:.4rem}
+table.t{width:100%;border-collapse:collapse;font-size:14px}
+table.t th,table.t td{text-align:left;vertical-align:top;padding:.45rem .6rem;border-bottom:1px solid var(--line)}
+table.t th{color:var(--muted);font-weight:600}
+.journey ol{list-style:decimal;padding-left:1.2rem;font-size:14px;color:var(--muted)}
+.journey h4{font-size:.95rem;margin:.5rem 0 .15rem}
+.cta{position:sticky;bottom:.75rem;margin-top:1.5rem;z-index:5}
+.cta .card{display:flex;flex-wrap:wrap;gap:.5rem 1rem;align-items:center;justify-content:space-between;box-shadow:var(--shadow);border-color:var(--primary)}
+
+/* Project */
+.split{display:grid;grid-template-columns:minmax(0,1fr) 23rem;flex:1;min-height:0}
+.page{padding:1.25rem 1.5rem 7rem;min-width:0}
+.side{border-left:1px solid var(--line);background:var(--b2);display:flex;flex-direction:column;min-height:0}
+.tabs{display:none}
+.phead{display:flex;flex-wrap:wrap;gap:.5rem 1rem;align-items:center;justify-content:space-between}
+.phead h1{font-size:1.5rem;line-height:1.25}
+.steps{display:flex;flex-wrap:wrap;gap:.4rem;margin:1rem 0 .5rem}
+.steps li{display:flex;align-items:center;gap:.4rem;border:1px solid var(--line);border-radius:999px;padding:.15rem .7rem;font-size:13.5px;color:var(--muted)}
+.steps li[data-s="done"]{color:var(--done)}
+.steps li[aria-current="step"]{color:var(--bc);background:var(--b3);border-color:var(--primary);font-weight:700}
+.steps-compact{display:none;font-weight:600;margin:.75rem 0}
+.bar{display:block;height:6px;border-radius:99px;background:var(--b3);overflow:hidden;margin-top:.35rem}
+.bar i{display:block;height:100%;background:var(--primary)}
+.banner{border:1px solid currentColor;border-radius:1rem;padding:.7rem 1rem;margin:.75rem 0;display:flex;flex-wrap:wrap;gap:.5rem 1rem;align-items:center;justify-content:space-between;background:color-mix(in srgb,currentColor 10%,var(--b1))}
+.banner p{color:var(--bc);flex:1 1 16rem}
+.banner.need{color:var(--need)} .banner.err{color:var(--err)} .banner.run{color:var(--run)}
+.sec{margin-top:1.75rem}
+.sec>h2{font-size:1.15rem;margin-bottom:.15rem}
+.sec>.sub{color:var(--muted);margin-bottom:.75rem;font-size:14px}
+.sec.first{margin-top:1rem}
+.srcnote{font-size:13.5px;color:var(--muted);margin:.4rem 0 .75rem}
+
+/* Waiting for you */
+.waiting{border:2px solid var(--need);border-radius:1.5rem;padding:1rem 1.1rem;background:color-mix(in srgb,var(--need) 5%,var(--b1))}
+.waiting.clear{border-color:var(--done)}
+.waiting>h2{font-size:1.2rem}
+.dec{background:var(--b2);border:1px solid var(--line);border-radius:1rem;margin-top:.6rem}
+.dec.exp{border-color:var(--need)}
+.dhead{display:flex;flex-wrap:wrap;gap:.4rem .6rem;align-items:center;padding:.6rem .9rem}
+.dhead .dt{flex:1 1 14rem;text-align:left;background:none;border:0;padding:.25rem 0;font-weight:700;font-size:1rem;display:flex;gap:.5rem;align-items:center}
+.dhead .dt .chev{display:inline-block;transition:transform .15s}
+.dhead .dt[aria-expanded="true"] .chev{transform:rotate(90deg)}
+.dbody{padding:0 .9rem .9rem;display:grid;gap:.7rem}
+.dbody fieldset{border:0;padding:0;margin:0;display:grid;gap:.5rem;min-width:0}
+.opt{display:grid;grid-template-columns:auto 1fr;gap:.2rem .7rem;border:1.5px solid var(--line);border-radius:1rem;padding:.7rem .9rem;background:var(--b1);cursor:pointer}
+.opt:has(input:checked){border-color:var(--primary);background:color-mix(in srgb,var(--primary) 10%,var(--b1))}
+.opt:has(input:focus-visible){outline:3px solid var(--ring);outline-offset:2px}
+.opt input{margin-top:.15rem;width:1.25rem;height:1.25rem;accent-color:var(--primary)}
+.opt input:focus-visible{outline:none}
+.opt .t{font-weight:700;overflow-wrap:anywhere}
+.opt .d,.opt .c{grid-column:2;font-size:13.5px;color:var(--muted)}
+.opt .c b{color:var(--bc)}
+.rec{color:var(--done)}
+.acts{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
+.clamp{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.clamp.open{-webkit-line-clamp:unset;display:block}
+.pick{font-size:14px}
+
+/* Map */
+.map{position:relative;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1.6rem 2.6rem;padding:.4rem 0}
+.map svg{position:absolute;inset:0;width:100%;height:100%;z-index:0;pointer-events:none}
+.map svg line{stroke:var(--muted);stroke-width:2}
+.node{position:relative;z-index:1;background:var(--b2);border:1.5px solid var(--line);border-left:7px solid var(--pc);border-radius:1.1rem;padding:.55rem .8rem;display:grid;gap:.3rem;min-width:0;align-content:start}
+.node.outside{border-style:dashed;border-left-style:solid;background:var(--b1)}
+.node.conn{outline:2px dotted var(--ring);outline-offset:2px}
+.node.sel{outline:3px solid var(--ring);outline-offset:2px}
+.node .nh{display:flex;gap:.5rem;align-items:center}
+.glyph{flex:none;width:1.6rem;height:1.6rem;border-radius:50%;background:var(--pc);color:var(--on-pc);font-weight:800;font-size:.85rem;display:grid;place-items:center}
+.node .nsel{background:none;border:0;padding:.15rem 0;font-weight:700;text-align:left;font-size:.98rem;overflow-wrap:anywhere}
+.node .badge{justify-self:start;white-space:normal}
+.node .nact{justify-self:start}
+.node .talk{font-size:12.5px;color:var(--muted)}
+#mapDetail{scroll-margin-bottom:7rem}
+.mapdetail{margin-top:.6rem;border:1px solid var(--line);border-radius:1rem;padding:.6rem .9rem;background:var(--b2);font-size:14px}
+.legend{font-size:13.5px;color:var(--muted);margin-top:.5rem}
+.narrow-only{display:none}
+.toast{margin-top:.6rem}
+
+/* Lists on page */
+.settled li{display:flex;flex-wrap:wrap;gap:.5rem;align-items:baseline;padding:.4rem 0;border-bottom:1px solid var(--line)}
+.q{display:grid;grid-template-columns:1fr auto;gap:.5rem;align-items:center;padding:.6rem 0;border-bottom:1px solid var(--line)}
+.q input{background:var(--b1);border:1px solid var(--line);border-radius:.75rem;padding:.35rem .6rem;width:100%;margin-top:.3rem}
+.road{display:grid;gap:.5rem}
+.road li{display:grid;grid-template-columns:8.5rem 1fr;gap:.75rem;border-left:3px solid var(--line);padding:.2rem 0 .2rem .75rem}
+.road li[data-blocked]{border-color:var(--need)}
+details.fold{border:1px solid var(--line);border-radius:1rem;padding:.5rem 1rem;background:var(--b2);margin-top:.6rem}
+details.fold summary{cursor:pointer;font-weight:600}
+.create{border-width:2px}
+.checks li{display:flex;gap:.5rem;padding:.2rem 0}
+.checks li>span:last-child{min-width:0;overflow-wrap:anywhere}
+.checks .badge,.road .badge,.dhead .badge{white-space:normal}
+.sendbar{position:sticky;bottom:.75rem;margin-top:1.5rem;z-index:5}
+.sendbar .card{display:flex;flex-wrap:wrap;gap:.5rem 1rem;align-items:center;justify-content:space-between;box-shadow:var(--shadow);border-color:var(--primary)}
+
+/* Chat */
+.chat-h{padding:.75rem 1rem;border-bottom:1px solid var(--line);font-weight:700}
+.msgs{flex:1;overflow:auto;padding:1rem;display:grid;gap:.75rem;align-content:start}
+.m{border-radius:1rem;padding:.55rem .8rem;max-width:100%;overflow-wrap:anywhere}
+.m.user{background:var(--b3);justify-self:end}
+.m.agent{background:var(--b1);border:1px solid var(--line)}
+.prog{border:1px solid var(--line);border-radius:1rem;background:var(--b1)}
+.prog>button{display:flex;width:100%;gap:.5rem;align-items:center;background:none;border:0;padding:.5rem .8rem;text-align:left}
+.prog .sp{width:.8rem;height:.8rem;border:2px solid var(--run);border-top-color:transparent;border-radius:50%;animation:spin 1s linear infinite;flex:none}
+.prog[data-done] .sp{animation:none;border-color:var(--done);background:var(--done)}
+.prog[data-err] .sp{animation:none;border-color:var(--err);background:var(--err)}
+.prog ul{padding:.2rem .8rem .6rem 1.8rem;font-size:13px;color:var(--muted);font-family:ui-monospace,Menlo,monospace;list-style:disc}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.prog .sp{animation:none}.dhead .dt .chev{transition:none}}
+.compose{border-top:1px solid var(--line);padding:.75rem;display:grid;gap:.5rem}
+.compose textarea{width:100%;min-height:4rem;resize:vertical;background:var(--b1);border:1px solid var(--line);border-radius:1rem;padding:.5rem .7rem}
+
+dialog{border:2px solid var(--need);border-radius:1.5rem;background:var(--b2);color:var(--bc);padding:0;width:min(38rem,calc(100vw - 2rem));max-height:calc(100vh - 2rem);overflow:auto;box-shadow:var(--shadow)}
+dialog::backdrop{background:rgba(0,0,0,.55)}
+dialog .in{padding:1.25rem 1.4rem;display:grid;gap:.8rem}
+
+@media (max-width:900px){
+  .paths,.cols2{grid-template-columns:1fr}
+  .cols3{grid-template-columns:1fr}
+  .split{grid-template-columns:minmax(0,1fr)}
+  .side{border-left:0;border-top:1px solid var(--line)}
+  .tabs{display:flex;gap:.5rem;padding:.5rem 1rem;border-bottom:1px solid var(--line);background:var(--b2)}
+  .tabs button{flex:1;border:1px solid var(--line);background:var(--b1);border-radius:999px;padding:.4rem}
+  .tabs button[aria-pressed="true"]{background:var(--b3);border-color:var(--primary);font-weight:700}
+  .app[data-pane="page"] .side,.app[data-pane="chat"] .page{display:none}
+  .steps{display:none}.steps-compact{display:block}
+  .wide-only{display:none}.narrow-only{display:inline}
+  .map{grid-template-columns:1fr;gap:.6rem}.map svg{display:none}
+  .map .node{grid-column:auto!important;grid-row:auto!important}
+  .page{padding:1rem 1rem 7rem}
+  .row2{grid-template-columns:1fr}
+  .btn.sm,.btn{min-height:44px}
+  details.fold summary,details.adv summary{min-height:44px;display:flex;align-items:center}
+  .chip button{min-width:44px;min-height:44px}
+  .road li{grid-template-columns:1fr}
+  table.t{display:block;overflow-x:auto}
+}
+</style>
+</head>
+<body>
+<a class="sr" href="#main">Skip to content</a>
+
+<div class="proto" role="region" aria-label="Prototype controls (not part of the product)">
+  <strong>Prototype</strong>
+  <span class="muted">Sample data. Nothing here is sent anywhere.</span>
+  <label>Screen
+    <select id="pScreen"><option value="start">1 Start</option><option value="preview">2 Blueprint preview</option><option value="gaps">3 Fill in the gaps</option><option value="understood">3b Understood (free text)</option><option value="project">4 Project page</option></select>
+  </label>
+  <label>Path
+    <select id="pMode"><option value="blueprint">Blueprint</option><option value="text">Free text</option></select>
+  </label>
+  <label>State
+    <select id="pState">
+      <option value="waiting">Waiting for you</option>
+      <option value="expensive">Waiting: costly decision opens</option>
+      <option value="working">Agent working</option>
+      <option value="empty">Empty (just started)</option>
+      <option value="stalled">Stalled</option>
+      <option value="error">Error</option>
+      <option value="resumed">Resumed session</option>
+      <option value="long">Long content</option>
+    </select>
+  </label>
+  <button type="button" id="pTheme" aria-pressed="false">Theme: dark</button>
+  <button type="button" id="pReset">Reset</button>
+</div>
+
+<div class="app" id="app" data-pane="page">
+  <header class="topbar">
+    <span class="crumb">Ptah</span><span aria-hidden="true">/</span><span class="crumb">New project</span>
+    <span class="badge b-sample" style="margin-left:auto">Sample data</span>
+  </header>
+  <main id="main" tabindex="-1">
+
+  <!-- 1 START -->
+  <section id="s-start" class="wide" aria-labelledby="h-start">
+    <h1 id="h-start" tabindex="-1">Start a new project</h1>
+    <p class="lead">Two equal ways to begin. Describe what you want in your own words, or start from a blueprint and fill in the gaps. You choose nothing else now. <a href="#h-bp" style="color:var(--accent-ink)">Prefer a blueprint? Jump to the blueprints.</a></p>
+    <div class="paths">
+      <div class="path">
+        <h2 id="h-free">Describe it</h2>
+        <div class="drop">
+          <label for="what" class="sr">Describe your project</label>
+          <textarea id="what" placeholder="Example: a paid community where creators run their own spaces and members subscribe. We want to launch in three months."></textarea>
+          <div class="drop-bar">
+            <button type="button" class="btn sm" id="attach">Add files</button>
+            <span class="muted" style="font-size:13px">or paste or drop screenshots and briefs into the box</span>
+            <span id="files" style="display:contents"></span>
+          </div>
+        </div>
+        <div id="offer" role="status" aria-live="polite"></div>
+        <div class="examples" role="group" aria-label="Examples. Optional.">
+          <span class="muted" style="align-self:center">Examples:</span>
+          <button type="button" class="btn sm" data-ex="community">Paid community</button>
+          <button type="button" class="btn sm" data-ex="logistics">Internal logistics tool</button>
+          <button type="button" class="btn sm" data-ex="clinic">Clinic booking site</button>
+        </div>
+        <p class="muted" id="exnote" hidden style="font-size:13.5px">This is sample text. Replace it with your own.</p>
+        <div class="actions">
+          <button type="button" class="btn primary" id="toUnderstood">Continue with my text</button>
+          <span class="muted" id="startHint" role="status" style="font-size:13.5px">Ptah reads your text first. You confirm what it understood.</span>
+        </div>
+      </div>
+      <div class="path">
+        <h2 id="h-bp">Or start from a blueprint</h2>
+        <p class="muted" style="font-size:14px;margin-bottom:.6rem">A blueprint is a worked design of a well-built, medium-size application. You fill in the gaps. It is a proposal. Nothing in it is decided until you decide.</p>
+        <div class="bpcards" id="bpcards"></div>
+        <p class="fit">Your idea fits none of these? Describe it on the left. If a blueprint does not fit, Ptah says so and continues without one.</p>
+      </div>
+    </div>
+    <details class="adv">
+      <summary>Advanced: provider, model, classic form</summary>
+      <div class="row2">
+        <label>Provider<select><option>Default from settings</option><option>Anthropic</option><option>Other configured provider</option></select></label>
+        <label>Model<select><option>Default for this provider</option><option>Larger model for planning</option></select></label>
+      </div>
+      <p class="muted" style="font-size:13.5px;margin-top:.75rem">Folder: <code>./my-project</code> (empty, will be created)</p>
+      <p style="margin-top:.5rem"><button type="button" class="link" id="classic">Use the classic form instead</button> <span class="muted" id="classicNote" style="font-size:13.5px"></span></p>
+    </details>
+  </section>
+
+  <!-- 2 PREVIEW -->
+  <section id="s-preview" class="wide bp" aria-labelledby="h-prev" hidden></section>
+
+  <!-- 3 GAPS -->
+  <section id="s-gaps" class="center" aria-labelledby="h-gaps" hidden>
+    <h1 id="h-gaps" tabindex="-1">Fill in the gaps</h1>
+    <p class="lead" id="gapsLead">The blueprint gave a start. Change any value. Only you can give the rest. A gap you leave stays unknown. Ptah asks later, only when it matters.</p>
+    <div class="facts" id="gapFacts"></div>
+    <div class="actions">
+      <button type="button" class="btn primary" id="gapsGo">Open the project page</button>
+      <button type="button" class="btn" id="gapsBack">Back to the blueprint</button>
+      <span class="muted" id="gapCount" role="status" style="font-size:13.5px"></span>
+    </div>
+  </section>
+
+  <!-- 3b UNDERSTOOD (free text) -->
+  <section id="s-understood" class="center" aria-labelledby="h-und" hidden>
+    <h1 id="h-und" tabindex="-1">Here is what I understood</h1>
+    <p class="lead">Correct anything that is wrong. A fact marked unknown stays unknown. Ptah does not guess it and does not fill it in silently.</p>
+    <div id="undOffer"></div>
+    <p class="srcnote"><span class="badge b-run">From your text</span> One label for all facts below. A fact you change shows <span class="badge b-done">You edited</span>. A fact Ptah could not find shows <span class="badge b-need">Unknown</span>.</p>
+    <div class="facts" id="facts">
+      <div class="fact" data-src="text"><div class="head"><label for="f-what">What it is</label><span class="badge b-done" data-badge hidden>You edited</span></div>
+        <textarea id="f-what" rows="2">A paid community platform: creators run communities, members subscribe.</textarea><p class="why">Ptah uses this as the project name until you change it.</p></div>
+      <div class="fact" data-src="text"><div class="head"><span id="f-users-l" style="font-weight:700">User groups</span><span class="badge b-done" data-badge hidden>You edited</span></div>
+        <div class="groups" id="groups" aria-labelledby="f-users-l">
+          <span class="chip">Creators: run a community and get paid <button type="button" aria-label="Remove group Creators">×</button></span>
+          <span class="chip">Members: join, read, take part <button type="button" aria-label="Remove group Members">×</button></span>
+          <button type="button" class="btn sm" id="addGroup">Add a user group</button>
+        </div>
+        <p class="why">Two groups with different needs. Ptah plans for both.</p></div>
+      <div class="fact" data-src="text"><div class="head"><label for="f-money">How it earns</label><span class="badge b-done" data-badge hidden>You edited</span></div>
+        <textarea id="f-money" rows="2">Members pay each month. Creators receive a share.</textarea></div>
+      <div class="fact" data-src="text"><div class="head"><label for="f-dead">Deadline</label><span class="badge b-done" data-badge hidden>You edited</span></div>
+        <textarea id="f-dead" rows="2">Three months to the first paying members</textarea></div>
+      <div class="fact unknown" data-src="unknown"><div class="head"><label for="f-plat">Platform</label><span class="badge b-need" data-badge>Unknown</span></div>
+        <textarea id="f-plat" rows="2" placeholder="Not stated. Web only? Also mobile?"></textarea><p class="why">Not stated. Ptah will offer options with their cost when this matters.</p></div>
+      <div class="fact unknown" data-src="unknown"><div class="head"><label for="f-scale">Scale</label><span class="badge b-need" data-badge>Unknown</span></div>
+        <textarea id="f-scale" rows="2" placeholder="Not stated. Members in the first year?"></textarea><p class="why">No size is assumed. Hosting and cost depend on it.</p></div>
+      <div class="fact" data-src="text"><div class="head"><label for="f-pref">Preferences you stated</label><span class="badge b-done" data-badge hidden>You edited</span></div>
+        <textarea id="f-pref" rows="2">Own login, so we keep user data. Separate services from day one.</textarea>
+        <p class="why">Ptah treats these as preferences to weigh, not as orders. It shows the cost of each on the project page.</p></div>
+    </div>
+    <div class="actions">
+      <button type="button" class="btn primary" id="toProject">Looks right: open the project page</button>
+      <button type="button" class="btn" id="backStart">Back to my text</button>
+    </div>
+  </section>
+
+  <!-- 4 PROJECT -->
+  <div id="s-project" hidden>
+    <div class="tabs" role="group" aria-label="Show">
+      <button type="button" data-pane="page" aria-pressed="true">Project page</button>
+      <button type="button" data-pane="chat" aria-pressed="false">Chat <span class="badge b-need" id="chatBadge" hidden>1 waiting</span></button>
+    </div>
+    <div class="split">
+      <div class="page" id="page">
+        <div class="phead"><h1 id="pName" tabindex="-1">Community platform</h1><span class="badge b-need" id="stBadge">Waiting for you</span></div>
+        <p class="steps-compact" id="stepsCompact">Stage 3 of 7: Deployment<span class="bar"><i style="width:43%"></i></span></p>
+        <ol class="steps" aria-label="Stages">
+          <li data-s="done">1 Understand</li><li data-s="done">2 Domain model</li>
+          <li aria-current="step">3 Deployment</li><li>4 Sourcing</li><li>5 Design</li><li>6 Roadmap</li><li>7 Create</li>
+        </ol>
+        <div id="liveMsg" class="sr" role="status" aria-live="polite"></div>
+        <div id="banner"></div>
+        <div id="emptyBox" class="card" hidden>
+          <h2>Ptah is reading your brief</h2>
+          <p class="muted">The decisions, the map and the questions appear here as they form. You can leave this page. Your facts are saved.</p>
+        </div>
+        <div id="content">
+          <section class="sec first waiting" id="waiting" aria-labelledby="h-wait"></section>
+          <section class="sec" aria-labelledby="h-map">
+            <h2 id="h-map">System map</h2>
+            <p class="sub">The parts of the system and how they connect. <span class="wide-only">Lines join neighbours.</span> Select a part to see what it does and everything it talks to.</p>
+            <div class="map" id="map"><svg aria-hidden="true" id="mapLines"></svg></div>
+            <div class="mapdetail" id="mapDetail" role="status" aria-live="polite">Select a part to read its role.</div>
+            <div class="toast" id="toast" role="status"></div>
+            <p class="legend">Color marks the part. The letter and the label say the same, so you never need the color. <strong>Build</strong>: your team writes it. <strong>Adopt</strong>: you use a ready service. <strong>Outside</strong>: not your code. <span id="srcnote"></span></p>
+          </section>
+          <section class="sec" aria-labelledby="h-settled" id="settledSec"></section>
+          <section class="sec" aria-labelledby="h-q" id="qSec"></section>
+          <section class="sec" aria-labelledby="h-det" id="detSec"></section>
+          <section class="sec" aria-labelledby="h-road"><h2 id="h-road">Roadmap against your deadline</h2><p class="sub" id="roadSub">A draft. It follows your answers and the parts you keep.</p><ol class="road card" id="road"></ol></section>
+          <section class="sec" aria-labelledby="h-create">
+            <h2 id="h-create">Create the project</h2>
+            <div class="card create">
+              <ul class="checks" id="checks"></ul>
+              <p class="muted" id="createWhy" style="font-size:13.5px;margin:.5rem 0"></p>
+              <div class="acts"><button type="button" class="btn primary" id="createBtn" aria-disabled="true">Create project</button></div>
+              <p role="status" id="createDone" hidden style="margin-top:.75rem"><span class="badge b-done">Created</span> Sample only: in the product this writes the project to <code>./my-project</code> and records open items.</p>
+            </div>
+          </section>
+        </div>
+        <div class="sendbar" id="sendbar" hidden><div class="card"><span id="sendTxt"></span><span><button type="button" class="btn primary sm" id="toComposer">Put in chat box</button></span></div></div>
+      </div>
+      <aside class="side" aria-label="Chat">
+        <div class="chat-h">Chat with Ptah</div>
+        <div class="msgs" id="msgs" tabindex="0" role="log" aria-live="polite">
+          <div class="m user"><span class="muted" style="font-size:12.5px" id="briefL">Your brief</span><div class="clamp" id="briefTxt"></div></div>
+          <div class="m agent" id="agentMsg"></div>
+          <div class="prog" id="prog"><button type="button" aria-expanded="false" aria-controls="progList"><span class="sp" aria-hidden="true"></span><span id="progTxt">Working: 6 steps</span><span class="muted" style="margin-left:auto;font-size:13px">Details</span></button>
+            <ul id="progList" hidden><li>Read the brief and 1 file</li><li>Searched: payment providers, fees (sample)</li><li>Updated the project state file</li><li>Compared sign-in options</li><li>Checked the roadmap against 12 weeks</li><li>Wrote the page state</li></ul></div>
+        </div>
+        <div class="compose">
+          <label for="cbox" class="sr">Message to Ptah</label>
+          <textarea id="cbox" placeholder="Message Ptah, or answer on the page"></textarea>
+          <div><button type="button" class="btn primary sm" id="send">Send</button></div>
+        </div>
+      </aside>
+    </div>
+  </div>
+  </main>
+</div>
+
+<dialog id="dlg" aria-labelledby="dlgT">
+  <form method="dialog" class="in" id="dlgForm">
+    <span class="badge b-need" id="dlgBadge" style="justify-self:start">Expensive to change</span>
+    <h2 id="dlgT"></h2>
+    <p id="dlgP"></p>
+    <p class="muted" id="dlgNote" style="font-size:14px">This one is costly to undo later, so Ptah asks now. There is no timer. If you close this, the decision stays open.</p>
+    <fieldset style="border:0;padding:0;margin:0;display:grid;gap:.5rem" id="dlgOpts"><legend class="sr">Options</legend></fieldset>
+    <p id="dlgErr" class="badge b-err" role="alert" hidden style="justify-self:start">Pick one option, or choose Decide later.</p>
+    <div class="acts"><button class="btn primary" value="ok" id="dlgOk">Confirm choice</button><button class="btn" value="later" id="dlgLater">Decide later</button></div>
+  </form>
+</dialog>
+
+<script type="application/json" id="bp-a">{
+ "schemaVersion": 1,
+ "id": "paid-community",
+ "version": "1.0.0",
+ "provenance": {
+  "status": "draft",
+  "maintainer": "Ptah",
+  "reviewedOn": "2026-12-22",
+  "note": "Draft for the user's review. Not yet checked against a real project."
+ },
+ "title": "Paid community or membership platform",
+ "shortName": "Paid community",
+ "summary": "People pay a recurring fee to join a members-only space run by a creator or an organization. Sized for a medium product: up to about 50,000 members and a few hundred communities.",
+ "matchHints": [
+  "community",
+  "membership",
+  "members",
+  "subscribe",
+  "subscription",
+  "creators",
+  "paid"
+ ],
+ "forWhom": [
+  "A creator, club or organization that sells access to a members-only space.",
+  "A product where discussion, files or events sit behind a subscription."
+ ],
+ "notFor": [
+  {
+   "when": "You sell one-time products or courses and need no community.",
+   "instead": "A storefront or course platform."
+  },
+  {
+   "when": "Members must be checked by a regulator (health, finance, minors).",
+   "instead": "Start without a blueprint. Rules differ by country and need a specialist."
+  },
+  {
+   "when": "One company, internal members only.",
+   "instead": "An internal tool: no billing, simpler sign-in."
+  },
+  {
+   "when": "You expect more than about 100,000 active members at launch.",
+   "instead": "A scale-first design. This blueprint is sized for medium."
+  }
+ ],
+ "groups": [
+  {
+   "id": "members",
+   "label": "Members",
+   "description": "People who pay to join and take part.",
+   "journeys": [
+    {
+     "id": "join",
+     "title": "Join and pay",
+     "steps": [
+      "Find a community",
+      "Sign in or create an account",
+      "Choose a plan and pay",
+      "Get an invoice or a receipt, and a welcome notice",
+      "Land in the community"
+     ]
+    },
+    {
+     "id": "take-part",
+     "title": "Take part",
+     "steps": [
+      "Read posts",
+      "Reply and react",
+      "Open shared files",
+      "Join an event (optional: Events calendar)",
+      "Follow a course (optional: Courses)"
+     ]
+    },
+    {
+     "id": "leave",
+     "title": "Manage or cancel",
+     "steps": [
+      "Open billing",
+      "Change card, switch plan or cancel",
+      "Keep access until the period ends",
+      "Ask for a refund inside the refund window"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "creators",
+   "label": "Creators",
+   "description": "People who run a community and get paid.",
+   "journeys": [
+    {
+     "id": "launch",
+     "title": "Set up a community",
+     "steps": [
+      "Create the community",
+      "Set the price and the rules",
+      "Connect payouts and pass the provider's identity check",
+      "Invite the first members"
+     ]
+    },
+    {
+     "id": "run",
+     "title": "Publish and moderate",
+     "steps": [
+      "Post, pin and schedule",
+      "Remove content and mute members",
+      "Run an event (optional: Events calendar)"
+     ]
+    },
+    {
+     "id": "earn",
+     "title": "Get paid",
+     "steps": [
+      "See members and revenue",
+      "See the platform fee",
+      "Receive payouts on a schedule",
+      "Handle a refund or a chargeback"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "staff",
+   "label": "Platform staff",
+   "description": "Your own team.",
+   "journeys": [
+    {
+     "id": "support",
+     "title": "Handle a case",
+     "steps": [
+      "Find the member or community",
+      "Read the audit trail",
+      "Refund, suspend or restore",
+      "Record the reason"
+     ]
+    }
+   ]
+  }
+ ],
+ "parts": [
+  {
+   "id": "identity",
+   "name": "Identity and access",
+   "class": "adopt",
+   "vendorClass": "managed sign-in service",
+   "role": "Accounts, sign-in, password and device security, and who a person is. Roles per community are kept in Community.",
+   "talksTo": [
+    "community"
+   ],
+   "removable": false,
+   "color": "identity",
+   "glyph": "I",
+   "grid": {
+    "col": 1,
+    "row": 1
+   }
+  },
+  {
+   "id": "community",
+   "name": "Community",
+   "class": "build",
+   "role": "Communities, memberships, roles, posts, comments and reactions. This is the product. Every row carries a community id.",
+   "talksTo": [
+    "identity",
+    "content",
+    "billing",
+    "notify",
+    "events",
+    "staff",
+    "courses",
+    "directory",
+    "leaderboard"
+   ],
+   "removable": false,
+   "color": "community",
+   "glyph": "C",
+   "grid": {
+    "col": 2,
+    "row": 1
+   }
+  },
+  {
+   "id": "content",
+   "name": "Content and files",
+   "class": "build",
+   "role": "Posts with attachments and pinned items. Files go to object storage with signed links and size limits.",
+   "talksTo": [
+    "community",
+    "storage",
+    "courses"
+   ],
+   "removable": true,
+   "color": "content",
+   "glyph": "F",
+   "grid": {
+    "col": 3,
+    "row": 1
+   }
+  },
+  {
+   "id": "billing",
+   "name": "Billing and payouts",
+   "class": "adopt",
+   "vendorClass": "payment provider with split payouts",
+   "role": "Plans, subscriptions, invoices, refunds, chargebacks and creator payouts. The provider holds card data. This part keeps only the provider's ids and the state of each subscription.",
+   "talksTo": [
+    "community",
+    "notify",
+    "staff",
+    "payment"
+   ],
+   "removable": false,
+   "color": "billing",
+   "glyph": "B",
+   "grid": {
+    "col": 1,
+    "row": 2
+   }
+  },
+  {
+   "id": "notify",
+   "name": "Notifications",
+   "class": "adopt",
+   "vendorClass": "transactional email service",
+   "role": "Receipts, welcome and reset notices, event reminders, optional digests with unsubscribe.",
+   "talksTo": [
+    "community",
+    "billing",
+    "events",
+    "email"
+   ],
+   "removable": false,
+   "color": "notify",
+   "glyph": "N",
+   "grid": {
+    "col": 2,
+    "row": 2
+   }
+  },
+  {
+   "id": "events",
+   "name": "Events calendar",
+   "class": "build",
+   "role": "Create an event, sign up, remind. No video hosting: a link to an outside tool. Optional: off in the smaller first version.",
+   "talksTo": [
+    "community",
+    "notify"
+   ],
+   "removable": true,
+   "optional": true,
+   "featureId": "events",
+   "color": "events",
+   "glyph": "E",
+   "grid": {
+    "col": 3,
+    "row": 2
+   }
+  },
+  {
+   "id": "staff",
+   "name": "Staff tools",
+   "class": "build",
+   "role": "Find a member or community, refund, suspend, restore. Every action goes into the audit log with a reason.",
+   "talksTo": [
+    "community",
+    "billing"
+   ],
+   "removable": false,
+   "color": "staff",
+   "glyph": "S",
+   "grid": {
+    "col": 2,
+    "row": 3
+   }
+  },
+  {
+   "id": "payment",
+   "name": "Payment provider",
+   "class": "outside",
+   "role": "Moves the card money, checks creator identity, pays out.",
+   "talksTo": [
+    "billing"
+   ],
+   "removable": false,
+   "color": "outside",
+   "glyph": "P",
+   "grid": {
+    "col": 1,
+    "row": 3
+   }
+  },
+  {
+   "id": "email",
+   "name": "Email service",
+   "class": "outside",
+   "role": "Sends the notices.",
+   "talksTo": [
+    "notify"
+   ],
+   "removable": false,
+   "color": "outside",
+   "glyph": "M",
+   "grid": {
+    "col": 3,
+    "row": 3
+   }
+  },
+  {
+   "id": "storage",
+   "name": "File storage",
+   "class": "outside",
+   "role": "Stores uploaded files.",
+   "talksTo": [
+    "content"
+   ],
+   "removable": false,
+   "color": "outside",
+   "glyph": "D",
+   "grid": {
+    "col": 2,
+    "row": 4
+   }
+  },
+  {
+   "id": "courses",
+   "name": "Courses",
+   "class": "build",
+   "role": "Lessons in a set order, grouped in sections, with progress for each member. A lesson can be locked by plan. Video is a link to an outside tool. Optional: off in the smaller first version.",
+   "talksTo": [
+    "community",
+    "content",
+    "leaderboard"
+   ],
+   "removable": true,
+   "optional": true,
+   "featureId": "courses",
+   "color": "courses",
+   "glyph": "O",
+   "grid": {
+    "col": 3,
+    "row": 4
+   }
+  },
+  {
+   "id": "directory",
+   "name": "Member directory",
+   "class": "build",
+   "role": "A list of members who opt in, each with a short profile. A member can hide the profile. Search by name or topic. Optional: off in the smaller first version.",
+   "talksTo": [
+    "community"
+   ],
+   "removable": true,
+   "optional": true,
+   "featureId": "directory",
+   "color": "directory",
+   "glyph": "R",
+   "grid": {
+    "col": 1,
+    "row": 4
+   }
+  },
+  {
+   "id": "leaderboard",
+   "name": "Leaderboard",
+   "class": "build",
+   "role": "Points for posts, replies and course steps, and a ranked list for each community. A member can opt out. The creator sets the rules. Optional: off in the smaller first version.",
+   "talksTo": [
+    "community",
+    "courses"
+   ],
+   "removable": true,
+   "optional": true,
+   "featureId": "leaderboard",
+   "color": "leaderboard",
+   "glyph": "L",
+   "grid": {
+    "col": 2,
+    "row": 5
+   }
+  }
+ ],
+ "entities": [
+  {
+   "id": "account",
+   "name": "Account",
+   "owner": "identity",
+   "note": "One person. Email, display name. Credentials live with the sign-in service."
+  },
+  {
+   "id": "community",
+   "name": "Community",
+   "owner": "community",
+   "note": "Name, slug, creator, rules, status. The tenant key for every other row."
+  },
+  {
+   "id": "membership",
+   "name": "Membership",
+   "owner": "community",
+   "note": "Account in a community with a role (owner, moderator, member) and a state (active, past due, ended)."
+  },
+  {
+   "id": "post",
+   "name": "Post and comment",
+   "owner": "community",
+   "note": "Author, community, body, state. Soft delete for moderation."
+  },
+  {
+   "id": "file",
+   "name": "File",
+   "owner": "content",
+   "note": "Storage key, size, type, uploader, community."
+  },
+  {
+   "id": "event",
+   "name": "Event and sign-up",
+   "owner": "events",
+   "note": "Start, link, capacity, attendees."
+  },
+  {
+   "id": "plan",
+   "name": "Plan",
+   "owner": "billing",
+   "note": "Price, interval, currency, creator. Provider price id."
+  },
+  {
+   "id": "subscription",
+   "name": "Subscription",
+   "owner": "billing",
+   "note": "Member, plan, state, period end. Provider ids only. Never a card number."
+  },
+  {
+   "id": "payout",
+   "name": "Payout, refund and chargeback",
+   "owner": "billing",
+   "note": "Amount, fee, state, provider id. A refund keeps its reason. A chargeback keeps its state and the evidence deadline."
+  },
+  {
+   "id": "notice",
+   "name": "Notice",
+   "owner": "notify",
+   "note": "Template, recipient, send state. No message body kept beyond the retention period."
+  },
+  {
+   "id": "audit",
+   "name": "Audit entry",
+   "owner": "staff",
+   "note": "Who, what, when, why. Append only."
+  },
+  {
+   "id": "course",
+   "name": "Course, lesson and progress",
+   "owner": "courses",
+   "note": "Sections, lessons, the plan that unlocks them, and the step each member has finished."
+  },
+  {
+   "id": "profile",
+   "name": "Directory profile",
+   "owner": "directory",
+   "note": "Opt in. Display name, short text, topics. A member can hide it at any time."
+  },
+  {
+   "id": "score",
+   "name": "Score",
+   "owner": "leaderboard",
+   "note": "Points per member per community, with the reason for each. A member can opt out."
+  }
+ ],
+ "decisions": [
+  {
+   "id": "deployment",
+   "title": "One program or separate services?",
+   "expensive": true,
+   "affects": [
+    "community",
+    "billing",
+    "notify"
+   ],
+   "explain": "A program is one thing you deploy. Separate services are many programs that deploy on their own.",
+   "options": [
+    {
+     "id": "one",
+     "label": "One program with internal modules",
+     "recommended": true,
+     "description": "One thing to deploy, watch and pay for. Modules mark where to split later.",
+     "costNow": "Low.",
+     "costLater": "High. Splitting a live system takes weeks."
+    },
+    {
+     "id": "many",
+     "label": "Separate services from day one",
+     "description": "Each part deploys alone. Fits teams that release on their own schedule.",
+     "costNow": "About twice the setup. Needs someone to run it.",
+     "costLater": "High."
+    }
+   ]
+  },
+  {
+   "id": "datastore",
+   "title": "Which data store holds the core records?",
+   "expensive": true,
+   "affects": [
+    "community",
+    "billing",
+    "content"
+   ],
+   "explain": "The data store keeps accounts, memberships, posts and money records. Moving it later means moving every record.",
+   "options": [
+    {
+     "id": "relational",
+     "label": "One relational database",
+     "recommended": true,
+     "description": "Memberships, plans and money need transactions and clear relations. Posts fit well too at this size.",
+     "costNow": "Low.",
+     "costLater": "High."
+    },
+    {
+     "id": "relational-search",
+     "label": "Relational database plus a search service",
+     "description": "Adds fast full-text search across posts.",
+     "costNow": "Medium: a second system to run.",
+     "costLater": "Medium: it can be added later without moving records."
+    }
+   ]
+  },
+  {
+   "id": "tenancy",
+   "title": "How are communities kept apart?",
+   "expensive": true,
+   "affects": [
+    "community",
+    "identity"
+   ],
+   "explain": "A tenant is one community. This choice decides how data from different communities is separated.",
+   "options": [
+    {
+     "id": "shared",
+     "label": "Shared tables, a community id on every row",
+     "recommended": true,
+     "description": "One database. A check in one place stops reads across communities. An automated test proves it.",
+     "costNow": "Low.",
+     "costLater": "High. Changing the model means moving data."
+    },
+    {
+     "id": "separate",
+     "label": "A separate database per community",
+     "description": "Strong separation. Fits a few large customers, not hundreds of small ones.",
+     "costNow": "High: provisioning and migrations per community.",
+     "costLater": "High."
+    }
+   ]
+  },
+  {
+   "id": "auth",
+   "title": "How do members sign in?",
+   "expensive": false,
+   "expensiveAfter": "first-users",
+   "affects": [
+    "identity"
+   ],
+   "explain": "A sign-in service checks who a person is, resets passwords and blocks attacks. Changing it after launch is costly, because every member must move.",
+   "options": [
+    {
+     "id": "hosted",
+     "label": "Managed sign-in service",
+     "recommended": true,
+     "description": "Email link and social sign-in. You still own your member records.",
+     "costNow": "About 2 days.",
+     "costLater": "Low before launch. High after."
+    },
+    {
+     "id": "own",
+     "label": "Your own login",
+     "description": "Full control of data. You carry password reset, lockout and breach duty.",
+     "costNow": "About 2 to 3 weeks.",
+     "costLater": "Medium before launch. High after."
+    }
+   ]
+  },
+  {
+   "id": "payments",
+   "title": "How does money reach creators?",
+   "expensive": false,
+   "affects": [
+    "billing"
+   ],
+   "explain": "Split payouts mean the provider divides each payment between the platform and the creator. Payout accounts are costly to change after launch. Every creator must connect a new account, and subscriptions must move.",
+   "options": [
+    {
+     "id": "split",
+     "label": "Payment provider with split payouts",
+     "recommended": true,
+     "description": "The provider checks creator identity, handles tax forms where it supports them, and pays out. Tax rules for your case still need a professional (see the legal seller).",
+     "costNow": "About 1 week.",
+     "costLater": "Low before launch. High after: creators must connect new accounts and subscriptions must move."
+    },
+    {
+     "id": "own-ledger",
+     "label": "The platform collects and pays creators itself",
+     "description": "More control. You may need money-transmitter licences in some countries.",
+     "costNow": "Weeks, plus legal advice.",
+     "costLater": "High before and after launch."
+    }
+   ],
+   "expensiveAfter": "first-users"
+  },
+  {
+   "id": "legal-seller",
+   "title": "Who is the legal seller to the member?",
+   "expensive": false,
+   "expensiveAfter": "first-users",
+   "affects": [
+    "billing",
+    "staff"
+   ],
+   "explain": "The legal seller is the party that sells the membership to the member. It owes the sales tax or VAT, issues the invoice, and carries refunds and chargebacks. It is costly to change after launch, because subscriptions, invoices and payout accounts must move. Rules differ by country. Ptah gives no tax or legal advice. Confirm this with a tax adviser or a lawyer before you decide.",
+   "options": [
+    {
+     "id": "merchant-of-record",
+     "label": "A merchant-of-record service",
+     "recommended": true,
+     "description": "A service sells to the member in its own name. It handles tax, invoices and chargebacks for you. It takes a higher fee. Check that it can pay creators.",
+     "costNow": "Medium: a higher fee on each sale, and a check of its creator payout support.",
+     "costLater": "Low before launch. High after: subscriptions and invoices must move."
+    },
+    {
+     "id": "platform",
+     "label": "The platform",
+     "description": "You sell to the member. You register for tax, issue invoices, handle chargebacks and then pay creators their share.",
+     "costNow": "Medium to high: tax registration, invoice set-up and professional advice.",
+     "costLater": "Low before launch. High after: subscriptions and invoices must move."
+    },
+    {
+     "id": "creator",
+     "label": "Each creator",
+     "description": "The creator sells in their own name. Each creator carries tax, invoices and chargebacks. This fits creators who run a business.",
+     "costNow": "Medium: each creator needs tax details and an identity check.",
+     "costLater": "Low before launch. High after: every creator must change how they sell."
+    }
+   ]
+  },
+  {
+   "id": "files",
+   "title": "How are uploaded files stored?",
+   "expensive": false,
+   "affects": [
+    "content"
+   ],
+   "explain": "Object storage keeps files outside the database and hands out time-limited links.",
+   "options": [
+    {
+     "id": "object",
+     "label": "Object storage with signed links",
+     "recommended": true,
+     "description": "Size and type limits. Optional virus scan.",
+     "costNow": "About 2 days.",
+     "costLater": "Low."
+    },
+    {
+     "id": "none",
+     "label": "No file uploads in the first version",
+     "description": "Text and links only.",
+     "costNow": "None.",
+     "costLater": "Low."
+    }
+   ]
+  }
+ ],
+ "crossCutting": [
+  {
+   "id": "signin",
+   "concern": "Sign-in",
+   "approach": "A managed sign-in service. Email link and social sign-in. Multi-factor for staff and creators.",
+   "decisionId": "auth"
+  },
+  {
+   "id": "authz",
+   "concern": "Authorization",
+   "approach": "Three roles per community: owner, moderator, member. One policy function answers every access question. Staff have separate roles."
+  },
+  {
+   "id": "tenant",
+   "concern": "Tenant separation",
+   "approach": "Every community row carries a community id. One query layer adds it. A test proves a member of A cannot read B.",
+   "decisionId": "tenancy"
+  },
+  {
+   "id": "pay",
+   "concern": "Payments, refunds and chargebacks",
+   "approach": "The provider holds card data. Webhooks are verified and idempotent. A refund is a provider call plus a membership update, recorded in the audit log. A chargeback is a reversal that the member's bank starts. The provider sends a webhook. The membership is paused, the evidence goes to the provider before the deadline, and the case goes into the audit log. The legal seller decides who bears the loss and the fee.",
+   "decisionId": "payments"
+  },
+  {
+   "id": "tax",
+   "concern": "Tax and invoices",
+   "approach": "The legal seller decides who owes sales tax or VAT and who issues the invoice. Each sale gets an invoice or a receipt with the data your countries require. Tax rates and tax-ID checks come from the provider or a tax service. Know who registers, who collects and who files in each country. Tax rules differ by country and change. Confirm these questions with a tax adviser or a lawyer before launch. This blueprint is not tax or legal advice.",
+   "decisionId": "legal-seller"
+  },
+  {
+   "id": "email",
+   "concern": "Email",
+   "approach": "Transactional notices only at first. Digests need an unsubscribe link and a consent record."
+  },
+  {
+   "id": "files",
+   "concern": "Files",
+   "approach": "Object storage, signed links, size and type limits, one bucket per environment.",
+   "decisionId": "files"
+  },
+  {
+   "id": "audit",
+   "concern": "Audit",
+   "approach": "Append-only log for money, role and staff actions. Kept for the period your country requires."
+  },
+  {
+   "id": "backup",
+   "concern": "Backups",
+   "approach": "Daily database backup, 30-day retention, and a restore test before launch."
+  },
+  {
+   "id": "observe",
+   "concern": "Observability",
+   "approach": "Structured logs, error tracking, an uptime check, and an alert when payment webhooks fail."
+  },
+  {
+   "id": "privacy",
+   "concern": "Privacy",
+   "approach": "Collect the minimum. A member can export and delete their data. Country rules for consent and retention are a gap you fill."
+  }
+ ],
+ "gaps": [
+  {
+   "id": "name",
+   "label": "Project name",
+   "kind": "text",
+   "why": "Used for the folder, the repository and the first screen."
+  },
+  {
+   "id": "groups",
+   "label": "User groups",
+   "kind": "list",
+   "why": "The blueprint assumes members, creators and staff. Add or remove groups.",
+   "prefill": [
+    "Members",
+    "Creators",
+    "Platform staff"
+   ]
+  },
+  {
+   "id": "countries",
+   "label": "Countries for members and for creator payouts",
+   "kind": "text",
+   "why": "Decides which payment providers can work, tax and privacy rules, and currency. Confirm tax questions with a professional."
+  },
+  {
+   "id": "pricing",
+   "label": "Pricing model and platform fee",
+   "kind": "text",
+   "why": "Creator sets the price or you set fixed tiers. The fee changes the payout design."
+  },
+  {
+   "id": "scale",
+   "label": "Members in the first year",
+   "kind": "text",
+   "why": "Changes hosting and cost. The blueprint is sized for up to about 50,000."
+  },
+  {
+   "id": "deadline",
+   "label": "Deadline",
+   "kind": "text",
+   "why": "Checked against the roadmap."
+  },
+  {
+   "id": "refund",
+   "label": "Refund window and rules",
+   "kind": "text",
+   "why": "Sets the refund flow and how chargebacks are handled."
+  },
+  {
+   "id": "features",
+   "label": "Features in or out",
+   "kind": "features",
+   "why": "The smaller first version is the recommendation. Each optional feature you turn on adds a part to the map and weeks to the roadmap."
+  }
+ ],
+ "features": [
+  {
+   "id": "discussion",
+   "label": "Posts, comments and reactions",
+   "kind": "core",
+   "default": "in",
+   "partId": null,
+   "summary": "The core of the product."
+  },
+  {
+   "id": "files",
+   "label": "File sharing",
+   "kind": "core",
+   "default": "in",
+   "partId": "content",
+   "summary": "Members attach files to posts."
+  },
+  {
+   "id": "courses",
+   "label": "Courses",
+   "kind": "optional",
+   "default": "out",
+   "partId": "courses",
+   "summary": "Lessons in sections, with progress for each member.",
+   "weeksAdded": 4,
+   "roadmapItemId": "r7"
+  },
+  {
+   "id": "events",
+   "label": "Events calendar",
+   "kind": "optional",
+   "default": "out",
+   "partId": "events",
+   "summary": "Events with sign-up and reminders.",
+   "weeksAdded": 2,
+   "roadmapItemId": "r4"
+  },
+  {
+   "id": "directory",
+   "label": "Member directory",
+   "kind": "optional",
+   "default": "out",
+   "partId": "directory",
+   "summary": "Members who opt in can find each other.",
+   "weeksAdded": 1,
+   "roadmapItemId": "r8"
+  },
+  {
+   "id": "leaderboard",
+   "label": "Leaderboard",
+   "kind": "optional",
+   "default": "out",
+   "partId": "leaderboard",
+   "summary": "Points and a ranked list for each community.",
+   "weeksAdded": 1,
+   "roadmapItemId": "r9"
+  }
+ ],
+ "scope": {
+  "v1": [
+   "Sign up and sign in",
+   "Create a community and set a price",
+   "Join and pay, cancel, refund inside the window, handle chargebacks",
+   "Invoices and tax set-up, confirmed with a professional",
+   "Posts, comments and reactions",
+   "Creator dashboard: members and revenue",
+   "Creator payouts",
+   "Staff tools for refund, suspend and audit",
+   "Receipts and welcome notices by email"
+  ],
+  "notYet": [
+   {
+    "item": "Direct messages",
+    "reason": "Needs report and block tools first.",
+    "unblocks": "After moderation tools are in use."
+   },
+   {
+    "item": "Mobile app",
+    "reason": "The web app must work on a phone first.",
+    "unblocks": "After 3 months of web usage data."
+   },
+   {
+    "item": "Live video hosting",
+    "reason": "Costly vendor class. Link to an outside tool.",
+    "unblocks": "When creators ask for it."
+   },
+   {
+    "item": "More than one currency",
+    "reason": "Tax and payout rules multiply.",
+    "unblocks": "After the first countries are stable."
+   },
+   {
+    "item": "Course certificates, quizzes and live cohorts",
+    "reason": "The optional Courses feature covers lessons and progress only.",
+    "unblocks": "After Courses is in use and members ask for more."
+   },
+   {
+    "item": "Referral and affiliate",
+    "reason": "Needs fraud checks.",
+    "unblocks": "After payouts are stable."
+   },
+   {
+    "item": "Enterprise single sign-on",
+    "reason": "No organization buyer in this blueprint.",
+    "unblocks": "If the product moves to a B2B shape."
+   },
+   {
+    "item": "Public API",
+    "reason": "No outside caller yet.",
+    "unblocks": "When a partner needs it."
+   }
+  ],
+  "v1Note": "The smaller first version has no optional feature. This is the recommendation. Add courses, an events calendar, a member directory or a leaderboard after launch, or turn them on in the next step."
+ },
+ "roadmap": [
+  {
+   "id": "r1",
+   "label": "Foundation",
+   "weeks": "Weeks 1 to 2",
+   "items": [
+    "Sign-in and accounts",
+    "Create a community, roles"
+   ],
+   "dependsOnDecisions": [
+    "auth",
+    "tenancy",
+    "deployment"
+   ],
+   "dependsOnParts": []
+  },
+  {
+   "id": "r2",
+   "label": "Membership and billing",
+   "weeks": "Weeks 3 to 5",
+   "items": [
+    "Plans, join and pay",
+    "Webhooks, receipts, invoices",
+    "Cancel, refund and chargebacks"
+   ],
+   "dependsOnDecisions": [
+    "payments",
+    "legal-seller"
+   ],
+   "dependsOnParts": []
+  },
+  {
+   "id": "r3",
+   "label": "Content",
+   "weeks": "Weeks 6 to 8",
+   "items": [
+    "Posts, comments, reactions",
+    "Files"
+   ],
+   "dependsOnDecisions": [
+    "datastore",
+    "files"
+   ],
+   "dependsOnParts": [
+    "content"
+   ]
+  },
+  {
+   "id": "r4",
+   "label": "Events calendar",
+   "weeks": "Adds about 2 weeks",
+   "items": [
+    "Events, sign-up, reminders"
+   ],
+   "dependsOnDecisions": [],
+   "dependsOnParts": [
+    "events"
+   ],
+   "optional": true,
+   "featureId": "events",
+   "weeksAdded": 2
+  },
+  {
+   "id": "r5",
+   "label": "Payouts and staff tools",
+   "weeks": "Weeks 9 to 10",
+   "items": [
+    "Creator payouts",
+    "Staff tools, audit log"
+   ],
+   "dependsOnDecisions": [
+    "payments"
+   ],
+   "dependsOnParts": []
+  },
+  {
+   "id": "r7",
+   "label": "Courses",
+   "weeks": "Adds about 4 weeks",
+   "items": [
+    "Sections and lessons",
+    "Progress for each member",
+    "Lock a lesson by plan"
+   ],
+   "dependsOnDecisions": [],
+   "dependsOnParts": [
+    "courses"
+   ],
+   "optional": true,
+   "featureId": "courses",
+   "weeksAdded": 4
+  },
+  {
+   "id": "r8",
+   "label": "Member directory",
+   "weeks": "Adds about 1 week",
+   "items": [
+    "Opt-in profiles",
+    "Search and hide profile"
+   ],
+   "dependsOnDecisions": [],
+   "dependsOnParts": [
+    "directory"
+   ],
+   "optional": true,
+   "featureId": "directory",
+   "weeksAdded": 1
+  },
+  {
+   "id": "r9",
+   "label": "Leaderboard",
+   "weeks": "Adds about 1 week",
+   "items": [
+    "Points rules",
+    "Ranked list, opt out"
+   ],
+   "dependsOnDecisions": [],
+   "dependsOnParts": [
+    "leaderboard"
+   ],
+   "optional": true,
+   "featureId": "leaderboard",
+   "weeksAdded": 1
+  },
+  {
+   "id": "r6",
+   "label": "Hardening and launch",
+   "weeks": "Weeks 11 to 12",
+   "items": [
+    "Backup restore test",
+    "Alerts, privacy export",
+    "Launch checklist"
+   ],
+   "dependsOnDecisions": [],
+   "dependsOnParts": [],
+   "followsOptional": true
+  }
+ ]
+}</script>
+<script>
+(function(){
+var $=function(s,r){return (r||document).querySelector(s)}, $$=function(s,r){return Array.prototype.slice.call((r||document).querySelectorAll(s))};
+function esc(t){return String(t).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+var BP=JSON.parse($('#bp-a').textContent);
+var OUT={
+ 'b2b-saas':{title:'B2B SaaS workspace',tag:'Organizations, roles, subscription billing',summary:'Companies sign up as organizations, invite their staff, give them roles and pay a subscription by plan or by seat.',
+   forWhom:['Team software where every customer is an organization.','You bill by plan or by seat and need roles per organization.'],
+   notFor:[{when:'A consumer app for single people.',instead:'The paid community blueprint or a free text start.'},{when:'One company, internal users only.',instead:'An internal tool.'},{when:'Each customer needs its own region or its own database by contract.',instead:'Start without a blueprint. This needs a dedicated design.'}],
+   groups:['Organization owners','Members of an organization','Platform staff'],parts:['Identity and access','Organizations and roles','Workspace (the core product)','Billing and seats','Audit log','Notifications','Admin console'],
+   decisions:['Tenancy model (costly)','Deployment shape (costly)','Data store (costly)','Single sign-on for organizations (costly once users exist)'],gaps:['Name','Organization types','Plans and seat pricing','Customers in the first year','Regions','Single sign-on needed?','Deadline']},
+ 'marketplace':{title:'Two-sided marketplace or booking platform',tag:'Providers, customers, fees, bookings',summary:'Providers list what they offer. Customers book or buy. The platform takes a fee and settles the money.',
+   forWhom:['A platform that connects people who offer a service or goods with people who want it.','You earn a fee on each booking or sale.'],
+   notFor:[{when:'One seller and a store.',instead:'A storefront.'},{when:'Regulated services such as health care or legal advice.',instead:'Start without a blueprint. Rules differ by country.'},{when:'Work that falls under employment law (gig work).',instead:'Get legal advice first.'}],
+   groups:['Providers','Customers','Platform staff'],parts:['Identity and access','Listings','Search','Booking or orders','Payments with split and hold','Reviews','Messages','Disputes and staff tools'],
+   decisions:['When money is held and released (costly)','Booking model: instant or on request','Search approach','Deployment shape (costly)','Data store (costly)'],gaps:['Name','What is offered','Fee model','Countries and currency','Providers and customers in the first year','Deadline']}
+};
+var TEXT_PARTS=['identity','community','content','billing','notify','payment','email'], TEXT_DECS=['auth','deployment','payments','legal-seller'];
+var EX={community:'A paid community where creators run their own spaces and members subscribe. We want to launch in three months. Own login, so we keep user data. Separate services from day one.',
+        logistics:'An internal tool for our warehouse team to track parcels, print labels and see late deliveries. About 40 people use it.',
+        clinic:'A booking site for a small clinic. Patients pick a time, get a reminder, and staff see the day on one screen.'};
+var M={screen:'start',mode:'blueprint',pstate:'waiting',parts:{},status:{},answer:{},pending:{},gap:{},feat:{},groups:[],selPart:null,removed:[]};
+function say(t){$('#liveMsg').textContent=t}
+function P(id){return BP.parts.filter(function(p){return p.id===id})[0]}
+function D(id){return BP.decisions.filter(function(d){return d.id===id})[0]}
+function included(id){return !!M.parts[id]}
+function initModel(mode){
+  M.mode=mode; M.parts={}; M.status={}; M.answer={}; M.pending={}; M.removed=[];
+  BP.parts.forEach(function(p){ M.parts[p.id]= mode==='blueprint' ? true : TEXT_PARTS.indexOf(p.id)>-1 });
+  if(mode==='blueprint'){ BP.features.forEach(function(f){ if(f.partId) M.parts[f.partId]=M.feat[f.id]==='in' }) }
+  if(!M.groups.length)M.groups=BP.gaps.filter(function(g){return g.id==='groups'})[0].prefill.slice();
+  decs().forEach(function(d){M.status[d.id]='open'});
+}
+function decs(){return BP.decisions.filter(function(d){
+  if(M.mode==='text' && TEXT_DECS.indexOf(d.id)<0) return false;
+  return d.affects.some(included)}).sort(function(a,b){return tier(a)-tier(b)})}
+function costly(d){return !!(d.expensive||d.expensiveAfter)}
+function costWord(d){return d.expensive?'Expensive to change':(d.expensiveAfter?'Costly after launch':'Normal')}
+function costBadge(d){return costly(d)?'<span class="badge b-need">'+costWord(d)+'</span>':'<span class="badge b-plain">Normal</span>'}
+function tier(d){return d.expensive?0:(d.expensiveAfter?1:2)}
+function costCounts(list){var e=list.filter(function(d){return d.expensive}).length,a=list.filter(function(d){return !d.expensive&&d.expensiveAfter}).length;return {exp:e,after:a,all:e+a}}
+/* One label for a whole section. A value keeps its own label only when its source differs. */
+function secLabel(kind){ if(M.mode==='blueprint')return '<span class="badge b-bp">From blueprint: '+esc(BP.shortName)+', v'+esc(BP.version)+'</span>'; return kind==='decisions'?'<span class="badge b-run">Proposed from your text</span>':'<span class="badge b-run">From your text</span>' }
+function weeksText(n){return n+' week'+(n===1?'':'s')}
+function baseWeeks(){var m=0;BP.roadmap.forEach(function(r){if(!r.optional){var x=/(\d+) to (\d+)/.exec(r.weeks);if(x)m=Math.max(m,+x[2])}});return m}
+function shiftWeeks(w,n){return n?w.replace(/(\d+) to (\d+)/,function(_,a,b){return (+a+n)+' to '+(+b+n)}):w}
+function srcBadge(src){ if(src==='bp')return '<span class="badge b-bp">From blueprint</span>'; if(src==='text')return '<span class="badge b-run">From your text</span>'; if(src==='user')return '<span class="badge b-done">You added</span>'; if(src==='edit')return '<span class="badge b-done">You edited</span>'; return '<span class="badge b-need">Unknown</span>' }
+
+/* ---------- navigation ---------- */
+var SCREENS=['start','preview','gaps','understood','project'];
+function showScreen(n,focus){
+  M.screen=n; $('#pScreen').value=n;
+  SCREENS.forEach(function(s){ $('#s-'+s).hidden = s!==n });
+  if(n==='preview') renderPreview(M.previewId||'paid-community');
+  if(n==='gaps') renderGaps();
+  if(n==='project'){ if(!Object.keys(M.parts).length||M.modeDirty){initModel(M.mode);M.modeDirty=false} renderProject(); applyState() }
+  window.scrollTo(0,0);
+  if(focus){ var h=$('#s-'+n+' h1')||$('#pName'); if(h)h.focus() }
+}
+
+/* ---------- start ---------- */
+function bpCards(){
+  var h='<article class="bpcard"><h3>'+esc(BP.title)+' <span class="badge b-bp">Full blueprint</span></h3><p>'+esc(BP.summary)+'</p><button type="button" class="btn primary sm" data-prev="paid-community" aria-label="Preview blueprint: '+esc(BP.title)+'">Preview blueprint</button></article>';
+  Object.keys(OUT).forEach(function(k){var o=OUT[k];h+='<article class="bpcard"><h3>'+esc(o.title)+' <span class="badge b-plain">Outline only here</span></h3><p>'+esc(o.summary)+'</p><button type="button" class="btn sm" data-prev="'+k+'" aria-label="Preview outline: '+esc(o.title)+'">Preview outline</button></article>'});
+  $('#bpcards').innerHTML=h;
+  $$('[data-prev]',$('#bpcards')).forEach(function(b){b.onclick=function(){M.previewId=b.dataset.prev;showScreen('preview',true)}});
+}
+function matchBp(text){var t=text.toLowerCase(),n=0;BP.matchHints.forEach(function(k){if(t.indexOf(k)>-1)n++});return n>=2}
+function renderOffer(){
+  var v=$('#what').value.trim(), box=$('#offer');
+  if(v.length<20){box.innerHTML='';return}
+  if(matchBp(v)){ box.innerHTML='<div class="offer"><span>This looks like the <strong>'+esc(BP.title)+'</strong> blueprint. Ptah does not apply it unless you choose it. You can still continue with your text.</span><button type="button" class="btn sm" id="offPrev">Preview blueprint</button></div>'; $('#offPrev').onclick=function(){M.previewId='paid-community';showScreen('preview',true)} }
+  else box.innerHTML='<div class="offer none"><span>No blueprint fits this text. Ptah continues from your text alone.</span></div>';
+}
+$$('[data-ex]').forEach(function(b){b.onclick=function(){$('#what').value=EX[b.dataset.ex];$('#exnote').hidden=false;renderOffer();$('#what').focus()}});
+$('#what').addEventListener('input',renderOffer);
+function addFile(n){ $('#files').insertAdjacentHTML('beforeend','<span class="chip">'+esc(n)+' (sample) <button type="button" aria-label="Remove '+esc(n)+'">×</button></span>'); $$('#files .chip button').forEach(function(b){b.onclick=function(){b.parentNode.remove()}}) }
+$('#attach').onclick=function(){ if(!$('#files').children.length) addFile('brief.pdf') };
+$('.drop').addEventListener('paste',function(e){var f=e.clipboardData&&e.clipboardData.files;if(f&&f.length){addFile(f[0].name||'pasted-image.png')}});
+$('.drop').addEventListener('dragover',function(e){e.preventDefault()});
+$('.drop').addEventListener('drop',function(e){e.preventDefault();var f=e.dataTransfer.files;for(var i=0;i<f.length;i++)addFile(f[i].name)});
+$('#classic').onclick=function(){$('#classicNote').textContent='In the product this opens the old form. It stays for one release.'};
+$('#toUnderstood').onclick=function(){ if(!$('#what').value.trim()){ $('#startHint').textContent='Write one sentence first, or pick an example.'; $('#what').focus(); return } M.mode='text';M.modeDirty=true;$('#pMode').value='text';
+  $('#undOffer').innerHTML = matchBp($('#what').value)?'<div class="offer"><span>Your text matches the <strong>'+esc(BP.title)+'</strong> blueprint. Ptah offers it and does not apply it.</span><button type="button" class="btn sm" id="undPrev">Preview blueprint</button></div>':'';
+  var u=$('#undPrev'); if(u)u.onclick=function(){M.previewId='paid-community';showScreen('preview',true)};
+  showScreen('understood',true) };
+$('#backStart').onclick=function(){showScreen('start',true)};
+$('#toProject').onclick=function(){M.mode='text';M.modeDirty=true;$('#pMode').value='text';showScreen('project',true)};
+$('#addGroup').onclick=function(){var c=document.createElement('span');c.className='chip';c.innerHTML='New group: describe them <button type="button" aria-label="Remove group">×</button>';c.querySelector('button').onclick=function(){c.remove();markGroupsEdited()};$('#groups').insertBefore(c,$('#addGroup'));markGroupsEdited()};
+$$('#groups .chip button').forEach(function(b){b.onclick=function(){b.parentNode.remove();markGroupsEdited()}});
+$$('#facts .fact').forEach(function(f){var inp=f.querySelector('input,textarea'),bd=f.querySelector('[data-badge]'),orig=inp&&inp.value;
+  if(!inp)return; inp.addEventListener('input',function(){
+    if(f.dataset.src==='unknown'){var has=!!inp.value.trim();bd.textContent=has?'You added':'Unknown';bd.className='badge '+(has?'b-done':'b-need');f.classList.toggle('unknown',!has)}
+    else {bd.hidden=inp.value===orig;bd.textContent='You edited';bd.className='badge b-done'}})});
+function markGroupsEdited(){var f=$('#groups').closest('.fact');var bd=f&&f.querySelector('[data-badge]');if(bd)bd.hidden=false}
+
+/* ---------- map (used by preview and project) ---------- */
+function mapHtml(partsOn,interactive){
+  var h='<svg aria-hidden="true" class="mapLines"></svg>';
+  BP.parts.forEach(function(p){ if(!partsOn(p.id)) return;
+    var open=interactive && decs().some(function(d){return d.affects.indexOf(p.id)>-1 && (M.status[d.id]==='open'||M.status[d.id]==='deferred')});
+    var cls='Build'; if(p.class==='adopt')cls='Adopt: '+p.vendorClass; if(p.class==='outside')cls='Outside'; if(p.optional)cls+=' · Optional';
+    h+='<div class="node'+(p.class==='outside'?' outside':'')+'" data-part="'+p.id+'" style="--pc:var(--c-'+p.color+');grid-column:'+p.grid.col+';grid-row:'+p.grid.row+'">'
+     +'<div class="nh"><span class="glyph" aria-hidden="true">'+p.glyph+'</span>'+(interactive?'<button type="button" class="nsel" aria-pressed="false">'+esc(p.name)+'</button>':'<strong>'+esc(p.name)+'</strong>')+'</div>'
+     +'<span class="badge b-plain">'+esc(cls)+'</span>'
+     +'<p class="talk">Talks to: '+p.talksTo.filter(partsOn).map(function(t){return esc(P(t).name)}).join(', ')+'</p>'
+     +(open?'<span class="badge b-need">Open decision</span>':'')
+     +(interactive&&p.removable?'<button type="button" class="btn sm nact" data-rm="'+p.id+'" aria-label="Remove '+esc(p.name)+' from the project">Remove part</button>':'')
+     +'</div>';
+  });
+  return h;
+}
+function drawLines(mapEl,partsOn){
+  var svg=mapEl.querySelector('svg'); if(!svg||getComputedStyle(svg).display==='none'||mapEl.offsetParent===null)return;
+  var r=mapEl.getBoundingClientRect(); svg.setAttribute('viewBox','0 0 '+r.width+' '+r.height);
+  var seen={},out=[];
+  BP.parts.forEach(function(a){ if(!partsOn(a.id))return; a.talksTo.forEach(function(bid){ var b=P(bid); if(!b||!partsOn(bid))return;
+    var k=[a.id,bid].sort().join('|'); if(seen[k])return; seen[k]=1;
+    if(Math.abs(a.grid.col-b.grid.col)>1||Math.abs(a.grid.row-b.grid.row)>1)return;
+    var ea=mapEl.querySelector('[data-part="'+a.id+'"]'),eb=mapEl.querySelector('[data-part="'+bid+'"]'); if(!ea||!eb)return;
+    var x=ea.getBoundingClientRect(),y=eb.getBoundingClientRect();
+    out.push('<line x1="'+(x.left-r.left+x.width/2)+'" y1="'+(x.top-r.top+x.height/2)+'" x2="'+(y.left-r.left+y.width/2)+'" y2="'+(y.top-r.top+y.height/2)+'"/>') }) });
+  svg.innerHTML=out.join('');
+}
+function selectPart(map,id,partsOn){
+  M.selPart=M.selPart===id?null:id;
+  var p=P(M.selPart), conn=p?p.talksTo.filter(partsOn):[];
+  $$('.node',map).forEach(function(n){var me=n.dataset.part===M.selPart,c=conn.indexOf(n.dataset.part)>-1;n.classList.toggle('sel',me);n.classList.toggle('conn',c);var b=n.querySelector('.nsel');if(b)b.setAttribute('aria-pressed',me)});
+  var d=$('#mapDetail'); if(d){ setTimeout(function(){d.scrollIntoView({block:'nearest'})},0); d.innerHTML=p?'<strong>'+esc(p.name)+'</strong> ('+esc(p.class==='adopt'?'Adopt: '+p.vendorClass:p.class==='build'?'Build':'Outside')+(p.optional?', optional':'')+'). '+esc(p.role)+'<br>Talks to: '+(conn.length?conn.map(function(c){return esc(P(c).name)}).join(', '):'nothing else')+'.':'Select a part to read its role.' }
+}
+
+/* ---------- blueprint preview ---------- */
+function renderPreview(id){
+  var el=$('#s-preview');
+  if(id!=='paid-community'){ var o=OUT[id];
+    el.innerHTML='<h1 id="h-prev" tabindex="-1">'+esc(o.title)+'</h1><p class="lead">'+esc(o.summary)+'</p>'
+    +'<div class="card" style="margin-bottom:1rem"><span class="badge b-need">Outline only</span> <span class="muted">The full content (map, data, decisions, concerns, roadmap) is written after you confirm the first blueprint.</span></div>'
+    +'<div class="cols2"><div class="card"><h2 style="font-size:1.05rem">Good for</h2><ul class="dot" style="list-style:disc;padding-left:1.2rem">'+o.forWhom.map(function(x){return '<li>'+esc(x)+'</li>'}).join('')+'</ul></div>'
+    +'<div class="card"><h2 style="font-size:1.05rem">Do not use it when</h2><ul class="notfor">'+o.notFor.map(function(x){return '<li><strong>'+esc(x.when)+'</strong><br><span class="muted">Instead: '+esc(x.instead)+'</span></li>'}).join('')+'</ul></div></div>'
+    +'<div class="cols3" style="margin-top:1rem"><div class="card"><h3>User groups</h3><ul class="dot" style="list-style:disc;padding-left:1.2rem">'+o.groups.map(function(x){return '<li>'+esc(x)+'</li>'}).join('')+'</ul></div>'
+    +'<div class="card"><h3>Parts</h3><ul class="dot" style="list-style:disc;padding-left:1.2rem">'+o.parts.map(function(x){return '<li>'+esc(x)+'</li>'}).join('')+'</ul></div>'
+    +'<div class="card"><h3>Decisions it will ask</h3><ul class="dot" style="list-style:disc;padding-left:1.2rem">'+o.decisions.map(function(x){return '<li>'+esc(x)+'</li>'}).join('')+'</ul></div></div>'
+    +'<div class="card" style="margin-top:1rem"><h3>Gaps only you can fill</h3><p class="muted">'+o.gaps.map(esc).join(', ')+'</p></div>'
+    +'<div class="actions"><button type="button" class="btn" id="pvBack">Back</button></div>';
+    $('#pvBack').onclick=function(){showScreen('start',true)}; return }
+  var h='<h1 id="h-prev" tabindex="-1">'+esc(BP.title)+'</h1><p class="lead">'+esc(BP.summary)+'</p>'
+  +'<div class="card" style="margin-bottom:1rem"><h2 style="font-size:1.05rem;margin:0 0 .3rem">What you get when you use it</h2><ul class="dot"><li>A project page with this map, '+BP.decisions.length+' decisions ('+costCounts(BP.decisions).all+' costly) and a roadmap that follows your deadline.</li><li>Each section it fills in carries one label: "From blueprint: '+esc(BP.shortName)+', v'+esc(BP.version)+'". A value you change or add has its own label. Every gap you leave stays "Unknown".</li><li>A project record in the new folder that keeps your decisions after the chat closes.</li></ul></div>'
+  +'<p><span class="badge b-bp">Blueprint v'+BP.version+'</span> <span class="badge b-need">'+esc(BP.provenance.status==='draft'?'Draft':'Reviewed')+'</span> <span class="muted" style="font-size:13.5px">Maintained by '+esc(BP.provenance.maintainer)+'. Last reviewed '+esc(BP.provenance.reviewedOn)+'. '+esc(BP.provenance.note)+'</span></p><p style="margin-top:.4rem"> <span class="muted" style="font-size:14px">A proposal, never consent. Nothing here is decided. One label marks each section that comes from it.</span></p>'
+  +'<nav class="pnav" aria-label="Blueprint sections"><a href="#bp-for">Use it when</a><a href="#bp-users">Users</a><a href="#bp-map">System map</a><a href="#bp-data">Data</a><a href="#bp-dec">Decisions</a><a href="#bp-cross">Concerns</a><a href="#bp-gaps">Gaps</a><a href="#bp-scope">First version</a><a href="#bp-road">Roadmap</a></nav>';
+  h+='<h2 id="bp-for">What it is for, and when not to use it</h2><div class="cols2"><div class="card"><h3>Use it when</h3><ul class="dot" style="margin-top:.4rem">'+BP.forWhom.map(function(x){return '<li>'+esc(x)+'</li>'}).join('')+'</ul></div>'
+  +'<div class="card"><h3>Do not use it when</h3><ul class="notfor" style="margin-top:.4rem">'+BP.notFor.map(function(x){return '<li><strong>'+esc(x.when)+'</strong><br><span class="muted">Instead: '+esc(x.instead)+'</span></li>'}).join('')+'</ul></div></div>';
+  h+='<h2 id="bp-users">User groups and main journeys</h2><div class="cols3">'+BP.groups.map(function(g){return '<div class="card journey"><h3>'+esc(g.label)+'</h3><p class="muted" style="font-size:14px">'+esc(g.description)+'</p>'+g.journeys.map(function(j){return '<h4>'+esc(j.title)+'</h4><ol>'+j.steps.map(function(s){return '<li>'+esc(s)+'</li>'}).join('')+'</ol>'}).join('')+'</div>'}).join('')+'</div>';
+  h+='<h2 id="bp-map">System map</h2><p class="sub">Each part is build, adopt or outside. Lines join neighbours, and every part lists everything it talks to. Select a part for its role. Vendor classes are named, never products. A part marked Optional is off in the smaller first version. You choose it in the next step.</p><div class="map" id="pvMap"></div><div class="mapdetail" id="mapDetail" role="status" aria-live="polite">Select a part to read its role.</div>';
+  h+='<h2 id="bp-data">Main data and who owns it</h2><div class="card"><table class="t"><thead><tr><th scope="col">Entity</th><th scope="col">Owned by</th><th scope="col">Notes</th></tr></thead><tbody>'+BP.entities.map(function(e){return '<tr><th scope="row">'+esc(e.name)+'</th><td>'+esc(P(e.owner).name)+(P(e.owner).optional?' (optional part)':'')+'</td><td>'+esc(e.note)+'</td></tr>'}).join('')+'</tbody></table></div>';
+  h+='<h2 id="bp-dec">Decisions: options, a recommendation, and what each costs</h2><p class="sub">'+costCounts(BP.decisions).all+' are costly to change: '+costCounts(BP.decisions).exp+' from the start and '+costCounts(BP.decisions).after+' once you launch. They always wait for you. Ptah gives no tax or legal advice: confirm tax questions with a professional.</p>'
+  +BP.decisions.map(function(d){return (costly(d)?'':'<details class="fold"><summary>'+esc(d.title)+' <span class="badge b-plain">Normal</span></summary>')+'<article class="dec'+(costly(d)?' exp':'')+'" style="padding:.8rem .9rem"><div class="acts"><h3 style="font-size:1rem">'+esc(d.title)+'</h3>'+costBadge(d)+'</div><p class="muted" style="font-size:14px;margin:.3rem 0">'+esc(d.explain)+'</p>'
+    +'<ul class="dot">'+d.options.map(function(o){return '<li><strong>'+esc(o.label)+'</strong>'+(o.recommended?' <span class="rec">Recommended</span>':'')+'. '+esc(o.description)+' <span class="muted">Cost now: '+esc(o.costNow)+' Cost to change later: '+esc(o.costLater)+'</span></li>'}).join('')+'</ul></article>'+(costly(d)?'':'</details>')}).join('');
+  h+='<h2 id="bp-cross">Concerns that cut across the parts</h2><div class="card"><table class="t"><thead><tr><th scope="col">Concern</th><th scope="col">Approach</th></tr></thead><tbody>'+BP.crossCutting.map(function(c){return '<tr><th scope="row">'+esc(c.concern)+'</th><td>'+esc(c.approach)+'</td></tr>'}).join('')+'</tbody></table></div>';
+  h+='<h2 id="bp-gaps">Gaps: facts only you can give</h2><p class="sub">The next step asks for these. Any you skip stay unknown.</p><div class="card"><ul class="dot">'+BP.gaps.map(function(g){return '<li><strong>'+esc(g.label)+'</strong>. <span class="muted">'+esc(g.why)+'</span></li>'}).join('')+'</ul></div>';
+  h+='<h2 id="bp-scope">First version and what waits</h2><div class="cols2"><div class="card"><h3>In the first version</h3><ul class="dot" style="margin-top:.4rem">'+BP.scope.v1.map(function(x){return '<li>'+esc(x)+'</li>'}).join('')+'</ul><p class="muted" style="font-size:14px;margin-top:.5rem">'+esc(BP.scope.v1Note)+'</p></div>'
+  +'<div class="card"><h3>Not needed yet</h3><ul class="dot" style="margin-top:.4rem">'+BP.scope.notYet.map(function(x){return '<li><strong>'+esc(x.item)+'</strong>. <span class="muted">'+esc(x.reason)+' '+esc(x.unblocks)+'</span></li>'}).join('')+'</ul></div></div>';
+  h+='<div class="card" style="margin-top:1rem"><h3>Optional features <span class="badge b-plain">Optional</span></h3><p class="muted" style="font-size:14px">Not in the smaller first version. The smaller first version is the recommendation. You choose these in the next step. Each one adds a part to the map and weeks to the roadmap.</p><ul class="dot" style="margin-top:.4rem">'+BP.features.filter(function(f){return f.kind==='optional'}).map(function(f){return '<li><strong>'+esc(f.label)+'</strong>. '+esc(f.summary)+' <span class="muted">Adds the part "'+esc(P(f.partId).name)+'" and about '+weeksText(f.weeksAdded)+'.</span></li>'}).join('')+'</ul></div>';
+  h+='<h2 id="bp-road">Roadmap draft</h2><p class="sub">The smaller first version takes about '+baseWeeks()+' weeks. An item marked Optional adds weeks. Launch moves back by the same amount.</p><ol class="road card">'+BP.roadmap.map(function(r){return '<li><strong>'+esc(r.weeks)+'</strong><span>'+(r.optional?'<span class="badge b-plain">Optional</span> ':'')+'<strong>'+esc(r.label)+'.</strong> '+r.items.map(esc).join('; ')+'.</span></li>'}).join('')+'</ol>';
+  h+='<div class="cta"><div class="card"><span>Use this blueprint as a starting proposal?</span><span class="acts"><button type="button" class="btn" id="pvBack">Back</button><button type="button" class="btn primary" id="pvUse">Use this blueprint</button></span></div></div>';
+  el.innerHTML=h;
+  var m=$('#pvMap'); m.innerHTML=mapHtml(function(){return true},true).replace(/<button type="button" class="btn sm nact"[^>]*>Remove part<\/button>/g,'');
+  var on=function(){return true}; $$('.nsel',m).forEach(function(b){b.onclick=function(){selectPart(m,b.closest('.node').dataset.part,on)}});
+  requestAnimationFrame(function(){drawLines(m,on)});
+  $$('.pnav a').forEach(function(a){a.onclick=function(){$$('.pnav a').forEach(function(x){x.removeAttribute('aria-current')});a.setAttribute('aria-current','true')}});
+  $('#pvBack').onclick=function(){showScreen('start',true)};
+  $('#pvUse').onclick=function(){M.mode='blueprint';M.modeDirty=true;$('#pMode').value='blueprint';showScreen('gaps',true)};
+}
+
+/* ---------- gaps ---------- */
+function featRows(kind){return BP.features.filter(function(f){return f.kind===kind}).map(function(f){var on=(M.feat[f.id]||f.default)==='in';M.feat[f.id]=on?'in':'out';var ed=on!==(f.default==='in');
+  return '<label class="feat"><input type="checkbox" data-feat="'+f.id+'"'+(on?' checked':'')+'><span class="ft"><span><strong>'+esc(f.label)+'</strong> '+(kind==='optional'?'<span class="badge b-plain">Optional</span> ':'')+'<span data-fb>'+(ed?srcBadge('edit'):'')+'</span></span><span class="muted" style="font-size:13.5px">'+esc(f.summary)+' '+(f.partId?(kind==='optional'?'Adds the part "'+esc(P(f.partId).name)+'" and about '+weeksText(f.weeksAdded)+' to the roadmap.':'Uses the part "'+esc(P(f.partId).name)+'".'):'')+'</span></span></label>'}).join('')}
+function featSum(){var on=BP.features.filter(function(f){return f.kind==='optional'&&M.feat[f.id]==='in'});var w=on.reduce(function(a,f){return a+f.weeksAdded},0);var el=$('#featSum');if(el)el.textContent=on.length?on.length+' optional '+(on.length>1?'features are':'feature is')+' on: about '+weeksText(w)+' added to the '+baseWeeks()+' weeks of the smaller first version.':'No optional feature is on. This is the smaller first version, about '+baseWeeks()+' weeks.'}
+function renderGaps(){
+  var h='<h2>From the blueprint: change any value</h2><p class="srcnote">'+secLabel()+' One label for this whole section. A value you change shows <span class="badge b-done">You edited</span>.</p>';
+  h+='<div class="fact" data-g="groups"><div class="head"><span id="gl-groups" style="font-weight:700">User groups</span><span data-b></span></div><div class="groups" id="gGroups" aria-labelledby="gl-groups"></div><p class="why">A list. Add a group or remove one. One journey per group is a later feature.</p></div>';
+  h+='<div class="fact" data-g="features"><fieldset><legend>In the first version</legend>'+featRows('core')+'</fieldset></div>';
+  h+='<div class="fact" data-g="optional"><fieldset><legend>Optional features</legend><p class="why">The smaller first version is the recommendation. Leave these off to keep it. Each one you turn on adds a part to the map and weeks to the roadmap. You can add them after launch.</p>'+featRows('optional')+'</fieldset><p class="why" id="featSum" role="status"></p></div>';
+  h+='<h2>Only you can tell me</h2>';
+  h+=BP.gaps.filter(function(g){return g.kind==='text'}).map(function(g){var v=M.gap[g.id]||'';return '<div class="fact'+(v?'':' unknown')+'" data-g="'+g.id+'"><div class="head"><label for="g-'+g.id+'">'+esc(g.label)+'</label><span data-b>'+(v?srcBadge('user'):srcBadge('unknown'))+'</span></div><textarea id="g-'+g.id+'" rows="2" placeholder="Unknown. Add it if you know.">'+esc(v)+'</textarea><p class="why">'+esc(g.why)+'</p></div>'}).join('');
+  $('#gapFacts').innerHTML=h;
+  var gg=$('#gGroups'); function drawG(){ gg.innerHTML=M.groups.map(function(g,i){return '<span class="chip">'+esc(g)+' <button type="button" data-rg="'+i+'" aria-label="Remove group '+esc(g)+'">×</button></span>'}).join('')+'<button type="button" class="btn sm" id="gAdd">Add a user group</button>';
+    var gb=$('[data-g="groups"] [data-b]'); if(gb)gb.innerHTML=(JSON.stringify(M.groups)!==JSON.stringify(BP.gaps.filter(function(g){return g.id==='groups'})[0].prefill))?srcBadge('edit'):'';
+    $$('[data-rg]',gg).forEach(function(b){b.onclick=function(){M.groups.splice(+b.dataset.rg,1);drawG()}});
+    $('#gAdd').onclick=function(){M.groups.push('New group');drawG()} }
+  if(!M.groups.length)M.groups=(BP.gaps.filter(function(g){return g.id==='groups'})[0].prefill).slice(); drawG();
+  $$('[data-feat]').forEach(function(c){c.onchange=function(){M.feat[c.dataset.feat]=c.checked?'in':'out';M.modeDirty=true;var f=BP.features.filter(function(x){return x.id===c.dataset.feat})[0];c.closest('.feat').querySelector('[data-fb]').innerHTML=(c.checked!==(f.default==='in'))?srcBadge('edit'):'';featSum()}});featSum();
+  $$('#gapFacts textarea').forEach(function(t){t.oninput=function(){var id=t.id.slice(2);M.gap[id]=t.value.trim();var f=t.closest('.fact');f.classList.toggle('unknown',!t.value.trim());f.querySelector('[data-b]').innerHTML=t.value.trim()?srcBadge('user'):srcBadge('unknown');count()}});
+  count();
+  function count(){var tg=BP.gaps.filter(function(g){return g.kind==='text'});var n=tg.filter(function(g){return M.gap[g.id]}).length;$('#gapCount').textContent=n+' of '+tg.length+' filled. The rest stays unknown.'}
+}
+$('#gapsBack').onclick=function(){M.previewId='paid-community';showScreen('preview',true)};
+$('#gapsGo').onclick=function(){M.mode='blueprint';M.modeDirty=true;showScreen('project',true)};
+
+/* ---------- project ---------- */
+function projName(){return M.mode==='blueprint'?(M.gap.name||'My community platform'):'Community platform'}
+function decBadges(d){return costBadge(d)}
+function statusBadge(s){return {open:'<span class="badge b-need">Open</span>',deferred:'<span class="badge b-need">Open: decide later</span>',answered:'<span class="badge b-run">Answered, not sent yet</span>',sent:'<span class="badge b-done">Decided</span>'}[s]}
+function optLabel(d,id){return d.options.filter(function(o){return o.id===id})[0].label}
+function optHtml(d,name){return d.options.map(function(o){return '<label class="opt"><input type="radio" name="'+name+'" value="'+o.id+'"'+(M.answer[d.id]===o.id&&name!=='dlgopt'?' checked':'')+'><span class="t">'+esc(o.label)+(o.recommended?' <span class="rec">· Recommended</span>':'')+'</span><span class="d">'+esc(o.description)+'</span><span class="c"><b>Cost now:</b> '+esc(o.costNow)+' <b>Cost to change later:</b> '+esc(o.costLater)+'</span></label>'}).join('')}
+var openRow=null;
+function renderWaiting(){
+  var list=decs(), wait=list.filter(function(d){return M.status[d.id]!=='sent'});
+  var el=$('#waiting'); el.classList.toggle('clear',!wait.length);
+  var nq=openQuestions().length, nc=wait.filter(costly).length;
+  var h='<h2 id="h-wait">'+(wait.length?'Waiting for you ('+wait.length+')':'Nothing is waiting for you')+'</h2><p class="sub" style="margin:.15rem 0 .2rem;color:var(--muted);font-size:14px">'+(wait.length?'Answer here. Each decision shows what it costs. Costly ones come first. You can decide later. Nothing is chosen for you.'+(nc?' '+nc+' costly '+(nc>1?'decisions block':'decision blocks')+' Create project.':''):'Every decision is recorded.')+'</p><p class="srcnote" style="margin:.2rem 0 .3rem">'+secLabel('decisions')+' One label for this list.</p>'+(nq?'<p style="font-size:14px"><a href="#h-q" style="color:var(--accent-ink)">'+nq+' open question'+(nq>1?'s':'')+'</a> below do not block anything.</p>':'');
+  wait.forEach(function(d,i){
+    var st=M.status[d.id], first=(i===0), isOpen=(openRow===d.id)||(openRow===null&&first);
+    var pick=M.answer[d.id]?'<p class="pick"><strong>Your answer:</strong> '+esc(optLabel(d,M.answer[d.id]))+'</p>':'';
+    h+='<article class="dec'+(costly(d)?' exp':'')+'" id="d-'+d.id+'"><div class="dhead"><button type="button" class="dt" aria-expanded="'+isOpen+'" aria-controls="b-'+d.id+'"><span class="chev" aria-hidden="true">▸</span>'+esc(d.title)+'</button>'+(first?'<span class="badge b-need">Start here</span>':'')+decBadges(d)+statusBadge(st)+(costly(d)?'<button type="button" class="btn'+(first?' primary':'')+' sm" data-dlg="'+d.id+'">'+(st==='answered'?'Change answer':'Decide now')+'</button>':'')+'</div>'
+     +'<div class="dbody" id="b-'+d.id+'"'+(isOpen?'':' hidden')+'><p>'+esc(d.explain)+'</p>'+pick;
+    if(costly(d)){ h+='<div class="acts"><button type="button" class="btn sm" data-later="'+d.id+'">Decide later</button><span class="muted" style="font-size:13.5px">Blocks: Create project.</span></div>' }
+    else { h+='<fieldset><legend class="sr">Options for '+esc(d.title)+'</legend>'+optHtml(d,'o-'+d.id)+'</fieldset><div class="acts"><button type="button" class="btn sm" data-later="'+d.id+'">Decide later</button>'+(M.answer[d.id]&&st==='answered'?'<button type="button" class="btn sm" data-clear="'+d.id+'">Clear my answer</button>':'')+'<span class="muted" style="font-size:13.5px">Later keeps this open. It never counts as a yes.</span></div>' }
+    h+='</div></article>';
+  });
+  el.innerHTML=h;
+  $$('.dt',el).forEach(function(b){b.onclick=function(){var id=b.getAttribute('aria-controls').slice(2);openRow=(b.getAttribute('aria-expanded')==='true')?'':id;renderWaiting()}});
+  $$('[data-dlg]',el).forEach(function(b){b.onclick=function(){openDlg(b.dataset.dlg)}});
+  $$('[data-later]',el).forEach(function(b){b.onclick=function(){if(M.status[b.dataset.later]==='open')M.status[b.dataset.later]='deferred';say('Kept open: '+D(b.dataset.later).title);renderProject()}});
+  $$('[data-clear]',el).forEach(function(b){b.onclick=function(){var id=b.dataset.clear;delete M.answer[id];delete M.pending[id];M.status[id]='open';say('Answer cleared. The decision is open.');renderProject()}});
+  $$('input[type=radio]',el).forEach(function(r){r.onchange=function(){var id=r.name.slice(2);setAnswer(id,r.value)}});
+}
+function setAnswer(id,opt){M.answer[id]=opt;M.status[id]='answered';var d=D(id);M.pending[id]=d.title.replace(/\?$/,'')+': '+optLabel(d,opt)+'.';say('Answer saved on the page. Not sent yet.');renderProject()}
+function renderMap(){
+  var m=$('#map'); m.innerHTML=mapHtml(included,true);
+  var on=included;
+  $$('.nsel',m).forEach(function(b){b.onclick=function(){selectPart(m,b.closest('.node').dataset.part,on)}});
+  $$('[data-rm]',m).forEach(function(b){b.onclick=function(){removePart(b.dataset.rm)}});
+  $('#srcnote').innerHTML=(M.mode==='blueprint'?secLabel()+' One label for the whole map. Every part comes from the blueprint until you remove or change it. A part marked Optional is one you turned on.':secLabel()+' Ptah proposed these parts from your text.');
+  requestAnimationFrame(function(){drawLines(m,on)});
+}
+function removePart(id){
+  M.parts[id]=false; M.removed.push(id); BP.features.forEach(function(f){if(f.partId===id)M.feat[f.id]='out'});
+  if(M.selPart===id)M.selPart=null;
+  renderProject(); var t=$('#toast'); t.innerHTML='<span class="badge b-done">Removed</span> '+esc(P(id).name)+'. The map, decisions and roadmap follow. <button type="button" class="link" id="undoRm">Undo</button>'; $('#undoRm').onclick=function(){M.parts[id]=true;BP.features.forEach(function(f){if(f.partId===id)M.feat[f.id]='in'});t.innerHTML='';renderProject();$('[data-part="'+id+'"] .nsel').focus()}; say('Removed '+P(id).name);
+  var h=$('#map .nsel'); if(h)h.focus();
+}
+function openQuestions(){
+  var list=M.mode==='blueprint'?BP.gaps.filter(function(g){return g.kind==='text'&&g.id!=='name'&&!M.gap[g.id]}):[{id:'q-countries',label:'In which countries do creators get paid?',why:'Changes which payment provider can work.'},{id:'q-scale',label:'How many members in the first year?',why:'Changes hosting and cost.'},{id:'q-platform',label:'Web only, or also a mobile app?',why:''}].filter(function(g){return !M.gap[g.id]});
+  return list;
+}
+function renderQuestions(){
+  var qs=openQuestions(); var el=$('#qSec');
+  el.innerHTML='<h2 id="h-q">Open questions ('+qs.length+')</h2><p class="sub">Unknown facts stay unknown until you answer. These do not block anything yet.</p>'+(qs.length?'<ul>'+qs.map(function(q){return '<li class="q"><div><label for="'+q.id+'">'+esc(q.label)+'</label>'+(q.why?'<p class="muted" style="font-size:13.5px">'+esc(q.why)+'</p>':'')+'<input id="'+q.id+'" placeholder="Unknown"></div><button type="button" class="btn sm" data-q="'+q.id+'">Save answer</button></li>'}).join('')+'</ul>':'<p class="muted">No open questions.</p>');
+  $$('[data-q]',el).forEach(function(b){b.onclick=function(){var i=$('#'+b.dataset.q);if(i.value.trim()){M.gap[b.dataset.q]=i.value.trim();M.pending['q:'+b.dataset.q]='Answer: '+i.value.trim()+'.';say('Answer saved on the page. Not sent yet.');renderProject()}}});
+}
+function renderSettled(){
+  var items=[];
+  if(M.mode==='blueprint'){ var pre=BP.gaps.filter(function(g){return g.id==='groups'})[0].prefill;
+    items.push(['User groups',M.groups.join(', '),JSON.stringify(M.groups)===JSON.stringify(pre)?'bp':'edit']);
+    items.push(['Features in',BP.features.filter(function(f){return M.feat[f.id]==='in'}).map(function(f){return f.label+(f.kind==='optional'?' (optional)':'')}).join(', '),BP.features.some(function(f){return M.feat[f.id]!==f.default})?'edit':'bp']);
+    BP.gaps.filter(function(g){return g.kind==='text'&&M.gap[g.id]}).forEach(function(g){items.push([g.label,M.gap[g.id],'added'])}) }
+  else { items.push(['Users','creators and members','text']); items.push(['Earning','monthly member payments, creator share','text']); items.push(['Deadline','three months','text']); }
+  var sent=decs().filter(function(d){return M.status[d.id]==='sent'}).map(function(d){return [d.title.replace(/\?$/,''),optLabel(d,M.answer[d.id]),'decided']});
+  var all=sent.concat(items);
+  $('#settledSec').innerHTML='<details class="fold"><summary id="h-settled">Settled: not asked again ('+all.length+')</summary><p class="srcnote">'+secLabel()+' One label for this list. A value with another source has its own label.</p><ul class="settled">'+all.map(function(i){return '<li><strong>'+esc(i[0])+':</strong> '+esc(i[1])+' '+(i[2]==='edit'?srcBadge('edit'):i[2]==='added'?srcBadge('user'):i[2]==='decided'?'<span class="badge b-done">Decided by you</span>':'')+'</li>'}).join('')+'</ul></details>';
+}
+function renderDetails(){
+  var el=$('#detSec'); if(M.mode!=='blueprint'){el.innerHTML='';return}
+  el.innerHTML='<h2 id="h-det">Data and concerns</h2><p class="sub">From the blueprint. Open any part you want to read.</p>'
+  +'<details class="fold"><summary>Main data and who owns it ('+BP.entities.filter(function(e){return included(e.owner)}).length+')</summary><table class="t"><thead><tr><th scope="col">Entity</th><th scope="col">Owned by</th><th scope="col">Notes</th></tr></thead><tbody>'+BP.entities.filter(function(e){return included(e.owner)}).map(function(e){return '<tr><th scope="row">'+esc(e.name)+'</th><td>'+esc(P(e.owner).name)+'</td><td>'+esc(e.note)+'</td></tr>'}).join('')+'</tbody></table></details>'
+  +'<details class="fold"><summary>Concerns that cut across the parts ('+BP.crossCutting.length+')</summary><table class="t"><thead><tr><th scope="col">Concern</th><th scope="col">Approach</th></tr></thead><tbody>'+BP.crossCutting.map(function(c){return '<tr><th scope="row">'+esc(c.concern)+'</th><td>'+esc(c.approach)+'</td></tr>'}).join('')+'</tbody></table></details>'
+  +'<details class="fold"><summary>Not needed yet ('+BP.scope.notYet.length+')</summary><ul class="settled">'+BP.scope.notYet.map(function(x){return '<li><strong>'+esc(x.item)+'.</strong> <span class="muted">'+esc(x.reason)+' '+esc(x.unblocks)+'</span></li>'}).join('')+'</ul></details>';
+}
+function blockers(){return decs().filter(function(d){return costly(d)&&M.status[d.id]!=='sent'})}
+function renderRoad(){
+  var rs=BP.roadmap.filter(function(r){return r.dependsOnParts.every(included)});
+  var extra=0; rs.forEach(function(r){if(r.optional)extra+=r.weeksAdded||0});
+  $('#road').innerHTML=rs.map(function(r){var blocked=r.dependsOnDecisions.map(D).filter(function(d){return d&&decs().indexOf(d)>-1&&M.status[d.id]!=='sent'&&costly(d)});
+    return '<li'+(blocked.length?' data-blocked':'')+'><strong>'+esc(r.followsOptional?shiftWeeks(r.weeks,extra):r.weeks)+'</strong><span>'+(r.optional?'<span class="badge b-plain">Optional</span> ':'')+'<strong>'+esc(r.label)+'.</strong> '+r.items.map(esc).join('; ')+'. '+(blocked.length?'<span class="badge b-need">Depends on: '+blocked.map(function(d){return esc(d.title.replace(/\?$/,''))+' ('+costWord(d).toLowerCase()+')'}).join(', ')+'</span>':'')+'</span></li>'}).join('');
+  $('#roadSub').textContent='A draft. It follows your answers and the parts you keep. '+(extra?'The smaller first version takes about '+baseWeeks()+' weeks. Your optional features add about '+weeksText(extra)+', so launch moves to about week '+(baseWeeks()+extra)+'.':'The smaller first version takes about '+baseWeeks()+' weeks. No optional feature is on.');
+}
+function renderCreate(){
+  var bl=blockers(), notSent=Object.keys(M.pending).length;
+  var ck=[['Brief understood and confirmed',true,null]].concat(decs().map(function(d){return [d.title.replace(/\?$/,'')+' decided',M.status[d.id]==='sent',costly(d)?'Blocks create · '+costWord(d):'Can stay open: recorded as open']}));
+  $('#checks').innerHTML=ck.map(function(c){return '<li><span aria-hidden="true">'+(c[1]?'✔':'○')+'</span><span>'+esc(c[0])+(c[1]||!c[2]?'':(c[2].indexOf('Blocks create')===0?' <span class="badge b-need">'+esc(c[2])+'</span>':' <span class="badge b-plain">'+c[2]+'</span>'))+'</span></li>'}).join('');
+  var ready=!bl.length; $('#createBtn').setAttribute('aria-disabled',ready?'false':'true');
+  $('#createWhy').textContent=ready?'Everything that blocks is decided. Items still open are recorded as open, not as decided.':'Decide '+bl.length+' costly '+(bl.length>1?'decisions':'decision')+' first'+(costCounts(bl).exp&&costCounts(bl).after?' ('+costCounts(bl).exp+' expensive to change, '+costCounts(bl).after+' costly after launch)':'')+(notSent?' and send your answers':'')+'. Ptah will not choose for you, and waiting does not count as a choice.';
+}
+function renderSendbar(){var n=Object.keys(M.pending).length;$('#sendbar').hidden=!n;$('#sendTxt').textContent=n+(n===1?' answer':' answers')+' on the page, not sent to Ptah yet. You send them.'}
+function renderProject(){
+  $('#pName').textContent=projName();
+  $('#briefL').textContent=M.mode==='blueprint'?'Your start: blueprint and gaps':'Your brief';
+  $('#briefTxt').textContent=M.mode==='blueprint'?'Blueprint: '+BP.title+'. Groups: '+M.groups.join(', ')+'. '+Object.keys(M.gap).filter(function(k){return M.gap[k]}).map(function(k){return k+': '+M.gap[k]}).join('. '):EX.community;
+  $('#agentMsg').textContent=M.mode==='blueprint'?'I took the blueprint as a proposal and updated the page. Your facts are marked. '+(blockers().length?'The costly decisions wait at the top of the page.':'Nothing costly is open.'):'I read your brief and built the first page. The decisions that wait for you are at the top of the page.';
+  renderWaiting(); renderMap(); renderSettled(); renderQuestions(); renderDetails(); renderRoad(); renderCreate(); renderSendbar();
+}
+window.addEventListener('resize',function(){if(M.screen==='project')drawLines($('#map'),included);if(M.screen==='preview'&&$('#pvMap'))drawLines($('#pvMap'),function(){return true})});
+
+/* ---------- states ---------- */
+var S={
+  waiting:{badge:['b-need','Waiting for you'],chat:true,banner:null},
+  expensive:{badge:['b-need','Waiting for you: costly decision'],chat:true,banner:null,modal:true},
+  working:{badge:['b-run','Working'],chat:false,prog:true,banner:['run','Ptah is updating the project state file. The page updates in place. You can read and decide meanwhile.',null]},
+  empty:{badge:['b-run','Working'],chat:false,prog:true,empty:true,banner:null},
+  stalled:{badge:['b-err','Stalled'],chat:true,banner:['err','No progress for 4 minutes. Your facts and answers are saved. The page shows the last good version.',['Retry','Stop and keep the page']]},
+  error:{badge:['b-err','Page not updated'],chat:true,banner:['err','The last state file did not pass the check. You see the previous version. Your decisions are safe in the project record.',['Ask Ptah to fix it','Show details in chat']]},
+  resumed:{badge:['b-need','Resumed: items open'],chat:true,banner:['need','Resumed from a saved session. The page was restored from the project state file, last updated 2 hours ago. Items are still open.',['Catch me up']]},
+  long:{badge:['b-need','Waiting for you'],chat:true,banner:null,long:true}
+};
+function applyState(){
+  var s=S[M.pstate]; var b=$('#stBadge'); b.className='badge '+s.badge[0]; b.textContent=s.badge[1];
+  var cb=$('#chatBadge');cb.hidden=false;if(s.chat){cb.className='badge b-need';cb.textContent='1 waiting'}else{cb.className='badge b-run';cb.textContent='Working'}
+  $('#emptyBox').hidden=!s.empty; $('#content').hidden=!!s.empty;
+  var bn=$('#banner'); bn.innerHTML='';
+  if(s.banner){var d=document.createElement('div');d.className='banner '+s.banner[0];d.setAttribute('role',s.banner[0]==='err'?'alert':'status');d.innerHTML='<p></p><span></span>';d.querySelector('p').textContent=s.banner[1];
+    (s.banner[2]||[]).forEach(function(l){var x=document.createElement('button');x.type='button';x.className='btn sm';x.textContent=l;x.onclick=function(){say(l+': not wired in the prototype')};d.querySelector('span').appendChild(x)});bn.appendChild(d)}
+  var p=$('#prog'); p.removeAttribute('data-err'); p.removeAttribute('data-done');
+  var pt={working:'Working: updating the state file · 6 steps',empty:'Working: reading your brief · 1 step',stalled:'Stalled: no progress for 4 minutes · 6 steps',error:'Failed: state file not accepted · 6 steps'}[M.pstate];
+  if(pt){$('#progTxt').textContent=pt; if(s.badge[0]==='b-err')p.setAttribute('data-err','')} else {p.setAttribute('data-done','');$('#progTxt').textContent=(M.pstate==='resumed'?'Restored from the state file · 6 steps':'Done: 6 steps')}
+  var emp=M.pstate==='empty'; $('#stepsCompact').firstChild.textContent='Stage '+(emp?1:3)+' of 7: '+(emp?'Understand':'Deployment');
+  var long=!!s.long, ex=decs().filter(costly)[0];
+  if(long&&ex){ ex._t=ex._t||ex.title; ex.title='One program or separate services for the community, billing, content and notification parts, given a deadline of three months and a very small team?'; ex._expl=ex._expl||ex.explain; ex.explain=ex._expl+' '+Array(6).join('Each extra service adds a pipeline, monitoring, and a network call that can fail. ') }
+  else { BP.decisions.forEach(function(d){ if(d._t){d.title=d._t;d.explain=d._expl;delete d._t;delete d._expl} }) }
+  renderProject(); say('State: '+s.badge[1]);
+  if(s.modal && screenIs('project')){ var f=decs().filter(function(d){return costly(d)&&M.status[d.id]==='open'})[0]; if(f)openDlg(f.id) }
+}
+function screenIs(n){return M.screen===n}
+$('#prog button').onclick=function(){var l=$('#progList'),h=l.hidden;l.hidden=!h;this.setAttribute('aria-expanded',h)};
+
+/* ---------- dialog ---------- */
+var dlg=$('#dlg'),opener=null,dlgId=null;
+function openDlg(id){ dlgId=id; var d=D(id); opener=document.activeElement;
+  $('#dlgT').textContent=d.title; $('#dlgP').textContent=d.explain; $('#dlgBadge').textContent=costWord(d); $('#dlgNote').textContent=d.expensive?'This one is costly to undo later, so Ptah asks now. There is no timer. If you close this, the decision stays open.':'This one is cheap to change now and costly after launch, so Ptah asks now. There is no timer. If you close this, the decision stays open.'; $('#dlgOpts').innerHTML='<legend class="sr">Options</legend>'+optHtml(d,'dlgopt'); $('#dlgErr').hidden=true;
+  $$('input[name=dlgopt]').forEach(function(r){r.onchange=function(){$('#dlgErr').hidden=true}});
+  if(!dlg.open){ if(dlg.showModal)dlg.showModal(); else dlg.setAttribute('open','')} }
+dlg.addEventListener('close',function(){
+  var r=$('input[name=dlgopt]:checked');
+  if(dlg.returnValue==='ok'&&r){setAnswer(dlgId,r.value)}
+  else { if(dlg.returnValue==='later'&&M.status[dlgId]==='open')M.status[dlgId]='deferred'; renderProject(); var o=$('[data-dlg="'+dlgId+'"]'); if(o)o.focus(); else if(opener&&opener.focus)opener.focus() }
+  dlg.returnValue='';
+});
+$('#dlgOk').onclick=function(e){ if(!$('input[name=dlgopt]:checked')){e.preventDefault();$('#dlgErr').hidden=false;$('input[name=dlgopt]').focus()} };
+
+/* ---------- send bar -> composer (the user presses Send) ---------- */
+$('#toComposer').onclick=function(){var t=Object.keys(M.pending).map(function(k){return M.pending[k]}).join(' ');$('#cbox').value=t;$('#app').dataset.pane='chat';syncTabs();$('#cbox').focus()};
+$('#send').onclick=function(){var v=$('#cbox').value.trim();if(!v)return;
+  var u=document.createElement('div');u.className='m user';u.textContent=v;$('#msgs').appendChild(u);
+  if(Object.keys(M.pending).length){Object.keys(M.pending).forEach(function(k){if(M.status[k]==='answered')M.status[k]='sent'});M.pending={};
+    var a=document.createElement('div');a.className='m agent';a.textContent='Recorded in the project state file. I updated the page.';$('#msgs').appendChild(a)}
+  $('#cbox').value='';renderProject();$('#msgs').scrollTop=1e6};
+$('#createBtn').onclick=function(){ if(this.getAttribute('aria-disabled')==='true'){var b=blockers()[0];say('Create is blocked: decide '+(b?b.title:'the open decisions')+' first.');if(b){openRow=b.id;renderWaiting();var e=$('#d-'+b.id);e.scrollIntoView({block:'center'});var bt=$('[data-dlg="'+b.id+'"]');if(bt)bt.focus()}return} $('#createDone').hidden=false };
+function syncTabs(){$$('.tabs button').forEach(function(b){b.setAttribute('aria-pressed',b.dataset.pane===$('#app').dataset.pane)})}
+$$('.tabs button').forEach(function(b){b.onclick=function(){$('#app').dataset.pane=b.dataset.pane;syncTabs()}});
+
+/* ---------- prototype bar ---------- */
+$('#pScreen').onchange=function(e){var v=e.target.value; if(v==='gaps'||v==='project'){M.modeDirty=true} showScreen(v)};
+$('#pMode').onchange=function(e){M.mode=e.target.value;M.modeDirty=true;if(M.screen==='project')showScreen('project')};
+$('#pState').onchange=function(e){M.pstate=e.target.value; if(M.screen!=='project'){M.modeDirty=true;showScreen('project')} else applyState()};
+$('#pTheme').onclick=function(){var d=document.documentElement.dataset.theme==='dark'?'light':'dark';document.documentElement.dataset.theme=d;this.textContent='Theme: '+d;this.setAttribute('aria-pressed',d==='light');if(M.screen==='project')renderMap()};
+$('#pReset').onclick=function(){location.reload()};
+bpCards();
+BP.features.forEach(function(f){M.feat[f.id]=f.default});
+var h=new URLSearchParams(location.hash.slice(1));
+if(h.get('theme')==='light'){document.documentElement.dataset.theme='light';$('#pTheme').textContent='Theme: light';$('#pTheme').setAttribute('aria-pressed','true')}
+if(h.get('what')){$('#what').value=EX.community;$('#exnote').hidden=false;renderOffer()}
+if(h.get('mode')){M.mode=h.get('mode');$('#pMode').value=M.mode}
+if(h.get('state')){M.pstate=h.get('state');$('#pState').value=M.pstate}
+if(h.get('prev'))M.previewId=h.get('prev');
+if(h.get('gapfill')){M.gap.name='Circle Hub';M.gap.countries='United States, Germany';M.gap.deadline='Three months'}
+if(h.get('screen')){M.modeDirty=true;showScreen(h.get('screen'))}
+if(h.get('pane')){$('#app').dataset.pane=h.get('pane');syncTabs()}
+if(h.get('select')&&M.screen==='project'){selectPart($('#map'),h.get('select'),included)}
+if(h.get('open')){openRow=h.get('open');if(M.screen==='project')renderWaiting()}
+if(window.ResizeObserver){new ResizeObserver(function(){if(M.screen==='project')drawLines($('#map'),included)}).observe($('#page'))}
+})();
+</script>
+</body>
+</html>
