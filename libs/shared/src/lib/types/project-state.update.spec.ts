@@ -340,9 +340,12 @@ describe('applyProjectStateUpdate remove', () => {
   });
 
   it('allows removing an item together with its referrers', () => {
+    // A cheap decision: a costly one cannot be removed.
+    const state = base();
+    state.decisions[0] = { ...state.decisions[0], expensive: false };
     const next = written(
       run(
-        ok(base()),
+        ok(state),
         parse({
           remove: {
             decisions: ['deployment'],
@@ -723,5 +726,260 @@ describe('applyProjectStateUpdate costly decisions', () => {
       ),
     );
     expect(next.decisions[0]).toMatchObject({ status: 'decided', answer: 'a' });
+  });
+});
+
+describe('applyProjectStateUpdate costly decision removal and rewrite', () => {
+  /** A decision no roadmap item refers to, so only the guard can reject its removal. */
+  function withLoose(over: Partial<ProjectDecision>): ProjectState {
+    const state = base();
+    state.decisions.push({ ...decision('loose'), ...over });
+    return state;
+  }
+
+  it('refuses to remove a costly decision', () => {
+    const result = run(
+      ok(withLoose({})),
+      parse({ remove: { decisions: ['loose'] } }),
+    );
+    expect(result.kind).toBe('rejected');
+    expect(messages(result)).toContain('costly');
+    expect(messages(result)).toContain('cannot be removed');
+  });
+
+  it('refuses to remove a costly decision that only turns costly later', () => {
+    const result = run(
+      ok(withLoose({ expensive: false, expensiveAfter: 'After launch' })),
+      parse({ remove: { decisions: ['loose'] } }),
+    );
+    expect(messages(result)).toContain('cannot be removed');
+  });
+
+  it('refuses to remove a decided decision, even a cheap one', () => {
+    const result = run(
+      ok(withLoose({ expensive: false, status: 'decided', answer: 'a' })),
+      parse({ remove: { decisions: ['loose'] } }),
+    );
+    expect(result.kind).toBe('rejected');
+    expect(messages(result)).toContain('already answered');
+  });
+
+  it('still removes an open cheap decision', () => {
+    const next = written(
+      run(
+        ok(withLoose({ expensive: false })),
+        parse({ remove: { decisions: ['loose'] } }),
+      ),
+    );
+    expect(next.decisions.map((item) => item.id)).toEqual(['deployment']);
+  });
+
+  it('cannot remove a costly decision and add it back as cheap in one patch', () => {
+    const result = run(
+      ok(withLoose({})),
+      parse({
+        remove: { decisions: ['loose'] },
+        upsert: { decisions: [{ ...decision('loose'), expensive: false }] },
+      }),
+    );
+    expect(result.kind).toBe('rejected');
+  });
+
+  it('refuses new option ids on a decided decision', () => {
+    const state = base();
+    state.decisions[0] = {
+      ...state.decisions[0],
+      status: 'decided',
+      answer: 'a',
+    };
+    const result = run(
+      ok(state),
+      parse({
+        upsert: {
+          decisions: [
+            {
+              id: 'deployment',
+              options: [
+                {
+                  id: 'a',
+                  label: 'A',
+                  description: 'd',
+                  costNow: 'n',
+                  costLater: 'l',
+                },
+                {
+                  id: 'c',
+                  label: 'C',
+                  description: 'd',
+                  costNow: 'n',
+                  costLater: 'l',
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+    expect(result.kind).toBe('rejected');
+    expect(messages(result)).toContain('options cannot be changed');
+  });
+
+  it('refuses new content under the same option ids of a decided decision', () => {
+    const state = base();
+    state.decisions[0] = {
+      ...state.decisions[0],
+      status: 'decided',
+      answer: 'a',
+    };
+    const result = run(
+      ok(state),
+      parse({
+        upsert: {
+          decisions: [
+            {
+              id: 'deployment',
+              options: [
+                {
+                  id: 'a',
+                  label: 'Cheap now',
+                  description: 'd',
+                  costNow: 'free',
+                  costLater: 'free',
+                },
+                {
+                  id: 'b',
+                  label: 'B',
+                  description: 'd',
+                  costNow: 'n',
+                  costLater: 'l',
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+    expect(result.kind).toBe('rejected');
+    expect(messages(result)).toContain('options cannot be changed');
+  });
+
+  it('accepts the same options again, in another key and list order', () => {
+    const state = base();
+    state.decisions[0] = {
+      ...state.decisions[0],
+      status: 'decided',
+      answer: 'a',
+    };
+    const next = written(
+      run(
+        ok(state),
+        parse({
+          upsert: {
+            decisions: [
+              {
+                id: 'deployment',
+                options: [
+                  {
+                    costLater: 'l',
+                    costNow: 'n',
+                    description: 'd',
+                    label: 'B',
+                    id: 'b',
+                  },
+                  {
+                    id: 'a',
+                    label: 'A',
+                    description: 'd',
+                    costNow: 'n',
+                    costLater: 'l',
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      ),
+    );
+    expect(next.decisions[0]).toMatchObject({ status: 'decided', answer: 'a' });
+  });
+
+  it('lets the options change while the decision is open', () => {
+    const next = written(
+      run(
+        ok(base()),
+        parse({
+          upsert: {
+            decisions: [
+              {
+                id: 'deployment',
+                options: [
+                  {
+                    id: 'a',
+                    label: 'A2',
+                    description: 'd',
+                    costNow: 'n',
+                    costLater: 'l',
+                  },
+                  {
+                    id: 'c',
+                    label: 'C',
+                    description: 'd',
+                    costNow: 'n',
+                    costLater: 'l',
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      ),
+    );
+    expect(next.decisions[0].options.map((option) => option.id)).toEqual([
+      'a',
+      'c',
+    ]);
+  });
+
+  it('lets the options change when a cheap decided decision is reopened in the same patch', () => {
+    const state = base();
+    state.decisions[0] = {
+      ...state.decisions[0],
+      expensive: false,
+      status: 'decided',
+      answer: 'a',
+    };
+    const next = written(
+      run(
+        ok(state),
+        parse({
+          upsert: {
+            decisions: [
+              {
+                id: 'deployment',
+                status: 'open',
+                options: [
+                  {
+                    id: 'a',
+                    label: 'A2',
+                    description: 'd',
+                    costNow: 'n',
+                    costLater: 'l',
+                  },
+                  {
+                    id: 'c',
+                    label: 'C',
+                    description: 'd',
+                    costNow: 'n',
+                    costLater: 'l',
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      ),
+    );
+    expect(next.decisions[0].status).toBe('open');
+    expect(next.decisions[0].answer).toBeUndefined();
   });
 });

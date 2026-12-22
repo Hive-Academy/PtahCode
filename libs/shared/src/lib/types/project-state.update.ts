@@ -35,6 +35,7 @@ import {
 } from './project-state.types';
 import type {
   ProjectDecision,
+  ProjectDecisionOption,
   ProjectEntity,
   ProjectFact,
   ProjectFeature,
@@ -414,6 +415,82 @@ function guardCostlyDecisions(
   });
 }
 
+/** JSON with sorted keys, so two options that differ only in key order compare equal. */
+function canonicalJson(value: unknown): string {
+  return JSON.stringify(value, (_key, item: unknown) =>
+    item !== null && typeof item === 'object' && !Array.isArray(item)
+      ? Object.fromEntries(
+          Object.entries(item).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+        )
+      : item,
+  );
+}
+
+/** Same option ids and the same content per id; the order may differ. */
+function sameOptions(
+  a: readonly ProjectDecisionOption[],
+  b: readonly ProjectDecisionOption[],
+): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((option) => {
+    const other = b.find((item) => item.id === option.id);
+    return (
+      other !== undefined && canonicalJson(option) === canonicalJson(other)
+    );
+  });
+}
+
+/** A decision the user answered keeps the options the user saw, unless it is reopened. */
+function guardAnsweredOptions(
+  before: readonly ProjectDecision[],
+  after: readonly ProjectDecision[],
+  patches: readonly (Partial<ProjectDecision> & { id: string })[],
+  issues: ProjectStateIssue[],
+): void {
+  patches.forEach((patch, index) => {
+    const previous = before.find((item) => item.id === patch.id);
+    const next = after.find((item) => item.id === patch.id);
+    if (previous === undefined || next === undefined) return;
+    const wasAnswered =
+      previous.status === 'decided' || previous.answer !== undefined;
+    const stillAnswered =
+      next.status === 'decided' || next.answer !== undefined;
+    if (
+      wasAnswered &&
+      stillAnswered &&
+      !sameOptions(previous.options, next.options)
+    ) {
+      issues.push({
+        path: `upsert.decisions[${index}].options`,
+        message: `decision "${patch.id}" is already answered; its options cannot be changed unless it is reopened`,
+      });
+    }
+  });
+}
+
+/** A costly or answered decision cannot be removed; removing and re-adding it would skip the user's confirmation. */
+function guardDecisionRemovals(
+  before: readonly ProjectDecision[],
+  ids: readonly string[],
+  issues: ProjectStateIssue[],
+): void {
+  ids.forEach((id, index) => {
+    const previous = before.find((item) => item.id === id);
+    if (previous === undefined) return;
+    if (isCostlyDecision(previous)) {
+      issues.push({
+        path: `remove.decisions[${index}]`,
+        message: `decision "${id}" is costly to change later and cannot be removed`,
+      });
+    } else if (previous.status === 'decided' || previous.answer !== undefined) {
+      issues.push({
+        path: `remove.decisions[${index}]`,
+        message: `decision "${id}" is already answered and cannot be removed`,
+      });
+    }
+  });
+}
+
 function dropIds(list: { id: string }[], gone: ReadonlySet<string>): void {
   for (let at = list.length - 1; at >= 0; at -= 1) {
     if (gone.has(list[at]?.id ?? '')) list.splice(at, 1);
@@ -663,6 +740,12 @@ export function applyProjectStateUpdate(
       upsert.decisions ?? [],
       issues,
     );
+    guardAnsweredOptions(
+      base.decisions,
+      draft.decisions,
+      upsert.decisions ?? [],
+      issues,
+    );
     const terms = upsertOptionalList<ProjectTerm>(
       'terms',
       draft.terms,
@@ -723,6 +806,7 @@ export function applyProjectStateUpdate(
     for (const key of keys) {
       removeFromList(key, draft, remove[key] ?? [], removing, issues);
     }
+    guardDecisionRemovals(base.decisions, remove.decisions ?? [], issues);
     if (issues.length === 0) {
       for (const key of keys) {
         const gone = removing[key];
