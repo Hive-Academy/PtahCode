@@ -86,7 +86,10 @@ describe('KnowledgeDecisionGate', () => {
   it('matches on an option label, not only the question text', () => {
     expect(
       gate.matchDecisionArea(
-        askQuestion('Which approach?', ['Row-level security', 'Separate schemas']),
+        askQuestion('Which approach?', [
+          'Row-level security',
+          'Separate schemas',
+        ]),
       ),
     ).toBe('tenancy-model');
   });
@@ -98,6 +101,33 @@ describe('KnowledgeDecisionGate', () => {
       gate.matchDecisionArea(
         askQuestion('Should each tenant get its own subscription and invoice?'),
       ),
+    ).toBeNull();
+  });
+
+  it('uses the capability the search tool names, even when the query mentions another area', () => {
+    expect(
+      gate.matchDecisionArea({
+        toolName: 'mcp__ptah__ptah_knowledge_search',
+        toolInput: {
+          query: 'how are invoices charged per tenant',
+          capability: 'authentication',
+        },
+      }),
+    ).toBe('authentication');
+  });
+
+  it('ignores a capability that is not a decision area, or sits on another tool', () => {
+    expect(
+      gate.matchDecisionArea({
+        toolName: 'ptah_knowledge_search',
+        toolInput: { query: 'how does login work', capability: 'paging' },
+      }),
+    ).toBe('authentication');
+    expect(
+      gate.matchDecisionArea({
+        toolName: 'AskUserQuestion',
+        toolInput: { capability: 'billing-model' },
+      }),
     ).toBeNull();
   });
 
@@ -120,7 +150,10 @@ describe('KnowledgeDecisionGate', () => {
     expect(
       gate.matchDecisionArea({
         toolName: 'ptah_artifact_publish',
-        toolInput: { title: 'Authentication plan', body: 'tenant tenant tenant' },
+        toolInput: {
+          title: 'Authentication plan',
+          body: 'tenant tenant tenant',
+        },
       }),
     ).toBe('authentication');
   });
@@ -338,10 +371,10 @@ describe('releaseBranchOf', () => {
     ['an unknown branch', 'all'],
     ['a number', 123],
     ['an object', {}],
-  ])('reads %s as not set, so the gate stays narrow', (
-    _name: string,
-    value: unknown,
-  ) => {
-    expect(releaseBranchOf(value)).toBeNull();
-  });
+  ])(
+    'reads %s as not set, so the gate stays narrow',
+    (_name: string, value: unknown) => {
+      expect(releaseBranchOf(value)).toBeNull();
+    },
+  );
 });

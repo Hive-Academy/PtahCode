@@ -25,7 +25,9 @@
  * user's explicit choice wins because it is the only one that exists.
  */
 import {
+  isKnowledgeDecisionArea,
   KNOWLEDGE_DECISION_AREAS,
+  KNOWLEDGE_SEARCH_TOOL_PATTERN,
   knowledgeQueryFromToolInput,
   mergeDecisionState,
   type IKnowledgeDecisionGate,
@@ -87,11 +89,31 @@ function openContext(): KnowledgeDecisionContext {
  * tenancy and billing has no single decision to look up, and guessing one would
  * inject the wrong half.
  */
+/** Only the knowledge search tool carries a `capability` that narrows its search. */
+function namedCapability(
+  toolName: string,
+  toolInput: unknown,
+): KnowledgeDecisionArea | null {
+  if (!KNOWLEDGE_SEARCH_TOOL_PATTERN.test(toolName)) return null;
+  if (typeof toolInput !== 'object' || toolInput === null) return null;
+  const value = (toolInput as { capability?: unknown }).capability;
+  return typeof value === 'string' && isKnowledgeDecisionArea(value)
+    ? value
+    : null;
+}
+
 export class KnowledgeDecisionGate implements IKnowledgeDecisionGate {
   matchDecisionArea(input: {
     readonly toolName: string;
     readonly toolInput: unknown;
   }): KnowledgeDecisionArea | null {
+    // An explicit `capability` the caller named wins over the keyword match:
+    // the search tool narrows to that area, so the decision state has to be the
+    // state of the same area, not of whichever area the query text happens to
+    // mention.
+    const named = namedCapability(input.toolName, input.toolInput);
+    if (named !== null) return named;
+
     const query = knowledgeQueryFromToolInput(
       input.toolName,
       input.toolInput,

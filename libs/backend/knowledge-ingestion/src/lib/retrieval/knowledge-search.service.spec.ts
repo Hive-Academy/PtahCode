@@ -282,6 +282,22 @@ describe('KnowledgeSearchService', () => {
    * BM25 alone let a passage from another decision area in through the vector
    * list, which makes the narrowing decoration rather than a filter.
    */
+  // Nothing reaches retrieval before the user commits at review: a source that
+  // is not `ready` is excluded by every engine, in SQL, before ranking.
+  it('releases only chunks of a ready source in BM25, the KNN and hydration', async () => {
+    const { search, prepare, vectors } = setup([], [makeRow()]);
+    await search();
+    const statements = prepare.mock.calls.map((call) => call[0]);
+    const bm25 = statements.find((sql) => sql.includes('MATCH ?'));
+    const hydration = statements.find((sql) => sql.includes('kc.rowid IN ('));
+    expect(bm25).toContain("ks.sync_state = 'ready'");
+    expect(hydration).toContain("ks.sync_state = 'ready'");
+    const candidates = (vectors.candidates as jest.Mock).mock.calls[0][0];
+    expect(candidates.eligible.sql).toContain(
+      "SELECT id FROM knowledge_source WHERE sync_state = 'ready'",
+    );
+  });
+
   it('narrows the vector half by capability too, not only BM25', async () => {
     const { search, prepare, all } = setup([], [makeRow()]);
     await search({
@@ -292,8 +308,8 @@ describe('KnowledgeSearchService', () => {
       .map((call) => call[0])
       .find((sql) => sql.includes('kc.rowid IN ('));
     expect(hydration).toContain('AND kc.capability = ?');
-    const hydrationArgs = all.mock.calls.find((args) =>
-      typeof args[0] === 'number',
+    const hydrationArgs = all.mock.calls.find(
+      (args) => typeof args[0] === 'number',
     );
     expect(hydrationArgs?.at(-1)).toBe('paging');
   });
@@ -306,7 +322,9 @@ describe('KnowledgeSearchService', () => {
     const { prepare } = setup();
     const vectors: KnowledgeVectorSearch = {
       candidates: jest.fn().mockResolvedValue({
-        candidates: [{ rowid: 7, distance: KNOWLEDGE_MAX_VECTOR_DISTANCE + 0.01 }],
+        candidates: [
+          { rowid: 7, distance: KNOWLEDGE_MAX_VECTOR_DISTANCE + 0.01 },
+        ],
         degraded: false,
         localFallback: false,
         available: true,
@@ -323,7 +341,9 @@ describe('KnowledgeSearchService', () => {
     });
     expect(result.cards).toEqual([]);
     expect(
-      prepare.mock.calls.map((call) => call[0]).some((sql) => sql.includes('kc.rowid IN (')),
+      prepare.mock.calls
+        .map((call) => call[0])
+        .some((sql) => sql.includes('kc.rowid IN (')),
     ).toBe(false);
   });
 

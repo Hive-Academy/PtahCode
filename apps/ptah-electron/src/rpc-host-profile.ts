@@ -17,6 +17,7 @@ import {
 } from '@ptah-extension/rpc-handlers';
 import { MachinesRpcHandlers } from '@ptah-extension/remote-machines';
 import { RemoteAccessRpcHandlers } from '@ptah-extension/remote-access';
+import { KNOWLEDGE_COMPOSITION_FAILED } from './di/knowledge-unavailable';
 
 export function createElectronRpcHostProfile(
   container: DependencyContainer,
@@ -31,8 +32,10 @@ export function createElectronRpcHostProfile(
       // `di/knowledge-composition.ts`. Text is embedded only by the local
       // utilityProcess worker (`PERSISTENCE_TOKENS.EMBEDDER`), never by
       // `MEMORY_TOKENS.EMBEDDING_ROUTER`, which can be hosted (U8). When the
-      // worker cannot load, preparation fails and injection withholds.
-      knowledge: true,
+      // worker cannot load, preparation fails and injection withholds. It is
+      // off for the run only when composition itself threw (the handler could
+      // not resolve its services, and boot would abort).
+      knowledge: !container.isRegistered(KNOWLEDGE_COMPOSITION_FAILED, true),
       skillSynthesis: true,
       cron: true,
       review: true,

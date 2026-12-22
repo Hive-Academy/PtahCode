@@ -361,6 +361,26 @@ describe('MemoryCuratorTabComponent', () => {
     expect(root.querySelector('ptah-timeline-view')).toBeNull();
   });
 
+  it('hides the Knowledge library chip from a remote client', () => {
+    stubKnowledgeLibraryPane();
+    TestBed.overrideProvider(VSCodeService, {
+      useValue: {
+        ...vscodeServiceStub(true),
+        isRemoteClient: true,
+      } as unknown as Partial<VSCodeService>,
+    });
+    const fixture = TestBed.createComponent(MemoryCuratorTabComponent);
+    fixture.detectChanges();
+
+    const labels = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll('button'),
+    )
+      .filter((b) => b.getAttribute('role') === 'tab')
+      .map((b) => (b.textContent ?? '').trim());
+    expect(labels).toContain('Graph');
+    expect(labels).not.toContain('Knowledge library');
+  });
+
   it('opens the Knowledge library pane from its own chip', () => {
     stubKnowledgeLibraryPane();
     const fixture = TestBed.createComponent(MemoryCuratorTabComponent);

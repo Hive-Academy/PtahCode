@@ -2044,3 +2044,11 @@ push is dropped with a warning, because both describe something that already hap
 
 A `KnowledgeRpcHandlers` construction failure when SQLite fails to register would break boot the
 same way `CorpusRpcHandlers` already would: library-owned handlers throw by design. Unchanged here.
+
+## Search releases only committed sources
+
+Retrieval (BM25, KNN and hydration) requires `knowledge_source.sync_state = 'ready'`.
+Chunks that are prepared but not yet committed at review are never injected.
+Accepted trade: while a committed source is prepared again, its chunks are replaced
+in place, so the source is not searchable until the user commits it again. A failed
+or cancelled re-run keeps it hidden until the next commit.

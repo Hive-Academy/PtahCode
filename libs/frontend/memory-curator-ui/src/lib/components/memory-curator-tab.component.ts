@@ -46,13 +46,7 @@ import { MemoryHealthPaneComponent } from './memory-health-pane.component';
 import { KnowledgeLibraryPaneComponent } from './knowledge-library-pane.component';
 
 export type MemoryTabView =
-  | 'graph'
-  | 'list'
-  | 'timeline'
-  | 'boards'
-  | 'library'
-  | 'code'
-  | 'health';
+  'graph' | 'list' | 'timeline' | 'boards' | 'library' | 'code' | 'health';
 
 interface ViewChip {
   readonly id: MemoryTabView;
@@ -239,7 +233,9 @@ export class MemoryCuratorTabComponent implements OnInit {
       this.injector.get(MemoryDiagnosticsStateService).memoryPaused(),
   );
 
-  protected readonly viewChips: readonly ViewChip[] = [
+  // The knowledge library reads local folders through the desktop host, so a
+  // remote client does not get its chip.
+  private readonly allViewChips: readonly ViewChip[] = [
     { id: 'graph', label: 'Graph' },
     { id: 'list', label: 'List' },
     { id: 'timeline', label: 'Timeline' },
@@ -250,6 +246,10 @@ export class MemoryCuratorTabComponent implements OnInit {
     { id: 'code', label: 'Code index' },
     { id: 'health', label: 'Health' },
   ];
+  protected readonly viewChips: readonly ViewChip[] = this.vscodeService
+    .isRemoteClient
+    ? this.allViewChips.filter((chip) => chip.id !== 'library')
+    : this.allViewChips;
 
   protected readonly activeView = signal<MemoryTabView>('graph');
   public readonly view = this.activeView.asReadonly();

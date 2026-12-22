@@ -233,10 +233,20 @@ const ROW_JOINS = `
         LEFT JOIN knowledge_concept_link kl ON kl.chunk_id = kc.id
         LEFT JOIN knowledge_concept kcp ON kcp.id = kl.concept_id`;
 
+/**
+ * A source is searchable only when the user has committed it (`ready`).
+ * Chunks of a source in `review`, `running`, `idle` or `error` are prepared but
+ * not released: nothing reaches retrieval before the commit at review.
+ */
+const READY_SOURCE_JOINED = `ks.sync_state = 'ready'`;
+const READY_SOURCE_SUBQUERY = `kc.source_id IN (SELECT id FROM knowledge_source WHERE sync_state = 'ready')`;
+
 export class KnowledgeSearchService implements IKnowledgeSearch {
   constructor(private readonly deps: KnowledgeSearchDeps) {}
 
-  async search(request: KnowledgeSearchRequest): Promise<KnowledgeSearchResponse> {
+  async search(
+    request: KnowledgeSearchRequest,
+  ): Promise<KnowledgeSearchResponse> {
     const branch = request.decision.branch;
     // Reported on every return, including the refusals: a caller that is told
     // "nothing was relevant" needs to know whether the gate it was filtered
@@ -334,7 +344,8 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
     }
 
     const cards = this.buildCards(scored, request.limit);
-    for (const card of cards) assertCardCitations(card, 'KnowledgeSearchService');
+    for (const card of cards)
+      assertCardCitations(card, 'KnowledgeSearchService');
     return { outcome: 'ok', cards, branch, confidence, decisionProvenance };
   }
 
@@ -361,6 +372,7 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
       WHERE ${ftsTable} MATCH ?
       AND kc.base_id = ?
       AND kc.is_searchable = 1
+      AND ${READY_SOURCE_JOINED}
       AND ${release.sql}
       ${capabilityClause}
       ORDER BY bm25(${ftsTable}) ASC
@@ -408,8 +420,8 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
       deadlineMs,
       eligible: {
         sql: request.capability
-          ? `${release.sql} AND kc.capability = ?`
-          : release.sql,
+          ? `${READY_SOURCE_SUBQUERY} AND ${release.sql} AND kc.capability = ?`
+          : `${READY_SOURCE_SUBQUERY} AND ${release.sql}`,
         params: request.capability
           ? [...release.params, request.capability]
           : release.params,
@@ -442,6 +454,7 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
          WHERE kc.rowid IN (${rowidPlaceholders})
          AND kc.base_id = ?
          AND kc.is_searchable = 1
+         AND ${READY_SOURCE_JOINED}
          AND ${release.sql}
          ${request.capability ? 'AND kc.capability = ?' : ''}`,
       )
@@ -656,8 +669,10 @@ function findConflicts(
     for (let j = i + 1; j < passages.length; j += 1) {
       const left = passages[i].citation;
       const right = passages[j].citation;
-      const leftOrigin = left.kind === 'document' ? left.origin : 'user-authored';
-      const rightOrigin = right.kind === 'document' ? right.origin : 'user-authored';
+      const leftOrigin =
+        left.kind === 'document' ? left.origin : 'user-authored';
+      const rightOrigin =
+        right.kind === 'document' ? right.origin : 'user-authored';
       if (leftOrigin !== rightOrigin) {
         conflicts.push({
           leftChunkId: passages[i].chunkId,
