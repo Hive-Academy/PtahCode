@@ -1,0 +1,1036 @@
+{
+  "schemaVersion": 1,
+  "id": "paid-community",
+  "version": "1.0.0",
+  "provenance": {
+    "status": "draft",
+    "maintainer": "Ptah",
+    "reviewedOn": "2026-12-22",
+    "note": "Draft for the user's review. Not yet checked against a real project."
+  },
+  "title": "Paid community or membership platform",
+  "shortName": "Paid community",
+  "summary": "People pay a recurring fee to join a members-only space run by a creator or an organization. Sized for a medium product: up to about 50,000 members and a few hundred communities.",
+  "matchHints": [
+    "community",
+    "membership",
+    "members",
+    "subscribe",
+    "subscription",
+    "creators",
+    "paid"
+  ],
+  "forWhom": [
+    "A creator, club or organization that sells access to a members-only space.",
+    "A product where discussion, files or events sit behind a subscription."
+  ],
+  "notFor": [
+    {
+      "when": "You sell one-time products or courses and need no community.",
+      "instead": "A storefront or course platform."
+    },
+    {
+      "when": "Members must be checked by a regulator (health, finance, minors).",
+      "instead": "Start without a blueprint. Rules differ by country and need a specialist."
+    },
+    {
+      "when": "One company, internal members only.",
+      "instead": "An internal tool: no billing, simpler sign-in."
+    },
+    {
+      "when": "You expect more than about 100,000 active members at launch.",
+      "instead": "A scale-first design. This blueprint is sized for medium."
+    }
+  ],
+  "groups": [
+    {
+      "id": "members",
+      "label": "Members",
+      "description": "People who pay to join and take part.",
+      "journeys": [
+        {
+          "id": "join",
+          "title": "Join and pay",
+          "steps": [
+            "Find a community",
+            "Sign in or create an account",
+            "Choose a plan and pay",
+            "Get an invoice or a receipt, and a welcome notice",
+            "Land in the community"
+          ]
+        },
+        {
+          "id": "take-part",
+          "title": "Take part",
+          "steps": [
+            "Read posts",
+            "Reply and react",
+            "Open shared files",
+            "Join an event (optional: Events calendar)",
+            "Follow a course (optional: Courses)"
+          ]
+        },
+        {
+          "id": "leave",
+          "title": "Manage or cancel",
+          "steps": [
+            "Open billing",
+            "Change card, switch plan or cancel",
+            "Keep access until the period ends",
+            "Ask for a refund inside the refund window"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "creators",
+      "label": "Creators",
+      "description": "People who run a community and get paid.",
+      "journeys": [
+        {
+          "id": "launch",
+          "title": "Set up a community",
+          "steps": [
+            "Create the community",
+            "Set the price and the rules",
+            "Connect payouts and pass the provider's identity check",
+            "Invite the first members"
+          ]
+        },
+        {
+          "id": "run",
+          "title": "Publish and moderate",
+          "steps": [
+            "Post, pin and schedule",
+            "Remove content and mute members",
+            "Run an event (optional: Events calendar)"
+          ]
+        },
+        {
+          "id": "earn",
+          "title": "Get paid",
+          "steps": [
+            "See members and revenue",
+            "See the platform fee",
+            "Receive payouts on a schedule",
+            "Handle a refund or a chargeback"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "staff",
+      "label": "Platform staff",
+      "description": "Your own team.",
+      "journeys": [
+        {
+          "id": "support",
+          "title": "Handle a case",
+          "steps": [
+            "Find the member or community",
+            "Read the audit trail",
+            "Refund, suspend or restore",
+            "Record the reason"
+          ]
+        }
+      ]
+    }
+  ],
+  "parts": [
+    {
+      "id": "identity",
+      "name": "Identity and access",
+      "class": "adopt",
+      "vendorClass": "managed sign-in service",
+      "role": "Accounts, sign-in, password and device security, and who a person is. Roles per community are kept in Community.",
+      "talksTo": [
+        "community"
+      ],
+      "removable": false,
+      "color": "identity",
+      "glyph": "I",
+      "grid": {
+        "col": 1,
+        "row": 1
+      }
+    },
+    {
+      "id": "community",
+      "name": "Community",
+      "class": "build",
+      "role": "Communities, memberships, roles, posts, comments and reactions. This is the product. Every row carries a community id.",
+      "talksTo": [
+        "identity",
+        "content",
+        "billing",
+        "notify",
+        "events",
+        "staff",
+        "courses",
+        "directory",
+        "leaderboard"
+      ],
+      "removable": false,
+      "color": "community",
+      "glyph": "C",
+      "grid": {
+        "col": 2,
+        "row": 1
+      }
+    },
+    {
+      "id": "content",
+      "name": "Content and files",
+      "class": "build",
+      "role": "Posts with attachments and pinned items. Files go to object storage with signed links and size limits.",
+      "talksTo": [
+        "community",
+        "storage",
+        "courses"
+      ],
+      "removable": true,
+      "color": "content",
+      "glyph": "F",
+      "grid": {
+        "col": 3,
+        "row": 1
+      }
+    },
+    {
+      "id": "billing",
+      "name": "Billing and payouts",
+      "class": "adopt",
+      "vendorClass": "payment provider with split payouts",
+      "role": "Plans, subscriptions, invoices, refunds, chargebacks and creator payouts. The provider holds card data. This part keeps only the provider's ids and the state of each subscription.",
+      "talksTo": [
+        "community",
+        "notify",
+        "staff",
+        "payment"
+      ],
+      "removable": false,
+      "color": "billing",
+      "glyph": "B",
+      "grid": {
+        "col": 1,
+        "row": 2
+      }
+    },
+    {
+      "id": "notify",
+      "name": "Notifications",
+      "class": "adopt",
+      "vendorClass": "transactional email service",
+      "role": "Receipts, welcome and reset notices, event reminders, optional digests with unsubscribe.",
+      "talksTo": [
+        "community",
+        "billing",
+        "events",
+        "email"
+      ],
+      "removable": false,
+      "color": "notify",
+      "glyph": "N",
+      "grid": {
+        "col": 2,
+        "row": 2
+      }
+    },
+    {
+      "id": "events",
+      "name": "Events calendar",
+      "class": "build",
+      "role": "Create an event, sign up, remind. No video hosting: a link to an outside tool. Optional: off in the smaller first version.",
+      "talksTo": [
+        "community",
+        "notify"
+      ],
+      "removable": true,
+      "optional": true,
+      "featureId": "events",
+      "color": "events",
+      "glyph": "E",
+      "grid": {
+        "col": 3,
+        "row": 2
+      }
+    },
+    {
+      "id": "staff",
+      "name": "Staff tools",
+      "class": "build",
+      "role": "Find a member or community, refund, suspend, restore. Every action goes into the audit log with a reason.",
+      "talksTo": [
+        "community",
+        "billing"
+      ],
+      "removable": false,
+      "color": "staff",
+      "glyph": "S",
+      "grid": {
+        "col": 2,
+        "row": 3
+      }
+    },
+    {
+      "id": "payment",
+      "name": "Payment provider",
+      "class": "outside",
+      "role": "Moves the card money, checks creator identity, pays out.",
+      "talksTo": [
+        "billing"
+      ],
+      "removable": false,
+      "color": "outside",
+      "glyph": "P",
+      "grid": {
+        "col": 1,
+        "row": 3
+      }
+    },
+    {
+      "id": "email",
+      "name": "Email service",
+      "class": "outside",
+      "role": "Sends the notices.",
+      "talksTo": [
+        "notify"
+      ],
+      "removable": false,
+      "color": "outside",
+      "glyph": "M",
+      "grid": {
+        "col": 3,
+        "row": 3
+      }
+    },
+    {
+      "id": "storage",
+      "name": "File storage",
+      "class": "outside",
+      "role": "Stores uploaded files.",
+      "talksTo": [
+        "content"
+      ],
+      "removable": false,
+      "color": "outside",
+      "glyph": "D",
+      "grid": {
+        "col": 2,
+        "row": 4
+      }
+    },
+    {
+      "id": "courses",
+      "name": "Courses",
+      "class": "build",
+      "role": "Lessons in a set order, grouped in sections, with progress for each member. A lesson can be locked by plan. Video is a link to an outside tool. Optional: off in the smaller first version.",
+      "talksTo": [
+        "community",
+        "content",
+        "leaderboard"
+      ],
+      "removable": true,
+      "optional": true,
+      "featureId": "courses",
+      "color": "courses",
+      "glyph": "O",
+      "grid": {
+        "col": 3,
+        "row": 4
+      }
+    },
+    {
+      "id": "directory",
+      "name": "Member directory",
+      "class": "build",
+      "role": "A list of members who opt in, each with a short profile. A member can hide the profile. Search by name or topic. Optional: off in the smaller first version.",
+      "talksTo": [
+        "community"
+      ],
+      "removable": true,
+      "optional": true,
+      "featureId": "directory",
+      "color": "directory",
+      "glyph": "R",
+      "grid": {
+        "col": 1,
+        "row": 4
+      }
+    },
+    {
+      "id": "leaderboard",
+      "name": "Leaderboard",
+      "class": "build",
+      "role": "Points for posts, replies and course steps, and a ranked list for each community. A member can opt out. The creator sets the rules. Optional: off in the smaller first version.",
+      "talksTo": [
+        "community",
+        "courses"
+      ],
+      "removable": true,
+      "optional": true,
+      "featureId": "leaderboard",
+      "color": "leaderboard",
+      "glyph": "L",
+      "grid": {
+        "col": 2,
+        "row": 5
+      }
+    }
+  ],
+  "entities": [
+    {
+      "id": "account",
+      "name": "Account",
+      "owner": "identity",
+      "note": "One person. Email, display name. Credentials live with the sign-in service."
+    },
+    {
+      "id": "community",
+      "name": "Community",
+      "owner": "community",
+      "note": "Name, slug, creator, rules, status. The tenant key for every other row."
+    },
+    {
+      "id": "membership",
+      "name": "Membership",
+      "owner": "community",
+      "note": "Account in a community with a role (owner, moderator, member) and a state (active, past due, ended)."
+    },
+    {
+      "id": "post",
+      "name": "Post and comment",
+      "owner": "community",
+      "note": "Author, community, body, state. Soft delete for moderation."
+    },
+    {
+      "id": "file",
+      "name": "File",
+      "owner": "content",
+      "note": "Storage key, size, type, uploader, community."
+    },
+    {
+      "id": "event",
+      "name": "Event and sign-up",
+      "owner": "events",
+      "note": "Start, link, capacity, attendees."
+    },
+    {
+      "id": "plan",
+      "name": "Plan",
+      "owner": "billing",
+      "note": "Price, interval, currency, creator. Provider price id."
+    },
+    {
+      "id": "subscription",
+      "name": "Subscription",
+      "owner": "billing",
+      "note": "Member, plan, state, period end. Provider ids only. Never a card number."
+    },
+    {
+      "id": "payout",
+      "name": "Payout, refund and chargeback",
+      "owner": "billing",
+      "note": "Amount, fee, state, provider id. A refund keeps its reason. A chargeback keeps its state and the evidence deadline."
+    },
+    {
+      "id": "notice",
+      "name": "Notice",
+      "owner": "notify",
+      "note": "Template, recipient, send state. No message body kept beyond the retention period."
+    },
+    {
+      "id": "audit",
+      "name": "Audit entry",
+      "owner": "staff",
+      "note": "Who, what, when, why. Append only."
+    },
+    {
+      "id": "course",
+      "name": "Course, lesson and progress",
+      "owner": "courses",
+      "note": "Sections, lessons, the plan that unlocks them, and the step each member has finished."
+    },
+    {
+      "id": "profile",
+      "name": "Directory profile",
+      "owner": "directory",
+      "note": "Opt in. Display name, short text, topics. A member can hide it at any time."
+    },
+    {
+      "id": "score",
+      "name": "Score",
+      "owner": "leaderboard",
+      "note": "Points per member per community, with the reason for each. A member can opt out."
+    }
+  ],
+  "decisions": [
+    {
+      "id": "deployment",
+      "title": "One program or separate services?",
+      "expensive": true,
+      "affects": [
+        "community",
+        "billing",
+        "notify"
+      ],
+      "explain": "A program is one thing you deploy. Separate services are many programs that deploy on their own.",
+      "options": [
+        {
+          "id": "one",
+          "label": "One program with internal modules",
+          "recommended": true,
+          "description": "One thing to deploy, watch and pay for. Modules mark where to split later.",
+          "costNow": "Low.",
+          "costLater": "High. Splitting a live system takes weeks."
+        },
+        {
+          "id": "many",
+          "label": "Separate services from day one",
+          "description": "Each part deploys alone. Fits teams that release on their own schedule.",
+          "costNow": "About twice the setup. Needs someone to run it.",
+          "costLater": "High."
+        }
+      ]
+    },
+    {
+      "id": "datastore",
+      "title": "Which data store holds the core records?",
+      "expensive": true,
+      "affects": [
+        "community",
+        "billing",
+        "content"
+      ],
+      "explain": "The data store keeps accounts, memberships, posts and money records. Moving it later means moving every record.",
+      "options": [
+        {
+          "id": "relational",
+          "label": "One relational database",
+          "recommended": true,
+          "description": "Memberships, plans and money need transactions and clear relations. Posts fit well too at this size.",
+          "costNow": "Low.",
+          "costLater": "High."
+        },
+        {
+          "id": "relational-search",
+          "label": "Relational database plus a search service",
+          "description": "Adds fast full-text search across posts.",
+          "costNow": "Medium: a second system to run.",
+          "costLater": "Medium: it can be added later without moving records."
+        }
+      ]
+    },
+    {
+      "id": "tenancy",
+      "title": "How are communities kept apart?",
+      "expensive": true,
+      "affects": [
+        "community",
+        "identity"
+      ],
+      "explain": "A tenant is one community. This choice decides how data from different communities is separated.",
+      "options": [
+        {
+          "id": "shared",
+          "label": "Shared tables, a community id on every row",
+          "recommended": true,
+          "description": "One database. A check in one place stops reads across communities. An automated test proves it.",
+          "costNow": "Low.",
+          "costLater": "High. Changing the model means moving data."
+        },
+        {
+          "id": "separate",
+          "label": "A separate database per community",
+          "description": "Strong separation. Fits a few large customers, not hundreds of small ones.",
+          "costNow": "High: provisioning and migrations per community.",
+          "costLater": "High."
+        }
+      ]
+    },
+    {
+      "id": "auth",
+      "title": "How do members sign in?",
+      "expensive": false,
+      "expensiveAfter": "first-users",
+      "affects": [
+        "identity"
+      ],
+      "explain": "A sign-in service checks who a person is, resets passwords and blocks attacks. Changing it after launch is costly, because every member must move.",
+      "options": [
+        {
+          "id": "hosted",
+          "label": "Managed sign-in service",
+          "recommended": true,
+          "description": "Email link and social sign-in. You still own your member records.",
+          "costNow": "About 2 days.",
+          "costLater": "Low before launch. High after."
+        },
+        {
+          "id": "own",
+          "label": "Your own login",
+          "description": "Full control of data. You carry password reset, lockout and breach duty.",
+          "costNow": "About 2 to 3 weeks.",
+          "costLater": "Medium before launch. High after."
+        }
+      ]
+    },
+    {
+      "id": "payments",
+      "title": "How does money reach creators?",
+      "expensive": false,
+      "affects": [
+        "billing"
+      ],
+      "explain": "Split payouts mean the provider divides each payment between the platform and the creator. Payout accounts are costly to change after launch. Every creator must connect a new account, and subscriptions must move.",
+      "options": [
+        {
+          "id": "split",
+          "label": "Payment provider with split payouts",
+          "recommended": true,
+          "description": "The provider checks creator identity, handles tax forms where it supports them, and pays out. Tax rules for your case still need a professional (see the legal seller).",
+          "costNow": "About 1 week.",
+          "costLater": "Low before launch. High after: creators must connect new accounts and subscriptions must move."
+        },
+        {
+          "id": "own-ledger",
+          "label": "The platform collects and pays creators itself",
+          "description": "More control. You may need money-transmitter licences in some countries.",
+          "costNow": "Weeks, plus legal advice.",
+          "costLater": "High before and after launch."
+        }
+      ],
+      "expensiveAfter": "first-users"
+    },
+    {
+      "id": "legal-seller",
+      "title": "Who is the legal seller to the member?",
+      "expensive": false,
+      "expensiveAfter": "first-users",
+      "affects": [
+        "billing",
+        "staff"
+      ],
+      "explain": "The legal seller is the party that sells the membership to the member. It owes the sales tax or VAT, issues the invoice, and carries refunds and chargebacks. It is costly to change after launch, because subscriptions, invoices and payout accounts must move. Rules differ by country. Ptah gives no tax or legal advice. Confirm this with a tax adviser or a lawyer before you decide.",
+      "options": [
+        {
+          "id": "merchant-of-record",
+          "label": "A merchant-of-record service",
+          "recommended": true,
+          "description": "A service sells to the member in its own name. It handles tax, invoices and chargebacks for you. It takes a higher fee. Check that it can pay creators.",
+          "costNow": "Medium: a higher fee on each sale, and a check of its creator payout support.",
+          "costLater": "Low before launch. High after: subscriptions and invoices must move."
+        },
+        {
+          "id": "platform",
+          "label": "The platform",
+          "description": "You sell to the member. You register for tax, issue invoices, handle chargebacks and then pay creators their share.",
+          "costNow": "Medium to high: tax registration, invoice set-up and professional advice.",
+          "costLater": "Low before launch. High after: subscriptions and invoices must move."
+        },
+        {
+          "id": "creator",
+          "label": "Each creator",
+          "description": "The creator sells in their own name. Each creator carries tax, invoices and chargebacks. This fits creators who run a business.",
+          "costNow": "Medium: each creator needs tax details and an identity check.",
+          "costLater": "Low before launch. High after: every creator must change how they sell."
+        }
+      ]
+    },
+    {
+      "id": "files",
+      "title": "How are uploaded files stored?",
+      "expensive": false,
+      "affects": [
+        "content"
+      ],
+      "explain": "Object storage keeps files outside the database and hands out time-limited links.",
+      "options": [
+        {
+          "id": "object",
+          "label": "Object storage with signed links",
+          "recommended": true,
+          "description": "Size and type limits. Optional virus scan.",
+          "costNow": "About 2 days.",
+          "costLater": "Low."
+        },
+        {
+          "id": "none",
+          "label": "No file uploads in the first version",
+          "description": "Text and links only.",
+          "costNow": "None.",
+          "costLater": "Low."
+        }
+      ]
+    }
+  ],
+  "crossCutting": [
+    {
+      "id": "signin",
+      "concern": "Sign-in",
+      "approach": "A managed sign-in service. Email link and social sign-in. Multi-factor for staff and creators.",
+      "decisionId": "auth"
+    },
+    {
+      "id": "authz",
+      "concern": "Authorization",
+      "approach": "Three roles per community: owner, moderator, member. One policy function answers every access question. Staff have separate roles."
+    },
+    {
+      "id": "tenant",
+      "concern": "Tenant separation",
+      "approach": "Every community row carries a community id. One query layer adds it. A test proves a member of A cannot read B.",
+      "decisionId": "tenancy"
+    },
+    {
+      "id": "pay",
+      "concern": "Payments, refunds and chargebacks",
+      "approach": "The provider holds card data. Webhooks are verified and idempotent. A refund is a provider call plus a membership update, recorded in the audit log. A chargeback is a reversal that the member's bank starts. The provider sends a webhook. The membership is paused, the evidence goes to the provider before the deadline, and the case goes into the audit log. The legal seller decides who bears the loss and the fee.",
+      "decisionId": "payments"
+    },
+    {
+      "id": "tax",
+      "concern": "Tax and invoices",
+      "approach": "The legal seller decides who owes sales tax or VAT and who issues the invoice. Each sale gets an invoice or a receipt with the data your countries require. Tax rates and tax-ID checks come from the provider or a tax service. Know who registers, who collects and who files in each country. Tax rules differ by country and change. Confirm these questions with a tax adviser or a lawyer before launch. This blueprint is not tax or legal advice.",
+      "decisionId": "legal-seller"
+    },
+    {
+      "id": "email",
+      "concern": "Email",
+      "approach": "Transactional notices only at first. Digests need an unsubscribe link and a consent record."
+    },
+    {
+      "id": "files",
+      "concern": "Files",
+      "approach": "Object storage, signed links, size and type limits, one bucket per environment.",
+      "decisionId": "files"
+    },
+    {
+      "id": "audit",
+      "concern": "Audit",
+      "approach": "Append-only log for money, role and staff actions. Kept for the period your country requires."
+    },
+    {
+      "id": "backup",
+      "concern": "Backups",
+      "approach": "Daily database backup, 30-day retention, and a restore test before launch."
+    },
+    {
+      "id": "observe",
+      "concern": "Observability",
+      "approach": "Structured logs, error tracking, an uptime check, and an alert when payment webhooks fail."
+    },
+    {
+      "id": "privacy",
+      "concern": "Privacy",
+      "approach": "Collect the minimum. A member can export and delete their data. Country rules for consent and retention are a gap you fill."
+    }
+  ],
+  "gaps": [
+    {
+      "id": "name",
+      "label": "Project name",
+      "kind": "text",
+      "why": "Used for the folder, the repository and the first screen."
+    },
+    {
+      "id": "groups",
+      "label": "User groups",
+      "kind": "list",
+      "why": "The blueprint assumes members, creators and staff. Add or remove groups.",
+      "prefill": [
+        "Members",
+        "Creators",
+        "Platform staff"
+      ]
+    },
+    {
+      "id": "countries",
+      "label": "Countries for members and for creator payouts",
+      "kind": "text",
+      "why": "Decides which payment providers can work, tax and privacy rules, and currency. Confirm tax questions with a professional."
+    },
+    {
+      "id": "pricing",
+      "label": "Pricing model and platform fee",
+      "kind": "text",
+      "why": "Creator sets the price or you set fixed tiers. The fee changes the payout design."
+    },
+    {
+      "id": "scale",
+      "label": "Members in the first year",
+      "kind": "text",
+      "why": "Changes hosting and cost. The blueprint is sized for up to about 50,000."
+    },
+    {
+      "id": "deadline",
+      "label": "Deadline",
+      "kind": "text",
+      "why": "Checked against the roadmap."
+    },
+    {
+      "id": "refund",
+      "label": "Refund window and rules",
+      "kind": "text",
+      "why": "Sets the refund flow and how chargebacks are handled."
+    },
+    {
+      "id": "features",
+      "label": "Features in or out",
+      "kind": "features",
+      "why": "The smaller first version is the recommendation. Each optional feature you turn on adds a part to the map and weeks to the roadmap."
+    }
+  ],
+  "features": [
+    {
+      "id": "discussion",
+      "label": "Posts, comments and reactions",
+      "kind": "core",
+      "default": "in",
+      "partId": null,
+      "summary": "The core of the product."
+    },
+    {
+      "id": "files",
+      "label": "File sharing",
+      "kind": "core",
+      "default": "in",
+      "partId": "content",
+      "summary": "Members attach files to posts."
+    },
+    {
+      "id": "courses",
+      "label": "Courses",
+      "kind": "optional",
+      "default": "out",
+      "partId": "courses",
+      "summary": "Lessons in sections, with progress for each member.",
+      "weeksAdded": 4,
+      "roadmapItemId": "r7"
+    },
+    {
+      "id": "events",
+      "label": "Events calendar",
+      "kind": "optional",
+      "default": "out",
+      "partId": "events",
+      "summary": "Events with sign-up and reminders.",
+      "weeksAdded": 2,
+      "roadmapItemId": "r4"
+    },
+    {
+      "id": "directory",
+      "label": "Member directory",
+      "kind": "optional",
+      "default": "out",
+      "partId": "directory",
+      "summary": "Members who opt in can find each other.",
+      "weeksAdded": 1,
+      "roadmapItemId": "r8"
+    },
+    {
+      "id": "leaderboard",
+      "label": "Leaderboard",
+      "kind": "optional",
+      "default": "out",
+      "partId": "leaderboard",
+      "summary": "Points and a ranked list for each community.",
+      "weeksAdded": 1,
+      "roadmapItemId": "r9"
+    }
+  ],
+  "scope": {
+    "v1": [
+      "Sign up and sign in",
+      "Create a community and set a price",
+      "Join and pay, cancel, refund inside the window, handle chargebacks",
+      "Invoices and tax set-up, confirmed with a professional",
+      "Posts, comments and reactions",
+      "Creator dashboard: members and revenue",
+      "Creator payouts",
+      "Staff tools for refund, suspend and audit",
+      "Receipts and welcome notices by email"
+    ],
+    "notYet": [
+      {
+        "item": "Direct messages",
+        "reason": "Needs report and block tools first.",
+        "unblocks": "After moderation tools are in use."
+      },
+      {
+        "item": "Mobile app",
+        "reason": "The web app must work on a phone first.",
+        "unblocks": "After 3 months of web usage data."
+      },
+      {
+        "item": "Live video hosting",
+        "reason": "Costly vendor class. Link to an outside tool.",
+        "unblocks": "When creators ask for it."
+      },
+      {
+        "item": "More than one currency",
+        "reason": "Tax and payout rules multiply.",
+        "unblocks": "After the first countries are stable."
+      },
+      {
+        "item": "Course certificates, quizzes and live cohorts",
+        "reason": "The optional Courses feature covers lessons and progress only.",
+        "unblocks": "After Courses is in use and members ask for more."
+      },
+      {
+        "item": "Referral and affiliate",
+        "reason": "Needs fraud checks.",
+        "unblocks": "After payouts are stable."
+      },
+      {
+        "item": "Enterprise single sign-on",
+        "reason": "No organization buyer in this blueprint.",
+        "unblocks": "If the product moves to a B2B shape."
+      },
+      {
+        "item": "Public API",
+        "reason": "No outside caller yet.",
+        "unblocks": "When a partner needs it."
+      }
+    ],
+    "v1Note": "The smaller first version has no optional feature. This is the recommendation. Add courses, an events calendar, a member directory or a leaderboard after launch, or turn them on in the next step."
+  },
+  "roadmap": [
+    {
+      "id": "r1",
+      "label": "Foundation",
+      "weeks": "Weeks 1 to 2",
+      "items": [
+        "Sign-in and accounts",
+        "Create a community, roles"
+      ],
+      "dependsOnDecisions": [
+        "auth",
+        "tenancy",
+        "deployment"
+      ],
+      "dependsOnParts": []
+    },
+    {
+      "id": "r2",
+      "label": "Membership and billing",
+      "weeks": "Weeks 3 to 5",
+      "items": [
+        "Plans, join and pay",
+        "Webhooks, receipts, invoices",
+        "Cancel, refund and chargebacks"
+      ],
+      "dependsOnDecisions": [
+        "payments",
+        "legal-seller"
+      ],
+      "dependsOnParts": []
+    },
+    {
+      "id": "r3",
+      "label": "Content",
+      "weeks": "Weeks 6 to 8",
+      "items": [
+        "Posts, comments, reactions",
+        "Files"
+      ],
+      "dependsOnDecisions": [
+        "datastore",
+        "files"
+      ],
+      "dependsOnParts": [
+        "content"
+      ]
+    },
+    {
+      "id": "r4",
+      "label": "Events calendar",
+      "weeks": "Adds about 2 weeks",
+      "items": [
+        "Events, sign-up, reminders"
+      ],
+      "dependsOnDecisions": [],
+      "dependsOnParts": [
+        "events"
+      ],
+      "optional": true,
+      "featureId": "events",
+      "weeksAdded": 2
+    },
+    {
+      "id": "r5",
+      "label": "Payouts and staff tools",
+      "weeks": "Weeks 9 to 10",
+      "items": [
+        "Creator payouts",
+        "Staff tools, audit log"
+      ],
+      "dependsOnDecisions": [
+        "payments"
+      ],
+      "dependsOnParts": []
+    },
+    {
+      "id": "r7",
+      "label": "Courses",
+      "weeks": "Adds about 4 weeks",
+      "items": [
+        "Sections and lessons",
+        "Progress for each member",
+        "Lock a lesson by plan"
+      ],
+      "dependsOnDecisions": [],
+      "dependsOnParts": [
+        "courses"
+      ],
+      "optional": true,
+      "featureId": "courses",
+      "weeksAdded": 4
+    },
+    {
+      "id": "r8",
+      "label": "Member directory",
+      "weeks": "Adds about 1 week",
+      "items": [
+        "Opt-in profiles",
+        "Search and hide profile"
+      ],
+      "dependsOnDecisions": [],
+      "dependsOnParts": [
+        "directory"
+      ],
+      "optional": true,
+      "featureId": "directory",
+      "weeksAdded": 1
+    },
+    {
+      "id": "r9",
+      "label": "Leaderboard",
+      "weeks": "Adds about 1 week",
+      "items": [
+        "Points rules",
+        "Ranked list, opt out"
+      ],
+      "dependsOnDecisions": [],
+      "dependsOnParts": [
+        "leaderboard"
+      ],
+      "optional": true,
+      "featureId": "leaderboard",
+      "weeksAdded": 1
+    },
+    {
+      "id": "r6",
+      "label": "Hardening and launch",
+      "weeks": "Weeks 11 to 12",
+      "items": [
+        "Backup restore test",
+        "Alerts, privacy export",
+        "Launch checklist"
+      ],
+      "dependsOnDecisions": [],
+      "dependsOnParts": [],
+      "followsOptional": true
+    }
+  ]
+}
