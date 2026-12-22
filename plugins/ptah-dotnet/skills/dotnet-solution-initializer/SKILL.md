@@ -5,7 +5,7 @@ description: "Bootstraps .NET workspaces. Use to start .NET, ASP.NET Core, or Bl
 
 # .NET Solution Initializer
 
-Two-stage bootstrap for .NET workspaces, specializing the same Stage A contract [`saas-workspace-initializer`](../../../ptah-nx-saas/skills/saas-workspace-initializer/SKILL.md) uses for the Node/TypeScript stack: mandatory discovery, domain + layout design, a written roadmap, a foundation-only scaffold, then a hard stop. This skill owns discovery, domain modelling, solution/project layout, and the Nx decision. It never runs `dotnet new`, `dotnet test`, or any MSBuild/NuGet/EF command itself -- those are Microsoft's `dotnet/skills` plugins, invoked by name.
+Two-stage bootstrap for .NET workspaces, specializing the same Stage A contract [`saas-workspace-initializer`](../saas-workspace-initializer/SKILL.md) uses for the Node/TypeScript stack: mandatory discovery, domain + layout design, a written roadmap, a foundation-only scaffold, then a hard stop. This skill owns discovery, domain modelling, solution/project layout, and the Nx decision. It never runs `dotnet new`, `dotnet test`, or any MSBuild/NuGet/EF command itself -- those are Microsoft's `dotnet/skills` plugins, invoked by name.
 
 ## Division of labour
 
@@ -39,7 +39,7 @@ If the seed prompt already contains an intake block (product, users, constraints
 
 ### Round 1 — Business (identical to the shared contract)
 
-Ask exactly the five questions from [`saas-workspace-initializer` Step a, Round 1](../../../ptah-nx-saas/skills/saas-workspace-initializer/references/stage-a-workflow.md): what is being built, who the customer is, core jobs-to-be-done/candidate domains, MVP scope, and monetization. Nothing about Round 1 changes for .NET -- the business questions are stack-agnostic by design.
+Ask exactly the five questions from [`saas-workspace-initializer` Step a, Round 1](../saas-workspace-initializer/references/stage-a-workflow.md): what is being built, who the customer is, core jobs-to-be-done/candidate domains, MVP scope, and monetization. Nothing about Round 1 changes for .NET -- the business questions are stack-agnostic by design.
 
 **Option order.** `AskUserQuestion` resolves a card nobody answered by selecting its first option, on both the idle timeout and a lost webview. So the first option of a **consequential** card waits and ends the turn: `Stop here and wait for me`. Consequential here means the app shape, data access, auth shape, the deployment topology and the Nx workspace question — each one is costly to reverse. Topology is asked in Step a2 rather than Round 2, but it is consequential on the same terms and gets the same deferring-first card. A consequential card that comes back with only its first option selected is unanswered. Say so and do not proceed on it.
 
@@ -155,7 +155,7 @@ reordering them lets a provisional answer reach the layout.
 
 ## Step b) Roadmap
 
-Write `.ptah/roadmap.md` following [`saas-workspace-initializer`'s `references/roadmap-format.md`](../../../ptah-nx-saas/skills/saas-workspace-initializer/references/roadmap-format.md) -- the schema is stack-agnostic (phases, slugs, charters, `Depends on:` lines) and is not duplicated here. Read it before writing.
+Write `.ptah/roadmap.md` following [`saas-workspace-initializer`'s `references/roadmap-format.md`](../saas-workspace-initializer/references/roadmap-format.md) -- the schema is stack-agnostic (phases, slugs, charters, `Depends on:` lines) and is not duplicated here. Read it before writing.
 
 .NET-specific notes for the Foundation phase:
 

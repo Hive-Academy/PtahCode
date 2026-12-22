@@ -320,3 +320,36 @@ Three dev Electron runs, the authorized maximum, all closed:
   samples (`skills-vendor-audit.md` holds the 143 findings).
 - Hash-pinning the three allowlisted mirror-gate files (decision 56).
 - Provenance for a custom skill whose slug matches a bundled one (decision 60).
+
+## Round 13 — CI caught a fix that was not a fix
+
+The three .NET cross-skill links corrected in round 12 **were never broken**, and correcting
+them is what broke them. `test (shard 1/4)` failed on head `b72025e7dc` with two assertions of
+`skill-sibling-links.spec.ts` naming the same three links.
+
+The gate documents the contract in its own source: links are written against the **flat
+installed layout**, where every shipped skill sits at `<skills dir>/<slug>` whatever plugin
+ships it, so a sibling slug resolves against the linking plugin first and then against every
+other guarded plugin. `../saas-workspace-initializer/` therefore resolved correctly from
+`ptah-dotnet` all along. Rewriting it to `../../../ptah-nx-saas/skills/...` made the computed
+sibling slug `..`, which is no shipped skill at all.
+
+**The round-12 verification was the wrong test, not a missing one.** `realpath` confirmed the
+targets exist in the **source repository** layout — a layout these links are not written for.
+Existence on disk could never have detected this, and it is why a passing manual check sat
+alongside a failing gate. Decision 95. Reverted to the flat form, keeping the one part of the
+round-12 edit that was a real improvement: the Round 1 link now points at
+`references/stage-a-workflow.md` instead of an anchor in the sibling `SKILL.md`.
+`## Requires` already declared the slug, so nothing else was needed. The gate passes 11 of 11.
+
+The shard's second failure, `lane-completion-outcome.spec.ts` › "persists run evidence
+separately and marks concurrent writers on both rows", **is a flake and not a defect of this
+branch**: no changed file lies under `cli-agent-runtime`, CI on the previous head
+`c853b4abb0` was a full success with that project equally untouched, the assertion reads
+`source: null, paths: null` where it expects `git` and an array, and it passes locally with
+this branch checked out. The fix push re-runs the shard and settles it.
+
+The three threads still open from CodeRabbit's pass were handled under the review protocol now
+in force — reply with the reason, then resolve, without a push of their own. CodeRabbit accepted
+the `.gitignore` reasoning in its reply and declined to mark the mirror-gate deferral addressed,
+which is the expected answer to a deferral.
