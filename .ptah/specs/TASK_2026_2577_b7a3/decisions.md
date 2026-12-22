@@ -2052,3 +2052,16 @@ Chunks that are prepared but not yet committed at review are never injected.
 Accepted trade: while a committed source is prepared again, its chunks are replaced
 in place, so the source is not searchable until the user commits it again. A failed
 or cancelled re-run keeps it hidden until the next commit.
+
+## Rerank score scale and embed batch bound (found in the live run)
+
+- The refusal threshold `KNOWLEDGE_MIN_RERANK_SCORE` (1.95) is a raw cross-encoder logit.
+  The local worker returns `sigmoid(logit)`, so no passage could reach it and every
+  question was refused (0 of 17 answerable questions on the test pack). The knowledge
+  reranker port now applies the inverse sigmoid. The threshold is not changed.
+- The chunker did not split a block that has no blank line, so a chunk could hold
+  thousands of tokens. A batch with such chunks aborted the embedder worker (exit 133).
+  The chunker now splits at lines, then at whitespace, and an embed call is bounded by
+  `EMBED_BATCH_MAX_CHARS`.
+- A source prepared with an earlier build keeps its old large chunks. Delete the source
+  and add it again.

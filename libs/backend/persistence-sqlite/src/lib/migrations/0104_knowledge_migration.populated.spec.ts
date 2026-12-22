@@ -13,6 +13,7 @@
  * This test gates batch B1. No later batch may merge while it fails.
  */
 import 'reflect-metadata';
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -323,6 +324,49 @@ maybe('0104_knowledge_store on a populated database (D17)', () => {
         )
         .run(),
     ).toThrow(/CHECK/);
+  });
+
+  it('7: a build that bundles only up to 103 refuses a 104 database and changes nothing', async () => {
+    const { MIGRATIONS } = require('./index') as {
+      MIGRATIONS: readonly Migration[];
+    };
+    await new SqliteMigrationRunner(
+      db,
+      createMockLogger(),
+      undefined,
+      root,
+    ).applyAll(MIGRATIONS, { vecExtensionLoaded: true });
+    db.pragma('wal_checkpoint(TRUNCATE)');
+    db.close();
+
+    const digest = (): string =>
+      crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+    const before = digest();
+
+    // The older build: the same runner, with the migrations it bundles.
+    db = open();
+    const logicalBefore = snapshot(db);
+    await expect(
+      new SqliteMigrationRunner(
+        db,
+        createMockLogger(),
+        undefined,
+        root,
+      ).applyAll(
+        MIGRATIONS.filter((m) => m.version < KNOWLEDGE_VERSION),
+        { vecExtensionLoaded: true },
+      ),
+    ).rejects.toThrow(/Refusing to downgrade/);
+    expect(snapshot(db)).toEqual(logicalBefore);
+    expect(
+      db
+        .prepare("SELECT 1 FROM sqlite_schema WHERE name='knowledge_chunk'")
+        .get(),
+    ).toBeDefined();
+    db.pragma('wal_checkpoint(TRUNCATE)');
+    db.close();
+    expect(digest()).toBe(before);
+    db = open();
   });
 
   it('keeps the memory lifecycle blind to knowledge rows', async () => {

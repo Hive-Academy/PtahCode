@@ -28,6 +28,7 @@ import {
 } from '@ptah-extension/persistence-sqlite';
 import { KnowledgeStore } from '../store/knowledge.store';
 import {
+  EMBED_BATCH_MAX_CHARS,
   KnowledgePipeline,
   type DiscoveredFile,
   type KnowledgeSourceReader,
@@ -108,6 +109,7 @@ class FakeReader implements KnowledgeSourceReader {
 class RecordingEmbedder implements LocalKnowledgeEmbedder {
   readonly texts: string[] = [];
   readonly batches: number[] = [];
+  readonly batchChars: number[] = [];
   failAfter: number | null = null;
 
   async embed(texts: readonly string[]): Promise<readonly Float32Array[]> {
@@ -116,6 +118,7 @@ class RecordingEmbedder implements LocalKnowledgeEmbedder {
     }
     this.texts.push(...texts);
     this.batches.push(texts.length);
+    this.batchChars.push(texts.reduce((sum, text) => sum + text.length, 0));
     return texts.map(() => Float32Array.from([0.1, 0.2, 0.3]));
   }
 }
@@ -225,6 +228,31 @@ maybe('the knowledge pipeline', () => {
       }[]
     ).map((row) => row.text);
   }
+
+  // The model pads a batch to its longest text. A batch with several very long
+  // chunks aborted the local worker, so the pipeline bounds the characters of
+  // one embed call, not only its chunk count.
+  it('bounds the characters of one embed call', async () => {
+    const sentence = (part: number, line: number) =>
+      `Part ${part} line ${line} explains how the feed handles case ${part * 7 + line} for a client.`;
+    const section = (part: number) =>
+      `## Part ${part}\n\n${Array.from({ length: 30 }, (_, line) => sentence(part, line)).join(' ')}\n`;
+    reader.files = [
+      {
+        relativePath: 'long.md',
+        bytes: Buffer.from(
+          '# Long\n\n' +
+            Array.from({ length: 40 }, (_, index) => section(index)).join('\n'),
+        ),
+      },
+    ];
+    await pipeline.prepare(sourceId);
+    expect(embedder.batches.length).toBeGreaterThan(1);
+    for (const chars of embedder.batchChars) {
+      expect(chars).toBeLessThanOrEqual(EMBED_BATCH_MAX_CHARS);
+    }
+    expect(vectors.missing()).toEqual([]);
+  });
 
   it('extracts every file, judges it, and records a cursor per stage', async () => {
     const outcome = await pipeline.prepare(sourceId);

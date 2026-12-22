@@ -79,8 +79,7 @@ export function splitSections(text: string): readonly Section[] {
     if (body.length > 0 || heading.length > 0) {
       sections.push({
         heading: heading || '(no heading)',
-        sectionPath:
-          '/' + stack.map((entry) => entry.heading).join('/'),
+        sectionPath: '/' + stack.map((entry) => entry.heading).join('/'),
         text: body,
       });
     }
@@ -105,24 +104,61 @@ export function splitSections(text: string): readonly Section[] {
   return sections.filter((section) => section.text.length > 0);
 }
 
+/** One piece of a section and the text that joins it to the piece before. */
+interface Unit {
+  readonly text: string;
+  readonly joiner: string;
+}
+
+/**
+ * Breaks a paragraph that is itself over the ceiling.
+ *
+ * A reference list or a pasted table has no blank line in it, so splitting at
+ * paragraphs alone left one chunk of thousands of tokens. The embedding model
+ * pads a batch to its longest text, so one such chunk made a whole batch large
+ * enough to abort the local worker. Lines come first, and a single line that is
+ * still too long is cut at whitespace.
+ */
+function splitOversized(paragraph: string): readonly Unit[] {
+  if (approximateTokens(paragraph) <= MAX_CHUNK_TOKENS) {
+    return [{ text: paragraph, joiner: '\n\n' }];
+  }
+  const limit = TARGET_CHUNK_TOKENS * CHARACTERS_PER_TOKEN;
+  const units: Unit[] = [];
+  for (const line of paragraph.split('\n')) {
+    let rest = line;
+    while (approximateTokens(rest) > MAX_CHUNK_TOKENS) {
+      const space = rest.lastIndexOf(' ', limit);
+      const cut = space > 0 ? space : limit;
+      units.push({ text: rest.slice(0, cut), joiner: '\n' });
+      rest = rest.slice(cut).trimStart();
+    }
+    if (rest.length > 0) units.push({ text: rest, joiner: '\n' });
+  }
+  // The first piece starts a new paragraph.
+  return units.map((unit, index) =>
+    index === 0 ? { ...unit, joiner: '\n\n' } : unit,
+  );
+}
+
 /** Splits one over-long section at paragraph boundaries. */
 function splitLongText(text: string): readonly string[] {
   if (approximateTokens(text) <= MAX_CHUNK_TOKENS) return [text];
-  const paragraphs = text.split(/\n{2,}/);
+  const units = text.split(/\n{2,}/).flatMap(splitOversized);
   const parts: string[] = [];
-  let current: string[] = [];
+  let current = '';
   let tokens = 0;
-  for (const paragraph of paragraphs) {
-    const cost = approximateTokens(paragraph);
+  for (const unit of units) {
+    const cost = approximateTokens(unit.text);
     if (tokens > 0 && tokens + cost > TARGET_CHUNK_TOKENS) {
-      parts.push(current.join('\n\n'));
-      current = [];
+      parts.push(current);
+      current = '';
       tokens = 0;
     }
-    current.push(paragraph);
+    current = tokens === 0 ? unit.text : current + unit.joiner + unit.text;
     tokens += cost;
   }
-  if (current.length > 0) parts.push(current.join('\n\n'));
+  if (current.length > 0) parts.push(current);
   return parts;
 }
 
@@ -192,36 +228,37 @@ const CLASS_TERMS: readonly string[] = [
  * matched by words the corpus was never classified by would look up a decision
  * for material that cannot answer it.
  */
-export const CAPABILITY_TERMS: Readonly<Record<KnowledgeDecisionArea, readonly string[]>> =
-  {
-    'tenancy-model': [
-      'tenant',
-      'tenancy',
-      'multi-tenant',
-      'single-tenant',
-      'row-level security',
-    ],
-    authentication: [
-      'authentication',
-      'auth',
-      'login',
-      'sign-in',
-      'oidc',
-      'oauth',
-      'saml',
-      'jwt',
-      'session token',
-    ],
-    'billing-model': [
-      'billing',
-      'pricing',
-      'subscription',
-      'invoice',
-      'metering',
-      'usage-based',
-      'seat-based',
-    ],
-  };
+export const CAPABILITY_TERMS: Readonly<
+  Record<KnowledgeDecisionArea, readonly string[]>
+> = {
+  'tenancy-model': [
+    'tenant',
+    'tenancy',
+    'multi-tenant',
+    'single-tenant',
+    'row-level security',
+  ],
+  authentication: [
+    'authentication',
+    'auth',
+    'login',
+    'sign-in',
+    'oidc',
+    'oauth',
+    'saml',
+    'jwt',
+    'session token',
+  ],
+  'billing-model': [
+    'billing',
+    'pricing',
+    'subscription',
+    'invoice',
+    'metering',
+    'usage-based',
+    'seat-based',
+  ],
+};
 
 export interface Classification {
   /** A decision area, or `unclassified` when no rule matched. */
@@ -252,11 +289,15 @@ export function classifyPassage(
 
   const declared = frontMatter['capability'];
   const matchedAreas = (
-    Object.entries(CAPABILITY_TERMS) as [KnowledgeDecisionArea, readonly string[]][]
+    Object.entries(CAPABILITY_TERMS) as [
+      KnowledgeDecisionArea,
+      readonly string[],
+    ][]
   ).filter(([, terms]) => terms.some((term) => haystack.includes(term)));
 
   const capability =
-    declared && KNOWLEDGE_DECISION_AREAS.includes(declared as KnowledgeDecisionArea)
+    declared &&
+    KNOWLEDGE_DECISION_AREAS.includes(declared as KnowledgeDecisionArea)
       ? declared
       : matchedAreas.length === 1
         ? matchedAreas[0][0]

@@ -142,6 +142,36 @@ export function localRerankerLookup(
     if (!isReranker(candidate)) return null;
     return 'available' in candidate && candidate.available === false
       ? null
-      : candidate;
+      : onLogitScale(candidate);
   };
+}
+
+/**
+ * The refusal threshold, `KNOWLEDGE_MIN_RERANK_SCORE`, is a raw cross-encoder
+ * logit: it was calibrated on logits (`eval/rerank-score.mjs`). The local
+ * worker answers `sigmoid(logit)`, a value between 0 and 1 that can never
+ * reach the threshold, so with the raw worker score every question was refused.
+ * The inverse sigmoid restores the logit exactly and keeps the order. The
+ * threshold itself is not changed.
+ */
+function onLogitScale(reranker: IReranker): IReranker {
+  const wrapped: IReranker = {
+    rerank: async (query, candidates, topK, deadlineMs) =>
+      (await reranker.rerank(query, candidates, topK, deadlineMs)).map(
+        ({ id, score }) => ({ id, score: logitOf(score) }),
+      ),
+  };
+  // Forwarded as it is read: the ranker turns a degraded reranker into a
+  // partial pass with no scores, and a wrapper must not hide that.
+  Object.defineProperty(wrapped, 'degraded', {
+    enumerable: true,
+    get: () => (reranker as { degraded?: unknown }).degraded,
+  });
+  return wrapped;
+}
+
+/** Inverse of the sigmoid. The clamp keeps a saturated 0 or 1 finite. */
+export function logitOf(probability: number): number {
+  const p = Math.min(Math.max(probability, 1e-12), 1 - 1e-12);
+  return Math.log(p / (1 - p));
 }

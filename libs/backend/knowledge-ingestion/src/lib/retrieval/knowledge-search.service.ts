@@ -64,6 +64,7 @@ import {
   type VectorSearchOutcome,
 } from '@ptah-extension/memory-curator';
 import type { SqliteDatabase } from '@ptah-extension/persistence-sqlite';
+import { redactPath, redactUrl } from '../pipeline/display-redaction';
 
 /** One knowledge chunk as the ranker sees it. */
 export interface KnowledgeRow extends RankableRow {
@@ -239,6 +240,23 @@ const ROW_JOINS = `
  * not released: nothing reaches retrieval before the commit at review.
  */
 const READY_SOURCE_JOINED = `ks.sync_state = 'ready'`;
+/**
+ * A document the user excluded is never searchable, whatever its chunks still
+ * hold. The verdict is the pipeline's own rule (`keptDocuments`): the
+ * document's own verdict, else the source-wide one, else the quality gate. The
+ * pipeline deletes the chunks of an excluded document at the next run, but a
+ * verdict can be set at any time, so the query enforces it as well. It uses
+ * only `kc`, so it also runs inside the KNN's subquery.
+ */
+const NOT_EXCLUDED = `COALESCE(
+  (SELECT r.decision FROM knowledge_review_decision r
+    WHERE r.source_id = kc.source_id AND r.document_id = kc.document_id),
+  (SELECT r.decision FROM knowledge_review_decision r
+    WHERE r.source_id = kc.source_id AND r.document_id IS NULL),
+  (SELECT CASE d.quality_status WHEN 'rejected' THEN 'exclude' ELSE 'keep' END
+    FROM knowledge_document d WHERE d.id = kc.document_id),
+  'keep'
+) <> 'exclude'`;
 const READY_SOURCE_SUBQUERY = `kc.source_id IN (SELECT id FROM knowledge_source WHERE sync_state = 'ready')`;
 
 export class KnowledgeSearchService implements IKnowledgeSearch {
@@ -373,6 +391,7 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
       AND kc.base_id = ?
       AND kc.is_searchable = 1
       AND ${READY_SOURCE_JOINED}
+      AND ${NOT_EXCLUDED}
       AND ${release.sql}
       ${capabilityClause}
       ORDER BY bm25(${ftsTable}) ASC
@@ -420,8 +439,8 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
       deadlineMs,
       eligible: {
         sql: request.capability
-          ? `${READY_SOURCE_SUBQUERY} AND ${release.sql} AND kc.capability = ?`
-          : `${READY_SOURCE_SUBQUERY} AND ${release.sql}`,
+          ? `${READY_SOURCE_SUBQUERY} AND ${NOT_EXCLUDED} AND ${release.sql} AND kc.capability = ?`
+          : `${READY_SOURCE_SUBQUERY} AND ${NOT_EXCLUDED} AND ${release.sql}`,
         params: request.capability
           ? [...release.params, request.capability]
           : release.params,
@@ -455,6 +474,7 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
          AND kc.base_id = ?
          AND kc.is_searchable = 1
          AND ${READY_SOURCE_JOINED}
+         AND ${NOT_EXCLUDED}
          AND ${release.sql}
          ${request.capability ? 'AND kc.capability = ?' : ''}`,
       )
@@ -612,7 +632,7 @@ function toCitation(
       chunkId: row.chunk_id,
       sourceId: row.source_id,
       repository: row.source_title,
-      relativePath: row.relative_path,
+      relativePath: redactPath(row.relative_path),
       // Version 1 cites the section, not a parsed line range: the chunker
       // splits on headings, and claiming exact lines it did not measure would
       // be a citation that does not open at the evidence.
@@ -629,8 +649,8 @@ function toCitation(
     chunkId: row.chunk_id,
     sourceId: row.source_id,
     title: row.title,
-    url: row.source_url,
-    relativePath: row.relative_path,
+    url: row.source_url === null ? null : redactUrl(row.source_url),
+    relativePath: redactPath(row.relative_path),
     anchor: row.anchor,
     sectionPath: row.section_path,
     docDate: row.doc_date,

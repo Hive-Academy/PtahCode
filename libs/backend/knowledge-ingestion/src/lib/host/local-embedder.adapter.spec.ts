@@ -4,6 +4,7 @@ import {
   KnowledgeEmbedderUnavailableError,
   LocalKnowledgeEmbedderAdapter,
   localRerankerLookup,
+  logitOf,
   type LocalEmbeddingSource,
 } from './local-embedder.adapter';
 
@@ -108,15 +109,40 @@ describe('LocalKnowledgeEmbedderAdapter', () => {
 describe('localRerankerLookup', () => {
   const rerank = jest.fn();
 
-  it('returns the local client when it can rerank', () => {
+  it('returns a reranker over the local client when it can rerank', async () => {
     const client = { ...source(), rerank };
-    expect(localRerankerLookup(() => client)(false)).toBe(client);
+    rerank.mockResolvedValue([
+      { id: 'a', score: 1 / (1 + Math.exp(-1.95)) },
+      { id: 'b', score: 0.5 },
+    ]);
+    const reranker = localRerankerLookup(() => client)(false);
+    expect(reranker).not.toBeNull();
+    // The worker answers sigmoid(logit); the refusal threshold is a logit.
+    const scored = await reranker?.rerank('q', [], 2, 100);
+    expect(rerank).toHaveBeenCalledWith('q', [], 2, 100);
+    expect(scored?.[0].score).toBeCloseTo(1.95, 6);
+    expect(scored?.[1].score).toBeCloseTo(0, 6);
+  });
+
+  it('forwards the degraded flag of the local client', () => {
+    const client = { ...source(), rerank, degraded: true };
+    const reranker = localRerankerLookup(() => client)(false);
+    expect((reranker as { degraded?: unknown }).degraded).toBe(true);
+  });
+
+  it('keeps a saturated score finite', () => {
+    expect(Number.isFinite(logitOf(1))).toBe(true);
+    expect(Number.isFinite(logitOf(0))).toBe(true);
+    expect(logitOf(1)).toBeGreaterThan(logitOf(0.999999));
   });
 
   it.each([
     ['it has no rerank method', () => source()],
     ['reranking is off', () => ({ ...source(), rerank, canRerank: false })],
-    ['its worker is absent', () => ({ ...source({ available: false }), rerank })],
+    [
+      'its worker is absent',
+      () => ({ ...source({ available: false }), rerank }),
+    ],
     [
       'it cannot be resolved',
       () => {

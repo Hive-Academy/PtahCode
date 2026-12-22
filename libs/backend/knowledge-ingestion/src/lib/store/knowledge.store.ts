@@ -20,6 +20,7 @@
  */
 import { ulid } from 'ulid';
 import type { SqliteDatabase } from '@ptah-extension/persistence-sqlite';
+import { redactUrl } from '../pipeline/display-redaction';
 import {
   isKnowledgeDecisionArea,
   type KnowledgeDecisionArea,
@@ -159,7 +160,9 @@ export class KnowledgeStore {
         input.kind,
         input.title,
         input.rootPath,
-        input.sourceUrl ?? null,
+        // A URL the user typed can carry a credential in its userinfo, query
+        // or fragment. It is never stored: only scheme, host and path remain.
+        input.sourceUrl ? redactUrl(input.sourceUrl) : null,
         input.capturedDate,
         input.revision ?? null,
         at,

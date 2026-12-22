@@ -122,6 +122,13 @@ export interface PrepareOutcome {
 /** Chunks written per embed batch. Small enough to resume cheaply. */
 export const EMBED_BATCH_SIZE = 32;
 
+/**
+ * Characters embedded in one call. The model pads a batch to its longest
+ * text, so a count alone does not bound memory: a batch with a few very long
+ * chunks aborted the local worker. A single chunk may still pass this budget.
+ */
+export const EMBED_BATCH_MAX_CHARS = 24_000;
+
 const MARKDOWN = /\.(md|markdown)$/i;
 const HTML = /\.(html?|xhtml)$/i;
 
@@ -531,12 +538,13 @@ export class KnowledgePipeline {
 
     for (;;) {
       if (cancelled()) break;
-      const batch = this.deps.store.searchableChunks(
+      const fetched = this.deps.store.searchableChunks(
         source.id,
         EMBED_BATCH_SIZE,
         afterRowid,
       );
-      if (batch.length === 0) break;
+      if (fetched.length === 0) break;
+      const batch = withinCharBudget(fetched);
 
       const vectors = await this.deps.embedder.embed(
         batch.map((chunk) => chunk.text),
@@ -587,6 +595,20 @@ export class KnowledgePipeline {
     }
     return embedded;
   }
+}
+
+/** The longest prefix of `chunks` within the batch budget, never fewer than one. */
+function withinCharBudget<T extends { readonly text: string }>(
+  chunks: readonly T[],
+): readonly T[] {
+  let chars = 0;
+  let count = 0;
+  for (const chunk of chunks) {
+    if (count > 0 && chars + chunk.text.length > EMBED_BATCH_MAX_CHARS) break;
+    chars += chunk.text.length;
+    count += 1;
+  }
+  return chunks.slice(0, count);
 }
 
 /** The stages, in order, for a caller that wants to show them. */
