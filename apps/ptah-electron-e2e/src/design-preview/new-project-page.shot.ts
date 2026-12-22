@@ -588,18 +588,23 @@ test('New Project: start screen, project page, narrow tabs, banners', async ({
       await pageRoot.locator('[role="radio"][data-depth="simple"]').click();
       await page.waitForTimeout(300);
       await scrollSectionIntoView('map');
-      await pageRoot
+      // The map keeps its selection between scenarios (21 left this part open),
+      // and a second click would close the panel: click only a part that is not open.
+      const node = pageRoot
         .locator('ptah-system-map li[data-part="events"] button.node')
-        .first()
-        .click();
-      const panel = pageRoot.getByTestId('map-detail');
-      await expect(panel.getByTestId('part-simple')).toBeVisible();
-      await panel.scrollIntoViewIfNeeded();
-      await expect(panel.getByTestId('part-technical')).toBeVisible();
+        .first();
+      if ((await node.getAttribute('aria-pressed')) !== 'true') {
+        await node.click();
+      }
+      const panel = () => pageRoot.getByTestId('map-detail');
+      await expect(panel().getByTestId('part-simple')).toBeVisible();
+      await page.waitForTimeout(300);
+      await panel().scrollIntoViewIfNeeded();
+      await expect(panel().getByTestId('part-technical')).toBeVisible();
       await page.waitForTimeout(400);
       await kit.shot('23', 'map-part-simple');
       // The disclosure open: the role and the coverage notes sit inside it.
-      await panel.getByTestId('part-technical').locator('summary').click();
+      await panel().getByTestId('part-technical').locator('summary').click();
       await page.waitForTimeout(300);
       await kit.shot('23', 'map-part-simple-details-open');
       // Back to Technical for the scenarios that follow.
