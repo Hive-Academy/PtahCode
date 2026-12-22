@@ -9,10 +9,12 @@ import { LucideAngularModule, KeyRound, X } from 'lucide-angular';
 
 import {
   connectionDisplayName,
-  isNativeApiProviderId,
-  isProviderSessionProviderId,
+  signsInThroughProviderCli,
 } from '@ptah-extension/shared';
-import { PtahButtonDirective, PtahIconButtonDirective } from '@ptah-extension/ui';
+import {
+  PtahButtonDirective,
+  PtahIconButtonDirective,
+} from '@ptah-extension/ui';
 let nextId = 0;
 
 /**
@@ -41,7 +43,9 @@ let nextId = 0;
       <div
         class="relative bg-base-300/30 rounded border border-warning/40"
         role="alert"
-        [attr.aria-label]="providerMismatch() ? 'Provider mismatch' : 'Authentication required'"
+        [attr.aria-label]="
+          providerMismatch() ? 'Provider mismatch' : 'Authentication required'
+        "
       >
         <div class="py-1.5 px-2 flex items-center gap-1.5 text-[11px]">
           <lucide-angular
@@ -53,14 +57,19 @@ let nextId = 0;
             @if (providerMismatch()) {
               Provider mismatch
             } @else {
-              Authentication required @if (connectionName(); as name) { for {{ name }} }
+              Authentication required
+              @if (connectionName(); as name) {
+                for {{ name }}
+              }
             }
           </span>
           <span class="flex-1"></span>
           @if (carryOverProvider(); as provider) {
             <button
               type="button"
-              ptahButton size="xs" [busy]="carryOverBusy()"
+              ptahButton
+              size="xs"
+              [busy]="carryOverBusy()"
               [disabled]="carryOverBusy()"
               [attr.aria-describedby]="disclosureId"
               (click)="carryOver.emit()"
@@ -86,7 +95,10 @@ let nextId = 0;
           }
           <button
             type="button"
-            ptahButton variant="primary" size="xs" [busy]="reauthBusy()"
+            ptahButton
+            variant="primary"
+            size="xs"
+            [busy]="reauthBusy()"
             [disabled]="reauthBusy()"
             (click)="reauth.emit()"
             [attr.aria-label]="reauthLabel()"
@@ -95,7 +107,9 @@ let nextId = 0;
           </button>
           <button
             type="button"
-            ptahIconButton size="xs" label="Dismiss"
+            ptahIconButton
+            size="xs"
+            label="Dismiss"
             (click)="dismiss.emit()"
           >
             <lucide-angular [img]="XIcon" class="w-3 h-3" aria-hidden="true" />
@@ -109,7 +123,9 @@ let nextId = 0;
   `,
 })
 export class AuthRequiredBannerComponent {
-  protected readonly connectionName = computed(() => connectionDisplayName(this.providerId() ?? ''));
+  protected readonly connectionName = computed(() =>
+    connectionDisplayName(this.providerId() ?? ''),
+  );
 
   /** Recovery message to display (empty/undefined hides the banner). */
   readonly message = input<string | undefined>(undefined);
@@ -135,18 +151,15 @@ export class AuthRequiredBannerComponent {
   readonly carryOver = output<void>();
 
   /** Unique per instance: several chat views can show the banner at once. */
-  protected readonly disclosureId =
-    `auth-required-carry-over-disclosure-${nextId++}`;
+  protected readonly disclosureId = `auth-required-carry-over-disclosure-${nextId++}`;
 
   /** Provider sessions sign in through their own CLI, so their action re-reads the status. */
   protected readonly reauthLabel = computed(() => {
     if (this.providerMismatch()) return "Restore the session's provider";
     const providerId = this.providerId();
     if (providerId === 'openai-codex') return 'Re-authenticate in terminal';
-    // A native API-key id opens Settings for its key; it never re-reads the CLI sign-in (D-12).
-    return providerId &&
-      isProviderSessionProviderId(providerId) &&
-      !isNativeApiProviderId(providerId)
+    // Native API keys and Pi open Settings; they never re-read a CLI sign-in (D-12).
+    return providerId && signsInThroughProviderCli(providerId)
       ? 'Check again'
       : 'Open Settings';
   });

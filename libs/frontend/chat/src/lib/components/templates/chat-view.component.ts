@@ -23,9 +23,7 @@ import {
   DisplayDockState,
   DisplayDockRegistry,
 } from '../../services/display-dock/display-dock.state';
-import {
-  connectDisplayWindowSource,
-} from './display-window-wiring';
+import { connectDisplayWindowSource } from './display-window-wiring';
 import { ChatInputComponent } from '../molecules/chat-input/chat-input.component';
 import { BackgroundTaskTilesContainerComponent } from '../molecules/background-task-tiles/background-task-tiles-container.component';
 import { ChatSessionLayoutComponent } from './chat-session-layout.component';
@@ -115,8 +113,7 @@ import {
 import {
   SessionId,
   isLiveAgentStatus,
-  isNativeApiProviderId,
-  isProviderSessionProviderId,
+  signsInThroughProviderCli,
 } from '@ptah-extension/shared';
 import type {
   ChatSessionSummary,
@@ -358,10 +355,11 @@ export class ChatViewComponent implements OnDestroy {
     const banner = this.authRequiredBanner();
     if (!banner) return undefined;
     if (banner.errorCode === 'PROVIDER_MISMATCH') return banner.message;
-    // A native API-key id shares its CLI's profile, never its sign-in (D-12).
-    const row = isNativeApiProviderId(banner.providerId)
-      ? null
-      : this._authState.providerSessionRow(banner.providerId);
+    // Native API keys and Pi have no CLI sign-in, so their own message stays (D-12).
+    const row =
+      banner.providerId && signsInThroughProviderCli(banner.providerId)
+        ? this._authState.providerSessionRow(banner.providerId)
+        : null;
     return row?.signInHint || banner.message;
   });
 
@@ -373,8 +371,7 @@ export class ChatViewComponent implements OnDestroy {
   protected readonly providerSessionChecking = computed(() => {
     const check = this.providerSessionCheck();
     return (
-      check?.status === 'checking' &&
-      check.banner === this.authRequiredBanner()
+      check?.status === 'checking' && check.banner === this.authRequiredBanner()
     );
   });
   protected readonly providerSessionCheckNote = computed(() => {
@@ -485,11 +482,7 @@ export class ChatViewComponent implements OnDestroy {
       this._authState.clearAuthRequiredBanner();
       return;
     }
-    if (
-      banner?.providerId &&
-      isProviderSessionProviderId(banner.providerId) &&
-      !isNativeApiProviderId(banner.providerId)
-    ) {
+    if (banner?.providerId && signsInThroughProviderCli(banner.providerId)) {
       await this.checkProviderSessionSignIn(banner);
       return;
     }
@@ -523,7 +516,11 @@ export class ChatViewComponent implements OnDestroy {
     }
     this.providerSessionCheck.set({
       banner,
-      status: !read ? 'failed' : row?.authenticationCheckedOnOpen ? 'authentication-deferred' : 'signed-out',
+      status: !read
+        ? 'failed'
+        : row?.authenticationCheckedOnOpen
+          ? 'authentication-deferred'
+          : 'signed-out',
     });
   }
 
@@ -1209,9 +1206,7 @@ export class ChatViewComponent implements OnDestroy {
     const partitionedRoot = tabId
       ? this._tabManager.findTabByIdAcrossWorkspaces(tabId)?.workspacePath
       : undefined;
-    return (
-      partitionedRoot ?? this._tabManager.activeWorkspacePath ?? undefined
-    );
+    return partitionedRoot ?? this._tabManager.activeWorkspacePath ?? undefined;
   }
 
   private readonly _planLimits = inject(PlanLimitsStore);
@@ -1230,10 +1225,13 @@ export class ChatViewComponent implements OnDestroy {
   protected readonly budgetDismissedStage = this._budgetActions.dismissedStage;
   protected readonly budgetWrapUpSent = this._budgetActions.wrapUpSent;
   protected readonly budgetHandoffLabel = this._budgetActions.handoffLabel;
-  protected readonly budgetManualWrapUpQueued = this._budgetActions.manualWrapUpQueued;
+  protected readonly budgetManualWrapUpQueued =
+    this._budgetActions.manualWrapUpQueued;
   protected readonly budgetAdvisoryWait = this._budgetActions.advisoryWait;
   protected readonly budgetHandoffNotice = this._budgetActions.handoffNotice;
-  protected onBudgetRetryHandoff(): Promise<void> { return this._budgetActions.retryHandoff(); }
+  protected onBudgetRetryHandoff(): Promise<void> {
+    return this._budgetActions.retryHandoff();
+  }
   protected readonly budgetAutoHandoffQueued =
     this._budgetActions.autoHandoffQueued;
 
@@ -1614,7 +1612,9 @@ export class ChatViewComponent implements OnDestroy {
       const sessionId = this.resolvedSessionId();
       if (
         !sessionId ||
-        (workflow !== undefined && workflow !== 'harness-new-project' && workflow !== 'harness-configure')
+        (workflow !== undefined &&
+          workflow !== 'harness-new-project' &&
+          workflow !== 'harness-configure')
       ) {
         lastHydratedProposalKey = null;
         return;
@@ -2108,7 +2108,7 @@ export class ChatViewComponent implements OnDestroy {
         false,
         anchorHint,
         systemPrompt,
-      sessionRole,
+        sessionRole,
       );
       if (!commit.isSuccess()) {
         const errMsg = commit.error ?? 'unknown error';

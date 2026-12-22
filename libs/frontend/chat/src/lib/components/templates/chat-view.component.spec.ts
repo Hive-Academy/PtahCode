@@ -135,7 +135,10 @@ import { RpcResult } from '@ptah-extension/core';
 import { SidebarTabComponent } from '@ptah-extension/chat-ui';
 import { AgentMonitorPanelComponent } from '../organisms/agent-monitor-panel.component';
 import type { SessionBudgetState } from '@ptah-extension/shared';
-import type { AskUserQuestionRequest, PermissionRequest } from '@ptah-extension/shared';
+import type {
+  AskUserQuestionRequest,
+  PermissionRequest,
+} from '@ptah-extension/shared';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -609,7 +612,9 @@ function makeHarness(
   const authStateStub = {
     providerSessionRow: (providerId: string | null) =>
       // The real service maps the gemini-api id to the shared Antigravity profile row.
-      providerId === 'antigravity-cli' || providerId === 'gemini-api'
+      providerId === 'antigravity-cli' ||
+      providerId === 'gemini-api' ||
+      providerId === 'ptah-pi'
         ? providerSessionRowSig()
         : null,
     authRequiredBanner: authRequiredBannerSig.asReadonly(),
@@ -673,7 +678,10 @@ function makeHarness(
   TestBed.configureTestingModule({
     imports: [ChatViewComponent],
     providers: [
-      { provide: PTAH_CLOCK, useValue: { now: signal(Date.now()), acquire: () => () => undefined } },
+      {
+        provide: PTAH_CLOCK,
+        useValue: { now: signal(Date.now()), acquire: () => () => undefined },
+      },
       provideSurfaceActiveTesting(),
       { provide: ElectronLayoutService, useValue: layoutStub },
       { provide: DisplayWindowSync, useValue: displayWindowStub },
@@ -1235,7 +1243,9 @@ describe('ChatViewComponent — provider-session sign-in and resume', () => {
     origin: null,
   };
   const reauth = (h: ReturnType<typeof makeHarness>) =>
-    (h.component as unknown as { onAuthReauth(): Promise<void> }).onAuthReauth();
+    (
+      h.component as unknown as { onAuthReauth(): Promise<void> }
+    ).onAuthReauth();
 
   it.each(['claude-cli', 'antigravity-cli'])(
     'opens Settings without checking %s sign-in for a provider mismatch',
@@ -1265,13 +1275,15 @@ describe('ChatViewComponent — provider-session sign-in and resume', () => {
     const mismatch: AuthRequiredBanner = {
       ...banner,
       errorCode: 'PROVIDER_MISMATCH',
-      message: 'This session runs on Antigravity; this workspace now uses Codex (subscription).',
+      message:
+        'This session runs on Antigravity; this workspace now uses Codex (subscription).',
     };
     h.authRequiredBannerSig.set(mismatch);
 
     expect(
-      (h.component as unknown as { authBannerMessage(): string | undefined })
-        .authBannerMessage(),
+      (
+        h.component as unknown as { authBannerMessage(): string | undefined }
+      ).authBannerMessage(),
     ).toBe(mismatch.message);
   });
 
@@ -1285,8 +1297,9 @@ describe('ChatViewComponent — provider-session sign-in and resume', () => {
     h.authRequiredBannerSig.set(banner);
     // The banner itself is deferred; its bound text is the row's hint.
     expect(
-      (h.component as unknown as { authBannerMessage(): string | undefined })
-        .authBannerMessage(),
+      (
+        h.component as unknown as { authBannerMessage(): string | undefined }
+      ).authBannerMessage(),
     ).toBe('Run `agy` once to sign in.');
 
     h.refreshAuthStatusMock.mockImplementationOnce(async () => {
@@ -1311,10 +1324,15 @@ describe('ChatViewComponent — provider-session sign-in and resume', () => {
       authenticated: true,
       signInHint: 'Run `agy` once to sign in.',
     });
-    h.authRequiredBannerSig.set({ ...banner, providerId: 'gemini-api', message: 'The saved Gemini API key was rejected.' });
+    h.authRequiredBannerSig.set({
+      ...banner,
+      providerId: 'gemini-api',
+      message: 'The saved Gemini API key was rejected.',
+    });
     expect(
-      (h.component as unknown as { authBannerMessage(): string | undefined })
-        .authBannerMessage(),
+      (
+        h.component as unknown as { authBannerMessage(): string | undefined }
+      ).authBannerMessage(),
     ).toBe('The saved Gemini API key was rejected.');
 
     await reauth(h);
@@ -1322,6 +1340,31 @@ describe('ChatViewComponent — provider-session sign-in and resume', () => {
     expect(h.refreshAuthStatusMock).not.toHaveBeenCalled();
     expect(h.codexStartMock).not.toHaveBeenCalled();
     expect(h.setCurrentViewMock).toHaveBeenCalledWith('settings');
+  });
+
+  it('keeps the Pi failure message and opens Settings instead of a CLI check', async () => {
+    const h = makeHarness({ renderAuthBannerTemplate: true });
+    h.providerSessionRowSig.set({
+      installed: true,
+      authenticated: false,
+      signInHint: 'Choose a Pi model source.',
+    });
+    h.authRequiredBannerSig.set({
+      ...banner,
+      providerId: 'ptah-pi',
+      message: 'The selected source has no key',
+    });
+    expect(
+      (
+        h.component as unknown as { authBannerMessage(): string | undefined }
+      ).authBannerMessage(),
+    ).toBe('The selected source has no key');
+
+    await reauth(h);
+
+    expect(h.refreshAuthStatusMock).not.toHaveBeenCalled();
+    expect(h.setCurrentViewMock).toHaveBeenCalledWith('settings');
+    expect(h.clearAuthRequiredBannerMock).toHaveBeenCalled();
   });
 
   it('keeps the banner with a note while the CLI is still signed out', async () => {
@@ -1348,10 +1391,16 @@ describe('ChatViewComponent — provider-session sign-in and resume', () => {
     const h = makeHarness({ renderAuthBannerTemplate: true });
     h.activeTabIdSig.set('tab-1');
     h.findTabByIdAcrossWorkspacesMock.mockImplementation((tabId: string) =>
-      tabId === 'tab-1' ? { tab: { id: 'tab-1', claudeSessionId: 'sess-1' } } : null,
+      tabId === 'tab-1'
+        ? { tab: { id: 'tab-1', claudeSessionId: 'sess-1' } }
+        : null,
     );
     const notices = TestBed.inject(ProviderSessionResumeNoticeService);
-    notices.flagIfResumeFailed('PROVIDER_SESSION_RESUME_FAILED', 'tab-1', 'sess-1');
+    notices.flagIfResumeFailed(
+      'PROVIDER_SESSION_RESUME_FAILED',
+      'tab-1',
+      'sess-1',
+    );
     h.fixture.detectChanges();
 
     expect(h.resetTabToFreshMock).not.toHaveBeenCalled();
@@ -1693,7 +1742,10 @@ describe('ChatViewComponent — standalone permission routing', () => {
   afterEach(() => TestBed.resetTestingModule());
 
   it('renders an inactive canvas pane approval from the real permission projection', () => {
-    const h = makeHarness({ sessionContextTabId: 'tab-2', renderCompactTemplate: true });
+    const h = makeHarness({
+      sessionContextTabId: 'tab-2',
+      renderCompactTemplate: true,
+    });
     h.tabsSig.update((tabs) => [
       ...tabs,
       { ...tabs[0], id: 'tab-2', claudeSessionId: 'sess-2' },
@@ -1703,9 +1755,11 @@ describe('ChatViewComponent — standalone permission routing', () => {
       return tab ? { tab, workspacePath: null } : null;
     });
     const permissions = TestBed.inject(PermissionHandlerService);
-    jest.spyOn(h.chatStoreStub, 'unmatchedPermissionsForTab').mockImplementation(
-      (tabId) => permissions.unmatchedPermissionsForTab(tabId),
-    );
+    jest
+      .spyOn(h.chatStoreStub, 'unmatchedPermissionsForTab')
+      .mockImplementation((tabId) =>
+        permissions.unmatchedPermissionsForTab(tabId),
+      );
     const request: PermissionRequest = {
       id: 'inactive-approval',
       tabId: 'tab-2',
@@ -1723,24 +1777,28 @@ describe('ChatViewComponent — standalone permission routing', () => {
     expect(permissions.unmatchedPermissions()).toEqual([]);
     h.fixture.detectChanges();
     expect(h.component.resolvedUnmatchedPermissions()).toEqual([request]);
-    expect(h.fixture.nativeElement.querySelector(
-      'ptah-permission-request-card[data-request-id="inactive-approval"]',
-    )).not.toBeNull();
+    expect(
+      h.fixture.nativeElement.querySelector(
+        'ptah-permission-request-card[data-request-id="inactive-approval"]',
+      ),
+    ).not.toBeNull();
   });
 
   it('renders a tab-only gateway permission in the owning full chat pane', () => {
     const h = makeHarness({ renderCompactTemplate: true });
     const tabId = h.activeTabIdSig();
     expect(tabId).not.toBeNull();
-    h.unmatchedPermissionsSig.set([{
-      id: 'gateway-approval',
-      tabId: tabId ?? undefined,
-      toolName: 'ptah_parity_fixture__parity_echo',
-      toolInput: {},
-      timestamp: Date.now(),
-      description: 'Allow connector call?',
-      timeoutAt: 0,
-    }]);
+    h.unmatchedPermissionsSig.set([
+      {
+        id: 'gateway-approval',
+        tabId: tabId ?? undefined,
+        toolName: 'ptah_parity_fixture__parity_echo',
+        toolInput: {},
+        timestamp: Date.now(),
+        description: 'Allow connector call?',
+        timeoutAt: 0,
+      },
+    ]);
 
     h.fixture.detectChanges();
     expect(h.component.resolvedUnmatchedPermissions()).toHaveLength(1);
@@ -1752,16 +1810,21 @@ describe('ChatViewComponent — standalone permission routing', () => {
   });
 
   it('does not show another tab’s gateway permission in this tile', () => {
-    const h = makeHarness({ sessionContextTabId: 'tile-other', renderCompactTemplate: true });
-    h.unmatchedPermissionsSig.set([{
-      id: 'gateway-approval',
-      tabId: 'tab-abc',
-      toolName: 'ptah_parity_fixture__parity_echo',
-      toolInput: {},
-      timestamp: Date.now(),
-      description: 'Allow connector call?',
-      timeoutAt: 0,
-    }]);
+    const h = makeHarness({
+      sessionContextTabId: 'tile-other',
+      renderCompactTemplate: true,
+    });
+    h.unmatchedPermissionsSig.set([
+      {
+        id: 'gateway-approval',
+        tabId: 'tab-abc',
+        toolName: 'ptah_parity_fixture__parity_echo',
+        toolInput: {},
+        timestamp: Date.now(),
+        description: 'Allow connector call?',
+        timeoutAt: 0,
+      },
+    ]);
 
     h.fixture.detectChanges();
     expect(h.component.resolvedUnmatchedPermissions()).toEqual([]);
@@ -1772,20 +1835,22 @@ describe('ChatViewComponent — standalone permission routing', () => {
 
   it('keeps a shared approval visible on a surviving routed target', () => {
     const h = makeHarness({ sessionContextTabId: 'tab-2' });
-    h.unmatchedPermissionsSig.set([{
-      id: 'shared-approval',
-      tabId: 'tab-1',
-      toolName: 'Bash',
-      toolInput: {},
-      timestamp: Date.now(),
-      description: 'Allow action?',
-      timeoutAt: 0,
-    }]);
+    h.unmatchedPermissionsSig.set([
+      {
+        id: 'shared-approval',
+        tabId: 'tab-1',
+        toolName: 'Bash',
+        toolInput: {},
+        timestamp: Date.now(),
+        description: 'Allow action?',
+        timeoutAt: 0,
+      },
+    ]);
     h.chatStoreStub.permissionTargetTabsFor.mockReturnValue(['tab-2']);
 
-    expect(h.component.resolvedUnmatchedPermissions().map((request) => request.id)).toEqual([
-      'shared-approval',
-    ]);
+    expect(
+      h.component.resolvedUnmatchedPermissions().map((request) => request.id),
+    ).toEqual(['shared-approval']);
     expect(h.activeTabIdSig()).toBe('tab-abc');
   });
 });
@@ -2684,7 +2749,9 @@ describe('ChatViewComponent — canvas start guard', () => {
       expect(h.sendOrQueueMessageMock).toHaveBeenCalledTimes(2);
       for (const call of [1, 2]) {
         expect(h.sendOrQueueMessageMock).toHaveBeenNthCalledWith(
-          call, expect.stringContaining('codex'), expect.objectContaining({ origin: 'generated' }),
+          call,
+          expect.stringContaining('codex'),
+          expect.objectContaining({ origin: 'generated' }),
         );
       }
       expect(h.removeResumableSubagentMock).toHaveBeenCalledTimes(3);
@@ -2926,8 +2993,25 @@ describe('ChatViewComponent — resolvedResumableSubagents() scoping', () => {
     const h = makeHarness();
     h.monitorSubagentsSig.set(
       new Map([
-        ['toolu_native', { parentToolUseId: 'toolu_native', agentType: 'codex', status: 'interrupted', nativeCycleId: 'thread-1:1', nativeCycleOrdinal: 1 } as SubagentRecord],
-        ['toolu_claude', { parentToolUseId: 'toolu_claude', agentType: 'Explore', status: 'interrupted', taskId: 'task-1' } as SubagentRecord],
+        [
+          'toolu_native',
+          {
+            parentToolUseId: 'toolu_native',
+            agentType: 'codex',
+            status: 'interrupted',
+            nativeCycleId: 'thread-1:1',
+            nativeCycleOrdinal: 1,
+          } as SubagentRecord,
+        ],
+        [
+          'toolu_claude',
+          {
+            parentToolUseId: 'toolu_claude',
+            agentType: 'Explore',
+            status: 'interrupted',
+            taskId: 'task-1',
+          } as SubagentRecord,
+        ],
       ]),
     );
     // Backend records carry the card id as toolCallId.
@@ -4027,18 +4111,26 @@ describe('ChatViewComponent — session budget banner wiring', () => {
     const { h, view } = setup();
     const queue = TestBed.inject(FollowUpQueueService);
     const enqueue = jest.spyOn(queue, 'enqueueBudgetAdvisory').mockReturnValue({
-      tabId: 'tab-abc', sessionId: SESSION, clientMessageId: 'wrap-up',
+      tabId: 'tab-abc',
+      sessionId: SESSION,
+      clientMessageId: 'wrap-up',
     });
-    const withdraw = jest.spyOn(queue, 'withdrawManualBudgetAdvisory').mockReturnValue(true);
+    const withdraw = jest
+      .spyOn(queue, 'withdrawManualBudgetAdvisory')
+      .mockReturnValue(true);
 
     await view.onBudgetWrapUp();
 
-    expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({
-      content: expect.stringContaining(
-        'Ptah budget monitor requested a handoff when this session reached 41.2M tokens (82.4% of its 50.0M-token budget).',
-      ),
-      tabId: 'tab-abc', sessionId: SESSION, automatic: false,
-    }));
+    expect(enqueue).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.stringContaining(
+          'Ptah budget monitor requested a handoff when this session reached 41.2M tokens (82.4% of its 50.0M-token budget).',
+        ),
+        tabId: 'tab-abc',
+        sessionId: SESSION,
+        automatic: false,
+      }),
+    );
     expect(h.sendOrQueueMessageMock).not.toHaveBeenCalled();
     expect(view.budgetWrapUpSent()).toBe(true);
     view.onBudgetCancelManualWrapUp();

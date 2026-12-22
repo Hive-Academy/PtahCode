@@ -694,6 +694,19 @@ export function isProviderSessionProviderId(
 }
 
 /**
+ * True when the user signs in to `providerId` through that provider's own CLI.
+ * Native API keys and Pi are set up in Ptah's settings, so a CLI sign-in check
+ * can never recover them.
+ */
+export function signsInThroughProviderCli(providerId: string): boolean {
+  return (
+    providerId !== 'ptah-pi' &&
+    isProviderSessionProviderId(providerId) &&
+    !isNativeApiProviderId(providerId)
+  );
+}
+
+/**
  * Exact text of the deliberate provider-session refusal for `providerId`: a
  * provider session is a chat or agent runtime and never serves Ptah's
  * internal (Claude SDK) model calls. Not a general auth failure. Pure, so
