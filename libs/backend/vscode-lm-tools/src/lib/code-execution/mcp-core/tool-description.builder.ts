@@ -2404,6 +2404,42 @@ export function buildMemorySearchTool(): MCPToolDefinition {
 }
 
 /**
+ * Build the ptah_knowledge_search tool definition
+ *
+ * The agent's own read path into a prepared knowledge base (U9 path 2). The
+ * description states the two things an agent cannot discover by calling it:
+ * that the decision record still filters the results, and that a base has to
+ * be turned on for the project first.
+ */
+export function buildKnowledgeSearchTool(): MCPToolDefinition {
+  return {
+    name: 'ptah_knowledge_search',
+    description:
+      'Search the knowledge base the user prepared for this project — their own documents and repositories, not the web. Every result carries the document or code location it came from, so cite it. The user\'s recorded technology decisions filter what comes back: while a choice is still open you get neutral guidance and comparisons ("compares X and Y") but not vendor-specific instructions, and the answer reports which branch applied. Returns a named error, not an empty result, when no base is enabled for this project.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: {
+          type: 'string',
+          description: 'What to look up, in natural language',
+        },
+        capability: {
+          type: 'string',
+          description:
+            'Optional decision area to narrow the search, e.g. "authentication" or "tenancy-model"',
+        },
+        limit: {
+          type: 'number',
+          description: 'Maximum concept cards to return (default: 5, max: 20)',
+        },
+      },
+      required: ['query'],
+    },
+    annotations: { readOnlyHint: true },
+  };
+}
+
+/**
  * Build the ptah_relevance_rank_files tool definition
  * Semantic file triage — rank files by relevance to a query
  */

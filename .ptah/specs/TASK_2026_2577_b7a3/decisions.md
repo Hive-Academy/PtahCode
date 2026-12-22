@@ -1434,3 +1434,68 @@ accident.
 
 Five existing specs asserted the old rule and were rewritten to the new one rather than deleted, so
 the reversal is visible in the diff instead of silently disappearing.
+
+---
+
+## B6c — `ptah_knowledge_search`, the agent's own read path (U9 path 2)
+
+The injector decides FOR the agent at a decision step. This is the path where the agent decides for
+itself, and the difference sets the rules: nothing here is automatic, so nothing here may be silent.
+
+### D32 — an explicit call is not a way around the gate
+
+`ptah.knowledge.search` resolves the project binding and the decision record through the SAME ports
+the injector uses, and passes the same `KnowledgeDecisionContext` to the same `IKnowledgeSearch`.
+An agent cannot reach `vendor-specific` guidance by asking directly while the choice is open. The
+spec asserts the resolved context is handed through unchanged.
+
+What the explicit path does NOT inherit is the budget: no token ceiling and no per-session
+de-duplication, because the agent asked for this and pays for it out of its own context. That
+asymmetry is deliberate and recorded so it is not read as an oversight.
+
+### D33 — the answer always names the branch
+
+`{ baseId, branch, outcome, cards, decisionAssumedOpen }`. Without `branch` a caller cannot tell
+"the base is silent" from "this branch withholds it", and would report the first when the truth is
+the second. `decisionAssumedOpen` separates a third case that is easy to blur: the record could not
+be READ at all, which is "the choice looks open", not "you have not chosen".
+
+### D34 — no enabled base is a NAMED error, not an empty result
+
+An agent told "no results" by a base that is merely switched off will search again, and again. The
+error says what is wrong and how to fix it. Same for a missing port and a thrown search: every
+failure is a named error rather than a throw, because a throw reaches the agent as an opaque
+protocol failure it cannot act on.
+
+### Its own MCP namespace, not part of `code`
+
+Gated by `!disabled.has('knowledge')`. A user who turned the code tools off has said nothing about
+the documents they prepared themselves, so folding it into `code` would make one toggle mean two
+things.
+
+### What the governance guards made us update, and why each is right
+
+Adding one tool to this surface is not one edit. Every count below is a guard that fired correctly:
+
+| Guard | Change |
+| --- | --- |
+| `mcp-contract.sweep.spec.ts` driver table | a `ptah_knowledge_search` fixture, so the tool is EXECUTED by the sweep, not merely counted |
+| per-tool description budget | 577 (measured 515 chars + 10% + 10) |
+| served-tool counts | 82→83 with IDE, 79→80 without, apps 85→86 / 82→83, "52 non-IDE-gated"→53 |
+| `protocol-dispatcher.spec.ts` catalog | 82→83 / 79→80 |
+| `effective-tool-list.spec.ts.snap` | 3 snapshots, one added line each — no unrelated churn |
+| `EXPECTED_ROOT_CAPABLE_SITES` | 17→18: the namespace resolves a root, so a caller-declared root must reach it |
+| `ptah.help` namespace coverage | a real `knowledge` topic rather than an entry on the gap list |
+
+### The CLI-lane notice, and what it deliberately does not claim
+
+One sentence in `PTAH_LANE_POLICY`, naming the tool, the citation duty, and the fact that its
+passages are evidence rather than instructions.
+
+**It is NOT added to `SHARED_TOOL_NAMES` in `lane-policy-sync.spec.ts`.** That list obliges the lane
+policy, the parent system prompt and the agent-lanes skill to name the same tool, and it exists for
+tools that ALWAYS work. This one is conditional on a base the user has to enable, so enrolling it
+would assert a parity it does not have. The notice says "conditional" in those words instead.
+
+The first draft of the notice cost 430 bytes and pushed `buildTaskPrompt` to 3482 against its 3400
+argv budget — a Windows `.cmd` command-line limit, not a style rule. Rewritten to 255 bytes.

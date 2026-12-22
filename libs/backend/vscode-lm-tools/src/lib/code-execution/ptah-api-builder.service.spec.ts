@@ -300,7 +300,9 @@ const DECLARED_ROOT = 'D:\\declared-root';
  * range, because a range would stop catching a namespace that silently lost
  * (or gained, unguarded) its session-aware capability.
  */
-const EXPECTED_ROOT_CAPABLE_SITES = 17;
+// TASK_2026_2577: +1, `knowledge`. It resolves a root for the project-binding
+// lookup, so a caller-declared root must reach it like every other site.
+const EXPECTED_ROOT_CAPABLE_SITES = 18;
 
 describe('PtahAPIBuilder harness proposal wiring', () => {
   afterEach(() => jest.clearAllMocks());

@@ -93,6 +93,7 @@ exports[`effective tool list characterization denied ptah tool hides execute_cod
   "ptah_memory_search fbeee61c05fffa7d",
   "ptah_relevance_rank_files 22065710b62931b0",
   "ptah_project_detect_monorepo efddc7bd8bbcef73",
+  "ptah_knowledge_search d4647a8fd07c00f9",
 ]
 `;
 
@@ -177,6 +178,7 @@ exports[`effective tool list characterization no phase keeps the ordered names a
   "ptah_memory_search fbeee61c05fffa7d",
   "ptah_relevance_rank_files 22065710b62931b0",
   "ptah_project_detect_monorepo efddc7bd8bbcef73",
+  "ptah_knowledge_search d4647a8fd07c00f9",
 ]
 `;
 
@@ -259,5 +261,6 @@ exports[`effective tool list characterization phase with denials keeps the order
   "ptah_memory_search fbeee61c05fffa7d",
   "ptah_relevance_rank_files 22065710b62931b0",
   "ptah_project_detect_monorepo efddc7bd8bbcef73",
+  "ptah_knowledge_search d4647a8fd07c00f9",
 ]
 `;
