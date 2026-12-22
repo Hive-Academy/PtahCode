@@ -20,7 +20,11 @@ import {
   ScopeDecisionsAdapter,
   type ScopeDecisionsFileReader,
 } from './scope-decisions.adapter';
-import type { KnowledgeReleaseBranch } from '@ptah-extension/knowledge-contracts';
+import {
+  KNOWLEDGE_RELEASE_BRANCHES,
+  type KnowledgeReleaseBranch,
+} from '@ptah-extension/knowledge-contracts';
+import { releaseBranchOf } from '../store/knowledge-rows';
 
 const silentLogger = { debug: () => undefined, warn: () => undefined };
 
@@ -261,5 +265,79 @@ describe('KnowledgeDecisionResolver', () => {
     });
 
     expect(context.branch).toBe('class-accepted');
+  });
+});
+
+describe('the stored decision state narrows as well as widens', () => {
+  const gate = new KnowledgeDecisionGate();
+
+  it('narrows a record that claims more than the user settled on', async () => {
+    // The user is still deciding; the file in the repository says the product
+    // is picked. The user's own answer wins in BOTH directions, or the gate
+    // would release vendor-specific material they never agreed to.
+    const resolver = new KnowledgeDecisionResolver(
+      gate,
+      adapterWith(record('product-accepted')),
+      projects('open'),
+    );
+
+    const context = await resolver.resolveForTool({
+      ...askQuestion('How should we authenticate users?'),
+      workspaceRoot: '/tmp/fixture/project',
+    });
+
+    expect(context.branch).toBe('open');
+    expect(context.resolvedByFallback).toBe(false);
+  });
+
+  it('tells a stored open apart from no stored state at all', async () => {
+    const stored = new KnowledgeDecisionResolver(
+      gate,
+      adapterWith(null),
+      projects('open'),
+    );
+    const unset = new KnowledgeDecisionResolver(
+      gate,
+      adapterWith(null),
+      projects(null),
+    );
+    const question = {
+      ...askQuestion('How should we authenticate users?'),
+      workspaceRoot: '/tmp/fixture/project',
+    };
+
+    // Both release the same branch, but only one of them is the user's answer.
+    expect(await stored.resolveForTool(question)).toMatchObject({
+      branch: 'open',
+      resolvedByFallback: false,
+    });
+    expect(await unset.resolveForTool(question)).toMatchObject({
+      branch: 'open',
+      resolvedByFallback: true,
+    });
+  });
+});
+
+describe('releaseBranchOf', () => {
+  it.each(KNOWLEDGE_RELEASE_BRANCHES.map((branch) => [branch]))(
+    'reads %s back as itself',
+    (branch: string) => {
+      expect(releaseBranchOf(branch)).toBe(branch);
+    },
+  );
+
+  it.each([
+    ['null', null],
+    ['undefined', undefined],
+    ['an empty string', ''],
+    ['the wrong case', 'OPEN'],
+    ['an unknown branch', 'all'],
+    ['a number', 123],
+    ['an object', {}],
+  ])('reads %s as not set, so the gate stays narrow', (
+    _name: string,
+    value: unknown,
+  ) => {
+    expect(releaseBranchOf(value)).toBeNull();
   });
 });

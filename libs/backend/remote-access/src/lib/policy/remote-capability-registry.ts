@@ -447,6 +447,31 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'indexing:cancel': SHARED,
   'indexing:getStatus': SHARED,
   'indexing:pause': SHARED,
+
+  /**
+   * The knowledge library stays HOST-ONLY in version 1.
+   *
+   * A base is built from the user's own documents and local repositories, and
+   * `knowledge:addSource` takes an absolute path on the host while
+   * `knowledge:search` returns passages of that private material. Version 1
+   * never scoped remote access to any of it, so the whole namespace fails
+   * closed: a remote client cannot read a base, point the host at a folder, or
+   * turn a base on for a project.
+   */
+  'knowledge:listBases': HOST_ONLY,
+  'knowledge:createBase': HOST_ONLY,
+  'knowledge:addSource': HOST_ONLY,
+  'knowledge:listSources': HOST_ONLY,
+  'knowledge:prepareSource': HOST_ONLY,
+  'knowledge:cancelPrepare': HOST_ONLY,
+  'knowledge:getReview': HOST_ONLY,
+  'knowledge:setReviewDecision': HOST_ONLY,
+  'knowledge:commitSource': HOST_ONLY,
+  'knowledge:deleteSource': HOST_ONLY,
+  'knowledge:getBinding': HOST_ONLY,
+  'knowledge:setBinding': HOST_ONLY,
+  'knowledge:search': HOST_ONLY,
+  'knowledge:coverage': HOST_ONLY,
   'llm:getDefaultProvider': SHARED,
   'llm:getProviderBaseUrl': SHARED,
   'llm:getProviderStatus': SHARED,

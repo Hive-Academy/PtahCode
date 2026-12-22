@@ -197,6 +197,17 @@ export const KNOWLEDGE_PUBLISH_TOOL_PATTERN =
 /** The chat seam: the user answering a decision page in their own words. */
 export const KNOWLEDGE_PROMPT_SEAM_TOOL = 'UserPromptSubmit';
 
+/**
+ * The explicit search seam: an agent calling `ptah_knowledge_search` itself.
+ *
+ * It carries its query directly. Without it the gate reads no text for this
+ * tool, files every explicit search under no decision area, and the resolver
+ * falls back to the open context — which withholds every class-bound and
+ * vendor-specific passage even when the project has settled on an approach.
+ */
+export const KNOWLEDGE_SEARCH_TOOL_PATTERN =
+  /^(?:mcp__ptah__)?ptah_knowledge_search$/;
+
 /** Longest query built from a tool input. */
 export const KNOWLEDGE_MAX_QUERY_CHARS = 600;
 
@@ -241,6 +252,10 @@ export function knowledgeQueryFromToolInput(
     if (typeof input['title'] === 'string') parts.push(input['title']);
   } else if (toolName === KNOWLEDGE_PROMPT_SEAM_TOOL) {
     if (typeof input['prompt'] === 'string') parts.push(input['prompt']);
+  } else if (KNOWLEDGE_SEARCH_TOOL_PATTERN.test(toolName)) {
+    if (typeof input['query'] === 'string') parts.push(input['query']);
+    if (typeof input['capability'] === 'string')
+      parts.push(input['capability']);
   }
   return parts.join(' ').trim().slice(0, KNOWLEDGE_MAX_QUERY_CHARS);
 }

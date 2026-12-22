@@ -24,7 +24,6 @@ import type {
 } from '../types/sdk-types/claude-sdk.types';
 import {
   KNOWLEDGE_ASK_USER_QUESTION_TOOL,
-  KNOWLEDGE_MAX_QUERY_CHARS,
   KNOWLEDGE_PROMPT_SEAM_TOOL,
   KNOWLEDGE_PUBLISH_TOOL_PATTERN,
   knowledgeQueryFromToolInput,
@@ -55,9 +54,6 @@ const PUBLISH_TOOL = KNOWLEDGE_PUBLISH_TOOL_PATTERN;
  * the delay, so the block is simply omitted.
  */
 export const KNOWLEDGE_INJECTION_BUDGET_MS = 1_500;
-
-/** Longest query the hook builds from a tool input. */
-const MAX_QUERY_CHARS = KNOWLEDGE_MAX_QUERY_CHARS;
 
 export interface KnowledgeInjectionGate {
   /** `PreToolUse` matcher; compose it with the other `PreToolUse` hooks. */
@@ -130,10 +126,15 @@ export async function buildKnowledgePromptBlock(
   decisions: IKnowledgeDecisionResolver,
   input: KnowledgePromptBlockInput,
 ): Promise<string> {
-  const query = input.prompt.trim().slice(0, MAX_QUERY_CHARS);
-  if (query === '') return '';
   const toolInput = { prompt: input.prompt };
   try {
+    // Inside the try, like the tool gate's own read: a caller that hands over a
+    // prompt that is not a string must lose the block, not the turn.
+    const query = knowledgeQueryFromToolInput(
+      KNOWLEDGE_PROMPT_SEAM_TOOL,
+      toolInput,
+    );
+    if (query === '') return '';
     const decision = await decisions.resolveForTool({
       toolName: KNOWLEDGE_PROMPT_SEAM_TOOL,
       toolInput,

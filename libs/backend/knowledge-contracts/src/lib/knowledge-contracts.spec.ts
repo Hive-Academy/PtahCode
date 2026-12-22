@@ -28,6 +28,8 @@ import {
   KNOWLEDGE_INJECTION_TOKEN_CEILING,
   knowledgeInjectionRefusal,
   comparisonLabel,
+  KNOWLEDGE_MAX_QUERY_CHARS,
+  knowledgeQueryFromToolInput,
 } from './knowledge-injection';
 
 const documentCitation: KnowledgeDocumentCitation = {
@@ -258,4 +260,84 @@ describe('comparisonLabel', () => {
       expect(comparisonLabel(vendors)).toBe('');
     },
   );
+});
+
+describe('knowledgeQueryFromToolInput', () => {
+  it('reads the query of an explicit ptah_knowledge_search call', () => {
+    // Without this the gate sees no text for the tool, files every explicit
+    // search under no decision area, and the resolver falls back to the open
+    // context — withholding exactly the material the agent asked for.
+    expect(
+      knowledgeQueryFromToolInput('ptah_knowledge_search', {
+        query: 'how do we bill annual plans',
+        capability: 'billing',
+      }),
+    ).toBe('how do we bill annual plans billing');
+  });
+
+  it('reads the MCP-prefixed name of the same tool', () => {
+    expect(
+      knowledgeQueryFromToolInput('mcp__ptah__ptah_knowledge_search', {
+        query: 'seat counting',
+      }),
+    ).toBe('seat counting');
+  });
+
+  it('reads a question, its header and its option labels', () => {
+    expect(
+      knowledgeQueryFromToolInput('AskUserQuestion', {
+        questions: [
+          {
+            question: 'Which processor?',
+            header: 'Payments',
+            options: [{ label: 'stripe' }, { label: 'paddle' }],
+          },
+        ],
+      }),
+    ).toBe('Which processor? Payments stripe paddle');
+  });
+
+  it('reads the title of a published artifact and never its body', () => {
+    expect(
+      knowledgeQueryFromToolInput('ptah_artifact_publish', {
+        title: 'Billing decision',
+        body: 'the agent own output that must not become the query',
+      }),
+    ).toBe('Billing decision');
+  });
+
+  it('reads the prompt of the chat seam', () => {
+    expect(
+      knowledgeQueryFromToolInput('UserPromptSubmit', {
+        prompt: 'we settled on a merchant of record',
+      }),
+    ).toBe('we settled on a merchant of record');
+  });
+
+  it('caps the query it builds', () => {
+    const query = knowledgeQueryFromToolInput('UserPromptSubmit', {
+      prompt: 'a'.repeat(KNOWLEDGE_MAX_QUERY_CHARS + 500),
+    });
+    expect(query).toHaveLength(KNOWLEDGE_MAX_QUERY_CHARS);
+  });
+
+  it.each([
+    ['no input at all', 'AskUserQuestion', undefined],
+    ['a null input', 'AskUserQuestion', null],
+    ['a string input', 'AskUserQuestion', 'not an object'],
+    ['nested nulls', 'AskUserQuestion', { questions: [null, { options: [null] }] }],
+    [
+      'wrongly typed fields',
+      'AskUserQuestion',
+      { questions: [{ question: 7, options: [{ label: 7 }] }] },
+    ],
+    ['a wrongly typed query', 'ptah_knowledge_search', { query: 7 }],
+    ['an unknown tool', 'Bash', { command: 'ls' }],
+  ])('returns an empty query for %s instead of throwing', (
+    _name: string,
+    tool: string,
+    input: unknown,
+  ) => {
+    expect(knowledgeQueryFromToolInput(tool, input)).toBe('');
+  });
 });

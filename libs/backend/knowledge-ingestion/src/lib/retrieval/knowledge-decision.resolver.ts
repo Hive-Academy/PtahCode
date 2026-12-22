@@ -78,6 +78,12 @@ export class KnowledgeDecisionGate implements IKnowledgeDecisionGate {
     ).toLowerCase();
     if (query === '') return null;
 
+    // Substring, not word-boundary, matching. The table holds STEMS shared with
+    // the chunker: `auth` has to match `authenticate`, which a word-boundary
+    // test rejects. The cost is that it also matches `author` and `authority`,
+    // so an unrelated question can be filed under a decision area. That costs
+    // precision, never safety: the branch still gates what may be released, and
+    // an irrelevant area yields passages that score too low to be injected.
     const matched = KNOWLEDGE_DECISION_AREAS.filter((area) =>
       CAPABILITY_TERMS[area].some((term) => query.includes(term)),
     );

@@ -96,7 +96,7 @@ const DECISION_CHOICES: readonly {
       <ptah-section-header
         heading="Your own knowledge"
         size="group"
-        description="Turn on a knowledge base so Ptah answers from your documents and code instead of from general knowledge."
+        description="Turn on a knowledge base and Ptah adds matching passages from your documents and code to the prompt, with the file each one came from."
       />
 
       @if (state.error(); as message) {

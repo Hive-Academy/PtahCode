@@ -1572,3 +1572,160 @@ The selector does not offer "add a source" or "create a base" — that is the li
 this surface links to it. There is also still **no folder picker**: no RPC opens a native directory
 dialog without side effects (`workspace:addFolder` opens one but also adds the folder to the
 workspace), so the library pane takes a typed path.
+
+## B9 — the "Knowledge used" turn strip, and what the visual check found
+
+### Turn attribution is by arrival time, and says so
+
+`knowledge:injected` carries `injectedAt` and no turn id, because the host injects from a
+`PreToolUse` / `UserPromptSubmit` hook that knows nothing about the renderer's turn grouping. The
+strip therefore asks `KnowledgeInjectionStore.forTurn(sessionId, turn.startTs, turn.settledEndTs)`
+— an attribution by arrival time, not an identity. An injection that lands between two turns is
+shown against the turn that was open when it arrived. Giving the payload a turn id would mean
+teaching the hook the renderer's grouping, which it does not and should not know.
+
+A turn with no known start gets **nothing**, not everything: `from === null` returns `[]`. A live
+turn leaves the window open-ended (`to === null`).
+
+### The contract was wrong, and the strip is what found it
+
+`KnowledgeInjectedEventPayload.passages` was typed `KnowledgePassageWire[]`, but the host publishes
+`KnowledgeInjectedPassage`, which carries `conceptSlug` and `vendors` and carries no `binding`. The
+renderer could not have read `vendors` — the D31 "compares X and Y" label — through the old type.
+`KnowledgeInjectedPassageWire` now mirrors the backend passage. No runtime change on the host side;
+the wire type had simply never been exercised by a reader.
+
+### The strip claims no refusal capability
+
+Tested explicitly: the copy must not contain "refus", "declin", "didn't answer" or "only from". The
+measured cosine distances show no threshold separates an answerable question from an unanswerable
+one (`unanswerable-pricing 0.664` and `unanswerable-sdk-language 0.632` sit inside the answerable
+range `0.729`–`0.793`), so "Ptah declined because it had nothing" would be a claim the system
+cannot make. A turn with no relevant knowledge simply has no strip.
+
+### Two spec stubs had to learn the new input
+
+`chat-transcript.component.html` binds `[knowledgeInjections]` on `ptah-message-bubble`. The
+transcript suites stub that selector, so the binding raised `NG0303` in about 24 tests until the
+input was added to `TranscriptMessageBubbleStub`
+(`transcript/testing/transcript-spec-harness.ts`) and to the local stub in
+`chat-view.keepalive.spec.ts`. The stubs mirror the real component's inputs by hand; a new bound
+input always costs these two edits.
+
+### The mandatory visual check found a release blocker in the Electron bundle
+
+`apps/ptah-electron/tsconfig.build.json` **overrides** `paths` with an explicit allowlist instead of
+inheriting `tsconfig.base.json`. `@ptah-extension/knowledge-contracts` and
+`@ptah-extension/knowledge-ingestion` were missing from it, so `nx build-dev ptah-electron` failed
+with eight `Could not resolve` errors from esbuild — in `agent-sdk` (four files), `rpc-handlers`
+(two) and the two schema modules. Lint, typecheck and every test suite passed throughout: nothing
+except an actual bundle of the Electron main process reads that file. CI's `build` target would
+have failed the same way.
+
+It is the only tsconfig in the workspace with such an allowlist (`grep -rl
+'"@ptah-extension/rpc-handlers"' --include=tsconfig*.json apps libs` returns it alone), so this is
+the one place a new backend library has to be registered a second time.
+
+### The visual check is a design-preview shot, not an e2e spec
+
+`apps/ptah-electron-e2e/src/design-preview/knowledge-library.shot.ts` captures the library pane,
+the review step, the Setup Hub selector before and after the base is on, and the expanded strip, in
+both themes. It runs under `design-preview.config.ts`, which is opt-in and never a gate. Every
+fixture in it is synthetic; no path, document or repository of the user's machine appears (U10).
+
+## Independent review — what two reviewers found, and what changed
+
+Two lanes of different families reviewed the branch: grok on the frontend knowledge UI
+(`review-frontend-knowledge-ui.md`, 7 blocking + 5 non-blocking) and antigravity/Gemini on the
+decision gate and project binding (`review-knowledge-decision-gate.md`, 2 blocking + 4
+non-blocking). Both reports are in this folder. Every finding below was verified against the code
+before it was acted on.
+
+### The review step was unreachable (the worst of them)
+
+`KnowledgePipeline.prepare` ran dedup → chunk → classify → embed and set `ready`. The library pane
+offers **Review** only for a source in `review`, and `'review'` was never written anywhere in
+`knowledge-ingestion`. So the whole U4 "review and exclude" step could not be reached: preparing a
+source stored it, and the user's only lever was a retroactive exclusion plus another full run.
+
+`PrepareOptions.stopAtReview` now ends a run after `classify`, sets the source to `review` and
+publishes a `review` progress tick, which is the signal the state service was already waiting for.
+`knowledge:prepareSource` sets it; `knowledge:commitSource` resumes at the cursor **without**
+`restart`, so storing only embeds instead of re-reading every file. The default is unchanged, which
+is why the eval harness and the search fixtures still prepare in one call.
+
+The stage enum already put `review` between `classify` and `embed`, and the review list shows
+per-document chunk counts, which exist only after chunking — so after classify is the only boundary
+that fits both.
+
+### Two bases could be on at once
+
+`knowledge_project_binding` is keyed `(base_id, scope_key)` and `enabledBinding` reads
+`WHERE enabled = 1 ORDER BY updated_at DESC LIMIT 1`. Enabling a second base left the first one
+enabled, so the row that answered depended on which was touched last. `setBinding` now turns the
+other rows of the scope off in the same call (U9 limit 1). Found independently by both reviewers.
+
+### Changing the decision state could hide a base that was still on
+
+`setDecisionBranch` wrote against the base the picker showed. Pick a base that is NOT on, change the
+decision, and the renderer recorded "nothing is on" while retrieval still used the base that was.
+Worse, the decision landed on a row the gate never reads, so it did nothing. It now targets
+`boundBaseId() ?? baseId`, and `applyBinding` no longer clears the project's on/off state for a
+write that concerned another base.
+
+### `knowledge:getBinding` read a stored decision back as "not set"
+
+It called `enabledBinding`, which only answers for a base that is ON. With the base off the Setup
+Hub showed "Not set" while the row still held `product-accepted`, and re-enabling silently brought
+that branch back. The new `KnowledgeStore.projectBinding` returns the scope's row whether or not it
+is enabled, and names the base only when it is.
+
+### An explicit `ptah_knowledge_search` was pinned to the narrowest branch
+
+`knowledgeQueryFromToolInput` handled `AskUserQuestion`, `ptah_artifact_publish` and
+`UserPromptSubmit`, but `knowledge-namespace.builder.ts` calls `resolveForTool` with
+`toolName: 'ptah_knowledge_search'`. The gate therefore read no text, matched no decision area, and
+the resolver fell back to the open context — withholding every class-bound and vendor-specific
+passage from the one caller that asked for them explicitly. `KNOWLEDGE_SEARCH_TOOL_PATTERN` now
+reads `query` and `capability`.
+
+### Smaller fixes, each with a test
+
+| Finding | Fix |
+| --- | --- |
+| A settled turn with no duration kept an open knowledge window | `knowledgeFor` leaves the window open only for a turn in `liveTurnIds()` |
+| `forgetSession` had no caller | `ConversationService` forgets a closed or reset tab's session; a `forceClose` pop-out keeps it |
+| The progress bar survived a successful store | `commitSource` clears it with the receipt |
+| A late `listSources` could land under a newer base | the response is dropped when the selection moved |
+| `keptCount` counted rejected documents the commit would not store | it applies the host's own rule |
+| The Setup Hub said Ptah answers "instead of from general knowledge" | it now says matching passages are added to the prompt |
+| `buildKnowledgePromptBlock` trimmed the prompt outside its `try` | the query is read inside, through the shared mapping |
+
+### Accepted, not fixed: `auth` matches `author`
+
+`CAPABILITY_TERMS` holds STEMS shared with the chunker, and the gate matches them as substrings, so
+`auth` also matches `author`, `authority` and `authoritative`. Narrowing the gate to word boundaries
+was tried and **reverted**: it broke "How should we authenticate users?", because the table has no
+`authenticate` entry and relies on the stem. The cost is precision, not safety — the branch still
+gates what may be released, and an unrelated area returns passages that score too low to be
+injected. Re-tuning the shared table needs the chunker re-tuned with it, which is its own change.
+
+### Not covered by a test: the live-turn window
+
+The `liveTurnIds()` guard in `knowledgeFor` has no test of its own. Driving it needs the transcript's
+streaming-boundary scaffolding, which is more setup than the one-line guard earns at this point. The
+store's `forTurn` boundaries are covered; this specific wiring is not.
+
+### The Electron app did not typecheck, and nothing in the branch had noticed
+
+Running `typecheck` for `ptah-electron` (not just the libraries) failed with four errors:
+`REMOTE_METHOD_POLICIES` in `remote-access` is `satisfies Record<RpcMethodName, RemoteMethodPolicy>`,
+and the fourteen `knowledge:*` names added in B6a had no entries. Every library check passed
+throughout, because only the app's own `tsconfig.app.json` pulls both halves together. CI's
+`typecheck` job would have failed.
+
+The whole namespace is **host-only**: a base is built from the user's own documents and local
+repositories, `knowledge:addSource` takes an absolute path on the host, and `knowledge:search`
+returns passages of that private material. Remote access to any of it was never scoped for version
+1, so it fails closed rather than inheriting `shared` from its neighbours. `remote-rpc-gate.spec.ts`
+counts policies per class; its host-only total moved from 165 to 179.

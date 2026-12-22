@@ -208,6 +208,7 @@ export class KnowledgeRpcHandlers {
         const { runId, startedAt, completion } = this.start(
           p.sourceId,
           p.restart,
+          true,
         );
         void completion.catch(() =>
           this.logger.error('[knowledge] Preparation failed', { runId }),
@@ -260,7 +261,9 @@ export class KnowledgeRpcHandlers {
       'knowledge:commitSource',
       schemas.KnowledgeCommitSourceParamsSchema,
       async ({ sourceId }) => {
-        const outcome = await this.start(sourceId, true).completion;
+        // Resumes at the review stop instead of restarting: the local stages
+        // are already committed, so storing only has to embed what was kept.
+        const outcome = await this.start(sourceId, false, false).completion;
         if (outcome.cancelled)
           throw new RpcUserError('Commit cancelled', 'INVALID_PARAMS');
         return {
@@ -293,15 +296,10 @@ export class KnowledgeRpcHandlers {
     this.method(
       'knowledge:getBinding',
       schemas.KnowledgeGetBindingParamsSchema,
-      (p) => {
-        const binding = this.store.enabledBinding(scopeKey(p));
-        return {
-          enabled: !!binding,
-          baseId: binding?.baseId ?? null,
-          disclosureAckAt: binding?.disclosureAckAt ?? null,
-          decisionBranch: binding?.decisionBranch ?? null,
-        };
-      },
+      // `projectBinding`, not `enabledBinding`: the disclosure acknowledgement
+      // and the decision state outlive a base being turned off, and the Setup
+      // Hub must not read a stored branch back as "not set".
+      (p) => this.store.projectBinding(scopeKey(p)),
     );
     this.method(
       'knowledge:setBinding',
@@ -360,7 +358,7 @@ export class KnowledgeRpcHandlers {
     return source;
   }
 
-  private start(sourceId: string, restart = false) {
+  private start(sourceId: string, restart = false, stopAtReview = false) {
     this.requireIdle(sourceId);
     const runId = randomUUID();
     const startedAt = Date.now();
@@ -371,6 +369,7 @@ export class KnowledgeRpcHandlers {
         const outcome = await this.pipeline.prepare(sourceId, {
           runId,
           restart,
+          stopAtReview,
           cancelled: () => run.cancelled,
         });
         if (outcome.cancelled) this.store.setSourceState(sourceId, 'review');

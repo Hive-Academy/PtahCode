@@ -83,6 +83,7 @@ export {
   KNOWLEDGE_MAX_QUERY_CHARS,
   KNOWLEDGE_PROMPT_SEAM_TOOL,
   KNOWLEDGE_PUBLISH_TOOL_PATTERN,
+  KNOWLEDGE_SEARCH_TOOL_PATTERN,
   knowledgeQueryFromToolInput,
 } from './lib/knowledge-injection';
 export type {

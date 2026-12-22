@@ -93,6 +93,17 @@ export interface PrepareOptions {
   /** Checked between items; a cancelled run leaves the cursor intact. */
   readonly cancelled?: () => boolean;
   readonly runId?: string;
+  /**
+   * End the run after `classify` and wait for the user's review.
+   *
+   * `knowledge:prepareSource` sets it, because U4 requires a review-and-exclude
+   * step and the review list shows per-document chunk counts, which exist only
+   * once chunking has run. `knowledge:commitSource` leaves it unset, so the same
+   * method resumes at the cursor and embeds what the user kept. A caller that
+   * wants the whole pipeline in one go — the eval harness, a test fixture —
+   * also leaves it unset.
+   */
+  readonly stopAtReview?: boolean;
 }
 
 export interface PrepareOutcome {
@@ -196,6 +207,25 @@ export class KnowledgePipeline {
       }
       lastStage = 'classify';
       if (cancelled()) return this.cancelledOutcome(runId, lastStage, outcome);
+
+      // -- the review stop ---------------------------------------------------
+      // Without this, a prepared source goes straight to `ready` and the
+      // library pane — which offers Review only for a source in `review` —
+      // never lets the user exclude anything. The stage cursor is already at
+      // `classify`, so the commit that follows resumes here and embeds.
+      if (options.stopAtReview) {
+        this.deps.store.setSourceState(sourceId, 'review');
+        this.publish({
+          sourceId,
+          baseId: source.baseId,
+          stage: 'review',
+          done: outcome.keptDocumentCount,
+          total: outcome.documentCount,
+          current: null,
+          at: this.now(),
+        });
+        return { runId, stage: 'review', cancelled: false, ...outcome };
+      }
 
       outcome.embeddedChunkCount = await this.runEmbedding(
         source,

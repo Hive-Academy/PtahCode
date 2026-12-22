@@ -710,6 +710,48 @@ export class KnowledgeStore {
   }
 
   /**
+   * What a project has recorded, enabled or not.
+   *
+   * `enabledBinding` answers only for a base that is ON, which is what the
+   * retrieval gate needs. A surface that shows the project's settings needs
+   * more: the disclosure acknowledgement and the decision state survive a base
+   * being turned off, and reading them back as "not set" would let the user
+   * re-enable a base and silently reactivate a branch they thought was unset.
+   */
+  projectBinding(scopeKey: string): {
+    readonly baseId: string | null;
+    readonly enabled: boolean;
+    readonly disclosureAckAt: number | null;
+    readonly decisionBranch: KnowledgeReleaseBranch | null;
+  } {
+    const row = this.db
+      .prepare(
+        `SELECT base_id, enabled, disclosure_ack_at, decision_branch
+           FROM knowledge_project_binding
+          WHERE scope_key = ?
+          ORDER BY enabled DESC, updated_at DESC LIMIT 1`,
+      )
+      .get(scopeKey) as Row | undefined;
+    if (!row) {
+      return {
+        baseId: null,
+        enabled: false,
+        disclosureAckAt: null,
+        decisionBranch: null,
+      };
+    }
+    const enabled = num(row['enabled']) === 1;
+    return {
+      // A base that is off is not bound to the project, so it is not named.
+      baseId: enabled ? String(row['base_id']) : null,
+      enabled,
+      disclosureAckAt:
+        row['disclosure_ack_at'] === null ? null : num(row['disclosure_ack_at']),
+      decisionBranch: releaseBranchOf(row['decision_branch']),
+    };
+  }
+
+  /**
    * Turns a base on or off for a project.
    *
    * Enabling REQUIRES the U8 acknowledgement. The refusal lives here rather
@@ -751,6 +793,20 @@ export class KnowledgeStore {
     const ackAt = input.enabled
       ? (priorAck ?? (input.disclosureAcknowledged ? at : null))
       : priorAck;
+
+    // One base at a time per project (U9 limit 1). `enabledBinding` reads the
+    // most recently updated enabled row, so a second enabled row would not
+    // break retrieval, but it would leave the Setup Hub and the gate disagreeing
+    // about which base is on.
+    if (input.enabled) {
+      this.db
+        .prepare(
+          `UPDATE knowledge_project_binding
+              SET enabled = 0, updated_at = ?
+            WHERE scope_key = ? AND base_id <> ? AND enabled = 1`,
+        )
+        .run(at, input.scopeKey, input.baseId);
+    }
 
     if (existing) {
       this.db

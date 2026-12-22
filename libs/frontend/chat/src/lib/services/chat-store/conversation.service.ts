@@ -26,6 +26,7 @@ import {
 import { MessageFinalizationService } from '@ptah-extension/chat-streaming';
 import { FollowUpQueueService } from './follow-up-queue.service';
 import { SessionLoaderService } from './session-loader.service';
+import { KnowledgeInjectionStore } from '../knowledge-injection.store';
 
 interface AbortTarget {
   readonly tabId: string;
@@ -39,6 +40,7 @@ export class ConversationService {
   private readonly sessionLoader = inject(SessionLoaderService);
   private readonly messageFinalization = inject(MessageFinalizationService);
   private readonly followUps = inject(FollowUpQueueService);
+  private readonly knowledgeInjections = inject(KnowledgeInjectionStore);
   private readonly injector = inject(Injector); // For lazy injection to avoid circular dependency
   private readonly logger = inject(LoggingService);
   private readonly _isStopping = signal(false);
@@ -68,8 +70,14 @@ export class ConversationService {
 
   constructor() {
     inject(DestroyRef).onDestroy(
-      this.tabManager.onTabClosed(({ tabId }) => {
+      this.tabManager.onTabClosed(({ tabId, sessionId, kind }) => {
         this.messageFinalization.clearPendingPrompts(tabId);
+        // The "Knowledge used" strips of a closed or cleared tab can never be
+        // shown again (U9 limit 5). `forceClose` is a pop-out transfer: the
+        // same session keeps streaming into another panel, so it keeps them.
+        if (sessionId !== null && kind !== 'forceClose') {
+          this.knowledgeInjections.forgetSession(sessionId);
+        }
       }),
     );
   }

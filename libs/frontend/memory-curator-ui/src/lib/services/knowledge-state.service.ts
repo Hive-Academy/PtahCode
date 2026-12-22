@@ -178,9 +178,21 @@ export class KnowledgeStateService implements MessageHandler {
       this._reviewDocuments().filter((doc) => doc.decision === 'exclude').length,
   );
 
+  /**
+   * Documents the commit will actually store.
+   *
+   * The same rule the host applies (`KnowledgePipeline.keptDocuments`): an
+   * explicit `keep` wins, and without a verdict a rejected document stays out.
+   * Counting every non-excluded document would promise more than the commit
+   * stores.
+   */
   public readonly keptCount = computed(
     () =>
-      this._reviewDocuments().filter((doc) => doc.decision !== 'exclude').length,
+      this._reviewDocuments().filter((doc) => {
+        if (doc.decision === 'exclude') return false;
+        if (doc.decision === 'keep') return true;
+        return doc.qualityStatus !== 'rejected';
+      }).length,
   );
 
   // -------------------------------------------------------------------------
@@ -290,9 +302,13 @@ export class KnowledgeStateService implements MessageHandler {
     this._sourcesState.set('loading');
     try {
       const { sources } = await this.rpc.listSources(baseId);
+      // A slower earlier response must not land under a newer selection: the
+      // rows carry the ids that Prepare, Review and Delete then act on.
+      if (this._selectedBaseId() !== baseId) return;
       this._sources.set(sources);
       this._sourcesState.set('ready');
     } catch (error: unknown) {
+      if (this._selectedBaseId() !== baseId) return;
       this._sourcesState.set('error');
       this._error.set(messageOf(error, 'The sources could not be read.'));
     }
@@ -450,6 +466,10 @@ export class KnowledgeStateService implements MessageHandler {
     try {
       const stored = await this.rpc.commitSource(sourceId);
       this._commitReceipt.set({ sourceTitle: title, ...stored });
+      // Storing runs the embed stage, which publishes progress ticks. Leaving
+      // the last one on screen would say "Building the local index" under a
+      // receipt that says the work is done.
+      this._progress.set(null);
       this.closeReview();
       await this.refreshSources();
       await this.refreshBases();
@@ -516,10 +536,15 @@ export class KnowledgeStateService implements MessageHandler {
     baseId: string,
     decisionBranch: KnowledgeReleaseBranchWire,
   ): Promise<void> {
-    const enabled = this._bindingEnabled() && this._boundBaseId() === baseId;
+    // The decision rides on the binding row of the base that is ON, not on the
+    // one the picker happens to show: the gate reads the enabled row, so a
+    // decision written anywhere else would be inert, and writing it against
+    // another base would report that base as off for the project.
+    const target = this._boundBaseId() ?? baseId;
+    const enabled = this._bindingEnabled() && this._boundBaseId() === target;
     try {
       const result = await this.rpc.setBinding({
-        baseId,
+        baseId: target,
         workspaceRoot: this.workspaceRoot(),
         enabled,
         // Re-stating an enable needs the acknowledgement again; the host keeps
@@ -527,7 +552,7 @@ export class KnowledgeStateService implements MessageHandler {
         ...(enabled ? { disclosureAcknowledged: true } : {}),
         decisionBranch,
       });
-      this.applyBinding(baseId, result);
+      this.applyBinding(target, result);
     } catch (error: unknown) {
       this._error.set(messageOf(error, 'The decision state was not saved.'));
     }
@@ -541,10 +566,20 @@ export class KnowledgeStateService implements MessageHandler {
       readonly decisionBranch: KnowledgeReleaseBranchWire | null;
     },
   ): void {
-    this._bindingEnabled.set(result.enabled);
     this._disclosureAckAt.set(result.disclosureAckAt);
     this._decisionBranch.set(result.decisionBranch);
-    this._boundBaseId.set(result.enabled ? baseId : null);
+    if (result.enabled) {
+      this._bindingEnabled.set(true);
+      this._boundBaseId.set(baseId);
+      return;
+    }
+    // A write that turned nothing on only speaks for the project when it
+    // concerned the base that was on. Otherwise another base is still on and
+    // saying "none" here would hide it.
+    if (this._boundBaseId() === null || this._boundBaseId() === baseId) {
+      this._bindingEnabled.set(false);
+      this._boundBaseId.set(null);
+    }
   }
 
   /**

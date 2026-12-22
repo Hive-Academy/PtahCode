@@ -452,6 +452,81 @@ describe('KnowledgeStateService', () => {
     expect(service.reviewSourceId()).toBeNull();
   });
 
+  it('commitSource() clears the progress bar it leaves behind', async () => {
+    rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
+    rpc.listSources.mockResolvedValue({ sources: [source('s1')] });
+    await service.refreshBases();
+    rpc.getReview.mockResolvedValue({
+      sourceId: 's1',
+      syncState: 'review',
+      documents: [reviewDoc('d1')],
+      rejectedCount: 0,
+      flaggedCount: 0,
+      pendingChunkCount: 0,
+    });
+    await service.openReview('s1');
+    // Storing runs the embed stage, which pushes its own ticks.
+    service.handleMessage({
+      type: MESSAGE_TYPES.KNOWLEDGE_PROGRESS,
+      payload: progressTick({ stage: 'embed', done: 30, total: 52 }),
+    });
+    expect(service.progressLabel()).not.toBeNull();
+    rpc.commitSource.mockResolvedValue({
+      storedDocumentCount: 4,
+      storedChunkCount: 52,
+      conceptCount: 7,
+      excludedDocumentCount: 1,
+    });
+
+    await service.commitSource();
+
+    expect(service.progressLabel()).toBeNull();
+  });
+
+  it('keptCount() counts what the host will store, not every non-excluded doc', async () => {
+    rpc.getReview.mockResolvedValue({
+      sourceId: 's1',
+      syncState: 'review',
+      documents: [
+        reviewDoc('kept'),
+        { ...reviewDoc('damaged'), qualityStatus: 'rejected' as const },
+        {
+          ...reviewDoc('rescued', 'keep'),
+          qualityStatus: 'rejected' as const,
+        },
+        reviewDoc('dropped', 'exclude'),
+      ],
+      rejectedCount: 2,
+      flaggedCount: 0,
+      pendingChunkCount: 0,
+    });
+
+    await service.openReview('s1');
+
+    // `kept` and `rescued`: a rejected document without a verdict stays out,
+    // the same rule `KnowledgePipeline.keptDocuments` applies.
+    expect(service.keptCount()).toBe(2);
+    expect(service.excludedCount()).toBe(1);
+  });
+
+  it('refreshSources() ignores a response that arrives under a newer base', async () => {
+    rpc.listBases.mockResolvedValue({ bases: [base('b1'), base('b2')] });
+    let releaseFirst: (value: { sources: unknown[] }) => void = () => undefined;
+    rpc.listSources
+      .mockImplementationOnce(
+        () => new Promise((resolve) => (releaseFirst = resolve)),
+      )
+      .mockResolvedValueOnce({ sources: [source('s-of-b2')] });
+
+    const stale = service.selectBase('b1');
+    await service.selectBase('b2');
+    releaseFirst({ sources: [source('s-of-b1')] });
+    await stale;
+
+    expect(service.selectedBaseId()).toBe('b2');
+    expect(service.sources().map((s) => s.id)).toEqual(['s-of-b2']);
+  });
+
   it('deleteSource() records the whole cascade as a receipt', async () => {
     rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
     rpc.listSources.mockResolvedValue({ sources: [source('s1')] });
@@ -624,6 +699,56 @@ describe('KnowledgeStateService', () => {
       disclosureAcknowledged: true,
       decisionBranch: 'product-accepted',
     });
+    expect(service.bindingEnabled()).toBe(true);
+    expect(service.boundBaseId()).toBe('b1');
+  });
+
+  it('setDecisionBranch() writes against the base that is ON, not the one shown', async () => {
+    // The gate reads the ENABLED binding row. A decision written against the
+    // base the picker happens to show would be inert, and would report that
+    // base as off for the project while another one is still on.
+    rpc.getBinding.mockResolvedValue({
+      baseId: 'b1',
+      enabled: true,
+      disclosureAckAt: 10,
+      decisionBranch: null,
+    });
+    await service.refreshBinding();
+    rpc.setBinding.mockResolvedValue({
+      enabled: true,
+      disclosureAckAt: 10,
+      decisionBranch: 'class-accepted',
+    });
+
+    await service.setDecisionBranch('b2', 'class-accepted');
+
+    expect(rpc.setBinding).toHaveBeenCalledWith({
+      baseId: 'b1',
+      workspaceRoot: '/tmp/fixture/project',
+      enabled: true,
+      disclosureAcknowledged: true,
+      decisionBranch: 'class-accepted',
+    });
+    expect(service.bindingEnabled()).toBe(true);
+    expect(service.boundBaseId()).toBe('b1');
+  });
+
+  it('a write that enabled nothing does not report another base as off', async () => {
+    rpc.getBinding.mockResolvedValue({
+      baseId: 'b1',
+      enabled: true,
+      disclosureAckAt: 10,
+      decisionBranch: null,
+    });
+    await service.refreshBinding();
+    rpc.setBinding.mockResolvedValue({
+      enabled: false,
+      disclosureAckAt: null,
+      decisionBranch: null,
+    });
+
+    await service.setBinding('b2', false);
+
     expect(service.bindingEnabled()).toBe(true);
     expect(service.boundBaseId()).toBe('b1');
   });

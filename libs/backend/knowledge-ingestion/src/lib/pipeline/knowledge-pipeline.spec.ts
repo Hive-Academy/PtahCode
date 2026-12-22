@@ -221,6 +221,49 @@ maybe('the knowledge pipeline', () => {
     expect(ticks.some((tick) => tick.stage === 'embed')).toBe(true);
   });
 
+  it('stops at the review boundary and leaves the source waiting for the user', async () => {
+    // What `knowledge:prepareSource` asks for. Without the stop the source goes
+    // straight to `ready` and the library pane, which offers Review only for a
+    // source in `review`, never lets the user exclude anything.
+    const outcome = await pipeline.prepare(sourceId, { stopAtReview: true });
+
+    expect(outcome.stage).toBe('review');
+    expect(outcome.cancelled).toBe(false);
+    expect(outcome.embeddedChunkCount).toBe(0);
+    expect(embedder.texts).toHaveLength(0);
+    expect(store.getSource(sourceId)?.syncState).toBe('review');
+    // The review list needs per-document chunk counts, so chunking has run.
+    expect(outcome.chunkCount).toBeGreaterThan(0);
+    expect(chunkTexts().length).toBeGreaterThan(0);
+    // And the renderer is told, so it can open the review without polling.
+    expect(ticks.some((tick) => tick.stage === 'review')).toBe(true);
+    expect(ticks.some((tick) => tick.stage === 'embed')).toBe(false);
+  });
+
+  it('resumes from the review stop and embeds only what was kept', async () => {
+    // What `knowledge:commitSource` asks for: no restart, so the local stages
+    // are not redone, and the exclusion the user just made is applied.
+    await pipeline.prepare(sourceId, { stopAtReview: true });
+    const excluded = store
+      .listDocuments(sourceId)
+      .find((d) => d.relativePath === 'exclude-me.md');
+    store.setReviewDecision({
+      sourceId,
+      documentId: excluded?.id,
+      decision: 'exclude',
+    });
+
+    const outcome = await pipeline.prepare(sourceId);
+
+    expect(outcome.stage).toBe('embed');
+    expect(outcome.keptDocumentCount).toBe(2);
+    expect(store.getSource(sourceId)?.syncState).toBe('ready');
+    expect(embedder.texts.length).toBeGreaterThan(0);
+    for (const text of embedder.texts) {
+      expect(text).not.toContain('the user does not want in the base');
+    }
+  });
+
   it('never embeds or chunks an excluded document (criterion 3)', async () => {
     // Extract and review first, as the real flow does.
     await pipeline.prepare(sourceId);
@@ -652,6 +695,71 @@ maybe('the knowledge store', () => {
       disclosureAcknowledged: false,
     });
     expect(back.decisionBranch).toBe('product-accepted');
+  });
+
+  it('turns the previous base off when another one is enabled (U9 limit 1)', () => {
+    const other = store.createBase({ name: 'Second base' }).id;
+    store.setBinding({
+      baseId,
+      scopeKey: '/workspace/project',
+      enabled: true,
+      disclosureAcknowledged: true,
+    });
+
+    store.setBinding({
+      baseId: other,
+      scopeKey: '/workspace/project',
+      enabled: true,
+      disclosureAcknowledged: true,
+    });
+
+    // One answer per project: the gate and the Setup Hub cannot disagree about
+    // which base is on, whichever row happens to be the most recent.
+    expect(store.enabledBinding('/workspace/project')?.baseId).toBe(other);
+    expect(
+      db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM knowledge_project_binding
+            WHERE scope_key = ? AND enabled = 1`,
+        )
+        .get('/workspace/project') as { n: number },
+    ).toEqual({ n: 1 });
+  });
+
+  it('reports the stored decision of a project whose base is off', () => {
+    store.setBinding({
+      baseId,
+      scopeKey: '/workspace/project',
+      enabled: true,
+      disclosureAcknowledged: true,
+      decisionBranch: 'class-accepted',
+    });
+    store.setBinding({
+      baseId,
+      scopeKey: '/workspace/project',
+      enabled: false,
+      disclosureAcknowledged: false,
+    });
+
+    const binding = store.projectBinding('/workspace/project');
+
+    // `enabledBinding` says nothing is on, which is true. The Setup Hub still
+    // has to show what the user decided, or re-enabling would silently bring a
+    // branch back that the surface had just reported as unset.
+    expect(store.enabledBinding('/workspace/project')).toBeNull();
+    expect(binding.enabled).toBe(false);
+    expect(binding.baseId).toBeNull();
+    expect(binding.decisionBranch).toBe('class-accepted');
+    expect(binding.disclosureAckAt).not.toBeNull();
+  });
+
+  it('reports an empty project binding for a scope with no row', () => {
+    expect(store.projectBinding('/workspace/other')).toEqual({
+      baseId: null,
+      enabled: false,
+      disclosureAckAt: null,
+      decisionBranch: null,
+    });
   });
 
   it('marks implements links stale when the repository commit advances', () => {
