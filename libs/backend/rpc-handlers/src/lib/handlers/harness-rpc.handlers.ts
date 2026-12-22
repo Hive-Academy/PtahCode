@@ -57,7 +57,13 @@ import {
   readProjectState,
   seedProjectStateFile,
 } from '@ptah-extension/vscode-lm-tools';
-import { buildSeedProjectState } from '@ptah-extension/shared/schemas';
+import {
+  ProjectStateSchema,
+  buildBlueprintSeedState,
+  buildSeedProjectState,
+  getBlueprint,
+  refreshBuildPathSuggestionForState,
+} from '@ptah-extension/shared/schemas';
 import { probeStackToolchain } from '@ptah-extension/workspace-intelligence';
 import {
   PLUGIN_MARKETPLACE_TOKENS,
@@ -122,6 +128,7 @@ import type {
   ToolchainProbeResult,
 } from '@ptah-extension/shared';
 import { resolveStackProfileForPlatform } from '@ptah-extension/shared';
+import type { ProjectState } from '@ptah-extension/shared';
 
 const SkillProjectionManifestSchema = z.object({
   entries: z.record(z.string(), z.object({ source: z.string() })),
@@ -1195,6 +1202,7 @@ export class HarnessRpcHandlers {
           availableSkillIds,
           ...(workspaceRoot ? { projectRoot: workspaceRoot } : {}),
           stateSeeded: seeded.stateSeeded,
+          blueprintSeeded: seeded.blueprintSeeded,
           gitignoreCovered: seeded.gitignoreCovered,
           // The start screen exists only where the project page does.
           pageMode: true,
@@ -1255,6 +1263,74 @@ export class HarnessRpcHandlers {
   }
 
   /**
+   * The blueprint seed of a blueprint start, or `undefined` when the intake is
+   * not one or the blueprint cannot be used. Every refusal is logged with its
+   * reason, and the caller then seeds from the free text instead.
+   */
+  private buildBlueprintSeed(
+    intake: NewProjectIntake,
+    now: string,
+  ): ProjectState | undefined {
+    const { blueprint: ref, blueprintInput: input } = intake;
+    if (ref === undefined || input === undefined) return undefined;
+    const blueprint = getBlueprint(ref.id);
+    if (blueprint === undefined || blueprint.version !== ref.version) {
+      this.logger.warn(
+        '[harness:start-new-project] Blueprint not available; seeding from the text',
+        {
+          blueprintId: ref.id,
+          reason: blueprint === undefined ? 'unknown id' : 'version mismatch',
+        },
+      );
+      return undefined;
+    }
+    const built = buildBlueprintSeedState(
+      blueprint,
+      {
+        name: input.name,
+        ...(input.groups === undefined ? {} : { groups: input.groups }),
+        ...(input.featureChoices === undefined
+          ? {}
+          : { featureChoices: input.featureChoices }),
+        ...(input.gapAnswers === undefined
+          ? {}
+          : { gapAnswers: input.gapAnswers }),
+        // Facts the text gave stay as they are; an unknown never overwrites a
+        // value the blueprint seed sets (the seed skips an id it already holds).
+        ...(intake.facts === undefined ? {} : { facts: intake.facts }),
+        ...(intake.unknown === undefined ? {} : { unknown: intake.unknown }),
+      },
+      now,
+      randomUUID,
+    );
+    if (built.kind === 'invalid') {
+      this.logger.warn(
+        '[harness:start-new-project] Blueprint seed was invalid; seeding from the text',
+        {
+          blueprintId: ref.id,
+          paths: built.issues.map((issue) => issue.path),
+        },
+      );
+      return undefined;
+    }
+    if (input.deadlineWeeks === undefined) return built.state;
+    const withDeadline = ProjectStateSchema.safeParse({
+      ...built.state,
+      deadline: {
+        label: 'Time I can give',
+        weeks: input.deadlineWeeks,
+        source: 'user',
+      },
+    });
+    if (withDeadline.success) return withDeadline.data;
+    this.logger.warn(
+      '[harness:start-new-project] Deadline not recorded in the blueprint seed',
+      { paths: withDeadline.error.issues.map((issue) => issue.path.join('.')) },
+    );
+    return built.state;
+  }
+
+  /**
    * Write the first project state for the intake, then make sure the project's
    * `.gitignore` keeps the state files out of version control. Never throws:
    * a failed seed is reported as `stateSeeded: false` and the prompt then tells
@@ -1265,10 +1341,12 @@ export class HarnessRpcHandlers {
     workspaceRoot: string | undefined,
   ): Promise<{
     stateSeeded: boolean;
+    blueprintSeeded: boolean;
     gitignoreCovered: boolean;
   }> {
     const notSeeded = {
       stateSeeded: false,
+      blueprintSeeded: false,
       gitignoreCovered: false,
     };
     if (!workspaceRoot) {
@@ -1278,7 +1356,21 @@ export class HarnessRpcHandlers {
       return notSeeded;
     }
     const now = new Date().toISOString();
-    const built = buildSeedProjectState(intake, now, randomUUID);
+    const blueprintState = this.buildBlueprintSeed(intake, now);
+    const built =
+      blueprintState !== undefined
+        ? { kind: 'ok' as const, state: blueprintState }
+        : buildSeedProjectState(
+            // A blueprint start that could not seed must not leave its ref in
+            // the free-text file: the state would claim a blueprint it holds
+            // no values from.
+            intake.blueprint !== undefined &&
+              intake.blueprintInput !== undefined
+              ? { ...intake, blueprint: undefined }
+              : intake,
+            now,
+            randomUUID,
+          );
     if (built.kind === 'invalid') {
       this.logger.warn(
         '[harness:start-new-project] Seed project state was invalid; not written',
@@ -1286,10 +1378,12 @@ export class HarnessRpcHandlers {
       );
       return notSeeded;
     }
+    // The build-path suggestion comes from the facts for every start, the
+    // user's own text included. It does nothing while there is no decision.
     const written = await seedProjectStateFile(
       this.fileSystem,
       workspaceRoot,
-      built.state,
+      refreshBuildPathSuggestionForState(built.state),
     );
     if (written.kind === 'io-error') {
       this.logger.warn(
@@ -1300,6 +1394,7 @@ export class HarnessRpcHandlers {
     }
     return {
       stateSeeded: true,
+      blueprintSeeded: blueprintState !== undefined,
       gitignoreCovered: await this.ensureStateGitignore(workspaceRoot),
     };
   }

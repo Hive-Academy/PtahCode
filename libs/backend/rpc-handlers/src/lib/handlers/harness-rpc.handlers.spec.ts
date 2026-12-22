@@ -2801,6 +2801,184 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
     );
   });
 
+  describe('blueprint start', () => {
+    const BLUEPRINT = { id: 'paid-community', version: '1.0.0' };
+    const BLUEPRINT_INPUT = {
+      name: 'Club',
+      featureChoices: { courses: true },
+      gapAnswers: { pricing: 'monthly' },
+      deadlineWeeks: 8,
+    };
+
+    function readState(suite: Suite): Record<string, unknown> {
+      return JSON.parse(readFileText(suite, STATE_PATH) ?? '{}');
+    }
+
+    it('seeds the file from the blueprint and keeps its source and ref', async () => {
+      const suite = buildSuite();
+      const result = await start(suite, {
+        intake: {
+          ...INTAKE,
+          blueprint: BLUEPRINT,
+          blueprintInput: BLUEPRINT_INPUT,
+        },
+      });
+
+      expect(result).toMatchObject({ success: true, stateSeeded: true });
+      const state = readState(suite) as {
+        blueprint: { id: string; version: string };
+        title: string;
+        parts: { source: string }[];
+        decisions: { source: string; status: string }[];
+        deadline: { weeks: number; source: string };
+      };
+      expect(state.blueprint).toMatchObject(BLUEPRINT);
+      expect(state.title).toBe('Club');
+      expect(state.parts.length).toBeGreaterThan(0);
+      expect(state.parts.every((part) => part.source === 'blueprint')).toBe(
+        true,
+      );
+      expect(state.decisions.length).toBeGreaterThan(0);
+      expect(
+        state.decisions.every(
+          (decision) =>
+            decision.source === 'blueprint' && decision.status === 'open',
+        ),
+      ).toBe(true);
+      expect(state.deadline).toMatchObject({ weeks: 8, source: 'user' });
+    });
+
+    it('tells the agent the page holds the blueprint', async () => {
+      const suite = buildSuite();
+      const result = await start(suite, {
+        intake: {
+          ...INTAKE,
+          blueprint: BLUEPRINT,
+          blueprintInput: BLUEPRINT_INPUT,
+        },
+      });
+
+      expect(result.success && result.seedPrompt).toContain(
+        'The page already holds the blueprint',
+      );
+    });
+
+    it('keeps the old file as project-state.previous.json', async () => {
+      const suite = buildSuite();
+      suite.fileSystem.__state.files.set(
+        '/ws/.ptah/project-state.json',
+        new TextEncoder().encode('{"old":true}'),
+      );
+      await start(suite, {
+        intake: {
+          ...INTAKE,
+          blueprint: BLUEPRINT,
+          blueprintInput: BLUEPRINT_INPUT,
+        },
+      });
+
+      expect(readFileText(suite, '/ws/.ptah/project-state.previous.json')).toBe(
+        '{"old":true}',
+      );
+      expect(readState(suite)).toHaveProperty('blueprint');
+    });
+
+    it('merges the facts the text gave and never overwrites a blueprint value with an unknown', async () => {
+      const suite = buildSuite();
+      await start(suite, {
+        intake: {
+          ...INTAKE,
+          blueprint: BLUEPRINT,
+          blueprintInput: BLUEPRINT_INPUT,
+          unknown: [
+            { id: 'name', label: 'Name' },
+            { id: 'when', label: 'When' },
+          ],
+        },
+      });
+
+      const state = readState(suite) as {
+        facts: { id: string; value: string | null; source: string }[];
+      };
+      expect(state.facts.find((fact) => fact.id === 'what')?.value).toBe(
+        'A paid community',
+      );
+      expect(state.facts.find((fact) => fact.id === 'name')).toMatchObject({
+        value: 'Club',
+        source: 'user',
+      });
+      expect(state.facts.find((fact) => fact.id === 'when')).toMatchObject({
+        value: null,
+        source: 'unknown',
+      });
+    });
+
+    it.each([
+      ['an unknown id', { id: 'no-such-blueprint', version: '1.0.0' }],
+      ['a version mismatch', { id: 'paid-community', version: '0.0.1' }],
+    ])('falls back to the text seed on %s', async (_label, blueprint) => {
+      const suite = buildSuite();
+      const result = await start(suite, {
+        intake: { ...INTAKE, blueprint, blueprintInput: BLUEPRINT_INPUT },
+      });
+
+      expect(result).toMatchObject({ success: true, stateSeeded: true });
+      const state = readState(suite) as { parts: unknown[] };
+      expect(state).not.toHaveProperty('blueprint');
+      expect(state.parts).toEqual([]);
+      expect(suite.logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('Blueprint not available'),
+        expect.objectContaining({ blueprintId: blueprint.id }),
+      );
+      expect(result.success && result.seedPrompt).not.toContain(
+        'The page already holds the blueprint',
+      );
+    });
+
+    it('falls back to the text seed when the blueprint inputs are invalid', async () => {
+      const suite = buildSuite();
+      const result = await start(suite, {
+        intake: {
+          ...INTAKE,
+          blueprint: BLUEPRINT,
+          blueprintInput: { name: 'Club', gapAnswers: { nope: 'x' } },
+        },
+      });
+
+      expect(result).toMatchObject({ success: true, stateSeeded: true });
+      expect(readState(suite)).not.toHaveProperty('blueprint');
+      expect(suite.logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('Blueprint seed was invalid'),
+        expect.objectContaining({ paths: ['gapAnswers.nope'] }),
+      );
+    });
+
+    it('refuses an intake whose blueprint name is missing before any side effect', async () => {
+      const suite = buildSuite();
+      const result = await start(suite, {
+        intake: {
+          ...INTAKE,
+          blueprint: BLUEPRINT,
+          blueprintInput: { name: '  ' },
+        },
+      });
+
+      expect(result.success).toBe(false);
+      expect(readFileText(suite, STATE_PATH)).toBeUndefined();
+    });
+
+    it('leaves the free-text path unchanged without a blueprint', async () => {
+      const suite = buildSuite();
+      const result = await start(suite, { intake: INTAKE });
+
+      expect(result).toMatchObject({ success: true, stateSeeded: true });
+      expect(readState(suite)).not.toHaveProperty('blueprint');
+      expect(result.success && result.seedPrompt).not.toContain(
+        'The page already holds the blueprint',
+      );
+    });
+  });
+
   it('sets stateSeeded false and tells the agent to create the file when the seed fails', async () => {
     const suite = buildSuite();
     const original =

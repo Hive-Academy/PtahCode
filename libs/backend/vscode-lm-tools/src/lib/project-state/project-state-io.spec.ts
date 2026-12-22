@@ -7,6 +7,7 @@ import { PROJECT_STATE_LIMITS } from '@ptah-extension/shared';
 import type { ProjectState } from '@ptah-extension/shared';
 import {
   buildSeedProjectState,
+  getBlueprint,
   parseProjectStateUpdate,
 } from '@ptah-extension/shared/schemas';
 import type { ProjectStateUpdate } from '@ptah-extension/shared/schemas';
@@ -71,6 +72,32 @@ function plantLinks(fs: MockFileSystemProvider, links: string[]): void {
     }
     return original ? original(target) : fs.stat(target);
   });
+}
+
+/** The build-path decision as the agent writes it: open, with no recommendation. */
+function agentBuildPathDecision(): Record<string, unknown> {
+  const shared = getBlueprint('paid-community')?.decisions.find(
+    (item) => item.kind === 'build-path',
+  );
+  if (shared === undefined) throw new Error('no build-path decision');
+  return {
+    id: shared.id,
+    kind: 'build-path',
+    title: shared.title,
+    explain: shared.explain,
+    expensive: true,
+    affects: [],
+    options: shared.options.map(({ recommended: _cleared, ...rest }) => rest),
+    status: 'open',
+    source: 'agent',
+  };
+}
+
+function recommendedIds(state: ProjectState): string[] {
+  const decision = state.decisions.find((item) => item.id === 'build-path');
+  return (decision?.options ?? [])
+    .filter((option) => option.recommended === true)
+    .map((option) => option.id);
 }
 
 describe('project-state-io', () => {
@@ -482,6 +509,91 @@ describe('project-state-io', () => {
       const result = await updateProjectState(fs, ROOT, patch({}), options);
       expect(result.kind).toBe('read');
       expect(fs.writeFile).not.toHaveBeenCalled();
+    });
+
+    it('refreshes the build-path suggestion from the facts after each patch', async () => {
+      store(fs, JSON.stringify(seed()));
+      await updateProjectState(
+        fs,
+        ROOT,
+        patch({ upsert: { decisions: [agentBuildPathDecision()] } }),
+        options,
+      );
+      const before = stored(fs).decisions.find((d) => d.id === 'build-path');
+      expect(recommendedIds(stored(fs))).toEqual([]);
+      expect(before?.simple?.why).toContain('Not enough facts yet');
+
+      const facts = [
+        {
+          id: 'preferences',
+          label: 'Preferences',
+          value:
+            'We know SQL well and want plain Postgres, with reports for the finance team.',
+          source: 'agent',
+        },
+        {
+          id: 'scale',
+          label: 'Scale',
+          value: 'About 2,000 members in the first year',
+          source: 'agent',
+        },
+        {
+          id: 'budget',
+          label: 'Budget',
+          value: 'Our budget is tight',
+          source: 'agent',
+        },
+      ];
+      const result = await updateProjectState(
+        fs,
+        ROOT,
+        patch({ upsert: { facts } }),
+        options,
+      );
+      expect(result.kind).toBe('written');
+      const after = stored(fs);
+      expect(recommendedIds(after)).toEqual(['supabase']);
+      expect(
+        after.decisions.find((d) => d.id === 'build-path')?.simple?.why,
+      ).toContain('Ptah suggests Supabase');
+      expect((await readProjectState(fs, ROOT)).kind).toBe('ok');
+    });
+
+    it('does not create a build-path decision or touch an answered one', async () => {
+      store(fs, JSON.stringify(seed()));
+      await updateProjectState(
+        fs,
+        ROOT,
+        patch({ upsert: { facts: [newFact('goal')] } }),
+        options,
+      );
+      expect(stored(fs).decisions).toEqual([]);
+
+      await updateProjectState(
+        fs,
+        ROOT,
+        patch({
+          upsert: {
+            decisions: [
+              {
+                ...agentBuildPathDecision(),
+                status: 'decided',
+                answer: 'custom',
+              },
+            ],
+          },
+        }),
+        options,
+      );
+      await updateProjectState(
+        fs,
+        ROOT,
+        patch({ upsert: { facts: [newFact('more')] } }),
+        options,
+      );
+      const decision = stored(fs).decisions.find((d) => d.id === 'build-path');
+      expect(decision?.answer).toBe('custom');
+      expect(recommendedIds(stored(fs))).toEqual([]);
     });
   });
 

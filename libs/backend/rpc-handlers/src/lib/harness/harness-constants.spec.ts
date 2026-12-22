@@ -792,6 +792,58 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
     });
   });
 
+  describe('blueprint seed', () => {
+    const prompt = buildNewProjectSeedPrompt(BASE_INTAKE, {
+      stateSeeded: true,
+      blueprintSeeded: true,
+    });
+
+    it('says the page already holds the blueprint and that its values are drafts', () => {
+      expect(prompt).toContain('The page already holds the blueprint');
+      expect(prompt).toContain(
+        'the parts, the open decisions and the estimates',
+      );
+      expect(prompt).toContain('They are drafts');
+      expect(prompt).not.toContain('holds what I told you');
+    });
+
+    it('refines with the state tool after reading first', () => {
+      expect(prompt).toContain('Read it first with an empty patch');
+      expect(prompt).toContain('refine it with `ptah_project_state_update`');
+      expect(prompt).toContain('Refine, do not rebuild');
+    });
+
+    it('never answers a decision for the user and keeps costly ones open', () => {
+      expect(prompt).toContain('Every decision in the file is open');
+      expect(prompt).toContain('Never answer one for me');
+      expect(prompt).toContain(
+        'A costly decision stays open until I say it in chat',
+      );
+    });
+
+    it('keeps the blueprint source on blueprint values', () => {
+      expect(prompt).toContain('Keep `source: "blueprint"`');
+      expect(prompt).toContain('"From blueprint"');
+      expect(prompt).toContain('draft estimates');
+    });
+
+    it('still forbids AskUserQuestion in page mode', () => {
+      expect(prompt).toContain('Never use AskUserQuestion here');
+    });
+
+    it('does not appear without the blueprint flag', () => {
+      for (const context of [
+        {},
+        { stateSeeded: true },
+        { stateSeeded: false, blueprintSeeded: true },
+      ]) {
+        expect(buildNewProjectSeedPrompt(BASE_INTAKE, context)).not.toContain(
+          'The page already holds the blueprint',
+        );
+      }
+    });
+  });
+
   describe('costly decisions', () => {
     it('defines costly as expensive or expensiveAfter', () => {
       const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
@@ -837,6 +889,12 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
       expect(text).toContain('Not enough facts yet to suggest a path');
       expect(text).toContain('no clear leader');
       expect(text).toContain('name the missing signals');
+    });
+
+    it('says the host re-checks the suggestion against the facts', () => {
+      const text = block(buildNewProjectSeedPrompt(BASE_INTAKE));
+      expect(text).toContain('re-checks this suggestion against the facts');
+      expect(text).toContain('write each fact you rely on as a fact');
     });
 
     it('keeps the wording a suggestion and honours a platform I named', () => {
