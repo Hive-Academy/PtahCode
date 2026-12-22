@@ -1,0 +1,145 @@
+:host {
+  display: block;
+  container-type: inline-size;
+}
+
+/* One short strip: four small cells, no inner frames, space separates them. */
+.strip {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--np-space-item, 1rem);
+  padding: var(--np-card-pad, 1rem);
+  border: 1px solid oklch(var(--bc) / 0.12);
+  border-radius: 0.75rem;
+  background: var(--sec-surface-2);
+}
+
+@container (min-width: 480px) {
+  .strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container (min-width: 700px) {
+  .strip {
+    grid-template-columns: 1.5fr 0.9fr 1.3fr 1.3fr;
+  }
+}
+
+.cell {
+  display: grid;
+  align-content: start;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.cell p,
+.cell h2 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.cell-label,
+.muted {
+  color: var(--sec-muted);
+}
+
+.cell-label {
+  font-weight: 500;
+}
+
+.clamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+
+.clamp-one {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.of {
+  font-weight: 500;
+  color: var(--sec-muted);
+}
+
+.bars {
+  display: flex;
+  gap: 0.2rem;
+}
+
+.bar {
+  flex: 1 1 0;
+  height: 0.25rem;
+  border-radius: 0.125rem;
+  background: oklch(var(--bc) / 0.12);
+}
+
+.bar-on {
+  background: var(--sec-run);
+}
+
+.gauges {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gauge {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--np-space-group, 0.5rem);
+  min-width: 0;
+}
+
+.gauge-bars {
+  display: inline-flex;
+  gap: 0.125rem;
+  align-self: center;
+}
+
+.gauge-bar {
+  width: 0.75rem;
+  height: 0.25rem;
+  border-radius: 0.125rem;
+  background: oklch(var(--bc) / 0.12);
+}
+
+.gauge-bar-on[data-band='1'] {
+  background: var(--sec-done);
+}
+
+.gauge-bar-on[data-band='2'] {
+  background: var(--sec-need);
+}
+
+.gauge-bar-on[data-band='3'] {
+  background: var(--sec-err);
+}
+
+/* A text link with no inner padding, so it starts on the same left edge as the text above it. */
+.link-button {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ptah-link, currentColor);
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.link-button:focus-visible {
+  outline: 2px solid oklch(var(--p));
+  outline-offset: 2px;
+  border-radius: 0.125rem;
+}

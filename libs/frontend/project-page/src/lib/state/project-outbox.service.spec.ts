@@ -1,0 +1,532 @@
+import { signal } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { ComposerRestoreService } from '@ptah-extension/chat';
+import { TabManagerService } from '@ptah-extension/chat-state';
+import { ClaudeRpcService } from '@ptah-extension/core';
+import type { ProjectDecision, ProjectState } from '@ptah-extension/shared';
+import { type OutboxRecord } from './apply-outbox';
+import { ProjectOutboxService } from './project-outbox.service';
+import { ProjectStateStore } from './project-state.store';
+
+const A = '3f1c2d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f';
+const B = '9b2d1c0e-7f6a-4b5c-9d8e-1f2a3b4c5d6e';
+const ROOT = '/work/app';
+const KEY = `ptah.projectOutbox.v2:${ROOT}`;
+
+function auth(over: Partial<ProjectDecision> = {}): ProjectDecision {
+  return {
+    id: 'auth',
+    title: 'How do people sign in?',
+    explain: 'x',
+    expensive: true,
+    affects: [],
+    options: [
+      {
+        id: 'sso',
+        label: 'Single sign-on',
+        description: 'a',
+        costNow: 'x',
+        costLater: 'y',
+      },
+      {
+        id: 'pw',
+        label: 'Passwords',
+        description: 'b',
+        costNow: 'x',
+        costLater: 'y',
+      },
+    ],
+    status: 'open',
+    source: 'agent',
+    ...over,
+  };
+}
+
+function makeState(over: Partial<ProjectState> = {}): ProjectState {
+  return {
+    schemaVersion: 1,
+    stateId: A,
+    revision: 1,
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    stage: { index: 1, total: 4, label: 'Brief' },
+    status: 'waiting',
+    facts: [],
+    groups: [],
+    parts: [
+      {
+        id: 'api',
+        name: 'API',
+        class: 'build',
+        role: 'x',
+        talksTo: [],
+        removable: true,
+        included: true,
+        color: 'c1',
+        glyph: 'A',
+        source: 'agent',
+      },
+    ],
+    decisions: [auth()],
+    questions: [
+      { id: 'q1', label: 'Who pays?', answer: null, source: 'agent' },
+    ],
+    roadmap: [],
+    gate: { briefConfirmed: true, created: false },
+    ...over,
+  };
+}
+
+function userMessage(rawContent: string, timestamp: number) {
+  return {
+    id: `m${timestamp}`,
+    role: 'user',
+    timestamp,
+    rawContent,
+    streamingState: null,
+  };
+}
+
+describe('ProjectOutboxService', () => {
+  const restore = jest.fn();
+  // The composer queue: text waits here until the chat box shows it.
+  const queue = new Map<string, string>();
+  const fakeComposer = {
+    restore: (tab: string, texts: readonly string[]) => {
+      restore(tab, texts);
+      const text = texts.filter((t) => t.trim()).join('\n');
+      if (text)
+        queue.set(tab, queue.has(tab) ? `${queue.get(tab)}\n${text}` : text);
+    },
+    pendingFor: (tab: string) => queue.get(tab) ?? null,
+    consume: (tab: string) => {
+      const text = queue.get(tab) ?? null;
+      queue.delete(tab);
+      return text;
+    },
+  };
+  const tabList = signal<unknown[]>([]);
+  const findAcross = jest.fn();
+  let outbox: ProjectOutboxService;
+  let store: ProjectStateStore;
+
+  function setup(): void {
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: ClaudeRpcService, useValue: { call: jest.fn() } },
+        { provide: ComposerRestoreService, useValue: fakeComposer },
+        {
+          provide: TabManagerService,
+          useValue: {
+            tabs: tabList.asReadonly(),
+            findTabByIdAcrossWorkspaces: findAcross,
+          },
+        },
+      ],
+    });
+    outbox = TestBed.inject(ProjectOutboxService);
+    store = TestBed.inject(ProjectStateStore);
+    store.applyPull(ROOT, { kind: 'ok', state: makeState() });
+  }
+
+  const record = () => outbox.recordFor(ROOT)();
+  const stored = (): OutboxRecord | null => {
+    const raw = localStorage.getItem(KEY);
+    return raw ? (JSON.parse(raw) as OutboxRecord) : null;
+  };
+
+  beforeEach(() => {
+    localStorage.clear();
+    restore.mockReset();
+    queue.clear();
+    findAcross.mockReset();
+    tabList.set([]);
+    jest.spyOn(Date, 'now').mockReturnValue(1_000);
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  describe('drafting', () => {
+    beforeEach(setup);
+
+    it('drafts a decision answer as one sentence and saves it', () => {
+      expect(outbox.draftDecision(ROOT, auth(), 'sso')).toBe(true);
+      const [entry] = record().entries;
+      expect(entry).toMatchObject({
+        kind: 'decision',
+        targetId: 'auth',
+        value: 'sso',
+        text: 'How do people sign in: Single sign-on.',
+        phase: 'drafted',
+      });
+      expect(record().stateId).toBe(A);
+      expect(stored()?.entries).toHaveLength(1);
+      expect(outbox.viewFor(ROOT)()?.decisions[0].standing).toBe('drafted');
+    });
+
+    it('replaces an earlier answer for the same decision', () => {
+      outbox.draftDecision(ROOT, auth(), 'sso');
+      outbox.draftDecision(ROOT, auth(), 'pw');
+      expect(record().entries).toHaveLength(1);
+      expect(record().entries[0].value).toBe('pw');
+    });
+
+    it('refuses an unknown option and a blank answer', () => {
+      expect(outbox.draftDecision(ROOT, auth(), 'nope')).toBe(false);
+      expect(
+        outbox.draftQuestion(ROOT, { id: 'q1', label: 'Who pays?' }, '  '),
+      ).toBe(false);
+      expect(record().entries).toEqual([]);
+    });
+
+    it('refuses an answer the file already records', () => {
+      store.applyPull(ROOT, {
+        kind: 'ok',
+        state: makeState({
+          decisions: [auth({ status: 'decided', answer: 'sso' })],
+        }),
+      });
+      expect(outbox.draftDecision(ROOT, auth(), 'sso')).toBe(false);
+      expect(record().entries).toEqual([]);
+    });
+
+    it('drafts a question answer and a part removal', () => {
+      expect(
+        outbox.draftQuestion(
+          ROOT,
+          { id: 'q1', label: 'Who pays?' },
+          'The buyer',
+        ),
+      ).toBe(true);
+      expect(outbox.draftPartRemoval(ROOT, { id: 'api', name: 'API' })).toBe(
+        true,
+      );
+      expect(record().entries.map((e) => e.text)).toEqual([
+        'Who pays: The buyer.',
+        'Remove the part "API" from the project.',
+      ]);
+    });
+
+    it('defers without answering, and a later answer ends the deferral', () => {
+      outbox.defer(ROOT, 'auth');
+      outbox.defer(ROOT, 'auth');
+      expect(record().deferred).toEqual(['auth']);
+      expect(record().entries).toEqual([]);
+      expect(outbox.viewFor(ROOT)()?.decisions[0].standing).toBe('deferred');
+      outbox.draftDecision(ROOT, auth(), 'pw');
+      expect(record().deferred).toEqual([]);
+    });
+
+    it('withdraws a drafted or in-composer entry and never a sent one', () => {
+      outbox.draftDecision(ROOT, auth(), 'sso');
+      const id = record().entries[0].id;
+      expect(outbox.withdraw(ROOT, id)).toBe(true);
+      expect(record().entries).toEqual([]);
+      expect(stored()).toBeNull();
+
+      outbox.draftDecision(ROOT, auth(), 'sso');
+      outbox.composeDrafted(ROOT, 'tab-1');
+      const inComposer = record().entries[0].id;
+      expect(outbox.withdraw(ROOT, inComposer)).toBe(true);
+      expect(outbox.withdraw(ROOT, inComposer)).toBe(false);
+    });
+
+    it('takes a queued in-composer text out of the composer queue and keeps the others', () => {
+      outbox.draftDecision(ROOT, auth(), 'sso');
+      outbox.draftPartRemoval(ROOT, { id: 'api', name: 'API' });
+      outbox.composeDrafted(ROOT, 'tab-1');
+      const first = record().entries[0].id;
+      expect(outbox.withdrawBlockReason(ROOT, first)).toBeNull();
+      expect(outbox.withdraw(ROOT, first)).toBe(true);
+      expect(queue.get('tab-1')).toBe(
+        'Remove the part "API" from the project.',
+      );
+    });
+
+    it('refuses to clear an in-composer answer that already reached the chat box', () => {
+      outbox.draftDecision(ROOT, auth(), 'sso');
+      outbox.composeDrafted(ROOT, 'tab-1');
+      const id = record().entries[0].id;
+      queue.clear(); // the chat box took the text
+      expect(outbox.withdrawBlockReason(ROOT, id)).toContain('chat box');
+      expect(outbox.withdraw(ROOT, id)).toBe(false);
+      expect(record().entries).toHaveLength(1);
+      // The user deleted the text there and says so.
+      expect(outbox.withdraw(ROOT, id, { composerTextDeleted: true })).toBe(
+        true,
+      );
+      expect(record().entries).toEqual([]);
+    });
+
+    it('removes the old queued text when a draft replaces an in-composer entry', () => {
+      outbox.draftDecision(ROOT, auth(), 'sso');
+      outbox.composeDrafted(ROOT, 'tab-1');
+      expect(outbox.draftDecision(ROOT, auth(), 'pw')).toBe(true);
+      expect(queue.has('tab-1')).toBe(false);
+      expect(record().entries).toHaveLength(1);
+      expect(record().entries[0]).toMatchObject({
+        value: 'pw',
+        phase: 'drafted',
+      });
+    });
+
+    it('does not replace an in-composer draft whose text is already in the chat box', () => {
+      outbox.draftDecision(ROOT, auth(), 'sso');
+      outbox.composeDrafted(ROOT, 'tab-1');
+      queue.clear();
+      expect(outbox.draftDecision(ROOT, auth(), 'pw')).toBe(false);
+      expect(record().entries[0]).toMatchObject({
+        value: 'sso',
+        phase: 'in-composer',
+      });
+    });
+  });
+
+  describe('chat box', () => {
+    beforeEach(setup);
+
+    it('composes only drafted entries once and marks them in-composer', () => {
+      outbox.draftDecision(ROOT, auth(), 'sso');
+      outbox.draftPartRemoval(ROOT, { id: 'api', name: 'API' });
+      expect(outbox.composeDrafted(ROOT, 'tab-1')).toBe(2);
+      expect(restore).toHaveBeenCalledTimes(1);
+      expect(restore).toHaveBeenCalledWith('tab-1', [
+        'How do people sign in: Single sign-on.',
+        'Remove the part "API" from the project.',
+      ]);
+      expect(record().entries.map((e) => e.phase)).toEqual([
+        'in-composer',
+        'in-composer',
+      ]);
+      expect(record().entries[0].composedAt).toBe(1_000);
+
+      expect(outbox.composeDrafted(ROOT, 'tab-1')).toBe(0);
+      expect(restore).toHaveBeenCalledTimes(1);
+
+      outbox.draftQuestion(ROOT, { id: 'q1', label: 'Who pays?' }, 'The buyer');
+      expect(outbox.composeDrafted(ROOT, 'tab-1')).toBe(1);
+      expect(restore).toHaveBeenLastCalledWith('tab-1', [
+        'Who pays: The buyer.',
+      ]);
+    });
+
+    it('puts one in-composer entry back, and nothing else', () => {
+      outbox.draftDecision(ROOT, auth(), 'sso');
+      const id = record().entries[0].id;
+      expect(outbox.putBack(ROOT, 'tab-1', id)).toBe(false);
+      outbox.composeDrafted(ROOT, 'tab-1');
+      restore.mockClear();
+      expect(outbox.putBack(ROOT, 'tab-1', id)).toBe(true);
+      expect(restore).toHaveBeenCalledWith('tab-1', [
+        'How do people sign in: Single sign-on.',
+      ]);
+      expect(record().entries[0].phase).toBe('in-composer');
+    });
+
+    it('turns in-composer into sent-seen when a user message holds the text, and stores the confirmation', () => {
+      const tab = { id: 'tab-1', messages: [] as unknown[] };
+      tabList.set([tab]);
+      outbox.draftDecision(ROOT, auth(), 'sso');
+      outbox.composeDrafted(ROOT, 'tab-1');
+      TestBed.tick();
+      expect(record().entries[0].phase).toBe('in-composer');
+
+      tabList.set([
+        {
+          ...tab,
+          messages: [
+            userMessage('Okay. How do people sign in: Single sign-on.', 2_000),
+          ],
+        },
+      ]);
+      TestBed.tick();
+      expect(record().entries[0].phase).toBe('sent-seen');
+      expect(record().confirmations).toEqual({ auth: 'sso' });
+      expect(stored()?.confirmations).toEqual({ auth: 'sso' });
+    });
+
+    it('does not count an older message, an assistant message, or other text', () => {
+      outbox.draftDecision(ROOT, auth(), 'sso');
+      outbox.composeDrafted(ROOT, 'tab-1');
+      tabList.set([
+        {
+          id: 'tab-1',
+          messages: [
+            userMessage('How do people sign in: Single sign-on.', 999),
+            {
+              ...userMessage('How do people sign in: Single sign-on.', 2_000),
+              role: 'assistant',
+            },
+            userMessage('something else', 2_000),
+          ],
+        },
+      ]);
+      TestBed.tick();
+      expect(record().entries[0].phase).toBe('in-composer');
+      expect(record().confirmations).toEqual({});
+    });
+
+    it('finds the tab across workspaces when it is not in the active set', () => {
+      outbox.draftDecision(ROOT, auth(), 'sso');
+      outbox.composeDrafted(ROOT, 'tab-1');
+      findAcross.mockReturnValue({
+        tab: {
+          id: 'tab-1',
+          messages: [
+            userMessage('How do people sign in: Single sign-on.', 1_500),
+          ],
+        },
+        workspacePath: ROOT,
+      });
+      tabList.set([]);
+      TestBed.tick();
+      expect(record().entries[0].phase).toBe('sent-seen');
+    });
+  });
+
+  describe('confirmation and reconcile', () => {
+    beforeEach(setup);
+
+    it('stores a confirmation for the option the file holds', () => {
+      store.applyPull(ROOT, {
+        kind: 'ok',
+        state: makeState({
+          decisions: [auth({ status: 'decided', answer: 'sso' })],
+        }),
+      });
+      TestBed.tick();
+      expect(outbox.viewFor(ROOT)()?.decisions[0].needsConfirmation).toBe(true);
+      outbox.confirmChoice(ROOT, 'auth', 'sso');
+      expect(outbox.viewFor(ROOT)()?.decisions[0].confirmed).toBe(true);
+      expect(outbox.viewFor(ROOT)()?.canCreate).toBe(true);
+    });
+
+    it('removes the entry when the file records it and keeps the confirmation', () => {
+      const tab = { id: 'tab-1', messages: [] as unknown[] };
+      tabList.set([tab]);
+      outbox.draftDecision(ROOT, auth(), 'sso');
+      outbox.composeDrafted(ROOT, 'tab-1');
+      tabList.set([
+        {
+          ...tab,
+          messages: [
+            userMessage('How do people sign in: Single sign-on.', 1_000),
+          ],
+        },
+      ]);
+      TestBed.tick();
+      store.applyPush(ROOT, {
+        kind: 'ok',
+        state: makeState({
+          revision: 2,
+          decisions: [auth({ status: 'decided', answer: 'sso' })],
+        }),
+      });
+      TestBed.tick();
+      expect(record().entries).toEqual([]);
+      expect(outbox.viewFor(ROOT)()?.decisions[0].confirmed).toBe(true);
+    });
+
+    it('lets the file win when it holds a different answer', () => {
+      outbox.draftDecision(ROOT, auth(), 'sso');
+      store.applyPush(ROOT, {
+        kind: 'ok',
+        state: makeState({
+          revision: 2,
+          decisions: [auth({ status: 'decided', answer: 'pw' })],
+        }),
+      });
+      TestBed.tick();
+      expect(record().entries).toEqual([]);
+      expect(outbox.viewFor(ROOT)()?.decisions[0].standing).toBe('decided');
+    });
+
+    it('discards the record when the file is a new project', () => {
+      outbox.draftDecision(ROOT, auth(), 'sso');
+      outbox.confirmChoice(ROOT, 'auth', 'sso');
+      store.applyPush(ROOT, {
+        kind: 'ok',
+        state: makeState({ stateId: B, revision: 1 }),
+      });
+      TestBed.tick();
+      expect(record()).toEqual({
+        stateId: B,
+        entries: [],
+        confirmations: {},
+        deferred: [],
+      });
+      expect(stored()).toBeNull();
+    });
+  });
+
+  describe('storage', () => {
+    it('restores a record saved earlier', () => {
+      const saved: OutboxRecord = {
+        stateId: A,
+        entries: [
+          {
+            id: 'e1',
+            kind: 'decision',
+            targetId: 'auth',
+            value: 'sso',
+            text: 'How do people sign in: Single sign-on.',
+            phase: 'in-composer',
+            createdAt: 1,
+            composedAt: 2,
+          },
+        ],
+        confirmations: {},
+        deferred: ['auth'],
+      };
+      localStorage.setItem(KEY, JSON.stringify(saved));
+      setup();
+      expect(record()).toEqual(saved);
+      TestBed.tick();
+      expect(record()).toEqual(saved);
+    });
+
+    it('discards a record of another project when the file is read', () => {
+      localStorage.setItem(
+        KEY,
+        JSON.stringify({
+          stateId: B,
+          entries: [],
+          confirmations: { auth: 'sso' },
+          deferred: [],
+        }),
+      );
+      setup();
+      outbox.recordFor(ROOT);
+      TestBed.tick();
+      expect(record().confirmations).toEqual({});
+      expect(record().stateId).toBe(A);
+    });
+
+    it('discards a corrupt record and removes it', () => {
+      localStorage.setItem(KEY, '{broken');
+      setup();
+      expect(record().entries).toEqual([]);
+      expect(localStorage.getItem(KEY)).toBeNull();
+      expect(outbox.storageNotice()).toBeNull();
+    });
+
+    it('falls back to memory with a notice when storage cannot be written', () => {
+      setup();
+      jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new Error('quota');
+      });
+      expect(outbox.draftDecision(ROOT, auth(), 'sso')).toBe(true);
+      expect(record().entries).toHaveLength(1);
+      expect(outbox.storageNotice()).toMatch(/this session only/);
+    });
+
+    it('falls back to memory with a notice when storage cannot be read', () => {
+      jest.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+        throw new Error('denied');
+      });
+      setup();
+      expect(record().entries).toEqual([]);
+      expect(outbox.storageNotice()).not.toBeNull();
+      expect(outbox.draftDecision(ROOT, auth(), 'sso')).toBe(true);
+    });
+  });
+});

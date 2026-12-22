@@ -1,0 +1,389 @@
+import {
+  isCostlyDecision,
+  type ProjectDecision,
+  type ProjectPart,
+  type ProjectQuestion,
+  type ProjectState,
+} from '@ptah-extension/shared';
+
+/**
+ * Pure outbox logic: the local record of answers the user has put on the
+ * page, how it is cleaned against the file, and the view the page renders
+ * (file plus local overlay). No Angular, no storage, no clock.
+ *
+ * The page never speaks as the user: an entry is only text that goes to the
+ * chat box, and the file records a decision only after the agent has written
+ * it (decision D18 of the plan).
+ */
+
+export type OutboxEntryKind = 'decision' | 'question' | 'part-removal';
+
+/**
+ * `drafted`: on the page only. `in-composer`: put in the chat box, not yet
+ * sent. `sent-seen`: the renderer saw a user message with the text.
+ */
+export type OutboxPhase = 'drafted' | 'in-composer' | 'sent-seen';
+
+export interface OutboxEntry {
+  id: string;
+  kind: OutboxEntryKind;
+  /** Decision, question or part id. */
+  targetId: string;
+  /** Option id (decision), answer text (question) or `remove` (part). */
+  value: string;
+  /** The sentence the user sends. Plain text. */
+  text: string;
+  phase: OutboxPhase;
+  createdAt: number;
+  /** Epoch ms the text was put in the chat box. Earlier user messages never count as sent. */
+  composedAt?: number;
+}
+
+/** What `localStorage` holds for one workspace. Option ids and user-typed text only. */
+export interface OutboxRecord {
+  /** The `stateId` of the file these answers belong to; `''` before any file was seen. */
+  stateId: string;
+  entries: OutboxEntry[];
+  /** Decision id to the option id the user said in chat. */
+  confirmations: Record<string, string>;
+  /** Decision ids the user chose to decide later. */
+  deferred: string[];
+}
+
+export function emptyOutboxRecord(stateId = ''): OutboxRecord {
+  return { stateId, entries: [], confirmations: {}, deferred: [] };
+}
+
+/** Up to 120 decisions, 120 questions and 120 parts, one entry each. */
+const MAX_ENTRIES = 400;
+const MAX_TEXT = 1_500;
+const PHASES: readonly OutboxPhase[] = ['drafted', 'in-composer', 'sent-seen'];
+const KINDS: readonly OutboxEntryKind[] = [
+  'decision',
+  'question',
+  'part-removal',
+];
+
+function isRecordObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseEntry(value: unknown): OutboxEntry | null {
+  if (!isRecordObject(value)) return null;
+  const { id, kind, targetId, value: entryValue, text, phase } = value;
+  const { createdAt, composedAt } = value;
+  if (
+    typeof id !== 'string' ||
+    typeof targetId !== 'string' ||
+    typeof entryValue !== 'string' ||
+    typeof text !== 'string' ||
+    text.length > MAX_TEXT ||
+    entryValue.length > MAX_TEXT ||
+    typeof createdAt !== 'number' ||
+    !KINDS.includes(kind as OutboxEntryKind) ||
+    !PHASES.includes(phase as OutboxPhase)
+  ) {
+    return null;
+  }
+  const entry: OutboxEntry = {
+    id,
+    kind: kind as OutboxEntryKind,
+    targetId,
+    value: entryValue,
+    text,
+    phase: phase as OutboxPhase,
+    createdAt,
+  };
+  if (typeof composedAt === 'number') entry.composedAt = composedAt;
+  return entry;
+}
+
+/** Reads what storage returned. `null` when the text is not a well-formed record. */
+export function parseOutboxRecord(raw: string): OutboxRecord | null {
+  let data: unknown;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    // degradation-audit: reported - a corrupt record is discarded by the caller.
+    return null;
+  }
+  if (!isRecordObject(data)) return null;
+  const { stateId, entries, confirmations, deferred } = data;
+  if (
+    typeof stateId !== 'string' ||
+    !Array.isArray(entries) ||
+    entries.length > MAX_ENTRIES ||
+    !isRecordObject(confirmations) ||
+    !Array.isArray(deferred) ||
+    deferred.length > MAX_ENTRIES
+  ) {
+    return null;
+  }
+  const parsedEntries: OutboxEntry[] = [];
+  for (const candidate of entries) {
+    const entry = parseEntry(candidate);
+    if (!entry) return null;
+    parsedEntries.push(entry);
+  }
+  const pairs = Object.entries(confirmations);
+  if (
+    pairs.length > MAX_ENTRIES ||
+    pairs.some(([, option]) => typeof option !== 'string')
+  ) {
+    return null;
+  }
+  if (deferred.some((id) => typeof id !== 'string')) return null;
+  return {
+    stateId,
+    entries: parsedEntries,
+    // `fromEntries` defines own properties, so a `__proto__` key stays data.
+    confirmations: Object.fromEntries(pairs) as Record<string, string>,
+    deferred: deferred as string[],
+  };
+}
+
+/** The option the user confirmed for a decision, or `undefined`. */
+export function confirmedOption(
+  record: OutboxRecord,
+  decisionId: string,
+): string | undefined {
+  return Object.hasOwn(record.confirmations, decisionId)
+    ? record.confirmations[decisionId]
+    : undefined;
+}
+
+function stripQuestionMark(label: string): string {
+  return label.trim().replace(/\?+$/, '');
+}
+
+/** "<decision title>: <option label>." */
+export function decisionAnswerText(
+  decision: Pick<ProjectDecision, 'title'>,
+  optionLabel: string,
+): string {
+  return `${stripQuestionMark(decision.title)}: ${optionLabel}.`;
+}
+
+export function questionAnswerText(
+  question: Pick<ProjectQuestion, 'label'>,
+  answer: string,
+): string {
+  const trimmed = answer.trim().slice(0, MAX_TEXT);
+  return `${stripQuestionMark(question.label)}: ${trimmed}${/[.!?]$/.test(trimmed) ? '' : '.'}`;
+}
+
+export function partRemovalText(part: Pick<ProjectPart, 'name'>): string {
+  return `Remove the part "${part.name}" from the project.`;
+}
+
+/**
+ * Cleans a record against the file. A new `stateId` empties it. An entry
+ * goes once the file shows it recorded; a different answer in the file
+ * drops the entry, because the file wins. A confirmation is kept only while
+ * its decision and option exist and the file does not hold another answer.
+ */
+export function reconcileOutbox(
+  record: OutboxRecord,
+  state: ProjectState,
+): OutboxRecord {
+  if (record.stateId !== '' && record.stateId !== state.stateId) {
+    return emptyOutboxRecord(state.stateId);
+  }
+  const decisions = new Map(state.decisions.map((d) => [d.id, d]));
+  const questions = new Map(state.questions.map((q) => [q.id, q]));
+  const parts = new Map(state.parts.map((p) => [p.id, p]));
+
+  const entries = record.entries.filter((entry) => {
+    if (entry.kind === 'decision') {
+      const decision = decisions.get(entry.targetId);
+      return !!decision && decision.status !== 'decided';
+    }
+    if (entry.kind === 'question') {
+      const question = questions.get(entry.targetId);
+      return !!question && question.answer === null;
+    }
+    const part = parts.get(entry.targetId);
+    return !!part && part.included;
+  });
+
+  const confirmations: Record<string, string> = {};
+  for (const [decisionId, optionId] of Object.entries(record.confirmations)) {
+    const decision = decisions.get(decisionId);
+    if (!decision || !decision.options.some((o) => o.id === optionId)) continue;
+    if (decision.status === 'decided' && decision.answer !== optionId) continue;
+    confirmations[decisionId] = optionId;
+  }
+
+  const deferred = record.deferred.filter((id) => {
+    const decision = decisions.get(id);
+    return !!decision && decision.status !== 'decided';
+  });
+
+  const unchanged =
+    record.stateId === state.stateId &&
+    entries.length === record.entries.length &&
+    deferred.length === record.deferred.length &&
+    Object.keys(confirmations).length ===
+      Object.keys(record.confirmations).length &&
+    Object.entries(confirmations).every(
+      ([id, option]) => record.confirmations[id] === option,
+    );
+  return unchanged
+    ? record
+    : { stateId: state.stateId, entries, confirmations, deferred };
+}
+
+/**
+ * Where a decision stands on the page. `decided` is the file's word;
+ * `drafted`, `in-composer` and `sent-seen` are the user's local answer on
+ * the way to the agent.
+ */
+export type DecisionStanding =
+  'open' | 'deferred' | 'drafted' | 'in-composer' | 'sent-seen' | 'decided';
+
+export interface DecisionView {
+  decision: ProjectDecision;
+  standing: DecisionStanding;
+  /** The local entry for this decision, while there is one. */
+  entry: OutboxEntry | null;
+  /** The option the user picked on the page and has not seen recorded. */
+  pendingOptionId: string | null;
+  /** The user said this option in chat, or pressed "Yes, this is my choice". */
+  confirmedOptionId: string | null;
+  /** True when the file holds `decided` and the user confirmed the same option. */
+  confirmed: boolean;
+  /** The file says `decided` on a costly decision the user has not confirmed. */
+  needsConfirmation: boolean;
+  /** Shown in "Waiting for you": not decided, or decided without the user's word. */
+  waiting: boolean;
+  /** Costly and not yet decided and confirmed. */
+  blocksCreate: boolean;
+}
+
+export interface QuestionView {
+  question: ProjectQuestion;
+  entry: OutboxEntry | null;
+  /** The answer the user typed and has not seen recorded. */
+  pendingAnswer: string | null;
+}
+
+export interface PartView {
+  part: ProjectPart;
+  /** Set while "Remove part" waits to reach the agent. */
+  removalEntry: OutboxEntry | null;
+}
+
+export interface ProjectView {
+  state: ProjectState;
+  /** Costly decisions first; the order of the file inside each group. */
+  decisions: DecisionView[];
+  questions: QuestionView[];
+  parts: PartView[];
+  /** Ids of costly decisions that block Create. */
+  createBlockers: string[];
+  /** Entries on the page the agent has not recorded yet. */
+  unsentCount: number;
+  canCreate: boolean;
+}
+
+function standingOf(
+  decision: ProjectDecision,
+  entry: OutboxEntry | null,
+  deferredLocally: boolean,
+): DecisionStanding {
+  if (decision.status === 'decided') return 'decided';
+  if (entry) return entry.phase;
+  return deferredLocally || decision.status === 'deferred'
+    ? 'deferred'
+    : 'open';
+}
+
+function entryFor(
+  record: OutboxRecord,
+  kind: OutboxEntryKind,
+  targetId: string,
+): OutboxEntry | null {
+  return (
+    record.entries.find((e) => e.kind === kind && e.targetId === targetId) ??
+    null
+  );
+}
+
+/**
+ * The page's view: the file plus the local overlay. A costly decision the
+ * file holds as `decided` is not confirmed until the user said the same
+ * option; a changed answer in the file drops the match. Pure.
+ */
+export function applyOutbox(
+  state: ProjectState,
+  record: OutboxRecord,
+): ProjectView {
+  const scoped =
+    record.stateId === '' || record.stateId === state.stateId
+      ? record
+      : emptyOutboxRecord(state.stateId);
+
+  const decisionViews = state.decisions.map((decision): DecisionView => {
+    const entry = entryFor(scoped, 'decision', decision.id);
+    const deferredLocally = scoped.deferred.includes(decision.id);
+    const standing = standingOf(decision, entry, deferredLocally);
+    const said = confirmedOption(scoped, decision.id);
+    const decided = decision.status === 'decided';
+    const confirmedOptionId =
+      said !== undefined && decision.options.some((o) => o.id === said)
+        ? said
+        : null;
+    const costly = isCostlyDecision(decision);
+    const confirmed =
+      decided &&
+      (!costly ||
+        (confirmedOptionId !== null && confirmedOptionId === decision.answer));
+    const needsConfirmation = decided && costly && !confirmed;
+    return {
+      decision,
+      standing,
+      entry,
+      pendingOptionId: !decided && entry ? entry.value : null,
+      confirmedOptionId,
+      confirmed,
+      needsConfirmation,
+      waiting: !decided || needsConfirmation,
+      blocksCreate: costly && !confirmed,
+    };
+  });
+  const costlyFirst = [
+    ...decisionViews.filter((v) => isCostlyDecision(v.decision)),
+    ...decisionViews.filter((v) => !isCostlyDecision(v.decision)),
+  ];
+
+  const questions = state.questions.map((question): QuestionView => {
+    const entry = entryFor(scoped, 'question', question.id);
+    return {
+      question,
+      entry,
+      pendingAnswer: question.answer === null && entry ? entry.value : null,
+    };
+  });
+  const parts = state.parts.map((part): PartView => ({
+    part,
+    removalEntry: part.included
+      ? entryFor(scoped, 'part-removal', part.id)
+      : null,
+  }));
+
+  const createBlockers = costlyFirst
+    .filter((v) => v.blocksCreate)
+    .map((v) => v.decision.id);
+  return {
+    state,
+    decisions: costlyFirst,
+    questions,
+    parts,
+    createBlockers,
+    unsentCount: scoped.entries.length,
+    canCreate:
+      state.gate.briefConfirmed &&
+      !state.gate.created &&
+      createBlockers.length === 0,
+  };
+}

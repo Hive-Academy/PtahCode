@@ -1,0 +1,98 @@
+import {
+  ChangeDetectionStrategy,
+  Component,
+  input,
+  output,
+} from '@angular/core';
+import {
+  CircleDot,
+  Check,
+  LucideAngularModule,
+  TriangleAlert,
+  Wrench,
+  ArrowLeft,
+  type LucideIconData,
+} from 'lucide-angular';
+import type { ProjectPart, ProjectPathCoverage } from '@ptah-extension/shared';
+import { PtahBadgeDirective, PtahButtonDirective } from '@ptah-extension/ui';
+import { LearnMoreComponent } from '../depth/learn-more.component';
+import type { OutboxEntry } from '../state/apply-outbox';
+import { COVERAGE_WORDS, type PathOption } from './section-labels';
+
+/** What the map knows about one part; the node and the panel both read it. */
+export interface MapNodeView {
+  part: ProjectPart;
+  removalEntry: OutboxEntry | null;
+  classLabel: string;
+  /** An optional part that is off. */
+  optionalOff: boolean;
+  talksTo: { name: string; optionalOff: boolean }[];
+  hasOpenDecision: boolean;
+}
+
+export const COVERAGE_ICONS: Readonly<
+  Record<ProjectPathCoverage, LucideIconData>
+> = {
+  covered: Check,
+  partly: CircleDot,
+  custom: Wrench,
+  gap: TriangleAlert,
+};
+
+/**
+ * The side panel of the system map: role, "Talks to" as text, how each build
+ * path covers the part, and Remove part with Undo. It only shows data and
+ * reports button presses; the map owns the outbox.
+ */
+@Component({
+  selector: 'ptah-map-part-detail',
+  standalone: true,
+  imports: [
+    LearnMoreComponent,
+    LucideAngularModule,
+    PtahBadgeDirective,
+    PtahButtonDirective,
+  ],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  templateUrl: './map-part-detail.component.html',
+  styleUrls: ['./section-tokens.css', './map-part-detail.component.css'],
+})
+export class MapPartDetailComponent {
+  public readonly node = input.required<MapNodeView>();
+  public readonly paths = input<readonly PathOption[]>([]);
+  /** The panel sits below the map: show "Back to the map". */
+  public readonly showBack = input(false);
+  /** The wizard tab whose chat box gets a "Learn more" question. */
+  public readonly tabId = input<string | null>(null);
+  public readonly headingId = input.required<string>();
+
+  public readonly removeRequested = output<void>();
+  public readonly undoRequested = output<void>();
+  public readonly backRequested = output<void>();
+
+  protected readonly backIcon = ArrowLeft;
+  protected readonly icons = COVERAGE_ICONS;
+  protected readonly words = COVERAGE_WORDS;
+
+  protected talksToText(): string {
+    const list = this.node().talksTo;
+    return list.length > 0
+      ? list
+          .map((t) => (t.optionalOff ? `${t.name} (optional, off)` : t.name))
+          .join(', ')
+      : 'nothing else';
+  }
+
+  protected coverage(): {
+    path: PathOption;
+    how: ProjectPathCoverage;
+    note: string;
+  }[] {
+    const map = this.node().part.pathMap;
+    if (!map) return [];
+    return this.paths().flatMap((path) => {
+      const entry = map[path.id];
+      return entry ? [{ path, how: entry.how, note: entry.note }] : [];
+    });
+  }
+}

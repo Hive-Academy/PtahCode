@@ -1,0 +1,190 @@
+:host {
+  display: block;
+  --label: 13rem;
+  --week: 1.75rem;
+}
+.empty {
+  margin: 0;
+  color: var(--sec-muted);
+}
+.deadline-text {
+  margin: 0 0 var(--np-space-group, 0.5rem);
+  font-size: var(--np-text-body, 0.8125rem);
+  font-weight: 600;
+}
+.path-note {
+  margin: 0 0 var(--np-space-group, 0.5rem);
+  font-size: var(--np-text-meta, 0.75rem);
+  color: var(--sec-muted);
+}
+.chart-scroll {
+  overflow-x: auto;
+  border: 1px solid var(--sec-line);
+  border-radius: 0.75rem;
+  background: var(--sec-surface);
+}
+.gantt {
+  position: relative;
+  display: grid;
+  min-width: calc(var(--label) + var(--weeks) * var(--week));
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  grid-auto-rows: minmax(2.4rem, auto);
+}
+.row {
+  display: contents;
+}
+.label-cell {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+  display: grid;
+  align-content: start;
+  gap: 0.1rem;
+  padding: 0.3rem 0.6rem;
+  border-bottom: 1px solid var(--sec-line);
+  background: var(--sec-surface);
+  font-size: var(--np-text-meta, 0.75rem);
+  line-height: var(--np-leading-meta, 1.45);
+}
+.row-button {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 0.4rem;
+  min-height: 1.75rem;
+  padding: 0.1rem 0.2rem;
+  margin-left: -0.2rem;
+  font: inherit;
+  font-size: var(--np-text-body, 0.8125rem);
+  font-weight: 600;
+  color: inherit;
+  text-align: left;
+  background: none;
+  border: 0;
+  border-radius: 0.4rem;
+  cursor: pointer;
+}
+.row-chev {
+  flex: none;
+  width: 0.9rem;
+  text-align: center;
+}
+.row-title {
+  overflow-wrap: anywhere;
+}
+.row-weeks,
+.row-wait {
+  color: var(--sec-muted);
+  padding-left: 1.3rem;
+}
+.row-wait {
+  color: var(--sec-need);
+  font-weight: 600;
+}
+.row-steps {
+  padding-left: 1.3rem;
+}
+.row-steps ul {
+  margin: 0.2rem 0 0;
+  padding-left: 1rem;
+  list-style: disc;
+}
+.lane-lines {
+  z-index: 0;
+  background-image: repeating-linear-gradient(
+    to right,
+    var(--sec-line) 0,
+    var(--sec-line) 1px,
+    transparent 1px,
+    transparent calc(100% / var(--weeks))
+  );
+  opacity: 0.5;
+  pointer-events: none;
+}
+/* The part after the deadline: hatched, and its left edge is the deadline marker. */
+.after-deadline {
+  z-index: 0;
+  border-left: 3px solid var(--ptah-gold, var(--sec-need));
+  background-image: repeating-linear-gradient(
+    135deg,
+    var(--sec-line) 0,
+    var(--sec-line) 2px,
+    transparent 2px,
+    transparent 8px
+  );
+  pointer-events: none;
+}
+.deadline-chip {
+  z-index: 2;
+  justify-self: end;
+  align-self: center;
+  margin-right: 0.3rem;
+  padding: 0.1rem 0.5rem;
+  border: 1px solid var(--ptah-gold, var(--sec-need));
+  border-radius: 0.5rem;
+  background: var(--sec-surface);
+  font-size: var(--np-text-meta, 0.75rem);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.axis-week {
+  z-index: 1;
+  align-self: center;
+  text-align: center;
+  font-size: var(--np-text-meta, 0.75rem);
+  color: var(--sec-muted);
+}
+.bar {
+  z-index: 2;
+  align-self: center;
+  height: 1rem;
+  margin: 0 1px;
+  border: 1px solid var(--sec-text);
+  border-radius: 0.3rem;
+  background: var(--sec-text);
+}
+.bar-path {
+  background: transparent;
+}
+.bar-optional {
+  border-style: dashed;
+  background: transparent;
+}
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 1rem;
+  margin: var(--np-space-group, 0.5rem) 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--np-text-meta, 0.75rem);
+  color: var(--sec-muted);
+}
+.chart-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.key {
+  display: inline-block;
+  width: 1.4rem;
+  height: 0.7rem;
+  border: 1px solid var(--sec-text);
+  border-radius: 0.2rem;
+}
+.key-core {
+  background: var(--sec-text);
+}
+.key-optional {
+  border-style: dashed;
+}
+.key-late {
+  border-color: var(--sec-line);
+  background-image: repeating-linear-gradient(135deg, var(--sec-line) 0, var(--sec-line) 2px, transparent 2px, transparent 5px);
+}
+.summary {
+  margin: var(--np-space-group, 0.5rem) 0 0;
+  font-size: var(--np-text-meta, 0.75rem);
+  font-weight: 600;
+}

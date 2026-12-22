@@ -1,0 +1,113 @@
+import { TestBed } from '@angular/core/testing';
+import { makeDecision, makeState, viewOf } from '../sections/section-test-data';
+import { DashboardHeaderComponent } from './dashboard-header.component';
+
+function render(over: Parameters<typeof makeState>[0] = {}) {
+  const fixture = TestBed.createComponent(DashboardHeaderComponent);
+  fixture.componentRef.setInput('view', viewOf(makeState(over)));
+  fixture.detectChanges();
+  return { fixture, root: fixture.nativeElement as HTMLElement };
+}
+
+describe('DashboardHeaderComponent', () => {
+  it('counts what needs the user and offers the first decision', () => {
+    const { fixture, root } = render({
+      questions: [{ id: 'q', label: 'Who?', answer: null, source: 'agent' }],
+    });
+    expect(
+      root.querySelector('[data-testid="dh-waiting"]')?.textContent,
+    ).toContain('2');
+    expect(root.textContent).toContain('1 decision, 1 question');
+    const open = jest.fn();
+    fixture.componentInstance.openDecision.subscribe(open);
+    (
+      Array.from(root.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Open it'),
+      ) as HTMLButtonElement
+    ).click();
+    expect(open).toHaveBeenCalledWith('auth');
+  });
+
+  it('stays a short strip: no primary action (the first decision row has it), no repeated card, a short deadline note', () => {
+    const { root } = render();
+    expect(
+      root.querySelectorAll('button[data-variant="primary"], .btn-primary'),
+    ).toHaveLength(0);
+    expect(
+      root.querySelector('[data-testid="dh-no-deadline"]')?.textContent?.trim(),
+    ).toBe('No deadline set');
+    expect(root.querySelector('[data-testid="dh-draft"]')).toBeNull();
+  });
+
+  it('says nothing needs the user when every decision is decided', () => {
+    const { root } = render({
+      decisions: [
+        makeDecision({ expensive: false, status: 'decided', answer: 'sso' }),
+      ],
+    });
+    expect(root.textContent).toContain('Nothing needs you now');
+  });
+
+  it('shows the stage as text', () => {
+    const { root } = render();
+    expect(
+      root
+        .querySelector('[data-testid="dh-stage"]')
+        ?.textContent?.replace(/\s+/g, ' '),
+    ).toContain('1 of 4');
+  });
+
+  it('shows risk levels as words with a count, and a link to the list', () => {
+    const { fixture, root } = render({
+      risks: [
+        { id: 'a', label: 'Tax', kind: 'money', level: 'high', why: 'x' },
+        { id: 'b', label: 'Fees', kind: 'money', level: 'low', why: 'x' },
+      ],
+    });
+    const gauges = Array.from(root.querySelectorAll('.gauge')).map((g) =>
+      Array.from(g.querySelectorAll(':scope > span:not([aria-hidden])')).map(
+        (s) => s.textContent?.trim(),
+      ),
+    );
+    expect(gauges).toEqual([
+      ['Money', 'High', '2 risks'],
+      ['Time', 'None listed', '0 risks'],
+    ]);
+    const go = jest.fn();
+    fixture.componentInstance.navigate.subscribe(go);
+    (
+      Array.from(root.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('See all 2 risks'),
+      ) as HTMLButtonElement
+    ).click();
+    expect(go).toHaveBeenCalledWith('risks');
+  });
+});
+
+describe('DashboardHeaderComponent summary text', () => {
+  const LONG = `${'A paid community platform for creators and their members. '.repeat(4)}`;
+
+  it('shows a short summary whole, without a toggle', () => {
+    const { root } = render({ summary: 'A small paid community.' });
+    expect(root.querySelector('[data-testid="dh-summary-toggle"]')).toBeNull();
+    expect(
+      root.querySelector('[data-testid="dh-title"]')?.classList,
+    ).not.toContain('clamp');
+  });
+
+  it('folds a long summary and opens the whole text with a button', () => {
+    const { fixture, root } = render({ summary: LONG });
+    const title = () => root.querySelector('[data-testid="dh-title"]');
+    const toggle = () =>
+      root.querySelector<HTMLButtonElement>(
+        '[data-testid="dh-summary-toggle"]',
+      );
+    expect(title()?.classList).toContain('clamp');
+    expect(toggle()?.getAttribute('aria-expanded')).toBe('false');
+    toggle()?.click();
+    fixture.detectChanges();
+    expect(title()?.classList).not.toContain('clamp');
+    expect(toggle()?.getAttribute('aria-expanded')).toBe('true');
+    expect(title()?.textContent?.trim()).toBe(LONG.trim());
+  });
+});

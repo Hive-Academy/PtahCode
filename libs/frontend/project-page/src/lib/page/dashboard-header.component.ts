@@ -1,0 +1,149 @@
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  input,
+  output,
+  signal,
+} from '@angular/core';
+import {
+  isCostlyDecision,
+  type ProjectRiskKind,
+  type ProjectRiskLevel,
+} from '@ptah-extension/shared';
+import { PtahButtonDirective } from '@ptah-extension/ui';
+import type { ProjectView } from '../state/apply-outbox';
+import { plainTitle } from '../sections/section-labels';
+import { waitingCount } from './waiting-count';
+
+export type PageSectionKey =
+  | 'overview'
+  | 'decisions'
+  | 'map'
+  | 'plan'
+  | 'risks'
+  | 'journeys'
+  | 'data'
+  | 'features'
+  | 'words';
+
+const LEVEL_RANK: Record<ProjectRiskLevel, number> = {
+  low: 1,
+  medium: 2,
+  high: 3,
+};
+const LEVEL_WORD: Record<ProjectRiskLevel, string> = {
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+};
+const GAUGE_KINDS: readonly { kind: ProjectRiskKind; title: string }[] = [
+  { kind: 'money', title: 'Money' },
+  { kind: 'time', title: 'Time' },
+];
+
+interface GaugeRow {
+  title: string;
+  word: string;
+  count: string;
+  /** 0 when no risk is listed, else 1 to 3 filled segments. */
+  level: number;
+}
+
+/** A summary up to this length shows whole; a longer one folds to two lines. */
+const SUMMARY_SHORT_CHARS = 110;
+
+function plural(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+/**
+ * The short summary strip on top of the page: what we are building, how far
+ * we are, what needs the user now (and the one next action) and the risk gauges.
+ * Every number is read from the state file; a missing deadline says so.
+ * The levels are Ptah's estimate and the text says it.
+ */
+@Component({
+  selector: 'ptah-dashboard-header',
+  standalone: true,
+  imports: [PtahButtonDirective],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  templateUrl: './dashboard-header.component.html',
+  styleUrls: [
+    '../sections/section-tokens.css',
+    './dashboard-header.component.css',
+  ],
+})
+export class DashboardHeaderComponent {
+  public readonly view = input.required<ProjectView>();
+
+  /** The user asked to jump to a section of the page. */
+  public readonly navigate = output<PageSectionKey>();
+  /** The user asked to open one decision in full. */
+  public readonly openDecision = output<string>();
+
+  protected readonly state = computed(() => this.view().state);
+  /** The summary is longer than two lines: the user can open the whole text. */
+  protected readonly summaryOpen = signal(false);
+  protected readonly summaryLong = computed(
+    () => (this.state().summary ?? '').length > SUMMARY_SHORT_CHARS,
+  );
+  protected readonly waiting = computed(() => waitingCount(this.view()));
+
+  protected readonly stageBars = computed(() => {
+    const { index, total } = this.state().stage;
+    const count = Math.max(1, Math.min(total, 12));
+    return Array.from({ length: count }, (_, i) => i + 1 <= index);
+  });
+
+  protected readonly decisionsWaiting = computed(
+    () =>
+      this.view().decisions.filter(
+        (v) => v.waiting && v.standing !== 'deferred',
+      ).length,
+  );
+  protected readonly questionsWaiting = computed(
+    () =>
+      this.view().questions.filter((q) => q.question.answer === null).length,
+  );
+  protected readonly waitingText = computed(
+    () =>
+      `${plural(this.decisionsWaiting(), 'decision', 'decisions')}, ${plural(this.questionsWaiting(), 'question', 'questions')}`,
+  );
+
+  /** The first decision that needs the user, costly ones first (the view is sorted that way). */
+  protected readonly startHere = computed(() => {
+    const first = this.view().decisions.find(
+      (v) => v.waiting && v.standing !== 'deferred',
+    );
+    if (!first) return null;
+    return {
+      id: first.decision.id,
+      title: plainTitle(first.decision.title),
+      costly: isCostlyDecision(first.decision),
+    };
+  });
+
+  protected readonly riskCount = computed(
+    () => (this.state().risks ?? []).length,
+  );
+  protected readonly gauges = computed((): GaugeRow[] => {
+    const risks = this.state().risks ?? [];
+    return GAUGE_KINDS.map(({ kind, title }) => {
+      const own = risks.filter((r) => r.kind === kind);
+      const top = own.reduce<ProjectRiskLevel | null>(
+        (best, r) =>
+          best === null || LEVEL_RANK[r.level] > LEVEL_RANK[best]
+            ? r.level
+            : best,
+        null,
+      );
+      return {
+        title,
+        word: top === null ? 'None listed' : LEVEL_WORD[top],
+        count: plural(own.length, 'risk', 'risks'),
+        level: top === null ? 0 : LEVEL_RANK[top],
+      };
+    });
+  });
+}

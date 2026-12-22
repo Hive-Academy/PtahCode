@@ -1,0 +1,107 @@
+:host {
+  display: block;
+}
+.detail {
+  padding: var(--np-card-pad, 1rem);
+  border: 1px solid var(--sec-line);
+  border-left: 4px solid var(--pc);
+  border-radius: 0.75rem;
+  background: var(--sec-surface-2);
+  font-size: var(--np-text-body, 0.8125rem);
+  line-height: var(--np-leading-body, 1.55);
+  scroll-margin-top: 4rem;
+}
+.detail-head {
+  display: flex;
+  align-items: center;
+  gap: var(--np-space-group, 0.5rem);
+}
+.glyph {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 50%;
+  background: var(--pc);
+  color: var(--proj-on-color);
+  font-size: var(--np-text-meta, 0.75rem);
+  font-weight: 700;
+}
+.detail-title {
+  margin: 0;
+  font-size: var(--np-text-body, 0.8125rem);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.detail-meta {
+  margin: 0.25rem 0 0;
+  font-size: var(--np-text-meta, 0.75rem);
+  color: var(--sec-muted);
+}
+.detail-role,
+.detail-talks {
+  margin: var(--np-space-group, 0.5rem) 0 0;
+  overflow-wrap: anywhere;
+}
+.detail-sub {
+  margin: var(--np-space-item, 1rem) 0 0.25rem;
+  font-size: var(--np-text-body, 0.8125rem);
+  font-weight: 600;
+}
+.coverage {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 0.25rem;
+}
+.cover {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin: 0 0.35rem;
+  font-weight: 600;
+}
+.cover-icon {
+  width: 0.9rem;
+  height: 0.9rem;
+}
+.cover[data-how='covered'] {
+  color: var(--sec-done);
+}
+.cover[data-how='partly'] {
+  color: var(--sec-need);
+}
+.cover[data-how='custom'] {
+  color: var(--sec-run);
+}
+.cover[data-how='gap'] {
+  color: var(--sec-err);
+}
+.cover-note,
+.detail-note {
+  color: var(--sec-muted);
+}
+.detail-note {
+  margin: var(--np-space-group, 0.5rem) 0 0;
+  font-size: var(--np-text-meta, 0.75rem);
+}
+.detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--np-space-group, 0.5rem);
+  margin-top: var(--np-space-item, 1rem);
+}
+.act {
+  min-height: 1.75rem;
+}
+
+.detail-learn {
+  margin-block: var(--np-space-group);
+}
+.detail-learn > summary {
+  cursor: pointer;
+  font-weight: 600;
+}

@@ -1,0 +1,125 @@
+<ptah-section-frame
+  heading="Plan by week"
+  description="A draft. It follows your answers and the parts you keep. Weeks are an estimate."
+  headingId="ptah-roadmap-heading"
+  [startOpen]="startOpen()"
+>
+  @if (timeline().rows.length === 0) {
+    <p class="empty np-body" data-testid="roadmap-empty">
+      No roadmap yet.
+    </p>
+  } @else {
+    @if (timeline().deadlineLabel; as deadline) {
+      <p class="deadline-text" data-testid="roadmap-deadline-text">{{ deadline }}</p>
+    }
+    @if (timeline().pathNote; as note) {
+      <p class="path-note" data-testid="roadmap-path-note">{{ note }}</p>
+    }
+
+    <div
+      class="chart-scroll"
+      role="region"
+      tabindex="0"
+      aria-label="Plan by week. Scrolls sideways when the pane is narrow."
+    >
+      <ol
+        class="gantt"
+        data-testid="roadmap-chart"
+        [style.--weeks]="timeline().weeks"
+        [style.min-width]="timeline().hasBars ? null : '0'"
+        [style.grid-template-columns]="timeline().hasBars ? 'var(--label) repeat(' + timeline().weeks + ', minmax(var(--week), 1fr))' : 'minmax(0, 1fr)'"
+      >
+        @if (timeline().hasBars) {
+          <li class="lane-lines" aria-hidden="true" [style.grid-row]="'1 / span ' + (timeline().rows.length + 2)" [style.grid-column]="'2 / -1'"></li>
+          @if (timeline().deadlineWeeks; as weeks) {
+            <li
+              class="after-deadline"
+              aria-hidden="true"
+              data-testid="roadmap-optional-zone"
+              [style.grid-row]="'1 / span ' + (timeline().rows.length + 2)"
+              [style.grid-column]="weeks + 2 + ' / -1'"
+            ></li>
+            @if (timeline().deadlineLabel; as deadline) {
+              <li
+                class="deadline-chip"
+                aria-hidden="true"
+                data-testid="roadmap-deadline-marker"
+                [style.grid-row]="1"
+                [style.grid-column]="'2 / ' + (weeks + 2)"
+              >
+                {{ deadline }}
+              </li>
+            }
+          }
+          @for (week of axis(); track week) {
+            <li class="axis-week" aria-hidden="true" [style.grid-row]="2" [style.grid-column]="week + 1">
+              {{ week }}
+            </li>
+          }
+        }
+
+        @for (row of timeline().rows; track row.item.id; let index = $index) {
+          <li
+            class="row"
+            [attr.data-testid]="'roadmap-' + row.item.id"
+            [attr.data-blocked]="row.waitingFor.length > 0 ? '' : null"
+            [attr.data-optional]="row.optional ? '' : null"
+          >
+            <div class="label-cell" [style.grid-row]="index + offset()" [style.grid-column]="1">
+              <button
+                type="button"
+                class="row-button"
+                [attr.aria-expanded]="isOpen(row)"
+                [attr.aria-controls]="'roadmap-steps-' + row.item.id"
+                (click)="toggle(row)"
+              >
+                <span class="row-chev" aria-hidden="true">{{ isOpen(row) ? '-' : '+' }}</span>
+                <span class="row-title">{{ row.item.label }}{{ row.optional ? ' (optional, off)' : '' }}</span>
+              </button>
+              <span class="row-weeks">{{ row.item.weeks }}@if (row.pathOnly) {, {{ row.pathOnly }}}</span>
+              @if (row.waitingFor.length > 0) {
+                <span class="row-wait">
+                  Waits for {{ row.waitingFor.length }} open {{ row.waitingFor.length === 1 ? 'decision' : 'decisions' }}
+                </span>
+              }
+              <div class="row-steps" [id]="'roadmap-steps-' + row.item.id" [hidden]="!isOpen(row)">
+                @if (row.item.items.length > 0) {
+                  <ul>
+                    @for (step of row.item.items; track $index) {
+                      <li>{{ step }}</li>
+                    }
+                  </ul>
+                }
+                @if (row.waitingFor.length > 0) {
+                  <p>
+                    <span ptahBadge tone="warn">Depends on: {{ row.waitingFor.join(', ') }}</span>
+                  </p>
+                }
+              </div>
+            </div>
+            @if (barColumn(row); as column) {
+              <div
+                class="bar"
+                aria-hidden="true"
+                [class.bar-optional]="row.optional"
+                [class.bar-path]="row.pathOnly !== null"
+                [style.grid-row]="index + offset()"
+                [style.grid-column]="column"
+              ></div>
+            }
+          </li>
+        }
+      </ol>
+    </div>
+
+    <ul class="chart-legend" aria-label="What the bars mean">
+      <li><span class="key key-core" aria-hidden="true"></span>Core plan</li>
+      <li><span class="key key-path" aria-hidden="true"></span>Only on one option</li>
+      <li><span class="key key-optional" aria-hidden="true"></span>Optional feature, off</li>
+      <li><span class="key key-late" aria-hidden="true"></span>After the deadline</li>
+    </ul>
+    @if (timeline().optionalSummary; as summary) {
+      <p class="summary" data-testid="roadmap-optional-summary">{{ summary }}</p>
+    }
+  }
+</ptah-section-frame>

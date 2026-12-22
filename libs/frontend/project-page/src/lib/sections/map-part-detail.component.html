@@ -1,0 +1,109 @@
+<div
+  class="detail"
+  tabindex="-1"
+  data-testid="map-detail"
+  [attr.aria-labelledby]="headingId()"
+  [style.--pc]="'var(--proj-' + node().part.color + ')'"
+>
+  <div class="detail-head">
+    <span class="glyph" aria-hidden="true">{{ node().part.glyph }}</span>
+    <h3 class="detail-title" [id]="headingId()">{{ node().part.name }}</h3>
+  </div>
+  <p class="detail-meta">
+    {{ node().classLabel }}
+    @if (node().optionalOff) {
+      <span> - Optional, off</span>
+    }
+  </p>
+  <p class="detail-role">{{ node().part.role }}</p>
+  <p class="detail-talks" data-testid="map-talks">
+    Talks to: {{ talksToText() }}.
+  </p>
+
+  @if (coverage().length > 0) {
+    <h4 class="detail-sub">How each option covers this part</h4>
+    <ul class="coverage" data-testid="map-coverage">
+      @for (row of coverage(); track row.path.id) {
+        <li>
+          <strong>{{ row.path.label }}:</strong>
+          <span class="cover" [attr.data-how]="row.how">
+            <lucide-angular
+              [img]="icons[row.how]"
+              class="cover-icon"
+              aria-hidden="true"
+            />
+            {{ words[row.how] }}
+          </span>
+          @if (row.note) {
+            <span class="cover-note">{{ row.note }}</span>
+          }
+        </li>
+      }
+    </ul>
+    <p class="detail-note">
+      These notes are an estimate. Check current terms before you rely on them.
+    </p>
+  }
+
+  @if (node().part.learn; as learn) {
+    <details class="detail-learn" data-testid="part-learn">
+      <summary class="np-body">Learn more</summary>
+      <ptah-learn-more
+        [learn]="learn"
+        [tabId]="tabId()"
+        heading="About this part"
+      />
+    </details>
+  }
+
+  <div class="detail-actions">
+    @if (node().removalEntry) {
+      <span ptahBadge tone="warn">Removal not sent yet</span>
+      <button
+        ptahButton
+        variant="ghost"
+        size="xs"
+        type="button"
+        class="act"
+        [attr.data-undo]="node().part.id"
+        [attr.aria-label]="'Undo removing ' + node().part.name"
+        (click)="undoRequested.emit()"
+      >
+        Undo
+      </button>
+    } @else if (node().part.removable) {
+      <button
+        ptahButton
+        variant="outline"
+        size="xs"
+        type="button"
+        class="act"
+        [attr.data-remove]="node().part.id"
+        [attr.aria-label]="
+          'Remove part ' + node().part.name + ' from the project'
+        "
+        (click)="removeRequested.emit()"
+      >
+        Remove part
+      </button>
+    }
+    @if (showBack()) {
+      <button
+        ptahButton
+        variant="ghost"
+        size="xs"
+        type="button"
+        class="act"
+        data-testid="map-back"
+        (click)="backRequested.emit()"
+      >
+        <lucide-angular
+          [img]="backIcon"
+          class="cover-icon"
+          aria-hidden="true"
+        />
+        Back to the map
+      </button>
+    }
+  </div>
+</div>

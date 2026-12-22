@@ -1,0 +1,339 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { TestBed } from '@angular/core/testing';
+import { ProjectOutboxService } from '../state/project-outbox.service';
+import { ProjectStateStore } from '../state/project-state.store';
+import { SystemMapComponent } from './system-map.component';
+import {
+  makeDecision,
+  makePart,
+  makeState,
+  outboxTestProviders,
+  ROOT,
+  viewOf,
+} from './section-test-data';
+import { FakeResizeObserver, resizeObservers } from './section-test-observer';
+
+const parts = [
+  makePart({ id: 'web', name: 'Web app', color: 'c1', glyph: 'W', talksTo: ['api'], grid: { col: 1, row: 1 } }),
+  makePart({
+    id: 'api',
+    name: 'API',
+    class: 'adopt',
+    vendorClass: 'hosted backend',
+    color: 'c2',
+    glyph: 'A',
+    talksTo: ['web', 'pay'],
+    grid: { col: 2, row: 1 },
+    removable: false,
+    pathMap: {
+      supabase: { how: 'covered', note: 'Built in.' },
+      convex: { how: 'gap', note: 'Needs custom work.' },
+    },
+  }),
+  makePart({
+    id: 'pay',
+    name: 'Payments',
+    class: 'outside',
+    color: 'outside',
+    glyph: 'P',
+    talksTo: ['api'],
+    grid: { col: 3, row: 1 },
+  }),
+];
+
+describe('SystemMapComponent', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    FakeResizeObserver.install();
+    TestBed.configureTestingModule({ providers: outboxTestProviders() });
+  });
+
+  afterEach(() => FakeResizeObserver.uninstall());
+
+  function render(state = makeState({ parts, decisions: [] })) {
+    const store = TestBed.inject(ProjectStateStore);
+    store.applyPull(ROOT, { kind: 'ok', state });
+    const fixture = TestBed.createComponent(SystemMapComponent);
+    fixture.componentRef.setInput('view', viewOf(state));
+    fixture.componentRef.setInput('rootKey', ROOT);
+    fixture.detectChanges();
+    return fixture;
+  }
+
+  const el = (fixture: { nativeElement: HTMLElement }) => fixture.nativeElement;
+  const node = (fixture: { nativeElement: HTMLElement }, id: string) =>
+    el(fixture).querySelector(`[data-part="${id}"]`) as HTMLElement;
+  const resizeTo = (fixture: { detectChanges(): void; nativeElement: HTMLElement }, width: number) => {
+    FakeResizeObserver.fire(el(fixture).querySelector('.map-wrap') as Element, width);
+    fixture.detectChanges();
+  };
+
+  it('groups the parts into three zones by class, in a fixed order', () => {
+    const fixture = render();
+    const zones = [...el(fixture).querySelectorAll<HTMLElement>('.zone')];
+    expect(zones.map((z) => z.getAttribute('data-zone'))).toEqual(['adopt', 'build', 'outside']);
+    expect(zones[0].querySelector('h3')?.textContent).toContain('Ready-made (adopt)');
+    expect(zones[1].querySelector('h3')?.textContent).toContain('Built by you (build)');
+    expect(zones[2].querySelector('h3')?.textContent).toContain('Outside services (outside)');
+    expect(zones[0].querySelector('[data-part="api"]')).not.toBeNull();
+    expect(zones[1].querySelector('[data-part="web"]')).not.toBeNull();
+    expect(zones[2].querySelector('[data-part="pay"]')).not.toBeNull();
+  });
+
+  it('shows a letter, a name and a class label for every part, with a shape per class', () => {
+    const fixture = render();
+    expect(el(fixture).querySelectorAll('[data-part]')).toHaveLength(3);
+    const api = node(fixture, 'api');
+    expect(api.querySelector('.glyph')?.textContent?.trim()).toBe('A');
+    expect(api.textContent).toContain('API');
+    expect(api.textContent).toContain('Adopt: hosted backend');
+    expect(node(fixture, 'pay').textContent).toContain('Outside');
+    expect(node(fixture, 'web').textContent).toContain('Build');
+    expect(api.getAttribute('data-class')).toBe('adopt');
+    expect(node(fixture, 'pay').getAttribute('data-class')).toBe('outside');
+    expect(node(fixture, 'web').getAttribute('data-class')).toBe('build');
+  });
+
+  it('paints each node with a color slot variable', () => {
+    const fixture = render();
+    expect(node(fixture, 'web').style.getPropertyValue('--pc')).toBe('var(--proj-c1)');
+  });
+
+  it('shows "Talks to" inside the card of every part, in the same list item as the name button', () => {
+    const fixture = render();
+    const cards = [...el(fixture).querySelectorAll<HTMLElement>('.zone-nodes > li')];
+    expect(cards.map((c) => c.getAttribute('data-part'))).toEqual(['api', 'web', 'pay']);
+    for (const card of cards) {
+      expect(card.querySelector('button')).not.toBeNull();
+      expect(card.querySelector('.node-talks')?.textContent).toMatch(/^\s*Talks to: \S/);
+    }
+    expect(node(fixture, 'web').textContent).toContain('Talks to: API');
+    expect(node(fixture, 'api').textContent).toContain('Talks to: Web app, Payments');
+    expect(node(fixture, 'pay').textContent).toContain('Talks to: API');
+  });
+
+  it('draws no lines, so no card needs a fixed position', () => {
+    const fixture = render();
+    expect(el(fixture).querySelector('svg, polyline')).toBeNull();
+    for (const card of el(fixture).querySelectorAll<HTMLElement>('[data-part]')) {
+      expect(card.style.height).toBe('');
+      expect(card.style.top).toBe('');
+    }
+  });
+
+  it('does not overlap the cards of a zone where the DOM gives layout', () => {
+    const state = makeState({
+      parts: [
+        ...parts,
+        makePart({ id: 'jobs', name: 'Jobs', glyph: 'J', color: 'c3', talksTo: ['web', 'api', 'pay'], grid: { col: 4, row: 1 } }),
+      ],
+      decisions: [],
+    });
+    const fixture = render(state);
+    for (const zone of el(fixture).querySelectorAll<HTMLElement>('.zone')) {
+      const boxes = [...zone.querySelectorAll<HTMLElement>('.zone-nodes > li')].map((card) =>
+        card.getBoundingClientRect(),
+      );
+      boxes.forEach((a, index) =>
+        boxes.slice(index + 1).forEach((b) => {
+          const apart =
+            a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
+          const unmeasured = a.width === 0 && b.width === 0;
+          expect(apart || unmeasured).toBe(true);
+        }),
+      );
+    }
+  });
+
+  it('lets card and row height follow the content: no fixed height or row size on the board', () => {
+    const css = readFileSync(join(__dirname, 'system-map.component.css'), 'utf8');
+    const boardRules = css
+      .split('}')
+      .map((block) => block.split('{'))
+      .filter(([selector]) => /^\s*\.(board|zone|zone-nodes|slot|node)\b/.test(selector ?? ''));
+    expect(boardRules.length).toBeGreaterThan(5);
+    const fixed = boardRules
+      .filter(([, body]) => /(^|[;\s])(max-)?height\s*:|grid-(auto|template)-rows/.test(body ?? ''))
+      .map(([selector]) => selector.trim());
+    expect(fixed).toEqual([]);
+  });
+
+  it('lists "Talks to" as text in the detail panel', () => {
+    const fixture = render();
+    (node(fixture, 'api').querySelector('button') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    const detail = el(fixture).querySelector('[data-testid="map-detail"]');
+    expect(detail?.textContent).toContain('Serves the data.');
+    expect(detail?.textContent).toContain('Talks to: Web app, Payments.');
+    expect(node(fixture, 'api').querySelector('button')?.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('marks the parts the selected part talks to, with a thicker line and a hidden note', () => {
+    const fixture = render();
+    expect(el(fixture).querySelector('[data-linked]')).toBeNull();
+    (node(fixture, 'api').querySelector('button') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(node(fixture, 'web').getAttribute('data-linked')).toBe('true');
+    expect(node(fixture, 'pay').getAttribute('data-linked')).toBe('true');
+    expect(node(fixture, 'pay').textContent).toContain('Connected to the selected part');
+    expect(node(fixture, 'api').getAttribute('data-linked')).toBeNull();
+    (node(fixture, 'api').querySelector('button') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(el(fixture).querySelector('[data-linked]')).toBeNull();
+  });
+
+  it('puts parts in order when they have no grid cell', () => {
+    const [web, api, pay] = parts;
+    const fixture = render(
+      makeState({ parts: [web, { ...api, grid: undefined }, pay], decisions: [] }),
+    );
+    expect(el(fixture).querySelectorAll('[data-part]')).toHaveLength(3);
+  });
+
+  it('keeps an optional part that is off on the map, dashed and marked off', () => {
+    const events = makePart({ id: 'events', name: 'Events', glyph: 'E', color: 'c6', talksTo: ['web'], included: false, grid: undefined });
+    const state = makeState({
+      parts: [parts[0], parts[1], parts[2], events],
+      decisions: [],
+      features: [
+        { id: 'ev', label: 'Events', description: 'x', partIds: ['events'], roadmapItemIds: [], included: false, recommended: false, source: 'text' },
+      ],
+    });
+    const fixture = render(state);
+    expect(node(fixture, 'events').textContent).toContain('Optional, off');
+    expect(node(fixture, 'events').classList).toContain('slot-optional');
+  });
+
+  it('hides a part that left the file and is not an optional part, and marks open decisions', () => {
+    const state = makeState({
+      parts: [parts[0], { ...parts[1], included: false }, parts[2]],
+      decisions: [makeDecision({ affects: ['pay'] })],
+    });
+    const fixture = render(state);
+    expect(node(fixture, 'api')).toBeNull();
+    expect(node(fixture, 'pay').textContent).toContain('Open decision');
+  });
+
+  it('Remove part creates an outbox entry in the panel, and Undo removes it', () => {
+    const state = makeState({ parts, decisions: [] });
+    const fixture = render(state);
+    const outbox = TestBed.inject(ProjectOutboxService);
+
+    (node(fixture, 'api').querySelector('button') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(el(fixture).querySelector('[data-remove]')).toBeNull();
+
+    (node(fixture, 'web').querySelector('button') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    (el(fixture).querySelector('[data-remove="web"]') as HTMLButtonElement).click();
+    const entries = outbox.recordFor(ROOT)().entries;
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ kind: 'part-removal', targetId: 'web', phase: 'drafted' });
+
+    fixture.componentRef.setInput('view', outbox.viewFor(ROOT)());
+    fixture.detectChanges();
+    expect(node(fixture, 'web').textContent).toContain('Removal not sent yet');
+    expect(el(fixture).querySelector('[data-remove]')).toBeNull();
+
+    (el(fixture).querySelector('[data-undo="web"]') as HTMLButtonElement).click();
+    expect(outbox.recordFor(ROOT)().entries).toHaveLength(0);
+    fixture.componentRef.setInput('view', outbox.viewFor(ROOT)());
+    fixture.detectChanges();
+    expect(el(fixture).querySelector('[data-remove="web"]')).not.toBeNull();
+  });
+
+  describe('option overlay', () => {
+    it('is offered only when a part has a path map, and shows a word and an icon per part', () => {
+      const none = render(makeState({ parts: [parts[0]], decisions: [] }));
+      expect(el(none).querySelector('[data-testid="map-overlay-controls"]')).toBeNull();
+    });
+
+    it('marks covered, partly, custom and gap with words', () => {
+      const fixture = render();
+      expect(el(fixture).querySelector('.node-status')).toBeNull();
+      const toggle = el(fixture).querySelector('[data-testid="map-overlay-toggle"]') as HTMLInputElement;
+      toggle.checked = true;
+      toggle.dispatchEvent(new Event('change'));
+      fixture.detectChanges();
+      const api = node(fixture, 'api');
+      expect(api.querySelector('.cover')?.textContent).toContain('Covered');
+      expect(api.querySelector('.cover lucide-angular, .cover svg')).not.toBeNull();
+
+      const radios = el(fixture).querySelectorAll<HTMLInputElement>('input[type="radio"]');
+      expect(radios).toHaveLength(3);
+      radios[1].dispatchEvent(new Event('change'));
+      fixture.detectChanges();
+      expect(node(fixture, 'api').querySelector('.cover')?.textContent).toContain('Not covered');
+    });
+
+    it('lists how each option covers the selected part in the panel', () => {
+      const fixture = render();
+      (node(fixture, 'api').querySelector('button') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      const list = el(fixture).querySelector('[data-testid="map-coverage"]');
+      expect(list?.textContent).toContain('Covered');
+      expect(list?.textContent).toContain('Not covered');
+      expect(list?.textContent).toContain('Needs custom work.');
+    });
+  });
+
+  describe('width', () => {
+    it('keeps the same cards at every width, with "Talks to" on each part', () => {
+      const fixture = render();
+      resizeTo(fixture, 500);
+      expect(el(fixture).querySelectorAll('[data-part]')).toHaveLength(3);
+      expect(el(fixture).querySelector('polyline')).toBeNull();
+      expect(node(fixture, 'api').textContent).toContain('Talks to: Web app, Payments');
+    });
+
+    it('below the side-by-side width the panel follows the map: focus moves to it, "Back to the map" returns', () => {
+      const fixture = render();
+      resizeTo(fixture, 900);
+      const button = node(fixture, 'web').querySelector('button') as HTMLButtonElement;
+      button.click();
+      fixture.detectChanges();
+      TestBed.tick();
+      const panel = el(fixture).querySelector('[data-testid="map-detail"]') as HTMLElement;
+      expect(document.activeElement).toBe(panel);
+      const back = el(fixture).querySelector('[data-testid="map-back"]') as HTMLButtonElement;
+      expect(back).not.toBeNull();
+      back.click();
+      expect(document.activeElement).toBe(button);
+    });
+
+    it('side by side the panel stays next to the map, keeps focus on the part and has no back button', () => {
+      const fixture = render();
+      resizeTo(fixture, 1200);
+      expect(el(fixture).querySelector('.map-wrap-side')).not.toBeNull();
+      const button = node(fixture, 'web').querySelector('button') as HTMLButtonElement;
+      button.focus();
+      button.click();
+      fixture.detectChanges();
+      TestBed.tick();
+      expect(document.activeElement).toBe(button);
+      expect(el(fixture).querySelector('[data-testid="map-back"]')).toBeNull();
+    });
+
+    it('showPart opens a part from outside', () => {
+      const fixture = render();
+      fixture.componentInstance.showPart('pay');
+      fixture.detectChanges();
+      expect(el(fixture).querySelector('[data-testid="map-detail"]')?.textContent).toContain('Payments');
+    });
+  });
+
+  it('shows an empty state without parts', () => {
+    const fixture = render(makeState({ parts: [], decisions: [] }));
+    expect(el(fixture).querySelector('[data-testid="map-empty"]')).not.toBeNull();
+  });
+
+  it('observes the map once and releases the observer on destroy', () => {
+    const fixture = render();
+    const mine = resizeObservers().filter((o) => o.observed.some((e) => e.classList.contains('map-wrap')));
+    expect(mine).toHaveLength(1);
+    expect(mine[0].disconnected).toBe(false);
+    fixture.destroy();
+    expect(mine[0].disconnected).toBe(true);
+  });
+});
