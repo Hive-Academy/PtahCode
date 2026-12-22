@@ -1,7 +1,7 @@
 # Visual New Project flow and blueprints: design spec (v2)
 
-Prototype: `prototype/index.html` (open in a browser; all text is sample data).
-Blueprint reference: `blueprints/paid-community.blueprint.json` (the prototype embeds a copy).
+Prototype: the HTML draft files are not in the repository. Only `prototype/v3/dashboard-data.json` (sample data for the e2e pictures) stays. Where this spec names a prototype file, read it as a historical reference.
+Blueprint reference: `blueprints/paid-community.blueprint.json` (in the blueprint pull request).
 Screenshots: `screenshots/{dark,light}-NN-*.png` (git-ignored).
 Related: `TASK_2026_2576_66a5` (merged guided setup).
 
