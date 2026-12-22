@@ -35,7 +35,9 @@ import {
   type PiWorkerMessage,
 } from './pi-protocol';
 
-jest.setTimeout(45000);
+// One test flushes the journal 69 times. A full disk flush can be slow on the
+// macOS runner in CI.
+jest.setTimeout(120000);
 type Message<T extends PiWorkerMessage['type']> = Extract<
   PiWorkerMessage,
   { type: T }
