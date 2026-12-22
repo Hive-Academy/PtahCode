@@ -357,14 +357,14 @@ export class KnowledgeStateService implements MessageHandler {
       }
     } catch (error: unknown) {
       // A newer read owns the state. An old failure must not mark fresh rows.
-      if (seq !== this.baseReadSeq) {
-        if (this._basesState() === 'loading') this._basesState.set('ready');
-        return;
+      if (seq === this.baseReadSeq) {
+        this._basesState.set('error');
+        this._error.set(
+          messageOf(error, 'The knowledge bases could not be read.'),
+        );
+      } else if (this._basesState() === 'loading') {
+        this._basesState.set('ready');
       }
-      this._basesState.set('error');
-      this._error.set(
-        messageOf(error, 'The knowledge bases could not be read.'),
-      );
     }
   }
 
