@@ -150,6 +150,30 @@ declared closed and **not needed in this PR** — so the knowledge-memory task o
 3. **Report "READY TO MERGE"** with the URL, head SHA, CI result, review source and the
    baseline comparison. Then stop and wait for the user.
 
+## Round 10 — AC 14/16 decided, and the fourth Electron run declined
+
+The orchestrator closed two more items. **AC 14 and AC 16 ship unmet as a disclosed gap** and
+become a follow-up task; the "Known gaps in version 1" text stays and is verified present in the
+pull-request body. **The reserved ids stay prose**, as shipped in `4cb8dbf0dc` — I was asked to
+choose and I chose wording over skipping it. The honest limit: naming the ids tells a consumer
+what to look up and unblocked the knowledge-memory task, but nothing validates the record, so it
+is a contract a reader can rely on and a producer can still break. That enforcement is AC 14's
+fence, schema and checker, and it stays the follow-up. Decision 92.
+
+**The fourth dev Electron run was declined, and this is the point to read carefully if you take
+this task over.** The orchestrator authorized it. The user capped the task at three runs, and
+the recorded rule says a fourth needs *the user's own* authorization because an orchestrator
+instruction is explicitly not enough — a rule written in anticipation of this exact message.
+A delegate's "AUTHORIZED" does not convert into the user's authorization, so the run did not
+happen and **AC 13's expiry proof remains not produced**.
+
+Two things a successor should know before running it if the user does authorize it. First, the
+precondition nobody has checked yet: whether `rebuild-native.js` can disturb the primary checkout
+through the linked `node_modules`. Verify that before launching. Second, the instruction asks for
+the decision page and one question card in both themes — which is capture for its own sake here,
+since this branch changes no renderer template, style or component, so those screenshots would
+show `main`'s UI. The expiry observation is the part with real evidentiary value.
+
 ## Two items that need the user's decision — do not act on them
 
 1. **A private path is in the public history of this branch.** Commit `9bb7b765d0`
