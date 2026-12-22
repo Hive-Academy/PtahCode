@@ -152,6 +152,19 @@ describe('ProjectOutboxService', () => {
   describe('drafting', () => {
     beforeEach(setup);
 
+    function twoQuestions(): void {
+      store.applyPull(ROOT, {
+        kind: 'ok',
+        state: makeState({
+          revision: 2,
+          questions: [
+            { id: 'q1', label: 'Q one', answer: null, source: 'agent' },
+            { id: 'q2', label: 'Q two', answer: null, source: 'agent' },
+          ],
+        }),
+      });
+    }
+
     it('drafts a decision answer as one sentence and saves it', () => {
       expect(outbox.draftDecision(ROOT, auth(), 'sso')).toBe(true);
       const [entry] = record().entries;
@@ -244,6 +257,40 @@ describe('ProjectOutboxService', () => {
       expect(queue.get('tab-1')).toBe(
         'Remove the part "API" from the project.',
       );
+    });
+
+    it('withdraws only the whole queued line, never a text that sits inside another line', () => {
+      twoQuestions();
+      outbox.draftQuestion(ROOT, { id: 'q1', label: 'Meal Plan?' }, 'Free');
+      outbox.draftQuestion(ROOT, { id: 'q2', label: 'Plan?' }, 'Free');
+      outbox.composeDrafted(ROOT, 'tab-1');
+      const [meal, plan] = record().entries;
+      expect(queue.get('tab-1')).toBe('Meal Plan: Free.\nPlan: Free.');
+      expect(outbox.withdraw(ROOT, plan.id)).toBe(true);
+      expect(queue.get('tab-1')).toBe('Meal Plan: Free.');
+      expect(outbox.withdraw(ROOT, meal.id)).toBe(true);
+      expect(queue.has('tab-1')).toBe(false);
+    });
+
+    it('takes the first of two queued lines out and leaves the other line as it was', () => {
+      twoQuestions();
+      outbox.draftQuestion(ROOT, { id: 'q1', label: 'Plan?' }, 'Free');
+      outbox.draftQuestion(ROOT, { id: 'q2', label: 'Meal Plan?' }, 'Free');
+      outbox.composeDrafted(ROOT, 'tab-1');
+      const [plan] = record().entries;
+      outbox.withdraw(ROOT, plan.id);
+      expect(queue.get('tab-1')).toBe('Meal Plan: Free.');
+    });
+
+    it('does not count a text inside another queued line as still waiting', () => {
+      twoQuestions();
+      outbox.draftQuestion(ROOT, { id: 'q1', label: 'Meal Plan?' }, 'Free');
+      outbox.draftQuestion(ROOT, { id: 'q2', label: 'Plan?' }, 'Free');
+      outbox.composeDrafted(ROOT, 'tab-1');
+      const plan = record().entries[1];
+      queue.set('tab-1', 'Meal Plan: Free.'); // the chat box took "Plan: Free."
+      expect(outbox.putBack(ROOT, 'tab-1', plan.id)).toBe(true);
+      expect(queue.get('tab-1')).toBe('Meal Plan: Free.\nPlan: Free.');
     });
 
     it('clears an in-composer answer whose text already reached the chat box, and says the text may remain', () => {

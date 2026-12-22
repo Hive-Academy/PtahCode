@@ -73,7 +73,7 @@ import { PtahButtonDirective } from '@ptah-extension/ui';
           ptahButton
           type="button"
           size="sm"
-          variant="primary"
+          variant="secondary"
           data-testid="learn-ask"
           [disabled]="tabId() === null"
           (click)="ask()"

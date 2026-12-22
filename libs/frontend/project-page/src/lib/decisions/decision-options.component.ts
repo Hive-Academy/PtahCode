@@ -30,9 +30,15 @@ import { optionMeaning, optionTitle } from './decision-text';
         <label
           class="grid cursor-pointer grid-cols-[auto_1fr] gap-x-2 gap-y-1 rounded-lg border border-base-300 bg-base-100 p-3 has-[:checked]:border-primary has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-primary"
         >
+          <!--
+            Ring and dot use base-content tokens, not the pale primary: the
+            primary ring measured 1.40:1 on the light card (WCAG 1.4.11 needs
+            3:1). base-content-muted is 6.03:1 light and 6.06:1 dark on
+            base-100; the checked dot (base-content) is 15.9:1 and 14.9:1.
+          -->
           <input
             type="radio"
-            class="radio radio-primary radio-sm mt-0.5"
+            class="radio radio-sm mt-0.5 border-base-content-muted"
             [name]="name()"
             [value]="option.id"
             [checked]="option.id === selectedId()"

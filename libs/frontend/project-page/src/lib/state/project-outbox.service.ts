@@ -52,6 +52,26 @@ export const COMPOSER_TEXT_LEFT_MESSAGE =
 export const PUT_BACK_MESSAGE =
   'Put back in your chat box. If the answer is still there too, delete one copy.';
 
+/**
+ * Index of `target` in the queued `pending` text where it fills whole lines
+ * (it starts the text or follows a line break, and it ends the text or is
+ * followed by one), or -1. A text that only sits inside another line, such
+ * as "Plan: Free." inside "Meal plan: Free.", is not a match.
+ */
+function findWholeLines(pending: string, target: string): number {
+  if (target.length === 0) return -1;
+  let from = 0;
+  for (;;) {
+    const at = pending.indexOf(target, from);
+    if (at < 0) return -1;
+    const end = at + target.length;
+    const startsLine = at === 0 || pending[at - 1] === '\n';
+    const endsLine = end === pending.length || pending[end] === '\n';
+    if (startsLine && endsLine) return at;
+    from = at + 1;
+  }
+}
+
 let entrySequence = 0;
 
 /**
@@ -434,7 +454,7 @@ export class ProjectOutboxService {
     const tabId = this.composerTabs().get(rootKey);
     if (tabId === undefined) return false;
     const pending = this.composer.pendingFor(tabId);
-    return pending !== null && pending.includes(text.trim());
+    return pending !== null && findWholeLines(pending, text.trim()) >= 0;
   }
 
   /**
@@ -446,13 +466,17 @@ export class ProjectOutboxService {
     if (tabId === undefined) return false;
     const pending = this.composer.pendingFor(tabId);
     const target = text.trim();
-    if (pending === null || !pending.includes(target)) return false;
-    const rest = pending
-      .replace(target, '')
-      .split('\n')
-      .filter((line) => line.trim().length > 0);
+    const at = pending === null ? -1 : findWholeLines(pending, target);
+    if (pending === null || at < 0) return false;
+    // Cut the matched line(s) and one line break, and keep every other line
+    // exactly as it was queued.
+    const end = at + target.length;
+    const rest =
+      end < pending.length
+        ? pending.slice(0, at) + pending.slice(end + 1)
+        : pending.slice(0, Math.max(0, at - 1));
     this.composer.consume(tabId);
-    this.composer.restore(tabId, rest);
+    this.composer.restore(tabId, [rest]);
     return true;
   }
 

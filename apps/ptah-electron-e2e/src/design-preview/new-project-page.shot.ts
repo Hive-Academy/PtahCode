@@ -299,6 +299,10 @@ test('New Project: start screen, project page, narrow tabs, banners', async ({
       const dialog = page.getByRole('dialog');
       await expect(dialog).toBeVisible({ timeout: 10_000 });
       await kit.shot('06', 'costly-dialog');
+      // The chosen state: ring, dot and the primary card edge.
+      await dialog.getByRole('radio').nth(1).check();
+      await page.waitForTimeout(300);
+      await kit.shot('06', 'costly-dialog-selected');
       // Escape means "Decide later": nothing is answered.
       await page.keyboard.press('Escape');
       await expect(dialog).toHaveCount(0);
@@ -576,6 +580,31 @@ test('New Project: start screen, project page, narrow tabs, banners', async ({
       await pageRoot.getByRole('button', { name: /^Undo/ }).first().click();
       await page.waitForTimeout(400);
       await kit.shot('21', 'map-part-restored');
+    });
+
+    // (23) the same part panel in Simple view: plain words, notes behind "Technical details"
+    await scenario('23 map part panel, Simple view', async () => {
+      await apply(buildState('waiting'), waitingPanel);
+      await pageRoot.locator('[role="radio"][data-depth="simple"]').click();
+      await page.waitForTimeout(300);
+      await scrollSectionIntoView('map');
+      await pageRoot
+        .locator('ptah-system-map li[data-part="events"] button.node')
+        .first()
+        .click();
+      const panel = pageRoot.getByTestId('map-detail');
+      await expect(panel.getByTestId('part-simple')).toBeVisible();
+      await panel.scrollIntoViewIfNeeded();
+      await expect(panel.getByTestId('part-technical')).toBeVisible();
+      await page.waitForTimeout(400);
+      await kit.shot('23', 'map-part-simple');
+      // The disclosure open: the role and the coverage notes sit inside it.
+      await panel.getByTestId('part-technical').locator('summary').click();
+      await page.waitForTimeout(300);
+      await kit.shot('23', 'map-part-simple-details-open');
+      // Back to Technical for the scenarios that follow.
+      await pageRoot.locator('[role="radio"][data-depth="technical"]').click();
+      await page.waitForTimeout(300);
     });
 
     // (22) the Resumed banner (latched through the dev handle)

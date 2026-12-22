@@ -7,7 +7,7 @@ import {
 import type { ProjectEntity, ProjectPart } from '@ptah-extension/shared';
 import type { ProjectView } from '../state/apply-outbox';
 import { SectionFrameComponent } from './section-frame.component';
-import { partClassLabel } from './section-labels';
+import { partClassLabel, removedPartIds } from './section-labels';
 
 interface RecordView {
   entity: ProjectEntity;
@@ -49,7 +49,12 @@ export class EntitiesComponent {
         return name !== undefined ? [name] : [];
       }),
     });
-    const owners = new Map(view.parts.map(({ part }) => [part.id, part]));
+    // Like the map, leave out parts the page treats as removed: their records
+    // are listed without a named owner instead of under a part that is gone.
+    const gone = removedPartIds(view);
+    const owners = new Map(
+      view.parts.filter(({ part }) => !gone.has(part.id)).map(({ part }) => [part.id, part]),
+    );
     const groups: OwnerGroup[] = [];
     for (const [id, part] of owners) {
       const own = entities.filter((e) => e.ownerPartId === id);

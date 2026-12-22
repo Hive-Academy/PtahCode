@@ -185,6 +185,14 @@ describe('DecisionRowComponent', () => {
     );
   });
 
+  it('draws the option rings with the muted base-content token, not the pale primary (3:1 rule)', () => {
+    render(viewOf(decision()));
+    for (const radio of Array.from(el.querySelectorAll('input[type="radio"]'))) {
+      expect(radio.classList.contains('border-base-content-muted')).toBe(true);
+      expect(radio.classList.contains('radio-primary')).toBe(false);
+    }
+  });
+
   it('reports a picked option and does not answer on its own', () => {
     render(viewOf(decision()));
     (el.querySelectorAll('input[type="radio"]')[1] as HTMLInputElement).click();
@@ -261,6 +269,27 @@ describe('DecisionRowComponent', () => {
     expect(button('Clear my answer')).toBeUndefined();
     expect(button('Put back')).toBeUndefined();
     expect(el.textContent).toContain('Sent. Waiting for Ptah to record it.');
+  });
+
+  it('names its decision on every repeated action button, starting with the visible words', () => {
+    const title = 'How do people sign in?';
+    const named = (text: string): void => {
+      const label = button(text)?.getAttribute('aria-label') ?? '';
+      expect(label.startsWith(text)).toBe(true);
+      expect(label).toContain(title);
+    };
+    render(viewOf(decision()));
+    named('Decide later');
+    render(viewOf(decision(), { entry: entry('in-composer') }));
+    named('Put back');
+    named('Clear my answer');
+    render(
+      viewOf(decision({ expensive: true, status: 'decided', answer: 'sso' })),
+    );
+    const confirm = button('Yes, this is my choice')?.getAttribute(
+      'aria-label',
+    );
+    expect(confirm).toBe(`Yes, this is my choice: ${title}`);
   });
 
   it('offers Put back on an in-composer row', () => {

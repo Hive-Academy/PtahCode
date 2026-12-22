@@ -142,12 +142,25 @@ describe('ProjectStateStore', () => {
       expect(call).toHaveBeenCalledTimes(1);
     });
 
-    it('ignores a slow pull of an older revision after a newer push', () => {
+    it('follows a file that went back to an older revision of the same project', async () => {
       store.applyPush(ROOT, { kind: 'ok', state: makeState({ revision: 5 }) });
-      store.applyPull(ROOT, { kind: 'ok', state: makeState({ revision: 3 }) });
+      call.mockResolvedValue(
+        ok({
+          success: true,
+          result: { kind: 'ok', state: makeState({ revision: 3 }) },
+        }),
+      );
+      await store.refresh(ROOT);
       const entry = store.entry(ROOT)();
-      expect(entry.state?.revision).toBe(5);
+      expect(entry.state?.revision).toBe(3);
       expect(entry.loading).toBe(false);
+      // Pushes are measured against what the page now shows.
+      expect(
+        store.applyPush(ROOT, {
+          kind: 'ok',
+          state: makeState({ revision: 4 }),
+        }),
+      ).toBe(true);
     });
 
     describe('a pull in flight while a push arrives', () => {
@@ -157,6 +170,20 @@ describe('ProjectStateStore', () => {
       beforeEach(() => {
         call.mockReturnValue(new Promise((resolve) => (release = resolve)));
         pending = store.refresh(ROOT);
+      });
+
+      it('keeps the push when the pull answers with an older revision of the same project', async () => {
+        store.applyPush(ROOT, { kind: 'ok', state: makeState({ revision: 5 }) });
+        release(
+          ok({
+            success: true,
+            result: { kind: 'ok', state: makeState({ revision: 3 }) },
+          }),
+        );
+        await pending;
+        const entry = store.entry(ROOT)();
+        expect(entry.state?.revision).toBe(5);
+        expect(entry.loading).toBe(false);
       });
 
       it('keeps the push when the pull says missing', async () => {

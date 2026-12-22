@@ -1,7 +1,7 @@
 :host {
   display: block;
   --label: 13rem;
-  --week: 1.75rem;
+  --week: 1.5rem;
 }
 .empty {
   margin: 0;
@@ -128,9 +128,13 @@
   font-weight: 600;
   white-space: nowrap;
 }
+/* A solid cell, so a week number never sits on the hatching after the deadline. */
 .axis-week {
   z-index: 1;
-  align-self: center;
+  align-self: stretch;
+  display: grid;
+  place-items: center;
+  background: var(--sec-surface);
   text-align: center;
   font-size: var(--np-text-meta, 0.75rem);
   color: var(--sec-muted);

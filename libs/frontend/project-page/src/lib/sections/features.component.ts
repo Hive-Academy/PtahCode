@@ -8,6 +8,7 @@ import { PtahBadgeDirective } from '@ptah-extension/ui';
 import type { ProjectFeature } from '@ptah-extension/shared';
 import type { ProjectView } from '../state/apply-outbox';
 import { SectionFrameComponent } from './section-frame.component';
+import { removedPartIds } from './section-labels';
 
 interface FeatureView {
   feature: ProjectFeature;
@@ -33,7 +34,13 @@ export class FeaturesComponent {
 
   protected readonly features = computed((): FeatureView[] => {
     const view = this.view();
-    const names = new Map(view.parts.map(({ part }) => [part.id, part.name]));
+    // A part the map treats as removed is not named under "Adds:".
+    const gone = removedPartIds(view);
+    const names = new Map(
+      view.parts
+        .filter(({ part }) => !gone.has(part.id))
+        .map(({ part }) => [part.id, part.name]),
+    );
     return (view.state.features ?? []).map((feature) => ({
       feature,
       partNames: feature.partIds.flatMap((id) => {

@@ -179,21 +179,15 @@ export class ProjectStateStore {
   }
 
   /**
-   * A pull answer replaces what the store holds, unless it is an older
-   * revision of the project the store already shows.
+   * A pull answer replaces what the store holds. `pull` has already dropped
+   * a reply that a push overtook (`pushCount`), so what arrives here is the
+   * file as it is now: also an older revision of the same project, such as a
+   * file restored from git or a backup. (A push is the one path that keeps
+   * the revision rule: see `applyPush`.)
    */
   public applyPull(rootKey: string, result: ProjectStateReadResult): void {
     const current = this._entries().get(rootKey) ?? emptyEntry(rootKey);
     if (result.kind === 'ok') {
-      const held = current.state;
-      if (
-        held &&
-        held.stateId === result.state.stateId &&
-        result.state.revision < held.revision
-      ) {
-        this.set({ ...current, error: null, loading: false });
-        return;
-      }
       this.set({
         ...current,
         phase: 'ok',

@@ -120,6 +120,37 @@ describe('SectionFrameComponent', () => {
       root.remove();
     });
 
+    it('does not open a collapsed section when a mouse press on its wrapper focused it', () => {
+      const { fixture, root, body } = renderWrapped();
+      document.body.appendChild(root);
+      const wrapper = root.querySelector('[data-section]') as HTMLElement;
+      const heading = root.querySelector('h2') as HTMLElement;
+      // A press on empty space inside the wrapper focuses the wrapper.
+      heading.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      wrapper.focus();
+      heading.dispatchEvent(new Event('pointerup', { bubbles: true }));
+      fixture.detectChanges();
+      expect(body.hidden).toBe(true);
+      // The next script focus (the nav, "See all risks", search) still opens it.
+      wrapper.blur();
+      wrapper.focus();
+      fixture.detectChanges();
+      expect(body.hidden).toBe(false);
+      root.remove();
+    });
+
+    it('opens on a script focus that follows an earlier finished mouse press', () => {
+      const { fixture, root, body } = renderWrapped();
+      document.body.appendChild(root);
+      const wrapper = root.querySelector('[data-section]') as HTMLElement;
+      wrapper.dispatchEvent(new Event('pointerdown'));
+      wrapper.dispatchEvent(new Event('pointerup'));
+      wrapper.focus();
+      fixture.detectChanges();
+      expect(body.hidden).toBe(false);
+      root.remove();
+    });
+
     it('does not reopen a section because its own toggle took focus', () => {
       const { fixture, root, body } = renderWrapped();
       const button = root.querySelector('h2 button') as HTMLButtonElement;

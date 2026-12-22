@@ -91,6 +91,13 @@ export class MapPartDetailComponent {
   protected readonly simpleText = computed(() =>
     this.depth() === 'simple' ? (this.node().part.simple ?? null) : null,
   );
+  /**
+   * Simple view shows plain words only: the coverage notes (they name tools and
+   * jobs) move into the "Technical details" disclosure.
+   */
+  protected readonly notesInDetails = computed(
+    () => this.simpleText() !== null,
+  );
   protected readonly missingSimple = computed(
     () => this.depth() === 'simple' && !this.node().part.simple,
   );
@@ -106,6 +113,10 @@ export class MapPartDetailComponent {
           .map((t) => (t.optionalOff ? `${t.name} (optional, off)` : t.name))
           .join(', ')
       : 'nothing else';
+  }
+
+  protected coverageNotes(): { path: PathOption; note: string }[] {
+    return this.coverage().filter((row) => row.note !== '');
   }
 
   protected coverage(): {

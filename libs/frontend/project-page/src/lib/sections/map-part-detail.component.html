@@ -1,5 +1,6 @@
 <div
   class="detail"
+  role="region"
   tabindex="-1"
   data-testid="map-detail"
   [attr.aria-labelledby]="headingId()"
@@ -22,6 +23,20 @@
     <details class="detail-technical" data-testid="part-technical">
       <summary class="np-body">Technical details</summary>
       <p class="detail-role">{{ node().part.role }}</p>
+      @if (coverageNotes().length > 0) {
+        <ul class="coverage-notes" data-testid="map-coverage-notes">
+          @for (row of coverageNotes(); track row.path.id) {
+            <li>
+              <strong>{{ row.path.label }}:</strong>
+              <span class="cover-note">{{ row.note }}</span>
+            </li>
+          }
+        </ul>
+        <p class="detail-note">
+          These notes are an estimate. Check current terms before you rely on
+          them.
+        </p>
+      }
     </details>
   } @else {
     <p class="detail-role" data-testid="part-role">{{ node().part.role }}</p>
@@ -49,15 +64,18 @@
             />
             {{ words[row.how] }}
           </span>
-          @if (row.note) {
+          @if (row.note && !notesInDetails()) {
             <span class="cover-note">{{ row.note }}</span>
           }
         </li>
       }
     </ul>
-    <p class="detail-note">
-      These notes are an estimate. Check current terms before you rely on them.
-    </p>
+    @if (!notesInDetails()) {
+      <p class="detail-note">
+        These notes are an estimate. Check current terms before you rely on
+        them.
+      </p>
+    }
   }
 
   @if (node().part.learn; as learn) {

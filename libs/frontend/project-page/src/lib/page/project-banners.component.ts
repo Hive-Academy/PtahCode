@@ -41,7 +41,13 @@ const MAX_ISSUES_SHOWN = 3;
           <button ptahButton type="button" size="sm" (click)="retry.emit()">
             Retry
           </button>
-          <button ptahButton type="button" size="sm" (click)="askFix.emit()">
+          <button
+            ptahButton
+            type="button"
+            size="sm"
+            variant="primary"
+            (click)="askFix.emit()"
+          >
             Ask Ptah to fix it
           </button>
           <button

@@ -99,6 +99,14 @@ describe('CreateGateComponent', () => {
     ).toBe(false);
   });
 
+  it('words a costly decision as a short question, not the title with "decided" glued on', () => {
+    const { root } = render(makeState());
+    const label = root
+      .querySelector('[data-check="decision-auth"] .check-label')
+      ?.textContent?.trim();
+    expect(label).toBe('Decide: How do people sign in?');
+  });
+
   it('blocks while a costly decision is not decided', () => {
     const { button, root } = render(makeState());
     expect(button?.getAttribute('aria-disabled')).toBe('true');
@@ -191,7 +199,31 @@ describe('CreateGateComponent', () => {
   });
 
   it('pressing the enabled button restores the fixed sentence once and never sends', () => {
-    const composer = TestBed.inject(ComposerRestoreService);
+    // The gate gets a composer double that records every member it touches and
+    // throws on anything that sends. `Object.keys` cannot see prototype methods,
+    // so the prototype chain is checked too.
+    const real = new ComposerRestoreService();
+    const sends = (name: string) => /^(send|submit|post)/i.test(name);
+    const touched: string[] = [];
+    const composer = new Proxy(real, {
+      get(target, prop, receiver) {
+        if (typeof prop === 'string') {
+          touched.push(prop);
+          if (sends(prop)) throw new Error(`composer.${prop} must not be used`);
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    TestBed.overrideProvider(ComposerRestoreService, { useValue: composer });
+    const members = new Set<string>();
+    for (
+      let proto: object | null = Object.getPrototypeOf(real);
+      proto && proto !== Object.prototype;
+      proto = Object.getPrototypeOf(proto)
+    ) {
+      Object.getOwnPropertyNames(proto).forEach((name) => members.add(name));
+    }
+    expect([...members].filter(sends)).toEqual([]);
     const restore = jest.spyOn(composer, 'restore');
     const { fixture, root, button, filled } = render(
       makeState({ decisions: [decided] }),
@@ -207,7 +239,8 @@ describe('CreateGateComponent', () => {
     expect(
       root.querySelector('[data-testid="gate-status"]')?.textContent,
     ).toContain('Nothing was sent');
-    expect(Object.keys(composer)).not.toContain('send');
+    expect(touched).toContain('restore');
+    expect(touched.filter(sends)).toEqual([]);
   });
 
   it('forgets "Put in your chat box" when the gate changes after the press', () => {

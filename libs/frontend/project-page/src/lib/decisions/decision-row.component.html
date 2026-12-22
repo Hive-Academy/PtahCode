@@ -39,6 +39,10 @@
         type="button"
         size="sm"
         [variant]="first() ? 'primary' : 'secondary'"
+        [attr.aria-label]="
+          (view().pendingOptionId ? 'Change answer: ' : 'Decide now: ') +
+          decision().title
+        "
         (click)="decide($event)"
       >
         {{ view().pendingOptionId ? 'Change answer' : 'Decide now' }}
@@ -94,6 +98,7 @@
               type="button"
               size="sm"
               variant="primary"
+              [attr.aria-label]="'Yes, this is my choice: ' + decision().title"
               (click)="confirm.emit(decision().answer ?? '')"
             >
               Yes, this is my choice
@@ -124,7 +129,13 @@
 
         <div class="flex flex-wrap items-center gap-2">
           @if (view().standing === 'open') {
-            <button ptahButton type="button" size="sm" (click)="later.emit()">
+            <button
+              ptahButton
+              type="button"
+              size="sm"
+              [attr.aria-label]="'Decide later: ' + decision().title"
+              (click)="later.emit()"
+            >
               Decide later
             </button>
           }
@@ -134,6 +145,9 @@
                 ptahButton
                 type="button"
                 size="sm"
+                [attr.aria-label]="
+                  'Put back in your chat box: ' + decision().title
+                "
                 (click)="putBack.emit(entry.id)"
               >
                 Put back
@@ -145,6 +159,7 @@
                 type="button"
                 size="sm"
                 variant="ghost"
+                [attr.aria-label]="'Clear my answer to: ' + decision().title"
                 (click)="clear.emit(entry.id)"
               >
                 Clear my answer

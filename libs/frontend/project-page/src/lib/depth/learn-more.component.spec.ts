@@ -32,6 +32,12 @@ function render(learn: ProjectLearnMore, tabId: string | null = 'tab-1') {
 describe('LearnMoreComponent', () => {
   beforeEach(() => TestBed.resetTestingModule());
 
+  it('keeps "Ask Ptah about this" secondary so the view has one primary action', () => {
+    const { ask } = render(LEARN);
+    expect(ask.classList.contains('btn-secondary')).toBe(true);
+    expect(ask.classList.contains('btn-primary')).toBe(false);
+  });
+
   it('shows explain, compare, mistakes and sources', () => {
     const { root } = render(LEARN);
     expect(

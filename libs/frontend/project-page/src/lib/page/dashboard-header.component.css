@@ -56,10 +56,14 @@
   overflow: hidden;
 }
 
-.clamp-one {
+/* The line wraps at word breaks; only a very long title is cut, after three lines. */
+.clamp-lines {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: break-word;
 }
 
 .of {

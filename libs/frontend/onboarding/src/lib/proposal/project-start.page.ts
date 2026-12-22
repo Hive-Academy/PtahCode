@@ -171,7 +171,7 @@ type StartScreen = 'start' | 'facts';
                 id="project-start-what"
                 name="what"
                 ptahTextarea
-                class="min-h-[160px] w-full"
+                class="w-full [--ptah-field-textarea-min-h:160px]"
                 placeholder="Example: a paid community where creators run their own spaces and members subscribe. We want to launch in three months."
                 [attr.maxlength]="textMax"
                 [ngModel]="what()"

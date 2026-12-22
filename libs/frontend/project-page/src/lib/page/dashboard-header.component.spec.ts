@@ -15,9 +15,11 @@ describe('DashboardHeaderComponent', () => {
       questions: [{ id: 'q', label: 'Who?', answer: null, source: 'agent' }],
     });
     expect(
-      root.querySelector('[data-testid="dh-waiting"]')?.textContent,
-    ).toContain('2');
-    expect(root.textContent).toContain('1 decision, 1 question');
+      root
+        .querySelector('[data-testid="dh-waiting"]')
+        ?.textContent?.replace(/\s+/g, ' ')
+        .trim(),
+    ).toBe('2 things need you: 1 decision and 1 question.');
     const open = jest.fn();
     fixture.componentInstance.openDecision.subscribe(open);
     (
@@ -26,6 +28,39 @@ describe('DashboardHeaderComponent', () => {
       ) as HTMLButtonElement
     ).click();
     expect(open).toHaveBeenCalledWith('auth');
+  });
+
+  it('reads as a short sentence with the right singular and plural', () => {
+    const text = (over: Parameters<typeof makeState>[0]) =>
+      render(over)
+        .root.querySelector('[data-testid="dh-waiting"]')
+        ?.textContent?.replace(/\s+/g, ' ')
+        .trim();
+    expect(text({})).toBe('1 decision needs you.');
+    expect(
+      text({
+        questions: [
+          { id: 'q1', label: 'Who?', answer: null, source: 'agent' },
+          { id: 'q2', label: 'When?', answer: null, source: 'agent' },
+        ],
+        decisions: [],
+      }),
+    ).toBe('2 questions need you.');
+    expect(
+      text({
+        questions: [{ id: 'q', label: 'Who?', answer: null, source: 'agent' }],
+        decisions: [],
+      }),
+    ).toBe('1 question needs you.');
+    expect(text({})).not.toContain('0 ');
+  });
+
+  it('lets the Next line wrap instead of cutting it on one line', () => {
+    const { root } = render();
+    const next = root.querySelector('p[title]') as HTMLElement;
+    expect(next.textContent).toContain('Next:');
+    expect(next.classList.contains('clamp-lines')).toBe(true);
+    expect(next.classList.contains('clamp-one')).toBe(false);
   });
 
   it('stays a short strip: no primary action (the first decision row has it), no repeated card, a short deadline note', () => {

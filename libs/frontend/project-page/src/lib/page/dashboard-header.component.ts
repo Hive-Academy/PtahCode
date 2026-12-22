@@ -123,10 +123,23 @@ export class DashboardHeaderComponent {
     () =>
       this.view().questions.filter((q) => q.question.answer === null).length,
   );
-  protected readonly waitingText = computed(
-    () =>
-      `${plural(this.decisionsWaiting(), 'decision', 'decisions')}, ${plural(this.questionsWaiting(), 'question', 'questions')}`,
-  );
+  /**
+   * One short sentence: "1 decision needs you.", "3 decisions need you." or,
+   * with both kinds, "4 things need you: 3 decisions and 1 question." A zero
+   * part is left out.
+   */
+  protected readonly waitingText = computed(() => {
+    const decisions = this.decisionsWaiting();
+    const questions = this.questionsWaiting();
+    const total = decisions + questions;
+    const decisionText = plural(decisions, 'decision', 'decisions');
+    const questionText = plural(questions, 'question', 'questions');
+    if (decisions > 0 && questions > 0) {
+      return `${total} things need you: ${decisionText} and ${questionText}.`;
+    }
+    const only = decisions > 0 ? decisionText : questionText;
+    return `${only} ${total === 1 ? 'needs' : 'need'} you.`;
+  });
 
   /** The first decision that needs the user, costly ones first (the view is sorted that way). */
   protected readonly startHere = computed(() => {

@@ -53,14 +53,13 @@
     <h2 id="dh-needs" class="cell-label np-meta">Needs you</h2>
     <p class="np-item-title" data-testid="dh-waiting">
       @if (waiting() > 0) {
-        {{ waiting() }} {{ waiting() === 1 ? 'needs' : 'need' }} you
-        <span class="muted np-meta">{{ waitingText() }}</span>
+        {{ waitingText() }}
       } @else {
         Nothing needs you now.
       }
     </p>
     @if (startHere(); as start) {
-      <p class="muted clamp-one np-meta" [attr.title]="start.title">
+      <p class="muted clamp-lines np-meta" [attr.title]="start.title">
         Next: {{ start.title }}?
         @if (start.costly) {
           (costly to change later)

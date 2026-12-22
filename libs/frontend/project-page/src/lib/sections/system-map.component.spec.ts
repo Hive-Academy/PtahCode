@@ -125,28 +125,19 @@ describe('SystemMapComponent', () => {
     }
   });
 
-  it('does not overlap the cards of a zone where the DOM gives layout', () => {
-    const state = makeState({
-      parts: [
-        ...parts,
-        makePart({ id: 'jobs', name: 'Jobs', glyph: 'J', color: 'c3', talksTo: ['web', 'api', 'pay'], grid: { col: 4, row: 1 } }),
-      ],
-      decisions: [],
-    });
-    const fixture = render(state);
-    for (const zone of el(fixture).querySelectorAll<HTMLElement>('.zone')) {
-      const boxes = [...zone.querySelectorAll<HTMLElement>('.zone-nodes > li')].map((card) =>
-        card.getBoundingClientRect(),
-      );
-      boxes.forEach((a, index) =>
-        boxes.slice(index + 1).forEach((b) => {
-          const apart =
-            a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
-          const unmeasured = a.width === 0 && b.width === 0;
-          expect(apart || unmeasured).toBe(true);
-        }),
-      );
-    }
+  // jsdom does no layout, so card boxes cannot be measured here. What keeps
+  // cards from overlapping is that they stay in the normal flow of their zone.
+  it('keeps every card and zone in the normal flow, so cards cannot overlap', () => {
+    const css = readFileSync(join(__dirname, 'system-map.component.css'), 'utf8');
+    const flowRules = css
+      .split('}')
+      .map((block) => block.split('{'))
+      .filter(([selector]) => /^\s*\.(board|zone|zone-nodes|slot|node)\b[^:]*$/.test(selector ?? ''));
+    expect(flowRules.length).toBeGreaterThan(5);
+    const outOfFlow = flowRules
+      .filter(([, body]) => /position\s*:\s*(absolute|fixed)|(^|[;\s])float\s*:\s*(left|right)/.test(body ?? ''))
+      .map(([selector]) => selector.trim());
+    expect(outOfFlow).toEqual([]);
   });
 
   it('lets card and row height follow the content: no fixed height or row size on the board', () => {
@@ -379,6 +370,51 @@ describe('SystemMapComponent', () => {
       expect(node(fixture, 'api').querySelector('.cover')?.textContent).toContain('Not covered');
     });
 
+    describe('coverage notes', () => {
+      const jobsParts = [
+        makePart({
+          id: 'jobs',
+          name: 'Reminders',
+          role: 'Scheduled jobs.',
+          simple: { what: 'Sends reminders.', meaning: 'People are told in time.' },
+          talksTo: [],
+          pathMap: { supabase: { how: 'covered', note: 'The queue tool is in alpha.' } },
+        }),
+      ];
+      const open = (fixture: { detectChanges(): void; nativeElement: HTMLElement }, id: string) => {
+        (node(fixture, id).querySelector('button') as HTMLButtonElement).click();
+        fixture.detectChanges();
+      };
+      const detail = (fixture: { nativeElement: HTMLElement }) =>
+        el(fixture).querySelector('[data-testid="map-detail"]') as HTMLElement;
+      const technicalBox = (fixture: { nativeElement: HTMLElement }) =>
+        detail(fixture).querySelector('[data-testid="part-technical"]') as HTMLDetailsElement;
+
+      it('keeps the notes out of the rows in Simple view and puts them in "Technical details"', () => {
+        const fixture = render(makeState({ parts: jobsParts, decisions: [] }));
+        open(fixture, 'jobs');
+        const rows = detail(fixture).querySelector('[data-testid="map-coverage"]');
+        expect(rows?.textContent).toContain('Covered');
+        expect(rows?.textContent).not.toContain('queue tool');
+        expect(rows?.querySelector('.cover-note')).toBeNull();
+        expect(technicalBox(fixture).open).toBe(false);
+        expect(technicalBox(fixture).querySelector('[data-testid="map-coverage-notes"]')?.textContent).toContain(
+          'The queue tool is in alpha.',
+        );
+        expect(technicalBox(fixture).textContent).toContain('These notes are an estimate');
+      });
+
+      it('shows the notes inline in Technical view and has no second copy', () => {
+        TestBed.inject(ViewDepthService).set('technical');
+        const fixture = render(makeState({ parts: jobsParts, decisions: [] }));
+        open(fixture, 'jobs');
+        const rows = detail(fixture).querySelector('[data-testid="map-coverage"]');
+        expect(rows?.querySelector('.cover-note')?.textContent).toContain('The queue tool is in alpha.');
+        expect(detail(fixture).querySelector('[data-testid="part-technical"]')).toBeNull();
+        expect(detail(fixture).querySelector('[data-testid="map-coverage-notes"]')).toBeNull();
+      });
+    });
+
     it('lists how each option covers the selected part in the panel', () => {
       const fixture = render();
       (node(fixture, 'api').querySelector('button') as HTMLButtonElement).click();
@@ -425,6 +461,32 @@ describe('SystemMapComponent', () => {
       TestBed.tick();
       expect(document.activeElement).toBe(button);
       expect(el(fixture).querySelector('[data-testid="map-back"]')).toBeNull();
+    });
+
+    it('side by side a new selection is announced, and the panel is a named region', () => {
+      const fixture = render();
+      resizeTo(fixture, 1200);
+      const status = () =>
+        el(fixture).querySelector('[data-testid="map-selection-status"]') as HTMLElement;
+      expect(status().getAttribute('role')).toBe('status');
+      expect(status().textContent?.trim()).toBe('');
+      (node(fixture, 'web').querySelector('button') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      expect(status().textContent?.trim()).toBe('Showing details for Web app.');
+      const panel = el(fixture).querySelector('[data-testid="map-detail"]') as HTMLElement;
+      expect(panel.getAttribute('role')).toBe('region');
+      const heading = el(fixture).querySelector(`#${panel.getAttribute('aria-labelledby')}`);
+      expect(heading?.textContent).toContain('Web app');
+    });
+
+    it('below the side-by-side width focus moves to the panel, so nothing else is announced', () => {
+      const fixture = render();
+      resizeTo(fixture, 900);
+      (node(fixture, 'web').querySelector('button') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      expect(
+        el(fixture).querySelector('[data-testid="map-selection-status"]')?.textContent?.trim(),
+      ).toBe('');
     });
 
     it('showPart opens a part from outside', () => {

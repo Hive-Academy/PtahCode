@@ -154,6 +154,16 @@ describe('ProjectStartPage', () => {
     await ctx.flush();
   }
 
+  it('sets the 160 px minimum through the field token, which the shared textarea rules read', async () => {
+    const ctx = setup();
+    await ctx.flush();
+    const box = ctx.el.querySelector('textarea') as HTMLTextAreaElement;
+    // The shared rules use `min-height: var(--ptah-field-textarea-min-h)` and beat a
+    // `min-h-*` utility, so the box sets the token itself.
+    expect(box.classList.contains('[--ptah-field-textarea-min-h:160px]')).toBe(true);
+    expect(box.classList.contains('min-h-[160px]')).toBe(false);
+  });
+
   it('shows an error and focuses the box when Continue is pressed with empty text', async () => {
     const ctx = setup();
     await ctx.flush();
@@ -343,6 +353,83 @@ describe('ProjectStartPage', () => {
     expect(intake.groups?.map((group) => group.id)).toEqual(['creators']);
     expect('audience' in intake).toBe(false);
     expect('stack' in intake).toBe(false);
+  });
+
+  describe('guards around the launch and the page exit', () => {
+    /** A launch that stays pending and exposes the signal the page passed. */
+    function slowLaunch() {
+      let finish!: () => void;
+      let launchSignal: AbortSignal | undefined;
+      launchNewProject.mockImplementationOnce((_intake, snapshot, options) => {
+        launchSignal = options?.signal;
+        return new Promise((done) => {
+          finish = () => {
+            snapshot.removeSent();
+            done({ tabId: 'tab-new' });
+          };
+        });
+      });
+      return {
+        finish: () => finish(),
+        wasAborted: () => launchSignal?.aborted === true,
+      };
+    }
+
+    it('launches once when "Looks right, start" is pressed twice', async () => {
+      const slow = slowLaunch();
+      const ctx = setup();
+      await toFacts(ctx);
+      const first = ctx.page.start();
+      expect(ctx.page.starting()).toBe(true);
+      await ctx.page.start();
+      expect(launchNewProject).toHaveBeenCalledTimes(1);
+      slow.finish();
+      await first;
+      expect(ctx.page.starting()).toBe(false);
+    });
+
+    it('does not launch into a folder that changed since the check', async () => {
+      const ctx = setup();
+      await toFacts(ctx);
+      // The folder switches before the page re-checked it: the confirmed facts are for the old one.
+      workspaceRoot.set('/other');
+      await ctx.page.start();
+      expect(launchNewProject).not.toHaveBeenCalled();
+      expect(ctx.page.starting()).toBe(false);
+    });
+
+    it('aborts a pending launch when the page is destroyed', async () => {
+      const slow = slowLaunch();
+      const ctx = setup();
+      await toFacts(ctx);
+      const pending = ctx.page.start();
+      expect(slow.wasAborted()).toBe(false);
+      ctx.fixture.destroy();
+      expect(slow.wasAborted()).toBe(true);
+      slow.finish();
+      await pending;
+    });
+
+    it('aborts a pending read of the text when the page is destroyed', async () => {
+      let readSignal: AbortSignal | undefined;
+      rpcCall.mockImplementationOnce(
+        (
+          _method: string,
+          _params: unknown,
+          options?: { signal?: AbortSignal },
+        ) => {
+          readSignal = options?.signal;
+          return new Promise(() => undefined);
+        },
+      );
+      const ctx = setup();
+      await ctx.flush();
+      ctx.page.what.set('A paid community');
+      void ctx.page.continueWithText();
+      expect(readSignal?.aborted).toBe(false);
+      ctx.fixture.destroy();
+      expect(readSignal?.aborted).toBe(true);
+    });
   });
 
   it('shows a start failure on the facts screen and lets the user try again', async () => {

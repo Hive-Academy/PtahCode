@@ -1,4 +1,5 @@
 import { TestBed } from '@angular/core/testing';
+import { emptyOutboxRecord } from '../state/apply-outbox';
 import { EntitiesComponent } from './entities.component';
 import { makePart, makeState, viewOf } from './section-test-data';
 
@@ -14,9 +15,9 @@ const entities = [
 ];
 
 describe('EntitiesComponent', () => {
-  function render(state = makeState({ parts, entities, decisions: [] })) {
+  function render(state = makeState({ parts, entities, decisions: [] }), record = emptyOutboxRecord()) {
     const fixture = TestBed.createComponent(EntitiesComponent);
-    fixture.componentRef.setInput('view', viewOf(state));
+    fixture.componentRef.setInput('view', viewOf(state, record));
     fixture.detectChanges();
     return fixture.nativeElement as HTMLElement;
   }
@@ -43,6 +44,16 @@ describe('EntitiesComponent', () => {
     expect(root.querySelector('[data-testid="record-e-community"]')?.textContent).toContain('Points to: Membership');
     expect(root.querySelector('[data-testid="record-e-community"]')?.textContent).not.toContain('e-none');
     expect(root.querySelector('[data-testid="owner-unowned"]')?.textContent).toContain('Owner not named');
+  });
+
+  it('lists the records of a part whose removal waits to be sent without that owner', () => {
+    const state = makeState({ parts, entities, decisions: [] });
+    const root = render(state, {
+      ...emptyOutboxRecord(state.stateId),
+      entries: [{ id: 'e', kind: 'part-removal', targetId: 'com', value: 'remove', text: 'x', phase: 'drafted', createdAt: 1 }],
+    });
+    expect(root.querySelector('[data-testid="owner-com"]')).toBeNull();
+    expect(root.querySelector('[data-testid="owner-unowned"]')?.textContent).toContain('Membership');
   });
 
   it('says so when there are no records', () => {

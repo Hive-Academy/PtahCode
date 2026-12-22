@@ -1,4 +1,5 @@
 import { TestBed } from '@angular/core/testing';
+import { emptyOutboxRecord } from '../state/apply-outbox';
 import { FeaturesComponent } from './features.component';
 import { makePart, makeState, viewOf } from './section-test-data';
 
@@ -8,9 +9,12 @@ const features = [
 ];
 
 describe('FeaturesComponent', () => {
-  function render(state = makeState({ parts: [makePart({ id: 'com', name: 'Community' })], features, decisions: [] })) {
+  function render(
+    state = makeState({ parts: [makePart({ id: 'com', name: 'Community' })], features, decisions: [] }),
+    record = emptyOutboxRecord(),
+  ) {
     const fixture = TestBed.createComponent(FeaturesComponent);
-    fixture.componentRef.setInput('view', viewOf(state));
+    fixture.componentRef.setInput('view', viewOf(state, record));
     fixture.detectChanges();
     return fixture.nativeElement as HTMLElement;
   }
@@ -24,6 +28,15 @@ describe('FeaturesComponent', () => {
     const chat = root.querySelector('[data-testid="feature-chat"]') as HTMLElement;
     expect(chat.querySelector('[data-testid="feature-state"]')?.textContent?.trim()).toBe('On');
     expect(chat.textContent).toContain('Recommended');
+  });
+
+  it('does not name a part whose removal waits to be sent under "Adds:"', () => {
+    const state = makeState({ parts: [makePart({ id: 'com', name: 'Community' })], features, decisions: [] });
+    const root = render(state, {
+      ...emptyOutboxRecord(state.stateId),
+      entries: [{ id: 'e', kind: 'part-removal', targetId: 'com', value: 'remove', text: 'x', phase: 'drafted', createdAt: 1 }],
+    });
+    expect(root.querySelector('[data-testid="feature-courses"]')?.textContent).not.toContain('Community');
   });
 
   it('is display only: no switch, and it says to ask in the chat box', () => {

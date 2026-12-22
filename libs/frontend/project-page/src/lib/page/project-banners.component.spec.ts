@@ -25,6 +25,15 @@ describe('ProjectBannersComponent', () => {
     expect(role(root, 'banner-resumed')).toBe('status');
   });
 
+  it('makes "Ask Ptah to fix it" the one primary action of the stalled banner', () => {
+    const { root } = render({ stalled: true });
+    const primary = root.querySelectorAll(
+      '[data-testid="banner-stalled"] button.btn-primary',
+    );
+    expect(primary).toHaveLength(1);
+    expect(primary[0].textContent).toContain('Ask Ptah to fix it');
+  });
+
   it('uses role="alert" for a refused change, a failed read and a bad file', () => {
     const { root } = render({
       rejection: { issues: [{ path: 'a', message: 'Nope' }], at: 'now' },

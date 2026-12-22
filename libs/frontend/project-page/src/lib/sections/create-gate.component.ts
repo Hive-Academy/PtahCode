@@ -86,7 +86,7 @@ export class CreateGateComponent {
         item.confirmedOptionId === item.decision.answer;
       checks.push({
         key: `decision-${item.decision.id}`,
-        label: `${plainTitle(item.decision.title)} decided`,
+        label: `Decide: ${plainTitle(item.decision.title)}?`,
         done,
         note:
           decided && !done

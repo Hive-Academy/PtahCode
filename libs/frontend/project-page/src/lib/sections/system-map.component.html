@@ -157,6 +157,12 @@
       </div>
 
       <aside class="map-side" [id]="detailId" aria-label="Part details">
+        <!-- Beside the map, choosing a part moves no focus: say that the panel changed. -->
+        <p class="sr-only" role="status" data-testid="map-selection-status">
+          @if (sideBySide() && selected(); as chosen) {
+            Showing details for {{ chosen.part.name }}.
+          }
+        </p>
         @if (selected(); as chosen) {
           <ptah-map-part-detail
             [node]="chosen"

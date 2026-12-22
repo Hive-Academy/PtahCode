@@ -22,9 +22,10 @@ let nextFrameId = 0;
  * (the first two). One resize observer per frame, released with the frame.
  *
  * A collapsed section opens when something moves focus to it from outside:
- * `show()` is the explicit way, and a focus on the page's own section wrapper
- * (the closest `[data-section]`, which the page nav, "See all risks" and
- * search results focus) calls it, so the user never lands on a closed body.
+ * `show()` is the explicit way, and a script or keyboard focus on the page's
+ * own section wrapper (the closest `[data-section]`, which the page nav,
+ * "See all risks" and search results focus) calls it, so the user never lands
+ * on a closed body. A mouse press on the wrapper does not open it.
  */
 @Component({
   selector: 'ptah-section-frame',
@@ -160,15 +161,35 @@ export class SectionFrameComponent {
     });
 
     // The page focuses the section wrapper to "go to" a section. Focus does
-    // not bubble, so listen on the wrapper itself; one listener per frame.
+    // not bubble, so listen on the wrapper itself; one set of listeners per
+    // frame. A mouse press inside the wrapper also focuses it (it is
+    // focusable), but that is not a request to open: ignore a focus that a
+    // pointer press caused.
     effect((onCleanup) => {
       const wrapper = this.host.nativeElement.closest('[data-section]');
       if (!wrapper) return;
-      const onFocus = (event: Event): void => {
-        if (event.target === wrapper) this.show();
+      let pointerPressed = false;
+      const onPointerDown = (): void => {
+        pointerPressed = true;
       };
+      const onPointerEnd = (): void => {
+        pointerPressed = false;
+      };
+      const onFocus = (event: Event): void => {
+        const fromPointer = pointerPressed;
+        pointerPressed = false;
+        if (event.target === wrapper && !fromPointer) this.show();
+      };
+      wrapper.addEventListener('pointerdown', onPointerDown, true);
+      wrapper.addEventListener('pointerup', onPointerEnd, true);
+      wrapper.addEventListener('pointercancel', onPointerEnd, true);
       wrapper.addEventListener('focus', onFocus);
-      onCleanup(() => wrapper.removeEventListener('focus', onFocus));
+      onCleanup(() => {
+        wrapper.removeEventListener('pointerdown', onPointerDown, true);
+        wrapper.removeEventListener('pointerup', onPointerEnd, true);
+        wrapper.removeEventListener('pointercancel', onPointerEnd, true);
+        wrapper.removeEventListener('focus', onFocus);
+      });
     });
   }
 }

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { TestBed } from '@angular/core/testing';
 import type { ProjectRoadmapItem } from '@ptah-extension/shared';
 import { emptyOutboxRecord } from '../state/apply-outbox';
@@ -183,5 +185,15 @@ describe('RoadmapComponent', () => {
   it('renders one row button per step (styled with a min-height of 1.75rem)', () => {
     const { root } = render();
     expect(root.querySelectorAll('button.row-button').length).toBe(2);
+    const css = readFileSync(join(__dirname, 'roadmap.component.css'), 'utf8');
+    const rule = /(^|\})\s*\.row-button\s*\{([^}]*)\}/.exec(css)?.[2] ?? '';
+    expect(rule).toMatch(/min-height\s*:\s*1\.75rem/);
+  });
+
+  it('keeps the week numbers on a solid cell and the week column narrow enough for 20 weeks', () => {
+    const css = readFileSync(join(__dirname, 'roadmap.component.css'), 'utf8');
+    const axis = /\.axis-week\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(axis).toMatch(/background\s*:\s*var\(--sec-surface\)/);
+    expect(/--week\s*:\s*1\.5rem/.test(css)).toBe(true);
   });
 });
