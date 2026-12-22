@@ -60,6 +60,10 @@ import {
 } from '@ptah-extension/chat-streaming';
 import { MessageValidationService } from './message-validation.service';
 import { UltracodeStateService } from './ultracode-state.service';
+import {
+  PROJECT_PAGE_HOST_AVAILABLE,
+  questionCardsFor,
+} from './project-question-cards';
 import type {
   SendMessageOptions,
   SessionStatus,
@@ -261,6 +265,7 @@ export class MessageSenderService {
   private readonly carryOver = inject(ProviderCarryOverService);
   private readonly resumeNotice = inject(ProviderSessionResumeNoticeService);
   private readonly folderUnavailable = inject(SessionFolderUnavailableStore);
+  private readonly pageHostAvailable = inject(PROJECT_PAGE_HOST_AVAILABLE);
 
   /** Grace-window expiry timers for timed-out starts, by tab. */
   private readonly startGraceTimers = new Map<
@@ -892,6 +897,7 @@ export class MessageSenderService {
         'chat:start',
         {
           ...(sessionRole ? { sessionRole } : {}),
+          ...this.questionCardsField(activeTab),
           ...this.promptFields(content, backendPrompt, activeTab, options),
           tabId: activeTabId, // Frontend correlation ID
           name: autoName, // Send message-derived name to backend (not stale activeTab reference)
@@ -1082,6 +1088,7 @@ export class MessageSenderService {
     const images = options?.images;
     const result = await this.claudeRpcService.call('chat:continue', {
       ...(sessionRole ? { sessionRole } : {}),
+      ...this.questionCardsField(tab),
       ...this.promptFields(content, content, tab, options),
       sessionId,
       tabId,
@@ -1131,6 +1138,18 @@ export class MessageSenderService {
     if (typeof enforced === 'boolean') {
       this.tabManager.setCommandCenterRoleUnenforced(tabId, !enforced);
     }
+  }
+
+  /**
+   * `questionCards: 'page'` for a New Project wizard tab on a host with the
+   * project page. Sent on the start and on every continue, because the flag
+   * lives in the in-memory session config that a resume rebuilds.
+   */
+  private questionCardsField(
+    tab: Pick<TabState, 'workflow'> | null | undefined,
+  ): { questionCards?: 'page' } {
+    const questionCards = questionCardsFor(tab, this.pageHostAvailable());
+    return questionCards ? { questionCards } : {};
   }
 
   private promptFields(
@@ -1343,6 +1362,7 @@ export class MessageSenderService {
         'chat:continue',
         {
           ...(sessionRole ? { sessionRole } : {}),
+          ...this.questionCardsField(activeTab),
           ...this.promptFields(content, content, activeTab, options),
           sessionId,
           tabId: activeTabId, // For event routing

@@ -19,6 +19,7 @@ import {
   createMockRpcService,
   provideSurfaceActiveTesting,
 } from '@ptah-extension/core/testing';
+import { MODEL_REFRESH_CONTROL } from '@ptah-extension/chat-state';
 import { AgentCardComponent } from './agent-card.component';
 import { ChatStore } from '../../../services/chat.store';
 import type { FlatStreamEventUnion } from '@ptah-extension/shared';
@@ -75,6 +76,8 @@ describe('raw stdout fallback', () => {
     TestBed.configureTestingModule({
       imports: [AgentCardComponent],
       providers: [
+        // The message bubble reads the tab of a wizard turn through TabManagerService.
+        { provide: MODEL_REFRESH_CONTROL, useValue: { refreshModels: jest.fn() } },
         { provide: PermissionHandlerService, useValue: { questionRequests: signal([]) } },
         { provide: PTAH_CLOCK, useValue: { now, acquire: () => () => undefined } },
         {

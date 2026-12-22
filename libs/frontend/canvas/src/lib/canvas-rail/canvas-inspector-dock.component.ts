@@ -65,7 +65,12 @@ export function injectCanvasInspectorDockState(sources: {
     budget: () => sources.focusedTab()?.sessionBudget ?? null,
     available: () => sources.focusedTab() !== null,
   });
-  const dockOpenByDefault = computed(() => sources.width() >= 1200);
+  // The New Project page needs the width; its inspector starts closed and the user can open it.
+  const dockOpenByDefault = computed(
+    () =>
+      sources.width() >= 1200 &&
+      sources.focusedTab()?.workflow !== 'harness-new-project',
+  );
   const dockOpen = linkedSignal<{ split: boolean; open: boolean }, boolean>({
     source: () => {
       // Split shows the expanded sidebar only as an overlay: start from the rail, never auto-open.
