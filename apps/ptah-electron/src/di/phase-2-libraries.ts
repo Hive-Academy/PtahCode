@@ -18,6 +18,7 @@ import { registerElectronCodexAccountProbe } from './codex-account-probe-composi
 import { registerElectronCodexReadinessAndLogin } from './codex-login-composition';
 import { registerElectronCliSetup } from './cli-setup-composition';
 import { registerTaskEndHookComposition } from './task-end-hook-composition';
+import { registerKnowledgeComposition } from './knowledge-composition';
 import { registerElectronDiagnosticsWorker } from './ts-diagnostics-worker-composition';
 import { registerElectronTreeSitterWorker } from './tree-sitter-worker-composition';
 
@@ -798,6 +799,16 @@ export function registerPhase2Libraries(
     logger.warn(
       '[Electron DI] Memory ownership unavailable; owned memory access refuses',
     );
+  }
+  // Knowledge bases (TASK_2026_2577_b7a3): after the SQLite block, which binds
+  // the connection and the local embedder, and after `registerSdkServices`,
+  // which binds the session-end registry.
+  try {
+    registerKnowledgeComposition(container, logger);
+  } catch (error) {
+    logger.warn('[Electron DI] Knowledge registration skipped (non-fatal)', {
+      error: error instanceof Error ? error.message : String(error),
+    });
   }
   // Named Claude accounts (TASK_2026_719 B17): binds the certified adapter
   // over the null defaults only when the SQLite block above registered

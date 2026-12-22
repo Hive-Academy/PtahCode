@@ -1227,11 +1227,32 @@ a boot, and it is worth more than the one line it asked for.
 
 ### The Electron host ships with `knowledge: false`
 
-`apps/ptah-electron/src/rpc-host-profile.ts` sets the capability off. This is not caution for its
-own sake: U8 forbids sending source text to a hosted embedding provider, and
-`PERSISTENCE_TOKENS.EMBEDDER` resolves the PROVIDER ROUTER, which can be hosted. Binding it would
-violate U8 silently. The flag flips to `true` in the batch that binds a LOCAL embedder, and not
-before. `resolveRpcHandlerPlan` skips a disabled entry, so boot stays green meanwhile.
+`apps/ptah-electron/src/rpc-host-profile.ts` sets the capability off, because nothing calls
+`registerKnowledgeServices`, so the store, pipeline and search service are unbound.
+`resolveRpcHandlerPlan` skips a disabled entry, so boot stays green meanwhile.
+
+**CORRECTED after B8.** The reason first recorded here was wrong, and it mattered, because it
+made the flag look blocked on work that does not exist. It said
+`PERSISTENCE_TOKENS.EMBEDDER` resolves the provider router and so could not be used without
+violating U8. On Electron that token resolves `EmbedderWorkerClient`
+(`libs/backend/memory-curator/src/lib/di/register.ts:81`), which runs the model in the
+utilityProcess through the host-registered `ElectronEmbedderWorkerFactory` and makes no network
+call. The hosted path is a SEPARATE token, `MEMORY_TOKENS.EMBEDDING_ROUTER`, which happens to take
+the local client as one of its inputs — that is where the confusion came from.
+
+So the local model Electron needs already exists and is already bound. Checked, not assumed:
+
+- `EmbedderWorkerClient.embed(texts): Promise<Float32Array[]>` matches `LocalKnowledgeEmbedder`
+  structurally, and its `rerank` matches the search service's reranker port.
+- The `knowledge` kind is already in `VECTOR_BASE_TABLE_BY_KIND` (`knowledge_chunks_vec`) and in
+  `INDEX_REGISTRY_BY_KIND` (`knowledge_index_meta`/`_jobs`/`_dirty`, migration 0104), and
+  `VectorIndexRegistry`, `VectorIndexSchemaService` and `VectorIndexReader` are all
+  kind-parameterized.
+
+What is genuinely left is therefore a bounded adapter job plus the phase-2 call, not a new local
+embedder. The U8 argument still holds for the SHAPE of `registerKnowledgeServices`: it takes the
+embedder as an argument so no host can bind the router by accident. It does not hold as a reason
+the flag cannot flip.
 
 ### What B6a does NOT include
 
@@ -1974,3 +1995,52 @@ means either the classifier started tagging vendors or the gate started
 dropping class-bound material again — both worth a failing test. The honest
 reading: this corpus cannot measure the vendor narrowing, only prove the
 class-bound widening costs nothing.
+
+## Electron wiring — knowledge is on in the Electron host. Recorded 2026-12-22.
+
+`knowledge: true` in `apps/ptah-electron/src/rpc-host-profile.ts`, and
+`registerKnowledgeComposition` (`apps/ptah-electron/src/di/knowledge-composition.ts`) runs in phase 2
+after the SDK and memory-curator registrations. It calls `registerKnowledgeAbsent`, and, when a
+SQLite connection exists, `registerKnowledgeServices`.
+
+### The embedder is the local worker, and it fails closed
+
+- The embedder is `PERSISTENCE_TOKENS.EMBEDDER` (`EmbedderWorkerClient`, utilityProcess), resolved
+  on first use, so registration starts no worker and the app starts even if the model never loads.
+  `MEMORY_TOKENS.EMBEDDING_ROUTER` is never resolved; a spec proves it.
+- `LocalKnowledgeEmbedderAdapter` refuses a source whose `space.providerId` is not `local`, and
+  throws `KnowledgeEmbedderUnavailableError` when the worker is missing, fails, or returns the wrong
+  count, dimension or norm. There is no fallback. `knowledge-rpc.handlers.ts` now reports this and
+  `KnowledgeVectorIndexUnavailableError` by name, with the same `PERSISTENCE_UNAVAILABLE` code,
+  instead of the generic "Knowledge request failed".
+- Search never throws out of the vector port. An unbuilt or unavailable index, or a model that
+  cannot load, answers `available: false`; with no reranker the confidence is `not-reranked` and host
+  injection withholds. Refusal threshold 1.95 is untouched.
+
+### Two defects found while wiring, both fixed here
+
+1. **A duration was passed as a deadline.** `KnowledgeSearchService` passed `request.budgetMs`
+   (1500 or 5000) as `deadlineMs`, but the shared ranker computes `deadlineMs - performance.now()`.
+   After a few seconds of uptime the vector search and the rerank were skipped, so every search was
+   `not-reranked`. The service now computes one absolute deadline per search. A regression spec fails
+   on the old code. Any earlier eval run that set `budgetMs` may have measured without vector search
+   or rerank.
+2. **The release filter ran after the KNN.** The vector port took only `baseId`, so the 50 nearest
+   passages were filtered by decision state afterwards, and a base full of single-vendor text could
+   push every releasable passage out. The port now receives an `eligible` predicate that the adapter
+   applies inside the KNN, with the capability filter. A spec pins it.
+
+### Cosine, not L2
+
+vec0 tables use L2. The embedder output is unit-normalised, so cosine distance is `l2 * l2 / 2`.
+The adapter converts, and a spec on real sqlite-vec checks 0, 0.5, 1 and 2 at 0, 60, 90 and 180
+degrees. `KNOWLEDGE_MAX_VECTOR_DISTANCE` (0.75) is therefore compared against the right scale.
+
+### Renderer sinks, and one known exposure
+
+Progress ticks (`knowledge:progress`) and the "Knowledge used" announcement
+(`knowledge:injected`) reach the renderer through one host sink over the webview manager. A failed
+push is dropped with a warning, because both describe something that already happened.
+
+A `KnowledgeRpcHandlers` construction failure when SQLite fails to register would break boot the
+same way `CorpusRpcHandlers` already would: library-owned handlers throw by design. Unchanged here.

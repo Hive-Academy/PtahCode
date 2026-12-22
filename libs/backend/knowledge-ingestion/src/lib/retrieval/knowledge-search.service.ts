@@ -112,6 +112,17 @@ export interface KnowledgeVectorSearch {
     readonly query: string;
     readonly limit: number;
     readonly deadlineMs: number | undefined;
+    /**
+     * A SQL predicate over `knowledge_chunk` aliased `kc`, which the KNN must
+     * apply INSIDE the neighbour search. A passage the decision state
+     * withholds must never take one of the `limit` slots a releasable passage
+     * could have taken; filtering afterwards would let a base full of
+     * single-vendor text push every releasable passage out of the list.
+     */
+    readonly eligible?: {
+      readonly sql: string;
+      readonly params: readonly string[];
+    };
   }): Promise<{
     readonly candidates: readonly KnowledgeVectorCandidate[];
     readonly degraded: boolean;
@@ -245,6 +256,14 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
       };
     }
 
+    // `budgetMs` is a duration, while the ranker and the vector port take an
+    // absolute `performance.now()` deadline. Converted once, so both halves
+    // share the same clock start.
+    const deadlineMs =
+      request.budgetMs === undefined
+        ? undefined
+        : performance.now() + request.budgetMs;
+
     const bindings = bindingsForBranch(branch);
     // Which vendors this decision licenses. Empty on an open or proposed
     // branch, which is what keeps single-vendor advice out while class-bound
@@ -252,16 +271,29 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
     const allowedVendors = vendorAllowList(request.decision);
     const bm25Rows = this.bm25(query, bindings, allowedVendors, request);
 
+    // Set when the vector half could not run at all (index not built, model
+    // down). The ranker may still rerank the lexical rows, but a base that is
+    // only half searchable is not a base to release from, so see below.
+    let vectorHalfMissing = false;
     const result = await runHybridRanking<KnowledgeRow>({
       query,
       limit: Math.max(request.limit, 1) * 3,
       bm25Rows,
       vectorAvailable: true,
-      vectorSearch: () =>
-        this.vectorSearch(query, bindings, allowedVendors, request),
+      vectorSearch: async () => {
+        const outcome = await this.vectorSearch(
+          query,
+          bindings,
+          allowedVendors,
+          request,
+          deadlineMs,
+        );
+        if (outcome.partial) vectorHalfMissing = true;
+        return outcome;
+      },
       reranker: this.deps.reranker ?? (() => null),
       logger: this.deps.logger as never,
-      deadlineMs: request.budgetMs,
+      deadlineMs,
     });
 
     // The score is normalised BEFORE the comparison: `KNOWLEDGE_MIN_SCORE` is a
@@ -274,7 +306,10 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
     // cross-encoder really scored the whole head: `rerankScores` is non-empty
     // exactly then, so a skipped, shed, timed-out, partial or failed pass
     // cannot be mistaken for a set of low scores. See `RerankResult.scores`.
-    const reranked = result.rerankStatus === 'reranked';
+    // A missing vector half withholds on its own: the cross-encoder scored
+    // lexical candidates only, so "reranked" would overstate what was checked,
+    // and a base still being embedded must not release from its first half.
+    const reranked = result.rerankStatus === 'reranked' && !vectorHalfMissing;
     const scored = reranked
       ? positional.filter(
           (entry) =>
@@ -363,12 +398,22 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
     bindings: readonly KnowledgeBinding[],
     allowedVendors: readonly string[],
     request: KnowledgeSearchRequest,
+    deadlineMs: number | undefined,
   ): Promise<VectorSearchOutcome<KnowledgeRow>> {
+    const release = releaseClause(bindings, allowedVendors);
     const result = await this.deps.vectors.candidates({
       baseId: request.baseId,
       query,
       limit: CANDIDATE_LIMIT,
-      deadlineMs: request.budgetMs,
+      deadlineMs,
+      eligible: {
+        sql: request.capability
+          ? `${release.sql} AND kc.capability = ?`
+          : release.sql,
+        params: request.capability
+          ? [...release.params, request.capability]
+          : release.params,
+      },
     });
 
     // The distance floor is applied to the CANDIDATES, before they are ranked.
@@ -388,7 +433,6 @@ export class KnowledgeSearchService implements IKnowledgeSearch {
       };
     }
 
-    const release = releaseClause(bindings, allowedVendors);
     const rowidPlaceholders = near.map(() => '?').join(', ');
     const hydrated = this.deps.db
       .prepare(

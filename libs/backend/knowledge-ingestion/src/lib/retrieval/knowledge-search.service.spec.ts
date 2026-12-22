@@ -8,6 +8,7 @@ import {
   comparisonLabel,
   KNOWLEDGE_MAX_VECTOR_DISTANCE,
   KNOWLEDGE_MIN_QUERY_LENGTH,
+  KNOWLEDGE_MIN_RERANK_SCORE,
   KNOWLEDGE_MIN_SCORE,
   type KnowledgeSearchRequest,
 } from '@ptah-extension/knowledge-contracts';
@@ -17,6 +18,7 @@ import {
   KnowledgeSearchService,
   MAX_FUSED_SCORE,
   type KnowledgeRow,
+  type KnowledgeSearchDeps,
   type KnowledgeVectorSearch,
 } from './knowledge-search.service';
 
@@ -78,6 +80,7 @@ function setup(
   bm25Rows: KnowledgeRow[] = [],
   vectorRows: KnowledgeRow[] = [],
   degraded = false,
+  reranker: KnowledgeSearchDeps['reranker'] = undefined,
 ) {
   const all = jest.fn((...args: unknown[]) =>
     typeof args[0] === 'string' ? bm25Rows : vectorRows,
@@ -107,6 +110,7 @@ function setup(
     db: { prepare } as unknown as SqliteDatabase,
     vectors,
     logger,
+    ...(reranker ? { reranker } : {}),
   });
 
   async function search(overrides: Partial<KnowledgeSearchRequest> = {}) {
@@ -348,6 +352,63 @@ describe('KnowledgeSearchService', () => {
       decisionProvenance: 'record',
     });
     expect(vectors.candidates).toHaveBeenCalledTimes(1);
+  });
+
+  /**
+   * `budgetMs` is a duration, but the ranker takes an absolute deadline.
+   * Passing it through skipped the vector search and the rerank as soon as the
+   * process was older than the budget, so injection always withheld.
+   */
+  it('runs the vector search and the rerank within a budget in an old process', async () => {
+    const now = 10_000_000;
+    const clock = jest.spyOn(performance, 'now').mockReturnValue(now);
+    try {
+      const rows = [1, 2, 3, 4, 5].map((rowid) =>
+        makeRow({ rowid, chunk_id: `chunk-${rowid}` }),
+      );
+      const rerank = jest.fn(
+        async (_query: string, candidates: readonly { id: string }[]) =>
+          candidates.map(({ id }) => ({
+            id,
+            score: KNOWLEDGE_MIN_RERANK_SCORE,
+          })),
+      );
+      const { search, vectors } = setup(rows, rows, false, () => ({ rerank }));
+
+      const result = await search({ budgetMs: 1_500 });
+
+      expect(vectors.candidates).toHaveBeenCalledWith(
+        expect.objectContaining({ deadlineMs: now + 1_500 }),
+      );
+      expect(rerank).toHaveBeenCalledTimes(1);
+      expect(result).toMatchObject({ outcome: 'ok', confidence: 'reranked' });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('does not report reranked when the vector half could not run', async () => {
+    const rows = [1, 2, 3, 4, 5].map((rowid) =>
+      makeRow({ rowid, chunk_id: `chunk-${rowid}` }),
+    );
+    const rerank = jest.fn(
+      async (_query: string, candidates: readonly { id: string }[]) =>
+        candidates.map(({ id }) => ({ id, score: KNOWLEDGE_MIN_RERANK_SCORE })),
+    );
+    const { search, vectors } = setup(rows, [], false, () => ({ rerank }));
+    (vectors.candidates as jest.Mock).mockResolvedValue({
+      candidates: [],
+      degraded: false,
+      localFallback: false,
+      available: false,
+    });
+
+    const result = await search();
+
+    // The cross-encoder did run over the lexical rows, and host injection must
+    // still withhold: a base with an index that is not built is not ready.
+    expect(rerank).toHaveBeenCalledTimes(1);
+    expect(result.confidence).toBe('not-reranked');
   });
 
   // A perfect hit must reach the injection path even though raw RRF scores are tiny.

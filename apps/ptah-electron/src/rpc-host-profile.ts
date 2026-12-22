@@ -27,22 +27,12 @@ export function createElectronRpcHostProfile(
     host: 'electron',
     capabilities: capabilities({
       memory: true,
-      /**
-       * Prepared knowledge bases (TASK_2026_2577_b7a3). Electron is the
-       * priority host and will be the first to turn this on.
-       *
-       * **Still `false`, deliberately.** The `knowledge` manifest entry and
-       * `KnowledgeRpcHandlers` are both in place, but the handler needs
-       * `KnowledgeStore`, `KnowledgePipeline` and the search service bound in
-       * the DI phases first, and the pipeline needs a LOCAL embedder
-       * specifically: U8 forbids source text reaching a hosted provider, and
-       * `PERSISTENCE_TOKENS.EMBEDDER` resolves the provider router, which can
-       * be hosted. Binding that router here would violate U8 silently, so the
-       * flag waits for the local-embedder binding rather than being switched on
-       * with a guess. `resolveRpcHandlerPlan` skips a disabled entry, so this
-       * keeps boot green until then.
-       */
-      knowledge: false,
+      // Serves `knowledge:*` (TASK_2026_2577_b7a3), bound in
+      // `di/knowledge-composition.ts`. Text is embedded only by the local
+      // utilityProcess worker (`PERSISTENCE_TOKENS.EMBEDDER`), never by
+      // `MEMORY_TOKENS.EMBEDDING_ROUTER`, which can be hosted (U8). When the
+      // worker cannot load, preparation fails and injection withholds.
+      knowledge: true,
       skillSynthesis: true,
       cron: true,
       review: true,

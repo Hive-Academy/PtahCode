@@ -97,6 +97,24 @@ export {
 export type { KnowledgeProjectDecisionReader } from './lib/retrieval/knowledge-decision.resolver';
 export { KnowledgeStoreDecisionReader } from './lib/retrieval/store-decision-reader';
 
+// -- host adapters ----------------------------------------------------------
+export {
+  KnowledgeEmbedderUnavailableError,
+  LocalKnowledgeEmbedderAdapter,
+  localRerankerLookup,
+} from './lib/host/local-embedder.adapter';
+export type { LocalEmbeddingSource } from './lib/host/local-embedder.adapter';
+export {
+  KnowledgeVectorIndexUnavailableError,
+  KnowledgeVectorStoreAdapter,
+} from './lib/host/knowledge-vector.adapter';
+export { StoreKnowledgeProjectBinding } from './lib/host/store-project-binding';
+export {
+  registerKnowledgeAbsent,
+  registerKnowledgeServices,
+} from './lib/di/register';
+export type { KnowledgeRegistration } from './lib/di/register';
+
 // -- evaluation -------------------------------------------------------------
 export {
   formatKnowledgeEvalReport,

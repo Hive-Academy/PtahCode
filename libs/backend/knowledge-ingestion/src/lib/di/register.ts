@@ -14,11 +14,14 @@
  *    sink; it never reaches for one itself.
  *
  * That requirement is a U8 guard expressed in the type system rather than in a
- * comment. `PERSISTENCE_TOKENS.EMBEDDER` resolves the provider router on this
- * host, so a registration that resolved "the embedder" from the container
- * would send the user's own documents to a hosted provider — exactly what U8
- * forbids. By taking the embedder as an argument, this module cannot make that
- * mistake, and the host has to state which embedder it means.
+ * comment. Hosts bind more than one thing that can embed — on Electron,
+ * `PERSISTENCE_TOKENS.EMBEDDER` is the local utilityProcess worker, while
+ * `MEMORY_TOKENS.EMBEDDING_ROUTER` can route to a hosted provider — and other
+ * hosts need not make the same choices. A registration that reached into the
+ * container for "the embedder" would be guessing, and a wrong guess sends the
+ * user's own documents to a hosted provider, exactly what U8 forbids. By taking
+ * the embedder as an argument, this module cannot make that mistake, and the
+ * host has to state which embedder it means.
  */
 import type { DependencyContainer } from 'tsyringe';
 import {
@@ -124,7 +127,11 @@ export function registerKnowledgeServices(
     ...(deps.progress ? { progress: deps.progress } : {}),
   });
   const search = new KnowledgeSearchService({
-    db: deps.connection.db,
+    // Read per search: hosts register services before they open the database,
+    // and the connection's `db` throws until then.
+    get db() {
+      return deps.connection.db;
+    },
     vectors: deps.vectorSearch,
     logger: deps.logger,
     ...(deps.reranker ? { reranker: deps.reranker } : {}),

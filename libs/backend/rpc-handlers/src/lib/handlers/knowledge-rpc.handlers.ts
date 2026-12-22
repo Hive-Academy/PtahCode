@@ -22,8 +22,10 @@ import {
 } from '@ptah-extension/knowledge-contracts';
 import {
   FsKnowledgeSourceReader,
+  KnowledgeEmbedderUnavailableError,
   KnowledgePipeline,
   KnowledgeStore,
+  KnowledgeVectorIndexUnavailableError,
   ScopeDecisionsAdapter,
   type KnowledgeBaseRow,
   type KnowledgeDbProvider,
@@ -163,6 +165,24 @@ export class KnowledgeRpcHandlers {
         return await handle(parsed.data);
       } catch (error) {
         if (error instanceof RpcUserError) throw error;
+        // These two carry a fixed message that cannot hold a path or source
+        // text, so the user can be told the local model or the vector index is
+        // the problem instead of seeing a generic persistence failure.
+        if (
+          error instanceof KnowledgeEmbedderUnavailableError ||
+          error instanceof KnowledgeVectorIndexUnavailableError
+        ) {
+          this.logger.error('[knowledge] Request failed', {
+            method: name,
+            reason: error.name,
+          });
+          throw new RpcUserError(
+            error instanceof KnowledgeEmbedderUnavailableError
+              ? 'The local embedding model is not available, so knowledge cannot be prepared or searched'
+              : 'The local vector index is not available, so knowledge cannot be prepared',
+            'PERSISTENCE_UNAVAILABLE',
+          );
+        }
         // Filesystem and database errors may include absolute paths.
         this.logger.error('[knowledge] Request failed', { method: name });
         throw new RpcUserError(
