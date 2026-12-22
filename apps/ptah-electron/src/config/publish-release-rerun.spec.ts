@@ -81,6 +81,7 @@ describe('publish-electron version-bump pull request detection', () => {
   it('counts only pull requests from this repository', () => {
     expect(tagStep).toMatch(/--json state,isCrossRepository/);
     expect(tagStep).toContain('select(.isCrossRepository | not)');
+    expect(tagStep).toMatch(/--state all --limit \d{3,}/);
   });
 
   it('still looks at every state so a merged bump is found', () => {

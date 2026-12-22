@@ -668,7 +668,8 @@ jobs:
           # closed without merging does not, so a re-run opens a new one.
           # Only a PR from this repository counts: `--head` matches the branch
           # name alone, so a PR from a fork with that name must not hide it.
-          PR_COUNT="$(gh pr list --head "$BRANCH" --base main --state all \
+          # The list limit is raised so such PRs cannot push this one out.
+          PR_COUNT="$(gh pr list --head "$BRANCH" --base main --state all --limit 200 \
             --json state,isCrossRepository \
             --jq '[.[] | select(.state != "CLOSED") | select(.isCrossRepository | not)] | length')"
           if [ "$PR_COUNT" != "0" ]; then
