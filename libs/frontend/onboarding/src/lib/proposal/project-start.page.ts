@@ -25,6 +25,10 @@ import {
 } from '@ptah-extension/core';
 import type { ProjectGroup } from '@ptah-extension/shared';
 import {
+  listBlueprints,
+  matchBlueprints,
+} from '@ptah-extension/shared/schemas';
+import {
   PtahAlertComponent,
   PtahButtonDirective,
   PtahFieldComponent,
@@ -48,6 +52,7 @@ import {
   type FactRow,
   type StartExample,
 } from './project-start.model';
+import { BLUEPRINTS_ROUTE } from './blueprint-registry.component';
 import { UnderstoodFactsComponent } from './understood-facts.component';
 
 /** Bounds the wait for the host to read the text. */
@@ -206,6 +211,53 @@ type StartScreen = 'start' | 'facts';
               after you start. Attachments are not saved if you leave this page.
             </p>
           </div>
+          <div class="np-body" data-testid="blueprint-entry">
+            or
+            <button
+              ptahButton
+              variant="link"
+              type="button"
+              [noPadding]="true"
+              data-testid="start-from-blueprint"
+              (click)="openBlueprints()"
+            >
+              start from a blueprint
+            </button>
+            <span class="text-base-content-muted">
+              (a ready starting plan for a common kind of product)
+            </span>
+          </div>
+          @if (blueprintOffers().length > 0) {
+            <section
+              class="space-y-2 rounded-[14px] border border-base-300 p-[var(--np-card-pad)]"
+              data-glass-surface="tile"
+              aria-labelledby="blueprint-offer-title"
+              data-testid="blueprint-offer"
+            >
+              <h2 id="blueprint-offer-title" class="m-0 np-item-title">
+                A blueprint may fit your text
+              </h2>
+              @for (offer of blueprintOffers(); track offer.id) {
+                <p class="m-0 flex flex-wrap items-center gap-2 np-body">
+                  <span>{{ offer.title }}</span>
+                  <button
+                    ptahButton
+                    size="sm"
+                    type="button"
+                    [attr.data-testid]="'offer-' + offer.id"
+                    [attr.aria-label]="'Look at the blueprint: ' + offer.title"
+                    (click)="openBlueprint(offer.id)"
+                  >
+                    Look at it
+                  </button>
+                </p>
+              }
+              <p class="m-0 np-meta text-base-content-muted">
+                This is only an offer. Nothing is chosen for you, and your text
+                stays here.
+              </p>
+            </section>
+          }
           @if (showExamples()) {
             <div
               class="flex flex-wrap items-center gap-2"
@@ -412,6 +464,17 @@ export class ProjectStartPage {
       ? 'Describe your project to continue.'
       : null,
   );
+  /** Blueprints whose hint words (two or more) appear in the text. An offer only: it is never applied. */
+  readonly blueprintOffers = computed(() => {
+    const ids = new Set(
+      matchBlueprints(this.what())
+        .filter((match) => match.hints.length >= 2)
+        .map((match) => match.id),
+    );
+    return ids.size === 0
+      ? []
+      : listBlueprints().filter((summary) => ids.has(summary.id));
+  });
   readonly showExamples = computed(() => isSampleOrEmpty(this.what()));
   readonly hint = computed(() =>
     this.extracting()
@@ -630,6 +693,14 @@ export class ProjectStartPage {
 
   protected openSettings(): void {
     this.appState.openSettingsTab('providers');
+  }
+
+  async openBlueprints(): Promise<void> {
+    await this.router.navigate([BLUEPRINTS_ROUTE]);
+  }
+
+  async openBlueprint(id: string): Promise<void> {
+    await this.router.navigate([BLUEPRINTS_ROUTE, id]);
   }
 
   async openClassic(): Promise<void> {

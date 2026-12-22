@@ -231,6 +231,59 @@ describe('HarnessChatLauncherService', () => {
       ]);
     });
 
+    it('sends the blueprint reference and the blueprint input with the workspace folder', async () => {
+      const intake: NewProjectIntake = {
+        what: 'Pebble Club: Paid community or membership platform',
+        blueprint: {
+          id: 'paid-community',
+          version: '1.0.0',
+          status: 'draft',
+          estimateNote: 'Estimates, not quotes.',
+        },
+        blueprintInput: {
+          name: 'Pebble Club',
+          groups: ['Members'],
+          featureChoices: { courses: false },
+          gapAnswers: { countries: 'Germany' },
+          deadlineWeeks: 12,
+        },
+      };
+      rpcCall.mockResolvedValueOnce(
+        rpcSuccess({
+          success: true,
+          seedPrompt: 'SEED',
+          intake,
+          plugins: {
+            enabledBundled: [],
+            missingExternal: [],
+            availableSkillIds: [],
+          },
+        }),
+      );
+
+      await service.launchNewProject(intake, makeSnapshot());
+
+      expect(rpcCall).toHaveBeenCalledWith('harness:start-new-project', {
+        intake,
+        workspaceRoot: '/ws',
+      });
+      const summary = formatIntakeSummary(intake);
+      expect(summary).toContain(
+        'blueprint paid-community, version 1.0.0 (draft)',
+      );
+      expect(summary).toContain('Deadline: 12 weeks');
+    });
+
+    it('refuses blueprint input without the blueprint reference', async () => {
+      await expect(
+        service.launchNewProject(
+          { what: 'Club', blueprintInput: { name: 'Club' } },
+          makeSnapshot(),
+        ),
+      ).rejects.toThrow('Complete the project brief before starting.');
+      expect(rpcCall).not.toHaveBeenCalled();
+    });
+
     it('throws, creates no tab, and preserves attachments when preparation fails', async () => {
       rpcCall.mockResolvedValueOnce(
         rpcSuccess({

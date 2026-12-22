@@ -79,7 +79,20 @@ export function isNewProjectIntakeValid(
       typeof value['constraints'] === 'string') &&
     (stack !== 'other' ||
       (typeof value['stackOther'] === 'string' &&
-        !!value['stackOther'].trim()))
+        !!value['stackOther'].trim())) &&
+    isBlueprintStartValid(value)
+  );
+}
+
+/** A blueprint's inputs make sense only with the blueprint reference, and they need a project name. */
+function isBlueprintStartValid(value: Record<string, unknown>): boolean {
+  const input = value['blueprintInput'];
+  if (input === undefined) return true;
+  return (
+    isRecord(value['blueprint']) &&
+    isRecord(input) &&
+    typeof input['name'] === 'string' &&
+    !!input['name'].trim()
   );
 }
 
@@ -122,6 +135,16 @@ export function formatIntakeSummary(intake: NewProjectIntake): string {
   const constraints = intake.constraints?.trim();
   if (constraints) {
     lines.push(`Must-haves: ${constraints}`);
+  }
+
+  if (intake.blueprint) {
+    lines.push(
+      '',
+      `Started from the blueprint ${intake.blueprint.id}, version ${intake.blueprint.version}${intake.blueprint.status === 'draft' ? ' (draft)' : ''}.`,
+    );
+  }
+  if (intake.blueprintInput?.deadlineWeeks !== undefined) {
+    lines.push(`Deadline: ${intake.blueprintInput.deadlineWeeks} weeks`);
   }
 
   return lines.join('\n');

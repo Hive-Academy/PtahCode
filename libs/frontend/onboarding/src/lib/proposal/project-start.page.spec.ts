@@ -488,6 +488,60 @@ describe('ProjectStartPage', () => {
     expect(navigate).toHaveBeenCalledWith(['/onboarding/new-project/classic']);
   });
 
+  describe('blueprint entry', () => {
+    it('links to the blueprint list next to the text box without leaving the text', async () => {
+      const ctx = setup();
+      await ctx.flush();
+      ctx.page.what.set('My own idea');
+      (
+        ctx.el.querySelector(
+          '[data-testid="start-from-blueprint"]',
+        ) as HTMLButtonElement
+      ).click();
+      expect(navigate).toHaveBeenCalledWith([
+        '/onboarding/new-project/blueprints',
+      ]);
+      expect(ctx.page.what()).toBe('My own idea');
+    });
+
+    it('only offers a matching blueprint: nothing is opened, chosen or started', async () => {
+      const ctx = setup();
+      await ctx.flush();
+      expect(
+        ctx.el.querySelector('[data-testid="blueprint-offer"]'),
+      ).toBeNull();
+      ctx.page.setWhat(
+        'A paid community where members subscribe and creators run spaces.',
+      );
+      await ctx.flush();
+      const offer = ctx.el.querySelector('[data-testid="blueprint-offer"]');
+      expect(offer?.textContent).toContain('Paid community');
+      expect(offer?.textContent).toContain('only an offer');
+      expect(navigate).not.toHaveBeenCalled();
+      expect(launchNewProject).not.toHaveBeenCalled();
+      expect(ctx.page.screen()).toBe('start');
+      (
+        ctx.el.querySelector(
+          '[data-testid="offer-paid-community"]',
+        ) as HTMLButtonElement
+      ).click();
+      expect(navigate).toHaveBeenCalledWith([
+        '/onboarding/new-project/blueprints',
+        'paid-community',
+      ]);
+    });
+
+    it('offers nothing for text that shares fewer than two hint words', async () => {
+      const ctx = setup();
+      await ctx.flush();
+      ctx.page.setWhat('A tool for my team.');
+      await ctx.flush();
+      expect(
+        ctx.el.querySelector('[data-testid="blueprint-offer"]'),
+      ).toBeNull();
+    });
+  });
+
   describe('Advanced model list', () => {
     const select = (el: HTMLElement) =>
       el.querySelector('[data-testid="model-select"]') as HTMLSelectElement;

@@ -35,6 +35,8 @@ const CAPTURE_DIR = resolve(ONBOARDING_ANALYZE_CAPTURE_DIR, '../proposal');
 const START_ROUTE = '/onboarding/new-project';
 const INTAKE_ROUTE = '/onboarding/new-project/classic';
 const TEAM_ROUTE = '/onboarding/team-builder';
+const BLUEPRINTS_ROUTE = '/onboarding/new-project/blueprints';
+const BLUEPRINT_ROUTE = `${BLUEPRINTS_ROUTE}/paid-community`;
 const LEGACY_WORKSPACE_ROUTE = `/onboarding/new-project/workspace?tab=${TAB}`;
 
 async function shoot(
@@ -218,6 +220,64 @@ for (const theme of ONBOARDING_CAPTURE_THEMES) {
           await page.getByRole('tab', { name: /^Chat/ }).click();
         }
         await expect(sent).toBeVisible();
+      });
+
+      test(`${size.prefix}blueprint-registry`, async ({
+        page,
+        fixtureServer,
+      }) => {
+        await boot(
+          page,
+          fixtureServer.url,
+          theme,
+          size.viewport,
+          BLUEPRINTS_ROUTE,
+          'empty',
+        );
+        await expect(page.getByTestId('blueprint-registry')).toBeVisible();
+        await expect(page.getByTestId('draft-badge')).toHaveCount(3);
+        await shoot(page, { view: `${size.prefix}blueprint-registry`, theme });
+      });
+
+      test(`${size.prefix}blueprint-preview`, async ({
+        page,
+        fixtureServer,
+      }) => {
+        await boot(
+          page,
+          fixtureServer.url,
+          theme,
+          size.viewport,
+          BLUEPRINT_ROUTE,
+          'empty',
+        );
+        await expect(page.getByTestId('blueprint-preview')).toBeVisible();
+        await expect(page.getByTestId('costly-marker').first()).toBeVisible();
+        await shoot(page, { view: `${size.prefix}blueprint-preview`, theme });
+      });
+
+      test(`${size.prefix}blueprint-gaps-and-create`, async ({
+        page,
+        fixtureServer,
+      }) => {
+        await boot(
+          page,
+          fixtureServer.url,
+          theme,
+          size.viewport,
+          BLUEPRINT_ROUTE,
+          'empty',
+        );
+        await page.getByTestId('use-blueprint').click();
+        await expect(page.getByTestId('blueprint-gaps')).toBeVisible();
+        await page.getByTestId('create-project').click();
+        await expect(
+          page.getByText('Enter a project name to continue.'),
+        ).toBeVisible();
+        await shoot(page, { view: `${size.prefix}blueprint-gaps`, theme });
+        await page.getByTestId('gap-name').fill('Pebble Club');
+        await page.getByTestId('create-project').click();
+        await expect(page.getByTestId('onboarding-shell')).toHaveCount(0);
       });
 
       test(`${size.prefix}team-builder-launches-chat`, async ({
