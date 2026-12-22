@@ -23,9 +23,9 @@ import {
 } from './pi-mcp';
 import { validPiCatalogEntry } from './pi-protocol';
 
-const SECRET_BEARER = 'tok-live-secret-bearer-9911';
-const SECRET_URL_KEY = 'url-secret-key-8822';
-const SECRET_STDIO_ENV = 'stdio-secret-env-7733';
+const SECRET_BEARER = 'not a real token';
+const SECRET_URL_KEY = 'not-a-real-url-key';
+const SECRET_STDIO_ENV = 'not-a-real-env-value';
 
 function capabilityPolicy(
   workspaceRoot: string,
