@@ -111,6 +111,13 @@ import { LaneEventRowComponent } from '../../molecules/lane-event/lane-event-row
 
 import { PtahButtonDirective } from '@ptah-extension/ui';
 import { mergeTranscriptMessages } from './transcript-message-order';
+import {
+  KnowledgeInjectionStore,
+  type KnowledgeInjectionRecord,
+} from '../../../services/knowledge-injection.store';
+
+/** One shared empty list, so a turn without knowledge changes no input. */
+const EMPTY_KNOWLEDGE: readonly KnowledgeInjectionRecord[] = Object.freeze([]);
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set<string>();
 const EMPTY_MESSAGES: readonly ExecutionChatMessage[] = [];
 const EMPTY_TREES: readonly ExecutionNode[] = [];
@@ -298,6 +305,7 @@ export class ChatTranscriptComponent {
   });
   private readonly ngZone = inject(NgZone);
   private readonly changeSetStore = inject(ChangeSetStore);
+  private readonly knowledgeInjections = inject(KnowledgeInjectionStore);
   private readonly changeSetActions = inject(ChangeSetActionsService);
 
   /**
@@ -836,6 +844,17 @@ export class ChatTranscriptComponent {
 
   private readonly hasLiveTurn = computed(() => this.liveTurnIds().size > 0);
 
+  /** Every turn's start, ascending; the bound `knowledgeFor` falls back to. */
+  private readonly turnStarts = computed<readonly number[]>(() =>
+    [
+      ...new Set(
+        [...this.turnContexts().values()]
+          .map((context) => context.startTs)
+          .filter((start): start is number => start !== null),
+      ),
+    ].sort((a, b) => a - b),
+  );
+
   /** Share the root clock while a live turn is shown. */
   protected readonly liveNow = injectWallClock(
     'second',
@@ -964,6 +983,41 @@ export class ChatTranscriptComponent {
    * so every message of a streaming turn agrees with its disclosure row.
    * `null` leaves the bubble's own auto rule (closed once settled).
    */
+  /**
+   * What the host injected into one turn from the user's own knowledge
+   * (U9 limit 5).
+   *
+   * Attributed by arrival time: the `knowledge:injected` payload carries
+   * `injectedAt` and no turn id, because the host injects from a hook that
+   * knows nothing about the renderer's turn grouping.
+   *
+   * A live turn has no settled end, so its window stays open. `settledEndTs` is
+   * ALSO `null` for a settled turn whose last message carries no duration — a
+   * replayed history turn, for instance — and leaving that window open would
+   * show a later turn's passages against it. Such a turn is therefore bounded
+   * by the start of the turn that follows it, and only stays open while it is
+   * the last one, when there is no later turn to take anything from.
+   */
+  protected knowledgeFor(
+    turn: TurnContext | null,
+  ): readonly KnowledgeInjectionRecord[] {
+    if (!turn) return EMPTY_KNOWLEDGE;
+    const live = this.liveTurnIds().has(turn.turnId);
+    const end =
+      turn.settledEndTs ?? (live ? null : this.nextTurnStart(turn.startTs));
+    return this.knowledgeInjections.forTurn(
+      this.sessionId(),
+      turn.startTs,
+      end,
+    );
+  }
+
+  /** The start of the first turn after `from`, or `null` when there is none. */
+  private nextTurnStart(from: number | null): number | null {
+    if (from === null) return null;
+    return this.turnStarts().find((start) => start > from) ?? null;
+  }
+
   protected logOpenFor(turn: TurnContext | null): boolean | null {
     if (!turn) return null;
     return turnLogOpenOf(

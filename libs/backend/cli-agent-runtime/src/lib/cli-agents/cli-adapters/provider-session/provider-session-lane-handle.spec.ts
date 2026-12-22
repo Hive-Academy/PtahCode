@@ -1025,6 +1025,29 @@ describe('createProviderSessionLaneHandle — resume', () => {
     }
   });
 
+  it('lists the project skills to an agy lane, but not to an isolated or a Grok lane', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'ptah-agy-skills-'));
+    try {
+      const skill = join(cwd, '.claude', 'skills', 'reviewing');
+      mkdirSync(join(cwd, '.ptah'));
+      mkdirSync(skill, { recursive: true });
+      writeFileSync(join(skill, 'SKILL.md'), '---\nname: reviewing\ndescription: SKILL-MARKER\n---\n');
+      const promptFor = async (vendor: 'antigravity' | 'grok', extra = {}) => {
+        const h = start({ profile: { vendor }, options: { workingDirectory: cwd, ...extra } });
+        await expect(h.handle.done).resolves.toBe(0);
+        return promptText(sent(h.agent, 'session/prompt')[0]);
+      };
+      const attached = { mcpPort: 51820, mcpToken: 'lane-token' };
+      const listed = await promptFor('antigravity', attached);
+      expect(listed).toContain('PROJECT-GUIDANCE-MARKER');
+      expect(listed).toContain('- reviewing: SKILL-MARKER');
+      expect(await promptFor('antigravity')).not.toContain('SKILL-MARKER');
+      expect(await promptFor('grok', attached)).not.toContain('SKILL-MARKER');
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   // Windows without symlink privilege cannot create one: report a visible skip.
   const canSymlink = ((): boolean => {
     const probe = mkdtempSync(join(tmpdir(), 'ptah-grok-symlink-probe-'));

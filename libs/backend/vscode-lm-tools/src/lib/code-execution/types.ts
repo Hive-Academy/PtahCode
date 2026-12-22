@@ -48,6 +48,7 @@ import type { DashboardNamespace } from './namespace-builders/dashboard-namespac
 import type { SurfaceNamespace } from './namespace-builders/surface-namespace.builder';
 import type { SessionNamespace } from './namespace-builders/session-namespace.builder';
 import type { SkillNamespace } from './namespace-builders/skill-namespace.builder';
+import type { KnowledgeNamespace } from './namespace-builders/knowledge-namespace.builder';
 import type { MemoryNamespace } from './namespace-builders/memory-namespace.builder';
 import type { CorpusNamespace } from './namespace-builders/corpus-namespace.builder';
 import type { CodeNamespace } from './namespace-builders/code-namespace.builder';
@@ -170,6 +171,12 @@ export interface PtahAPI {
    */
   session: SessionNamespace;
   memory?: MemoryNamespace;
+  /**
+   * Ingested knowledge bases (TASK_2026_2577). Optional: present only on a
+   * host that bound the knowledge ports, and the namespace itself still
+   * answers "not available" rather than throwing when they are missing.
+   */
+  knowledge?: KnowledgeNamespace;
   corpus?: CorpusNamespace;
   code?: CodeNamespace;
 

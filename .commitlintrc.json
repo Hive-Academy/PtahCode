@@ -56,6 +56,8 @@
         "settings-core",
         "persistence-sqlite",
         "tool-output-reducers",
+        "knowledge-contracts",
+        "knowledge-ingestion",
         "memory-contracts",
         "memory-curator",
         "messaging-gateway",

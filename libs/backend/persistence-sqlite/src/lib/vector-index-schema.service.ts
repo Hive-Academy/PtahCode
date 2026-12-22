@@ -1,7 +1,14 @@
 import type { Space } from './embedder/embedder.interface';
+import {
+  INDEX_REGISTRY_BY_KIND,
+  VECTOR_BASE_TABLE_BY_KIND,
+  VECTOR_DELETE_SOURCE_BY_KIND,
+  assertNeverIndexKind,
+} from './embedding-index.types';
 import type {
   IndexKind,
   IndexLease,
+  IndexRegistryTables,
   Route,
   VectorIndexHandle,
 } from './embedding-index.types';
@@ -49,14 +56,21 @@ interface Namespace extends Space {
   schemaState: 'pending' | 'ready';
 }
 
-const SELECT_NAMESPACE = `SELECT namespace_id AS namespaceId, kind,
+/**
+ * Namespace projection against one registry's metadata table. Memory and code
+ * both resolve to `embedding_index_meta`, so the string this produces for them
+ * is byte-identical to the constant it replaced.
+ */
+function selectNamespace(tables: IndexRegistryTables): string {
+  return `SELECT namespace_id AS namespaceId, kind,
   provider_id AS providerId, endpoint_id AS endpointId, model_id AS modelId,
   format_revision AS formatRevision, generation, dim, schema_state AS schemaState
-  FROM embedding_index_meta`;
+  FROM ${tables.meta}`;
+}
 
 function validSpace(space: Space, kind: IndexKind): boolean {
   return (
-    (kind === 'memory' || kind === 'code') &&
+    kind in VECTOR_BASE_TABLE_BY_KIND &&
     Number.isSafeInteger(space.dim) &&
     space.dim >= 32 &&
     space.dim <= 4096 &&
@@ -104,7 +118,10 @@ function handleFor(
   if (!validRoute(route) || !validSpace(row, kind)) {
     throw new RangeError('Invalid vector namespace');
   }
-  const base = kind === 'memory' ? 'memory_chunks_vec' : 'code_symbols_vec';
+  // Exhaustive per-kind map, never a binary ternary: knowledge and memory
+  // have independent AUTOINCREMENT sequences, so both own a namespace_id 1.
+  // Distinct base names are the only thing keeping their vector tables apart.
+  const base = VECTOR_BASE_TABLE_BY_KIND[kind];
   const table = `${base}_${namespaceId}${generation === 1 ? '' : '_g' + generation}`;
   const space = Object.freeze({
     dim,
@@ -122,35 +139,82 @@ function tableSql({ table, dim }: VectorIndexHandle): string {
 }
 
 function needsDeleteTrigger(handle: VectorIndexHandle): boolean {
-  return handle.kind === 'memory' || handle.space.providerId !== 'local';
+  switch (handle.kind) {
+    case 'memory':
+      return true;
+    // A knowledge chunk belongs to exactly one source and is never shared by
+    // hash, so it always needs the trigger. Without it a cascaded chunk delete
+    // leaves its vector behind, the orphan hazard 0013_code_symbols.ts:48-49
+    // recorded and acceptance criterion 18 forbids.
+    case 'knowledge':
+      return true;
+    case 'code':
+      return handle.space.providerId !== 'local';
+    default:
+      return assertNeverIndexKind(handle.kind);
+  }
 }
 
 function triggerSql({ table, kind, namespaceId }: VectorIndexHandle): string {
-  // BYO code is shared by hash. Only removal of the final key releases the
-  // vector. Deleting an individual source occurrence must leave it intact.
-  if (kind === 'code') {
-    return `CREATE TRIGGER ${table}_ad AFTER DELETE ON code_vector_keys
+  switch (kind) {
+    // BYO code is shared by hash. Only removal of the final key releases the
+    // vector. Deleting an individual source occurrence must leave it intact.
+    case 'code':
+      return `CREATE TRIGGER ${table}_ad AFTER DELETE ON code_vector_keys
       WHEN old.namespace_id = ${namespaceId} BEGIN
       DELETE FROM ${table} WHERE rowid = old.vector_id;
     END`;
-  }
-  return `CREATE TRIGGER ${table}_ad AFTER DELETE ON memory_chunks BEGIN
+    case 'memory':
+    case 'knowledge':
+      return `CREATE TRIGGER ${table}_ad AFTER DELETE ON ${VECTOR_DELETE_SOURCE_BY_KIND[kind]} BEGIN
     DELETE FROM ${table} WHERE rowid = old.rowid;
   END`;
+    default:
+      return assertNeverIndexKind(kind);
+  }
 }
 
 class ExpiredLease extends Error {}
 
 /** No DDL or lease acquisition. Use withResolved to pin a read across statements. */
 export class VectorIndexReader {
-  constructor(protected readonly db: SqliteDatabase) {}
+  /**
+   * The registry this instance reads. Memory and code share one registry, so a
+   * default instance serves both exactly as before. Knowledge has its own
+   * registry (D16-REVISED), so a knowledge instance is constructed separately
+   * and every method rejects a kind that does not belong to it.
+   */
+  protected readonly tables: IndexRegistryTables;
+  protected readonly registryKind: IndexKind;
+
+  constructor(
+    protected readonly db: SqliteDatabase,
+    registryKind: IndexKind = 'memory',
+  ) {
+    this.registryKind = registryKind;
+    this.tables = INDEX_REGISTRY_BY_KIND[registryKind];
+  }
+
+  /** Fail closed rather than read a kind out of the wrong registry table. */
+  protected assertOwnKind(kind: IndexKind): void {
+    if (INDEX_REGISTRY_BY_KIND[kind] !== this.tables) {
+      throw new RangeError(
+        `Vector index kind '${kind}' does not belong to the '${this.registryKind}' registry`,
+      );
+    }
+  }
+
+  protected get selectNamespaceSql(): string {
+    return selectNamespace(this.tables);
+  }
 
   lookup(space: Space, kind: IndexKind, selectionRevision = 0): Route | null {
     if (!validSpace(space, kind))
       throw new RangeError('Invalid embedding space');
+    this.assertOwnKind(kind);
     const row = this.db
       .prepare(
-        `${SELECT_NAMESPACE}
+        `${this.selectNamespaceSql}
       WHERE kind=? AND provider_id=? AND endpoint_id=? AND model_id=?
         AND dim=? AND format_revision=?`,
       )
@@ -178,7 +242,7 @@ export class VectorIndexReader {
     if (!validRoute(route) || !this.available()) return null;
     const row = this.db
       .prepare(
-        `${SELECT_NAMESPACE}
+        `${this.selectNamespaceSql}
       WHERE namespace_id=? AND generation=? AND dim=? AND schema_state='ready'`,
       )
       .get(route.namespaceId, route.generation, route.dim) as
@@ -206,17 +270,28 @@ export class VectorIndexReader {
       !!this.db
         .prepare(
           `SELECT 1 FROM sqlite_schema
-        WHERE type='table' AND name='embedding_index_meta'`,
+        WHERE type='table' AND name='${this.tables.meta}'`,
         )
         .get() &&
       !!this.db
         .prepare(
           `SELECT 1 WHERE
-        (SELECT count(*) FROM schema_migrations WHERE version IN (7,13,19,98))=4
+        (SELECT count(*) FROM schema_migrations WHERE version IN (${this.requiredMigrations.join(',')}))=${this.requiredMigrations.length}
         AND NOT EXISTS (SELECT 1 FROM schema_migrations_vec_pending)`,
         )
         .get()
     );
+  }
+
+  /**
+   * Migrations that must have run before this registry's vector tables may be
+   * touched. Memory and code keep the shipped list unchanged; knowledge adds
+   * 104, which creates its own registry and `knowledge_chunk`.
+   */
+  protected get requiredMigrations(): readonly number[] {
+    return this.registryKind === 'knowledge'
+      ? [7, 13, 19, 98, 104]
+      : [7, 13, 19, 98];
   }
 
   private matches(handle: VectorIndexHandle): boolean {
@@ -243,7 +318,7 @@ export class VectorIndexSchemaService extends VectorIndexReader {
     const now = Date.now();
     this.db
       .prepare(
-        `INSERT INTO embedding_index_meta
+        `INSERT INTO ${this.tables.meta}
       (kind, provider_id, endpoint_id, model_id, dim, format_revision, created_at, updated_at)
       VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
       )
@@ -262,7 +337,24 @@ export class VectorIndexSchemaService extends VectorIndexReader {
     return route;
   }
 
+  /**
+   * Retirement is shared-registry only.
+   *
+   * `embedding_retired_tables` is keyed by `(namespace_id, generation)` with no
+   * kind, and it is created at runtime, not by a migration, so U5 forbids
+   * widening it here. With an independent knowledge sequence, knowledge
+   * namespace 1 and memory namespace 1 would be indistinguishable in it.
+   * Version 1 therefore never retires a knowledge namespace: a knowledge base
+   * pins one local embedding space (U3) and cannot change it. Both retirement
+   * entry points fail closed on a knowledge registry rather than risk draining
+   * a memory vector table.
+   */
+  private get retirementSupported(): boolean {
+    return this.registryKind !== 'knowledge';
+  }
+
   hasRetiredTables(): boolean {
+    if (!this.retirementSupported) return false;
     return (
       this.exists('memory_chunks_vec') ||
       this.exists('code_symbols_vec') ||
@@ -275,6 +367,7 @@ export class VectorIndexSchemaService extends VectorIndexReader {
 
   /** The shadows themselves record retirement progress across restarts. */
   retireBatch(): boolean {
+    if (!this.retirementSupported) return false;
     if (!this.available()) return false;
     return this.maintenance(() => {
       for (const table of ['memory_chunks_vec', 'code_symbols_vec']) {
@@ -288,7 +381,9 @@ export class VectorIndexSchemaService extends VectorIndexReader {
         .get() as { namespace_id: number; generation: number } | undefined;
       if (!retired) return false;
       const row = this.db
-        .prepare(`${SELECT_NAMESPACE} WHERE namespace_id=? AND generation>?`)
+        .prepare(
+          `${this.selectNamespaceSql} WHERE namespace_id=? AND generation>?`,
+        )
         .get(retired.namespace_id, retired.generation) as Namespace | undefined;
       if (!row) throw new Error('Invalid retired vector generation');
       const old = handleFor({ ...row, generation: retired.generation }, 0);
@@ -338,12 +433,15 @@ export class VectorIndexSchemaService extends VectorIndexReader {
     const id = owner.namespaceId;
     const dirty = this.db
       .prepare(
-        `DELETE FROM embedding_index_dirty
+        `DELETE FROM ${this.tables.dirty}
       WHERE (namespace_id,scope,source_key) IN
-      (SELECT namespace_id,scope,source_key FROM embedding_index_dirty WHERE namespace_id=? LIMIT 256)`,
+      (SELECT namespace_id,scope,source_key FROM ${this.tables.dirty} WHERE namespace_id=? LIMIT 256)`,
       )
       .run(id);
     if (dirty.changes) return true;
+    // Only code populates code_vector_keys, because only BYO code vectors are
+    // shared by hash. Memory and knowledge both take the direct per-row delete
+    // trigger instead, so taking the non-code branch here is correct for them.
     return (
       owner.kind === 'code' &&
       this.db
@@ -356,6 +454,11 @@ export class VectorIndexSchemaService extends VectorIndexReader {
   }
 
   private retireOwner(owner: Namespace, now: number) {
+    if (!this.retirementSupported) {
+      throw new RangeError(
+        'Knowledge vector namespace retirement is not supported; the embedding space of a knowledge base is fixed',
+      );
+    }
     const id = owner.namespaceId;
     const handle = handleFor(owner, 0);
     if (needsDeleteTrigger(handle))
@@ -368,13 +471,13 @@ export class VectorIndexSchemaService extends VectorIndexReader {
       .run(id, owner.generation);
     this.db
       .prepare(
-        `UPDATE embedding_index_meta SET schema_state='pending',
+        `UPDATE ${this.tables.meta} SET schema_state='pending',
       generation=generation+1, updated_at=? WHERE namespace_id=?`,
       )
       .run(now, id);
     this.db
       .prepare(
-        `UPDATE embedding_index_jobs SET generation=?, stage='pending',
+        `UPDATE ${this.tables.jobs} SET generation=?, stage='pending',
       cursor=NULL, completed=0, total=0, lease_owner=NULL, lease_expiry=NULL,
       sequence=sequence+1, error_code=NULL, updated_at=? WHERE namespace_id=?`,
       )
@@ -389,6 +492,7 @@ export class VectorIndexSchemaService extends VectorIndexReader {
   ): VectorIndexHandle | null {
     if (!validSpace(space, kind))
       throw new RangeError('Invalid embedding space');
+    this.assertOwnKind(kind);
     if (!this.available()) return null;
     try {
       return this.maintenance(() => this.install(space, kind, lease));
@@ -430,7 +534,7 @@ export class VectorIndexSchemaService extends VectorIndexReader {
       lease &&
       (this.db
         .prepare(
-          `SELECT lease_expiry AS expires FROM embedding_index_jobs WHERE namespace_id=? AND scope=?
+          `SELECT lease_expiry AS expires FROM ${this.tables.jobs} WHERE namespace_id=? AND scope=?
         AND generation=? AND selection_revision=? AND sequence=? AND lease_owner=? AND lease_expiry>?`,
         )
         .get(
@@ -454,14 +558,14 @@ export class VectorIndexSchemaService extends VectorIndexReader {
     if (current) return current;
     const owner = this.db
       .prepare(
-        `${SELECT_NAMESPACE} WHERE schema_state='ready'
+        `${this.selectNamespaceSql} WHERE schema_state='ready'
       AND (namespace_id=? OR (kind=? AND provider_id='local' AND ?='local'))`,
       )
       .get(route.namespaceId, kind, space.providerId) as Namespace | undefined;
     if (
       this.db
         .prepare(
-          `SELECT 1 FROM embedding_index_jobs
+          `SELECT 1 FROM ${this.tables.jobs}
       WHERE namespace_id IN (?,?) AND lease_expiry>? AND lease_owner IS NOT NULL
         AND NOT (namespace_id=? AND scope=? AND lease_owner=?)`,
         )
@@ -489,12 +593,14 @@ export class VectorIndexSchemaService extends VectorIndexReader {
       next.selectionRevision,
     );
     this.db.exec(tableSql(handle));
+    // Memory only: clears a pre-namespace legacy trigger. Code has none, and
+    // knowledge is newer than namespacing, so neither needs an equivalent.
     if (kind === 'memory' && space.providerId === 'local')
       this.db.exec('DROP TRIGGER IF EXISTS memory_chunks_vec_ad');
     if (needsDeleteTrigger(handle)) this.db.exec(triggerSql(handle));
     this.db
       .prepare(
-        `UPDATE embedding_index_meta SET schema_state='ready', updated_at=?
+        `UPDATE ${this.tables.meta} SET schema_state='ready', updated_at=?
       WHERE namespace_id=?`,
       )
       .run(now, next.namespaceId);

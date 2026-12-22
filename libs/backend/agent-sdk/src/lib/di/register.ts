@@ -19,6 +19,8 @@ import {
 import { readDevOverrides, type DevOverrides } from './dev-overrides';
 import { LANE_ROUTING_TOKENS } from '@ptah-extension/lane-routing';
 import { TOKENS } from '@ptah-extension/vscode-core';
+import { KNOWLEDGE_CONTRACT_TOKENS } from '@ptah-extension/knowledge-contracts';
+import { KnowledgePromptInjector } from '../helpers/knowledge-prompt-injector';
 import {
   PLATFORM_TOKENS,
   type IMcpGateway,
@@ -664,6 +666,28 @@ export function registerSdkServices(
           logger,
           overrides.idleMinTokens,
         ),
+    ),
+  });
+
+  /*
+   * The knowledge prompt injector (TASK_2026_2577_b7a3, U9 path 1).
+   *
+   * A factory that can decline. Both consumers inject this token with
+   * `isOptional: true`, and "absent is the normal state on a host with
+   * knowledge off" — so when no host bound the knowledge ports, this returns
+   * `undefined` rather than resolving an injector whose own dependencies
+   * would throw. A host that wants knowledge calls `registerKnowledgeAbsent`
+   * (and then `registerKnowledgeServices`) from `knowledge-ingestion` first,
+   * and the injector then resolves normally.
+   *
+   * The search port is the probe because it is the one the injector cannot do
+   * anything without.
+   */
+  container.register(SDK_TOKENS.SDK_KNOWLEDGE_PROMPT_INJECTOR, {
+    useFactory: instanceCachingFactory((c) =>
+      c.isRegistered(KNOWLEDGE_CONTRACT_TOKENS.KNOWLEDGE_SEARCH, true)
+        ? c.resolve(KnowledgePromptInjector)
+        : undefined,
     ),
   });
 

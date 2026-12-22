@@ -31,6 +31,30 @@ export type {
   CodeSymbolListEntry,
 } from './lib/code-symbol.store';
 export { MemorySearchService } from './lib/memory-search.service';
+/**
+ * The hybrid ranking pipeline, shared by session-memory and knowledge search
+ * (decision D15). Exported so the knowledge store reuses this implementation
+ * instead of duplicating BM25, fusion and rerank orchestration.
+ */
+export {
+  HYBRID_TABLES,
+  RRF_K_DEFAULT,
+  computeHybridWeights,
+  countQueryTokens,
+  hydrateVectorRows,
+  rrfFuseRows,
+  runFtsQueryPlan,
+  runHybridRanking,
+} from './lib/hybrid-ranking';
+export type {
+  FusedEntry,
+  HybridRankingInput,
+  HybridRankingResult,
+  HybridTableSpec,
+  RankableRow,
+  RerankStatus,
+  VectorSearchOutcome,
+} from './lib/hybrid-ranking';
 export type {
   MemSearchIndexFilter,
   MemSearchIndexResponse,

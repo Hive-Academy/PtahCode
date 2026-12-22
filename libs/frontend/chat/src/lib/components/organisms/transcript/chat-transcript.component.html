@@ -81,6 +81,7 @@
             [viewMode]="viewMode()"
             [logOpen]="logOpenFor(turn)"
             [turnLive]="turnLive"
+            [knowledgeInjections]="knowledgeFor(turn)"
             [now]="turnLive ? liveNow() : 0"
             (branchRequested)="branchRequested.emit($event)"
             (rewindRequested)="rewindRequested.emit($event)"

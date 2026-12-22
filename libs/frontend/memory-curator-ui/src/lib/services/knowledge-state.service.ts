@@ -1,0 +1,740 @@
+import {
+  Injectable,
+  computed,
+  effect,
+  inject,
+  linkedSignal,
+  signal,
+  untracked,
+  type WritableSignal,
+} from '@angular/core';
+import { AppStateManager, type MessageHandler } from '@ptah-extension/core';
+import {
+  MESSAGE_TYPES,
+  type KnowledgeBaseEntry,
+  type KnowledgeProgressPayload,
+  type KnowledgeDecisionStateWire,
+  type KnowledgeReleaseBranchWire,
+  type KnowledgeReviewDecisionWire,
+  type KnowledgeReviewDocument,
+  type KnowledgeSourceEntry,
+  type KnowledgeSourceKindWire,
+  type KnowledgeSyncStateWire,
+} from '@ptah-extension/shared';
+import { KnowledgeRpcService } from './knowledge-rpc.service';
+
+/** What the pane is doing, so the template never guesses from empty arrays. */
+export type KnowledgeLoadState = 'idle' | 'loading' | 'ready' | 'error';
+
+/** The last cascade a delete removed, shown after the fact as a receipt. */
+export interface KnowledgeDeletionReceipt {
+  readonly sourceTitle: string;
+  readonly documentCount: number;
+  readonly chunkCount: number;
+  readonly conceptCount: number;
+  readonly linkCount: number;
+  readonly vectorCount: number;
+}
+
+/** What a commit stored, shown after the fact so the user sees the result. */
+export interface KnowledgeCommitReceipt {
+  readonly sourceTitle: string;
+  readonly storedDocumentCount: number;
+  readonly storedChunkCount: number;
+  readonly conceptCount: number;
+  readonly excludedDocumentCount: number;
+}
+
+/**
+ * The nine pipeline stages in the order the host runs them, with the words the
+ * user reads. `review` is the stage that stops and waits for them.
+ */
+const STAGE_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  discover: 'Finding files',
+  extract: 'Reading text',
+  quality: 'Checking quality',
+  dedup: 'Removing duplicates',
+  chunk: 'Splitting into passages',
+  classify: 'Classifying passages',
+  review: 'Waiting for your review',
+  embed: 'Building the local index',
+  link: 'Linking documents to code',
+});
+
+export function knowledgeStageLabel(stage: string): string {
+  return STAGE_LABELS[stage] ?? stage;
+}
+
+/**
+ * The Knowledge library's state for the Memory tab.
+ *
+ * Holds the bases, the selected base's sources, the open review, the live
+ * `knowledge:progress` tick and the project binding. Every RPC failure becomes
+ * an `error` signal with the host's own message; nothing here throws at the
+ * template.
+ *
+ * It is a `MessageHandler` so progress pushes reach it through the same
+ * `MESSAGE_HANDLERS` route the indexing panel uses. Registration lives in
+ * `apps/ptah-extension-webview/src/app/app.config.ts`.
+ *
+ * Knowledge is NOT session memory. Nothing here reads or writes the `memories`
+ * tables; a base is the user's own documents and repositories (D15).
+ */
+@Injectable({ providedIn: 'root' })
+export class KnowledgeStateService implements MessageHandler {
+  private readonly rpc = inject(KnowledgeRpcService);
+  private readonly appState = inject(AppStateManager);
+
+  private readonly _bases = signal<readonly KnowledgeBaseEntry[]>([]);
+  private readonly _basesState = signal<KnowledgeLoadState>('idle');
+  private readonly _selectedBaseId = signal<string | null>(null);
+
+  private readonly _sources = signal<readonly KnowledgeSourceEntry[]>([]);
+  private readonly _sourcesState = signal<KnowledgeLoadState>('idle');
+
+  private readonly _reviewSourceId = signal<string | null>(null);
+  private readonly _reviewDocuments = signal<
+    readonly KnowledgeReviewDocument[]
+  >([]);
+  private readonly _reviewSyncState = signal<KnowledgeSyncStateWire | null>(
+    null,
+  );
+  private readonly _reviewRejectedCount = signal(0);
+  private readonly _reviewFlaggedCount = signal(0);
+  private readonly _reviewPendingChunkCount = signal(0);
+  private readonly _reviewState = signal<KnowledgeLoadState>('idle');
+
+  private readonly _progress = signal<KnowledgeProgressPayload | null>(null);
+  private readonly _busySourceId = signal<string | null>(null);
+  private readonly _error = signal<string | null>(null);
+  private readonly _commitReceipt = signal<KnowledgeCommitReceipt | null>(null);
+  private readonly _deletionReceipt = signal<KnowledgeDeletionReceipt | null>(
+    null,
+  );
+
+  /**
+   * The open workspace, or `null`.
+   *
+   * Version 1 binds knowledge per project and therefore needs an open
+   * workspace; a `null` root simply means no base can be turned on yet (U11,
+   * Option A). The host answers `baseId: null` for it, which is a state, not an
+   * error.
+   */
+  public readonly workspaceRoot = computed(
+    () => this.appState.workspaceInfo()?.path ?? null,
+  );
+
+  // Everything below describes ONE project, so it resets with the root.
+  private readonly _boundBaseId = this.perProject<string | null>(null);
+  private readonly _bindingEnabled = this.perProject(false);
+  private readonly _disclosureAckAt = this.perProject<number | null>(null);
+  private readonly _decisionBranch =
+    this.perProject<KnowledgeReleaseBranchWire | null>(null);
+  private readonly _decisionAreas = this.perProject<readonly string[]>([]);
+  private readonly _decisionStates = this.perProject<
+    readonly KnowledgeDecisionStateWire[]
+  >([]);
+
+  /** What a view has asked for, so a project switch reloads only that. */
+  private bindingRequested = false;
+  private decisionStatesRequested = false;
+  private lastWorkspaceRoot = this.workspaceRoot();
+
+  public constructor() {
+    // This service is built at startup on every host, because it handles
+    // pushes. It must therefore call nothing until a view has.
+    effect(() => {
+      const root = this.workspaceRoot();
+      if (root === this.lastWorkspaceRoot) return;
+      this.lastWorkspaceRoot = root;
+      untracked(() => {
+        if (this.bindingRequested) void this.refreshBinding();
+        if (this.decisionStatesRequested) void this.refreshDecisionStates();
+      });
+    });
+  }
+
+  public readonly bases = this._bases.asReadonly();
+  public readonly basesState = this._basesState.asReadonly();
+  public readonly selectedBaseId = this._selectedBaseId.asReadonly();
+  public readonly sources = this._sources.asReadonly();
+  public readonly sourcesState = this._sourcesState.asReadonly();
+  public readonly reviewSourceId = this._reviewSourceId.asReadonly();
+  public readonly reviewDocuments = this._reviewDocuments.asReadonly();
+  public readonly reviewSyncState = this._reviewSyncState.asReadonly();
+  public readonly reviewRejectedCount = this._reviewRejectedCount.asReadonly();
+  public readonly reviewFlaggedCount = this._reviewFlaggedCount.asReadonly();
+  public readonly reviewPendingChunkCount =
+    this._reviewPendingChunkCount.asReadonly();
+  public readonly reviewState = this._reviewState.asReadonly();
+  public readonly progress = this._progress.asReadonly();
+  public readonly busySourceId = this._busySourceId.asReadonly();
+  public readonly error = this._error.asReadonly();
+  public readonly commitReceipt = this._commitReceipt.asReadonly();
+  public readonly deletionReceipt = this._deletionReceipt.asReadonly();
+  public readonly boundBaseId = this._boundBaseId.asReadonly();
+  public readonly bindingEnabled = this._bindingEnabled.asReadonly();
+  public readonly disclosureAckAt = this._disclosureAckAt.asReadonly();
+  /**
+   * The decision state the user set for this project, or `null` for "not set".
+   *
+   * `null` is not `'open'`: it means the gate falls back to the workspace
+   * decision record, which version 1 never writes, so the effective branch is
+   * `open` either way — but only one of the two is a choice the user made.
+   */
+  public readonly decisionBranch = this._decisionBranch.asReadonly();
+
+  /** Every area the gate knows, whether or not the user has set one. */
+  public readonly decisionAreas = this._decisionAreas.asReadonly();
+
+  /**
+   * Only the areas the user HAS set. An absent area means "not set", which is
+   * not the same as `open`: cleared falls back to the workspace decision
+   * record, and `open` is the user saying the question is still open.
+   */
+  public readonly decisionStates = this._decisionStates.asReadonly();
+
+  /** The state for one area, or `null` when the user has not set it. */
+  public decisionStateFor(area: string): KnowledgeDecisionStateWire | null {
+    return this._decisionStates().find((state) => state.area === area) ?? null;
+  }
+
+  /**
+   * Whether a project is open at all.
+   *
+   * Version 1 binds knowledge per project and U11 defers pre-workspace
+   * binding, so a surface that offers the on/off control needs to know this
+   * before it offers one that cannot work.
+   */
+  public readonly hasWorkspace = computed(() =>
+    Boolean(this.appState.workspaceInfo()?.path),
+  );
+
+  public readonly selectedBase = computed(() => {
+    const id = this._selectedBaseId();
+    if (id === null) return null;
+    return this._bases().find((base) => base.id === id) ?? null;
+  });
+
+  /** The source the live progress tick belongs to, when it is in this base. */
+  public readonly progressSource = computed(() => {
+    const tick = this._progress();
+    if (tick === null) return null;
+    return (
+      this._sources().find((source) => source.id === tick.sourceId) ?? null
+    );
+  });
+
+  /** Plain words for the live tick, or `null` when nothing is running. */
+  public readonly progressLabel = computed(() => {
+    const tick = this._progress();
+    if (tick === null) return null;
+    const stage = knowledgeStageLabel(tick.stage);
+    if (tick.total === null) return `${stage}…`;
+    return `${stage} — ${tick.done} of ${tick.total}`;
+  });
+
+  /** Documents the user has excluded, counted for the commit confirmation. */
+  public readonly excludedCount = computed(
+    () =>
+      this._reviewDocuments().filter((doc) => doc.decision === 'exclude')
+        .length,
+  );
+
+  /**
+   * Documents the commit will actually store.
+   *
+   * The same rule the host applies (`KnowledgePipeline.keptDocuments`): an
+   * explicit `keep` wins, and without a verdict a rejected document stays out.
+   * Counting every non-excluded document would promise more than the commit
+   * stores.
+   */
+  public readonly keptCount = computed(
+    () =>
+      this._reviewDocuments().filter((doc) => {
+        if (doc.decision === 'exclude') return false;
+        if (doc.decision === 'keep') return true;
+        return doc.qualityStatus !== 'rejected';
+      }).length,
+  );
+
+  // -------------------------------------------------------------------------
+  // Push intake
+  // -------------------------------------------------------------------------
+
+  public readonly handledMessageTypes = [
+    MESSAGE_TYPES.KNOWLEDGE_PROGRESS,
+  ] as const;
+
+  public handleMessage(message: { type: string; payload?: unknown }): void {
+    if (message.type !== MESSAGE_TYPES.KNOWLEDGE_PROGRESS) return;
+    const payload = message.payload as KnowledgeProgressPayload | undefined;
+    if (!payload) return;
+    // A tick for another base is still dropped on the floor rather than shown
+    // against the open one.
+    const selected = this._selectedBaseId();
+    if (selected !== null && payload.baseId !== selected) return;
+    this._progress.set(payload);
+    // `review` is where the run stops and waits for the user, so the pane
+    // refreshes itself instead of leaving a stalled bar on screen.
+    if (payload.stage === 'review') {
+      void this.onPrepareReachedReview(payload.sourceId);
+    }
+  }
+
+  private async onPrepareReachedReview(sourceId: string): Promise<void> {
+    this._progress.set(null);
+    await this.refreshSources();
+    await this.openReview(sourceId);
+  }
+
+  public clearProgress(): void {
+    this._progress.set(null);
+  }
+
+  public dismissError(): void {
+    this._error.set(null);
+  }
+
+  public dismissReceipts(): void {
+    this._commitReceipt.set(null);
+    this._deletionReceipt.set(null);
+  }
+
+  // -------------------------------------------------------------------------
+  // Bases
+  // -------------------------------------------------------------------------
+
+  public async refreshBases(): Promise<void> {
+    this._basesState.set('loading');
+    try {
+      const { bases } = await this.rpc.listBases();
+      this._bases.set(bases);
+      this._basesState.set('ready');
+      const selected = this._selectedBaseId();
+      if (selected !== null && !bases.some((base) => base.id === selected)) {
+        this._selectedBaseId.set(null);
+        this._sources.set([]);
+      }
+      if (this._selectedBaseId() === null && bases.length > 0) {
+        await this.selectBase(bases[0].id);
+      }
+    } catch (error: unknown) {
+      this._basesState.set('error');
+      this._error.set(
+        messageOf(error, 'The knowledge bases could not be read.'),
+      );
+    }
+  }
+
+  public async createBase(name: string, description?: string): Promise<void> {
+    const trimmed = name.trim();
+    if (trimmed === '') {
+      this._error.set('A knowledge base needs a name.');
+      return;
+    }
+    try {
+      const { base } = await this.rpc.createBase(
+        trimmed,
+        description?.trim() || undefined,
+      );
+      this._bases.update((bases) => [...bases, base]);
+      this._basesState.set('ready');
+      await this.selectBase(base.id);
+    } catch (error: unknown) {
+      this._error.set(messageOf(error, 'The knowledge base was not created.'));
+    }
+  }
+
+  public async selectBase(baseId: string): Promise<void> {
+    this._selectedBaseId.set(baseId);
+    this.closeReview();
+    this._progress.set(null);
+    await this.refreshSources();
+  }
+
+  // -------------------------------------------------------------------------
+  // Sources
+  // -------------------------------------------------------------------------
+
+  public async refreshSources(): Promise<void> {
+    const baseId = this._selectedBaseId();
+    if (baseId === null) {
+      this._sources.set([]);
+      this._sourcesState.set('idle');
+      return;
+    }
+    this._sourcesState.set('loading');
+    try {
+      const { sources } = await this.rpc.listSources(baseId);
+      // A slower earlier response must not land under a newer selection: the
+      // rows carry the ids that Prepare, Review and Delete then act on.
+      if (this._selectedBaseId() !== baseId) return;
+      this._sources.set(sources);
+      this._sourcesState.set('ready');
+    } catch (error: unknown) {
+      // degradation-audit: reported - the error reaches the user through
+      // `_error` and the `error` state; the bare `return` above only drops a
+      // response the user has already navigated away from.
+      if (this._selectedBaseId() !== baseId) return;
+      this._sourcesState.set('error');
+      this._error.set(messageOf(error, 'The sources could not be read.'));
+    }
+  }
+
+  public async addSource(input: {
+    kind: KnowledgeSourceKindWire;
+    title: string;
+    rootPath: string;
+    capturedDate: string;
+    sourceUrl?: string;
+  }): Promise<void> {
+    const baseId = this._selectedBaseId();
+    if (baseId === null) {
+      this._error.set('Choose a knowledge base first.');
+      return;
+    }
+    const title = input.title.trim();
+    const rootPath = input.rootPath.trim();
+    if (title === '' || rootPath === '') {
+      this._error.set('A source needs a name and a folder.');
+      return;
+    }
+    try {
+      const { source } = await this.rpc.addSource({
+        baseId,
+        kind: input.kind,
+        title,
+        rootPath,
+        capturedDate: input.capturedDate,
+        ...(input.sourceUrl?.trim()
+          ? { sourceUrl: input.sourceUrl.trim() }
+          : {}),
+      });
+      this._sources.update((sources) => [...sources, source]);
+      this._sourcesState.set('ready');
+    } catch (error: unknown) {
+      this._error.set(messageOf(error, 'The source was not added.'));
+    }
+  }
+
+  public async prepareSource(sourceId: string, restart = false): Promise<void> {
+    this._busySourceId.set(sourceId);
+    this._error.set(null);
+    this.dismissReceipts();
+    try {
+      await this.rpc.prepareSource(sourceId, restart);
+      await this.refreshSources();
+    } catch (error: unknown) {
+      this._error.set(messageOf(error, 'Preparation did not start.'));
+    } finally {
+      this._busySourceId.set(null);
+    }
+  }
+
+  public async cancelPrepare(sourceId: string): Promise<void> {
+    try {
+      const { cancelled, stage } = await this.rpc.cancelPrepare(sourceId);
+      this._progress.set(null);
+      // Nothing in flight is a normal answer, not a failure.
+      if (cancelled && stage !== null) {
+        this._error.set(
+          `Preparation stopped after ${knowledgeStageLabel(stage).toLowerCase()}.`,
+        );
+      }
+      await this.refreshSources();
+    } catch (error: unknown) {
+      this._error.set(messageOf(error, 'Preparation could not be stopped.'));
+    }
+  }
+
+  public async deleteSource(sourceId: string): Promise<void> {
+    const title =
+      this._sources().find((source) => source.id === sourceId)?.title ??
+      'the source';
+    this._busySourceId.set(sourceId);
+    try {
+      const counts = await this.rpc.deleteSource(sourceId);
+      this._deletionReceipt.set({ sourceTitle: title, ...counts });
+      if (this._reviewSourceId() === sourceId) this.closeReview();
+      await this.refreshSources();
+      await this.refreshBases();
+    } catch (error: unknown) {
+      this._error.set(messageOf(error, 'The source was not deleted.'));
+    } finally {
+      this._busySourceId.set(null);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Review and commit
+  // -------------------------------------------------------------------------
+
+  public async openReview(sourceId: string): Promise<void> {
+    this._reviewSourceId.set(sourceId);
+    this._reviewState.set('loading');
+    try {
+      const review = await this.rpc.getReview(sourceId);
+      this._reviewDocuments.set(review.documents);
+      this._reviewSyncState.set(review.syncState);
+      this._reviewRejectedCount.set(review.rejectedCount);
+      this._reviewFlaggedCount.set(review.flaggedCount);
+      this._reviewPendingChunkCount.set(review.pendingChunkCount);
+      this._reviewState.set('ready');
+    } catch (error: unknown) {
+      this._reviewState.set('error');
+      this._error.set(messageOf(error, 'The review could not be read.'));
+    }
+  }
+
+  public closeReview(): void {
+    this._reviewSourceId.set(null);
+    this._reviewDocuments.set([]);
+    this._reviewSyncState.set(null);
+    this._reviewRejectedCount.set(0);
+    this._reviewFlaggedCount.set(0);
+    this._reviewPendingChunkCount.set(0);
+    this._reviewState.set('idle');
+  }
+
+  public async setDecision(
+    documentId: string,
+    decision: KnowledgeReviewDecisionWire,
+    reason?: string,
+  ): Promise<void> {
+    const sourceId = this._reviewSourceId();
+    if (sourceId === null) return;
+    const previous = this._reviewDocuments();
+    // Optimistic, so the list answers the click at once; the catch puts the
+    // previous verdicts back if the host refused.
+    this._reviewDocuments.update((docs) =>
+      docs.map((doc) => (doc.id === documentId ? { ...doc, decision } : doc)),
+    );
+    try {
+      await this.rpc.setReviewDecision({
+        sourceId,
+        documentId,
+        decision,
+        ...(reason?.trim() ? { reason: reason.trim() } : {}),
+      });
+    } catch (error: unknown) {
+      this._reviewDocuments.set(previous);
+      this._error.set(messageOf(error, 'The decision was not saved.'));
+    }
+  }
+
+  public async commitSource(): Promise<void> {
+    const sourceId = this._reviewSourceId();
+    if (sourceId === null) return;
+    const title =
+      this._sources().find((source) => source.id === sourceId)?.title ??
+      'the source';
+    this._busySourceId.set(sourceId);
+    this._error.set(null);
+    try {
+      const stored = await this.rpc.commitSource(sourceId);
+      this._commitReceipt.set({ sourceTitle: title, ...stored });
+      // Storing runs the embed stage, which publishes progress ticks. Leaving
+      // the last one on screen would say "Building the local index" under a
+      // receipt that says the work is done.
+      this._progress.set(null);
+      this.closeReview();
+      await this.refreshSources();
+      await this.refreshBases();
+    } catch (error: unknown) {
+      this._error.set(messageOf(error, 'The source was not stored.'));
+    } finally {
+      this._busySourceId.set(null);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Project binding (U8)
+  // -------------------------------------------------------------------------
+
+  public async refreshBinding(): Promise<void> {
+    this.bindingRequested = true;
+    const root = this.workspaceRoot();
+    try {
+      const binding = await this.rpc.getBinding({ workspaceRoot: root });
+      // A slower earlier response must not land under a newer project.
+      if (this.workspaceRoot() !== root) return;
+      this._boundBaseId.set(binding.baseId);
+      this._bindingEnabled.set(binding.enabled);
+      this._disclosureAckAt.set(binding.disclosureAckAt);
+      this._decisionBranch.set(binding.decisionBranch);
+    } catch (error: unknown) {
+      // degradation-audit: reported - the error reaches the user through
+      // `_error`; the bare `return` above only drops a response for a project
+      // they have already navigated away from.
+      if (this.workspaceRoot() !== root) return;
+      this._error.set(
+        messageOf(error, 'The project setting could not be read.'),
+      );
+    }
+  }
+
+  /**
+   * Turn a base on or off for this project.
+   *
+   * `disclosureAcknowledged` is passed only when enabling: the host refuses to
+   * turn a base on until the user has seen that retrieved passages are sent to
+   * the chat model (U8). Turning one off needs no acknowledgement.
+   */
+  public async setBinding(
+    baseId: string,
+    enabled: boolean,
+    disclosureAcknowledged = false,
+  ): Promise<void> {
+    const root = this.workspaceRoot();
+    try {
+      const result = await this.rpc.setBinding({
+        baseId,
+        workspaceRoot: root,
+        enabled,
+        ...(enabled ? { disclosureAcknowledged } : {}),
+      });
+      if (this.workspaceRoot() !== root) return;
+      this.applyBinding(baseId, result);
+    } catch (error: unknown) {
+      this._error.set(messageOf(error, 'The project setting was not changed.'));
+    }
+  }
+
+  /**
+   * Records the decision state for this project.
+   *
+   * It rides on `setBinding` rather than a method of its own, because the state
+   * belongs to the same binding row: there is one answer per project, not one
+   * per base. Turning a base off never clears it.
+   */
+  public async setDecisionBranch(
+    baseId: string,
+    decisionBranch: KnowledgeReleaseBranchWire,
+  ): Promise<void> {
+    // The decision rides on the binding row of the base that is ON, not on the
+    // one the picker happens to show: the gate reads the enabled row, so a
+    // decision written anywhere else would be inert, and writing it against
+    // another base would report that base as off for the project.
+    const target = this._boundBaseId() ?? baseId;
+    const enabled = this._bindingEnabled() && this._boundBaseId() === target;
+    const root = this.workspaceRoot();
+    try {
+      const result = await this.rpc.setBinding({
+        baseId: target,
+        workspaceRoot: root,
+        enabled,
+        // Re-stating an enable needs the acknowledgement again; the host keeps
+        // the earlier one, so this only matters for a base enabled before.
+        ...(enabled ? { disclosureAcknowledged: true } : {}),
+        decisionBranch,
+      });
+      if (this.workspaceRoot() !== root) return;
+      this.applyBinding(target, result);
+    } catch (error: unknown) {
+      this._error.set(messageOf(error, 'The decision state was not saved.'));
+    }
+  }
+
+  /** Loads every per-area decision state for the open project. */
+  public async refreshDecisionStates(): Promise<void> {
+    this.decisionStatesRequested = true;
+    const root = this.workspaceRoot();
+    // U11: version 1 keys the states on the workspace root, so there is
+    // nothing to read without one. Silent, not an error: no project open is an
+    // ordinary state, not a failure.
+    if (!root) {
+      this._decisionAreas.set([]);
+      this._decisionStates.set([]);
+      return;
+    }
+    try {
+      const result = await this.rpc.listDecisionStates({ workspaceRoot: root });
+      // A slower earlier response must not land under a newer project.
+      if (this.workspaceRoot() !== root) return;
+      this._decisionAreas.set(result.areas);
+      this._decisionStates.set(result.states);
+    } catch (error: unknown) {
+      // degradation-audit: reported - the error reaches the user through
+      // `_error`; the bare `return` above only drops a response for a project
+      // they have already navigated away from.
+      if (this.workspaceRoot() !== root) return;
+      this._error.set(
+        messageOf(error, 'The decision states could not be read.'),
+      );
+    }
+  }
+
+  /**
+   * Sets or clears one area's state.
+   *
+   * `branch: null` CLEARS it. The class or product travels with the branch
+   * because the retrieval gate licenses vendors from those fields: a branch on
+   * its own moves `product-accepted` no further than `open`.
+   *
+   * This never writes to `.ptah/scope-decisions.md`. That file is the user's
+   * document and Ptah does not edit it.
+   */
+  public async setDecisionState(input: {
+    readonly area: string;
+    readonly branch: KnowledgeReleaseBranchWire | null;
+    readonly choice?: string | null;
+    readonly className?: string | null;
+  }): Promise<void> {
+    const root = this.workspaceRoot();
+    if (!root) return;
+    try {
+      const result = await this.rpc.setDecisionState({
+        workspaceRoot: root,
+        area: input.area,
+        branch: input.branch,
+        choice: input.choice ?? null,
+        className: input.className ?? null,
+      });
+      if (this.workspaceRoot() !== root) return;
+      this._decisionAreas.set(result.areas);
+      this._decisionStates.set(result.states);
+    } catch (error: unknown) {
+      this._error.set(messageOf(error, 'The decision state was not saved.'));
+    }
+  }
+
+  private applyBinding(
+    baseId: string,
+    result: {
+      readonly enabled: boolean;
+      readonly disclosureAckAt: number | null;
+      readonly decisionBranch: KnowledgeReleaseBranchWire | null;
+    },
+  ): void {
+    this._disclosureAckAt.set(result.disclosureAckAt);
+    this._decisionBranch.set(result.decisionBranch);
+    if (result.enabled) {
+      this._bindingEnabled.set(true);
+      this._boundBaseId.set(baseId);
+      return;
+    }
+    // A write that turned nothing on only speaks for the project when it
+    // concerned the base that was on. Otherwise another base is still on and
+    // saying "none" here would hide it.
+    if (this._boundBaseId() === null || this._boundBaseId() === baseId) {
+      this._bindingEnabled.set(false);
+      this._boundBaseId.set(null);
+    }
+  }
+
+  /** A signal that falls back to `initial` the moment the project changes. */
+  private perProject<T>(initial: T): WritableSignal<T> {
+    return linkedSignal<string | null, T>({
+      source: this.workspaceRoot,
+      computation: () => initial,
+    });
+  }
+}
+
+function messageOf(error: unknown, fallback: string): string {
+  if (error instanceof Error && error.message.trim() !== '') {
+    return error.message;
+  }
+  return fallback;
+}

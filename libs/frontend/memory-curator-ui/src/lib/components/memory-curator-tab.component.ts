@@ -43,9 +43,10 @@ import {
 import { MemoryGraphViewComponent } from './graph/memory-graph-view.component';
 import { MemoryCodePaneComponent } from './memory-code-pane.component';
 import { MemoryHealthPaneComponent } from './memory-health-pane.component';
+import { KnowledgeLibraryPaneComponent } from './knowledge-library-pane.component';
 
 export type MemoryTabView =
-  'graph' | 'list' | 'timeline' | 'boards' | 'code' | 'health';
+  'graph' | 'list' | 'timeline' | 'boards' | 'library' | 'code' | 'health';
 
 interface ViewChip {
   readonly id: MemoryTabView;
@@ -80,6 +81,7 @@ export const PURGE_JUNK_FAILED_MESSAGE =
     MemoryGraphViewComponent,
     MemoryCodePaneComponent,
     MemoryHealthPaneComponent,
+    KnowledgeLibraryPaneComponent,
   ],
   template: `
     @if (!isElectron()) {
@@ -180,6 +182,9 @@ export const PURGE_JUNK_FAILED_MESSAGE =
             @case ('boards') {
               <ptah-corpus-list />
             }
+            @case ('library') {
+              <ptah-knowledge-library-pane />
+            }
             @case ('code') {
               <ptah-memory-code-pane />
             }
@@ -228,14 +233,23 @@ export class MemoryCuratorTabComponent implements OnInit {
       this.injector.get(MemoryDiagnosticsStateService).memoryPaused(),
   );
 
-  protected readonly viewChips: readonly ViewChip[] = [
+  // The knowledge library reads local folders through the desktop host, so a
+  // remote client does not get its chip.
+  private readonly allViewChips: readonly ViewChip[] = [
     { id: 'graph', label: 'Graph' },
     { id: 'list', label: 'List' },
     { id: 'timeline', label: 'Timeline' },
     { id: 'boards', label: 'Knowledge boards' },
+    // A base is the user's own prepared documents and repositories; a board is
+    // a snapshot of session memories. Different stores, neighbouring chips.
+    { id: 'library', label: 'Knowledge library' },
     { id: 'code', label: 'Code index' },
     { id: 'health', label: 'Health' },
   ];
+  protected readonly viewChips: readonly ViewChip[] = this.vscodeService
+    .isRemoteClient
+    ? this.allViewChips.filter((chip) => chip.id !== 'library')
+    : this.allViewChips;
 
   protected readonly activeView = signal<MemoryTabView>('graph');
   public readonly view = this.activeView.asReadonly();

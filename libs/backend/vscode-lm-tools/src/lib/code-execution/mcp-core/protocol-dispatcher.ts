@@ -11,7 +11,11 @@ import {
   laneAttributionSession,
   owningSpawnWorkspace,
 } from './spawn-bypass-audit';
-import { codeModeRouteCaller, markTransportDispatch, requestRouteOwner } from '../namespace-builders/agent-namespace.builder';
+import {
+  codeModeRouteCaller,
+  markTransportDispatch,
+  requestRouteOwner,
+} from '../namespace-builders/agent-namespace.builder';
 import { McpCallerWorkspaceResolver } from '../mcp-caller-workspace-resolver';
 /**
  * MCP Protocol Handlers
@@ -169,6 +173,7 @@ import {
   buildGetDependenciesTool,
   buildCodeSearchSymbolsTool,
   buildCodeReindexTool,
+  buildKnowledgeSearchTool,
   buildMemorySearchTool,
   buildRelevanceRankFilesTool,
   buildProjectDetectMonorepoTool,
@@ -280,6 +285,7 @@ import { composeEffectiveToolList } from './effective-tool-list';
 import {
   ANTIGRAVITY_CALLER_CLI,
   compactToolsForAntigravity,
+  markAntigravityEagerTools,
 } from './antigravity-tool-compaction';
 import { childPhasePolicyRefusal } from './child-phase-policy';
 import {
@@ -662,9 +668,11 @@ async function handleToolsList(
       tools:
         request._callerCli === ANTIGRAVITY_CALLER_CLI
           ? [
-              ...compactToolsForAntigravity(tools, warnOversized, {
-                hostValidated: true,
-              }),
+              ...markAntigravityEagerTools(
+                compactToolsForAntigravity(tools, warnOversized, {
+                  hostValidated: true,
+                }),
+              ),
               ...compactToolsForAntigravity(gatewayTools, warnOversized),
             ]
           : [...tools, ...gatewayTools],
@@ -760,6 +768,8 @@ const IDE_EAGER_TOOLS: readonly string[] = [
 const SQLITE_EAGER_TOOLS: readonly string[] = [
   'ptah_code_search_symbols',
   'ptah_memory_search',
+  // Knowledge lives in the same SQLite file, in its own tables (D15).
+  'ptah_knowledge_search',
 ];
 
 /**
@@ -1578,8 +1588,12 @@ async function handleIndividualTool(
                         throw new SpawnGateRefusal(gate.refusal);
                       try {
                         markTransportDispatch(
-                          ticket ? ptahAPI.agent.executeSpawn : ptahAPI.agent.spawn,
-                          ptahAPI.route, routeOwner, spawnRequest,
+                          ticket
+                            ? ptahAPI.agent.executeSpawn
+                            : ptahAPI.agent.spawn,
+                          ptahAPI.route,
+                          routeOwner,
+                          spawnRequest,
                         );
                         const spawned = await agentSpawnTiming.run(
                           namespaceTiming,
@@ -1650,7 +1664,12 @@ async function handleIndividualTool(
                 );
               },
               (spawned) =>
-                !droppedPinIsNowNamed(parsed.data, spawned, ptahAPI.route, routeOwner) &&
+                !droppedPinIsNowNamed(
+                  parsed.data,
+                  spawned,
+                  ptahAPI.route,
+                  routeOwner,
+                ) &&
                 isSpawnReplayValid(
                   spawned.agentId,
                   (id) => ptahAPI.agent.status(id),
@@ -3296,6 +3315,38 @@ async function handleIndividualTool(
         );
       }
 
+      case 'ptah_knowledge_search': {
+        if (!ptahAPI.knowledge) {
+          return await createToolSuccessResponse(
+            request,
+            JSON.stringify({
+              cards: [],
+              error: 'Knowledge is not available on this runtime.',
+            }),
+            deps,
+          );
+        }
+        const { query, capability, limit } = args as {
+          query: string;
+          capability?: string;
+          limit?: number;
+        };
+        if (!query || typeof query !== 'string' || !query.trim()) {
+          return missingStringArgResponse(request, 'query');
+        }
+        const result = await ptahAPI.knowledge.search(query.trim(), {
+          ...(typeof capability === 'string' && capability.trim()
+            ? { capability: capability.trim() }
+            : {}),
+          ...(typeof limit === 'number' ? { limit } : {}),
+        });
+        return await createToolSuccessResponse(
+          request,
+          JSON.stringify(result),
+          deps,
+        );
+      }
+
       case 'ptah_relevance_rank_files': {
         const { query, limit } = args as { query: string; limit?: number };
         if (!query || typeof query !== 'string' || !query.trim()) {
@@ -4911,7 +4962,9 @@ async function handleExecuteCodeCall(
         ptahAPI: {
           ...ptahAPI,
           cron: readOnlyCronNamespace(ptahAPI.cron),
-          route: { decide: (args) => ptahAPI.route.decide(args, { sessionKey }) },
+          route: {
+            decide: (args) => ptahAPI.route.decide(args, { sessionKey }),
+          },
         },
         logger,
         signal: getRequestAbortSignal(),
