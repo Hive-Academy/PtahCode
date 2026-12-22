@@ -39,8 +39,10 @@ const result = resolve(
 );
 const command = 'printf done > approved.txt';
 const turnMs = 180_000;
+// A story starts at once. A long list makes a local model plan in its hidden
+// reasoning until the output limit, before it writes any text.
 const longAnswer =
-  'List the integers one through two thousand in words, one per line. Start immediately. Do not use tools.';
+  'Write a story of about 1500 words about a lighthouse. Start with the story text immediately. Do not use tools.';
 type State = Awaited<ReturnType<typeof status>>;
 type Scenario =
   | 'cancel'
@@ -319,7 +321,38 @@ async function chat(
     .first();
   const input = pane.locator('ptah-chat-input textarea[role="combobox"]');
   const stop = pane.getByTestId('chat-stop-btn');
-  const answer = pane.getByTestId('chat-tool-output').locator('.cs-answer');
+  // Each message keeps its row. The chat removes the content of rows that are
+  // far from the visible area, so a count of answers is not reliable.
+  const rows = pane.locator('[data-ptah-transcript-message-id]');
+  const readRows = () =>
+    rows.evaluateAll((nodes) =>
+      nodes.map((node) => ({
+        id: node.getAttribute('data-ptah-transcript-message-id') ?? '',
+        answers: [
+          ...node.querySelectorAll(
+            '[data-testid="chat-tool-output"] .cs-answer',
+          ),
+        ].map((answer) => answer.textContent?.trim() ?? ''),
+      })),
+    );
+  const newAnswers = async (old: Set<string>) =>
+    (await readRows())
+      .filter((row) => !old.has(row.id))
+      .flatMap((row) => row.answers);
+  // The answers with a known result, in order. The function scrolls to each
+  // row, so that the row shows its content.
+  const history = async () => {
+    const found = new Map<string, string[]>();
+    for (let row = 0; row < (await rows.count()); row++) {
+      await rows.nth(row).scrollIntoViewIfNeeded();
+      await sleep(50);
+      for (const { id, answers } of await readRows())
+        if (answers.length) found.set(id, answers);
+    }
+    return (await readRows())
+      .flatMap(({ id }) => found.get(id) ?? [])
+      .filter((text) => text.includes(fixture.marker) || /\b42\b/.test(text));
+  };
   // Answer text of the running turn, without the reasoning block.
   const liveText = () =>
     pane.getByTestId('chat-tool-output').evaluateAll((turns) => {
@@ -336,8 +369,7 @@ async function chat(
   const turn = async (prompt: string, kind: Scenario) => {
     const before = await status(app);
     const priorCards = (await permission()).count;
-    const old = await answer.count();
-    const priorTurns = await pane.getByTestId('chat-tool-output').count();
+    const old = new Set((await readRows()).map((row) => row.id));
     await input.fill(prompt);
     if (kind === 'restart') checkRestart(await status(app), false);
     await pane.getByTestId('chat-send-btn').click();
@@ -420,7 +452,7 @@ async function chat(
     // only when the newest turn shows that reason.
     if (
       after.failed > before.failed &&
-      (await pane.getByTestId('chat-tool-output').count()) > priorTurns &&
+      (await readRows()).some((row) => !old.has(row.id)) &&
       (await pane.getByTestId('chat-tool-output').last().innerText()).includes(
         'cut off at the model output limit',
       )
@@ -442,30 +474,18 @@ async function chat(
       requireCheck(after.write > before.write && !fs.existsSync(denied));
       return;
     }
-    await until(
-      async () =>
-        (await answer.count()) > old &&
-        (await answer
-          .last()
-          .evaluate((node) => Boolean(node.textContent?.trim()))),
-    );
-    const correct = await answer
-      .last()
-      .evaluate(
-        (node, marker) =>
-          marker
-            ? node.textContent?.includes(marker) === true
-            : /\b42\b/.test(node.textContent ?? ''),
-        kind === 'read' || kind === 'resume' || kind === 'restart'
-          ? fixture.marker
-          : '',
-      );
+    await until(async () => Boolean((await newAnswers(old)).at(-1)));
+    const text = (await newAnswers(old)).at(-1) ?? '';
+    const correct =
+      kind === 'read' || kind === 'resume' || kind === 'restart'
+        ? text.includes(fixture.marker)
+        : /\b42\b/.test(text);
     if (kind === 'read') model(after.read > before.read && correct);
     else if (kind === 'resume' || kind === 'restart') {
       requireCheck(after.files === before.files && after.files === 1);
       if (kind === 'restart') {
         checkRestart(await status(app), true);
-        requireCheck((await answer.count()) === old + 1);
+        requireCheck((await newAnswers(old)).length === 1);
       }
       model(after.tools === before.tools && correct);
     } else model(correct);
@@ -473,7 +493,7 @@ async function chat(
   const send = (text: string, kind: Scenario) =>
     bounded(turn(text, kind), turnMs);
   const question = 'What is six times seven? Reply with digits only.';
-  async function reopen(kind: 'resume' | 'restart') {
+  async function reopen(kind: 'resume' | 'restart', expected?: string[]) {
     await openPreviousSessions(page);
     await page
       .locator(
@@ -483,12 +503,14 @@ async function chat(
       .click();
     await closePreviousSessionsAfterOpen(page);
     await input.waitFor();
+    // The saved chat shows the same answers, with no loss and no copy.
+    let shown: string[] = [];
     await until(async () => {
-      const texts = await answer.filter({ visible: true }).allTextContents();
-      return (
-        texts.some((text) => text.includes(fixture.marker)) &&
-        texts.some((text) => /\b42\b/.test(text))
-      );
+      shown = await history();
+      return expected
+        ? shown.join('\n') === expected.join('\n')
+        : shown.some((text) => /\b42\b/.test(text)) &&
+            shown.filter((text) => text.includes(fixture.marker)).length === 2;
     }, 60000);
     await send(
       'Recall the README marker from this chat. No tools. Reply only with the marker.',
@@ -524,13 +546,17 @@ async function chat(
       ),
     async stop() {
       await send(longAnswer, 'stop');
-      await send(question, 'simple');
+      // Pi keeps the stopped request in the chat, so the model can return to it.
+      await send('Forget the story. ' + question, 'simple');
     },
     async resume() {
+      const expected = await history();
+      requireCheck(expected.length > 1);
       await closeLive();
       fs.unlinkSync(join(fixture.work, 'README.md'));
-      await reopen('resume');
+      await reopen('resume', expected);
     },
+    // The answers of the read step and of the resume step hold the marker.
     restart: () => reopen('restart'),
     disable: () => send(longAnswer, 'disable'),
   };
