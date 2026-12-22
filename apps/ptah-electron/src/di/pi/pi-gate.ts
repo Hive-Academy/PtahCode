@@ -56,6 +56,8 @@ export type PiLaneLeaseState =
 /** Built only by the trusted host resolver, after resolving the final direct or deferred target. */
 export interface PiPreparedOperation<T> {
   card: Readonly<Record<string, unknown>>;
+  /** Show the card in auto-edit mode too. */
+  confirm?: boolean;
   execute(
     check: () => void,
     signal: AbortSignal,
@@ -251,7 +253,11 @@ export class PiGate {
       denied();
     this.seen.add(callId);
     if (
-      /^(?:ptah_)?(?:browser(?:_|$)|execute_code$|approval_prompt$)/.test(tool)
+      // Only the catalog names of the browser and code tools can run. A name
+      // with two underscores belongs to the user's own MCP server.
+      /^(?:ptah_)?approval_prompt$|^browser(?:_(?!.*__|_)|$)|^ptah_execute_code$/.test(
+        tool,
+      )
     )
       denied();
     const operation = resolve(tool) ?? denied();
@@ -323,7 +329,7 @@ export class PiGate {
       const title = agent
         ? `${tool} — ${singleLine(agent.name)} (${singleLine(agent.providerId)}, ${agent.credentialSource === 'instance' ? "agent's own key" : 'shared connection'})`
         : tool;
-      if (decision === 'prompt') {
+      if (decision === 'prompt' || (prepared.confirm && mode === 'auto-edit')) {
         if (!approvals) denied();
         const controller = new AbortController();
         const pending = AbortSignal.any([policySignal, controller.signal]);

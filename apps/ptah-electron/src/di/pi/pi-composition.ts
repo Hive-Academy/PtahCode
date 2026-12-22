@@ -3,11 +3,13 @@ import { realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import type { BrowserWindow, dialog, utilityProcess } from 'electron';
 import type { DependencyContainer } from 'tsyringe';
+import { createPiBranches } from './pi-branch';
 import { registerPiChildConsent } from './pi-child-consent-registration';
 import {
   SDK_TOKENS,
   ProviderSessionChatAdapterError,
   type PluginLoaderService,
+  type ProviderSessionChatAdapter,
   type SdkPermissionHandler,
 } from '@ptah-extension/agent-sdk';
 import {
@@ -18,6 +20,7 @@ import {
 } from '@ptah-extension/cli-agent-runtime';
 import {
   PLATFORM_TOKENS,
+  type IMcpGateway,
   type IWorkspaceProvider,
   type PtahFileSettingsManager,
   type ISecretStorage,
@@ -32,6 +35,7 @@ import type { ProviderSessionChatHostPorts } from '@ptah-extension/rpc-handlers'
 import { CUSTOM_PROVIDER_ENTRIES_KEY } from '@ptah-extension/settings-core';
 import {
   CustomProviderEntrySchema,
+  MESSAGE_TYPES,
   SessionId,
   TabId,
   isBuiltInProviderId,
@@ -44,6 +48,7 @@ import {
   RpcUserError,
   type AuthSecretsService,
   type Logger,
+  type WebviewManager,
 } from '@ptah-extension/vscode-core';
 import {
   createNativeSkillSource,
@@ -54,9 +59,16 @@ import {
 } from '@ptah-extension/vscode-lm-tools';
 import { expandPiCommand, type PiDiscoverCommands } from './pi-command';
 import { acceptsImages } from './pi-capabilities';
+import { fitToolImages } from './pi-images';
 import { createPiConnection, isPiChoice } from './pi-connection';
 import { PiGate, PiGateRefusal, type PiLaneLeaseState } from './pi-gate';
 import { PiHistory } from './pi-history';
+import {
+  createPiHooks,
+  resolvePiHookRegistries,
+  type PiHookRegistries,
+  type PiHooks,
+} from './pi-hooks';
 import { piProcessFactory, turnText } from './pi-isolation';
 import { PI_NATIVE_TOOLS } from './pi-protocol';
 import {
@@ -75,7 +87,16 @@ import {
   buildPiCatalog,
   createPiToolResolver,
   piToolRefusalReason,
+  type PiScreenshotResult,
 } from './pi-tools';
+import { createPiPlanAsk, piPlanRequest } from './pi-plan';
+import { piAgentTool } from './pi-subagent';
+import {
+  loadPiMcpTools,
+  type PiMcpGatewayPort,
+  type PiMcpToolResult,
+  type PiMcpToolSet,
+} from './pi-mcp';
 
 type Host = Parameters<typeof createPiConnection>[0];
 type Owner = NonNullable<ReturnType<Host['dialog']>> & {
@@ -92,9 +113,17 @@ type Services = Pick<
   manager: Pick<AgentProcessManager, 'previewPiLane' | 'getStatus'>;
   children?: Pick<SessionSpawnerService, 'previewPiChild'>;
   bridge: CodeExecutionMCP['createNativeToolBridge'];
+  /** The user's own MCP servers. */
+  mcpGateway?: PiMcpGatewayPort;
   discoverCommands: PiDiscoverCommands;
+  discoverAgents?: PiRuntimePorts['discoverAgents'];
   askQuestion: SdkPermissionHandler['askPiQuestion'];
+  askPlan: SdkPermissionHandler['askPiPlan'];
+  /** Change the mode of one chat and show it on that chat's mode chip. */
+  setChatMode(sessionId: SessionId, mode: Mode): Promise<void>;
   skills(root: string): Promise<Skill[]>;
+  /** Memory, session links and routing listen to these events of each chat. */
+  hooks?: PiHookRegistries;
 };
 type Context = Parameters<PiRuntimePorts['describe']>[1];
 type Chat = {
@@ -116,6 +145,8 @@ type Live = Context & {
   bridge?: NativeToolBridge;
   catalog: ReturnType<typeof buildPiCatalog>;
   commandFits?: (text: string, images?: number) => boolean;
+  acceptsImages: boolean;
+  mcp?: PiMcpToolSet;
   gate?: PiGate;
   turnId?: string;
 };
@@ -135,6 +166,8 @@ export interface PiComposition extends PiChatRuntimePort {
   ): ProviderSessionChatHostPorts;
   revoke(id: string): void;
   permissionChanged(id: string, mode: Mode): void;
+  /** The app closes now. Chats that end from here on end with it. */
+  quit(): void;
 }
 const hash = (value: string) =>
   createHash('sha256').update(value).digest('hex');
@@ -173,7 +206,19 @@ function permitted(
     return false;
   }
 }
-function result(value: unknown) {
+function result(
+  value: unknown,
+  canHaveImages: boolean,
+): Awaited<ReturnType<PiRuntimePorts['gate']>> {
+  if (canHaveImages) {
+    const { output, images } = value as PiScreenshotResult | PiMcpToolResult;
+    const fit = fitToolImages(images ?? []);
+    return {
+      outcome: 'completed',
+      output: output + fit.note,
+      ...(fit.images.length && { images: fit.images }),
+    };
+  }
   if (
     typeof value === 'object' &&
     value &&
@@ -208,12 +253,34 @@ export function createPiComposition(options: {
   const opening = new Set<string>();
   const protectedValues = new Set<string>();
   let disposed = false;
+  let quitting = false;
   let services: Services;
   let connection: ReturnType<typeof createPiConnection> | undefined;
   let history: PiHistory | undefined;
   let runtime: PiChatRuntime | undefined;
   let stopping = Promise.resolve();
-  function close(id: string) {
+  let hooks: PiHooks | undefined;
+  /** The workspace of each chat that the hook listeners know. */
+  const started = new Map<string, string>();
+  function notify(
+    id: string,
+    run: (
+      hooks: PiHooks,
+      session: { sessionId: string; workspaceRoot: string },
+    ) => void,
+  ) {
+    const workspaceRoot = started.get(id);
+    if (!workspaceRoot) return;
+    hooks ??= createPiHooks({
+      registries: services.hooks ?? {},
+      redact: redactText,
+      logger: options.logger,
+    });
+    run(hooks, { sessionId: id, workspaceRoot });
+  }
+  function close(id: string, reason = quitting ? 'disposed' : undefined) {
+    notify(id, (h, session) => h.sessionEnded({ ...session, reason }));
+    started.delete(id);
     const chat = chats.get(id);
     chats.delete(id);
     chat?.live?.controller.abort();
@@ -332,6 +399,7 @@ export function createPiComposition(options: {
         ? {
             port: live.port,
             generation: live.processGeneration,
+            piChat: true,
             sessionId: request.runId,
             workspaceRoot: root,
             toolProfile,
@@ -386,7 +454,7 @@ export function createPiComposition(options: {
       throw new Error('Pi chat is no longer active.');
     return { chat, live };
   }
-  const gate: PiRuntimePorts['gate'] = async (op, name, args) => {
+  const gate: PiRuntimePorts['gate'] = async (op, name, args, agent) => {
     try {
       const { chat, live } = active(op);
       if (!live.bridge)
@@ -415,14 +483,45 @@ export function createPiComposition(options: {
           return generation() === undefined ? 'disabled' : 'valid';
         },
       );
+      const modeSignal = live.modeController.signal;
       const resolve = createPiToolResolver({
         catalog: live.catalog,
         bridge: live.bridge,
         turnId: op.turnId,
         workspaceRoots: [live.root],
+        acceptsImages: live.acceptsImages,
+        checkpoint(change) {
+          active(op);
+          if (!history) throw new Error('Pi history is unavailable.');
+          history.checkpoint(op, change);
+        },
         toolProfile: live.toolProfile,
         agentProcessManager: services.manager,
         children: services.children,
+        plan: {
+          getMode: () => chat.mode,
+          // The user can change the mode while the card is open. The old card
+          // must not change the mode again.
+          async askPlan(input, signal) {
+            const ask = createPiPlanAsk({
+              runId: id,
+              requestId: op.requestId,
+              currentTab,
+              waitForUser: op.waitForUser,
+              askPiPlan: services.askPlan,
+            });
+            const reply = await ask(
+              input,
+              AbortSignal.any([signal, modeSignal]),
+            );
+            modeSignal.throwIfAborted();
+            return reply;
+          },
+          async setMode(mode) {
+            modeSignal.throwIfAborted();
+            await services.setChatMode(SessionId.from(id), mode);
+          },
+        },
         async askQuestion(input, signal) {
           const sessionId = SessionId.safeParse(id);
           const tab = sessionId && currentTab?.(sessionId);
@@ -439,17 +538,23 @@ export function createPiComposition(options: {
           return response.updatedInput?.['answers'];
         },
       });
-      const modeSignal = live.modeController.signal;
+      let fromMcp = false;
       const reply = result(
         await live.gate.call(
           op.requestId,
           name,
           args,
           AbortSignal.any([op.signal, live.controller.signal]),
-          resolve,
+          (target) => {
+            if (target === 'Agent') return agent;
+            const user = live.mcp?.resolve(target);
+            fromMcp = !!user;
+            return user ?? resolve(target);
+          },
           op.request.approvals,
           modeSignal,
         ),
+        fromMcp || name === 'ptah_browser_screenshot',
       );
       const output = redactText(reply.output);
       if (!PI_NATIVE_TOOLS.has(name)) return { ...reply, output };
@@ -461,7 +566,8 @@ export function createPiComposition(options: {
       return {
         outcome: error instanceof PiGateRefusal ? error.outcome : 'failed',
         output: '',
-        errorText: piToolRefusalReason(error),
+        // A refusal can repeat text that the user typed.
+        errorText: redactText(piToolRefusalReason(error)),
       };
     }
   };
@@ -480,7 +586,8 @@ export function createPiComposition(options: {
     if (event.type === 'closed') {
       live.controller.abort();
       chat.live = undefined;
-      if (!event.idle && !opening.has(event.runId)) close(event.runId);
+      if (!event.idle && !opening.has(event.runId))
+        close(event.runId, quitting ? 'disposed' : 'broken');
       else connection?.close(event.runId);
     }
   };
@@ -594,14 +701,26 @@ export function createPiComposition(options: {
           skills,
           toolProfile,
           catalog: buildPiCatalog([], promptProfile, false),
+          acceptsImages: acceptsImages(b.sourceId, b.model),
         };
         state.live = live;
         live.bridge = bridge(state, live);
-        if (live.bridge)
+        if (live.bridge) {
           live.catalog = buildPiCatalog(
             await live.bridge.list(),
             promptProfile,
           );
+          live.catalog.entries.push(piAgentTool);
+          live.mcp = await loadPiMcpTools({
+            gateway: services.mcpGateway,
+            workspaceRoot: cwd,
+            toolProfile,
+            existingNames: new Set(live.catalog.entries.map((t) => t.name)),
+            logger: services.logger,
+            signal: abort,
+          });
+          live.catalog.entries.push(...live.mcp.entries);
+        }
         if (live.catalog.skipped.length)
           services.logger.warn(
             'Skipped invalid Pi tool declarations (' +
@@ -665,6 +784,7 @@ export function createPiComposition(options: {
             api: b.protocol,
             contextWindow: b.contextWindow,
             maxTokens: b.maxOutput,
+            images: live.acceptsImages,
           },
         };
       };
@@ -721,8 +841,25 @@ export function createPiComposition(options: {
         gate,
         redact: redactText,
         lifecycle,
+        hooks: {
+          promptSubmitted: (id, prompt, expansion) =>
+            notify(id, (h, session) =>
+              h.promptSubmitted({ ...session, prompt, expansion }),
+            ),
+          toolCompleted: (id, event) =>
+            notify(id, (h, session) =>
+              h.toolCompleted({ ...session, ...event }),
+            ),
+          turnEnded: (id, event) =>
+            notify(id, (h, session) => h.turnEnded({ ...session, ...event })),
+          compactionStarted: (id, event) =>
+            notify(id, (h, session) =>
+              h.compactionStarted({ ...session, ...event }),
+            ),
+        },
         compacted: source.retryChange,
         spawn: services.spawn,
+        discoverAgents: services.discoverAgents,
         async expandCommand(request, input) {
           const chat = chats.get(request.runId);
           const live = chat?.live;
@@ -759,10 +896,10 @@ export function createPiComposition(options: {
           return text;
         },
         async inference(op, body, onChunk) {
-          active(op);
+          const { chat } = active(op);
           return source.send(
             op.request,
-            JSON.stringify(body),
+            JSON.stringify(piPlanRequest(body, chat.mode === 'plan')),
             onChunk,
             op.signal,
             op.effort,
@@ -827,6 +964,16 @@ export function createPiComposition(options: {
         permissionChanged(id, mode);
         return { timing: 'effectiveNow', revision: chat.revision };
       };
+      // A worker that starts again after an idle time is the same chat.
+      if (chat.live && !started.has(id)) {
+        started.set(id, chat.live.root);
+        notify(id, (h, session) =>
+          h.sessionStarted({
+            ...session,
+            source: request.attach ? 'resume' : 'startup',
+          }),
+        );
+      }
       return session;
     } catch {
       if (
@@ -912,16 +1059,29 @@ export function createPiComposition(options: {
         }
       },
       release(id, reason) {
-        if (owners.has(id)) close(id);
+        if (owners.has(id)) close(id, reason);
         return ports.release(id, reason);
       },
       releaseAll() {
-        for (const id of owners.keys()) close(id);
+        for (const id of owners.keys()) close(id, 'disposed');
         return ports.releaseAll();
       },
     };
   }
   return {
+    branches: createPiBranches((id) => {
+      const source = settingsConnection();
+      if (!source) throw new Error('Pi storage unavailable.');
+      return {
+        history,
+        historyDirectory: source.historyDirectory,
+        roots: services.roots(),
+        busy: opening.has(id) || !!chats.get(id)?.live?.turnId,
+        redactText,
+        copyChoice: source.copyChoice,
+        forget: source.forget,
+      };
+    }),
     async readHistory(session, workspacePath, nativeId) {
       const root = realpathSync(workspacePath);
       const directory = join(realpathSync(options.userData), 'pi', 'history');
@@ -949,8 +1109,11 @@ export function createPiComposition(options: {
     bind,
     permissionChanged,
     revoke,
+    quit() {
+      quitting = true;
+    },
     async dispose() {
-      disposed = true;
+      disposed = quitting = true;
       connection?.dispose();
       retire();
       protectedValues.clear();
@@ -1117,6 +1280,9 @@ export function createElectronPiRuntime(
               )
               .previewPiChild(request),
         },
+        mcpGateway: container.isRegistered(PLATFORM_TOKENS.MCP_GATEWAY, true)
+          ? container.resolve<IMcpGateway>(PLATFORM_TOKENS.MCP_GATEWAY)
+          : undefined,
         bridge: (current) =>
           container
             .resolve<CodeExecutionMCP>(TOKENS.CODE_EXECUTION_MCP)
@@ -1125,12 +1291,37 @@ export function createElectronPiRuntime(
           container
             .resolve<SdkPermissionHandler>(SDK_TOKENS.SDK_PERMISSION_HANDLER)
             .askPiQuestion(...args),
+        askPlan: (...args) =>
+          container
+            .resolve<SdkPermissionHandler>(SDK_TOKENS.SDK_PERMISSION_HANDLER)
+            .askPiPlan(...args),
+        async setChatMode(sessionId, mode) {
+          const adapter = container.resolve<ProviderSessionChatAdapter | null>(
+            SDK_TOKENS.PROVIDER_SESSION_CHAT_ADAPTER,
+          );
+          if (!adapter?.owns(sessionId))
+            throw new Error('The Pi chat is not open.');
+          await adapter.setSessionPermissionLevel(sessionId, mode);
+          await container
+            .resolve<Pick<WebviewManager, 'broadcastMessage'>>(
+              TOKENS.WEBVIEW_MANAGER,
+            )
+            .broadcastMessage(MESSAGE_TYPES.PLAN_MODE_CHANGED, { sessionId })
+            .catch(() => logger.warn('PI_MODE_CHIP_NOT_UPDATED'));
+        },
         discoverCommands: (root) =>
           container
             .resolve<{ discoverCommands: PiDiscoverCommands }>(
               TOKENS.COMMAND_DISCOVERY_SERVICE,
             )
             .discoverCommands(root),
+        discoverAgents: (root) =>
+          container
+            .resolve<{
+              discoverAgents: NonNullable<PiRuntimePorts['discoverAgents']>;
+            }>(TOKENS.AGENT_DISCOVERY_SERVICE)
+            .discoverAgents(root),
+        hooks: resolvePiHookRegistries(container, logger),
         async skills(root) {
           const resolver = container.resolve<ICapabilityResolver>(
             SDK_TOKENS.SDK_CAPABILITY_RESOLVER,

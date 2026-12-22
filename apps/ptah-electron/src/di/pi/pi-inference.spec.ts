@@ -266,10 +266,62 @@ describe('Pi inference', () => {
         JSON.stringify({ ...body, model: id, messages: [{ role, content }] }),
       );
     expect(send('user', [image])).toContain(image.source.data);
+    const tool = { type: 'tool_result', tool_use_id: 'call', content: [image] };
+    expect(send('user', [tool])).toContain(image.source.data);
+    expect(() => send('assistant', [tool])).toThrow('invalid-request');
+    expect(() => send('user', [tool], 'unknown')).toThrow('invalid-request');
+    expect(() =>
+      send('user', [{ ...tool, content: Array(5).fill(image) }]),
+    ).toThrow('invalid-request');
     expect(() => send('assistant', [image])).toThrow('invalid-request');
     expect(() => send('user', [image], 'unknown')).toThrow('invalid-request');
     expect(() => send('user', [image, image])).toThrow('over-capacity');
     expect(() => send('user', Array(5).fill(image))).toThrow('invalid-request');
+  });
+  it('validates each grouped result separately and trims oldest tool images before attachments', () => {
+    const model = 'claude-sonnet-4-6';
+    const image = (fill: number) => ({
+      type: 'image',
+      source: {
+        type: 'base64',
+        media_type: 'image/png',
+        data: Buffer.concat([
+          Buffer.from('89504e470d0a1a0a', 'hex'),
+          Buffer.alloc(300 * 1024 - 8, fill),
+        ]).toString('base64'),
+      },
+    });
+    const first = image(1);
+    const last = image(2);
+    const tool = (id: string, ...images: unknown[]) => ({
+      type: 'tool_result',
+      tool_use_id: id,
+      content: [{ type: 'text', text: id }, ...images],
+    });
+    const send = (contextWindow: number, ...content: unknown[]) =>
+      preparePiRequest(
+        { ...direct, model, contextWindow, maxOutput: 512 },
+        JSON.stringify({
+          ...body,
+          model,
+          messages: [{ role: 'user', content }],
+        }),
+      );
+    const results = [tool('first', first), tool('last', last)];
+    const wide = send(16384, ...results);
+    expect(wide).toContain(first.source.data);
+    expect(wide).toContain(last.source.data);
+    expect(() => send(16384, tool('one', first, last))).toThrow(
+      'invalid-request',
+    );
+    const narrow = send(8192, ...results);
+    expect(narrow).not.toContain(first.source.data);
+    expect(narrow).toContain('Tool image omitted');
+    expect(narrow).toContain('"text":"first"');
+    expect(narrow).toContain(last.source.data);
+    const attachment = send(8192, first, results[1]);
+    expect(attachment).toContain(first.source.data);
+    expect(attachment).not.toContain(last.source.data);
   });
   it('uses only host effort and keeps signed thinking within the output and window limits', () => {
     const send = (model: string, effort: string, limit = 4096, extra = {}) =>

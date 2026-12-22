@@ -1,5 +1,6 @@
 import { RpcUserError } from '@ptah-extension/vscode-core';
 import { z } from 'zod';
+import type { PiToolImage } from './pi-protocol';
 
 const maxBytes = 384 * 1024;
 const signatures = {
@@ -63,4 +64,25 @@ export function promptImages(allowed: boolean, input: unknown) {
     );
   }
   return images;
+}
+
+/** Keep the images of a tool result that fit. The text of the result always stays. */
+export function fitToolImages(images: readonly PiToolImage[]) {
+  const kept: PiToolImage[] = [];
+  for (const image of images) {
+    const next = [...kept, image];
+    const parsed = attachments.safeParse(next);
+    if (
+      parsed.success &&
+      validImages(parsed.data.map((i) => ({ type: 'image' as const, ...i })))
+    )
+      kept.push(image);
+  }
+  const omitted = images.length - kept.length;
+  return {
+    images: kept,
+    note: omitted
+      ? `\n[${omitted} image(s) omitted: up to four images, 384 KiB each and 512 KiB total. Try JPEG, a lower quality or a smaller area.]`
+      : '',
+  };
 }

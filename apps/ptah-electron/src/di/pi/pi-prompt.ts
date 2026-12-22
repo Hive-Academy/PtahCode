@@ -296,13 +296,14 @@ export function serializePiFirstRequest(
           tools: tools.map((tool) => ({ type: 'function', function: tool })),
         },
   );
-  // Pinned SDK tool descriptions and parameter metadata omitted above.
+  // Pinned SDK tool descriptions and parameter metadata omitted above,
+  // and the plan mode instructions that the host adds to a request.
   // The captured POST tests bound the gap without loading Pi in main.
   const reserve =
     live.toolProfile === 'coding'
       ? live.catalog.profile === 'small'
-        ? 450
-        : 576
+        ? 514
+        : 640
       : 0;
   return { body, reserve };
 }

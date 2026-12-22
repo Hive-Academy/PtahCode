@@ -215,7 +215,7 @@ function findBackgroundBinary(profile: AdmittedProfile): string | null {
 export interface ElectronProviderSessionBindingInput {
   readonly piRuntime?: PiChatRuntimePort & {
     settingsConnection?(): ReturnType<typeof createPiConnection> | undefined;
-  } & Partial<Pick<PiComposition, 'bind' | 'readHistory'>> &
+  } & Partial<Pick<PiComposition, 'bind' | 'readHistory' | 'quit'>> &
     (
       | Pick<PiComposition, 'permissionChanged' | 'revoke'>
       | { permissionChanged?: never; revoke?: never }
@@ -945,6 +945,7 @@ export function bindElectronProviderSessionChat(
       if (owner?.owns(sessionId)) await owner.closeSession(sessionId);
       await pool.release(sessionId, 'deleted');
     },
+    branches: piRuntime?.branches,
   };
   const authStatusProbe = createProviderSessionAuthStatusProbe({
     profiles: profiles
@@ -1101,6 +1102,7 @@ export function bindElectronProviderSessionChat(
       unregisterBackground = undefined;
       const refresh = copilotRefresh;
       refresh?.controller.abort();
+      piRuntime?.quit?.();
       disposed = pool
         .dispose()
         .finally(() => piRuntime?.dispose())

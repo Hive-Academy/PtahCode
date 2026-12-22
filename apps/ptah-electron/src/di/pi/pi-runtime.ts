@@ -1,8 +1,22 @@
+import {
+  piAgentOperation,
+  PiInferenceQueue,
+  PiSubagent,
+  type PiDiscoverAgents,
+} from './pi-subagent';
+import { parsePiCommand } from './pi-command';
+import type { PiHostOperation } from './pi-gate';
 import { acceptsImages, thinkingLevel, thinkingMode } from './pi-capabilities';
 import { RpcUserError } from '@ptah-extension/vscode-core';
 import { promptImages } from './pi-images';
 import { piBillingBasis } from './pi-billing';
 import type { PiHistoryBinding } from './pi-history';
+import type {
+  PiCompactionHookEvent,
+  PiPromptExpansion,
+  PiToolHookEvent,
+  PiTurnEndHookEvent,
+} from './pi-hooks';
 import type { PiTokenCounts } from './pi-inference';
 import { randomUUID } from 'node:crypto';
 import type {
@@ -26,7 +40,7 @@ import {
   Turn,
   type Call,
   type PiOperation,
-  type PiToolResult,
+  type PiToolResult as BaseToolResult,
   PiEventSubscription,
   type PiProcess,
 } from './pi-isolation';
@@ -37,6 +51,7 @@ import {
   PI_NATIVE_TOOLS,
   PI_RECORD_BYTES,
   PI_TOOL_REASON_BYTES,
+  type PiToolImage,
   type PiHostMessage,
   type PiOpenMessage,
   type PiWorkerMessage,
@@ -46,15 +61,34 @@ type Request = PiProviderSessionOpenRequest;
 type Invoke = Extract<PiWorkerMessage, { type: 'invoke' }>;
 type Inference = Extract<PiWorkerMessage, { type: 'inference' }>;
 type Entry = Extract<PiWorkerMessage, { type: 'entry' }>;
-export type { PiOperation, PiToolResult } from './pi-isolation';
+export type { PiOperation } from './pi-isolation';
+export type { PiToolImage } from './pi-protocol';
+export type PiToolResult = BaseToolResult & {
+  images?: PiToolImage[];
+};
 const PI_TURN_TRAFFIC_BYTES = 16 * PI_RECORD_BYTES;
 const longTools = new Set([
+  'Agent',
   'bash',
+  'execute_code',
   'ptah_run_check',
   'ptah_run_check_wait',
   'ptah_agent_spawn',
   'ptah_agent_message',
 ]);
+const quickTools = new Set([
+  'read',
+  'edit',
+  'write',
+  'tool_search',
+  'TodoWrite',
+]);
+/** Browser approvals wait for the user, and an MCP server sets its own pace. */
+const isLongTool = (name: string) =>
+  longTools.has(name) ||
+  name.includes('__') ||
+  name.startsWith('ptah_browser_') ||
+  !(name.startsWith('ptah_') || quickTools.has(name));
 type Outcome = 'completed' | 'failed' | 'interrupted';
 export interface PiJournalPort {
   create(request: Request, nativeId: string): PiHistoryBinding;
@@ -78,6 +112,7 @@ export interface PiJournalPort {
   close(nativeId: string): void;
 }
 export interface PiRuntimePorts {
+  discoverAgents?: PiDiscoverAgents;
   expandCommand?(request: Request, input: ProviderTurnInput): Promise<string>;
   generation: PiChatRuntimePort['generation'];
   selection: PiChatRuntimePort['selection'];
@@ -108,6 +143,7 @@ export interface PiRuntimePorts {
     op: PiOperation,
     name: string,
     args: Invoke['args'],
+    agent?: PiHostOperation<string>,
   ): Promise<PiToolResult>;
   inference(
     op: PiOperation,
@@ -118,6 +154,16 @@ export interface PiRuntimePorts {
   journal: PiJournalPort;
   /** Remove stored keys from tool output before the chat shows it. */
   redact?(text: string): string;
+  hooks?: {
+    promptSubmitted(
+      runId: string,
+      prompt: string,
+      expansion?: PiPromptExpansion,
+    ): void;
+    toolCompleted(runId: string, event: PiToolHookEvent): void;
+    turnEnded(runId: string, event: PiTurnEndHookEvent): void;
+    compactionStarted(runId: string, event: PiCompactionHookEvent): void;
+  };
 }
 export class PiLiveSession implements ProviderSession {
   readonly replay = [];
@@ -151,6 +197,9 @@ export class PiLiveSession implements ProviderSession {
   private unabort?: () => void;
   private rateSince = Date.now();
   private frames = 0;
+  private descriptor?: Awaited<ReturnType<PiRuntimePorts['describe']>>;
+  private lastPreTokens?: number;
+  private readonly agents = new Set<Promise<string>>();
 
   constructor(
     private readonly ports: PiRuntimePorts,
@@ -160,6 +209,8 @@ export class PiLiveSession implements ProviderSession {
     readonly restoredContext: boolean,
     private readonly retired: () => void,
     private readonly enabledGeneration: number,
+    private readonly delegate?: PiSubagent,
+    private readonly queue = new PiInferenceQueue(),
   ) {
     this.channel = new PiChannel(
       'host',
@@ -181,6 +232,7 @@ export class PiLiveSession implements ProviderSession {
     type: Parameters<NonNullable<PiRuntimePorts['lifecycle']>>[0]['type'],
     turnId?: string,
   ) {
+    if (this.delegate) return;
     if (type === 'closed') {
       if (this.closeReported) return;
       this.closeReported = true;
@@ -196,6 +248,14 @@ export class PiLiveSession implements ProviderSession {
       });
     } catch {
       // Observers cannot block teardown.
+    }
+  }
+  private hook(run: (hooks: NonNullable<PiRuntimePorts['hooks']>) => void) {
+    if (this.delegate || !this.ports.hooks) return;
+    try {
+      run(this.ports.hooks);
+    } catch {
+      // degradation-audit: optional-capability — Hook observers must never fail a Pi turn or tool call.
     }
   }
   private async describe(signal: AbortSignal) {
@@ -258,7 +318,9 @@ export class PiLiveSession implements ProviderSession {
     let fresh: PiHistoryBinding | undefined;
     let acquired = false;
     try {
-      const descriptor = await this.describe(signal);
+      const descriptor =
+        this.delegate?.descriptor ?? (await this.describe(signal));
+      this.descriptor = descriptor;
       this.mode = thinkingMode(
         request.source.sourceId,
         request.model,
@@ -272,7 +334,8 @@ export class PiLiveSession implements ProviderSession {
       const history = request.attach ? journal.restore(request) : [];
       if (request.attach)
         this.effort = thinkingLevel(this.mode, journal.lastEffort?.(nativeId));
-      if (!request.attach) fresh = journal.create(request, nativeId);
+      if (!request.attach && !this.delegate)
+        fresh = journal.create(request, nativeId);
       acquired = true;
       this.child = this.ports.spawn();
       return await this.start(
@@ -429,6 +492,29 @@ export class PiLiveSession implements ProviderSession {
         }
         turn.admitted = true;
         turn.admission.resolve({ turnId: turn.id });
+        if (turn.kind === 'prompt') {
+          const command = turn.typedCommand
+            ? parsePiCommand(turn.typedCommand)
+            : undefined;
+          this.hook((h) =>
+            h.promptSubmitted(
+              this.request.runId,
+              turn.promptText,
+              command && {
+                skillSlug: command.name,
+                expansionType: 'slash_command',
+                commandArgs: command.args,
+              },
+            ),
+          );
+        } else {
+          this.hook((h) =>
+            h.compactionStarted(this.request.runId, {
+              trigger: 'manual',
+              preTokens: this.lastPreTokens,
+            }),
+          );
+        }
       }
       return;
     }
@@ -464,6 +550,13 @@ export class PiLiveSession implements ProviderSession {
     if (msg.type === 'event') {
       requireState(turn.kind === 'prompt');
       if (turn.cancelling) return;
+      if (msg.event === 'text') {
+        if (turn.lastAssistantItemId !== msg.itemId) {
+          turn.lastAssistantItemId = msg.itemId;
+          turn.lastAssistantText = '';
+        }
+        turn.lastAssistantText += msg.text;
+      }
       this.event(
         msg.event === 'text'
           ? { type: 'textDelta', itemId: msg.itemId, delta: msg.text }
@@ -534,7 +627,11 @@ export class PiLiveSession implements ProviderSession {
         return;
       }
       if (msg.type === 'inference') requireState(!turn.pending);
-      if (msg.type === 'invoke') this.event(toolStarted(msg));
+      if (msg.type === 'invoke')
+        this.event({
+          ...toolStarted(msg),
+          ...(msg.name === 'Agent' && { isTaskTool: true }),
+        });
       if (
         msg.type === 'inference' &&
         Buffer.byteLength(JSON.stringify(msg.body)) > PI_INFERENCE_REQUEST_BYTES
@@ -551,7 +648,7 @@ export class PiLiveSession implements ProviderSession {
         abort: new AbortController(),
         deadline: new PiOperationDeadline(
           msg.type === 'inference' ||
-            (msg.type === 'invoke' && longTools.has(msg.name))
+            (msg.type === 'invoke' && isLongTool(msg.name))
             ? 660_000
             : 90_000,
           () => {
@@ -571,6 +668,7 @@ export class PiLiveSession implements ProviderSession {
           },
         ),
         toolName: msg.type === 'invoke' ? msg.name : undefined,
+        toolInput: msg.type === 'invoke' ? msg.args : undefined,
       };
       turn.calls.set(msg.requestId, call);
       this.watchIdle(turn);
@@ -610,11 +708,13 @@ export class PiLiveSession implements ProviderSession {
           message['role'] === 'user'
             ? turn.typedCommand
             : undefined;
-        await this.ports.journal.append(
-          this.operation(turn, msg.requestId),
-          msg.entry,
-          ...(display ? [display] : []),
-        );
+        if (this.delegate) this.delegate.append(msg.entry);
+        else
+          await this.ports.journal.append(
+            this.operation(turn, msg.requestId),
+            msg.entry,
+            ...(display ? [display] : []),
+          );
         if (display) turn.typedCommand = undefined;
         if (turn.summaryReceived && msg.entry['type'] === 'compaction')
           turn.summaryStored = true;
@@ -640,6 +740,7 @@ export class PiLiveSession implements ProviderSession {
     turn.pending = undefined;
     try {
       this.ports.journal.settle(op, id, counts);
+      this.delegate?.usage(counts);
     } catch {
       turn.journalFailed = true;
       this.stop('journal-failed');
@@ -647,7 +748,7 @@ export class PiLiveSession implements ProviderSession {
   }
   private async broker(turn: Turn, call: Call, msg: Invoke | Inference) {
     const signal = AbortSignal.any([call.abort.signal, turn.abort.signal]);
-    const op: PiOperation = {
+    const local: PiOperation = {
       ...this.operation(turn, msg.requestId),
       async waitForUser(wait) {
         signal.throwIfAborted();
@@ -669,16 +770,37 @@ export class PiLiveSession implements ProviderSession {
             },
       signal,
     };
+    const op = this.delegate?.operation(local) ?? local;
+    let release: (() => void) | undefined;
     const ids = { turnId: turn.id, requestId: msg.requestId };
     try {
       if (msg.type === 'inference') {
+        call.deadline.enterQuestion();
+        try {
+          release = await this.queue.acquire(signal);
+        } finally {
+          call.deadline.leaveQuestion();
+        }
+        signal.throwIfAborted();
         const id = randomUUID();
         const summary = turn.kind === 'compact' || msg.compaction;
+        if (msg.compaction && turn.kind === 'prompt' && !turn.compacting)
+          this.hook((h) =>
+            h.compactionStarted(this.request.runId, {
+              trigger: 'auto',
+              preTokens: this.lastPreTokens,
+            }),
+          );
+        turn.compacting = !!msg.compaction;
         try {
           this.ports.journal.pending(
             op,
             id,
-            summary ? 'compaction' : turn.prompted ? 'continuation' : 'prompt',
+            summary
+              ? 'compaction'
+              : turn.prompted || this.delegate
+                ? 'continuation'
+                : 'prompt',
           );
         } catch {
           // degradation-audit: reported — stop('journal-failed') reports the failure through turn completion.
@@ -724,6 +846,9 @@ export class PiLiveSession implements ProviderSession {
         if (summary) turn.summaryReceived = true;
         op.signal.throwIfAborted();
         if (counts) {
+          if (!summary && !this.delegate)
+            this.lastPreTokens =
+              counts.input + counts.cacheRead + counts.cacheWrite;
           const usage = turn.recordUsage(this.request, counts);
           this.event({
             type: 'usageProgress',
@@ -734,11 +859,30 @@ export class PiLiveSession implements ProviderSession {
         }
         await chunk('', true);
       } else if (msg.type === 'invoke') {
-        const result = await this.ports.gate(op, msg.name, msg.args);
+        let result = await this.invoke(turn, op, msg);
         if (!op.signal.aborted) {
           if (result.outcome === 'completed') {
             call.running = PI_NATIVE_TOOLS.has(msg.name);
-            this.send({ type: 'toolResult', ...ids, result: result.output });
+            const supported = this.capabilities().images;
+            const images =
+              !call.running && supported
+                ? promptImages(true, result.images)?.map(
+                    ({ mimeType, data }) => ({ mimeType, data }),
+                  )
+                : undefined;
+            if (!call.running && !supported && result.images?.length)
+              result = {
+                ...result,
+                output:
+                  result.output +
+                  '\n[Images omitted. This model accepts text only.]',
+              };
+            this.send({
+              type: 'toolResult',
+              ...ids,
+              result: result.output,
+              ...(images && { images }),
+            });
             if (call.running) {
               this.watchMode(turn, call, msg.requestId, result.modeSignal);
               return;
@@ -749,20 +893,15 @@ export class PiLiveSession implements ProviderSession {
               ...ids,
               reason: toolFailureReason(result),
             });
-          this.toolEnd(
-            call,
-            msg.requestId,
-            result.outcome === 'denied' ? 'cancelled' : result.outcome,
-            {
-              ...result,
-              errorText:
-                result.outcome === 'denied'
-                  ? 'Permission denied'
-                  : result.outcome === 'cancelled'
-                    ? 'Approval cancelled'
-                    : result.errorText,
-            },
-          );
+          this.toolEnd(call, msg.requestId, result.outcome, {
+            ...result,
+            errorText:
+              result.outcome === 'denied'
+                ? 'Permission denied'
+                : result.outcome === 'cancelled'
+                  ? 'Approval cancelled'
+                  : result.errorText,
+          });
         }
       }
     } catch (error) {
@@ -779,12 +918,99 @@ export class PiLiveSession implements ProviderSession {
         this.toolEnd(call, msg.requestId, 'failed');
       }
     } finally {
+      release?.();
       // An approved Pi tool stays open until the worker reports its end.
       if (!call.running) {
         call.deadline.clear();
         turn.calls.delete(msg.requestId);
       }
       if (this.turn === turn) this.watchIdle(turn);
+    }
+  }
+  private async invoke(
+    turn: Turn,
+    op: PiOperation,
+    msg: Invoke,
+  ): Promise<PiToolResult> {
+    if (this.delegate && !this.delegate.canInvoke(msg.name))
+      return {
+        outcome: 'failed',
+        output: '',
+        errorText: 'This tool is unavailable to sub-agents.',
+      };
+    if (msg.name !== 'Agent') return this.ports.gate(op, msg.name, msg.args);
+    const descriptor = this.descriptor;
+    if (!descriptor?.catalog.some((t) => t.name === 'Agent'))
+      return {
+        outcome: 'failed',
+        output: '',
+        errorText: 'Agent is unavailable in this chat.',
+      };
+    const agent = piAgentOperation(
+      this.request.policy.cwd,
+      this.ports.discoverAgents,
+      async (instructions, prompt, signal) => {
+        signal.throwIfAborted();
+        // From here the child supervisor owns the tool and model deadlines.
+        // A sibling waiting for inference must not consume an Agent timeout.
+        turn.calls.get(msg.requestId)?.deadline.clear();
+        const delegate = new PiSubagent(
+          op,
+          descriptor,
+          this.ports.redact?.(instructions) ?? instructions,
+          (counts) => {
+            turn.inferred = true;
+            if (!counts) {
+              turn.usageIncomplete = true;
+              return;
+            }
+            turn.recordUsage(this.request, counts);
+          },
+          (event) => {
+            if (this.turn === turn && !turn.ending && !turn.cancelling)
+              this.event(event);
+          },
+        );
+        const running = this.runAgent(delegate, prompt, signal);
+        this.agents.add(running);
+        try {
+          return await running;
+        } finally {
+          this.agents.delete(running);
+        }
+      },
+    );
+    return this.ports.gate(op, msg.name, msg.args, agent);
+  }
+  private async runAgent(
+    delegate: PiSubagent,
+    prompt: string,
+    signal: AbortSignal,
+  ) {
+    const child = new PiLiveSession(
+      this.ports,
+      { ...delegate.parent.request, attach: undefined },
+      this.processGeneration,
+      randomUUID(),
+      false,
+      () => undefined,
+      this.enabledGeneration,
+      delegate,
+      this.queue,
+    );
+    await child.open(signal);
+    const stop = () => child.stop('cancelled');
+    signal.addEventListener('abort', stop, { once: true });
+    try {
+      signal.throwIfAborted();
+      child.effort = this.effort;
+      const turn = child.begin('prompt', prompt);
+      await turn.admission.promise;
+      await turn.completion.promise;
+      return delegate.answer;
+    } finally {
+      signal.removeEventListener('abort', stop);
+      await child.close();
     }
   }
   /** Stop a running Pi tool when the permission mode that allowed it changes. */
@@ -808,7 +1034,7 @@ export class PiLiveSession implements ProviderSession {
   private toolEnd(
     call: Call,
     id: string,
-    status: 'completed' | 'failed' | 'cancelled',
+    outcome: PiToolResult['outcome'],
     details: Pick<PiToolResult, 'output' | 'exitCode' | 'errorText'> = {
       output: '',
     },
@@ -816,21 +1042,33 @@ export class PiLiveSession implements ProviderSession {
     if (!call.toolName) return;
     const name = call.toolName;
     call.toolName = undefined;
+    const errorText =
+      details.errorText?.slice(0, 65536) ??
+      (outcome === 'failed' ? 'Tool execution failed' : undefined);
     try {
       this.event({
         type: 'toolCompleted',
         toolId: id,
         toolName: name,
-        status,
+        status: outcome === 'denied' ? 'cancelled' : outcome,
         output: details.output.slice(0, 65536),
         exitCode: details.exitCode,
-        errorText:
-          details.errorText?.slice(0, 65536) ??
-          (status === 'failed' ? 'Tool execution failed' : undefined),
+        errorText,
       });
     } catch {
       this.stop();
     }
+    this.hook((h) =>
+      h.toolCompleted(this.request.runId, {
+        toolName: name,
+        toolUseId: id,
+        toolInput: call.toolInput,
+        outcome,
+        output: details.output,
+        exitCode: details.exitCode,
+        errorText,
+      }),
+    );
   }
   private revoke(turn: Turn) {
     this.settle(turn, null);
@@ -839,6 +1077,7 @@ export class PiLiveSession implements ProviderSession {
   }
   private event(body: ProviderSessionEventBody) {
     requireState(this.turn);
+    if (this.delegate) return this.delegate.forward(body);
     if (
       body.type === 'textDelta' ||
       body.type === 'reasoning' ||
@@ -885,10 +1124,11 @@ export class PiLiveSession implements ProviderSession {
     )
       status = 'failed';
     try {
-      this.ports.journal.endTurn(
-        this.operation(turn),
-        turn.journalFailed ? 'failed' : status,
-      );
+      if (!this.delegate)
+        this.ports.journal.endTurn(
+          this.operation(turn),
+          turn.journalFailed ? 'failed' : status,
+        );
     } catch {
       turn.journalFailed = true;
     }
@@ -926,9 +1166,24 @@ export class PiLiveSession implements ProviderSession {
         disposition: broken ? 'broken' : 'reusable',
         ...(error ? { error } : {}),
       });
+      this.hook((h) =>
+        h.turnEnded(this.request.runId, {
+          status,
+          lastAssistantMessage: turn.lastAssistantText || null,
+          effortLevel: turn.effort ?? null,
+          hasBackgroundWork: false,
+        }),
+      );
     } else if (!turn.admitted) turn.admission.reject(failure(code));
     if (status === 'completed') turn.completion.resolve();
-    else turn.completion.reject(failure(code));
+    else
+      turn.completion.reject(
+        failure(
+          this.delegate && turn.modelFailure?.reason === 'over-capacity'
+            ? 'over-capacity'
+            : code,
+        ),
+      );
     this.turn = undefined;
     if (!turn.cancelling) this.notify('turn-ended', turn.id);
     if (turn.journalFailed) this.stop(code);
@@ -985,7 +1240,7 @@ export class PiLiveSession implements ProviderSession {
   private closeJournal() {
     if (this.journalClosed) return;
     this.journalClosed = true;
-    this.ports.journal.close(this.nativeSessionId);
+    if (!this.delegate) this.ports.journal.close(this.nativeSessionId);
   }
   private async onExit(cleanupFailed = false) {
     this.exited = true;
@@ -1000,6 +1255,7 @@ export class PiLiveSession implements ProviderSession {
     } catch {
       cleanupFailed = true;
     }
+    await Promise.allSettled(this.agents);
     this.retired();
     if (cleanupFailed) this.idleRelease = false;
     this.notify('closed');
@@ -1114,7 +1370,7 @@ export class PiLiveSession implements ProviderSession {
     );
     turn.effort = this.effort;
     try {
-      this.ports.journal.beginTurn(this.operation(turn));
+      if (!this.delegate) this.ports.journal.beginTurn(this.operation(turn));
     } catch (error) {
       turn.timer?.clear();
       const limit =
@@ -1127,6 +1383,7 @@ export class PiLiveSession implements ProviderSession {
       });
     }
     turn.typedCommand = typedCommand;
+    turn.promptText = typedCommand ?? text;
     this.turn = turn;
     this.notify('turn-started', turn.id);
     this.watchIdle(turn);

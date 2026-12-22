@@ -401,14 +401,36 @@ describe('PiGate', () => {
     expect(f.request).toHaveBeenCalledTimes(3);
     expect(f.effect).toHaveBeenCalledTimes(1);
   });
-  it.each(['execute_code', 'ptah_browser_navigate', 'approval_prompt'])(
-    'denies forced %s',
-    async (name) => {
-      const f = fixture('yolo');
-      await expect(f.call('read', 'id', {}, name)).rejects.toThrow();
-      expect(f.prepare).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    'approval_prompt',
+    'ptah_approval_prompt',
+    'browser',
+    'browser_navigate',
+    'ptah_execute_code',
+  ])('denies forced %s', async (name) => {
+    const f = fixture('yolo');
+    await expect(f.call('read', 'id', {}, name)).rejects.toThrow();
+    expect(f.prepare).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['execute_code', 'shell'],
+    ['ptah_browser_navigate', 'ordinary'],
+    ['browser__open', 'ordinary'],
+    ['browser_tools__open', 'ordinary'],
+  ] as const)('applies the permission mode to %s', async (name, kind) => {
+    const plan = fixture('plan');
+    await expect(plan.call(kind, 'id', {}, name)).rejects.toThrow('plan mode');
+    expect(plan.prepare).not.toHaveBeenCalled();
+    const ask = fixture('ask');
+    ask.request.mockResolvedValue('decline');
+    await expect(ask.call(kind, 'id', {}, name)).rejects.toThrow();
+    expect(ask.request).toHaveBeenCalledTimes(1);
+    expect(ask.effect).not.toHaveBeenCalled();
+    const yolo = fixture('yolo');
+    await yolo.call(kind, 'id', {}, name);
+    expect(yolo.request).not.toHaveBeenCalled();
+    expect(yolo.effect).toHaveBeenCalledTimes(1);
+  });
   it('requires affirmative authority and a known target', async () => {
     const f = fixture('yolo');
     f.policy.capability = 'read-only';

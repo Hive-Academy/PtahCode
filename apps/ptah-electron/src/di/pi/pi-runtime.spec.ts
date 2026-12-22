@@ -1,3 +1,5 @@
+import { PiGate } from './pi-gate';
+import { piAgentTool } from './pi-subagent';
 import { randomUUID } from 'node:crypto';
 import type {
   PiProviderSessionOpenRequest,
@@ -138,10 +140,12 @@ function request(runId = 'a'): PiProviderSessionOpenRequest {
   };
 }
 function fixture(...children: Child[]) {
-  const gate = jest.fn(async (_op: PiOperation) => ({
-    outcome: 'completed' as const,
-    output: 'ok',
-  }));
+  const gate = jest.fn(
+    async (_op: PiOperation): ReturnType<PiRuntimePorts['gate']> => ({
+      outcome: 'completed',
+      output: 'ok',
+    }),
+  );
   const inference = jest.fn(
     async (
       _op: PiOperation,
@@ -2245,6 +2249,743 @@ describe('Pi session supervision', () => {
       type: 'terminal',
       status: 'completed',
     });
+    await runtime.dispose();
+  });
+});
+
+describe('Pi Agent', () => {
+  async function start(
+    mode: 'plan' | 'ask' | 'auto-edit' | 'yolo' = 'ask',
+    type = 'review',
+  ) {
+    const parent = new Child(),
+      child = new Child(),
+      second = new Child();
+    const { ports, runtime } = fixture(parent, child, second);
+    const describeParent = ports.describe;
+    ports.describe = async (...args) => ({
+      ...(await describeParent(...args)),
+      catalog: [
+        'Agent',
+        'AskUserQuestion',
+        'ptah_agent_spawn',
+        'ptah_session_send',
+        'lookup',
+      ].map((name) => ({ ...piAgentTool, name })),
+    });
+    ports.discoverAgents = async () => ({
+      success: true,
+      agents: [{ name: 'review', prompt: 'Review fixture.' }],
+    });
+    const approvals = jest.fn(async () => 'accept' as const);
+    const session = await runtime.open({
+      ...request(),
+      approvals: { request: approvals },
+    });
+    const events = session.events(new AbortController().signal);
+    const { turnId } = await session.prompt({ text: 'parent' });
+    const change = new AbortController();
+    const gate = new PiGate(
+      () => ({
+        sessionId: 'a',
+        threadId: session.nativeSessionId,
+        generation: 1,
+        turnId,
+        revision: 1,
+        mode,
+        capability: mode === 'plan' ? 'read-only' : 'privileged',
+      }),
+      new AbortController().signal,
+      undefined,
+      () => 'valid',
+    );
+    const invoked: string[] = [];
+    ports.gate = async (op, name, args, agent) => {
+      invoked.push(name);
+      try {
+        const output = await gate.call(
+          op.requestId,
+          name,
+          args,
+          op.signal,
+          () =>
+            agent ?? {
+              kind: 'ordinary',
+              async prepare() {
+                return {
+                  card: {},
+                  async execute() {
+                    return 'ok';
+                  },
+                };
+              },
+            },
+          op.request.approvals,
+          change.signal,
+        );
+        return { outcome: 'completed', output };
+      } catch (error) {
+        return {
+          outcome: 'failed',
+          output: '',
+          errorText: error instanceof Error ? error.message : 'failed',
+        };
+      }
+    };
+    function launch(requestId: string) {
+      parent.send({
+        type: 'invoke',
+        requestId,
+        turnId,
+        name: 'Agent',
+        args: {
+          description: 'fixture',
+          prompt: 'work',
+          ...(type && { subagent_type: type }),
+        },
+      });
+    }
+    launch('task');
+    await tick();
+    return {
+      parent,
+      child,
+      second,
+      ports,
+      runtime,
+      session,
+      events,
+      turnId,
+      change,
+      invoked,
+      approvals,
+      launch,
+    };
+  }
+  it.each(['ask', 'auto-edit', 'yolo'] as const)(
+    'uses parent authority and returns final text in %s',
+    async (mode) => {
+      const {
+        parent,
+        child,
+        ports,
+        runtime,
+        turnId,
+        events,
+        invoked,
+        approvals,
+      } = await start(mode);
+      try {
+        const open = required(child.messages.find((m) => m.type === 'open'));
+        expect(open.history).toEqual([]);
+        expect(open.catalog.map((t) => t.name)).toEqual(['lookup']);
+        expect(open.instructions).toContain('Review fixture.');
+        const id = required(
+          child.messages.find((m) => m.type === 'prompt'),
+        ).turnId;
+        for (const name of [
+          'Agent',
+          'ptah_agent_spawn',
+          'ptah_session_send',
+          'AskUserQuestion',
+          'lookup',
+        ]) {
+          child.send({
+            type: 'invoke',
+            name,
+            requestId: name,
+            args: {},
+            turnId: id,
+          });
+          await tick();
+        }
+        expect(invoked).toEqual(['Agent', 'lookup']);
+        expect(child.messages.filter((m) => m.type === 'refused')).toHaveLength(
+          4,
+        );
+        expect(approvals).toHaveBeenCalledTimes(mode === 'yolo' ? 0 : 2);
+        if (mode !== 'yolo')
+          expect(approvals).toHaveBeenLastCalledWith(
+            expect.objectContaining({ title: 'Sub-agent requests lookup' }),
+            expect.anything(),
+          );
+        ports.inference = async (op) => {
+          expect(op.turnId).toBe(turnId);
+          return { input: 3, output: 4, cacheRead: 0, cacheWrite: 0 };
+        };
+        child.send({
+          type: 'inference',
+          requestId: 'infer',
+          turnId: id,
+          body: {},
+        });
+        await tick();
+        for (const text of ['intermediate', 'final']) {
+          child.send({
+            type: 'entry',
+            requestId: text,
+            turnId: id,
+            entry: {
+              type: 'message',
+              message: { role: 'assistant', content: [{ type: 'text', text }] },
+            },
+          });
+          await tick();
+        }
+        child.send({ type: 'settled', turnId: id, status: 'completed' });
+        await tick();
+        expect(parent.messages).toContainEqual(
+          expect.objectContaining({
+            type: 'toolResult',
+            requestId: 'task',
+            result: 'final',
+          }),
+        );
+        expect(ports.journal.append).not.toHaveBeenCalled();
+        expect(ports.journal.create).toHaveBeenCalledTimes(1);
+        expect(ports.journal.settle).toHaveBeenCalledTimes(1);
+        parent.send({ type: 'settled', turnId, status: 'completed' });
+        await tick();
+        const seen: ProviderSessionEvent[] = [];
+        for await (const event of events) {
+          seen.push(event);
+          if (event.type === 'terminal') break;
+        }
+        // The parent's context size must not show the sub-agent's usage.
+        expect(seen.some((event) => event.type === 'usageProgress')).toBe(
+          false,
+        );
+        expect(seen).toContainEqual(
+          expect.objectContaining({
+            type: 'usage',
+            usage: expect.objectContaining({ inputTokens: 3, outputTokens: 4 }),
+          }),
+        );
+      } finally {
+        await runtime.dispose();
+      }
+    },
+  );
+  it.each(['stop', 'mode', 'close', 'quit', 'failure'])(
+    'ends its worker on %s',
+    async (reason) => {
+      const { parent, child, change, runtime, session, turnId } = await start(
+        'yolo',
+        '',
+      );
+      expect(child.messages.some((m) => m.type === 'prompt')).toBe(true);
+      if (reason === 'mode') change.abort();
+      if (reason === 'stop') await session.interrupt(turnId);
+      if (reason === 'close') await session.close();
+      if (reason === 'quit') await runtime.dispose();
+      if (reason === 'failure') child.exit();
+      await tick();
+      expect(child.listener).toBeUndefined();
+      if (reason === 'mode' || reason === 'failure') {
+        expect(parent.messages).toContainEqual(
+          expect.objectContaining({
+            type: 'refused',
+            reason: expect.stringMatching(/Sub-agent/),
+          }),
+        );
+        expect(session.isTurnRunning()).toBe(true);
+      }
+      await runtime.dispose();
+    },
+  );
+  it.each(['plan', 'unknown'])(
+    'refuses %s before launching',
+    async (reason) => {
+      const { parent, child, runtime } = await start(
+        reason === 'plan' ? 'plan' : 'ask',
+        reason,
+      );
+      expect(parent.messages).toContainEqual(
+        expect.objectContaining({
+          type: 'refused',
+          reason: expect.stringMatching(
+            reason === 'plan' ? /plan mode/ : /Valid names: review/,
+          ),
+        }),
+      );
+      expect(child.messages).toEqual([]);
+      await runtime.dispose();
+    },
+  );
+  it('queues sibling inferences until the first receipt settles', async () => {
+    const { ports, runtime, child, second, launch } = await start('yolo');
+    launch('other');
+    await tick();
+    let unblock = () => undefined as void;
+    const pending = new Promise<void>((resolve) => {
+      unblock = resolve;
+    });
+    ports.inference = async () => {
+      await pending;
+      return undefined;
+    };
+    for (const worker of [child, second]) {
+      const { turnId } = required(
+        worker.messages.find((m) => m.type === 'prompt'),
+      );
+      worker.send({ type: 'inference', turnId, requestId: 'i', body: {} });
+    }
+    await tick();
+    expect(ports.journal.pending).toHaveBeenCalledTimes(1);
+    unblock();
+    await tick();
+    expect(ports.journal.settle).toHaveBeenCalledTimes(2);
+    await runtime.dispose();
+  });
+  it('checks tool images before sending them to a vision worker', async () => {
+    const child = new Child();
+    const { ports, runtime } = fixture(child);
+    const base = request();
+    const selected = {
+      ...base,
+      source: { ...base.source, sourceId: 'anthropic' as const },
+      model: 'claude-sonnet-4-6',
+    };
+    ports.selection = () => selected;
+    const image = {
+      mimeType: 'image/png',
+      data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    };
+    ports.gate = async (op) => ({
+      outcome: 'completed',
+      output: 'fixture',
+      images: op.requestId === 'ok' ? [image] : Array(5).fill(image),
+    });
+    const session = await runtime.open(selected);
+    const { turnId } = await session.prompt({ text: 'fixture' });
+    for (const requestId of ['ok', 'oversize'])
+      child.send({
+        type: 'invoke',
+        turnId,
+        requestId,
+        name: 'lookup',
+        args: {},
+      });
+    await tick();
+    expect(child.messages).toContainEqual(
+      expect.objectContaining({
+        type: 'toolResult',
+        requestId: 'ok',
+        images: [image],
+      }),
+    );
+    expect(child.messages).toContainEqual(
+      expect.objectContaining({ type: 'refused', requestId: 'oversize' }),
+    );
+    await runtime.dispose();
+  });
+  it('omits images with a note for a text model', async () => {
+    const child = new Child();
+    const { ports, runtime } = fixture(child);
+    ports.gate = async () => ({
+      outcome: 'completed',
+      output: 'fixture',
+      images: [{ mimeType: 'image/png', data: 'AAAA' }],
+    });
+    const session = await runtime.open(request());
+    const { turnId } = await session.prompt({ text: 'fixture' });
+    child.send({
+      type: 'invoke',
+      requestId: 'i',
+      turnId,
+      name: 'lookup',
+      args: {},
+    });
+    await tick();
+    const reply = child.messages.find((m) => m.type === 'toolResult');
+    expect(reply?.images).toBeUndefined();
+    expect(reply?.result).toMatch(/Images omitted/);
+    await runtime.dispose();
+  });
+});
+
+describe('Pi runtime hooks', () => {
+  beforeEach(() =>
+    jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'setImmediate'] }),
+  );
+  afterEach(() => jest.useRealTimers());
+
+  function makeHooks() {
+    return {
+      promptSubmitted: jest.fn(),
+      toolCompleted: jest.fn(),
+      turnEnded: jest.fn(),
+      compactionStarted: jest.fn(),
+    };
+  }
+
+  it('notifies hooks for a succeeded tool, a failed tool, and a denied tool', async () => {
+    const child = new Child();
+    const { runtime, ports, gate } = fixture(child);
+    const hooks = makeHooks();
+    ports.hooks = hooks;
+
+    gate
+      .mockResolvedValueOnce({ outcome: 'completed', output: 'approved' })
+      .mockResolvedValueOnce({
+        outcome: 'failed',
+        output: 'stderr',
+        exitCode: 2,
+        errorText: 'Command exited with code 2',
+      })
+      .mockResolvedValueOnce({
+        outcome: 'denied',
+        output: '',
+        errorText: 'Blocked by policy',
+      });
+
+    const session = await runtime.open(request());
+    const events = session.events(new AbortController().signal);
+    const { turnId } = await session.prompt({ text: 'run tools' });
+
+    // 1. Native read tool succeeds once worker reports toolDone.
+    child.send({
+      type: 'invoke',
+      turnId,
+      requestId: 'req-ok',
+      name: 'read',
+      args: { path: 'src/index.ts' },
+    });
+    await tick();
+    child.send({
+      type: 'toolDone',
+      turnId,
+      requestId: 'req-ok',
+      output: 'file contents',
+      isError: false,
+    });
+    await tick();
+
+    // 2. Host/gated tool fails.
+    child.send({
+      type: 'invoke',
+      turnId,
+      requestId: 'req-fail',
+      name: 'bash',
+      args: { command: 'false' },
+    });
+    await tick();
+
+    // 3. Tool denied uses typed outcome, while stream still reports cancelled.
+    child.send({
+      type: 'invoke',
+      turnId,
+      requestId: 'req-denied',
+      name: 'edit',
+      args: { path: 'src/index.ts' },
+    });
+    await tick();
+
+    child.send({ type: 'settled', turnId, status: 'completed' });
+    await tick();
+
+    const stream: ProviderSessionEvent[] = [];
+    for await (const event of events) {
+      stream.push(event);
+      if (event.type === 'terminal') break;
+    }
+
+    expect(hooks.toolCompleted).toHaveBeenCalledTimes(3);
+    expect(hooks.toolCompleted).toHaveBeenNthCalledWith(1, 'a', {
+      toolName: 'read',
+      toolUseId: 'req-ok',
+      toolInput: { path: 'src/index.ts' },
+      outcome: 'completed',
+      output: 'file contents',
+      exitCode: undefined,
+      errorText: undefined,
+    });
+    expect(hooks.toolCompleted).toHaveBeenNthCalledWith(2, 'a', {
+      toolName: 'bash',
+      toolUseId: 'req-fail',
+      toolInput: { command: 'false' },
+      outcome: 'failed',
+      output: 'stderr',
+      exitCode: 2,
+      errorText: 'Command exited with code 2',
+    });
+    expect(hooks.toolCompleted).toHaveBeenNthCalledWith(3, 'a', {
+      toolName: 'edit',
+      toolUseId: 'req-denied',
+      toolInput: { path: 'src/index.ts' },
+      outcome: 'denied',
+      output: '',
+      exitCode: undefined,
+      errorText: 'Permission denied',
+    });
+    expect(stream).toContainEqual(
+      expect.objectContaining({
+        type: 'toolCompleted',
+        toolId: 'req-denied',
+        status: 'cancelled',
+        errorText: 'Permission denied',
+      }),
+    );
+
+    await runtime.dispose();
+  });
+
+  it('notifies hooks for a completed turn and a stopped turn', async () => {
+    const child = new Child();
+    const { runtime, ports } = fixture(child);
+    const hooks = makeHooks();
+    ports.hooks = hooks;
+
+    const session = await runtime.open(request());
+
+    const first = await session.prompt({ text: 'hello' });
+    child.send({
+      type: 'event',
+      turnId: first.turnId,
+      event: 'text',
+      itemId: 'item-1',
+      text: 'intermediate',
+    });
+    child.send({
+      type: 'event',
+      turnId: first.turnId,
+      event: 'text',
+      itemId: 'item-2',
+      text: 'final ',
+    });
+    child.send({
+      type: 'event',
+      turnId: first.turnId,
+      event: 'text',
+      itemId: 'item-2',
+      text: 'answer',
+    });
+    child.send({ type: 'settled', turnId: first.turnId, status: 'completed' });
+    await tick();
+
+    const second = await session.prompt({ text: 'stop me' });
+    child.send({
+      type: 'event',
+      turnId: second.turnId,
+      event: 'text',
+      itemId: 'item-3',
+      text: 'partial',
+    });
+    await tick();
+    await session.interrupt(second.turnId);
+    await tick();
+
+    expect(hooks.promptSubmitted.mock.calls).toEqual([
+      ['a', 'hello'],
+      ['a', 'stop me'],
+    ]);
+    expect(hooks.turnEnded.mock.calls).toEqual([
+      [
+        'a',
+        {
+          status: 'completed',
+          lastAssistantMessage: 'final answer',
+          effortLevel: null,
+          hasBackgroundWork: false,
+        },
+      ],
+      [
+        'a',
+        {
+          status: 'interrupted',
+          lastAssistantMessage: 'partial',
+          effortLevel: null,
+          hasBackgroundWork: false,
+        },
+      ],
+    ]);
+
+    await runtime.dispose();
+  });
+
+  it('notifies hooks on manual compaction with prior token count', async () => {
+    const child = new Child();
+    const { runtime, ports } = fixture(child);
+    const hooks = makeHooks();
+    ports.hooks = hooks;
+    ports.inference = async () => ({
+      input: 1200,
+      output: 150,
+      cacheRead: 300,
+      cacheWrite: 50,
+    });
+
+    const session = await runtime.open(request());
+    const { turnId } = await session.prompt({ text: 'build context' });
+    child.send({ type: 'inference', turnId, requestId: 'inf-1', body: {} });
+    await tick();
+    child.send({ type: 'settled', turnId, status: 'completed' });
+    await tick();
+
+    const compactDone = session.compact();
+    await tick();
+    const compact = required(child.messages.find((m) => m.type === 'compact'));
+    child.send({
+      type: 'inference',
+      turnId: compact.turnId,
+      requestId: 'inf-c',
+      body: {},
+    });
+    await tick();
+    child.send({
+      type: 'entry',
+      turnId: compact.turnId,
+      requestId: 'entry-c',
+      entry: { type: 'compaction' },
+    });
+    child.send({
+      type: 'settled',
+      turnId: compact.turnId,
+      status: 'completed',
+    });
+    await compactDone;
+
+    expect(hooks.compactionStarted).toHaveBeenCalledTimes(1);
+    expect(hooks.compactionStarted).toHaveBeenCalledWith('a', {
+      trigger: 'manual',
+      preTokens: 1550,
+    });
+    // Compaction turn does not fire turnEnded.
+    expect(hooks.turnEnded).toHaveBeenCalledTimes(1);
+
+    await runtime.dispose();
+  });
+
+  it('notifies hooks of a typed command and of each automatic compaction', async () => {
+    const child = new Child();
+    const { runtime, ports } = fixture(child);
+    const hooks = makeHooks();
+    ports.hooks = hooks;
+    ports.expandCommand = async () => 'expanded';
+    const session = await runtime.open(request());
+    const { turnId } = await session.prompt({
+      text: '/review the diff',
+      userTypedSlash: true,
+    });
+    expect(hooks.promptSubmitted).toHaveBeenCalledWith(
+      'a',
+      '/review the diff',
+      {
+        skillSlug: 'review',
+        expansionType: 'slash_command',
+        commandArgs: 'the diff',
+      },
+    );
+    const compactions = [true, true, false, true];
+    for (const [index, compaction] of compactions.entries()) {
+      child.send({
+        type: 'inference',
+        turnId,
+        requestId: 'inf-' + index,
+        body: {},
+        ...(compaction && { compaction }),
+      });
+      await tick();
+    }
+    expect(hooks.compactionStarted).toHaveBeenCalledTimes(2);
+    expect(hooks.compactionStarted).toHaveBeenLastCalledWith(
+      'a',
+      expect.objectContaining({ trigger: 'auto' }),
+    );
+    await runtime.dispose();
+  });
+
+  it('emits no hook events from a sub-agent', async () => {
+    const parent = new Child();
+    const sub = new Child();
+    const { runtime, ports } = fixture(parent, sub);
+    const hooks = makeHooks();
+    ports.hooks = hooks;
+    const baseDescribe = ports.describe;
+    ports.describe = async (...args) => ({
+      ...(await baseDescribe(...args)),
+      catalog: ['Agent', 'lookup'].map((name) => ({ ...piAgentTool, name })),
+    });
+    ports.discoverAgents = async () => ({
+      success: true,
+      agents: [{ name: 'review', prompt: 'Review fixture.' }],
+    });
+    ports.gate = async (op, name, args, agent) => {
+      if (agent) {
+        const prepared = await agent.prepare(args, () => undefined);
+        const output = await prepared.execute(() => undefined, op.signal);
+        return { outcome: 'completed', output };
+      }
+      return { outcome: 'completed', output: 'sub-tool-ok' };
+    };
+
+    const session = await runtime.open(request());
+    const { turnId } = await session.prompt({ text: 'delegate work' });
+    parent.send({
+      type: 'invoke',
+      turnId,
+      requestId: 'parent-agent',
+      name: 'Agent',
+      args: {
+        description: 'check',
+        prompt: 'sub prompt',
+        subagent_type: 'review',
+      },
+    });
+    await tick();
+
+    const subTurnId = required(
+      sub.messages.find((m) => m.type === 'prompt'),
+    ).turnId;
+    sub.send({
+      type: 'invoke',
+      turnId: subTurnId,
+      requestId: 'sub-tool',
+      name: 'lookup',
+      args: { query: 'x' },
+    });
+    await tick();
+    sub.send({
+      type: 'entry',
+      turnId: subTurnId,
+      requestId: 'sub-msg',
+      entry: {
+        type: 'message',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'sub answer' }],
+        },
+      },
+    });
+    await tick();
+    sub.send({ type: 'settled', turnId: subTurnId, status: 'completed' });
+    await tick();
+
+    parent.send({ type: 'settled', turnId, status: 'completed' });
+    await tick();
+
+    expect(hooks.promptSubmitted.mock.calls).toEqual([['a', 'delegate work']]);
+    expect(hooks.toolCompleted.mock.calls).toEqual([
+      [
+        'a',
+        {
+          toolName: 'Agent',
+          toolUseId: 'parent-agent',
+          toolInput: {
+            description: 'check',
+            prompt: 'sub prompt',
+            subagent_type: 'review',
+          },
+          outcome: 'completed',
+          output: 'sub answer',
+          exitCode: undefined,
+          errorText: undefined,
+        },
+      ],
+    ]);
+    expect(hooks.turnEnded).toHaveBeenCalledTimes(1);
+    expect(hooks.compactionStarted).not.toHaveBeenCalled();
+
     await runtime.dispose();
   });
 });

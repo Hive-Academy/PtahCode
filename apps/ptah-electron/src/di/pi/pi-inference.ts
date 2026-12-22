@@ -7,6 +7,7 @@ import {
 import { z } from 'zod';
 import {
   PI_INFERENCE_REQUEST_BYTES,
+  trimPiToolImages,
   piToolCallId as localCallId,
 } from './pi-protocol';
 
@@ -44,6 +45,14 @@ const openMessage = z.discriminatedUnion('role', [
     content: text,
   }),
 ]);
+const imageBlock = z.strictObject({
+  type: z.literal('image'),
+  source: z.strictObject({
+    type: z.literal('base64'),
+    media_type: imageType,
+    data: imageData,
+  }),
+});
 const block = z.discriminatedUnion('type', [
   textBlock,
   z.strictObject({
@@ -52,14 +61,7 @@ const block = z.discriminatedUnion('type', [
     signature: text.min(1),
   }),
   z.strictObject({ type: z.literal('redacted_thinking'), data: text.min(1) }),
-  z.strictObject({
-    type: z.literal('image'),
-    source: z.strictObject({
-      type: z.literal('base64'),
-      media_type: imageType,
-      data: imageData,
-    }),
-  }),
+  imageBlock,
   z.strictObject({
     type: z.literal('tool_use'),
     id: name,
@@ -69,7 +71,10 @@ const block = z.discriminatedUnion('type', [
   z.strictObject({
     type: z.literal('tool_result'),
     tool_use_id: name,
-    content: z.union([text, z.array(textBlock).max(256)]),
+    content: z.union([
+      text,
+      z.array(z.union([textBlock, imageBlock])).max(256),
+    ]),
     is_error: z.boolean().optional(),
   }),
 ]);
@@ -142,22 +147,29 @@ function imageBudget(request: z.infer<typeof messages>) {
       (role !== 'assistant' || !acceptsImages('anthropic', request.model))
     )
       invalid();
-    const images = content
-      .filter((part) => part.type === 'image')
-      .map(({ source }) => ({
-        type: 'image' as const,
-        mimeType: source.media_type,
-        data: source.data,
-      }));
-    if (!images.length) continue;
-    if (
-      role !== 'user' ||
-      !acceptsImages('anthropic', request.model) ||
-      !validImages(images)
-    )
-      invalid();
-    count += images.length;
-    for (const image of images) encoded += image.data.length;
+    const account = (parts: z.infer<typeof block>[]) => {
+      const images = parts
+        .filter((part) => part.type === 'image')
+        .map(({ source }) => ({
+          type: 'image' as const,
+          mimeType: source.media_type,
+          data: source.data,
+        }));
+      if (!images.length) return;
+      if (
+        role !== 'user' ||
+        !acceptsImages('anthropic', request.model) ||
+        !validImages(images)
+      )
+        invalid();
+      count += images.length;
+      for (const image of images) encoded += image.data.length;
+    };
+    account(content);
+    // The SDK combines consecutive tool results into one user message.
+    for (const part of content)
+      if (part.type === 'tool_result' && Array.isArray(part.content))
+        account(part.content);
   }
   return { count, encoded };
 }
@@ -264,7 +276,7 @@ export function preparePiRequest(
       request.max_tokens > binding.maxOutput
     )
       invalid();
-    const serialized = JSON.stringify({
+    const payload = {
       ...request,
       ...thinkingOptions(
         binding.sourceId,
@@ -272,20 +284,32 @@ export function preparePiRequest(
         request.max_tokens,
         effort,
       ),
-    });
-    const bytes = Buffer.byteLength(serialized);
-    if (bytes > PI_INFERENCE_REQUEST_BYTES) invalid();
+    };
+    let serialized = JSON.stringify(payload);
     const images =
       'stream_options' in request
         ? { count: 0, encoded: 0 }
         : imageBudget(request);
-    const capacity = estimatePiCapacity(
-      bytes - images.encoded,
-      binding.contextWindow,
-      binding.maxOutput,
-      measuredBytesPerToken,
-      images.count,
+    const estimate = (bytes: number, removed = 0, encoded = 0) =>
+      estimatePiCapacity(
+        bytes - images.encoded + encoded,
+        binding.contextWindow,
+        binding.maxOutput,
+        measuredBytesPerToken,
+        images.count - removed,
+      );
+    const initial = Buffer.byteLength(serialized);
+    let capacity = estimate(initial);
+    const bytes = trimPiToolImages(
+      payload,
+      initial,
+      (size, removed, encoded) => {
+        capacity = estimate(size, removed, encoded);
+        return size <= PI_INFERENCE_REQUEST_BYTES && !capacity.shortfall;
+      },
     );
+    if (bytes > PI_INFERENCE_REQUEST_BYTES) invalid();
+    if (bytes !== initial) serialized = JSON.stringify(payload);
     if (capacity.shortfall)
       throw new PiInferenceError('over-capacity', capacity);
     return serialized;

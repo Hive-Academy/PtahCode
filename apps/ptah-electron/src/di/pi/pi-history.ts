@@ -1,3 +1,11 @@
+import {
+  copyPiCheckpoints,
+  deletePiCheckpoints,
+  recordPiCheckpoint,
+  rewindPiCheckpoints,
+  type PiCheckpoint,
+} from './pi-checkpoints';
+import type { PiChatRuntimePort } from '@ptah-extension/provider-session-contracts';
 import { acceptsImages } from './pi-capabilities';
 import { isPrivateMode } from './pi-files';
 import { journalImage, validImages } from './pi-images';
@@ -37,6 +45,7 @@ import type { PiTokenCounts } from './pi-inference';
 type RuntimeJournal = PiRuntimePorts['journal'];
 type WireEntry = Parameters<RuntimeJournal['append']>[1];
 type Reason =
+  | 'message-not-found'
   | 'missing'
   | 'corrupt'
   | 'foreign'
@@ -52,6 +61,7 @@ type Reason =
 export class PiHistoryError extends Error {
   constructor(readonly reason: Reason) {
     super('Pi journal: ' + reason);
+    this.name = 'PiHistoryError';
   }
 }
 function refuse(reason: Reason): never {
@@ -336,6 +346,9 @@ const identity = obj({
   modelRevision: id,
 });
 export type PiHistoryBinding = z.infer<typeof identity>;
+type Anchor = Parameters<
+  NonNullable<PiChatRuntimePort['branches']>['rewind']
+>[1];
 type Owner = Pick<
   PiHistoryBinding,
   'nativeId' | 'session' | 'workspace' | 'root'
@@ -574,6 +587,7 @@ function replay(session: string, rows: RecordBody[], damaged: boolean) {
             type: 'toolStarted',
             toolId: part.id,
             toolName: part.name,
+            ...(part.name === 'Agent' && { isTaskTool: true }),
             input:
               Buffer.byteLength(serialized) <= PI_CHUNK_BYTES
                 ? part.arguments
@@ -914,6 +928,7 @@ interface Writer {
   lock: DatabaseSync;
   state: JournalState;
   pendingModel?: PiHistoryBinding;
+  checkpoints?: { user: string; seen: Set<string> };
 }
 function activeEntries(entries: Entry[]) {
   const compact = [...entries].reverse().find((e) => e.type === 'compaction');
@@ -947,6 +962,28 @@ function activeHistory(entries: Entry[]) {
   return { text, images };
 }
 
+function anchorIndex(users: PiDisplayEvent[], anchor: Anchor) {
+  const { messageId, hint } = anchor;
+  if (!messageId) return refuse('message-not-found');
+  const index = users.findIndex(
+    (u) =>
+      u.id === messageId ||
+      u.id === 'entry/' + messageId ||
+      u.turn + ':user:' + u.id === messageId,
+  );
+  if (index >= 0) return index;
+  // A stale journal identifier must never resolve to another message.
+  if (hint && !messageId.includes('/') && !messageId.includes(':user:')) {
+    const candidates = users.filter((u) => u.text.trim() === hint.text.trim());
+    const match =
+      hint.occurrenceFromEnd === undefined
+        ? candidates[hint.occurrence ?? 0]
+        : candidates.at(-1 - hint.occurrenceFromEnd);
+    if (match) return users.indexOf(match);
+  }
+  return refuse('message-not-found');
+}
+
 export interface PiJournalOptions {
   workspaceId(request: Request): string | undefined;
   /** Host descriptor revision covering model deployment, protocol and effective context/output limits. */
@@ -965,7 +1002,8 @@ export class PiHistory implements RuntimeJournal {
   private readonly writers = new Map<string, Writer>();
   constructor(
     private readonly directory: string,
-    private readonly mode: PiJournalOptions | 'read-only',
+    private readonly mode:
+      PiJournalOptions | Pick<PiJournalOptions, 'redactText'> | 'read-only',
   ) {
     boundary(() => {
       if (!isAbsolute(directory)) refuse('unsafe');
@@ -980,7 +1018,8 @@ export class PiHistory implements RuntimeJournal {
     });
   }
   private get options() {
-    if (this.mode === 'read-only') return refuse('unsafe');
+    if (this.mode === 'read-only' || !('workspaceId' in this.mode))
+      return refuse('unsafe');
     return this.mode;
   }
   private filename(nativeId: string) {
@@ -1041,7 +1080,8 @@ export class PiHistory implements RuntimeJournal {
   }
   private screen(value: string) {
     if (
-      this.options.redactText(value) !== value ||
+      this.mode === 'read-only' ||
+      this.mode.redactText(value) !== value ||
       /\b(?:authorization|proxy-authorization|x-api-key|api[_-]?key|access[_-]?token|cookie|set-cookie|headers?|errorMessage|rawError|errorBody|fullOutputError)"?\s*[:=]|\bBearer\s+\S|\b[a-z][a-z0-9+.-]{0,31}:\/\/[^/\s"]+@|[?&](?:token|key|signature)=|\bsk-(?:ant-)?[a-z0-9_-]{8,}/i.test(
         value,
       )
@@ -1137,7 +1177,12 @@ export class PiHistory implements RuntimeJournal {
   create(request: Request, nativeId: string) {
     return boundary(() => {
       if (request.attach) refuse('mismatch');
-      const binding = this.binding(request, nativeId),
+      return this.createBound(this.binding(request, nativeId), []);
+    });
+  }
+  private createBound(binding: PiHistoryBinding, rows: RecordBody[]) {
+    return boundary(() => {
+      const nativeId = binding.nativeId,
         path = this.filename(nativeId),
         index = this.index(binding.session);
       const lock = this.lock(nativeId);
@@ -1159,6 +1204,7 @@ export class PiHistory implements RuntimeJournal {
             timestamp: new Date().toISOString(),
           },
         });
+        for (const row of rows) this.commit(writer, row);
         linkSync(path, index);
         linked = true;
         syncDir(this.directory);
@@ -1212,7 +1258,7 @@ export class PiHistory implements RuntimeJournal {
         verifyBinding(binding, state.binding, approvedPreviousRevision);
       else if (
         writable ||
-        this.mode !== 'read-only' ||
+        !rows ||
         !state.binding ||
         binding.session !== state.binding.session ||
         binding.nativeId !== state.binding.nativeId ||
@@ -1419,6 +1465,132 @@ export class PiHistory implements RuntimeJournal {
       counts,
     });
   }
+  private checkpoints(native: string) {
+    return this.filename(native) + '.checkpoints';
+  }
+  checkpoint(op: PiOperation, input: PiCheckpoint) {
+    boundary(() => {
+      op.signal.throwIfAborted();
+      const writer = this.writer(op);
+      const state = writer.state;
+      if (
+        state.active?.turn !== op.turnId ||
+        state.active.generation !== op.processGeneration
+      )
+        refuse('invalid-turn');
+      const user = state.events
+        .slice()
+        .reverse()
+        .find((e) => e.kind === 'user');
+      if (!user) refuse('invalid-turn');
+      checkPrivateDirectory(this.directory);
+      if (writer.checkpoints?.user !== user.id)
+        writer.checkpoints = { user: user.id, seen: new Set() };
+      const { redactText } = this.options;
+      const protectedText =
+        (input.original !== null &&
+          redactText(input.original) !== input.original) ||
+        redactText(input.after) !== input.after;
+      recordPiCheckpoint(
+        this.checkpoints(op.nativeId),
+        user.id,
+        protectedText ? { protectedTarget: input.target } : input,
+        writer.checkpoints.seen,
+      );
+    });
+  }
+  private withSource<T>(
+    owner: Owner,
+    action: (
+      binding: PiHistoryBinding,
+      rows: RecordBody[],
+      users: PiDisplayEvent[],
+    ) => T,
+  ) {
+    return boundary(() => {
+      if (this.mode === 'read-only') refuse('unsafe');
+      checkPrivateDirectory(this.directory);
+      const writer = this.writers.get(owner.nativeId);
+      const lock = writer ? undefined : this.lock(owner.nativeId);
+      try {
+        const rows: RecordBody[] = [];
+        const { fd, state } = this.openBound(
+          owner,
+          false,
+          undefined,
+          rows,
+          this.directory,
+          writer,
+        );
+        closeSync(fd);
+        if (state.active) refuse('busy');
+        if (!state.binding || state.corruptTail) refuse('corrupt');
+        return action(
+          state.binding,
+          rows,
+          state.events.filter((e) => e.kind === 'user'),
+        );
+      } finally {
+        lock?.close();
+      }
+    });
+  }
+  rewind(owner: Owner, anchor: Anchor, dryRun: boolean) {
+    return this.withSource(owner, (binding, _rows, users) => {
+      const from = anchorIndex(users, anchor);
+      return rewindPiCheckpoints(
+        this.checkpoints(binding.nativeId),
+        binding.root,
+        new Set(users.slice(from).map((u) => u.id)),
+        dryRun,
+      );
+    });
+  }
+  fork(owner: Owner, session: string, anchor?: Anchor) {
+    return this.withSource(owner, (binding, rows, users) => {
+      const open = rows.shift();
+      if (open?.kind !== 'open') return refuse('corrupt');
+      const nativeId = randomUUID();
+      const initial = { ...open.binding, session, nativeId };
+      let count = users.length;
+      if (anchor) {
+        count = anchorIndex(users, anchor);
+        const end = rows.findIndex(
+          (row) =>
+            row.kind === 'entry' && 'entry/' + row.entry.id === users[count].id,
+        );
+        const last = rows[end];
+        if (last?.kind !== 'entry') return refuse('message-not-found');
+        // Retain later revision records so attach still uses the saved model.
+        const revisions = rows
+          .splice(end + 1)
+          .filter((row) => row.kind === 'revision');
+        rows.push(
+          {
+            kind: 'end',
+            turn: last.turn,
+            generation: last.generation,
+            status: 'completed',
+          },
+          ...revisions,
+        );
+      }
+      const target = { ...binding, session, nativeId };
+      this.createBound(initial, rows);
+      this.close(nativeId);
+      try {
+        copyPiCheckpoints(
+          this.checkpoints(owner.nativeId),
+          this.checkpoints(nativeId),
+          new Set(users.slice(0, count).map((u) => u.id)),
+        );
+        return target;
+      } catch (error) {
+        this.delete(target);
+        throw error;
+      }
+    });
+  }
   read(binding: PiHistoryBinding | Owner, host?: PiHistory) {
     return boundary(() => {
       let lock: DatabaseSync | undefined;
@@ -1489,13 +1661,20 @@ export class PiHistory implements RuntimeJournal {
       w.lock.close();
     }
   }
-  delete(binding: PiHistoryBinding) {
+  delete(binding: PiHistoryBinding | Owner) {
     boundary(() => {
+      checkPrivateDirectory(this.directory);
       if (!existsSync(this.filename(binding.nativeId))) refuse('missing');
       const lock = this.lock(binding.nativeId);
       try {
-        const { fd } = this.openBound(binding, false);
+        const { fd } = this.openBound(
+          binding,
+          false,
+          undefined,
+          'modelRevision' in binding ? undefined : [],
+        );
         closeSync(fd);
+        deletePiCheckpoints(this.checkpoints(binding.nativeId));
         unlinkSync(this.index(binding.session));
         unlinkSync(this.filename(binding.nativeId));
         syncDir(this.directory);

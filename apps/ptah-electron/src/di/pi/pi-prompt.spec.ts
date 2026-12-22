@@ -40,7 +40,7 @@ const model={id:'fixture-local',name:'fixture-local',api,provider:api==='anthrop
 let body;
 const fetch=async(request,init)=>{body=typeof init?.body==='string'?init.body:await request.text();return new Response('fixture',{status:400});};
 await stream(model,{systemPrompt,tools,messages:[{role:'user',content:'Inspect the workspace',timestamp:0}]},{apiKey:'inert',maxTokens:4096,maxRetries:0,fetch}).result();
-if(!body || JSON.parse(body).tools?.length!==12 || !body.includes('Wait for lane completion') || !body.includes('Inspect the workspace')) throw Error('Incomplete first request');
+if(!body || JSON.parse(body).tools?.length!==13 || !body.includes('Wait for lane completion') || !body.includes('Inspect the workspace')) throw Error('Incomplete first request');
 process.stdout.write(body);
 `;
 
@@ -74,7 +74,7 @@ describe('Pi prompt', () => {
         }));
       expect(tools.map((tool) => tool.name)).toContain('AskUserQuestion');
       expect(tools.map((tool) => tool.name)).toContain('TodoWrite');
-      expect(tools).toHaveLength(7);
+      expect(tools).toHaveLength(8);
       const home = mkdtempSync(join(tmpdir(), 'pi-prompt-'));
       try {
         for (const api of ['openai-completions', 'anthropic-messages']) {

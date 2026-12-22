@@ -20,6 +20,7 @@ import {
   PI_TOOL_OUTPUT_CHARS,
   PI_CREDITS,
   PI_INFERENCE_REQUEST_BYTES,
+  trimPiToolImages,
   type PiHostMessage,
   type PiOpenMessage,
   type PiWorkerMessage,
@@ -166,6 +167,25 @@ function flushEntries(owner: Turn) {
     if (manager.getEntryCount() === persisted) return;
     for (const raw of manager.getEntries().slice(persisted)) {
       const entry = object.parse(JSON.parse(JSON.stringify(raw)));
+      // Keep binary tool output in the live SDK context only. The journal
+      // replays tool results as text, including after a model switch.
+      const message = entry['message'];
+      if (
+        message &&
+        typeof message === 'object' &&
+        !Array.isArray(message) &&
+        message['role'] === 'toolResult' &&
+        Array.isArray(message['content'])
+      ) {
+        message['content'] = message['content'].map((part) =>
+          part &&
+          typeof part === 'object' &&
+          !Array.isArray(part) &&
+          part['type'] === 'image'
+            ? { type: 'text', text: '[Tool image omitted from history]' }
+            : part,
+        );
+      }
       const requestId = await reserve(owner, 'entry');
       await new Promise<void>((resolve, reject) => {
         register(owner, requestId, {
@@ -223,42 +243,48 @@ async function invoke(name: string, id: string, running?: RunningTool) {
   const parsed = object.parse(owner.rawArgs.get(id));
   await flushEntries(owner);
   const requestId = await reserve(owner, 'invoke');
-  const result = await new Promise<
-    Extract<Reply, { type: 'toolResult' }>['result']
-  >((resolve, reject) => {
-    if (
-      !register(owner, requestId, {
-        accept(reply) {
-          if (running && !running.requestId && reply.type === 'toolResult') {
-            running.requestId = requestId;
-            resolve(reply.result);
-            return;
-          }
-          release(owner, requestId);
-          if (running?.requestId) running.accept(reply);
-          else if (reply.type === 'toolResult') resolve(reply.result);
-          else
-            reject(
-              reply.type === 'refused' && reply.reason
-                ? new Error(reply.reason)
-                : refused(),
-            );
-        },
-        reject: () => {
-          running?.reject();
-          reject(refused());
-        },
-      })
-    )
-      return;
-    send({ type: 'invoke', turnId: owner.id, requestId, name, args: parsed });
-  });
+  const result = await new Promise<Extract<Reply, { type: 'toolResult' }>>(
+    (resolve, reject) => {
+      if (
+        !register(owner, requestId, {
+          accept(reply) {
+            if (running && !running.requestId && reply.type === 'toolResult') {
+              running.requestId = requestId;
+              resolve(reply);
+              return;
+            }
+            release(owner, requestId);
+            if (running?.requestId) running.accept(reply);
+            else if (reply.type === 'toolResult') resolve(reply);
+            else
+              reject(
+                reply.type === 'refused' && reply.reason
+                  ? new Error(reply.reason)
+                  : refused(),
+              );
+          },
+          reject: () => {
+            running?.reject();
+            reject(refused());
+          },
+        })
+      )
+        return;
+      send({ type: 'invoke', turnId: owner.id, requestId, name, args: parsed });
+    },
+  );
   return result;
 }
 async function proxy(name: string, id: string) {
-  const result = await invoke(name, id);
+  const { result, images } = await invoke(name, id);
   const text = typeof result === 'string' ? result : JSON.stringify(result);
-  return { content: [{ type: 'text' as const, text }], details: undefined };
+  return {
+    content: [
+      { type: 'text' as const, text },
+      ...(images ?? []).map((image) => ({ type: 'image' as const, ...image })),
+    ],
+    details: undefined,
+  };
 }
 const approvedTool = z.union([
   z.strictObject({ path: z.string() }),
@@ -298,7 +324,7 @@ async function runNative(
   const owner = active();
   const raw = object.parse(owner.rawArgs.get(id));
   const running = new RunningTool();
-  const reply = await invoke(name, id, running);
+  const { result: reply } = await invoke(name, id, running);
   let output: string;
   let isError: boolean;
   try {
@@ -380,11 +406,17 @@ function relayFetch(open: PiOpenMessage): typeof fetch {
       throw refused();
     const raw = await request.text();
     if (active() !== owner) throw refused();
-    if (Buffer.byteLength(raw) > PI_INFERENCE_REQUEST_BYTES) {
+    const parsed: unknown = JSON.parse(raw);
+    const bytes = trimPiToolImages(
+      parsed,
+      Buffer.byteLength(raw),
+      (size) => size <= PI_INFERENCE_REQUEST_BYTES,
+    );
+    if (bytes > PI_INFERENCE_REQUEST_BYTES) {
       owner.overCapacity = owner.failed = true;
       throw new Error('over-capacity');
     }
-    const body = object.parse(JSON.parse(raw));
+    const body = object.parse(parsed);
     if (body['model'] !== open.model.id || body['stream'] !== true)
       throw refused();
     await flushEntries(owner);
@@ -500,7 +532,7 @@ async function resources(sdk: Sdk, open: PiOpenMessage, agentDir: string) {
                 description:
                   'Find and load matching deferred tools for the next call.',
                 async execute(id, args, signal, update, context) {
-                  const result = await invoke('tool_search', id);
+                  const { result } = await invoke('tool_search', id);
                   const approved = approvedSearch.parse(
                     typeof result === 'string' ? JSON.parse(result) : result,
                   );

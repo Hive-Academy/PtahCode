@@ -14,12 +14,15 @@ import {
   validateNativeArguments,
 } from '@ptah-extension/vscode-lm-tools';
 import { PiGateRefusal, type PiHostOperation } from './pi-gate';
+import type { PiCheckpoint } from './pi-checkpoints';
+import type { PiToolImage } from './pi-runtime';
 import {
   piQuestionOperation,
   piQuestionTool,
   type PiAskQuestion,
 } from './pi-question';
 import { piFetchOperation, piFetchTool } from './pi-fetch';
+import { piPlanOperation, piPlanTool, type PiPlanPorts } from './pi-plan';
 import { piTodoOperation, piTodoTool } from './pi-todo';
 import { createPiNativeOperations } from './pi-operations';
 
@@ -158,12 +161,25 @@ export function buildPiCatalog(
     .flatMap((definition) => {
       try {
         const tool = nativeToolDefinition(definition);
-        const mapped = translate(tool.inputSchema, profile === 'small');
+        const schema =
+          tool.name === 'execute_code'
+            ? {
+                ...tool.inputSchema,
+                properties: {
+                  ...tool.inputSchema.properties,
+                  code: { type: 'string' },
+                },
+              }
+            : tool.inputSchema;
+        const mapped = translate(schema, profile === 'small');
         if (!validPiCatalogEntry(tool.name, mapped.schema, decoders))
           throw Error('Invalid native catalog entry');
         const entry = {
           name: tool.name,
           description:
+            (tool.name === 'execute_code'
+              ? 'Run JavaScript with await and return. Only ptah.workspace.getInfo/analyze, ptah.files.read/readJson/list and ptah.search.findFiles are available. Use separate tools for effects.'
+              : undefined) ??
             direct.get(tool.name) ??
             tool.description
               .split(/(?<!\b(?:e\.g|i\.e)\.)(?<=\.)\s/i)[0]
@@ -181,7 +197,7 @@ export function buildPiCatalog(
     });
   return {
     entries: chatTools
-      ? [...entries, piQuestionTool, piTodoTool, piFetchTool]
+      ? [...entries, piQuestionTool, piTodoTool, piFetchTool, piPlanTool]
       : entries,
     skipped,
     profile,
@@ -213,8 +229,51 @@ function plainText(result: unknown): unknown {
     : result;
 }
 
+export interface PiScreenshotResult {
+  output: string;
+  images?: PiToolImage[];
+}
+
+const screenshot = z.object({
+  content: z.array(
+    z.discriminatedUnion('type', [
+      z.object({ type: z.literal('text'), text: z.string() }),
+      z.object({
+        type: z.literal('image'),
+        mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
+        data: z.string().min(1),
+      }),
+    ]),
+  ),
+});
+function screenshotResult(
+  result: unknown,
+  acceptsImages: boolean,
+): PiScreenshotResult {
+  const parsed = screenshot.safeParse(result);
+  if (!parsed.success) throw new PiToolRefusal('failed');
+  const text: string[] = [];
+  const images: PiToolImage[] = [];
+  for (const part of parsed.data.content) {
+    if (part.type === 'text') text.push(part.text);
+    else images.push({ mimeType: part.mimeType, data: part.data });
+  }
+  if (images.length && !acceptsImages)
+    text.push(
+      'This model cannot view screenshots. Use ptah_browser_content to read the page.',
+    );
+  return {
+    output: text.join('\n'),
+    ...(images.length && acceptsImages ? { images } : {}),
+  };
+}
+
 interface ResolverOptions {
+  acceptsImages?: boolean;
+  /** Records what an approved change replaces, so that a rewind can restore it. */
+  checkpoint?: (change: PiCheckpoint) => void;
   askQuestion?: PiAskQuestion;
+  plan?: PiPlanPorts;
   catalog: ReturnType<typeof buildPiCatalog>;
   bridge: Pick<NativeToolBridge, 'validate' | 'call' | 'previewLane'> &
     Partial<Pick<NativeToolBridge, 'previewChild'>>;
@@ -231,13 +290,17 @@ export function createPiToolResolver(
 ): (name: string) => PiHostOperation<unknown> | undefined {
   const native =
     options.toolProfile === 'coding'
-      ? createPiNativeOperations(options.workspaceRoots)
+      ? createPiNativeOperations(options.workspaceRoots, options.checkpoint)
       : undefined;
   const names = new Set(options.catalog.entries.map((entry) => entry.name));
   return (name) => {
     if (options.toolProfile === 'disabled') throw new PiToolRefusal('disabled');
     if (name === piFetchTool.name && names.has(name)) return piFetchOperation;
     if (name === piTodoTool.name && names.has(name)) return piTodoOperation;
+    if (name === piPlanTool.name && names.has(name)) {
+      if (!options.plan) throw new PiToolRefusal('unavailable');
+      return piPlanOperation(options.plan);
+    }
     if (name === piQuestionTool.name) {
       if (!options.askQuestion || !names.has(name))
         throw new PiToolRefusal('unavailable');
@@ -339,21 +402,26 @@ export function createPiToolResolver(
         check();
         let used = false;
         return {
-          card: approved ?? { tool: name, arguments: args },
+          card:
+            approved ??
+            (name === 'execute_code'
+              ? { tool: name, ...args }
+              : { tool: name, arguments: args }),
           execute: async (recheck, signal, lease) => {
             if (used) throw new PiToolRefusal('unavailable');
             used = true;
-            return plainText(
-              await options.bridge.call(
-                options.turnId,
-                name,
-                args,
-                signal,
-                recheck,
-                approved,
-                lease,
-              ),
+            const result = await options.bridge.call(
+              options.turnId,
+              name,
+              args,
+              signal,
+              recheck,
+              approved,
+              lease,
             );
+            return name === 'ptah_browser_screenshot'
+              ? screenshotResult(result, options.acceptsImages === true)
+              : plainText(result);
           },
         };
       },

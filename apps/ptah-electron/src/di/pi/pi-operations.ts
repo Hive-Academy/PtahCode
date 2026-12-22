@@ -8,6 +8,7 @@ import {
 } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { z } from 'zod';
+import type { PiCheckpoint } from './pi-checkpoints';
 import type { PiHostOperation, PiPreparedOperation } from './pi-gate';
 
 const FILE_BYTES = 1024 * 1024;
@@ -115,11 +116,28 @@ function applyEdits(
   return parts.join('') + before.slice(pos);
 }
 
+/**
+ * Files that can start programs: Git settings and hooks, editor tasks, agent
+ * hooks and MCP servers. Windows also accepts a short name such as `GIT~1`, and
+ * a trailing dot, space or stream.
+ */
+const RUNS_CODE =
+  /(?:^|[\\/])(?:\.(?:git|husky|vscode|idea|claude|mcp\.json)|[^\\/]*~\d[^\\/]*|[^\\/]*\.code-workspace)[ .]*(?::[^\\/]*)?(?=[\\/]|$)/i;
+
+function runsCode(root: string, path: string): boolean {
+  // macOS ignores some characters and treats look-alike letters as equal.
+  const name = relative(root, path)
+    .normalize('NFKC')
+    .replace(/\p{Default_Ignorable_Code_Point}/gu, '');
+  return inside(root, path) && RUNS_CODE.test(name);
+}
+
 function fileOperation(
   tool: 'read' | 'write' | 'edit',
   roots: readonly string[],
   input: unknown,
   check: () => void,
+  checkpoint?: (change: PiCheckpoint) => void,
 ): PiPreparedOperation<PiApprovedTool> {
   const args =
     tool === 'read'
@@ -143,6 +161,15 @@ function fileOperation(
     if (canonical(requested) !== target || snapshot(target) !== revision)
       changed();
     if (revision !== null && tool !== 'read') accessSync(target, fs.W_OK);
+    if (tool !== 'read') {
+      if (revision !== null && contents(target) !== original) changed();
+      checkpoint?.({
+        tool,
+        target,
+        original: revision === null ? null : original,
+        after,
+      });
+    }
     return { path: target };
   };
   check();
@@ -156,12 +183,17 @@ function fileOperation(
       : writeSchema.parse(args).content;
   if (Buffer.byteLength(after) > FILE_BYTES)
     throw new Error('Pi file exceeds byte limit');
-  return { card: { target, diff: { before, after } }, execute };
+  // A protected folder can be a link, so test the requested name too.
+  const confirm = roots.some(
+    (root) => runsCode(root, target) || runsCode(root, requested),
+  );
+  return { card: { target, diff: { before, after } }, confirm, execute };
 }
 
 /** Check scope and build the permission card. Relative paths and bash use the first root. */
 export function createPiNativeOperations(
   workspaceRoots: readonly string[],
+  checkpoint?: (change: PiCheckpoint) => void,
 ): (tool: string) => NativeOperation | undefined {
   if (!workspaceRoots.length || !workspaceRoots.every(isAbsolute)) changed();
   const roots = workspaceRoots.map((root) => realpathSync(root));
@@ -191,7 +223,7 @@ export function createPiNativeOperations(
       return {
         kind: tool === 'read' ? 'read' : 'file',
         prepare: async (input, check) =>
-          fileOperation(tool, roots, input, check),
+          fileOperation(tool, roots, input, check, checkpoint),
       };
     return undefined;
   };

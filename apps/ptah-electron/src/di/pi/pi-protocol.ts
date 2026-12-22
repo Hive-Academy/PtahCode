@@ -16,6 +16,46 @@ export const PI_SMALL_EDIT_SCHEMA = {
 export const PI_CHUNK_BYTES = 64 * 1024;
 export const PI_RECORD_BYTES = 16 * 1024 * 1024;
 export const PI_INFERENCE_REQUEST_BYTES = 4 * 1024 * 1024;
+// Work on the outgoing Anthropic body only. The SDK retains its transcript.
+// Replace images in chronological order without reserializing the full request per image.
+export function trimPiToolImages(
+  request: unknown,
+  bytes: number,
+  fits: (bytes: number, removed: number, encodedRemoved: number) => boolean,
+): number {
+  if (fits(bytes, 0, 0)) return bytes;
+  const field = (value: unknown, key: string): unknown =>
+    value && typeof value === 'object'
+      ? (value as Record<string, unknown>)[key]
+      : undefined;
+  const list = (value: unknown): unknown[] =>
+    Array.isArray(value) ? value : [];
+  const marker = {
+    type: 'text',
+    text: '[Tool image omitted to fit the model request]',
+  };
+  const markerBytes = Buffer.byteLength(JSON.stringify(marker));
+  let removed = 0;
+  let encoded = 0;
+  for (const message of list(field(request, 'messages'))) {
+    if (field(message, 'role') !== 'user') continue;
+    for (const result of list(field(message, 'content'))) {
+      if (field(result, 'type') !== 'tool_result') continue;
+      const parts = list(field(result, 'content'));
+      for (const [index, part] of parts.entries()) {
+        if (field(part, 'type') !== 'image') continue;
+        const data = field(field(part, 'source'), 'data');
+        if (typeof data !== 'string') continue;
+        bytes += markerBytes - Buffer.byteLength(JSON.stringify(part));
+        parts[index] = marker;
+        encoded += data.length;
+        if (fits(bytes, ++removed, encoded)) return bytes;
+      }
+    }
+  }
+  return bytes;
+}
+
 export const PI_TOOL_REASON_BYTES = 8192;
 export const PI_CREDITS = 4;
 export const piToolCallId = z
@@ -252,7 +292,15 @@ const host = z.discriminatedUnion('type', [
   obj({ type: z.literal('cancel'), ...turn }),
   obj({ type: z.literal('close') }),
   obj({ type: z.literal('ping'), requestId: id }),
-  obj({ type: z.literal('toolResult'), ...call, result: z.json() }),
+  obj({
+    type: z.literal('toolResult'),
+    ...call,
+    result: z.json(),
+    images: z
+      .array(obj({ mimeType: str, data: str }))
+      .max(4)
+      .optional(),
+  }),
   obj({
     type: z.literal('refused'),
     ...call,
@@ -312,6 +360,9 @@ const worker = z.discriminatedUnion('type', [
   obj({ type: z.literal('fault') }),
 ]);
 export type PiHostMessage = z.infer<typeof host>;
+export type PiToolImage = NonNullable<
+  Extract<PiHostMessage, { type: 'toolResult' }>['images']
+>[number];
 export type PiWorkerMessage = z.infer<typeof worker>;
 export type PiOpenMessage = Extract<PiHostMessage, { type: 'open' }>;
 

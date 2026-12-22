@@ -5,6 +5,7 @@ import {
 } from '@ptah-extension/vscode-lm-tools';
 import { buildPiCatalog } from './pi-tools';
 import type { PiProviderSessionOpenRequest } from '@ptah-extension/provider-session-contracts';
+import { piAgentTool } from './pi-subagent';
 import { PiChatRuntime, type PiJournalPort } from './pi-runtime';
 import { PiHistory } from './pi-history';
 import { fork, spawnSync } from 'node:child_process';
@@ -27,6 +28,7 @@ import { bindPiModel } from '@ptah-extension/auth-providers';
 import { preparePiRequest } from './pi-inference';
 import {
   PI_INFERENCE_REQUEST_BYTES,
+  trimPiToolImages,
   PI_SMALL_EDIT_SCHEMA,
   PiChannel,
   type PiHostMessage,
@@ -491,7 +493,9 @@ describe('pinned Pi worker', () => {
         expect(skipped).toEqual([]);
         expect(entries.map((t) => t.name)).toEqual([
           ...definitions.map((t) => t.name),
-          ...(bridge ? ['AskUserQuestion', 'TodoWrite', 'WebFetch'] : []),
+          ...(bridge
+            ? ['AskUserQuestion', 'TodoWrite', 'WebFetch', 'ExitPlanMode']
+            : []),
         ]);
         if (bridge)
           expect(entries.map((t) => t.name)).toContain('ptah_skill_read');
@@ -739,6 +743,7 @@ describe('pinned Pi worker', () => {
     };
     const workers: ReturnType<typeof launch>[] = [];
     let failSpawn = true;
+    const responses: string[] = [];
     let batch = false;
     let calls = 0;
     const bodies: string[] = [];
@@ -756,7 +761,7 @@ describe('pinned Pi worker', () => {
           contextWindow: 1_000_000,
           maxTokens: 512,
         },
-        catalog: [],
+        catalog: [piAgentTool],
       }),
       spawn: () => {
         if (failSpawn) throw Error('fork failed');
@@ -782,7 +787,19 @@ describe('pinned Pi worker', () => {
           },
         };
       },
-      gate: async (op) => {
+      gate: async (op, name, input, agent) => {
+        if (name === 'Agent' && agent) {
+          const task = await agent.prepare(input, () =>
+            op.signal.throwIfAborted(),
+          );
+          return {
+            outcome: 'completed',
+            output: await task.execute(
+              () => op.signal.throwIfAborted(),
+              op.signal,
+            ),
+          };
+        }
         calls++;
         return new Promise((_resolve, reject) =>
           op.signal.addEventListener('abort', () => reject(Error()), {
@@ -793,16 +810,17 @@ describe('pinned Pi worker', () => {
       inference: async (_op, body, chunk) => {
         bodies.push(JSON.stringify(body));
         await chunk(
-          batch
-            ? completion(
-                '',
-                Array.from({ length: 4 }, (_, i) => ({
-                  name: 'read',
-                  args: { path: 'file' + i },
-                })),
-                [undefined, undefined, 'x'.repeat(200), 'kept'],
-              )
-            : completion('Remember juniper.'),
+          responses.shift() ??
+            (batch
+              ? completion(
+                  '',
+                  Array.from({ length: 4 }, (_, i) => ({
+                    name: 'read',
+                    args: { path: 'file' + i },
+                  })),
+                  [undefined, undefined, 'x'.repeat(200), 'kept'],
+                )
+              : completion('Remember juniper.')),
         );
         return { input: 22, output: 3, cacheRead: 0, cacheWrite: 0 };
       },
@@ -876,6 +894,33 @@ describe('pinned Pi worker', () => {
         expect(row['parentId']).toBe(rows[i - 1]?.['id'] ?? null),
       );
       history.close(nativeSessionId);
+      // Drive both real worker loops through the same host journal and resume.
+      session = await runtime.open(resume);
+      responses.push(
+        completion(
+          '',
+          [
+            {
+              name: 'Agent',
+              args: { description: 'fixture', prompt: 'isolated' },
+            },
+          ],
+          ['agent_call'],
+        ),
+        completion('child answer'),
+        completion('parent answer'),
+      );
+      await run('delegate');
+      expect(bodies[6]).toContain('isolated');
+      expect(bodies[6]).not.toContain('juniper');
+      expect(bodies[6]).not.toContain('"name":"Agent"');
+      expect(bodies[7]).toContain('child answer');
+      await session.close();
+      session = await runtime.open(resume);
+      await run('resume');
+      expect(bodies[8]).toContain('child answer');
+      expect(bodies[8]).toContain('parent answer');
+      await session.close();
     } finally {
       await runtime.dispose();
       rmSync(dir, { recursive: true, force: true });
@@ -1412,6 +1457,64 @@ describe('pinned Pi worker', () => {
       );
       expect(body).toContain('signature-fixture');
       expect(body).toContain('"effort":"high"');
+    } finally {
+      await h.dispose();
+    }
+  });
+  it('fits the IPC limit by omitting only the oldest tool images across steps', () => {
+    const image = { type: 'image', source: { data: 'A'.repeat(512 * 1024) } };
+    const result = () => ({ type: 'tool_result', content: [image] });
+    const messages = Array.from({ length: 8 }, () => ({
+      role: 'user',
+      content: [result()],
+    }));
+    const request = {
+      messages: [{ role: 'user', content: [image] }, ...messages],
+    };
+    const bytes = trimPiToolImages(
+      request,
+      Buffer.byteLength(JSON.stringify(request)),
+      (size) => size <= PI_INFERENCE_REQUEST_BYTES,
+    );
+    expect(bytes).toBe(Buffer.byteLength(JSON.stringify(request)));
+    expect(bytes).toBeLessThanOrEqual(PI_INFERENCE_REQUEST_BYTES);
+    expect(request.messages[0].content[0]).toBe(image);
+    expect(messages[1].content[0].content[0]).toMatchObject({ type: 'text' });
+    expect(messages[2].content[0].content[0]).toBe(image);
+  });
+  it('relays tool images in the live continuation', async () => {
+    const api = 'anthropic-messages';
+    const h = harness(api, 16384, {
+      model: {
+        api,
+        id: 'claude-sonnet-4-6',
+        contextWindow: 16384,
+        maxTokens: 512,
+        images: true,
+      },
+      catalog: [{ ...lookupTool, deferred: false }],
+    });
+    try {
+      await h.ready();
+      const turnId = await h.admit('prompt');
+      await h.stream(
+        await h.next('inference'),
+        anthropicCall(lookupTool.name, { alias: [1] }, 'lookup'),
+      );
+      const { requestId } = await h.next('invoke');
+      const data =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+      h.send({
+        type: 'toolResult',
+        turnId,
+        requestId,
+        result: 'fixture',
+        images: [{ mimeType: 'image/png', data }],
+      });
+      const retry = await h.next('inference');
+      expect(preparePiRequest(h.binding, JSON.stringify(retry.body))).toContain(
+        data,
+      );
     } finally {
       await h.dispose();
     }

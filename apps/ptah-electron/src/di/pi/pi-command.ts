@@ -5,6 +5,13 @@ import type { NativeToolSession } from '@ptah-extension/vscode-lm-tools';
 
 export type PiDiscoverCommands = CommandDiscoveryService['discoverCommands'];
 
+export function parsePiCommand(text: string) {
+  const match = /^\/([a-zA-Z][\w:-]{0,127})(?:\s+([\s\S]*))?$/.exec(
+    text.trim(),
+  );
+  return match ? { name: match[1], args: match[2] ?? '' } : undefined;
+}
+
 export async function expandPiCommand(
   text: string,
   workspaceRoot: string,
@@ -12,11 +19,9 @@ export async function expandPiCommand(
   skills: NativeToolSession['skills'],
   signal: AbortSignal,
 ): Promise<string> {
-  const match = /^\/([a-zA-Z][\w:-]{0,127})(?:\s+([\s\S]*))?$/.exec(
-    text.trim(),
-  );
-  if (!match) return text;
-  const [, name, args = ''] = match;
+  const typed = parsePiCommand(text);
+  if (!typed) return text;
+  const { name, args } = typed;
   const result = await discover(workspaceRoot);
   signal.throwIfAborted();
   if (!result.success)

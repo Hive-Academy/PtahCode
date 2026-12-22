@@ -53,6 +53,7 @@ import {
   piConnections,
   piSettings,
 } from './pi-composition';
+import type { PiMcpGatewayPort } from './pi-mcp';
 import {
   PiChannel,
   piAddressFromOpen,
@@ -249,7 +250,26 @@ async function fixture(instructions?: string) {
   const disposeOwner = jest.fn();
   const owner = new AbortController();
   const showMessageBox = jest.fn(async () => ({ response: 1 }));
+  const mcpCall = jest.fn(async () => ({
+    content: [{ type: 'text', text: 'ticket 7 is open' }],
+  }));
+  const mcpGateway = {
+    listTools: async () => [
+      {
+        name: 'tracker__get_ticket',
+        description: '[Tracker via Ptah] Read one ticket.',
+        inputSchema: {
+          type: 'object',
+          properties: { id: { type: 'number' } },
+          required: ['id'],
+        },
+      },
+    ],
+    isGatewayTool: (name: string) => name === 'tracker__get_ticket',
+    callTool: mcpCall,
+  } as unknown as PiMcpGatewayPort;
   const services = jest.fn(() => ({
+    mcpGateway,
     userData,
     logger,
     fetch,
@@ -268,6 +288,15 @@ async function fixture(instructions?: string) {
       previewPiLane: jest.fn().mockResolvedValue(card),
     },
     askQuestion: jest.fn(),
+    askPlan: jest.fn(),
+    hooks: {
+      sessionStart: { notifyAll: jest.fn() },
+      userPromptSubmit: { notifyAll: jest.fn() },
+      postToolUse: { notifyAll: jest.fn() },
+      stop: { notifyAll: jest.fn() },
+      sessionEnd: { notifyAll: jest.fn() },
+    },
+    setChatMode: jest.fn(),
     discoverCommands: jest.fn<
       ReturnType<PiDiscoverCommands>,
       Parameters<PiDiscoverCommands>
@@ -416,6 +445,26 @@ async function fixture(instructions?: string) {
       if (frame?.type !== 'toolResult') throw new Error();
       return frame.result;
     };
+    /** The worker stores the user message before the model can call a tool. */
+    const storeUser = async (id = 'user') => {
+      child.send({
+        ...turn,
+        type: 'entry',
+        requestId: 'store-' + id,
+        entry: {
+          type: 'message',
+          id,
+          parentId: null,
+          timestamp: new Date().toISOString(),
+          message: { role: 'user', timestamp: 1, content: 'hello' },
+        },
+      });
+      await until(() =>
+        child.messages.some(
+          (m) => m.type === 'stored' && m.requestId === 'store-' + id,
+        ),
+      );
+    };
     /** Act as the worker: report the output of an approved Pi tool. */
     const report = async (output: string) => {
       const approved = child.messages.at(-1);
@@ -440,6 +489,7 @@ async function fixture(instructions?: string) {
       session,
       request,
       turn,
+      storeUser,
       invoke,
       report,
       finish: async () => {
@@ -449,6 +499,7 @@ async function fixture(instructions?: string) {
     };
   }
   return {
+    mcpCall,
     open,
     compose,
     workspacePath,
@@ -783,6 +834,131 @@ describe('Pi Electron host', () => {
     );
     expect(live.request).not.toHaveBeenCalled();
   });
+  it('leaves plan mode only after the user approves the plan', async () => {
+    const services = f.services();
+    f.services.mockReturnValue(services);
+    const id = SessionId.create();
+    const live = await f.open(id);
+    services.setChatMode.mockImplementation(async (_id, mode) => {
+      await live.session.setPermission(mode);
+    });
+    const plan = { plan: '# Plan' };
+    expect(await live.invoke('ExitPlanMode', plan)).toEqual({
+      error: 'ExitPlanMode is only available in plan mode.',
+    });
+    expect(services.askPlan).not.toHaveBeenCalled();
+    await live.session.setPermission('plan');
+    services.askPlan.mockResolvedValueOnce({
+      behavior: 'deny',
+      message: 'Add tests',
+    });
+    expect(JSON.stringify(await live.invoke('ExitPlanMode', plan))).toContain(
+      'Add tests',
+    );
+    expect(live.session.getPermission?.()).toBe('plan');
+    services.askPlan.mockResolvedValueOnce({ behavior: 'allow' });
+    expect(JSON.stringify(await live.invoke('ExitPlanMode', plan))).toContain(
+      'Plan approved',
+    );
+    expect(services.setChatMode).toHaveBeenCalledTimes(1);
+    expect(services.setChatMode).toHaveBeenCalledWith(id, 'ask');
+    expect(live.session.getPermission?.()).toBe('ask');
+  });
+  it('ignores a plan card that was open while the user changed the mode', async () => {
+    const services = f.services();
+    f.services.mockReturnValue(services);
+    const live = await f.open(SessionId.create());
+    await live.session.setPermission('plan');
+    services.askPlan.mockImplementationOnce(async (_i, _r, _s, signal) => {
+      await live.session.setPermission('ask');
+      await live.session.setPermission('plan');
+      expect(signal.aborted).toBe(true);
+      return { behavior: 'allow' };
+    });
+    expect(
+      JSON.stringify(await live.invoke('ExitPlanMode', { plan: '# Plan' })),
+    ).toContain('permission mode changed');
+    expect(services.setChatMode).not.toHaveBeenCalled();
+    expect(live.session.getPermission?.()).toBe('plan');
+  });
+  it('removes stored keys from the reason of a rejected plan', async () => {
+    const services = f.services();
+    f.services.mockReturnValue(services);
+    const live = await f.open(SessionId.create());
+    // The host learns the key when it sends the first model request.
+    const messages = [{ role: 'user', content: 'hello' }];
+    live.child.send({
+      ...live.turn,
+      type: 'inference',
+      requestId: 'first',
+      body: { model: 'qwen', stream: true, max_tokens: 64, messages },
+    });
+    await until(() =>
+      live.child.messages.some((m) => m.type === 'inferenceReply' && m.end),
+    );
+    await live.session.setPermission('plan');
+    services.askPlan.mockResolvedValueOnce({
+      behavior: 'deny',
+      message: 'Use ' + key + ' here',
+    });
+    const reply = JSON.stringify(
+      await live.invoke('ExitPlanMode', { plan: '# Plan' }),
+    );
+    expect(reply).toContain('here');
+    expect(reply).not.toContain(key);
+  });
+  it('tells the hook listeners about a chat from start to end', async () => {
+    const services = f.services();
+    f.services.mockReturnValue(services);
+    const id = SessionId.create();
+    const live = await f.open(id);
+    await live.storeUser();
+    await live.session.setPermission('yolo');
+    await live.invoke('write', { path: 'new.txt', content: 'new' });
+    await live.report('done');
+    await live.finish();
+    f.ports.release(id, 'tab-closed');
+    await until(
+      () => services.hooks.sessionEnd.notifyAll.mock.calls.length > 0,
+    );
+    const session = { sessionId: id, workspaceRoot: f.root };
+    for (const hook of Object.values(services.hooks)) {
+      expect(hook.notifyAll).toHaveBeenCalledTimes(1);
+      expect(hook.notifyAll).toHaveBeenCalledWith(
+        expect.objectContaining(session),
+      );
+    }
+    expect(services.hooks.sessionEnd.notifyAll).toHaveBeenCalledWith(
+      expect.objectContaining({ cause: 'tab-close' }),
+    );
+    expect(services.hooks.postToolUse.notifyAll).toHaveBeenCalledWith(
+      expect.objectContaining({
+        toolName: 'Write',
+        toolInput: expect.objectContaining({ file_path: 'new.txt' }),
+      }),
+    );
+  });
+  it.each(['quit', 'crash'])(
+    'tells the hook listeners once why a chat ended on %s',
+    async (reason) => {
+      const services = f.services();
+      f.services.mockReturnValue(services);
+      const { child } = await f.open(SessionId.create());
+      const { notifyAll } = services.hooks.sessionEnd;
+      if (reason === 'quit') {
+        f.host.quit();
+        await f.pool.dispose();
+        await f.host.dispose();
+      } else child.exit();
+      await until(() => notifyAll.mock.calls.length > 0);
+      expect(notifyAll).toHaveBeenCalledTimes(1);
+      expect(notifyAll).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cause: reason === 'quit' ? 'host-shutdown' : 'provider-error',
+        }),
+      );
+    },
+  );
   it('expands only the selected command inside its own chat and refuses oversized or unknown commands', async () => {
     const services = f.services();
     f.services.mockReturnValue(services);
@@ -865,7 +1041,8 @@ describe('Pi Electron host', () => {
     });
   });
   it('opens a real catalog and runs coding tools and search', async () => {
-    const { invoke, report, child } = await f.open();
+    const { invoke, report, child, storeUser } = await f.open();
+    await storeUser();
     const msg = child.messages[0];
     if (msg.type !== 'open') throw new Error();
     expect(msg.catalog.length).toBeGreaterThan(10);
@@ -946,6 +1123,8 @@ describe('Pi Electron host', () => {
     expect(f.requests).toHaveLength(0);
   });
   it('removes the new journal when the address changes during the first open', async () => {
+    const services = f.services();
+    f.services.mockReturnValue(services);
     const entries = 'provider.custom.entries';
     const old = f.settings.readGlobal<{ baseUrl: string }[]>(entries);
     const send = Child.prototype.send;
@@ -968,6 +1147,10 @@ describe('Pi Electron host', () => {
         name.endsWith('.jsonl'),
       );
     expect(journals()).toEqual([]);
+    // The hook listeners never hear of a chat that did not open.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(services.hooks.sessionStart.notifyAll).not.toHaveBeenCalled();
+    expect(services.hooks.sessionEnd.notifyAll).not.toHaveBeenCalled();
     await f.settings.writeGlobal(entries, old);
     const a = await f.open();
     expect(journals()).toHaveLength(1);
@@ -1483,6 +1666,7 @@ describe('Pi Electron host', () => {
   });
   it('stops a running command, but not a read, when the mode changes', async () => {
     const a = await f.open();
+    await a.storeUser();
     const refusals = () => a.child.messages.filter((m) => m.type === 'refused');
     await a.invoke('read', { path: 'source.ts' });
     await a.session.setPermission('yolo');
@@ -1496,6 +1680,53 @@ describe('Pi Electron host', () => {
       }),
     ]);
     await a.finish();
+  });
+  it("offers the user's MCP tools behind one card and never in plan mode", async () => {
+    const a = await f.open();
+    const msg = a.child.messages[0];
+    if (msg.type !== 'open') throw new Error();
+    expect(
+      msg.catalog.find((t) => t.name === 'tracker__get_ticket'),
+    ).toMatchObject({ deferred: true });
+    expect(await a.invoke('tracker__get_ticket', { id: 7 })).toBe(
+      'ticket 7 is open',
+    );
+    expect(a.request).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(a.request.mock.calls[0][0])).toMatch(
+      /Tracker.*get_ticket.*7/,
+    );
+    expect(await a.invoke('tracker__get_ticket', {})).toMatchObject({
+      error: expect.any(String),
+    });
+    await a.session.setPermission('plan');
+    expect(await a.invoke('tracker__get_ticket', { id: 8 })).toMatchObject({
+      error: expect.stringContaining('plan mode'),
+    });
+    expect(f.mcpCall).toHaveBeenCalledTimes(1);
+  });
+  it('rewinds an approved write and leaves the shell to the user', async () => {
+    const a = await f.open();
+    await a.storeUser();
+    const path = join(f.root, 'source.ts');
+    const before = readFileSync(path, 'utf8');
+    await a.invoke('write', { path: 'source.ts', content: 'changed' });
+    writeFileSync(path, 'changed');
+    await a.report('ok');
+    await a.invoke('bash', { command: 'printf success' });
+    await a.report('success');
+    const source = {
+      session: 'one',
+      nativeId: a.session.nativeSessionId,
+      workspacePath: f.root,
+    };
+    const branches = required(f.host.branches);
+    const anchor = { messageId: 'entry/user' };
+    expect(() => branches.rewind(source, anchor, false)).toThrow();
+    await a.finish();
+    branches.rewind(source, anchor, true);
+    expect(readFileSync(path, 'utf8')).toBe('changed');
+    branches.rewind(source, anchor, false);
+    expect(readFileSync(path, 'utf8')).toBe(before);
   });
   it('revokes an approval across a mode round trip', async () => {
     const a = await f.open();

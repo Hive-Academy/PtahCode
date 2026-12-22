@@ -8,6 +8,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PiGate, type PiGateAuthority } from './pi-gate';
 import {
   NativeToolFailure,
   composeEffectiveToolList,
@@ -34,6 +35,7 @@ describe('Pi native catalog', () => {
         .sort(),
     ).toEqual([
       'AskUserQuestion',
+      'ExitPlanMode',
       'TodoWrite',
       'ptah_agent_list',
       'ptah_agent_read',
@@ -44,12 +46,133 @@ describe('Pi native catalog', () => {
     expect(
       catalog.entries.some((t) => t.name === 'ptah_agent_spawn' && t.deferred),
     ).toBe(true);
-    expect(
-      catalog.entries.some(
-        (t) => t.name.includes('browser') || t.name === 'execute_code',
-      ),
-    ).toBe(false);
+    const names = defs
+      .map((t) => t.name)
+      .filter((n) => n.startsWith('ptah_browser_') || n === 'execute_code');
+    expect(names).toContain('execute_code');
+    expect(names).toContain('ptah_browser_screenshot');
+    for (const name of names)
+      expect(catalog.entries.find((t) => t.name === name)?.deferred).toBe(true);
   });
+
+  function host(mode: PiGateAuthority['mode'], acceptsImages = false) {
+    const call = jest
+      .fn()
+      .mockResolvedValue({ content: [{ type: 'text', text: 'done' }] });
+    const request = jest.fn().mockResolvedValue('accept');
+    const resolve = createPiToolResolver({
+      bridge: { validate: jest.fn(), call, previewLane: jest.fn() },
+      catalog,
+      turnId: 'turn',
+      workspaceRoots: [process.cwd()],
+      toolProfile: 'coding',
+      agentProcessManager: { previewPiLane: jest.fn() },
+      acceptsImages,
+    });
+    const gate = new PiGate(
+      () => ({
+        mode,
+        sessionId: 'chat',
+        threadId: 'thread',
+        generation: 1,
+        revision: 1,
+        turnId: 'turn',
+        capability: mode === 'plan' ? 'read-only' : 'privileged',
+      }),
+      new AbortController().signal,
+      { request },
+      () => 'valid',
+    );
+    const policy = new AbortController();
+    const invoke = (name: string, args: Record<string, unknown>) =>
+      gate.call(
+        name,
+        name,
+        args,
+        new AbortController().signal,
+        resolve,
+        undefined,
+        policy.signal,
+      );
+    return { call, request, invoke, policy };
+  }
+
+  it.each(['plan', 'ask', 'auto-edit', 'yolo'] as const)(
+    'gates code and browser effects in %s',
+    async (mode) => {
+      const { call, request, invoke } = host(mode);
+      const code = 'return "' + 'x'.repeat(10000) + '";';
+      const run = invoke('execute_code', { code });
+      const click = invoke('ptah_browser_click', { selector: 'button' });
+      if (mode === 'plan') {
+        await expect(run).rejects.toThrow('plan');
+        await expect(click).rejects.toThrow('plan');
+        expect(call).not.toHaveBeenCalled();
+        return;
+      }
+      await expect(run).resolves.toBe('done');
+      await expect(click).resolves.toBe('done');
+      if (mode === 'yolo') expect(request).not.toHaveBeenCalled();
+      else {
+        expect(request).toHaveBeenCalledTimes(2);
+        expect(request.mock.calls[0][0]).toMatchObject({
+          kind: 'shell',
+          input: { code },
+        });
+        expect(request.mock.calls[1][0]).toMatchObject({
+          kind: 'ordinary',
+          input: { arguments: { selector: 'button' } },
+        });
+      }
+    },
+  );
+
+  it('does not run refused code', async () => {
+    const { call, request, invoke } = host('ask');
+    request.mockResolvedValue('decline');
+    await expect(invoke('execute_code', { code: 'return 1' })).rejects.toThrow(
+      'Permission denied',
+    );
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it('carries a mode change through the gate to the engine signal', async () => {
+    const { call, invoke, policy } = host('ask');
+    call.mockImplementation(
+      async (
+        _turn: string,
+        _name: string,
+        _args: unknown,
+        signal: AbortSignal,
+      ) => {
+        policy.abort(new Error('mode changed'));
+        signal.throwIfAborted();
+      },
+    );
+    await expect(invoke('execute_code', { code: 'return 1' })).rejects.toThrow(
+      'mode changed',
+    );
+  });
+
+  it.each([true, false])(
+    'returns a caption with model image support %s',
+    async (accepts) => {
+      const { call, invoke } = host('yolo', accepts);
+      const image = { data: 'YQ==', mimeType: 'image/jpeg' };
+      call.mockResolvedValue({
+        content: [
+          { type: 'image', ...image },
+          { type: 'text', text: 'Captured' },
+        ],
+      });
+      const result = await invoke('ptah_browser_screenshot', {});
+      expect(result).toEqual(
+        accepts
+          ? { output: 'Captured', images: [image] }
+          : { output: expect.stringMatching(/Captured.*cannot view/s) },
+      );
+    },
+  );
   it('shows only supported spawn choices and explains message limits', () => {
     const spawn = catalog.entries.find((t) => t.name === 'ptah_agent_spawn');
     expect(catalog.skipped).toEqual([]);
@@ -251,7 +374,7 @@ describe('Pi native catalog', () => {
     expect(() => resolve('ptah_session_handoff')).toThrow('Use tool_search');
     expect(resolve('ptah_agent_spawn')?.kind).toBe('lane');
     expect(() => resolve('ptah_unknown')).toThrow('Use tool_search');
-    expect(() => resolve('ptah_browser_click')).toThrow('Use tool_search');
+    expect(resolve('ptah_browser_click')?.kind).toBe('ordinary');
     const discovery = resolve('tool_search');
     if (!discovery) throw new Error('Missing tool_search');
     await expect(

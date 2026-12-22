@@ -445,6 +445,7 @@ export interface PiOperation {
 export type Call = {
   abort: AbortController;
   toolName?: string;
+  toolInput?: unknown;
   running?: boolean;
   deadline: PiOperationDeadline;
   credit?: {
@@ -471,7 +472,12 @@ export class Turn {
   ending = false;
   journalFailed = false;
   prompted = false;
+  promptText = '';
+  lastAssistantItemId?: string;
+  lastAssistantText = '';
   typedCommand?: string;
+  /** The model writes an automatic history summary now. */
+  compacting?: boolean;
   modelFailure?: ModelFailure;
   usage?: ProviderUsage;
   usageIncomplete = false;

@@ -37,6 +37,7 @@ import {
   type PiGrantStore,
   type PiSendHost,
 } from './pi-consent';
+import { createPiChoiceCopier } from './pi-branch';
 import { isPrivateMode } from './pi-files';
 
 const selectionKey = 'provider.ptah-pi.selection';
@@ -963,6 +964,13 @@ export function createPiConnection(ports: Ports) {
       };
     },
     historyDirectory: disk.historyDirectory,
+    copyChoice: createPiChoiceCopier({
+      disk,
+      filename,
+      ownerId,
+      savedChat,
+      resolve,
+    }),
     retryChange(native: string) {
       refusedChanges.delete(native);
     },

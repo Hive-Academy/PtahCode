@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { PiProviderSessionOpenRequest as Request } from '@ptah-extension/provider-session-contracts';
 import type { PiOperation } from './pi-runtime';
+import { createPiBranches, createPiChoiceCopier } from './pi-branch';
 import { PiHistory, PiHistoryError } from './pi-history';
 
 // Windows has no Unix mode bits and restricts file links.
@@ -1155,4 +1156,285 @@ it('requires explicit approval of the exact model revision change', () => {
   expect(changed.read({ ...c.binding, modelRevision: 'r2' }).events).toEqual(
     [],
   );
+});
+
+describe('Pi branching and file rewind', () => {
+  const anchor = { messageId: 'first-turn:user:entry/u1' };
+  async function setup() {
+    const c = chat();
+    store.beginTurn(c.op);
+    await store.append(c.op, message('u1', null, 'one'));
+    return c;
+  }
+  it('copies the selected prefix and attaches with the same workspace without changing the source', async () => {
+    const c = await setup();
+    refused(() => store.fork(c.binding, 'busy'), 'busy');
+    await store.append(c.op, message('u2', 'u1', 'two'));
+    store.endTurn(c.op, 'completed');
+    const bytes = readFileSync(c.path);
+    const fork = store.fork(c.binding, 'branch', anchor);
+    expect(fork.nativeId).not.toBe(c.binding.nativeId);
+    expect(store.read(fork).events.map((e) => e.id)).toEqual(['entry/u1']);
+    const full = store.fork(c.binding, 'full');
+    expect(store.read(full).events).toEqual(store.read(c.binding).events);
+    expect(readFileSync(c.path)).toEqual(bytes);
+    const attached = new PiHistory(dir, {
+      workspaceId: () => fork.workspace,
+      modelRevision: () => fork.modelRevision,
+      redactText: (s) => s,
+    });
+    const request = {
+      ...c.resume,
+      runId: fork.session,
+      attach: {
+        ...c.resume.attach,
+        nativeSessionId: fork.nativeId,
+        method: 'resume' as const,
+        onFailure: 'error' as const,
+      },
+    };
+    try {
+      attached.restore(request);
+      const next = {
+        ...c.op,
+        request,
+        nativeId: fork.nativeId,
+        turnId: 'continued',
+      };
+      attached.beginTurn(next);
+      await attached.append(next, message('u3', 'u1', 'three'));
+      attached.endTurn(next, 'completed');
+    } finally {
+      attached.close(fork.nativeId);
+    }
+    expect(store.read(fork).events.map((e) => e.id)).toEqual([
+      'entry/u1',
+      'entry/u3',
+    ]);
+  });
+  it('rejects unknown messages, aborted approvals and truncated journals', async () => {
+    const c = await setup();
+    expect(() =>
+      store.checkpoint(
+        { ...c.op, signal: AbortSignal.abort() },
+        {
+          tool: 'write',
+          target: join(c.binding.root, 'aborted'),
+          original: null,
+          after: 'new',
+        },
+      ),
+    ).toThrow();
+    store.endTurn(c.op, 'completed');
+    refused(
+      () => store.fork(c.binding, 'bad', { messageId: 'missing' }),
+      'message-not-found',
+    );
+    store.close(c.binding.nativeId);
+    writeFileSync(c.path, '{', { flag: 'a' });
+    refused(() => store.fork(c.binding, 'bad'), 'corrupt');
+    refused(() => store.rewind(c.binding, anchor, true), 'corrupt');
+  });
+  it('never saves or restores a protected preimage', async () => {
+    const c = await setup();
+    const target = join(c.binding.root, 'protected');
+    store.checkpoint(c.op, {
+      tool: 'edit',
+      target,
+      original: secret,
+      after: 'public',
+    });
+    writeFileSync(target, 'public');
+    store.endTurn(c.op, 'completed');
+    expect(readFileSync(c.path + '.checkpoints', 'utf8')).not.toContain(secret);
+    const result = store.rewind(c.binding, anchor, false);
+    expect(result.error).toContain('protected values');
+    expect(result.error).toContain(target);
+    expect(readFileSync(target, 'utf8')).toBe('public');
+  });
+  it('previews, checks every preimage, restores exact bytes and removes creations and private checkpoints', async () => {
+    const c = await setup();
+    const target = join(c.binding.root, 'existing');
+    const created = join(c.binding.root, 'created');
+    const original = '\uFEFFbefore\r\n';
+    writeFileSync(target, original);
+    store.checkpoint(c.op, {
+      tool: 'edit',
+      target,
+      original,
+      after: 'middle\n',
+    });
+    writeFileSync(target, '\uFEFFmiddle\r\n');
+    store.checkpoint(c.op, {
+      tool: 'write',
+      target,
+      original: readFileSync(target, 'utf8'),
+      after: 'last',
+    });
+    writeFileSync(target, 'last');
+    store.checkpoint(c.op, {
+      tool: 'write',
+      target: created,
+      original: null,
+      after: 'new',
+    });
+    writeFileSync(created, 'new');
+    store.endTurn(c.op, 'completed');
+    store.close(c.binding.nativeId);
+    const path = c.path + '.checkpoints';
+    if (process.platform !== 'win32')
+      expect(statSync(path).mode & 0o777).toBe(0o600);
+    expect(store.rewind(c.binding, anchor, true)).toMatchObject({
+      canRewind: true,
+      filesChanged: [target, created],
+      error: expect.stringMatching(/shell commands and other tools/),
+    });
+    expect(readFileSync(target, 'utf8')).toBe('last');
+    writeFileSync(created, 'other');
+    expect(store.rewind(c.binding, anchor, false)).toMatchObject({
+      canRewind: false,
+      error: expect.stringContaining(created),
+    });
+    expect(readFileSync(target, 'utf8')).toBe('last');
+    writeFileSync(created, 'new');
+    expect(store.rewind(c.binding, anchor, false).canRewind).toBe(true);
+    expect(readFileSync(target, 'utf8')).toBe(original);
+    expect(readdirSync(c.binding.root)).not.toContain('created');
+    store.delete(c.binding);
+    expect(() => statSync(path)).toThrow();
+  });
+  it('keeps only checkpoints before the chosen user row in a fork', async () => {
+    const c = await setup();
+    const target = join(c.binding.root, 'file');
+    store.checkpoint(c.op, {
+      tool: 'write',
+      target,
+      original: null,
+      after: 'first',
+    });
+    writeFileSync(target, 'first');
+    store.endTurn(c.op, 'completed');
+    const next = { ...c.op, turnId: 'second-turn' };
+    store.beginTurn(next);
+    await store.append(next, message('u2', 'u1', 'two'));
+    store.checkpoint(next, {
+      tool: 'write',
+      target,
+      original: 'first',
+      after: 'second',
+    });
+    writeFileSync(target, 'second');
+    store.endTurn(next, 'completed');
+    const second = { messageId: 'entry/u2' };
+    const fork = store.fork(c.binding, 'branch', second);
+    expect(store.rewind(fork, second, true).canRewind).toBe(false);
+    expect(store.rewind(c.binding, second, false).canRewind).toBe(true);
+    expect(readFileSync(target, 'utf8')).toBe('first');
+    expect(store.rewind(fork, anchor, true).filesChanged).toEqual([target]);
+  });
+
+  unixOnly(
+    'refuses a symlink replacement even when the content matches',
+    async () => {
+      const c = await setup();
+      const target = join(c.binding.root, 'file');
+      const outside = join(home, 'external');
+      store.checkpoint(c.op, {
+        tool: 'write',
+        target,
+        original: 'before',
+        after: 'after',
+      });
+      store.endTurn(c.op, 'completed');
+      writeFileSync(outside, 'after');
+      symlinkSync(outside, target);
+      expect(store.rewind(c.binding, anchor, false).canRewind).toBe(false);
+      expect(readFileSync(outside, 'utf8')).toBe('after');
+    },
+  );
+
+  it('refuses paths outside the journal workspace', async () => {
+    const c = await setup();
+    const target = join(home, 'outside');
+    writeFileSync(target, 'new');
+    store.checkpoint(c.op, {
+      tool: 'write',
+      target,
+      original: null,
+      after: 'new',
+    });
+    store.endTurn(c.op, 'completed');
+    expect(store.rewind(c.binding, anchor, false).canRewind).toBe(false);
+    expect(readFileSync(target, 'utf8')).toBe('new');
+  });
+});
+
+it('branches a closed chat despite an unavailable sibling root and rolls back changed destinations', () => {
+  const hash = (text: string) =>
+    createHash('sha256').update(text).digest('hex');
+  const protocol = 'openai-completions' as const;
+  store = new PiHistory(dir, {
+    workspaceId: (r) => hash(r.policy.cwd),
+    modelRevision: () => hash(JSON.stringify([protocol, 8192, 1024, 1])),
+    redactText: (s) => s,
+  });
+  const { binding } = chat();
+  store.close(binding.nativeId);
+  const source = {
+    session: binding.session,
+    nativeId: binding.nativeId,
+    workspacePath: binding.root,
+  };
+  const choice = {
+    model: binding.model,
+    connectionId: binding.connection,
+    promptProfile: 'small',
+  };
+  const saved = { owner: binding.session, choice };
+  const write = jest.fn();
+  let endpointRevision = 1;
+  const copyChoice = createPiChoiceCopier({
+    disk: {
+      read: (name) => (name === source.nativeId ? saved : undefined),
+      write,
+    },
+    filename: (id) => id,
+    ownerId: ({ runId }) => runId,
+    savedChat: { parse: () => saved },
+    resolve: () => ({
+      binding: {
+        ...choice,
+        sourceId: 'unsloth-local',
+        protocol,
+        contextWindow: 8192,
+        maxOutput: 1024,
+        endpointRevision,
+        keyRevision: 17,
+        consentRevision: 23,
+      },
+    }),
+  });
+  const forget = jest.fn();
+  const branches = createPiBranches(() => ({
+    historyDirectory: dir,
+    roots: [join(dir, 'unavailable-root'), binding.root],
+    busy: false,
+    redactText: (s) => s,
+    copyChoice,
+    forget,
+  }));
+  const fork = branches.fork(source, 'branch');
+  expect(write).toHaveBeenCalledWith(fork.nativeId, {
+    version: 1,
+    owner: 'branch',
+    choice,
+  });
+  fork.discard();
+  expect(forget).toHaveBeenCalledWith(fork.nativeId);
+  endpointRevision++;
+  refused(() => branches.fork(source, 'mismatch'), 'mismatch');
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(readdirSync(dir).filter((file) => file.endsWith('.jsonl'))).toEqual([
+    binding.nativeId + '.jsonl',
+  ]);
 });

@@ -55,15 +55,81 @@ describe('Pi tool approval', () => {
       { request },
       () => 'valid',
     );
-    const ops = createPiNativeOperations(roots);
+    const checkpoint = jest.fn();
+    const ops = createPiNativeOperations(roots, checkpoint);
     let id = 0;
     return {
+      checkpoint,
       request,
       life,
       call: (name: string, args: unknown) =>
         gate.call(String(++id), name, args, life.signal, ops),
     };
   }
+
+  it.each(['ask', 'auto-edit', 'yolo'] as const)(
+    'records the original at approval in %s mode',
+    async (mode) => {
+      const target = join(root, 'file');
+      await writeFile(target, 'old');
+      const f = fixture(mode);
+      await f.call('write', { path: 'file', content: 'new' });
+      expect(f.checkpoint).toHaveBeenCalledWith({
+        tool: 'write',
+        target,
+        original: 'old',
+        after: 'new',
+      });
+    },
+  );
+
+  it.each([
+    '.git/config',
+    'sub/.GIT/hooks/pre-commit',
+    '.husky/pre-commit',
+    '.vscode/tasks.json',
+    '.claude/settings.json',
+    'GIT~1/config',
+    'VSCODE~1/tasks.json',
+    '.v\u017fcode/tasks.json',
+    '.g\u200cit/config',
+    '.mcp.json',
+  ])('asks before a change to %s in auto-edit mode', async (path) => {
+    const f = fixture('auto-edit');
+    await f.call('write', { path, content: 'new' });
+    expect(f.request).toHaveBeenCalledTimes(1);
+    f.request.mockResolvedValueOnce('decline');
+    await expect(f.call('write', { path, content: 'new' })).rejects.toThrow();
+  });
+
+  it('asks when a protected folder links to a plain folder', async () => {
+    await mkdir(join(root, 'plain'));
+    await symlink(join(root, 'plain'), join(root, '.vscode'), folderLink);
+    const f = fixture('auto-edit');
+    await f.call('write', { path: '.vscode/tasks.json', content: 'new' });
+    expect(f.request).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not ask for names that only look like Git folders', async () => {
+    const f = fixture('auto-edit');
+    for (const path of ['.gitignore', '.github/a.yml', 'my.git/a', 'git/a'])
+      await f.call('write', { path, content: 'new' });
+    expect(f.request).not.toHaveBeenCalled();
+  });
+
+  it('does not checkpoint a write blocked by plan mode', async () => {
+    const f = fixture('plan');
+    await expect(
+      f.call('write', { path: 'file', content: 'new' }),
+    ).rejects.toThrow();
+    expect(f.checkpoint).not.toHaveBeenCalled();
+  });
+
+  it('does not write checkpoint markers for shell commands', async () => {
+    const f = fixture();
+    await f.call('bash', { command: 'pwd' });
+    expect(f.checkpoint).not.toHaveBeenCalled();
+  });
 
   it('shows the exact change and command, and changes nothing itself', async () => {
     const target = join(root, 'file');

@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
-import { promptImages } from './pi-images';
+import { fitToolImages, promptImages } from './pi-images';
 import { acceptsImages, thinkingMode } from './pi-capabilities';
 
 const png = {
@@ -62,4 +62,20 @@ it('rejects malformed, mislabeled, excessive and oversized attachments', () => {
   ])
     expect(() => promptImages(true, input)).toThrow(/images/);
   expect(promptImages(true, [png])).toEqual([{ type: 'image', ...png }]);
+});
+
+it('keeps the images of a tool result that fit and reports the others', () => {
+  expect(fitToolImages([])).toEqual({ images: [], note: '' });
+  expect(fitToolImages([png])).toEqual({ images: [png], note: '' });
+  const large = {
+    mimeType: 'image/png',
+    data: Buffer.concat([
+      Buffer.from(png.data, 'base64'),
+      Buffer.alloc(384 * 1024),
+    ]).toString('base64'),
+  };
+  const mixed = fitToolImages([large, png]);
+  expect(mixed.images).toEqual([png]);
+  expect(mixed.note).toContain('1 image(s) omitted');
+  expect(fitToolImages(Array(6).fill(png)).images).toHaveLength(4);
 });
