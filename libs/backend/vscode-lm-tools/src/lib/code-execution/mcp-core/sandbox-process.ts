@@ -183,6 +183,7 @@ export function launchSandboxProcess(): SandboxProcess {
   installExitHook();
   liveProcesses.add(child);
   child.once('exit', () => liveProcesses.delete(child));
+  child.once('error', () => liveProcesses.delete(child));
   return child;
 }
 
@@ -227,6 +228,7 @@ export function acquireSandboxSlot(
   signal: AbortSignal | undefined,
   cancelledMessage: string,
 ): Promise<() => void> {
+  if (signal?.aborted) return Promise.reject(new Error(cancelledMessage));
   if (insideSandboxCall.getStore() === true) {
     if (nested >= MAX_NESTED_RUNS) {
       return Promise.reject(

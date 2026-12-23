@@ -116,8 +116,10 @@ export const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, don
     return async function () {
       var argsJson;
       try { argsJson = _stringify(_slice.call(arguments)); }
-      catch (e) { argsJson = '[]'; }
-      if (typeof argsJson !== 'string') argsJson = '[]';
+      catch (e) { argsJson = undefined; }
+      if (typeof argsJson !== 'string') {
+        throw new _Error('The call arguments cannot be converted to JSON');
+      }
       var envelope = _parse(await bridge(path, argsJson));
       if (!envelope.ok) {
         var error = new _Error(envelope.error);

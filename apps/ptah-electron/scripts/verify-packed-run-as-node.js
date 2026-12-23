@@ -212,6 +212,12 @@ async function main() {
   if (out.env.some((name) => /secret|PTAH_VERIFY/i.test(name))) {
     problems.push('the parent environment reached the process');
   }
+  const userNames =
+    /^(path|home|user(name|profile)?|appdata|localappdata|computername|temp|tmp)$/i;
+  const extra = out.env.filter((name) => userNames.test(name));
+  if (extra.length > 0) {
+    problems.push(`the process received host variables: ${extra.join(', ')}`);
+  }
   if (problems.length > 0) {
     throw new Error(`Execution process check failed: ${problems.join('; ')}`);
   }

@@ -452,6 +452,15 @@ describe('execution process environment and flags', () => {
 });
 
 describe('run slots', () => {
+  it('refuses a caller that had already stopped waiting', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      acquireSandboxSlot(controller.signal, 'stopped waiting'),
+    ).rejects.toThrow('stopped waiting');
+    expect(sandboxSlotState().running).toBe(0);
+  });
+
   const held: Array<() => void> = [];
   afterEach(() => {
     while (held.length > 0) held.pop()?.();
