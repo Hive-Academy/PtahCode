@@ -5,6 +5,7 @@
   "projectType": "library",
   "tags": ["scope:extension", "type:feature", "domain:vscode"],
   "targets": {
+    "typecheck-spec": {},
     "build": {
       "executor": "@nx/esbuild:esbuild",
       "outputs": ["{options.outputPath}"],

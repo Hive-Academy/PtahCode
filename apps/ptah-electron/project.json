@@ -9,6 +9,7 @@
     "@ptah-extension/worker-host"
   ],
   "targets": {
+    "typecheck-spec": {},
     "build-main": {
       "executor": "@nx/esbuild:esbuild",
       "inputs": ["production", "^production", "rootPackageFiles"],
@@ -189,8 +190,18 @@
         "thirdParty": false,
         "skipTypeCheck": true,
         "deleteOutputPath": false,
-        "esbuildOptions": { "outExtension": { ".js": ".mjs" }, "banner": { "js": "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" } },
-        "external": ["better-sqlite3", "sqlite-vec", "reflect-metadata", "tsyringe"]
+        "esbuildOptions": {
+          "outExtension": { ".js": ".mjs" },
+          "banner": {
+            "js": "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);"
+          }
+        },
+        "external": [
+          "better-sqlite3",
+          "sqlite-vec",
+          "reflect-metadata",
+          "tsyringe"
+        ]
       }
     },
     "build-usage-import-worker": {
@@ -211,7 +222,9 @@
         "deleteOutputPath": false,
         "esbuildOptions": {
           "outExtension": { ".js": ".mjs" },
-          "banner": { "js": "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
+          "banner": {
+            "js": "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);"
+          },
           "alias": {
             "vscode": "./libs/backend/cli-engine/src/lib/shims/vscode-shim.ts"
           }

@@ -5,6 +5,7 @@
   "sourceRoot": "libs/backend/plugin-marketplace/src",
   "tags": ["scope:extension", "type:feature"],
   "targets": {
+    "typecheck-spec": {},
     "build": {
       "executor": "@nx/esbuild:esbuild",
       "outputs": ["{options.outputPath}"],
