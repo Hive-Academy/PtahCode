@@ -181,3 +181,95 @@ Authors: Claude lane (revisions 0-1), Codex lane (revision 2), coordinator (B10)
 (card `arch-review2`; the `document-review` type is not installed, so `general-purpose`). It is cross-side to the Codex revision, not to the
 Claude parts; Codex reviewed those in rounds 0 and 1. Verdict APPROVED, 0 Blocking, 0 Serious. M1-M5, N1-N4 and the leftovers are in the plan.
 Waves 1-4 start now. Routing for wave 1: Codex gpt-6.2-astra for all five batches (ranking, high confidence).
+
+C10 (Command Center, 16:10 UTC): PR 1985 merges before PR 1974, and PR 1974 needs hours. Files shared only with 1985 become free first.
+Files shared with 1974: small additive edits are allowed after the 1985 merge when waiting would block for a long time; then send the PR 1974
+session the files and lines. This replaces the merge order in C1. Batches B5b, B11, B6c and B5c can therefore start after the 1985 merge.
+Accepted limit (B9): the existing cancel request names the provider, not the run. The button checks its run first. No RPC change.
+
+B10 ruling (winget): the renderer cannot know before the press whether winget exists, and one new RPC for one edge case is not worth it.
+Windows Copilot shows Install by platform, as the present wizard does. When the host answers `no-installer`, the row shows the existing
+text "Ptah cannot install ... on this system", hides Install for this app run and offers Guide only. The design state "Guide only" is
+therefore reached after one press. Existing helpers and texts only; the write set of B10 stays.
+
+## Rulings for waves 3 to 5 (coordinator)
+
+| # | Ruling | Evidence |
+| - | ------ | -------- |
+| W1 | The resolver accepts native executables only. A `gh` that is a script (Nix wrapper, asdf shim) is not used for setup; Ptah then offers its own copy. This is accepted | gh-paths.ts `executableGuard`; section 4.2 |
+| W2 | The PR status reader must not lose such users. When `resolveForPr()` returns null, B5b keeps the reader behavior of today (plain `gh` from PATH) and does not report "unavailable". B5b adds a test for it | gh-executable-resolver.ts `resolveForPr`; the reader works with script wrappers today |
+| W3 | Routing: route 3fa9ce79 (codex for B10, B13, B2b, B3, B4, B5a; Claude opus subagent for the review of waves 1-4). Fallback antigravity if codex reaches its limit | ptah_route_decide, 16:10 UTC |
+| W4 | B13 blocker accepted: the stop state of an installer run was local to one button. The coordinator moved it to the root store `CliInstallStopStore` in cli-setup-action.component.ts, keyed by run ID. No change in core and no RPC change. The phase review must include this coordinator edit | Test "shares an unconfirmed stop with other views and a later view of the run"; 96/96 in 3 suites |
+| W5 | Archive members: Windows ZIP has `bin/gh.exe` (2 members, no versioned folder). macOS and Linux have `gh_2.108.0_<os>_<arch>/bin/gh` (245 members) | artifact-record.md |
+| W6 | B3 blocker accepted: `createRepository(input, beforeDispatch: AbortSignal)` and the outcome `not-dispatched` (cancelled, stale, spawn-failed). The signal counts only until the launch. After it, the API deadline and the classification apply. B4 passes the signal of the operation and treats `not-dispatched` as no write: no block, no uncertainty | §4.7 "Cancel before dispatch writes nothing"; B3 report |
+
+Notes for the review of waves 1-4 (coordinator, not a defect yet):
+- lanes-add-more-strip.component.ts replaces `CliSetupService` with a hand-written proxy (`laneSetupService`), only to see the `no-installer`
+  reply. `useFactory` does not check its type, so a new method on the service can be absent without a compile error. Judge a simpler form: record the
+  refusal in the shared root store next to the stop state (W4), which also makes Connect and the lanes agree.
+
+Command Center message (peer, received after the handoff): confirms C1-C10 and adds these points as relayed user rules, not said by the user in this session:
+- "Review failed before completion" on the PR is acceptable only with a complete local report for the exact final head and no open Critical or Major.
+- Findings outside this diff that are on main with their own release-blocking task may stay open. Poll GitHub at most every 10 minutes.
+- An unproven system at the end shows the official install instructions (same as C9).
+
+B2b accepted by the coordinator review (source read completely). Points for B5b and the review of waves 1-4:
+- Windows: `checked()` in gh-installer.ts compares `lstat` with `fstat` identity (dev and ino). Linux proves nothing about Windows here. The CI proof
+  spec of B5b must run the real installer file steps (create, replace, recover) in a temporary folder on Windows and macOS, not only Git.
+- `fingerprint()` reads and hashes the executable (tens of MB) synchronously in the main process, several times for each install. Judge the pause.
+- `ghRequest` uses node:https. B5b must supply the Electron `net.request` port (section 9), so that the system proxy applies.
+Routing: B4 runs on antigravity (gemini). The host ignored the codex choice, because Codex is near its weekly limit (90 %). Author families are now codex,
+gemini and claude (coordinator edits W4, W6). The final reviewer families must take that into account.
+
+B13 accepted. Its remaining gap (chip and step strip said "Installing" after a lost cancel reply) is fixed by the coordinator: `CliInstallStopStore` is
+exported from settings-embed.ts; the chip and `liveState` use it. ready/ suites 227/227, NGC and eslint exit 0. Words are those of design-spec.md:153,190-191.
+The review of waves 1-4 runs in two parts: renderer now (B8a, B9, B10, B12a, B13), host after B5a (B1, B2a, B2b, B3, B4, B5a, B6a, B6b, B7).
+Renderer reviewer: Claude opus. Author family codex. The coordinator edits (W4 and this one) are claude: weaker evidence, the final review covers them.
+
+B3: coordinator review done (github-api, github-sign-in, git-access read; github-readiness not read). 72/72 lane tests, project tsc clean. Coordinator checks wait for B4.
+`declined` is final: design-spec.md:295,304-305 and plan:384. The page then shows the manual command and Check again. GitAccess does this correctly.
+
+Renderer review (Claude opus, code-logic-review-renderer.md): REVISE, 0 Blocking, 7 Serious, 3 Moderate, 5 Minor. All findings accepted. S1-S7, M1, M2 and N1-N4 go
+to fix batch FR1 (briefs/FR1.md has the rulings). M3 is in provider-setup-wizard.component.ts, a file of PR 1974: it moves to B11 under C10. N5 stays in B16.
+
+B4 delivered by antigravity. Coordinator checks for B2b, B3 and B4: related tests, lint and typecheck exit 0. Coordinator edit: GhProcess keeps
+`GIT_CEILING_DIRECTORIES` for Git children (plan 4.7 step 4), with a test. The coordinator read clone-workspace.ts to line 905, not repository-operation-runner.ts.
+Known defects in clone-workspace.ts for the host fix round (HK1, HK2):
+- HK1: when a `failed` clone cannot remove its private folder, the result has no `retainedPath`, so the user does not see the leftover folder (A1, A2).
+- HK2: `collectBounded` keeps the first 64 KB. `clone --progress` can fill it, and the last lines ("no space left on device") are lost. Keep the tail of stderr.
+The host review (B1, B2a, B2b, B3, B4, B6a, B6b, B7) starts now, not after B5a. B5a gets its review with the host fix round.
+
+Host review (Claude opus, code-logic-review-host.md): REVISE, 0 Blocking, 6 Serious, 9 Moderate, 6 Minor. All accepted. Rulings:
+
+| # | Ruling |
+| - | ------ |
+| X1 (S5) | Changes "partial backups stay untouched". A backup that this run made is removed by identity when the copy fails, then the marker. In recovery, when the live hash equals `marker.prior`, a backup that does not match is renamed to `gh-rejected-<uuid>` and recovery continues. All other uncertain states still block |
+| X2 (S4) | Make and check the stage before the create request. On a volume that ignores `chmod`, the stage is accepted when owner, identity and direct parent are correct: the final checkout there has the same open modes, so the mode adds no protection. On each other volume mode 0700 stays mandatory. The security review must judge this |
+| X3 (M9) | A stop is also confirmed when the child closed by itself after a failed kill: POSIX needs `close` and an absent process group, Windows needs an observed `close`. That is the evidence that a natural end already needs |
+| X4 (M7) | The host retries the stop itself when the window is destroyed and before a new start. The result stays invisible to other windows (B4) |
+| X5 (S1, M2) | `GhApiResult` and `GhCreateOutcome` carry the unconfirmed stop and the API failure. The architect rule "stop-failed keeps the slot" applies to `gh` calls too |
+| X6 | Batches: HF1 = S5, S6, M5, minor 5. HF2 = S1-S4, M1-M4, M6-M9, minors 1-4 and 6, HK1, HK2, and the facade of B5a. HF2 starts after B5a |
+B5b, CI proof on Windows: also run one guarded launch (gh-paths.ts takes the file ID with `fstat`, the launch guard compares with `statSync` of the path). If `dev`
+differs between the two calls in Electron's Node, each launch is refused.
+
+FR1 delivered by antigravity: related tests, lint and typecheck of core, chat and onboarding, and the renderer templates exit 0. `CliInstallStopStore` is now
+`CliInstallStateStore` (stop state, kill-failed check, no-installer refusal). S5 reason text: "You can manage <name> in Providers." (present text of the page).
+A second review by Claude opus covers the fixes; fix author family is gemini.
+
+HF1 accepted by the coordinator (source read; X1 is implemented as ruled). Renderer review round 2 (code-logic-review-renderer-round2.md): 11 of 13 findings fixed,
+S3 and S7 partly. Open: R1 Serious, R2 and R3 Moderate, R4-R7 Minor. All go to batch FR2, the last fix round of the renderer (cap: 2). Defects that are open after
+FR2 go to the user before a push.
+
+Command Center moved: reports go to session ptah-ptahcode-command-center-prs-and-rel-c3c5ab000c9j32t5lcoff0m (it sends the PR 1985 merge commit). Rules unchanged.
+
+Command Center: PR 1992 is on main. After the commits of the current batches, and while no lane edits files, merge origin/main with a merge commit. New specs must pass
+the `typecheck-spec` target. Checks: 2 verify slots by default.
+
+FR2: R1-R7 confirmed fixed (review round 3). T1 and T2 (Moderate, new in FR2) corrected by the coordinator as the one bounded correction after the cap. Each new test
+fails without its fix. chat: 182/182 in 6 suites, matrix 43/43 after the last test change, ngc and eslint 0 errors. The reviewer checks the correction.
+Noticed, not in this diff: Cancel of the Codex in-app sign-in by keyboard leaves focus on `body`. Add it to B16 (visual and keyboard pass).
+
+Renderer review APPROVED (round 4, 0 open; Claude opus; authors codex, gemini, and claude for the last correction: weaker evidence for that part, the final review covers it).
+
+HF2 delivered by antigravity: 224/224 in 16 suites. Coordinator checks of cli-agent-runtime: related tests, lint, typecheck and typecheck-spec exit 0.
+Waves 2 to 4 with the fix rounds are committed in separate commits. The second host review (HF1, HF2, B5a) runs on the commits; fixes follow in new commits.
