@@ -841,6 +841,11 @@ const reviewed: Record<string, Review> = {
       count: 1,
       nonRpcCaller: 'HarnessProposalTurnAttributionService.onPromptSubmit',
     },
+  'harness/ai/new-project-facts.service.ts › applyQuoteGuard › set:dynamic': {
+    count: 1,
+    reviewedSafe:
+      'applyQuoteGuard is a pure function. Its `stated` is a local Map<FactId, ProjectFact> that is built and returned as extracted facts (new-project-facts.service.ts). It has no settings, file or permission access, and no permission or approval key is a FactId.',
+  },
   'harness/selection/skill-catalog.ts › claim › set:dynamic': {
     count: 1,
     nonRpcCaller: 'claim',
