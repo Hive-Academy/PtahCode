@@ -99,7 +99,7 @@ describe('execute_code: the surface matches the description', () => {
   });
 
   it.each([
-    'ptah.webSearch.search(\'a\')',
+    "ptah.webSearch.search('a')",
     'ptah.webSearch.deps.secret.read()',
     'ptah.derived.own()',
     'ptah.wrapped.service()',
@@ -107,8 +107,31 @@ describe('execute_code: the surface matches the description', () => {
     'ptah.field.value',
     'ptah.getter.dyn()',
   ])('does not reach %s', async (expression) => {
-    await expect(
-      run(`return String(typeof (${expression}))`),
-    ).rejects.toThrow(/not available|does not exist|undefined|not a function/);
+    await expect(run(`return String(typeof (${expression}))`)).rejects.toThrow(
+      /not available|does not exist|undefined|not a function/,
+    );
+  });
+});
+
+describe('describeApi: shared and long paths', () => {
+  it('lists a namespace under both names', () => {
+    const shared = { run: () => 1 };
+    expect([...describeApi({ a: shared, b: shared }).scope].sort()).toEqual([
+      'a.run',
+      'b.run',
+    ]);
+  });
+
+  it('ends on a cycle', () => {
+    const node: Record<string, unknown> = { run: () => 1 };
+    node['self'] = node;
+    expect([...describeApi({ a: node }).scope]).toEqual(['a.run']);
+  });
+
+  it('leaves out a path longer than the wire limit', () => {
+    const long = 'x'.repeat(199);
+    expect([
+      ...describeApi({ [long]: { m: () => 1 }, ok: { m: () => 1 } }).scope,
+    ]).toEqual(['ok.m']);
   });
 });

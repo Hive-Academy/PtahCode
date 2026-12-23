@@ -33,6 +33,7 @@ import {
 } from './sandbox-process';
 import { resolveSandboxExecutable } from './sandbox-runtime';
 import {
+  MAX_PATH_CHARS,
   MAX_SHAPE_CHARS,
   MAX_SOURCE_CHARS,
   isApiKey,
@@ -161,6 +162,8 @@ export function describeApi(api: unknown): ApiDescription {
         );
       }
       const path = prefix ? `${prefix}.${key}` : key;
+      // A path the wire format refuses is not listed.
+      if (path.length > MAX_PATH_CHARS) continue;
       if (typeof value === 'function') {
         shape[key] = 1;
         scope.add(path);
@@ -169,6 +172,9 @@ export function describeApi(api: unknown): ApiDescription {
         if (Object.keys(child).length > 0) shape[key] = child;
       }
     }
+    // Only the ancestors of a node count as visited: a second name for the
+    // same namespace is listed too.
+    seen.delete(node);
     return shape;
   };
   const shapeJson = JSON.stringify(walk(api, '', 0, new WeakSet()));

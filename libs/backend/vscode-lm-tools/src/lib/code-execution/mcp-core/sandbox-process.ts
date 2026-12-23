@@ -660,7 +660,11 @@ export function runInSandbox(
     // arms a bound for a pipe that never closes.
     const ended = (code: number | null, signal: string | null): void => {
       if (settled) return;
-      if (stderrTail) options.onDiagnostic?.(stderrTail);
+      try {
+        if (stderrTail) options.onDiagnostic?.(stderrTail);
+      } catch {
+        /* a failing logger must not stop the run from ending */
+      }
       fail(
         new Error(
           `Execution ended: the execution process stopped unexpectedly (${
