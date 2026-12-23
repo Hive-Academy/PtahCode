@@ -347,6 +347,35 @@ describe('OrchestraCanvasComponent workspace effects', () => {
     ).toBeNull();
   });
 
+  it('shows the pending message at once for a request during the delay of the passive text', () => {
+    const fixture = mount();
+    // The first read is open: a start is refused, but the passive text still waits.
+    canStartRunningSession.set(false);
+    runningCapMessage.set('Checking the session limit. Try again in a moment.');
+    newCanvasSessionRequest.set('new');
+    flush();
+    fixture.detectChanges();
+    expect(canvasStoreMock.addTile).not.toHaveBeenCalled();
+    expect(
+      (
+        fixture.componentInstance as unknown as {
+          headerMessage: () => string | null;
+        }
+      ).headerMessage(),
+    ).toBe('Checking the session limit. Try again in a moment.');
+    // The read ends with room for a start: the message goes away.
+    canStartRunningSession.set(true);
+    flush();
+    fixture.detectChanges();
+    expect(
+      (
+        fixture.componentInstance as unknown as {
+          headerMessage: () => string | null;
+        }
+      ).headerMessage(),
+    ).toBeNull();
+  });
+
   it('updates a shown running-cap notice when the limit changes', () => {
     const fixture = mount();
     canStartRunningSession.set(false);

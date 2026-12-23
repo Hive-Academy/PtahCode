@@ -2,6 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { ClaudeRpcService } from '@ptah-extension/core';
 import {
   CanvasRunningCapService,
+  PENDING_TEXT_GRACE_MS,
   SETTING_READ_DEADLINE_MS,
   SETTING_RETRY_DELAYS_MS,
 } from './canvas-running-cap.service';
@@ -230,6 +231,150 @@ describe('CanvasRunningCapService', () => {
       jest.advanceTimersByTime(60_000);
       expect(call).toHaveBeenCalledTimes(1);
       expect(service.limit()).toBe(15);
+    });
+  });
+
+  describe('cleanup on destroy', () => {
+    it('clears every timer when the service is destroyed during the first read', () => {
+      create();
+      expect(jest.getTimerCount()).toBeGreaterThan(0);
+      TestBed.resetTestingModule();
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('clears a waiting retry and starts no retry after destroy', async () => {
+      const service = create();
+      pending[0].reject(new Error('x'));
+      await flush();
+      expect(service.settled()).toBe(true);
+      // The retry timer is waiting.
+      expect(jest.getTimerCount()).toBe(1);
+      TestBed.resetTestingModule();
+      expect(jest.getTimerCount()).toBe(0);
+      jest.advanceTimersByTime(10 * 60_000);
+      expect(call).toHaveBeenCalledTimes(1);
+    });
+
+    it('ignores an answer that arrives after destroy', async () => {
+      const service = create();
+      TestBed.resetTestingModule();
+      pending[0].resolve(stored(2));
+      await flush();
+      expect(service.limit()).toBe(15);
+      expect(jest.getTimerCount()).toBe(0);
+      expect(call).toHaveBeenCalledTimes(1);
+    });
+
+    it('starts no new read after destroy', async () => {
+      const service = create();
+      TestBed.resetTestingModule();
+      await service.refresh();
+      expect(call).toHaveBeenCalledTimes(1);
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('clears the deadline timer of a read that a newer read replaces', async () => {
+      const service = create();
+      pending[0].resolve(stored(5));
+      await flush();
+      expect(jest.getTimerCount()).toBe(0);
+      const older = service.refresh();
+      expect(jest.getTimerCount()).toBe(1);
+      const newer = service.refresh();
+      // One deadline timer remains: the one of the newest read.
+      expect(jest.getTimerCount()).toBe(1);
+      pending[2].resolve(stored(6));
+      await newer;
+      await older;
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('leaves no timer after a read that ends with an answer', async () => {
+      create();
+      pending[0].resolve(stored(5));
+      await flush();
+      expect(jest.getTimerCount()).toBe(0);
+    });
+  });
+
+  describe('the 3 s block of the first read', () => {
+    it('is not extended by repeated refresh calls', async () => {
+      const service = create();
+      jest.advanceTimersByTime(SETTING_READ_DEADLINE_MS - 1000);
+      void service.refresh();
+      jest.advanceTimersByTime(500);
+      void service.refresh();
+      jest.advanceTimersByTime(499);
+      expect(service.settled()).toBe(false);
+      jest.advanceTimersByTime(1);
+      await flush();
+      expect(service.settled()).toBe(true);
+      expect(service.limit()).toBe(15);
+    });
+
+    it('ends at the 3 s mark even when only a newer, unanswered read is open', async () => {
+      const service = create();
+      jest.advanceTimersByTime(2900);
+      void service.refreshOnActivation();
+      jest.advanceTimersByTime(100);
+      await flush();
+      expect(service.settled()).toBe(true);
+    });
+  });
+
+  describe('first canvas mount', () => {
+    it('joins the open first read and sends one request', async () => {
+      const service = create();
+      const activation = service.refreshOnActivation();
+      expect(call).toHaveBeenCalledTimes(1);
+      pending[0].resolve(stored(4));
+      await activation;
+      expect(service.limit()).toBe(4);
+      expect(service.settled()).toBe(true);
+    });
+
+    it('reads again on a later activation', async () => {
+      const service = create();
+      pending[0].resolve(stored(4));
+      await flush();
+      const activation = service.refreshOnActivation();
+      expect(call).toHaveBeenCalledTimes(2);
+      pending[1].resolve(stored(8));
+      await activation;
+      expect(service.limit()).toBe(8);
+    });
+
+    it('reads again when the first read has ended without an answer', async () => {
+      const service = create();
+      jest.advanceTimersByTime(SETTING_READ_DEADLINE_MS);
+      await flush();
+      const activation = service.refreshOnActivation();
+      expect(call).toHaveBeenCalledTimes(2);
+      pending[1].resolve(stored(3));
+      await activation;
+      expect(service.limit()).toBe(3);
+    });
+  });
+
+  describe('delay of the passive text', () => {
+    it('is false at first and true after 250 ms of an open first read', () => {
+      const service = create();
+      expect(service.graceElapsed()).toBe(false);
+      jest.advanceTimersByTime(PENDING_TEXT_GRACE_MS - 1);
+      expect(service.graceElapsed()).toBe(false);
+      jest.advanceTimersByTime(1);
+      expect(service.graceElapsed()).toBe(true);
+    });
+
+    it('never turns true for a reply that arrives before 250 ms', async () => {
+      const service = create();
+      jest.advanceTimersByTime(PENDING_TEXT_GRACE_MS - 1);
+      pending[0].resolve(stored(6));
+      await flush();
+      expect(service.settled()).toBe(true);
+      jest.advanceTimersByTime(PENDING_TEXT_GRACE_MS * 4);
+      expect(service.graceElapsed()).toBe(false);
+      expect(jest.getTimerCount()).toBe(0);
     });
   });
 

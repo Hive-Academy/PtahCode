@@ -148,6 +148,22 @@ describe('running limit setting', () => {
     );
     expect(runningCapMessage(3)).toContain('3 sessions are running.');
   });
+  it('uses the singular for a limit of 1', () => {
+    expect(runningCapMessage(1)).toBe(
+      '1 session is running. Wait for it to finish to start another.',
+    );
+    expect(runningCapMessage(1, 1)).toBe(runningCapMessage(1));
+  });
+  it('shows the real count when more sessions run than the limit allows', () => {
+    expect(runningCapMessage(3, 8)).toBe(
+      '8 sessions are running and the limit is 3. Wait for sessions to finish to start another.',
+    );
+    expect(runningCapMessage(1, 2)).toBe(
+      '2 sessions are running and the limit is 1. Wait for sessions to finish to start another.',
+    );
+    // A count at or below the limit keeps the plain text.
+    expect(runningCapMessage(3, 2)).toBe(runningCapMessage(3));
+  });
   it('omits "/ 0" from the footer label when there is no limit', () => {
     expect(runningCountLabel(3, 15)).toBe('3 / 15 running');
     expect(runningCountLabel(3, 0)).toBe('3 running');

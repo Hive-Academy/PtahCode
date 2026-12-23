@@ -198,6 +198,7 @@ describe('OrchestraCanvasComponent Rail integration', () => {
     boardFor: (workspace: string) => ({ mode: modes.get(workspace) ?? 'rail' }),
     canAddTile,
     canStartRunningSession: canStart,
+    showsStartBlock: () => !canStart(),
     runningLimit: () => 15,
     runningCapMessage: () => RUNNING_CAP_MESSAGE,
     refreshRunningLimit: jest.fn().mockResolvedValue(undefined),

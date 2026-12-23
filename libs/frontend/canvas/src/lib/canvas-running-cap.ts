@@ -33,8 +33,19 @@ export function isRunningLimitReached(count: number, limit: number): boolean {
 export const RUNNING_LIMIT_PENDING_MESSAGE =
   'Checking the session limit. Try again in a moment.';
 
-export function runningCapMessage(limit: number): string {
-  return `${limit} sessions are running. Wait for one to finish to start another.`;
+/**
+ * The message for a refused start. `running` is the real count of running
+ * sessions: it can be above the limit when the limit was lowered while
+ * sessions run. Below the limit the text uses the limit.
+ */
+export function runningCapMessage(limit: number, running = limit): string {
+  const count = Math.max(running, limit);
+  if (count > limit) {
+    return `${count} sessions are running and the limit is ${limit}. Wait for sessions to finish to start another.`;
+  }
+  return limit === 1
+    ? '1 session is running. Wait for it to finish to start another.'
+    : `${limit} sessions are running. Wait for one to finish to start another.`;
 }
 
 /** The rail footer count: "3 / 15 running", or "3 running" with no limit. */

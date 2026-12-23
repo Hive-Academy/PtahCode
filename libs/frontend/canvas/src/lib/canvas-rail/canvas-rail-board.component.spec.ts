@@ -403,6 +403,7 @@ describe('CanvasRailBoardComponent actions', () => {
     Object.assign(instance, {
       store: {
         canStartRunningSession: () => true,
+        showsStartBlock: () => false,
         runningLimit: () => 15,
         runningCapMessage: () => RUNNING_CAP_MESSAGE,
         canAddTile: () => true,
@@ -470,6 +471,7 @@ describe('CanvasRailBoardComponent actions', () => {
       Object.assign(instance, {
         store: {
           canStartRunningSession: () => canStart,
+          showsStartBlock: () => !canStart,
           runningLimit: () => 15,
           runningCapMessage: () => RUNNING_CAP_MESSAGE,
           canAddTile: () => canAdd,
@@ -534,6 +536,8 @@ describe('CanvasRailBoardComponent rendering', () => {
       ),
     );
     const canStart = signal(true);
+    // True while the passive text waits for its short delay.
+    const holdBlock = signal(false);
     const focused = signal<string | null>(initialFocus);
     const needsYou = signal<Record<string, number>>({});
     const board = signal<{
@@ -585,6 +589,7 @@ describe('CanvasRailBoardComponent rendering', () => {
       boardFor: () => board(),
       runningSessionCount: () => 0,
       canStartRunningSession: () => canStart(),
+      showsStartBlock: () => !canStart() && !holdBlock(),
       runningLimit: () => 15,
       runningCapMessage: () => RUNNING_CAP_MESSAGE,
       canAddTile: () => true,
@@ -740,6 +745,7 @@ describe('CanvasRailBoardComponent rendering', () => {
       writeFailed,
       store,
       canStart,
+      holdBlock,
       dialogOpen,
       metrics: TestBed.inject(CanvasRenderMetricsService),
     };
@@ -2167,6 +2173,21 @@ describe('CanvasRailBoardComponent rendering', () => {
     expect(rail.autoCollapsed()).toBe(true);
     fixture.componentInstance.toggleCollapse();
     expect(store.setRailCollapsed).not.toHaveBeenCalled();
+  });
+
+  it('0 tiles: the hero shows no reason while the passive text waits for its delay', async () => {
+    const { fixture, canStart, holdBlock } = mount(true, 0);
+    await completeDeferBlocks(fixture);
+    const hero = () =>
+      fixture.debugElement.query(By.directive(EmptyBoardStub))
+        .componentInstance as EmptyBoardStub;
+    canStart.set(false);
+    holdBlock.set(true);
+    fixture.detectChanges();
+    expect(hero().newSessionBlockReason()).toBeNull();
+    holdBlock.set(false);
+    fixture.detectChanges();
+    expect(hero().newSessionBlockReason()).toBe(RUNNING_CAP_MESSAGE);
   });
 
   it('0 tiles: the deferred hero gets the running-cap reason and the workspace', async () => {

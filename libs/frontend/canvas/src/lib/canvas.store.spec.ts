@@ -79,6 +79,7 @@ describe('CanvasStore', () => {
   let clockHolders: number;
   let runningLimit: ReturnType<typeof signal<number>>;
   let limitSettled: ReturnType<typeof signal<boolean>>;
+  let graceElapsed: ReturnType<typeof signal<boolean>>;
 
   beforeEach(() => {
     getWorkspaceTabs = jest.fn(() => []);
@@ -90,6 +91,7 @@ describe('CanvasStore', () => {
     clockHolders = 0;
     runningLimit = signal(15);
     limitSettled = signal(true);
+    graceElapsed = signal(false);
     persistence = {
       load: jest.fn((_path: string) => ({
         tiles: null,
@@ -122,7 +124,9 @@ describe('CanvasStore', () => {
           useValue: {
             limit: runningLimit,
             settled: limitSettled,
+            graceElapsed,
             refresh: jest.fn(),
+            refreshOnActivation: jest.fn(),
           },
         },
         { provide: AgentMonitorStore, useValue: { agents, subagents } },
@@ -635,8 +639,63 @@ describe('CanvasStore', () => {
       limitSettled.set(true);
       expect(store.canStartRunningSession()).toBe(false);
       expect(store.startBlockReason('tab-2')).toBe(
-        '1 sessions are running. Wait for one to finish to start another.',
+        '1 session is running. Wait for it to finish to start another.',
       );
+    });
+
+    it('says "1 session is running" for a limit of 1', () => {
+      runningLimit.set(1);
+      streamTabs(1, 3);
+      expect(store.runningCapMessage()).toBe(
+        '1 session is running. Wait for it to finish to start another.',
+      );
+    });
+
+    it('shows the real count when more sessions run than the lowered limit allows', () => {
+      runningLimit.set(3);
+      streamTabs(8, 10);
+      expect(store.canStartRunningSession()).toBe(false);
+      expect(store.runningCapMessage()).toBe(
+        '8 sessions are running and the limit is 3. Wait for sessions to finish to start another.',
+      );
+      expect(store.startBlockReason('tab-9')).toBe(store.runningCapMessage());
+    });
+
+    describe('passive start block during the first read', () => {
+      const pendingText = 'Checking the session limit. Try again in a moment.';
+
+      it('hides the passive text for the grace period, but still refuses a start', () => {
+        limitSettled.set(false);
+        streamTabs(1, 3);
+        expect(store.canStartRunningSession()).toBe(false);
+        expect(store.showsStartBlock()).toBe(false);
+        // A click gets the message at once.
+        expect(store.startBlockReason('tab-2')).toBe(pendingText);
+      });
+
+      it('shows the passive text once the grace period has passed and the read is open', () => {
+        limitSettled.set(false);
+        streamTabs(1, 3);
+        graceElapsed.set(true);
+        expect(store.showsStartBlock()).toBe(true);
+        expect(store.runningCapMessage()).toBe(pendingText);
+      });
+
+      it('shows the block of a reached limit at once after the read ends', () => {
+        runningLimit.set(2);
+        streamTabs(2, 3);
+        expect(store.showsStartBlock()).toBe(true);
+      });
+
+      it('shows no block when a start is allowed, also after the grace period', () => {
+        streamTabs(1, 3);
+        expect(store.showsStartBlock()).toBe(false);
+        limitSettled.set(false);
+        graceElapsed.set(true);
+        runningLimit.set(0);
+        limitSettled.set(true);
+        expect(store.showsStartBlock()).toBe(false);
+      });
     });
   });
 });

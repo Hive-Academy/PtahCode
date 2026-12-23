@@ -235,15 +235,27 @@ export class CanvasStore {
       this.runningLimitReady() &&
       !isRunningLimitReached(this.runningSessionCount(), this.runningLimit()),
   );
-  /** The message that explains a refused start, with the real limit. */
+  /** The message that explains a refused start, with the real limit and count. */
   readonly runningCapMessage = computed(() =>
     this.runningLimitReady()
-      ? runningCapMessage(this.runningLimit())
+      ? runningCapMessage(this.runningLimit(), this.runningSessionCount())
       : RUNNING_LIMIT_PENDING_MESSAGE,
   );
-  /** Re-read the limit from the setting. */
+  /**
+   * Whether passive UI (Rail reason, hero reason, faded button) shows that a
+   * start is refused. A start is refused at once, but while the first read of
+   * the limit has been open for less than the grace period the passive text
+   * stays hidden, so a fast reply never flashes it. A click still shows the
+   * message through `startBlockReason`.
+   */
+  readonly showsStartBlock = computed(
+    () =>
+      !this.canStartRunningSession() &&
+      (this.runningLimitReady() || this.runningCap.graceElapsed()),
+  );
+  /** Re-read the limit from the setting when the canvas comes into view. */
   refreshRunningLimit(): Promise<void> {
-    return this.runningCap.refresh();
+    return this.runningCap.refreshOnActivation();
   }
 
   /** Whether this tile's session already occupies a running slot. */

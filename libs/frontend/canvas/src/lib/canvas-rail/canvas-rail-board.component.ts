@@ -169,7 +169,7 @@ interface RailCloseRequest {
           [revealRequest]="store.revealRequest()" [repairHold]="closeRepairHold()"
           [collapsed]="effectiveCollapsed()" [autoCollapsed]="autoCollapsed()"
           [band]="band()" [runningCount]="store.runningSessionCount()" [runningLimit]="store.runningLimit()" [capMessage]="store.runningCapMessage()"
-          [canStart]="store.canStartRunningSession()" [canAdd]="store.canAddTile()"
+          [canStart]="!store.showsStartBlock()" [canAdd]="store.canAddTile()"
           [holdTabId]="holdTabId()" [surfaceActive]="surfaceActive()"
           [previousSessionsOpen]="previousSessions.isOpen()"
           [splitDisabledReason]="splitDisabledReason()"
@@ -477,7 +477,7 @@ export class CanvasRailBoardComponent {
   readonly dockAvailableWidth = this.inspectorState.dockAvailableWidth;
   readonly band = computed(() => railWidthBand(this.layout.containerWidth()));
   readonly newSessionBlockReason = computed(() =>
-    this.store.canStartRunningSession() ? null : this.store.runningCapMessage(),
+    this.store.showsStartBlock() ? this.store.runningCapMessage() : null,
   );
   /** The board width forces the 56 px Rail, whatever the persisted preference. */
   readonly autoCollapsed = computed(
