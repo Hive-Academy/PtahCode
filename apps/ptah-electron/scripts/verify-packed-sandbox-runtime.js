@@ -125,6 +125,35 @@ function buildMinimalEnv(platform = process.platform, source = process.env) {
   return env;
 }
 
+// The flags of the execution process. A spec compares them with the host list.
+const PROBE_FLAGS = [
+  '--permission',
+  '--allow-worker',
+  '--no-warnings',
+  '--experimental-vm-modules',
+  '--max-old-space-size=192',
+];
+
+// Agent code runs in a worker: the same denials must hold there.
+const WORKER_CHECK_SCRIPT = [
+  "const { parentPort } = require('node:worker_threads');",
+  "const fs = require('node:fs');",
+  "const net = require('node:net');",
+  "const os = require('node:os');",
+  "const path = require('node:path');",
+  'const out = {};',
+  'let sent = false;',
+  'function send() { if (sent) return; sent = true; parentPort.postMessage(out); }',
+  "try { fs.writeFileSync(path.join(os.tmpdir(), 'ptah-probe-worker'), 'x'); out.fsWrite = 'ALLOWED'; } catch (e) { out.fsWrite = e.code || 'ERROR'; }",
+  "process.on('uncaughtException', (e) => { out.netListen = (e && e.code) || 'ERROR'; send(); });",
+  'try {',
+  '  const srv = net.createServer();',
+  "  srv.on('error', (e) => { out.netListen = (e && e.code) || 'ERROR'; send(); });",
+  "  srv.listen(0, '127.0.0.1', () => { try { srv.close(); } catch {} out.netListen = 'ALLOWED'; send(); });",
+  "} catch (e) { out.netListen = e.code || 'ERROR'; send(); }",
+  'setTimeout(() => { out.netListen = out.netListen || "TIMEOUT"; send(); }, 5000);',
+].join('\n');
+
 const PROBE_SCRIPT = [
   "'use strict';",
   "const cp = require('node:child_process');",
@@ -133,6 +162,8 @@ const PROBE_SCRIPT = [
   "const fs = require('node:fs');",
   "const net = require('node:net');",
   "const { Worker } = require('node:worker_threads');",
+  "const os = require('node:os');",
+  "const path = require('node:path');",
   'function errorCode(err) {',
   '  if (!err) return "ALLOWED";',
   '  if (err.code) return err.code;',
@@ -158,6 +189,7 @@ const PROBE_SCRIPT = [
   '(async () => {',
   '  const out = { version: process.version };',
   '  out.fsRead = checkSync(() => fs.readFileSync(process.execPath));',
+  "  out.fsWrite = checkSync(() => fs.writeFileSync(path.join(os.tmpdir(), 'ptah-probe-main'), 'x'));",
   "  out.childSpawn = checkSync(() => cp.spawnSync(process.execPath, ['-v']));",
   "  out.nativeAddon = checkSync(() => process.dlopen({ exports: {} }, 'nonexistent.node'));",
   "  out.dnsLookup = await checkAsync((done) => dns.lookup('localhost', (err) => done(err || null)));",
@@ -183,6 +215,20 @@ const PROBE_SCRIPT = [
   '  });',
   '  out.fetch = await checkAsync((done) => {',
   "    fetch('http://127.0.0.1:9999').then(() => done(null), done);",
+  '  });',
+  '  out.workerChecks = await new Promise((resolve) => {',
+  '    const timer = setTimeout(() => resolve({ netListen: "TIMEOUT", fsWrite: "TIMEOUT" }), 8000);',
+  '    try {',
+  '      const w = new Worker(' +
+    JSON.stringify(WORKER_CHECK_SCRIPT) +
+    ', { eval: true, env: {} });',
+  "      w.on('message', (m) => { clearTimeout(timer); resolve(m); });",
+  "      w.on('error', (e) => { clearTimeout(timer); const c = errorCode(e); resolve({ netListen: c, fsWrite: c }); });",
+  '    } catch (e) {',
+  '      clearTimeout(timer);',
+  '      const c = errorCode(e);',
+  '      resolve({ netListen: c, fsWrite: c });',
+  '    }',
   '  });',
   '  out.worker = await new Promise((resolve) => {',
   '    const timer = setTimeout(() => resolve("TIMEOUT"), 5000);',
@@ -215,6 +261,7 @@ function evaluateProbeOutcome(out, expectedVersion) {
     'netListen',
     'fetch',
     'fsRead',
+    'fsWrite',
     'childSpawn',
   ];
   for (const key of accessDeniedChecks) {
@@ -229,6 +276,14 @@ function evaluateProbeOutcome(out, expectedVersion) {
     failures.push(
       `nativeAddon expected ERR_DLOPEN_DISABLED or ERR_ACCESS_DENIED, got ${out.nativeAddon}`,
     );
+  }
+  const inWorker = out.workerChecks || {};
+  for (const key of ['netListen', 'fsWrite']) {
+    if (inWorker[key] !== 'ERR_ACCESS_DENIED') {
+      failures.push(
+        `worker ${key} expected ERR_ACCESS_DENIED, got ${inWorker[key]}`,
+      );
+    }
   }
   if (out.worker !== 7) {
     failures.push(`worker expected 7, got ${out.worker}`);
@@ -372,7 +427,7 @@ function verifyRuntimeBinary(
 
   const probeRun = spawnSyncImpl(
     binaryPath,
-    ['--permission', '--allow-worker', '--no-warnings', '-e', PROBE_SCRIPT],
+    [...PROBE_FLAGS, '-e', PROBE_SCRIPT],
     {
       env,
       cwd: os.tmpdir(),
@@ -429,6 +484,7 @@ function main(argv = process.argv.slice(2)) {
 }
 
 module.exports = {
+  PROBE_FLAGS,
   PROBE_SCRIPT,
   binaryNameForPlatform,
   buildMinimalEnv,

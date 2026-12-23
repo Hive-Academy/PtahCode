@@ -25,10 +25,26 @@ export function resolveBundledScriptRuntime(
   return exists(candidate) ? candidate : undefined;
 }
 
+/** True when the app runs from a package (not from `electron .` in development). */
+function isPackagedRun(): boolean {
+  const info = process as NodeJS.Process & {
+    defaultApp?: boolean;
+    resourcesPath?: string;
+  };
+  return Boolean(info.resourcesPath) && !info.defaultApp;
+}
+
 /** Tell the code execution engine which runtime to try first. */
 export function configureScriptRuntime(logger: Logger): void {
+  const bundledPath = resolveBundledScriptRuntime();
+  // A packaged app always ships the runtime: tell the user when it is gone.
+  if (!bundledPath && isPackagedRun()) {
+    logger.warn(
+      'The bundled script runtime is missing from this app. The host runtime is used for execute_code.',
+    );
+  }
   configureSandboxRuntime({
-    bundledPath: resolveBundledScriptRuntime(),
+    bundledPath,
     warn: (message) => logger.warn(message),
   });
 }

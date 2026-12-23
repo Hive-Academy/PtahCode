@@ -246,17 +246,23 @@ async function main(argv = process.argv.slice(2)) {
       tarExe,
     );
 
-    fs.rmSync(outDir, { recursive: true, force: true });
-    fs.mkdirSync(outDir, { recursive: true });
+    // Copy into a sibling folder and rename it at the end: a copy that stops
+    // halfway never leaves a partial runtime in the output folder.
+    const stagingDir = `${outDir}.staging`;
+    fs.rmSync(stagingDir, { recursive: true, force: true });
+    fs.mkdirSync(stagingDir, { recursive: true });
 
     const destBinary = path.join(outDir, layout.outputBinaryName);
-    const destLicense = path.join(outDir, 'LICENSE');
-    fs.copyFileSync(extractedBinary, destBinary);
-    fs.copyFileSync(extractedLicense, destLicense);
+    const stagedBinary = path.join(stagingDir, layout.outputBinaryName);
+    const stagedLicense = path.join(stagingDir, 'LICENSE');
+    fs.copyFileSync(extractedBinary, stagedBinary);
+    fs.copyFileSync(extractedLicense, stagedLicense);
     if (process.platform !== 'win32') {
-      fs.chmodSync(destBinary, 0o755);
-      fs.chmodSync(destLicense, 0o644);
+      fs.chmodSync(stagedBinary, 0o755);
+      fs.chmodSync(stagedLicense, 0o644);
     }
+    fs.rmSync(outDir, { recursive: true, force: true });
+    fs.renameSync(stagingDir, outDir);
 
     console.log(
       `[sandbox-runtime] installed ${path.relative(APP_ROOT, destBinary)} + LICENSE`,

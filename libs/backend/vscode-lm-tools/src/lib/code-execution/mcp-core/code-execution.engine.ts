@@ -31,7 +31,7 @@ import {
   runAsSandboxCall,
   runInSandbox,
 } from './sandbox-process';
-import { resolveSandboxExecutable } from './sandbox-runtime';
+import { resolveSandboxExecutableWithin } from './sandbox-runtime';
 import {
   MAX_PATH_CHARS,
   MAX_SHAPE_CHARS,
@@ -359,10 +359,17 @@ export async function executeCode(
   const api = describeApi(ptahAPI);
   const ended = new AbortController();
   const invoke = createBridge(ptahAPI, signal, ended.signal);
+  // The first choice can take time. It runs before the slot is taken and
+  // ends with the signal or the time limit of this run.
+  const executable = await resolveSandboxExecutableWithin({
+    signal,
+    timeoutMs: timeout,
+    cancelledMessage: EXECUTION_CANCELLED_MESSAGE,
+    timeoutMessage: `Execution timeout (${timeout}ms)`,
+  });
   const release = await acquireSandboxSlot(signal, EXECUTION_CANCELLED_MESSAGE);
 
   try {
-    const executable = await resolveSandboxExecutable();
     const outcome = await runInSandbox(
       {
         source: wrappedCode,

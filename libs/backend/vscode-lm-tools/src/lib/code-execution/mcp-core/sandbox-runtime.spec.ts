@@ -3,6 +3,7 @@ import {
   probeSandboxRuntime,
   resetSandboxRuntimeForTests,
   resolveSandboxExecutable,
+  resolveSandboxExecutableWithin,
   type SandboxRuntimeProbe,
 } from './sandbox-runtime';
 import { SandboxUnavailableError } from './sandbox-process';
@@ -88,6 +89,65 @@ describe('resolveSandboxExecutable', () => {
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0][0]).toContain('did not start');
     expect(warn.mock.calls[0][0]).toContain('no network denial');
+  });
+});
+
+describe('choice after a failed bundled start', () => {
+  afterEach(() => {
+    jest.useRealTimers();
+    resetSandboxRuntimeForTests();
+  });
+
+  it('tries the bundled runtime again after the retry time and warns once', async () => {
+    jest.useFakeTimers({ now: 1_000_000, doNotFake: ['setTimeout'] });
+    let bundledWorks = false;
+    resetSandboxRuntimeForTests(async (executable) => {
+      if (executable === '/b/node') {
+        return bundledWorks ? { version: '26.15.1', netDenied: true } : null;
+      }
+      return { version: '26.0.0', netDenied: true };
+    });
+    const warn = jest.fn();
+    configureSandboxRuntime({ bundledPath: '/b/node', warn });
+    await expect(resolveSandboxExecutable()).resolves.toBe(HOST);
+    bundledWorks = true;
+    await expect(resolveSandboxExecutable()).resolves.toBe(HOST);
+    jest.setSystemTime(1_000_000 + 61_000);
+    await expect(resolveSandboxExecutable()).resolves.toBe('/b/node');
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('resolveSandboxExecutableWithin', () => {
+  afterEach(() => resetSandboxRuntimeForTests());
+
+  const wait = (signal?: AbortSignal, timeoutMs = 5000) =>
+    resolveSandboxExecutableWithin({
+      signal,
+      timeoutMs,
+      cancelledMessage: 'cancelled',
+      timeoutMessage: 'timed out',
+    });
+
+  it('ends at once when the signal aborts during a pending probe', async () => {
+    resetSandboxRuntimeForTests(() => new Promise(() => undefined));
+    configureSandboxRuntime({});
+    const controller = new AbortController();
+    const pending = wait(controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toThrow('cancelled');
+  });
+
+  it('ends when the time limit passes during a pending probe', async () => {
+    resetSandboxRuntimeForTests(() => new Promise(() => undefined));
+    configureSandboxRuntime({});
+    await expect(wait(undefined, 20)).rejects.toThrow('timed out');
+  });
+
+  it('gives the choice when the probe answers in time', async () => {
+    useProbes({ [HOST]: { version: '26.0.0', netDenied: true } });
+    configureSandboxRuntime({});
+    await expect(wait()).resolves.toBe(HOST);
   });
 });
 

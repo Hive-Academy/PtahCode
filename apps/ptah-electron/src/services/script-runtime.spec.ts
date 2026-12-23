@@ -1,6 +1,10 @@
 import { join } from 'node:path';
 
-import { resolveBundledScriptRuntime } from './script-runtime';
+import {
+  configureScriptRuntime,
+  resolveBundledScriptRuntime,
+} from './script-runtime';
+import type { Logger } from '@ptah-extension/vscode-core';
 
 describe('resolveBundledScriptRuntime', () => {
   const root = join('/opt', 'app', 'resources');
@@ -27,5 +31,34 @@ describe('resolveBundledScriptRuntime', () => {
     expect(resolveBundledScriptRuntime(undefined, 'linux', () => true)).toBe(
       undefined,
     );
+  });
+});
+
+describe('configureScriptRuntime', () => {
+  const info = process as NodeJS.Process & {
+    resourcesPath?: string;
+    defaultApp?: boolean;
+  };
+  const before = { r: info.resourcesPath, d: info.defaultApp };
+  afterEach(() => {
+    info.resourcesPath = before.r;
+    info.defaultApp = before.d;
+  });
+
+  it('warns when a packaged app has no bundled runtime', () => {
+    info.resourcesPath = join('/nonexistent', 'resources');
+    info.defaultApp = false;
+    const warn = jest.fn();
+    configureScriptRuntime({ warn } as unknown as Logger);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toContain('missing');
+  });
+
+  it('stays silent in a development run', () => {
+    info.resourcesPath = join('/nonexistent', 'resources');
+    info.defaultApp = true;
+    const warn = jest.fn();
+    configureScriptRuntime({ warn } as unknown as Logger);
+    expect(warn).not.toHaveBeenCalled();
   });
 });

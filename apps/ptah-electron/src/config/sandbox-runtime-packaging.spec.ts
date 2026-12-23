@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Configuration } from 'app-builder-lib';
 import { parse } from 'yaml';
+import { buildSandboxFlags } from '@ptah-extension/vscode-lm-tools';
 
 const { validateConfiguration } =
   require('app-builder-lib/out/util/config/config') as {
@@ -72,6 +73,7 @@ const fetcher = require('../../scripts/fetch-sandbox-runtime.js') as {
 };
 
 const verifier = require('../../scripts/verify-packed-sandbox-runtime.js') as {
+  PROBE_FLAGS: string[];
   evaluateProbeOutcome: (
     out: Record<string, unknown>,
     expectedVersion: string,
@@ -264,6 +266,11 @@ describe('sandbox runtime packaging', () => {
       netListen: 'ERR_ACCESS_DENIED',
       fetch: 'ERR_ACCESS_DENIED',
       fsRead: 'ERR_ACCESS_DENIED',
+      fsWrite: 'ERR_ACCESS_DENIED',
+      workerChecks: {
+        netListen: 'ERR_ACCESS_DENIED',
+        fsWrite: 'ERR_ACCESS_DENIED',
+      },
       childSpawn: 'ERR_ACCESS_DENIED',
       nativeAddon: 'ERR_DLOPEN_DISABLED',
       worker: 7,
@@ -275,6 +282,61 @@ describe('sandbox runtime packaging', () => {
       'fetch expected ERR_ACCESS_DENIED, got ALLOWED',
       'nativeAddon expected ERR_DLOPEN_DISABLED or ERR_ACCESS_DENIED, got ALLOWED',
     ]);
+  });
+
+  it('rejects a worker that can listen or write', () => {
+    const base = {
+      version: 'v26.15.1',
+      tcpConnect: 'ERR_ACCESS_DENIED',
+      udpSend: 'ERR_ACCESS_DENIED',
+      dnsLookup: 'ERR_ACCESS_DENIED',
+      unixConnect: 'ERR_ACCESS_DENIED',
+      netListen: 'ERR_ACCESS_DENIED',
+      fetch: 'ERR_ACCESS_DENIED',
+      fsRead: 'ERR_ACCESS_DENIED',
+      fsWrite: 'ERR_ACCESS_DENIED',
+      childSpawn: 'ERR_ACCESS_DENIED',
+      nativeAddon: 'ERR_DLOPEN_DISABLED',
+      worker: 7,
+    };
+    expect(
+      verifier.evaluateProbeOutcome(
+        { ...base, workerChecks: { netListen: 'ALLOWED', fsWrite: 'ALLOWED' } },
+        'v26.15.1',
+      ),
+    ).toEqual([
+      'worker netListen expected ERR_ACCESS_DENIED, got ALLOWED',
+      'worker fsWrite expected ERR_ACCESS_DENIED, got ALLOWED',
+    ]);
+  });
+
+  it('starts the runtime with the flags of the execution process', () => {
+    expect(verifier.PROBE_FLAGS).toEqual(buildSandboxFlags());
+  });
+
+  it('fetches and verifies the runtime in both local package targets, in order', () => {
+    const project = JSON.parse(
+      readFileSync(join(APP_DIR, 'project.json'), 'utf8'),
+    ) as {
+      targets: Record<string, { options: { commands: string[] } }>;
+    };
+    for (const name of ['package', 'package-local-production']) {
+      const commands = project.targets[name].options.commands;
+      const fetchAt = commands.findIndex((c) =>
+        c.includes('fetch-sandbox-runtime.js'),
+      );
+      const buildAt = commands.findIndex(
+        (c) =>
+          c.includes('electron-builder') ||
+          c.includes('package-local-production.js'),
+      );
+      const verifyAt = commands.findIndex((c) =>
+        c.includes('verify-packed-sandbox-runtime.js'),
+      );
+      expect(fetchAt).toBeGreaterThanOrEqual(0);
+      expect(fetchAt).toBeLessThan(buildAt);
+      expect(verifyAt).toBeGreaterThan(buildAt);
+    }
   });
 
   it('handles macOS codesign checks for non-darwin, unsigned apps, and signed apps', () => {

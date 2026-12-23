@@ -69,8 +69,13 @@ export type SandboxRuntimeProber = (
 interface RuntimeState {
   config: SandboxRuntimeConfig;
   selection?: Promise<string>;
+  /** When set, the choice follows a failed bundled start and is made again after this time. */
+  retryAt?: number;
   warned: boolean;
 }
+
+/** Time after which a choice that followed a failed bundled start is made again, in ms. */
+const RETRY_AFTER_MS = 60_000;
 
 let state: RuntimeState = { config: {}, warned: false };
 let prober: SandboxRuntimeProber = probeSandboxRuntime;
@@ -166,6 +171,7 @@ async function selectExecutable(current: RuntimeState): Promise<string> {
     if (!nodeSupportsPermissionFlag(probe.version)) continue;
     if (probe.netDenied) {
       if (bundledFailed) {
+        current.retryAt = Date.now() + RETRY_AFTER_MS;
         warnOnce(
           'The bundled script runtime did not start. The host runtime is used for execute_code.',
         );
@@ -175,6 +181,7 @@ async function selectExecutable(current: RuntimeState): Promise<string> {
     fallback ??= { executable, version: probe.version };
   }
   if (fallback) {
+    if (bundledFailed) current.retryAt = Date.now() + RETRY_AFTER_MS;
     // One message that states every fact of the choice.
     warnOnce(
       `${
@@ -195,6 +202,15 @@ async function selectExecutable(current: RuntimeState): Promise<string> {
  */
 export function resolveSandboxExecutable(): Promise<string> {
   const current = state;
+  if (
+    current.selection &&
+    current.retryAt !== undefined &&
+    Date.now() >= current.retryAt
+  ) {
+    // The bundled runtime failed at the last choice: try it again.
+    current.selection = undefined;
+    current.retryAt = undefined;
+  }
   if (!current.selection) {
     current.selection = selectExecutable(current).catch((error: unknown) => {
       if (state === current) current.selection = undefined;
@@ -202,4 +218,40 @@ export function resolveSandboxExecutable(): Promise<string> {
     });
   }
   return current.selection;
+}
+
+export interface SandboxRuntimeWaitOptions {
+  readonly signal?: AbortSignal | undefined;
+  readonly timeoutMs: number;
+  readonly cancelledMessage: string;
+  readonly timeoutMessage: string;
+}
+
+/**
+ * Like {@link resolveSandboxExecutable}, but the caller stops waiting when its
+ * signal aborts or its time limit ends. The shared choice continues.
+ */
+export function resolveSandboxExecutableWithin(
+  options: SandboxRuntimeWaitOptions,
+): Promise<string> {
+  const { signal, timeoutMs, cancelledMessage, timeoutMessage } = options;
+  if (signal?.aborted) return Promise.reject(new Error(cancelledMessage));
+  return new Promise<string>((resolve, reject) => {
+    const finish = (settle: () => void): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      settle();
+    };
+    const onAbort = (): void =>
+      finish(() => reject(new Error(cancelledMessage)));
+    const timer = setTimeout(
+      () => finish(() => reject(new Error(timeoutMessage))),
+      timeoutMs,
+    );
+    signal?.addEventListener('abort', onAbort, { once: true });
+    resolveSandboxExecutable().then(
+      (executable) => finish(() => resolve(executable)),
+      (error: unknown) => finish(() => reject(error)),
+    );
+  });
 }
