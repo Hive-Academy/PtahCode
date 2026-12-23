@@ -61,7 +61,7 @@ export type BlueprintSeedResult =
 /** Gap ids the seed fills from its own inputs; every other gap is a question. */
 const NAME_GAP_ID = 'name';
 const GROUPS_GAP_ID = 'groups';
-/** The gap whose answer is a fact for the build-path suggestion. */
+/** The gap whose answer can name a platform. */
 const SCALE_GAP_ID = 'scale';
 /** The state schema's own bound for a deadline, in weeks. */
 const MAX_DEADLINE_WEEKS = 520;
@@ -288,7 +288,7 @@ export function buildBlueprintSeedState(
   }
 
   // The build path is suggested from the facts, never fixed by the blueprint.
-  // The user's answer to the scale gap counts as a fact when the text had none.
+  // The scale gap can name a platform but does not supply a scoring fact.
   const scaleAnswer = answerText(answers[SCALE_GAP_ID]);
   const scaleGap = blueprint.gaps.find((gap) => gap.id === SCALE_GAP_ID);
   const { scoringFacts, preferences } = buildPathEvidence(

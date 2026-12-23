@@ -913,7 +913,8 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
     it('keeps the wording a suggestion and honours a platform I named', () => {
       const text = block(buildNewProjectSeedPrompt(BASE_INTAKE));
       expect(text).toContain('a suggestion, never an answer: I decide');
-      expect(text).toContain('If my text names a platform');
+      expect(text).toContain('is exactly a platform name, recommend it');
+      expect(text).toContain('Never read a platform name out of longer text');
       expect(text).not.toContain('Recommend one option from my facts');
     });
 

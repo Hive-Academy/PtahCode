@@ -41,149 +41,22 @@ function option(id: string, recommended?: boolean): ProjectDecisionOption {
 }
 
 describe('namedBuildPlatforms', () => {
-  it('finds a platform in the value of a user fact, ignoring case', () => {
-    expect(namedBuildPlatforms([fact('we use SUPABASE')])).toEqual([
-      'supabase',
-    ]);
-    expect(namedBuildPlatforms([fact('we like convex')])).toEqual([]);
-  });
-
-  it('finds a platform in the quote when the value does not name it', () => {
+  it('counts exact value and quote fields independently', () => {
     expect(
-      namedBuildPlatforms([fact('a database', 'text', 'Use Convex, please')]),
-    ).toEqual([]);
-    expect(
-      namedBuildPlatforms([fact('a database', 'text', 'Use Convex please')]),
+      namedBuildPlatforms([fact('  CONVEX.dev ', 'text', 'maybe')]),
     ).toEqual(['convex']);
-  });
-
-  it('asks when both platforms are named cleanly', () => {
     expect(
-      buildPlatformPreferences([fact('We use Convex'), fact('Supabase')]),
-    ).toEqual({
-      named: [],
-      ask: true,
-    });
-  });
-
-  it.each([
-    'We decided on Supabase',
-    'Supabase is a no-go',
-    'prefer anything other than Convex',
-    'anything but Convex',
-    'No Convex',
-    'Supabase vs. custom',
-    'Supabase or custom tokens',
-    'we ditched Convex',
-    'Convex is dead to us',
-    'drop Convex',
-    'Convex—hard pass',
-    'Convex is off-the-table',
-    'Convex is prohibited',
-    'pas de Convex',
-    'Convex?',
-    'skip Supabase',
-    'بدون Supabase',
-    'Supabase / custom',
-    'Supabase compared with custom',
-    'Supabase only',
-    'we do not want Supabase',
-    "we'd rather not use Supabase",
-    'Supabase is out',
-    'not Supabase',
-    'anything but Convex',
-    "we can't use Convex",
-    'Supabase is off the table',
-    'exclude Supabase',
-    'Supabase is not an option',
-    'use Supabase or Convex',
-    'Supabase, or Convex?',
-    'Supabase, not Convex',
-    'Supabase instead of Convex',
-    'Supabase instead of Firebase',
-    'we use Supabase for auth or storage',
-    'We use Supabase for auth or another feature',
-    'Use Supabase for auth or custom tokens',
-    'We ruled out Firebase. Convex is our choice.',
-    ...(
-      'except exclude avoid ban forbid reject rather cannot either than compare between alternative ' +
-      'maybe perhaps unsure undecided consider might thinking wondering depends unless however'
-    )
-      .split(' ')
-      .map((cue) => `Supabase, ${cue}.`),
-    'We won’t use Convex',
-    'NO Convex',
-    'We do not want Supabase, they ran an outage on us',
-    'We don’t use Supabase',
-    'Supabase vs Firebase',
-    'Supabase or Convex',
-    'Supabase vs Convex',
-    'Supabase or DynamoDB',
-    'DynamoDB versus Convex',
-    'We tried Convex and later ruled out Convex',
-    'Supabase versus Firebase',
-    'Supabase or Convex, undecided',
-    'Convex instead of Supabase',
-  ])('asks for a choice when the user says "%s"', (words) => {
-    expect(buildPlatformPreferences([fact(words)])).toEqual({
-      named: [],
-      ask: true,
-    });
-    expect(namedBuildPlatforms([fact('Supabase', 'text', words)])).toEqual([]);
-  });
-
-  it('lets a separate clean fact establish one choice', () => {
+      namedBuildPlatforms([fact('maybe', 'user', ' Supabase.COM ')]),
+    ).toEqual(['supabase']);
     expect(
-      buildPlatformPreferences([fact('Maybe Supabase'), fact('We use Convex')]),
-    ).toEqual({ named: ['convex'], ask: false });
-  });
-
-  it('does not name a contested platform', () => {
-    expect(
-      buildPlatformPreferences([fact('No Convex'), fact('We use Convex')]),
+      buildPlatformPreferences([fact('Supabase', 'user', 'Convex')]),
     ).toEqual({ named: [], ask: true });
   });
 
-  it.each([
-    ['we use Supabase', 'supabase'],
-    ['We want to use Convex.', 'convex'],
-    ['Supabase', 'supabase'],
-    ['We decided to use Supabase', 'supabase'],
-  ] as const)('names a platform from neutral words: %s', (value, platform) => {
-    expect(buildPlatformPreferences([fact(value)])).toEqual({
-      named: [platform],
-      ask: false,
-    });
-  });
-
-  it('classifies only fields that mention a platform', () => {
-    expect(buildPlatformPreferences([fact('Maybe', 'text', 'Convex')])).toEqual(
-      { named: ['convex'], ask: false },
-    );
-  });
-
-  it('requires the text quote itself to name the platform', () => {
-    expect(namedBuildPlatforms([fact('Convex', 'text')])).toEqual([]);
-    expect(namedBuildPlatforms([fact('Convex', 'text', 'a database')])).toEqual(
-      [],
-    );
-  });
-
-  it.each(['text', 'user'] as const)(
-    'checks a refusal in a %s value even without a naming quote',
-    (source) => {
-      for (const quote of [undefined, 'backend', 'Convex']) {
-        expect(
-          buildPlatformPreferences([fact('No Convex', source, quote)]),
-        ).toEqual({ named: [], ask: true });
-      }
-    },
-  );
-
-  it('counts a fact the user wrote', () => {
-    expect(namedBuildPlatforms([fact('Supabase', 'user')])).toEqual([
-      'supabase',
-    ]);
+  it('ignores unrelated words beside a confirmed name', () => {
+    expect(
+      buildPlatformPreferences([fact('No Convex'), fact('Convex')]),
+    ).toEqual({ named: ['convex'], ask: false });
   });
 
   it.each(['agent', 'blueprint', 'unknown'] as const)(

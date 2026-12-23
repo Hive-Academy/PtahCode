@@ -299,7 +299,7 @@ describe('buildBlueprintSeedState: build path', () => {
   });
 
   it.each(['Maybe Supabase', 'Use Supabase and Convex'])(
-    'leaves every option unmarked for "%s" despite a scoring lead',
+    'keeps the independent scoring lead for "%s"',
     (quote) => {
       const state = seed(blueprint, {
         facts: [
@@ -313,14 +313,14 @@ describe('buildBlueprintSeedState: build path', () => {
           },
         ],
       });
-      expect(recommendedIds(state)).toEqual([]);
-      expect(buildPath(state).simple?.why).toContain('Not enough facts');
+      expect(recommendedIds(state)).toEqual(['convex']);
+      expect(buildPath(state).simple?.why).toContain('Ptah suggests Convex');
     },
   );
 
   it.each([
-    ['Supabase', 'We want to use Supabase.'],
-    ['Convex', 'We want to use Convex.'],
+    ['Supabase', ' supabase.com '],
+    ['Convex', ' CONVEX.dev '],
   ])('recommends no other path than the %s the user named', (label, said) => {
     const state = seed(blueprint, {
       facts: [

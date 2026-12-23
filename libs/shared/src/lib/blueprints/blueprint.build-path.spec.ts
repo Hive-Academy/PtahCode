@@ -421,7 +421,7 @@ describe.each(ALL)(
       expect(ProjectStateSchema.safeParse(state).success).toBe(true);
     });
 
-    it('counts the answer of the scale gap as a fact when the text has none', () => {
+    it('keeps scale gap prose out of scoring', () => {
       const withoutScale = FACTS.filter((fact) => fact.id !== 'scale');
       const open = seed(blueprint, { facts: withoutScale });
       expect(optionsOf(open).some((option) => option.recommended)).toBe(false);
@@ -433,7 +433,7 @@ describe.each(ALL)(
         optionsOf(answered)
           .filter((option) => option.recommended)
           .map((option) => option.id),
-      ).toEqual(['convex']);
+      ).toEqual([]);
     });
 
     it('ignores unknown facts, so they never count as a no', () => {

@@ -42,7 +42,7 @@ describe('suggestBuildPath: a path wins', () => {
   it('suggests Supabase for relational data, reports, a SQL-friendly team and a tight budget', () => {
     const result = suggest([
       fact(
-        'preferences',
+        'relational-data',
         'We know SQL well and want plain Postgres, with reports for the finance team.',
       ),
       fact('scale', 'About 2,000 members in the first year'),
@@ -60,7 +60,7 @@ describe('suggestBuildPath: a path wins', () => {
   it('suggests Convex for a TypeScript-only small team with live collaborative screens', () => {
     const result = suggest([
       fact('team', 'Three people, we write only TypeScript'),
-      fact('preferences', 'Several people edit one board at the same time.'),
+      fact('live', 'Several people edit one board at the same time.'),
       fact('scale', '300 people'),
     ]);
     expect(suggestedPath(result)).toBe('convex');
@@ -73,44 +73,23 @@ describe('suggestBuildPath: a path wins', () => {
     );
   });
 
-  it('excludes an uncertain agent fact from feature scoring', () => {
+  it('scores the structured live fact independently of an unrelated quote', () => {
     const facts = [
       fact('team', 'Only TypeScript'),
       fact('scale', '300 people'),
     ];
-    const live: ProjectFact = {
+    const live = {
       ...fact('live', 'Live collaborative editing'),
-      source: 'agent',
+      quote: 'Avoid Cоnvex',
     };
     expect(suggestedPath(suggest([...facts, live]))).toBe('convex');
-    expect(
-      suggest([...facts, { ...live, quote: 'No __Convex__' }]).status,
-    ).toBe('not-enough-facts');
   });
-
-  it.each(['agent', 'text', 'user'] as const)(
-    'excludes a live signal quoting an uncertain platform for source %s',
-    (source) => {
-      const other = [
-        fact('team', 'Only TypeScript'),
-        fact('scale', '300 people'),
-      ];
-      for (const quote of ['Avoid Convex', 'Avoid Cоnvex']) {
-        const live = {
-          ...fact('live', 'Live collaborative editing'),
-          source,
-          quote,
-        };
-        expect(suggest([...other, live]).status).toBe('not-enough-facts');
-      }
-    },
-  );
 
   it('suggests a custom build for a data-location rule, existing systems, special rules and large scale', () => {
     const result = suggest([
       fact('data-location', 'Patient data must stay in Germany'),
       fact('existing-systems', 'We must connect to our ERP and a legacy API'),
-      fact('preferences', 'Complex pricing rules and back-office workflows.'),
+      fact('rules', 'Complex pricing rules and back-office workflows.'),
       fact('scale', 'Around 2 million users'),
     ]);
     expect(suggestedPath(result)).toBe('custom');
@@ -313,7 +292,7 @@ describe('suggestBuildPath: phrasing of free text', () => {
 
   it('reads negation of a live need', () => {
     const result = suggest([
-      fact('preferences', 'We need no live updates, a page refresh is fine'),
+      fact('live', 'We need no live updates, a page refresh is fine'),
       fact('scale', '50'),
       fact('budget', 'tight budget'),
     ]);
@@ -331,7 +310,7 @@ describe('suggestBuildPath: phrasing of free text', () => {
       'we want to host it ourselves',
     ]) {
       const result = suggest([
-        fact('preferences', text),
+        fact('data-location', text),
         fact('scale', '3 million'),
         fact('existing-systems', 'a legacy system'),
       ]);
@@ -348,13 +327,13 @@ describe('suggestBuildPath: phrasing of free text', () => {
       '2 million',
       'a few hundred',
       '40 members',
-      '9'.repeat(1490) + 'x 400 users',
       'huge traffic',
     ]) {
       expect(scaleRead(text)).toBe(true);
     }
     // A mid-size number or a vague word is no signal.
     for (const text of [
+      '9'.repeat(1490) + 'x 400 users',
       '40,000 members',
       'thousands',
       'quite a lot',

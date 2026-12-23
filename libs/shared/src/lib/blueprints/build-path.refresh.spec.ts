@@ -27,7 +27,7 @@ function fact(id: string, value: string | null): ProjectFact {
 /** Three known signals: relational data, expected scale and budget. */
 const THREE_SIGNALS: ProjectFact[] = [
   fact(
-    'preferences',
+    'relational-data',
     'We know SQL well and want plain Postgres, with reports for the finance team.',
   ),
   fact('scale', 'About 2,000 members in the first year'),
@@ -97,7 +97,7 @@ describe('refreshBuildPathSuggestion: own-text project', () => {
 
   it('marks no option and says "Not enough facts yet" with fewer than 3 known signals', () => {
     const state = ownText([
-      fact('preferences', 'We want plain Postgres and reports.'),
+      fact('relational-data', 'We want plain Postgres and reports.'),
       fact('budget', 'Our budget is tight'),
     ]);
     const next = refreshBuildPathSuggestion(state);
@@ -107,12 +107,15 @@ describe('refreshBuildPathSuggestion: own-text project', () => {
   });
 
   it.each([
-    ['I already have a Convex account and want to use it.', NOT_ENOUGH_FACTS],
-    ['I already have Convex and want to use it.', NOT_ENOUGH_FACTS],
+    [
+      'I already have a Convex account and want to use it.',
+      'Ptah suggests Supabase',
+    ],
+    ['I already have Convex and want to use it.', 'Ptah suggests Supabase'],
   ])('refreshes a platform mention conservatively: %s', (value, expected) => {
     const state = ownText([...THREE_SIGNALS, fact('preferences-2', value)]);
     const next = refreshBuildPathSuggestion(state);
-    expect(recommended(next)).toEqual([]);
+    expect(recommended(next)).toEqual(['supabase']);
     expect(buildPath(next).simple?.why).toContain(expected);
     expect(buildPath(next).status).toBe('open');
     expect(buildPath(next).answer).toBeUndefined();
@@ -126,9 +129,9 @@ describe('refreshBuildPathSuggestion: own-text project', () => {
       facts: [
         ...THREE_SIGNALS,
         {
-          ...fact('platform', 'I want to use Convex'),
+          ...fact('platform', 'Convex'),
           source: 'text',
-          quote: 'I want to use Convex',
+          quote: 'Convex',
         },
       ],
     });
@@ -151,9 +154,9 @@ describe('refreshBuildPathSuggestion: own-text project', () => {
     const state = ownText(
       [
         {
-          ...fact('platform', 'Use Convex please'),
+          ...fact('platform', 'convex.dev'),
           source: 'text',
-          quote: 'Use Convex please',
+          quote: 'convex.dev',
         },
       ],
       [decision],
@@ -167,7 +170,7 @@ describe('refreshBuildPathSuggestion: own-text project', () => {
       option.id === 'custom' ? { ...option, recommended: true } : option,
     );
     const next = refreshBuildPathSuggestion(
-      ownText([fact('platform', 'Supabase for sure')], [decision]),
+      ownText([fact('platform', 'Supabase')], [decision]),
     );
     expect(recommended(next)).toEqual([]);
   });

@@ -24,10 +24,7 @@ import {
   suggestBuildPath,
 } from './build-path.suggestion';
 
-/**
- * A question with this id that the user answered counts as a fact when the
- * facts hold none. The blueprint seed does the same with its scale gap.
- */
+/** Check the same platform field that the blueprint seed received. */
 const SCALE_QUESTION_ID = 'scale';
 
 export function isRefreshableBuildPath(decision: ProjectDecision): boolean {

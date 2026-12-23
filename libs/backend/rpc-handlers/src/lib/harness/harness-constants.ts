@@ -362,8 +362,9 @@ const BUILD_PATH_BLOCK = [
     '`kind: "build-path"` and `expensive: true`. It has three options, with ' +
     'ids `supabase`, `convex` and `custom`. Ask it in plain words: "How do ' +
     'you want to build it?" A recommendation is a suggestion, never an ' +
-    'answer: I decide. If my text names a platform, recommend it and say ' +
-    'that I named it. Otherwise recommend an option only when at least 3 of ' +
+    'answer: I decide. Only when a whole fact value or quote of mine is ' +
+    'exactly a platform name, recommend it and say that I named it. Never ' +
+    'read a platform name out of longer text of mine. Otherwise recommend an option only when at least 3 of ' +
     'these 8 signals are known from my facts: relational or reporting data, ' +
     'live shared screens, a team that writes only TypeScript, a ' +
     'self-hosting or data-location rule, special business rules, existing ' +

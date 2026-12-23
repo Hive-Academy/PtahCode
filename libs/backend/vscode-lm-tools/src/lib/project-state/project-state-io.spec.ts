@@ -525,8 +525,8 @@ describe('project-state-io', () => {
 
       const facts = [
         {
-          id: 'preferences',
-          label: 'Preferences',
+          id: 'relational',
+          label: 'Relational data',
           value:
             'We know SQL well and want plain Postgres, with reports for the finance team.',
           source: 'agent',

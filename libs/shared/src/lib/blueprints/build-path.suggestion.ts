@@ -9,9 +9,7 @@
  * import it through the main barrel.
  *
  * How it works:
- *  - Eight signals. Each reads the free text of the facts whose id it knows
- *    (a few own ids, then the general start-screen facts such as
- *    `preferences`) and classifies it as `yes`, `no` or unknown. A fact whose
+ *  - Eight signals. Each reads values only from its designated fact ids and classifies it as `yes`, `no` or unknown. A fact whose
  *    source is `unknown` or `blueprint`, or whose value is empty, is unknown.
  *    Unknown is never `no`.
  *  - A signal that the user answered adds points to the paths (see `SIGNALS`).
@@ -27,10 +25,7 @@
  * teams; a custom build fits rules and constraints that no platform covers.
  */
 
-import {
-  buildPlatformPreferences,
-  classifyPlatformField,
-} from './build-path.preferences';
+import { buildPlatformPreferences } from './build-path.preferences';
 import { negatedBefore } from './build-path.negation';
 import type {
   ProjectBuildPath,
@@ -92,8 +87,6 @@ interface SignalDefinition {
   missing: string;
   /** Fact ids written for this signal; a bare yes or no is accepted here. */
   ownIds: readonly string[];
-  /** General start-screen facts that may mention the signal in free text. */
-  generalIds: readonly string[];
   yes: readonly RegExp[];
   no: readonly RegExp[];
   /** Replaces the keyword rule (a number or a size word decides). */
@@ -110,14 +103,15 @@ interface SignalDefinition {
 }
 
 function scaleOf(text: string): Answer | null {
-  const numbers = /\d{1,3}(?:[,\s]\d{3}(?!\d))+|\d+(?:\.\d+)?/g;
-  const suffix = /(?:\s*(thousand|million|k|m))?(?![\p{L}\p{N}])/iuy;
-  for (const count of text.matchAll(numbers)) {
-    suffix.lastIndex = count.index + count[0].length;
-    const unitMatch = suffix.exec(text);
-    if (!unitMatch) continue;
-    const base = Number(count[0].replace(/[,\s]/g, ''));
-    const unit = (unitMatch[1] ?? '').toLowerCase();
+  // A stored scale measurement supplies a count. Digits inside arbitrary prose
+  // (including markup and entities) do not constitute a measurement.
+  const count =
+    /^(?:(?:about|around|approximately)\s+)?(\d{1,3}(?:[, ]\d{3})+|\d+(?:\.\d+)?)(?:\s*(thousand|million|k|m))?(?:\s+(?:users|members|people))?(?:\s+in the first year)?$/.exec(
+      text,
+    );
+  if (count) {
+    const base = Number(count[1].replace(/[, ]/g, ''));
+    const unit = count[2];
     const factor =
       unit === 'k' || unit === 'thousand'
         ? 1_000
@@ -130,14 +124,14 @@ function scaleOf(text: string): Answer | null {
     return null;
   }
   if (
-    /\b(millions?|huge|massive|very large|large scale|high traffic|internet scale)\b/.test(
+    /^(millions?|huge|massive|very large|large scale|high traffic|internet scale)(?: traffic| users)?$/.test(
       text,
     )
   ) {
     return 'yes';
   }
   if (
-    /\b(a few|handful|dozens?|hundreds?|small|tiny|just me|friends|family|pilot|prototype|beta)\b/.test(
+    /^(a few(?: hundred)?|handful|dozens?|hundreds?|small|tiny|just me|friends|family|pilot|prototype|beta)(?: users| members)?$/.test(
       text,
     )
   ) {
@@ -166,7 +160,6 @@ const SIGNALS: readonly SignalDefinition[] = [
     id: 'relational',
     missing: 'relational or reporting data',
     ownIds: ['relational-data', 'relational', 'reporting', 'data-shape'],
-    generalIds: ['preferences', 'what', 'earning'],
     yes: [
       /\brelational\b/,
       /\bsql\b/,
@@ -190,7 +183,6 @@ const SIGNALS: readonly SignalDefinition[] = [
     id: 'live',
     missing: 'live shared screens',
     ownIds: ['live-screens', 'live', 'realtime'],
-    generalIds: ['preferences', 'what', 'platform'],
     yes: [
       /\blive\b/,
       /\breal[- ]?time\b/,
@@ -216,7 +208,6 @@ const SIGNALS: readonly SignalDefinition[] = [
     id: 'team',
     missing: 'whether your team writes only TypeScript',
     ownIds: ['team', 'team-skills', 'typescript-only', 'skills', 'language'],
-    generalIds: ['preferences'],
     yes: [
       /\b(only|just|exclusively|all)\s+(?:in\s+|use\s+|write\s+|know\s+|knows\s+|code\s+in\s+)?(typescript|javascript|ts|js)\b/,
       /\b(typescript|javascript|ts|js)\b[^.,;]{0,20}\bonly\b/,
@@ -236,7 +227,6 @@ const SIGNALS: readonly SignalDefinition[] = [
     id: 'location',
     missing: 'a self-hosting or data-location rule',
     ownIds: ['data-location', 'self-hosting', 'hosting', 'residency'],
-    generalIds: ['preferences', 'platform', 'what'],
     yes: [
       /\bself[- ]?host\w*/,
       /\bhost (it )?ourselves\b/,
@@ -259,7 +249,6 @@ const SIGNALS: readonly SignalDefinition[] = [
     id: 'rules',
     missing: 'special business rules',
     ownIds: ['business-rules', 'special-rules', 'rules'],
-    generalIds: ['preferences', 'what', 'earning'],
     yes: [
       /\b(custom|complex|special|unusual|strict) (pricing|billing|logic|rules?|workflows?|calculations?|approvals?)\b/,
       /\b(special|custom|complex|unusual|strict) business (rules?|logic)\b/,
@@ -286,7 +275,6 @@ const SIGNALS: readonly SignalDefinition[] = [
     id: 'existing',
     missing: 'existing systems to connect',
     ownIds: ['existing-systems', 'existing', 'integrations'],
-    generalIds: ['preferences', 'platform', 'what'],
     yes: [
       /\bexisting (database|db|system|systems|api|apis|backend|software|erp|crm|data|tools?|stack|infrastructure)\b/,
       /\blegacy\b/,
@@ -311,7 +299,6 @@ const SIGNALS: readonly SignalDefinition[] = [
     id: 'scale',
     missing: 'expected scale',
     ownIds: ['scale', 'expected-scale', 'users'],
-    generalIds: [],
     yes: [],
     no: [],
     classify: scaleOf,
@@ -328,7 +315,6 @@ const SIGNALS: readonly SignalDefinition[] = [
     id: 'budget',
     missing: 'budget',
     ownIds: ['budget', 'money', 'cost'],
-    generalIds: ['preferences'],
     yes: [
       /\b(tight|limited|small|low|shoestring|minimal|zero|no) (budget|funding|money)\b/,
       /\bbudgets? (is|are|stays?|remains?)\s+(very |quite |really |fairly )?(tight|limited|small|low|minimal)\b/,
@@ -360,8 +346,8 @@ const PATH_NAME: Record<ProjectBuildPath, string> = {
 
 const PATHS: readonly ProjectBuildPath[] = ['supabase', 'convex', 'custom'];
 
-const BARE_YES = /^(yes|y|yep|yeah|true|sure|definitely|needed|required)\b/;
-const BARE_NO = /^(no|n|nope|false|none|not needed|not required)\b/;
+const BARE_YES = /^(yes|y|yep|yeah|true|sure|definitely|needed|required)$/;
+const BARE_NO = /^(no|n|nope|false|none|not needed|not required)$/;
 
 function hits(
   patterns: readonly RegExp[],
@@ -378,16 +364,10 @@ function hits(
   return { plain, negated };
 }
 
-function classifyText(
-  signal: SignalDefinition,
-  text: string,
-  own: boolean,
-): Answer | null {
+function classifyText(signal: SignalDefinition, text: string): Answer | null {
   if (signal.classify !== undefined) return signal.classify(text);
-  if (own) {
-    if (BARE_YES.test(text)) return 'yes';
-    if (BARE_NO.test(text)) return 'no';
-  }
+  if (BARE_YES.test(text)) return 'yes';
+  if (BARE_NO.test(text)) return 'no';
   const yes = hits(signal.yes, text);
   const no = hits(signal.no, text);
   // A negated "yes" word ("no live updates") says no; a negated "no" word
@@ -409,17 +389,12 @@ function readSignal(
   signal: SignalDefinition,
   facts: readonly ProjectFact[],
 ): Answer | null {
-  for (const [ids, own] of [
-    [signal.ownIds, true],
-    [signal.generalIds, false],
-  ] as const) {
-    for (const fact of facts) {
-      if (!ids.includes(fact.id)) continue;
-      const text = usableText(fact);
-      if (text === null) continue;
-      const answer = classifyText(signal, text, own);
-      if (answer !== null) return answer;
-    }
+  for (const fact of facts) {
+    if (!signal.ownIds.includes(fact.id)) continue;
+    const text = usableText(fact);
+    if (text === null) continue;
+    const answer = classifyText(signal, text);
+    if (answer !== null) return answer;
   }
   return null;
 }
@@ -441,15 +416,8 @@ export function suggestBuildPath(
       note: NOT_ENOUGH_FACTS,
     };
   }
-  // Platform-bearing prose belongs to the preference rule. In particular,
-  // an agent value cannot turn an uncertain platform into a feature signal.
-  const signalFacts = input.facts.filter((fact) =>
-    [fact.value, fact.quote].every(
-      (field) => classifyPlatformField(field).mentions.length === 0,
-    ),
-  );
   return scoreSignals(
-    SIGNALS.map((signal) => readSignal(signal, signalFacts)),
+    SIGNALS.map((signal) => readSignal(signal, input.facts)),
     input.needs,
     input.excludedPaths,
   );

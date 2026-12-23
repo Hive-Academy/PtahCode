@@ -1,49 +1,66 @@
-import { classifyPlatformField } from './build-path.preferences';
+import {
+  buildPlatformPreferences,
+  classifyPlatformField,
+} from './build-path.preferences';
+import { suggestBuildPath } from './build-path.suggestion';
 
-describe('classifyPlatformField: normalization bounds', () => {
+describe('whole platform fields', () => {
   it.each([
-    ['descending classes', '\u0315'.repeat(33) + '\u0300'.repeat(32)],
-    ['separated marks', 'a\u0301 '.repeat(65)],
-    ['supplementary marks', '\u{1d185}'.repeat(65)],
-  ])('skips every normalization above 64 marks: %s', (_label, marks) => {
-    const normalize = jest.spyOn(String.prototype, 'normalize');
-    try {
-      const result = classifyPlatformField('Convex ' + marks);
-      expect(normalize).not.toHaveBeenCalled();
-      expect(result).toEqual({
-        mentions: ['supabase', 'convex'],
-        clean: false,
+    ['  CoNvEx  ', 'convex'],
+    [' SuPaBaSe ', 'supabase'],
+    ['\tCONVEX.DEV\n', 'convex'],
+    ['SUPABASE.COM', 'supabase'],
+  ])('confirms %j', (field, expected) => {
+    expect(classifyPlatformField(field)).toBe(expected);
+  });
+
+  it('ignores generated fields outside the allowlist', () => {
+    let seed = 0x68d4f0ae;
+    const random = (limit: number) => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return Math.floor((seed / 0x100000000) * limit);
+    };
+    const tokens = [
+      'Convex',
+      'Supabase.com',
+      'convex.dev',
+      'Supabase',
+      '<b>',
+      '</b>',
+      '&#118;',
+      '&ZeroWidthSpace;',
+      'only TypeScript',
+      'live screens',
+      'tight budget',
+      ' ',
+    ];
+    const names = new Set(['convex', 'supabase', 'convex.dev', 'supabase.com']);
+    const baseline = suggestBuildPath({ facts: [], needs: {} });
+    const ids = ['platform', 'preferences', 'what', 'earning'];
+    let checked = 0;
+    while (checked < 2500) {
+      let field = '';
+      const length = 2 + random(18);
+      for (let i = 0; i < length; i++) {
+        field +=
+          random(3) === 0
+            ? String.fromCodePoint(random(0x110000))
+            : tokens[random(tokens.length)];
+      }
+      if (names.has(field.trim().toLowerCase())) continue;
+      const fact = {
+        id: ids[checked % ids.length],
+        label: 'Platform',
+        value: field,
+        quote: field,
+        source: 'user' as const,
+      };
+      checked++;
+      expect(buildPlatformPreferences([fact])).toEqual({
+        named: [],
+        ask: false,
       });
-    } finally {
-      normalize.mockRestore();
+      expect(suggestBuildPath({ facts: [fact], needs: {} })).toEqual(baseline);
     }
-  });
-
-  it('still normalizes a field containing exactly 64 marks', () => {
-    const normalize = jest.spyOn(String.prototype, 'normalize');
-    try {
-      const result = classifyPlatformField('Con' + '\u0301'.repeat(64) + 'vex');
-      expect(normalize).toHaveBeenCalled();
-      expect(result).toEqual({ mentions: ['convex'], clean: false });
-    } finally {
-      normalize.mockRestore();
-    }
-  });
-});
-
-describe('classifyPlatformField: loose spelling stays non-affirmative', () => {
-  it.each([
-    ['CОNVEX', 'convex'],
-    ['СОNΝЕΧ', 'convex'],
-    ['SΥPΑBΑSΕ', 'supabase'],
-    ['ConvÉx maybe', 'convex'],
-    ['Con<EM>v</EM>ex', 'convex'],
-    ['Con&SHY;vex', 'convex'],
-    ['Supa<b>base</b>', 'supabase'],
-  ])('detects %s without calling it a choice', (text, platform) => {
-    expect(classifyPlatformField(text)).toEqual({
-      mentions: [platform],
-      clean: false,
-    });
   });
 });

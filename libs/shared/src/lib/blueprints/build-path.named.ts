@@ -1,5 +1,5 @@
 /**
- * A build platform that the user named in their own words ("use Supabase").
+ * A build platform that the user named in their own words ("Supabase").
  * That is the user's choice, not a score: the build-path suggestion never
  * recommends another path next to it. Shared by the blueprint seed and the
  * refresh, so both treat a named platform the same way. Pure and zod-free.
