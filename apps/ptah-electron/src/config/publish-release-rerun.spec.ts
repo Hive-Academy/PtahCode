@@ -75,18 +75,16 @@ describe('publish-electron version-bump pull request detection', () => {
   const tagStep = stepBody('Create git tag and version bump PR to main');
 
   it('does not count a closed pull request as a finished bump', () => {
-    expect(tagStep).toContain('select(.state != "CLOSED")');
+    expect(tagStep).toContain('.state == "open" or .merged_at != null');
   });
 
-  it('counts only pull requests from this repository', () => {
-    expect(tagStep).toMatch(/--json state,isCrossRepository/);
-    expect(tagStep).toContain('select(.isCrossRepository | not)');
-    expect(tagStep).toMatch(/--state all --limit \d{3,}/);
+  it('lists only pull requests whose head is in this repository', () => {
+    expect(tagStep).toContain('repos/${GITHUB_REPOSITORY}/pulls');
+    expect(tagStep).toContain('head="${GITHUB_REPOSITORY%%/*}:${BRANCH}"');
+    expect(tagStep).not.toContain('isCrossRepository');
   });
 
-  it('still looks at every state so a merged bump is found', () => {
-    expect(tagStep).toMatch(
-      /gh pr list --head "\$BRANCH" --base main --state all/,
-    );
+  it('looks at every state so a merged bump is found', () => {
+    expect(tagStep).toContain('-f state=all');
   });
 });
