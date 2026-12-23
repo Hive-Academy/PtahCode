@@ -227,6 +227,11 @@ export function resetPassage(
   return undefined;
 }
 
+/** The provider itself reported the value, by a documented source or not. */
+function isProviderReported(source: PlanLimitWindow['usedSource']): boolean {
+  return source === 'provider-api' || source === 'provider-unofficial';
+}
+
 /**
  * Classify one window. First match wins (Decision 1, design §2.1):
  *
@@ -239,7 +244,8 @@ export function resetPassage(
  * 5. `aged` — observed longer ago than `freshnessMs`, or the provider status
  *    is `stale`.
  * 6. Fresh unofficial pool observations are near limit at 90%.
- * 7. `not-confirmed` — the last reset is unknown, so freshness cannot be
+ * 7. `not-confirmed` — the last reset is unknown and the provider reported
+ *    neither the next reset nor an unstarted window, so freshness cannot be
  *    established.
  * 8. `near-limit` — at or above `nearLimitPercent`; otherwise `ok`.
  */
@@ -259,17 +265,18 @@ export function classifyWindow(
   const age = ctx.now - windowObservedAt(window);
   if (ctx.status === 'stale' || !(age <= ctx.freshnessMs)) return 'aged';
   if (hasUnofficialPoolNearLimit(window, ctx)) return 'near-limit';
-  // A fresh authoritative response reports the usage for its current window.
-  // Some APIs (notably Claude's /usage response) expose only the *next*
-  // reset, so requiring a historical reset timestamp incorrectly makes every
-  // fresh provider reading "not confirmed". A fresh provider reading of 0%
-  // with no reset is a window that has not started (Claude's /usage reports
-  // `five_hour: {utilization: 0, resets_at: null}` after an idle spell).
+  // A fresh provider response reports the usage for its current window. Some
+  // sources (Claude's /usage response, the Antigravity CLI's `/usage`) expose
+  // only the *next* reset, so requiring a historical reset timestamp
+  // incorrectly makes every fresh provider reading "not confirmed". A fresh
+  // provider reading of 0% with no reset is a window that has not started
+  // (Claude's /usage reports `five_hour: {utilization: 0, resets_at: null}`
+  // after an idle spell; the Antigravity CLI reports an epoch reset).
   const providerCurrent =
-    (window.resetSource === 'provider-api' &&
+    (isProviderReported(window.resetSource) &&
       window.resetsAt !== undefined &&
       window.resetsAt > ctx.now) ||
-    (window.usedSource === 'provider-api' &&
+    (isProviderReported(window.usedSource) &&
       window.resetsAt === undefined &&
       percent === 0);
   if (window.lastResetAt === undefined && !providerCurrent) {

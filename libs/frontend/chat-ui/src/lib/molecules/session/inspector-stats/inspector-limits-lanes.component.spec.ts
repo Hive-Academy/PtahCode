@@ -744,7 +744,7 @@ describe('Plan Limits provider states', () => {
     expect(rows).toHaveLength(4);
     expect([...rows].map(row => row.querySelectorAll('i[data-on]').length)).toEqual([7, 1, 0, 0]);
     rows.forEach((row, index) => {
-      expect(row.getAttribute('data-state')).toBe('unconfirmed');
+      expect(row.getAttribute('data-state')).toBe('healthy');
       expect(row.querySelectorAll('.segs i')).toHaveLength(10);
       // Assistive text keeps what the short row leaves out.
       const spoken = row.querySelector('.sr-only')?.textContent ?? '';
