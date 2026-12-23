@@ -18,11 +18,15 @@
  * starts also receives the option, and its own git call in a bare repository
  * is refused. A bare repository used as a workspace root, with `cwd` set to
  * it, is refused for the read subcommands unless the caller passes
- * `--git-dir` or `GIT_DIR`. A read that can refresh the index (`status`,
- * `diff`, `diff-files`, `diff-index`, `describe`) can start a
+ * `--git-dir` or `GIT_DIR`. `status` can refresh the index and start a
  * `post-index-change` hook, so it gets the bare option only when optional
  * locks are off: `--no-optional-locks` in the list, or `GIT_OPTIONAL_LOCKS=0`
- * in the environment of the child.
+ * in the environment of the child. `diff`, `diff-files`, `diff-index` and
+ * `describe` can write the index even then, so they get the base options.
+ * A text conversion program with a cache (`diff.<driver>.cachetextconv`)
+ * writes `refs/notes/textconv/<driver>`, which can start a
+ * `reference-transaction` hook: this is the same limit as for the program
+ * itself.
  *
  * A read form is decided from a list of options that only read, never from a
  * list of options that write: git accepts a prefix of a long option and a
@@ -148,18 +152,13 @@ const GIT_READ_SUBCOMMANDS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Subcommands that only read, but can refresh and write the index. That write
- * can start a `post-index-change` hook, which would receive the bare option.
- * They get the bare option only when optional locks are off, because the index
- * is then not written.
+ * `status` only reads. It can refresh the index and so start a
+ * `post-index-change` hook, which would receive the bare option. It gets the
+ * bare option only when optional locks are off, because the index is then not
+ * written. `diff`, `diff-files`, `diff-index` and `describe` can write the
+ * index even then, so they are not in any read list.
  */
-const GIT_INDEX_REFRESH_SUBCOMMANDS: ReadonlySet<string> = new Set([
-  'describe',
-  'diff',
-  'diff-files',
-  'diff-index',
-  'status',
-]);
+const GIT_INDEX_REFRESH_SUBCOMMANDS: ReadonlySet<string> = new Set(['status']);
 
 /**
  * Git accepts an unambiguous prefix of a long option (`--del` for
@@ -402,8 +401,8 @@ const GIT_CONDITIONAL_READ_SUBCOMMANDS: Readonly<
 
 /**
  * The host options for one git argument list. `GIT_HOST_OPTION_ARGS` when the
- * parsed subcommand only reads, else `GIT_HOST_BASE_OPTION_ARGS`. A read that
- * can refresh the index counts only when optional locks are off: the list has
+ * parsed subcommand only reads, else `GIT_HOST_BASE_OPTION_ARGS`. `status`
+ * counts only when optional locks are off: the list has
  * `--no-optional-locks`, or the caller sets `optionalLocksOff` because the
  * child gets `GIT_OPTIONAL_LOCKS=0`. A list with no subcommand that can be
  * read, and a subcommand that is not known, get the base options.

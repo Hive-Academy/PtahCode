@@ -3,12 +3,14 @@
 Rule for every call that starts `git` on a user workspace: `-c core.fsmonitor=false` on every call.
 `-c safe.bareRepository=explicit` only when the parsed subcommand is on the read-only allowlist
 (`libs/backend/platform-core/src/utils/git-host-options.ts`). An unknown subcommand gets only the
-first option. The guard test `git-direct-calls.guard.spec.ts` fails on a new direct call.
+first option. The guard test `git-direct-calls.guard.spec.ts` fails on a new file that starts `git` without the
+shared options. It checks each file, not each call.
 
-A read that can refresh the index (`status`, `diff`, `diff-files`, `diff-index`, `describe`) gets
-the bare repository option only when optional locks are off: `--no-optional-locks` in the list, or
-`GIT_OPTIONAL_LOCKS=0` in the environment of the child (`execGit` sets it). Other direct callers of
-`status` get the file monitor option only.
+`status` can refresh the index. It gets the bare repository option only when optional locks are
+off: `--no-optional-locks` in the list, or `GIT_OPTIONAL_LOCKS=0` in the environment of the child
+(`execGit` sets it). Other direct callers of `status` get the file monitor option only. `diff`,
+`diff-files`, `diff-index` and `describe` can write the index even with optional locks off, so
+they always get the file monitor option only.
 
 ## Calls that use the shared options
 
@@ -17,7 +19,7 @@ the bare repository option only when optional locks are off: `--no-optional-lock
 | `libs/backend/vscode-core/src/utils/exec-git.ts` (`execGit`, `execGitBuffer`) | all | `gitHostOptionArgs` on both spawn paths |
 | `libs/backend/platform-electron/src/git/task-cleanup.adapter.ts` | worktree (list, remove), symbolic-ref, status, ls-files, merge-base, show-ref, branch, rev-parse (`--git-common-dir`, through the worktree lease) | `withGitHostOptions` |
 | `libs/backend/platform-cli/src/git/task-cleanup.adapter.ts` | same list as the Electron adapter | `withGitHostOptions` |
-| `libs/backend/lane-outcomes/src/lib/worktree-change-tracker.ts` | rev-parse, merge-base, for-each-ref, diff, ls-files (with `--no-optional-locks`) | `withGitHostOptions` |
+| `libs/backend/lane-outcomes/src/lib/worktree-change-tracker.ts` | rev-parse, merge-base, for-each-ref, diff (file monitor option only), ls-files | `withGitHostOptions` |
 | `libs/backend/harness-sync/src/lib/gitignore/gitignore-writer.ts` | ls-files | `withGitHostOptions` |
 | `libs/backend/harness-sync/src/lib/targets/retirement-proof.ts` | ls-files (`--error-unmatch`) and the probes of the runner in that file | `withGitHostOptions` |
 | `libs/backend/cli-agent-runtime/src/lib/capabilities/claude-approval.reader.ts` | rev-parse, ls-files, check-ignore (argv of the caller, with `-C <cwd>`) | `withGitHostOptions` |

@@ -66,25 +66,31 @@ describe('gitHostOptionArgs', () => {
     expect(gitHostOptionArgs([verb, '-q'])).toBe(FULL);
   });
 
-  describe.each(['describe', 'diff', 'diff-files', 'diff-index', 'status'])(
-    'the index refresh subcommand %s',
+  describe.each(['status'])('the index refresh subcommand %s', (verb) => {
+    it('gives only the file monitor option while optional locks are on', () => {
+      expect(gitHostOptionArgs([verb])).toBe(BASE);
+      expect(gitHostOptionArgs(['-C', '/r', verb, '-q'])).toBe(BASE);
+    });
+
+    it('gives the full options with --no-optional-locks in the list', () => {
+      expect(gitHostOptionArgs(['--no-optional-locks', verb])).toBe(FULL);
+      expect(gitHostOptionArgs(['-C', '/r', '--no-optional-locks', verb])).toBe(
+        FULL,
+      );
+    });
+
+    it('gives the full options when the child has GIT_OPTIONAL_LOCKS=0', () => {
+      expect(gitHostOptionArgs([verb], true)).toBe(FULL);
+      expect(gitHostOptionArgs([verb], false)).toBe(BASE);
+    });
+  });
+
+  it.each(['describe', 'diff', 'diff-files', 'diff-index'])(
+    'gives only the file monitor option to %s, which can write the index with optional locks off',
     (verb) => {
-      it('gives only the file monitor option while optional locks are on', () => {
-        expect(gitHostOptionArgs([verb])).toBe(BASE);
-        expect(gitHostOptionArgs(['-C', '/r', verb, '-q'])).toBe(BASE);
-      });
-
-      it('gives the full options with --no-optional-locks in the list', () => {
-        expect(gitHostOptionArgs(['--no-optional-locks', verb])).toBe(FULL);
-        expect(
-          gitHostOptionArgs(['-C', '/r', '--no-optional-locks', verb]),
-        ).toBe(FULL);
-      });
-
-      it('gives the full options when the child has GIT_OPTIONAL_LOCKS=0', () => {
-        expect(gitHostOptionArgs([verb], true)).toBe(FULL);
-        expect(gitHostOptionArgs([verb], false)).toBe(BASE);
-      });
+      expect(gitHostOptionArgs([verb])).toBe(BASE);
+      expect(gitHostOptionArgs(['--no-optional-locks', verb])).toBe(BASE);
+      expect(gitHostOptionArgs([verb], true)).toBe(BASE);
     },
   );
 
@@ -132,7 +138,7 @@ describe('gitHostOptionArgs', () => {
     expect(gitHostOptionArgs(['-C', 'C:\\a b\\c', 'rev-parse', 'HEAD'])).toBe(
       FULL,
     );
-    expect(gitHostOptionArgs(['--no-optional-locks', 'diff'])).toBe(FULL);
+    expect(gitHostOptionArgs(['--no-optional-locks', 'log'])).toBe(FULL);
     expect(gitHostOptionArgs(['--no-optional-locks', 'commit'])).toBe(BASE);
     expect(gitHostOptionArgs(['-c', 'a.b=c', 'commit', '-m', 'status'])).toBe(
       BASE,

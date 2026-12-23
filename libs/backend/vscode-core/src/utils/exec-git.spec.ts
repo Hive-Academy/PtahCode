@@ -452,17 +452,24 @@ describe('host git options', () => {
     expect(gitHostOptionArgs([verb, '-q'])).toBe(GIT_HOST_OPTION_ARGS);
   });
 
-  it.each(['status', 'diff'])(
-    'gives the bare repository option to %s through execGit, which turns optional locks off',
-    async (verb) => {
-      await execGit([verb], WS);
+  it('gives the bare repository option to status through execGit, which turns optional locks off', async () => {
+    await execGit(['status'], WS);
 
-      expect(mockSpawn.mock.calls[0][1]).toEqual([
-        ...GIT_HOST_OPTION_ARGS,
-        verb,
-      ]);
-    },
-  );
+    expect(mockSpawn.mock.calls[0][1]).toEqual([
+      ...GIT_HOST_OPTION_ARGS,
+      'status',
+    ]);
+  });
+
+  it('gives only the file monitor option to diff, which can write the index', async () => {
+    await execGit(['diff', '--numstat'], WS);
+
+    expect(mockSpawn.mock.calls[0][1]).toEqual([
+      ...GIT_HOST_BASE_OPTION_ARGS,
+      'diff',
+      '--numstat',
+    ]);
+  });
 
   it.each(['commit', 'merge', 'checkout', 'rebase', 'push', 'worktree'])(
     'keeps the bare repository option off the hook-capable subcommand %s',
