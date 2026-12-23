@@ -108,6 +108,15 @@ export class DecisionViewComponent {
   /** What to tell the user about an answer in the chat box: why it was refused, or that its text may remain. */
   protected readonly clearBlock = signal('');
 
+  private readonly refusedChoice = signal<{
+    view: ProjectView;
+    optionId: string;
+  } | null>(null);
+  protected readonly refusedOptionId = computed(() => {
+    const refused = this.refusedChoice();
+    return refused?.view === this.view() ? refused.optionId : null;
+  });
+
   protected readonly item = computed<DecisionView | null>(
     () =>
       this.view().decisions.find((v) => v.decision.id === this.decisionId()) ??
@@ -276,6 +285,7 @@ export class DecisionViewComponent {
   }
 
   protected choose(option: ProjectDecisionOption, event: Event): void {
+    this.refusedChoice.set(null);
     if (this.isCostly()) {
       this.opener.set(event.currentTarget as HTMLElement);
       this.dialogOption.set(option.id);
@@ -321,6 +331,7 @@ export class DecisionViewComponent {
   }
 
   private stage(optionId: string): void {
+    this.refusedChoice.set(null);
     const d = this.decision();
     if (!d) return;
     if (stageAnswer(this.outbox, this.rootKey(), this.tabId(), d, optionId)) {
@@ -332,9 +343,14 @@ export class DecisionViewComponent {
       );
       this.staged.emit({ decisionId: d.id, optionId });
     } else {
-      this.clearBlock.set(
-        this.outbox.draftBlockReason(this.rootKey(), 'decision', d.id) ?? '',
+      const reason = this.outbox.draftBlockReason(
+        this.rootKey(),
+        'decision',
+        d.id,
       );
+      this.clearBlock.set(reason ?? '');
+      if (reason === null)
+        this.refusedChoice.set({ view: this.view(), optionId });
     }
   }
 }

@@ -17,7 +17,10 @@ import {
 import type { DecisionStanding, DecisionView } from '../state/apply-outbox';
 import { ViewDepthService } from '../depth/view-depth.service';
 import { costlyLabel, decisionLede } from './decision-text';
-import { DecisionOptionsComponent } from './decision-options.component';
+import {
+  DecisionOptionsComponent,
+  type DecisionSelectionReset,
+} from './decision-options.component';
 
 interface StandingLabel {
   status: PtahStatus;
@@ -73,6 +76,8 @@ const SOURCE_LABEL: Record<ProjectValueSource, string | null> = {
 })
 export class DecisionRowComponent {
   public readonly view = input.required<DecisionView>();
+  public readonly choiceChanged = input(false);
+  public readonly selectionReset = input<DecisionSelectionReset | null>(null);
   /** The options and actions are open. */
   public readonly expanded = input(false);
   /** The first row carries the one primary action. */

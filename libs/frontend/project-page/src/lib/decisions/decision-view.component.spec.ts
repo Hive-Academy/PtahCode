@@ -187,6 +187,47 @@ describe('DecisionViewComponent', () => {
 
   afterEach(() => fixture.destroy());
 
+  it('explains a refused stale choice and stages the updated answer on retry', () => {
+    setup([decision()]);
+    const draft = jest.spyOn(outbox, 'draftDecision');
+    const staged = jest.fn();
+    fixture.componentInstance.staged.subscribe(staged);
+    const updated = decision({ title: 'Updated sign-in choice?' });
+    TestBed.inject(ProjectStateStore).applyPull(ROOT, {
+      kind: 'ok',
+      state: makeState([updated], { revision: 2 }),
+    });
+
+    button('Choose this option')?.click();
+    fixture.detectChanges();
+    expect(
+      el.querySelector('[data-testid="choice-changed"]')?.textContent,
+    ).toContain(
+      'The choice changed on the page. Check the new text and choose again.',
+    );
+    expect(record().entries).toEqual([]);
+    expect(staged).not.toHaveBeenCalled();
+    expect(restore).not.toHaveBeenCalled();
+    expect(draft.mock.results[0].value).toBe(false);
+
+    bind();
+    expect(el.querySelector('h2')?.textContent).toContain(updated.title);
+    expect(el.querySelector('[data-testid="choice-changed"]')).toBeNull();
+    button('Choose this option')?.click();
+    bind();
+    expect(record().entries).toHaveLength(1);
+    expect(record().entries[0]).toMatchObject({ value: 'a' });
+    expect(record().entries[0].text).toContain(
+      updated.title.replace(/\?$/, ''),
+    );
+    expect(draft).toHaveBeenCalledTimes(2);
+    expect(draft).toHaveBeenLastCalledWith(ROOT, updated, 'a');
+    expect(draft.mock.results[1].value).toBe(true);
+    expect(staged).toHaveBeenCalledTimes(1);
+    expect(restore).toHaveBeenCalledTimes(1);
+    expect(el.querySelector('[data-testid="choice-changed"]')).toBeNull();
+  });
+
   it('shows the heading, the options side by side and a Choose button named like the option title', () => {
     setup([decision()]);
     expect(el.querySelector('h2')?.textContent).toContain(

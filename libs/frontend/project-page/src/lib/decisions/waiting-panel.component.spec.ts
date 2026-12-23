@@ -134,6 +134,48 @@ describe('WaitingPanelComponent', () => {
     queued = [];
   });
 
+  it('restores a refused native radio and lets the same option be retried after refresh', () => {
+    setup([decision('one')]);
+    const draft = jest.spyOn(outbox, 'draftDecision');
+    const updated = decision('one', { title: 'Updated decision?' });
+    store.applyPull(ROOT, {
+      kind: 'ok',
+      state: { ...makeState([updated]), revision: 2 },
+    });
+    const radio = () =>
+      el.querySelector('input[type="radio"]') as HTMLInputElement;
+
+    radio().click();
+    fixture.detectChanges();
+    expect(radio().checked).toBe(false);
+    expect(
+      el.querySelector('[data-testid="choice-changed"]')?.textContent,
+    ).toContain(
+      'The choice changed on the page. Check the new text and choose again.',
+    );
+    expect(record().entries).toEqual([]);
+    expect(restore).not.toHaveBeenCalled();
+    expect(draft).toHaveBeenCalledTimes(1);
+    expect(draft.mock.results[0].value).toBe(false);
+
+    bind();
+    expect(titles()).toEqual(['Updated decision?']);
+    expect(el.querySelector('[data-testid="choice-changed"]')).toBeNull();
+    radio().click();
+    bind();
+    expect(radio().checked).toBe(true);
+    expect(record().entries).toHaveLength(1);
+    expect(record().entries[0]).toMatchObject({ value: 'a' });
+    expect(record().entries[0].text).toContain(
+      updated.title.replace(/\?$/, ''),
+    );
+    expect(draft).toHaveBeenCalledTimes(2);
+    expect(draft).toHaveBeenLastCalledWith(ROOT, updated, 'a');
+    expect(draft.mock.results[1].value).toBe(true);
+    expect(restore).toHaveBeenCalledTimes(1);
+    expect(el.querySelector('[data-testid="choice-changed"]')).toBeNull();
+  });
+
   it('lists costly decisions first, then costly-after, then the rest', () => {
     setup([
       decision('plain'),
@@ -355,6 +397,10 @@ describe('WaitingPanelComponent', () => {
     fixture.detectChanges();
     expect(blocked()).toContain('earlier answer is already in your chat box');
     expect(record().entries.map((e) => e.value)).toEqual(['a']);
+    const radios = el.querySelectorAll<HTMLInputElement>('input[type="radio"]');
+    expect(radios[0].checked).toBe(true);
+    expect(radios[1].checked).toBe(false);
+    expect(el.querySelector('[data-testid="choice-changed"]')).toBeNull();
 
     button('Clear my answer')?.click();
     fixture.detectChanges();

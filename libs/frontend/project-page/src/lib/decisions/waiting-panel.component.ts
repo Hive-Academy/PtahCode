@@ -16,6 +16,7 @@ import {
 } from '../state/project-outbox.service';
 import { CostlyDecisionDialogComponent } from './costly-decision-dialog.component';
 import { stageAnswer } from './decision-text';
+import type { DecisionSelectionReset } from './decision-options.component';
 import { DecisionRowComponent } from './decision-row.component';
 import { WaitingQuestionsComponent } from './waiting-questions.component';
 
@@ -62,6 +63,18 @@ export class WaitingPanelComponent {
   protected readonly dialogId = signal<string | null>(null);
   /** What to tell the user about an answer in the chat box: why it was refused, or that its text may remain. */
   protected readonly clearBlock = signal('');
+  private resetKey = 0;
+  private readonly refusedChoice = signal<{
+    view: ProjectView;
+    decisionId: string;
+    optionId: string;
+    changed: boolean;
+    reset: DecisionSelectionReset;
+  } | null>(null);
+  protected readonly activeRefusal = computed(() => {
+    const refused = this.refusedChoice();
+    return refused?.view === this.view() ? refused : null;
+  });
   protected readonly opener = signal<HTMLElement | null>(null);
 
   protected readonly rows = computed(() => {
@@ -167,10 +180,8 @@ export class WaitingPanelComponent {
     );
   }
 
-  private stage(
-    decision: ProjectDecision,
-    optionId: string,
-  ): void {
+  private stage(decision: ProjectDecision, optionId: string): void {
+    this.refusedChoice.set(null);
     const staged = stageAnswer(
       this.outbox,
       this.rootKey(),
@@ -178,15 +189,25 @@ export class WaitingPanelComponent {
       decision,
       optionId,
     );
-    this.clearBlock.set(
-      staged
-        ? ''
-        : (this.outbox.draftBlockReason(
-            this.rootKey(),
-            'decision',
-            decision.id,
-          ) ?? ''),
-    );
+    const reason = staged
+      ? null
+      : this.outbox.draftBlockReason(this.rootKey(), 'decision', decision.id);
+    if (!staged) {
+      const current = this.outbox
+        .viewFor(this.rootKey())()
+        ?.decisions.find((row) => row.decision.id === decision.id);
+      this.refusedChoice.set({
+        view: this.view(),
+        decisionId: decision.id,
+        optionId,
+        changed: reason === null,
+        reset: {
+          key: ++this.resetKey,
+          selectedId: current?.pendingOptionId ?? null,
+        },
+      });
+    }
+    this.clearBlock.set(reason ?? '');
   }
 
   protected confirm(decision: ProjectDecision, optionId: string): void {
