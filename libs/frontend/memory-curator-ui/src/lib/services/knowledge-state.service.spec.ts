@@ -1170,20 +1170,28 @@ describe('KnowledgeStateService', () => {
       });
       return { promise, resolve, reject };
     };
+    type Binding = {
+      baseId: string | null;
+      enabled: boolean;
+      disclosureAckAt: number | null;
+      decisionBranch: 'open' | 'product-accepted' | null;
+    };
     const bindingOf = (
       baseId: string | null,
       enabled: boolean,
-      decisionBranch: 'open' | 'product-accepted' | null = null,
-    ) => ({ baseId, enabled, disclosureAckAt: 5, decisionBranch });
+      decisionBranch: Binding['decisionBranch'] = null,
+    ): Binding => ({ baseId, enabled, disclosureAckAt: 5, decisionBranch });
+    const written = (
+      enabled: boolean,
+      decisionBranch: Binding['decisionBranch'] = null,
+    ) => ({ enabled, disclosureAckAt: 5, decisionBranch });
 
-    it('an older read that ends after a write does not undo the write', async () => {
-      const read = deferred<ReturnType<typeof bindingOf>>();
-      rpc.getBinding.mockReturnValue(read.promise);
-      rpc.setBinding.mockResolvedValue({
-        enabled: true,
-        disclosureAckAt: 5,
-        decisionBranch: 'product-accepted',
-      });
+    it('an older read that ends after a write does not undo it, and is read again', async () => {
+      const read = deferred<Binding>();
+      rpc.getBinding
+        .mockReturnValueOnce(read.promise)
+        .mockResolvedValue(bindingOf('b1', true, 'product-accepted'));
+      rpc.setBinding.mockResolvedValue(written(true, 'product-accepted'));
 
       const pending = service.refreshBinding();
       await service.setBinding('b1', true, true);
@@ -1194,16 +1202,33 @@ describe('KnowledgeStateService', () => {
       expect(service.boundBaseId()).toBe('b1');
       expect(service.bindingEnabled()).toBe(true);
       expect(service.decisionBranch()).toBe('product-accepted');
+      // A write result describes one base only, so a read after it settles it.
+      expect(rpc.getBinding).toHaveBeenCalledTimes(2);
+    });
+
+    it('the read after a write shows what the write result did not say', async () => {
+      // The write turns b2 off, but b1 is still on in this project.
+      const read = deferred<Binding>();
+      rpc.getBinding
+        .mockReturnValueOnce(read.promise)
+        .mockResolvedValue(bindingOf('b1', true));
+      rpc.setBinding.mockResolvedValue(written(false));
+
+      const pending = service.refreshBinding();
+      await service.setBinding('b2', false);
+      read.resolve(bindingOf(null, false));
+      await pending;
+
+      expect(service.boundBaseId()).toBe('b1');
+      expect(service.bindingEnabled()).toBe(true);
     });
 
     it('an older read that ends after a decision write does not undo it', async () => {
-      const read = deferred<ReturnType<typeof bindingOf>>();
-      rpc.getBinding.mockReturnValue(read.promise);
-      rpc.setBinding.mockResolvedValue({
-        enabled: false,
-        disclosureAckAt: null,
-        decisionBranch: 'product-accepted',
-      });
+      const read = deferred<Binding>();
+      rpc.getBinding
+        .mockReturnValueOnce(read.promise)
+        .mockResolvedValue(bindingOf(null, false, 'product-accepted'));
+      rpc.setBinding.mockResolvedValue(written(false, 'product-accepted'));
 
       const pending = service.refreshBinding();
       await service.setDecisionBranch('b1', 'product-accepted');
@@ -1214,13 +1239,11 @@ describe('KnowledgeStateService', () => {
     });
 
     it('an older read that fails after a write shows no error', async () => {
-      const read = deferred<ReturnType<typeof bindingOf>>();
-      rpc.getBinding.mockReturnValue(read.promise);
-      rpc.setBinding.mockResolvedValue({
-        enabled: true,
-        disclosureAckAt: 5,
-        decisionBranch: null,
-      });
+      const read = deferred<Binding>();
+      rpc.getBinding
+        .mockReturnValueOnce(read.promise)
+        .mockResolvedValue(bindingOf('b1', true));
+      rpc.setBinding.mockResolvedValue(written(true));
 
       const pending = service.refreshBinding();
       await service.setBinding('b1', true, true);
@@ -1232,7 +1255,7 @@ describe('KnowledgeStateService', () => {
     });
 
     it('a read that began before a failed write still lands', async () => {
-      const read = deferred<ReturnType<typeof bindingOf>>();
+      const read = deferred<Binding>();
       rpc.getBinding.mockReturnValue(read.promise);
       rpc.setBinding.mockRejectedValue(new Error('refused'));
 
@@ -1247,8 +1270,8 @@ describe('KnowledgeStateService', () => {
     });
 
     it('an older read that ends after a newer read does not replace it', async () => {
-      const first = deferred<ReturnType<typeof bindingOf>>();
-      const second = deferred<ReturnType<typeof bindingOf>>();
+      const first = deferred<Binding>();
+      const second = deferred<Binding>();
       rpc.getBinding
         .mockReturnValueOnce(first.promise)
         .mockReturnValueOnce(second.promise);
@@ -1264,8 +1287,8 @@ describe('KnowledgeStateService', () => {
     });
 
     it('an older read that fails after a newer read shows no error', async () => {
-      const first = deferred<ReturnType<typeof bindingOf>>();
-      const second = deferred<ReturnType<typeof bindingOf>>();
+      const first = deferred<Binding>();
+      const second = deferred<Binding>();
       rpc.getBinding
         .mockReturnValueOnce(first.promise)
         .mockReturnValueOnce(second.promise);
@@ -1281,43 +1304,105 @@ describe('KnowledgeStateService', () => {
       expect(service.boundBaseId()).toBe('b2');
     });
 
-    it('an older write that ends after a newer write does not replace it', async () => {
-      const first = deferred<{
-        enabled: boolean;
-        disclosureAckAt: number | null;
-        decisionBranch: null;
-      }>();
-      rpc.setBinding.mockReturnValueOnce(first.promise).mockResolvedValueOnce({
-        enabled: true,
-        disclosureAckAt: 6,
-        decisionBranch: null,
-      });
+    it('an older write that ends after a newer write does not replace it, and the screen reads the host', async () => {
+      const first = deferred<ReturnType<typeof written>>();
+      rpc.setBinding
+        .mockReturnValueOnce(first.promise)
+        .mockResolvedValueOnce(written(true));
+      rpc.getBinding.mockResolvedValue(bindingOf('b2', true));
 
       const older = service.setBinding('b1', false);
       await service.setBinding('b2', true, true);
-      first.resolve({
-        enabled: false,
-        disclosureAckAt: 5,
-        decisionBranch: null,
-      });
+      first.resolve(written(false));
       await older;
+      // The older answer is not shown. A read shows what the host holds.
+      expect(service.boundBaseId()).toBe('b2');
+      expect(rpc.getBinding).toHaveBeenCalledTimes(1);
+      await Promise.resolve();
+      await Promise.resolve();
 
       expect(service.boundBaseId()).toBe('b2');
       expect(service.bindingEnabled()).toBe(true);
     });
 
-    it('a read that began after a write is not dropped', async () => {
-      rpc.setBinding.mockResolvedValue({
-        enabled: true,
-        disclosureAckAt: 5,
-        decisionBranch: null,
+    it('reads again when the newer write fails after an older one reached the host', async () => {
+      // A is on. The user turns A off, then asks for B before that answer comes
+      // back. The host turns A off and refuses B, so neither base is on.
+      rpc.getBinding.mockResolvedValue(bindingOf('a', true));
+      await service.refreshBinding();
+      const first = deferred<ReturnType<typeof written>>();
+      rpc.setBinding
+        .mockReturnValueOnce(first.promise)
+        .mockRejectedValueOnce(new Error('Acknowledge the disclosure'));
+      rpc.getBinding.mockResolvedValue(bindingOf(null, false));
+
+      const older = service.setBinding('a', false);
+      await service.setBinding('b', true, false);
+      first.resolve(written(false));
+      await older;
+      await Promise.resolve();
+
+      expect(service.error()).toBe('Acknowledge the disclosure');
+      expect(service.bindingEnabled()).toBe(false);
+      expect(service.boundBaseId()).toBeNull();
+    });
+
+    it('an older write that fails after a newer write shows no error', async () => {
+      const first = deferred<ReturnType<typeof written>>();
+      rpc.setBinding
+        .mockReturnValueOnce(first.promise)
+        .mockResolvedValueOnce(written(true));
+
+      const older = service.setBinding('b1', true, true);
+      await service.setBinding('b2', true, true);
+      first.reject(new Error('old write failed'));
+      await older;
+
+      expect(service.error()).toBeNull();
+      expect(service.boundBaseId()).toBe('b2');
+    });
+
+    it('a write that fails in a project the user left shows no error', async () => {
+      const write = deferred<ReturnType<typeof written>>();
+      rpc.setBinding.mockReturnValueOnce(write.promise);
+
+      const pending = service.setBinding('b1', true, true);
+      workspaceInfo.set({ path: '/tmp/fixture/other' });
+      write.reject(new Error('failed in the old project'));
+      await pending;
+
+      expect(service.error()).toBeNull();
+    });
+
+    it('a decision write after a project switch uses nothing of the old project', async () => {
+      rpc.getBinding.mockResolvedValue(bindingOf('a', true));
+      await service.refreshBinding();
+      expect(service.boundBaseId()).toBe('a');
+
+      workspaceInfo.set({ path: '/tmp/fixture/other' });
+      TestBed.tick();
+      rpc.setBinding.mockResolvedValue(written(false, 'product-accepted'));
+      await service.setDecisionBranch('b', 'product-accepted');
+
+      // The base and the enabled flag of the first project are gone, so the
+      // write neither enables it nor sends an acknowledgement.
+      expect(rpc.setBinding).toHaveBeenCalledWith({
+        baseId: 'b',
+        workspaceRoot: '/tmp/fixture/other',
+        enabled: false,
+        decisionBranch: 'product-accepted',
       });
+    });
+
+    it('a read that began after a write is not read again', async () => {
+      rpc.setBinding.mockResolvedValue(written(true));
       rpc.getBinding.mockResolvedValue(bindingOf('b1', true, 'open'));
 
       await service.setBinding('b1', true, true);
       await service.refreshBinding();
 
       expect(service.decisionBranch()).toBe('open');
+      expect(rpc.getBinding).toHaveBeenCalledTimes(1);
     });
   });
 

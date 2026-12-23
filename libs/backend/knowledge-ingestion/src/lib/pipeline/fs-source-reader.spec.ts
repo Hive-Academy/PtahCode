@@ -47,7 +47,9 @@ describe('FsKnowledgeSourceReader', () => {
     // If the walk had already read the file, this change would not show.
     await fs.writeFile(file, 'second');
 
-    expect(Buffer.from(await found.read()).toString('utf8')).toBe('second');
+    expect(Buffer.from((await found.read()) ?? []).toString('utf8')).toBe(
+      'second',
+    );
   });
 
   it('holds no file content on the walk result', async () => {
@@ -71,5 +73,51 @@ describe('FsKnowledgeSourceReader', () => {
     expect(reader.report('source-1').oversized).toEqual([
       { relativePath: 'big.md', bytes: MAX_SOURCE_FILE_BYTES + 1 },
     ]);
+  });
+
+  it('reports a file that grew past the limit after the walk, and does not return it', async () => {
+    const file = path.join(root, 'grows.md');
+    await fs.writeFile(file, '# small');
+    const [found] = await reader.walk(sourceAt(root, 'markdown-folder'));
+
+    await fs.writeFile(file, Buffer.alloc(MAX_SOURCE_FILE_BYTES + 10, 0x61));
+
+    expect(await found.read()).toBeNull();
+    expect(reader.report('source-1').oversized).toEqual([
+      { relativePath: 'grows.md', bytes: MAX_SOURCE_FILE_BYTES + 10 },
+    ]);
+  });
+
+  it('reads a file that grew but stays within the limit', async () => {
+    const file = path.join(root, 'grows.md');
+    await fs.writeFile(file, '# small');
+    const [found] = await reader.walk(sourceAt(root, 'markdown-folder'));
+
+    await fs.writeFile(file, 'x'.repeat(100_000));
+
+    expect(Buffer.from((await found.read()) ?? []).toString('utf8')).toBe(
+      'x'.repeat(100_000),
+    );
+  });
+
+  it('reads a file of exactly the limit', async () => {
+    await fs.writeFile(
+      path.join(root, 'edge.md'),
+      Buffer.alloc(MAX_SOURCE_FILE_BYTES, 0x61),
+    );
+    const [found] = await reader.walk(sourceAt(root, 'markdown-folder'));
+
+    expect((await found.read())?.length).toBe(MAX_SOURCE_FILE_BYTES);
+    expect(reader.report('source-1').oversized).toEqual([]);
+  });
+
+  it('reads a file that is gone after the walk as null', async () => {
+    const file = path.join(root, 'gone.md');
+    await fs.writeFile(file, '# gone');
+    const [found] = await reader.walk(sourceAt(root, 'markdown-folder'));
+
+    await fs.rm(file);
+
+    expect(await found.read()).toBeNull();
   });
 });

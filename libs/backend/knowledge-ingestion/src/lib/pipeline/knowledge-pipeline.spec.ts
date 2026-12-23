@@ -109,12 +109,14 @@ class FakeReader implements KnowledgeSourceReader {
   files: readonly SpecFile[] = FILES;
   /** Paths in the order the pipeline asked for their content. */
   readonly reads: string[] = [];
+  /** Paths that are gone, or too large, by the time the pipeline reads them. */
+  readonly unreadable = new Set<string>();
   async walk(): Promise<readonly DiscoveredFile[]> {
     return this.files.map((file) => ({
       relativePath: file.relativePath,
       read: async () => {
         this.reads.push(file.relativePath);
-        return file.bytes;
+        return this.unreadable.has(file.relativePath) ? null : file.bytes;
       },
     }));
   }
@@ -315,6 +317,36 @@ maybe('the knowledge pipeline', () => {
       cancelled: () => reader.reads.length >= 1,
     });
     expect(reader.reads).toEqual([FILES[0].relativePath]);
+  });
+
+  it('does not mark extraction done when a cancel comes during the last read', async () => {
+    // A resume would skip a finished extraction and never remove a document
+    // whose file is gone.
+    const outcome = await pipeline.prepare(sourceId, {
+      stopAtReview: true,
+      cancelled: () => reader.reads.length >= FILES.length,
+    });
+
+    expect(outcome.cancelled).toBe(true);
+    expect(store.getStageCursor(sourceId, 'extract')?.state).not.toBe('done');
+    expect(store.listDocuments(sourceId)).toHaveLength(FILES.length - 1);
+  });
+
+  it('skips a file that is not readable any more, and removes its older copy', async () => {
+    await pipeline.prepare(sourceId, { stopAtReview: true });
+    expect(store.listDocuments(sourceId)).toHaveLength(FILES.length);
+
+    reader.unreadable.add('keep-two.md');
+    await pipeline.prepare(sourceId, { restart: true, stopAtReview: true });
+
+    expect(
+      store.listDocuments(sourceId).map((document) => document.relativePath),
+    ).not.toContain('keep-two.md');
+    expect(store.getStageCursor(sourceId, 'extract')).toMatchObject({
+      state: 'done',
+      completed: FILES.length,
+      total: FILES.length,
+    });
   });
 
   it('stops at the review boundary and leaves the source waiting for the user', async () => {

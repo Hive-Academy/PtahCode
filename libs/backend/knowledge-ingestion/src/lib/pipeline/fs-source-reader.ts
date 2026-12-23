@@ -102,6 +102,59 @@ export interface FsReaderReport {
   readonly skippedSymlinks: readonly string[];
 }
 
+/**
+ * Reads one file, never more than the size limit. A file that grew past it
+ * since the walk is added to the same oversized report and read as `null`; a
+ * file that is gone is read as `null` too.
+ */
+async function readBounded(
+  absolute: string,
+  relativePath: string,
+  oversized: { relativePath: string; bytes: number }[],
+): Promise<Uint8Array | null> {
+  let handle: Awaited<ReturnType<typeof fs.open>>;
+  try {
+    handle = await fs.open(absolute, 'r');
+  } catch (error: unknown) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+  try {
+    // The buffer holds one byte above the limit at most, which is enough to
+    // know that a file is too large. It starts at the size that the file has
+    // now and grows only if the file did.
+    let buffer = Buffer.allocUnsafe(
+      Math.min((await handle.stat()).size, MAX_SOURCE_FILE_BYTES) + 1,
+    );
+    let length = 0;
+    for (;;) {
+      if (length === buffer.length) {
+        if (buffer.length > MAX_SOURCE_FILE_BYTES) break;
+        const grown = Buffer.allocUnsafe(
+          Math.min(buffer.length * 2, MAX_SOURCE_FILE_BYTES + 1),
+        );
+        buffer.copy(grown, 0, 0, length);
+        buffer = grown;
+      }
+      const { bytesRead } = await handle.read(
+        buffer,
+        length,
+        buffer.length - length,
+        length,
+      );
+      if (bytesRead === 0) break;
+      length += bytesRead;
+    }
+    if (length > MAX_SOURCE_FILE_BYTES) {
+      oversized.push({ relativePath, bytes: (await handle.stat()).size });
+      return null;
+    }
+    return buffer.subarray(0, length);
+  } finally {
+    await handle.close();
+  }
+}
+
 export class FsKnowledgeSourceReader implements KnowledgeSourceReader {
   private readonly reports = new Map<string, FsReaderReport>();
 
@@ -148,8 +201,12 @@ export class FsKnowledgeSourceReader implements KnowledgeSourceReader {
           continue;
         }
         // The path only. The pipeline reads one file at a time, so a large
-        // repository is never held in memory as a whole.
-        found.push({ relativePath: relative, read: () => fs.readFile(child) });
+        // repository is never held in memory as a whole. The size is checked
+        // again at the read: a file can grow between the walk and the read.
+        found.push({
+          relativePath: relative,
+          read: () => readBounded(child, relative, oversized),
+        });
       }
     };
 

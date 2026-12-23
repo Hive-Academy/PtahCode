@@ -140,6 +140,14 @@ export class KnowledgeStateService implements MessageHandler {
    * result when this count moved.
    */
   private bindingWriteApplied = 0;
+  /** Counts the binding writes that were sent and have not ended. */
+  private bindingWritesInFlight = 0;
+  /**
+   * The project in which a write reached the host but lost its place to a newer
+   * write. The screen may hold neither result, so it reads again when the last
+   * write has ended and no applied write has cleared this mark.
+   */
+  private bindingResyncRoot: string | null | undefined = undefined;
 
   private readonly _progress = signal<KnowledgeProgressPayload | null>(null);
   private readonly _busySourceId = signal<string | null>(null);
@@ -751,16 +759,17 @@ export class KnowledgeStateService implements MessageHandler {
     const root = this.workspaceRoot();
     const seq = ++this.bindingReadSeq;
     const applied = this.bindingWriteApplied;
-    // A response is old when the project changed, when a newer read began, or
-    // when a write was applied after this read began. In each case it would
-    // overwrite a newer setting with an older one.
-    const isStale = (): boolean =>
-      this.workspaceRoot() !== root ||
-      seq !== this.bindingReadSeq ||
-      applied !== this.bindingWriteApplied;
+    // A response is old when the project changed or when a newer read began.
+    const isOld = (): boolean =>
+      this.workspaceRoot() !== root || seq !== this.bindingReadSeq;
+    // A write that was applied after this read began leaves the response
+    // without its effect. A write result only describes one base, so the
+    // screen needs a read that began after the write.
+    const isBeforeWrite = (): boolean => applied !== this.bindingWriteApplied;
     try {
       const binding = await this.rpc.getBinding({ workspaceRoot: root });
-      if (isStale()) return;
+      if (isOld()) return;
+      if (isBeforeWrite()) return this.refreshBinding();
       this._boundBaseId.set(binding.baseId);
       this._bindingEnabled.set(binding.enabled);
       this._disclosureAckAt.set(binding.disclosureAckAt);
@@ -768,8 +777,9 @@ export class KnowledgeStateService implements MessageHandler {
     } catch (error: unknown) {
       // degradation-audit: reported - the error reaches the user through
       // `_error`; the bare `return` above only drops a response that a newer
-      // read, a newer write or a project switch has replaced.
-      if (isStale()) return;
+      // read or a project switch has replaced.
+      if (isOld()) return;
+      if (isBeforeWrite()) return this.refreshBinding();
       this._error.set(
         messageOf(error, 'The project setting could not be read.'),
       );
@@ -789,22 +799,18 @@ export class KnowledgeStateService implements MessageHandler {
     disclosureAcknowledged = false,
   ): Promise<void> {
     const root = this.workspaceRoot();
-    const write = ++this.bindingWriteStarted;
-    try {
-      const result = await this.rpc.setBinding({
-        baseId,
-        workspaceRoot: root,
-        enabled,
-        ...(enabled ? { disclosureAcknowledged } : {}),
-      });
-      if (this.workspaceRoot() !== root || write !== this.bindingWriteStarted) {
-        return;
-      }
-      this.bindingWriteApplied += 1;
-      this.applyBinding(baseId, result);
-    } catch (error: unknown) {
-      this._error.set(messageOf(error, 'The project setting was not changed.'));
-    }
+    await this.writeBinding(
+      baseId,
+      root,
+      () =>
+        this.rpc.setBinding({
+          baseId,
+          workspaceRoot: root,
+          enabled,
+          ...(enabled ? { disclosureAcknowledged } : {}),
+        }),
+      'The project setting was not changed.',
+    );
   }
 
   /**
@@ -825,24 +831,62 @@ export class KnowledgeStateService implements MessageHandler {
     const target = this._boundBaseId() ?? baseId;
     const enabled = this._bindingEnabled() && this._boundBaseId() === target;
     const root = this.workspaceRoot();
+    await this.writeBinding(
+      target,
+      root,
+      () =>
+        this.rpc.setBinding({
+          baseId: target,
+          workspaceRoot: root,
+          enabled,
+          // Re-stating an enable needs the acknowledgement again; the host keeps
+          // the earlier one, so this only matters for a base enabled before.
+          ...(enabled ? { disclosureAcknowledged: true } : {}),
+          decisionBranch,
+        }),
+      'The decision state was not saved.',
+    );
+  }
+
+  /**
+   * Sends one binding write and shows its result, unless the project changed
+   * or a newer write began. A newer write decides what the screen shows, so an
+   * older result, or an older failure, must not replace it.
+   */
+  private async writeBinding(
+    baseId: string,
+    root: string | null,
+    send: () => Promise<BindingResult>,
+    failure: string,
+  ): Promise<void> {
     const write = ++this.bindingWriteStarted;
+    this.bindingWritesInFlight += 1;
     try {
-      const result = await this.rpc.setBinding({
-        baseId: target,
-        workspaceRoot: root,
-        enabled,
-        // Re-stating an enable needs the acknowledgement again; the host keeps
-        // the earlier one, so this only matters for a base enabled before.
-        ...(enabled ? { disclosureAcknowledged: true } : {}),
-        decisionBranch,
-      });
+      const result = await send();
+      if (this.workspaceRoot() !== root) return;
+      if (write !== this.bindingWriteStarted) {
+        // It reached the host. If the newer write fails, the screen needs a read.
+        this.bindingResyncRoot = root;
+        return;
+      }
+      this.bindingResyncRoot = undefined;
+      this.bindingWriteApplied += 1;
+      this.applyBinding(baseId, result);
+    } catch (error: unknown) {
       if (this.workspaceRoot() !== root || write !== this.bindingWriteStarted) {
         return;
       }
-      this.bindingWriteApplied += 1;
-      this.applyBinding(target, result);
-    } catch (error: unknown) {
-      this._error.set(messageOf(error, 'The decision state was not saved.'));
+      this._error.set(messageOf(error, failure));
+    } finally {
+      this.bindingWritesInFlight -= 1;
+      if (
+        this.bindingWritesInFlight === 0 &&
+        this.bindingResyncRoot !== undefined
+      ) {
+        const resync = this.bindingResyncRoot === this.workspaceRoot();
+        this.bindingResyncRoot = undefined;
+        if (resync) void this.refreshBinding();
+      }
     }
   }
 
@@ -940,6 +984,12 @@ export class KnowledgeStateService implements MessageHandler {
       computation: () => initial,
     });
   }
+}
+
+interface BindingResult {
+  readonly enabled: boolean;
+  readonly disclosureAckAt: number | null;
+  readonly decisionBranch: KnowledgeReleaseBranchWire | null;
 }
 
 function messageOf(error: unknown, fallback: string): string {

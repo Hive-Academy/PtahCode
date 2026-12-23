@@ -58,8 +58,12 @@ import { redactPath, redactUrl } from './display-redaction';
 export interface DiscoveredFile {
   /** Path relative to the source root, forward slashes. */
   readonly relativePath: string;
-  /** Reads the content of this one file. The caller does not keep the result. */
-  read(): Promise<Uint8Array>;
+  /**
+   * Reads the content of this one file. The caller does not keep the result.
+   * `null`: the file is gone, or it grew above the size limit after the walk.
+   * The reader has reported the second case, and the pipeline skips the file.
+   */
+  read(): Promise<Uint8Array | null>;
 }
 
 /** Reads a source root. Injected so a spec needs no temporary directory. */
@@ -374,10 +378,44 @@ export class KnowledgePipeline {
     });
 
     let done = 0;
+    // Files that were listed but are no longer readable: gone, or grown above
+    // the size limit since the walk. They count as handled, so the cursor can
+    // still finish, and they are not "seen", so an older copy is removed.
+    let skipped = 0;
     const seen: string[] = [];
+    const advance = (file: DiscoveredFile): void => {
+      const handled = done + skipped;
+      this.deps.store.setStageCursor({
+        sourceId: source.id,
+        stage: 'extract',
+        cursor: file.relativePath,
+        completed: handled,
+        total: files.length,
+        state: handled === files.length ? 'done' : 'running',
+      });
+      this.publish({
+        runId,
+        sourceId: source.id,
+        baseId: source.baseId,
+        stage: 'extract',
+        done: handled,
+        total: files.length,
+        current: file.relativePath,
+        at: this.now(),
+      });
+    };
     for (const file of files) {
       if (cancelled()) break;
-      const extracted = this.extractOne(source, file, await file.read());
+      const bytes = await file.read();
+      // A cancel that came during the read must not mark the last file done:
+      // a resume would then skip the clean-up of removed documents.
+      if (cancelled()) break;
+      if (bytes === null) {
+        skipped += 1;
+        advance(file);
+        continue;
+      }
+      const extracted = this.extractOne(source, file, bytes);
       const secrets = scanSecrets(extracted.text);
       const verdict = judgeQuality(
         { ...extracted, text: secrets.text },
@@ -406,24 +444,7 @@ export class KnowledgePipeline {
       });
       seen.push(document.relativePath);
       done += 1;
-      this.deps.store.setStageCursor({
-        sourceId: source.id,
-        stage: 'extract',
-        cursor: file.relativePath,
-        completed: done,
-        total: files.length,
-        state: done === files.length ? 'done' : 'running',
-      });
-      this.publish({
-        runId,
-        sourceId: source.id,
-        baseId: source.baseId,
-        stage: 'extract',
-        done,
-        total: files.length,
-        current: file.relativePath,
-        at: this.now(),
-      });
+      advance(file);
     }
 
     if (!cancelled()) {
