@@ -33,4 +33,10 @@ describe('buildUnavailableNamespace', () => {
     expect(isUnavailableNamespace({})).toBe(false);
     expect(Object.keys(standIn)).toEqual(['unavailable']);
   });
+
+  it('does not throw when converted to JSON or awaited', async () => {
+    const standIn = buildUnavailableNamespace('cron');
+    expect(JSON.stringify(standIn)).toBe('{}');
+    await expect(Promise.resolve(standIn)).resolves.toBe(standIn);
+  });
 });

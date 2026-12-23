@@ -24,7 +24,7 @@ export function buildUnavailableNamespace(name: string): {
   const standIn = new Proxy(target, {
     get: (object, property) => {
       if (typeof property === 'symbol') return Reflect.get(object, property);
-      if (property === 'then') return undefined;
+      if (property === 'then' || property === 'toJSON') return undefined;
       return property in object ? Reflect.get(object, property) : fail;
     },
   });
