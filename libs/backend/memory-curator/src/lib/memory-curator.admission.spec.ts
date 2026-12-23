@@ -947,10 +947,11 @@ describe('MemoryCuratorService — a governed pass parks outside the slot betwee
       }),
     ).resolves.toMatchObject({ outcome: 'ran' });
 
-    // One wait before the queue, then exactly one per window (the checkpoint
-    // before it); an empty extraction has no resolve checkpoint.
+    // One wait before the queue, which also covers the first window; then one
+    // per later window (the checkpoint before it). An empty extraction has no
+    // resolve checkpoint.
     expect(h.extract).toHaveBeenCalledTimes(windowCount);
-    expect(governor.whenClear).toHaveBeenCalledTimes(1 + windowCount);
+    expect(governor.whenClear).toHaveBeenCalledTimes(windowCount);
   });
 
   it('every model call of a pass carries governorAdmitted, the extract windows and the resolve call alike', async () => {

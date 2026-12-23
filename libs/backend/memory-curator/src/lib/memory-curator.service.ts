@@ -223,6 +223,11 @@ interface PassState {
    * aborts it so a user join ends the park at once.
    */
   governorWait: AbortController | null;
+  /**
+   * True from the end of the pre-queue governor wait until the first
+   * checkpoint has passed: that checkpoint does not wait again.
+   */
+  governorWaited: boolean;
 }
 
 /**
@@ -566,6 +571,7 @@ export class MemoryCuratorService {
       sessionId: input.sessionId,
       queueKey: key,
       governorWait: null,
+      governorWaited: false,
     };
     if (key !== null) this.passes.set(key, state);
     // A BACKGROUND pass waits for the governor before it claims a queue
@@ -606,6 +612,10 @@ export class MemoryCuratorService {
               });
             }
             if (outcome === 'promoted') state.userInitiated = true;
+            // The pass has had its governor wait (it ended on a clear
+            // governor or on the governor's own ceiling): its first
+            // checkpoint must not wait for a second ceiling.
+            state.governorWaited = true;
             return this.enqueue(input, state, key);
           });
     const work: Promise<CuratorRunStats> = admitted.finally(() => {
@@ -981,9 +991,12 @@ export class MemoryCuratorService {
     const checkpoint = async (): Promise<void> => {
       turn.ensureOpen();
       let gaveSlotBack = await turn.yieldIfDue();
+      const waitedBeforeQueue = state.governorWaited;
+      state.governorWaited = false;
       if (
         !state.userInitiated &&
         !input.signal?.aborted &&
+        !waitedBeforeQueue &&
         !this.admission.isClear()
       ) {
         await parkForGovernor({
