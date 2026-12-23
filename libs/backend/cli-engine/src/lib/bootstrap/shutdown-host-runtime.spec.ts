@@ -14,6 +14,7 @@ import { RepositoryIdentityBackfillService } from '@ptah-extension/usage-analyti
  */
 
 import type { DependencyContainer } from 'tsyringe';
+import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers-tokens';
 import { LANE_OUTCOME_TOKENS } from '@ptah-extension/lane-outcomes';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 
@@ -363,6 +364,12 @@ describe('shutdownHostRuntime', () => {
               order.push('outcomes');
             },
           };
+        if (token === AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE)
+          return {
+            dispose: async () => {
+              order.push('plan usage');
+            },
+          };
         if (token === WORKSPACE_WATCHER_TOKEN)
           return {
             dispose: () => {
@@ -374,7 +381,30 @@ describe('shutdownHostRuntime', () => {
     } as Pick<DependencyContainer, 'isRegistered' | 'resolve'>;
 
     await shutdownHostRuntime(container as DependencyContainer);
-    expect(order).toEqual(['agents', 'proxies', 'outcomes', 'watcher']);
+    expect(order).toEqual(['plan usage', 'agents', 'proxies', 'outcomes', 'watcher']);
+  });
+
+  it('continues after 2 s when a limit read does not stop', async () => {
+    jest.useFakeTimers();
+    try {
+      const agents = jest.fn(async () => undefined);
+      const container = {
+        isRegistered: (token: symbol) =>
+          token === AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE || token === AGENT_PROCESS_MANAGER_TOKEN,
+        resolve: (token: symbol) =>
+          token === AGENT_PROCESS_MANAGER_TOKEN
+            ? { disposeAll: agents }
+            : { dispose: () => new Promise<void>(() => undefined) },
+      } as unknown as DependencyContainer;
+      const done = shutdownHostRuntime(container);
+      await jest.advanceTimersByTimeAsync(1999);
+      expect(agents).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(1);
+      await done;
+      expect(agents).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   describe('individual halves', () => {

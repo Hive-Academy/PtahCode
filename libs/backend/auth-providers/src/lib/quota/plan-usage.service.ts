@@ -214,6 +214,8 @@ interface Flight {
   /** A caller without a signal, or a `background` one, joined: never cancelled. */
   pinned: boolean;
   replacement?: Flight;
+  /** The latest read of this scope that completed while this older one still ran. */
+  supersededBy?: number;
   readonly redirect: (replacement: Flight) => void;
 }
 
@@ -676,8 +678,14 @@ export class PlanUsageService {
     const key = usageScopeKey(target);
     const cached = this.cache.get(key);
     // A successful read replaces the entry below; every other outcome leaves it marked.
-    if (cached && cached.sequence < sequence)
-      cached.supersededBy = Math.max(cached.supersededBy ?? 0, sequence);
+    if (cached && cached.sequence < sequence) cached.supersededBy = sequence;
+    // An older read may still succeed later, also when nothing is saved yet.
+    let supersededBy: number | undefined;
+    for (const flight of this.flights.values()) {
+      if (flight.scopeKey !== key) continue;
+      if (flight.sequence < sequence) flight.supersededBy = sequence;
+      else if (flight.sequence === sequence) supersededBy = flight.supersededBy;
+    }
     if (reading.sourceInvalid) return this.assemble(owner, reading);
     if (cached && cached.sequence > sequence) return this.assemble(owner, cached.reading);
     if (isTransientFailure(reading)) {
@@ -710,11 +718,9 @@ export class PlanUsageService {
     this.failingSince.delete(key);
     // No open session says nothing about the owner; the next read retries.
     if (reading.unavailableReason !== 'no-open-session') {
-      // A slow success must not clear the mark of a failure that started after it.
-      const supersededBy = cached?.supersededBy;
       this.cache.set(key, {
         reading, readAt: this.now(), sequence,
-        ...(supersededBy !== undefined && supersededBy > sequence && { supersededBy }),
+        ...(supersededBy !== undefined && { supersededBy }),
       });
       this.evictCache();
     }

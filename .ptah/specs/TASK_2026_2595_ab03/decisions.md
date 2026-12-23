@@ -10,3 +10,5 @@
 | D6 | The 15 minutes start at the provider's read time. `background` with `refresh` does not pin the read. | Review findings 2 and 4. |
 | D7 | Deferred, exists on `main`: the Kimi usage command can start after disposal while its temporary directory is created. | Review finding 3; `kimi-cli-usage.source.ts`, `fallback-usage.runner.ts`. |
 | D8 | D5 and D6 apply to routing inside the 30 s cache time too, and an older read that succeeds late keeps the mark of a newer failure. Other callers keep the 30 s rule. | Re-review findings. |
+| D9 | The mark of a newer failure also survives with an empty cache: it is kept on the older read that still runs. | PR review (CodeRabbit, PtahCode): the case I had accepted could report confirmed room after a sign-out. |
+| D10 | The CLI host disposes the plan usage service at shutdown, with the 2 s budget of the Electron host. | PR review: routing reads now outlive their caller. |

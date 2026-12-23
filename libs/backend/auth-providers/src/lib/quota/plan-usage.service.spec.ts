@@ -1729,9 +1729,12 @@ describe('PlanUsageService', () => {
         .resolves.toMatchObject({ status: 'stale' });
     });
 
-    it('keeps the mark of a newer failure when an older read succeeds after it', async () => {
+    it.each([
+      ['a saved reading', true],
+      ['an empty cache', false],
+    ])('keeps the mark of a newer failure when an older read succeeds after it, with %s', async (_case, saved) => {
       const h = harness();
-      await h.service.getOwnerSnapshot(codexTarget());
+      if (saved) await h.service.getOwnerSnapshot(codexTarget());
       const slow = deferred<CodexAccountUsageResult>();
       h.getAccountUsage.mockReturnValueOnce(slow.promise);
       const older = h.service.getOwnerSnapshot(codexTarget(), { refresh: true });
@@ -1742,6 +1745,12 @@ describe('PlanUsageService', () => {
 
       await expect(h.service.getOwnerSnapshot(codexTarget(), { background: true }))
         .resolves.toMatchObject({ status: 'stale' });
+      h.getAccountUsage.mockResolvedValue(codexAvailable(h.time()));
+      await h.service.getOwnerSnapshot(codexTarget(), { refresh: true });
+      h.getAccountUsage.mockClear();
+      await expect(h.service.getOwnerSnapshot(codexTarget(), { background: true }))
+        .resolves.toMatchObject({ status: 'available' });
+      expect(h.getAccountUsage).not.toHaveBeenCalled();
     });
 
     it('still cancels a background refresh when its caller leaves', async () => {

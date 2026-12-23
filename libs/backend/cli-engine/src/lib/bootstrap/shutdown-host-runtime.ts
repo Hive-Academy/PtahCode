@@ -1,7 +1,7 @@
 /**
  * Host-runtime teardown — end the OS-level resources a `ptah` process owns.
  *
- * Four subsystems hold resources or pending writes the operating system will
+ * Five subsystems hold resources or pending writes the operating system will
  * not reclaim for us, or reclaims only late, when the event loop is abandoned:
  *
  *   1. `AgentProcessManager` — spawned CLI agent subprocesses. They are
@@ -18,13 +18,16 @@
  *      agent's exit stages an outcome write, so the drain runs after the
  *      agents are ended and before Thoth closes SQLite (`with-engine.ts`).
  *      The drain bounds itself (`startAndRegisterLaneOutcomes`).
+ *   5. `AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE` — limit reads that routing
+ *      started. They outlive their caller on purpose and can own a provider
+ *      CLI subprocess, so nothing else ends them. Bounded at 2 s.
  *
  * **Agents first, then proxies.** An agent subprocess speaks to its provider
  * *through* the proxy; ending the proxy first strands a live child on a dead
  * endpoint, where it will either hang or spew connection errors while it is
  * being killed anyway. This is the same order `apps/ptah-electron` uses on
  * `will-quit`. The outcome drain follows them, and the watcher, independent of
- * all three, goes last.
+ * all three, goes last. The limit reads depend on none of them and end first.
  *
  * Each step is guarded by `isRegistered` and wrapped in its own `try/catch`, so
  * a failure in one cannot stop the other and a bootstrap that never registered
@@ -34,6 +37,7 @@
 
 import type { DependencyContainer } from 'tsyringe';
 import { RepositoryIdentityBackfillService } from '@ptah-extension/usage-analytics';
+import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers-tokens';
 import { LANE_OUTCOME_TOKENS } from '@ptah-extension/lane-outcomes';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 
@@ -169,8 +173,26 @@ export async function shutdownWorkspaceWatcher(
   );
 }
 
+/** The Electron host gives this step the same budget. */
+const PLAN_USAGE_DISPOSE_BUDGET_MS = 2000;
+
+/** Cancel pending limit reads and their provider subprocesses. Never throws. */
+export async function shutdownPlanUsage(
+  container: ContainerLike | undefined,
+): Promise<void> {
+  if (!container) return;
+  let budget: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    disposeSubsystem(container, AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE, 'plan usage', 'dispose'),
+    new Promise<void>((resolve) => {
+      budget = setTimeout(resolve, PLAN_USAGE_DISPOSE_BUDGET_MS);
+    }),
+  ]);
+  clearTimeout(budget);
+}
+
 /**
- * The whole host-runtime teardown: backfill, agent subprocesses, proxies,
+ * The whole host-runtime teardown: limit reads, backfill, agent subprocesses, proxies,
  * lane outcome and usage drains, then the workspace watcher.
  *
  * Never throws, and never short-circuits — if the agent half rejects, its
@@ -183,6 +205,7 @@ export async function shutdownHostRuntime(
   if (container) {
     await disposeSubsystem(container, RepositoryIdentityBackfillService, 'repository identity backfill', 'stop');
   }
+  await shutdownPlanUsage(container);
   await shutdownAgentProcesses(container);
   await shutdownPtahCliProxies(container);
   await shutdownLaneOutcomes(container);
