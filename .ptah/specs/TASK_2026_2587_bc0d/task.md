@@ -1,12 +1,14 @@
 ---
 id: TASK_2026_2587_bc0d
-status: backlog
+status: in_review
 type: BUGFIX
 title: Use explicit options for host Git calls
 depends_on: []
-created: "2026-12-22T19:35:57.393Z"
-updated: "2026-12-22T19:35:57.393Z"
-description: Pass explicit configuration options on every Git call from the host helper exec-git.ts
+created: '2026-12-22T19:35:57.393Z'
+updated: '2026-12-23T15:14:31.494Z'
+description: >-
+  Pass explicit configuration options on every Git call from the host helper
+  exec-git.ts
 estimate: S
 ---
 

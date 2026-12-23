@@ -37,6 +37,9 @@ const GIT_ENV = {
 };
 const NODE = process.execPath.replace(/\\/g, '/');
 const posix = (p: string): string => p.replace(/\\/g, '/');
+/** Single quotes keep a `$` or a space in a path literal for the shell. */
+const shellQuote = (value: string): string =>
+  `'${value.replace(/'/g, `'\\''`)}'`;
 
 function plainGit(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, {
@@ -82,7 +85,7 @@ function writeProbe(dir: string, marker: string): string {
     script,
     `require('fs').writeFileSync(${JSON.stringify(marker)}, 'ran');\n`,
   );
-  return `"${NODE}" "${posix(script)}"`;
+  return `${shellQuote(NODE)} ${shellQuote(posix(script))}`;
 }
 
 const ISOLATED_KEYS = ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM'] as const;
@@ -122,10 +125,13 @@ describe('execGit file monitor option', () => {
 
   it('does not start the configured file monitor program', async () => {
     const { repo, marker } = repoWithMonitorProbe();
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'changed\n');
 
     const result = await execGit(['status', '--porcelain'], repo);
 
     expect(result.exitCode).toBe(0);
+    // The change is still reported, so the status read stays complete.
+    expect(result.stdout).toContain('a.txt');
     expect(fs.existsSync(marker)).toBe(false);
   });
 });
