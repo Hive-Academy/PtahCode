@@ -911,6 +911,25 @@ describe('CommandCenterVoiceService', () => {
       expect(confirm).toHaveBeenCalledTimes(2);
     });
 
+    it('does not take the voice from chat when voice ended while the question was open', async () => {
+      const { page, service, port } = await prepare('local', 'elevenlabs');
+      let answer: (value: boolean) => void = () => undefined;
+      jest
+        .spyOn(TestBed.inject(ConfirmationDialogService), 'confirm')
+        .mockReturnValue(new Promise<boolean>((resolve) => (answer = resolve)));
+      const chat = { toggleMute: jest.fn(), release: jest.fn(async () => {}) };
+      await port.claim('chat', 'chat-tab', chat);
+
+      const starting = page.startVoice();
+      await new Promise((r) => setTimeout(r, 0));
+      await service.endVoice();
+      answer(true);
+
+      expect(await starting).toBe(false);
+      expect(chat.release).not.toHaveBeenCalled();
+      expect(port.owner()?.surface).toBe('chat');
+    });
+
     it('shares the answer with live voice in chat', async () => {
       const { page } = await prepare('local', 'elevenlabs');
       const confirm = dialog(true);
@@ -979,6 +998,19 @@ describe('CommandCenterVoiceService', () => {
 
       expect(confirm).toHaveBeenCalledTimes(1);
       expect(calls(rpc, 'voice:transcribe')).toHaveLength(0);
+
+      // The clip is still in the draft. After the user agrees, a retry sends it.
+      const slot = page.store
+        .draft()
+        .segments.find((segment) => segment.kind === 'clip');
+      if (slot?.kind !== 'clip') throw new Error('the clip was dropped');
+      confirm.mockResolvedValue(true);
+      await page.voice.retryClip(slot.id);
+      expect(calls(rpc, 'voice:transcribe')).toHaveLength(1);
+      expect(calls(rpc, 'voice:transcribe')[0][1]).toMatchObject({
+        audioBase64: clip.audioBase64,
+        expectedProviderId: 'elevenlabs',
+      });
     });
   });
 });

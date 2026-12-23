@@ -140,6 +140,8 @@ export class KnowledgeStateService implements MessageHandler {
    * result when this count moved.
    */
   private bindingWriteApplied = 0;
+  /** Counts the binding writes whose failure was shown. */
+  private bindingWriteFailures = 0;
   /** Counts the binding writes that were sent and have not ended. */
   private bindingWritesInFlight = 0;
   /**
@@ -759,6 +761,7 @@ export class KnowledgeStateService implements MessageHandler {
     const root = this.workspaceRoot();
     const seq = ++this.bindingReadSeq;
     const applied = this.bindingWriteApplied;
+    const failures = this.bindingWriteFailures;
     // A response is old when the project changed or when a newer read began.
     const isOld = (): boolean =>
       this.workspaceRoot() !== root || seq !== this.bindingReadSeq;
@@ -780,6 +783,9 @@ export class KnowledgeStateService implements MessageHandler {
       // read or a project switch has replaced.
       if (isOld()) return;
       if (isBeforeWrite()) return this.refreshBinding();
+      // A write failed after this read began. Its message tells the user what
+      // to do, so a read failure does not replace it.
+      if (failures !== this.bindingWriteFailures) return;
       this._error.set(
         messageOf(error, 'The project setting could not be read.'),
       );
@@ -869,7 +875,8 @@ export class KnowledgeStateService implements MessageHandler {
         this.bindingResyncRoot = root;
         return;
       }
-      this.bindingResyncRoot = undefined;
+      // The mark stays: another write may still be in flight, and the host may
+      // have handled the writes in another order than their answers came back.
       this.bindingWriteApplied += 1;
       this.applyBinding(baseId, result);
     } catch (error: unknown) {
@@ -877,6 +884,7 @@ export class KnowledgeStateService implements MessageHandler {
         return;
       }
       this._error.set(messageOf(error, failure));
+      this.bindingWriteFailures += 1;
     } finally {
       this.bindingWritesInFlight -= 1;
       if (

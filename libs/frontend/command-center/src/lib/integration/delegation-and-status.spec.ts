@@ -1,6 +1,9 @@
 import { VSCodeService } from '@ptah-extension/core';
 import { TestBed } from '@angular/core/testing';
-import { createHarness } from './integration-harness.testing';
+import {
+  LOCAL_PROVIDER_CONFIG_ANSWER,
+  createHarness,
+} from './integration-harness.testing';
 
 describe('Command Center delegation and status integration', () => {
   afterEach(() => TestBed.resetTestingModule());
@@ -219,13 +222,16 @@ describe('Command Center delegation and status integration', () => {
     await page.open();
     page.coordinator.chooseCurrentTab();
     page.voice['active'] = true;
-    rpc.call.mockImplementation(async (method: string) => ({
-      success: method === 'voice:transcribe',
-      data:
-        method === 'voice:transcribe'
-          ? { ok: true, transcript: 'Status' }
-          : null,
-    }));
+    let transcript = 'Status';
+    rpc.call.mockImplementation(async (method: string) => {
+      // The consent check reads the provider setup before a clip or a reply leaves.
+      if (method === 'voice:getProviderConfig')
+        return LOCAL_PROVIDER_CONFIG_ANSWER;
+      return {
+        success: method === 'voice:transcribe',
+        data: method === 'voice:transcribe' ? { ok: true, transcript } : null,
+      };
+    });
     const rootSessionId = page.store.sessionId() ?? '';
     const advance = async (
       state: 'starting' | 'running' | 'completed',
@@ -262,14 +268,30 @@ describe('Command Center delegation and status integration', () => {
         },
       ]);
       fixture.detectChanges();
-      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
     };
     await advance('starting', 1);
     await advance('running', 2);
     await advance('completed', 3);
+    // Positive control: with this setup an ordinary reply is sent for speech,
+    // so an empty list of spoken text below is not a pass by default.
+    transcript = 'Summarize the result.';
+    await page.voice['onClip']({ audioBase64: 'AA==', mimeType: 'audio/wav' });
+    expect(await page.voice.finishDraft()).toBe('sent');
+    pulses.set([
+      {
+        tabId: page.store.markedTabId() ?? '',
+        seq: 4,
+        classification: 'success',
+        lastAssistantMessage: 'The change is ready.',
+      },
+    ]);
+    fixture.detectChanges();
+    await new Promise((resolve) => setTimeout(resolve, 0));
     const spoken = rpc.call.mock.calls
       .filter(([method]) => method === 'voice:synthesize')
       .map(([, request]) => JSON.stringify(request));
+    expect(spoken.join(' ')).toContain('The change is ready');
     expect(spoken.join(' ')).not.toContain('owned-lane');
     expect(spoken.join(' ')).not.toContain('foreign-lane');
     expect(
@@ -280,5 +302,4 @@ describe('Command Center delegation and status integration', () => {
     ).toBe(false);
     fixture.destroy();
   });
-
 });

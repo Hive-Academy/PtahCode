@@ -151,6 +151,9 @@ function slotKey(id: ClipSlotId): string {
 /** Local speech files are missing; the message says how to repair it. */
 class SpeechFilesMissingError extends Error {}
 
+/** The queue dropped the sentence before its text was sent. The queue ignores it. */
+class SpeechCancelledError extends Error {}
+
 /** The surface did not approve sending this text to the speech provider. */
 class SpeechNotApprovedError extends Error {
   public constructor(public readonly reason: 'declined' | 'unknown') {
@@ -290,7 +293,8 @@ export class VoiceSessionLoop {
     if (port.endpointMs !== undefined)
       this.vad.setSilenceHangoverMs(port.endpointMs);
     this.playback = new TtsPlaybackQueue(
-      (text, sentence) => this.synthesize(text, sentence),
+      (text, sentence, isCancelled) =>
+        this.synthesize(text, sentence, isCancelled),
       port.audioFactory ?? browserAudioFactory,
       (_text, error, sentence, stage) =>
         this.onSpeechFailure(error, sentence, stage),
@@ -303,12 +307,17 @@ export class VoiceSessionLoop {
   private async synthesize(
     text: string,
     _sentence: SpeechSentence,
+    isCancelled: () => boolean,
   ): Promise<Blob> {
     const { beforeSynthesis } = this.port;
     for (let attempt = 1; ; attempt++) {
+      // The queue dropped the sentence while an earlier step waited, for
+      // example a muted output or a new turn: its text goes nowhere.
+      if (isCancelled()) throw new SpeechCancelledError();
       let expectedProviderId: SpeechProviderId | undefined;
       if (beforeSynthesis) {
         const consent = await beforeSynthesis();
+        if (isCancelled()) throw new SpeechCancelledError();
         if (typeof consent === 'string')
           throw new SpeechNotApprovedError(consent);
         expectedProviderId = consent.providerId;

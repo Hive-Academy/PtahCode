@@ -1347,6 +1347,46 @@ describe('KnowledgeStateService', () => {
       expect(service.boundBaseId()).toBeNull();
     });
 
+    it('reads again when the newest answer comes back after an older one', async () => {
+      // A is on. The user enables B, then turns A off before B's answer comes
+      // back. The host ends with B on. B answers first, then A.
+      rpc.getBinding.mockResolvedValue(bindingOf('a', true));
+      await service.refreshBinding();
+      const enableB = deferred<ReturnType<typeof written>>();
+      const disableA = deferred<ReturnType<typeof written>>();
+      rpc.setBinding
+        .mockReturnValueOnce(enableB.promise)
+        .mockReturnValueOnce(disableA.promise);
+      rpc.getBinding.mockResolvedValue(bindingOf('b', true));
+
+      const first = service.setBinding('b', true, true);
+      const second = service.setBinding('a', false);
+      enableB.resolve(written(true));
+      await first;
+      disableA.resolve(written(false));
+      await second;
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(service.boundBaseId()).toBe('b');
+      expect(service.bindingEnabled()).toBe(true);
+    });
+
+    it('a failed read does not replace the error of a write that failed after it began', async () => {
+      const read = deferred<ReturnType<typeof bindingOf>>();
+      rpc.getBinding.mockReturnValueOnce(read.promise);
+      rpc.setBinding.mockRejectedValueOnce(
+        new Error('Acknowledge the disclosure'),
+      );
+
+      const refreshing = service.refreshBinding();
+      await service.setBinding('b', true, false);
+      read.reject(new Error('timeout'));
+      await refreshing;
+
+      expect(service.error()).toBe('Acknowledge the disclosure');
+    });
+
     it('an older write that fails after a newer write shows no error', async () => {
       const first = deferred<ReturnType<typeof written>>();
       rpc.setBinding

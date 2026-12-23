@@ -1819,6 +1819,26 @@ describe('VoiceSessionLoop', () => {
         expect(h.store.voiceError()?.kind).toBe('tts');
       });
 
+      it('sends no text that the queue dropped while the consent check was open', async () => {
+        let approve: (consent: SpeechConsent) => void = () => undefined;
+        const beforeSynthesis = jest.fn(
+          () =>
+            new Promise<SpeechConsent>((resolve) => {
+              approve = resolve;
+            }),
+        );
+        const h = createHarness('hands-free', {}, { beforeSynthesis });
+        await h.loop.start();
+        await speakReply(h, 'A private reply.');
+        expect(beforeSynthesis).toHaveBeenCalledTimes(1);
+        // The user turns the sound off while the answer is still open.
+        h.loop.toggleOutputMute();
+        approve({ providerId: 'elevenlabs' });
+        await flush();
+        await flush();
+        expect(synthesized(h)).toHaveLength(0);
+      });
+
       it('sends text without a provider check when the surface has none', async () => {
         const h = createHarness('hands-free');
         await h.loop.start();

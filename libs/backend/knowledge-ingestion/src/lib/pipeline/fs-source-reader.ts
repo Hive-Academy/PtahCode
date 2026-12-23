@@ -102,24 +102,54 @@ export interface FsReaderReport {
   readonly skippedSymlinks: readonly string[];
 }
 
+/** True when the path still leads to a file inside the source, by real folders only. */
+async function isStillInside(
+  rootPath: string,
+  relativePath: string,
+  absolute: string,
+): Promise<boolean> {
+  const expected = path.join(
+    await fs.realpath(rootPath),
+    ...relativePath.split('/'),
+  );
+  return (await fs.realpath(absolute)) === expected;
+}
+
 /**
  * Reads one file, never more than the size limit. A file that grew past it
  * since the walk is added to the same oversized report and read as `null`; a
- * file that is gone is read as `null` too.
+ * file that is gone is read as `null` too. A path that a link replaced since
+ * the walk is read as `null` and added to the skipped links: the walk skipped
+ * links, so the read must not follow one.
  */
 async function readBounded(
+  rootPath: string,
   absolute: string,
   relativePath: string,
   oversized: { relativePath: string; bytes: number }[],
+  skippedSymlinks: string[],
 ): Promise<Uint8Array | null> {
   let handle: Awaited<ReturnType<typeof fs.open>>;
   try {
-    handle = await fs.open(absolute, 'r');
+    if (!(await isStillInside(rootPath, relativePath, absolute))) {
+      skippedSymlinks.push(relativePath);
+      return null;
+    }
+    handle = await fs.open(
+      absolute,
+      fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0),
+    );
   } catch (error: unknown) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    if (code === 'ELOOP') {
+      skippedSymlinks.push(relativePath);
+      return null;
+    }
     throw error;
   }
   try {
+    if (!(await handle.stat()).isFile()) return null;
     // The buffer holds one byte above the limit at most, which is enough to
     // know that a file is too large. It starts at the size that the file has
     // now and grows only if the file did.
@@ -205,7 +235,14 @@ export class FsKnowledgeSourceReader implements KnowledgeSourceReader {
         // again at the read: a file can grow between the walk and the read.
         found.push({
           relativePath: relative,
-          read: () => readBounded(child, relative, oversized),
+          read: () =>
+            readBounded(
+              source.rootPath,
+              child,
+              relative,
+              oversized,
+              skippedSymlinks,
+            ),
         });
       }
     };

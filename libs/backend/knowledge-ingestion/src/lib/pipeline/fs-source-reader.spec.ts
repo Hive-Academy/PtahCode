@@ -120,4 +120,56 @@ describe('FsKnowledgeSourceReader', () => {
 
     expect(await found.read()).toBeNull();
   });
+
+  describe('a path that a link replaced after the walk', () => {
+    let outside: string;
+
+    beforeEach(async () => {
+      outside = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'knowledge-fs-outside-'),
+      );
+      await fs.writeFile(path.join(outside, 'secret.md'), '# not in source');
+    });
+
+    afterEach(async () => {
+      await fs.rm(outside, { recursive: true, force: true });
+    });
+
+    it('does not follow a file that became a link', async () => {
+      const file = path.join(root, 'doc.md');
+      await fs.writeFile(file, '# doc');
+      const [found] = await reader.walk(sourceAt(root, 'markdown-folder'));
+
+      await fs.rm(file);
+      await fs.symlink(path.join(outside, 'secret.md'), file);
+
+      expect(await found.read()).toBeNull();
+      expect(reader.report('source-1').skippedSymlinks).toContain('doc.md');
+    });
+
+    it('does not follow a folder that became a link', async () => {
+      await fs.mkdir(path.join(root, 'sub'));
+      await fs.writeFile(path.join(root, 'sub', 'secret.md'), '# in source');
+      const [found] = await reader.walk(sourceAt(root, 'markdown-folder'));
+
+      await fs.rm(path.join(root, 'sub'), { recursive: true });
+      await fs.symlink(outside, path.join(root, 'sub'));
+
+      expect(await found.read()).toBeNull();
+      expect(reader.report('source-1').skippedSymlinks).toContain(
+        'sub/secret.md',
+      );
+    });
+
+    it('still reads a file when the source root itself is a link', async () => {
+      await fs.writeFile(path.join(outside, 'doc.md'), '# doc');
+      const link = path.join(root, 'link-root');
+      await fs.symlink(outside, link);
+      const [found] = (
+        await reader.walk(sourceAt(link, 'markdown-folder'))
+      ).filter((file) => file.relativePath === 'doc.md');
+
+      expect(Buffer.from((await found.read()) ?? []).toString()).toBe('# doc');
+    });
+  });
 });

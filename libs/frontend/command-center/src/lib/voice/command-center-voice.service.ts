@@ -162,8 +162,14 @@ export class CommandCenterVoiceService {
       onTurnsAbandoned: () => this.clearArmedTurns(),
       // Before every microphone opening, so a provider that changed to a cloud
       // one is asked about, and a refusal opens nothing.
-      beforeOpenCapture: async () =>
-        (await this.consent.allows(this.store.provider())) && this.claimVoice(),
+      beforeOpenCapture: async () => {
+        // Read before the question: voice that ended while it was open
+        // must not claim the app-wide voice for a start nobody wants.
+        const generation = this.voiceGeneration;
+        if (!(await this.consent.allows(this.store.provider()))) return false;
+        if (generation !== this.voiceGeneration) return false;
+        return this.claimVoice();
+      },
       // A clip and a sentence of speech are each checked against the provider
       // that is active when they leave, so a change mid-session asks again.
       beforeSendClip: () => this.consent.check(),

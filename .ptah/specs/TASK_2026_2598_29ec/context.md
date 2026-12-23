@@ -23,11 +23,24 @@ An independent review of the first four commits found these defects. All are fix
 - A failed second write hid a successful first write. The screen reads the host again when the last write ends.
 - Late write failures replaced current errors. Only the newest write in the same project shows an error.
 
+## Second review findings fixed
+
+- Reply text that the queue dropped (mute, new turn) could still be sent after an old consent check ended. The queue now tells the synthesizer when a sentence is dropped, and the loop checks it before each send.
+- Two writes that answered in the opposite order could leave the binding screen wrong. The screen now reads the host after the last overlapping write ends.
+- A failed read could replace the error of a failed write. A read failure is now ignored when a write failed after the read began.
+- A file that a link replaced after the walk could be read. The read checks the real path and opens without following a link.
+- A Command Center start could take the voice from chat after the voice ended while the question was open. The start now checks it.
+- A status integration test passed without speech. It has a positive control now.
+
 ## Evidence
 
-Each new test was run on the old code (it failed) and on the new code (it
-passes). Logs are in `.ptah/tmp/` (not committed). Both themes were checked in
-the Electron app for the chat dialog and the command center dialog.
+Tests that exercise new behavior were run on the old code and failed: the
+binding, consent, loop and host tests. Some new assertions are compatibility
+checks (sorted order, oversized report) and also pass on the old code. The
+reader tests and the pipeline test fail on the old code only through the
+changed `DiscoveredFile` interface. Logs are in `.ptah/tmp/` (not committed).
+Both themes were checked in the Electron app for the chat dialog and the
+command center dialog. The images are not attached.
 
 ## Other paths that send speech data to a cloud provider without a question
 

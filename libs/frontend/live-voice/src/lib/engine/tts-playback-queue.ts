@@ -30,9 +30,15 @@ export type SentencePlaybackEvent = {
   sentence: SpeechSentence;
 };
 
+/**
+ * `isCancelled` turns true once the queue drops the sentence. A synthesizer
+ * that waits for an answer, such as a consent question, checks it before it
+ * sends the text anywhere.
+ */
 export type Synthesize = (
   text: string,
   sentence: SpeechSentence,
+  isCancelled: () => boolean,
 ) => Promise<Blob>;
 export type AudioElementFactory = (url: string) => PlaybackHandle;
 export type PlaybackFailure = (
@@ -324,7 +330,11 @@ export class TtsPlaybackQueue {
 
   private async resolveEntry(entry: Entry): Promise<void> {
     try {
-      const blob = await this.synthesize(entry.sentence.text, entry.sentence);
+      const blob = await this.synthesize(
+        entry.sentence.text,
+        entry.sentence,
+        () => entry.removed,
+      );
       if (!entry.removed) entry.blob = blob;
     } catch (error: unknown) {
       // degradation-audit: reported — synthesis failure reaches the caller while full text remains available
