@@ -45,6 +45,7 @@ describe('KnowledgeRpcHandlers', () => {
   let methods: Map<string, (params: unknown) => Promise<unknown>>;
   let search: jest.Mock;
   let prepare: jest.Mock;
+  let recordResolve: jest.Mock;
   let logger: Record<'info' | 'warn' | 'error' | 'debug', jest.Mock>;
 
   beforeEach(async () => {
@@ -67,6 +68,17 @@ describe('KnowledgeRpcHandlers', () => {
     methods = new Map();
     search = jest.fn();
     prepare = jest.fn();
+    recordResolve = jest.fn().mockResolvedValue({
+      context: {
+        branch: 'open',
+        tenancyModel: null,
+        choice: null,
+        classes: {},
+        conditions: [],
+        resolvedByFallback: true,
+        provenance: 'fallback',
+      },
+    });
     new KnowledgeRpcHandlers(
       logger as unknown as Logger,
       {
@@ -81,7 +93,7 @@ describe('KnowledgeRpcHandlers', () => {
       {
         report: () => ({ oversized: [], skippedSymlinks: [] }),
       } as unknown as FsKnowledgeSourceReader,
-      { resolve: jest.fn() } as unknown as ScopeDecisionsAdapter,
+      { resolve: recordResolve } as unknown as ScopeDecisionsAdapter,
       { db },
     ).register();
   });
@@ -222,6 +234,121 @@ describe('KnowledgeRpcHandlers', () => {
     expect(result).toMatchObject({
       outcome: 'ok',
       cards: [{ concept: 'Paging', summary: 'See [path] for more' }],
+    });
+  });
+
+  describe('decision gate on the search', () => {
+    const scope = 'project';
+
+    function bindBase(decisionBranch?: 'product-accepted' | 'class-accepted') {
+      const baseId = seedBase();
+      store.setBinding({
+        baseId,
+        scopeKey: scope,
+        enabled: true,
+        disclosureAcknowledged: true,
+        ...(decisionBranch ? { decisionBranch } : {}),
+      });
+      search.mockResolvedValue({
+        outcome: 'ok',
+        branch: 'open',
+        confidence: 'reranked',
+        decisionProvenance: 'fallback',
+        cards: [],
+      });
+      return baseId;
+    }
+
+    function decisionOfLastSearch() {
+      return search.mock.calls.at(-1)?.[0].decision;
+    }
+
+    it('applies the stored state of an area to a free-text question', async () => {
+      bindBase();
+      store.setDecisionState(scope, 'tenancy-model', {
+        branch: 'class-accepted',
+        className: 'row-level',
+      });
+
+      await call('knowledge:search', {
+        query: 'how do we isolate each tenant in the schema',
+        workspaceRoot: scope,
+      });
+
+      expect(decisionOfLastSearch()).toMatchObject({
+        branch: 'class-accepted',
+        provenance: 'user-setting',
+        classes: { 'tenancy-model': 'row-level' },
+      });
+    });
+
+    it('applies the project-wide branch when the area has no state', async () => {
+      bindBase('product-accepted');
+
+      await call('knowledge:search', {
+        query: 'which invoice layout do we send',
+        workspaceRoot: scope,
+      });
+
+      expect(decisionOfLastSearch()).toMatchObject({
+        branch: 'product-accepted',
+        provenance: 'user-setting',
+      });
+    });
+
+    it('still applies the stored state when the query is the area name', async () => {
+      bindBase();
+      store.setDecisionState(scope, 'billing-model', {
+        branch: 'product-accepted',
+        choice: 'metered',
+      });
+
+      await call('knowledge:search', {
+        query: 'billing-model',
+        workspaceRoot: scope,
+      });
+
+      expect(decisionOfLastSearch()).toMatchObject({
+        branch: 'product-accepted',
+        choice: 'metered',
+      });
+    });
+
+    it('never reads a release from the text: no single area means open', async () => {
+      bindBase('product-accepted');
+      store.setDecisionState(scope, 'tenancy-model', {
+        branch: 'class-accepted',
+        className: 'row-level',
+      });
+
+      // No area word at all.
+      await call('knowledge:search', {
+        query: 'paging a feed',
+        workspaceRoot: scope,
+      });
+      expect(decisionOfLastSearch()).toMatchObject({
+        branch: 'open',
+        resolvedByFallback: true,
+      });
+
+      // Two areas in one question: no single decision to look up.
+      await call('knowledge:search', {
+        query: 'tenant billing and login',
+        workspaceRoot: scope,
+      });
+      expect(decisionOfLastSearch()).toMatchObject({ branch: 'open' });
+      expect(recordResolve).not.toHaveBeenCalled();
+    });
+
+    it('answers open when there is no workspace root', async () => {
+      const baseId = bindBase('product-accepted');
+
+      await call('knowledge:search', {
+        baseId,
+        query: 'tenant isolation',
+      });
+
+      expect(decisionOfLastSearch()).toMatchObject({ branch: 'open' });
     });
   });
 
