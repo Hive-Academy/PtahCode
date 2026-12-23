@@ -784,13 +784,11 @@ export function buildAgentNamespace(
             },
           );
           if (resolution.refusal) {
-            // A limited child sees only the lanes that it may start, so name the reason.
+            // A limited child sees only the lanes that it may start. Keep the original reason.
             const refusal = limitedByChild
               ? {
                   ...resolution.refusal,
-                  message:
-                    `[limited-child-lane-refused] No lane that a limited child may start is available. ` +
-                    `${resolution.refusal.message}`,
+                  message: `[limited-child-lane-refused] ${resolution.refusal.message}`,
                 }
               : resolution.refusal;
             auditSpawnRefusal(boundRoute, auditContext, resolution.audit, refusal, resolution.spawnArgs);
