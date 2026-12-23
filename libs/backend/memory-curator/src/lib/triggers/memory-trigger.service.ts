@@ -220,6 +220,12 @@ type CurateEventKind =
 /** One live pass's in-flight claim; `sessionId` follows it through re-keys. */
 interface CurateClaim {
   sessionId: string;
+  /**
+   * Set when a task-end step found this pass in flight. The curator knows no
+   * pass yet while the transcript is read, so the raise is kept here and read
+   * again right before `curator.curate`.
+   */
+  closeOut?: boolean;
 }
 
 interface SessionState {
@@ -902,6 +908,13 @@ export class MemoryTriggerService {
         return { kind: 'gated', gate: 'session-end-disabled' };
       }
       if (this.inFlightCurates.has(sessionId)) {
+        // The claim can belong to a background pass that now lives for many
+        // minutes in the curator queue. The close-out step waits on this gate
+        // only as long as that pass runs, so raise the pass instead of leaving
+        // it behind other background work.
+        this.curator.raisePriority(sessionId, 'close-out');
+        const live = this.inFlightCurates.get(sessionId);
+        if (live) live.closeOut = true;
         return { kind: 'gated', gate: 'in-flight' };
       }
       if (this.heldByNetworkBackoff(sessionId, 'task-end')) {
@@ -1353,15 +1366,18 @@ export class MemoryTriggerService {
 
   /**
    * Give back the hourly slot of a pass that sent no query: the network
-   * back-off deferred it at dispatch, or the configured curator provider can
-   * never run it (`provider-unsupported`). Charging the unsupported passes
-   * would leave no slots for real curation once the user picks a provider
-   * that works.
+   * back-off deferred it at dispatch, the configured curator provider can
+   * never run it (`provider-unsupported`), or the curator queue refused it
+   * because its waiting room was full (`refundSlot`, TASK_2026_2584).
+   * Charging those passes would leave no slots for real curation, and a full
+   * queue would otherwise burn the hourly limit that close-out depends on. A
+   * pass that waited and timed out in the queue still charges its slot.
    */
   private refundUndispatched(stats: CuratorRunStats): void {
     if (
       stats.deferral === 'network-backoff' ||
-      stats.reason === 'provider-unsupported'
+      stats.reason === 'provider-unsupported' ||
+      stats.refundSlot === true
     ) {
       this.rateLimiter.refund(RATE_LIMIT_KEY);
     }
@@ -1617,6 +1633,14 @@ export class MemoryTriggerService {
         // instead of an empty `source_message_ids`.
         sourceMessageIds: drainedRows.map((r) => String(r.id)),
         ...(owner.kind === 'bot' ? { access: owner.access } : {}),
+        // The memory step of a finishing task must not wait behind the
+        // background passes (TASK_2026_2584). The key is absent for the other
+        // sources, which stay in the background class.
+        // `claim.closeOut` keeps a raise that arrived while the transcript was
+        // read, before the curator held a pass to raise.
+        ...(source === 'task-end' || claim?.closeOut === true
+          ? { priority: 'close-out' as const }
+          : {}),
       });
       if (stats.outcome === 'stalled') {
         this.refundUndispatched(stats);
@@ -2027,8 +2051,7 @@ export class MemoryTriggerService {
           `SELECT last_scanned_session_mtime FROM boot_scan_state WHERE pipeline = ? AND workspace_fingerprint = ?`,
         )
         .get(BACKLOG_CUTOFF_PIPELINE, fingerprint) as
-        | { last_scanned_session_mtime: number }
-        | undefined;
+        { last_scanned_session_mtime: number } | undefined;
       if (existing && typeof existing.last_scanned_session_mtime === 'number') {
         return existing.last_scanned_session_mtime;
       }
@@ -2045,8 +2068,7 @@ export class MemoryTriggerService {
           `SELECT last_scanned_session_mtime FROM boot_scan_state WHERE pipeline = ? AND workspace_fingerprint = ?`,
         )
         .get(BACKLOG_CUTOFF_PIPELINE, fingerprint) as
-        | { last_scanned_session_mtime: number }
-        | undefined;
+        { last_scanned_session_mtime: number } | undefined;
       return typeof written?.last_scanned_session_mtime === 'number'
         ? written.last_scanned_session_mtime
         : null;
