@@ -588,7 +588,7 @@ describe('Electron DI — knowledge composition', () => {
       'utf8',
     );
     const call = source.indexOf(
-      'registerKnowledgeComposition(container, logger);',
+      'composeKnowledgeForBoot(container, logger);',
     );
     for (const earlier of [
       'registerSdkServices(container, logger, {',

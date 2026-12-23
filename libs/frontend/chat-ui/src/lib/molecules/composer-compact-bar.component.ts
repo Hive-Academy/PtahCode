@@ -52,10 +52,14 @@ import {
             class="w-4 h-4 flex-shrink-0 text-base-content-muted group-hover:text-base-content"
             aria-hidden="true"
           />
-          <span
-            class="ptah-compact-pulse h-1.5 w-1.5 flex-shrink-0 rounded-full bg-primary"
-            aria-hidden="true"
-          ></span>
+          <!-- The state mark: the pulse, or what the owner projects (live voice). -->
+          @if (!customMark()) {
+            <span
+              class="ptah-compact-pulse h-1.5 w-1.5 flex-shrink-0 rounded-full bg-primary"
+              aria-hidden="true"
+            ></span>
+          }
+          <ng-content select="[compactMark]" />
           <span class="min-w-0 truncate" data-testid="composer-compact-status">{{
             statusLabel()
           }}</span>
@@ -67,6 +71,8 @@ import {
             >
           }
         </button>
+
+        <ng-content select="[compactAction]" />
 
         @if (showStop()) {
           <!-- A rule and a gap separate Stop from the expand button; the
@@ -152,6 +158,8 @@ export class ComposerCompactBarComponent {
    * exactly one Stop, here while folded and on the full card otherwise.
    */
   readonly showStop = input<boolean>(true);
+  /** The owner projects a `compactMark` in place of the pulse. It must not be interactive. */
+  readonly customMark = input<boolean>(false);
   /** The bar is folded away; its row fades out. */
   readonly collapsed = input<boolean>(false);
 

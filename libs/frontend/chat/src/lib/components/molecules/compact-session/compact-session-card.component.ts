@@ -42,6 +42,7 @@ import {
   ConversationRegistry,
   TabManagerService,
   TabSessionBinding,
+  VoiceOwnerService,
   workspaceLabelFromPath,
 } from '@ptah-extension/chat-state';
 import {
@@ -197,6 +198,7 @@ function sameLaneSummary(
         [state]="railStateValue()"
         [density]="density()"
         [focused]="focused()"
+        [voice]="voice()"
         [relation]="railRelation()"
         [nameId]="railNameId()"
         [childOf]="railRelation() ? null : relation().childOf"
@@ -347,7 +349,11 @@ export class CompactSessionCardComponent {
   protected readonly canvasHost =
     inject(RAIL_TRANSCRIPT_RETENTION, { optional: true }) === true;
 
+  private readonly voiceOwner = inject(VoiceOwnerService);
   readonly tab = input.required<TabState>();
+  protected readonly voice = computed(() =>
+    this.voiceOwner.sessionVoice(this.tab().id),
+  );
   readonly needsYouCount = input(0);
   readonly variant = input<'tile' | 'rail'>('tile');
   readonly density = input<CompactRailDensity>('comfortable');

@@ -40,7 +40,7 @@ import { SpriteCache } from '../scene/sprite-cache';
 import { CommandOverlayComponent } from './command-overlay.component';
 import { CommandPendingInputComponent } from './command-pending-input.component';
 import { CommandCenterStartComponent } from './command-center-start.component';
-import { CommandVoiceOutputControlsComponent } from './command-voice-output-controls.component';
+import { VoiceOutputControlsComponent } from '@ptah-extension/live-voice';
 import { CommandDockComponent } from './command-dock.component';
 import { CommandWorkListComponent } from './command-work-list.component';
 import { CommandCenterPageComponent } from './command-center-page.component';
@@ -584,9 +584,7 @@ describe('CommandCenterPageComponent', () => {
     fixture.detectChanges();
     const host = fixture.nativeElement as HTMLElement;
     expect(
-      fixture.debugElement.query(
-        By.directive(CommandVoiceOutputControlsComponent),
-      ),
+      fixture.debugElement.query(By.directive(VoiceOutputControlsComponent)),
     ).not.toBeNull();
     expect(
       host.querySelector('ptah-command-dock [data-output-mute]'),
@@ -723,9 +721,7 @@ describe('CommandCenterPageComponent', () => {
     await fixture.whenStable();
     expect(dock.typing()).toBe(true);
     expect(document.activeElement).toBe(
-      fixture.nativeElement.querySelector(
-        'ptah-command-draft-composer textarea',
-      ),
+      fixture.nativeElement.querySelector('ptah-voice-draft-composer textarea'),
     );
     dock.finish.emit();
     dock.retrySend.emit();
@@ -819,7 +815,7 @@ describe('CommandCenterPageComponent', () => {
       return event;
     };
     const textarea = host.querySelector(
-      'ptah-command-draft-composer textarea',
+      'ptah-voice-draft-composer textarea',
     ) as HTMLElement;
     press(
       'keydown',
@@ -979,7 +975,7 @@ describe('CommandCenterPageComponent', () => {
       By.directive(CommandSessionStatsComponent),
     ).componentInstance as CommandSessionStatsComponent;
     const caption = fixture.debugElement.query(
-      By.css('ptah-command-caption-strip'),
+      By.css('ptah-voice-caption-strip'),
     ).componentInstance as { micOpen: () => boolean };
     expect(header.sessionId()).toBe('sdk-session-7');
     expect(stats.liveDurationMs()).toBe(65_000);
@@ -987,11 +983,11 @@ describe('CommandCenterPageComponent', () => {
     const host = fixture.nativeElement as HTMLElement;
     expect(
       host.querySelector(
-        'ptah-command-dock .dock-caption > ptah-command-caption-strip',
+        'ptah-command-dock .dock-caption > ptah-voice-caption-strip',
       ),
     ).not.toBeNull();
     expect(
-      host.querySelector('.stage-column ptah-command-caption-strip'),
+      host.querySelector('.stage-column ptah-voice-caption-strip'),
     ).toBeNull();
     const scene = fixture.debugElement.query(By.directive(SceneStubComponent))
       .componentInstance as SceneStubComponent;
@@ -1461,11 +1457,9 @@ describe('CommandCenterPageComponent', () => {
       rail.querySelector('#command-rail-panel-work')?.hasAttribute('tabindex'),
     ).toBe(false);
     expect(rail.querySelector('[aria-label="Delegated work list"]')).toBeNull();
-    expect(dock.querySelector('ptah-command-mic-controls')).not.toBeNull();
-    expect(
-      dock.querySelector('ptah-command-voice-output-controls'),
-    ).not.toBeNull();
-    expect(dock.querySelector('ptah-command-draft-composer')).not.toBeNull();
+    expect(dock.querySelector('ptah-voice-mic-controls')).not.toBeNull();
+    expect(dock.querySelector('ptah-voice-output-controls')).not.toBeNull();
+    expect(dock.querySelector('ptah-voice-draft-composer')).not.toBeNull();
     expect(dock.querySelector('ptah-command-session-controls')).not.toBeNull();
     expect(
       fixture.nativeElement.querySelector('[aria-label="Selected work"]')

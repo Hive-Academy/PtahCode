@@ -13,6 +13,7 @@
  */
 import { inject, injectable } from 'tsyringe';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   TOKENS,
@@ -294,14 +295,36 @@ export class SqliteConnectionService {
     const message = err instanceof Error ? err.message : String(err);
     this.unavailableReason = 'migration_failed';
     if (/Refusing to downgrade/i.test(message)) {
-      this.unavailableDetail =
-        'The database schema is newer than this build of Ptah. Update Ptah, or remove ~/.ptah/state to start fresh.';
+      this.unavailableDetail = this.newerSchemaDetail();
     } else {
       this.unavailableDetail = `Database migration failed: ${message}`;
     }
     this.logger.error(
       '[persistence-sqlite] migration failed — persistence disabled',
       { reason: this.unavailableReason, detail: this.unavailableDetail },
+    );
+  }
+
+  /**
+   * The text for a database that a newer build migrated. The file is intact:
+   * the advice must never be to delete it or its folder, which holds every
+   * memory, skill and setting of the user. A pre-migration backup sits beside
+   * the database (`<name>.pre-migration-<time>.sqlite`).
+   */
+  private newerSchemaDetail(): string {
+    const dir = path.dirname(this._dbPath);
+    const home = os.homedir();
+    const shown =
+      home && (dir === home || dir.startsWith(home + path.sep))
+        ? `~${dir.slice(home.length)}`
+        : dir;
+    const name = path.basename(this._dbPath, path.extname(this._dbPath));
+    return (
+      'The database schema is newer than this build of Ptah. Ptah did not change your data. ' +
+      'Update Ptah. To use this older build, restore a backup that Ptah made before the update: ' +
+      `${name}.pre-migration-*.sqlite in ${shown}. ` +
+      'Changes made after the update are not in that backup. ' +
+      `Do not delete ${shown}: it holds your memories and other data.`
     );
   }
 

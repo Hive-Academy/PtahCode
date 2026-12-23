@@ -23,6 +23,9 @@ import {
 } from '@ptah-extension/shared';
 import { KnowledgeRpcService } from './knowledge-rpc.service';
 
+/** How often the pane re-reads the sources while one is still preparing. */
+const SOURCE_WATCH_MS = 1500;
+
 /** What the pane is doing, so the template never guesses from empty arrays. */
 export type KnowledgeLoadState = 'idle' | 'loading' | 'ready' | 'error';
 
@@ -103,6 +106,30 @@ export class KnowledgeStateService implements MessageHandler {
   private readonly _reviewFlaggedCount = signal(0);
   private readonly _reviewPendingChunkCount = signal(0);
   private readonly _reviewState = signal<KnowledgeLoadState>('idle');
+
+  private sourceWatch: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * How many library panes are open. The watch arms only while this is above
+   * zero, so a read that ends after the pane closed, a base list read made by
+   * another component, and a push cannot start polling with no pane to show it.
+   */
+  private watchers = 0;
+  /** Numbers each source read; only the newest one may write its result. */
+  private readSeq = 0;
+  /**
+   * Numbers every base list read and every local change to the list. Only the
+   * newest read may write `_bases`, so an older read that ends late cannot hide
+   * a base that was created since, or bring back older totals.
+   */
+  private baseReadSeq = 0;
+  /**
+   * Numbers only the explicit reads (`refreshBases`) and `createBase`. Only the
+   * newest of them may settle the `loading` state, so an older explicit read
+   * cannot end the loading state of a newer one.
+   */
+  private baseLoadSeq = 0;
+  /** True once a failed poll has shown its error, until a read succeeds. */
+  private pollErrorShown = false;
 
   private readonly _progress = signal<KnowledgeProgressPayload | null>(null);
   private readonly _busySourceId = signal<string | null>(null);
@@ -307,23 +334,54 @@ export class KnowledgeStateService implements MessageHandler {
 
   public async refreshBases(): Promise<void> {
     this._basesState.set('loading');
+    const seq = ++this.baseReadSeq;
+    const load = ++this.baseLoadSeq;
     try {
       const { bases } = await this.rpc.listBases();
-      this._bases.set(bases);
-      this._basesState.set('ready');
-      const selected = this._selectedBaseId();
-      if (selected !== null && !bases.some((base) => base.id === selected)) {
-        this._selectedBaseId.set(null);
-        this._sources.set([]);
-      }
-      if (this._selectedBaseId() === null && bases.length > 0) {
-        await this.selectBase(bases[0].id);
+      // An older answer must not replace newer rows, and must not drop the
+      // selection because it predates a base that was created since.
+      const newest = seq === this.baseReadSeq;
+      if (newest) this.installBases(bases);
+      // An older explicit read must not end the loading state of a newer one.
+      if (load === this.baseLoadSeq) this._basesState.set('ready');
+      // Choose from the rows on screen, not from an answer that was not used.
+      const shown = newest ? bases : this._bases();
+      if (this._selectedBaseId() === null && shown.length > 0) {
+        await this.selectBase(shown[0].id);
+      } else if (this._selectedBaseId() !== null) {
+        // A pane that reopens keeps its selection, and a run may have ended
+        // while it was closed. Reading again also restarts the watch.
+        await this.refreshSources();
       }
     } catch (error: unknown) {
-      this._basesState.set('error');
-      this._error.set(
-        messageOf(error, 'The knowledge bases could not be read.'),
-      );
+      // A newer read owns the state. An old failure must not mark fresh rows.
+      if (seq === this.baseReadSeq) {
+        this._basesState.set('error');
+        this._error.set(
+          messageOf(error, 'The knowledge bases could not be read.'),
+        );
+      } else if (
+        load === this.baseLoadSeq &&
+        this._basesState() === 'loading'
+      ) {
+        this._basesState.set('ready');
+      }
+    }
+  }
+
+  /**
+   * Writes an accepted base list. A list that no longer holds the selected
+   * base drops the selection and its sources, whichever read brought it.
+   */
+  private installBases(bases: readonly KnowledgeBaseEntry[]): void {
+    this._bases.set(bases);
+    const selected = this._selectedBaseId();
+    if (selected !== null && !bases.some((base) => base.id === selected)) {
+      this._selectedBaseId.set(null);
+      this._sources.set([]);
+      this._sourcesState.set('idle');
+      this.closeReview();
+      this._progress.set(null);
     }
   }
 
@@ -338,8 +396,17 @@ export class KnowledgeStateService implements MessageHandler {
         trimmed,
         description?.trim() || undefined,
       );
-      this._bases.update((bases) => [...bases, base]);
+      // A read that began before this change would hide the new base.
+      this.baseReadSeq += 1;
+      this.baseLoadSeq += 1;
+      // A read that answered after the host made the base may hold it already.
+      this._bases.update((bases) =>
+        bases.some((entry) => entry.id === base.id) ? bases : [...bases, base],
+      );
       this._basesState.set('ready');
+      // The read that was dropped above may have held other bases: read the
+      // list again so the new base does not stand alone.
+      void this.reloadBaseTotals();
       await this.selectBase(base.id);
     } catch (error: unknown) {
       this._error.set(messageOf(error, 'The knowledge base was not created.'));
@@ -347,6 +414,9 @@ export class KnowledgeStateService implements MessageHandler {
   }
 
   public async selectBase(baseId: string): Promise<void> {
+    // Rows of the base that was shown must not stay actionable under the new
+    // header while the new rows load, or after that read fails.
+    if (this._selectedBaseId() !== baseId) this._sources.set([]);
     this._selectedBaseId.set(baseId);
     this.closeReview();
     this._progress.set(null);
@@ -357,7 +427,12 @@ export class KnowledgeStateService implements MessageHandler {
   // Sources
   // -------------------------------------------------------------------------
 
-  public async refreshSources(): Promise<void> {
+  public async refreshSources(
+    options: { readonly poll?: boolean } = {},
+  ): Promise<void> {
+    this.stopWatchingSources();
+    const seq = ++this.readSeq;
+    if (!options.poll) this.pollErrorShown = false;
     const baseId = this._selectedBaseId();
     if (baseId === null) {
       this._sources.set([]);
@@ -369,16 +444,122 @@ export class KnowledgeStateService implements MessageHandler {
       const { sources } = await this.rpc.listSources(baseId);
       // A slower earlier response must not land under a newer selection: the
       // rows carry the ids that Prepare, Review and Delete then act on.
+      // Only the newest read writes: an older one that ends late (after a
+      // pane reopen, or behind a slower start-up read) must neither replace
+      // newer rows nor clear the timer a newer read armed. The newer read
+      // sets the load state, so a dropped one leaves nothing stuck.
       if (this._selectedBaseId() !== baseId) return;
+      if (seq !== this.readSeq) return;
+      const before = this._sources();
       this._sources.set(sources);
       this._sourcesState.set('ready');
+      this.pollErrorShown = false;
+      if (this.reportFinishedRuns(before, sources)) {
+        // A finished run changes the base totals the header shows.
+        void this.reloadBaseTotals();
+      }
+      this.watchRunningSources(sources);
     } catch (error: unknown) {
       // degradation-audit: reported - the error reaches the user through
       // `_error` and the `error` state; the bare `return` above only drops a
       // response the user has already navigated away from.
       if (this._selectedBaseId() !== baseId) return;
+      if (seq !== this.readSeq) return;
       this._sourcesState.set('error');
-      this._error.set(messageOf(error, 'The sources could not be read.'));
+      // A background poll shows its failure once, and only when no message is
+      // on screen: it must not replace a message, and a dismissed one must not
+      // come back every 1.5 s while the host keeps failing.
+      if (!options.poll) {
+        this._error.set(messageOf(error, 'The sources could not be read.'));
+      } else if (!this.pollErrorShown && this._error() === null) {
+        this.pollErrorShown = true;
+        this._error.set(messageOf(error, 'The sources could not be read.'));
+      }
+      // One failed read must not freeze a run that is still going.
+      this.watchRunningSources(this._sources());
+    }
+  }
+
+  /**
+   * Preparation runs in the background, and a run that fails, is stopped or is
+   * cancelled sends no `review` tick. Without a re-read the row would say
+   * "Preparing" until the user refreshed by hand, so the pane asks again while
+   * any source is still running.
+   */
+  private watchRunningSources(sources: readonly KnowledgeSourceEntry[]): void {
+    if (this.watchers === 0) return;
+    this.stopWatchingSources();
+    if (!sources.some((source) => source.syncState === 'running')) return;
+    this.sourceWatch = setTimeout(() => {
+      this.sourceWatch = null;
+      void this.refreshSources({ poll: true });
+    }, SOURCE_WATCH_MS);
+  }
+
+  /** A library pane calls this when it opens: sources are on screen. */
+  public startWatching(): void {
+    this.watchers += 1;
+  }
+
+  /** The pane calls this when it closes: nothing is left to watch for. */
+  public stopWatching(): void {
+    this.watchers = Math.max(0, this.watchers - 1);
+    if (this.watchers === 0) this.stopWatchingSources();
+  }
+
+  private stopWatchingSources(): void {
+    if (this.sourceWatch === null) return;
+    clearTimeout(this.sourceWatch);
+    this.sourceWatch = null;
+  }
+
+  /**
+   * A source that stopped running since the last read: drop its stale progress
+   * bar, and say why a failed run failed instead of leaving only a badge.
+   */
+  private reportFinishedRuns(
+    before: readonly KnowledgeSourceEntry[],
+    after: readonly KnowledgeSourceEntry[],
+  ): boolean {
+    let finished = false;
+    for (const source of after) {
+      if (source.syncState === 'running') continue;
+      const previous = before.find((entry) => entry.id === source.id);
+      if (previous?.syncState !== 'running') continue;
+      finished = true;
+      if (this._progress()?.sourceId === source.id) this._progress.set(null);
+      if (source.syncState === 'error') {
+        this._error.set(
+          `Preparing "${source.title}" failed: ${source.lastError ?? 'the cause is not known'}.`,
+        );
+      }
+    }
+    return finished;
+  }
+
+  /**
+   * Re-reads only the base totals (documents, excluded, passages). It does not
+   * read the sources, so it cannot start a read loop with `refreshSources`.
+   */
+  private async reloadBaseTotals(): Promise<void> {
+    const seq = ++this.baseReadSeq;
+    try {
+      const { bases } = await this.rpc.listBases();
+      if (seq === this.baseReadSeq) {
+        this.installBases(bases);
+        // This read replaced an explicit read that has not answered yet: its
+        // list is the one on screen, so the loading state ends here.
+        if (this._basesState() === 'loading') this._basesState.set('ready');
+      }
+    } catch (error: unknown) {
+      // The header would keep old totals with nothing to say so: show it, but
+      // never replace a message that is already on screen. An older read that
+      // fails after a newer one stays silent.
+      if (seq === this.baseReadSeq && this._error() === null) {
+        this._error.set(
+          messageOf(error, 'The knowledge base totals could not be refreshed.'),
+        );
+      }
     }
   }
 
@@ -517,6 +698,9 @@ export class KnowledgeStateService implements MessageHandler {
         decision,
         ...(reason?.trim() ? { reason: reason.trim() } : {}),
       });
+      // The source row and the base header count the excluded documents.
+      void this.refreshSources();
+      void this.reloadBaseTotals();
     } catch (error: unknown) {
       this._reviewDocuments.set(previous);
       this._error.set(messageOf(error, 'The decision was not saved.'));

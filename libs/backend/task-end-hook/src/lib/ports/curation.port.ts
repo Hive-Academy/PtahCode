@@ -9,8 +9,13 @@ import type { TaskEndCurationResult } from '@ptah-extension/shared';
  *
  * The result carries codes and counts only: no engine text, path or error
  * message crosses this port. A rejected promise (adapter fault, engine not
- * registered) is recorded by the step as `failed/curator-failed`; its error
- * text never reaches a stored row.
+ * registered) is handled by each caller:
+ * - the close-curate step records `failed/curator-failed` and keeps the error
+ *   text in a debug log line only;
+ * - the close-out `memory` step records a `threw` outcome for that session
+ *   (code `port-rejected`) and stores only the class name and the error code
+ *   in the step detail and the warn log line (`describeCloseOutError`). The
+ *   exception message is never stored or logged there.
  */
 export interface CurationPort {
   curateEndedSession(

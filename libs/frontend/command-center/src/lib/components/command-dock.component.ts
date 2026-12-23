@@ -39,76 +39,26 @@ import type {
   CommandVoiceOutputState,
   DraftSendError,
 } from '../model/command-center.store';
-import type {
-  ClipSlotId,
-  NarrationDraftSnapshot,
-} from '../model/narration-draft';
+import {
+  type ClipSlotId,
+  type DockAlertAction,
+  dockAlertOf,
+  type NarrationDraftSnapshot,
+  type OrbAction,
+  orbInkVar,
+  orbStateOf,
+  type OrbView,
+  OUTPUT_ACTIVE_STATES,
+  STATUS_SHORTCUT,
+  TYPE_SHORTCUT,
+  VoiceDraftComposerComponent,
+  VoiceMicControlsComponent,
+  VoiceOrbComponent,
+  VoiceOutputControlsComponent,
+} from '@ptah-extension/live-voice';
 import type { CommandCenterAttachmentsSnapshot } from '../model/session-coordinator';
 import { CommandCloseSessionControlComponent } from './command-close-session-control.component';
-import { CommandDraftComposerComponent } from './command-draft-composer.component';
-import { CommandMicControlsComponent } from './command-mic-controls.component';
-import {
-  MOD_KEY,
-  orbStateOf,
-  type OrbAction,
-  type OrbView,
-} from './command-orb-state';
 import { CommandSessionControlsComponent } from './command-session-controls.component';
-import {
-  CommandVoiceOrbComponent,
-  orbInkVar,
-} from './command-voice-orb.component';
-import { CommandVoiceOutputControlsComponent } from './command-voice-output-controls.component';
-
-/** Mic states in which the device is open and words are being captured. */
-const MIC_OPEN_STATES: readonly CommandMicState[] = [
-  'narrating',
-  'narration-paused',
-  'ptt-held',
-  'hands-free-listening',
-];
-/** Ptah voice states in which Pause/Resume and Skip apply. */
-const OUTPUT_ACTIVE_STATES: readonly CommandVoiceOutputState[] = [
-  'speaking',
-  'held',
-  'paused',
-];
-
-/** Hands-free keeps the device open while a send is admitted (its clips park for the next draft). */
-export function isMicOpen(
-  state: CommandMicState,
-  mode?: CommandMicMode,
-): boolean {
-  return (
-    MIC_OPEN_STATES.includes(state) ||
-    (state === 'sending' && mode === 'hands-free')
-  );
-}
-
-/** A page-wide dock shortcut: Ctrl/Cmd+Shift plus one key (D37). */
-export interface DockShortcut {
-  readonly code: string;
-  /** `aria-keyshortcuts` value. */
-  readonly aria: string;
-  /** Tooltip text. */
-  readonly label: string;
-}
-
-/** Ctrl/Cmd+Shift+T: open or focus the typing field. */
-export const TYPE_SHORTCUT: DockShortcut = {
-  code: 'KeyT',
-  aria: 'Control+Shift+T',
-  label: `${MOD_KEY}+Shift+T`,
-};
-/**
- * Ctrl/Cmd+Shift+A: ask Ptah for status. Not Ctrl+Shift+I, which the Electron View menu's
- * toggleDevTools role owns on Windows and Linux (D37 follow-up).
- */
-export const STATUS_SHORTCUT: DockShortcut = {
-  code: 'KeyA',
-  aria: 'Control+Shift+A',
-  label: `${MOD_KEY}+Shift+A`,
-};
 
 /**
  * Dock layout (dock spec §2.1): the dock host is the query container, so the rows follow the
@@ -146,6 +96,8 @@ export const commandDockStyles = `
     }
   `;
 
+let nextDockId = 0;
+
 /**
  * The voice-first Command dock (D36/D37): the orb is the control, one status line, the caption
  * and Pause/Skip/Mute around it, Stop work only while work runs, and a collapsed typing zone.
@@ -160,10 +112,10 @@ export const commandDockStyles = `
     AttachmentTrayComponent,
     ComposerAttachMenuComponent,
     CommandCloseSessionControlComponent,
-    CommandDraftComposerComponent,
-    CommandMicControlsComponent,
-    CommandVoiceOrbComponent,
-    CommandVoiceOutputControlsComponent,
+    VoiceDraftComposerComponent,
+    VoiceMicControlsComponent,
+    VoiceOrbComponent,
+    VoiceOutputControlsComponent,
     CommandSessionControlsComponent,
     PtahAlertComponent,
     PtahButtonDirective,
@@ -231,7 +183,7 @@ export const commandDockStyles = `
           (pickImages)="attachments.pickImages()"
         />
         <span class="dock-divider" aria-hidden="true"></span>
-        <ptah-command-mic-controls
+        <ptah-voice-mic-controls
           [mode]="micMode()"
           [state]="micState()"
           [hasDraft]="hasDraft()"
@@ -261,7 +213,7 @@ export const commandDockStyles = `
       <div class="dock-main">
         <div class="dock-caption"><ng-content select="[dockCaption]" /></div>
         <div class="dock-center">
-          <ptah-command-voice-orb
+          <ptah-voice-orb
             [view]="orb()"
             [inputLevel]="inputLevel()"
             [agents]="agents()"
@@ -284,7 +236,7 @@ export const commandDockStyles = `
           </p>
         </div>
         <div class="dock-side">
-          <ptah-command-voice-output-controls
+          <ptah-voice-output-controls
             [state]="voiceOutputState()"
             (togglePause)="togglePause.emit()"
             (skip)="skip.emit()"
@@ -300,7 +252,7 @@ export const commandDockStyles = `
         </div>
       </div>
       <ptah-attachment-tray [showPickButtons]="false" />
-      <ptah-command-draft-composer
+      <ptah-voice-draft-composer
         [draft]="draft()"
         [micState]="micState()"
         [open]="typing()"
@@ -402,7 +354,7 @@ export class CommandDockComponent {
 
   private readonly injector = inject(Injector);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
-  private readonly composer = viewChild.required(CommandDraftComposerComponent);
+  private readonly composer = viewChild.required(VoiceDraftComposerComponent);
   private readonly typeButton =
     viewChild.required<ElementRef<HTMLButtonElement>>('typeButton');
 
@@ -512,180 +464,4 @@ export class CommandDockComponent {
         return this.goToRequest.emit();
     }
   }
-}
-
-let nextDockId = 0;
-
-export type DockAlertAction =
-  'openVoiceSettings' | 'retryMic' | 'retrySend' | 'goToRequest';
-
-export interface DockAlert {
-  readonly tone: 'warning' | 'error';
-  readonly message: string;
-  readonly actionLabel: string;
-  readonly action: DockAlertAction;
-}
-
-/** The dock's one alert row: mic error, missing voice provider, send failure or a waiting request. */
-export function dockAlertOf(
-  voiceError: CommandVoiceError | null,
-  provider: CommandProviderReadiness,
-  sendError: DraftSendError,
-): DockAlert | null {
-  if (sendError === 'failed')
-    return {
-      tone: 'error',
-      message: "Couldn't send your draft. It's still here.",
-      actionLabel: 'Retry send',
-      action: 'retrySend',
-    };
-  if (sendError === 'question' || sendError === 'approval') {
-    const message =
-      sendError === 'question'
-        ? 'Answer the pending question on the page. Your draft is kept.'
-        : 'Approve or deny the request on the page. Your draft is kept.';
-    return {
-      tone: 'warning',
-      message,
-      actionLabel: 'Go to the request',
-      action: 'goToRequest',
-    };
-  }
-  if (voiceError?.kind === 'mic-denied')
-    return {
-      tone: 'error',
-      message: voiceError.message,
-      actionLabel: 'Open Voice settings',
-      action: 'openVoiceSettings',
-    };
-  if (voiceError?.kind === 'mic-unavailable' || voiceError?.kind === 'worklet')
-    return {
-      tone: 'error',
-      message: voiceError.message,
-      actionLabel: 'Retry microphone',
-      action: 'retryMic',
-    };
-  if (!provider.transcription || !provider.synthesis)
-    return {
-      tone: 'warning',
-      message: 'A voice provider is missing.',
-      actionLabel: 'Open Voice settings',
-      action: 'openVoiceSettings',
-    };
-  return null;
-}
-
-/** An orb tap action the dock emits itself (`hold` is the page's push-to-talk instead). */
-export type DockOrbKeyAction = Exclude<OrbAction, 'hold' | null>;
-
-/** A dock intent the page keyboard map can trigger (dock spec §5, D37). */
-export type DockKeyAction =
-  | DockOrbKeyAction
-  | 'cancelDraft'
-  | 'pttStart'
-  | 'pttEnd'
-  | 'togglePause'
-  | 'skip'
-  | 'toggleMute'
-  | 'openTyping'
-  | 'requestStatus';
-
-export interface DockKeyContext {
-  readonly micMode: CommandMicMode;
-  readonly micState: CommandMicState;
-  readonly voiceOutputState: CommandVoiceOutputState;
-  readonly hasDraft: boolean;
-  /** What tapping the orb does now (`CommandDockComponent.orb().action`); Ctrl/Cmd+Shift+Space does the same. */
-  readonly orbAction: OrbAction;
-  /** The page host; the background rules accept only it and the dock element. */
-  readonly host: Element;
-}
-
-/** Elements that count as the page, stage or dock background for Space and Enter. */
-const BACKGROUND_SELECTOR = '.command-dock, .stage, .stage-column, .deck';
-
-function isBackground(target: EventTarget | null, host: Element): boolean {
-  if (!(target instanceof Element)) return false;
-  if (target === host) return true;
-  if (!host.contains(target) || !target.matches(BACKGROUND_SELECTOR))
-    return false;
-  // The dock element is a labelled group; any other role or tabindex has its own key meaning.
-  return (
-    target.matches('.command-dock') ||
-    (!target.hasAttribute('role') && !target.hasAttribute('tabindex'))
-  );
-}
-
-function isComposing(event: KeyboardEvent): boolean {
-  return event.isComposing || event.keyCode === 229;
-}
-
-/**
- * Resolves a page-host keydown to a dock intent. Stop work has no shortcut by
- * design; Escape from the typing field or the Stop confirm is consumed there
- * first, so it never reaches this map.
- */
-export function resolveDockKeydown(
-  event: KeyboardEvent,
-  ctx: DockKeyContext,
-): DockKeyAction | null {
-  if (isComposing(event)) return null;
-  const mod =
-    (event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey;
-  const state = ctx.micState;
-  if (mod && event.code === 'Space') {
-    // Exactly the orb tap in every orb state: a hold starts only from rest, and a busy orb does nothing.
-    if (event.repeat || ctx.orbAction === null) return null;
-    if (ctx.orbAction === 'hold')
-      return state === 'idle' || state === 'error' ? 'pttStart' : null;
-    return ctx.orbAction;
-  }
-  if (mod && event.code === TYPE_SHORTCUT.code)
-    return event.repeat ? null : 'openTyping';
-  if (mod && event.code === STATUS_SHORTCUT.code)
-    return event.repeat ? null : 'requestStatus';
-  if (mod && (event.code === 'Period' || event.code === 'KeyS')) {
-    if (event.repeat || !OUTPUT_ACTIVE_STATES.includes(ctx.voiceOutputState))
-      return null;
-    return event.code === 'Period' ? 'togglePause' : 'skip';
-  }
-  if (mod && event.code === 'KeyM') return event.repeat ? null : 'toggleMute';
-  if (event.ctrlKey || event.metaKey || event.altKey) return null;
-  if (event.key === ' ' && !event.shiftKey) {
-    if (ctx.micMode !== 'ptt' || !isBackground(event.target, ctx.host))
-      return null;
-    return !event.repeat && (state === 'idle' || state === 'error')
-      ? 'pttStart'
-      : null;
-  }
-  if (event.key === 'Enter' && !event.shiftKey) {
-    if (
-      event.repeat ||
-      !isMicOpen(state) ||
-      !isBackground(event.target, ctx.host)
-    )
-      return null;
-    return state === 'ptt-held' ? null : 'finish';
-  }
-  if (event.key === 'Escape') {
-    const capturing =
-      state === 'narrating' ||
-      state === 'narration-paused' ||
-      state === 'ptt-held' ||
-      (state === 'hands-free-listening' && ctx.hasDraft);
-    return capturing ? 'cancelDraft' : null;
-  }
-  return null;
-}
-
-/** True when a Space keydown on the background should not scroll the page (PTT mode). */
-export function isBackgroundSpace(
-  event: KeyboardEvent,
-  ctx: DockKeyContext,
-): boolean {
-  return (
-    event.key === ' ' &&
-    ctx.micMode === 'ptt' &&
-    isBackground(event.target, ctx.host)
-  );
 }
