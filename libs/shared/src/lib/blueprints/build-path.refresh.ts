@@ -32,7 +32,7 @@ import {
  */
 const SCALE_QUESTION_ID = 'scale';
 
-function isRefreshable(decision: ProjectDecision): boolean {
+export function isRefreshableBuildPath(decision: ProjectDecision): boolean {
   return (
     decision.kind === 'build-path' &&
     decision.status === 'open' &&
@@ -109,8 +109,9 @@ function suggestedOptions(
 export function refreshBuildPathSuggestion(
   state: ProjectState,
   needs: Partial<BuildPathNeeds> = {},
+  optionsChanged = false,
 ): ProjectState {
-  const index = state.decisions.findIndex(isRefreshable);
+  const index = state.decisions.findIndex(isRefreshableBuildPath);
   if (index < 0) return state;
   const decision = state.decisions[index];
   // A named platform is the user's choice, not a score. Nothing else stays
@@ -120,17 +121,21 @@ export function refreshBuildPathSuggestion(
     preferences.named.length > 0
       ? applyNamedPlatform(
           decision.options,
-          decision.simple?.why,
+          optionsChanged ? undefined : decision.simple?.why,
           preferences.named,
         )
       : suggestedOptions(decision, factsOf(state), needs, preferences);
+  const explain = optionsChanged ? why : decision.explain;
   const simple = {
     what: decision.title,
-    meaning: decision.explain,
+    meaning: explain,
     ...decision.simple,
+    ...(optionsChanged && decision.simple?.meaning === decision.explain
+      ? { meaning: explain }
+      : {}),
     why,
   };
-  const next: ProjectDecision = { ...decision, options, simple };
+  const next: ProjectDecision = { ...decision, explain, options, simple };
   if (JSON.stringify(next) === JSON.stringify(decision)) return state;
   const decisions = [...state.decisions];
   decisions[index] = next;

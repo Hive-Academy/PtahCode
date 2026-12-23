@@ -12,10 +12,11 @@ import { refreshBuildPathSuggestion } from './build-path.refresh';
 
 export function refreshBuildPathSuggestionForState(
   state: ProjectState,
+  optionsChanged = false,
 ): ProjectState {
   const needs =
     state.blueprint === undefined
       ? undefined
       : getBlueprint(state.blueprint.id)?.needs;
-  return refreshBuildPathSuggestion(state, needs);
+  return refreshBuildPathSuggestion(state, needs, optionsChanged);
 }

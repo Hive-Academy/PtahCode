@@ -11,19 +11,27 @@ export function negatedBefore(text: string, index: number): boolean {
   return NEGATION.test(clause.trim().split(/\s+/).slice(-3).join(' '));
 }
 
-const PLATFORM_CUES = new Set(
+const NEUTRAL_WORDS = new Set(
   (
-    'no not never without but except exclude excluded avoid ban banned forbid forbidden ' +
-    'reject rejected out rather cannot nothing dont doesnt isnt arent wont ' +
-    'or vs versus instead either than compare between alternative maybe perhaps unsure ' +
-    'undecided consider might thinking wondering depends unless however'
+    'we i our us my use using used want wanted wants will would going go with to on ' +
+    'build building built choose chose chosen pick picked prefer preferred plan planning planned ' +
+    'already have has had the a an for it its is be and backend database db platform stack ' +
+    'app project please like love need needed set up run running host hosted team decided ' +
+    'decision stick sticking yes ok okay as were weve id well'
   ).split(' '),
 );
 
-export function hasPlatformCue(text: string): boolean {
-  const words = text.toLowerCase().split(/\W+/);
-  return (
-    words.some((word) => PLATFORM_CUES.has(word)) ||
-    /n['’]t\b|\boff\s+the\s+table\b/i.test(text)
+/** Only neutral words are safe evidence of a platform choice. */
+export function isCleanPlatformText(text: string): boolean {
+  if (/[?!/]/u.test(text)) return false;
+  const remaining = text.toLowerCase().replace(
+    /(?<![\p{L}\p{N}_])(?:supabase|convex)(?![\p{L}\p{N}_])/gu,
+    ' ',
   );
+  return remaining
+    .split(/[^\p{L}\p{N}']+/u)
+    .every((word) => {
+      const normalized = word.replace(/['\p{Nd}]/gu, '');
+      return normalized === '' || NEUTRAL_WORDS.has(normalized);
+    });
 }

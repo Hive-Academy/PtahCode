@@ -65,7 +65,7 @@ export function applyNamedPlatform<T extends ProjectDecisionOption>(
   const offered = names.filter((name) =>
     options.some((option) => option.id === name),
   );
-  const words = new Set(why?.toLowerCase().split(/\W+/));
+  const words = new Set(why?.toLowerCase().split(/[^\p{L}\p{N}]+/u));
   const stale = PROJECT_BUILD_PATHS.some(
     (path) => words.has(path) && !options.some((option) => option.id === path),
   );

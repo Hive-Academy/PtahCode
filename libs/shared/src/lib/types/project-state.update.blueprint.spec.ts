@@ -224,32 +224,36 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
     },
   );
 
-  it('replaces agent prose about a removed option when a named option survives', () => {
-    const state = seedWith(LEANS_CONVEX);
-    const decision = buildPath(state);
-    const why = 'Choose Convex for live screens.';
-    const named = write(state, {
-      upsert: {
-        facts: [NAMES_SUPABASE],
-        decisions: [{ id: decision.id, simple: { ...decision.simple, why } }],
-      },
-    });
-    expect(buildPath(named).simple?.why).toBe(why);
-    const removed = write(named, {
-      upsert: {
-        decisions: [
-          {
-            id: decision.id,
-            options: decision.options.filter(
-              (option) => option.id !== 'convex',
-            ),
-          },
-        ],
-      },
-    });
-    expect(buildPath(removed).simple?.why).toContain('You named Supabase');
-    expect(buildPath(removed).simple?.why).not.toContain('Convex');
-  });
+  it.each(['Convex', '__Convex__'])(
+    'replaces agent prose about a removed option written as %s',
+    (platform) => {
+      const state = seedWith(LEANS_CONVEX);
+      const decision = buildPath(state);
+      const why = `Choose ${platform} for live screens.`;
+      const named = write(state, {
+        upsert: {
+          facts: [NAMES_SUPABASE],
+          decisions: [{ id: decision.id, simple: { ...decision.simple, why } }],
+        },
+      });
+      expect(buildPath(named).simple?.why).toBe(why);
+      const removed = write(named, {
+        upsert: {
+          decisions: [
+            {
+              id: decision.id,
+              options: decision.options.filter(
+                (option) => option.id !== 'convex',
+              ),
+            },
+          ],
+        },
+      });
+      expect(buildPath(removed).simple?.why).toContain('You named Supabase');
+      expect(buildPath(removed).simple?.why).not.toContain('Convex');
+      expect(recommended(removed)).toEqual([]);
+    },
+  );
 
   it('attributes a rewritten option estimate to the agent', () => {
     const state = seedWith([]);
@@ -284,6 +288,30 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
   );
 
   it.each([
+    'Supabase is a no-go',
+    'prefer anything other than Convex',
+    'anything but Convex',
+    'No Convex',
+    'Supabase vs. custom',
+    'Supabase or custom tokens',
+    'we ditched Convex',
+    'Convex is dead to us',
+    'drop Convex',
+    'Convex—hard pass',
+    'Convex is off-the-table',
+    'Convex is prohibited',
+    'pas de Convex',
+    'Convex?',
+    'skip Supabase',
+    'بدون Supabase',
+    'Supabase / custom',
+    'Supabase compared with custom',
+    'Supabase is not an option',
+    'exclude Supabase',
+    "we can't use Convex",
+    'Supabase, or Convex?',
+    'We use Supabase for auth or another feature',
+    'Supabase only',
     'We do not want to use Supabase',
     'Supabase is forbidden',
     'no Supabase',
@@ -303,6 +331,93 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
     expect(buildPath(state).simple?.why).toContain('Not enough facts');
     expect(recommended(state)).toEqual([]);
   });
+
+  it.each([
+    ['we use Supabase', 'Supabase'],
+    ['We want to use Convex.', 'Convex'],
+    ['Supabase', 'Supabase'],
+    ['We decided on Supabase', 'Supabase'],
+  ])('names a platform after a neutral fact: %s', (quote, platform) => {
+    const state = write(seedWith(LEANS_CONVEX), {
+      upsert: { facts: [{ ...NAMES_SUPABASE, quote }] },
+    });
+    expect(buildPath(state).simple?.why).toContain(`You named ${platform}`);
+    expect(recommended(state)).toEqual(platform === 'Convex' ? ['convex'] : []);
+  });
+
+  it('clears a recommendation when a clean fact and refusal contest Convex', () => {
+    const state = write(seedWith(LEANS_CONVEX), {
+      upsert: {
+        facts: [
+          { ...NAMES_SUPABASE, id: 'refusal', quote: 'No Convex' },
+          { ...NAMES_SUPABASE, id: 'choice', quote: 'We used Convex' },
+        ],
+      },
+    });
+    expect(buildPath(state).simple?.why).toContain('Not enough facts');
+    expect(recommended(state)).toEqual([]);
+  });
+
+  it('clears the contested mark while naming a separate clean choice', () => {
+    const state = write(seedWith(LEANS_CONVEX), {
+      upsert: {
+        facts: [
+          NAMES_SUPABASE,
+          { ...NAMES_SUPABASE, id: 'refusal', quote: 'No Convex' },
+          { ...NAMES_SUPABASE, id: 'choice', quote: 'We used Convex' },
+        ],
+      },
+    });
+    expect(buildPath(state).simple?.why).toContain('You named Supabase');
+    expect(recommended(state)).toEqual([]);
+  });
+
+  it.each(['remove', 'add', 'reorder'] as const)(
+    'replaces positional agent prose when options %s',
+    (change) => {
+      const named = write(seedWith(LEANS_CONVEX), {
+        upsert: { facts: [NAMES_SUPABASE] },
+      });
+      const original = buildPath(named);
+      const starting =
+        change === 'add'
+          ? write(named, {
+              upsert: {
+                decisions: [
+                  {
+                    id: original.id,
+                    options: original.options.filter(
+                      (option) => option.id !== 'convex',
+                    ),
+                  },
+                ],
+              },
+            })
+          : named;
+      const decision = buildPath(starting);
+      const why = 'Choose the second option for live screens.';
+      const agent = write(starting, {
+        upsert: {
+          decisions: [
+            { id: decision.id, explain: why, simple: { ...decision.simple, why } },
+          ],
+        },
+      });
+      expect(buildPath(agent).simple?.why).toBe(why);
+      const options =
+        change === 'remove'
+          ? decision.options.filter((option) => option.id !== 'convex')
+          : change === 'reorder'
+            ? [...decision.options].reverse()
+            : original.options;
+      const updated = write(agent, {
+        upsert: { decisions: [{ id: decision.id, options }] },
+      });
+      expect(buildPath(updated).simple?.why).toContain('You named Supabase');
+      expect(buildPath(updated).explain).toBe(buildPath(updated).simple?.why);
+      expect(recommended(updated)).toEqual([]);
+    },
+  );
 
   it('asks when the fact compares uses of a platform', () => {
     const state = write(seedWith(LEANS_CONVEX), {

@@ -60,6 +60,25 @@ describe('namedBuildPlatforms', () => {
   });
 
   it.each([
+    'Supabase is a no-go',
+    'prefer anything other than Convex',
+    'anything but Convex',
+    'No Convex',
+    'Supabase vs. custom',
+    'Supabase or custom tokens',
+    'we ditched Convex',
+    'Convex is dead to us',
+    'drop Convex',
+    'Convex—hard pass',
+    'Convex is off-the-table',
+    'Convex is prohibited',
+    'pas de Convex',
+    'Convex?',
+    'skip Supabase',
+    'بدون Supabase',
+    'Supabase / custom',
+    'Supabase compared with custom',
+    'Supabase only',
     'we do not want Supabase',
     "we'd rather not use Supabase",
     'Supabase is out',
@@ -109,6 +128,24 @@ describe('namedBuildPlatforms', () => {
     expect(
       buildPlatformPreferences([fact('Maybe Supabase'), fact('We use Convex')]),
     ).toEqual({ named: ['convex'], ask: false });
+  });
+
+  it('does not name a contested platform', () => {
+    expect(
+      buildPlatformPreferences([fact('No Convex'), fact('We used Convex')]),
+    ).toEqual({ named: [], ask: true });
+  });
+
+  it.each([
+    ['we use Supabase', 'supabase'],
+    ['We want to use Convex.', 'convex'],
+    ['Supabase', 'supabase'],
+    ['We decided on Supabase', 'supabase'],
+  ] as const)('names a platform from neutral words: %s', (value, platform) => {
+    expect(buildPlatformPreferences([fact(value)])).toEqual({
+      named: [platform],
+      ask: false,
+    });
   });
 
   it('checks cues in the value as well as the quote', () => {
@@ -227,6 +264,15 @@ describe('applyNamedPlatform', () => {
   it('keeps a text the agent wrote', () => {
     const why = 'I recommend Convex, because you asked for it.';
     expect(applyNamedPlatform(options, why, ['convex']).why).toBe(why);
+  });
+
+  it('recognizes an underscored removed platform in agent text', () => {
+    const result = applyNamedPlatform(
+      options.filter((item) => item.id !== 'convex'),
+      'Choose __Convex__ for live screens.',
+      ['supabase'],
+    );
+    expect(result.why).toBe(describeNamedPlatform(['supabase']));
   });
 
   it('does not change the options it was given', () => {

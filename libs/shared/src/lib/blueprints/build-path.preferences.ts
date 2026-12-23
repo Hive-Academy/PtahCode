@@ -2,7 +2,7 @@ import type {
   ProjectBuildPath,
   ProjectFact,
 } from '../types/project-state.types';
-import { hasPlatformCue } from './build-path.negation';
+import { isCleanPlatformText } from './build-path.negation';
 
 export type NamedPlatform = Extract<ProjectBuildPath, 'supabase' | 'convex'>;
 
@@ -19,7 +19,7 @@ export function buildPlatformPreferences(facts: readonly ProjectFact[]): {
   ask: boolean;
 } {
   const clean = new Set<NamedPlatform>();
-  let uncertain = false;
+  const uncertain = new Set<NamedPlatform>();
   for (const fact of facts) {
     if (
       fact.id === 'name' ||
@@ -27,18 +27,17 @@ export function buildPlatformPreferences(facts: readonly ProjectFact[]): {
     )
       continue;
     const words = fact.quote ?? (fact.source === 'user' ? fact.value : null);
-    const tokens = new Set(words?.toLowerCase().split(/\W+/));
+    const tokens = new Set(words?.toLowerCase().split(/[^\p{L}\p{N}_]+/u));
     const mentions = PLATFORMS.filter((platform) => tokens.has(platform));
     if (!mentions.length) continue;
-    if (hasPlatformCue(fact.value ?? '') || hasPlatformCue(fact.quote ?? '')) {
-      uncertain = true;
-    } else {
-      for (const platform of mentions) clean.add(platform);
-    }
+    const evidence = isCleanPlatformText(`${fact.value ?? ''} ${fact.quote ?? ''}`)
+      ? clean
+      : uncertain;
+    for (const platform of mentions) evidence.add(platform);
   }
-  const named = [...clean];
+  const named = [...clean].filter((platform) => !uncertain.has(platform));
   return {
     named: named.length === 1 ? named : [],
-    ask: named.length !== 1 && (uncertain || named.length > 1),
+    ask: named.length !== 1 && (uncertain.size > 0 || named.length > 1),
   };
 }
