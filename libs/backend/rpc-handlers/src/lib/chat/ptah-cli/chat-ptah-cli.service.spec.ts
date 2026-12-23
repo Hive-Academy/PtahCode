@@ -455,7 +455,7 @@ describe('ChatPtahCliService', () => {
       expect(s.agentAdapter.sendMessageToSession).not.toHaveBeenCalled();
     });
 
-    it('dispatches sendMessageToSession when the session is a known Ptah CLI session', async () => {
+    it('forwards the prompt with its reminder block when the session is a known Ptah CLI session', async () => {
       const s = makeSuite();
       await s.service.handleStart({
         prompt: 'hi',
@@ -465,15 +465,16 @@ describe('ChatPtahCliService', () => {
       } as ChatStartParams);
       s.service.setSdkSessionId(TAB_UUID, SESSION_UUID);
 
+      const prompt = 'more\n\n<system-reminder>\nSpeak.\n</system-reminder>';
       const out = await s.service.handleContinue({
-        prompt: 'more',
+        prompt,
         sessionId: SESSION_UUID as SessionId,
         tabId: TAB_UUID,
       } as ChatContinueParams);
 
       expect(s.agentAdapter.sendMessageToSession).toHaveBeenCalledWith(
         SESSION_UUID,
-        'more',
+        prompt,
         { files: [] },
       );
       expect(out.success).toBe(true);

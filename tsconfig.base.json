@@ -257,6 +257,9 @@
       "@ptah-extension/command-center": [
         "./libs/frontend/command-center/src/index.ts"
       ],
+      "@ptah-extension/live-voice": [
+        "./libs/frontend/live-voice/src/index.ts"
+      ],
       "@ptah-extension/mcp-apps-page": [
         "./libs/frontend/mcp-apps-page/src/index.ts"
       ],

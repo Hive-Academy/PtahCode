@@ -17,6 +17,8 @@ import {
   TabManagerService,
   StreamPresentationStore,
 } from '@ptah-extension/chat';
+import { VoiceOwnerService } from '@ptah-extension/chat-state';
+import { SessionVoiceMarkComponent } from '@ptah-extension/chat-ui';
 import { ExecutionTreeBuilderService } from '@ptah-extension/chat-streaming';
 import type { StreamingState, TabState } from '@ptah-extension/chat-types';
 import { CanvasDetailService } from '../canvas-detail/canvas-detail.service';
@@ -30,8 +32,7 @@ const buildTree = jest.fn(() => []);
 @Component({
   selector: 'ptah-canvas-focus-header',
   standalone: true,
-  template:
-    '<div role="group" aria-label="Pane controls"></div>',
+  template: '<div role="group" aria-label="Pane controls"></div>',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 class HeaderStub {
@@ -139,7 +140,9 @@ describe('CanvasFocusAreaComponent', () => {
       ],
     });
     TestBed.overrideComponent(CanvasFocusAreaComponent, {
-      set: { imports: [HeaderStub, TabsStub, ViewStub] },
+      set: {
+        imports: [HeaderStub, TabsStub, ViewStub, SessionVoiceMarkComponent],
+      },
     });
     const fixture = TestBed.createComponent(CanvasFocusAreaComponent);
     fixture.componentRef.setInput('focusedTabId', 'a');
@@ -147,20 +150,25 @@ describe('CanvasFocusAreaComponent', () => {
     return { fixture, lanes, tabs, selectLaneFor };
   }
 
-  it.each([false, true])('shows the agent dock above the chat, no identity row (split=%s)', split => {
-    const { fixture, selectLaneFor } = mountWithLanes();
-    fixture.componentRef.setInput('splitDisplayed', split);
-    fixture.detectChanges();
-    expect(fixture.nativeElement.querySelector('header')).toBeNull();
-    const dock = fixture.debugElement.queryAll(By.directive(TabsStub));
-    expect(dock).toHaveLength(1);
-    const stub = dock[0].componentInstance as TabsStub;
-    expect(stub.tabId()).toBe('a');
-    stub.laneSelected.emit('cli:1');
-    expect(selectLaneFor).toHaveBeenCalledWith('a', 'cli:1');
-    expect(fixture.debugElement.queryAll(By.directive(HeaderStub))).toHaveLength(split ? 1 : 0);
-    expect(fixture.nativeElement.textContent).not.toContain('feature/a');
-  });
+  it.each([false, true])(
+    'shows the agent dock above the chat, no identity row (split=%s)',
+    (split) => {
+      const { fixture, selectLaneFor } = mountWithLanes();
+      fixture.componentRef.setInput('splitDisplayed', split);
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('header')).toBeNull();
+      const dock = fixture.debugElement.queryAll(By.directive(TabsStub));
+      expect(dock).toHaveLength(1);
+      const stub = dock[0].componentInstance as TabsStub;
+      expect(stub.tabId()).toBe('a');
+      stub.laneSelected.emit('cli:1');
+      expect(selectLaneFor).toHaveBeenCalledWith('a', 'cli:1');
+      expect(
+        fixture.debugElement.queryAll(By.directive(HeaderStub)),
+      ).toHaveLength(split ? 1 : 0);
+      expect(fixture.nativeElement.textContent).not.toContain('feature/a');
+    },
+  );
 
   it('sets the common chat and lane width to 1100px', () => {
     expect(
@@ -209,7 +217,9 @@ describe('CanvasFocusAreaComponent', () => {
       ],
     });
     TestBed.overrideComponent(CanvasFocusAreaComponent, {
-      set: { imports: [HeaderStub, TabsStub, ViewStub] },
+      set: {
+        imports: [HeaderStub, TabsStub, ViewStub, SessionVoiceMarkComponent],
+      },
     });
     const fixture = TestBed.createComponent(CanvasFocusAreaComponent);
     fixture.componentRef.setInput('focusedTabId', 'a');
@@ -358,5 +368,22 @@ describe('CanvasFocusAreaComponent', () => {
       fixture.nativeElement.querySelector('ptah-canvas-lane-view')?.textContent,
     ).toContain('a:orchestrator');
     expect(selectLaneFor).not.toHaveBeenCalled();
+  });
+
+  it('marks the split pane of the session that owns live voice', async () => {
+    const { fixture } = mountWithLanes();
+    const mark = () =>
+      fixture.nativeElement.querySelector('ptah-session-voice-mark');
+    const controls = { toggleMute: jest.fn(), release: async () => undefined };
+    await TestBed.inject(VoiceOwnerService).claim('chat', 'a', controls);
+    fixture.detectChanges();
+    expect(mark()).toBeNull();
+    fixture.componentRef.setInput('splitDisplayed', true);
+    fixture.detectChanges();
+    expect(mark()?.getAttribute('aria-label')).toBe('Live voice — listening');
+    fixture.componentRef.setInput('focusedTabId', 'b');
+    fixture.detectChanges();
+    expect(mark()).toBeNull();
+    expect(TestBed.inject(VoiceOwnerService).isActive('a')).toBe(true);
   });
 });

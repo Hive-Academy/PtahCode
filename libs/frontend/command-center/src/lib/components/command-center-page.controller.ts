@@ -15,11 +15,11 @@ import {
   type CommandWorkNode,
 } from '../model/command-center.store';
 import { CommandCenterSessionCoordinator } from '../model/session-coordinator';
-import type { DraftSource } from '../model/narration-draft';
 import type {
-  CommandVoiceLoop,
+  DraftSource,
   SubmitDraftResult,
-} from '../voice/command-voice-loop';
+  VoiceSessionLoop,
+} from '@ptah-extension/live-voice';
 import { CommandCenterVoiceService } from '../voice/command-center-voice.service';
 import {
   shownSessionStatus,
@@ -200,7 +200,7 @@ export class CommandCenterPageController {
   public sendCommand(content: string): Promise<boolean> {
     return this.service.sendCommand(content);
   }
-  public getLatencyMarks(): ReturnType<CommandVoiceLoop['getLatencyMarks']> {
+  public getLatencyMarks(): ReturnType<VoiceSessionLoop['getLatencyMarks']> {
     return this.service.getLatencyMarks();
   }
 }

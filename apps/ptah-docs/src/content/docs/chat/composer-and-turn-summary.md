@@ -15,12 +15,12 @@ You can send a message while a turn runs. The **Send message** button stays avai
 
 The queued messages show above the composer in the **Queued messages** list. Each item shows a short preview of the text and its status:
 
-| Status                          | Meaning                                                   |
-| ------------------------------- | --------------------------------------------------------- |
-| **Waiting to queue**            | The message waits to go into the queue.                   |
-| **Queuing…**                    | PtahCode adds the message to the queue.                   |
-| **Queued for the next turn**    | The message goes to the agent when this turn finishes.    |
-| **Runs when this turn finishes** | A slash command waits for the current turn to finish.    |
+| Status                           | Meaning                                                |
+| -------------------------------- | ------------------------------------------------------ |
+| **Waiting to queue**             | The message waits to go into the queue.                |
+| **Queuing…**                     | PtahCode adds the message to the queue.                |
+| **Queued for the next turn**     | The message goes to the agent when this turn finishes. |
+| **Runs when this turn finishes** | A slash command waits for the current turn to finish.  |
 
 ### Edit a queued message
 
@@ -40,6 +40,29 @@ If PtahCode cannot do the action, the message stays in the queue with a short no
 ### Queued messages to an agent lane
 
 The composer of an agent lane also queues messages. It shows the number of queued messages, for example **2 queued**, and the last one. To change a queued message, click **Edit**. The text goes back into the lane composer.
+
+## Live voice
+
+Live voice lets you speak to a session and hear its replies. It is in the desktop app only. One session at a time can use live voice.
+
+1. Set the engines first. Refer to [Voice engines](/settings/search-and-voice/#voice-engines).
+2. Click the microphone at the top right of the composer. The microphone opens and the voice controls show above the text field.
+3. Speak. Your words show in the text field, where you can edit them.
+4. Click the large round control, or press **Enter**, to send the message.
+5. Click the round control again to speak the next message.
+
+To turn live voice off, click the icon at the top right of the composer again. Your text stays in the composer.
+
+- **Pause** and **Skip** control the reply that Ptah speaks.
+- **Mute** stops spoken replies. You can still dictate. The setting stays on for all chat sessions until you close the app.
+- **Esc** closes the microphone and removes the words you spoke since it opened. Click **Undo** to get them back.
+- If a part of your speech has no transcript, click **Retry** or **Remove**.
+
+A voice icon marks the session in the Sessions rail. When a different session or page is open, the control in the title bar shows the session. Use it to open the session, to mute it, or to stop live voice. The dictate button of agent lanes does not work while live voice is on.
+
+### What leaves your computer
+
+Local engines process speech on your computer. With a cloud speech-to-text engine, your voice goes to that provider. PtahCode asks you one time in each run of the app, before the microphone opens. With a cloud text-to-speech engine, the text that Ptah speaks goes to that provider.
 
 ## Message another session
 

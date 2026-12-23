@@ -27,8 +27,8 @@
           },
           {
             "glob": "pcm-capture.worklet.js",
-            "input": "libs/frontend/command-center/src/assets",
-            "output": "/assets/command-center"
+            "input": "libs/frontend/live-voice/src/assets",
+            "output": "/assets/live-voice"
           }
         ],
         "styles": [

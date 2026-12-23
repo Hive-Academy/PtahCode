@@ -7,7 +7,7 @@ import {
   untracked,
 } from '@angular/core';
 import {
-  CommandCenterVoiceSessionService,
+  VoiceOwnerService,
   TabManagerService,
   workspaceLabelFromPath,
 } from '@ptah-extension/chat-state';
@@ -123,7 +123,7 @@ export class ChatAttentionSourceService {
   private readonly permissions = inject(PermissionHandlerService);
   private readonly agents = inject(AgentMonitorStore);
   private readonly tabs = inject(TabManagerService);
-  private readonly voice = inject(CommandCenterVoiceSessionService);
+  private readonly voice = inject(VoiceOwnerService);
   private readonly notifications = inject(NotificationService);
   private readonly vscode = inject(VSCodeService);
   private readonly document = inject(DOCUMENT);

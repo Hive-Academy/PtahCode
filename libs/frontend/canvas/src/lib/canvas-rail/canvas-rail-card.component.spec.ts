@@ -14,6 +14,7 @@ import {
   signal,
 } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { VoiceOwnerService } from '@ptah-extension/chat-state';
 import { LoggingService, type AttentionItem } from '@ptah-extension/core';
 import { By } from '@angular/platform-browser';
 import {
@@ -293,7 +294,10 @@ describe('CanvasRailCardComponent', () => {
         },
         {
           provide: ChatStore,
-          useValue: { abortWithConfirmation, organizationAvailable: () => true },
+          useValue: {
+            abortWithConfirmation,
+            organizationAvailable: () => true,
+          },
         },
         { provide: SessionOrganizationCache, useValue: { organizationFor } },
         { provide: LoggingService, useValue: { error: logError } },
@@ -342,7 +346,9 @@ describe('CanvasRailCardComponent', () => {
   }
 
   function originBadge(host: HTMLElement) {
-    return host.querySelector('[data-ptah-badge][data-testid="rail-command-center-badge"]');
+    return host.querySelector(
+      '[data-ptah-badge][data-testid="rail-command-center-badge"]',
+    );
   }
 
   it.each([false, true])(
@@ -356,7 +362,9 @@ describe('CanvasRailCardComponent', () => {
         organization.set(null);
         fixture.detectChanges();
         const height = host.style.height;
-        const heightAttributes = host.getAttributeNames().filter((name) => name.startsWith('data-'));
+        const heightAttributes = host
+          .getAttributeNames()
+          .filter((name) => name.startsWith('data-'));
         expect(originBadge(host)).toBeNull();
 
         setOrganization({ origin: 'command-center' });
@@ -367,24 +375,33 @@ describe('CanvasRailCardComponent', () => {
         expect(badge?.getAttribute('data-size')).toBe('xs');
         if (collapsed) {
           const button = host.querySelector('.rail-collapsed');
-          expect(button?.getAttribute('aria-label')).toContain('Command Center');
+          expect(button?.getAttribute('aria-label')).toContain(
+            'Command Center',
+          );
           expect(button?.getAttribute('title')).toContain('Command Center');
         } else {
           expect(badge?.getAttribute('title')).toBe('Command Center');
           const select = host.querySelector('button.rc-select');
           const suffix = host.querySelector('[hidden][id$="-origin"]');
-          if (!select || !suffix) throw new Error('Missing select button or origin label');
-          expect(select.getAttribute('aria-labelledby')).toBe(select.id + ' ' + suffix.id);
+          if (!select || !suffix)
+            throw new Error('Missing select button or origin label');
+          expect(select.getAttribute('aria-labelledby')).toBe(
+            select.id + ' ' + suffix.id,
+          );
           expect(suffix.textContent).toBe(', Command Center');
           if (withWorkflow) {
-            expect(badge?.previousElementSibling?.tagName).toBe('PTAH-WORKFLOW-BADGE');
+            expect(badge?.previousElementSibling?.tagName).toBe(
+              'PTAH-WORKFLOW-BADGE',
+            );
           } else {
             expect(badge?.classList.contains('w-[24px]')).toBe(true);
             expect(badge?.classList.contains('absolute')).toBe(true);
           }
         }
         expect(host.style.height).toBe(height);
-        expect(host.getAttributeNames().filter((name) => name.startsWith('data-'))).toEqual(heightAttributes);
+        expect(
+          host.getAttributeNames().filter((name) => name.startsWith('data-')),
+        ).toEqual(heightAttributes);
       }
       expect(organizationFor).toHaveBeenCalledWith(sessionId);
     },
@@ -403,7 +420,9 @@ describe('CanvasRailCardComponent', () => {
     setOrganization({ origin: 'chat', startedBy: 'agent' });
     fixture.detectChanges();
     expect(originBadge(host)).toBeNull();
-    expect(host.querySelector('.rc-select')?.hasAttribute('aria-labelledby')).toBe(false);
+    expect(
+      host.querySelector('.rc-select')?.hasAttribute('aria-labelledby'),
+    ).toBe(false);
   });
 
   it('shows a marked draft without an organization lookup', () => {
@@ -422,11 +441,14 @@ describe('CanvasRailCardComponent', () => {
   it.each<Partial<SessionOrganizationSummary>>([
     { parentSessionId: SessionId.create() },
     { startedBy: 'agent' },
-  ])('hides the badge for a cached child even with stale origin markers (%o)', (child) => {
-    tabOrigins = { commandCenterOrigin: marker };
-    setOrganization({ origin: 'command-center', ...child });
-    expect(originBadge(mount().nativeElement as HTMLElement)).toBeNull();
-  });
+  ])(
+    'hides the badge for a cached child even with stale origin markers (%o)',
+    (child) => {
+      tabOrigins = { commandCenterOrigin: marker };
+      setOrganization({ origin: 'command-center', ...child });
+      expect(originBadge(mount().nativeElement as HTMLElement)).toBeNull();
+    },
+  );
 
   it('hides a local marker on an agent tab while cached origin is unknown', () => {
     tabOrigins = {
@@ -572,79 +594,109 @@ describe('CanvasRailCardComponent', () => {
       reason: 'Use the staging database',
     });
   });
-  it.each(['permission', 'question'] as const)('follows the roving row for %s actions and +N more', kind => {
-    const fixture = mount();
-    const request = {
-      key: 'one', generation: 1, kind, title: 'Request', workspaceName: 'Board',
-      actions: [{ id: 'allow', label: 'Allow' }, { id: 'open', label: 'Open' }],
-    };
-    fixture.componentRef.setInput('attentionItems', [request, { ...request, key: 'two' }]);
-    for (const tabStop of [false, true]) {
-      fixture.componentRef.setInput('tabStop', tabStop);
-      fixture.detectChanges();
-      const host = fixture.nativeElement as HTMLElement;
-      const buttons = [...host.querySelectorAll<HTMLButtonElement>('[data-testid="rail-card-needs-you"] button')];
-      expect(buttons.some(button => button.textContent?.includes('+1 more'))).toBe(true);
-      expect(buttons.some(button => button.textContent?.includes('Allow'))).toBe(true);
-      expect(buttons.every(button => button.tabIndex === (tabStop ? 0 : -1))).toBe(true);
-      expect(trigger(host).tabIndex).toBe(tabStop ? 0 : -1);
-    }
-  });
+  it.each(['permission', 'question'] as const)(
+    'follows the roving row for %s actions and +N more',
+    (kind) => {
+      const fixture = mount();
+      const request = {
+        key: 'one',
+        generation: 1,
+        kind,
+        title: 'Request',
+        workspaceName: 'Board',
+        actions: [
+          { id: 'allow', label: 'Allow' },
+          { id: 'open', label: 'Open' },
+        ],
+      };
+      fixture.componentRef.setInput('attentionItems', [
+        request,
+        { ...request, key: 'two' },
+      ]);
+      for (const tabStop of [false, true]) {
+        fixture.componentRef.setInput('tabStop', tabStop);
+        fixture.detectChanges();
+        const host = fixture.nativeElement as HTMLElement;
+        const buttons = [
+          ...host.querySelectorAll<HTMLButtonElement>(
+            '[data-testid="rail-card-needs-you"] button',
+          ),
+        ];
+        expect(
+          buttons.some((button) => button.textContent?.includes('+1 more')),
+        ).toBe(true);
+        expect(
+          buttons.some((button) => button.textContent?.includes('Allow')),
+        ).toBe(true);
+        expect(
+          buttons.every((button) => button.tabIndex === (tabStop ? 0 : -1)),
+        ).toBe(true);
+        expect(trigger(host).tabIndex).toBe(tabStop ? 0 : -1);
+      }
+    },
+  );
 
   it.each([
     ['permission:second', 1],
     ['permission:first', 2],
-  ])('gives request %s generation %d fresh controls and no old denial reason', (key, generation) => {
-    const fixture = mount();
-    const first: AttentionItem = {
-      key: 'permission:first',
-      generation: 1,
-      kind: 'permission',
-      source: 'chat',
-      workspacePath: '/local',
-      workspaceName: 'local',
-      sessionId,
-      severity: 'warning',
-      title: 'Permission required',
-      actions: [
-        { id: 'allow', label: 'Allow' },
-        { id: 'deny', label: 'Deny' },
-        { id: 'deny_with_message', label: 'Deny with message' },
-      ],
-      actionable: true,
-      soundEligible: false,
-    };
-    fixture.componentRef.setInput('attentionItems', [first]);
-    fixture.detectChanges();
-    const host = fixture.nativeElement as HTMLElement;
-    const button = (label: string) =>
-      [
-        ...host.querySelectorAll<HTMLButtonElement>(
-          '[data-testid="rail-card-needs-you"] button',
-        ),
-      ].find((candidate) => candidate.textContent?.trim() === label);
-    button('More')!.click();
-    fixture.detectChanges();
-    button('Deny with message')!.click();
-    fixture.detectChanges();
-    host.querySelector<HTMLInputElement>(
-      '[data-testid="rail-card-needs-you"] input',
-    )!.value = 'not this repo';
-    expect(host.dataset['attentionExtra']).toBe('248');
-    fixture.componentRef.setInput('attentionItems', [
-      { ...first, key, generation },
-    ]);
-    fixture.detectChanges();
-    expect(
-      host.querySelector('[data-testid="rail-card-needs-you"] input'),
-    ).toBeNull();
-    expect(host.dataset['attentionExtra']).toBe('136');
-    button('More')?.click();
-    fixture.detectChanges();
-    button('Deny with message')?.click();
-    fixture.detectChanges();
-    expect(host.querySelector<HTMLInputElement>('[data-testid="rail-card-needs-you"] input')?.value).toBe('');
-  });
+  ])(
+    'gives request %s generation %d fresh controls and no old denial reason',
+    (key, generation) => {
+      const fixture = mount();
+      const first: AttentionItem = {
+        key: 'permission:first',
+        generation: 1,
+        kind: 'permission',
+        source: 'chat',
+        workspacePath: '/local',
+        workspaceName: 'local',
+        sessionId,
+        severity: 'warning',
+        title: 'Permission required',
+        actions: [
+          { id: 'allow', label: 'Allow' },
+          { id: 'deny', label: 'Deny' },
+          { id: 'deny_with_message', label: 'Deny with message' },
+        ],
+        actionable: true,
+        soundEligible: false,
+      };
+      fixture.componentRef.setInput('attentionItems', [first]);
+      fixture.detectChanges();
+      const host = fixture.nativeElement as HTMLElement;
+      const button = (label: string) =>
+        [
+          ...host.querySelectorAll<HTMLButtonElement>(
+            '[data-testid="rail-card-needs-you"] button',
+          ),
+        ].find((candidate) => candidate.textContent?.trim() === label);
+      button('More')!.click();
+      fixture.detectChanges();
+      button('Deny with message')!.click();
+      fixture.detectChanges();
+      host.querySelector<HTMLInputElement>(
+        '[data-testid="rail-card-needs-you"] input',
+      )!.value = 'not this repo';
+      expect(host.dataset['attentionExtra']).toBe('248');
+      fixture.componentRef.setInput('attentionItems', [
+        { ...first, key, generation },
+      ]);
+      fixture.detectChanges();
+      expect(
+        host.querySelector('[data-testid="rail-card-needs-you"] input'),
+      ).toBeNull();
+      expect(host.dataset['attentionExtra']).toBe('136');
+      button('More')?.click();
+      fixture.detectChanges();
+      button('Deny with message')?.click();
+      fixture.detectChanges();
+      expect(
+        host.querySelector<HTMLInputElement>(
+          '[data-testid="rail-card-needs-you"] input',
+        )?.value,
+      ).toBe('');
+    },
+  );
   it('reports the larger attention height once and clears it when collapsed', () => {
     const fixture = mount();
     const item: AttentionItem = {
@@ -749,7 +801,9 @@ describe('CanvasRailCardComponent', () => {
       'ptah-compact-session-card',
     );
 
-    expect((fixture.nativeElement as HTMLElement).dataset['workflowExtra']).toBe('20');
+    expect(
+      (fixture.nativeElement as HTMLElement).dataset['workflowExtra'],
+    ).toBe('20');
     fixture.componentRef.setInput('collapsed', true);
     fixture.detectChanges();
     expect(host.querySelector('ptah-workflow-badge')).toBeNull();
@@ -758,7 +812,9 @@ describe('CanvasRailCardComponent', () => {
       'h-14',
     );
     expect(host.style.height).toBe('56px');
-    expect((fixture.nativeElement as HTMLElement).dataset['workflowExtra']).toBe('0');
+    expect(
+      (fixture.nativeElement as HTMLElement).dataset['workflowExtra'],
+    ).toBe('0');
   });
 
   it('keeps an untagged expanded card badge free', () => {
@@ -866,6 +922,30 @@ describe('CanvasRailCardComponent', () => {
     expect(host.querySelector('button.rc-select')).not.toBeNull();
   });
 
+  it('shows the voice mark on the collapsed card of the owner only', async () => {
+    const fixture = mount();
+    const host = fixture.nativeElement as HTMLElement;
+    const voice = TestBed.inject(VoiceOwnerService);
+    const controls = { toggleMute: jest.fn(), release: async () => undefined };
+    const visibleMark = () =>
+      host.querySelector('.rail-collapsed ptah-session-voice-mark');
+    expect(visibleMark()).toBeNull();
+    await voice.claim('chat', fixture.componentInstance.tabId(), controls);
+    fixture.detectChanges();
+    fixture.componentRef.setInput('collapsed', true);
+    fixture.detectChanges();
+    const button = host.querySelector('.rail-collapsed');
+    expect(button?.querySelector('ptah-session-voice-mark')).not.toBeNull();
+    expect(button?.querySelector('.rounded-full')).not.toBeNull();
+    expect(button?.getAttribute('aria-label')).toContain(
+      'Live voice — listening',
+    );
+    await voice.claim('chat', 'another-tab', controls);
+    fixture.detectChanges();
+    expect(button?.querySelector('ptah-session-voice-mark')).toBeNull();
+    expect(button?.getAttribute('aria-label')).not.toContain('Live voice');
+  });
+
   it('gives the collapsed button a paint-only hover and keeps its 56px height', () => {
     const fixture = mount();
     fixture.componentRef.setInput('collapsed', true);
@@ -917,7 +997,14 @@ describe('CanvasRailCardComponent', () => {
 
   it('forwards tree relation, name and tint to both compact session producers', () => {
     const fixture = mount();
-    const relation = { level: 2, total: 0, totalRunning: 0, board: null, missingParentLabel: null, parentTitle: 'Parent' };
+    const relation = {
+      level: 2,
+      total: 0,
+      totalRunning: 0,
+      board: null,
+      missingParentLabel: null,
+      parentTitle: 'Parent',
+    };
     fixture.componentRef.setInput('relation', relation);
     fixture.componentRef.setInput('nameId', 'row-name');
     fixture.componentRef.setInput('tintParentId', 'parent');
@@ -925,7 +1012,8 @@ describe('CanvasRailCardComponent', () => {
     for (const collapsed of [false, true]) {
       fixture.componentRef.setInput('collapsed', collapsed);
       fixture.detectChanges();
-      const producer = fixture.debugElement.children[0].componentInstance as CardStub;
+      const producer = fixture.debugElement.children[0]
+        .componentInstance as CardStub;
       expect(producer.railRelation()).toBe(relation);
       expect(producer.railNameId()).toBe('row-name');
       expect(producer.railTintParentId()).toBe('parent');
@@ -1020,7 +1108,10 @@ describe('CanvasRailCardComponent', () => {
     const up = jest.fn();
     fixture.componentInstance.moveUpRequested.subscribe(up);
     const row = wrapInTreeitem(fixture);
-    expect(keydown(row, 'ArrowUp', { altKey: true, shiftKey: true }).defaultPrevented).toBe(false);
+    expect(
+      keydown(row, 'ArrowUp', { altKey: true, shiftKey: true })
+        .defaultPrevented,
+    ).toBe(false);
     fixture.componentInstance.moveUp();
     expect(up).not.toHaveBeenCalled();
     const host = await openMenu(fixture);
@@ -1240,15 +1331,11 @@ describe('CanvasRailCardComponent', () => {
       return { host, input };
     }
     const saveButton = (host: HTMLElement) =>
-      [
-        ...queryAll<HTMLButtonElement>(host, '[role="dialog"] button'),
-      ].find(
+      [...queryAll<HTMLButtonElement>(host, '[role="dialog"] button')].find(
         (button) => button.textContent?.trim() === 'Save',
       ) as HTMLButtonElement;
     const cancelButton = (host: HTMLElement) =>
-      [
-        ...queryAll<HTMLButtonElement>(host, '[role="dialog"] button'),
-      ].find(
+      [...queryAll<HTMLButtonElement>(host, '[role="dialog"] button')].find(
         (button) => button.textContent?.trim() === 'Cancel',
       ) as HTMLButtonElement;
 
@@ -1357,7 +1444,7 @@ describe('CanvasRailCardComponent', () => {
       expect(input.getAttribute('aria-describedby')).toBe(
         'rail-rename-error-a',
       );
-      expect(query(host, '#rail-rename-error-a')?.textContent).toBe(
+      expect(query(host, '#rail-rename-error-a')?.textContent?.trim()).toBe(
         "Couldn't rename. Try again.",
       );
       expect(live.textContent).toBe("Couldn't rename. Try again.");
@@ -1408,7 +1495,9 @@ describe('CanvasRailCardComponent', () => {
   });
 
   it('reopens a remounted Rename with the stored draft and caret at the end', async () => {
-    rename.mockImplementationOnce(() => new Promise<'renamed'>(() => undefined));
+    rename.mockImplementationOnce(
+      () => new Promise<'renamed'>(() => undefined),
+    );
     const first = mount();
     const host = await openMenu(first);
     item(host, 'rename').click();
@@ -1416,8 +1505,12 @@ describe('CanvasRailCardComponent', () => {
     await settle();
     first.detectChanges();
 
-    const originalInput = query<HTMLInputElement>(host, '[role="dialog"] input');
-    if (!originalInput) throw new Error('Rename should open before remounting the card');
+    const originalInput = query<HTMLInputElement>(
+      host,
+      '[role="dialog"] input',
+    );
+    if (!originalInput)
+      throw new Error('Rename should open before remounting the card');
     expect(originalInput.selectionStart).toBe(0);
     expect(originalInput.selectionEnd).toBe(originalInput.value.length);
     originalInput.value = 'Saved draft';
@@ -1429,8 +1522,12 @@ describe('CanvasRailCardComponent', () => {
     const fixture = mount();
     await settle();
     fixture.detectChanges();
-    const input = query<HTMLInputElement>(fixture.nativeElement, '[role="dialog"] input');
-    if (!input) throw new Error('Rename should reopen after remounting the card');
+    const input = query<HTMLInputElement>(
+      fixture.nativeElement,
+      '[role="dialog"] input',
+    );
+    if (!input)
+      throw new Error('Rename should reopen after remounting the card');
     expect(input.value).toBe('Saved draft');
     expect(input.readOnly).toBe(true);
     expect(document.activeElement).toBe(input);
@@ -1586,9 +1683,9 @@ describe('CanvasRailCardComponent', () => {
       expect(openBeside.getAttribute('role')).toBe('menuitem');
       expect(openBeside.getAttribute('aria-disabled')).toBe('true');
       const describedBy = openBeside.getAttribute('aria-describedby');
-      expect(
-        query(host, `[id="${describedBy}"]`)?.textContent?.trim(),
-      ).toBe(reason);
+      expect(query(host, `[id="${describedBy}"]`)?.textContent?.trim()).toBe(
+        reason,
+      );
       expect(openBeside.textContent).toContain(reason);
       expect(
         openBeside.querySelector('span[aria-hidden="true"]')?.classList,
@@ -1608,51 +1705,62 @@ describe('CanvasRailCardComponent', () => {
   it.each([
     ['group', 'first in group', 'last in group'],
     ['parent', 'first under parent', 'last under parent'],
-  ])('names the disabled move boundaries in %s scope', async (scope, first, last) => {
-    const fixture = mount();
-    fixture.componentRef.setInput('moveScope', scope);
-    const host = await openMenu(fixture);
-    for (const [action, label] of [['move-up', `Move up — ${first}`], ['move-down', `Move down — ${last}`]]) {
-      const button = item(host, action);
-      expect(button.getAttribute('aria-label')).toBe(label);
-      expect(button.title).toBe(label);
-      expect(button.getAttribute('aria-disabled')).toBe('true');
-      expect(button.tabIndex).toBe(0);
-    }
-  });
+  ])(
+    'names the disabled move boundaries in %s scope',
+    async (scope, first, last) => {
+      const fixture = mount();
+      fixture.componentRef.setInput('moveScope', scope);
+      const host = await openMenu(fixture);
+      for (const [action, label] of [
+        ['move-up', `Move up — ${first}`],
+        ['move-down', `Move down — ${last}`],
+      ]) {
+        const button = item(host, action);
+        expect(button.getAttribute('aria-label')).toBe(label);
+        expect(button.title).toBe(label);
+        expect(button.getAttribute('aria-disabled')).toBe('true');
+        expect(button.tabIndex).toBe(0);
+      }
+    },
+  );
 
   it.each([
     ['comfortable', false, 1, 'session'],
     ['dense', false, 2, 'sessions'],
     ['comfortable', true, 2, 'sessions'],
-  ])('shows Clear finished in the %s menu (collapsed %s) and emits the tab id', async (density, collapsed, count, noun) => {
-    const fixture = mount();
-    const row = wrapInTreeitem(fixture);
-    fixture.componentRef.setInput('density', density);
-    fixture.componentRef.setInput('collapsed', collapsed);
-    fixture.componentRef.setInput('tabStop', true);
-    fixture.componentRef.setInput('clearFinishedCount', count);
-    fixture.detectChanges();
-    const clear = jest.fn();
-    fixture.componentInstance.clearFinishedRequested.subscribe(clear);
-    row.focus();
-    expect(document.activeElement).toBe(row);
-    const host = fixture.nativeElement as HTMLElement;
-    expect(trigger(host).tabIndex).toBe(0);
-    trigger(host).focus();
-    await openMenu(fixture);
-    const button = item(host, 'clear-finished');
-    expect(button.textContent?.trim()).toBe(`Clear finished (${count})`);
-    expect(button.title).toBe(`Close the ${count} finished child ${noun} of this session`);
-    expect(button.getAttribute('aria-haspopup')).toBe('dialog');
-    expect(button.nextElementSibling).toBe(item(host, 'close-session'));
-    keydown(document.activeElement as HTMLElement, 'End');
-    expect(document.activeElement).toBe(item(host, 'close-session'));
-    keydown(document.activeElement as HTMLElement, 'ArrowUp');
-    expect(document.activeElement).toBe(button);
-    button.click();
-    expect(clear).toHaveBeenCalledWith('a');
-  });
+  ])(
+    'shows Clear finished in the %s menu (collapsed %s) and emits the tab id',
+    async (density, collapsed, count, noun) => {
+      const fixture = mount();
+      const row = wrapInTreeitem(fixture);
+      fixture.componentRef.setInput('density', density);
+      fixture.componentRef.setInput('collapsed', collapsed);
+      fixture.componentRef.setInput('tabStop', true);
+      fixture.componentRef.setInput('clearFinishedCount', count);
+      fixture.detectChanges();
+      const clear = jest.fn();
+      fixture.componentInstance.clearFinishedRequested.subscribe(clear);
+      row.focus();
+      expect(document.activeElement).toBe(row);
+      const host = fixture.nativeElement as HTMLElement;
+      expect(trigger(host).tabIndex).toBe(0);
+      trigger(host).focus();
+      await openMenu(fixture);
+      const button = item(host, 'clear-finished');
+      expect(button.textContent?.trim()).toBe(`Clear finished (${count})`);
+      expect(button.title).toBe(
+        `Close the ${count} finished child ${noun} of this session`,
+      );
+      expect(button.getAttribute('aria-haspopup')).toBe('dialog');
+      expect(button.nextElementSibling).toBe(item(host, 'close-session'));
+      keydown(document.activeElement as HTMLElement, 'End');
+      expect(document.activeElement).toBe(item(host, 'close-session'));
+      keydown(document.activeElement as HTMLElement, 'ArrowUp');
+      expect(document.activeElement).toBe(button);
+      button.click();
+      expect(clear).toHaveBeenCalledWith('a');
+    },
+  );
 
   it('omits Clear finished with zero candidates', async () => {
     const host = await openMenu(mount());
@@ -1893,11 +2001,15 @@ describe('CanvasRailCardComponent', () => {
     fixture.componentRef.setInput('tabStop', true);
     fixture.detectChanges();
     const host = fixture.nativeElement as HTMLElement;
-    const select = host.querySelector<HTMLButtonElement>('button.rail-collapsed');
-    if (!select) throw new Error('The collapsed select button should be present');
+    const select = host.querySelector<HTMLButtonElement>(
+      'button.rail-collapsed',
+    );
+    if (!select)
+      throw new Error('The collapsed select button should be present');
     const tabbable = () =>
       [row, ...row.querySelectorAll<HTMLElement>('button')].filter(
-        element => !element.closest('[aria-hidden="true"]') && element.tabIndex === 0,
+        (element) =>
+          !element.closest('[aria-hidden="true"]') && element.tabIndex === 0,
       );
     expect(tabbable()).toEqual([row, trigger(host)]);
     expect(select.classList.contains('rail-current')).toBe(true);
@@ -1923,8 +2035,14 @@ describe('CanvasRailCardComponent', () => {
     const select = host.querySelector<HTMLElement>('.rc-select');
     if (!select) throw new Error('The rail select button should be present');
     for (const target of [row, host, select, trigger(host)]) {
-      expect(keydown(target, 'ArrowUp', { altKey: true, shiftKey: true }).defaultPrevented).toBe(false);
-      expect(keydown(target, 'ArrowDown', { altKey: true, shiftKey: true }).defaultPrevented).toBe(false);
+      expect(
+        keydown(target, 'ArrowUp', { altKey: true, shiftKey: true })
+          .defaultPrevented,
+      ).toBe(false);
+      expect(
+        keydown(target, 'ArrowDown', { altKey: true, shiftKey: true })
+          .defaultPrevented,
+      ).toBe(false);
       expect(keydown(target, 'Enter').defaultPrevented).toBe(false);
     }
     expect(move).not.toHaveBeenCalled();
@@ -1964,12 +2082,19 @@ describe('CanvasRailCardComponent', () => {
     row.setAttribute('aria-labelledby', 'alpha-row-name');
     fixture.componentRef.setInput('nameId', 'alpha-row-name');
     fixture.componentRef.setInput('relation', {
-      level: 2, total: 0, totalRunning: 0, board: null, missingParentLabel: null, parentTitle: 'Parent',
+      level: 2,
+      total: 0,
+      totalRunning: 0,
+      board: null,
+      missingParentLabel: null,
+      parentTitle: 'Parent',
     });
     fixture.componentRef.setInput('collapsed', true);
     fixture.detectChanges();
     const name = document.getElementById('alpha-row-name');
-    expect(name?.closest('ptah-compact-session-card')?.getAttribute('aria-hidden')).toBe('true');
+    expect(
+      name?.closest('ptah-compact-session-card')?.getAttribute('aria-hidden'),
+    ).toBe('true');
     expect(name?.textContent).toContain('Alpha');
   });
 

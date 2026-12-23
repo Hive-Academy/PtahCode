@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { CAPTION_ANNOUNCE_DEBOUNCE_MS } from '../components/command-caption-strip.component';
+import { CAPTION_ANNOUNCE_DEBOUNCE_MS } from '@ptah-extension/live-voice';
 import { createHarness } from './integration-harness.testing';
 
 const clip = { audioBase64: 'AA==', mimeType: 'audio/wav' } as const;

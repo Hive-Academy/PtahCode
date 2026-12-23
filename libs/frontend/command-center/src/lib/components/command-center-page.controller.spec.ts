@@ -6,7 +6,7 @@ import {
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import {
-  CommandCenterVoiceSessionService,
+  VoiceOwnerService,
   TabManagerService,
   type TerminalTurnPulse,
 } from '@ptah-extension/chat-state';
@@ -19,7 +19,7 @@ import { ChatStore } from '@ptah-extension/chat';
 import { CommandCenterStore } from '../model/command-center.store';
 import { CommandCenterVoiceService } from '../voice/command-center-voice.service';
 import { CommandCenterSessionCoordinator } from '../model/session-coordinator';
-import { replyExcerpt } from '../voice/spoken-text';
+import { replyExcerpt } from '@ptah-extension/live-voice';
 import {
   CommandCenterPageController,
   liveDurationAnchor,
@@ -85,12 +85,6 @@ describe('CommandCenterPageController', () => {
     }[]
   >([]);
   const handlePermissionResponse = jest.fn();
-  const voiceSessions = {
-    registerControls: () => () => undefined,
-    publishPresence: jest.fn(),
-    activate: jest.fn(),
-    deactivate: jest.fn(),
-  };
   const rpc = { call: jest.fn() };
   const theme = { isDarkMode: signal(true), toggleTheme: jest.fn() };
   const questionRequests = signal<
@@ -141,7 +135,6 @@ describe('CommandCenterPageController', () => {
         CommandCenterPageController,
         CommandCenterStore,
         { provide: WallClockService, useValue: clock },
-        { provide: CommandCenterVoiceSessionService, useValue: voiceSessions },
         {
           provide: TabManagerService,
           useValue: {
@@ -765,6 +758,9 @@ describe('CommandCenterPageController', () => {
     page.store.setSession('root-tab', null, '/workspace');
     TestBed.tick();
     const exit = jest.spyOn(page.voice, 'exit');
+    const owner = TestBed.inject(VoiceOwnerService);
+    await page.voice['port'].beforeOpenCapture();
+    expect(owner.isActive('root-tab')).toBe(true);
     page.voice['active'] = true;
     tabs.set([{ id: 'new-tab', status: 'loaded' }]);
     page.store.setSession('new-tab', null, '/workspace');
@@ -772,7 +768,7 @@ describe('CommandCenterPageController', () => {
     TestBed.tick();
     await Promise.resolve();
     expect(exit).toHaveBeenCalledTimes(1);
-    expect(voiceSessions.deactivate).toHaveBeenCalledWith('root-tab');
+    expect(owner.owner()).toBeNull();
     expect(page.store.voiceState()).toBe('idle');
     expect(page.voice['active']).toBe(false);
   });
@@ -907,7 +903,7 @@ describe('CommandCenterPageController', () => {
   it.each(['stopWork', 'endVoice'] as const)(
     'clears armed turns on %s',
     async (action) => {
-      page.voice['options'].onVoiceSend?.(1);
+      page.voice['port'].onVoiceSend?.(1);
       expect(service['armedTurns']).toHaveLength(1);
       jest.spyOn(page.voice, 'exit').mockResolvedValue(undefined);
       await service[action]();
@@ -972,7 +968,7 @@ describe('CommandCenterPageController', () => {
     });
     lastTerminalPulseByTab.set(new Map([['root-tab', pulse(1, 'Old reply')]]));
     TestBed.tick();
-    page.voice['options'].onVoiceSend?.(2);
+    page.voice['port'].onVoiceSend?.(2);
     TestBed.tick();
     expect(boundary).not.toHaveBeenCalled();
     lastTerminalPulseByTab.set(new Map([['root-tab', pulse(2, 'New reply')]]));
@@ -1027,7 +1023,7 @@ describe('CommandCenterPageController', () => {
         .spyOn(page.voice, 'onTurnBoundary')
         .mockImplementation();
       page.store.setSession('root-tab', 'session', '/workspace');
-      page.voice['options'].onVoiceSend?.(1);
+      page.voice['port'].onVoiceSend?.(1);
       TestBed.tick();
       const pulse: TerminalTurnPulse = {
         seq: 1,
@@ -1065,7 +1061,7 @@ describe('CommandCenterPageController', () => {
     page.voice['enqueueSpoken'] = jest.fn().mockReturnValue(1);
     const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
     const caption = jest.spyOn(page.voice, 'showReplyCaption');
-    page.voice['options'].onVoiceSend?.(1);
+    page.voice['port'].onVoiceSend?.(1);
     TestBed.tick();
     const pulse: TerminalTurnPulse = {
       seq: 1,
@@ -1163,7 +1159,7 @@ describe('CommandCenterPageController', () => {
     page.voice['enqueueSpoken'] = jest.fn().mockReturnValue(1);
     const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
     const caption = jest.spyOn(page.voice, 'showReplyCaption');
-    page.voice['options'].onVoiceSend?.(1);
+    page.voice['port'].onVoiceSend?.(1);
     TestBed.tick();
     const pulse: TerminalTurnPulse = {
       seq: 1,
@@ -1224,7 +1220,7 @@ describe('CommandCenterPageController', () => {
     page.voice['awaitingBoundary'] = true;
     page.voice['awaitingTurnToken'] = 1;
     page.voice['nextTurnToken'] = 1;
-    page.voice['options'].onVoiceSend?.(1);
+    page.voice['port'].onVoiceSend?.(1);
     const pulse = (
       seq: number,
       classification: TerminalTurnPulse['classification'],
@@ -1310,7 +1306,7 @@ describe('CommandCenterPageController', () => {
     page.voice['awaitingBoundary'] = true;
     page.voice['awaitingTurnToken'] = 1;
     page.voice['nextTurnToken'] = 1;
-    page.voice['options'].onVoiceSend?.(1);
+    page.voice['port'].onVoiceSend?.(1);
     expect(await page.sendCommand('Typed request')).toBe(true);
     expect(page.voice['awaitingTurnToken']).toBe(1);
     lastTerminalPulseByTab.set(
@@ -1602,7 +1598,7 @@ describe('CommandCenterPageController', () => {
       // setVoiceActive, before a zoneless host's deferred effect tick runs.
       page.store.setVoiceActive(true);
       page.voice['active'] = true;
-      page.voice['options'].onCaptureOpened?.(true);
+      page.voice['port'].onCaptureOpened?.(true);
       // The reply finishes in the gap before that first tick.
       lastTerminalPulseByTab.set(
         new Map([['root-tab', pulse(1, 'Finished during the gap.')]]),
@@ -1625,7 +1621,7 @@ describe('CommandCenterPageController', () => {
       );
       page.store.setVoiceActive(true);
       page.voice['active'] = true;
-      page.voice['options'].onCaptureOpened?.(true);
+      page.voice['port'].onCaptureOpened?.(true);
       TestBed.tick();
       expect(boundary).not.toHaveBeenCalled();
     });
@@ -1637,7 +1633,7 @@ describe('CommandCenterPageController', () => {
       page.store.setVoiceActive(true);
       page.voice['active'] = true;
       // First activation: nothing has finished yet.
-      page.voice['options'].onCaptureOpened?.(true);
+      page.voice['port'].onCaptureOpened?.(true);
       expect(await page.sendCommand('Start the task')).toBe(true);
       // The reply's terminal pulse lands before the matching effect's next
       // tick, while a tap/ptt reopen fires onCaptureOpened again for the
@@ -1646,7 +1642,7 @@ describe('CommandCenterPageController', () => {
       lastTerminalPulseByTab.set(
         new Map([['root-tab', pulse(1, 'Reply to the armed turn.')]]),
       );
-      page.voice['options'].onCaptureOpened?.(false);
+      page.voice['port'].onCaptureOpened?.(false);
       TestBed.tick();
       expect(boundary).toHaveBeenCalledTimes(1);
       expect(boundary).toHaveBeenCalledWith(
@@ -1810,7 +1806,7 @@ describe('CommandCenterPageController', () => {
       const abandon = jest
         .spyOn(page.voice, 'abandonTurn')
         .mockImplementation();
-      page.voice['options'].onVoiceSend?.(1, 0);
+      page.voice['port'].onVoiceSend?.(1, 0);
       TestBed.tick();
       jest.advanceTimersByTime(12_000);
       expect(abandon).not.toHaveBeenCalled();
@@ -1864,7 +1860,7 @@ describe('CommandCenterPageController', () => {
       const abandon = jest
         .spyOn(page.voice, 'abandonTurn')
         .mockImplementation();
-      page.voice['options'].onVoiceSend?.(1, 0);
+      page.voice['port'].onVoiceSend?.(1, 0);
       TestBed.tick();
       lastTerminalPulseByTab.set(
         new Map([
@@ -1892,19 +1888,21 @@ describe('CommandCenterPageController', () => {
     },
   );
 
-  it('marks the root voice session only after capture starts and clears it on exit', async () => {
+  it('marks the root voice session when a capture claims it and clears it on exit', async () => {
+    const owner = TestBed.inject(VoiceOwnerService);
     page.store.setSession('root-tab', 'session', '/workspace');
     jest.spyOn(page.voice, 'start').mockImplementation(async () => {
-      page.voice['options'].onCaptureOpened?.(true);
+      expect(await page.voice['port'].beforeOpenCapture()).toBe(true);
+      page.voice['port'].onCaptureOpened?.(true);
       return true;
     });
     jest.spyOn(page.voice, 'exit').mockResolvedValue(undefined);
     expect(await page.startVoice()).toBe(true);
-    expect(voiceSessions.activate).toHaveBeenCalledWith('root-tab');
+    expect(owner.isActive('root-tab')).toBe(true);
     page.voice.toggleOutputMute();
-    expect(voiceSessions.deactivate).not.toHaveBeenCalled();
+    expect(owner.isActive('root-tab')).toBe(true);
     await service.endVoice();
-    expect(voiceSessions.deactivate).toHaveBeenCalledWith('root-tab');
+    expect(owner.owner()).toBeNull();
   });
 
   describe('submitDraft routing (design-spec §1.5)', () => {
