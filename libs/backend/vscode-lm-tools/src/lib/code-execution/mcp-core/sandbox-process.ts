@@ -457,9 +457,9 @@ export function runInSandbox(
     try {
       child = launcher();
     } catch (error) {
-      startupFailed();
       // degradation-audit: reported - the run rejects with a clear
       // "unavailable" error; the code never runs in the host process.
+      startupFailed();
       reject(
         error instanceof SandboxUnavailableError
           ? error

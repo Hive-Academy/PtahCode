@@ -9,6 +9,8 @@ function isRegularFile(path: string): boolean {
   try {
     return lstatSync(path).isFile();
   } catch {
+    // degradation-audit: reported - a path that cannot be read is not a
+    // usable runtime; the packaged-app check warns when none is found.
     return false;
   }
 }
