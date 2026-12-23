@@ -224,6 +224,30 @@ describe('ProjectStateStore', () => {
       });
     });
 
+    it('keeps a refusal when the date of the file it reads cannot be read', async () => {
+      store.applyPull(ROOT, { kind: 'ok', state: makeState({ revision: 2 }) });
+      let release: (value: unknown) => void = () => undefined;
+      call.mockReturnValueOnce(new Promise((resolve) => (release = resolve)));
+      const pending = store.refresh(ROOT);
+      store.applyPush(ROOT, {
+        kind: 'rejected',
+        issues: [{ path: 'decisions[0].answer', message: 'not an option' }],
+        at: '2026-01-01T00:00:01.000Z',
+      });
+      release(
+        ok({
+          success: true,
+          result: {
+            kind: 'ok',
+            state: makeState({ revision: 3, updatedAt: 'not a date' }),
+          },
+        }),
+      );
+      await pending;
+      expect(store.entry(ROOT)().state?.revision).toBe(3);
+      expect(store.entry(ROOT)().rejection).not.toBeNull();
+    });
+
     it('drops a refusal when the file it reads was written after that refusal', async () => {
       store.applyPull(ROOT, { kind: 'ok', state: makeState({ revision: 2 }) });
       let release: (value: unknown) => void = () => undefined;

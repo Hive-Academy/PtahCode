@@ -175,10 +175,11 @@ export class ProjectStateStore {
       this.applyPull(rootKey, data.result);
       // A file written after the refusal is a retry that worked: the refusal
       // is old, and the next push of that revision cannot clear it.
+      // A date that cannot be read counts as "not later": the refusal stays.
       const retriedSince =
         data.result.kind === 'ok' &&
         rejectionNow !== null &&
-        writtenAt(data.result.state) > Date.parse(rejectionNow.at);
+        Date.parse(data.result.state.updatedAt) > Date.parse(rejectionNow.at);
       if (rejectionNow !== rejectionBefore && !retriedSince) {
         this.patch(rootKey, { rejection: rejectionNow });
       }
