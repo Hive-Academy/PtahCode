@@ -1,6 +1,9 @@
 import 'reflect-metadata';
 import { describeApi } from './mcp-core/code-execution.engine';
-import { buildUnavailableNamespace } from './unavailable-namespace';
+import {
+  buildUnavailableNamespace,
+  isUnavailableNamespace,
+} from './unavailable-namespace';
 
 describe('buildUnavailableNamespace', () => {
   it('stays in the API description with one method', () => {
@@ -12,5 +15,22 @@ describe('buildUnavailableNamespace', () => {
     expect(() => buildUnavailableNamespace('route').unavailable()).toThrow(
       'ptah.route is unavailable: the namespace could not start. Other ptah namespaces are still available.',
     );
+  });
+
+  it('gives the same error for a direct call of another name', () => {
+    const standIn = buildUnavailableNamespace('route') as unknown as Record<
+      string,
+      () => unknown
+    >;
+    expect(() => standIn['searchSkills']()).toThrow(
+      'ptah.route is unavailable',
+    );
+  });
+
+  it('is recognised as a stand-in and keeps one listed method', () => {
+    const standIn = buildUnavailableNamespace('cron');
+    expect(isUnavailableNamespace(standIn)).toBe(true);
+    expect(isUnavailableNamespace({})).toBe(false);
+    expect(Object.keys(standIn)).toEqual(['unavailable']);
   });
 });
