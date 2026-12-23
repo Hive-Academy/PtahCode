@@ -113,6 +113,26 @@ describe('AgentLaneResumeService', () => {
     expect(resumePtahCli.mock.calls[1][0]).not.toHaveProperty('limitedByChild');
   });
 
+  it.each([
+    ['its stored level', { permission: 'auto-edit' as const, network: 'allow' as const }, 'auto-edit'],
+    ['plan when no level is stored', undefined, 'plan'],
+    ['plan when the stored level is yolo', { permission: 'yolo' as const }, 'plan'],
+  ])('resumes a lane of a limited child with %s, even without a parent', async (_name, policy, expected) => {
+    const spawn = jest.fn().mockResolvedValue({ agentId: AgentId.create() });
+    const previous = { ...info, limitedByChild: true, effectivePolicy: policy } as AgentProcessInfo;
+    const resume = new AgentLaneResumeService({ spawn, prepareSdkHandleSpawn: jest.fn(), findAgentInfo: jest.fn(() => previous), releaseIdleForResume: jest.fn() }, ptahCli());
+    await resume.resumeRequest({ cli: 'codex', task: 'continue', workingDirectory: '.', resumeSessionId: 'session', resumedFromAgentId: previous.agentId });
+    expect(spawn.mock.calls[0][0]).toMatchObject({ permission: expected, resumePolicy: { permission: expected } });
+  });
+
+  it('adds no policy to a resume of a lane that has no limit', async () => {
+    const spawn = jest.fn().mockResolvedValue({ agentId: AgentId.create() });
+    const previous = { ...info, effectivePolicy: { permission: 'yolo' } } as AgentProcessInfo;
+    const resume = new AgentLaneResumeService({ spawn, prepareSdkHandleSpawn: jest.fn(), findAgentInfo: jest.fn(() => previous), releaseIdleForResume: jest.fn() }, ptahCli());
+    await resume.resumeRequest({ cli: 'codex', task: 'continue', workingDirectory: '.', resumeSessionId: 'session', resumedFromAgentId: previous.agentId });
+    expect(spawn.mock.calls[0][0]).not.toHaveProperty('resumePolicy');
+  });
+
   it('drops the host-internal usage workspace root before spawning', async () => {
     const spawn = jest.fn().mockResolvedValue({ agentId: AgentId.create() });
     const resume = new AgentLaneResumeService({ spawn, prepareSdkHandleSpawn: jest.fn(), findAgentInfo: jest.fn(), releaseIdleForResume: jest.fn() }, ptahCli());

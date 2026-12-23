@@ -39,6 +39,15 @@ const REFUSED_SEQUENCES: readonly RefusedSequence[] = [
   { text: '>', label: '">"' },
 ];
 
+/**
+ * Options that make an otherwise read-only command write to a file the
+ * caller names. A command with one of them is never allowed without a prompt.
+ * Git accepts a short form of a long option, so the check looks at the start.
+ */
+function writesNamedFile(token: string): boolean {
+  return token.startsWith('--ou');
+}
+
 function tokenize(text: string): string[] {
   return text
     .trim()
@@ -75,6 +84,12 @@ export function evaluateUnattendedBash(
     }
 
     const commandTokens = tokenize(command);
+    if (commandTokens.some(writesNamedFile)) {
+      return {
+        allowed: false,
+        reason: 'the command has an option that writes to a named file',
+      };
+    }
     for (const entry of allowlist) {
       if (typeof entry !== 'string') {
         continue;

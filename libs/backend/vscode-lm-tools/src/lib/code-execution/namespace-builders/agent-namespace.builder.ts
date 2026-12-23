@@ -705,7 +705,10 @@ export function buildAgentNamespace(
         const parentLevel = rawSessionId
           ? getParentLevel?.(rawSessionId)
           : callerLaneLimited
-            ? (callerLane?.effectivePolicy?.permission ?? 'plan')
+            ? callerLane?.effectivePolicy?.permission &&
+              callerLane.effectivePolicy.permission !== 'yolo'
+              ? callerLane.effectivePolicy.permission
+              : 'plan'
             : undefined;
         const limitedByChild =
           callerLaneLimited ||

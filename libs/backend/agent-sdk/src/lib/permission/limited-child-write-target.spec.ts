@@ -44,4 +44,24 @@ describe('checkPhysicalWriteTarget', () => {
     expect(checkPhysicalWriteTarget('/no/such/root', '/no/such/root/a.ts')).toEqual({ inside: true });
     expect(checkPhysicalWriteTarget('/no/such/root', '/no/other/a.ts').inside).toBe(false);
   });
+
+  it('accepts a target when the root itself is a link, and refuses what leaves it', () => {
+    const linkedRoot = path.join(base, 'root-link');
+    fs.symlinkSync(root, linkedRoot);
+    expect(checkPhysicalWriteTarget(linkedRoot, path.join(linkedRoot, 'src', 'a.ts'))).toEqual({ inside: true });
+    expect(checkPhysicalWriteTarget(linkedRoot, path.join(linkedRoot, 'linked-dir', 'a.ts')).inside).toBe(false);
+  });
+
+  it('refuses a write through a node_modules link that leaves the root', () => {
+    fs.symlinkSync(outsideDir, path.join(root, 'node_modules'));
+    expect(checkPhysicalWriteTarget(root, path.join(root, 'node_modules', 'pkg', 'index.js')).inside).toBe(false);
+  });
+
+  it('accepts a target whose parent folders do not exist yet', () => {
+    expect(checkPhysicalWriteTarget(root, path.join(root, 'new', 'deep', 'a.ts'))).toEqual({ inside: true });
+  });
+
+  it('refuses a missing folder below a link that leaves the root', () => {
+    expect(checkPhysicalWriteTarget(root, path.join(root, 'linked-dir', 'new', 'a.ts')).inside).toBe(false);
+  });
 });

@@ -185,7 +185,18 @@ export class AgentLaneResumeService {
     }
     const model = request.model === undefined && previous && previous.cli === request.cli
       ? (await this.withResumeModel(previous)).model : undefined;
+    // A lane of a limited child resumes at the level it ran at, never at a default.
+    const limitedPolicy = previous?.limitedByChild && request.resumePolicy === undefined
+      ? previous.effectivePolicy?.permission && previous.effectivePolicy.permission !== 'yolo'
+        ? previous.effectivePolicy
+        : { permission: 'plan' as const }
+      : undefined;
     return this.manager.spawn({ ...forwarded,
+      ...(limitedPolicy ? {
+        resumePolicy: limitedPolicy,
+        permission: limitedPolicy.permission,
+        ...(limitedPolicy.network ? { network: limitedPolicy.network } : {}),
+      } : {}),
       ...(nativeConnectionId && previous ? { nativeConnectionId } : {}),
       ...(model ? { model } : {}),
       ...(previous?.limitedByChild ? { limitedByChild: true } : {}),

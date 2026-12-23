@@ -82,4 +82,19 @@ describe('evaluateUnattendedBash', () => {
     expect(decision.allowed).toBe(false);
     expect(decision.reason).toContain('boom');
   });
+
+  it.each([
+    'git diff --output=/tmp/x',
+    'git log --output=x',
+    'git show --output x',
+    'git diff --outp=x',
+  ])('refuses an option that writes to a named file: %s', (command) => {
+    const decision = evaluateUnattendedBash(command, ['git diff', 'git log', 'git show']);
+    expect(decision.allowed).toBe(false);
+    expect(decision.reason).toContain('writes to a named file');
+  });
+
+  it.each(['git diff --stat', 'git log --oneline -5', 'git show HEAD'])('still allows %s', (command) => {
+    expect(evaluateUnattendedBash(command, ['git diff', 'git log', 'git show']).allowed).toBe(true);
+  });
 });

@@ -118,7 +118,7 @@ A child copies the parent's permission level when it starts. Later changes to th
 
 A lane that a child below YOLO starts gets no more Ptah tools than that child. A Claude lane at auto-edit follows the same free and prompted tool table as the child. A lane of another CLI gets a Ptah token that allows reads and reports only. Lanes that a YOLO child starts, and lanes that a top-level session starts, do not change. Pi lanes and Ptah CLI lanes cannot enforce the permission level of a child, so a child below YOLO cannot start or resume them. The start fails with a message. A lane keeps the limit of its child after an app restart.
 
-At ask and auto-edit, the child can still edit files inside its worktree and run allowlisted shell commands without approval. The worktree is the boundary, so a parent that needs stricter control should start the child at plan.
+At ask and auto-edit, the child can still edit files inside its worktree and run allowlisted shell commands without approval. Allowlisted commands such as `npm test`, `npm run` and `npx nx` run code from the project, so the worktree boundary does not limit what that code does. A command with an option that writes to a named file always waits for approval. The worktree is the boundary, so a parent that needs stricter control should start the child at plan.
 
 A child cannot start sessions of its own (depth is limited to 1).
 
