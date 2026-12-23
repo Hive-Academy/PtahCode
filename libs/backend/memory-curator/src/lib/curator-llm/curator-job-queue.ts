@@ -254,6 +254,8 @@ interface Entry {
   onCancel: ((error: Error) => void) | null;
   /** Removes the abort listener; `null` without a signal. */
   detachSignal: (() => void) | null;
+  /** The caller's signal; `null` without one. */
+  readonly signal: AbortSignal | null;
 }
 
 type GateOutcome<T> =
@@ -339,6 +341,11 @@ export class CuratorJobQueue {
       return Promise.reject(new CuratorQueueFullError(this.backgroundLimit));
     }
 
+    // A listener never fires for a signal that has already aborted.
+    if (options.signal?.aborted) {
+      return Promise.reject(new CuratorPassAbortedError());
+    }
+
     const now = Date.now();
     const entry: Entry = {
       priority,
@@ -358,6 +365,7 @@ export class CuratorJobQueue {
       onGrant: null,
       onCancel: null,
       detachSignal: null,
+      signal: options.signal ?? null,
     };
 
     return new Promise<T>((resolve, reject) => {
@@ -605,6 +613,11 @@ export class CuratorJobQueue {
     if (entry.epoch !== this.epoch) {
       return Promise.reject(new CuratorQueueClosedError());
     }
+    // The abort listener acts only on a waiting entry. A caller that withdrew
+    // while the pass held the slot must not queue for another turn.
+    if (entry.signal?.aborted) {
+      return Promise.reject(new CuratorPassAbortedError());
+    }
     // Not holding the slot (called twice at once, or after the job ended):
     // there is nothing to give back.
     if (this.running !== entry) return Promise.resolve(false);
@@ -631,6 +644,13 @@ export class CuratorJobQueue {
         () => undefined,
       );
       return Promise.reject(new CuratorQueueClosedError());
+    }
+    if (entry.signal?.aborted) {
+      gate.then(
+        () => undefined,
+        () => undefined,
+      );
+      return Promise.reject(new CuratorPassAbortedError());
     }
     if (this.running !== entry) {
       // Without the slot there is no turn to park.

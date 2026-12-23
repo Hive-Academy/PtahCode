@@ -989,6 +989,65 @@ describe('CuratorJobQueue', () => {
       expect(queue.pending).toBe(0);
     });
 
+    it('rejects a signal that is already aborted without calling the job', async () => {
+      const queue = new CuratorJobQueue();
+      const controller = new AbortController();
+      controller.abort();
+      const job = jest.fn(() => Promise.resolve('never'));
+
+      await expect(
+        queue.run(job, { signal: controller.signal }),
+      ).rejects.toBeInstanceOf(CuratorPassAbortedError);
+      expect(job).not.toHaveBeenCalled();
+      expect(queue.pending).toBe(0);
+    });
+
+    it('does not queue a running pass for another turn after its caller aborted', async () => {
+      const queue = new CuratorJobQueue();
+      const controller = new AbortController();
+      const other = deferred();
+
+      const first = outcome(
+        queue.run(
+          async (turn) => {
+            await sleep(CURATOR_SLICE_MS + 1);
+            controller.abort();
+            return turn.yieldIfDue();
+          },
+          { signal: controller.signal },
+        ),
+      );
+      await tick(0);
+      const second = queue.run(() => other.promise);
+      await tick(CURATOR_SLICE_MS + 1);
+
+      await expect(first).resolves.toBeInstanceOf(CuratorPassAbortedError);
+      expect(queue.pending).toBe(1);
+      other.resolve();
+      await second;
+    });
+
+    it('does not park a running pass after its caller aborted', async () => {
+      const queue = new CuratorJobQueue();
+      const controller = new AbortController();
+      const gate = deferred<string>();
+
+      const first = outcome(
+        queue.run(
+          async (turn) => {
+            controller.abort();
+            return turn.parkWhile(gate.promise);
+          },
+          { signal: controller.signal },
+        ),
+      );
+
+      await expect(first).resolves.toBeInstanceOf(CuratorPassAbortedError);
+      gate.resolve('late');
+      await tick();
+      expect(queue.pending).toBe(0);
+    });
+
     it('leaves a running pass to its own signal handling', async () => {
       const queue = new CuratorJobQueue();
       const controller = new AbortController();
