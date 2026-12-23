@@ -159,6 +159,7 @@ interface ExecuteCapture {
   authWasPresent?: boolean;
   maxTurns?: number;
   lane?: string;
+  governorAdmitted?: boolean;
   systemPromptAppend?: string;
   dispatch?: ModelDispatchRoute;
 }
@@ -178,6 +179,7 @@ function makeInternalQuery(opts: {
         cwd: string;
         maxTurns?: number;
         lane?: string;
+        governorAdmitted?: boolean;
         auth?: OneShotAuthOverride;
         systemPromptAppend?: string;
         dispatch?: ExecuteCapture['dispatch'];
@@ -185,6 +187,7 @@ function makeInternalQuery(opts: {
         if (opts.capture) {
           opts.capture.systemPromptAppend = config.systemPromptAppend;
           opts.capture.lane = config.lane;
+          opts.capture.governorAdmitted = config.governorAdmitted;
           opts.capture.model = config.model;
           opts.capture.cwd = config.cwd;
           opts.capture.maxTurns = config.maxTurns;
@@ -1025,6 +1028,35 @@ describe('SdkInternalQueryCuratorLlm — the concurrency lane (TASK_2026_437 C14
       makeWorkspace(''),
     ).resolve([draft], related);
     expect(backgroundCapture.lane).toBe('memory-curator');
+  });
+
+  it('passes governorAdmitted on a background call that asks for it, and never otherwise', async () => {
+    const run = async (
+      options?: Parameters<SdkInternalQueryCuratorLlm['extract']>[2],
+    ): Promise<ExecuteCapture> => {
+      const capture: ExecuteCapture = {};
+      await makeSdkAdapter(
+        makeLogger(),
+        makeInternalQuery({ text: '{"memories":[]}', capture }),
+        makeWorkspace(''),
+      ).extract(EXTRACT_TRANSCRIPT, undefined, options);
+      return capture;
+    };
+
+    const admitted = await run({ governorAdmitted: true });
+    expect(admitted.lane).toBe('memory-curator');
+    expect(admitted.governorAdmitted).toBe(true);
+
+    expect((await run()).governorAdmitted).toBeUndefined();
+    expect((await run({ governorAdmitted: false })).governorAdmitted).toBeUndefined();
+
+    // A user-initiated call runs on the ungoverned lane: the flag is dropped.
+    const userInitiated = await run({
+      userInitiated: true,
+      governorAdmitted: true,
+    });
+    expect(userInitiated.lane).toBe('user-action');
+    expect(userInitiated.governorAdmitted).toBeUndefined();
   });
 });
 

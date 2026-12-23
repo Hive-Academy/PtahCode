@@ -203,6 +203,7 @@ describe('KnowledgeStateService', () => {
 
   it('createBase() appends the new base and selects it', async () => {
     rpc.createBase.mockResolvedValue({ base: base('b9', 'Handbook') });
+    rpc.listBases.mockResolvedValue({ bases: [base('b9', 'Handbook')] });
 
     await service.createBase('  Handbook  ', '  Public  ');
 
@@ -539,6 +540,559 @@ describe('KnowledgeStateService', () => {
 
     expect(service.selectedBaseId()).toBe('b2');
     expect(service.sources().map((s) => s.id)).toEqual(['s-of-b2']);
+  });
+
+  describe('a background run that does not finish well', () => {
+    afterEach(() => jest.useRealTimers());
+
+    async function openWithRunning() {
+      jest.useFakeTimers();
+      service.startWatching(); // the pane is open
+      rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
+      rpc.listSources.mockResolvedValueOnce({
+        sources: [{ ...source('s1'), syncState: 'running' as const }],
+      });
+      await service.refreshBases();
+      service.handleMessage({
+        type: MESSAGE_TYPES.KNOWLEDGE_PROGRESS,
+        payload: progressTick(),
+      });
+      expect(service.sources()[0].syncState).toBe('running');
+    }
+
+    it('shows the failed state and its cause, and clears the progress bar', async () => {
+      await openWithRunning();
+      rpc.listSources.mockResolvedValue({
+        sources: [
+          {
+            ...source('s1'),
+            syncState: 'error' as const,
+            lastError: 'Source preparation failed',
+          },
+        ],
+      });
+
+      await jest.advanceTimersByTimeAsync(1500);
+
+      expect(service.sources()[0].syncState).toBe('error');
+      expect(service.progress()).toBeNull();
+      expect(service.error()).toBe(
+        'Preparing "Source s1" failed: Source preparation failed.',
+      );
+    });
+
+    it('shows the review state after a cancelled or stopped run', async () => {
+      await openWithRunning();
+      rpc.listSources.mockResolvedValue({
+        sources: [{ ...source('s1'), syncState: 'review' as const }],
+      });
+
+      await jest.advanceTimersByTimeAsync(1500);
+
+      expect(service.sources()[0].syncState).toBe('review');
+      expect(service.progress()).toBeNull();
+      expect(service.error()).toBeNull();
+    });
+
+    it('stops reading when the pane closes, and survives one failed read', async () => {
+      await openWithRunning();
+      rpc.listSources.mockRejectedValueOnce(new Error('host busy'));
+      await jest.advanceTimersByTimeAsync(1500);
+      expect(service.sourcesState()).toBe('error');
+
+      // The failed read did not freeze the watch: it asks again.
+      rpc.listSources.mockResolvedValue({
+        sources: [{ ...source('s1'), syncState: 'running' as const }],
+      });
+      await jest.advanceTimersByTimeAsync(1500);
+      expect(service.sourcesState()).toBe('ready');
+
+      service.stopWatching();
+      const reads = rpc.listSources.mock.calls.length;
+      await jest.advanceTimersByTimeAsync(10_000);
+      expect(rpc.listSources.mock.calls.length).toBe(reads);
+    });
+
+    it('does not re-arm from a read that was in flight when the pane closed', async () => {
+      await openWithRunning();
+      let release: (value: { sources: unknown[] }) => void = () => undefined;
+      rpc.listSources.mockImplementationOnce(
+        () => new Promise((resolve) => (release = resolve)),
+      );
+      await jest.advanceTimersByTimeAsync(1500);
+
+      service.stopWatching();
+      release({ sources: [{ ...source('s1'), syncState: 'running' }] });
+      await jest.advanceTimersByTimeAsync(0);
+      const reads = rpc.listSources.mock.calls.length;
+      await jest.advanceTimersByTimeAsync(10_000);
+
+      expect(rpc.listSources.mock.calls.length).toBe(reads);
+    });
+
+    it('reads the sources again when the pane reopens on a kept selection', async () => {
+      await openWithRunning();
+      service.stopWatching();
+      service.startWatching();
+      rpc.listSources.mockResolvedValue({
+        sources: [
+          {
+            ...source('s1'),
+            syncState: 'error' as const,
+            lastError: 'Source preparation failed',
+          },
+        ],
+      });
+
+      await service.refreshBases();
+
+      expect(service.sources()[0].syncState).toBe('error');
+      expect(service.error()).toContain('failed');
+    });
+
+    it('keeps the watch and the rows of a reopened pane when an older read ends late', async () => {
+      await openWithRunning();
+      let releaseOld: (value: { sources: unknown[] }) => void = () => undefined;
+      rpc.listSources.mockImplementationOnce(
+        () => new Promise((resolve) => (releaseOld = resolve)),
+      );
+      await jest.advanceTimersByTimeAsync(1500); // poll A is now in flight
+
+      service.stopWatching(); // pane closes
+      service.startWatching(); // and opens again
+      rpc.listSources.mockResolvedValue({
+        sources: [{ ...source('s1'), syncState: 'running' as const }],
+      });
+      await service.refreshSources(); // pane reopens: read B arms the watch
+
+      // The old read ends late with OLDER rows: they must not replace B's.
+      releaseOld({ sources: [{ ...source('s1'), syncState: 'idle' }] });
+      await jest.advanceTimersByTimeAsync(0);
+      expect(service.sources()[0].syncState).toBe('running');
+      expect(service.sourcesState()).toBe('ready');
+      const reads = rpc.listSources.mock.calls.length;
+      await jest.advanceTimersByTimeAsync(1500);
+
+      expect(rpc.listSources.mock.calls.length).toBe(reads + 1);
+      service.stopWatching();
+    });
+
+    it('drops a read that ends after a newer one in the same pane', async () => {
+      await openWithRunning();
+      let releaseSlow: (value: { sources: unknown[] }) => void = () =>
+        undefined;
+      rpc.listSources.mockImplementationOnce(
+        () => new Promise((resolve) => (releaseSlow = resolve)),
+      );
+      const slow = service.refreshSources(); // older, slow
+      rpc.listSources.mockResolvedValue({
+        sources: [{ ...source('s1'), syncState: 'running' as const }],
+      });
+      await service.refreshSources(); // newer, fast: arms the watch
+
+      releaseSlow({ sources: [{ ...source('s1'), syncState: 'idle' }] });
+      await slow;
+      expect(service.sources()[0].syncState).toBe('running');
+      const reads = rpc.listSources.mock.calls.length;
+      await jest.advanceTimersByTimeAsync(1500);
+
+      expect(rpc.listSources.mock.calls.length).toBe(reads + 1);
+      service.stopWatching();
+    });
+
+    it('shows a failed poll once, and never replaces a message on screen', async () => {
+      await openWithRunning();
+      service.dismissError();
+      rpc.listSources.mockRejectedValue(new Error('first poll failed'));
+      await jest.advanceTimersByTimeAsync(1500);
+      expect(service.error()).toBe('first poll failed');
+
+      // The user dismisses it: the next failed poll does not bring it back.
+      service.dismissError();
+      await jest.advanceTimersByTimeAsync(1500);
+      expect(service.error()).toBeNull();
+      service.stopWatching();
+    });
+
+    it('does not poll when the pane closes while the base list is loading', async () => {
+      await openWithRunning();
+      service.stopWatching();
+      service.startWatching(); // a new pane starts a delayed base read
+      let releaseBases: (value: { bases: unknown[] }) => void = () => undefined;
+      rpc.listBases.mockImplementationOnce(
+        () => new Promise((resolve) => (releaseBases = resolve)),
+      );
+      rpc.listSources.mockResolvedValue({
+        sources: [{ ...source('s1'), syncState: 'running' as const }],
+      });
+      const loading = service.refreshBases();
+
+      service.stopWatching(); // closes before the list arrives
+      releaseBases({ bases: [base('b1')] });
+      await loading;
+      const reads = rpc.listSources.mock.calls.length;
+      await jest.advanceTimersByTimeAsync(10_000);
+
+      expect(rpc.listSources.mock.calls.length).toBe(reads);
+    });
+
+    it('does not poll for a base list read made without a library pane', async () => {
+      jest.useFakeTimers();
+      rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
+      rpc.listSources.mockResolvedValue({
+        sources: [{ ...source('s1'), syncState: 'running' as const }],
+      });
+
+      await service.refreshBases(); // for example the base selector
+      const reads = rpc.listSources.mock.calls.length;
+      await jest.advanceTimersByTimeAsync(10_000);
+
+      expect(rpc.listSources.mock.calls.length).toBe(reads);
+    });
+
+    it('reloads the base totals when a watched run ends', async () => {
+      await openWithRunning();
+      rpc.listSources.mockResolvedValue({
+        sources: [{ ...source('s1'), syncState: 'review' as const }],
+      });
+      const bases = rpc.listBases.mock.calls.length;
+
+      await jest.advanceTimersByTimeAsync(1500);
+
+      expect(rpc.listBases.mock.calls.length).toBe(bases + 1);
+      service.stopWatching();
+    });
+
+    it('keeps reading while a source runs and stops when none does', async () => {
+      await openWithRunning();
+      rpc.listSources
+        .mockResolvedValueOnce({
+          sources: [{ ...source('s1'), syncState: 'running' as const }],
+        })
+        .mockResolvedValue({
+          sources: [{ ...source('s1'), syncState: 'ready' as const }],
+        });
+
+      await jest.advanceTimersByTimeAsync(1500);
+      expect(service.sources()[0].syncState).toBe('running');
+      await jest.advanceTimersByTimeAsync(1500);
+      expect(service.sources()[0].syncState).toBe('ready');
+      const reads = rpc.listSources.mock.calls.length;
+
+      await jest.advanceTimersByTimeAsync(10_000);
+      expect(rpc.listSources.mock.calls.length).toBe(reads);
+    });
+  });
+
+  it('setDecision() refreshes the excluded totals after the verdict is saved', async () => {
+    rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
+    rpc.listSources.mockResolvedValue({ sources: [source('s1')] });
+    rpc.getReview.mockResolvedValue({
+      sourceId: 's1',
+      syncState: 'review',
+      documents: [reviewDoc('d1')],
+      rejectedCount: 0,
+      flaggedCount: 0,
+      pendingChunkCount: 0,
+    });
+    await service.refreshBases();
+    await service.openReview('s1');
+    const sourceReads = rpc.listSources.mock.calls.length;
+    const baseReads = rpc.listBases.mock.calls.length;
+
+    await service.setDecision('d1', 'exclude');
+    await Promise.resolve();
+
+    expect(rpc.listSources.mock.calls.length).toBe(sourceReads + 1);
+    expect(rpc.listBases.mock.calls.length).toBe(baseReads + 1);
+  });
+
+  it('setDecision() reads nothing again when the host refuses the verdict', async () => {
+    rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
+    rpc.listSources.mockResolvedValue({ sources: [source('s1')] });
+    rpc.getReview.mockResolvedValue({
+      sourceId: 's1',
+      syncState: 'review',
+      documents: [reviewDoc('d1')],
+      rejectedCount: 0,
+      flaggedCount: 0,
+      pendingChunkCount: 0,
+    });
+    await service.refreshBases();
+    await service.openReview('s1');
+    const sourceReads = rpc.listSources.mock.calls.length;
+    rpc.setReviewDecision.mockRejectedValue(new Error('refused'));
+
+    await service.setDecision('d1', 'exclude');
+
+    expect(rpc.listSources.mock.calls.length).toBe(sourceReads);
+    expect(service.reviewDocuments()[0].decision).toBeNull();
+  });
+
+  it('an older base read that ends late does not hide a base created since', async () => {
+    let releaseOld: (value: { bases: unknown[] }) => void = () => undefined;
+    rpc.listBases.mockImplementationOnce(
+      () => new Promise((resolve) => (releaseOld = resolve)),
+    );
+    const older = service.refreshBases(); // read starts before the base exists
+    rpc.createBase.mockResolvedValue({ base: base('b-new') });
+    rpc.listBases.mockResolvedValue({ bases: [base('b-new')] });
+    rpc.listSources.mockResolvedValue({ sources: [] });
+    await service.createBase('New');
+
+    releaseOld({ bases: [base('b1')] });
+    await older;
+
+    expect(service.bases().map((b) => b.id)).toEqual(['b-new']);
+    expect(service.selectedBaseId()).toBe('b-new');
+  });
+
+  it('an older base read that fails late does not mark the fresh list as an error', async () => {
+    let failOld: (error: Error) => void = () => undefined;
+    rpc.listBases.mockImplementationOnce(
+      () => new Promise((_resolve, reject) => (failOld = reject)),
+    );
+    const older = service.refreshBases();
+    rpc.createBase.mockResolvedValue({ base: base('b-new') });
+    rpc.listBases.mockResolvedValue({ bases: [base('b-new')] });
+    rpc.listSources.mockResolvedValue({ sources: [] });
+    await service.createBase('New');
+
+    failOld(new Error('old read failed'));
+    await older;
+
+    expect(service.error()).toBeNull();
+    expect(service.basesState()).toBe('ready');
+    expect(service.bases().map((b) => b.id)).toEqual(['b-new']);
+  });
+
+  it('a base read that a failing totals read replaced does not stay loading', async () => {
+    rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
+    rpc.listSources.mockResolvedValue({ sources: [source('s1')] });
+    rpc.getReview.mockResolvedValue({
+      sourceId: 's1',
+      syncState: 'review',
+      documents: [reviewDoc('d1')],
+      rejectedCount: 0,
+      flaggedCount: 0,
+      pendingChunkCount: 0,
+    });
+    await service.refreshBases();
+    await service.openReview('s1');
+    let failOld: (error: Error) => void = () => undefined;
+    rpc.listBases.mockImplementationOnce(
+      () => new Promise((_resolve, reject) => (failOld = reject)),
+    );
+    const older = service.refreshBases();
+    rpc.listBases.mockRejectedValue(new Error('host busy'));
+
+    await service.setDecision('d1', 'exclude');
+    await Promise.resolve();
+    await Promise.resolve();
+    failOld(new Error('old read failed'));
+    await older;
+
+    expect(service.basesState()).toBe('ready');
+    expect(service.error()).toBe('host busy');
+    expect(service.bases().map((b) => b.id)).toEqual(['b1']);
+  });
+
+  it('an older totals read does not bring back older totals', async () => {
+    rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
+    rpc.listSources.mockResolvedValue({ sources: [source('s1')] });
+    rpc.getReview.mockResolvedValue({
+      sourceId: 's1',
+      syncState: 'review',
+      documents: [reviewDoc('d1'), reviewDoc('d2')],
+      rejectedCount: 0,
+      flaggedCount: 0,
+      pendingChunkCount: 0,
+    });
+    await service.refreshBases();
+    await service.openReview('s1');
+    const newer = { ...base('b1'), documentCount: 2, excludedDocumentCount: 2 };
+    const older = { ...base('b1'), documentCount: 2, excludedDocumentCount: 1 };
+    const releases: ((value: { bases: unknown[] }) => void)[] = [];
+    rpc.listBases.mockImplementation(
+      () => new Promise((resolve) => releases.push(resolve)),
+    );
+
+    await service.setDecision('d1', 'exclude');
+    await service.setDecision('d2', 'exclude');
+    releases[1]({ bases: [newer] }); // the later read answers first
+    await Promise.resolve();
+    releases[0]({ bases: [older] }); // the earlier read answers last
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(service.bases()[0].excludedDocumentCount).toBe(2);
+  });
+
+  it('shows an error when the totals read fails after a saved verdict', async () => {
+    rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
+    rpc.listSources.mockResolvedValue({ sources: [source('s1')] });
+    rpc.getReview.mockResolvedValue({
+      sourceId: 's1',
+      syncState: 'review',
+      documents: [reviewDoc('d1')],
+      rejectedCount: 0,
+      flaggedCount: 0,
+      pendingChunkCount: 0,
+    });
+    await service.refreshBases();
+    await service.openReview('s1');
+    rpc.listBases.mockRejectedValue(new Error('host busy'));
+
+    await service.setDecision('d1', 'exclude');
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(service.error()).toBe('host busy');
+  });
+
+  describe('base list reads that overlap', () => {
+    async function openReviewWithOneBase() {
+      rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
+      rpc.listSources.mockResolvedValue({ sources: [source('s1')] });
+      rpc.getReview.mockResolvedValue({
+        sourceId: 's1',
+        syncState: 'review',
+        documents: [reviewDoc('d1'), reviewDoc('d2')],
+        rejectedCount: 0,
+        flaggedCount: 0,
+        pendingChunkCount: 0,
+      });
+      await service.refreshBases();
+      await service.openReview('s1');
+    }
+
+    it('an older explicit read that ends first does not end the loading of a newer one', async () => {
+      const releases: ((value: { bases: unknown[] }) => void)[] = [];
+      rpc.listBases.mockImplementation(
+        () => new Promise((resolve) => releases.push(resolve)),
+      );
+      rpc.listSources.mockResolvedValue({ sources: [] });
+
+      const first = service.refreshBases();
+      const second = service.refreshBases();
+      releases[0]({ bases: [] });
+      await first;
+
+      expect(service.basesState()).toBe('loading');
+
+      releases[1]({ bases: [] });
+      await second;
+      expect(service.basesState()).toBe('ready');
+    });
+
+    it('a totals read that replaced an explicit read ends its loading state', async () => {
+      await openReviewWithOneBase();
+      // The explicit read never answers.
+      rpc.listBases.mockImplementationOnce(() => new Promise(() => undefined));
+      void service.refreshBases();
+      rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
+
+      await service.setDecision('d1', 'exclude');
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(service.basesState()).toBe('ready');
+    });
+
+    it('an older totals read that fails after a newer one succeeded stays silent', async () => {
+      await openReviewWithOneBase();
+      const settle: {
+        resolve: (value: { bases: unknown[] }) => void;
+        reject: (error: Error) => void;
+      }[] = [];
+      rpc.listBases.mockImplementation(
+        () =>
+          new Promise((resolve, reject) => settle.push({ resolve, reject })),
+      );
+
+      await service.setDecision('d1', 'exclude');
+      await service.setDecision('d2', 'exclude');
+      settle[1].resolve({ bases: [base('b1')] });
+      await Promise.resolve();
+      settle[0].reject(new Error('old totals failed'));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(service.error()).toBeNull();
+    });
+
+    it('createBase() reads the list again so a base of the dropped read is not lost', async () => {
+      let releaseOld: (value: { bases: unknown[] }) => void = () => undefined;
+      rpc.listBases.mockImplementationOnce(
+        () => new Promise((resolve) => (releaseOld = resolve)),
+      );
+      const older = service.refreshBases();
+      rpc.createBase.mockResolvedValue({ base: base('b-new') });
+      rpc.listBases.mockResolvedValue({
+        bases: [base('b-old'), base('b-new')],
+      });
+      rpc.listSources.mockResolvedValue({ sources: [] });
+
+      await service.createBase('New');
+      releaseOld({ bases: [base('b-old')] });
+      await older;
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(service.bases().map((b) => b.id)).toEqual(['b-old', 'b-new']);
+      expect(service.selectedBaseId()).toBe('b-new');
+    });
+
+    it('selectBase() clears the rows of the base that was shown at once', async () => {
+      rpc.listBases.mockResolvedValue({ bases: [base('b1'), base('b2')] });
+      rpc.listSources.mockResolvedValue({ sources: [source('s1')] });
+      await service.refreshBases();
+      expect(service.sources().map((x) => x.id)).toEqual(['s1']);
+      rpc.listSources.mockImplementationOnce(
+        () => new Promise(() => undefined),
+      );
+
+      void service.selectBase('b2');
+
+      expect(service.selectedBaseId()).toBe('b2');
+      expect(service.sources()).toEqual([]);
+    });
+
+    it('selectBase() leaves no rows of the old base after a failed read', async () => {
+      rpc.listBases.mockResolvedValue({ bases: [base('b1'), base('b2')] });
+      rpc.listSources.mockResolvedValue({ sources: [source('s1')] });
+      await service.refreshBases();
+      rpc.listSources.mockRejectedValueOnce(new Error('host busy'));
+
+      await service.selectBase('b2');
+
+      expect(service.sources()).toEqual([]);
+      expect(service.sourcesState()).toBe('error');
+    });
+
+    it('createBase() does not list a base twice when a read already holds it', async () => {
+      rpc.listBases.mockResolvedValue({ bases: [base('b-new')] });
+      rpc.listSources.mockResolvedValue({ sources: [] });
+      rpc.createBase.mockResolvedValue({ base: base('b-new') });
+      await service.refreshBases();
+
+      await service.createBase('New');
+
+      expect(service.bases().map((b) => b.id)).toEqual(['b-new']);
+    });
+
+    it('a totals read that lacks the selected base drops the selection', async () => {
+      await openReviewWithOneBase();
+      expect(service.selectedBaseId()).toBe('b1');
+      rpc.listBases.mockResolvedValue({ bases: [] });
+
+      await service.setDecision('d1', 'exclude');
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(service.selectedBaseId()).toBeNull();
+      expect(service.sources()).toEqual([]);
+    });
   });
 
   it('deleteSource() records the whole cascade as a receipt', async () => {

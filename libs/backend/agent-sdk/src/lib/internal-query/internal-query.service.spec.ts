@@ -641,6 +641,26 @@ describe('InternalQueryService — concurrency gate (TASK_2026_323 B6)', () => {
       expect(h.started()).toBe(3);
     });
 
+    it('does not hold a governorAdmitted background query for the governor, but still holds one without the flag', async () => {
+      const { turns, governor } = makeForeground();
+      const h = makeGatedHarness(3, 1, { governor });
+
+      turns.markGenerating('session-1');
+      const held = h.service.execute(makeConfig({ lane: 'memory-curator' }));
+      await settle();
+      expect(h.started()).toBe(0);
+
+      const admitted = await h.service.execute(
+        makeConfig({ lane: 'skill-synthesis', governorAdmitted: true }),
+      );
+      expect(h.started()).toBe(1);
+      admitted.close();
+
+      turns.settleTurn('session-1');
+      await held;
+      expect(h.started()).toBe(2);
+    });
+
     it('reports the missing governor exactly once, on the first background call', async () => {
       const degradation = { report: jest.fn() };
       const h = makeGatedHarness(3, 3, { degradation });

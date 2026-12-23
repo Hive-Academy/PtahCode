@@ -129,6 +129,16 @@ export const EMBED_BATCH_SIZE = 32;
  */
 export const EMBED_BATCH_MAX_CHARS = 24_000;
 
+/** The stages a restart sends back to pending (see the restart block in `prepare`). */
+const RESTART_RESET_STAGES = [
+  'embed',
+  'classify',
+  'chunk',
+  'dedup',
+  'quality',
+  'extract',
+] as const satisfies readonly KnowledgePipelineStage[];
+
 const MARKDOWN = /\.(md|markdown)$/i;
 const HTML = /\.(html?|xhtml)$/i;
 
@@ -169,13 +179,19 @@ export class KnowledgePipeline {
 
     try {
       if (options.restart) {
-        // A restart rewrites every chunk, so no earlier embedding counts.
-        this.deps.store.setStageCursor({
-          sourceId,
-          stage: 'embed',
-          cursor: null,
-          state: 'pending',
-        });
+        // A restart redoes every local stage and the embedding, so no earlier
+        // finish counts. Every cursor goes back to pending before anything
+        // runs: a restart that
+        // crashes before it commits `quality` or `dedup` must not leave the
+        // old `done` there, or the next run would reuse the old extraction.
+        for (const stage of RESTART_RESET_STAGES) {
+          this.deps.store.setStageCursor({
+            sourceId,
+            stage,
+            cursor: null,
+            state: 'pending',
+          });
+        }
       }
 
       // -- phase 1: write-once extraction -----------------------------------
