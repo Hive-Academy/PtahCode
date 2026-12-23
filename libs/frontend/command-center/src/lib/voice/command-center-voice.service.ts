@@ -8,9 +8,10 @@ import {
   untracked,
 } from '@angular/core';
 import {
-  CommandCenterVoiceSessionService,
   TabManagerService,
+  VoiceOwnerService,
   type TerminalTurnPulse,
+  type VoiceReleaseReason,
 } from '@ptah-extension/chat-state';
 import { ChatStore } from '@ptah-extension/chat';
 import { buildStatusContext } from '../model/status-context';
@@ -26,20 +27,22 @@ import {
   injectWallClock,
 } from '@ptah-extension/core';
 import { CommandCenterStore } from '../model/command-center.store';
-import { summarizeVoiceProviders } from '../model/voice-provider-summary';
+import {
+  type DraftSource,
+  replyExcerpt,
+  type SubmitDraftResult,
+  summarizeVoiceProviders,
+  type VoiceReplySource,
+  voiceReplySource,
+  VoiceSessionLoop,
+} from '@ptah-extension/live-voice';
 import { CommandCenterSessionCoordinator } from '../model/session-coordinator';
-import type { DraftSource } from '../model/narration-draft';
-import { CommandVoiceLoop, type SubmitDraftResult } from './command-voice-loop';
-import { replyExcerpt } from './spoken-text';
+import { commandCenterVoiceSurface } from './command-center-voice-surface';
 import {
   CommandCenterQuestionProvider,
   isIdleWithoutPendingRequest,
 } from '../components/command-center-question.provider';
 import { trackTurnStatus } from '../components/command-center-turn-status';
-import {
-  commandCenterSpokenSource,
-  type CommandCenterSpokenSource,
-} from '../components/command-center-spoken-source';
 import { trackWorkspaceBinding } from '../components/command-center-workspace-binding';
 
 @Injectable({ providedIn: 'root' })
@@ -56,7 +59,9 @@ export class CommandCenterVoiceService {
   private readonly appState = inject(AppStateManager, { optional: true });
   private readonly destroyRef = inject(DestroyRef);
   private readonly chat = inject(ChatStore);
-  private readonly voiceSessions = inject(CommandCenterVoiceSessionService);
+  private readonly voiceOwner = inject(VoiceOwnerService);
+  /** Set from the claim until this service gives the voice up or loses it. */
+  private ownerToken: string | null = null;
   private readonly questions = new CommandCenterQuestionProvider(
     this.store,
     this.chat,
@@ -110,7 +115,7 @@ export class CommandCenterVoiceService {
   /**
    * A send started before any tab was marked, so its destination tab is
    * still unknown. A single flag, not a set: relies on `sendCommand` callers
-   * single-flighting through `CommandVoiceLoop`'s own submit window, so at
+   * single-flighting through `VoiceSessionLoop`'s own submit window, so at
    * most one unbound send is ever in flight at a time.
    */
   private pendingUnboundSend = false;
@@ -123,11 +128,8 @@ export class CommandCenterVoiceService {
   public readonly ordinaryChoices = this.questions.ordinaryChoices;
   public readonly permissionRequest = this.questions.permissionRequest;
   public readonly shownInput = this.questions.shownInput;
-  public readonly voice: CommandVoiceLoop = new CommandVoiceLoop(
-    this.store,
-    this.coordinator,
-    this.rpc,
-    {
+  public readonly voice: VoiceSessionLoop = new VoiceSessionLoop(
+    commandCenterVoiceSurface(this.store, this.coordinator, {
       submitDraft: (text, source) => this.submitDraft(text, source),
       onVoiceSend: (token, minPulseSeq) => {
         const tabId = this.store.markedTabId() ?? '';
@@ -145,8 +147,6 @@ export class CommandCenterVoiceService {
         this.voiceTurnToken.set(this.armedTurns[0]?.token ?? null);
       },
       onCaptureOpened: (justActivated) => {
-        const tabId = this.store.markedTabId();
-        if (tabId) this.voiceSessions.activate(tabId);
         // Baselined synchronously, in the same call stack as activation, not
         // in a deferred effect: a zoneless host schedules the effect on a
         // later tick, and a reply that finishes in that gap must still
@@ -158,7 +158,11 @@ export class CommandCenterVoiceService {
         this.publishPresence();
       },
       onTurnsAbandoned: () => this.clearArmedTurns(),
-    },
+      beforeOpenCapture: () => this.claimVoice(),
+      isStillOwner: () => this.ownsVoice(),
+      onStartAbandoned: () => this.abandonClaim(),
+    }),
+    this.rpc,
   );
 
   public readonly active = this.store.voiceActive;
@@ -210,14 +214,10 @@ export class CommandCenterVoiceService {
   private ending: Promise<void> | null = null;
 
   public constructor() {
-    const unregister = this.voiceSessions.registerControls({
-      stop: () => void this.endVoice(),
-      toggleMute: () => this.voice.toggleOutputMute(),
-    });
     const unsubscribe = this.tabs.onTabClosed(({ tabId }) => {
-      if (tabId === this.store.markedTabId()) void this.endVoice();
+      if (tabId === this.store.markedTabId()) void this.endVoice('tab-closed');
     });
-    const onHide = () => void this.endVoice();
+    const onHide = () => void this.endVoice('page-hide');
     if (typeof window !== 'undefined')
       window.addEventListener('pagehide', onHide);
     this.destroyRef.onDestroy(() => {
@@ -225,7 +225,6 @@ export class CommandCenterVoiceService {
         window.removeEventListener('pagehide', onHide);
       unsubscribe();
       void this.endVoice();
-      unregister();
     });
 
     // Follows the saved endpoint and send-wait settings, so a change applies to
@@ -272,7 +271,12 @@ export class CommandCenterVoiceService {
     });
     effect(() => {
       const tabId = this.active() ? this.store.markedTabId() : null;
-      untracked(() => this.holdTab(tabId));
+      untracked(() => {
+        this.holdTab(tabId);
+        // Push-to-talk can claim before a tab is bound.
+        if (tabId && this.ownerToken)
+          this.voiceOwner.rebind(this.ownerToken, tabId);
+      });
     });
     effect(() => this.publishPresence());
     this.coordinator.setStatusContextProvider(() => {
@@ -412,13 +416,49 @@ export class CommandCenterVoiceService {
     });
   }
 
+  private ownsVoice(): boolean {
+    return this.ownerToken !== null && this.voiceOwner.isOwner(this.ownerToken);
+  }
+
+  /** Takes the app-wide voice before the microphone opens; a chat session that has it ends first. */
+  private async claimVoice(): Promise<boolean> {
+    if (this.ownsVoice()) return true;
+    const generation = this.voiceGeneration;
+    const claim = await this.voiceOwner.claim(
+      'command-center',
+      this.store.markedTabId() ?? '',
+      {
+        toggleMute: () => this.voice.toggleOutputMute(),
+        // Without a token there is no session to end, only a claim that was given up.
+        release: (reason) =>
+          this.ownerToken ? this.teardown(reason) : Promise.resolve(),
+      },
+    );
+    if (!claim.ok) return false;
+    this.ownerToken = claim.token;
+    if (generation === this.voiceGeneration) return true;
+    // Voice was ended while the claim waited.
+    this.abandonClaim();
+    return false;
+  }
+
+  /** Gives up a claim that never became a voice session. */
+  private abandonClaim(): void {
+    const token = this.ownerToken;
+    this.ownerToken = null;
+    if (token) void this.voiceOwner.release(token, 'error');
+  }
+
   private publishPresence(): void {
-    if (!this.active()) {
-      this.voiceSessions.publishPresence(null);
+    const active = this.active();
+    const token = this.ownerToken;
+    if (!token) return;
+    if (!active) {
+      this.voiceOwner.publishPresence(token, null);
       return;
     }
     const state = this.store.voiceState();
-    this.voiceSessions.publishPresence({
+    this.voiceOwner.publishPresence(token, {
       state:
         state === 'listening' || state === 'speaking' || state === 'thinking'
           ? state
@@ -608,21 +648,28 @@ export class CommandCenterVoiceService {
       this.voice.armTypedTurn(minPulseSeq, { origin: 'user' });
     return sent;
   }
-  public getLatencyMarks(): ReturnType<CommandVoiceLoop['getLatencyMarks']> {
+  public getLatencyMarks(): ReturnType<VoiceSessionLoop['getLatencyMarks']> {
     return this.voice.getLatencyMarks();
   }
 
-  public endVoice(): Promise<void> {
+  public endVoice(reason: VoiceReleaseReason = 'user'): Promise<void> {
+    const token = this.ownerToken;
+    return token && this.voiceOwner.isOwner(token)
+      ? this.voiceOwner.release(token, reason)
+      : this.teardown(reason);
+  }
+
+  /** The owner's release: everything up to the first await runs before the next owner can start. */
+  private teardown(reason: VoiceReleaseReason): Promise<void> {
+    this.ownerToken = null;
     this.voiceGeneration++;
     if (this.ending && !this.active()) {
       this.voice.cancelPendingStart();
       return this.ending;
     }
-    const tabId = this.previousMarkedTabId ?? this.store.markedTabId();
-    if (tabId) this.voiceSessions.deactivate(tabId);
     this.clearArmedTurns();
     const ending = this.voice
-      .exit()
+      .exit({ keepDraft: reason === 'preempted' })
       .catch(() => {
         // degradation-audit: reported — capture shutdown failure is surfaced in the dock.
         this.store.setToast({
@@ -635,7 +682,6 @@ export class CommandCenterVoiceService {
       });
     this.ending = ending;
     this.holdTab(null);
-    this.voiceSessions.publishPresence(null);
     return this.ending;
   }
 
@@ -660,11 +706,11 @@ export class CommandCenterVoiceService {
       this.deliveredPulseSeq = currentSeq;
   }
 
-  private replySource(pulse: TerminalTurnPulse): CommandCenterSpokenSource {
+  private replySource(pulse: TerminalTurnPulse): VoiceReplySource {
     const tab = untracked(
       () => this.tabs.findTabByIdAcrossWorkspaces(pulse.tabId)?.tab,
     );
-    return commandCenterSpokenSource(pulse, tab);
+    return voiceReplySource(pulse, tab);
   }
 
   /**

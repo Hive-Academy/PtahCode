@@ -903,6 +903,23 @@ describe('MessageSenderService', () => {
         expect.anything(),
       );
     });
+    it("starts a new background tab in ITS workspace, not the active one", async () => {
+      rpcCall.mockResolvedValue({ success: true });
+      backgroundTabsSignal.set([
+        makeTab({ id: 'tab-bg', claudeSessionId: null }),
+      ]);
+
+      await service.send('First words', { tabId: 'tab-bg' });
+
+      expect(rpcCall).toHaveBeenCalledWith(
+        'chat:start',
+        expect.objectContaining({
+          tabId: 'tab-bg',
+          workspacePath: 'D:/other-repo',
+        }),
+        expect.anything(),
+      );
+    });
     it('clears node maps, transitions to streaming, and calls chat:start with model/effort', async () => {
       rpcCall.mockResolvedValue({ success: true });
       await service.send('Refactor auth to use Zod', {

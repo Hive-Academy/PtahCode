@@ -16,6 +16,7 @@ import { LucideAngularModule } from 'lucide-angular';
 import { selectBuildPath, type ProjectBuildPath } from '@ptah-extension/shared';
 import type { ProjectView } from '../state/apply-outbox';
 import { ProjectOutboxService } from '../state/project-outbox.service';
+import { ViewDepthService } from '../depth/view-depth.service';
 import { MAP_ZONES, type MapZoneInfo } from './map-layout';
 import {
   COVERAGE_ICONS,
@@ -70,6 +71,7 @@ export class SystemMapComponent {
   /** A "Learn more" question was put in the chat box. */
   public readonly composerFilled = output<void>();
 
+  protected readonly depth = inject(ViewDepthService).depth;
   private readonly outbox = inject(ProjectOutboxService);
   private readonly injector = inject(Injector);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);

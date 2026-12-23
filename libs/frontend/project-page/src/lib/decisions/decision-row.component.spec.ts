@@ -1,3 +1,5 @@
+import { By } from '@angular/platform-browser';
+import { CircleDollarSign } from 'lucide-angular';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import type { ProjectDecision, ProjectState } from '@ptah-extension/shared';
 import {
@@ -217,6 +219,9 @@ describe('DecisionRowComponent', () => {
   it('shows a costly decision without radios and opens the dialog from its button', () => {
     render(viewOf(decision({ expensive: true })));
     expect(el.querySelectorAll('input[type="radio"]')).toHaveLength(0);
+    const icon = fixture.debugElement.query(By.css('[data-testid="costly-marker"] lucide-angular'));
+    expect(icon.componentInstance.img).toBe(CircleDollarSign);
+    expect(icon.nativeElement.getAttribute('aria-hidden')).toBe('true');
     expect(el.textContent).toContain('Costly to change');
     expect(el.textContent).toContain('Blocks: Create project.');
     const decide = button('Decide now') as HTMLButtonElement;

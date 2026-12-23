@@ -24,7 +24,10 @@ interface RoleBearingMessage {
  * this value is rendered as text rather than HTML.
  */
 export function deriveSessionTitle(message: string): string {
-  let boundedMessage = message.slice(0, AUTO_SESSION_TITLE_INPUT_LIMIT);
+  // A host block at the end of a prompt is not what the user wrote.
+  let boundedMessage = message
+    .replace(/\n\n<system-reminder>\n[\s\S]*$/, '')
+    .slice(0, AUTO_SESSION_TITLE_INPUT_LIMIT);
   if (/[\uD800-\uDBFF]$/.test(boundedMessage)) {
     boundedMessage = boundedMessage.slice(0, -1);
   }

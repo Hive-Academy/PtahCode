@@ -133,7 +133,7 @@ const MAX_ISSUES_SHOWN = 3;
             Retry
           </button>
           @if (!problem.newerVersion) {
-            <button ptahButton type="button" size="sm" (click)="askFix.emit()">
+            <button ptahButton variant="primary" type="button" size="sm" (click)="askFix.emit()">
               Ask Ptah to fix it
             </button>
           }

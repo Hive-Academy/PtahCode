@@ -550,6 +550,15 @@ describe('SessionStreamPump — require-idle admission (TASK_2026_538)', () => {
     expect(h.registry.find(TAB as string)?.turnInFlight).toBe(true);
   });
 
+  it('forwards a trailing reminder block unchanged', async () => {
+    const h = makeHarness();
+    const prompt = 'more\n\n<system-reminder>\nSpeak.\n</system-reminder>';
+    await h.pump.sendMessage(TAB, prompt);
+    expect(textOf((await h.iterator.next()).value as SDKUserMessage)).toBe(
+      prompt,
+    );
+  });
+
   it('refuses a missing session with reason session-ended', async () => {
     const h = makeHarness();
 

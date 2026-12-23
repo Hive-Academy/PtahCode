@@ -9,6 +9,7 @@ import {
   type ProjectValueSource,
 } from '@ptah-extension/shared';
 import type { PtahBadgeTone } from '@ptah-extension/ui';
+import { optionTitle } from '../decisions/decision-text';
 import type { ProjectView } from '../state/apply-outbox';
 
 /** Words for the page sections. Plain text only: no section binds state as HTML. */
@@ -59,6 +60,7 @@ export const COVERAGE_WORDS: Readonly<Record<ProjectPathCoverage, string>> = {
 
 export interface PathOption {
   id: ProjectBuildPath;
+  simpleLabel: string;
   label: string;
 }
 
@@ -69,12 +71,11 @@ export interface PathOption {
  */
 export function pathOptions(state: Pick<ProjectState, 'decisions'>): PathOption[] {
   const decision = state.decisions.find((d) => d.kind === 'build-path');
-  return PROJECT_BUILD_PATHS.map((id) => ({
-    id,
-    label:
-      decision?.options.find((o) => o.id === id)?.label ??
-      id.charAt(0).toUpperCase() + id.slice(1),
-  }));
+  return PROJECT_BUILD_PATHS.map((id) => {
+    const option = decision?.options.find((o) => o.id === id);
+    const label = option?.label ?? id.charAt(0).toUpperCase() + id.slice(1);
+    return { id, label, simpleLabel: option ? optionTitle(option, true) : label };
+  });
 }
 
 export function sourceLabel(

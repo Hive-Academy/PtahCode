@@ -66,7 +66,11 @@ function makeHarness(messages: SessionHistoryMessage[] = []) {
     replayService as unknown as SessionReplayService,
     new HistoryEventFactory(),
     modelResolver as unknown as IModelResolver,
-    { get: () => null, active: () => null, revision: () => 0 } satisfies ActiveAuthEnvView,
+    {
+      get: () => null,
+      active: () => null,
+      revision: () => 0,
+    } satisfies ActiveAuthEnvView,
     pricingProvider as unknown as IPricingProvider,
     usageTracker,
     compactionRegistry,
@@ -156,6 +160,24 @@ describe('SessionHistoryReaderService event-only read', () => {
       harness.service.readSessionEvents('../escape', WORKSPACE),
     ).rejects.toMatchObject({ name: 'SdkError' });
     expect(harness.jsonlReader.findSessionsDirectory).not.toHaveBeenCalled();
+  });
+
+  it('finds a prompt that carries a hidden reminder block', async () => {
+    const id = '11111111-1111-4111-8111-111111111111';
+    const harness = makeHarness([
+      userMessage(
+        id,
+        'question\n\n<system-reminder>\nhidden\n</system-reminder>',
+      ),
+    ]);
+    await expect(
+      harness.service.resolveNativeMessageId(
+        SESSION_ID,
+        WORKSPACE,
+        OPTIMISTIC_ID,
+        { text: 'question', occurrence: 0 },
+      ),
+    ).resolves.toBe(id);
   });
 
   it('resolves duplicate prompts from the end and preserves legacy occurrence', async () => {

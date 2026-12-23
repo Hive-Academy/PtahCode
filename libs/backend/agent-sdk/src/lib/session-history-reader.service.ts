@@ -1279,7 +1279,8 @@ export class SessionHistoryReaderService {
     messages: SessionHistoryMessage[],
     hint: MessageAnchorHint,
   ): string | null {
-    const target = hint.text.trim();
+    // The hint is the text of the bubble, which never shows a reminder block.
+    const target = withoutReminders(hint.text);
     if (!target) return null;
     const matches: string[] = [];
     for (const msg of messages) {
@@ -1294,7 +1295,9 @@ export class SessionHistoryReaderService {
           (block) => (block as { type?: string })?.type === 'tool_result',
         );
       if (isToolResultOnly) continue;
-      const text = this.eventFactory.extractTextContent(content).trim();
+      const text = withoutReminders(
+        this.eventFactory.extractTextContent(content),
+      );
       if (text && text === target) matches.push(uuid);
     }
     if (matches.length === 0) return null;
@@ -1570,6 +1573,12 @@ function parseJsonObject(line: string): Record<string, unknown> | null {
     // half-flushed final line) is skipped, as every transcript reader does.
     return null;
   }
+}
+
+function withoutReminders(text: string): string {
+  return text
+    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '')
+    .trim();
 }
 
 function isMissingFileError(error: unknown): boolean {

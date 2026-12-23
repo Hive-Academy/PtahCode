@@ -86,7 +86,7 @@ export class MapPartDetailComponent {
   /** "Ask Ptah about this" put a question in the chat box. */
   public readonly composerFilled = output<void>();
 
-  private readonly depth = inject(ViewDepthService).depth;
+  protected readonly depth = inject(ViewDepthService).depth;
   /** Simple view shows the part's plain words; no simple text falls back to the role. */
   protected readonly simpleText = computed(() =>
     this.depth() === 'simple' ? (this.node().part.simple ?? null) : null,

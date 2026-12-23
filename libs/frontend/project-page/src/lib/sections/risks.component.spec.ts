@@ -1,3 +1,5 @@
+import { By } from '@angular/platform-browser';
+import { CircleDollarSign } from 'lucide-angular';
 import { TestBed } from '@angular/core/testing';
 import type { ProjectRisk } from '@ptah-extension/shared';
 import { RisksComponent } from './risks.component';
@@ -24,6 +26,9 @@ describe('RisksComponent', () => {
     expect(gauges).toHaveLength(2);
     const money = root(fixture).querySelector('[data-kind="money"]') as HTMLElement;
     expect(money.querySelector('[data-testid="gauge-word"]')?.textContent).toBe('High');
+    const icon = fixture.debugElement.query(By.css('[data-kind="money"] lucide-angular'));
+    expect(icon.componentInstance.img).toBe(CircleDollarSign);
+    expect(icon.nativeElement.getAttribute('aria-hidden')).toBe('true');
     expect(money.textContent).toContain('2 risks (estimate)');
     const time = root(fixture).querySelector('[data-kind="time"]') as HTMLElement;
     expect(time.querySelector('[data-testid="gauge-word"]')?.textContent).toBe('Medium');

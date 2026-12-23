@@ -1,3 +1,5 @@
+import { By } from '@angular/platform-browser';
+import { CircleDollarSign } from 'lucide-angular';
 import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ComposerRestoreService } from '@ptah-extension/chat';
@@ -397,6 +399,9 @@ describe('DecisionViewComponent', () => {
     expect(
       el.querySelector('[data-testid="costly-marker"]')?.textContent,
     ).toContain('Costly to change after the first users');
+    const icon = fixture.debugElement.query(By.css('[data-testid="costly-marker"] lucide-angular'));
+    expect(icon.componentInstance.img).toBe(CircleDollarSign);
+    expect(icon.nativeElement.getAttribute('aria-hidden')).toBe('true');
     button('Choose this option')?.click();
     fixture.detectChanges();
     await fixture.whenStable();

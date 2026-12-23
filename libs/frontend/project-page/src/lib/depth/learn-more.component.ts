@@ -29,7 +29,7 @@ import { PtahButtonDirective } from '@ptah-extension/ui';
       <p class="m-0" data-testid="learn-explain">{{ learn().explain }}</p>
       @if (learn().compare?.length) {
         <div>
-          <h4 class="np-meta m-0 mb-1 font-semibold text-base-content/70">
+          <h4 class="np-meta m-0 mb-1 font-semibold text-base-content-muted">
             How the choices compare
           </h4>
           <ul class="m-0 list-disc pl-5">
@@ -41,7 +41,7 @@ import { PtahButtonDirective } from '@ptah-extension/ui';
       }
       @if (learn().mistakes?.length) {
         <div>
-          <h4 class="np-meta m-0 mb-1 font-semibold text-base-content/70">
+          <h4 class="np-meta m-0 mb-1 font-semibold text-base-content-muted">
             Common mistakes
           </h4>
           <ul class="m-0 list-disc pl-5">
@@ -53,7 +53,7 @@ import { PtahButtonDirective } from '@ptah-extension/ui';
       }
       @if (learn().sources?.length) {
         <div>
-          <h4 class="np-meta m-0 mb-1 font-semibold text-base-content/70">
+          <h4 class="np-meta m-0 mb-1 font-semibold text-base-content-muted">
             Where this comes from
           </h4>
           <ul class="m-0 list-disc pl-5" data-testid="learn-sources">
@@ -61,7 +61,7 @@ import { PtahButtonDirective } from '@ptah-extension/ui';
               <li>
                 {{ source.title }}
                 @if (source.url) {
-                  <span class="text-base-content/70"> ({{ source.url }})</span>
+                  <span class="text-base-content-muted"> ({{ source.url }})</span>
                 }
               </li>
             }
@@ -81,14 +81,14 @@ import { PtahButtonDirective } from '@ptah-extension/ui';
           Ask Ptah about this
         </button>
         @if (tabId() === null) {
-          <span class="np-meta text-base-content/70"
+          <span class="np-meta text-base-content-muted"
             >Open the chat to ask.</span
           >
         }
       </div>
       <p class="sr-only" role="status">{{ status() }}</p>
       @if (asked()) {
-        <p class="np-meta m-0 text-base-content/70">
+        <p class="np-meta m-0 text-base-content-muted">
           Your question is in the chat box. Press Send when you are ready.
         </p>
       }

@@ -30,7 +30,7 @@ interface SimpleRow {
     >
       @for (row of rows(); track row.key) {
         <dt
-          class="np-meta m-0 font-semibold text-base-content/70"
+          class="np-meta m-0 font-semibold text-base-content-muted"
           [attr.data-label]="row.key"
         >
           {{ row.label }}

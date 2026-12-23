@@ -226,7 +226,7 @@ export const depthTestState: ProjectState = {
           costNow:
             'Low to medium (estimate). Professional starts at $25 per developer a month, as read on 2026-12-22. Check current terms.',
           costLater:
-            'Medium to high (estimate). Extra calls cost about $2 per 1M. Leaving means a large rewrite.',
+            'Medium to high (estimate). Extra calls cost about $2 per million calls. Leaving means a large rewrite.',
           simple: {
             label: 'Ready-made live-data platform',
             meaning:

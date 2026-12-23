@@ -76,7 +76,7 @@
                 class="zone-title np-item-title"
                 [id]="detailId + '-' + zone.info.id"
               >
-                {{ zone.info.title }}
+                {{ zone.info.title }}{{ depth() === 'technical' ? ' (' + zone.info.id + ')' : '' }}
               </h3>
               <p class="zone-blurb np-meta">{{ zone.info.blurb }}</p>
               @if (zone.nodes.length === 0) {

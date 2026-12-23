@@ -76,6 +76,11 @@ describe('SystemMapComponent', () => {
     const fixture = render();
     const zones = [...el(fixture).querySelectorAll<HTMLElement>('.zone')];
     expect(zones.map((z) => z.getAttribute('data-zone'))).toEqual(['adopt', 'build', 'outside']);
+    expect(zones.map((z) => z.querySelector('h3')?.textContent?.trim())).toEqual([
+      'Ready-made', 'Built by you', 'Outside services',
+    ]);
+    TestBed.inject(ViewDepthService).set('technical');
+    fixture.detectChanges();
     expect(zones[0].querySelector('h3')?.textContent).toContain('Ready-made (adopt)');
     expect(zones[1].querySelector('h3')?.textContent).toContain('Built by you (build)');
     expect(zones[2].querySelector('h3')?.textContent).toContain('Outside services (outside)');
@@ -400,6 +405,21 @@ describe('SystemMapComponent', () => {
         el(fixture).querySelector('[data-testid="map-detail"]') as HTMLElement;
       const technicalBox = (fixture: { nativeElement: HTMLElement }) =>
         detail(fixture).querySelector('[data-testid="part-technical"]') as HTMLDetailsElement;
+
+      it('switches the coverage title with the view depth', () => {
+        const decision = makeDecision({ kind: 'build-path' });
+        decision.options[0] = {
+          ...decision.options[0], id: 'supabase', label: 'Supabase',
+          simple: { label: 'Ready-made data platform', meaning: 'Stores your data.' },
+        };
+        const fixture = render(makeState({ parts: jobsParts, decisions: [decision] }));
+        open(fixture, 'jobs');
+        const title = detail(fixture).querySelector('[data-testid="map-coverage"] strong');
+        expect(title?.textContent).toBe('Ready-made data platform:');
+        TestBed.inject(ViewDepthService).set('technical');
+        fixture.detectChanges();
+        expect(title?.textContent).toBe('Supabase:');
+      });
 
       it('keeps the notes out of the rows in Simple view and puts them in "Technical details"', () => {
         const fixture = render(makeState({ parts: jobsParts, decisions: [] }));

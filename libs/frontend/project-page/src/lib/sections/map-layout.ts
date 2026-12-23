@@ -16,17 +16,17 @@ export interface MapZoneInfo {
 export const MAP_ZONES: readonly MapZoneInfo[] = [
   {
     id: 'adopt',
-    title: 'Ready-made (adopt)',
+    title: 'Ready-made',
     blurb: 'Services you plug in instead of writing them.',
   },
   {
     id: 'build',
-    title: 'Built by you (build)',
+    title: 'Built by you',
     blurb: 'Code your team writes.',
   },
   {
     id: 'outside',
-    title: 'Outside services (outside)',
+    title: 'Outside services',
     blurb: 'Run by another company. You connect to them.',
   },
 ];

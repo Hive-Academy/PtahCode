@@ -3,7 +3,7 @@
  * TASK_2026_2553_03d0 round 7 attack review touched the `retry-speech`
  * toast's clearing logic (on dispatch, on supersession, on exit), which
  * depends on a real failed-attempt record this harness does not drive end
- * to end (that is covered by `command-voice-loop.spec.ts`'s unit tests).
+ * to end (that is covered by `voice-session-loop.spec.ts`'s unit tests).
  * This shot is a pure rendering check: the toast and the Stop control can
  * both be live at once (a queued reply and an unrelated already-failed
  * one), and this captures that they render correctly, together, in both

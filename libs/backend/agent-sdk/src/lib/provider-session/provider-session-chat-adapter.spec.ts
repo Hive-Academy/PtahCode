@@ -626,7 +626,8 @@ describe('ProviderSessionChatAdapter', () => {
     const live = h.lives[0];
     await promptedTurn(live);
     const id = h.resolved.mock.calls[0][1] as SessionId;
-    await h.adapter.sendMessageToSession(id, 'second', {
+    const second = 'more\n\n<system-reminder>\nSpeak.\n</system-reminder>';
+    await h.adapter.sendMessageToSession(id, second, {
       clientMessageId: 'client-2',
       queueIntent: 'next-turn',
     });
@@ -634,7 +635,7 @@ describe('ProviderSessionChatAdapter', () => {
       { sessionId: id, clientMessageId: 'client-2', state: 'queued' },
     ]);
     expect(h.adapter.listQueuedFollowUps(id)).toEqual([
-      { clientMessageId: 'client-2', content: 'second' },
+      { clientMessageId: 'client-2', content: second },
     ]);
     // A plain send while busy is refused instead of overlapping turns.
     await expectCode(h.adapter.sendMessageToSession(id, 'third'), 'busy');
@@ -649,7 +650,7 @@ describe('ProviderSessionChatAdapter', () => {
     });
     await events;
     await promptedTurn(live, 2);
-    expect(live.prompt).toHaveBeenLastCalledWith({ text: 'second' });
+    expect(live.prompt).toHaveBeenLastCalledWith({ text: second });
     await flush();
     expect(h.followUps.at(-1)).toEqual({
       sessionId: id,

@@ -10,7 +10,7 @@ import {
 import {
   CircleCheck,
   CircleDot,
-  Coins,
+  CircleDollarSign,
   Flag,
   LucideAngularModule,
   Pause,
@@ -87,7 +87,7 @@ export class DecisionViewComponent {
   /** An answer was staged: the decision id and the option id. */
   public readonly staged = output<{ decisionId: string; optionId: string }>();
 
-  protected readonly Coins = Coins;
+  protected readonly CircleDollarSign = CircleDollarSign;
   protected readonly Pause = Pause;
   protected readonly CircleDot = CircleDot;
   protected readonly Flag = Flag;

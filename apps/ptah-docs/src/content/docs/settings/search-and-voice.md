@@ -16,7 +16,7 @@ The web search section sets the search providers, their API keys, and the number
 
 ## Voice engines
 
-**Voice engines** sets the speech-to-text and text-to-speech engines. The chat microphone and the voice notes of the messaging gateway use these engines. Local engines run offline. Cloud engines need an API key.
+**Voice engines** sets the speech-to-text and text-to-speech engines. Live voice in a chat session, voice in the Command Center and the voice notes of the messaging gateway use these engines. Local engines run offline. Cloud engines need an API key.
 
 The table has one row for each direction:
 
