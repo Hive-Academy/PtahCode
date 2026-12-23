@@ -161,6 +161,39 @@ describe('FsKnowledgeSourceReader', () => {
       );
     });
 
+    it('does not read from another folder when the source root link moved', async () => {
+      const other = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'knowledge-fs-other-'),
+      );
+      try {
+        await fs.writeFile(path.join(outside, 'doc.md'), '# release one');
+        await fs.writeFile(path.join(other, 'doc.md'), '# release two');
+        const link = path.join(root, 'current');
+        await fs.symlink(outside, link);
+        const [found] = await reader.walk(sourceAt(link, 'markdown-folder'));
+
+        await fs.rm(link);
+        await fs.symlink(other, link);
+
+        expect(await found.read()).toBeNull();
+        expect(reader.report('source-1').skippedSymlinks).toContain('doc.md');
+      } finally {
+        await fs.rm(other, { recursive: true, force: true });
+      }
+    });
+
+    it('reports a file that became a link to nowhere', async () => {
+      const file = path.join(root, 'doc.md');
+      await fs.writeFile(file, '# doc');
+      const [found] = await reader.walk(sourceAt(root, 'markdown-folder'));
+
+      await fs.rm(file);
+      await fs.symlink(path.join(outside, 'missing.md'), file);
+
+      expect(await found.read()).toBeNull();
+      expect(reader.report('source-1').skippedSymlinks).toContain('doc.md');
+    });
+
     it('still reads a file when the source root itself is a link', async () => {
       await fs.writeFile(path.join(outside, 'doc.md'), '# doc');
       const link = path.join(root, 'link-root');

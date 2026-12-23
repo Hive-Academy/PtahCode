@@ -75,9 +75,13 @@ export class CloudSpeechConsentService {
    * text. A local provider needs no question. A cloud provider shares the
    * answer of the live voice question for the same provider set.
    */
-  public async checkSpeech(): Promise<SpeechConsent> {
+  public async checkSpeech(
+    isCancelled: () => boolean = () => false,
+  ): Promise<SpeechConsent> {
     const provider = await this.readProvider();
     if (!provider?.tts) return 'unknown';
+    // The text was dropped while the settings were read: no question for it.
+    if (isCancelled()) return 'declined';
     if (provider.tts.providerId === 'local') return { providerId: 'local' };
     return (await this.allows(provider))
       ? { providerId: provider.tts.providerId }

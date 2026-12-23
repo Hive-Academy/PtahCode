@@ -756,7 +756,15 @@ export class KnowledgeStateService implements MessageHandler {
   // Project binding (U8)
   // -------------------------------------------------------------------------
 
-  public async refreshBinding(): Promise<void> {
+  public refreshBinding(): Promise<void> {
+    return this.readBinding(false);
+  }
+
+  /**
+   * `keepWriteError` is for the read that follows a write: a failure of that
+   * read must not replace the message of a write that failed.
+   */
+  private async readBinding(keepWriteError: boolean): Promise<void> {
     this.bindingRequested = true;
     const root = this.workspaceRoot();
     const seq = ++this.bindingReadSeq;
@@ -772,7 +780,7 @@ export class KnowledgeStateService implements MessageHandler {
     try {
       const binding = await this.rpc.getBinding({ workspaceRoot: root });
       if (isOld()) return;
-      if (isBeforeWrite()) return this.refreshBinding();
+      if (isBeforeWrite()) return this.readBinding(keepWriteError);
       this._boundBaseId.set(binding.baseId);
       this._bindingEnabled.set(binding.enabled);
       this._disclosureAckAt.set(binding.disclosureAckAt);
@@ -782,10 +790,12 @@ export class KnowledgeStateService implements MessageHandler {
       // `_error`; the bare `return` above only drops a response that a newer
       // read or a project switch has replaced.
       if (isOld()) return;
-      if (isBeforeWrite()) return this.refreshBinding();
+      if (isBeforeWrite()) return this.readBinding(keepWriteError);
       // A write failed after this read began. Its message tells the user what
       // to do, so a read failure does not replace it.
       if (failures !== this.bindingWriteFailures) return;
+      // The read that follows a failed write keeps that write's message.
+      if (keepWriteError && this._error() !== null) return;
       this._error.set(
         messageOf(error, 'The project setting could not be read.'),
       );
@@ -893,7 +903,7 @@ export class KnowledgeStateService implements MessageHandler {
       ) {
         const resync = this.bindingResyncRoot === this.workspaceRoot();
         this.bindingResyncRoot = undefined;
-        if (resync) void this.refreshBinding();
+        if (resync) void this.readBinding(true);
       }
     }
   }

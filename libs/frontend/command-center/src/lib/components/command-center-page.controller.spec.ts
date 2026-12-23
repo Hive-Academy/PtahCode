@@ -759,7 +759,7 @@ describe('CommandCenterPageController', () => {
     TestBed.tick();
     const exit = jest.spyOn(page.voice, 'exit');
     const owner = TestBed.inject(VoiceOwnerService);
-    await page.voice['port'].beforeOpenCapture();
+    await page.voice['port'].beforeOpenCapture(() => true);
     expect(owner.isActive('root-tab')).toBe(true);
     page.voice['active'] = true;
     tabs.set([{ id: 'new-tab', status: 'loaded' }]);
@@ -1892,7 +1892,7 @@ describe('CommandCenterPageController', () => {
     const owner = TestBed.inject(VoiceOwnerService);
     page.store.setSession('root-tab', 'session', '/workspace');
     jest.spyOn(page.voice, 'start').mockImplementation(async () => {
-      expect(await page.voice['port'].beforeOpenCapture()).toBe(true);
+      expect(await page.voice['port'].beforeOpenCapture(() => true)).toBe(true);
       page.voice['port'].onCaptureOpened?.(true);
       return true;
     });

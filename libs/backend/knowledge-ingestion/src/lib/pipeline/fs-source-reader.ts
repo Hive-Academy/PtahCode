@@ -102,17 +102,13 @@ export interface FsReaderReport {
   readonly skippedSymlinks: readonly string[];
 }
 
-/** True when the path still leads to a file inside the source, by real folders only. */
-async function isStillInside(
-  rootPath: string,
-  relativePath: string,
-  absolute: string,
-): Promise<boolean> {
-  const expected = path.join(
-    await fs.realpath(rootPath),
-    ...relativePath.split('/'),
-  );
-  return (await fs.realpath(absolute)) === expected;
+/**
+ * The real path that a discovered file must still have. `realRoot` is the real
+ * path of the source root when the walk began, so a root link that points
+ * somewhere else later does not move the source.
+ */
+function expectedPath(realRoot: string, relativePath: string): string {
+  return path.join(realRoot, ...relativePath.split('/'));
 }
 
 /**
@@ -121,24 +117,61 @@ async function isStillInside(
  * file that is gone is read as `null` too. A path that a link replaced since
  * the walk is read as `null` and added to the skipped links: the walk skipped
  * links, so the read must not follow one.
+ *
+ * The file opens by its real path, without following a link in the last name.
+ * The opened file must be the regular file that the real path names now. This
+ * covers a folder that a link replaced while the file opened, and the systems
+ * where the open flag does nothing.
  */
 async function readBounded(
-  rootPath: string,
+  realRoot: string,
   absolute: string,
   relativePath: string,
   oversized: { relativePath: string; bytes: number }[],
   skippedSymlinks: string[],
 ): Promise<Uint8Array | null> {
+  const expected = expectedPath(realRoot, relativePath);
   let handle: Awaited<ReturnType<typeof fs.open>>;
   try {
-    if (!(await isStillInside(rootPath, relativePath, absolute))) {
+    let real: string;
+    try {
+      real = await fs.realpath(absolute);
+    } catch (error: unknown) {
+      // A link that points nowhere is a replacement; a missing name is a delete.
+      if (
+        (error as NodeJS.ErrnoException).code === 'ENOENT' &&
+        (await fs.lstat(absolute).catch(() => null))?.isSymbolicLink()
+      ) {
+        skippedSymlinks.push(relativePath);
+      }
+      throw error;
+    }
+    if (real !== expected) {
       skippedSymlinks.push(relativePath);
       return null;
     }
     handle = await fs.open(
-      absolute,
+      expected,
       fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0),
     );
+    let sameFile = false;
+    try {
+      const opened = await handle.stat({ bigint: true });
+      const named = await fs.lstat(expected, { bigint: true });
+      sameFile =
+        opened.isFile() &&
+        named.isFile() &&
+        opened.dev === named.dev &&
+        (opened.ino === named.ino || opened.ino === 0n || named.ino === 0n);
+    } catch (error: unknown) {
+      await handle.close();
+      throw error;
+    }
+    if (!sameFile) {
+      await handle.close();
+      skippedSymlinks.push(relativePath);
+      return null;
+    }
   } catch (error: unknown) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'ENOENT' || code === 'ENOTDIR') return null;
@@ -149,7 +182,6 @@ async function readBounded(
     throw error;
   }
   try {
-    if (!(await handle.stat()).isFile()) return null;
     // The buffer holds one byte above the limit at most, which is enough to
     // know that a file is too large. It starts at the size that the file has
     // now and grows only if the file did.
@@ -199,6 +231,7 @@ export class FsKnowledgeSourceReader implements KnowledgeSourceReader {
         ? REPOSITORY_EXTENSIONS
         : DOCUMENT_EXTENSIONS;
     const found: DiscoveredFile[] = [];
+    const realRoot = await fs.realpath(source.rootPath);
     const oversized: { relativePath: string; bytes: number }[] = [];
     const skippedSymlinks: string[] = [];
 
@@ -236,13 +269,7 @@ export class FsKnowledgeSourceReader implements KnowledgeSourceReader {
         found.push({
           relativePath: relative,
           read: () =>
-            readBounded(
-              source.rootPath,
-              child,
-              relative,
-              oversized,
-              skippedSymlinks,
-            ),
+            readBounded(realRoot, child, relative, oversized, skippedSymlinks),
         });
       }
     };

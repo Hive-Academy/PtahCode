@@ -1839,6 +1839,23 @@ describe('VoiceSessionLoop', () => {
         expect(synthesized(h)).toHaveLength(0);
       });
 
+      it('gives the surface the cancel check, so a dropped text raises no question', async () => {
+        let cancelledSeen = false;
+        const beforeSynthesis = jest.fn(
+          async (isCancelled: () => boolean): Promise<SpeechConsent> => {
+            // The text is dropped while the settings are read.
+            h.loop.toggleOutputMute();
+            cancelledSeen = isCancelled();
+            return { providerId: 'elevenlabs' };
+          },
+        );
+        const h = createHarness('hands-free', {}, { beforeSynthesis });
+        await h.loop.start();
+        await speakReply(h, 'A private reply.');
+        expect(cancelledSeen).toBe(true);
+        expect(synthesized(h)).toHaveLength(0);
+      });
+
       it('sends text without a provider check when the surface has none', async () => {
         const h = createHarness('hands-free');
         await h.loop.start();

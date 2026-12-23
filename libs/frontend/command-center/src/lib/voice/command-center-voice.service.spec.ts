@@ -930,6 +930,26 @@ describe('CommandCenterVoiceService', () => {
       expect(port.owner()?.surface).toBe('chat');
     });
 
+    it('does not take the voice from chat when push-to-talk is released while the question is open', async () => {
+      const { page, port } = await prepare('local', 'elevenlabs');
+      let answer: (value: boolean) => void = () => undefined;
+      jest
+        .spyOn(TestBed.inject(ConfirmationDialogService), 'confirm')
+        .mockReturnValue(new Promise<boolean>((resolve) => (answer = resolve)));
+      const chat = { toggleMute: jest.fn(), release: jest.fn(async () => {}) };
+      await port.claim('chat', 'chat-tab', chat);
+      await page.voice.setMicMode('ptt');
+
+      const pressed = page.voice.startPtt();
+      await new Promise((r) => setTimeout(r, 0));
+      await page.voice.releasePtt();
+      answer(true);
+
+      expect(await pressed).toBe(false);
+      expect(chat.release).not.toHaveBeenCalled();
+      expect(port.owner()?.surface).toBe('chat');
+    });
+
     it('shares the answer with live voice in chat', async () => {
       const { page } = await prepare('local', 'elevenlabs');
       const confirm = dialog(true);

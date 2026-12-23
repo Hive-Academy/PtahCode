@@ -32,6 +32,16 @@ An independent review of the first four commits found these defects. All are fix
 - A Command Center start could take the voice from chat after the voice ended while the question was open. The start now checks it.
 - A status integration test passed without speech. It has a positive control now.
 
+## Third review findings fixed
+
+The third review covered only the changes after the second review.
+
+- A release of push-to-talk while the question was open could still take the voice from chat. The loop now gives `beforeOpenCapture` an `isCurrent` check, and both surfaces use it before they claim.
+- A source root link that moved between the walk and the read could index files of another release. The reader keeps the real root of the walk, opens the real path, and checks that the opened file is the file that the path names.
+- A dropped text could still raise a consent question during a retry. `beforeSynthesis` gets the cancel check, and `checkSpeech()` asks nothing for a dropped text.
+- The read that follows a failed write no longer replaces the message of that write.
+- A link that points nowhere is now in the skipped links report.
+
 ## Evidence
 
 Tests that exercise new behavior were run on the old code and failed: the

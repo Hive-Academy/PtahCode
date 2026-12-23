@@ -96,9 +96,11 @@ export interface VoiceSurfacePort extends VoiceLoopOptions {
    * Claims the app-wide voice. Runs before every microphone access, reopens
    * included, so it must be idempotent for a surface that already owns the
    * voice. `false` means the claim was lost: the loop opens nothing and
-   * changes no state. Must not reject.
+   * changes no state. Must not reject. `isCurrent` turns false when the
+   * pending start was cancelled, for example by a release of push-to-talk
+   * while a question was open: the surface must then claim nothing.
    */
-  readonly beforeOpenCapture: () => Promise<boolean>;
+  readonly beforeOpenCapture: (isCurrent: () => boolean) => Promise<boolean>;
   /**
    * Runs before each clip leaves the renderer, retries included, and again if
    * the host has another provider by then. `declined` and `unknown` keep the
@@ -113,7 +115,9 @@ export interface VoiceSurfacePort extends VoiceLoopOptions {
    * text on screen; turning the output on asks again. Absent: every sentence
    * is sent.
    */
-  readonly beforeSynthesis?: () => Promise<SpeechConsent>;
+  readonly beforeSynthesis?: (
+    isCancelled: () => boolean,
+  ) => Promise<SpeechConsent>;
   /** False once another surface took the voice; checked after every await of a capture start. */
   readonly isStillOwner: () => boolean;
   /** A start failed or was cancelled while voice is not on: give up the claim, if any. */

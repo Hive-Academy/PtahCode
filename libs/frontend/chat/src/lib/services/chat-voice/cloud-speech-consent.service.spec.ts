@@ -170,6 +170,14 @@ describe('CloudSpeechConsentService', () => {
       expect(confirm).toHaveBeenCalledTimes(1);
     });
 
+    it('asks nothing for a text that was dropped while the setup was read', async () => {
+      const { config, confirm, consent } = setup();
+      config.sttProvider = 'local';
+      config.ttsProvider = 'elevenlabs';
+      expect(await consent.checkSpeech(() => true)).toBe('declined');
+      expect(confirm).not.toHaveBeenCalled();
+    });
+
     it('reports a setup that it cannot read', async () => {
       const { call, consent } = setup();
       call.mockRejectedValueOnce(new Error('offline'));

@@ -330,13 +330,14 @@ export class ChatVoiceRegistry {
       (session) => ({
         submitDraft: (content, source) => this.submit(session, content, source),
         // The provider can change to a cloud one while live voice is on.
-        beforeOpenCapture: async () =>
+        beforeOpenCapture: async (isCurrent) =>
           (await this.consent.allows(session.store.provider())) &&
+          isCurrent() &&
           this.claim(session),
         // It can also change while the microphone is open or a clip waits for Retry.
         beforeSendClip: () => this.consent.check(),
         // And before any reply or status text goes to a cloud speech provider.
-        beforeSynthesis: () => this.consent.checkSpeech(),
+        beforeSynthesis: (isCancelled) => this.consent.checkSpeech(isCancelled),
         isStillOwner: () => this.owns(session),
         onStartAbandoned: () => this.abandonClaim(session),
         onCaptureOpened: (justActivated) => {

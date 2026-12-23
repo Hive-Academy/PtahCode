@@ -1387,6 +1387,25 @@ describe('KnowledgeStateService', () => {
       expect(service.error()).toBe('Acknowledge the disclosure');
     });
 
+    it('keeps the error of a failed write when the read that follows it fails', async () => {
+      // The older write reached the host. The newer one fails. The screen then
+      // reads the host, and that read fails too.
+      const first = deferred<ReturnType<typeof written>>();
+      rpc.setBinding
+        .mockReturnValueOnce(first.promise)
+        .mockRejectedValueOnce(new Error('Acknowledge the disclosure'));
+      rpc.getBinding.mockRejectedValue(new Error('timeout'));
+
+      const older = service.setBinding('a', false);
+      await service.setBinding('b', true, false);
+      first.resolve(written(false));
+      await older;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(rpc.getBinding).toHaveBeenCalledTimes(1);
+      expect(service.error()).toBe('Acknowledge the disclosure');
+    });
+
     it('an older write that fails after a newer write shows no error', async () => {
       const first = deferred<ReturnType<typeof written>>();
       rpc.setBinding

@@ -316,7 +316,7 @@ export class VoiceSessionLoop {
       if (isCancelled()) throw new SpeechCancelledError();
       let expectedProviderId: SpeechProviderId | undefined;
       if (beforeSynthesis) {
-        const consent = await beforeSynthesis();
+        const consent = await beforeSynthesis(isCancelled);
         if (isCancelled()) throw new SpeechCancelledError();
         if (typeof consent === 'string')
           throw new SpeechNotApprovedError(consent);
@@ -1061,7 +1061,8 @@ export class VoiceSessionLoop {
     const epoch = ++this.captureEpoch;
     if (!(await this.providersReady())) return false;
     if (epoch !== this.captureEpoch) return false;
-    if (!(await this.port.beforeOpenCapture())) return false;
+    if (!(await this.port.beforeOpenCapture(() => epoch === this.captureEpoch)))
+      return false;
     if (!this.ownsCapture(epoch)) return false;
     const factories = this.port.captureFactories;
     const capture = new PcmCapture(
