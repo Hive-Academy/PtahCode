@@ -8,7 +8,6 @@ import type {
   VoiceError,
   VoiceOutputState,
   DraftSendError,
-  VoiceProviderDirection,
 } from '../state/voice-state.types';
 import type {
   DraftSource,
@@ -77,16 +76,8 @@ export interface VoiceLoopOptions {
   readonly now?: () => number;
 }
 
-/**
- * The provider that the speech may go to, or why it may not go.
- * `unknown`: the voice settings could not be read, so nothing was asked.
- */
-export type SpeechConsent =
-  | { readonly providerId: VoiceProviderDirection['providerId'] }
-  | 'declined'
-  | 'unknown';
-
-/** The same answer, for a clip that leaves the renderer. */
+import type { SpeechScope, SpeechConsent } from './speech-send';
+export type { SpeechScope, SpeechGrant, SpeechConsent } from './speech-send';
 export type ClipConsent = SpeechConsent;
 
 /** What a surface (Command Center, a chat session) gives the voice loop that runs for it. */
@@ -96,18 +87,18 @@ export interface VoiceSurfacePort extends VoiceLoopOptions {
    * Claims the app-wide voice. Runs before every microphone access, reopens
    * included, so it must be idempotent for a surface that already owns the
    * voice. `false` means the claim was lost: the loop opens nothing and
-   * changes no state. Must not reject. `isCurrent` turns false when the
+   * changes no state. Must not reject. `scope.valid()` turns false when the
    * pending start was cancelled, for example by a release of push-to-talk
    * while a question was open: the surface must then claim nothing.
    */
-  readonly beforeOpenCapture: (isCurrent: () => boolean) => Promise<boolean>;
+  readonly beforeOpenCapture: (scope: SpeechScope) => Promise<boolean>;
   /**
    * Runs before each clip leaves the renderer, retries included, and again if
    * the host has another provider by then. `declined` and `unknown` keep the
    * clip as a failed one; `declined` also closes the microphone. Absent: every
    * clip is sent.
    */
-  readonly beforeSendClip?: () => Promise<ClipConsent>;
+  readonly beforeSendClip: (scope: SpeechScope) => Promise<ClipConsent>;
   /**
    * Runs before each sentence is sent to text-to-speech, and again if the host
    * has another provider by then. Replies and status messages both pass here.
@@ -115,9 +106,7 @@ export interface VoiceSurfacePort extends VoiceLoopOptions {
    * text on screen; turning the output on asks again. Absent: every sentence
    * is sent.
    */
-  readonly beforeSynthesis?: (
-    isCancelled: () => boolean,
-  ) => Promise<SpeechConsent>;
+  readonly beforeSynthesis: (scope: SpeechScope) => Promise<SpeechConsent>;
   /** False once another surface took the voice; checked after every await of a capture start. */
   readonly isStillOwner: () => boolean;
   /** A start failed or was cancelled while voice is not on: give up the claim, if any. */

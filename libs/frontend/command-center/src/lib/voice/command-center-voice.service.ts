@@ -33,6 +33,8 @@ import {
   type SubmitDraftResult,
   summarizeVoiceProviders,
   type VoiceReplySource,
+  type SpeechScope,
+  scopeAnd,
   voiceReplySource,
   VoiceSessionLoop,
 } from '@ptah-extension/live-voice';
@@ -162,18 +164,18 @@ export class CommandCenterVoiceService {
       onTurnsAbandoned: () => this.clearArmedTurns(),
       // Before every microphone opening, so a provider that changed to a cloud
       // one is asked about, and a refusal opens nothing.
-      beforeOpenCapture: async (isCurrent) => {
-        // Read before the question: voice that ended while it was open
-        // must not claim the app-wide voice for a start nobody wants.
-        const generation = this.voiceGeneration;
-        if (!(await this.consent.allows(this.store.provider()))) return false;
-        if (generation !== this.voiceGeneration || !isCurrent()) return false;
-        return this.claimVoice();
+      beforeOpenCapture: async (scope) => {
+        const capture = this.generationScope(scope);
+        return (
+          (await this.consent.allows(this.store.provider(), capture)) &&
+          capture.valid() &&
+          this.claimVoice()
+        );
       },
-      // A clip and a sentence of speech are each checked against the provider
-      // that is active when they leave, so a change mid-session asks again.
-      beforeSendClip: () => this.consent.check(),
-      beforeSynthesis: (isCancelled) => this.consent.checkSpeech(isCancelled),
+      beforeSendClip: (scope) =>
+        this.consent.check(this.generationScope(scope)),
+      beforeSynthesis: (scope) =>
+        this.consent.checkSpeech(this.generationScope(scope)),
       isStillOwner: () => this.ownsVoice(),
       onStartAbandoned: () => this.abandonClaim(),
     }),
@@ -429,6 +431,11 @@ export class CommandCenterVoiceService {
         this.voice.abandonTurn(armed.token, 'timed-out');
       }, 12_000);
     });
+  }
+
+  private generationScope(scope: SpeechScope): SpeechScope {
+    const generation = this.voiceGeneration;
+    return scopeAnd(scope, () => generation === this.voiceGeneration);
   }
 
   private ownsVoice(): boolean {

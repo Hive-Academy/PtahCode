@@ -115,7 +115,7 @@ describe('TtsPlaybackQueue', () => {
     expect(synth).toHaveBeenLastCalledWith(
       'sentence 3',
       sentence(3),
-      expect.any(Function),
+      expect.objectContaining({ valid: expect.any(Function) }),
     );
     expect(played()).toEqual(['clip-0']);
     handles[0].end();

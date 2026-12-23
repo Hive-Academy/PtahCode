@@ -7,6 +7,7 @@ import {
   summarizeVoiceProviders,
   voicePrivacyOf,
   type VoiceProviderReadiness,
+  type SpeechScope,
 } from '@ptah-extension/live-voice';
 
 /**
@@ -25,66 +26,89 @@ export class CloudSpeechConsentService {
 
   /** The questions that the user accepted. */
   private readonly accepted = new Set<string>();
-  private open: { message: string; answer: Promise<boolean> } | null = null;
+  private open: {
+    message: string;
+    answer: Promise<boolean>;
+    controller: AbortController;
+    waiters: Set<SpeechScope>;
+    timer: ReturnType<typeof setInterval>;
+  } | null = null;
 
   public async allows(
     provider: VoiceProviderReadiness | null,
+    scope: SpeechScope,
   ): Promise<boolean> {
+    if (!scope.valid()) return false;
     const privacy = provider ? voicePrivacyOf(provider) : null;
-    if (!privacy?.question) return true;
+    if (!privacy?.question) return scope.valid();
     const message = privacy.question;
-    if (this.accepted.has(message)) return true;
+    if (this.accepted.has(message)) return scope.valid();
     if (this.open?.message !== message) {
+      this.open?.controller.abort();
+      const controller = new AbortController();
       const answer = this.dialogs.confirm({
         title: privacy.title,
         message,
         confirmLabel: 'Continue',
+        signal: controller.signal,
         link: {
           label: 'Voice settings',
           open: () => this.appState.setCurrentView('settings'),
         },
       });
-      this.open = { message, answer };
+      const asked = {
+        message,
+        answer,
+        controller,
+        waiters: new Set<SpeechScope>(),
+        timer: null as unknown as ReturnType<typeof setInterval>,
+      };
+      asked.timer = setInterval(() => {
+        if (![...asked.waiters].some((waiter) => waiter.valid()))
+          asked.controller.abort();
+      }, 150);
+      this.open = asked;
+      void answer.finally(() => {
+        clearInterval(asked.timer);
+        if (this.open === asked) this.open = null;
+      });
     }
     const asked = this.open;
+    asked.waiters.add(scope);
     try {
-      if (!(await asked.answer)) return false;
-      this.accepted.add(message);
-      return true;
+      const accepted = await asked.answer;
+      if (accepted && scope.valid()) this.accepted.add(message);
+      return accepted && scope.valid();
     } finally {
-      if (this.open === asked) this.open = null;
+      asked.waiters.delete(scope);
     }
   }
 
-  /** For a caller that does not know the provider. `unknown`: the setup could not be read. */
-  public async check(): Promise<ClipConsent> {
+  public async check(scope: SpeechScope): Promise<ClipConsent> {
+    if (!scope.valid()) return 'cancelled';
     const provider = await this.readProvider();
+    if (!scope.valid()) return 'cancelled';
     if (!provider?.stt) return 'unknown';
-    // A clip goes to speech-to-text only. With a local one nothing leaves the
-    // machine, and a cloud text-to-speech provider is asked about when live
-    // voice turns on, and before each reply is sent for speech.
-    if (provider.stt.providerId === 'local') return { providerId: 'local' };
-    return (await this.allows(provider))
-      ? { providerId: provider.stt.providerId }
+    if (provider.stt.providerId === 'local')
+      return { providerId: 'local', valid: () => scope.valid() };
+    const allowed = await this.allows(provider, scope);
+    if (!scope.valid()) return 'cancelled';
+    return allowed
+      ? { providerId: provider.stt.providerId, valid: () => scope.valid() }
       : 'declined';
   }
 
-  /**
-   * Before text goes to text-to-speech. The setup is read again each time, so a
-   * provider that changed during a session is asked about before it receives
-   * text. A local provider needs no question. A cloud provider shares the
-   * answer of the live voice question for the same provider set.
-   */
-  public async checkSpeech(
-    isCancelled: () => boolean = () => false,
-  ): Promise<SpeechConsent> {
+  public async checkSpeech(scope: SpeechScope): Promise<SpeechConsent> {
+    if (!scope.valid()) return 'cancelled';
     const provider = await this.readProvider();
+    if (!scope.valid()) return 'cancelled';
     if (!provider?.tts) return 'unknown';
-    // The text was dropped while the settings were read: no question for it.
-    if (isCancelled()) return 'declined';
-    if (provider.tts.providerId === 'local') return { providerId: 'local' };
-    return (await this.allows(provider))
-      ? { providerId: provider.tts.providerId }
+    if (provider.tts.providerId === 'local')
+      return { providerId: 'local', valid: () => scope.valid() };
+    const allowed = await this.allows(provider, scope);
+    if (!scope.valid()) return 'cancelled';
+    return allowed
+      ? { providerId: provider.tts.providerId, valid: () => scope.valid() }
       : 'declined';
   }
 

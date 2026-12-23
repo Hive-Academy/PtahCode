@@ -41,6 +41,9 @@ describe('Command Center failure and fallback integration', () => {
     const page = fixture.componentInstance.page;
     await page.open();
     page.coordinator.chooseCurrentTab();
+    expect(
+      await page.voice['port'].beforeOpenCapture({ valid: () => true }),
+    ).toBe(true);
     page.voice['active'] = true;
     answerTranscription(rpc, { transcript: 'First command' });
     await page.voice['onClip'](clip);
@@ -83,6 +86,9 @@ describe('Command Center failure and fallback integration', () => {
     const page = fixture.componentInstance.page;
     await page.open();
     page.coordinator.chooseCurrentTab();
+    expect(
+      await page.voice['port'].beforeOpenCapture({ valid: () => true }),
+    ).toBe(true);
     page.voice['active'] = true;
     rpc.call.mockImplementation((async (method: string) => {
       if (method === 'voice:getProviderConfig')
@@ -109,6 +115,9 @@ describe('Command Center failure and fallback integration', () => {
     const page = fixture.componentInstance.page;
     await page.open();
     page.coordinator.chooseCurrentTab();
+    expect(
+      await page.voice['port'].beforeOpenCapture({ valid: () => true }),
+    ).toBe(true);
     page.voice['active'] = true;
     answerTranscription(rpc, { transcript: 'Summarize the build' });
     await page.voice['onClip'](clip);
@@ -203,6 +212,9 @@ describe('Command Center failure and fallback integration', () => {
     page.coordinator.chooseCurrentTab();
     // The work list lives behind the rail's Work tab.
     fixture.componentInstance.activeTab.set('work');
+    expect(
+      await page.voice['port'].beforeOpenCapture({ valid: () => true }),
+    ).toBe(true);
     page.voice['active'] = true;
     answerTranscription(rpc, { transcript: 'Status' });
     const rootSessionId = page.store.sessionId() ?? '';

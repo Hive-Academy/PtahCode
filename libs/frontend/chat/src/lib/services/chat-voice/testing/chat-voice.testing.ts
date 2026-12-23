@@ -63,8 +63,7 @@ export function voiceRpc() {
         );
       if (
         method === 'voice:synthesize' &&
-        params?.expectedProviderId &&
-        params.expectedProviderId !== state.tts
+        params?.expectedProviderId !== state.tts
       )
         return {
           success: true,

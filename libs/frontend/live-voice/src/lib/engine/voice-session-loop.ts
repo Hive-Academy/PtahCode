@@ -1,8 +1,4 @@
 import { ClaudeRpcService } from '@ptah-extension/core';
-import {
-  VOICE_PROVIDER_CHANGED,
-  type VoiceSynthesizeParams,
-} from '@ptah-extension/shared';
 import type {
   VoiceMicMode,
   VoiceMicState,
@@ -30,7 +26,13 @@ import {
 import { SentenceChunker } from './sentence-chunker';
 import { toSpokenText } from './spoken-text';
 import { SubmitWindow } from './submit-window';
-import { transcribeApproved } from './transcribe-approved';
+import {
+  sendSpeech,
+  scopeAnd,
+  transcriptionRequest,
+  synthesisRequest,
+  type SpeechScope,
+} from './speech-send';
 import {
   filterTranscriptNoise,
   splitNarrationEndPhrase,
@@ -44,7 +46,6 @@ import {
 } from './tts-playback-queue';
 import type {
   SubmitDraftResult,
-  ClipConsent,
   VoiceLoopOptions,
   VoiceSurfacePort,
 } from './voice-surface.port';
@@ -161,13 +162,6 @@ class SpeechNotApprovedError extends Error {
   }
 }
 
-type SpeechProviderId = NonNullable<
-  VoiceSynthesizeParams['expectedProviderId']
->;
-
-/** A provider that keeps changing must not hold a sentence forever. */
-const MAX_SYNTHESIS_ATTEMPTS = 3;
-
 /** Voice transport for the marked Command Center session across page visits. */
 export class VoiceSessionLoop {
   private readonly vad = new EnergyVad();
@@ -184,6 +178,8 @@ export class VoiceSessionLoop {
   private clipPending = false;
   private speechDetected = false;
   private pttPressedAt: number | null = null;
+  private pttPressId: number | null = null;
+  private nextPttPressId = 0;
   private captureEndedAt: number | null = null;
   private finalClipWaiter: (() => void) | null = null;
   private completion: Promise<SubmitDraftResult | null> | null = null;
@@ -293,8 +289,7 @@ export class VoiceSessionLoop {
     if (port.endpointMs !== undefined)
       this.vad.setSilenceHangoverMs(port.endpointMs);
     this.playback = new TtsPlaybackQueue(
-      (text, sentence, isCancelled) =>
-        this.synthesize(text, sentence, isCancelled),
+      (text, sentence, scope) => this.synthesize(text, sentence, scope),
       port.audioFactory ?? browserAudioFactory,
       (_text, error, sentence, stage) =>
         this.onSpeechFailure(error, sentence, stage),
@@ -307,43 +302,43 @@ export class VoiceSessionLoop {
   private async synthesize(
     text: string,
     _sentence: SpeechSentence,
-    isCancelled: () => boolean,
+    queueScope: SpeechScope,
   ): Promise<Blob> {
-    const { beforeSynthesis } = this.port;
-    for (let attempt = 1; ; attempt++) {
-      // The queue dropped the sentence while an earlier step waited, for
-      // example a muted output or a new turn: its text goes nowhere.
-      if (isCancelled()) throw new SpeechCancelledError();
-      let expectedProviderId: SpeechProviderId | undefined;
-      if (beforeSynthesis) {
-        const consent = await beforeSynthesis(isCancelled);
-        if (isCancelled()) throw new SpeechCancelledError();
-        if (typeof consent === 'string')
-          throw new SpeechNotApprovedError(consent);
-        expectedProviderId = consent.providerId;
-      }
-      const result = await this.rpc.call(
-        'voice:synthesize',
-        { text, ...(expectedProviderId ? { expectedProviderId } : {}) },
-        { timeout: 30_000 },
-      );
-      // The host refused the text: another provider is active now, so ask again.
-      if (
-        result.data?.ok === false &&
-        result.data.code === VOICE_PROVIDER_CHANGED &&
-        attempt < MAX_SYNTHESIS_ATTEMPTS
-      )
-        continue;
-      if (result.data?.ok === false && result.data.remediation)
-        throw new SpeechFilesMissingError(result.data.remediation);
-      if (!result.success || !result.data?.ok)
-        throw new Error('Speech unavailable');
-      const { audioBase64, mimeType } = result.data;
-      const binary = atob(audioBase64);
-      if (!binary.length) throw new Error('Empty speech audio');
-      const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
-      return new Blob([bytes], { type: mimeType });
+    const exits = this.exits;
+    const scope = scopeAnd(
+      queueScope,
+      () => this.active && this.exits === exits && this.port.isStillOwner(),
+    );
+    if (!scope.valid()) throw new SpeechCancelledError();
+    const outcome = await sendSpeech(
+      this.rpc,
+      synthesisRequest({ text }),
+      async () => {
+        const consent = await this.port.beforeSynthesis(scope);
+        return typeof consent === 'string'
+          ? consent
+          : {
+              providerId: consent.providerId,
+              valid: () => consent.valid() && scope.valid(),
+            };
+      },
+      30_000,
+    );
+    if (outcome.kind === 'not-sent') {
+      if (outcome.reason === 'cancelled' || !scope.valid())
+        throw new SpeechCancelledError();
+      throw new SpeechNotApprovedError(outcome.reason);
     }
+    const result = outcome.result;
+    if (result.data?.ok === false && result.data.remediation)
+      throw new SpeechFilesMissingError(result.data.remediation);
+    if (!result.success || !result.data?.ok)
+      throw new Error('Speech unavailable');
+    const { audioBase64, mimeType } = result.data;
+    const binary = atob(audioBase64);
+    if (!binary.length) throw new Error('Empty speech audio');
+    const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+    return new Blob([bytes], { type: mimeType });
   }
 
   /**
@@ -1048,9 +1043,10 @@ export class VoiceSessionLoop {
     }
     if (!this.starting) {
       const starting = this.openCapture().finally(() => {
-        if (this.starting === starting) this.starting = null;
-        // A newer start keeps the claim it shares with this one.
-        if (!this.active && !this.starting) this.port.onStartAbandoned?.();
+        if (this.starting === starting) {
+          this.starting = null;
+          if (!this.active) this.port.onStartAbandoned?.();
+        }
       });
       this.starting = starting;
     }
@@ -1061,7 +1057,11 @@ export class VoiceSessionLoop {
     const epoch = ++this.captureEpoch;
     if (!(await this.providersReady())) return false;
     if (epoch !== this.captureEpoch) return false;
-    if (!(await this.port.beforeOpenCapture(() => epoch === this.captureEpoch)))
+    if (
+      !(await this.port.beforeOpenCapture({
+        valid: () => epoch === this.captureEpoch,
+      }))
+    )
       return false;
     if (!this.ownsCapture(epoch)) return false;
     const factories = this.port.captureFactories;
@@ -1449,35 +1449,65 @@ export class VoiceSessionLoop {
     }
   }
 
+  private dropUnsentClip(slot: ClipSlotId, clip: PcmClip): void {
+    if (this.retainedClips.get(slotKey(slot)) !== clip) return;
+    this.retainedClips.delete(slotKey(slot));
+    if (this.draft.removeClip(slot)) this.publishDraft();
+    this.updateCaptureHold();
+    this.port.state.setToast({
+      message:
+        'Voice ended before the recording was sent. The recording was dropped.',
+      tone: 'info',
+    });
+  }
+
   private async transcribe(slot: ClipSlotId, clip: PcmClip): Promise<void> {
     let transcript: string | null = null;
     let remediation: string | undefined;
-    let consent = null as ClipConsent | null;
-    let gone = false as boolean;
+    let consent: 'declined' | 'unknown' | null = null;
     const exits = this.exits;
-    const { beforeSendClip } = this.port;
-    const approve = async () => {
-      // Removed or cancelled during an upload that the host refused.
-      gone = this.retainedClips.get(slotKey(slot)) !== clip;
-      if (gone) return null;
-      consent = beforeSendClip ? await beforeSendClip() : null;
-      // Also for a cancelled draft: an open microphone would bring the question back.
-      if (consent === 'declined') this.closeRefusedMic();
-      // Removed or cancelled while the question was open: the audio must not leave.
-      gone = this.retainedClips.get(slotKey(slot)) !== clip;
-      return gone || !consent || typeof consent === 'string'
-        ? null
-        : consent.providerId;
+    const scope: SpeechScope = {
+      valid: () =>
+        this.active &&
+        this.exits === exits &&
+        this.retainedClips.get(slotKey(slot)) === clip &&
+        this.port.isStillOwner(),
     };
     try {
-      const result = beforeSendClip
-        ? await transcribeApproved(this.rpc, clip, 30_000, approve)
-        : await this.rpc.call('voice:transcribe', clip, { timeout: 30_000 });
-      if (gone) return;
-      if (result?.success && result.data?.ok)
-        transcript = result.data.transcript;
-      else if (result?.data?.ok === false)
-        remediation = result.data.remediation;
+      const outcome = await sendSpeech(
+        this.rpc,
+        transcriptionRequest(clip),
+        async () => {
+          const answer = await this.port.beforeSendClip(scope);
+          return typeof answer === 'string'
+            ? answer
+            : {
+                providerId: answer.providerId,
+                valid: () => answer.valid() && scope.valid(),
+              };
+        },
+        30_000,
+      );
+      if (outcome.kind === 'not-sent') {
+        if (!scope.valid()) {
+          this.dropUnsentClip(slot, clip);
+          return;
+        }
+        if (outcome.reason === 'declined') {
+          consent = 'declined';
+          this.closeRefusedMic();
+        } else if (outcome.reason === 'unknown') consent = 'unknown';
+        else {
+          this.dropUnsentClip(slot, clip);
+          return;
+        }
+      } else {
+        const result = outcome.result;
+        if (result.success && result.data?.ok)
+          transcript = result.data.transcript;
+        else if (result.data?.ok === false)
+          remediation = result.data.remediation;
+      }
     } catch {
       // degradation-audit: reported — a failed clip stays in the draft with Retry and Remove
       transcript = null;
@@ -1797,6 +1827,7 @@ export class VoiceSessionLoop {
       this.vad.reset();
     }
     this.pttPressedAt = null;
+    this.pttPressId = null;
     this.clearAutoFinish();
     this.holdStartedAt = null;
     this.lastClipOpenClause = false;
@@ -1845,7 +1876,12 @@ export class VoiceSessionLoop {
   public async retryClip(id: ClipSlotId): Promise<void> {
     if (this.port.state.micState() === 'sending') return;
     const clip = this.retainedClips.get(slotKey(id));
-    if (!clip || !this.draft.retryClip(id)) return;
+    if (!clip) return;
+    if (!this.active) {
+      this.dropUnsentClip(id, clip);
+      return;
+    }
+    if (!this.draft.retryClip(id)) return;
     this.port.state.setVoiceError(null);
     this.publishDraft();
     await this.track(this.transcribe(id, clip), id.generation);
@@ -1859,10 +1895,22 @@ export class VoiceSessionLoop {
   }
 
   public async startPtt(): Promise<boolean> {
-    if (this.port.state.micMode() !== 'ptt' || this.capture) return false;
+    if (
+      this.port.state.micMode() !== 'ptt' ||
+      this.capture ||
+      this.starting ||
+      this.pttPressedAt !== null
+    )
+      return false;
+    const pressId = ++this.nextPttPressId;
+    this.pttPressId = pressId;
     this.pttPressedAt = this.now();
     const started = await this.start();
-    if (!started) this.pttPressedAt = null;
+    if (this.pttPressId !== pressId) return false;
+    if (!started) {
+      this.pttPressedAt = null;
+      this.pttPressId = null;
+    }
     return started;
   }
 
@@ -1871,10 +1919,12 @@ export class VoiceSessionLoop {
       // A release before the mic opens cancels that pending start.
       if (this.pttPressedAt !== null) this.cancelPendingStart();
       this.pttPressedAt = null;
+      this.pttPressId = null;
       return;
     }
     const pressedAt = this.pttPressedAt;
     this.pttPressedAt = null;
+    this.pttPressId = null;
     const short =
       pressedAt !== null && this.now() - pressedAt < PTT_MIN_HOLD_MS;
     if (short && !this.speechDetected) {
@@ -1948,6 +1998,7 @@ export class VoiceSessionLoop {
     }
     this.cancelled = null;
     this.pttPressedAt = null;
+    this.pttPressId = null;
     this.publishDraft();
     this.port.state.setSendError(null);
     if (this.port.state.toast()?.action === 'undo')

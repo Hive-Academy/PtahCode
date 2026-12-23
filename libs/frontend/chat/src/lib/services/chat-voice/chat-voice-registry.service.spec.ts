@@ -53,7 +53,8 @@ function setup(options: { isElectron?: boolean } = {}) {
     handleQuestionResponse: jest.fn(),
     sendOrQueueMessage: jest.fn().mockResolvedValue({ success: true }),
   };
-  const confirm = jest.fn(async () => true);
+  const dialogs = new ConfirmationDialogService();
+  const confirm = jest.spyOn(dialogs, 'confirm').mockResolvedValue(true);
   const setCurrentView = jest.fn();
   const folder = { forTab: jest.fn((): string | null => null) };
   TestBed.configureTestingModule({
@@ -61,7 +62,7 @@ function setup(options: { isElectron?: boolean } = {}) {
       { provide: TabManagerService, useValue: tabs },
       { provide: ChatStore, useValue: chat },
       { provide: ClaudeRpcService, useValue: rpc },
-      { provide: ConfirmationDialogService, useValue: { confirm } },
+      { provide: ConfirmationDialogService, useValue: dialogs },
       { provide: AppStateManager, useValue: { setCurrentView } },
       {
         provide: CommandCenterSendLockService,
@@ -93,6 +94,7 @@ function setup(options: { isElectron?: boolean } = {}) {
     chat,
     folder,
     confirm,
+    dialogs,
     setCurrentView,
     devices,
     spoken,
@@ -551,6 +553,46 @@ describe('ChatVoiceRegistry', () => {
       harness.rpc.state.stt = 'elevenlabs';
       return harness;
     }
+
+    it('closes the pending clip question on exit, keeps the draft and reports the dropped words', async () => {
+      const { registry, rpc, dialogs, confirm } = setup();
+      await registry.turnOn('a', () => 'keep my words');
+      expect(confirm).not.toHaveBeenCalled();
+      const session = registry.activeFor('a');
+      if (!session) throw new Error('Live voice is off.');
+      const composer = {
+        send: jest.fn(),
+        takeDraft: jest.fn(),
+        reportLostWords: jest.fn(),
+        dropAttachments: jest.fn(),
+      };
+      registry.bindComposer('a', composer);
+      rpc.state.stt = 'elevenlabs';
+      confirm.mockRestore();
+      await speakClip(session);
+      expect(dialogs.isOpen()).toBe(true);
+      await registry.turnOff();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      await flush();
+      expect(dialogs.isOpen()).toBe(false);
+      dialogs.handleConfirm();
+      expect(rpc.transcriptions).toHaveLength(0);
+      expect(composer.takeDraft).toHaveBeenCalledWith('keep my words');
+      expect(composer.reportLostWords).toHaveBeenCalledTimes(1);
+    });
+
+    it('asks again when a previously local reply provider joins the cloud set', async () => {
+      const { registry, rpc, confirm } = cloud();
+      await registry.turnOn('a', () => '');
+      expect(confirm).toHaveBeenCalledTimes(1);
+      rpc.state.tts = 'elevenlabs';
+      confirm.mockResolvedValueOnce(false);
+      const session = registry.activeFor('a');
+      if (!session) throw new Error('Live voice is off.');
+      await speakClip(session);
+      expect(confirm).toHaveBeenCalledTimes(2);
+      expect(rpc.transcriptions).toHaveLength(0);
+    });
 
     it('asks before the first microphone and only once in an app run', async () => {
       const { registry, confirm, devices, owner } = cloud();

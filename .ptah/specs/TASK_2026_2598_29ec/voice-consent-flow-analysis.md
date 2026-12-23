@@ -57,3 +57,13 @@ This replaces the per-call checks (`approve` in the loop, `approveUpload` in the
 composer, the `isCancelled` and `isCurrent` arguments) with one rule, and makes
 points 1, 2, 3 and 6 impossible by construction. It needs a change in four
 files and its tests, so it is a separate pull request.
+
+## Resolved (Part A)
+
+Live voice now binds each speech send to a valid scope, and the shared send helper checks the grant immediately before the RPC. Consent questions close when every waiting scope expires; cancellation drops unsent clips while keeping draft text. Each push-to-talk press has its own capture epoch. Chat and Command Center surface changes belong to Part B.
+
+## Resolved (Part B)
+
+Chat binds turn-on consent to the start request. Capture consent follows the selected session until it claims the microphone, and transcription and synthesis require its owner token. Command Center adds its voice generation to each loop scope. When voice ends during a clip question, the dialog closes, the audio stays local, and preemption preserves the typed draft. Chat reports dropped words to the mounted composer or remembers the notice until a composer binds.
+
+Composer dictation checks the component lifetime, operation counter, inherited tab identity and visibility at consent time and dispatch. A recording start also checks microphone ownership. An unscoped host uses the component lifetime and operation counter without a tab comparison. The key and orb each release only their own push-to-talk hold. Losing focus, hiding the document or destroying the page cancels a held input.

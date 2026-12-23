@@ -962,6 +962,7 @@ describe('CommandCenterVoiceService', () => {
             local: { sttDownloaded: true, ttsDownloaded: true },
             elevenlabs: { apiKeyConfigured: true },
           } as never),
+          { valid: () => true },
         ),
       ).toBe(true);
 
@@ -1007,6 +1008,26 @@ describe('CommandCenterVoiceService', () => {
       expect(calls(rpc, 'voice:synthesize')[0][1]).toMatchObject({
         expectedProviderId: 'elevenlabs',
       });
+    });
+
+    it('closes a clip question on preemption and keeps the typed draft with a notice', async () => {
+      const { rpc, page, port } = await start();
+      page.voice.editDraft('typed first');
+      answerWith(rpc, 'elevenlabs', 'local');
+      const pending = page.voice['onClip'](clip);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const dialogs = TestBed.inject(ConfirmationDialogService);
+      expect(dialogs.isOpen()).toBe(true);
+      await port.claim('chat', 'next', {
+        release: async () => undefined,
+        toggleMute: jest.fn(),
+      });
+      await pending;
+      expect(dialogs.isOpen()).toBe(false);
+      dialogs.handleConfirm();
+      expect(calls(rpc, 'voice:transcribe')).toHaveLength(0);
+      expect(page.store.draft().text).toBe('typed first');
+      expect(page.store.toast()?.message).toContain('recording was dropped');
     });
 
     it('keeps a clip when speech-to-text became cloud and the user refuses', async () => {

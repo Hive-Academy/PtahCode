@@ -4,7 +4,7 @@ export interface VoicePrivacy {
   /** One short clause for a tooltip: where speech is processed. */
   readonly summary: string;
   /**
-   * What to confirm before the first use of live voice. It is null only when
+   * What to confirm before granting speech access for this provider pair. It is null only when
    * both directions run on this device. It names every cloud provider: the
    * provider of speech-to-text receives the voice, and the provider of
    * text-to-speech receives the text that Ptah speaks, which can come from
