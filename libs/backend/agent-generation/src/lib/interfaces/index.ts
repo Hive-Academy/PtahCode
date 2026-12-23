@@ -7,15 +7,15 @@
  *
  * @module @ptah-extension/agent-generation/interfaces
  */
-export { ITemplateStorageService } from './template-storage.interface';
-export {
+export type { ITemplateStorageService } from './template-storage.interface';
+export type {
   IAgentSelectionService,
   SelectionResult,
 } from './agent-selection.interface';
-export {
+export type {
   IContentGenerationService,
-  type ContentGenerationSdkConfig,
+  ContentGenerationSdkConfig,
 } from './content-generation.interface';
-export { IOutputValidationService } from './output-validation.interface';
-export { IAgentFileWriterService } from './agent-file-writer.interface';
-export { ISetupWizardOrchestrator } from './setup-wizard-orchestrator.interface';
+export type { IOutputValidationService } from './output-validation.interface';
+export type { IAgentFileWriterService } from './agent-file-writer.interface';
+export type { ISetupWizardOrchestrator } from './setup-wizard-orchestrator.interface';

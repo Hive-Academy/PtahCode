@@ -47,6 +47,8 @@ import {
 export const MAX_PARALLEL_RUNS = 4;
 /** How long output may still arrive after the process exited. */
 const EXIT_DRAIN_MS = 2000;
+/** Wait before a second kill attempt, in ms. */
+const KILL_RETRY_MS = 200;
 /** Runs started from inside a ptah call of another run (never queued). */
 export const MAX_NESTED_RUNS = 8;
 /** Longest wait for a free run slot, in ms. */
@@ -184,7 +186,13 @@ export function launchSandboxProcess(): SandboxProcess {
   installExitHook();
   liveProcesses.add(child);
   child.once('exit', () => liveProcesses.delete(child));
-  child.once('error', () => liveProcesses.delete(child));
+  // `close` is the last event of a process that ran. An `error` event alone
+  // is not proof of exit: the failure can be a kill signal that did not
+  // arrive. Only a process that never started is removed here.
+  child.once('close', () => liveProcesses.delete(child));
+  child.once('error', () => {
+    if (child.pid === undefined) liveProcesses.delete(child);
+  });
   return child;
 }
 
@@ -324,6 +332,85 @@ export interface SandboxRunLimits {
   readonly maxQueuedBytes: number;
 }
 
+class SandboxArgumentError extends Error {}
+
+/**
+ * Rebuild the call arguments from their envelope: the count `n`, the
+ * positions `u` of the undefined values and the list `a` of the other values.
+ * The result holds plain data only.
+ */
+function decodeCallArguments(raw: unknown): unknown[] {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new SandboxArgumentError('The call arguments must be an envelope');
+  }
+  const own = (key: string): unknown =>
+    Object.prototype.hasOwnProperty.call(raw, key)
+      ? (raw as Record<string, unknown>)[key]
+      : undefined;
+  const count = own('n');
+  const holes = own('u');
+  const values = own('a');
+  if (
+    typeof count !== 'number' ||
+    !Number.isInteger(count) ||
+    count < 0 ||
+    !Array.isArray(holes) ||
+    !Array.isArray(values) ||
+    values.length !== count ||
+    holes.length > count
+  ) {
+    throw new SandboxArgumentError('The call arguments are not valid');
+  }
+  const args: unknown[] = [...(values as unknown[])];
+  const seen = new Set<number>();
+  for (const hole of holes as unknown[]) {
+    if (
+      typeof hole !== 'number' ||
+      !Number.isInteger(hole) ||
+      hole < 0 ||
+      hole >= count ||
+      seen.has(hole)
+    ) {
+      throw new SandboxArgumentError('The call arguments are not valid');
+    }
+    seen.add(hole);
+    args[hole] = undefined;
+  }
+  return args;
+}
+
+/**
+ * Send SIGKILL. When the signal call fails, the child stays in the live set
+ * and the kill is tried once more after a short delay.
+ */
+function killChild(child: SandboxProcess): void {
+  let ended = false;
+  const retries: NodeJS.Timeout[] = [];
+  const stop = (): void => {
+    ended = true;
+    retries.forEach((timer) => clearTimeout(timer));
+  };
+  child.on('exit', stop);
+  child.on('close', stop);
+  let sent = false;
+  try {
+    sent = child.kill('SIGKILL');
+  } catch {
+    sent = false;
+  }
+  // `kill` returns false when the signal did not arrive (for example EPERM).
+  if (sent || ended) return;
+  const retry = setTimeout(() => {
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      /* the next exit or close event removes the child, or the exit hook kills it */
+    }
+  }, KILL_RETRY_MS);
+  retry.unref?.();
+  retries.push(retry);
+}
+
 function failureEnvelope(message: string): string {
   return JSON.stringify({ ok: false, error: message });
 }
@@ -390,11 +477,7 @@ export function runInSandbox(
       } catch {
         /* the pipe is already closed */
       }
-      try {
-        child.kill('SIGKILL');
-      } catch {
-        /* the process is already gone */
-      }
+      killChild(child);
       settle();
     };
     const fail = (error: Error): void => finish(() => reject(error));
@@ -454,20 +537,20 @@ export function runInSandbox(
         );
         return;
       }
-      let args: unknown;
+      let args: unknown[];
       try {
-        args = parseJsonText(frame.argsJson);
-      } catch {
+        args = decodeCallArguments(parseJsonText(frame.argsJson));
+      } catch (error) {
         // degradation-audit: reported - the code receives an error answer
         // for this call.
         reply(
           frame.id,
-          failureEnvelope('The call arguments are not valid JSON'),
+          failureEnvelope(
+            error instanceof SandboxArgumentError
+              ? error.message
+              : 'The call arguments are not valid JSON',
+          ),
         );
-        return;
-      }
-      if (!Array.isArray(args)) {
-        reply(frame.id, failureEnvelope('The call arguments must be an array'));
         return;
       }
       if (
