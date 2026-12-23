@@ -12,3 +12,4 @@
 | D6 | Limit-source trust is an exhaustive table, so a new source must state its answer. | User asked how to avoid the defect for new lanes. |
 | D7 | Review finding fixed: positive usage below 0.05% reads 0.1%, not 0%. | `code-logic-review.md`. |
 | D8 | Deferred (Moderate, older than this change): Ollama Cloud model discovery uses the main key even for a lane with its own key. It loses no data and breaks no lane; only the listed models can differ. | `code-logic-review-final.md`; `provider-models.service.ts` `catalogCredentialFor`. |
+| D9 | Follow-up, not changed here (as on `main`): a lane with its own Ollama Cloud key goes to ollama.com even when `provider.ollama-cloud.baseUrl` is set. A later task must decide if the custom URL also applies to it. | `buildAuthEnv`; `code-logic-review-url.md`. |
