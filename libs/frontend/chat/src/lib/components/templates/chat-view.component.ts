@@ -1898,6 +1898,21 @@ export class ChatViewComponent implements OnDestroy {
 
       if (result.isSuccess()) {
         const newSessionId = result.data.newSessionId;
+        // The backend keeps the wizard's page-only questions on the branch, so
+        // the branch tab must open with the wizard workflow.
+        const origin = originTabId
+          ? this._tabManager.findTabByIdAcrossWorkspaces(originTabId)
+          : null;
+        if (
+          origin?.tab.workflow === 'harness-new-project' &&
+          origin.workspacePath
+        ) {
+          this._tabManager.rememberWorkflowSession(
+            newSessionId,
+            origin.workspacePath,
+            origin.tab.workflow,
+          );
+        }
         // `false` covers the tile cap, the canvas not draining in time, and a
         // failed load: the fork exists on disk either way.
         // The canvas drains the request BEFORE it awaits the session load, so
