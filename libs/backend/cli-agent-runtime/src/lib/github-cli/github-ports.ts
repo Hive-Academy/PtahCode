@@ -141,12 +141,29 @@ export interface GhCreateInput extends RepositoryName {
 export type GhApiResult<T> =
   | { kind: 'ok'; value: T }
   | { kind: 'http'; status: number }
-  | { kind: 'network' | 'timeout' | 'cancelled' | 'unreadable' };
+  | {
+      kind:
+        | 'network'
+        | 'timeout'
+        | 'cancelled'
+        | 'stop-failed'
+        | 'unreadable';
+    };
 
 /** Evidence from exactly one dispatch. Observed fields describe the returned candidate.
  * Contradictions permanently disqualify that attempt from credit or automatic clone.
  */
 export type GhCreateOutcome =
+  /** Proven: no request started. Cancelled, stale or not launched. */
+  | {
+      kind: 'not-dispatched';
+      reason: 'cancelled' | 'stale' | 'spawn-failed' | 'stop-failed';
+    }
+  | {
+      kind: 'not-dispatched';
+      reason: 'api-failed';
+      failure: Exclude<GhApiResult<never>, { kind: 'ok' }>;
+    }
   | {
       kind: 'created';
       repository: ObservedRepository & Pick<GhRepository, 'nodeId' | 'ownerId'>;
@@ -169,6 +186,7 @@ export type GhCreateOutcome =
       verifiedActorId?: string;
       observed?: ObservedRepository;
       contradiction: boolean;
+      stopFailed?: boolean;
     };
 
 export interface GithubApiPort {
@@ -183,8 +201,15 @@ export interface GithubApiPort {
     org: string,
     signal: AbortSignal,
   ): Promise<GhApiResult<{ active: boolean; ownerId: string }>>;
-  /** One explicit request, one dispatch. Classify any possible write even after cancellation. */
-  createRepository(input: GhCreateInput): Promise<GhCreateOutcome>;
+  /**
+   * One explicit request, one dispatch. `beforeDispatch` counts only until the
+   * write starts: check it directly before the launch. After the launch it must
+   * not stop the request. Classify any possible write under the API deadline.
+   */
+  createRepository(
+    input: GhCreateInput,
+    beforeDispatch: AbortSignal,
+  ): Promise<GhCreateOutcome>;
 }
 
 /** Compare all three fields before use, publication or recursive scratch cleanup. */
