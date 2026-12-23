@@ -101,7 +101,7 @@ import {
     '(keydown)': 'onKeydown($event)',
     '(keyup)': 'onKeyup($event)',
     '(focusout)': 'onFocusOut($event)',
-    '(window:blur)': 'abandonKeyHold()',
+    '(window:blur)': 'abandonTalkHold()',
     '(document:visibilitychange)': 'onVisibilityChange()',
   },
   imports: [
@@ -459,6 +459,9 @@ export class CommandCenterPageComponent {
   private observedBand: HTMLElement | null = null;
   private readonly appState = inject(AppStateManager, { optional: true });
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private talkSource: 'key' | 'orb' | null = null;
+  /** Rises with each accepted press, so the end of an older start cannot clear a newer hold. */
+  private talkHold = 0;
   /** Key code that started a keyboard push-to-talk hold; its keyup sends. */
   private heldTalkKey: string | null = null;
   /** Delegated agents currently running (the Stop work confirm detail and the status line). */
@@ -531,15 +534,27 @@ export class CommandCenterPageComponent {
   }
 
   public cancelDraft(): void {
+    this.talkSource = null;
     this.heldTalkKey = null;
     this.page.voice.cancelDraft();
   }
 
-  public startTalk(): void {
-    void this.page.voice.startPtt();
+  public startTalk(source: 'key' | 'orb' = 'orb'): void {
+    if (this.talkSource !== null) return;
+    this.talkSource = source;
+    const hold = ++this.talkHold;
+    void this.page.voice.startPtt().then((started) => {
+      // A start that failed leaves no hold: the next press must be able to start.
+      // An older start must not clear a newer hold.
+      if (started || this.talkHold !== hold) return;
+      this.talkSource = null;
+      this.heldTalkKey = null;
+    });
   }
 
-  public releaseTalk(): void {
+  public releaseTalk(source: 'key' | 'orb' = 'orb'): void {
+    if (source !== this.talkSource) return;
+    this.talkSource = null;
     this.heldTalkKey = null;
     void this.page.voice.releasePtt();
   }
@@ -595,7 +610,8 @@ export class CommandCenterPageComponent {
       return;
     }
     event.preventDefault();
-    if (action === 'pttStart') this.heldTalkKey = event.code;
+    if (action === 'pttStart' && this.talkSource === null)
+      this.heldTalkKey = event.code;
     this.runKeyAction(action);
   }
 
@@ -603,25 +619,24 @@ export class CommandCenterPageComponent {
   public onKeyup(event: KeyboardEvent): void {
     if (this.heldTalkKey === null || event.code !== this.heldTalkKey) return;
     event.preventDefault();
-    this.releaseTalk();
+    this.releaseTalk('key');
   }
 
   /**
-   * A keyboard push-to-talk hold whose keyup can no longer reach the page host (window
-   * blur, hidden document, focus leaving the page) is cancelled without sending.
+   * Losing the page cancels either source’s hold without sending.
    */
-  public abandonKeyHold(): void {
-    if (this.heldTalkKey !== null) this.cancelDraft();
+  public abandonTalkHold(): void {
+    if (this.talkSource !== null) this.cancelDraft();
   }
 
   public onFocusOut(event: FocusEvent): void {
     const next = event.relatedTarget;
     if (next instanceof Node && this.host.nativeElement.contains(next)) return;
-    this.abandonKeyHold();
+    this.abandonTalkHold();
   }
 
   public onVisibilityChange(): void {
-    if (document.visibilityState === 'hidden') this.abandonKeyHold();
+    if (document.visibilityState === 'hidden') this.abandonTalkHold();
   }
 
   private runKeyAction(action: DockKeyAction): void {
@@ -630,9 +645,9 @@ export class CommandCenterPageComponent {
       case 'cancelDraft':
         return this.cancelDraft();
       case 'pttStart':
-        return this.startTalk();
+        return this.startTalk('key');
       case 'pttEnd':
-        return this.releaseTalk();
+        return this.releaseTalk('key');
       case 'togglePause':
         return voice.toggleOutputPause();
       case 'skip':
@@ -713,9 +728,8 @@ export class CommandCenterPageComponent {
       releaseAttachmentsProvider?.();
       this.bandObserver?.disconnect();
       this.overlay()?.closeCard();
-      this.abandonKeyHold();
-      if (this.page.store.micState() === 'ptt-held')
-        this.page.voice.cancelDraft();
+      if (this.talkSource !== null || this.page.store.micState() === 'ptt-held')
+        this.cancelDraft();
       else void this.page.voice.releasePtt();
     });
     afterEveryRender(() => {

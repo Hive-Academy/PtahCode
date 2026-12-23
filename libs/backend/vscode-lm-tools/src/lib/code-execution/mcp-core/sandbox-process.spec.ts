@@ -287,6 +287,14 @@ describe('runInSandbox', () => {
     expect(child.signals).toContain('SIGKILL');
   });
 
+  it('counts the bytes of a text chunk, not its characters', async () => {
+    const { child, result } = setup({ limits: { maxTotalOutputBytes: 100 } });
+    // 60 characters of 2 bytes each: 120 bytes.
+    child.stdout.write('é'.repeat(60));
+    await expect(result).rejects.toThrow(/too much output/);
+    expect(child.signals).toContain('SIGKILL');
+  });
+
   it('runs at most the allowed number of calls at once and bounds the waiting calls', async () => {
     let running = 0;
     let peak = 0;
@@ -577,8 +585,11 @@ describe('execution process environment and flags', () => {
     expect(nodeSupportsPermissionFlag(version)).toBe(expected);
   });
 
+  // The limit of a Windows command line is 32767 characters. Measured with the
+  // quoting rules of Windows: source 24803, flags 92; the whole line is 25254
+  // with a 260-character program path and 25044 with a typical path.
   it('keeps the process source small enough for a Windows command line', () => {
-    expect(buildSandboxMainSource().length).toBeLessThan(24_000);
+    expect(buildSandboxMainSource().length).toBeLessThan(28_000);
   });
 });
 

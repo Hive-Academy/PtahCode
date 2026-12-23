@@ -13,7 +13,8 @@ import { RepositoryIdentityBackfillService } from '@ptah-extension/usage-analyti
  *     prior coverage anywhere in the graph.
  */
 
-import type { DependencyContainer } from 'tsyringe';
+import { container as rootContainer, instanceCachingFactory, type DependencyContainer } from 'tsyringe';
+import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers-tokens';
 import { LANE_OUTCOME_TOKENS } from '@ptah-extension/lane-outcomes';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 
@@ -21,12 +22,15 @@ import {
   shutdownAgentProcesses,
   shutdownHostRuntime,
   shutdownPtahCliProxies,
+  shutdownPlanUsage,
   shutdownWorkspaceWatcher,
+  trackPlanUsageForShutdown,
 } from './shutdown-host-runtime.js';
 
 const AGENT_PROCESS_MANAGER_TOKEN = Symbol.for('AgentProcessManager');
 const PTAH_CLI_REGISTRY_TOKEN = Symbol.for('SdkPtahCliRegistry');
 const WORKSPACE_WATCHER_TOKEN = Symbol.for('PlatformWorkspaceWatcher');
+const PLAN_USAGE_DISPOSER_TOKEN = Symbol.for('CliPlanUsageDisposer');
 
 interface FakeSubsystems {
   agentDisposeAll: jest.Mock;
@@ -275,6 +279,7 @@ describe('shutdownHostRuntime', () => {
       // Every step was attempted — one failure does not skip the next.
       expect((container.resolve as jest.Mock).mock.calls.map(([token]) => token)).toEqual([
         RepositoryIdentityBackfillService,
+        PLAN_USAGE_DISPOSER_TOKEN,
         AGENT_PROCESS_MANAGER_TOKEN,
         PTAH_CLI_REGISTRY_TOKEN,
         LANE_OUTCOME_TOKENS.DISPOSER,
@@ -363,6 +368,12 @@ describe('shutdownHostRuntime', () => {
               order.push('outcomes');
             },
           };
+        if (token === PLAN_USAGE_DISPOSER_TOKEN)
+          return {
+            dispose: async () => {
+              order.push('plan usage');
+            },
+          };
         if (token === WORKSPACE_WATCHER_TOKEN)
           return {
             dispose: () => {
@@ -374,7 +385,45 @@ describe('shutdownHostRuntime', () => {
     } as Pick<DependencyContainer, 'isRegistered' | 'resolve'>;
 
     await shutdownHostRuntime(container as DependencyContainer);
-    expect(order).toEqual(['agents', 'proxies', 'outcomes', 'watcher']);
+    expect(order).toEqual(['plan usage', 'agents', 'proxies', 'outcomes', 'watcher']);
+  });
+
+  it.each([true, false])('disposes the plan usage service only after use (used: %s)', async (used) => {
+    const container = rootContainer.createChildContainer();
+    const dispose = jest.fn(async () => undefined);
+    const create = jest.fn(() => ({ dispose }));
+    container.register(AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE, {
+      useFactory: instanceCachingFactory(create),
+    });
+    trackPlanUsageForShutdown(container);
+    if (used) container.resolve(AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE);
+
+    await shutdownPlanUsage(container);
+    expect(create).toHaveBeenCalledTimes(used ? 1 : 0);
+    expect(dispose).toHaveBeenCalledTimes(used ? 1 : 0);
+  });
+
+  it('continues after 2 s when a limit read does not stop', async () => {
+    jest.useFakeTimers();
+    try {
+      const agents = jest.fn(async () => undefined);
+      const container = {
+        isRegistered: (token: symbol) =>
+          token === PLAN_USAGE_DISPOSER_TOKEN || token === AGENT_PROCESS_MANAGER_TOKEN,
+        resolve: (token: symbol) =>
+          token === AGENT_PROCESS_MANAGER_TOKEN
+            ? { disposeAll: agents }
+            : { dispose: () => new Promise<void>(() => undefined) },
+      } as unknown as DependencyContainer;
+      const done = shutdownHostRuntime(container);
+      await jest.advanceTimersByTimeAsync(1999);
+      expect(agents).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(1);
+      await done;
+      expect(agents).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   describe('individual halves', () => {

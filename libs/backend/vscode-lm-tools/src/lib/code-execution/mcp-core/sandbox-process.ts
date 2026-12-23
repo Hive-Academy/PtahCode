@@ -598,7 +598,10 @@ export function runInSandbox(
 
     const onData = (chunk: Buffer | string): void => {
       if (settled) return;
-      totalBytes += typeof chunk === 'string' ? chunk.length : chunk.length;
+      totalBytes +=
+        typeof chunk === 'string'
+          ? Buffer.byteLength(chunk, 'utf8')
+          : chunk.length;
       if (totalBytes > limits.maxTotalOutputBytes) {
         fail(new SandboxProtocolError('too much output'));
         return;

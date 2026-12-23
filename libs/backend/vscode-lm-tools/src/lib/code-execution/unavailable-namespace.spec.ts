@@ -39,4 +39,17 @@ describe('buildUnavailableNamespace', () => {
     expect(JSON.stringify(standIn)).toBe('{}');
     await expect(Promise.resolve(standIn)).resolves.toBe(standIn);
   });
+
+  it('answers symbol keys, has and getPrototypeOf like a plain object', () => {
+    const standIn = buildUnavailableNamespace('route') as unknown as Record<
+      string | symbol,
+      unknown
+    >;
+    expect(standIn[Symbol.toStringTag]).toBeUndefined();
+    expect(standIn[Symbol.iterator]).toBeUndefined();
+    expect('other' in standIn).toBe(false);
+    expect(Object.getPrototypeOf(standIn)).toBe(Object.prototype);
+    expect(standIn['then']).toBeUndefined();
+    expect(standIn['toJSON']).toBeUndefined();
+  });
 });

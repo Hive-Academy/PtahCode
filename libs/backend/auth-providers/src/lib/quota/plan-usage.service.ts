@@ -26,6 +26,11 @@
  *   `AbortSignal` ends only that caller's wait. The read itself is cancelled
  *   once every caller that could cancel it has, and no caller without a
  *   signal is waiting.
+ * - A `background` caller (lane routing) waits only briefly. An `available`
+ *   reading up to `FRESHNESS_MS` old answers it at once while one read
+ *   refreshes the entry, and a read it started finishes after it leaves. A
+ *   provider command slower than the caller's wait therefore still fills the
+ *   cache, instead of being killed and started again on every route.
  *
  * ## Stale rule (Req 2.9)
  *
@@ -45,6 +50,7 @@ import { inject, injectable } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
 import {
+  FRESHNESS_MS,
   isClaudeConnectionProviderId,
   normalizeModelPoolWindow,
   type PlanLimitOwnerSnapshot,
@@ -179,12 +185,20 @@ export interface PlanUsageRequestOptions {
   readonly allowCliFallback?: boolean;
   /** Ends this caller's wait with an `AbortError`. */
   readonly signal?: AbortSignal;
+  /**
+   * Accept an `available` reading up to `FRESHNESS_MS` old while a read
+   * refreshes it, and let the read outlive this caller's wait. Ignored with
+   * `refresh`.
+   */
+  readonly background?: boolean;
 }
 
 interface CachedReading {
   readonly reading: PlanUsageReading;
   readonly readAt: number;
   readonly sequence: number;
+  /** The latest read that completed without replacing this entry: it may be out of date. */
+  supersededBy?: number;
 }
 
 interface Flight {
@@ -197,9 +211,11 @@ interface Flight {
   readonly controller: AbortController;
   /** Callers with a signal still waiting. */
   cancellable: number;
-  /** A caller without a signal joined, so the read is never cancelled. */
+  /** A caller without a signal, or a `background` one, joined: never cancelled. */
   pinned: boolean;
   replacement?: Flight;
+  /** The latest read of this scope that failed while this older one still ran. */
+  supersededBy?: number;
   readonly redirect: (replacement: Flight) => void;
 }
 
@@ -363,8 +379,10 @@ export class PlanUsageService {
       cached &&
       !(isClaudeConnectionProviderId(target.providerId) && cached.reading.source === 'provider-cli') &&
       !(options.allowCliFallback && cached.reading.status !== 'available') &&
-      this.now() - cached.readAt < PLAN_USAGE_CACHE_TTL_MS
+      this.servesCached(cached, options)
     ) {
+      if (options.background && this.now() - cached.readAt >= PLAN_USAGE_CACHE_TTL_MS)
+        this.refreshInBackground(target, options);
       this.cacheHits += 1;
       this.logger.debug('[PlanUsage] owner snapshot request', {
         outcome: 'cache-hit', providerId: target.providerId,
@@ -396,7 +414,41 @@ export class PlanUsageService {
     const flight =
       active ?? this.startFlight(target, options.refresh === true, options.allowCliFallback === true,
         antigravity && options.refresh ? refreshKey : keyForFlight);
-    return this.join(flight, signal);
+    if (options.background && !options.refresh) flight.pinned = true;
+    const snapshot = this.join(flight, signal);
+    return options.background ? snapshot.then((value) => this.withDoubt(flight, value)) : snapshot;
+  }
+
+  /** Routing must not read confirmed room from a read that a newer failure put in doubt. */
+  private withDoubt(flight: Flight, snapshot: PlanLimitOwnerSnapshot): PlanLimitOwnerSnapshot {
+    let last = flight;
+    while (last.replacement) last = last.replacement;
+    return last.supersededBy !== undefined && snapshot.status === 'available'
+      ? { ...snapshot, status: 'stale' }
+      : snapshot;
+  }
+
+  /** Routing (`background`) trusts only a reading no later read has put in doubt. */
+  private servesCached(cached: CachedReading, options: PlanUsageRequestOptions): boolean {
+    if (!options.background || cached.reading.status !== 'available')
+      return this.now() - cached.readAt < PLAN_USAGE_CACHE_TTL_MS;
+    if (cached.supersededBy !== undefined) return false;
+    // The provider's read time: a reader may return a reading it saved earlier.
+    const readAt = cached.reading.readAt ?? cached.reading.fetchedAt ?? cached.readAt;
+    return this.now() - readAt <= FRESHNESS_MS;
+  }
+
+  /** One pinned read for the entry a `background` caller was just served. */
+  private refreshInBackground(target: PlanOwnerTarget, options: PlanUsageRequestOptions): void {
+    const key = flightKey(target) + (options.allowCliFallback ? ':cli' : '');
+    const flight = this.flights.get(key) ??
+      this.startFlight(target, false, options.allowCliFallback === true, key);
+    flight.pinned = true;
+    void flight.promise.catch((error: unknown) => {
+      this.logger.debug('[PlanUsage] background read failed', {
+        providerId: target.providerId, reason: errorKind(error),
+      });
+    });
   }
 
   /** Cancel pending reads and release all retained owner data. */
@@ -633,9 +685,20 @@ export class PlanUsageService {
   ): PlanLimitOwnerSnapshot {
     if (this.disposed) throw abortError();
     const owner = target.ownerRef;
-    if (reading.sourceInvalid) return this.assemble(owner, reading);
     const key = usageScopeKey(target);
     const cached = this.cache.get(key);
+    // A successful read replaces the entry below; every other outcome leaves it marked.
+    if (cached && cached.sequence < sequence) cached.supersededBy = sequence;
+    // An older read may still succeed later, also when nothing is saved yet. With
+    // a newer entry saved, those reads answer with that entry instead.
+    const outdated = cached !== undefined && cached.sequence > sequence;
+    let supersededBy: number | undefined;
+    for (const flight of this.flights.values()) {
+      if (flight.scopeKey !== key) continue;
+      if (flight.sequence < sequence && !outdated) flight.supersededBy = Math.max(flight.supersededBy ?? 0, sequence);
+      else if (flight.sequence === sequence) supersededBy = flight.supersededBy;
+    }
+    if (reading.sourceInvalid) return this.assemble(owner, reading);
     if (cached && cached.sequence > sequence) return this.assemble(owner, cached.reading);
     if (isTransientFailure(reading)) {
       const since = this.failingSince.get(key) ?? this.now();
@@ -667,7 +730,14 @@ export class PlanUsageService {
     this.failingSince.delete(key);
     // No open session says nothing about the owner; the next read retries.
     if (reading.unavailableReason !== 'no-open-session') {
-      this.cache.set(key, { reading, readAt: this.now(), sequence });
+      this.cache.set(key, {
+        reading, readAt: this.now(), sequence,
+        ...(supersededBy !== undefined && { supersededBy }),
+      });
+      // Older reads now answer with this entry, so its success puts none in doubt.
+      for (const flight of this.flights.values()) {
+        if (flight.scopeKey === key && flight.supersededBy === sequence) flight.supersededBy = undefined;
+      }
       this.evictCache();
     }
     if (reading.status === 'available') {

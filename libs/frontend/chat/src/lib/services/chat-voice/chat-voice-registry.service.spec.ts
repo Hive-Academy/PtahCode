@@ -53,7 +53,8 @@ function setup(options: { isElectron?: boolean } = {}) {
     handleQuestionResponse: jest.fn(),
     sendOrQueueMessage: jest.fn().mockResolvedValue({ success: true }),
   };
-  const confirm = jest.fn(async () => true);
+  const dialogs = new ConfirmationDialogService();
+  const confirm = jest.spyOn(dialogs, 'confirm').mockResolvedValue(true);
   const setCurrentView = jest.fn();
   const folder = { forTab: jest.fn((): string | null => null) };
   TestBed.configureTestingModule({
@@ -61,7 +62,7 @@ function setup(options: { isElectron?: boolean } = {}) {
       { provide: TabManagerService, useValue: tabs },
       { provide: ChatStore, useValue: chat },
       { provide: ClaudeRpcService, useValue: rpc },
-      { provide: ConfirmationDialogService, useValue: { confirm } },
+      { provide: ConfirmationDialogService, useValue: dialogs },
       { provide: AppStateManager, useValue: { setCurrentView } },
       {
         provide: CommandCenterSendLockService,
@@ -93,6 +94,7 @@ function setup(options: { isElectron?: boolean } = {}) {
     chat,
     folder,
     confirm,
+    dialogs,
     setCurrentView,
     devices,
     spoken,
@@ -552,6 +554,46 @@ describe('ChatVoiceRegistry', () => {
       return harness;
     }
 
+    it('closes the pending clip question on exit, keeps the draft and reports the dropped words', async () => {
+      const { registry, rpc, dialogs, confirm } = setup();
+      await registry.turnOn('a', () => 'keep my words');
+      expect(confirm).not.toHaveBeenCalled();
+      const session = registry.activeFor('a');
+      if (!session) throw new Error('Live voice is off.');
+      const composer = {
+        send: jest.fn(),
+        takeDraft: jest.fn(),
+        reportLostWords: jest.fn(),
+        dropAttachments: jest.fn(),
+      };
+      registry.bindComposer('a', composer);
+      rpc.state.stt = 'elevenlabs';
+      confirm.mockRestore();
+      await speakClip(session);
+      expect(dialogs.isOpen()).toBe(true);
+      await registry.turnOff();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      await flush();
+      expect(dialogs.isOpen()).toBe(false);
+      dialogs.handleConfirm();
+      expect(rpc.transcriptions).toHaveLength(0);
+      expect(composer.takeDraft).toHaveBeenCalledWith('keep my words');
+      expect(composer.reportLostWords).toHaveBeenCalledTimes(1);
+    });
+
+    it('asks again when a previously local reply provider joins the cloud set', async () => {
+      const { registry, rpc, confirm } = cloud();
+      await registry.turnOn('a', () => '');
+      expect(confirm).toHaveBeenCalledTimes(1);
+      rpc.state.tts = 'elevenlabs';
+      confirm.mockResolvedValueOnce(false);
+      const session = registry.activeFor('a');
+      if (!session) throw new Error('Live voice is off.');
+      await speakClip(session);
+      expect(confirm).toHaveBeenCalledTimes(2);
+      expect(rpc.transcriptions).toHaveLength(0);
+    });
+
     it('asks before the first microphone and only once in an app run', async () => {
       const { registry, confirm, devices, owner } = cloud();
       confirm.mockImplementationOnce(async () => {
@@ -633,6 +675,52 @@ describe('ChatVoiceRegistry', () => {
       expect(session.store.draft().failedClip).toBe(true);
       expect(session.store.micState()).toBe('idle');
       expect(session.store.voiceActive()).toBe(true);
+    });
+  });
+
+  describe('with cloud text-to-speech', () => {
+    it('asks before the first microphone, and claims nothing after a refusal', async () => {
+      const { registry, confirm, devices, owner, rpc } = setup();
+      rpc.state.tts = 'elevenlabs';
+      confirm.mockResolvedValueOnce(false);
+      expect(await registry.turnOn('a', () => '')).toBe('cancelled');
+      expect(confirm).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'Send spoken replies to the cloud?',
+          message: expect.stringContaining(
+            'will be sent to ElevenLabs to be spoken',
+          ),
+        }),
+      );
+      expect(owner.owner()).toBeNull();
+      expect(devices.start).not.toHaveBeenCalled();
+    });
+
+    it('sends no reply text when the provider became cloud and the user refuses', async () => {
+      const { registry, tabs, spoken, confirm, rpc } = setup();
+      await registry.turnOn('a', () => '');
+      expect(confirm).not.toHaveBeenCalled();
+      rpc.state.tts = 'elevenlabs';
+      confirm.mockResolvedValueOnce(false);
+      tabs.finishTurn('a', 'A private reply.');
+      await flush();
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(spoken()).toEqual([]);
+      expect(registry.activeFor('a')?.store.muted()).toBe(true);
+    });
+
+    it('sends the reply to the provider that the user approved', async () => {
+      const { registry, tabs, rpc, confirm } = setup();
+      await registry.turnOn('a', () => '');
+      rpc.state.tts = 'elevenlabs';
+      confirm.mockResolvedValue(true);
+      tabs.finishTurn('a', 'A reply.');
+      await flush();
+      const sent = rpc.call.mock.calls.filter(
+        ([method]) => method === 'voice:synthesize',
+      );
+      expect(sent).toHaveLength(1);
+      expect(sent[0][1]).toMatchObject({ expectedProviderId: 'elevenlabs' });
     });
   });
 });
