@@ -29,6 +29,7 @@ import {
 import { KnowledgeStore } from '../store/knowledge.store';
 import {
   EMBED_BATCH_MAX_CHARS,
+  FILE_UNSTABLE,
   KnowledgePipeline,
   type DiscoveredFile,
   type KnowledgeSourceReader,
@@ -111,11 +112,14 @@ class FakeReader implements KnowledgeSourceReader {
   readonly reads: string[] = [];
   /** Paths that are gone, or too large, by the time the pipeline reads them. */
   readonly unreadable = new Set<string>();
+  /** Paths that exist, but could not be read in a stable state. */
+  readonly unstable = new Set<string>();
   async walk(): Promise<readonly DiscoveredFile[]> {
     return this.files.map((file) => ({
       relativePath: file.relativePath,
       read: async () => {
         this.reads.push(file.relativePath);
+        if (this.unstable.has(file.relativePath)) return FILE_UNSTABLE;
         return this.unreadable.has(file.relativePath) ? null : file.bytes;
       },
     }));
@@ -781,6 +785,21 @@ maybe('the knowledge pipeline', () => {
         )
         .get(removed?.id) as { n: number },
     ).toEqual({ n: 0 });
+  });
+
+  it('keeps the document and its verdict of a file that could not be read stably', async () => {
+    await pipeline.prepare(sourceId);
+    const before = store
+      .listDocuments(sourceId)
+      .find((d) => d.relativePath === 'keep-two.md');
+    reader.unstable.add('keep-two.md');
+
+    await pipeline.prepare(sourceId, { restart: true });
+    const after = store
+      .listDocuments(sourceId)
+      .find((d) => d.relativePath === 'keep-two.md');
+    expect(after?.id).toBe(before?.id);
+    expect(store.getDocument(before?.id ?? '')).not.toBeNull();
   });
 
   it('flags the duplicate when the same document is added twice', async () => {

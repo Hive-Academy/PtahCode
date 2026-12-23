@@ -62,9 +62,15 @@ export interface DiscoveredFile {
    * Reads the content of this one file. The caller does not keep the result.
    * `null`: the file is gone, or it grew above the size limit after the walk.
    * The reader has reported the second case, and the pipeline skips the file.
+   * `FILE_UNSTABLE`: the file exists, but its name kept changing, so it could not
+   * be read now. The pipeline keeps what it indexed for it, and the next run
+   * reads it.
    */
-  read(): Promise<Uint8Array | null>;
+  read(): Promise<Uint8Array | typeof FILE_UNSTABLE | null>;
 }
+
+/** The file exists, but it could not be read in a stable state. It is not a delete. */
+export const FILE_UNSTABLE = 'unstable' as const;
 
 /** Reads a source root. Injected so a spec needs no temporary directory. */
 export interface KnowledgeSourceReader {
@@ -410,7 +416,9 @@ export class KnowledgePipeline {
       // A cancel that came during the read must not mark the last file done:
       // a resume would then skip the clean-up of removed documents.
       if (cancelled()) break;
-      if (bytes === null) {
+      if (bytes === null || bytes === FILE_UNSTABLE) {
+        // An unstable file still exists: its old copy and its review verdict stay.
+        if (bytes === FILE_UNSTABLE) seen.push(file.relativePath);
         skipped += 1;
         advance(file);
         continue;

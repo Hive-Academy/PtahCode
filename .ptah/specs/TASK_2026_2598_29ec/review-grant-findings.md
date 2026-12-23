@@ -33,13 +33,30 @@ findings were confirmed and fixed. The rest is recorded here.
 
 ## Reader (bafb1e052e)
 
-- Moderate, not changed: a file whose name keeps changing for three reads, or a save done
-  as delete then create, gives a `null` read. The pipeline then removes the indexed
-  document and its review verdicts. The window is very small. Follow-up: keep the old
-  copy of such a path.
+- A file whose name kept changing for three opens gave a `null` read, and the pipeline
+  removed the indexed document and its review verdict. The bot review (head bafb1e052e)
+  rated this Major. Fixed: the reader returns `FILE_UNSTABLE`, and the pipeline keeps the
+  old copy. The same review found that the open of a pipe that replaced a file blocked; the
+  open now uses `O_NONBLOCK`. Specs added for both.
 
 ## Visual check
 
 Command Center, both themes: the question open, the question closed by itself after the
 voice ended, and after a push-to-talk release (images are local only). Gaps: the real drop
 notice was shown with a stand-in toast, and the composer notices were not captured.
+
+## Review of the fix commit 0737320c9d
+
+No Critical and no Major. Minor, recorded without change:
+
+- The doc comment "What a surface gives the voice loop" now sits above `CaptureScope`
+  instead of `VoiceSurfacePort` in `voice-surface.port.ts`.
+- `setMicMode`, `pauseListening`, a cancelled draft and `closeRefusedMic` cancel a pending
+  start without `exit()`. A cloud question then stays open until the user answers it. No
+  microphone opens and nothing is sent.
+- Test gaps: press, release, press for the new `!this.starting` term; the chat registry use
+  of `scope.session`; an inactive composer in the `transcribing` state.
+- After a push-to-talk release followed by Continue, the user gets no signal that the press
+  was too late. The answer is kept.
+- A tab switch discards the dictated audio. The notice goes through `failed`, which the
+  owner of the hidden composer shows.

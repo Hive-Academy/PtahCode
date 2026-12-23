@@ -1,8 +1,10 @@
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import fsModule from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { KnowledgeSourceRow } from '../store/knowledge.store';
+import { FILE_UNSTABLE } from './knowledge-pipeline';
 import {
   FsKnowledgeSourceReader,
   MAX_SOURCE_FILE_BYTES,
@@ -225,6 +227,48 @@ describe('FsKnowledgeSourceReader', () => {
       }
       expect(reader.report('source-1').skippedSymlinks).toEqual([]);
     });
+
+    it('reports a name that kept changing as unstable, not as gone', async () => {
+      const file = path.join(root, 'doc.md');
+      await fs.writeFile(file, '# old');
+      const [found] = await reader.walk(sourceAt(root, 'markdown-folder'));
+
+      // Every check sees another file under the name: a save replaced it each time.
+      const original = fsModule.lstat.bind(fsModule);
+      const spy = jest.spyOn(fsModule, 'lstat').mockImplementation((async (
+        ...args: Parameters<typeof original>
+      ) => {
+        const stat = await original(...args);
+        return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, {
+          ino: (stat as { ino: bigint }).ino + 1n,
+        });
+      }) as unknown as typeof fsModule.lstat);
+      try {
+        expect(await found.read()).toBe(FILE_UNSTABLE);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    (process.platform === 'win32' ? it.skip : it)(
+      'does not block on a pipe that replaced the file after the walk',
+      async () => {
+        const file = path.join(root, 'doc.md');
+        await fs.writeFile(file, '# doc');
+        const [found] = await reader.walk(sourceAt(root, 'markdown-folder'));
+        await fs.unlink(file);
+        execFileSync('mkfifo', [file]);
+
+        // The open of a pipe without a writer would wait for ever.
+        const result = await Promise.race([
+          found.read(),
+          new Promise<'blocked'>((resolve) =>
+            setTimeout(() => resolve('blocked'), 3000),
+          ),
+        ]);
+        expect(result).toBeNull();
+      },
+    );
 
     it('does not read a file through a folder that became a link after the open', async () => {
       await fs.mkdir(path.join(root, 'sub'));

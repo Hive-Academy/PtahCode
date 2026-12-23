@@ -20,9 +20,10 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { KnowledgeSourceRow } from '../store/knowledge.store';
-import type {
-  DiscoveredFile,
-  KnowledgeSourceReader,
+import {
+  FILE_UNSTABLE,
+  type DiscoveredFile,
+  type KnowledgeSourceReader,
 } from './knowledge-pipeline';
 
 /** Files above this are skipped. 4 MiB of prose is already a large document. */
@@ -143,7 +144,7 @@ async function openChecked(
   absolute: string,
   relativePath: string,
   skippedSymlinks: string[],
-): Promise<FileHandle | null> {
+): Promise<FileHandle | typeof FILE_UNSTABLE | null> {
   const expected = expectedPath(realRoot, relativePath);
   for (let attempt = 1; attempt <= OPEN_ATTEMPTS; attempt++) {
     let real: string;
@@ -166,7 +167,11 @@ async function openChecked(
     }
     const handle = await fs.open(
       expected,
-      fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0),
+      // O_NONBLOCK: a pipe that replaced the file must not block the open.
+      // It has no effect on a regular file.
+      fs.constants.O_RDONLY |
+        (fs.constants.O_NOFOLLOW ?? 0) |
+        (fs.constants.O_NONBLOCK ?? 0),
     );
     let verdict: 'same' | 'saved' | 'link';
     try {
@@ -191,10 +196,9 @@ async function openChecked(
     }
     // 'saved': another file took the name. Look again.
   }
-  // The name kept changing: it is not stable enough to read now. The next
-  // run reads it. It is reported so that it is not mistaken for a delete.
-  skippedSymlinks.push(relativePath);
-  return null;
+  // The name kept changing: it is not stable enough to read now. The pipeline
+  // keeps what it indexed for this path, and the next run reads the file.
+  return FILE_UNSTABLE;
 }
 
 /**
@@ -210,8 +214,8 @@ async function readBounded(
   relativePath: string,
   oversized: { relativePath: string; bytes: number }[],
   skippedSymlinks: string[],
-): Promise<Uint8Array | null> {
-  let handle: FileHandle | null;
+): Promise<Uint8Array | typeof FILE_UNSTABLE | null> {
+  let handle: FileHandle | typeof FILE_UNSTABLE | null;
   try {
     handle = await openChecked(
       realRoot,
@@ -228,6 +232,7 @@ async function readBounded(
     }
     throw error;
   }
+  if (handle === FILE_UNSTABLE) return FILE_UNSTABLE;
   if (!handle) return null;
   try {
     // The buffer holds one byte above the limit at most, which is enough to
