@@ -53,12 +53,7 @@ const DIRECT_GIT_CALL: readonly RegExp[] = [
 const USES_HOST_OPTIONS = /\b(?:withGitHostOptions|gitHostOptionArgs)\(/;
 
 /** Files that start git without the host options, with the reason. */
-const EXEMPT: Readonly<Record<string, string>> = {
-  'libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/nav/inspect.ts':
-    'Open pull request 1974 deletes runGit here and routes the git call through its own safe-git module, with the same two options. Remove this entry after that merge, and give safe-git.ts an entry or a route through withGitHostOptions.',
-  'libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/nav/grep-engine.ts':
-    'Open pull request 1974 prefixes the git calls of this file with the same two options. Remove this entry after that merge.',
-};
+const EXEMPT: Readonly<Record<string, string>> = {};
 
 function listSourceFiles(directory: string, found: string[] = []): string[] {
   for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {

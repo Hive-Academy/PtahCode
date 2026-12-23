@@ -25,6 +25,8 @@ they always get the file monitor option only.
 | `libs/backend/cli-agent-runtime/src/lib/capabilities/claude-approval.reader.ts` | rev-parse, ls-files, check-ignore (argv of the caller, with `-C <cwd>`) | `withGitHostOptions` |
 | `apps/ptah-electron/src/services/review/review-command-runner.ts` | any argv that passed its own check; also rev-parse and remote get-url in `inspectCheckout` | `withGitHostOptions` when the command is `git` |
 | `apps/ptah-electron/src/services/review/electron-review-environment.ts` | ls-tree, show | `withGitHostOptions` |
+| `libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/nav/inspect.ts` (`runGit`) | status (with `--no-optional-locks`), diff, log, branch | `withGitHostOptions` |
+| `libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/nav/grep-engine.ts` (`isGitWorkTree`, `canGitGrepSearchRoot`, `runGitGrep`) | rev-parse, check-ignore, grep | `withGitHostOptions` at the launch point; `buildGitGrepArgs` is unchanged |
 
 Callers of `execGit` (git-info service, task specs, worktree helpers, child-worktree provisioner,
 git namespace builder, cli-engine read runner, task-end hook composition) get the options from
@@ -33,23 +35,22 @@ git namespace builder, cli-engine read runner, task-end hook composition) get th
 Real-git tests: `git-host-options.real-git.spec.ts` (vscode-core: linked worktree, hooks that start
 Git in a bare repository, paths with a space, an apostrophe and `$`), `exec-git.real-git.spec.ts`,
 `task-cleanup.adapter.real-git.spec.ts` in `platform-electron` and `platform-cli` (default runner,
-linked worktree, hook-capable `worktree remove` and `branch -d`), and the existing
-`worktree-change-tracker.spec.ts` (real repository).
+linked worktree, hook-capable `worktree remove` and `branch -d`), `nav/git-host-options.spec.ts`
+in `vscode-lm-tools` (inspect status, diff, log, branch and the git grep engine with a file monitor
+probe), and the existing `worktree-change-tracker.spec.ts` (real repository).
 
 ## Calls that are not changed
 
 | File | Git subcommand | Reason |
 | --- | --- | --- |
-| `libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/nav/inspect.ts` (`runGit`) | status, diff, log, branch | Open PR 1974 deletes `runGit` and its `execFile` import. It routes these calls through a new `safe-git.ts`. That module sets `core.fsmonitor=false` and `safe.bareRepository=explicit`. All four actions are reads. A change here conflicts with the deletion. |
-| `.../nav/grep-engine.ts` (`isGitWorkTree`, `canGitGrepSearchRoot`, `buildGitGrepArgs`) | rev-parse, check-ignore, grep | Open PR 1974 changes the same lines. It prefixes the three calls with the same two options and a safe environment. All three subcommands are reads. |
 | `apps/ptah-electron/scripts/package-local-production.js` | rev-parse, status | Build script. It runs on the checkout of the developer, not on a user workspace. |
 | `apps/ptah-electron-e2e/src/support/git-scratch-repo.ts` | any (test setup) | Test support. It creates its own scratch repository. |
 | `apps/ptah-electron/src/services/git-watcher.stress.harness.ts` | init, config (the status calls go through the service) | Stress harness. It runs on a scratch repository. |
 | `scripts/**`, `tools/**` | various | Repository tooling. It runs on the checkout of the developer. |
 
-The guard test lists the two `nav/` files as exempt. Remove both entries when PR 1974 is merged.
-That PR adds `safe-git.ts`, which also starts `git` directly. That file needs an exempt entry, or
-a route through `withGitHostOptions`, when the PR is merged after this branch.
+The guard test has no exempt entry. Open PR 1974 adds `safe-git.ts`, which also starts `git`
+directly. After that merge the guard fails for that file until it routes through
+`withGitHostOptions` or gets an entry with a reason.
 
 ## Calls that are not Git
 
