@@ -1012,6 +1012,7 @@ export class MemoryCuratorService {
         retryBudget,
         callOptions,
         checkpoint,
+        () => turn.ensureOpen(),
       );
     } catch (error: unknown) {
       if (!(error instanceof CuratorPassWithdrawnError)) throw error;

@@ -22,6 +22,7 @@ import {
   CURATOR_WINDOW_MAX_CHARS,
   type CuratorWindow,
 } from './transcript-windows';
+import { CuratorQueueClosedError } from './curator-job-queue';
 import { isQueueSlotTimeout, QueueSlotRetryBudget } from './queue-slot-timeout';
 
 /**
@@ -187,6 +188,7 @@ export class CuratorWindowRunner {
     budget: QueueSlotRetryBudget = new QueueSlotRetryBudget(),
     options: CuratorCallOptions = {},
     checkpoint?: () => Promise<void>,
+    ensureOpen?: () => void,
   ): Promise<WindowedExtraction> {
     const drafts: ExtractedMemoryDraft[] = [];
     const seen = new Set<string>();
@@ -207,8 +209,12 @@ export class CuratorWindowRunner {
           budget,
           signal,
           options,
+          ensureOpen,
         );
       } catch (error: unknown) {
+        // A stop() before a re-submission ends the pass as a shutdown, not as
+        // a failed window.
+        if (error instanceof CuratorQueueClosedError) throw error;
         // An aborted pass keeps its existing `failed` reporting. `deferred`
         // promises the caller that the pass is worth retrying, and a caller
         // that has withdrawn is not asking for that promise.
@@ -271,6 +277,7 @@ export class CuratorWindowRunner {
     budget: QueueSlotRetryBudget,
     signal: AbortSignal | undefined,
     options: CuratorCallOptions,
+    ensureOpen?: () => void,
   ): Promise<CuratorExtraction> {
     for (;;) {
       try {
@@ -278,6 +285,8 @@ export class CuratorWindowRunner {
       } catch (error: unknown) {
         if (!isQueueSlotTimeout(error)) throw error;
         if (signal?.aborted) throw error;
+        // stop() does not abort the signal: do not spend a call after it.
+        ensureOpen?.();
         if (!budget.tryConsume()) throw error;
         this.logger.info(
           '[memory-curator] curation window lost its concurrency slot; re-queuing it',

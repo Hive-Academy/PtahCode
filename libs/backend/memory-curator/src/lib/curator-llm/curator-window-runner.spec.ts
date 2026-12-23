@@ -12,6 +12,7 @@ import {
   CuratorWindowRunner,
 } from './curator-window-runner';
 import { CURATOR_MAX_WINDOWS, type CuratorWindow } from './transcript-windows';
+import { CuratorQueueClosedError } from './curator-job-queue';
 import {
   QueueSlotRetryBudget,
   QUEUE_SLOT_TIMEOUT_ERROR_NAME,
@@ -247,6 +248,29 @@ describe('CuratorWindowRunner.extractAcrossWindows — queue-slot timeouts', () 
     );
 
     expect(result).toMatchObject({ status: 'failed' });
+    expect(extract).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not re-queue a window after the queue was closed by stop()', async () => {
+    let open = true;
+    const extract = jest.fn().mockImplementation(() => {
+      open = false;
+      return Promise.reject(queueTimeout());
+    });
+    const runner = makeRunner(extract);
+
+    await expect(
+      runner.extractAcrossWindows(
+        windows(2),
+        undefined,
+        undefined,
+        {},
+        undefined,
+        () => {
+          if (!open) throw new CuratorQueueClosedError();
+        },
+      ),
+    ).rejects.toBeInstanceOf(CuratorQueueClosedError);
     expect(extract).toHaveBeenCalledTimes(1);
   });
 });
