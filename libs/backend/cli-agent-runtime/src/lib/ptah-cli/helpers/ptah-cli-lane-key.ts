@@ -8,8 +8,8 @@ import { PTAH_CLI_KEY_PREFIX } from './ptah-cli-registry.utils';
 
 /**
  * The real key a Ptah CLI lane runs with, or `null` when none is stored. The
- * run, the connection test and both model listings read it here, so a lane is
- * never listed under one credential and run with another.
+ * run, the connection test and both model listings read it here. Ollama Cloud
+ * discovery still lists with the main key: its registered fetcher takes none.
  *
  * - A shared-connection Claude API lane: the host's API key credential.
  * - Any other lane: its own `ptahCli.<id>` slot.
