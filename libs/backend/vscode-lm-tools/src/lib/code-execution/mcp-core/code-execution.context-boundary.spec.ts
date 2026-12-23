@@ -204,6 +204,9 @@ function t(name, f) { try { var r = f(); out[name] = 'allowed' + (r === undefine
   t('binding', function () { return typeof process.binding('fs'); });
   t('addon', function () { process.dlopen({ exports: {} }, 'libc.so.6'); });
   t('thread', function () { new wt.Worker('1', { eval: true }); });
+  t('loader', function () { return process.getBuiltinModule('node:net'); });
+  t('report', function () { return process.report.getReport(); });
+  t('webSocket', function () { new WebSocket('ws://127.0.0.1:${port}/'); });
   t('udp', function () { require('node:dgram').createSocket('udp4'); });
   t('lookup', function () { require('node:dns').lookup('localhost', function () {}); });
   await new Promise(function (resolve) {
@@ -233,6 +236,9 @@ function t(name, f) { try { var r = f(); out[name] = 'allowed' + (r === undefine
         binding: 'denied',
         addon: 'denied',
         thread: 'denied',
+        loader: 'denied',
+        report: 'denied',
+        webSocket: 'denied',
         udp: 'denied',
         lookup: 'denied',
         network: 'denied',

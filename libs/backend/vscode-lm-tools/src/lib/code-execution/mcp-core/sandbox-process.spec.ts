@@ -257,6 +257,20 @@ describe('runInSandbox', () => {
     expect(child.signals).toContain('SIGKILL');
   });
 
+  it('counts the bytes of a complete line against the line limit', async () => {
+    const { child, result } = setup({ limits: { maxLineBytes: 100 } });
+    // 60 characters, 180 bytes: fewer characters than the limit, more bytes.
+    child.send(`D\t${'\u20ac'.repeat(60)}`);
+    await expect(result).rejects.toThrow(/line too long/);
+    expect(child.signals).toContain('SIGKILL');
+  });
+
+  it('refuses a complete line over the limit that arrives in one chunk with its break', async () => {
+    const { child, result } = setup({ limits: { maxLineBytes: 50 } });
+    child.stdout.write(`D\t${'x'.repeat(100)}\n`);
+    await expect(result).rejects.toThrow(/line too long/);
+  });
+
   it('ends the run on a line that never ends', async () => {
     const { child, result } = setup({ limits: { maxLineBytes: 1000 } });
     child.stdout.write('x'.repeat(1001));

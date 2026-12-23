@@ -132,6 +132,9 @@ export function buildSandboxFlags(): string[] {
     // the process (no file system, no child process).
     '--allow-worker',
     '--no-warnings',
+    // Lets the worker give a dynamic import() its own refusal (see the worker
+    // source). The flag adds no module loader for agent code.
+    '--experimental-vm-modules',
     `--max-old-space-size=${WORKER_HEAP_MB}`,
   ];
 }
@@ -601,9 +604,16 @@ export function runInSandbox(
       try {
         let at = text.indexOf('\n');
         while (at >= 0 && !settled) {
-          const line = parts.length
-            ? parts.join('') + text.slice(0, at)
-            : text.slice(0, at);
+          const head = text.slice(0, at);
+          // The limit counts UTF-8 bytes, also for a line that ends in this
+          // chunk. The text is not joined before the check.
+          if (
+            partsLength + Buffer.byteLength(head, 'utf8') >
+            limits.maxLineBytes
+          ) {
+            throw new SandboxProtocolError('line too long');
+          }
+          const line = parts.length ? parts.join('') + head : head;
           parts = [];
           partsLength = 0;
           text = text.slice(at + 1);
@@ -612,7 +622,7 @@ export function runInSandbox(
         }
         if (!settled && text.length > 0) {
           parts.push(text);
-          partsLength += text.length;
+          partsLength += Buffer.byteLength(text, 'utf8');
           if (partsLength > limits.maxLineBytes) {
             throw new SandboxProtocolError('line too long');
           }

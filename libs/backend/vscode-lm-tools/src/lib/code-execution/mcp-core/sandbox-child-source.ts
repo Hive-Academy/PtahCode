@@ -302,6 +302,18 @@ function seal(target, names) {
   seal(wt, ['Worker']);
   var os = require('node:os');
   seal(os, ['userInfo', 'homedir', 'hostname', 'networkInterfaces']);
+  // Second layer: the agent code has no route to a host object, but the host
+  // objects that exist in this thread must not offer a loader, a native
+  // binding, a network client or host data, if a route is ever found.
+  seal(process, [
+    'getBuiltinModule', 'binding', '_linkedBinding', 'dlopen', 'mainModule',
+    '_rawDebug',
+  ]);
+  if (process.report) seal(process.report, ['getReport', 'writeReport']);
+  // A delete does not run the lazy getter that loads the client library.
+  ['fetch', 'WebSocket', 'EventSource'].forEach(function (name) {
+    try { delete globalThis[name]; } catch (e) {}
+  });
 })();
 `;
 
@@ -395,8 +407,21 @@ Object.setPrototypeOf(hostTimers, null);
 var context = vm.createContext(Object.create(null), {
   codeGeneration: { strings: true, wasm: false },
 });
+// A dynamic import() that the code starts has no loader. Without a callback
+// Node rejects it with an error of the HOST realm, and that error leads to the
+// host process object. The callback throws an error that is made inside the
+// context, so the rejection holds no host object.
+var makeImportError = vm.runInContext(
+  '(function (message) { var e = new TypeError(message); e.code = "ERR_SANDBOX_IMPORT"; return e; })',
+  context,
+  { filename: 'ptah-sandbox-import.js' }
+);
+function importModuleDynamically() {
+  throw makeImportError('Dynamic import is not available in the Ptah sandbox');
+}
 var makeRunner = vm.runInContext(BOOTSTRAP, context, {
   filename: 'ptah-sandbox-bootstrap.js',
+  importModuleDynamically: importModuleDynamically,
 });
 makeRunner(bridge, logConsole, hostTimers, done, data.shape)(data.src);
 `;

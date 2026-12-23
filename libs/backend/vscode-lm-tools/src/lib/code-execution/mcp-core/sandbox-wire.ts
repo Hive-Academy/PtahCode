@@ -235,6 +235,10 @@ export function parseProcessFrame(line: string): ProcessFrame {
     };
   }
   if (type === FRAME_DONE) {
+    // The payload is checked in UTF-8 bytes before it is parsed.
+    if (Buffer.byteLength(line, 'utf8') - 2 > MAX_DONE_FRAME_BYTES) {
+      throw new SandboxProtocolError('result too large');
+    }
     return { type: 'done', outcome: parseOutcome(line.slice(2)) };
   }
   throw new SandboxProtocolError('unknown frame');
