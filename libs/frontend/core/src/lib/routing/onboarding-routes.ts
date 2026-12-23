@@ -40,6 +40,21 @@ export interface OnboardingTarget {
   readonly queryParams: Readonly<Record<string, string>>;
 }
 
+export type OnboardingReadyStep = 'connect' | 'project' | 'cli';
+
+export type ReadyLink =
+  | { readonly destination: 'cli' }
+  | { readonly destination: 'settings'; readonly tab: 'providers'; readonly drawer?: OnboardingReadyOpen };
+
+export function resolveReadyLink(query: Readonly<Record<string, unknown>>): ReadyLink {
+  const area = query[ONBOARDING_READY_QUERY.area];
+  if (area === 'cli') return { destination: 'cli' };
+  const drawer = parseOnboardingReadyOpen(query[ONBOARDING_READY_QUERY.open]);
+  if (drawer) return { destination: 'settings', tab: 'providers', drawer };
+  if (area === 'providers') return { destination: 'settings', tab: 'providers' };
+  return { destination: 'cli' };
+}
+
 /** The settings area a "Get ready" settings page shows. */
 export type OnboardingReadyArea = 'providers' | 'cli';
 

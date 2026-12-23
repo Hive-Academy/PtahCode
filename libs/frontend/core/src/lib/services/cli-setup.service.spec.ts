@@ -1,6 +1,8 @@
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { MESSAGE_TYPES, type CliInstallState } from '@ptah-extension/shared';
 import { createMockRpcService, rpcError, rpcSuccess } from '../../testing';
+import { AppStateManager } from './app-state.service';
 import { ClaudeRpcService } from './claude-rpc.service';
 import { CliSetupService, parseCliInstallState } from './cli-setup.service';
 import { VSCodeService } from './vscode.service';
@@ -13,15 +15,26 @@ const running: CliInstallState = {
   lines: [{ stream: 'stdout', text: 'Downloading' }],
 };
 
-function setup(isElectron = true) {
+function setup(isElectron = true, isRemoteClient = false) {
   const rpc = createMockRpcService();
+  const connected = signal(true);
+  rpc.call.mockResolvedValue(rpcSuccess({ state: null }));
   TestBed.configureTestingModule({
     providers: [
+      { provide: AppStateManager, useValue: { isConnected: connected } },
       { provide: ClaudeRpcService, useValue: rpc },
-      { provide: VSCodeService, useValue: { isElectron } },
+      { provide: VSCodeService, useValue: { isElectron, isRemoteClient, isConnected: signal(true) } },
     ],
   });
-  return { rpc, service: TestBed.inject(CliSetupService) };
+  const service = TestBed.inject(CliSetupService);
+  return { rpc, service, connected };
+}
+
+async function setupAvailable() {
+  const context = setup();
+  TestBed.flushEffects();
+  await Promise.resolve();
+  return context;
 }
 
 const push = (service: CliSetupService, payload: unknown) =>
@@ -35,7 +48,7 @@ describe('CliSetupService', () => {
   });
 
   it('starts an install with only the provider id and keeps the reply snapshot', async () => {
-    const { rpc, service } = setup();
+    const { rpc, service } = await setupAvailable();
     rpc.call.mockResolvedValue(rpcSuccess({ ok: true, state: running }));
     await expect(service.install('claude-cli')).resolves.toEqual({ ok: true, state: running });
     expect(rpc.call).toHaveBeenCalledWith(
@@ -47,7 +60,7 @@ describe('CliSetupService', () => {
   });
 
   it('passes typed refusals through and reports an RPC failure as unavailable', async () => {
-    const { rpc, service } = setup();
+    const { rpc, service } = await setupAvailable();
     rpc.call.mockResolvedValueOnce(rpcSuccess({ ok: false, reason: 'already-installed' }));
     await expect(service.install('kimi-cli')).resolves.toEqual({
       ok: false,
@@ -59,6 +72,80 @@ describe('CliSetupService', () => {
       reason: 'unavailable',
     });
     expect(service.installState('kimi-cli')()).toBeNull();
+  });
+
+  it('probes once on connect and accepts a null snapshot as capability evidence', async () => {
+    const { service, rpc, connected } = setup();
+    connected.set(false);
+    TestBed.flushEffects();
+    expect(rpc.call).not.toHaveBeenCalled();
+    connected.set(true);
+    TestBed.flushEffects();
+    expect(service.available).toBe(false);
+    await Promise.resolve();
+    expect(service.available).toBe(true);
+    TestBed.flushEffects();
+    expect(rpc.call.mock.calls).toEqual([
+      ['agent:getCliInstallState', { providerId: 'claude-cli' }, { timeout: 15_000 }],
+    ]);
+    connected.set(false);
+    expect(service.available).toBe(false);
+  });
+
+  it('keeps a proven capability after a later read fails', async () => {
+    const { service, rpc } = setup();
+    TestBed.flushEffects();
+    await Promise.resolve();
+    expect(service.available).toBe(true);
+    rpc.call.mockResolvedValueOnce(rpcError('timeout'));
+    await service.refreshState('claude-cli');
+    expect(service.available).toBe(true);
+  });
+
+  it('keeps progress that arrives before the capability probe settles', async () => {
+    const { service } = setup();
+    TestBed.flushEffects();
+    push(service, running);
+    await Promise.resolve();
+    expect(service.installState('claude-cli')()).toEqual(running);
+  });
+
+  it('keeps Install unavailable for a missing method and retries on refresh', async () => {
+    const { service, rpc } = setup();
+    rpc.call.mockResolvedValueOnce(rpcError('missing method'));
+    TestBed.flushEffects();
+    await Promise.resolve();
+    expect(service.available).toBe(false);
+    await expect(service.install('claude-cli')).resolves.toEqual({ ok: false, reason: 'unavailable' });
+    await service.refreshState('claude-cli');
+    expect(service.available).toBe(true);
+  });
+
+  it('ignores a successful probe from a disconnected host after reconnect', async () => {
+    const { service, rpc, connected } = setup();
+    let finish: () => void = () => { throw new Error('probe did not start'); };
+    rpc.call.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => { resolve(rpcSuccess({ state: running })); };
+    }));
+    TestBed.flushEffects();
+    connected.set(false);
+    TestBed.flushEffects();
+    connected.set(true);
+    rpc.call.mockResolvedValueOnce(rpcError('missing method'));
+    TestBed.flushEffects();
+    finish();
+    await Promise.resolve();
+    expect(service.available).toBe(false);
+    expect(service.installState('claude-cli')()).toBeNull();
+  });
+
+  it('never probes or installs on remote Electron', async () => {
+    const { service, rpc } = setup(true, true);
+    TestBed.flushEffects();
+    await service.refreshState('claude-cli');
+    await expect(service.install('claude-cli')).resolves.toEqual({ ok: false, reason: 'unavailable' });
+    expect(service.available).toBe(false);
+    expect(rpc.call).not.toHaveBeenCalled();
   });
 
   it('does nothing outside Electron', async () => {
@@ -73,8 +160,8 @@ describe('CliSetupService', () => {
     expect(rpc.call).not.toHaveBeenCalled();
   });
 
-  it('applies progress pushes and never reopens a finished run', () => {
-    const { service } = setup();
+  it('applies progress pushes and never reopens a finished run', async () => {
+    const { service } = await setupAvailable();
     push(service, running);
     const done = { ...running, status: 'succeeded', exitCode: 0, endedAt: 200 };
     push(service, done);
@@ -86,8 +173,8 @@ describe('CliSetupService', () => {
     expect(service.installState('claude-cli')()?.runId).toBe('run-2');
   });
 
-  it('drops malformed pushes and clips long lines', () => {
-    const { service } = setup();
+  it('drops malformed pushes and clips long lines', async () => {
+    const { service } = await setupAvailable();
     push(service, { ...running, providerId: 'cursor-cli' });
     push(service, { ...running, status: 'weird' });
     expect(service.installState('claude-cli')()).toBeNull();
@@ -107,7 +194,7 @@ describe('CliSetupService', () => {
   });
 
   it('cancels and opens sign-in through the typed methods', async () => {
-    const { rpc, service } = setup();
+    const { rpc, service } = await setupAvailable();
     rpc.call.mockResolvedValueOnce(rpcSuccess({ cancelled: true }));
     await expect(service.cancel('claude-cli')).resolves.toBe(true);
     rpc.call.mockResolvedValueOnce(rpcSuccess({ ok: false, reason: 'no-terminal' }));
@@ -145,6 +232,7 @@ describe('CliSetupService', () => {
 
   it('gives up after 5 minutes and keeps one timer per provider', async () => {
     const { service } = setup();
+    await jest.advanceTimersByTimeAsync(0);
     const first = jest.fn().mockResolvedValue(false);
     const second = jest.fn().mockResolvedValue(false);
     service.watchSignIn('kimi-cli', first);
@@ -157,8 +245,9 @@ describe('CliSetupService', () => {
     expect(jest.getTimerCount()).toBe(0);
   });
 
-  it('releases watch timers on destroy', () => {
+  it('releases watch timers on destroy', async () => {
     const { service } = setup();
+    await jest.advanceTimersByTimeAsync(0);
     service.watchSignIn('claude-cli', jest.fn().mockResolvedValue(false));
     expect(jest.getTimerCount()).toBe(1);
     TestBed.resetTestingModule();

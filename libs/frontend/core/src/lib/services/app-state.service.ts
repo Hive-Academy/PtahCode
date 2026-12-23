@@ -34,7 +34,7 @@ import {
   resolveSurfaceAlias,
   type ViewType,
 } from '../routing/surface-routes';
-import { onboardingReadyTarget } from '../routing/onboarding-routes';
+import { onboardingReadyTarget, type OnboardingReadyOpen, type OnboardingReadyStep } from '../routing/onboarding-routes';
 import {
   marketplaceRouteCommands,
   type MarketplaceRoute,
@@ -202,7 +202,15 @@ export type SettingsTabId =
   | 'pro-features'
   | 'tools';
 
+export interface SettingsReturn {
+  readonly step: OnboardingReadyStep;
+  readonly focusKey: string | null;
+}
+
+export type RequestedDrawerSettled = 'opened' | 'unavailable';
+
 export interface PendingSettingsTab {
+  drawer?: OnboardingReadyOpen;
   tab: SettingsTabId;
   providerId?: string;
   section?:
@@ -811,6 +819,7 @@ export class AppStateManager implements MessageHandler {
   readonly sessionOpenRequest = this._sessionOpenRequest.asReadonly();
   /** Latest request to prefill a targeted chat composer without sending. */
   readonly composerPrefillRequest = this._composerPrefillRequest.asReadonly();
+  readonly settingsReturn = signal<SettingsReturn | null>(null);
   readonly pendingSettingsTab = this._pendingSettingsTab.asReadonly();
   /**
    * Active tab id inside the Thoth hub (memory / skills / cron / gateway),
@@ -1661,8 +1670,21 @@ export class AppStateManager implements MessageHandler {
     this._chatPromptRequest.set(null);
   }
 
-  requestSettingsTab(target: PendingSettingsTab): void {
+  requestSettingsTab(target: PendingSettingsTab, returnTo: SettingsReturn | null = null): void {
+    this.settingsReturn.set(returnTo);
     this._pendingSettingsTab.set(target);
+  }
+
+  cancelSettingsTabRequest(target: PendingSettingsTab): void {
+    if (this._pendingSettingsTab() !== target) return;
+    this._pendingSettingsTab.set(null);
+    this.settingsReturn.set(null);
+  }
+
+  settleRequestedDrawer(target: PendingSettingsTab, result: RequestedDrawerSettled): void {
+    if (target.drawer && this._pendingSettingsTab() === target && result === 'opened') {
+      this.consumePendingSettingsTab();
+    }
   }
 
   /**
