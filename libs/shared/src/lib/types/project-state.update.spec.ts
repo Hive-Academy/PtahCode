@@ -614,6 +614,56 @@ describe('applyProjectStateUpdate stage guard', () => {
     );
     expect(messages(result)).toContain('fresh');
   });
+
+  describe('a blocking decision that waits for the user', () => {
+    // Not costly, so the rules for costly decisions do not apply to it.
+    function waiting(status: 'open' | 'deferred' = 'open'): ProjectState {
+      const state = blocked(status);
+      state.decisions[1] = { ...state.decisions[1], expensive: false };
+      return state;
+    }
+
+    it('refuses one call that clears blocksStage and raises the stage', () => {
+      const result = run(
+        ok(waiting()),
+        parse({
+          ...forward,
+          upsert: { decisions: [{ id: 'after-edit', blocksStage: false }] },
+        }),
+      );
+      expect(result.kind).toBe('rejected');
+      expect(messages(result)).toContain('"blocksStage" cannot be cleared');
+    });
+
+    it('refuses one call that removes the decision and raises the stage', () => {
+      const result = run(
+        ok(waiting('deferred')),
+        parse({ ...forward, remove: { decisions: ['after-edit'] } }),
+      );
+      expect(result.kind).toBe('rejected');
+      expect(messages(result)).toContain('cannot be removed');
+    });
+
+    it('refuses the clear in the first of two calls, so the second raise stays refused', () => {
+      const state = waiting();
+      const first = run(
+        ok(state),
+        parse({ upsert: { decisions: [{ id: 'after-edit', blocksStage: false }] } }),
+      );
+      expect(first.kind).toBe('rejected');
+      const second = run(ok(state), parse(forward));
+      expect(second.kind).toBe('rejected');
+      expect(messages(second)).toContain('after-edit');
+    });
+
+    it('refuses to remove it with no stage change', () => {
+      const result = run(
+        ok(waiting()),
+        parse({ remove: { decisions: ['after-edit'] } }),
+      );
+      expect(result.kind).toBe('rejected');
+    });
+  });
 });
 
 describe('applyProjectStateUpdate user-owned values', () => {
