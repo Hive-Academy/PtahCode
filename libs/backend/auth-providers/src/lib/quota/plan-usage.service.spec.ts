@@ -1690,6 +1690,43 @@ describe('PlanUsageService', () => {
       await expect(pending).resolves.toMatchObject({ status: 'available' });
     });
 
+    it('stops serving the saved reading once a background read has failed', async () => {
+      const h = harness();
+      await h.service.getOwnerSnapshot(codexTarget());
+      h.advance(PLAN_USAGE_CACHE_TTL_MS + 1);
+      h.getAccountUsage.mockRejectedValue(new Error('signed out'));
+      await expect(h.service.getOwnerSnapshot(codexTarget(), { background: true }))
+        .resolves.toMatchObject({ status: 'available' });
+      await new Promise((resolve) => setImmediate(resolve));
+
+      await expect(h.service.getOwnerSnapshot(codexTarget(), { background: true }))
+        .resolves.toMatchObject({ status: 'stale' });
+      expect(h.getAccountUsage).toHaveBeenCalledTimes(3);
+    });
+
+    it('measures the age of a saved reading from the time the provider was read', async () => {
+      const h = harness();
+      h.getAccountUsage.mockResolvedValueOnce(codexAvailable(h.time() - FRESHNESS_MS));
+      await h.service.getOwnerSnapshot(codexTarget());
+      h.advance(PLAN_USAGE_CACHE_TTL_MS + 1);
+      h.getAccountUsage.mockRejectedValueOnce(new Error('offline'));
+
+      await expect(h.service.getOwnerSnapshot(codexTarget(), { background: true }))
+        .resolves.toMatchObject({ status: 'stale' });
+    });
+
+    it('still cancels a background refresh when its caller leaves', async () => {
+      const h = harness();
+      h.getAccountUsage.mockReturnValueOnce(deferred<CodexAccountUsageResult>().promise);
+      const controller = new AbortController();
+      const pending = h.service.getOwnerSnapshot(codexTarget(), {
+        signal: controller.signal, background: true, refresh: true,
+      });
+      controller.abort();
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      expect(h.getAccountUsage.mock.calls[0][0]?.signal?.aborted).toBe(true);
+    });
+
     it('rejects at once for an already-aborted signal without reading', async () => {
       const h = harness();
       await expect(

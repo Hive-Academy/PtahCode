@@ -56,7 +56,8 @@ export const BURN_ADJUST = {
 
 /**
  * End-to-end routing budget in milliseconds for each stage. The gate budget
- * holds {@link GATHER_BUDGET_MS} plus 6 s for the decision model.
+ * holds {@link GATHER_BUDGET_MS}, then 6 s for the decision model and the
+ * {@link ROUTE_RETURN_RESERVE_MS}.
  */
 export const ROUTE_DEADLINE_MS = { 'gate-0.1': 11_000, 'pre-flight': 4000 } as const;
 

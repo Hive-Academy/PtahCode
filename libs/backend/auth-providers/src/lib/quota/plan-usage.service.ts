@@ -197,6 +197,8 @@ interface CachedReading {
   readonly reading: PlanUsageReading;
   readonly readAt: number;
   readonly sequence: number;
+  /** A later read completed without replacing this entry: it may be out of date. */
+  superseded?: boolean;
 }
 
 interface Flight {
@@ -409,13 +411,15 @@ export class PlanUsageService {
     const flight =
       active ?? this.startFlight(target, options.refresh === true, options.allowCliFallback === true,
         antigravity && options.refresh ? refreshKey : keyForFlight);
-    if (options.background) flight.pinned = true;
+    if (options.background && !options.refresh) flight.pinned = true;
     return this.join(flight, signal);
   }
 
   private servesWhileRefreshing(cached: CachedReading, options: PlanUsageRequestOptions): boolean {
-    return options.background === true && cached.reading.status === 'available' &&
-      this.now() - cached.readAt <= FRESHNESS_MS;
+    if (!options.background || cached.superseded || cached.reading.status !== 'available') return false;
+    // The provider's read time: a reader may return a reading it saved earlier.
+    const readAt = cached.reading.readAt ?? cached.reading.fetchedAt ?? cached.readAt;
+    return this.now() - readAt <= FRESHNESS_MS;
   }
 
   /** One pinned read for the entry a `background` caller was just served. */
@@ -665,9 +669,11 @@ export class PlanUsageService {
   ): PlanLimitOwnerSnapshot {
     if (this.disposed) throw abortError();
     const owner = target.ownerRef;
-    if (reading.sourceInvalid) return this.assemble(owner, reading);
     const key = usageScopeKey(target);
     const cached = this.cache.get(key);
+    // A successful read replaces the entry below; every other outcome leaves it marked.
+    if (cached && cached.sequence < sequence) cached.superseded = true;
+    if (reading.sourceInvalid) return this.assemble(owner, reading);
     if (cached && cached.sequence > sequence) return this.assemble(owner, cached.reading);
     if (isTransientFailure(reading)) {
       const since = this.failingSince.get(key) ?? this.now();
