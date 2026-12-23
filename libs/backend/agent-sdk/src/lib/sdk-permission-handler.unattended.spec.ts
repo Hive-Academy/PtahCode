@@ -18,6 +18,7 @@ import {
 import { MESSAGE_TYPES, type PermissionLevel } from '@ptah-extension/shared';
 
 import { SdkPermissionHandler } from './sdk-permission-handler';
+import { LIMITED_CHILD_FREE_PTAH_TOOLS } from './permission/limited-child-ptah-tools';
 import { ASK_USER_QUESTION_IDLE_TIMEOUT_MS } from './permission/ask-user-question.service';
 import {
   UnattendedSessionPolicyRegistry,
@@ -159,6 +160,131 @@ describe('SdkPermissionHandler — unattended session policy', () => {
   afterEach(() => {
     jest.useRealTimers();
     container.clearInstances();
+  });
+
+  describe('child session permission levels', () => {
+    const childPolicy = (denyWindowMs = 100) =>
+      makePolicy({ parentRoutingId: OTHER_TAB, denyWindowMs });
+    const promptTools = [
+      'mcp__ptah__execute_code',
+      'mcp__ptah__ptah_future_tool',
+      'mcp__ptah__ptah_agent_stop',
+      'mcp__ptah__ptah_agent_message_control',
+    ];
+
+    it('allows unrestricted tools at yolo and denies cron writes without prompting', async () => {
+      const h = makeHarness();
+      h.registry.register(CHILD_TAB, childPolicy());
+      const callback = h.callbackFor(CHILD_TAB, 'yolo');
+      for (const tool of [
+        'execute_code',
+        'ptah_browser_navigate',
+        'ptah_browser_click',
+        'ptah_harness_install_mcp_server',
+        'ptah_harness_create_skill',
+        'ptah_git_worktree_add',
+        'ptah_git_worktree_remove',
+        'ptah_web_search',
+        'ptah_session_send',
+        'ptah_task_cleanup_completed',
+        'ptah_json_validate',
+        'ptah_future_tool',
+      ]) {
+        expect((await invoke(callback, 'mcp__ptah__' + tool, {})).behavior).toBe('allow');
+      }
+      expect((await invoke(callback, 'Write', { file_path: path.resolve(WRITABLE_ROOT, '../outside') })).behavior).toBe('allow');
+      expect((await invoke(callback, 'Bash', { command: 'node --version' })).behavior).toBe('allow');
+      for (const action of ['create', 'update', 'delete', 'toggle', 'run_now']) {
+        expect((await invoke(callback, 'mcp__ptah__ptah_cron_' + action, {})).behavior).toBe('deny');
+      }
+      expect(h.webviewManager.sendMessage).not.toHaveBeenCalled();
+    });
+
+    describe.each(['ask', 'auto-edit'] as const)('%s', (level) => {
+      it('allows every free tool without a prompt', async () => {
+        const h = makeHarness();
+        h.registry.register(CHILD_TAB, childPolicy(0));
+        const callback = h.callbackFor(CHILD_TAB, level);
+        for (const tool of LIMITED_CHILD_FREE_PTAH_TOOLS) {
+          expect((await invoke(callback, tool, {})).behavior).toBe('allow');
+        }
+        expect(h.webviewManager.sendMessage).not.toHaveBeenCalled();
+      });
+
+      it.each(promptTools)('bounds approval for %s', async (tool) => {
+        jest.useFakeTimers();
+        const h = makeHarness();
+        const callback = h.callbackFor(CHILD_TAB, level);
+        for (const windowMs of [0, 100]) {
+          h.registry.register(CHILD_TAB, childPolicy(windowMs));
+          const pending = invoke(callback, tool, {});
+          await flushMicrotasks();
+          if (windowMs) {
+            expect(h.permissionRequests()).toHaveLength(1);
+            expect(h.permissionRequests()[0].payload['tabId']).toBe(CHILD_TAB);
+            jest.advanceTimersByTime(windowMs);
+          } else {
+            expect(h.webviewManager.sendMessage).not.toHaveBeenCalled();
+          }
+          const message = denyMessage(await pending);
+          expect(message).toContain(tool);
+          expect(message).toContain(`needs approval because the child session runs at level ${level} under its parent`);
+          expect(message).toContain('ptah_agent_report');
+        }
+      });
+
+      it('honors human approval', async () => {
+        const h = makeHarness();
+        h.registry.register(CHILD_TAB, childPolicy());
+        const pending = invoke(h.callbackFor(CHILD_TAB, level), promptTools[0], {});
+        await flushMicrotasks();
+        const id = h.permissionRequests()[0].payload['id'] as string;
+        h.handler.handleResponse(id, { id, decision: 'allow' });
+        expect((await pending).behavior).toBe('allow');
+      });
+    });
+
+    it('enforces plan mode even when the parent tab is live', async () => {
+      const h = makeHarness({ liveSessions: new Set([OTHER_TAB]) });
+      h.registry.register(CHILD_TAB, childPolicy());
+      const callback = h.callbackFor(CHILD_TAB, 'plan');
+      for (const tool of ['Read', 'Task', 'mcp__ptah__ptah_read_symbol', 'mcp__ptah__ptah_agent_report']) {
+        expect((await invoke(callback, tool, {})).behavior).toBe('allow');
+      }
+      const input = { command: 'git status', file_path: path.join(WRITABLE_ROOT, 'file') };
+      for (const tool of ['Write', 'Bash', 'ExitPlanMode', 'mcp__ptah__execute_code', 'mcp__ptah__ptah_agent_spawn']) {
+        const message = denyMessage(await invoke(callback, tool, input));
+        expect(message).toContain(tool);
+        expect(message).toContain('parent session is in plan mode');
+        expect(message).toContain('read-only');
+        expect(message).toContain('ptah_agent_report');
+      }
+      expect(h.webviewManager.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('treats a child whose level cannot be read as ask', async () => {
+      const h = makeHarness();
+      h.registry.register(CHILD_TAB, childPolicy(0));
+      const callback = h.handler.createCallback(
+        CHILD_TAB as SessionIdParam,
+        undefined,
+        CHILD_TAB as TabIdParam,
+        () => undefined as unknown as PermissionLevel,
+        CHILD_TAB,
+      );
+      expect((await invoke(callback, 'mcp__ptah__ptah_agent_report', {})).behavior).toBe('allow');
+      const message = denyMessage(await invoke(callback, 'mcp__ptah__execute_code', {}));
+      expect(message).toContain('runs at level ask');
+    });
+
+    it('allows host tools for an ask lane policy without a parent routing id', async () => {
+      const h = makeHarness();
+      h.registry.register(CHILD_TAB, makePolicy({ denyWindowMs: 0 }));
+      for (const tool of promptTools) {
+        expect((await invoke(h.callbackFor(CHILD_TAB), tool, {})).behavior).toBe('allow');
+      }
+      expect(h.webviewManager.sendMessage).not.toHaveBeenCalled();
+    });
   });
 
   describe('allowed without a prompt', () => {
@@ -572,14 +698,14 @@ describe('SdkPermissionHandler — unattended session policy', () => {
   describe('routed to a live parent tab', () => {
     const PARENT_TAB = OTHER_TAB;
 
-    it('AskUserQuestion: routed to the live parent, named with childLabel', async () => {
+    it.each(['ask', 'plan'] as const)('routes AskUserQuestion to the live parent at %s', async (level) => {
       const h = makeHarness({ liveSessions: new Set([PARENT_TAB]) });
       h.registry.register(
         CHILD_TAB,
         makePolicy({ parentRoutingId: PARENT_TAB, childLabel: 'fix (branch)' }),
       );
 
-      const pending = invoke(h.callbackFor(CHILD_TAB), 'AskUserQuestion', {
+      const pending = invoke(h.callbackFor(CHILD_TAB, level), 'AskUserQuestion', {
         questions: [{ question: 'Continue?', options: [{ label: 'Yes' }] }],
       });
       await flushMicrotasks();

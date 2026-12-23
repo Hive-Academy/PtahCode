@@ -1697,7 +1697,10 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       );
     });
 
-    it('passes a privileged, phase-scoped Ptah MCP binding to the Kimi ACP peer', async () => {
+    it.each([
+      [undefined, 'privileged'],
+      ['plan', 'lane-report'],
+    ] as const)('issues a phase-scoped Kimi MCP binding for permission %s with capability %s', async (permission, capability) => {
       const port = 51821;
       const workingDirectory = '/workspace/root';
       const token = 'a'.repeat(43);
@@ -1735,6 +1738,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         const { agentId } = await harness.manager.spawn({
           task: 'Use Ptah tools',
           cli: 'kimi',
+          permission,
           workingDirectory,
           phase: phaseDispatch(['ptah_task_create']),
         });
@@ -1744,7 +1748,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
             kind: 'agent',
             agentId,
             workspaceRoot: workingDirectory,
-            capability: 'privileged',
+            capability,
             phaseKind: 'implement',
             disallowedTools: ['ptah_task_create'],
           },

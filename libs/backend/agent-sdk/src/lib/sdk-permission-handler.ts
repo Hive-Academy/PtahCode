@@ -60,6 +60,7 @@ import {
   isLaneOwnPtahTool,
   isPlanLaneAllowedPtahTool,
 } from './permission/plan-lane-tool-policy';
+import { isLimitedChildFreePtahTool } from './permission/limited-child-ptah-tools';
 import {
   CRON_UNATTENDED_DENY_MESSAGE,
   isCronMutatingTool,
@@ -108,6 +109,11 @@ const PAUSED_SESSION_ALLOWED_TOOLS: ReadonlySet<string> = new Set([
   `${PTAH_MCP_TOOL_PREFIX}ptah_session_handoff_ack`,
   `${PTAH_MCP_TOOL_PREFIX}ptah_agent_report`,
 ]);
+
+/** Child sessions carry a parent routing id even while the parent tab is closed. */
+function isChildSessionPolicy(policy: UnattendedSessionPolicy): boolean {
+  return policy.parentRoutingId !== undefined;
+}
 
 /** Used when a paused disposition carries no notice. */
 const GENERIC_PAUSED_DENY =
@@ -864,6 +870,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       if (unattendedPolicy) {
         return await this.decideUnattendedToolCall(
           unattendedPolicy,
+          levelResolver,
           toolName,
           input,
           options.signal,
@@ -1127,7 +1134,8 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
    * policy cannot prove safe is prompted, never allowed.
    *
    * `AskUserQuestion` and `ExitPlanMode` (plan approval) are the two
-   * exceptions that park waiting for a human. When `policy.parentRoutingId`
+   * exceptions that park waiting for a human. A plan child refuses
+   * `ExitPlanMode` immediately. Otherwise, when `policy.parentRoutingId`
    * names a live parent tab, both are routed there instead, named with
    * `policy.childLabel`; the user answers in the tab they actually work in.
    * The routed `ExitPlanMode` card is bounded by
@@ -1146,6 +1154,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
    */
   private async decideUnattendedToolCall(
     policy: UnattendedSessionPolicy,
+    levelResolver: (() => PermissionLevel) | undefined,
     toolName: string,
     input: Record<string, unknown>,
     signal: AbortSignal,
@@ -1184,6 +1193,29 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         interrupt: false,
       };
     }
+    const isChild = isChildSessionPolicy(policy);
+    // A child whose level cannot be read is limited, never unrestricted.
+    const childLevel = isChild
+      ? ((levelResolver ? levelResolver() : this._permissionLevel) ?? 'ask')
+      : undefined;
+    if (childLevel === 'plan') {
+      if (
+        SAFE_TOOLS.includes(toolName) ||
+        toolName === 'Task' ||
+        (isPlanLaneAllowedPtahTool(toolName) && !this.isGatewayTool(toolName))
+      ) {
+        return allow;
+      }
+      return {
+        behavior: 'deny',
+        message: formatHostPermissionDenial(
+          toolName,
+          'the parent session is in plan mode, which is read-only',
+          'Continue with reads. Put the plan or findings in the final message and report with ptah_agent_report. Do not retry.',
+        ),
+        interrupt: false,
+      };
+    }
     if (toolName === 'ExitPlanMode') {
       const parentTabId = this.liveParentTabId(policy);
       if (parentTabId) {
@@ -1209,11 +1241,12 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       );
       return allow;
     }
+    const hostPtahTool =
+      toolName.startsWith(PTAH_MCP_TOOL_PREFIX) && !this.isGatewayTool(toolName);
     if (
       SAFE_TOOLS.includes(toolName) ||
       SUBAGENT_TOOLS.includes(toolName) ||
-      (toolName.startsWith(PTAH_MCP_TOOL_PREFIX) &&
-        !this.isGatewayTool(toolName))
+      (hostPtahTool && (!isChild || isLimitedChildFreePtahTool(toolName)))
     ) {
       this.logger.debug(
         `[SdkPermissionHandler] Unattended policy allowed: ${toolName}`,
@@ -1247,11 +1280,13 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       outOfPolicyReason = `the tool "${toolName}" is not covered by the unattended policy`;
     }
 
-    const policyDenyMessage = this.buildUnattendedDenyMessage(
-      policy,
-      toolName,
-      outOfPolicyReason,
-    );
+    const policyDenyMessage = hostPtahTool && isChild
+      ? formatHostPermissionDenial(
+          toolName,
+          `this call needs approval because the child session runs at level ${childLevel} under its parent`,
+          'Reads, status tools, ptah_agent_report, lane tools (ptah_agent_spawn, ptah_agent_message) and task tools (ptah_task_create, ptah_task_update) are available without approval. Do not retry. Report the blocker with ptah_agent_report and continue with other work.',
+        )
+      : this.buildUnattendedDenyMessage(policy, toolName, outOfPolicyReason);
 
     if (policy.denyWindowMs === 0) {
       this.logger.debug(

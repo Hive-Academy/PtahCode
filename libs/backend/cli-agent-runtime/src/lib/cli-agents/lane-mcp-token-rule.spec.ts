@@ -32,6 +32,20 @@ describe('lane MCP token rule', () => {
     expect(laneMcpTokenCapability('codex-api')).toBe(laneMcpTokenCapability('codex'));
   });
 
+  it.each(['codex', 'codex-api', 'antigravity', 'copilot', 'kimi', 'opencode', 'cursor', 'grok'] as const)(
+    'restricts the %s token to lane-report in plan mode',
+    (cli) => {
+      expect(laneMcpTokenCapability(cli, 'plan')).toBe('lane-report');
+      for (const permission of [undefined, 'ask', 'auto-edit', 'yolo'] as const) {
+        expect(laneMcpTokenCapability(cli, permission)).toBe('privileged');
+      }
+    },
+  );
+
+  it.each(['claude', 'ptah-cli', 'pi'] as const)('issues no manager token for %s in plan mode', (cli) => {
+    expect(laneMcpTokenCapability(cli, 'plan')).toBeNull();
+  });
+
   const sdkOwned = ['claude', 'ptah-cli'] as const;
   it.each(sdkOwned)('leaves %s credential issuance to SDK assembly', (cli) => {
     expect(laneMcpUsesSdkAssembly(cli)).toBe(true);

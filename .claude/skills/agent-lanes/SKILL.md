@@ -381,15 +381,15 @@ the parent.
   completion that arrived then is held, not lost. Every `ptah_session_*` result ends with those held
   completions under "Held while this session was not live". A child's `ptah_agent_report` while you
   are not live is refused and counted, not queued.
-- **Permissions.** There is no permission, path or parent argument. The child starts at your
-  session's autopilot level as it is at `ptah_session_start`. In full autopilot (YOLO) it runs
-  without prompts, except `AskUserQuestion`, which still routes to you (below). At any other
-  level, file edits inside the worktree and allowlisted Bash commands run without asking;
-  anything else waits in the child's tab for the user, then is denied (`ptah_session_status`
-  shows `awaiting-permission` with the denial time). Plan mode is not inherited: a planning
-  parent's child starts at Ask. A child CAN call `AskUserQuestion` and enter plan mode: the
-  question, or its plan's `ExitPlanMode` approval, is shown in *your* tab, named with the child,
-  and your answer there returns to the child. With you not live, `AskUserQuestion` is refused
+- **Permissions.** The child copies your level at startup. Later level changes and stored Always Allow
+  rules do not pass to it. A plan child is read-only and writes are denied immediately. A YOLO child
+  runs without permission prompts. At ask or auto-edit, worktree edits and allowlisted Bash commands
+  can run without approval. Only a fixed list of Ptah reads, reports, lane and task tools can do so.
+  Other Ptah tools, including `execute_code`, browser, harness and worktree tools, wait for approval
+  in the child's tab and are denied when the deny window expires. The child's `AskUserQuestion`
+  request appears in your tab, and your answer returns to the child. So does the `ExitPlanMode`
+  request of a child that is not in plan mode; a plan child cannot leave plan mode.
+  With you not live, `AskUserQuestion` is refused
   (the child decides itself and reports) while `ExitPlanMode` is allowed.
 - **Limits.** No live-child limit by default; `agentSessions.maxConcurrent` sets a host-wide limit. Depth 1 (a child cannot start sessions).
   An idle child still holds its slot until `ptah_session_stop`. A refusal is returned as text with a

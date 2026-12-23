@@ -1,4 +1,4 @@
-import type { CliType } from '@ptah-extension/shared';
+import type { CliType, LanePermissionMode } from '@ptah-extension/shared';
 
 /**
  * Capability issued to a CLI lane when the host has an MCP port.
@@ -22,8 +22,12 @@ const LANE_MCP_TOKEN_RULE: Record<CliType, 'privileged' | 'sdk-assembly' | null>
   'ptah-cli': 'sdk-assembly',
 };
 
-export function laneMcpTokenCapability(cli: CliType): 'privileged' | null {
-  return LANE_MCP_TOKEN_RULE[cli] === 'privileged' ? 'privileged' : null;
+export function laneMcpTokenCapability(
+  cli: CliType,
+  permission?: LanePermissionMode,
+): 'privileged' | 'lane-report' | null {
+  if (LANE_MCP_TOKEN_RULE[cli] !== 'privileged') return null;
+  return permission === 'plan' ? 'lane-report' : 'privileged';
 }
 
 export function laneMcpUsesSdkAssembly(cli: CliType): boolean {

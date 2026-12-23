@@ -1623,7 +1623,7 @@ export class AgentProcessManager {
     let admittedSdkSessionId: string | undefined;
     let sdkHandle: SdkHandle;
     let issuedMcpToken: string | undefined;
-    const laneMcpCapability = laneMcpTokenCapability(cli);
+    const laneMcpCapability = laneMcpTokenCapability(cli, options.effectivePolicy?.requested?.permission);
     const startupAbort = new AbortController();
     try {
       if (ticket) {

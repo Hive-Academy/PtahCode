@@ -185,6 +185,12 @@ export {
   isPlanLaneAllowedPtahTool,
 } from './lib/permission/plan-lane-tool-policy';
 export {
+  LIMITED_CHILD_FREE_PTAH_TOOLS,
+  LIMITED_CHILD_PROMPTED_PTAH_TOOLS,
+  isLimitedChildFreePtahTool,
+  limitedChildPtahToolClass,
+} from './lib/permission/limited-child-ptah-tools';
+export {
   CRON_MUTATING_TOOL_BASE_NAMES,
   CRON_MUTATING_TOOL_NAMES,
   CRON_UNATTENDED_DENY_MESSAGE,

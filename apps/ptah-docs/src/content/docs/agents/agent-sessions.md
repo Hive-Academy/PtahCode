@@ -110,12 +110,11 @@ Transcripts stay in **Previous sessions**. Clearing never deletes worktrees or b
 
 ## Permissions
 
-A child starts at the parent session's autopilot level, read when `ptah_session_start` runs. Change the level before the start and the child gets the new one.
+A child copies the parent's permission level when it starts. Later changes to the parent's level apply only to the parent. The parent's stored Always Allow rules do not pass to the child.
 
+- **Plan.** The child is read-only. The unattended policy denies writes immediately.
+- **Ask and auto-edit.** Worktree edits and allowlisted Bash commands can run without approval. For Ptah tools, only a fixed list of reads, reports, lane and task tools can run without approval. Other Ptah tools, including `execute_code`, browser, harness and worktree tools, wait for approval in the child's tab. Unanswered requests are denied when the deny window expires.
 - **Full autopilot (YOLO).** The child runs without permission prompts.
-- **Any other level.** The child runs without a permission prompt for two things only: file edits inside its own worktree, and Bash commands that start with an entry of the allowlist below. Any other action waits in the child's tab for you to answer, and is **denied** when the wait window ends.
-
-`AskUserQuestion` and plan mode are not available to a child at any level. A parent in plan mode starts its child at Ask.
 
 A child cannot start sessions of its own (depth is limited to 1).
 
