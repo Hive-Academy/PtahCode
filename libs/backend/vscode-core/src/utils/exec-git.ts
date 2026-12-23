@@ -564,9 +564,9 @@ const GIT_DETERMINISTIC_ENV: Readonly<Record<string, string>> = {
  * Options placed before the subcommand of every git child this module starts.
  *
  * - `core.fsmonitor=false` never starts a file monitor program named in the
- *   repository configuration. Every subcommand gets it. On a git through
- *   2.35.1 the value names a hook program that does not exist, so git does a
- *   full scan.
+ *   repository configuration. Every subcommand gets it. A git through
+ *   2.35.1 reads the value as the name of a hook program. When that program
+ *   fails, git does a full scan.
  * - `safe.bareRepository=explicit` stops git from using a directory that has
  *   no `.git` entry as a repository, unless `--git-dir` or `GIT_DIR` names it.
  *   Linked worktrees and submodules have a `.git` file, so they are not

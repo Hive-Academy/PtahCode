@@ -32,6 +32,9 @@ const REPOSITORY_KEYS = [
   'GIT_PREFIX',
   'GIT_CONFIG_PARAMETERS',
   'GIT_CONFIG_COUNT',
+  'GIT_CONFIG',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
 ] as const;
 const CLEAN_ENV = Object.fromEntries(
   Object.entries(process.env).filter(
@@ -134,7 +137,13 @@ describe('execGit file monitor option', () => {
   function repoWithMonitorProbe(): { repo: string; marker: string } {
     const repo = makeRepo('monitor');
     const marker = path.join(tempDir('marker'), 'marker.txt');
-    plainGit(repo, 'config', 'core.fsmonitor', writeProbe(repo, marker));
+    plainGit(
+      repo,
+      'config',
+      '--local',
+      'core.fsmonitor',
+      writeProbe(repo, marker),
+    );
     return { repo, marker };
   }
 
@@ -239,7 +248,7 @@ describe('execGit bare repository option', () => {
         ].join('\n'),
         { mode: 0o755 },
       );
-      plainGit(repo, 'config', 'core.hooksPath', posix(hooks));
+      plainGit(repo, 'config', '--local', 'core.hooksPath', posix(hooks));
       fs.writeFileSync(path.join(repo, 'a.txt'), 'changed\n');
 
       const result = await execGit(
@@ -316,7 +325,7 @@ describe('execGit with normal repository layouts', () => {
     fs.writeFileSync(path.join(hooks, 'pre-commit'), `#!/bin/sh\n${probe}\n`, {
       mode: 0o755,
     });
-    plainGit(repo, 'config', 'core.hooksPath', posix(hooks));
+    plainGit(repo, 'config', '--local', 'core.hooksPath', posix(hooks));
     fs.writeFileSync(path.join(repo, 'a.txt'), 'changed\n');
 
     const result = await execGit(['commit', '-q', '-a', '-m', 'change'], repo, {
