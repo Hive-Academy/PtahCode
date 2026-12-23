@@ -874,16 +874,9 @@ export class CodexChatAdapter implements NativeChatAdapter {
     id: SessionId,
   ): Promise<ChatQuestionCards | undefined> {
     if (!this.ports.metadata.readQuestionCards) return undefined;
-    try {
-      const mode = await this.ports.metadata.readQuestionCards(id);
-      return mode === 'page' ? 'page' : undefined;
-    } catch (error) {
-      this.ports.logger.warn(
-        '[CodexChatAdapter] Failed to read persisted question-card mode.',
-        error instanceof Error ? error : new Error(String(error)),
-      );
-      return undefined;
-    }
+    // A failed read rejects the open. A silent fallback would drop the hold.
+    const mode = await this.ports.metadata.readQuestionCards(id);
+    return mode === 'page' ? 'page' : undefined;
   }
 
   private persistMetadata(
