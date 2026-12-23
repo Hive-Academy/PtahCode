@@ -21,7 +21,7 @@ they always get the file monitor option only.
 | `libs/backend/platform-cli/src/git/task-cleanup.adapter.ts` | same list as the Electron adapter | `withGitHostOptions` |
 | `libs/backend/lane-outcomes/src/lib/worktree-change-tracker.ts` | rev-parse, merge-base, for-each-ref, diff (file monitor option only), ls-files | `withGitHostOptions` |
 | `libs/backend/harness-sync/src/lib/gitignore/gitignore-writer.ts` | ls-files | `withGitHostOptions` |
-| `libs/backend/harness-sync/src/lib/targets/retirement-proof.ts` | ls-files (`--error-unmatch`) and the probes of the runner in that file | `withGitHostOptions` |
+| `libs/backend/harness-sync/src/lib/targets/retirement-proof.ts` | ls-files (`--error-unmatch`) | `GIT_HOST_BASE_OPTION_ARGS` only (file monitor option). The bare repository option is left out on purpose: an `unverifiable` answer can lead to a deletion in a workspace without a `.git` entry, and a Git directory with `core.worktree` as the workspace root is refused by that option. `retirement-proof.git-layout.spec.ts` runs this layout with real git. |
 | `libs/backend/cli-agent-runtime/src/lib/capabilities/claude-approval.reader.ts` | rev-parse, ls-files, check-ignore (argv of the caller, with `-C <cwd>`) | `withGitHostOptions` |
 | `apps/ptah-electron/src/services/review/review-command-runner.ts` | any argv that passed its own check; also rev-parse and remote get-url in `inspectCheckout` | `withGitHostOptions` when the command is `git` |
 | `apps/ptah-electron/src/services/review/electron-review-environment.ts` | ls-tree, show | `withGitHostOptions` |

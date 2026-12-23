@@ -50,7 +50,8 @@ const DIRECT_GIT_CALL: readonly RegExp[] = [
   /process\.platform === 'win32' \? \[['"`]git\.exe['"`]\]/,
 ];
 
-const USES_HOST_OPTIONS = /\b(?:withGitHostOptions|gitHostOptionArgs)\(/;
+const USES_HOST_OPTIONS =
+  /\b(?:withGitHostOptions|gitHostOptionArgs|GIT_HOST_BASE_OPTION_ARGS)\b/;
 
 /** Files that start git without the host options, with the reason. */
 const EXEMPT: Readonly<Record<string, string>> = {};
