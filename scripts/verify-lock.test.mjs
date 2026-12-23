@@ -146,6 +146,28 @@ test('a ticket ahead with fewer slots does not block a free higher slot', () => 
   assert.deepEqual(result, { take: 1 });
 });
 
+test('a two-slot ticket waits for a one-slot waiter while slot 1 drains', () => {
+  const queue = [
+    { ...ticket('one-slot'), slots: 1 },
+    { ...ticket('two-slot'), slots: 2 },
+  ];
+  const later = admission({
+    ...base,
+    queue,
+    ticketName: 'two-slot',
+    holders: [holder(1)],
+  });
+  assert.match(later.wait, /queued .*\[one-slot\]/);
+  const first = admission({
+    ...base,
+    queue,
+    ticketName: 'one-slot',
+    slots: 1,
+    holders: [],
+  });
+  assert.deepEqual(first, { take: 0 });
+});
+
 test('PTAH_VERIFY_SLOTS=1 keeps the single-holder behavior', () => {
   const result = admission({
     ...base,

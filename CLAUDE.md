@@ -37,8 +37,8 @@ agent, every subagent and every CLI lane. Repeat them in any task prompt you han
   Do not set Nx’s `cacheDirectory` or `NX_CACHE_DIRECTORY`: that turns the sharing off.
 - Jest shares a disk cache across worktrees in `$XDG_CACHE_HOME/ptah-jest` (Linux, default
   `~/.cache/ptah-jest`), `~/Library/Caches/ptah-jest` (macOS) or `%LOCALAPPDATA%\ptah-jest`
-  (Windows). Set `PTAH_JEST_CACHE_DIR` to a dedicated directory to override it. Verification
-  prunes files unused for 3 days at most once per 24 hours.
+  (Windows). Set `PTAH_JEST_CACHE_DIR` to a dedicated directory to override it. Jest uses one
+  directory per week. Verification deletes generations that are at least two weeks old.
 - Never run workspace-wide checks, and never `nx run-many` across projects you did not change.
 - Never run `build`, `serve`, `dev`, `e2e` or `package` targets unless the user asks for it.
   Exception: agents must run mandatory visual checks for UI changes (see "Product focus: Electron

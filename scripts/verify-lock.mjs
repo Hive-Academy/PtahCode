@@ -380,6 +380,7 @@ const isOldTicket = (ticket) => !ticket.unreadable && ticket.format !== FORMAT;
  * Whether `ticket` at queue index `index` can take one of the `free` slots
  * now. An old client takes only slot 0, and only from the head of the queue.
  * A new client takes only slots below its own PTAH_VERIFY_SLOTS (`slots`).
+ * A waiter that needs fewer holders blocks later tickets so the lock can drain.
  */
 function canTakeNow(ticket, index, free) {
   if (isOldTicket(ticket)) return index === 0 && free.includes(0);

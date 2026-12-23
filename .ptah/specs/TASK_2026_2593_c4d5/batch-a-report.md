@@ -1,51 +1,31 @@
-# Batch A — Jest cache and verification
+# Batch A — Jest cache review fixes
 
-## Final changes
+The shared Jest preset selects `week-N` beneath the platform cache root or `PTAH_JEST_CACHE_DIR`, where N counts seven-day intervals since the Unix epoch. An unusable location leaves Jest's cache setting unset. A usable, nonempty unmarked override gets a weekly directory for Jest and remains exempt from cleanup.
 
-- `scripts/jest-cache.cjs`, `scripts/jest-cache.test.mjs` and `jest.preset.js` select the shared cache. An explicit `PTAH_JEST_CACHE_DIR` takes priority and may be relative to the working directory. Defaults use the Linux XDG cache or `~/.cache`, macOS `~/Library/Caches` or Windows local app data, with a `ptah-jest` subdirectory. Missing, throwing or relative homes cannot turn a fallback into a relative path. Defaults inside the checkout are rejected.
-- Creation or permission failures, including unusable overrides, leave `cacheDirectory` out of the preset. Jest then chooses its own cache. Cleanup skips missing roots and requires a canonical directory with the ownership marker. Only new or empty directories receive the marker.
-- The earlier Batch A change in `scripts/verify.mjs` schedules cleanup after an uninterrupted outer run releases its lock. This round left it unchanged. Cleanup checks for active holders and prunes recognized Jest files unused for three days at most once a day.
-- `scripts/verify-lock.mjs` and `scripts/verify-lock.test.mjs` default to two slots and count all live holders, including higher slots used by other checkouts. FIFO order, inherited tokens, stale takeover and wait messages are covered.
-- `nx.json` includes `{workspaceRoot}/__mocks__/**/*` in `typecheck-spec` inputs. The existing scripts step in `.github/workflows/ci.yml` runs the cache suite. The timing-based lock suite stays local. Workflow inspection found no dependency on a Jest cache path.
-- `CLAUDE.md` documents the cache, lock, pull-request trigger, both Jest config extensions, frontend transpilation and the backend, shared and Electron scope of spec type checking.
+Verification still schedules a detached, best-effort worker after an uninterrupted outer run releases its lock. Removing an entire generation can take time when it contains many transforms. The worker checks the canonical root and its ownership marker, then recursively removes only real `week-<digits>` directories at least two generations behind the current week. Current, previous and future generations survive. Legacy loose cache files are preserved. Cleanup no longer consults holders, timestamps or a pruning lock.
 
-## Fix round checks
+The shared preset and verifier already call the helper. The implementation change is confined to the helper, its tests, the Jest cache bullet in `CLAUDE.md` and the helper's entry in `namedInputs.jestRuntime` in `nx.json`.
 
-From the worktree root on Linux with Node 26.15.0, all 28 script tests passed without skips. A separate preset load with a throwing home lookup also passed.
+## Verification
+
+Ran from the worktree root on Linux with Node v26.15.0.
 
 ```sh
 node --test scripts/jest-cache.test.mjs scripts/verify-lock.test.mjs
-env -u XDG_CACHE_HOME node -e "require('node:os').homedir = () => { throw Error('unknown uid') }; require('node:assert/strict').equal(Object.hasOwn(require('./jest.preset.js'), 'cacheDirectory'), false)"
 ```
 
-All three runs passed 6/6. The normal run waited 28 seconds for another holder to settle and acquired slot 1. The probes printed `~/.cache/ptah-jest` (abbreviated), then `omitted` twice. The worktree root had no `.cache` before or after any run.
+All 25 tests passed with zero skips. Coverage includes platform path selection, fallback, week rollover, marker ownership, generation retention, repeated pruning, a missing root and symlinks at the root, marker, generation and nested-entry levels. macOS and Windows paths were exercised by unit tests on Linux.
 
 ```sh
-test ! -e .cache
-node -p "Object.hasOwn(require('./jest.preset.js'), 'cacheDirectory') ? require('./jest.preset.js').cacheDirectory : 'omitted'"
-node scripts/verify.mjs --exec --task fix -- npx jest --config libs/frontend/chat-routing/jest.config.ts --runInBand --coverage=false --runTestsByPath libs/frontend/chat-routing/src/lib/workflow-session-claim.service.spec.ts
-test ! -e .cache
-env -u XDG_CACHE_HOME HOME="" node -p "Object.hasOwn(require('./jest.preset.js'), 'cacheDirectory') ? require('./jest.preset.js').cacheDirectory : 'omitted'"
-env -u XDG_CACHE_HOME HOME="" node scripts/verify.mjs --exec --task fix -- npx jest --config libs/frontend/chat-routing/jest.config.ts --runInBand --coverage=false --runTestsByPath libs/frontend/chat-routing/src/lib/workflow-session-claim.service.spec.ts
-test ! -e .cache
-PTAH_JEST_CACHE_DIR=/dev/null/ptah-jest node -p "Object.hasOwn(require('./jest.preset.js'), 'cacheDirectory') ? require('./jest.preset.js').cacheDirectory : 'omitted'"
-PTAH_JEST_CACHE_DIR=/dev/null/ptah-jest node scripts/verify.mjs --exec --task fix -- npx jest --config libs/frontend/chat-routing/jest.config.ts --runInBand --coverage=false --runTestsByPath libs/frontend/chat-routing/src/lib/workflow-session-claim.service.spec.ts
-test ! -e .cache
+node scripts/verify.mjs --exec --task cachefix -- npx jest --config libs/backend/memory-contracts/jest.config.ts --runInBand --coverage=false --runTestsByPath libs/backend/memory-contracts/src/lib/memory-owner.spec.ts
+PTAH_JEST_CACHE_DIR=/dev/null/ptah-jest node scripts/verify.mjs --exec --task cachefix -- npx jest --config libs/backend/memory-contracts/jest.config.ts --runInBand --coverage=false --runTestsByPath libs/backend/memory-contracts/src/lib/memory-owner.spec.ts
 ```
 
-With empty `HOME`, npm created a log and an update-check timestamp under a literal `./~/.npm`. I removed both generated files and the empty directories. For a repeat run, setting `npm_config_cache="$HOME/.npm"` before clearing `HOME` keeps npm logs outside the checkout.
-
-The earlier Batch A normal run found the selected spec transform and source map only in the shared disk cache. The two fallback runs intentionally allow Jest to use its temporary cache.
+Both Jest runs passed all 32 tests and exited 0. Both emitted a Node module-loading warning for the TypeScript Jest config. The default preset selected `~/.cache/ptah-jest/week-2972`. A recursive listing of that directory found `memoryownerspec_127c49de41aa5431266f8b1b8b51cbc2` and its `.map`, both written at 14:29:50 UTC during the default run. With the unusable override, `Object.hasOwn(require('./jest.preset.js'), 'cacheDirectory')` returned `false`.
 
 ```sh
-npx eslint scripts/jest-cache.cjs scripts/jest-cache.test.mjs jest.preset.js scripts/verify-lock.mjs scripts/verify-lock.test.mjs nx.json .github/workflows/ci.yml CLAUDE.md .ptah/specs/TASK_2026_2593_c4d5/batch-a-report.md
-npx prettier --check scripts/jest-cache.cjs scripts/jest-cache.test.mjs jest.preset.js scripts/verify-lock.mjs scripts/verify-lock.test.mjs nx.json .github/workflows/ci.yml CLAUDE.md .ptah/specs/TASK_2026_2593_c4d5/batch-a-report.md
+npx eslint scripts/jest-cache.cjs scripts/jest-cache.test.mjs nx.json CLAUDE.md .ptah/specs/TASK_2026_2593_c4d5/batch-a-report.md
+npx prettier --check scripts/jest-cache.cjs scripts/jest-cache.test.mjs nx.json CLAUDE.md .ptah/specs/TASK_2026_2593_c4d5/batch-a-report.md
 ```
 
-ESLint exited 0 with three pre-existing warnings in `scripts/verify-lock.mjs` (unused parameter and two empty functions). Four additional warnings indicate no matching ESLint configuration for JSON, YAML and the two Markdown files. Prettier passed all nine files.
-
-## Limits
-
-- Permission checks reflect conditions at preset load. Disk exhaustion or a later permission change can still interrupt writes.
-- Direct Jest processes outside the lock can race cleanup. Retention is age-based and does not impose a byte limit.
-- Hosted CI, native macOS and Windows, Nx targets and workspace-wide checks were not run. Platform path selection was unit tested.
+ESLint exited 0 with no warnings for either script. It reported three files without a matching configuration (the JSON and two Markdown files). Prettier passed on all five files.

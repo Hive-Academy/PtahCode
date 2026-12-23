@@ -252,3 +252,18 @@ npx prettier --check .github/workflows/ci.yml nx.json {apps/ptah-electron,libs/b
 ## Other worktree changes
 
 The task directory and context were present at the start. Concurrent changes observed outside Batch B include `CLAUDE.md`, `jest.preset.js`, `scripts/verify-lock.mjs`, `scripts/verify-lock.test.mjs`, `scripts/verify.mjs`, `scripts/jest-cache.cjs` and `scripts/jest-cache.test.mjs`. I left those changes untouched. No matching CLI skill was missing. I used the workspace Nx architecture skill.
+
+## PR 1992 CI fix for dynamic imports
+
+Of the 51 migrated spec configs, only platform-core and platform-electron used `module: node16`. With `isolatedModules` enabled, ts-jest preserved native `import()` in those projects. Jest then failed with “A dynamic import callback was invoked without --experimental-vm-modules”.
+
+Both `libs/backend/platform-core/tsconfig.spec.json` and `libs/backend/platform-electron/tsconfig.spec.json` now match settings-core's `module: commonjs` and `moduleResolution: node10`. This lets ts-jest compile dynamic imports to CommonJS. Both configs passed `npx tsc --noEmit --project` without a local deprecation override or spec edits.
+
+Focused Jest runs used the verification lock, each project's Jest config, and `--runInBand --coverage=false --runTestsByPath`.
+
+| Project           | Specs                                                          | Tests passed |
+| ----------------- | -------------------------------------------------------------- | -----------: |
+| platform-core     | process-tree-reaper                                            |           16 |
+| platform-electron | electron-file-system, electron-workspace, electron-file-dialog |          111 |
+
+All four suites passed. Node emitted a module-loading warning for `libs/backend/platform-core/jest.config.ts` during the successful run. Prettier passed on both configs and this report. The coordinator will run both full suites.

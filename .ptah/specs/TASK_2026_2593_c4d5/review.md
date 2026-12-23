@@ -42,3 +42,15 @@ None. (Minor non-blocking observation: `scripts/verify-lock.test.mjs` remains ex
 - Node checks for `admission()` and `staleReason()` in `scripts/verify-lock.mjs` (unreadable `'read'` holders, `'corrupt'` 30 s grace, dead PID, and `PTAH_VERIFY_SLOTS=1` with higher slot held) — **passed**.
 - `PTAH_JEST_CACHE_DIR=/proc/nonexistent/jest node scripts/verify.mjs --exec --task review -- npx jest --config libs/backend/memory-contracts/jest.config.ts --runInBand --coverage=false --runTestsByPath libs/backend/memory-contracts/src/lib/memory-owner.spec.ts` — **passed** (32/32 tests, exit 0).
 - `HOME="" npm_config_cache=/tmp/ptah-review-npm-cache node scripts/verify.mjs --exec --task review -- npx jest --config libs/backend/vscode-lm-tools/jest.config.ts --runInBand --coverage=false --runTestsByPath libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/mcp-response-formatter.spec.ts` — **passed** (176/176 tests, exit 0).
+
+## Final independent review (Claude, fresh context)
+
+Scope: the complete diff against `main`, including the weekly cache directories and the CommonJS spec configs added after the first CI run.
+
+1. Pruning did nothing below a symlinked parent directory: fixed and covered by a test.
+2. One deletion error stopped the remaining deletions: fixed per entry and covered by a test.
+3. A one-slot waiter that blocks later waiters: first reported as a defect, then withdrawn. The re-review simulated the proposed change and it starved the one-slot waiter. The queue behavior is unchanged from the first commit; a comment and a test now record it.
+
+The re-review found no defect in the pruning changes (symlinked parent, links inside a generation, unreadable subdirectory). Windows junctions were not tested. It asked only for the reversal in item 3, which the coordinator checked against the first commit.
+
+Open notes, no change required: the CI Nx cache may give no hits between runs, and worktrees with the old lock script can still allow a third run until they update.

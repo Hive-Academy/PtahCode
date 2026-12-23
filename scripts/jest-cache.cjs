@@ -4,14 +4,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const DAY = 86_400_000;
+const WEEK = 7 * 86_400_000;
 const OWNER = '.ptah-jest-cache';
-const TRANSFORM = /^jest-transform-cache-[a-f0-9]{32}-[a-f0-9]{32}$/;
-const INDEX =
-  /^(?:haste-map-[a-f0-9]{32}|perf-cache)-[a-f0-9]{32}-[a-f0-9]{32}$/;
-const CODE = /^\w*_([a-f0-9]{32})(?:\.map)?$/;
 
-function cacheDirectory(env = process.env, platform = process.platform, home) {
+function cacheRoot(env, platform, home) {
   const paths = platform === 'win32' ? path.win32 : path.posix;
   try {
     if (env.PTAH_JEST_CACHE_DIR) return paths.resolve(env.PTAH_JEST_CACHE_DIR);
@@ -33,85 +29,58 @@ function cacheDirectory(env = process.env, platform = process.platform, home) {
   return undefined;
 }
 
-// Never adopt an existing nonempty directory, even when an override points
-// at another Jest installation. Jest can still use it without maintenance.
-function prepareCache(root = cacheDirectory()) {
+function cacheDirectory(
+  env = process.env,
+  platform = process.platform,
+  home,
+  now = Date.now(),
+) {
+  const root = cacheRoot(env, platform, home);
+  const paths = platform === 'win32' ? path.win32 : path.posix;
+  return root && paths.join(root, `week-${Math.floor(now / WEEK)}`);
+}
+
+// Jest can use an unmarked root, but only empty roots are adopted for cleanup.
+function prepareCache(dir = cacheDirectory()) {
+  if (!dir) return undefined;
   try {
-    if (!root) return undefined;
+    const root = path.dirname(dir);
     fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-    fs.accessSync(
-      root,
-      fs.constants.R_OK | fs.constants.W_OK | fs.constants.X_OK,
-    );
+    const access = fs.constants.R_OK | fs.constants.W_OK | fs.constants.X_OK;
+    fs.accessSync(root, access);
     const owner = path.join(root, OWNER);
     if (!fs.existsSync(owner) && fs.readdirSync(root).length === 0)
       fs.mkdirSync(owner, { recursive: true });
-    return root;
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (!fs.lstatSync(dir).isDirectory()) return undefined;
+    fs.accessSync(dir, access);
+    return dir;
   } catch {
     return undefined;
   }
 }
 
-function directory(dir) {
-  return fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory();
-}
-
-function* candidates(root) {
-  for (const name of fs.readdirSync(root)) {
-    const entry = path.join(root, name);
-    if (INDEX.test(name)) yield entry;
-    if (!TRANSFORM.test(name) || !directory(entry)) continue;
-    for (const shard of fs.readdirSync(entry)) {
-      const dir = path.join(entry, shard);
-      if (!/^[a-f0-9]{2}$/.test(shard) || !directory(dir)) continue;
-      for (const file of fs.readdirSync(dir)) {
-        if (CODE.exec(file)?.[1].startsWith(shard)) yield path.join(dir, file);
-      }
-    }
-  }
-}
-
-function pruneCache(root, idle, now = Date.now()) {
+function pruneCache(root, now = Date.now()) {
   if (!root) return;
   try {
-    const owner = path.join(root, OWNER);
-    // Reject symlinks in the root path as well as in the cache itself.
-    if (fs.realpathSync.native(root) !== root || !directory(owner) || !idle())
+    if (
+      fs.lstatSync(root).isSymbolicLink() ||
+      !fs.lstatSync(path.join(root, OWNER)).isDirectory()
+    )
       return;
-    const stamp = path.join(owner, 'last-prune');
-    const lock = path.join(owner, 'running');
-    // A terminated background worker may have left an empty lock behind.
-    const running = fs.lstatSync(lock, { throwIfNoEntry: false });
-    if (running?.isDirectory() && now - running.mtimeMs >= DAY)
-      fs.rmdirSync(lock);
-    fs.mkdirSync(lock);
-    try {
-      const last = fs.lstatSync(stamp, { throwIfNoEntry: false });
-      if (last && (!last.isFile() || now - last.mtimeMs < DAY)) return;
-      if (last) fs.lutimesSync(stamp, new Date(now), new Date(now));
-      else fs.writeFileSync(stamp, '', { flag: 'wx' });
-
-      // Leave directories in place for writers. Jest on POSIX can throw
-      // between existsSync and readFileSync, so yield to incoming checks.
-      let scanned = 0;
-      for (const file of candidates(root)) {
-        if (scanned++ % 256 === 0 && !idle()) return;
-        const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-        // relatime may lag and noatime leaves only the write time as a hint.
-        if (
-          !stat?.isFile() ||
-          Math.max(stat.atimeMs, stat.mtimeMs) >= now - 3 * DAY
-        )
-          continue;
-        if (!idle()) return;
+    const oldestKept = Math.floor(now / WEEK) - 1;
+    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+      const week = /^week-(\d+)$/.exec(entry.name);
+      if (entry.isDirectory() && week && Number(week[1]) < oldestKept) {
         try {
-          fs.unlinkSync(file);
+          fs.rmSync(path.join(root, entry.name), {
+            recursive: true,
+            force: true,
+          });
         } catch {
-          // A concurrent writer may already have replaced or locked it.
+          continue;
         }
       }
-    } finally {
-      fs.rmdirSync(lock);
     }
   } catch {
     // Missing, busy or inaccessible caches never affect verification.
@@ -132,12 +101,7 @@ function schedulePrune() {
   }
 }
 
-if (require.main === module) {
-  import('./verify-lock.mjs')
-    .then(({ readHolders }) =>
-      pruneCache(cacheDirectory(), () => readHolders()?.length === 0),
-    )
-    .catch(() => undefined);
-}
+if (require.main === module)
+  pruneCache(cacheRoot(process.env, process.platform));
 
 module.exports = { cacheDirectory, prepareCache, pruneCache, schedulePrune };

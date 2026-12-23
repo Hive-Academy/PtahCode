@@ -34,6 +34,7 @@
     ],
     "jestRuntime": [
       "{workspaceRoot}/jest.preset.js",
+      "{workspaceRoot}/scripts/jest-cache.cjs",
       "{workspaceRoot}/__mocks__/**/*",
       {
         "externalDependencies": [
