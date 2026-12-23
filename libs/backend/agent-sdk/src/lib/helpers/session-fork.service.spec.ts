@@ -407,18 +407,32 @@ describe('SessionForkService', () => {
         expect(h.metadataStore.setChildLimit).toHaveBeenCalledWith('fork-lim', limit);
       });
 
-      it('copies a damaged record as it is', async () => {
+      it('refuses the fork of a child with a damaged limit record', async () => {
         const h = makeService();
         const damaged = { version: 1, level: 'bogus' };
         h.metadataStore.get.mockResolvedValueOnce({
           sessionId: 'src', workspaceId: SOURCE_PROJECT, name: 'Source',
-          childLimit: damaged,
+          isChildSession: true, childLimit: damaged,
         } as never);
-        getMockedForkSession().mockResolvedValueOnce({ sessionId: 'fork-dmg' });
 
-        await h.service.forkSession({ sessionId: 'src' as SessionId });
+        await expect(
+          h.service.forkSession({ sessionId: 'src' as SessionId }),
+        ).rejects.toThrow(SdkError);
+        expect(getMockedForkSession()).not.toHaveBeenCalled();
+        expect(h.metadataStore.setChildLimit).not.toHaveBeenCalled();
+      });
 
-        expect(h.metadataStore.setChildLimit).toHaveBeenCalledWith('fork-dmg', damaged);
+      it('refuses a damaged record with no child flag', async () => {
+        const h = makeService();
+        h.metadataStore.get.mockResolvedValueOnce({
+          sessionId: 'src', workspaceId: SOURCE_PROJECT, name: 'Source',
+          childLimit: 'garbage',
+        } as never);
+
+        await expect(
+          h.service.forkSession({ sessionId: 'src' as SessionId }),
+        ).rejects.toThrow(SdkError);
+        expect(getMockedForkSession()).not.toHaveBeenCalled();
       });
 
       it('adds no limit when the source has none', async () => {

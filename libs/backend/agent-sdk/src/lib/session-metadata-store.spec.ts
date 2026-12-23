@@ -3351,6 +3351,55 @@ describe('SessionMetadataStore', () => {
       expect(await store.get('none')).toBeNull();
     });
 
+    it('creates the child record with the limit when it is missing and create is given', async () => {
+      const outcome = await store.setChildLimit('new-c', limit, {
+        workspaceId: WORKSPACE,
+        name: 'child',
+        workingDirectory: '/work/tree',
+      });
+
+      expect(outcome).toBe('written');
+      const record = await store.get('new-c');
+      expect(record).toEqual(
+        expect.objectContaining({
+          sessionId: 'new-c',
+          workspaceId: WORKSPACE,
+          name: 'child',
+          isChildSession: true,
+          workingDirectory: '/work/tree',
+          childLimit: limit,
+        }),
+      );
+    });
+
+    it('keeps the first limit when create is given and a record has one', async () => {
+      await store.setChildLimit('c', limit, {
+        workspaceId: WORKSPACE,
+        name: 'child',
+      });
+      const outcome = await store.setChildLimit(
+        'c',
+        { ...limit, level: 'plan' },
+        { workspaceId: WORKSPACE, name: 'other' },
+      );
+
+      expect(outcome).toBe('kept');
+      expect((await store.get('c'))?.childLimit).toEqual(limit);
+    });
+
+    it('keeps the limit when the chat flow later creates the same session', async () => {
+      await store.setChildLimit('c', limit, {
+        workspaceId: WORKSPACE,
+        name: 'child',
+      });
+
+      await store.create('c', WORKSPACE, 'Chat name');
+
+      const record = await store.get('c');
+      expect(record?.childLimit).toEqual(limit);
+      expect(record?.isChildSession).toBe(true);
+    });
+
     it('keeps the first limit and leaves the record unchanged', async () => {
       await store.createChild('c', WORKSPACE, 'child');
       await store.setChildLimit('c', limit);

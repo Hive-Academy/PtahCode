@@ -2691,6 +2691,36 @@ describe('SdkAgentAdapter', () => {
         expect(executedLevel(h)).toBe('yolo');
       });
 
+      it('takes a level from the caller only as a user mode change; a relaunch without config keeps the stored level', async () => {
+        // The only input that can change the level is `config.permissionLevel`.
+        // It carries the mode the user chose in that tab. A parent session or
+        // a tool call has no path to it: it sends a message to the live
+        // child and never reopens the session with a config. A relaunch with
+        // no config always takes the stored level, and the stored policy
+        // stays registered under the tab id.
+        const registry = new UnattendedSessionPolicyRegistry();
+        const h = setup(childRecord(limitRecord('ask')), registry);
+        await h.adapter.initialize();
+
+        await h.adapter.resumeSession(
+          'sess-c' as SessionId,
+          { tabId: 'tab-c', permissionLevel: 'auto-edit' } as AISessionConfig & {
+            tabId: string;
+          },
+        );
+        expect(executedLevel(h)).toBe('auto-edit');
+        expect(registry.get('tab-c')?.limitedByChild).toBe(true);
+
+        h.sessionLifecycle.executeQuery.mockClear();
+        await h.adapter.resumeSession(
+          'sess-c' as SessionId,
+          { tabId: 'tab-c' } as AISessionConfig & { tabId: string },
+        );
+        expect(executedLevel(h)).toBe('ask');
+        expect(registry.get('tab-c')?.limitedByChild).toBe(true);
+        expect(registry.get('sess-c')).toBeUndefined();
+      });
+
       it('does not replace a policy already registered under the id', async () => {
         const registry = new UnattendedSessionPolicyRegistry();
         registry.register('tab-c', {

@@ -156,7 +156,7 @@ export function makeHarness(
     memoryProbe?: () => number;
     globalStoragePath?: string;
     wasStoppedSince?: IChildChatSessionHost['wasStoppedSince'];
-    /** Keeps the child limit; absent builds the spawner without one. */
+    /** Keeps the child limit; absent builds a stub, `null` builds none. */
     metadataStore?: { setChildLimit: jest.Mock } | null;
   } = {},
 ) {
@@ -437,7 +437,9 @@ export function makeHarness(
       options.globalStoragePath
         ? { globalStoragePath: options.globalStoragePath }
         : null,
-      (options.metadataStore ?? null) as never,
+      (options.metadataStore === undefined
+        ? { setChildLimit: jest.fn().mockResolvedValue('written') }
+        : options.metadataStore) as never,
     );
   const scope = containerWith(host);
   const spawner = build({ container: scope });
@@ -5428,27 +5430,36 @@ describe('SessionSpawnerService — child limit record', () => {
     );
   });
 
-  it('retries while the record is missing, then stops after one write', async () => {
+  it('passes the data to create the record, and makes one call on the normal path', async () => {
     const metadataStore = makeStore();
-    metadataStore.setChildLimit
-      .mockResolvedValueOnce('missing')
-      .mockResolvedValueOnce('missing')
-      .mockResolvedValue('written');
     const h = makeHarness({ metadataStore });
     h.parentLevel.value = 'ask';
     const child = await h.startChild();
 
     resolve(h, child.childSessionId);
     await flush();
-    await jest.advanceTimersByTimeAsync(250);
-    await jest.advanceTimersByTimeAsync(250);
-    await flush();
 
-    expect(metadataStore.setChildLimit).toHaveBeenCalledTimes(3);
-    expect(interrupted(h, child.childSessionId)).toBe(false);
+    expect(metadataStore.setChildLimit).toHaveBeenCalledTimes(1);
+    const create = metadataStore.setChildLimit.mock.calls[0][2];
+    expect(create).toEqual({
+      workspaceId: ROOT,
+      name: metadataStore.setChildLimit.mock.calls[0][1].childLabel,
+      workingDirectory: WORKTREE,
+    });
   });
 
-  it('interrupts a limited child when the record never appears', async () => {
+  it('writes nothing when the app ends before the real id resolves', async () => {
+    const metadataStore = makeStore();
+    const h = makeHarness({ metadataStore });
+    h.parentLevel.value = 'ask';
+    await h.startChild();
+    await jest.advanceTimersByTimeAsync(250 * 25);
+    await flush();
+
+    expect(metadataStore.setChildLimit).not.toHaveBeenCalled();
+  });
+
+  it('interrupts a limited child and refuses a later message when the write is missing', async () => {
     const metadataStore = makeStore('missing');
     const h = makeHarness({ metadataStore });
     h.parentLevel.value = 'ask';
@@ -5458,11 +5469,17 @@ describe('SessionSpawnerService — child limit record', () => {
     await jest.advanceTimersByTimeAsync(250 * 25);
     await flush();
 
-    expect(metadataStore.setChildLimit).toHaveBeenCalledTimes(20);
+    expect(metadataStore.setChildLimit).toHaveBeenCalledTimes(1);
     expect(interrupted(h, child.childSessionId)).toBe(true);
+    const sent = await h.spawner.send({
+      callerSessionId: PARENT,
+      childSessionId: child.childSessionId,
+      message: 'continue',
+    } as never);
+    expect(sent.delivered).toBe(false);
   });
 
-  it('interrupts a limited child when the write keeps throwing', async () => {
+  it('logs and interrupts a limited child when the write keeps throwing', async () => {
     const metadataStore = makeStore();
     metadataStore.setChildLimit.mockRejectedValue(new Error('disk full'));
     const h = makeHarness({ metadataStore });
@@ -5473,7 +5490,26 @@ describe('SessionSpawnerService — child limit record', () => {
     await jest.advanceTimersByTimeAsync(250 * 25);
     await flush();
 
+    expect(metadataStore.setChildLimit).toHaveBeenCalledTimes(3);
     expect(interrupted(h, child.childSessionId)).toBe(true);
+    expect(h.lines.join('\n')).toContain('was not saved: disk full');
+  });
+
+  it('retries a thrown error, then stops after one write', async () => {
+    const metadataStore = makeStore();
+    metadataStore.setChildLimit
+      .mockRejectedValueOnce(new Error('busy'))
+      .mockResolvedValue('written');
+    const h = makeHarness({ metadataStore });
+    h.parentLevel.value = 'ask';
+    const child = await h.startChild();
+
+    resolve(h, child.childSessionId);
+    await jest.advanceTimersByTimeAsync(250 * 2);
+    await flush();
+
+    expect(metadataStore.setChildLimit).toHaveBeenCalledTimes(2);
+    expect(interrupted(h, child.childSessionId)).toBe(false);
   });
 
   it('does not interrupt an unlimited child whose write fails', async () => {
@@ -5486,13 +5522,27 @@ describe('SessionSpawnerService — child limit record', () => {
     await jest.advanceTimersByTimeAsync(250 * 25);
     await flush();
 
-    expect(metadataStore.setChildLimit).toHaveBeenCalledTimes(20);
+    expect(metadataStore.setChildLimit).toHaveBeenCalledTimes(1);
     expect(interrupted(h, child.childSessionId)).toBe(false);
   });
 
-  it('writes nothing and interrupts nothing without a metadata store', async () => {
-    const h = makeHarness();
+  it('refuses to start a limited child when the host has no metadata store', async () => {
+    const h = makeHarness({ metadataStore: null });
     h.parentLevel.value = 'ask';
+
+    const result = await h.spawner.start(h.request());
+
+    expect(result).toMatchObject({
+      ok: false,
+      refusal: 'session-start-failed',
+    });
+    expect(h.provisioner.create).not.toHaveBeenCalled();
+    expect(h.host.startChildSession).not.toHaveBeenCalled();
+  });
+
+  it('starts a yolo child unchanged without a metadata store', async () => {
+    const h = makeHarness({ metadataStore: null });
+    h.parentLevel.value = 'yolo';
     const child = await h.startChild();
 
     resolve(h, child.childSessionId);

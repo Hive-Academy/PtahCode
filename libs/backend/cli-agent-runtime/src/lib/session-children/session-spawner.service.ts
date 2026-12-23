@@ -205,7 +205,7 @@ import type {
 
 const LOG_PREFIX = '[SessionSpawner]';
 /** Tries and delay to save the limit while the session record is created. */
-const CHILD_LIMIT_WRITE_ATTEMPTS = 20;
+const CHILD_LIMIT_WRITE_ATTEMPTS = 3;
 const CHILD_LIMIT_WRITE_RETRY_MS = 250;
 
 /** How long an ended child session may take to re-register before it is ended. */
@@ -456,6 +456,8 @@ interface StartEligibilityPass {
 @injectable()
 export class SessionSpawnerService implements ISessionSpawner {
   private readonly runtimes = new Map<string, ChildRuntime>();
+  /** SDK ids of limited children whose limit could not be saved. */
+  private readonly unsavedLimitIds = new Set<string>();
   /** `SettledTurn.delivery` promises that have not settled yet. */
   private readonly pendingDeliveries = new WeakSet<Promise<void>>();
   private readonly retiring = new Set<string>();
@@ -1303,6 +1305,15 @@ export class SessionSpawnerService implements ISessionSpawner {
     },
     admission: StartAdmission,
   ): Promise<SessionChildStartResult> {
+    // A limited child needs a saved limit, or a restart would give it the
+    // user's mode. Without a store the start is refused before any worktree
+    // or session exists. A yolo child has no limit to save.
+    if (!this.metadataStore && guard.permissionLevel !== 'yolo') {
+      return this.refuseStart(
+        'session-start-failed',
+        'this host cannot save the limit of a limited child session',
+      );
+    }
     // After the cheap argument checks, still before any git work: a refused
     // model leaves no worktree, branch or registry record behind.
     const resolution = await resolveChildSettings(
@@ -1588,6 +1599,9 @@ export class SessionSpawnerService implements ISessionSpawner {
         worktreePath: worktree.worktreePath,
         bashAllowlist: guard.settings.bashAllowlist,
         denyWindowMs: guard.settings.permissionDenyWindowMs,
+        ...(guard.permissionLevel
+          ? { permissionLevel: guard.permissionLevel }
+          : {}),
         ...(paths.taskFolder ? { taskFolder: paths.taskFolder } : {}),
         deliverables: paths.deliverables,
       });
@@ -1825,6 +1839,16 @@ export class SessionSpawnerService implements ISessionSpawner {
     const { child, caller } = owned;
     const runtime = this.runtimes.get(child.childSessionId);
     const target = this.activeIdOf(child);
+    if (
+      (child.sdkSessionId && this.unsavedLimitIds.has(child.sdkSessionId)) ||
+      (target && this.unsavedLimitIds.has(target))
+    ) {
+      return {
+        delivered: false,
+        reason: 'session-ended',
+        detail: `child ${child.childSessionId} was stopped because its limit was not saved; start a new child`,
+      };
+    }
     if (child.terminalStatus || runtime?.stopping || !target || !this.adapter) {
       return {
         delivered: false,
@@ -2878,7 +2902,13 @@ export class SessionSpawnerService implements ISessionSpawner {
     }
     this.log(`${tabId} bound to SDK session ${payload.realSessionId}`);
     if (runtime) {
-      void this.persistChildLimit(tabId, runtime, payload.realSessionId);
+      void this.persistChildLimit(
+        tabId,
+        runtime,
+        payload.realSessionId,
+        child.workspaceRoot,
+        child.worktreePath,
+      );
     }
     this.recordOrganization(child, payload.realSessionId);
     if (
@@ -2895,17 +2925,21 @@ export class SessionSpawnerService implements ISessionSpawner {
    * Writes the limit of the child to the session record once the real
    * session id is known. Every new child gets a record, also an unlimited
    * one, so a later restart can tell it from a session that is older than
-   * the record. The chat flow creates the session record at the same event,
-   * so a missing record is retried for a short time.
+   * the record. The store creates the record in the same write when the chat
+   * flow has not created it yet, and the chat flow keeps the limit when it
+   * creates the same record later. A retry is only for a thrown error.
    *
    * A limited child with no saved record would look like an older session
    * after a restart, and the user's own mode would apply. So the child
-   * stops (fail closed) when the write fails.
+   * stops (fail closed) when the write fails, and the spawner does not
+   * deliver messages to it again in this process.
    */
   private async persistChildLimit(
     tabId: string,
     runtime: ChildRuntime,
     sessionId: string,
+    workspaceRoot: string,
+    worktreePath: string,
   ): Promise<void> {
     const store = this.metadataStore;
     if (!store) return;
@@ -2921,11 +2955,18 @@ export class SessionSpawnerService implements ISessionSpawner {
       bashAllowlist: runtime.policy.bashAllowlist,
       denyWindowMs: runtime.policy.denyWindowMs,
     };
-    let failure = 'the session record did not appear';
+    let failure = 'the session record was not written';
     for (let attempt = 0; attempt < CHILD_LIMIT_WRITE_ATTEMPTS; attempt += 1) {
       try {
-        const outcome = await store.setChildLimit(sessionId, limit);
+        const outcome = await store.setChildLimit(sessionId, limit, {
+          workspaceId: workspaceRoot,
+          name: runtime.policy.childLabel,
+          workingDirectory: worktreePath,
+        });
         if (outcome !== 'missing') return;
+        // The store creates the record when it is missing, so this is a
+        // fault, not a race. No retry.
+        break;
       } catch (error: unknown) {
         failure = errorMessage(error);
       }
@@ -2935,6 +2976,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     }
     this.log(`the limit of ${tabId} was not saved: ${failure}`);
     if (limit.level !== 'unlimited') {
+      this.unsavedLimitIds.add(sessionId);
       void this.interruptInBackground(tabId, 'child-limit-not-saved');
     }
   }
@@ -4843,6 +4885,9 @@ export class SessionSpawnerService implements ISessionSpawner {
         worktreePath: child.worktreePath,
         bashAllowlist: settings.bashAllowlist,
         denyWindowMs: settings.permissionDenyWindowMs,
+        ...(runtime.permissionLevel
+          ? { permissionLevel: runtime.permissionLevel }
+          : {}),
         ...(child.taskFolder ? { taskFolder: child.taskFolder } : {}),
         deliverables: child.deliverables,
       });

@@ -168,24 +168,59 @@ export const PROTECTED_SETTINGS_REFUSAL =
 
 const PROTECTED_DIRECTORIES: ReadonlySet<string> = new Set([
   '.claude', '.git', '.codex', '.cursor', '.gemini', '.opencode', '.pi', '.grok', '.kimi',
-  '.antigravity', '.agents', '.copilot',
+  '.antigravity', '.agents', '.copilot', '.husky', '.githooks', '.vscode',
 ]);
 const PROTECTED_FILES: ReadonlySet<string> = new Set([
   '.mcp.json', '.claude.json', '.gitmodules', '.gitattributes', 'opencode.json', 'opencode.jsonc',
+  '.npmrc',
 ]);
+
+// A Windows 8.3 short name, such as GIT~1 or PROGRA~1.TXT.
+const SHORT_NAME = /^[^~]{1,6}~\d+(\.[^.]{0,3})?$/;
+
+const squash = (name: string): string => name.replace(/[. ]/g, '');
+
+const PROTECTED_SQUASHED: readonly string[] = [
+  ...PROTECTED_DIRECTORIES,
+  ...PROTECTED_FILES,
+].map(squash);
+
+/** Could this segment be the 8.3 short name of a protected entry? */
+function aliasesProtectedName(segment: string): boolean {
+  if (!SHORT_NAME.test(segment)) {
+    return false;
+  }
+  const prefix = squash(segment.slice(0, segment.indexOf('~')));
+  return PROTECTED_SQUASHED.some((name) => name.startsWith(prefix));
+}
 
 /**
  * Does a path, relative to the worktree, name a file that holds permission
  * rules, tool servers, hooks or git settings? Names compare without case, at
  * any depth. A `.git` entry is a directory or a file that points to one.
+ *
+ * Windows spellings of the same entry are refused too: trailing dots or
+ * spaces (`.git.`), a colon after the drive prefix (`.git::$INDEX_ALLOCATION`,
+ * `name:stream`) and 8.3 short names that could alias a protected name
+ * (`GIT~1`). Both separators are accepted.
  */
 export function isProtectedSettingsPath(relative: string): boolean {
-  const segments = relative.split(/[\\/]+/).map((part) => part.toLowerCase());
-  return segments.some(
-    (part, index) =>
+  const raw = relative.split(/[\\/]+/);
+  const segments = raw.map((part) => {
+    const lower = part.toLowerCase();
+    return lower === '.' || lower === '..' ? lower : lower.replace(/[. ]+$/, '');
+  });
+  return segments.some((part, index) => {
+    const original = raw[index];
+    if (original.includes(':') && !(index === 0 && /^[a-z]:$/i.test(original))) {
+      return true;
+    }
+    return (
       PROTECTED_DIRECTORIES.has(part) ||
-      (index === segments.length - 1 && PROTECTED_FILES.has(part)),
-  );
+      (index === segments.length - 1 && PROTECTED_FILES.has(part)) ||
+      aliasesProtectedName(part)
+    );
+  });
 }
 
 /**

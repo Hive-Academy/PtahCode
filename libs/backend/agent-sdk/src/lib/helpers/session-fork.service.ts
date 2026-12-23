@@ -5,6 +5,7 @@ import type { SessionId, MessageAnchorHint } from '@ptah-extension/shared';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import type { SentryService } from '@ptah-extension/vscode-core';
 import { SDK_TOKENS } from '../di/tokens';
+import { readChildLimit } from '../permission/child-limit-record';
 import { SdkError, SessionNotActiveError } from '../errors';
 import { SessionMetadataStore } from '../session-metadata-store';
 import { MESSAGE_ID_NOT_FOUND_PHRASE } from '../session-history-reader.service';
@@ -95,6 +96,20 @@ export class SessionForkService {
       if (!forkWorkspacePath) {
         throw new SdkError(
           `Cannot fork session ${sessionId}: it has no saved project folder. Forking would create a metadata record the sidebar and authorization layer would reject.`,
+        );
+      }
+
+      // A known child whose limit record cannot be read has an unknown
+      // limit, so no copy of it is made. A source with no record at all
+      // keeps the old behavior.
+      if (
+        sourceMetadata &&
+        (sourceMetadata.isChildSession ||
+          sourceMetadata.childLimit !== undefined) &&
+        readChildLimit(sourceMetadata.childLimit).status === 'damaged'
+      ) {
+        throw new SdkError(
+          `Cannot fork session ${sessionId}: the limit record of this child session is damaged.`,
         );
       }
 

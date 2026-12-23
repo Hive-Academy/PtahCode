@@ -54,6 +54,7 @@ function harness(refusal?: ProviderAccountPortRefusal) {
     { appendLine: jest.fn() } as unknown as Args[14], adapter as unknown as Args[15], scope,
     { getPort: () => 4321 }, registrar, null, budget,
     undefined, undefined, ampleFreeMemory,
+    null, { setChildLimit: jest.fn().mockResolvedValue('written') },
   );
   return { service, host, registry, provisioner, releasePolicy, registrar, adapter, budget };
 }

@@ -3571,25 +3571,58 @@ export class SessionMetadataStore {
 
   /**
    * Store the limit of a child session. Write once: a record that is already
-   * stored stays, so a child cannot change it with a later save. Updates an
-   * existing record only. A missing record returns `'missing'` so the caller
-   * can retry after the chat flow created it.
+   * stored stays, so a child cannot change it with a later save. A missing
+   * record is created in the same serialized write when `create` is given
+   * (a child record with the limit), so a crash right after the real session
+   * id resolves cannot leave a limited child with no record. Without
+   * `create`, a missing record returns `'missing'`.
    */
   async setChildLimit(
     sessionId: string,
     limit: SessionChildLimit,
+    create?: {
+      readonly workspaceId: string;
+      readonly name: string;
+      readonly workingDirectory?: string;
+    },
   ): Promise<'written' | 'kept' | 'missing'> {
     let outcome: 'written' | 'kept' | 'missing' = 'missing';
+    let created: SessionMetadata | null = null;
     await this.enqueueWrite(async () => {
       const existing = await this.get(sessionId);
-      if (!existing) return;
-      if (existing.childLimit !== undefined) {
+      if (existing?.childLimit !== undefined) {
         outcome = 'kept';
         return;
       }
-      await this._saveInternal({ ...existing, childLimit: limit });
+      if (existing) {
+        await this._saveInternal({ ...existing, childLimit: limit });
+        outcome = 'written';
+        return;
+      }
+      if (!create) return;
+      const now = Date.now();
+      const metadata: SessionMetadata = {
+        sessionId,
+        name: create.name,
+        workspaceId: create.workspaceId,
+        createdAt: now,
+        lastActiveAt: now,
+        totalCost: 0,
+        totalTokens: { input: 0, output: 0 },
+        isChildSession: true,
+        ...(blankToUndefined(create.workingDirectory)
+          ? { workingDirectory: create.workingDirectory }
+          : {}),
+        childLimit: limit,
+      };
+      await this._saveInternal(metadata);
+      created = metadata;
       outcome = 'written';
     });
+    if (created) {
+      const m = created as SessionMetadata;
+      this.emitChange('created', m.sessionId, m.workspaceId);
+    }
     return outcome;
   }
 

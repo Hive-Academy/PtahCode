@@ -13,11 +13,30 @@ describe('isProtectedSettingsPath', () => {
     'opencode.json',
     '.gitattributes',
     'sub\\.claude\\settings.json',
+    '.husky/pre-commit',
+    '.githooks/pre-push',
+    '.vscode/settings.json',
+    '.npmrc',
+    'pkg/.NPMRC',
+    '.git./config',
+    '.git /config',
+    '.git. ./hooks/x',
+    'src\\.git.\\hooks/pre-commit',
+    '.claude.\\settings.json',
+    '.mcp.json.',
+    'GIT~1/config',
+    'HUSKY~1/pre-commit',
+    'CLAUDE~1/settings.json',
+    'CLAUDE~1.JSO',
+    'OPENCO~1.JSO',
+    'x/.git::$INDEX_ALLOCATION/config',
+    '.git:stream',
+    'src/a.ts:hidden',
   ])('protects %s', (relative) => {
     expect(isProtectedSettingsPath(relative)).toBe(true);
   });
 
-  it.each(['src/a.ts', 'docs/claude.md', 'src/.github/x.md', 'mcp.json.ts', 'README.md'])(
+  it.each(['src/a.ts', 'docs/claude.md', 'src/.github/x.md', 'mcp.json.ts', 'README.md', 'PROGRA~1', 'my~1.txt', 'src/.', 'a/../b.ts'])(
     'leaves %s free',
     (relative) => {
       expect(isProtectedSettingsPath(relative)).toBe(false);
