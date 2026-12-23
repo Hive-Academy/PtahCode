@@ -52,6 +52,7 @@ export const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, don
   var _Error = Error;
   var _toString = Object.prototype.toString;
   var _tag = Symbol.toStringTag;
+  var _create = Object.create;
   var _isErrorBrand = typeof Error.isError === 'function' ? Error.isError : undefined;
   var shape = _parse(shapeJson);
 
@@ -140,47 +141,48 @@ export const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, don
     if (isError(value)) return errorData(value);
     return value;
   }
+  function unsendable(path, index) {
+    return new _Error(
+      'Argument ' + index + ' of ptah.' + path + ' cannot be sent: it could not be converted to JSON ' +
+      '(for example a function, a symbol, a BigInt, a circular reference or a conversion method that failed)'
+    );
+  }
+  // A function, a symbol or a BigInt cannot be sent.
+  function argReplacer(key, value) {
+    var type = typeof value;
+    if (type === 'function' || type === 'symbol' || type === 'bigint') {
+      throw new _Error('a ' + type + ' value cannot be sent');
+    }
+    return replacer(key, value);
+  }
   function encodeArgs(path, args) {
     var holes = [];
-    // The private holder gives each argument through a getter. The getter
-    // runs before toJSON, so at is the position of the argument in work,
-    // also when toJSON or a property getter throws. Each toJSON runs once.
-    var holder = [];
-    var at = 0;
+    var parts = [];
     for (var i = 0; i < args.length; i++) {
-      if (args[i] === undefined) holes.push(i);
-      (function (index) {
-        Object.defineProperty(holder, index, {
-          enumerable: true,
-          get: function () { at = index; return args[index]; },
-        });
-      })(i);
-    }
-    // toJSON gets the true key of each argument. A function, a symbol or a
-    // BigInt cannot be sent. A value that turns into undefined (a toJSON that
-    // returns nothing) cannot be sent either: it would arrive as null and
-    // hide a default parameter.
-    function argReplacer(key, value) {
-      var type = typeof value;
-      if (type === 'function' || type === 'symbol' || type === 'bigint') {
-        throw new _Error('a ' + type + ' value cannot be sent');
+      var arg = args[i];
+      if (arg === undefined) {
+        holes.push(i);
+        parts.push('null');
+        continue;
       }
-      if (this === holder && value === undefined && args[Number(key)] !== undefined) {
-        throw new _Error('an undefined value cannot be sent');
+      // Each argument is serialized alone, under its own position as key, so
+      // toJSON gets the true key and runs once. The holder has no prototype.
+      var holder = _create(null);
+      holder[i] = arg;
+      var text;
+      try { text = _stringify(holder, argReplacer); } catch (e) { text = undefined; }
+      var prefix = '{"' + i + '":';
+      // The text is just {} when the value has no JSON form (a toJSON that
+      // gives nothing). It would arrive as null and hide a default parameter.
+      if (typeof text !== 'string' || text.length <= prefix.length + 1 ||
+          text.slice(0, prefix.length) !== prefix) {
+        throw unsendable(path, i);
       }
-      return replacer(key, value);
-    }
-    var text;
-    try { text = _stringify(holder, argReplacer); } catch (e) { text = undefined; }
-    if (typeof text !== 'string') {
-      throw new _Error(
-        'Argument ' + at + ' of ptah.' + path + ' cannot be sent: it could not be converted to JSON ' +
-        '(for example a function, a symbol, a BigInt, a circular reference or a conversion method that failed)'
-      );
+      parts.push(text.slice(prefix.length, text.length - 1));
     }
     // The count and the positions of undefined values are fields of the
     // envelope. The values of the code can never write these fields.
-    return '{"n":' + args.length + ',"u":' + _stringify(holes) + ',"a":' + text + '}';
+    return '{"n":' + args.length + ',"u":' + _stringify(holes) + ',"a":[' + _join.call(parts, ',') + ']}';
   }
 
   function makeMethod(path) {

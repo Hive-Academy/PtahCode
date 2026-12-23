@@ -205,6 +205,18 @@ describe('execute_code value fidelity', () => {
       expect(mock).not.toHaveBeenCalled();
     });
 
+    it('does not let a changed Array.prototype.toJSON alter an argument', async () => {
+      const mock = jest.fn(async () => 'ok');
+      const result = await run(
+        `Array.prototype.toJSON = function () { return Array.from(this); };
+         try { await ptah.files.read({ toJSON() { return undefined; } }, 2); return 'called'; }
+         catch (e) { return e.message; }`,
+        apiWith(mock),
+      );
+      expect(result).toMatch(/^Argument 0 of ptah\.files\.read cannot be sent/);
+      expect(mock).not.toHaveBeenCalled();
+    });
+
     it('keeps the name and message of an Error argument', async () => {
       const mock = jest.fn(async () => 'ok');
       await run(

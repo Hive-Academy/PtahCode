@@ -38,3 +38,8 @@ Each kind of value was run in three directions (argument, host reply, script res
 - Fixed: the check of a failed argument no longer runs toJSON a second time. A private holder with getters gives the true argument number in every case. The error text no longer names a wrong cause.
 - Fixed: a host reply that is a function, a symbol, or has a toJSON that gives nothing now gives a clear error. It no longer looks like a reply of undefined.
 - Documented contract: an Error crosses as plain data with name and message only. A top-level BigInt crosses as decimal text. A function or symbol result is text, as before PR 1989 (String of the value). Date, Map, Set, typed arrays, NaN, Infinity and undefined fields follow normal JSON.
+
+## Confirmation review of head 8942f9bb17 (fresh reviewer)
+- Finding: the holder array with getters could be changed by a script that sets `Array.prototype.toJSON`.
+- Fixed: each argument is now serialized alone, under its own position as key, in one loop. The holder has no prototype. No getters, and each hook runs once.
+- Recorded: a function that has its own `toJSON` is sent as that method returns.
