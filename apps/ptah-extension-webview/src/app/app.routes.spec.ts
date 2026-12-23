@@ -176,7 +176,7 @@ describe('onboarding route (TASK_2026_ONBOARDING)', () => {
     expect(source).not.toMatch(/from '@ptah-extension\/onboarding'/);
   });
 
-  it('declares a flat team-builder route and a new-project route with only the start and classic pages', async () => {
+  it('declares a flat team-builder route and a new-project route with only the start, classic and blueprint pages', async () => {
     const module = await import('@ptah-extension/onboarding');
     const children = module.ONBOARDING_ROUTES[0]?.children ?? [];
     const teamBuilder = children.find((entry) => entry.path === 'team-builder');
@@ -188,6 +188,7 @@ describe('onboarding route (TASK_2026_ONBOARDING)', () => {
     expect(newProject?.children?.map((entry) => entry.path)).toEqual([
       '',
       'classic',
+      'blueprints',
     ]);
   });
 });
