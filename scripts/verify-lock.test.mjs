@@ -17,7 +17,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 
-import { admission, minFreeBytes, slotCount } from './verify-lock.mjs';
+import { acquire, admission, minFreeBytes, slotCount } from './verify-lock.mjs';
 
 const GB = 1024 ** 3;
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -169,6 +169,58 @@ test('a slot above this client slot count still counts as a held run', () => {
   assert.match(result.wait, /^waiting for memory/);
 });
 
+test('two live holders block admission even when slot 1 is free', () => {
+  const request = {
+    ...base,
+    ticketName: 'b',
+    queue: [ticket('a'), ticket('b')],
+    holders: [holder(0), holder(2)],
+  };
+  assert.match(
+    admission(request).wait,
+    /^waiting for a slot: 2\/2 held by .*queue position 2/,
+  );
+  request.holders.shift();
+  assert.match(admission(request).wait, /^waiting on queued/);
+  request.queue.shift();
+  assert.deepEqual(admission(request), { take: 0 });
+});
+
+test('a stale holder is replaced and a nested call reuses the slot', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verify-stale-'));
+  const saved = process.env;
+  process.env = {
+    ...saved,
+    PTAH_VERIFY_LOCK_DIR: dir,
+    PTAH_VERIFY_SLOTS: '1',
+    PTAH_VERIFY_LOCK_TOKEN: '',
+  };
+  t.after(() => {
+    process.env = saved;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const file = path.join(dir, 'holder.json');
+  fs.writeFileSync(file, JSON.stringify({ ...holder(0).holder, token: 'old' }));
+  const messages = [];
+  const options = {
+    task: 'test',
+    worktree: 'test',
+    onWait: (message) => messages.push(message),
+  };
+  const lock = await acquire(options);
+  try {
+    assert.match(messages.join(' '), /stale slot 0 .*Taking over/);
+    process.env.PTAH_VERIFY_LOCK_TOKEN = lock.entry.token;
+    const nested = await acquire(options);
+    assert.equal(nested.reentrant, true);
+    nested.release();
+    assert.ok(fs.existsSync(file));
+  } finally {
+    lock.release();
+  }
+  assert.ok(!fs.existsSync(file));
+});
+
 // ---- Real processes -------------------------------------------------------
 
 const SLEEP_MS = 2500;
@@ -203,6 +255,7 @@ function sleeper(script, { lockDir, log, id, env = {} }) {
       env: {
         ...process.env,
         PTAH_VERIFY_LOCK_DIR: lockDir,
+        PTAH_JEST_CACHE_DIR: path.join(lockDir, 'jest-cache'),
         PTAH_VERIFY_LOCK_TOKEN: '',
         ...env,
       },
@@ -354,7 +407,7 @@ test('old single-holder clients and new clients never share a slot', async (t) =
   );
 });
 
-test('defaults: 3 slots and a 5 GB memory gate when the variables are unset', () => {
+test('defaults: 2 slots and a 5 GB memory gate when the variables are unset', () => {
   const saved = {
     slots: process.env.PTAH_VERIFY_SLOTS,
     minFree: process.env.PTAH_VERIFY_MIN_FREE_GB,
@@ -362,10 +415,15 @@ test('defaults: 3 slots and a 5 GB memory gate when the variables are unset', ()
   delete process.env.PTAH_VERIFY_SLOTS;
   delete process.env.PTAH_VERIFY_MIN_FREE_GB;
   try {
+    assert.equal(slotCount(), 2);
+    process.env.PTAH_VERIFY_SLOTS = '3';
     assert.equal(slotCount(), 3);
+    process.env.PTAH_VERIFY_SLOTS = '0';
+    assert.equal(slotCount(), 2);
     assert.equal(minFreeBytes(), 5 * GB);
   } finally {
-    if (saved.slots !== undefined) process.env.PTAH_VERIFY_SLOTS = saved.slots;
+    if (saved.slots === undefined) delete process.env.PTAH_VERIFY_SLOTS;
+    else process.env.PTAH_VERIFY_SLOTS = saved.slots;
     if (saved.minFree !== undefined) {
       process.env.PTAH_VERIFY_MIN_FREE_GB = saved.minFree;
     }
