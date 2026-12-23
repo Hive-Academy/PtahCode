@@ -28,7 +28,7 @@ describe('parseGitCommand', () => {
     [['-c', 'a.b=c', 'log', '-1'], 'log', ['-1']],
     [['-C', '/tmp/my repo', 'rev-parse', 'HEAD'], 'rev-parse', ['HEAD']],
     // A Windows path with a drive letter, spaces and backslashes is one value.
-    [['-C', 'C:\\Users\\Some One\\my repo', 'status'], 'status', []],
+    [['-C', 'C:\\Users\\dev\\my repo', 'status'], 'status', []],
     [['--git-dir=C:\\repo\\.git', 'show', 'HEAD'], 'show', ['HEAD']],
     [['--git-dir', '/r/.git', '--work-tree', '/r', 'status'], 'status', []],
     [['--no-pager', '-c', 'x=y', '-C', '.', 'branch'], 'branch', []],

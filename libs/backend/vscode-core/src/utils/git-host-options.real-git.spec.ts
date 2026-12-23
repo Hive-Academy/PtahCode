@@ -219,7 +219,9 @@ describe('a direct git call with the host options: paths', () => {
 
     const top = hostGit(repo, '-C', repo, 'rev-parse', '--show-toplevel');
 
-    expect(fs.realpathSync(top)).toBe(repo);
+    // The temporary directory can have a short (8.3) or a link name, so both
+    // sides are resolved to the real name first.
+    expect(fs.realpathSync.native(top)).toBe(fs.realpathSync.native(repo));
   });
 
   it('reads a path with a dollar sign and an apostrophe, and a probe in it', () => {
