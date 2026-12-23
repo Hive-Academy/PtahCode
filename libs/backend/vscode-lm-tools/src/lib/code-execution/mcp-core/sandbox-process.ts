@@ -102,9 +102,10 @@ export function nodeSupportsPermissionFlag(version: string): boolean {
 }
 
 /**
- * Environment of the execution process. Empty on purpose: the only entry is
+ * Environment of the execution process. Minimal on purpose: the only entry is
  * the one that makes an Electron executable behave as plain Node (ignored by
- * Node itself). On Windows, `SystemRoot` is passed because Windows needs it
+ * Node itself). The code of a run executes in a worker that starts with an
+ * empty `env`. On Windows, `SystemRoot` is passed because Windows needs it
  * to start a process that loads system libraries; it names a system folder,
  * not a user path.
  */
@@ -183,6 +184,7 @@ export function launchSandboxProcess(): SandboxProcess {
   installExitHook();
   liveProcesses.add(child);
   child.once('exit', () => liveProcesses.delete(child));
+  child.once('error', () => liveProcesses.delete(child));
   return child;
 }
 
@@ -227,6 +229,7 @@ export function acquireSandboxSlot(
   signal: AbortSignal | undefined,
   cancelledMessage: string,
 ): Promise<() => void> {
+  if (signal?.aborted) return Promise.reject(new Error(cancelledMessage));
   if (insideSandboxCall.getStore() === true) {
     if (nested >= MAX_NESTED_RUNS) {
       return Promise.reject(
@@ -402,6 +405,8 @@ export function runInSandbox(
     );
     const onAbort = (): void => fail(new Error(options.cancelledMessage));
     options.signal?.addEventListener('abort', onAbort, { once: true });
+    // An abort that came before the listener existed would never fire.
+    if (options.signal?.aborted) onAbort();
 
     const reply = (id: number, envelope: string): void => {
       if (settled) return;

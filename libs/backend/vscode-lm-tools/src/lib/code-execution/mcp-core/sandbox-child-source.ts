@@ -116,8 +116,10 @@ export const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, don
     return async function () {
       var argsJson;
       try { argsJson = _stringify(_slice.call(arguments)); }
-      catch (e) { argsJson = '[]'; }
-      if (typeof argsJson !== 'string') argsJson = '[]';
+      catch (e) { argsJson = undefined; }
+      if (typeof argsJson !== 'string') {
+        throw new _Error('The call arguments cannot be converted to JSON');
+      }
       var envelope = _parse(await bridge(path, argsJson));
       if (!envelope.ok) {
         var error = new _Error(envelope.error);
@@ -336,9 +338,11 @@ export const SANDBOX_WORKER_SOURCE = `var BOOTSTRAP = ${JSON.stringify(
 export const SANDBOX_GUARD_SOURCE = `var wt = require('node:worker_threads');
 var kill = process._kill;
 var limit = wt.workerData.limit;
-function end() { try { kill.call(process, process.pid, 9); } catch (e) { process.exit(6); } }
-setInterval(function () { if (process.memoryUsage.rss() > limit) end(); }, 20);
-setTimeout(end, wt.workerData.life);`;
+var dueAt = performance.now() + wt.workerData.life;
+function end() { try { kill.call(process, process.pid, 9); } catch (e) {} }
+setInterval(function () {
+  if (process.memoryUsage.rss() > limit || performance.now() > dueAt) end();
+}, 20);`;
 
 /** Source of the process main thread (the `-e` argument). */
 export function buildSandboxMainSource(): string {
@@ -406,7 +410,9 @@ function start(request) {
   }).unref();
   setInterval(function () {
     if (process.memoryUsage.rss() > RSS_BYTES) {
-      if (finished) die(); else fail('Execution ran out of memory');
+      // After the last frame only the guard thread acts: a result that is
+      // being sent must not be cut by the soft cap.
+      if (!finished) fail('Execution ran out of memory');
     }
   }, 20);
   worker = new wt.Worker(WORKER_SOURCE, {

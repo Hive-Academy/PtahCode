@@ -144,6 +144,31 @@ describe('sandbox wire format', () => {
       expect(value).toEqual({ a: { b: 1 } });
       expect(({} as Record<string, unknown>)['polluted']).toBeUndefined();
     });
+
+    it.each([
+      [
+        'a key spelled with escapes',
+        '{"\\u005f\\u005fproto\\u005f\\u005f":{"x":1},"b":1}',
+      ],
+      ['a key with one escape', '{"__pro\\u0074o__":{"x":1},"b":1}'],
+      ['a key in a nested value', '{"a":[{"\\u005f_proto__":{"x":1}}],"b":1}'],
+      ['a literal key', '{"__proto__":{"x":1},"b":1}'],
+    ])('drops %s', (_name, text) => {
+      const value = parseJsonText(text) as Record<string, unknown>;
+      expect(Object.getPrototypeOf(value)).toBe(Object.prototype);
+      expect(Object.prototype.hasOwnProperty.call(value, '__proto__')).toBe(
+        false,
+      );
+      expect(JSON.stringify(value)).not.toContain('"x":1');
+    });
+
+    it('parses text without a risky key as plain JSON', () => {
+      const text = JSON.stringify({
+        a: [1, 'two\\n', { b: null }],
+        c: 'proto',
+      });
+      expect(parseJsonText(text)).toEqual(JSON.parse(text));
+    });
   });
 
   describe('frames the host writes', () => {
