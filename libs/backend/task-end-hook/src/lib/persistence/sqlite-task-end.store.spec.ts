@@ -540,6 +540,36 @@ describe('SqliteTaskEndStore', () => {
     expect(h.store().getCloseOut(runId)?.worktreePath).toBe('/repo/');
   });
 
+  it('saves progress detail on a running step only, and a restart keeps it', () => {
+    const store = h.store();
+    const {
+      record: { runId },
+    } = store.getOrCreateCloseOut(closeOutIdentity);
+    const unavailable = 'close-out step unavailable';
+    expect(() =>
+      store.recordCloseOutStepProgress(runId, 'memory', 'in-progress done=ab'),
+    ).toThrow(unavailable);
+    store.startCloseOutStep(runId, 'memory');
+    store.recordCloseOutStepProgress(runId, 'memory', 'in-progress done=ab');
+    expect(store.getCloseOut(runId)?.steps[0]).toMatchObject({
+      state: 'running',
+      attempts: 1,
+      detail: 'in-progress done=ab',
+    });
+    // A crash leaves the step running; the next start keeps the detail.
+    store.startCloseOutStep(runId, 'memory');
+    expect(store.getCloseOut(runId)?.steps[0]).toMatchObject({
+      state: 'running',
+      attempts: 2,
+      detail: 'in-progress done=ab',
+    });
+    store.finishCloseOutStep(runId, 'memory', 'ok', null, 'final');
+    expect(() =>
+      store.recordCloseOutStepProgress(runId, 'memory', 'late'),
+    ).toThrow(unavailable);
+    expect(store.getCloseOut(runId)?.steps[0].detail).toBe('final');
+  });
+
   it('defers without charging attempts and lists all four incomplete step states', () => {
     const store = h.store();
     const {
