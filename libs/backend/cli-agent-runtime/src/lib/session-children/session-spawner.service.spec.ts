@@ -156,6 +156,8 @@ export function makeHarness(
     memoryProbe?: () => number;
     globalStoragePath?: string;
     wasStoppedSince?: IChildChatSessionHost['wasStoppedSince'];
+    /** Keeps the child limit; absent builds the spawner without one. */
+    metadataStore?: { setChildLimit: jest.Mock } | null;
   } = {},
 ) {
   const logger = createMockLogger() as unknown as Logger;
@@ -435,6 +437,7 @@ export function makeHarness(
       options.globalStoragePath
         ? { globalStoragePath: options.globalStoragePath }
         : null,
+      (options.metadataStore ?? null) as never,
     );
   const scope = containerWith(host);
   const spawner = build({ container: scope });
@@ -5355,5 +5358,147 @@ describe('SessionSpawnerService.clearFinished (Defect D)', () => {
       cleared: [child.childSessionId],
       skipped: [],
     });
+  });
+});
+
+describe('SessionSpawnerService — child limit record', () => {
+  const REAL_ID = 'aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb';
+  const makeStore = (outcome: 'written' | 'kept' | 'missing' = 'written') => ({
+    setChildLimit: jest.fn().mockResolvedValue(outcome),
+  });
+  const resolve = (h: ReturnType<typeof makeHarness>, tabId: string) =>
+    h.idResolved.notifyAll({ tabId, realSessionId: REAL_ID, timestamp: 1 });
+  const interrupted = (h: ReturnType<typeof makeHarness>, tabId: string) =>
+    h.adapter.interruptSession.mock.calls.some(([id]) => id === tabId) ||
+    h.lifecycle.endSessionIfTokenMatches.mock.calls.some(
+      ([id]) => id === tabId,
+    );
+
+  it('writes the full limit of a limited child when its id resolves', async () => {
+    const metadataStore = makeStore();
+    const h = makeHarness({ metadataStore });
+    h.parentLevel.value = 'auto-edit';
+    const child = await h.startChild();
+    const policy = h.policies.get(child.childSessionId);
+
+    resolve(h, child.childSessionId);
+    await flush();
+
+    expect(metadataStore.setChildLimit).toHaveBeenCalledTimes(1);
+    const [sessionId, limit] = metadataStore.setChildLimit.mock.calls[0];
+    expect(sessionId).toBe(REAL_ID);
+    expect(limit).toEqual({
+      version: 1,
+      level: 'auto-edit',
+      writableRoot: WORKTREE,
+      parentRoutingId: policy?.parentRoutingId,
+      childLabel: policy?.childLabel,
+      bashAllowlist: policy?.bashAllowlist,
+      denyWindowMs: policy?.denyWindowMs,
+    });
+    expect(limit.parentRoutingId).toBe(PARENT);
+    expect(limit.childLabel).toContain('parser fix');
+    expect(interrupted(h, child.childSessionId)).toBe(false);
+  });
+
+  it('writes the level ask for a limited child at ask', async () => {
+    const metadataStore = makeStore();
+    const h = makeHarness({ metadataStore });
+    h.parentLevel.value = 'ask';
+    const child = await h.startChild();
+
+    resolve(h, child.childSessionId);
+    await flush();
+
+    expect(metadataStore.setChildLimit.mock.calls[0][1].level).toBe('ask');
+  });
+
+  it('writes unlimited for a yolo child', async () => {
+    const metadataStore = makeStore();
+    const h = makeHarness({ metadataStore });
+    h.parentLevel.value = 'yolo';
+    const child = await h.startChild();
+
+    resolve(h, child.childSessionId);
+    await flush();
+
+    expect(metadataStore.setChildLimit).toHaveBeenCalledTimes(1);
+    expect(metadataStore.setChildLimit.mock.calls[0][1].level).toBe(
+      'unlimited',
+    );
+  });
+
+  it('retries while the record is missing, then stops after one write', async () => {
+    const metadataStore = makeStore();
+    metadataStore.setChildLimit
+      .mockResolvedValueOnce('missing')
+      .mockResolvedValueOnce('missing')
+      .mockResolvedValue('written');
+    const h = makeHarness({ metadataStore });
+    h.parentLevel.value = 'ask';
+    const child = await h.startChild();
+
+    resolve(h, child.childSessionId);
+    await flush();
+    await jest.advanceTimersByTimeAsync(250);
+    await jest.advanceTimersByTimeAsync(250);
+    await flush();
+
+    expect(metadataStore.setChildLimit).toHaveBeenCalledTimes(3);
+    expect(interrupted(h, child.childSessionId)).toBe(false);
+  });
+
+  it('interrupts a limited child when the record never appears', async () => {
+    const metadataStore = makeStore('missing');
+    const h = makeHarness({ metadataStore });
+    h.parentLevel.value = 'ask';
+    const child = await h.startChild();
+
+    resolve(h, child.childSessionId);
+    await jest.advanceTimersByTimeAsync(250 * 25);
+    await flush();
+
+    expect(metadataStore.setChildLimit).toHaveBeenCalledTimes(20);
+    expect(interrupted(h, child.childSessionId)).toBe(true);
+  });
+
+  it('interrupts a limited child when the write keeps throwing', async () => {
+    const metadataStore = makeStore();
+    metadataStore.setChildLimit.mockRejectedValue(new Error('disk full'));
+    const h = makeHarness({ metadataStore });
+    h.parentLevel.value = 'plan';
+    const child = await h.startChild();
+
+    resolve(h, child.childSessionId);
+    await jest.advanceTimersByTimeAsync(250 * 25);
+    await flush();
+
+    expect(interrupted(h, child.childSessionId)).toBe(true);
+  });
+
+  it('does not interrupt an unlimited child whose write fails', async () => {
+    const metadataStore = makeStore('missing');
+    const h = makeHarness({ metadataStore });
+    h.parentLevel.value = 'yolo';
+    const child = await h.startChild();
+
+    resolve(h, child.childSessionId);
+    await jest.advanceTimersByTimeAsync(250 * 25);
+    await flush();
+
+    expect(metadataStore.setChildLimit).toHaveBeenCalledTimes(20);
+    expect(interrupted(h, child.childSessionId)).toBe(false);
+  });
+
+  it('writes nothing and interrupts nothing without a metadata store', async () => {
+    const h = makeHarness();
+    h.parentLevel.value = 'ask';
+    const child = await h.startChild();
+
+    resolve(h, child.childSessionId);
+    await jest.advanceTimersByTimeAsync(250 * 25);
+    await flush();
+
+    expect(interrupted(h, child.childSessionId)).toBe(false);
   });
 });

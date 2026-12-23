@@ -45,7 +45,7 @@ function createMockSentry(): jest.Mocked<
 const SOURCE_PROJECT = '/projects/b';
 
 function createMockMetadataStore(): jest.Mocked<
-  Pick<SessionMetadataStore, 'create' | 'get' | 'touch'>
+  Pick<SessionMetadataStore, 'create' | 'get' | 'touch' | 'setChildLimit'>
 > {
   return {
     create: jest.fn().mockResolvedValue(undefined),
@@ -55,6 +55,7 @@ function createMockMetadataStore(): jest.Mocked<
       name: 'Source',
     }),
     touch: jest.fn().mockResolvedValue(undefined),
+    setChildLimit: jest.fn().mockResolvedValue('written'),
   };
 }
 
@@ -380,6 +381,69 @@ describe('SessionForkService', () => {
       expect(getMockedForkSession()).not.toHaveBeenCalled();
       expect(h.metadataStore.create).not.toHaveBeenCalled();
       expect(h.recorder.recordLineage).not.toHaveBeenCalled();
+    });
+
+    describe('child limit', () => {
+      const limit = {
+        version: 1,
+        level: 'ask',
+        writableRoot: '/work/tree',
+        parentRoutingId: 'tab-parent',
+        childLabel: 'child',
+        bashAllowlist: ['git status'],
+        denyWindowMs: 0,
+      };
+
+      it('copies the limit of a limited child onto the fork', async () => {
+        const h = makeService();
+        h.metadataStore.get.mockResolvedValueOnce({
+          sessionId: 'src', workspaceId: SOURCE_PROJECT, name: 'Source',
+          isChildSession: true, childLimit: limit,
+        } as never);
+        getMockedForkSession().mockResolvedValueOnce({ sessionId: 'fork-lim' });
+
+        await h.service.forkSession({ sessionId: 'src' as SessionId });
+
+        expect(h.metadataStore.setChildLimit).toHaveBeenCalledWith('fork-lim', limit);
+      });
+
+      it('copies a damaged record as it is', async () => {
+        const h = makeService();
+        const damaged = { version: 1, level: 'bogus' };
+        h.metadataStore.get.mockResolvedValueOnce({
+          sessionId: 'src', workspaceId: SOURCE_PROJECT, name: 'Source',
+          childLimit: damaged,
+        } as never);
+        getMockedForkSession().mockResolvedValueOnce({ sessionId: 'fork-dmg' });
+
+        await h.service.forkSession({ sessionId: 'src' as SessionId });
+
+        expect(h.metadataStore.setChildLimit).toHaveBeenCalledWith('fork-dmg', damaged);
+      });
+
+      it('adds no limit when the source has none', async () => {
+        const h = makeService();
+        getMockedForkSession().mockResolvedValueOnce({ sessionId: 'fork-none' });
+
+        await h.service.forkSession({ sessionId: 'src' as SessionId });
+
+        expect(h.metadataStore.setChildLimit).not.toHaveBeenCalled();
+      });
+
+      it('refuses the fork when the limit cannot be copied', async () => {
+        const h = makeService();
+        h.metadataStore.get.mockResolvedValueOnce({
+          sessionId: 'src', workspaceId: SOURCE_PROJECT, name: 'Source',
+          childLimit: limit,
+        } as never);
+        h.metadataStore.setChildLimit.mockResolvedValueOnce('missing');
+        getMockedForkSession().mockResolvedValueOnce({ sessionId: 'fork-miss' });
+
+        await expect(
+          h.service.forkSession({ sessionId: 'src' as SessionId }),
+        ).rejects.toThrow(SdkError);
+        expect(h.recorder.recordLineage).not.toHaveBeenCalled();
+      });
     });
 
     describe('session-organization capture', () => {

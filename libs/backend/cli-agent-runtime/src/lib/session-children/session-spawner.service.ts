@@ -58,6 +58,9 @@ import {
   type SessionTurnStateRegistry,
   type UnattendedSessionPolicy,
   type UnattendedSessionPolicyRegistry,
+  CHILD_LIMIT_RECORD_VERSION,
+  type SessionChildLimit,
+  type SessionMetadataStore,
 } from '@ptah-extension/agent-sdk';
 import {
   MEMORY_CONTRACT_TOKENS,
@@ -201,6 +204,9 @@ import type {
 } from './session-spawner.port';
 
 const LOG_PREFIX = '[SessionSpawner]';
+/** Tries and delay to save the limit while the session record is created. */
+const CHILD_LIMIT_WRITE_ATTEMPTS = 20;
+const CHILD_LIMIT_WRITE_RETRY_MS = 250;
 
 /** How long an ended child session may take to re-register before it is ended. */
 export const SESSION_CHILD_GRACE_MS = 30_000;
@@ -576,6 +582,15 @@ export class SessionSpawnerService implements ISessionSpawner {
     private readonly memoryProbe: (() => number) | null = null,
     @inject(PLATFORM_TOKENS.PLATFORM_INFO, { isOptional: true })
     platformInfo: Pick<IPlatformInfo, 'globalStoragePath'> | null = null,
+    /**
+     * Keeps the limit of each child across an app restart. Absent: the
+     * limit lives in memory only, as before.
+     */
+    @inject(SDK_TOKENS.SDK_SESSION_METADATA_STORE, { isOptional: true })
+    private readonly metadataStore: Pick<
+      SessionMetadataStore,
+      'setChildLimit'
+    > | null = null,
   ) {
     const admissionSettings = () => readSessionChildSettings(this.workspace);
     this.memoryAdmission = new SessionMemoryAdmission(
@@ -2862,6 +2877,9 @@ export class SessionSpawnerService implements ISessionSpawner {
       );
     }
     this.log(`${tabId} bound to SDK session ${payload.realSessionId}`);
+    if (runtime) {
+      void this.persistChildLimit(tabId, runtime, payload.realSessionId);
+    }
     this.recordOrganization(child, payload.realSessionId);
     if (
       runtime?.graceTimer &&
@@ -2870,6 +2888,54 @@ export class SessionSpawnerService implements ISessionSpawner {
       clearTimeout(runtime.graceTimer);
       runtime.graceTimer = undefined;
       this.log(`${tabId} re-registered; grace cancelled`);
+    }
+  }
+
+  /**
+   * Writes the limit of the child to the session record once the real
+   * session id is known. Every new child gets a record, also an unlimited
+   * one, so a later restart can tell it from a session that is older than
+   * the record. The chat flow creates the session record at the same event,
+   * so a missing record is retried for a short time.
+   *
+   * A limited child with no saved record would look like an older session
+   * after a restart, and the user's own mode would apply. So the child
+   * stops (fail closed) when the write fails.
+   */
+  private async persistChildLimit(
+    tabId: string,
+    runtime: ChildRuntime,
+    sessionId: string,
+  ): Promise<void> {
+    const store = this.metadataStore;
+    if (!store) return;
+    const level = runtime.permissionLevel ?? 'ask';
+    const limit: SessionChildLimit = {
+      version: CHILD_LIMIT_RECORD_VERSION,
+      level: level === 'yolo' ? 'unlimited' : level,
+      writableRoot: runtime.policy.writableRoot,
+      ...(runtime.policy.parentRoutingId
+        ? { parentRoutingId: runtime.policy.parentRoutingId }
+        : {}),
+      childLabel: runtime.policy.childLabel,
+      bashAllowlist: runtime.policy.bashAllowlist,
+      denyWindowMs: runtime.policy.denyWindowMs,
+    };
+    let failure = 'the session record did not appear';
+    for (let attempt = 0; attempt < CHILD_LIMIT_WRITE_ATTEMPTS; attempt += 1) {
+      try {
+        const outcome = await store.setChildLimit(sessionId, limit);
+        if (outcome !== 'missing') return;
+      } catch (error: unknown) {
+        failure = errorMessage(error);
+      }
+      await new Promise<void>((resolve) =>
+        this.armTimer(CHILD_LIMIT_WRITE_RETRY_MS, resolve),
+      );
+    }
+    this.log(`the limit of ${tabId} was not saved: ${failure}`);
+    if (limit.level !== 'unlimited') {
+      void this.interruptInBackground(tabId, 'child-limit-not-saved');
     }
   }
 

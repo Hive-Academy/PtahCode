@@ -144,6 +144,20 @@ export class SessionForkService {
         undefined,
         sourceMetadata?.phase,
       );
+      // A branch of a child keeps the limit of the child. A damaged record is
+      // copied as it is: it reads as limited. If the copy fails, the fork is
+      // refused, so no unlimited copy of a limited child exists.
+      if (sourceMetadata?.childLimit !== undefined) {
+        const copied = await this.metadataStore.setChildLimit(
+          result.sessionId,
+          sourceMetadata.childLimit,
+        );
+        if (copied === 'missing') {
+          throw new SdkError(
+            `Cannot keep the child limit on fork ${result.sessionId}`,
+          );
+        }
+      }
       // Both ids are SDK session UUIDs: the SDK-issued fork id and the source
       // id the SDK just forked from. The port never throws.
       this.recorder?.recordLineage({

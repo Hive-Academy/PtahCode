@@ -65,6 +65,12 @@ import {
 import type { SentryService } from '@ptah-extension/vscode-core';
 import { SDK_TOKENS } from './di/tokens';
 import {
+  levelOfChildLimit,
+  policyFromChildLimit,
+  readChildLimit,
+} from './permission/child-limit-record';
+import type { UnattendedSessionPolicyRegistry } from './permission/unattended-session-policy.registry';
+import {
   AUTH_PROVIDERS_TOKENS,
   type ActiveAuthEnvView,
 } from '@ptah-extension/auth-providers-tokens';
@@ -390,6 +396,11 @@ export class SdkAgentAdapter implements IAgentAdapter {
     } | null = null,
     @inject(TOKENS.WEBVIEW_MANAGER, { isOptional: true })
     budgetWebview: Pick<WebviewManager, 'broadcastMessage'> | null = null,
+    /** Policies of limited children; a resumed child registers its own here. */
+    @inject(SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY, {
+      isOptional: true,
+    })
+    private readonly unattendedPolicies?: UnattendedSessionPolicyRegistry,
   ) {
     this.callbacks = new SdkAdapterCallbackRegistry();
     if (budgetWebview) {
@@ -1799,7 +1810,34 @@ export class SdkAgentAdapter implements IAgentAdapter {
       this.phaseBySession.get(sessionId as string) ??
       (config?.tabId ? this.phaseBySession.get(config.tabId) : undefined);
     const enhancedPromptsContent = config?.enhancedPromptsContent;
-    const permissionLevel = config?.permissionLevel;
+    // A child that was limited when it started stays limited after a restart.
+    // The policy is registered under the tab id BEFORE the options are built,
+    // because the builder and the permission handler read it by that id.
+    // No record on an older session: the user's own mode stays.
+    const childLimitRead = readChildLimit(storedMetadata?.childLimit);
+    const restoredLevel = levelOfChildLimit(childLimitRead);
+    if (restoredLevel !== undefined) {
+      const routingId = (config?.tabId ?? sessionId) as string;
+      const restoredPolicy = policyFromChildLimit(
+        childLimitRead,
+        storedMetadata?.workingDirectory ?? storedMetadata?.workspaceId ?? '',
+      );
+      if (!this.unattendedPolicies) {
+        throw new SdkError(
+          'Cannot resume a limited child session: its policy registry is missing',
+        );
+      }
+      if (restoredPolicy && !this.unattendedPolicies.get(routingId)) {
+        this.unattendedPolicies.register(routingId, restoredPolicy);
+      }
+      if (childLimitRead.status === 'damaged') {
+        this.logger.warn(
+          '[SdkAgentAdapter] Stored child limit is damaged; resuming limited at ask',
+          { sessionId },
+        );
+      }
+    }
+    const permissionLevel = config?.permissionLevel ?? restoredLevel;
     const includePartialMessages = config?.includePartialMessages;
     const providerProfile = config?.providerProfile;
     const effectiveCliJsPath =

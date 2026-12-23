@@ -3327,6 +3327,75 @@ describe('SessionMetadataStore', () => {
       expect((await store.get('a'))?.name).toBe('Renamed');
     });
   });
+
+  describe('setChildLimit', () => {
+    const limit = {
+      version: 1,
+      level: 'ask',
+      writableRoot: '/work/tree',
+      parentRoutingId: 'tab-parent',
+      childLabel: 'child',
+      bashAllowlist: ['git status'],
+      denyWindowMs: 0,
+    } as const;
+
+    it('writes the limit on an existing record', async () => {
+      await store.createChild('c', WORKSPACE, 'child');
+
+      expect(await store.setChildLimit('c', limit)).toBe('written');
+      expect((await store.get('c'))?.childLimit).toEqual(limit);
+    });
+
+    it('returns missing and creates nothing without a record', async () => {
+      expect(await store.setChildLimit('none', limit)).toBe('missing');
+      expect(await store.get('none')).toBeNull();
+    });
+
+    it('keeps the first limit and leaves the record unchanged', async () => {
+      await store.createChild('c', WORKSPACE, 'child');
+      await store.setChildLimit('c', limit);
+      const before = await store.get('c');
+
+      const outcome = await store.setChildLimit('c', {
+        ...limit,
+        level: 'plan',
+        writableRoot: '/elsewhere',
+      });
+
+      expect(outcome).toBe('kept');
+      expect(await store.get('c')).toEqual(before);
+    });
+
+    it('keeps the limit across save without it, rename and touch', async () => {
+      await store.createChild('c', WORKSPACE, 'child');
+      await store.setChildLimit('c', limit);
+      const current = (await store.get('c')) as NonNullable<
+        Awaited<ReturnType<typeof store.get>>
+      >;
+
+      await store.save({ ...current, childLimit: undefined, name: 'saved' });
+      expect((await store.get('c'))?.childLimit).toEqual(limit);
+      await store.rename('c', 'Renamed');
+      expect((await store.get('c'))?.childLimit).toEqual(limit);
+      await store.touch('c');
+      expect((await store.get('c'))?.childLimit).toEqual(limit);
+    });
+
+    it('does not replace the limit through save with a different one', async () => {
+      await store.createChild('c', WORKSPACE, 'child');
+      await store.setChildLimit('c', limit);
+      const current = (await store.get('c')) as NonNullable<
+        Awaited<ReturnType<typeof store.get>>
+      >;
+
+      await store.save({
+        ...current,
+        childLimit: { ...limit, level: 'unlimited' },
+      });
+
+      expect((await store.get('c'))?.childLimit).toEqual(limit);
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------

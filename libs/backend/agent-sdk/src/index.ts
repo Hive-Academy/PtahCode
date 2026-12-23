@@ -191,6 +191,17 @@ export {
   LIMITED_CHILD_INSTRUCTIONS_MAX_CHARS,
 } from './lib/permission/limited-child-instructions';
 export {
+  CHILD_LIMIT_RECORD_VERSION,
+  readChildLimit,
+  policyFromChildLimit,
+  levelOfChildLimit,
+} from './lib/permission/child-limit-record';
+export type {
+  SessionChildLimit,
+  ChildLimitLevel,
+  ChildLimitRead,
+} from './lib/permission/child-limit-record';
+export {
   LIMITED_CHILD_FREE_PTAH_TOOLS,
   LIMITED_CHILD_PROMPTED_PTAH_TOOLS,
   isLimitedChildFreePtahTool,

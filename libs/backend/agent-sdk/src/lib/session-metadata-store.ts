@@ -51,6 +51,7 @@ import {
 } from '@ptah-extension/shared';
 
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
+import type { SessionChildLimit } from './permission/child-limit-record';
 import {
   PLATFORM_TOKENS,
   StateStorageCursorStaleError,
@@ -764,6 +765,15 @@ export interface SessionMetadata extends SessionEvidence {
   /** When true, this session is a child/subagent session (e.g., Ptah CLI agent spawned
    *  by a parent orchestrator). Child sessions are hidden from the sidebar session list. */
   readonly isChildSession?: boolean;
+
+  /**
+   * The limit of a child session, written once by the spawner when the real
+   * session id is known. Present for every new child, also an unlimited one.
+   * Absent on a session older than this field: it keeps the user's own mode.
+   * Read it with `readChildLimit`; a malformed value counts as limited.
+   * A later save never replaces a value that is already stored.
+   */
+  readonly childLimit?: SessionChildLimit;
 }
 
 export type SessionPluginConfigAncestorRootsRead =
@@ -2367,6 +2377,9 @@ export class SessionMetadataStore {
       ...(existing?.isChildSession && !metadata.isChildSession
         ? { isChildSession: true }
         : {}),
+      ...(existing?.childLimit !== undefined
+        ? { childLimit: existing.childLimit }
+        : {}),
       ...(existing?.cliSessions && !metadata.cliSessions
         ? { cliSessions: existing.cliSessions }
         : {}),
@@ -3554,6 +3567,30 @@ export class SessionMetadataStore {
     if (emitKind) {
       this.emitChange(emitKind, sessionId, workspaceId);
     }
+  }
+
+  /**
+   * Store the limit of a child session. Write once: a record that is already
+   * stored stays, so a child cannot change it with a later save. Updates an
+   * existing record only. A missing record returns `'missing'` so the caller
+   * can retry after the chat flow created it.
+   */
+  async setChildLimit(
+    sessionId: string,
+    limit: SessionChildLimit,
+  ): Promise<'written' | 'kept' | 'missing'> {
+    let outcome: 'written' | 'kept' | 'missing' = 'missing';
+    await this.enqueueWrite(async () => {
+      const existing = await this.get(sessionId);
+      if (!existing) return;
+      if (existing.childLimit !== undefined) {
+        outcome = 'kept';
+        return;
+      }
+      await this._saveInternal({ ...existing, childLimit: limit });
+      outcome = 'written';
+    });
+    return outcome;
   }
 
   /**

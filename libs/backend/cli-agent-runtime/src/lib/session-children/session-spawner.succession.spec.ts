@@ -130,6 +130,36 @@ describe('SessionSpawnerService succession', () => {
     );
   });
 
+  it('writes the limit of a successor under the successor session id', async () => {
+    const metadataStore = { setChildLimit: jest.fn().mockResolvedValue('written') };
+    const h = makeHarness({ metadataStore });
+    h.parentLevel.value = 'ask';
+    const child = await h.startChild();
+    h.markRan(child.childSessionId);
+    h.phases.set(child.childSessionId, 'idle');
+    jest.advanceTimersByTime(5 * 60_000);
+    await flush();
+    await requestHandoff(h, child.childSessionId);
+    h.turnEnded(child.childSessionId);
+    await flush();
+    const successor = h.registry.resolveLatest(child.childSessionId);
+    expect(successor?.childSessionId).not.toBe(child.childSessionId);
+    metadataStore.setChildLimit.mockClear();
+    const successorSdkId = 'bbbbbbbb-1111-4222-8333-cccccccccccc';
+
+    h.idResolved.notifyAll({
+      tabId: successor?.childSessionId as string,
+      realSessionId: successorSdkId,
+      timestamp: 2,
+    });
+    await flush();
+
+    expect(metadataStore.setChildLimit).toHaveBeenCalledTimes(1);
+    const [sessionId, limit] = metadataStore.setChildLimit.mock.calls[0];
+    expect(sessionId).toBe(successorSdkId);
+    expect(limit).toMatchObject({ version: 1, level: 'ask' });
+  });
+
   it.each([{ kind: 'blocked', code: 'unsent-input' }, { kind: 'absent' }])(
     'keeps succession when close returns $kind',
     async (result) => {
