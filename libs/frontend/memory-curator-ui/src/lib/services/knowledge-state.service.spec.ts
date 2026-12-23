@@ -203,6 +203,7 @@ describe('KnowledgeStateService', () => {
 
   it('createBase() appends the new base and selects it', async () => {
     rpc.createBase.mockResolvedValue({ base: base('b9', 'Handbook') });
+    rpc.listBases.mockResolvedValue({ bases: [base('b9', 'Handbook')] });
 
     await service.createBase('  Handbook  ', '  Public  ');
 
@@ -835,6 +836,7 @@ describe('KnowledgeStateService', () => {
     );
     const older = service.refreshBases(); // read starts before the base exists
     rpc.createBase.mockResolvedValue({ base: base('b-new') });
+    rpc.listBases.mockResolvedValue({ bases: [base('b-new')] });
     rpc.listSources.mockResolvedValue({ sources: [] });
     await service.createBase('New');
 
@@ -852,6 +854,7 @@ describe('KnowledgeStateService', () => {
     );
     const older = service.refreshBases();
     rpc.createBase.mockResolvedValue({ base: base('b-new') });
+    rpc.listBases.mockResolvedValue({ bases: [base('b-new')] });
     rpc.listSources.mockResolvedValue({ sources: [] });
     await service.createBase('New');
 
@@ -1016,6 +1019,55 @@ describe('KnowledgeStateService', () => {
       await Promise.resolve();
 
       expect(service.error()).toBeNull();
+    });
+
+    it('createBase() reads the list again so a base of the dropped read is not lost', async () => {
+      let releaseOld: (value: { bases: unknown[] }) => void = () => undefined;
+      rpc.listBases.mockImplementationOnce(
+        () => new Promise((resolve) => (releaseOld = resolve)),
+      );
+      const older = service.refreshBases();
+      rpc.createBase.mockResolvedValue({ base: base('b-new') });
+      rpc.listBases.mockResolvedValue({
+        bases: [base('b-old'), base('b-new')],
+      });
+      rpc.listSources.mockResolvedValue({ sources: [] });
+
+      await service.createBase('New');
+      releaseOld({ bases: [base('b-old')] });
+      await older;
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(service.bases().map((b) => b.id)).toEqual(['b-old', 'b-new']);
+      expect(service.selectedBaseId()).toBe('b-new');
+    });
+
+    it('selectBase() clears the rows of the base that was shown at once', async () => {
+      rpc.listBases.mockResolvedValue({ bases: [base('b1'), base('b2')] });
+      rpc.listSources.mockResolvedValue({ sources: [source('s1')] });
+      await service.refreshBases();
+      expect(service.sources().map((x) => x.id)).toEqual(['s1']);
+      rpc.listSources.mockImplementationOnce(
+        () => new Promise(() => undefined),
+      );
+
+      void service.selectBase('b2');
+
+      expect(service.selectedBaseId()).toBe('b2');
+      expect(service.sources()).toEqual([]);
+    });
+
+    it('selectBase() leaves no rows of the old base after a failed read', async () => {
+      rpc.listBases.mockResolvedValue({ bases: [base('b1'), base('b2')] });
+      rpc.listSources.mockResolvedValue({ sources: [source('s1')] });
+      await service.refreshBases();
+      rpc.listSources.mockRejectedValueOnce(new Error('host busy'));
+
+      await service.selectBase('b2');
+
+      expect(service.sources()).toEqual([]);
+      expect(service.sourcesState()).toBe('error');
     });
 
     it('createBase() does not list a base twice when a read already holds it', async () => {

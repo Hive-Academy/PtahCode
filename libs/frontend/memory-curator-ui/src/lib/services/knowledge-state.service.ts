@@ -404,6 +404,9 @@ export class KnowledgeStateService implements MessageHandler {
         bases.some((entry) => entry.id === base.id) ? bases : [...bases, base],
       );
       this._basesState.set('ready');
+      // The read that was dropped above may have held other bases: read the
+      // list again so the new base does not stand alone.
+      void this.reloadBaseTotals();
       await this.selectBase(base.id);
     } catch (error: unknown) {
       this._error.set(messageOf(error, 'The knowledge base was not created.'));
@@ -411,6 +414,9 @@ export class KnowledgeStateService implements MessageHandler {
   }
 
   public async selectBase(baseId: string): Promise<void> {
+    // Rows of the base that was shown must not stay actionable under the new
+    // header while the new rows load, or after that read fails.
+    if (this._selectedBaseId() !== baseId) this._sources.set([]);
     this._selectedBaseId.set(baseId);
     this.closeReview();
     this._progress.set(null);
