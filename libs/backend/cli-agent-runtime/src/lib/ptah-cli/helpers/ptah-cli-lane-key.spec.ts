@@ -30,6 +30,12 @@ describe('readPtahCliLaneKey', () => {
     },
   );
 
+  it('does not read the main key when a custom cloud URL is set', async () => {
+    const store = secrets({ 'ollama-cloud': 'main' });
+    await expect(readPtahCliLaneKey(store, cloud, 'https://gateway.example')).resolves.toBeNull();
+    expect(store.getProviderKey.mock.calls).toEqual([['ptahCli.a1']]);
+  });
+
   it('never lends a provider key to a lane of another provider', async () => {
     const store = secrets({ openrouter: 'main', 'ollama-cloud': 'main' });
     await expect(

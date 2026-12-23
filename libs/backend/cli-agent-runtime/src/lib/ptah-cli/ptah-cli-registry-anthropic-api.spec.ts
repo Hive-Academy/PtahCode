@@ -37,6 +37,7 @@ function harness() {
     loadConfigs: jest.fn(() => configs),
     saveConfigs: jest.fn(async () => undefined),
   };
+  const settings: Record<string, unknown> = {};
   const query = jest.fn((_input: { options: { env?: Record<string, string | undefined> } }) => emptyStream());
   const registry = new PtahCliRegistry(
     logger as never, secrets as never,
@@ -55,9 +56,9 @@ function harness() {
       mcpServers: {}, hooks: undefined, autoCompact: {},
       systemPromptMode: 'append', systemPromptContent: undefined,
     })) } as never,
-    null as never, { get: jest.fn(() => undefined) } as never, createFakeSdkProcessSpawner(),
+    null as never, { get: jest.fn((key: string) => settings[key]) } as never, createFakeSdkProcessSpawner(),
   );
-  return { registry, configs, secrets, persistence, logger, query, setSharedKey: (key?: string) => { sharedKey = key; } };
+  return { registry, configs, settings, secrets, persistence, logger, query, setSharedKey: (key?: string) => { sharedKey = key; } };
 }
 
 describe('Ptah CLI direct Claude API credentials', () => {
@@ -174,8 +175,9 @@ describe('Ptah CLI and provider-session entries', () => {
 });
 
 describe('Ptah CLI Ollama Cloud endpoint', () => {
-  async function laneEnv(slots: Record<string, string>) {
+  async function laneEnv(slots: Record<string, string>, cloudUrl?: string) {
     const h = harness();
+    h.settings['provider.ollama-cloud.baseUrl'] = cloudUrl;
     h.secrets.getProviderKey.mockImplementation(async (slot) => slots[slot]);
     const created = await h.registry.createAgent('llama code', 'ollama-cloud');
     await h.registry.spawnAgent(created.id, 'hello', { model: 'kimi-k2.7-code:cloud' });
@@ -190,6 +192,15 @@ describe('Ptah CLI Ollama Cloud endpoint', () => {
       ANTHROPIC_BASE_URL: 'https://ollama.com',
       ANTHROPIC_AUTH_TOKEN: 'main-cloud-key',
     });
+  });
+
+  it('sends a lane with no key of its own to the custom URL, without the main key', async () => {
+    const env = await laneEnv({ 'ollama-cloud': 'main-cloud-key' }, ' https://gateway.example ');
+    expect(env).toMatchObject({
+      ANTHROPIC_BASE_URL: 'https://gateway.example',
+      ANTHROPIC_AUTH_TOKEN: 'ollama',
+    });
+    expect(JSON.stringify(env)).not.toContain('main-cloud-key');
   });
 
   it('keeps the local daemon for a sign-in setup with no key at all', async () => {
