@@ -908,6 +908,22 @@ describe('CommandCenterPageComponent', () => {
     fixture.destroy();
   });
 
+  it('accepts the next orb hold after a start that failed', async () => {
+    store.setMicMode('ptt');
+    controller.voice.startPtt.mockResolvedValueOnce(false);
+    const fixture = TestBed.createComponent(CommandCenterPageComponent);
+    fixture.detectChanges();
+    const dock = fixture.debugElement.query(By.directive(CommandDockComponent))
+      .componentInstance as CommandDockComponent;
+    dock.pttStart.emit();
+    await Promise.resolve();
+    await Promise.resolve();
+    // The orb cleared its hold without an end event: the page must not keep it.
+    dock.pttStart.emit();
+    expect(controller.voice.startPtt).toHaveBeenCalledTimes(2);
+    fixture.destroy();
+  });
+
   it('keeps the orb hold when an overlapping keyboard shortcut is released', () => {
     store.setMicMode('ptt');
     const fixture = TestBed.createComponent(CommandCenterPageComponent);

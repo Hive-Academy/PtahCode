@@ -164,6 +164,11 @@ export class ComposerVoiceButtonComponent {
       const text = result.transcript?.trim() ?? '';
       if (result.ok && text && scope.valid()) {
         this.transcript.emit(text);
+      } else if (result.ok && text) {
+        // The words were transcribed, but this composer is not in use any more.
+        this.failed.emit(
+          'The recording was dropped because this composer is no longer in use.',
+        );
       } else if (!result.ok && result.error) {
         this.failed.emit(result.error);
       }

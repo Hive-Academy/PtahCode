@@ -10,6 +10,9 @@ import {
   type SpeechScope,
 } from '@ptah-extension/live-voice';
 
+/** A question can be replaced or outdated this many times before the call gives up. */
+const MAX_QUESTIONS = 3;
+
 /**
  * Asks before speech goes to a cloud provider, in either direction: your voice
  * to speech-to-text, or the spoken text to text-to-speech. It asks once in each
@@ -32,19 +35,41 @@ export class CloudSpeechConsentService {
     controller: AbortController;
     waiters: Set<SpeechScope>;
     timer: ReturnType<typeof setInterval>;
+    /** Another question took its place: nobody answered it. */
+    superseded: boolean;
   } | null = null;
 
   public async allows(
     provider: VoiceProviderReadiness | null,
     scope: SpeechScope,
   ): Promise<boolean> {
-    if (!scope.valid()) return false;
+    return (await this.ask(provider, scope)).accepted;
+  }
+
+  /**
+   * Asks when the provider set needs a question that was not accepted yet.
+   * `superseded`: a different question replaced this one, so nobody refused.
+   * `asked`: a question was shown to the user for this call.
+   */
+  private async ask(
+    provider: VoiceProviderReadiness | null,
+    scope: SpeechScope,
+  ): Promise<{ accepted: boolean; superseded: boolean; asked: boolean }> {
+    const result = (accepted: boolean, superseded = false, asked = false) => ({
+      accepted,
+      superseded,
+      asked,
+    });
+    if (!scope.valid()) return result(false);
     const privacy = provider ? voicePrivacyOf(provider) : null;
-    if (!privacy?.question) return scope.valid();
+    if (!privacy?.question) return result(scope.valid());
     const message = privacy.question;
-    if (this.accepted.has(message)) return scope.valid();
+    if (this.accepted.has(message)) return result(scope.valid());
     if (this.open?.message !== message) {
-      this.open?.controller.abort();
+      if (this.open) {
+        this.open.superseded = true;
+        this.open.controller.abort();
+      }
       const controller = new AbortController();
       const answer = this.dialogs.confirm({
         title: privacy.title,
@@ -62,6 +87,7 @@ export class CloudSpeechConsentService {
         controller,
         waiters: new Set<SpeechScope>(),
         timer: null as unknown as ReturnType<typeof setInterval>,
+        superseded: false,
       };
       asked.timer = setInterval(() => {
         if (![...asked.waiters].some((waiter) => waiter.valid()))
@@ -78,38 +104,55 @@ export class CloudSpeechConsentService {
     try {
       const accepted = await asked.answer;
       if (accepted && scope.valid()) this.accepted.add(message);
-      return accepted && scope.valid();
+      return result(
+        accepted && scope.valid(),
+        !accepted && asked.superseded,
+        true,
+      );
     } finally {
       asked.waiters.delete(scope);
     }
   }
 
   public async check(scope: SpeechScope): Promise<ClipConsent> {
-    if (!scope.valid()) return 'cancelled';
-    const provider = await this.readProvider();
-    if (!scope.valid()) return 'cancelled';
-    if (!provider?.stt) return 'unknown';
-    if (provider.stt.providerId === 'local')
-      return { providerId: 'local', valid: () => scope.valid() };
-    const allowed = await this.allows(provider, scope);
-    if (!scope.valid()) return 'cancelled';
-    return allowed
-      ? { providerId: provider.stt.providerId, valid: () => scope.valid() }
-      : 'declined';
+    return this.grantFor('stt', scope);
   }
 
   public async checkSpeech(scope: SpeechScope): Promise<SpeechConsent> {
-    if (!scope.valid()) return 'cancelled';
-    const provider = await this.readProvider();
-    if (!scope.valid()) return 'cancelled';
-    if (!provider?.tts) return 'unknown';
-    if (provider.tts.providerId === 'local')
-      return { providerId: 'local', valid: () => scope.valid() };
-    const allowed = await this.allows(provider, scope);
-    if (!scope.valid()) return 'cancelled';
-    return allowed
-      ? { providerId: provider.tts.providerId, valid: () => scope.valid() }
-      : 'declined';
+    return this.grantFor('tts', scope);
+  }
+
+  /**
+   * The grant for one direction. The setup is read again when another question
+   * replaced this one, and after an answer, because the other direction can
+   * change while a question is open and an answer covers only its own question.
+   */
+  private async grantFor(
+    direction: 'stt' | 'tts',
+    scope: SpeechScope,
+  ): Promise<SpeechConsent> {
+    for (let attempt = 1; attempt <= MAX_QUESTIONS; attempt++) {
+      if (!scope.valid()) return 'cancelled';
+      const provider = await this.readProvider();
+      if (!scope.valid()) return 'cancelled';
+      const side = provider?.[direction];
+      if (!side) return 'unknown';
+      const grant = { providerId: side.providerId, valid: () => scope.valid() };
+      if (side.providerId === 'local') return grant;
+      const outcome = await this.ask(provider, scope);
+      if (!scope.valid()) return 'cancelled';
+      if (outcome.superseded) continue;
+      if (!outcome.accepted) return 'declined';
+      if (outcome.asked) {
+        const current = await this.readProvider();
+        if (!scope.valid()) return 'cancelled';
+        const question = current ? voicePrivacyOf(current)?.question : null;
+        if (question && !this.accepted.has(question)) continue;
+      }
+      return grant;
+    }
+    // The setup kept changing, so no answer covers it: nothing is sent.
+    return 'unknown';
   }
 
   private async readProvider(): Promise<VoiceProviderReadiness | null> {

@@ -180,6 +180,21 @@ describe('ComposerVoiceButtonComponent', () => {
     },
   );
 
+  it('reports a transcript that the composer cannot take any more', async () => {
+    const { component, visible, failures, transcripts, voice } = setup();
+    await component.toggle();
+    voice.stopRecording.mockImplementationOnce(async () => {
+      // The composer is hidden while the transcription finishes.
+      visible.set(false);
+      return { ok: true, transcript: 'hello' };
+    });
+    await component.toggle();
+    expect(transcripts).toEqual([]);
+    expect(failures).toEqual([
+      'The recording was dropped because this composer is no longer in use.',
+    ]);
+  });
+
   it('rejects a start from a hidden composer before asking', async () => {
     const { component, visible, consent, voice } = setup();
     visible.set(false);

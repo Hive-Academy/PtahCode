@@ -186,6 +186,49 @@ describe('CloudSpeechConsentService', () => {
       expect(confirm).toHaveBeenCalledTimes(1);
     });
 
+    it('asks again, and does not count a refusal, when another question replaces the open one', async () => {
+      const { config, confirm, consent } = setup();
+      config.sttProvider = 'local';
+      config.ttsProvider = 'elevenlabs';
+      confirm.mockImplementationOnce(
+        (options: { signal?: AbortSignal }) =>
+          new Promise<boolean>((resolve) =>
+            options.signal?.addEventListener('abort', () => resolve(false)),
+          ),
+      );
+      const first = consent.checkSpeech(scope);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      // Another client changed the other direction: its question replaces the open one.
+      config.sttProvider = 'elevenlabs';
+      const second = consent.checkSpeech(scope);
+
+      expect(await first).toEqual(
+        expect.objectContaining({ providerId: 'elevenlabs' }),
+      );
+      expect(await second).toEqual(
+        expect.objectContaining({ providerId: 'elevenlabs' }),
+      );
+      expect(confirm).toHaveBeenCalledTimes(2);
+    });
+
+    it('asks again when the other direction changed while the question was open', async () => {
+      const { config, confirm, consent } = setup();
+      config.sttProvider = 'local';
+      config.ttsProvider = 'elevenlabs';
+      confirm.mockImplementationOnce(async () => {
+        // The answer is Yes, but it was given for the old provider pair.
+        config.sttProvider = 'elevenlabs';
+        return true;
+      });
+      expect(await consent.checkSpeech(scope)).toEqual(
+        expect.objectContaining({ providerId: 'elevenlabs' }),
+      );
+      expect(confirm).toHaveBeenCalledTimes(2);
+      expect(confirm.mock.calls[1][0].message).toContain(
+        'Your voice will be sent to ElevenLabs',
+      );
+    });
+
     it('asks nothing for a text that was dropped while the setup was read', async () => {
       const { config, confirm, consent } = setup();
       config.sttProvider = 'local';

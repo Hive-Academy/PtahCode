@@ -460,6 +460,8 @@ export class CommandCenterPageComponent {
   private readonly appState = inject(AppStateManager, { optional: true });
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private talkSource: 'key' | 'orb' | null = null;
+  /** Rises with each accepted press, so the end of an older start cannot clear a newer hold. */
+  private talkHold = 0;
   /** Key code that started a keyboard push-to-talk hold; its keyup sends. */
   private heldTalkKey: string | null = null;
   /** Delegated agents currently running (the Stop work confirm detail and the status line). */
@@ -540,7 +542,14 @@ export class CommandCenterPageComponent {
   public startTalk(source: 'key' | 'orb' = 'orb'): void {
     if (this.talkSource !== null) return;
     this.talkSource = source;
-    void this.page.voice.startPtt();
+    const hold = ++this.talkHold;
+    void this.page.voice.startPtt().then((started) => {
+      // A start that failed leaves no hold: the next press must be able to start.
+      // An older start must not clear a newer hold.
+      if (started || this.talkHold !== hold) return;
+      this.talkSource = null;
+      this.heldTalkKey = null;
+    });
   }
 
   public releaseTalk(source: 'key' | 'orb' = 'orb'): void {
