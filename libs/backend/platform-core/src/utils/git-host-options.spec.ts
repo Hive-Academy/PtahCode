@@ -139,6 +139,10 @@ describe('gitHostOptionArgs', () => {
         ['branch', '--contains', 'abc123'],
         ['branch', '--merged', 'main'],
         ['branch', '--points-at', 'HEAD'],
+        ['branch', '-vl', 'topic*'],
+        ['branch', '--format=%(refname)', '--contains', 'abc123'],
+        ['branch', '--sort', '-committerdate', '--list'],
+        ['branch', '--list', '--', 'topic'],
       ],
       [
         ['branch', 'topic'],
@@ -161,6 +165,14 @@ describe('gitHostOptionArgs', () => {
         ['branch', '--set-upstream', 'origin/main'],
         ['branch', '--mov', 'old', 'new'],
         ['branch', '--list', '--unset-up'],
+        // An option value is not an option: `--list` is the format here.
+        ['branch', '--format', '--list', 'topic'],
+        ['branch', '--sort', '--list', 'topic'],
+        // Every argument after `--` is an operand.
+        ['branch', '--', '--list'],
+        ['branch', '--', 'topic', '--show-current'],
+        // An option that needs a value, with no value.
+        ['branch', '--list', '--format'],
       ],
     ],
     [
@@ -175,6 +187,9 @@ describe('gitHostOptionArgs', () => {
         ['config', '--get', '--type=bool', 'core.bare'],
         ['config', 'get', 'user.name'],
         ['config', 'list'],
+        ['config', '--file', '.git/config', '--get', 'core.bare'],
+        ['config', '-f', 'a.cfg', '--list'],
+        ['config', '--local', '--default', 'x', '--get', 'a.b'],
       ],
       [
         ['config', 'user.name', 'x'],
@@ -189,6 +204,16 @@ describe('gitHostOptionArgs', () => {
         ['config', '--unset-al', 'a.b'],
         ['config', '--get', '--unset', 'a.b'],
         ['config', 'get', '--unset', 'a.b'],
+        // The key and the value are operands after `--`.
+        ['config', '--local', '--', 'review.example', '--get'],
+        ['config', '--', 'a.b', '--list'],
+        // An option value is not an option: `--list` is the file name here.
+        ['config', '-f', '--list', 'review.example', 'value'],
+        ['config', '--file', '--list', 'review.example', 'value'],
+        ['config', '-flist', 'a.b', 'c'],
+        ['config', '--default', '--get', 'a.b', 'c'],
+        ['config', '--type', '--list', 'a.b', 'c'],
+        ['config', '--file'],
       ],
     ],
     [
@@ -269,6 +294,13 @@ describe('gitHostOptionArgs', () => {
         ['tag', '--list', 'v*'],
         ['tag', '--contains', 'abc123'],
         ['tag', '--points-at', 'HEAD'],
+        ['tag', '-il', 'v*'],
+        [
+          'tag',
+          '--sort=-creatordate',
+          '--format=%(refname:short)%09%(objectname:short)',
+        ],
+        ['tag', '--sort', '-v:refname', '--list'],
       ],
       [
         ['tag', 'v1'],
@@ -281,6 +313,9 @@ describe('gitHostOptionArgs', () => {
         ['tag', '--del', 'v1'],
         ['tag', '--list', '--delete', 'v1'],
         ['tag', '-lv1'],
+        ['tag', '--format', '--list', 'v1'],
+        ['tag', '--', '--list'],
+        ['tag', '--list', '--sort'],
       ],
     ],
   ] as const)('%s', (_name, reads, writes) => {

@@ -149,62 +149,95 @@ const GIT_READ_SUBCOMMANDS: ReadonlySet<string> = new Set([
  * Git accepts an unambiguous prefix of a long option (`--del` for
  * `--delete`) and a value attached to a short option (`-uorigin/main`). So a
  * list of the options that write cannot be complete. A read form is decided
- * the other way round: every option of the form must be on a list of options
- * that only read or only change the output, and the form must show that it
- * reads. Anything else gets only the file monitor option.
+ * the other way round: the arguments are read in order, every option must be
+ * on a list of options that only read or only change the output, and the form
+ * must show that it reads. Anything else gets only the file monitor option.
+ *
+ * The arguments are read in order because an option can take the next
+ * argument as its value (`--format --list`), and because every argument after
+ * `--` is an operand, even when it looks like an option.
  */
 interface ReadForm {
-  /** Long options (`--name` or `--name=value`) that only read. */
+  /** Long options that only read or change the output. */
   readonly long: readonly string[];
-  /** Letters of the short options that only read. */
-  readonly short: string;
-  /** Options that show that the form lists or reads. */
+  /** Long options that need a value: `--name=value`, or the next argument. */
+  readonly longWithValue: readonly string[];
+  /** Long options that show that the form lists or reads. */
   readonly listing: readonly string[];
+  /** Letters of the short options that only read or change the output. */
+  readonly short: string;
+  /** Letters of the short options that need a value (attached or next argument). */
+  readonly shortWithValue: string;
   /** Letters of the short options that show that the form lists or reads. */
-  readonly listingShort: string;
-  /** True when no positional argument is allowed unless a listing option is present. */
+  readonly shortListing: string;
+  /** True when a form without operands is a listing. */
   readonly bareIsListing: boolean;
 }
 
-const isLongOption = (arg: string): boolean => arg.startsWith('--');
+interface ParsedForm {
+  readonly listing: boolean;
+  readonly operands: number;
+}
 
-const matchesLong = (arg: string, names: readonly string[]): boolean =>
-  names.some((name) => arg === name || arg.startsWith(`${name}=`));
-
-/** `-vv`, `-av`: a cluster of letters, each of them in `letters`. */
-const isShortCluster = (arg: string, letters: string): boolean =>
-  /^-[A-Za-z]+$/.test(arg) &&
-  [...arg.slice(1)].every((letter) => letters.includes(letter));
-
-/** True when every option of `rest` is on the lists of `form`. */
-function onlyReadOptions(rest: readonly string[], form: ReadForm): boolean {
-  return rest.every((arg) => {
-    if (arg === '--' || !arg.startsWith('-') || arg === '-') return true;
-    if (isLongOption(arg)) {
-      return matchesLong(arg, form.long) || matchesLong(arg, form.listing);
+/**
+ * Reads `rest` in order against `form`. Returns `undefined` when an option is
+ * not on the lists of the form, or when an option has no value.
+ */
+function parseForm(
+  rest: readonly string[],
+  form: ReadForm,
+): ParsedForm | undefined {
+  let listing = false;
+  let operands = 0;
+  for (let index = 0; index < rest.length; index += 1) {
+    const arg = rest[index];
+    if (arg === '--') {
+      operands += rest.length - index - 1;
+      break;
     }
-    return isShortCluster(arg, form.short + form.listingShort);
-  });
+    if (arg === '-' || !arg.startsWith('-')) {
+      operands += 1;
+      continue;
+    }
+    if (arg.startsWith('--')) {
+      const equals = arg.indexOf('=');
+      const name = equals === -1 ? arg : arg.slice(0, equals);
+      const needsValue = form.longWithValue.includes(name);
+      const isListing = form.listing.includes(name);
+      if (!needsValue && !isListing && !form.long.includes(name)) {
+        return undefined;
+      }
+      if (needsValue && equals === -1) {
+        if (index + 1 >= rest.length) return undefined;
+        index += 1;
+      }
+      listing ||= isListing;
+      continue;
+    }
+    const letters = [...arg.slice(1)];
+    for (let position = 0; position < letters.length; position += 1) {
+      const letter = letters[position];
+      if (form.shortWithValue.includes(letter)) {
+        // The rest of the cluster is the value, or the next argument is.
+        if (position === letters.length - 1) {
+          if (index + 1 >= rest.length) return undefined;
+          index += 1;
+        }
+        break;
+      }
+      if (!form.short.includes(letter) && !form.shortListing.includes(letter)) {
+        return undefined;
+      }
+      listing ||= form.shortListing.includes(letter);
+    }
+  }
+  return { listing, operands };
 }
-
-function showsListing(rest: readonly string[], form: ReadForm): boolean {
-  return rest.some((arg) =>
-    isLongOption(arg)
-      ? matchesLong(arg, form.listing)
-      : isShortCluster(arg, form.listingShort),
-  );
-}
-
-/** The arguments that are not options. */
-const positionals = (rest: readonly string[]): string[] =>
-  rest.filter((arg) => !arg.startsWith('-'));
 
 function isReadForm(rest: readonly string[], form: ReadForm): boolean {
-  if (!onlyReadOptions(rest, form)) return false;
-  return (
-    showsListing(rest, form) ||
-    (form.bareIsListing && positionals(rest).length === 0)
-  );
+  const parsed = parseForm(rest, form);
+  if (parsed === undefined) return false;
+  return parsed.listing || (form.bareIsListing && parsed.operands === 0);
 }
 
 const BRANCH_READ: ReadForm = {
@@ -216,12 +249,16 @@ const BRANCH_READ: ReadForm = {
     '--no-color',
     '--column',
     '--no-column',
-    '--sort',
-    '--format',
     '--ignore-case',
     '--omit-empty',
   ],
-  short: 'vi',
+  longWithValue: [
+    '--sort',
+    '--format',
+    '--merged',
+    '--no-merged',
+    '--points-at',
+  ],
   listing: [
     '--list',
     '--show-current',
@@ -233,7 +270,9 @@ const BRANCH_READ: ReadForm = {
     '--no-merged',
     '--points-at',
   ],
-  listingShort: 'lar',
+  short: 'vi',
+  shortWithValue: '',
+  shortListing: 'lar',
   bareIsListing: true,
 };
 
@@ -243,42 +282,40 @@ const CONFIG_READ: ReadForm = {
     '--global',
     '--system',
     '--worktree',
-    '--file',
-    '--blob',
     '--show-origin',
     '--show-scope',
     '--null',
     '--name-only',
-    '--type',
     '--bool',
     '--int',
     '--bool-or-int',
     '--bool-or-str',
     '--path',
     '--expiry-date',
-    '--default',
     '--includes',
     '--no-includes',
     '--fixed-value',
   ],
-  short: 'zf',
+  longWithValue: ['--file', '--blob', '--type', '--default'],
   listing: ['--get', '--get-all', '--get-regexp', '--get-urlmatch', '--list'],
-  listingShort: 'l',
+  short: 'z',
+  shortWithValue: 'f',
+  shortListing: 'l',
   bareIsListing: false,
 };
 
 const SYMBOLIC_REF_READ: ReadForm = {
   long: ['--quiet', '--short', '--no-short', '--recurse', '--no-recurse'],
-  short: 'q',
+  longWithValue: [],
   listing: [],
-  listingShort: '',
+  short: 'q',
+  shortWithValue: '',
+  shortListing: '',
   bareIsListing: false,
 };
 
 const TAG_READ: ReadForm = {
   long: [
-    '--sort',
-    '--format',
     '--color',
     '--no-color',
     '--column',
@@ -286,7 +323,13 @@ const TAG_READ: ReadForm = {
     '--ignore-case',
     '--omit-empty',
   ],
-  short: 'i',
+  longWithValue: [
+    '--sort',
+    '--format',
+    '--merged',
+    '--no-merged',
+    '--points-at',
+  ],
   listing: [
     '--list',
     '--contains',
@@ -295,7 +338,9 @@ const TAG_READ: ReadForm = {
     '--merged',
     '--no-merged',
   ],
-  listingShort: 'l',
+  short: 'i',
+  shortWithValue: '',
+  shortListing: 'l',
   bareIsListing: true,
 };
 
@@ -308,14 +353,14 @@ const GIT_CONDITIONAL_READ_SUBCOMMANDS: Readonly<
 > = {
   // `git branch`, `git branch --list [<pattern>]`, `--show-current`, ...
   branch: (rest) => isReadForm(rest, BRANCH_READ),
-  // `git config --get <key>`, `--list`, `get <key>`, `list`.
+  // `git config --get <key>`, `--list`, `get <key>`, `list`. The `get` and
+  // `list` operations come first, before every option.
   config: (rest) =>
     isReadForm(rest, CONFIG_READ) ||
     ((rest[0] === 'get' || rest[0] === 'list') &&
-      onlyReadOptions(rest.slice(1), CONFIG_READ)),
+      parseForm(rest.slice(1), CONFIG_READ) !== undefined),
   // `git symbolic-ref [-q] [--short] HEAD`, without a target.
-  'symbolic-ref': (rest) =>
-    onlyReadOptions(rest, SYMBOLIC_REF_READ) && positionals(rest).length === 1,
+  'symbolic-ref': (rest) => parseForm(rest, SYMBOLIC_REF_READ)?.operands === 1,
   // `git remote`, `git remote -v`, `git remote get-url <name>`. A leading
   // `-v` or `--verbose` comes before the operation, so it is removed first.
   remote: (rest) => {

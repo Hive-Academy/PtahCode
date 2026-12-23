@@ -1,0 +1,49 @@
+# Direct Git calls: inventory
+
+Rule for every call that starts `git` on a user workspace: `-c core.fsmonitor=false` on every call.
+`-c safe.bareRepository=explicit` only when the parsed subcommand is on the read-only allowlist
+(`libs/backend/platform-core/src/utils/git-host-options.ts`). An unknown subcommand gets only the
+first option. The guard test `git-direct-calls.guard.spec.ts` fails on a new direct call.
+
+## Calls that use the shared options
+
+| File | Git subcommands | Route |
+| --- | --- | --- |
+| `libs/backend/vscode-core/src/utils/exec-git.ts` (`execGit`, `execGitBuffer`) | all | `gitHostOptionArgs` on both spawn paths |
+| `libs/backend/platform-electron/src/git/task-cleanup.adapter.ts` | worktree (list, remove), symbolic-ref, status, ls-files, merge-base, show-ref, branch | `withGitHostOptions` |
+| `libs/backend/platform-cli/src/git/task-cleanup.adapter.ts` | same list as the Electron adapter | `withGitHostOptions` |
+| `libs/backend/lane-outcomes/src/lib/worktree-change-tracker.ts` | rev-parse, merge-base, diff, ls-files | `withGitHostOptions` |
+| `libs/backend/harness-sync/src/lib/gitignore/gitignore-writer.ts` | ls-files | `withGitHostOptions` |
+| `libs/backend/harness-sync/src/lib/targets/retirement-proof.ts` | ls-files (`--error-unmatch`) and the probes of the runner in that file | `withGitHostOptions` |
+| `libs/backend/cli-agent-runtime/src/lib/capabilities/claude-approval.reader.ts` | argv of the caller, with `-C <cwd>` | `withGitHostOptions` |
+| `apps/ptah-electron/src/services/review/review-command-runner.ts` | any argv that passed its own check; also rev-parse and remote get-url in `inspectCheckout` | `withGitHostOptions` when the command is `git` |
+| `apps/ptah-electron/src/services/review/electron-review-environment.ts` | ls-tree, show | `withGitHostOptions` |
+
+Callers of `execGit` (git-info service, task specs, worktree helpers, child-worktree provisioner,
+git namespace builder, cli-engine read runner, task-end hook composition) get the options from
+`execGit` and need no change.
+
+Real-git tests: `git-host-options.real-git.spec.ts` (vscode-core: linked worktree, hooks that start
+Git in a bare repository, paths with a space, an apostrophe and `$`), `exec-git.real-git.spec.ts`,
+`task-cleanup.adapter.real-git.spec.ts` in `platform-electron` and `platform-cli` (default runner,
+linked worktree, hook-capable `worktree remove` and `branch -d`), and the existing
+`worktree-change-tracker.spec.ts` (real repository).
+
+## Calls that are not changed
+
+| File | Git subcommand | Reason |
+| --- | --- | --- |
+| `libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/nav/inspect.ts` (`runGit`) | status, diff, log, branch | Open PR 1974 deletes `runGit` and its `execFile` import. It routes these calls through a new `safe-git.ts`. That module sets `core.fsmonitor=false` and `safe.bareRepository=explicit`. All four actions are reads. A change here conflicts with the deletion. |
+| `.../nav/grep-engine.ts` (`isGitWorkTree`, `canGitGrepSearchRoot`, `buildGitGrepArgs`) | rev-parse, check-ignore, grep | Open PR 1974 changes the same lines. It prefixes the three calls with the same two options and a safe environment. All three subcommands are reads. |
+| `apps/ptah-electron/scripts/package-local-production.js` | rev-parse, status | Build script. It runs on the checkout of the developer, not on a user workspace. |
+| `apps/ptah-electron-e2e/src/support/git-scratch-repo.ts` | any (test setup) | Test support. It creates its own scratch repository. |
+| `apps/ptah-electron/src/services/git-watcher.stress.harness.ts` | status, commit | Stress harness. It runs on a scratch repository. |
+| `scripts/**`, `tools/**` | various | Repository tooling. It runs on the checkout of the developer. |
+
+The guard test lists the two `nav/` files as exempt. Remove both entries when PR 1974 is merged.
+That PR adds `safe-git.ts`, which also starts `git` directly. That file needs an exempt entry, or
+a route through `withGitHostOptions`, when the PR is merged after this branch.
+
+## Calls that are not Git
+
+`gh` calls (`first-ci-result.collector.ts`, `github-pr-status.reader.ts`) start `gh`, not `git`.
