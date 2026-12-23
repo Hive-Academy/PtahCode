@@ -385,10 +385,10 @@ function decodeCallArguments(raw: unknown): unknown[] {
  */
 function killChild(child: SandboxProcess): void {
   let ended = false;
-  let retry: NodeJS.Timeout | undefined;
+  const retries: NodeJS.Timeout[] = [];
   const stop = (): void => {
     ended = true;
-    if (retry) clearTimeout(retry);
+    retries.forEach((timer) => clearTimeout(timer));
   };
   child.on('exit', stop);
   child.on('close', stop);
@@ -400,7 +400,7 @@ function killChild(child: SandboxProcess): void {
   }
   // `kill` returns false when the signal did not arrive (for example EPERM).
   if (sent || ended) return;
-  retry = setTimeout(() => {
+  const retry = setTimeout(() => {
     try {
       child.kill('SIGKILL');
     } catch {
@@ -408,6 +408,7 @@ function killChild(child: SandboxProcess): void {
     }
   }, KILL_RETRY_MS);
   retry.unref?.();
+  retries.push(retry);
 }
 
 function failureEnvelope(message: string): string {
