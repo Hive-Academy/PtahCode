@@ -368,6 +368,7 @@ const safeReceivers: Record<string, string[]> = {
 // operation as well as its caller so a settings write replacing it fails.
 const nonSettingCalls: Record<string, string[]> = {
   'handlers/bots-rpc.handlers.ts › BotsRpcHandlers.call': ['app.update'],
+  'harness/ai/new-project-facts.service.ts › applyQuoteGuard': ['stated.set'],
   'handlers/capability-rpc.handlers.ts › CapabilityRpcHandlers.handleSetEnabled':
     ['this.resolver.set'],
   'handlers/file-view-rpc.handlers.ts › FileViewRpcHandlers.viewContent': [
@@ -841,10 +842,13 @@ const reviewed: Record<string, Review> = {
       count: 1,
       nonRpcCaller: 'HarnessProposalTurnAttributionService.onPromptSubmit',
     },
+  // Not a permission write. `applyQuoteGuard` is a pure function: its `stated`
+  // is a local Map<FactId, ProjectFact> that is built and returned as the
+  // extracted facts. It has no settings, file or permission access, and no
+  // permission or approval key is a FactId.
   'harness/ai/new-project-facts.service.ts › applyQuoteGuard › set:dynamic': {
     count: 1,
-    reviewedSafe:
-      'applyQuoteGuard is a pure function. Its `stated` is a local Map<FactId, ProjectFact> that is built and returned as extracted facts (new-project-facts.service.ts). It has no settings, file or permission access, and no permission or approval key is a FactId.',
+    nonRpcCaller: 'applyQuoteGuard',
   },
   'harness/selection/skill-catalog.ts › claim › set:dynamic': {
     count: 1,
