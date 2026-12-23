@@ -20,7 +20,11 @@ import { WorkRegistry } from './work-registry';
 import { WorkerSessionIndex } from './worker-session-index';
 import { createWorkerServer, type WorkerServer } from './worker-server';
 import { computeCommandFingerprint } from './work-journal';
-import type { ProfileContext, ProfileOptions } from './profile-dispatch';
+import {
+  ProfileDispatch,
+  type ProfileContext,
+  type ProfileOptions,
+} from './profile-dispatch';
 import { HistoryChannel, type HistorySubscription } from './worker-methods';
 
 const id = (s: string) => IdSchema.parse(s);
@@ -1402,4 +1406,304 @@ it('refuses capacity.set once a client has no live workspace left while allowing
     error: { code: 'NOT_PERMITTED' },
   });
   expect(registry.capacity.snapshot().limit).toBe(3);
+});
+
+it('blocks HistorySubscription emissions via validSync even when valid resolves true', async () => {
+  const emit = jest.fn();
+  const channel = new HistoryChannel(emit);
+
+  // 1) Live event delivery
+  const liveStream = channel.attach(
+    session,
+    'req-sync-live',
+    async () => true,
+    undefined,
+    () => false,
+  );
+  liveStream.bindLog('epoch', 0);
+  await expect(
+    liveStream.sendEvent({
+      v: 1,
+      kind: 'evt',
+      type: 'worker:turn.begin',
+      sessionId: 's',
+      epoch: 'epoch',
+      seq: 1,
+      ts: 2,
+      payload: { turnId: 't' },
+    }),
+  ).rejects.toThrow('HISTORY_FAILED');
+
+  // 2) History page delivery (snapshot / baseline)
+  const pageStream = channel.attach(
+    session,
+    'req-sync-page',
+    async () => true,
+    undefined,
+    () => false,
+  );
+  await expect(
+    pageStream.sendSnapshot(
+      {
+        mode: 'snapshot',
+        events: [event('a')],
+        live: false,
+        lock: { state: 'free' },
+        liveState: null,
+        work: [],
+        outcomes: [],
+        watermark: 0,
+        next: null,
+      },
+      jest.fn(),
+    ),
+  ).rejects.toThrow('HISTORY_FAILED');
+
+  // 3) Oversized baseline error emission
+  const errorStream = channel.attach(
+    session,
+    'req-sync-err',
+    async () => true,
+    undefined,
+    () => false,
+  );
+  errorStream.bindLog('epoch', 0);
+  await expect(
+    errorStream.sendHistory(head('req-sync-err'), [
+      event('x'.repeat(HistoryLimits.frameBytes)),
+    ]),
+  ).rejects.toThrow('HISTORY_TOO_LARGE');
+
+  // 4) Invalid baseline payload error emission
+  const badBaselineStream = channel.attach(
+    session,
+    'req-sync-bad-baseline',
+    async () => true,
+    undefined,
+    () => false,
+  );
+  badBaselineStream.bindLog('epoch', 0);
+  await expect(
+    badBaselineStream.sendEvent({
+      v: 1,
+      kind: 'evt',
+      type: 'worker:baseline',
+      sessionId: 's',
+      epoch: 'epoch',
+      seq: 1,
+      ts: 2,
+      payload: { invalid: true },
+    }),
+  ).rejects.toThrow('HISTORY_FAILED');
+
+  expect(emit).not.toHaveBeenCalled();
+});
+
+it('enforces final synchronous workspace checks and work-page filtering in finalizeResponse', async () => {
+  // 1) Refusal when workspace access is removed during the final await check() microtask
+  const sentModels: unknown[] = [];
+  let allowModelsW = true;
+  let afterModels = false;
+  let checksAfterModels = 0;
+  const dispatchModels = new ProfileDispatch(
+    {
+      registry,
+      workspaces: {
+        has: (workspaceId) => {
+          if (workspaceId !== 'w') return false;
+          if (afterModels && ++checksAfterModels === 2) {
+            queueMicrotask(() => {
+              allowModelsW = false;
+            });
+          }
+          return allowModelsW;
+        },
+      },
+      sessions: new WorkerSessionIndex((w) => listSessions(w)),
+      handlers: {
+        'session.start': unused,
+        'session.continue': unused,
+        'session.attach': unused,
+        'session.detach': unused,
+        'session.mode.set': unused,
+        'models.list': async () => {
+          afterModels = true;
+          return { revision: 1, defaultModel: null, models: [] };
+        },
+        'work.stop': unused,
+        'work.policy.set': unused,
+        'permission.respond': unused,
+        'question.respond': unused,
+        'admin.work.stop': unused,
+        'admin.grants.revoke': unused,
+      },
+    },
+    {
+      tokenId: credential.tokenId,
+      grant,
+      admin: false,
+      current: () => true,
+      send: (frame) => sentModels.push(frame),
+    },
+  );
+  const bindFrame = {
+    v: 1 as const,
+    kind: 'req' as const,
+    id: 'finalize-bind-1',
+    method: 'controller.bind',
+    params: { controllerId },
+  };
+  await dispatchModels.receive(bindFrame, JSON.stringify(bindFrame));
+  const modelsFrame = {
+    v: 1 as const,
+    kind: 'req' as const,
+    id: 'finalize-models',
+    method: 'models.list',
+    params: { workspaceId: session.workspaceId },
+  };
+  await dispatchModels.receive(modelsFrame, JSON.stringify(modelsFrame));
+  expect(sentModels[1]).toMatchObject({
+    id: 'finalize-models',
+    ok: false,
+    error: { code: 'NOT_PERMITTED' },
+  });
+
+  // 2) WorkPage item filtering when workspace access is removed after list() finishes
+  const workRes = await registry.reserveWork({
+    command: { controllerId, operationId: id('op-finalize-work') },
+    scope: { workspaceId: session.workspaceId },
+    sessionId: null,
+    fingerprint: 'fp-finalize-work',
+  });
+  expect(workRes.status).toBe('reserved');
+
+  const sentList: unknown[] = [];
+  let allowListW = true;
+  let listHasCalls = 0;
+  const dispatchList = new ProfileDispatch(
+    {
+      registry,
+      workspaces: {
+        has: (workspaceId) => {
+          if (workspaceId !== 'w') return false;
+          if (++listHasCalls === 4) {
+            queueMicrotask(() => {
+              allowListW = false;
+            });
+          }
+          return allowListW;
+        },
+      },
+      sessions: new WorkerSessionIndex((w) => listSessions(w)),
+      handlers: {
+        'session.start': unused,
+        'session.continue': unused,
+        'session.attach': unused,
+        'session.detach': unused,
+        'session.mode.set': unused,
+        'models.list': unused,
+        'work.stop': unused,
+        'work.policy.set': unused,
+        'permission.respond': unused,
+        'question.respond': unused,
+        'admin.work.stop': unused,
+        'admin.grants.revoke': unused,
+      },
+    },
+    {
+      tokenId: credential.tokenId,
+      grant,
+      admin: false,
+      current: () => true,
+      send: (frame) => sentList.push(frame),
+    },
+  );
+  const bindFrame2 = {
+    v: 1 as const,
+    kind: 'req' as const,
+    id: 'finalize-bind-2',
+    method: 'controller.bind',
+    params: { controllerId },
+  };
+  await dispatchList.receive(bindFrame2, JSON.stringify(bindFrame2));
+  const listFrame = {
+    v: 1 as const,
+    kind: 'req' as const,
+    id: 'finalize-work-list',
+    method: 'work.list',
+    params: {},
+  };
+  await dispatchList.receive(listFrame, JSON.stringify(listFrame));
+  expect(sentList[1]).toMatchObject({
+    id: 'finalize-work-list',
+    ok: true,
+    result: { items: [], next: null },
+  });
+});
+
+it('keeps a workspace B subscription delivering events after workspace A is removed', async () => {
+  registeredWorkspaces = new Set(['a', 'b']);
+  const multiToken = await tokens.issue('pc-sub-ab', {
+    machineId: 'm',
+    workspaceIds: ['a', 'b'],
+  });
+  const ws = await bound(multiToken.token);
+  listSessions = async (w) => (w === 'a' ? ['sa'] : w === 'b' ? ['sb'] : []);
+  logHead = 1;
+
+  expect(
+    await call(ws, 'session.attach', {
+      workspaceId: id('a'),
+      sessionId: id('sa'),
+    }),
+  ).toMatchObject({ ok: true, result: { mode: 'log' } });
+  const streamA = subscription;
+  if (!streamA) throw new Error('missing subscription A');
+
+  expect(
+    await call(ws, 'session.attach', {
+      workspaceId: id('b'),
+      sessionId: id('sb'),
+    }),
+  ).toMatchObject({ ok: true, result: { mode: 'log' } });
+  const streamB = subscription;
+  if (!streamB) throw new Error('missing subscription B');
+
+  registeredWorkspaces.delete('a');
+
+  await expect(
+    streamA.sendEvent({
+      v: 1,
+      kind: 'evt',
+      type: 'worker:turn.begin',
+      sessionId: 'sa',
+      epoch: 'epoch',
+      seq: 1,
+      ts: 2,
+      payload: { turnId: 'ta' },
+    }),
+  ).rejects.toThrow('HISTORY_FAILED');
+  expect(streamA.signal.aborted).toBe(true);
+
+  const eventB1 = {
+    v: 1,
+    kind: 'evt',
+    type: 'worker:turn.begin',
+    sessionId: 'sb',
+    epoch: 'epoch',
+    seq: 1,
+    ts: 2,
+    payload: { turnId: 'tb-1' },
+  } as const;
+  const eventB2 = {
+    ...eventB1,
+    seq: 2,
+    ts: 3,
+    payload: { turnId: 'tb-2' },
+  } as const;
+  const receivedB = collect(ws, 2);
+  await streamB.sendEvent(eventB1);
+  await streamB.sendEvent(eventB2);
+  expect(await receivedB).toEqual([eventB1, eventB2]);
+  expect(streamB.signal.aborted).toBe(false);
 });
