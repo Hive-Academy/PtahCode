@@ -184,10 +184,12 @@ export {
   PLAN_LANE_PTAH_TOOLS,
   isPlanLaneAllowedPtahTool,
 } from './lib/permission/plan-lane-tool-policy';
+export { checkLimitedChildPathArgs } from './lib/permission/limited-child-path-args';
 export {
   LIMITED_CHILD_FREE_PTAH_TOOLS,
   LIMITED_CHILD_PROMPTED_PTAH_TOOLS,
   isLimitedChildFreePtahTool,
+  isPlanChildHandoffTool,
   limitedChildPtahToolClass,
 } from './lib/permission/limited-child-ptah-tools';
 export {

@@ -97,8 +97,25 @@ export function isLimitedChildFreePtahTool(name: string): boolean {
   return LIMITED_CHILD_FREE_PTAH_TOOLS.has(name);
 }
 
-export function limitedChildPtahToolClass(name: string): 'free' | 'prompt' | undefined {
+export function limitedChildPtahToolClass(
+  name: string,
+): 'free' | 'prompt' | undefined {
   if (isLimitedChildFreePtahTool(name)) return 'free';
   if (LIMITED_CHILD_PROMPTED_PTAH_TOOLS.has(name)) return 'prompt';
   return undefined;
+}
+
+const PLAN_CHILD_HANDOFF_TOOLS: ReadonlySet<string> = new Set([
+  'mcp__ptah__ptah_session_handoff',
+  'mcp__ptah__ptah_session_handoff_ack',
+]);
+
+/**
+ * Handoff tools stay available to a plan child. The successor session keeps
+ * the plan level, so a handoff gives no more than the child has. The handoff
+ * needs an existing absolute `handoffPath`, because a plan child cannot write
+ * the file.
+ */
+export function isPlanChildHandoffTool(name: string): boolean {
+  return PLAN_CHILD_HANDOFF_TOOLS.has(name);
 }

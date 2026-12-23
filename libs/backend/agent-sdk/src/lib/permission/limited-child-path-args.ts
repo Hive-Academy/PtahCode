@@ -1,0 +1,139 @@
+/**
+ * Path arguments of the free Ptah tools in a limited child session.
+ *
+ * A limited child may call a few free tools that take a directory argument.
+ * When the directory is outside the child's writable root, the call needs
+ * approval. An omitted argument defaults to the child's own worktree, so it
+ * needs no approval.
+ */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+
+const PTAH_PREFIX = 'mcp__ptah__';
+
+const SPAWN_TOOL = `${PTAH_PREFIX}ptah_agent_spawn`;
+
+/** Free tools with a directory argument, and the argument names to check. */
+const PATH_ARGS_BY_TOOL: ReadonlyMap<string, readonly string[]> = new Map([
+  [SPAWN_TOOL, ['workingDirectory', 'taskFolder']],
+  [`${PTAH_PREFIX}ptah_task_create`, ['worktreePath']],
+  [`${PTAH_PREFIX}ptah_task_update`, ['worktreePath']],
+]);
+
+export type PathArgCheck =
+  | { readonly inside: true }
+  | { readonly inside: false; readonly reason: string };
+
+/**
+ * Resolve a path the way the file system does. Each segment is followed
+ * through symbolic links before the next `..` applies. A segment that does
+ * not exist is kept as written, and the rest of the path stays lexical.
+ */
+function resolveThroughLinks(base: string, value: string): string {
+  const absolute = path.isAbsolute(value);
+  const start = absolute ? path.parse(value).root : base;
+  const rest = absolute ? value.slice(start.length) : value;
+  // A relative value starts at `base`, which may not exist yet. Resolve it the same way.
+  let current = absolute
+    ? fs.realpathSync(start)
+    : resolveThroughLinks(path.parse(base).root, base);
+  let missing = false;
+  for (const segment of rest.split(/[\\/]+/)) {
+    if (segment === '' || segment === '.') {
+      continue;
+    }
+    if (segment === '..') {
+      current = path.dirname(current);
+      continue;
+    }
+    const next = path.join(current, segment);
+    if (missing) {
+      current = next;
+      continue;
+    }
+    try {
+      current = fs.realpathSync(next);
+    } catch (error: unknown) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        throw error;
+      }
+      missing = true;
+      current = next;
+    }
+  }
+  return current;
+}
+
+function isInside(root: string, target: string): boolean {
+  const relative = path.relative(root, target);
+  return (
+    relative === '' ||
+    (relative !== '..' &&
+      !relative.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(relative))
+  );
+}
+
+function outside(argName: string, reason: string): PathArgCheck {
+  return { inside: false, reason: `the ${argName} argument ${reason}` };
+}
+
+/**
+ * Check the directory arguments of a free Ptah tool against the writable root.
+ * Symbolic links and `..` segments are resolved. Any failure fails closed.
+ * Returns `{ inside: true }` for a tool without path arguments.
+ *
+ * A relative `workingDirectory` is refused: the host resolves it against its
+ * own working directory, not the child worktree. A relative `taskFolder`
+ * resolves against the lane working directory.
+ */
+export function checkLimitedChildPathArgs(
+  toolName: string,
+  input: Record<string, unknown> | undefined,
+  writableRoot: string,
+): PathArgCheck {
+  const argNames = PATH_ARGS_BY_TOOL.get(toolName);
+  if (!argNames) {
+    return { inside: true };
+  }
+  if (typeof writableRoot !== 'string' || writableRoot.trim() === '') {
+    return { inside: false, reason: 'no writable root is configured' };
+  }
+  let laneDirectory = path.resolve(writableRoot);
+  for (const argName of argNames) {
+    const raw = input?.[argName];
+    if (raw === undefined || raw === null) {
+      continue;
+    }
+    const value = typeof raw === 'string' ? raw.trim() : '';
+    if (value.length === 0) {
+      return outside(argName, 'is not a usable path');
+    }
+    const isAbsolute = path.isAbsolute(value);
+    if (!isAbsolute && argName !== 'taskFolder') {
+      return outside(
+        argName,
+        `${value} is a relative path; use an absolute path inside the child worktree`,
+      );
+    }
+    try {
+      const root = fs.realpathSync(path.resolve(writableRoot));
+      const target = resolveThroughLinks(laneDirectory, value);
+      if (!isInside(root, target)) {
+        return outside(argName, `${value} is outside the child worktree`);
+      }
+      if (argName === 'workingDirectory') {
+        laneDirectory = target;
+      }
+    } catch (error: unknown) {
+      return outside(
+        argName,
+        `could not be checked (${
+          error instanceof Error ? error.message : String(error)
+        })`,
+      );
+    }
+  }
+  return { inside: true };
+}

@@ -384,7 +384,10 @@ the parent.
 - **Permissions.** The child copies your level at startup. Later level changes and stored Always Allow
   rules do not pass to it. A plan child is read-only and writes are denied immediately. A YOLO child
   runs without permission prompts. At ask or auto-edit, worktree edits and allowlisted Bash commands
-  can run without approval. Only a fixed list of Ptah reads, reports, lane and task tools can do so.
+  can run without approval. Only a fixed list of Ptah reads, reports, lane and task tools can do so,
+  and only while their `workingDirectory`, `taskFolder` or `worktreePath` stays inside the child's
+  worktree (an omitted path means the worktree). A plan child keeps the handoff tools, which need an
+  existing absolute `handoffPath`.
   Other Ptah tools, including `execute_code`, browser, harness and worktree tools, wait for approval
   in the child's tab and are denied when the deny window expires. The child's `AskUserQuestion`
   request appears in your tab, and your answer returns to the child. So does the `ExitPlanMode`
