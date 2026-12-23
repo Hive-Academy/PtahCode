@@ -85,7 +85,7 @@ Accept at most one filled primary per view and one Install per eligible item. Ke
 
 Evidence covers the full requested document set, all 64 supplied screenshots in comparative sheets and in-memory static Chromium checks. The initial Tab trail went from chat to Project and CLI links, then the checked radio, Install, Details and subsequent card actions. Native radio groups have one tab stop. Heading focus is programmatic. No Electron, OS integration, screen reader, product tests, builds or live operations were run. Host authorization, resolver trust, storage, cleanup and migration execution remain architecture and implementation checks. No new user decision or scope cut is needed. Return #1–14 to the author for revision and recheck in this record.
 
-WROTE: /home/abdo/projects/PtahCode/.claude-worktrees/feat-onboarding-project-step-fd89a989b1e6/.ptah/specs/TASK_2026_2596_5000/design-spec-review.md
+WROTE: <worktree>/.ptah/specs/TASK_2026_2596_5000/design-spec-review.md
 Reviewed-Run: subagent:a8a0c9eb22e2a035f
 Verdict: REVISE
 
@@ -125,7 +125,7 @@ I used decisions.md:65–84 as the ruling. D means design-spec.md and H means pr
 
 Reviewed the revision report, decisions, spec, README, static HTML, screenshot contact sheets and all ten comparisons under prototype/screenshots/compare. Used an independent in-memory Playwright Chromium script on the static file, with controlled timer advances and real click, keyboard and focus interactions. No capture script, app, live operations, project checks or screen reader run. Contrast numbers are the author's measurements. Architecture should retain shared connection, guide and matrix state, host validation, route restoration and the existing glass accessibility overrides. Recheck the open paths above without reopening the approved flow.
 
-WROTE: /home/abdo/projects/PtahCode/.claude-worktrees/feat-onboarding-project-step-fd89a989b1e6/.ptah/specs/TASK_2026_2596_5000/design-spec-review.md
+WROTE: <worktree>/.ptah/specs/TASK_2026_2596_5000/design-spec-review.md
 Reviewed-Run: subagent:a35623f59dcc0f927
 Verdict: REVISE
 
@@ -148,6 +148,6 @@ I replayed the prior failures in Playwright Chromium against the static prototyp
 
 **Implementation guidance.** Follow the specific Git rules in D:302–305 over the stale “Continue stays primary” entry at D:64. Keep Continue hidden until the check clears or the user answers. Preserve the other exits. Track pending questions and detached results per repository (H2). The static demo holds one of each.
 
-WROTE: /home/abdo/projects/PtahCode/.claude-worktrees/feat-onboarding-project-step-fd89a989b1e6/.ptah/specs/TASK_2026_2596_5000/design-spec-review.md
+WROTE: <worktree>/.ptah/specs/TASK_2026_2596_5000/design-spec-review.md
 Reviewed-Run: subagent:a31f43c60e149a68c
 Verdict: APPROVED

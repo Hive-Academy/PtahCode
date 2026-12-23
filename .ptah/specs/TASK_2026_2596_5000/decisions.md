@@ -260,7 +260,7 @@ HF1 accepted by the coordinator (source read; X1 is implemented as ruled). Rende
 S3 and S7 partly. Open: R1 Serious, R2 and R3 Moderate, R4-R7 Minor. All go to batch FR2, the last fix round of the renderer (cap: 2). Defects that are open after
 FR2 go to the user before a push.
 
-Command Center moved: reports go to session ptah-ptahcode-command-center-prs-and-rel-c3c5ab000c9j32t5lcoff0m (it sends the PR 1985 merge commit). Rules unchanged.
+Command Center moved: reports go to session <peer session> (it sends the PR 1985 merge commit). Rules unchanged.
 
 Command Center: PR 1992 is on main. After the commits of the current batches, and while no lane edits files, merge origin/main with a merge commit. New specs must pass
 the `typecheck-spec` target. Checks: 2 verify slots by default.
@@ -273,3 +273,82 @@ Renderer review APPROVED (round 4, 0 open; Claude opus; authors codex, gemini, a
 
 HF2 delivered by antigravity: 224/224 in 16 suites. Coordinator checks of cli-agent-runtime: related tests, lint, typecheck and typecheck-spec exit 0.
 Waves 2 to 4 with the fix rounds are committed in separate commits. The second host review (HF1, HF2, B5a) runs on the commits; fixes follow in new commits.
+
+B6c starts now. The complete file lists of PR 1974 and PR 1985 (17:33 UTC) and the other open pull requests do not contain its files, so C1 permits it. Before the
+push, compare the lists again. B5b and B11 have files of PR 1974 and wait for the merge of PR 1985 (C10). main is merged (914f090d39); after it related tests,
+typecheck and typecheck-spec pass for cli-agent-runtime, vscode-core, rpc-handlers and ptah-electron.
+
+Second host review (code-logic-review-host-round2.md, Claude opus): REVISE, open 0 Blocking, 2 Serious, 5 Moderate, 8 Minor (M2 and minor 2 of round 1 partly fixed;
+N1-N13 new, mostly in the facade). X2 (open modes on a volume that ignores chmod) is accepted by the reviewer. Triage and fix batch HF3: next coordinator session.
+
+Second host review (Claude opus, code-logic-review-host-round2.md): REVISE, 0 Blocking, 2 Serious, 5 Moderate, 8 Minor open. X2 accepted. Rulings:
+
+| # | Ruling |
+| - | ------ |
+| Y1 | N1-N12, M2 rest and minor 2 rest are accepted with the fix that the review proposes. Two lanes with separate files: HF3a = N6, N8, N12. HF3b = N1-N5, N7, N9-N11, M2, minor 2 |
+| Y2 (N1, N3) | One host rule: before each GitHub read and each start, the facade first retries every unconfirmed stop, whoever owned it. While one stays unconfirmed, `busy` is true and the call returns the existing busy or check-failed answer. The owner of the stop is never shown to another window (B4) |
+| Y3 (N2, N4) | One open question takes one answer, in the turn that receives it. "Not now" needs the owner window and the open question only. A stored "Not now" always wins over a late result of Allow or of a check |
+| Y4 (N6) | The recovery after a confirmed Retry stop runs inside `GhInstaller.retryStop()`, before it returns, so the facade contract does not change. An unconfirmed stop in this recovery returns `false`. An uncertain file state still blocks (X1) |
+| Y5 (N10) | The folder identity travels with each `retainedPath`. A path without a proved identity stays visible as text; `showFolder` still refuses it |
+| Y6 (N13) | No code change. design-spec.md:224-225 shows only a moving bar during an install and uses the stage only after a failure; `mapInstallOutcome` sets that stage from the error. The design has no "verifying" sign-in state. HF3b adds a short comment at the local type: the stage has a meaning only for `failed`. B14a must not show the stage of a running install |
+| Y7 (N9) | B5b also sets a limit for the wait on `terminateAll()` at quit |
+
+Routing: route 8a847170 (HF3a and HF3b antigravity by ranking, re-review by a Claude opus subagent). This is fix round 2 of 2.
+
+Privacy scan before the first push (asked by the Command Center, read only): the real home path of the machine is in 3 task files of commit 32fdb38f5b
+(design-spec-review.md, implementation-plan-review.md, briefs/common.md). No token, computer name or personal email in contents or messages. No push before the user
+decides about the local history. Rule from now on: task files use `<worktree>`, `<main checkout>` and `<home>`; the spawn task of a lane carries the real path.
+
+Privacy, relayed by the Command Center (peer; the user has not confirmed it in this session): the user approved a clean branch. Plan: continue here; at the end make a new
+branch from the then current origin/main with the same content in a few logical commits; keep the old branch local, never push or delete it. Proof before the push: equal trees except
+the cleaned task files, 0 private values in each new commit, check-home-paths passes. Nothing is pushed before the user confirms this directly in this session.
+
+Coordinator review of HF3a and B6c (source read; before the independent review):
+
+| # | Ruling |
+| - | ------ |
+| Z1 (HF3a) | N8 and N12 accepted. N6 returned: the wait for the exclusive lease in `retryStop()` had no limit, and a second fenced `gh` child holds a reader pin, so all GitHub calls could wait without end. Concurrent callers must share one attempt |
+| Z2 (B6c) | The main-window check fails closed: no bound `WORKSPACE_ACTIVATION_WINDOW_HOST` means REMOTE_FORBIDDEN for each request with `activation`. B5b binds the host (`mainWindowId`, `onWindowDestroyed`) in Electron and tests it |
+| Z3 (B6c) | The activation store avoids `Map.set` because `permission-write-sites.spec.ts` lists each such call. PR 1974 and PR 1985 edit that spec, so B5c changes the store to a Map and adds the reviewed row after both merges |
+
+An orphaned Jest run of HF2 held a verify slot for 36 minutes: its wrapper was dead, and Jest used no CPU. The coordinator stopped it (worktree, command and process group checked).
+Open question for the review: does a github-cli spec leave an open handle that stops Jest from ending? Compare with the end of the HF3a and HF3b runs.
+
+B6c review (Claude opus, code-logic-review-b6c.md): REVISE, 0 Blocking, 2 Serious, 5 Moderate, 6 Minor. Rulings:
+
+| # | Ruling |
+| - | ------ |
+| AA1 | S1, S2, M1, M2, M3, M5 and minors 1, 2, 3, 4 and 6 are accepted. Fix batch B6c-F. `workspace-aware-state-storage.ts` joins the write set for M2 |
+| AA2 (S1) | "Active path" for the renderer is the storage value, or the lifecycle value when storage has none. The coordinator checks this value; the manager checks only that its own storage value did not change |
+| AA3 (M4) | No host change: `main` has the same race between ordinary switches, and their behavior stays. B8b must wait for its own pending ordinary switches before `begin`, and test it. A remote switch that started before `begin` can still win: accepted limit, the push shows the real folder |
+| AA4 (minor 1) | `begin` is refused when all 64 records are pending or in flight. Eviction of unread terminal answers stays: B8b treats an unknown key as "read the real state", not as proof |
+| AA5 (minor 5) | No change. No listener registers or removes a folder inside a commit |
+
+Host round 3 review (Claude opus, code-logic-review-host-round3.md): no Blocking or Serious finding. The fix rounds are used up, so the coordinator made one bounded correction. Rulings:
+
+| # | Ruling |
+| - | ------ |
+| AB1 (H1, H2) | Accepted. `GhProcess` reports each fence change to the facade, and the facade pushes when the reported busy value changes. A child that ends after a failed stop lifts its own fence, without a second signal |
+| AB2 (H3) | Accepted. A probe that the host refused to start does not reject the new copy: marker and block stay until the next recovery |
+| AB3 (H4) | Accepted. "Not now" to an open question does not wait for a check, and the refusal is recorded in the same turn |
+| AB4 (H5) | Accepted. For a `gh…` name the filter removes a closed quoted value, one word after `=`, and in each other case the rest of the line |
+| AB5 (H6) | Partly done: tests for H1 to H5 are new. A test for the ownerless `stop-failed` install is optional and goes to B5c |
+| AB6 | Reviewer of the correction: a Gemini lane was requested, but the host router ignored the pin (`pin-not-user-named`) and started a Claude lane. Same family as the author, thus weaker evidence. The final review of the full diff and the security review (C8) must include the correction and come from another family. Defects that stay open go to the user |
+
+B6c-F second review (Claude opus, code-logic-review-b6c-round2.md): APPROVED, 2 Minor. Rulings:
+
+| # | Ruling |
+| - | ------ |
+| AC1 (N1) | Accepted, corrected by the coordinator. A rollback with no earlier active storage only clears the active path. `release()` alone decides about the removal. The new test fails without the fix |
+| AC2 (N2) | Accepted. New test: a listener throws after the activation and in each undo step. It fails when the undo steps are not separate |
+| AC3 | B8b: the `activePath` of a settled key is the path at the time of the failure. Do not show it as the present folder: read the real state (see AA4) |
+
+Review of the host correction (Claude opus, same family as the author, code-logic-review-host-correction.md): APPROVED, 5 Minor. The fix rounds are used up. Rulings:
+
+| # | Ruling |
+| - | ------ |
+| AD1 (K4) | Corrected: two comments only |
+| AD2 (K1) | Open, goes to B5c. After "Not now", an offline check can show `inconclusive`. The refusal is kept and the question does not open again |
+| AD3 (K2) | Open, goes to B5c. The log filter must also remove `GH_AUTH=Basic x`, `GH_PAT=ab"c x"`, `GH_PAT=abc\ x`, `GH_PAT => x` and `_GH_PAT=x` |
+| AD4 (K3) | Open, goes to B5c. A quit that stops the last running probe must not reject the new copy |
+| AD5 (K5) | Open, goes to B5c, together with the test of AB5 |

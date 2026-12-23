@@ -1,6 +1,6 @@
 # Common rules for each implementation lane
 
-Worktree (work only here): /home/abdo/projects/PtahCode/.claude-worktrees/feat-onboarding-project-step-fd89a989b1e6
+Worktree (work only here): the absolute path in your spawn task, below called <worktree>.
 Plan: .ptah/specs/TASK_2026_2596_5000/implementation-plan.md. Read your batch in section 11, its "Rules for each brief", the path short
 forms in section 1, and only the sections that your batch names. decisions.md is binding for conflicts (newest entry wins).
 

@@ -106,6 +106,6 @@ The following [V] checks use worktree lines. Each numbered P reference points to
 
 Read-only evidence review. No tests, builds, app, installer, authenticated CLI, live operations or PR commands ran. No attestation or OS behavior is claimed. Only this review was written.
 
-WROTE: /home/abdo/projects/PtahCode/.claude-worktrees/feat-onboarding-project-step-fd89a989b1e6/.ptah/specs/TASK_2026_2596_5000/implementation-plan-review.md
+WROTE: <worktree>/.ptah/specs/TASK_2026_2596_5000/implementation-plan-review.md
 Reviewed-Run: 74ae4bcc-51e6-486c-a8b2-ffe7cb3af30e
 Verdict: REVISE

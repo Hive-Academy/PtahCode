@@ -9,20 +9,24 @@ Source: implementation-plan.md section 11 (write sets, contracts, acceptance). H
 | B6b window identity | 1 | none | codex | COMPLETE a59d0e5c5f |
 | B7 install log filter | 1 | none | codex | COMPLETE 642a0165e3 |
 | B8a frontend core | 1 | none | codex | COMPLETE |
-| B2a process rules, resolvers | 2 | none | codex | COMMITTED (17:35 UTC) |
-| B9 guide split, Install action | 2 | none | codex | COMMITTED (17:35 UTC) |
-| B12a onboarding base | 2 | none | codex | COMMITTED (17:35 UTC) |
-| B2b download, installer | 3 | none | codex | COMMITTED (17:35 UTC) |
-| B3 reads, sign-in, Git access | 3 | none | codex | COMMITTED (17:35 UTC) |
-| B4 clone, create, runner | 3 | none | antigravity | COMMITTED (17:35 UTC) |
-| B10 lanes Install | 3 | none | codex | COMMITTED (17:35 UTC) |
-| B13 Connect page | 3 | none | codex | COMMITTED (17:35 UTC) |
-| FR1, FR2 renderer review fixes | 4 | none | antigravity, coordinator | COMMITTED (17:35 UTC) |
-| B5a facade | 4 | none | antigravity | COMMITTED (17:35 UTC); second host review open |
-| HF1 host fixes: installer, log filter | 4 | none | codex | COMMITTED (17:35 UTC); second host review open |
-| HF2 host fixes: clone, create, facade | 4 | B5a | antigravity | COMMITTED (17:35 UTC); second host review open |
+| B2a process rules, resolvers | 2 | none | codex | COMMITTED (17:28 UTC) |
+| B9 guide split, Install action | 2 | none | codex | COMMITTED (17:28 UTC) |
+| B12a onboarding base | 2 | none | codex | COMMITTED (17:28 UTC) |
+| B2b download, installer | 3 | none | codex | COMMITTED (17:28 UTC) |
+| B3 reads, sign-in, Git access | 3 | none | codex | COMMITTED (17:28 UTC) |
+| B4 clone, create, runner | 3 | none | antigravity | COMMITTED (17:28 UTC) |
+| B10 lanes Install | 3 | none | codex | COMMITTED (17:28 UTC) |
+| B13 Connect page | 3 | none | codex | COMMITTED (17:28 UTC) |
+| FR1, FR2 renderer review fixes | 4 | none | antigravity, coordinator | COMMITTED (17:28 UTC) |
+| B5a facade | 4 | none | antigravity | COMMITTED (17:28 UTC); second host review open |
+| HF1 host fixes: installer, log filter | 4 | none | codex | COMMITTED (17:28 UTC); second host review open |
+| HF2 host fixes: clone, create, facade | 4 | B5a | antigravity | COMMITTED (17:28 UTC); second host review open |
+| HF3a second host fix: installer, log filter | 4 | none | antigravity | DONE, APPROVED; K1, K2, K3, K5 (Minor) go to B5c |
+| HF3b second host fix: processes, API, access, runner, facade | 4 | none | antigravity | DONE, APPROVED; K1, K2, K3, K5 (Minor) go to B5c |
 | B5b, B11 | 5 | PR 1974 | - | PENDING |
-| B6c, B5c, B8b, B14a, B12b, B14b, B15, B16 | 6-12 | PR 1974 and PR 1985 | - | PENDING |
+| B6c host commit for activation | 6 | none (files are free) | antigravity | DONE, APPROVED with B6c-F |
+| B6c-F fixes of the B6c review | 6 | B6c | antigravity | DONE, APPROVED; N1, N2 corrected |
+| B5c, B8b, B14a, B12b, B14b, B15, B16 | 6-12 | PR 1974 and PR 1985 | - | PENDING |
 
 ## Wave 1 acceptance (coordinator)
 
