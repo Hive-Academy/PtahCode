@@ -689,11 +689,13 @@ export class PlanUsageService {
     const cached = this.cache.get(key);
     // A successful read replaces the entry below; every other outcome leaves it marked.
     if (cached && cached.sequence < sequence) cached.supersededBy = sequence;
-    // An older read may still succeed later, also when nothing is saved yet.
+    // An older read may still succeed later, also when nothing is saved yet. With
+    // a newer entry saved, those reads answer with that entry instead.
+    const outdated = cached !== undefined && cached.sequence > sequence;
     let supersededBy: number | undefined;
     for (const flight of this.flights.values()) {
       if (flight.scopeKey !== key) continue;
-      if (flight.sequence < sequence) flight.supersededBy = Math.max(flight.supersededBy ?? 0, sequence);
+      if (flight.sequence < sequence && !outdated) flight.supersededBy = Math.max(flight.supersededBy ?? 0, sequence);
       else if (flight.sequence === sequence) supersededBy = flight.supersededBy;
     }
     if (reading.sourceInvalid) return this.assemble(owner, reading);
