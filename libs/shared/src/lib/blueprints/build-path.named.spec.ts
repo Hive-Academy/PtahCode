@@ -12,7 +12,7 @@ import { NOT_ENOUGH_FACTS } from './build-path.suggestion';
 
 function fact(
   value: string | null,
-  source: ProjectFact['source'] = 'text',
+  source: ProjectFact['source'] = 'user',
   quote?: string,
 ): ProjectFact {
   return {
@@ -36,8 +36,8 @@ function option(id: string, recommended?: boolean): ProjectDecisionOption {
 }
 
 describe('namedBuildPlatforms', () => {
-  it('finds a platform in the value of a text fact, ignoring case', () => {
-    expect(namedBuildPlatforms([fact('use SUPABASE for it')])).toEqual([
+  it('finds a platform in the value of a user fact, ignoring case', () => {
+    expect(namedBuildPlatforms([fact('we use SUPABASE')])).toEqual([
       'supabase',
     ]);
     expect(namedBuildPlatforms([fact('we like convex')])).toEqual(['convex']);
@@ -50,9 +50,30 @@ describe('namedBuildPlatforms', () => {
   });
 
   it('returns both platforms in a fixed order when the user names both', () => {
-    expect(
-      namedBuildPlatforms([fact('Convex or Supabase, I cannot decide')]),
-    ).toEqual(['supabase', 'convex']);
+    expect(namedBuildPlatforms([fact('We use Convex and Supabase')])).toEqual([
+      'supabase',
+      'convex',
+    ]);
+  });
+
+  it.each([
+    'NO Convex',
+    'We do not want Supabase, they ran an outage on us',
+    'We don’t use Supabase',
+    'Supabase vs Firebase',
+    'Supabase versus Firebase',
+    'Supabase or Convex, undecided',
+    'Convex instead of Supabase',
+  ])('asks for a choice when the user says "%s"', (words) => {
+    expect(namedBuildPlatforms([fact(words)])).toEqual([]);
+    expect(namedBuildPlatforms([fact('Supabase', 'text', words)])).toEqual([]);
+  });
+
+  it('requires the text quote itself to name the platform', () => {
+    expect(namedBuildPlatforms([fact('Convex', 'text')])).toEqual([]);
+    expect(namedBuildPlatforms([fact('Convex', 'text', 'a database')])).toEqual(
+      [],
+    );
   });
 
   it('counts a fact the user wrote', () => {

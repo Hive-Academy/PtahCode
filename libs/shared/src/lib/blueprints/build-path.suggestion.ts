@@ -27,6 +27,7 @@
  * teams; a custom build fits rules and constraints that no platform covers.
  */
 
+import { negatedBefore } from './build-path.negation';
 import type {
   ProjectBuildPath,
   ProjectDecisionOption,
@@ -355,18 +356,6 @@ const PATHS: readonly ProjectBuildPath[] = ['supabase', 'convex', 'custom'];
 
 const BARE_YES = /^(yes|y|yep|yeah|true|sure|definitely|needed|required)\b/;
 const BARE_NO = /^(no|n|nope|false|none|not needed|not required)\b/;
-const NEGATION =
-  /\b(no|not|without|never|don'?t|doesn'?t|do not|does not|isn'?t|aren'?t|won'?t|nothing)\b/;
-
-/** True when a negation stands in the same clause just before the match. */
-function negatedBefore(text: string, index: number): boolean {
-  const clause =
-    text
-      .slice(0, index)
-      .split(/[.;!?,]/)
-      .pop() ?? '';
-  return NEGATION.test(clause.trim().split(/\s+/).slice(-3).join(' '));
-}
 
 function hits(
   patterns: readonly RegExp[],

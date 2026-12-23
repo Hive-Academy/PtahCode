@@ -128,7 +128,11 @@ describe('refreshBuildPathSuggestion: own-text project', () => {
       ...first,
       facts: [
         ...THREE_SIGNALS,
-        { ...fact('platform', 'I want to use Convex'), source: 'text' },
+        {
+          ...fact('platform', 'I want to use Convex'),
+          source: 'text',
+          quote: 'I want to use Convex',
+        },
       ],
     });
     expect(recommended(later)).toEqual([]);
@@ -148,7 +152,13 @@ describe('refreshBuildPathSuggestion: own-text project', () => {
       option.id === 'convex' ? { ...option, recommended: true } : option,
     );
     const state = ownText(
-      [{ ...fact('platform', 'Use Convex please'), source: 'text' }],
+      [
+        {
+          ...fact('platform', 'Use Convex please'),
+          source: 'text',
+          quote: 'Use Convex please',
+        },
+      ],
       [decision],
     );
     expect(refreshBuildPathSuggestion(state)).toBe(state);

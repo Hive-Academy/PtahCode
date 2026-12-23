@@ -76,6 +76,16 @@ describe('applyProjectStateUpdate: blueprint values belong to the host', () => {
     }
   });
 
+  it('rejects blueprint as the source of a deadline', () => {
+    const result = apply({
+      set: { deadline: { label: 'Launch', weeks: 4, source: 'blueprint' } },
+    });
+    expect(result.kind).toBe('rejected');
+    expect(messages(result)).toContain(
+      'set.deadline.source: source "blueprint" is set by the host only',
+    );
+  });
+
   it.each([
     ['facts', { id: 'forged', label: 'F', value: 'x', source: 'blueprint' }],
     ['groups', { id: 'forged', label: 'G', source: 'blueprint' }],
@@ -166,7 +176,8 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
   const NAMES_SUPABASE = {
     id: 'platform',
     label: 'Platform',
-    value: 'We want to use Supabase.',
+    value: 'Supabase',
+    quote: 'We want to use Supabase.',
     source: 'text',
   };
 
@@ -186,6 +197,25 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
     expect(buildPath(later).simple?.why).toContain('You named Supabase');
     expect(buildPath(later).status).toBe('open');
     expect(buildPath(later).answer).toBeUndefined();
+  });
+
+  it('preserves the decided build path through a fact write and a title change', () => {
+    const seeded = seedWith(LEANS_CONVEX);
+    const { id, expensive } = buildPath(seeded);
+    expect(expensive).toBe(true);
+    const decided = write(seeded, {
+      upsert: { decisions: [{ id, status: 'decided', answer: 'convex' }] },
+    });
+    expect(buildPath(decided)).toMatchObject({
+      status: 'decided',
+      answer: 'convex',
+    });
+    const before = JSON.stringify(buildPath(decided));
+
+    const named = write(decided, { upsert: { facts: [NAMES_SUPABASE] } });
+    expect(JSON.stringify(buildPath(named))).toBe(before);
+    const renamed = write(named, { set: { title: 'Another title' } });
+    expect(JSON.stringify(buildPath(renamed))).toBe(before);
   });
 
   it('clears a recommendation the agent writes for another platform than the named one', () => {

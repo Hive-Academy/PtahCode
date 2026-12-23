@@ -10,6 +10,7 @@ import type {
   ProjectDecisionOption,
   ProjectFact,
 } from '../types/project-state.types';
+import { negatedBefore } from './build-path.negation';
 import { NOT_ENOUGH_FACTS } from './build-path.suggestion';
 
 export type NamedPlatform = Extract<ProjectBuildPath, 'supabase' | 'convex'>;
@@ -29,9 +30,17 @@ export function namedBuildPlatforms(
 ): NamedPlatform[] {
   const said = facts
     .filter((fact) => fact.source === 'text' || fact.source === 'user')
-    .map((fact) => `${fact.value ?? ''} ${fact.quote ?? ''}`);
+    .map((fact) => fact.quote ?? (fact.source === 'user' ? fact.value : null))
+    .filter(
+      (text): text is string =>
+        text != null && !/\b(or|vs|versus|instead\s+of)\b/i.test(text),
+    )
+    .map((text) => text.toLowerCase().replace(/’/g, "'"));
   return PLATFORMS.filter((platform) =>
-    said.some((text) => platform.word.test(text)),
+    said.some((text) => {
+      const match = platform.word.exec(text);
+      return match !== null && !negatedBefore(text, match.index);
+    }),
   ).map((platform) => platform.id);
 }
 

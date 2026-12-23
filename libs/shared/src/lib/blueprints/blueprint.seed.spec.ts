@@ -278,7 +278,13 @@ describe('buildBlueprintSeedState: build path', () => {
     const state = seed(blueprint, {
       facts: [
         ...leaningConvex,
-        { id: 'platform', label: 'Platform', value: said, source: 'text' },
+        {
+          id: 'platform',
+          label: 'Platform',
+          value: said,
+          source: 'text',
+          quote: said,
+        },
       ],
     });
     expect(recommendedIds(state)).toEqual([]);

@@ -736,10 +736,10 @@ export function applyProjectStateUpdate(
   if (set?.stage !== undefined) draft.stage = set.stage;
   if (set?.status !== undefined) draft.status = set.status;
   if (set?.deadline !== undefined) {
-    if (set.deadline.source === 'user') {
+    if (set.deadline.source === 'user' || set.deadline.source === 'blueprint') {
       issues.push({
         path: 'set.deadline.source',
-        message: 'source "user" is set by the host only',
+        message: `source "${set.deadline.source}" is set by the host only`,
       });
     } else if (base.deadline?.source === 'user') {
       issues.push({
