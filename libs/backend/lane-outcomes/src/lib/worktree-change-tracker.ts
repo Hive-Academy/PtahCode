@@ -104,6 +104,10 @@ interface Snapshot {
   readonly root: string;
   readonly baseSha: string;
   readonly files: ReadonlyMap<string, FileState>;
+  // A listed path was gone when it was read. At the start of a run this means
+  // another writer was active while the baseline was read, so the baseline
+  // cannot be cleared; at the end it needs no marker.
+  readonly gone: boolean;
 }
 
 export interface WorktreeChanges {
@@ -139,7 +143,8 @@ async function fileState(root: string, path: string, lines?: number | null): Pro
 // removed it in between. That is a fact about the worktree, not a failed
 // capture; any other read error still is one.
 function isGone(error: unknown): boolean {
-  return (error as NodeJS.ErrnoException | null)?.code === 'ENOENT';
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
 }
 
 // A deleted path has no mtime of its own: its containing directory's mtime
@@ -198,15 +203,19 @@ export class WorktreeChangeTracker {
       ]));
       const untracked = fields(await git(root, ['ls-files', '-z', '--others', '--exclude-standard', '--full-name']));
       const deleted = new Set<string>();
+      // Paths that are not in the base (added, or the new side of a rename).
+      const notInBase = new Set<string>();
       const files = new Map<string, FileState>();
+      let gone = false;
       let cursor = 0;
       let expected = 0;
       while (raw[cursor]?.startsWith(':')) {
         const status = raw[cursor++].split(' ').pop() ?? '';
         const path = safePath(raw[cursor++]);
         if (status === 'D') deleted.add(path);
-        else if (status.startsWith('R')) safePath(raw[cursor++]);
-        else if (!['A', 'M', 'T'].includes(status)) return null;
+        else if (status.startsWith('R')) notInBase.add(safePath(raw[cursor++]));
+        else if (status === 'A') notInBase.add(path);
+        else if (!['M', 'T'].includes(status)) return null;
         expected++;
       }
       while (cursor < raw.length) {
@@ -221,16 +230,21 @@ export class WorktreeChangeTracker {
           path = raw[cursor++];
         }
         safePath(path);
-        files.set(
-          path,
-          deleted.has(path)
-            ? { hash: null, lines, mtimeMs: await deletionMtime(root, path) }
-            : await fileState(root, path, lines).catch(async (error: unknown) => {
-              // Listed as changed, then removed: it is a deletion now.
-              if (!isGone(error)) throw error;
-              return { hash: null, lines, mtimeMs: await deletionMtime(root, path) };
-            }),
-        );
+        if (deleted.has(path)) {
+          files.set(path, { hash: null, lines, mtimeMs: await deletionMtime(root, path) });
+        } else {
+          try {
+            files.set(path, await fileState(root, path, lines));
+          } catch (error: unknown) {
+            if (!isGone(error)) throw error;
+            gone = true;
+            // Listed as changed, then removed. A path of the base is a
+            // deletion now; a path that was never in the base left nothing.
+            if (!notInBase.has(path)) {
+              files.set(path, { hash: null, lines, mtimeMs: await deletionMtime(root, path) });
+            }
+          }
+        }
         expected--;
       }
       if (expected !== 0) return null;
@@ -241,9 +255,10 @@ export class WorktreeChangeTracker {
         } catch (error: unknown) {
           // Listed, then removed before it was read: it left no change behind.
           if (!isGone(error)) throw error;
+          gone = true;
         }
       }
-      return { root, baseSha, files };
+      return { root, baseSha, files, gone };
     } catch {
       // degradation-audit: optional-capability — partial captures cannot establish ownership; never log repository paths.
       return null;
@@ -256,6 +271,9 @@ export class WorktreeChangeTracker {
     baseline: { readonly startedAtMs: number },
   ): WorktreeChanges {
     if (!start || !end || start.baseSha !== end.baseSha || start.root !== end.root) return unknown;
+    // A path that vanished while the baseline was read: a writer was active
+    // then, and its next write cannot be told from this run's.
+    if (start.gone) return unknown;
     // Admission can start writing before this run's own baseline finishes
     // reading the worktree, so a race-window edit already looks like
     // pre-run state there. Read from the baseline's own files, never from

@@ -29,7 +29,11 @@ whole change evidence. Raising a timeout or retrying would not change that.
 gone (`ENOENT`) when it is read is a fact, not a failed capture.
 - untracked path: left out of the snapshot (it left no change behind);
 - path listed by `git diff` as changed: recorded as a deletion (hash `null`, mtime of its directory).
-Every other read error (permission, unsupported entry, indirect path) still gives `null` as before.
+- a path that is not in the base (status `A`, or the new side of a rename) and is gone: left out;
+- a snapshot that skipped a gone path is marked `gone`. When that is the START snapshot, `diff()`
+  reports `unknown`: a writer was active while the baseline was read, so its next write cannot be
+  told from the run's (an independent review found this attribution risk in the first version).
+`ENOENT` and `ENOTDIR` count as gone. Every other read error (permission, unsupported entry, indirect path) still gives `null` as before.
 
 Tests (`worktree-change-tracker.spec.ts`, deterministic, `lstat` made to fail for one path): untracked
 path gone, tracked path gone, another error code still unknown. The first two fail without the fix.
