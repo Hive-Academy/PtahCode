@@ -50,6 +50,7 @@ export const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, don
   var _keys = Object.keys;
   var _String = String;
   var _Error = Error;
+  var _toString = Object.prototype.toString;
   var shape = _parse(shapeJson);
 
   function inContext(cb) { return function () { cb(); }; }
@@ -112,20 +113,66 @@ export const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, don
     });
   }
 
+  // An Error has no own enumerable fields, so JSON would turn it into {}.
+  // It becomes a plain object with its name and message instead.
+  function isError(value) {
+    try { return _toString.call(value) === '[object Error]'; } catch (e) { return false; }
+  }
+  function errorData(value) {
+    var name, message;
+    try { name = value.name; message = value.message; } catch (e) {}
+    return {
+      name: typeof name === 'string' ? name.slice(0, 64) : 'Error',
+      message: typeof message === 'string' ? message.slice(0, 65536) : '',
+    };
+  }
+  function replacer(key, value) {
+    if (isError(value)) return errorData(value);
+    return value;
+  }
+  // Arguments: a function, a symbol or a BigInt cannot be sent. They are
+  // rejected here, with the position of the argument, and never reach the host.
+  function argReplacer(key, value) {
+    var type = typeof value;
+    if (type === 'function' || type === 'symbol' || type === 'bigint') {
+      throw new _Error('a ' + type + ' value cannot be sent');
+    }
+    return replacer(key, value);
+  }
+  function encodeArgs(path, args) {
+    var parts = [];
+    var holes = [];
+    for (var i = 0; i < args.length; i++) {
+      var text;
+      if (args[i] === undefined) {
+        holes.push(i);
+        parts.push('null');
+        continue;
+      }
+      try { text = _stringify(args[i], argReplacer); } catch (e) { text = undefined; }
+      if (typeof text !== 'string') {
+        throw new _Error(
+          'Argument ' + i + ' of ptah.' + path + ' cannot be sent: ' +
+          'it must not contain a function, a symbol, a BigInt or a circular reference'
+        );
+      }
+      parts.push(text);
+    }
+    // The count and the positions of undefined values are fields of the
+    // envelope. The values of the code can never write these fields.
+    return '{"n":' + args.length + ',"u":' + _stringify(holes) + ',"a":[' + _join.call(parts, ',') + ']}';
+  }
+
   function makeMethod(path) {
     return async function () {
-      var argsJson;
-      try { argsJson = _stringify(_slice.call(arguments)); }
-      catch (e) { argsJson = undefined; }
-      if (typeof argsJson !== 'string') {
-        throw new _Error('The call arguments cannot be converted to JSON');
-      }
+      var argsJson = encodeArgs(path, _slice.call(arguments));
       var envelope = _parse(await bridge(path, argsJson));
       if (!envelope.ok) {
         var error = new _Error(envelope.error);
         if (typeof envelope.code === 'string') error.code = envelope.code;
         throw error;
       }
+      if (envelope.undef === true) return undefined;
       return envelope.value;
     };
   }
@@ -134,9 +181,16 @@ export const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, don
     try {
       if (value === undefined) return _stringify({ k: 'u' });
       if (typeof value === 'string') return _stringify({ k: 's', v: value });
+      if (typeof value === 'bigint') return _stringify({ k: 't', v: _String(value) });
       var json;
-      try { json = _stringify(value); } catch (e) { json = undefined; }
+      try { json = _stringify(value, replacer); } catch (e) { json = undefined; }
       if (typeof json === 'string') return _stringify({ k: 'j', v: json });
+      if (value !== null && typeof value === 'object') {
+        return _stringify({
+          k: 'e',
+          m: 'The result cannot be converted: it contains a BigInt or a circular reference',
+        });
+      }
       var text;
       try { text = _String(value); } catch (e) { text = undefined; }
       return _stringify({ k: 't', v: typeof text === 'string' ? text : '[unprintable value]' });
