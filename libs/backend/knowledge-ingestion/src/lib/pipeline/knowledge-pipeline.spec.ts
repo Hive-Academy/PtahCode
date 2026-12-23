@@ -331,6 +331,70 @@ maybe('the knowledge pipeline', () => {
     }
   });
 
+  it('a restart that crashes before extraction finishes leaves no stage marked done', async () => {
+    await pipeline.prepare(sourceId);
+    expect(store.getStageCursor(sourceId, 'dedup')?.state).toBe('done');
+
+    const crash = jest
+      .spyOn(reader, 'walk')
+      .mockRejectedValueOnce(new Error('crash while reading the folder'));
+    await expect(pipeline.prepare(sourceId, { restart: true })).rejects.toThrow(
+      'crash while reading the folder',
+    );
+    crash.mockRestore();
+
+    for (const stage of [
+      'extract',
+      'quality',
+      'dedup',
+      'chunk',
+      'embed',
+    ] as const) {
+      expect(store.getStageCursor(sourceId, stage)?.state).toBe('pending');
+    }
+    expect(store.getSource(sourceId)?.syncState).toBe('error');
+
+    // The next run extracts again instead of reusing the old extraction.
+    const rewalk = jest.spyOn(reader, 'walk');
+    await pipeline.prepare(sourceId);
+    expect(rewalk).toHaveBeenCalled();
+    expect(store.getStageCursor(sourceId, 'dedup')?.state).toBe('done');
+    rewalk.mockRestore();
+  });
+
+  it('counts excluded documents by the same rule the commit applies', async () => {
+    await pipeline.prepare(sourceId, { stopAtReview: true });
+    const total = store.listDocuments(sourceId).length;
+    const agrees = () =>
+      expect(store.countExcludedDocuments(sourceId)).toBe(
+        total - pipeline.keptDocuments(store.getSource(sourceId)!).length,
+      );
+
+    // No verdict: only the damaged document (rejected by the gate) is out.
+    expect(store.countExcludedDocuments(sourceId)).toBe(1);
+    agrees();
+
+    const own = store
+      .listDocuments(sourceId)
+      .find((d) => d.relativePath === 'exclude-me.md');
+    store.setReviewDecision({
+      sourceId,
+      documentId: own?.id,
+      decision: 'exclude',
+    });
+    expect(store.countExcludedDocuments(sourceId)).toBe(2);
+    agrees();
+
+    // A source-wide keep rescues the rejected one, and the own verdict wins.
+    store.setReviewDecision({ sourceId, decision: 'keep' });
+    expect(store.countExcludedDocuments(sourceId)).toBe(1);
+    agrees();
+
+    store.setReviewDecision({ sourceId, decision: 'exclude' });
+    expect(store.countExcludedDocuments(sourceId)).toBe(total);
+    agrees();
+  });
+
   it('never embeds or chunks an excluded document (criterion 3)', async () => {
     // Extract and review first, as the real flow does.
     await pipeline.prepare(sourceId);

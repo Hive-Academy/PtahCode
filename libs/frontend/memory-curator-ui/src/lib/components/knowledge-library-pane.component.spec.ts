@@ -109,6 +109,8 @@ function makeStateStub() {
     keptCount: signal(0),
     refreshBases: jest.fn().mockResolvedValue(undefined),
     refreshBinding: jest.fn().mockResolvedValue(undefined),
+    startWatching: jest.fn(),
+    stopWatching: jest.fn(),
     refreshSources: jest.fn().mockResolvedValue(undefined),
     createBase: jest.fn().mockResolvedValue(undefined),
     selectBase: jest.fn().mockResolvedValue(undefined),
@@ -156,6 +158,17 @@ describe('KnowledgeLibraryPaneComponent', () => {
 
     expect(state.refreshBases).toHaveBeenCalledTimes(1);
     expect(state.refreshBinding).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts the source watch on init and stops it on destroy', () => {
+    const fixture = TestBed.createComponent(KnowledgeLibraryPaneComponent);
+    fixture.detectChanges();
+    expect(state.startWatching).toHaveBeenCalledTimes(1);
+    expect(state.stopWatching).not.toHaveBeenCalled();
+
+    fixture.destroy();
+
+    expect(state.stopWatching).toHaveBeenCalledTimes(1);
   });
 
   it('says preparation stays on this machine', () => {
@@ -213,6 +226,18 @@ describe('KnowledgeLibraryPaneComponent', () => {
     query<HTMLButtonElement>('knowledge-base-chip-b2')?.click();
 
     expect(state.selectBase).toHaveBeenCalledWith('b2');
+  });
+
+  it('says how many documents a count leaves out, so it adds up to the receipt', () => {
+    const counted = baseEntry({ documentCount: 40, excludedDocumentCount: 1 });
+    state.bases.set([counted]);
+    state.selectedBaseId.set('b1');
+    state.selectedBase.set(counted);
+    render();
+
+    expect(query('knowledge-base-counts')?.textContent).toContain(
+      '40 documents (1 excluded)',
+    );
   });
 
   it('marks the base that is on for this project', () => {
