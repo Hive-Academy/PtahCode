@@ -71,6 +71,8 @@ interface RuntimeState {
   /** When set, the choice follows a failed bundled start and is made again after this time. */
   retryAt?: number;
   warned: boolean;
+  /** The warning of a host that set no callback. The engine logs it once. */
+  pendingWarning?: string;
 }
 
 /** Time after which a choice that followed a failed bundled start is made again, in ms. */
@@ -146,8 +148,12 @@ async function selectExecutable(current: RuntimeState): Promise<string> {
   const warnOnce = (message: string): void => {
     if (current.warned) return;
     current.warned = true;
+    if (!warn) {
+      current.pendingWarning = message;
+      return;
+    }
     try {
-      warn?.(message);
+      warn(message);
     } catch {
       /* a failing logger must not stop the run */
     }
@@ -192,6 +198,17 @@ async function selectExecutable(current: RuntimeState): Promise<string> {
   throw new SandboxUnavailableError(
     'no runtime with the permission flag is available (needs Node 23.5 or newer)',
   );
+}
+
+/**
+ * The warning of the current configuration when the host set no `warn`
+ * callback. It is given once: a later call returns `undefined`. The caller
+ * logs it through its own logger.
+ */
+export function takeSandboxRuntimeWarning(): string | undefined {
+  const message = state.pendingWarning;
+  state.pendingWarning = undefined;
+  return message;
 }
 
 /** A runtime choice, and the way to forget exactly this choice. */

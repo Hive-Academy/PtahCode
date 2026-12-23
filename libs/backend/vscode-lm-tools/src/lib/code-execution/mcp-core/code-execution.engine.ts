@@ -32,7 +32,10 @@ import {
   runInSandbox,
 } from './sandbox-process';
 import { isUnavailableNamespace } from '../unavailable-namespace';
-import { resolveSandboxRuntimeWithin } from './sandbox-runtime';
+import {
+  resolveSandboxRuntimeWithin,
+  takeSandboxRuntimeWarning,
+} from './sandbox-runtime';
 import {
   MAX_PATH_CHARS,
   MAX_SHAPE_CHARS,
@@ -374,6 +377,16 @@ export async function executeCode(
     cancelledMessage: EXECUTION_CANCELLED_MESSAGE,
     timeoutMessage: `Execution timeout (${timeout}ms)`,
   });
+  // A host without a warning callback gets the warning through this logger.
+  const runtimeWarning = takeSandboxRuntimeWarning();
+  if (runtimeWarning) {
+    try {
+      logger.warn(runtimeWarning, 'CodeExecutionMCP');
+    } catch {
+      // degradation-audit: reported - the warning is a notice; a failing
+      // logger must not stop the run.
+    }
+  }
   // One time limit covers the choice and the run: the run gets the time that is left.
   const remainingMs = timeout - (Date.now() - startedAt);
   if (remainingMs <= 0) {
