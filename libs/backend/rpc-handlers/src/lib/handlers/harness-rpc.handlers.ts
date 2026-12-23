@@ -1315,7 +1315,7 @@ export class HarnessRpcHandlers {
     try {
       if (!(await this.fileSystem.exists(gitignorePath))) return false;
       // A link could send the append outside the workspace.
-      const { type } = await this.fileSystem.lstat(gitignorePath);
+      const { type, mode } = await this.fileSystem.lstat(gitignorePath);
       if (type === FileType.SymbolicLink) {
         this.logger.warn(
           '[harness:start-new-project] .gitignore is a link; the project state rules were not added',
@@ -1332,10 +1332,33 @@ export class HarnessRpcHandlers {
       if (missing.length === 0) return true;
       const eol = current.includes('\r\n') ? '\r\n' : '\n';
       const separator = current === '' || current.endsWith('\n') ? '' : eol;
-      await this.fileSystem.writeFile(
-        gitignorePath,
-        `${current}${separator}${missing.join(eol)}${eol}`,
-      );
+      const tempPath = join(workspaceRoot, `.gitignore.${randomUUID()}.tmp`);
+      const requireDirectory = async () => {
+        if ((await this.fileSystem.lstat(workspaceRoot)).type !== FileType.Directory)
+          throw new Error('workspace root is not a real directory');
+      };
+      await requireDirectory();
+      let tempCreated = false;
+      try {
+        await this.fileSystem.writeFileExclusive(
+          tempPath,
+          `${current}${separator}${missing.join(eol)}${eol}`,
+          { mode },
+        );
+        tempCreated = true;
+        await requireDirectory();
+        await this.fileSystem.rename(tempPath, gitignorePath);
+      } catch (error: unknown) {
+        const collision = typeof error === 'object' && error !== null &&
+          'code' in error && error.code === 'EEXIST';
+        if (tempCreated || !collision) {
+          if (await this.fileSystem.exists(tempPath)) {
+            await requireDirectory();
+            await this.fileSystem.delete(tempPath);
+          }
+        }
+        throw error;
+      }
       return true;
     } catch (error: unknown) {
       // degradation-audit: reported - logged; the prompt asks the agent to add the rules.

@@ -197,6 +197,7 @@ async function renameWithRetry(
 ): Promise<void> {
   for (let attempt = 0; ; attempt += 1) {
     try {
+      await requireExistingStateDir(fs, path.dirname(from));
       await fs.rename(from, to);
       return;
     } catch (error: unknown) {
@@ -270,6 +271,16 @@ async function requireRealStateDir(
     throw new UnsafeStatePathError();
 }
 
+// Without directory handles, a concurrent workspace writer can still swap the
+// directory between the last lstat and the filesystem call.
+async function requireExistingStateDir(
+  fs: IFileSystemProvider,
+  stateDir: string,
+): Promise<void> {
+  if ((await lstatIfPresent(fs, stateDir))?.type !== FileType.Directory)
+    throw new UnsafeStatePathError();
+}
+
 /**
  * Temp file, then rename. The temp file has a random name and is created
  * exclusively, so a planted file or link at that path is never written
@@ -295,7 +306,7 @@ async function writeAtomic(
   // from following a link, the second catches one planted in between.
   await requireRealStateDir(fs, stateDir);
   await fs.createDirectory(stateDir);
-  await requireRealStateDir(fs, stateDir);
+  await requireExistingStateDir(fs, stateDir);
   try {
     await fs.writeFileExclusive(tmpPath, serialized);
     await renameWithRetry(fs, tmpPath, finalPath, sleep);
@@ -303,6 +314,7 @@ async function writeAtomic(
     // EEXIST: the path was not created by this write, so it is not removed.
     if (errorCode(error) !== 'EEXIST') {
       try {
+        await requireExistingStateDir(fs, stateDir);
         await fs.delete(tmpPath);
       } catch {
         // degradation-audit: reported - the original write error is rethrown

@@ -2717,10 +2717,7 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
 
   it('moves an existing state file to project-state.previous.json', async () => {
     const suite = buildSuite();
-    suite.fileSystem.__state.files.set(
-      STATE_PATH,
-      new TextEncoder().encode('{"old":true}'),
-    );
+    await suite.fileSystem.writeFile(STATE_PATH, '{"old":true}');
 
     await start(suite, { intake: INTAKE });
 
@@ -2732,10 +2729,7 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
 
   it('appends the .gitignore rules once when the file exists and lacks them', async () => {
     const suite = buildSuite();
-    suite.fileSystem.__state.files.set(
-      '/ws/.gitignore',
-      new TextEncoder().encode('node_modules'),
-    );
+    await suite.fileSystem.writeFile('/ws/.gitignore', 'node_modules');
 
     const first = await start(suite, { intake: INTAKE });
     const afterFirst = readFileText(suite, '/ws/.gitignore');
@@ -2760,10 +2754,7 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
 
   it('does not append to a .gitignore that is a link', async () => {
     const suite = buildSuite();
-    suite.fileSystem.__state.files.set(
-      '/ws/.gitignore',
-      new TextEncoder().encode('dist\n'),
-    );
+    await suite.fileSystem.writeFile('/ws/.gitignore', 'dist\n');
     const stat = suite.fileSystem.lstat.getMockImplementation();
     suite.fileSystem.lstat.mockImplementation(async (path) =>
       path.endsWith('.gitignore')
@@ -2780,21 +2771,47 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
     );
   });
 
+  it('replaces the .gitignore entry if it becomes a link after inspection', async () => {
+    const suite = buildSuite();
+    const fs = suite.fileSystem;
+    const file = '/ws/.gitignore';
+    await fs.writeFileExclusive(file, 'dist', { mode: 0o640 });
+    const read = fs.readFile.getMockImplementation();
+    fs.readFile.mockImplementation(async (path) => {
+      const content = await (read?.(path) as Promise<string>);
+      if (path === file) {
+        const stat = fs.lstat.getMockImplementation();
+        fs.lstat.mockImplementation(async (entry) =>
+          entry === file
+            ? { type: FileType.SymbolicLink, ctime: 0, mtime: 0, size: 0 }
+            : (stat?.(entry) as ReturnType<typeof fs.lstat>),
+        );
+      }
+      return content;
+    });
+
+    await start(suite, { intake: INTAKE });
+
+    expect(fs.writeFile).not.toHaveBeenCalledWith(file, expect.anything());
+    expect(fs.rename).toHaveBeenCalledWith(expect.stringMatching(/^\/ws\/\.gitignore\..+\.tmp$/), file);
+    expect(readFileText(suite, file)).toContain('.ptah/project-state*');
+    expect((await fs.stat(file)).mode).toBe(0o640);
+  });
+
   it('logs and ignores a .gitignore write failure', async () => {
     const suite = buildSuite();
-    suite.fileSystem.__state.files.set(
-      '/ws/.gitignore',
-      new TextEncoder().encode('dist\n'),
-    );
-    const original = suite.fileSystem.writeFile.getMockImplementation();
-    suite.fileSystem.writeFile.mockImplementation(async (path, content) => {
-      if (path.endsWith('.gitignore')) throw new Error('read-only');
-      return original?.(path, content);
+    await suite.fileSystem.writeFile('/ws/.gitignore', 'dist\n');
+    const original = suite.fileSystem.rename.getMockImplementation();
+    suite.fileSystem.rename.mockImplementation(async (source, destination) => {
+      if (destination.endsWith('.gitignore')) throw new Error('read-only');
+      return original?.(source, destination);
     });
 
     const result = await start(suite, { intake: INTAKE });
 
     expect(result).toMatchObject({ success: true, stateSeeded: true });
+    expect(suite.fileSystem.delete).toHaveBeenCalledWith(expect.stringMatching(/\.gitignore\..+\.tmp$/));
+    expect(readFileText(suite, '/ws/.gitignore')).toBe('dist\n');
     expect(suite.logger.warn).toHaveBeenCalledWith(
       expect.stringContaining('.gitignore'),
       expect.objectContaining({ error: 'read-only' }),

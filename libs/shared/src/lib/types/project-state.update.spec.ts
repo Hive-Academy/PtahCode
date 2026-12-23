@@ -941,6 +941,35 @@ describe('applyProjectStateUpdate costly decision removal and rewrite', () => {
     expect(result.kind).toBe('rejected');
   });
 
+  it.each([
+    ['a', 'decided'],
+    ['b', 'decided'],
+    ['a', 'open'],
+  ])('refuses rewriting option %s while recording an answer as %s', (changedId, status) => {
+    const state = base();
+    const { id, options } = state.decisions[0];
+    const result = run(ok(state), parse({
+      upsert: { decisions: [{
+        id,
+        options: options.map((option) =>
+          option.id === changedId ? { ...option, label: 'Paid' } : option),
+        answer: 'a',
+        status,
+      }] },
+    }));
+    expect(result.kind).toBe('rejected');
+    expect(messages(result)).toContain('options cannot be changed');
+  });
+
+  it('records a costly answer when the options match the stored choices', () => {
+    const state = base();
+    const { id, options } = state.decisions[0];
+    const next = written(run(ok(state), parse({
+      upsert: { decisions: [{ id, options: [...options].reverse(), status: 'decided', answer: 'a' }] },
+    })));
+    expect(next.decisions[0]).toMatchObject({ status: 'decided', answer: 'a' });
+  });
+
   it('refuses new option ids on a decided decision', () => {
     const state = base();
     state.decisions[0] = {
