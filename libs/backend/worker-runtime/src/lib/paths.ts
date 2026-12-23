@@ -40,6 +40,10 @@ export function turnCapacityPath(paths: WorkerPaths): string {
   return paths.capacity ?? join(paths.directory, 'capacity.json');
 }
 
+export function workerDirectoryLockPath(paths: WorkerPaths): string {
+  return join(paths.directory, 'worker.lock');
+}
+
 export async function ensureWorkerDirectory(paths: WorkerPaths): Promise<void> {
   await mkdir(paths.directory, { recursive: true, mode: 0o700 });
 }

@@ -286,4 +286,33 @@ describe('worker command dispatch', () => {
     expect(grantsCommand).not.toHaveBeenCalled();
     expect(requestRelease).not.toHaveBeenCalled();
   });
+
+  it('dispatches serve without remoteEngine', async () => {
+    const serveModule = await import('./commands/serve');
+    const serveSpy = jest
+      .spyOn(serveModule, 'serveCommand')
+      .mockResolvedValueOnce(undefined);
+    try {
+      const { io, stdout, stderr } = output();
+      expect(
+        await runWorkerCommand(
+          ['serve', '--port', '41874', '--max-active-turns', '2'],
+          io,
+          paths,
+        ),
+      ).toBe(0);
+      expect(stdout).toEqual([]);
+      expect(stderr).toEqual([]);
+      expect(serveSpy).toHaveBeenCalledTimes(1);
+      const passed = serveSpy.mock.calls[0][0];
+      expect(passed).toMatchObject({
+        paths,
+        port: 41874,
+        maxActiveTurns: 2,
+      });
+      expect(passed.remoteEngine).toBeUndefined();
+    } finally {
+      serveSpy.mockRestore();
+    }
+  });
 });

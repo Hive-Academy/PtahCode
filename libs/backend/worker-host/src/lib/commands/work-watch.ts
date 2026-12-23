@@ -165,6 +165,7 @@ export async function replayCanonical(
   writer: SessionLogWriter,
   subscription: HistorySubscription,
   fromSeq: number,
+  log?: (message: string) => void,
 ) {
   const { signal } = subscription;
   if (signal.aborted) return;
@@ -175,15 +176,26 @@ export async function replayCanonical(
       subscription.detach();
       return;
     }
-    // degradation-audit: reported - sendEvent emits any history-error before rejecting;
-    // stop() unsubscribes fan-out and detaches the subscription.
+    // degradation-audit: reported - sendEvent emits any history-error for baseline
+    // frames; stop() logs any error via log, unsubscribes fan-out, and detaches.
     tail = tail
       .then(async () => {
         if (!signal.aborted) await subscription.sendEvent(frame);
       })
       .catch(stop);
   }, head);
-  function stop() {
+  function stop(error?: unknown) {
+    if (error !== undefined) {
+      const name = error instanceof Error ? error.name : 'unknown';
+      const code =
+        typeof error === 'object' &&
+        error !== null &&
+        'code' in error &&
+        typeof error.code === 'string'
+          ? ` (${error.code})`
+          : '';
+      log?.(`[ptah-worker] history replay failed: ${name}${code}`);
+    }
     live.unsubscribe();
     if (!signal.aborted) subscription.detach();
   }
@@ -194,8 +206,8 @@ export async function replayCanonical(
       await subscription.sendEvent(frame);
     }
     if (!signal.aborted) live.finishReplay();
-  } catch {
-    stop();
+  } catch (error) {
+    stop(error);
   }
 }
 
@@ -670,7 +682,13 @@ export async function createWorkWatch(
       const latest = work.at(-1);
       if (result.mode === 'log' && writer)
         context.afterReply(
-          () => void replayCanonical(writer, subscription, result.fromSeq),
+          () =>
+            void replayCanonical(
+              writer,
+              subscription,
+              result.fromSeq,
+              deps.log,
+            ),
         );
       return structuredClone({
         ...result,

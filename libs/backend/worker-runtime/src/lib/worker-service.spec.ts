@@ -17,7 +17,7 @@ import {
 import { TokenStore } from './token-store';
 import { WorkspaceRegistry } from './workspace-registry';
 import { workerPaths } from './paths';
-import { WorkerService } from './worker-service';
+import { SessionLogQuarantinedError, WorkerService } from './worker-service';
 
 let directory: string;
 let service: WorkerService | undefined;
@@ -345,8 +345,16 @@ it('isolates bad or orphaned events-v2 sidecars to their own sessions on startup
 
   expect(service.endpoint).toBeDefined();
   expect(onError).toHaveBeenCalledTimes(2);
-  for (const [err] of onError.mock.calls)
-    expect(err).toBeInstanceOf(TranscriptUnavailableError);
+  const quarantinedSessions: string[] = [];
+  for (const [err] of onError.mock.calls) {
+    expect(err).toBeInstanceOf(SessionLogQuarantinedError);
+    const quarantined = err as SessionLogQuarantinedError;
+    expect(quarantined.cause).toBeInstanceOf(TranscriptUnavailableError);
+    expect(quarantined.message).toContain(quarantined.sessionId);
+    expect(quarantined.message).not.toContain(directory);
+    quarantinedSessions.push(quarantined.sessionId);
+  }
+  expect(quarantinedSessions.sort()).toEqual(['corrupt_v2', 'orphan']);
 
   expect(
     service

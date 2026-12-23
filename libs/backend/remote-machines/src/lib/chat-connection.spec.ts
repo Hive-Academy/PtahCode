@@ -1689,4 +1689,306 @@ describe('ChatConnection', () => {
     expect(view.getProgress().failed).toBe(true);
     h.connection.dispose();
   });
+
+  it('keeps auto-attach enabled on retryable attach errors and retries on the next reconnect', async () => {
+    const errors: Array<{ error: unknown; progress: ViewProgress }> = [];
+    let attachAttempt = 0;
+    const h = createHarness(
+      ledger,
+      { protocolRange: PROFILE2_PROTOCOL_RANGE },
+      (req, socket) => {
+        if (req.method === 'session.attach') {
+          attachAttempt += 1;
+          if (attachAttempt === 1) {
+            h.replyV2Error(socket, req.id, 'PRESSURE', 'Worker busy.');
+            return;
+          }
+          h.defaultRespond(req, socket);
+          return;
+        }
+        h.defaultRespond(req, socket);
+      },
+    );
+
+    const view = h.connection.openView(
+      {
+        ownerId: id('retryable-auto-tab'),
+        workspaceId: WS_ID,
+        sessionId: SESSION_ID,
+        autoAttach: true,
+      },
+      {
+        onError: (error, progress) => {
+          errors.push({ error, progress });
+        },
+      },
+    );
+
+    await h.connection.connect();
+    expect(errors).toHaveLength(1);
+    expect(errors[0].progress.failed).toBeUndefined();
+    expect(view.getProgress().failed).toBeUndefined();
+    expect(view.getProgress().attached).toBe(false);
+
+    // Disconnect and reconnect: auto-attach must retry automatically.
+    h.sockets[0].emitRawClose(1006);
+    await h.connection.retry();
+    expect(attachAttempt).toBe(2);
+    expect(view.getProgress().attached).toBe(true);
+    expect(view.getProgress().failed).toBeUndefined();
+    h.connection.dispose();
+  });
+
+  it('keeps auto-attach enabled when a retryable WorkerClientError such as CALL_TIMEOUT occurs', async () => {
+    const errors: Array<{ error: unknown; progress: ViewProgress }> = [];
+    let callCount = 0;
+    let clientCallbacks:
+      | Parameters<NonNullable<ChatConnectionOptions['createClient']>>[0]
+      | undefined;
+    const h = createHarness(ledger, {
+      protocolRange: PROFILE2_PROTOCOL_RANGE,
+      createClient: (callbacks) => {
+        clientCallbacks = callbacks;
+        const fakeClient = {
+          profile: 2 as const,
+          inboundScope: { generation: 1 },
+          connect: jest.fn(async () => ({
+            profile: 2 as const,
+            workerId: WORKER_ID,
+            machineId: WORKER_ID,
+            grant: null,
+            supportedRange: PROFILE2_PROTOCOL_RANGE,
+            serverVersion: '2.1.5',
+            protocol: 2,
+          })),
+          callV2: jest.fn(async (method: string) => {
+            if (method === 'controller.bind') return { bound: true };
+            if (method === 'session.attach') {
+              callCount += 1;
+              if (callCount === 1) {
+                throw new WorkerClientError('CALL_TIMEOUT');
+              }
+              return {
+                mode: 'log',
+                epoch: 'epoch-1',
+                fromSeq: 0,
+                headSeq: 0,
+                lock: { state: 'free' },
+                liveState: null,
+                work: [],
+                outcomes: [],
+                watermark: 0,
+                next: null,
+              };
+            }
+            return {};
+          }),
+          call: jest.fn(async (method: string) => {
+            if (method === 'hello') {
+              return {
+                protocol: 2,
+                worker: {
+                  machineId: WORKER_ID,
+                  displayName: 'Build Box',
+                  ptahVersion: '2.1.5',
+                },
+              };
+            }
+            if (method === 'auth') {
+              return {
+                role: 'client',
+                tokenId: 'tok-1',
+                grant: { machineId: WORKER_ID, workspaceIds: [WS_ID] },
+              };
+            }
+            return {};
+          }),
+          close: jest.fn(() => callbacks.onClose(1000)),
+          dispose: jest.fn(),
+        };
+        return fakeClient as unknown as ReturnType<
+          NonNullable<ChatConnectionOptions['createClient']>
+        >;
+      },
+    });
+
+    const view = h.connection.openView(
+      {
+        ownerId: id('timeout-auto-tab'),
+        workspaceId: WS_ID,
+        sessionId: SESSION_ID,
+        autoAttach: true,
+      },
+      {
+        onError: (error, progress) => {
+          errors.push({ error, progress });
+        },
+      },
+    );
+
+    try {
+      await h.connection.connect();
+      expect(callCount).toBe(1);
+      expect(errors).toHaveLength(1);
+      expect(errors[0].error).toBeInstanceOf(WorkerClientError);
+      expect((errors[0].error as WorkerClientError).code).toBe('CALL_TIMEOUT');
+      expect(errors[0].progress.failed).toBeUndefined();
+      expect(view.getProgress().failed).toBeUndefined();
+
+      clientCallbacks?.onClose(1006);
+      await h.connection.retry();
+      expect(callCount).toBe(2);
+      expect(view.getProgress().attached).toBe(true);
+    } finally {
+      h.connection.dispose();
+    }
+  });
+
+  it('logs fixed message and error code for keyring delete and ledger update failures', async () => {
+    const logged: string[] = [];
+    const onTokenRejected = jest.fn(async () => {
+      const err = new Error('sensitive/keyring/path') as Error & {
+        code?: string;
+      };
+      err.code = 'EACCES';
+      throw err;
+    });
+    const updateSpy = jest
+      .spyOn(ledger, 'updateReceipt')
+      .mockRejectedValue(
+        new ControllerLedgerError('WRITE_FAILED', '/secret/ledger/path'),
+      );
+
+    try {
+      const opId1 = id('op-log-1');
+      const opId2 = id('op-log-2');
+      const workRef = {
+        workspaceId: WS_ID,
+        workId: id('work-log-1'),
+        generation: 1,
+      };
+      const h = createHarness(
+        ledger,
+        {
+          protocolRange: PROFILE2_PROTOCOL_RANGE,
+          onTokenRejected,
+          logger: { error: (message) => logged.push(message) },
+        },
+        (req, socket) => {
+          if (req.method === 'auth' && req.socketIndex === 1) {
+            socket.emitRawClose(4401);
+            return;
+          }
+          if (req.method === 'session.start') {
+            h.replyOk(
+              socket,
+              req.id,
+              {
+                operationId: opId1,
+                state: 'accepted',
+                work: workRef,
+                sessionId: null,
+              },
+              true,
+            );
+            return;
+          }
+          if (req.method === 'operation.get') {
+            h.replyOk(
+              socket,
+              req.id,
+              {
+                operationId: opId1,
+                state: 'ended',
+                work: workRef,
+                sessionId: SESSION_ID,
+              },
+              true,
+            );
+            return;
+          }
+          h.defaultRespond(req, socket);
+        },
+      );
+      await h.connection.connect();
+
+      const receipt = await h.connection.sendCommand(
+        'session.start',
+        makeLocation(),
+        {
+          operationId: opId1,
+          workspaceId: WS_ID,
+          prompt: 'persist failure test',
+          wait: { questionMs: 300_000, hookMs: 60_000 },
+          settings: {
+            mode: 'ask',
+            model: 'claude-sonnet',
+            effort: 'medium',
+            catalogRevision: 1,
+          },
+        },
+        makeDraft(),
+      );
+      expect(receipt.state).toBe('accepted');
+
+      const queried = await h.connection.queryOperation(
+        { machineId: MACHINE_ID, workerId: WORKER_ID, workspaceId: WS_ID },
+        opId1,
+      );
+      expect(queried.state).toBe('ended');
+
+      // Gate ledger.record so connection closes before wire send and markNeverSentRefused runs.
+      const recordGate = deferred<void>();
+      const realRecord = ledger.record.bind(ledger);
+      const recordSpy = jest
+        .spyOn(ledger, 'record')
+        .mockImplementationOnce(async (location, command, draft, method) => {
+          await realRecord(location, command, draft, method);
+          await recordGate.promise;
+        });
+
+      const pendingOffline = h.connection.sendCommand(
+        'session.start',
+        makeLocation(),
+        {
+          operationId: opId2,
+          workspaceId: WS_ID,
+          prompt: 'offline failure test',
+          wait: { questionMs: 300_000, hookMs: 60_000 },
+          settings: {
+            mode: 'ask',
+            model: 'claude-sonnet',
+            effort: 'medium',
+            catalogRevision: 1,
+          },
+        },
+        makeDraft({ draftId: id('draft-2') }),
+      );
+      await Promise.resolve();
+      h.sockets[0].emitRawClose(1006);
+      recordGate.resolve();
+      await expect(pendingOffline).rejects.toMatchObject({
+        code: 'NOT_CONNECTED',
+      });
+      recordSpy.mockRestore();
+
+      // Trigger rejectToken via 4401 once auth starts on the next connection attempt.
+      await h.connection.retry().catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(logged).toEqual([
+        'Failed to persist command receipt (WRITE_FAILED).',
+        'Failed to persist queried receipt (WRITE_FAILED).',
+        'Failed to persist refused receipt (WRITE_FAILED).',
+        'Failed to delete rejected machine token (EACCES).',
+      ]);
+      for (const line of logged) {
+        expect(line).not.toContain('sensitive/keyring/path');
+        expect(line).not.toContain('/secret/ledger/path');
+      }
+      h.connection.dispose();
+    } finally {
+      updateSpy.mockRestore();
+    }
+  });
 });

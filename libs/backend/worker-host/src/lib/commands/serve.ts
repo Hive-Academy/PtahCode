@@ -335,6 +335,7 @@ export async function serveCommand(options: ServeOptions): Promise<void> {
         };
         return sessions.handle(method, params, effective, peer);
       };
+      let service!: InstanceType<typeof runtime.WorkerService>;
       const watch = options.remoteEngine
         ? await sessions.install({
             ...options.remoteEngine,
@@ -357,51 +358,71 @@ export async function serveCommand(options: ServeOptions): Promise<void> {
             },
           })
         : undefined;
-      const service = new runtime.WorkerService({
-        ...(watch
-          ? { admission: watch.admission, profile2: watch.profile2 }
-          : {}),
-        paths: options.paths,
-        registry,
-        workspacePaths: [],
-        argv: options.argv,
-        autoApprove: options.autoApprove,
-        // A log append failure aborts that session's turn (W7).
-        driver: { onAppendFailed: sessions.onAppendFailed },
-        // Shutdown order: listener closed, turns drained, logs closed, locks released.
-        drainTurns: () => sessions.drain(),
-        releaseLocks: () => sessions.releaseLocks(),
-        readiness: async () => {
-          readiness = await (options.readiness ?? readReadiness)();
-          return readiness;
-        },
-        host: '127.0.0.1',
-        port: options.port,
-        identity,
-        pairing,
-        tokens,
-        adminKey,
-        handle,
-        onSigterm: false,
-      });
-      remote = sessions;
-      await service.start();
       try {
-        if (service.endpoint) options.onReady?.(service.endpoint);
-        await new Promise<void>((resolve) => {
-          const done = () => {
-            process.off('SIGTERM', done);
-            process.off('SIGINT', done);
-            options.shutdown?.removeEventListener('abort', done);
-            resolve();
-          };
-          process.once('SIGTERM', done);
-          process.once('SIGINT', done);
-          options.shutdown?.addEventListener('abort', done, { once: true });
-          if (options.shutdown?.aborted) done();
+        service = new runtime.WorkerService({
+          ...(watch
+            ? { admission: watch.admission, profile2: watch.profile2 }
+            : {}),
+          paths: options.paths,
+          registry,
+          workspacePaths: [],
+          argv: options.argv,
+          autoApprove: options.autoApprove,
+          // A log append failure aborts that session's turn (W7).
+          driver: { onAppendFailed: sessions.onAppendFailed },
+          // Shutdown order: listener closed, turns drained, logs closed, locks released.
+          drainTurns: () => sessions.drain(),
+          releaseLocks: () => sessions.releaseLocks(),
+          readiness: async () => {
+            readiness = await (options.readiness ?? readReadiness)();
+            return readiness;
+          },
+          host: '127.0.0.1',
+          port: options.port,
+          identity,
+          pairing,
+          tokens,
+          adminKey,
+          handle,
+          onError: (error) => {
+            if (error instanceof runtime.SessionLogQuarantinedError) {
+              logger.error(`[ptah-worker] ${error.message}`);
+              return;
+            }
+            const name = error instanceof Error ? error.name : 'unknown';
+            const code =
+              typeof error === 'object' &&
+              error !== null &&
+              'code' in error &&
+              typeof error.code === 'string'
+                ? ` (${error.code})`
+                : '';
+            logger.error(`[ptah-worker] worker service error: ${name}${code}`);
+          },
+          onSigterm: false,
         });
-      } finally {
-        await service.stop();
+        remote = sessions;
+        await service.start();
+        try {
+          if (service.endpoint) options.onReady?.(service.endpoint);
+          await new Promise<void>((resolve) => {
+            const done = () => {
+              process.off('SIGTERM', done);
+              process.off('SIGINT', done);
+              options.shutdown?.removeEventListener('abort', done);
+              resolve();
+            };
+            process.once('SIGTERM', done);
+            process.once('SIGINT', done);
+            options.shutdown?.addEventListener('abort', done, { once: true });
+            if (options.shutdown?.aborted) done();
+          });
+        } finally {
+          await service.stop();
+        }
+      } catch (error) {
+        await watch?.admission.close();
+        throw error;
       }
     },
   );

@@ -1,6 +1,9 @@
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { realpathSync } from 'node:fs';
+import { appendFile, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { tmpdir, userInfo } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
 import {
   IdSchema,
   type Card,
@@ -16,7 +19,12 @@ import {
   type EngineHandle,
   type RecoveryOwner,
 } from './engine-admission';
-import { workerPaths } from './paths';
+import {
+  workerDirectoryLockPath,
+  workerPaths,
+  workJournalPath,
+} from './paths';
+import { FileLockBusyError } from './file-lock';
 import { WorkerSessionIndex } from './worker-session-index';
 import type { ProfileContext } from './profile-dispatch';
 import { WorkerService } from './worker-service';
@@ -609,4 +617,138 @@ it('records refused when work ends before submit, and unknown when work ends or 
       workspaceId,
     }),
   ).toMatchObject({ state: 'unknown', work: forceRef });
+});
+
+function lockName(file: string): string {
+  const absolute = resolve(file);
+  const canonical = join(realpathSync(dirname(absolute)), basename(absolute));
+  const digest = createHash('sha256')
+    .update(canonical)
+    .digest('hex')
+    .slice(0, 32);
+  return `ptah-worker-lock-${userInfo().uid}-${digest}`;
+}
+
+async function holdDirectoryLockInChild(file: string): Promise<ChildProcess> {
+  const script = `
+    const net = require('node:net');
+    const server = net.createServer((socket) => socket.destroy());
+    server.on('error', (error) => { console.error(error.code); process.exit(2); });
+    server.listen('\\0' + process.argv[1], () => process.stdout.write('ready\\n'));
+  `;
+  const child = spawn(process.execPath, ['-e', script, lockName(file)], {
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  await new Promise<void>((ready, fail) => {
+    child.once('error', fail);
+    child.once('exit', (code) => fail(new Error(`holder exited ${code}`)));
+    child.stdout?.on('data', (chunk: Buffer) => {
+      if (chunk.toString().includes('ready')) ready();
+    });
+  });
+  child.removeAllListeners('exit');
+  return child;
+}
+
+it('blocks a second start against a live composition without modifying journal bytes or calling engine.recover, and frees on failed start or dead process', async () => {
+  const paths = workerPaths(directory);
+  await start('owned-work');
+  const liveBytes = await readFile(workJournalPath(paths));
+  const secondRecover = jest.fn(async () => 'ended' as const);
+  const openSecond = () =>
+    EngineAdmission.open(paths, {
+      journal: { workerId: 'worker' },
+      capacity: { cliLimit: 1 },
+      sessions: new WorkerSessionIndex(async () => []),
+      openSession: () => {
+        throw new Error('Should not open session');
+      },
+      validate: async () => undefined,
+      onError: () => undefined,
+      engine: {
+        recover: secondRecover,
+        prepare: () => {
+          throw new Error('Should not prepare');
+        },
+      },
+    });
+
+  await expect(openSecond()).rejects.toBeInstanceOf(FileLockBusyError);
+  expect(secondRecover).not.toHaveBeenCalled();
+  expect(await readFile(workJournalPath(paths))).toEqual(liveBytes);
+
+  await service.stop();
+
+  // Failed WorkerService.start() releases the lock held by its admission.
+  const failingAdmission = await EngineAdmission.open(paths, {
+    journal: { workerId: 'worker' },
+    capacity: { cliLimit: 1 },
+    sessions: new WorkerSessionIndex(async () => []),
+    openSession: () => {
+      throw new Error('Should not open session');
+    },
+    validate: async () => undefined,
+    onError: () => undefined,
+    engine: {
+      recover: secondRecover,
+      prepare: () => {
+        throw new Error('Should not prepare');
+      },
+    },
+  });
+  const registry = new WorkspaceRegistry(paths);
+  const failingService = new WorkerService({
+    paths,
+    registry,
+    workspacePaths: [],
+    argv: [],
+    onSigterm: false,
+    driver: { onAppendFailed: jest.fn() },
+    releaseLocks: async () => undefined,
+    readiness: async () => ({
+      ready: false,
+      checks: [
+        { id: 'provider', label: 'Provider', status: 'fail', detail: 'down' },
+      ],
+    }),
+    port: 0,
+    identity: { machineId: 'worker', displayName: 'machine', ptahVersion: '1' },
+    pairing: new PairingWindow(registry, 'worker'),
+    tokens: new TokenStore(paths),
+    handle: async () => ({}),
+    admission: failingAdmission,
+    adminKey: new Uint8Array(32),
+    profile2: failingAdmission.profile({
+      'session.attach': unavailable,
+      'session.detach': unavailable,
+      'admin.grants.revoke': unavailable,
+      'models.list': unavailable,
+    }),
+  });
+  await expect(failingService.start()).rejects.toThrow('Worker is not ready');
+
+  if (process.platform === 'linux') {
+    const tornTail = '{"v":1,"kind":"reservation","truncated';
+    await appendFile(workJournalPath(paths), tornTail, 'utf8');
+    const tornBytes = await readFile(workJournalPath(paths));
+    const child = await holdDirectoryLockInChild(
+      workerDirectoryLockPath(paths),
+    );
+    try {
+      await expect(openSecond()).rejects.toBeInstanceOf(FileLockBusyError);
+      expect(secondRecover).not.toHaveBeenCalled();
+      expect(await readFile(workJournalPath(paths))).toEqual(tornBytes);
+
+      const exited = new Promise((done) => child.once('exit', done));
+      child.kill('SIGKILL');
+      await exited;
+    } catch (error) {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill('SIGKILL');
+      }
+      throw error;
+    }
+  }
+
+  await boot();
 });

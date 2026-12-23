@@ -21,7 +21,12 @@ import {
   type Work,
 } from '@ptah-extension/worker-protocol';
 import { DecisionProjection, WorkViews } from './event-capture';
-import type { WorkerPaths } from './paths';
+import { acquireFileLock, type FileLockHandle } from './file-lock';
+import {
+  ensureWorkerDirectory,
+  workerDirectoryLockPath,
+  type WorkerPaths,
+} from './paths';
 import { answerEngineCard, recordEngineCard } from './pending-permissions';
 import type { ProfileContext, ProfileOptions } from './profile-dispatch';
 import {
@@ -136,10 +141,12 @@ export class EngineAdmission {
   private readonly views: WorkViews;
   private boot?: Promise<void>;
   private closing = false;
+  private closePromise?: Promise<void>;
 
   private constructor(
     readonly registry: WorkRegistry,
     private readonly options: EngineAdmissionOptions,
+    private readonly lock: FileLockHandle,
   ) {
     this.views = new WorkViews(registry);
   }
@@ -148,17 +155,30 @@ export class EngineAdmission {
     paths: WorkerPaths,
     options: EngineAdmissionOptions,
   ): Promise<EngineAdmission> {
-    const projection = new DecisionProjection(options.openSession);
-    const registry: WorkRegistry = await WorkRegistry.open(paths, {
-      journal: options.journal,
-      capacity: options.capacity,
-      writeDurableChange: async (change) => {
-        const work = registry.getWorkEntry(change.ref)?.work;
-        if (!work) throw new Error('Missing work during projection');
-        await projection.write(change, work);
-      },
+    await ensureWorkerDirectory(paths);
+    const lock = await acquireFileLock(workerDirectoryLockPath(paths), {
+      timeoutMs: 0,
     });
-    return new EngineAdmission(registry, options);
+    try {
+      const projection = new DecisionProjection(options.openSession);
+      const registry: WorkRegistry = await WorkRegistry.open(paths, {
+        journal: options.journal,
+        capacity: options.capacity,
+        writeDurableChange: async (change) => {
+          const work = registry.getWorkEntry(change.ref)?.work;
+          if (!work) throw new Error('Missing work during projection');
+          await projection.write(change, work);
+        },
+      });
+      return new EngineAdmission(registry, options, lock);
+    } catch (error) {
+      try {
+        await lock.release();
+      } catch (releaseError) {
+        options.onError(releaseError);
+      }
+      throw error;
+    }
   }
 
   profile(host: HostHandlers): ProfileOptions {
@@ -715,6 +735,10 @@ export class EngineAdmission {
 
   async close(): Promise<void> {
     this.closing = true;
+    return (this.closePromise ??= this.shutdown());
+  }
+
+  private async shutdown(): Promise<void> {
     try {
       for (const route of this.routes.values()) {
         const proof = await this.signal(route);
@@ -725,7 +749,11 @@ export class EngineAdmission {
         });
       }
     } finally {
-      await this.registry.close();
+      try {
+        await this.registry.close();
+      } finally {
+        await this.lock.release();
+      }
     }
   }
 }

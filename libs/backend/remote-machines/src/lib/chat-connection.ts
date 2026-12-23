@@ -173,6 +173,7 @@ export interface ChatConnectionOptions {
   readonly onPush?: (frame: Push2) => void;
   readonly onControl?: (frame: ControlFrame) => void;
   readonly onHistoryError?: (error: MachineHistoryError) => void;
+  readonly logger?: { error(message: string): void };
   readonly random?: () => number;
   readonly now?: () => number;
   readonly setTimer?: (callback: () => void, delay: number) => Timer;
@@ -253,6 +254,37 @@ function isHistoryFailureError(error: unknown): error is Profile2CallError {
     error instanceof Profile2CallError &&
     (error.code === 'HISTORY_TOO_LARGE' || error.code === 'HISTORY_FAILED')
   );
+}
+
+const RETRYABLE_WORKER_ATTACH_ERRORS: ReadonlySet<WorkerClientError['code']> =
+  new Set([
+    'CALL_TIMEOUT',
+    'TOO_MANY_IN_FLIGHT',
+    'WORKER_BUSY',
+    'DRIVER_LOCK_UNAVAILABLE',
+    'NO_PROVIDER_READY',
+    'SESSION_DRIVEN_ELSEWHERE',
+  ]);
+
+const RETRYABLE_PROFILE2_ATTACH_ERRORS: ReadonlySet<Profile2CallError['code']> =
+  new Set([
+    'FULL',
+    'PRESSURE',
+    'CLOSING',
+    'TURN_IN_FLIGHT',
+    'HELD',
+    'LOCK_UNKNOWN',
+    'STALE',
+  ]);
+
+function isRetryableAutoAttachError(error: unknown): boolean {
+  if (error instanceof WorkerClientError) {
+    return RETRYABLE_WORKER_ATTACH_ERRORS.has(error.code);
+  }
+  if (error instanceof Profile2CallError) {
+    return RETRYABLE_PROFILE2_ATTACH_ERRORS.has(error.code);
+  }
+  return false;
 }
 
 /**
@@ -654,9 +686,12 @@ export class ChatConnection {
     this.reason = 're-pair-required';
     this.state = 'unpaired';
     this.emit();
-    // degradation-audit: reported - the machine is already 'unpaired' and the state
-    // push reports it; a failed keyring delete leaves only a token the worker rejected.
-    void this.options.onTokenRejected?.().catch(() => undefined);
+    // degradation-audit: reported - logs a fixed message and error code, and
+    // transitions state to 'unpaired' before pushing onState; a failed keyring
+    // delete leaves only a token the worker rejected.
+    void this.options.onTokenRejected?.().catch((error: unknown) => {
+      this.logError('Failed to delete rejected machine token', error);
+    });
   }
 
   private schedule(): void {
@@ -979,9 +1014,15 @@ export class ChatConnection {
         this.ledger instanceof ControllerReceiptsLedger &&
         isReceiptValue(result)
       ) {
-        // degradation-audit: reported - the worker already executed the command and the
-        // caller receives result; the durable pending record stays in the ledger for reconciliation.
-        await this.ledger.updateReceipt(operationId, result).catch(() => null);
+        // degradation-audit: reported - logs a fixed message and error code;
+        // the worker already executed the command and the caller receives result,
+        // while the durable pending record stays in the ledger for reconciliation.
+        await this.ledger
+          .updateReceipt(operationId, result)
+          .catch((error: unknown) => {
+            this.logError('Failed to persist command receipt', error);
+            return null;
+          });
       }
       if (this.active !== attempt || this.disposed) {
         return {
@@ -998,8 +1039,9 @@ export class ChatConnection {
 
   private async markNeverSentRefused(operationId: Id): Promise<void> {
     if (!(this.ledger instanceof ControllerReceiptsLedger)) return;
-    // degradation-audit: reported - the caller receives the original NOT_CONNECTED error;
-    // the durable pending record remains in the ledger.
+    // degradation-audit: reported - logs a fixed message and error code;
+    // the caller receives the original NOT_CONNECTED error and the durable
+    // pending record remains in the ledger.
     await this.ledger
       .updateReceipt(operationId, {
         operationId,
@@ -1009,7 +1051,10 @@ export class ChatConnection {
           reason: 'Connection changed before command was sent.',
         },
       })
-      .catch(() => null);
+      .catch((error: unknown) => {
+        this.logError('Failed to persist refused receipt', error);
+        return null;
+      });
   }
 
   /** Query a worker receipt using this controller's immutable installation ID. */
@@ -1053,9 +1098,15 @@ export class ChatConnection {
           existing.state === 'refused' ||
           existing.state === 'applied');
       if (locationMatches && !isDowngradeToUnknown) {
-        // degradation-audit: reported - the caller receives the authoritative receipt from
-        // operation.get; any prior ledger entry remains intact on disk.
-        await this.ledger.updateReceipt(operationId, receipt).catch(() => null);
+        // degradation-audit: reported - logs a fixed message and error code;
+        // the caller receives the authoritative receipt from operation.get and
+        // any prior ledger entry remains intact on disk.
+        await this.ledger
+          .updateReceipt(operationId, receipt)
+          .catch((error: unknown) => {
+            this.logError('Failed to persist queried receipt', error);
+            return null;
+          });
       }
     }
     this.requireCurrent(attempt);
@@ -1660,6 +1711,24 @@ export class ChatConnection {
     }
   }
 
+  private logError(fixedMessage: string, error: unknown): void {
+    const code =
+      typeof error === 'object' &&
+      error !== null &&
+      'code' in error &&
+      typeof error.code === 'string'
+        ? error.code
+        : error instanceof Error
+          ? error.name
+          : 'unknown';
+    const message = `${fixedMessage} (${code}).`;
+    if (this.options.logger) {
+      this.options.logger.error(message);
+    } else {
+      console.error(message);
+    }
+  }
+
   private handleAutoAttachFailure(
     attempt: ChatAttempt,
     owner: ViewOwnerState,
@@ -1677,7 +1746,19 @@ export class ChatConnection {
     ) {
       return;
     }
+    if (isRetryableAutoAttachError(error)) {
+      this.notifyViewError(owner, error);
+      return;
+    }
     this.failViewOwner(owner, error);
+  }
+
+  private notifyViewError(owner: ViewOwnerState, error: unknown): void {
+    try {
+      owner.callbacks.onError?.(error, this.snapshotProgress(owner));
+    } catch {
+      // Isolate error listener failures from connection dispatch.
+    }
   }
 
   private failViewOwner(owner: ViewOwnerState, error: unknown): void {
@@ -1692,11 +1773,7 @@ export class ChatConnection {
     owner.inFlightAttemptGeneration = null;
     owner.generation += 1;
 
-    try {
-      owner.callbacks.onError?.(error, this.snapshotProgress(owner));
-    } catch {
-      // Isolate error listener failures from connection dispatch.
-    }
+    this.notifyViewError(owner, error);
   }
 
   private requireVerifiedAttempt(expectedWorkerId?: Id): ChatAttempt {

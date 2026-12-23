@@ -1168,4 +1168,29 @@ describe('canonical history subscription', () => {
       frozen([{ h: 1, epoch: log.epoch, sessionId: 's1' }, ...projected]),
     ).toMatchObject({ ok: true, cursor: { epoch: log.epoch, afterSeq: 15 } });
   }, 15000);
+  it('logs live replay failures in stop and detaches the subscription', async () => {
+    const { IdSchema } = await import('@ptah-extension/worker-protocol');
+    const localChannel = new runtime.HistoryChannel((frame) =>
+      frames.push(frame),
+    );
+    const failing = localChannel.attach(
+      { workspaceId: IdSchema.parse('ws_1'), sessionId: IdSchema.parse('s1') },
+      'attach-live-fail',
+      async () => true,
+      async () => {
+        throw new runtime.ProfileFailure('HISTORY_FAILED');
+      },
+    );
+    failing.bindLog(log.canonicalEpoch, 0);
+    const logs: string[] = [];
+    await replayCanonical(writer, failing, 0, (msg) => logs.push(msg));
+    await writer.enqueue('worker:turn.begin', { turnId: 't' });
+    await settle();
+    expect(logs).toEqual([
+      '[ptah-worker] history replay failed: Error (HISTORY_FAILED)',
+    ]);
+    expect(failing.signal.aborted).toBe(true);
+    expect(frames).toEqual([]);
+    localChannel.clear();
+  });
 });

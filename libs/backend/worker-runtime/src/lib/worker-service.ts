@@ -61,6 +61,30 @@ export interface WorkerEndpointRecord extends EndpointExtension {
   machineId: string;
 }
 
+export class SessionLogQuarantinedError extends Error {
+  readonly sessionId: string;
+  readonly code?: string;
+
+  constructor(sessionId: string, cause: unknown) {
+    const code =
+      typeof cause === 'object' &&
+      cause !== null &&
+      'code' in cause &&
+      typeof cause.code === 'string'
+        ? cause.code
+        : undefined;
+    super(
+      code
+        ? `Session log quarantined (${sessionId}: ${code})`
+        : `Session log quarantined (${sessionId})`,
+      { cause },
+    );
+    this.name = 'SessionLogQuarantinedError';
+    this.sessionId = sessionId;
+    if (code) this.code = code;
+  }
+}
+
 export class WorkerService {
   private admin?: AdminListener;
   private readonly opening = new Map<string, Promise<SessionLogWriter>>();
@@ -82,14 +106,14 @@ export class WorkerService {
   }
 
   async start(): Promise<void> {
-    assertManualApproval(
-      this.options.argv ?? process.argv,
-      this.options.autoApprove,
-    );
-    await ensureWorkerDirectory(this.options.paths);
-    await this.options.registry.load();
-    await this.options.tokens.load();
     try {
+      assertManualApproval(
+        this.options.argv ?? process.argv,
+        this.options.autoApprove,
+      );
+      await ensureWorkerDirectory(this.options.paths);
+      await this.options.registry.load();
+      await this.options.tokens.load();
       await this.recoverLogs();
       for (const path of this.options.workspacePaths)
         await this.options.registry.register(path);
@@ -209,10 +233,13 @@ export class WorkerService {
     ]);
     for (const name of names) {
       if (!name.endsWith('.jsonl')) continue;
+      const sessionId = name.slice(0, -6);
       try {
-        await this.openSession(name.slice(0, -6));
+        await this.openSession(sessionId);
       } catch (error) {
-        this.options.onError?.(error);
+        this.options.onError?.(
+          new SessionLogQuarantinedError(sessionId, error),
+        );
       }
     }
   }
