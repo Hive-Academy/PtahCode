@@ -186,6 +186,11 @@ export {
 } from './lib/permission/plan-lane-tool-policy';
 export { checkLimitedChildPathArgs } from './lib/permission/limited-child-path-args';
 export {
+  appendToSystemPrompt,
+  readLimitedChildInstructions,
+  LIMITED_CHILD_INSTRUCTIONS_MAX_CHARS,
+} from './lib/permission/limited-child-instructions';
+export {
   LIMITED_CHILD_FREE_PTAH_TOOLS,
   LIMITED_CHILD_PROMPTED_PTAH_TOOLS,
   isLimitedChildFreePtahTool,

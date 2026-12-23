@@ -1968,6 +1968,20 @@ describe('lane of a limited child: real adapter and real permission handler', ()
     await handle.done;
   });
 
+  it('a limited lane gets CLAUDE.md as plain prompt text; an unlimited lane does not', async () => {
+    fs.writeFileSync(path.join(worktree, 'CLAUDE.md'), 'Run few tests.');
+    const limited = fixture();
+    const one = await start(limited, 'ask', { parentSessionId: REAL_SESSION_ID }).run;
+    expect(JSON.stringify(limited.run.mock.calls[0][0].options.systemPrompt)).toContain('Run few tests.');
+    limited.finish(0);
+    await one.done;
+    const free = fixture();
+    const two = await start(free, 'ask', { parentSessionId: REAL_SESSION_ID }, false).run;
+    expect(JSON.stringify(free.run.mock.calls[0][0].options.systemPrompt)).not.toContain('Run few tests.');
+    free.finish(0);
+    await two.done;
+  });
+
   it('plan: only reads pass', async () => {
     const f = fixture();
     const handle = await start(f, 'plan', { parentSessionId: REAL_SESSION_ID }).run;

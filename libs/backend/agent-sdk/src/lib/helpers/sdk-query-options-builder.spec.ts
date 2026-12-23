@@ -16,6 +16,9 @@
  */
 
 import 'reflect-metadata';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import {
   UnattendedSessionPolicyRegistry,
   type UnattendedSessionPolicy,
@@ -1498,6 +1501,25 @@ describe('SdkQueryOptionsBuilder.build — dropped user-tier disclosure', () => 
         level: 'ask',
       });
       expect(other.settingSources).toEqual(['user', 'project', 'local']);
+    });
+
+    it('a limited child gets CLAUDE.md as prompt text, and a normal session does not', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qb-instr-'));
+      fs.writeFileSync(path.join(dir, 'CLAUDE.md'), 'Run few tests.');
+      const registry = new UnattendedSessionPolicyRegistry();
+      registry.register('tab-fixture', policy());
+      const run = async (reg: UnattendedSessionPolicyRegistry) => {
+        const cfg = await makeBuilder(makeLogger(), 'https://api.anthropic.com', reg).build({
+          userMessageStream: (async function* () { /* empty */ })(),
+          abortController: new AbortController(),
+          permissionLevelResolver: () => 'ask',
+          sessionConfig: { model: 'claude-sonnet-4-5', projectPath: dir, tabId: 'tab-fixture' } as AISessionConfig,
+        });
+        return JSON.stringify(cfg.options.systemPrompt);
+      };
+      expect(await run(registry)).toContain('Run few tests.');
+      expect(await run(new UnattendedSessionPolicyRegistry())).not.toContain('Run few tests.');
+      fs.rmSync(dir, { recursive: true, force: true });
     });
 
     it('a localhost provider keeps no user tier for a limited child', async () => {

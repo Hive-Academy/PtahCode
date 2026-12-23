@@ -22,6 +22,7 @@ import type {
   UnattendedSessionPolicy,
   UnattendedSessionPolicyRegistry,
 } from '@ptah-extension/agent-sdk';
+import { readLimitedChildInstructions } from '@ptah-extension/agent-sdk';
 import {
   buildClaudeLaneBootstrapOptions,
   buildClaudeSdkLaneOptions,
@@ -284,6 +285,13 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
       );
       const agentIdHolder = { value: input.agentId };
       const routingId = `claude:${randomUUID()}`;
+      // A limited lane does not load the project CLAUDE.md as a setting
+      // source, so the host adds it as plain text. Text gives no permission.
+      const limitedInstructions = input.limitedByChild
+        ? await readLimitedChildInstructions(input.workingDirectory, (found, kept) =>
+            this.logger.warn('[ClaudeLane] Project instructions cut for a limited lane', { found, kept }),
+          )
+        : undefined;
       const laneContract = renderLaneCompletionContract({
         taskFolder: input.taskFolder,
         deliverables: input.deliverables,
@@ -295,7 +303,7 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
       const options = buildClaudeSdkLaneOptions({
         assembly: {
           ...assembly,
-          systemPromptContent: [assembly.systemPromptContent, laneContract].filter(Boolean).join('\n\n'),
+          systemPromptContent: [assembly.systemPromptContent, laneContract, limitedInstructions].filter(Boolean).join('\n\n'),
         },
         ...(input.phase ? { phase: input.phase } : {}),
         authEnv: {},

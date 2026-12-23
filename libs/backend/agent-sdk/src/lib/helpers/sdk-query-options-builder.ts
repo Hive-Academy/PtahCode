@@ -35,6 +35,10 @@ import {
   type IMcpGateway,
 } from '@ptah-extension/platform-core';
 import { createCronApprovalGate } from '../permission/cron-approval-gate';
+import {
+  appendToSystemPrompt,
+  readLimitedChildInstructions,
+} from '../permission/limited-child-instructions';
 import type { UnattendedSessionPolicyRegistry } from '../permission/unattended-session-policy.registry';
 import {
   createSessionGatewayGate,
@@ -2172,13 +2176,26 @@ export class SdkQueryOptionsBuilder {
       }),
     );
 
-    const delivered = withPhaseDelivery(
+    const phaseDelivered = withPhaseDelivery(
       systemPrompt,
       cwd,
       phase,
       skills,
       lengths,
     );
+    // A limited child does not load the project CLAUDE.md as a setting
+    // source, so the host adds it as plain text. Text gives no permission.
+    const delivered = limitedChild
+      ? appendToSystemPrompt(
+          phaseDelivered,
+          await readLimitedChildInstructions(cwd, (found, kept) =>
+            this.logger.warn(
+              '[SdkQueryOptionsBuilder] Project instructions cut for a limited child session',
+              { found, kept },
+            ),
+          ),
+        )
+      : phaseDelivered;
     if (normalizeOutputStyleSelection(flagStyleConfig?.outputStyleName))
       lengths.style_chars = null;
     lengths.host_system_chars = Array.isArray(delivered)
