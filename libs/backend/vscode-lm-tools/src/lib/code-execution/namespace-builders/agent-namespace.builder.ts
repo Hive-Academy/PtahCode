@@ -921,6 +921,13 @@ export function buildAgentNamespace(
           request.permission,
         );
         if (limitedLaneRefusal) throw new Error(limitedLaneRefusal);
+        if (limitedByChild && !request.workingDirectory) {
+          // The default directory is the workspace root of the process, not
+          // the worktree of the child. The lane would write there freely.
+          throw new Error(
+            '[limited-child-lane-refused] A limited child session must give "workingDirectory" (its own worktree) when it starts a lane.',
+          );
+        }
         let routeFacts: TrustedSpawnRouteFacts | undefined;
         if (route) {
           const { routeId, phaseId } = route;

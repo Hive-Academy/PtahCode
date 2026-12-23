@@ -307,6 +307,8 @@ export interface ExecuteQueryConfig {
  */
 export interface SlashCommandConfig {
   phase?: PhaseDispatchV1;
+  /** Level of a limited child. Absent: the relaunch takes the global level. */
+  permissionLevel?: PermissionLevel;
   /** Synchronous refusal message read immediately before replacing the query. */
   readQueryReplacementBlocker?: () => string | undefined;
   sessionConfig?: AISessionConfig;
@@ -1129,6 +1131,9 @@ export class SessionLifecycleManager {
       sessionId,
       sessionConfig: config.sessionConfig,
       resumeSessionId: realSessionId,
+      ...(config.permissionLevel
+        ? { permissionLevel: config.permissionLevel }
+        : {}),
       initialPrompt: { content: command, files: [], images: [] },
       onCompactionStart: config.onCompactionStart,
       onWorktreeCreated: config.onWorktreeCreated,

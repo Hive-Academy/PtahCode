@@ -420,6 +420,38 @@ describe('Claude lane permission level binding', () => {
     },
   );
 
+  it('freezes the level read at start for a limited lane with no lane level', () => {
+    let globalLevel: 'ask' | 'yolo' = 'ask';
+    const createCallback = jest.fn((..._args: Parameters<SdkPermissionHandler['createCallback']>) =>
+      async () => ({ behavior: 'allow' as const }));
+    const registerUnattended = jest.fn(() => ({ routingId: 'claude:own-key', denyWindowMs: 0 }));
+    resolveClaudeLanePermissionOptions(
+      { getPermissionLevel: () => globalLevel, createCallback },
+      laneInput(assemblyFor(verifiedPolicy())).logger,
+      'ptah-cli:fixture',
+      undefined,
+      undefined,
+      registerUnattended,
+      true,
+    );
+    const resolver = createCallback.mock.calls[0]?.[3];
+    expect(typeof resolver).toBe('function');
+    expect(resolver?.()).toBe('ask');
+    globalLevel = 'yolo';
+    expect(resolver?.()).toBe('ask');
+  });
+
+  it('passes no level resolver for a non-limited lane with no lane level', () => {
+    const createCallback = jest.fn((..._args: Parameters<SdkPermissionHandler['createCallback']>) =>
+      async () => ({ behavior: 'allow' as const }));
+    resolveClaudeLanePermissionOptions(
+      { getPermissionLevel: () => 'ask', createCallback },
+      laneInput(assemblyFor(verifiedPolicy())).logger,
+      'ptah-cli:fixture',
+    );
+    expect(createCallback.mock.calls[0]?.[3]).toBeUndefined();
+  });
+
   it('uses the unique policy hint for an invalid session without a monitor warning', () => {
     const input = laneInput(assemblyFor(verifiedPolicy()));
     const createCallback = jest.fn(() => async () => ({ behavior: 'allow' as const }));

@@ -86,6 +86,7 @@ import {
   isSessionPluginConfigAncestorRoots,
   readSessionPluginConfigAncestorRoots,
 } from './session-metadata-store';
+import type { SessionMetadata } from './session-metadata-store';
 import type { SessionHistoryReaderService } from './session-history-reader.service';
 import type {
   OwnerLease,
@@ -1810,33 +1811,11 @@ export class SdkAgentAdapter implements IAgentAdapter {
       this.phaseBySession.get(sessionId as string) ??
       (config?.tabId ? this.phaseBySession.get(config.tabId) : undefined);
     const enhancedPromptsContent = config?.enhancedPromptsContent;
-    // A child that was limited when it started stays limited after a restart.
-    // The policy is registered under the tab id BEFORE the options are built,
-    // because the builder and the permission handler read it by that id.
-    // No record on an older session: the user's own mode stays.
-    const childLimitRead = readChildLimit(storedMetadata?.childLimit);
-    const restoredLevel = levelOfChildLimit(childLimitRead);
-    if (restoredLevel !== undefined) {
-      const routingId = (config?.tabId ?? sessionId) as string;
-      const restoredPolicy = policyFromChildLimit(
-        childLimitRead,
-        storedMetadata?.workingDirectory ?? storedMetadata?.workspaceId ?? '',
-      );
-      if (!this.unattendedPolicies) {
-        throw new SdkError(
-          'Cannot resume a limited child session: its policy registry is missing',
-        );
-      }
-      if (restoredPolicy && !this.unattendedPolicies.get(routingId)) {
-        this.unattendedPolicies.register(routingId, restoredPolicy);
-      }
-      if (childLimitRead.status === 'damaged') {
-        this.logger.warn(
-          '[SdkAgentAdapter] Stored child limit is damaged; resuming limited at ask',
-          { sessionId },
-        );
-      }
-    }
+    const restoredLevel = this.restoreChildLimit(
+      sessionId as string,
+      (config?.tabId ?? sessionId) as string,
+      storedMetadata,
+    );
     const permissionLevel = config?.permissionLevel ?? restoredLevel;
     const includePartialMessages = config?.includePartialMessages;
     const providerProfile = config?.providerProfile;
@@ -2297,6 +2276,44 @@ export class SdkAgentAdapter implements IAgentAdapter {
     this.callbacks.setCompactionStart(callback);
   }
 
+  /**
+   * A child that was limited when it started stays limited after a restart.
+   * The policy is registered under the tab id BEFORE the options are built,
+   * because the builder and the permission handler read it by that id. Every
+   * path that starts a query again calls this: resume and slash relaunch.
+   * No record on an older session: the user's own mode stays.
+   *
+   * @returns the stored level of a limited child, else `undefined`.
+   */
+  private restoreChildLimit(
+    sessionId: string,
+    routingId: string,
+    storedMetadata: SessionMetadata | null | undefined,
+  ): 'ask' | 'auto-edit' | 'plan' | undefined {
+    const childLimitRead = readChildLimit(storedMetadata?.childLimit);
+    const restoredLevel = levelOfChildLimit(childLimitRead);
+    if (restoredLevel === undefined) return undefined;
+    const restoredPolicy = policyFromChildLimit(
+      childLimitRead,
+      storedMetadata?.workingDirectory ?? storedMetadata?.workspaceId ?? '',
+    );
+    if (!this.unattendedPolicies) {
+      throw new SdkError(
+        'Cannot resume a limited child session: its policy registry is missing',
+      );
+    }
+    if (restoredPolicy && !this.unattendedPolicies.get(routingId)) {
+      this.unattendedPolicies.register(routingId, restoredPolicy);
+    }
+    if (childLimitRead.status === 'damaged') {
+      this.logger.warn(
+        '[SdkAgentAdapter] Stored child limit is damaged; limited at ask',
+        { sessionId },
+      );
+    }
+    return restoredLevel;
+  }
+
   /** Single slot: a later call replaces the earlier subscription. */
   setAgentNoticeCallback(callback: AgentNoticeCallback): void {
     this.stopAgentNoticeSubscription?.();
@@ -2508,6 +2525,12 @@ export class SdkAgentAdapter implements IAgentAdapter {
         'Cannot relaunch a legacy child without phase evidence',
       );
     }
+    const slashRoutingId = (config.tabId ?? sessionId) as string;
+    const slashRestoredLevel = this.restoreChildLimit(
+      sessionId as string,
+      slashRoutingId,
+      slashMetadata,
+    );
     const relaunchPhase = slashPhase?.success
       ? slashPhase.data
       : this.phaseBySession.get(sessionId as string);
@@ -2527,6 +2550,14 @@ export class SdkAgentAdapter implements IAgentAdapter {
       command,
       {
         phase: relaunchPhase,
+        // A limited child keeps its level; it never takes the global one.
+        ...(slashRestoredLevel
+          ? {
+              permissionLevel:
+                this.sessionLifecycle.find(sessionId as string)
+                  ?.permissionLevel ?? slashRestoredLevel,
+            }
+          : {}),
         // A phase (child) relaunch never redelivers, whatever the caller asked.
         continuationRedelivery:
           config.continuationRedelivery === true && relaunchPhase === undefined,

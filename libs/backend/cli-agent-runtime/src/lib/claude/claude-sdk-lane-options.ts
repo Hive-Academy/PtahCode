@@ -422,7 +422,10 @@ export function resolveClaudeLanePermissionOptions(
       routableSessionId,
       cliAgentResolver,
       undefined,
-      lanePermissionLevel === undefined ? undefined : () => lanePermissionLevel,
+      // A limited lane keeps its start level; a later global yolo cannot lift it.
+      lanePermissionLevel === undefined && !limitedByChild
+        ? undefined
+        : () => lanePermissionLevel ?? level,
       policy?.routingId ?? routingId,
     ),
   };

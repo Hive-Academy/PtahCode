@@ -3425,6 +3425,101 @@ describe('SdkAgentAdapter', () => {
       expect(slashConfig.continuationRedelivery).toBe(false);
     });
 
+    describe('restored child limit on slash relaunch', () => {
+      const limitRecord = (level: 'ask' | 'auto-edit' | 'plan') => ({
+        version: 1,
+        level,
+        writableRoot: '/work/tree',
+        parentRoutingId: 'tab-parent',
+        childLabel: 'child one',
+        bashAllowlist: ['git status'],
+        denyWindowMs: 0,
+      });
+      const record = (childLimit?: unknown) => ({
+        sessionId: 'sess-c',
+        workspaceId: '/work/tree',
+        name: 'child',
+        isChildSession: true,
+        phaseState: 'none',
+        ...(childLimit === undefined ? {} : { childLimit }),
+      });
+      async function relaunch(
+        stored: unknown,
+        registry: UnattendedSessionPolicyRegistry | undefined,
+        live?: { permissionLevel: string },
+        tabId?: string,
+      ) {
+        const h = makeAdapter({ unattendedPolicies: registry });
+        h.metadataStore.get.mockResolvedValue(stored as never);
+        h.sessionLifecycle.find.mockReturnValue(live as never);
+        h.sessionLifecycle.executeSlashCommandQuery.mockResolvedValueOnce({
+          sdkQuery: createFakeQuery(),
+          initialModel: 'claude',
+          abortController: new AbortController(),
+        } as ExecuteQueryResult);
+        await h.adapter.initialize();
+        await h.adapter.executeSlashCommand(
+          'sess-c' as SessionId,
+          '/compact',
+          (tabId ? { tabId } : {}) as never,
+        );
+        return h;
+      }
+      const slashConfig = (h: AdapterHarness) =>
+        h.sessionLifecycle.executeSlashCommandQuery.mock.calls[0][2];
+
+      it.each(['ask', 'auto-edit', 'plan'] as const)(
+        'registers the policy under the tab id and passes level %s',
+        async (level) => {
+          const registry = new UnattendedSessionPolicyRegistry();
+          const register = jest.spyOn(registry, 'register');
+          const h = await relaunch(record(limitRecord(level)), registry, undefined, 'tab-c');
+          expect(register).toHaveBeenCalledTimes(1);
+          expect(register.mock.calls[0][0]).toBe('tab-c');
+          expect(slashConfig(h).permissionLevel).toBe(level);
+        },
+      );
+
+      it('falls back to the session id as routing id', async () => {
+        const registry = new UnattendedSessionPolicyRegistry();
+        const register = jest.spyOn(registry, 'register');
+        await relaunch(record(limitRecord('ask')), registry);
+        expect(register.mock.calls[0][0]).toBe('sess-c');
+      });
+
+      it('prefers the live record level over the stored level', async () => {
+        const h = await relaunch(
+          record(limitRecord('auto-edit')),
+          new UnattendedSessionPolicyRegistry(),
+          { permissionLevel: 'plan' },
+        );
+        expect(slashConfig(h).permissionLevel).toBe('plan');
+      });
+
+      it('treats a damaged record as limited at ask', async () => {
+        const registry = new UnattendedSessionPolicyRegistry();
+        const h = await relaunch(record({ version: 1, level: 'bogus' }), registry);
+        expect(slashConfig(h).permissionLevel).toBe('ask');
+      });
+
+      it.each([
+        ['an unlimited record', record()],
+        ['no record', null],
+      ])('registers nothing and passes no level for %s', async (_name, stored) => {
+        const registry = new UnattendedSessionPolicyRegistry();
+        const register = jest.spyOn(registry, 'register');
+        const h = await relaunch(stored, registry);
+        expect(register).not.toHaveBeenCalled();
+        expect('permissionLevel' in slashConfig(h)).toBe(false);
+      });
+
+      it('throws SdkError for a limited record with no registry', async () => {
+        await expect(
+          relaunch(record(limitRecord('ask')), undefined),
+        ).rejects.toThrow(SdkError);
+      });
+    });
+
     it.each([
       [true, true],
       [undefined, false],
