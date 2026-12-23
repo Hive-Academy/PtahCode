@@ -636,71 +636,74 @@ export async function createWorkWatch(
   observe(admission.registry);
   const current = (sessionId: string) =>
     registry.listWorks().find((w) => w.sessionId === sessionId && active(w));
-  const profile2 = admission.profile({
-    'models.list': async ({ workspaceId }, context) => {
-      if (!deps.registry.list().some((w) => w.workspaceId === workspaceId))
-        throw new runtime.ProfileFailure('NOT_FOUND');
-      const catalog = await options.catalog(workspaceId);
-      await context.check();
-      return catalog;
-    },
-    'admin.grants.revoke': createAdmin2RevokeHandler({
-      revoke: options.revoke,
-      listWorks: () => registry.listWorks(),
-    }),
-    'session.detach': async () => ({}),
-    'session.attach': async (params, context) => {
-      const { sessionId, workspaceId, cursorPosition } = params;
-      const { subscription } = context;
-      if (!subscription || params.cursor || !(await unique(params)))
-        throw new runtime.ProfileFailure('NOT_FOUND');
-      const writer = deps.logs.findWriter(sessionId) ?? null;
-      const lock = await lockFor(sessionId);
-      const metadata = await deps.metadata.get(sessionId);
-      const native =
-        metadata?.codexExecution?.runtime === 'codex-app-server' ||
-        metadata?.providerSessionExecution?.runtime === 'provider-session';
-      const result = await transcript
-        .attach(
-          sessionId,
-          writer?.log ?? null,
-          writer,
-          undefined,
-          !!current(sessionId),
-          native,
-          cursorPosition ?? null,
-        )
-        .catch(() => {
+  const profile2 = admission.profile(
+    {
+      'models.list': async ({ workspaceId }, context) => {
+        if (!deps.registry.list().some((w) => w.workspaceId === workspaceId))
+          throw new runtime.ProfileFailure('NOT_FOUND');
+        const catalog = await options.catalog(workspaceId);
+        await context.check();
+        return catalog;
+      },
+      'admin.grants.revoke': createAdmin2RevokeHandler({
+        revoke: options.revoke,
+        listWorks: () => registry.listWorks(),
+      }),
+      'session.detach': async () => ({}),
+      'session.attach': async (params, context) => {
+        const { sessionId, workspaceId, cursorPosition } = params;
+        const { subscription } = context;
+        if (!subscription || params.cursor || !(await unique(params)))
+          throw new runtime.ProfileFailure('NOT_FOUND');
+        const writer = deps.logs.findWriter(sessionId) ?? null;
+        const lock = await lockFor(sessionId);
+        const metadata = await deps.metadata.get(sessionId);
+        const native =
+          metadata?.codexExecution?.runtime === 'codex-app-server' ||
+          metadata?.providerSessionExecution?.runtime === 'provider-session';
+        const result = await transcript
+          .attach(
+            sessionId,
+            writer?.log ?? null,
+            writer,
+            undefined,
+            !!current(sessionId),
+            native,
+            cursorPosition ?? null,
+          )
+          .catch(() => {
+            throw new runtime.ProfileFailure('HISTORY_FAILED');
+          });
+        await context.check();
+        if (subscription.signal.aborted)
           throw new runtime.ProfileFailure('HISTORY_FAILED');
+        const work = registry
+          .listWorks(workspaceId)
+          .filter((w) => w.sessionId === sessionId);
+        const latest = work.at(-1);
+        if (result.mode === 'log' && writer)
+          context.afterReply(
+            () =>
+              void replayCanonical(
+                writer,
+                subscription,
+                result.fromSeq,
+                deps.log,
+              ),
+          );
+        return structuredClone({
+          ...result,
+          work,
+          lock,
+          liveState: latest?.live ?? null,
+          outcomes: work.flatMap((w) => w.cards.filter((c) => c.outcome)),
+          watermark: result.mode === 'log' ? result.headSeq : 0,
+          next: null,
         });
-      await context.check();
-      if (subscription.signal.aborted)
-        throw new runtime.ProfileFailure('HISTORY_FAILED');
-      const work = registry
-        .listWorks(workspaceId)
-        .filter((w) => w.sessionId === sessionId);
-      const latest = work.at(-1);
-      if (result.mode === 'log' && writer)
-        context.afterReply(
-          () =>
-            void replayCanonical(
-              writer,
-              subscription,
-              result.fromSeq,
-              deps.log,
-            ),
-        );
-      return structuredClone({
-        ...result,
-        work,
-        lock,
-        liveState: latest?.live ?? null,
-        outcomes: work.flatMap((w) => w.cards.filter((c) => c.outcome)),
-        watermark: result.mode === 'log' ? result.headSeq : 0,
-        next: null,
-      });
+      },
     },
-  });
+    deps.registry,
+  );
   const { command, context } = legacyContext(options, id);
   return {
     admission,

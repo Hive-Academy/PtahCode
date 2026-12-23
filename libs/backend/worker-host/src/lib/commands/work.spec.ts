@@ -236,25 +236,28 @@ async function createWorkerHarness(options?: {
     listWorks: () => admission.registry.listWorks(),
   });
 
-  const profile2 = admission.profile({
-    'session.attach': async () => {
-      throw new runtime.ProfileFailure('UNSUPPORTED');
+  const profile2 = admission.profile(
+    {
+      'session.attach': async () => {
+        throw new runtime.ProfileFailure('UNSUPPORTED');
+      },
+      'session.detach': async () => ({}),
+      'models.list': async () => ({
+        revision: 1,
+        defaultModel: DEFAULT_SETTINGS.model,
+        models: [
+          {
+            id: protocol.IdSchema.parse(DEFAULT_SETTINGS.model),
+            label: 'Sonnet',
+            efforts: ['medium'],
+            defaultEffort: 'medium',
+          },
+        ],
+      }),
+      'admin.grants.revoke': admin2Revoke,
     },
-    'session.detach': async () => ({}),
-    'models.list': async () => ({
-      revision: 1,
-      defaultModel: DEFAULT_SETTINGS.model,
-      models: [
-        {
-          id: protocol.IdSchema.parse(DEFAULT_SETTINGS.model),
-          label: 'Sonnet',
-          efforts: ['medium'],
-          defaultEffort: 'medium',
-        },
-      ],
-    }),
-    'admin.grants.revoke': admin2Revoke,
-  });
+    registry,
+  );
 
   const withProfile2 = options?.withProfile2 ?? true;
   const service = new runtime.WorkerService({

@@ -16,6 +16,7 @@ import {
   createRemoteSessions,
   type RemoteSessionDeps,
 } from './remote-sessions';
+import { AdminPairingStatus, createAdminHandler } from './admin-handlers';
 
 let runtime: typeof Runtime;
 let id: (value: string) => Id;
@@ -114,6 +115,7 @@ async function boot({
   const prepared: Admission[] = [];
   const emits: Emit[] = [];
   const denied = jest.fn();
+  const readiness = { ready: true, checks: [] };
   const deps: RemoteSessionDeps = {
     runtime,
     machineId,
@@ -138,7 +140,14 @@ async function boot({
     } as unknown as RemoteSessionDeps['lock'],
     workspaces: { addFolder: jest.fn() },
     providerReady: () => true,
-    machineInfo: jest.fn(),
+    machineInfo: (grant) => ({
+      machineId,
+      displayName: 'Test',
+      ptahVersion: '2',
+      protocol: 1,
+      grant,
+      readiness,
+    }),
     revokedCloseCode: 4001,
     clientName: () => 'Paired PC',
     revokeToken: jest.fn(),
@@ -146,6 +155,22 @@ async function boot({
     log: jest.fn(),
   };
   const sessions = createRemoteSessions(deps);
+  const protocol = await import('@ptah-extension/worker-protocol');
+  const pairing = new runtime.PairingWindow(registry, machineId);
+  const admin = createAdminHandler({
+    protocol,
+    registry,
+    tokens,
+    pairing,
+    pairingStatus: new AdminPairingStatus(),
+    identity: { machineId, displayName: 'Test', ptahVersion: '2' },
+    readiness: () => readiness,
+    locks: async () => [],
+    connections: {
+      closeToken: (tokenId) => service.closeTokenConnections(tokenId),
+      refreshGrant: (tokenId, grant) => service.refreshGrant(tokenId, grant),
+    },
+  });
   const host = installed
     ? await sessions.install({
         paths,
@@ -219,7 +244,7 @@ async function boot({
     onSigterm: false,
     port: 0,
     identity: { machineId, displayName: 'Test', ptahVersion: '2' },
-    pairing: new runtime.PairingWindow(registry, machineId),
+    pairing,
     tokens,
     adminKey,
     admission: host?.admission,
@@ -227,9 +252,10 @@ async function boot({
     driver: sessions,
     drainTurns: () => sessions.drain(),
     releaseLocks: () => sessions.releaseLocks(),
-    readiness: async () => ({ ready: true, checks: [] }),
-    handle: async (method, params, grant, admin, peer) => {
-      if (!grant || admin) throw new Error('Unauthenticated');
+    readiness: async () => readiness,
+    handle: async (method, params, grant, isAdmin, peer) => {
+      if (isAdmin) return admin(method, params);
+      if (!grant || !peer) throw new Error('Unauthenticated');
       return sessions.handle(method, params, grant, peer);
     },
   });
@@ -238,10 +264,10 @@ async function boot({
   const endpoint = JSON.parse(
     await readFile(paths.endpoint, 'utf8'),
   ) as WorkerEndpointRecord;
-  async function pair(workspace: string, max = 2) {
+  async function pair(workspace: string | string[], max = 2) {
     const token = await tokens.issue('PC', {
       machineId,
-      workspaceIds: [workspace],
+      workspaceIds: Array.isArray(workspace) ? workspace : [workspace],
     });
     const peer = await connect('ws://127.0.0.1:' + endpoint.port + '/rpc', max);
     expect(await peer.call('auth', { token: token.token })).toMatchObject({
@@ -251,11 +277,13 @@ async function boot({
       expect(
         await peer.call('controller.bind', { controllerId: 'pc' }),
       ).toMatchObject({ ok: true });
-    return { ...peer, tokenId: token.tokenId };
+    return { ...peer, tokenId: token.tokenId, token: token.token };
   }
   return {
     a,
     b,
+    admin,
+    registry,
     service,
     deps,
     paths,
@@ -567,4 +595,247 @@ it('rejects non-operator context in the installed admin.grants.revoke handler an
     revoked: true,
     remaining: [expect.objectContaining({ workspaceId: w.a })],
   });
+});
+
+it('revokes live protocol 2 access, events, and machine.info grant on admin.workspace.remove while keeping other workspaces and admin intact', async () => {
+  const w = await boot();
+  const sessionA = id('sess-a');
+  const sessionB = id('sess-b');
+  const sessionsByPath = new Map([
+    [join(home, 'a'), [sessionA]],
+    [join(home, 'b'), [sessionB]],
+  ]);
+  w.deps.rpc.handleMessage = async ({ params }) => {
+    const workspacePath = (params as { workspacePath?: string })?.workspacePath;
+    const ids = workspacePath ? (sessionsByPath.get(workspacePath) ?? []) : [];
+    return {
+      success: true,
+      data: {
+        sessions: ids.map((sessionId) => ({
+          id: sessionId,
+          name: sessionId,
+          messageCount: 1,
+          createdAt: 1,
+          lastActivityAt: 1,
+          isActive: false,
+          providerId: 'claude',
+        })),
+        total: ids.length,
+        hasMore: false,
+      },
+    };
+  };
+
+  const client = await w.pair([w.a, w.b]);
+  expect(await client.call('machine.info')).toMatchObject({
+    ok: true,
+    result: {
+      protocol: 2,
+      grant: { workspaceIds: [w.a, w.b] },
+    },
+  });
+  expect(
+    await client.call('work.watch', { epoch: 'previous', revision: 0 }),
+  ).toMatchObject({ ok: true, result: { items: [] } });
+  const startedA = await client.call('session.start', turn(w.a, 'start-a'));
+  expect(startedA).toMatchObject({ ok: true, result: { state: 'accepted' } });
+  await until(() => w.submitted.length === 1);
+  await w.emits[0]({ kind: 'session', sessionId: sessionA });
+  await until(
+    () =>
+      w.host?.admission.registry.getWork(w.prepared[0].ref)?.sessionId ===
+      sessionA,
+  );
+
+  expect(
+    await client.call('session.attach', {
+      workspaceId: w.a,
+      sessionId: sessionA,
+    }),
+  ).toMatchObject({ ok: true, result: { mode: 'log' } });
+  await until(() =>
+    client.frames.some(
+      (f) => f.kind === 'evt' && f.type === 'worker:turn.begin',
+    ),
+  );
+
+  // Remove workspace `a` via admin.workspace.remove on the live worker.
+  await expect(
+    w.admin('admin.workspace.remove', { workspace: w.a }),
+  ).resolves.toMatchObject({ workspaceId: w.a });
+
+  expect(
+    await client.call('sessions.list', { workspaceId: w.a }),
+  ).toMatchObject({ ok: false, error: { code: 'NOT_FOUND_OR_FORBIDDEN' } });
+  expect(await client.call('machine.info')).toMatchObject({
+    ok: true,
+    result: {
+      protocol: 2,
+      grant: { workspaceIds: [w.b] },
+    },
+  });
+  expect(await client.call('workspaces.list')).toMatchObject({
+    ok: true,
+    result: [expect.objectContaining({ workspaceId: w.b })],
+  });
+  expect(await client.call('work.list')).toMatchObject({
+    ok: true,
+    result: { items: [] },
+  });
+
+  const refA = w.prepared[0].ref;
+  for (const [method, params] of [
+    ['models.list', { workspaceId: w.a }],
+    ['session.start', turn(w.a, 'after-remove')],
+    ['session.continue', { ...turn(w.a, 'cont-a'), sessionId: sessionA }],
+    ['session.attach', { workspaceId: w.a, sessionId: sessionA }],
+    ['work.get', refA],
+    ['work.stop', { controllerId: 'pc', operationId: 'stop-a', ...refA }],
+  ] as const) {
+    expect(await client.call(method, params)).toMatchObject({
+      ok: false,
+      error: { code: 'NOT_PERMITTED' },
+    });
+  }
+
+  // Further work/session events for workspace `a` must not reach the connected protocol 2 client.
+  const framesBefore = client.frames.length;
+  await w.emits[0]({ kind: 'ended', reason: 'finished-after-remove' });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(client.frames.slice(framesBefore)).toEqual([]);
+
+  // Sibling workspace `b` continues working normally on the same connection.
+  expect(
+    await client.call('sessions.list', { workspaceId: w.b }),
+  ).toMatchObject({ ok: true });
+  expect(
+    await client.call('session.start', turn(w.b, 'start-b')),
+  ).toMatchObject({
+    ok: true,
+    result: { state: 'accepted' },
+  });
+  await until(() =>
+    client.frames.some(
+      (f) =>
+        f.type === 'work.changed' &&
+        (f as { payload?: { ref?: { workspaceId?: string } } }).payload?.ref
+          ?.workspaceId === w.b,
+    ),
+  );
+
+  // Local Admin2 operator channel still sees work from the removed workspace.
+  const { admin: adminAddress } = w.endpoint;
+  if (!adminAddress) throw new Error('Missing operator address');
+  const adminClient = await connect(
+    'ws+unix://' + adminAddress.path + ':/rpc',
+    2,
+  );
+  const challenge = adminClient.hello.result?.adminChallenge;
+  if (!challenge) throw new Error('Missing challenge');
+  expect(
+    await adminClient.call('auth', {
+      adminProof: runtime.adminProof(w.adminKey, challenge),
+    }),
+  ).toMatchObject({ ok: true });
+  expect(await adminClient.call('admin.work.list')).toMatchObject({
+    ok: true,
+    result: {
+      items: expect.arrayContaining([
+        expect.objectContaining({ workspaceId: w.a, workId: refA.workId }),
+      ]),
+    },
+  });
+});
+
+it('enforces admin.workspace.remove on a later protocol 2 reconnect with the same token', async () => {
+  const w = await boot();
+  const initial = await w.pair([w.a, w.b]);
+  expect(await initial.call('machine.info')).toMatchObject({
+    ok: true,
+    result: { protocol: 2, grant: { workspaceIds: [w.a, w.b] } },
+  });
+
+  await expect(
+    w.admin('admin.workspace.remove', { workspace: w.a }),
+  ).resolves.toMatchObject({ workspaceId: w.a });
+
+  // Reconnect on a brand-new socket with the exact same token.
+  const reconnect = await connect(
+    'ws://127.0.0.1:' + w.endpoint.port + '/rpc',
+    2,
+  );
+  expect(await reconnect.call('auth', { token: initial.token })).toMatchObject({
+    ok: true,
+    result: {
+      role: 'client',
+      grant: { workspaceIds: [w.b] },
+    },
+  });
+  expect(
+    await reconnect.call('controller.bind', { controllerId: 'pc-2' }),
+  ).toMatchObject({ ok: true });
+  expect(await reconnect.call('machine.info')).toMatchObject({
+    ok: true,
+    result: { protocol: 2, grant: { workspaceIds: [w.b] } },
+  });
+  expect(
+    await reconnect.call('sessions.list', { workspaceId: w.a }),
+  ).toMatchObject({ ok: false, error: { code: 'NOT_FOUND_OR_FORBIDDEN' } });
+  expect(
+    await reconnect.call('session.start', {
+      ...turn(w.a, 'reconn-a'),
+      controllerId: 'pc-2',
+    }),
+  ).toMatchObject({ ok: false, error: { code: 'NOT_PERMITTED' } });
+  expect(
+    await reconnect.call('session.start', {
+      ...turn(w.b, 'reconn-b'),
+      controllerId: 'pc-2',
+    }),
+  ).toMatchObject({ ok: true, result: { state: 'accepted' } });
+});
+
+it('keeps protocol 1 behavior unchanged across admin.workspace.remove and workspace re-add', async () => {
+  const w = await boot();
+  const legacy = await w.pair([w.a, w.b], 1);
+  expect(legacy.hello.result?.protocol).toBe(1);
+  expect(await legacy.call('machine.info')).toMatchObject({
+    ok: true,
+    result: { protocol: 1, grant: { workspaceIds: [w.a, w.b] } },
+  });
+
+  await expect(
+    w.admin('admin.workspace.remove', { workspace: w.a }),
+  ).resolves.toMatchObject({ workspaceId: w.a });
+
+  expect(
+    await legacy.call('sessions.list', { workspaceId: w.a }),
+  ).toMatchObject({ ok: false, error: { code: 'NOT_FOUND_OR_FORBIDDEN' } });
+  expect(
+    await legacy.call('session.start', {
+      workspaceId: w.a,
+      prompt: 'legacy-a',
+    }),
+  ).toMatchObject({ ok: false, error: { code: 'NOT_FOUND_OR_FORBIDDEN' } });
+  expect(await legacy.call('workspaces.list')).toMatchObject({
+    ok: true,
+    result: [expect.objectContaining({ workspaceId: w.b })],
+  });
+  expect(
+    await legacy.call('sessions.list', { workspaceId: w.b }),
+  ).toMatchObject({ ok: true });
+  expect(
+    await legacy.call('session.start', {
+      workspaceId: w.b,
+      prompt: 'legacy-b',
+    }),
+  ).toMatchObject({ ok: true });
+
+  // Re-adding workspace `a` restores protocol 1 access on the same connection.
+  await expect(
+    w.admin('admin.workspace.add', { path: join(home, 'a') }),
+  ).resolves.toMatchObject({ workspaceId: w.a });
+  expect(
+    await legacy.call('sessions.list', { workspaceId: w.a }),
+  ).toMatchObject({ ok: true });
 });

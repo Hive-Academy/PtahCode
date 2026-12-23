@@ -32,6 +32,7 @@ import {
 } from './worker-methods';
 import type { WorkerSessionIndex } from './worker-session-index';
 import type { WorkRegistry } from './work-registry';
+import type { WorkspaceRegistry } from './workspace-registry';
 import { parseCapacityLimit, InvalidCapacityLimitError } from './turn-capacity';
 import { computeCommandFingerprint } from './work-journal';
 
@@ -61,6 +62,7 @@ export interface ProfileContext {
 }
 export interface ProfileOptions {
   registry: WorkRegistry;
+  workspaces?: Pick<WorkspaceRegistry, 'has'>;
   sessions: WorkerSessionIndex;
   handlers: Pick<
     Handlers,
@@ -84,6 +86,7 @@ export interface ProfileSocket {
   grant: WorkerGrant | null;
   admin: boolean;
   current: () => boolean;
+  hasWorkspace?: (workspaceId: string) => boolean;
   send: (frame: unknown) => void;
   onError?: (error: unknown) => void;
 }
@@ -132,6 +135,15 @@ export class ProfileDispatch {
     this.unwatch?.();
     this.page = undefined;
   }
+  private hasWorkspace(workspaceId: string): boolean {
+    const profileWorkspaces = this.options.workspaces;
+    const socketHas = this.socket.hasWorkspace;
+    if (!profileWorkspaces && !socketHas) return false;
+    return (
+      (!profileWorkspaces || profileWorkspaces.has(workspaceId)) &&
+      (!socketHas || socketHas(workspaceId))
+    );
+  }
   private access(): ProfileAccess {
     const { tokenId, grant, admin, current } = this.socket;
     allowed(current() && (admin ? !tokenId && !grant : !!grant && !!tokenId));
@@ -142,6 +154,7 @@ export class ProfileDispatch {
       admin ? null : JSON.stringify([tokenId, this.controller]),
       current,
       this.options.liveActor,
+      (workspaceId) => this.hasWorkspace(workspaceId),
     );
   }
   async receive(frame: ClientFrame, text: string): Promise<void> {
@@ -200,7 +213,7 @@ export class ProfileDispatch {
       );
       const response = reply2Schema(method).safeParse(reply(id, projected));
       if (!response.success) throw new ProfileFailure('INVALID_PARAMS');
-      allowed(this.socket.current());
+      await check();
       this.socket.send(response.data);
     } catch (error) {
       // degradation-audit: reported - sends a profileError response frame to
@@ -228,6 +241,7 @@ export class ProfileDispatch {
     session: Session,
     frame: EventFrame,
   ): Promise<EventFrame> {
+    allowed(access.allows(session.workspaceId));
     const { type, payload } = frame;
     if (payload && typeof payload === 'object') {
       if ('sessionId' in payload)
@@ -295,7 +309,10 @@ export class ProfileDispatch {
           });
           this.notices = this.notices
             .then(async () => {
-              if (!(await access.permits('work.get', ref)) || !access.current())
+              if (
+                !(await access.permits('work.get', ref)) ||
+                !access.allows(ref.workspaceId)
+              )
                 return;
               this.socket.send({
                 v: 1,
@@ -373,7 +390,9 @@ export class ProfileDispatch {
         .filter((work) => access.allows(work.workspaceId));
       items = (
         await Promise.all(visible.map((work) => access.work(work)))
-      ).filter((work): work is Work => !!work);
+      ).filter(
+        (work): work is Work => !!work && access.allows(work.workspaceId),
+      );
     }
     if (revision !== this.revision) throw new ProfileFailure('STALE');
     const page: WorkPage = {

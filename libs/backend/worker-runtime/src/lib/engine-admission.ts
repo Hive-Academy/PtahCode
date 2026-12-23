@@ -45,6 +45,7 @@ import {
 import { WorkRegistry, type WorkRegistryOptions } from './work-registry';
 import type { AdminAddress } from './worker-server';
 import type { WorkerSessionIndex } from './worker-session-index';
+import type { WorkspaceRegistry } from './workspace-registry';
 
 export interface Admission {
   ref: Ref;
@@ -181,9 +182,13 @@ export class EngineAdmission {
     }
   }
 
-  profile(host: HostHandlers): ProfileOptions {
+  profile(
+    host: HostHandlers,
+    workspaces?: Pick<WorkspaceRegistry, 'has'>,
+  ): ProfileOptions {
     return {
       registry: this.registry,
+      ...(workspaces ? { workspaces } : {}),
       sessions: this.options.sessions,
       liveActor: (_, live) =>
         this.actors.get(JSON.stringify([live.generation, live.revision])) ??

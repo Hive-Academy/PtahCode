@@ -80,19 +80,28 @@ export class ProfileAccess {
       target: Session | Ref,
       live: Live,
     ) => string | null,
+    private readonly hasWorkspace: (workspaceId: string) => boolean = () =>
+      false,
   ) {}
   allows(workspaceId: string): boolean {
     return (
       this.current() &&
-      (!this.grant || this.grant.workspaceIds.includes(workspaceId))
+      (!this.grant ||
+        (this.hasWorkspace(workspaceId) &&
+          this.grant.workspaceIds.includes(workspaceId)))
     );
   }
   async session(session: Session): Promise<boolean> {
-    return (
-      this.allows(session.workspaceId) &&
-      (!this.grant || (await this.sessions.includes(session, this.grant))) &&
-      this.current()
-    );
+    if (!this.allows(session.workspaceId)) return false;
+    if (this.grant) {
+      try {
+        if (!(await this.sessions.includes(session, this.grant))) return false;
+      } catch (error) {
+        if (!this.allows(session.workspaceId)) return false;
+        throw error;
+      }
+    }
+    return this.allows(session.workspaceId);
   }
   async permits(method: string, input: Input): Promise<boolean> {
     if (!this.current()) return false;
@@ -161,6 +170,7 @@ export class ProfileAccess {
     )
       return;
     if (work.cards.some((card) => !sameRef(card, work))) return;
+    if (!this.allows(ref.workspaceId)) return;
     return {
       ...work,
       initiator: work.initiator
@@ -190,6 +200,8 @@ export class ProfileAccess {
     workspaceId: Id | null,
     target?: Session | Ref,
   ): Promise<Receipt | undefined> {
+    if (!this.current()) return;
+    if (workspaceId !== null && !this.allows(workspaceId)) return;
     if ('work' in receipt && receipt.work) {
       if (
         receipt.work.workspaceId !== workspaceId ||
@@ -209,11 +221,18 @@ export class ProfileAccess {
         return;
     }
     if (receipt.state === 'refused')
-      return {
-        ...receipt,
-        error: { ...receipt.error, reason: receipt.error.code },
-      };
-    if (receipt.state !== 'applied') return receipt;
+      return this.current() &&
+        (workspaceId === null || this.allows(workspaceId))
+        ? {
+            ...receipt,
+            error: { ...receipt.error, reason: receipt.error.code },
+          }
+        : undefined;
+    if (receipt.state !== 'applied')
+      return this.current() &&
+        (workspaceId === null || this.allows(workspaceId))
+        ? receipt
+        : undefined;
     const value = receipt.result;
     if ('workId' in value) {
       if (
@@ -225,6 +244,8 @@ export class ProfileAccess {
         'requestId' in value ? await this.card(value) : await this.work(value);
       return result ? { ...receipt, result } : undefined;
     }
+    if (!this.current() || (workspaceId !== null && !this.allows(workspaceId)))
+      return;
     if ('changedBy' in value && value.changedBy) {
       return {
         ...receipt,

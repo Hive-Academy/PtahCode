@@ -26,6 +26,7 @@ import {
 import { PairingWindow } from './pairing-window';
 import { TokenStore } from './token-store';
 import { verifyAdminProof } from './admin-key';
+import type { WorkspaceRegistry } from './workspace-registry';
 
 /** The calling connection, as an authenticated method handler sees it. */
 export interface WorkerPeer {
@@ -44,6 +45,8 @@ export interface WorkerPeer {
 export interface ConnectionOptions {
   /** Supplying the complete composition opts this listener into profile 2. */
   profile2?: ProfileOptions;
+  /** Live workspace registry; protocol 2 fails closed when absent. */
+  registry?: Pick<WorkspaceRegistry, 'has'>;
   identity: WorkerIdentity;
   pairing: PairingWindow;
   tokens: TokenStore;
@@ -182,6 +185,25 @@ export class WorkerConnection {
     );
   }
 
+  private hasWorkspace(workspaceId: string): boolean {
+    const profileWorkspaces = this.options.profile2?.workspaces;
+    const connectionRegistry = this.options.registry;
+    if (!profileWorkspaces && !connectionRegistry) return false;
+    return (
+      (!profileWorkspaces || profileWorkspaces.has(workspaceId)) &&
+      (!connectionRegistry || connectionRegistry.has(workspaceId))
+    );
+  }
+
+  private liveGrant(grant: WorkerGrant | null): WorkerGrant | null {
+    if (!grant) return null;
+    if (this.profile !== 2 || !this.options.profile2) return grant;
+    return {
+      ...grant,
+      workspaceIds: grant.workspaceIds.filter((id) => this.hasWorkspace(id)),
+    };
+  }
+
   private startDispatch(): void {
     if (this.profile !== 2 || !this.options.profile2) return;
     const grant = this.grant;
@@ -190,6 +212,7 @@ export class WorkerConnection {
       tokenId: this.tokenId,
       admin: this.localAdmin,
       current: () => this.current(grant),
+      hasWorkspace: (workspaceId) => this.hasWorkspace(workspaceId),
       send: (frame) => this.send(frame),
       onError: this.options.onError,
     });
@@ -418,7 +441,10 @@ export class WorkerConnection {
             input.clientName,
             result.grant,
           );
-          this.respond(id, { ...token, grant: result.grant });
+          this.respond(id, {
+            ...token,
+            grant: this.liveGrant(result.grant) ?? result.grant,
+          });
         }
       } else if (method === 'auth') {
         if (this.state !== 'hello') {
@@ -482,7 +508,7 @@ export class WorkerConnection {
           this.respond(id, {
             role: 'client',
             tokenId: current.tokenId,
-            grant: current.grant,
+            grant: this.liveGrant(current.grant) ?? current.grant,
           });
         }
         this.startDispatch();
@@ -490,13 +516,14 @@ export class WorkerConnection {
       } else {
         const replyTasks: (() => void)[] = [];
         const grant = this.grant;
+        const effectiveGrant = this.liveGrant(grant);
         if (
           this.dispatch &&
           (!this.current(grant) ||
-            !grant ||
+            !effectiveGrant ||
             (method === 'sessions.list' &&
-              !grant.workspaceIds.includes(
-                (params as { workspaceId: string }).workspaceId,
+              !effectiveGrant.workspaceIds.includes(
+                (validated.value as { workspaceId: string }).workspaceId,
               )))
         ) {
           this.reject(id, 'NOT_FOUND_OR_FORBIDDEN');
@@ -505,12 +532,20 @@ export class WorkerConnection {
         let result = await this.options.handle(
           method,
           validated.value,
-          this.grant,
+          effectiveGrant,
           this.state === 'admin',
           this.peerFor(replyTasks),
         );
         if (this.dispatch && method !== 'token.revokeSelf') {
-          if (!grant || !this.current(grant)) {
+          const live = this.liveGrant(grant);
+          if (
+            !live ||
+            !this.current(grant) ||
+            (method === 'sessions.list' &&
+              !live.workspaceIds.includes(
+                (validated.value as { workspaceId: string }).workspaceId,
+              ))
+          ) {
             this.reject(id, 'NOT_FOUND_OR_FORBIDDEN');
             return;
           }
@@ -518,12 +553,12 @@ export class WorkerConnection {
             result = {
               ...PROFILE2_INHERITED_METHOD_SCHEMAS[method].result.parse(result),
               protocol: this.profile,
-              grant,
+              grant: live,
             };
           if (method === 'workspaces.list')
             result = PROFILE2_INHERITED_METHOD_SCHEMAS[method].result
               .parse(result)
-              .filter((w) => grant.workspaceIds.includes(w.workspaceId));
+              .filter((w) => live.workspaceIds.includes(w.workspaceId));
         }
         this.respond(id, result);
         // The response is already sent: a failing task must not answer twice.

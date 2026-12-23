@@ -43,6 +43,7 @@ let home: string;
 let tokens: TokenStore;
 let credential: { token: string; tokenId: string };
 let registry: WorkRegistry;
+let registeredWorkspaces: Set<string>;
 let server: WorkerServer;
 let subscription: HistorySubscription | undefined;
 const unused = jest.fn();
@@ -50,6 +51,7 @@ const models = jest.fn();
 const sockets: WebSocket[] = [];
 let events: HistoryPage['events'];
 let logHead: number | undefined;
+let handleGate: Promise<void> | undefined;
 let serial = 0;
 function send(ws: WebSocket, method: string, params: unknown) {
   const requestId = String(++serial);
@@ -65,9 +67,17 @@ interface ResponseFrame {
   };
 }
 async function call(ws: WebSocket, method: string, params: unknown) {
-  const response = once(ws, 'message');
-  send(ws, method, params);
-  return JSON.parse(String((await response)[0])) as ResponseFrame;
+  return new Promise<ResponseFrame>((resolve) => {
+    const requestId = send(ws, method, params);
+    const onMessage = (data: RawData) => {
+      const frame = JSON.parse(String(data)) as ResponseFrame;
+      if (frame.id === requestId) {
+        ws.off('message', onMessage);
+        resolve(frame);
+      }
+    };
+    ws.on('message', onMessage);
+  });
 }
 function collect(ws: WebSocket, count: number): Promise<unknown[]> {
   return new Promise((resolve) => {
@@ -114,7 +124,7 @@ async function admit(p: V2['session.continue'][0], ctx: ProfileContext) {
   });
   return receipt;
 }
-async function start() {
+async function start(withWorkspaces = true) {
   const paths = workerPaths(home);
   registry = await WorkRegistry.open(paths, { journal: { workerId: 'm' } });
   const handlers: ProfileOptions['handlers'] = {
@@ -151,21 +161,37 @@ async function start() {
     'admin.work.stop': unused,
     'admin.grants.revoke': unused,
   };
+  const workspaces = {
+    has: (workspaceId: string) => registeredWorkspaces.has(workspaceId),
+  };
   server = await createWorkerServer({
     port: 0,
     tokens,
     pairing: new PairingWindow(new WorkspaceRegistry(paths), 'm'),
     identity: { machineId: 'm', displayName: 'worker', ptahVersion: '1' },
-    handle: async () => ({
-      machineId: 'm',
-      displayName: 'worker',
-      ptahVersion: '1',
-      protocol: 1,
-      grant,
-      readiness: { ready: true, checks: [] },
-    }),
+    ...(withWorkspaces ? { registry: workspaces } : {}),
+    handle: async (method, _params, effectiveGrant) => {
+      if (handleGate) await handleGate;
+      if (method === 'workspaces.list') {
+        return [...registeredWorkspaces].map((workspaceId) => ({
+          workspaceId,
+          name: workspaceId,
+          path: '/' + workspaceId,
+        }));
+      }
+      if (method === 'sessions.list') return [];
+      return {
+        machineId: 'm',
+        displayName: 'worker',
+        ptahVersion: '1',
+        protocol: 1,
+        grant: effectiveGrant ?? grant,
+        readiness: { ready: true, checks: [] },
+      };
+    },
     profile2: {
       registry,
+      ...(withWorkspaces ? { workspaces } : {}),
       sessions: new WorkerSessionIndex(async (w) => (w === 'w' ? ['s'] : [])),
       handlers,
     },
@@ -180,9 +206,11 @@ beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), 'dispatch-'));
   tokens = new TokenStore(workerPaths(home));
   credential = await tokens.issue('pc', grant);
+  registeredWorkspaces = new Set(['w']);
   events = [];
   subscription = undefined;
   logHead = undefined;
+  handleGate = undefined;
   unused.mockReset();
   models.mockReset();
   await start();
@@ -549,5 +577,527 @@ it('keeps capacity commands idempotent and returns FULL independently from PRESS
   expect(callStart.receipt).toMatchObject({
     state: 'refused',
     error: { code: 'FULL' },
+  });
+});
+
+it('fails closed on protocol 2 when workspace registry is absent', async () => {
+  await stop();
+  await start(false);
+  const legacy = await connect(credential.token, 1);
+  const ws = await bound();
+  expect(await call(legacy, 'machine.info', {})).toMatchObject({
+    ok: true,
+    result: { protocol: 1, grant },
+  });
+  expect(await call(ws, 'machine.info', {})).toMatchObject({
+    ok: true,
+    result: { protocol: 2, grant: { machineId: 'm', workspaceIds: [] } },
+  });
+  expect(await call(ws, 'workspaces.list', {})).toMatchObject({
+    ok: true,
+    result: [],
+  });
+  expect(await call(ws, 'sessions.list', { workspaceId: 'w' })).toMatchObject({
+    ok: false,
+    error: { code: 'NOT_FOUND_OR_FORBIDDEN' },
+  });
+  expect(await call(ws, 'session.continue', turn)).toMatchObject({
+    ok: false,
+    error: { code: 'NOT_PERMITTED' },
+  });
+});
+
+it('blocks methods, watches, history, cards, and machine.info on live workspace removal while keeping protocol 1 unchanged', async () => {
+  const ws = await bound();
+  const legacy = await connect(credential.token, 1);
+  logHead = 1;
+  expect(
+    await call(ws, 'work.watch', { epoch: 'previous', revision: 0 }),
+  ).toMatchObject({
+    ok: true,
+    result: { items: [] },
+  });
+  expect(await call(ws, 'session.attach', session)).toMatchObject({
+    ok: true,
+    result: { mode: 'log' },
+  });
+  const stream = subscription;
+  if (!stream) throw new Error('missing subscription');
+
+  const continued = await call(ws, 'session.continue', turn);
+  expect(continued).toMatchObject({
+    ok: true,
+    result: { state: 'accepted' },
+  });
+  const workRef = RefSchema.parse(continued.result.work);
+  await registry.registerCard({
+    ...workRef,
+    requestId: id('perm-1'),
+    kind: 'permission',
+    tool: 'Bash',
+    argumentsJson: '{}',
+    always: false,
+    deadline: null,
+    cause: null,
+    outcome: null,
+  });
+  await registry.registerCard({
+    ...workRef,
+    requestId: id('quest-1'),
+    kind: 'question',
+    questions: [
+      {
+        question: 'Proceed?',
+        header: 'Confirm',
+        multiSelect: false,
+        options: [{ label: 'Yes', description: 'Continue' }],
+      },
+    ],
+    answerable: true,
+    deadline: null,
+    cause: null,
+    outcome: null,
+  });
+
+  // Remove the workspace from the live registry while the socket stays connected.
+  registeredWorkspaces.delete('w');
+
+  expect(await call(ws, 'machine.info', {})).toMatchObject({
+    ok: true,
+    result: { protocol: 2, grant: { machineId: 'm', workspaceIds: [] } },
+  });
+  expect(await call(ws, 'workspaces.list', {})).toMatchObject({
+    ok: true,
+    result: [],
+  });
+  expect(await call(ws, 'sessions.list', { workspaceId: 'w' })).toMatchObject({
+    ok: false,
+    error: { code: 'NOT_FOUND_OR_FORBIDDEN' },
+  });
+  // Protocol 1 keeps using its handle directly.
+  expect(await call(legacy, 'machine.info', {})).toMatchObject({
+    ok: true,
+    result: { protocol: 1, grant },
+  });
+
+  for (const [method, params] of [
+    ['models.list', { workspaceId: 'w' }],
+    [
+      'session.start',
+      {
+        controllerId,
+        operationId: 'op-start',
+        workspaceId: 'w',
+        prompt: turn.prompt,
+        settings: turn.settings,
+        wait: turn.wait,
+      },
+    ],
+    ['session.continue', { ...turn, operationId: 'op-cont' }],
+    ['session.attach', session],
+    ['session.detach', session],
+    ['work.get', workRef],
+    ['work.stop', { controllerId, operationId: 'op-stop', ...workRef }],
+    [
+      'work.policy.set',
+      { controllerId, operationId: 'op-policy', ...workRef, questionMs: 5000 },
+    ],
+    [
+      'session.mode.set',
+      {
+        controllerId,
+        operationId: 'op-mode',
+        target: workRef,
+        revision: 0,
+        mode: 'plan',
+      },
+    ],
+    [
+      'session.mode.set',
+      {
+        controllerId,
+        operationId: 'op-mode-sess',
+        target: session,
+        revision: 0,
+        mode: 'plan',
+      },
+    ],
+    [
+      'permission.respond',
+      {
+        controllerId,
+        operationId: 'op-perm',
+        ...workRef,
+        requestId: 'perm-1',
+        value: { decision: 'allow' },
+      },
+    ],
+    [
+      'question.respond',
+      {
+        controllerId,
+        operationId: 'op-quest',
+        ...workRef,
+        requestId: 'quest-1',
+        answers: { 'Proceed?': 'Yes' },
+      },
+    ],
+    [
+      'operation.get',
+      { controllerId, operationId: 'op-fence', workspaceId: 'w' },
+    ],
+  ] as const) {
+    expect(await call(ws, method, params)).toMatchObject({
+      ok: false,
+      error: { code: 'NOT_PERMITTED' },
+    });
+  }
+  expect(
+    await registry.journal.withLock(async (tx) =>
+      tx.inspectCommand({ controllerId, operationId: id('op-fence') }),
+    ),
+  ).toEqual({ kind: 'missing' });
+
+  expect(await call(ws, 'work.list', {})).toMatchObject({
+    ok: true,
+    result: { items: [] },
+  });
+
+  // Subscribed attach and watch streams emit no further frames for the removed workspace.
+  const sentBefore = sockets.length;
+  expect(sentBefore).toBeGreaterThan(0);
+  const strayFrames: unknown[] = [];
+  ws.on('message', (data) => strayFrames.push(JSON.parse(data.toString())));
+  await expect(
+    stream.sendEvent({
+      v: 1,
+      kind: 'evt',
+      type: 'worker:turn.begin',
+      sessionId: 's',
+      seq: 1,
+      ts: 2,
+      epoch: 'epoch',
+      payload: { turnId: 'turn' },
+    }),
+  ).rejects.toThrow('HISTORY_FAILED');
+  await registry.recordEnded(workRef, 'ended', 'done');
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  expect(strayFrames).toEqual([]);
+});
+
+it('stops multi-page history delivery before the next page when workspace access is removed', async () => {
+  const emitted: unknown[] = [];
+  const channel = new HistoryChannel((frame) => {
+    emitted.push(frame);
+    registeredWorkspaces.delete('w');
+  });
+  const stream = channel.attach(session, 'req-pages', async () =>
+    registeredWorkspaces.has(session.workspaceId),
+  );
+  await expect(
+    stream.sendSnapshot(
+      {
+        mode: 'snapshot',
+        events: [event('a'.repeat(600000)), event('b'.repeat(600000))],
+        live: false,
+        lock: { state: 'free' },
+        liveState: null,
+        work: [],
+        outcomes: [],
+        watermark: 0,
+        next: null,
+      },
+      jest.fn(),
+    ),
+  ).rejects.toThrow('HISTORY_FAILED');
+  expect(emitted).toHaveLength(1);
+});
+
+it('rejects running requests in flight when the workspace is removed mid-flight', async () => {
+  const ws = await bound();
+
+  // 1) In-flight V2 models.list awaiting catalog resolution.
+  let enteredModels!: () => void;
+  const modelsEntered = new Promise<void>((done) => {
+    enteredModels = done;
+  });
+  let releaseModels!: () => void;
+  const modelsGate = new Promise<void>((done) => {
+    releaseModels = done;
+  });
+  models.mockImplementation(async () => {
+    enteredModels();
+    await modelsGate;
+    return { revision: 1, defaultModel: null, models: [] };
+  });
+  const inFlightModels = call(ws, 'models.list', { workspaceId: 'w' });
+  await modelsEntered;
+
+  // 2) In-flight V2 operation.get waiting behind the journal lock on a second socket.
+  const wsOp = await bound();
+  let releaseJournal!: () => void;
+  const journalGate = new Promise<void>((done) => {
+    releaseJournal = done;
+  });
+  const heldJournal = registry.journal.withLock(() => journalGate);
+  const lockSpy = jest.spyOn(registry.journal, 'withLock');
+  const inFlightOperation = call(wsOp, 'operation.get', {
+    ...key,
+    operationId: 'op-inflight',
+  });
+  while (!lockSpy.mock.calls.length)
+    await new Promise((done) => setImmediate(done));
+  lockSpy.mockRestore();
+
+  // 3) In-flight inherited sessions.list awaiting options.handle on a second socket.
+  const ws2 = await bound();
+  let releaseHandle!: () => void;
+  handleGate = new Promise<void>((done) => {
+    releaseHandle = done;
+  });
+  const inFlightSessions = call(ws2, 'sessions.list', { workspaceId: 'w' });
+  await new Promise((done) => setImmediate(done));
+
+  // Remove the workspace while all three requests are in flight.
+  registeredWorkspaces.delete('w');
+  releaseModels();
+  releaseJournal();
+  releaseHandle();
+  await heldJournal;
+
+  expect(await inFlightModels).toMatchObject({
+    ok: false,
+    error: { code: 'NOT_PERMITTED' },
+  });
+  expect(await inFlightOperation).toMatchObject({
+    ok: false,
+    error: { code: 'NOT_PERMITTED' },
+  });
+  expect(await inFlightSessions).toMatchObject({
+    ok: false,
+    error: { code: 'NOT_FOUND_OR_FORBIDDEN' },
+  });
+  expect(
+    await registry.journal.withLock(async (tx) =>
+      tx.inspectCommand({
+        controllerId,
+        operationId: id('op-inflight'),
+      }),
+    ),
+  ).toEqual({ kind: 'missing' });
+});
+
+it('drops queued incoming requests, buffered work pages, and queued outbound notices and history frames on workspace removal', async () => {
+  const ws = await bound();
+  logHead = 1;
+  expect(
+    await call(ws, 'work.watch', { epoch: 'previous', revision: 0 }),
+  ).toMatchObject({ ok: true, result: { items: [] } });
+  expect(await call(ws, 'session.attach', session)).toMatchObject({
+    ok: true,
+    result: { mode: 'log' },
+  });
+  const stream = subscription;
+  if (!stream) throw new Error('missing subscription');
+
+  // Seed two large works so work.list spans two pages and buffers page 2 in `this.page`.
+  expect(
+    await call(ws, 'capacity.set', {
+      controllerId,
+      operationId: 'cap-2',
+      limit: 2,
+    }),
+  ).toMatchObject({ ok: true, result: { state: 'applied' } });
+  const firstWork = await registry.reserveWork({
+    command: { controllerId, operationId: id('op-page-1') },
+    scope: { workspaceId: session.workspaceId },
+    sessionId: session.sessionId,
+    fingerprint: 'fp-1',
+  });
+  const secondWork = await registry.reserveWork({
+    command: { controllerId, operationId: id('op-page-2') },
+    scope: { workspaceId: session.workspaceId },
+    sessionId: null,
+    fingerprint: 'fp-2',
+  });
+  if (firstWork.status !== 'reserved' || secondWork.status !== 'reserved')
+    throw new Error('Expected reserved works');
+  const hugeArgs = 'x'.repeat(600_000);
+  const firstRef = {
+    workspaceId: firstWork.work.workspaceId,
+    workId: firstWork.work.workId,
+    generation: firstWork.work.generation,
+  };
+  const secondRef = {
+    workspaceId: secondWork.work.workspaceId,
+    workId: secondWork.work.workId,
+    generation: secondWork.work.generation,
+  };
+  await registry.registerCard({
+    ...firstRef,
+    requestId: id('card-1'),
+    kind: 'permission',
+    tool: 'Bash',
+    argumentsJson: hugeArgs,
+    always: false,
+    deadline: null,
+    cause: null,
+    outcome: null,
+  });
+  await registry.registerCard({
+    ...secondRef,
+    requestId: id('card-2'),
+    kind: 'permission',
+    tool: 'Bash',
+    argumentsJson: hugeArgs,
+    always: false,
+    deadline: null,
+    cause: null,
+    outcome: null,
+  });
+
+  const page1 = (await call(ws, 'work.list', {})) as unknown as {
+    ok: boolean;
+    result: { items: unknown[]; next: string | null };
+  };
+  expect(page1.ok).toBe(true);
+  expect(page1.result.items).toHaveLength(1);
+  expect(page1.result.next).toEqual(expect.any(String));
+
+  // Queue an in-flight call on ws so subsequent requests sit in WorkerConnection.receiving.
+  let enteredModels!: () => void;
+  const modelsEntered = new Promise<void>((done) => {
+    enteredModels = done;
+  });
+  let releaseModels!: () => void;
+  const modelsGate = new Promise<void>((done) => {
+    releaseModels = done;
+  });
+  models.mockImplementation(async () => {
+    enteredModels();
+    await modelsGate;
+    return { revision: 1, defaultModel: null, models: [] };
+  });
+  const headRequest = call(ws, 'models.list', { workspaceId: 'w' });
+  await modelsEntered;
+
+  const queuedPage2 = call(ws, 'work.list', { cursor: page1.result.next });
+  const queuedContinue = call(ws, 'session.continue', {
+    ...turn,
+    operationId: 'op-queued-cont',
+  });
+  const queuedSessions = call(ws, 'sessions.list', { workspaceId: 'w' });
+
+  // Also queue an outbound live event behind a queued baseline on HistorySubscription,
+  // and emit a work change while the watch notices queue is triggered.
+  const baseline = {
+    v: 1,
+    kind: 'evt',
+    type: 'worker:baseline',
+    sessionId: 's',
+    seq: 1,
+    ts: 2,
+    epoch: 'epoch',
+    payload: {
+      events: [event('a'.repeat(600_000))],
+      historyMark: { count: 1, lastEventId: 'e' },
+    },
+  } as const;
+  const queuedEvent = {
+    ...baseline,
+    seq: 2,
+    type: 'worker:turn.begin',
+    payload: { turnId: 'turn' },
+  } as const;
+
+  const outboundAfterRemove: unknown[] = [];
+  const capture = (data: RawData) =>
+    outboundAfterRemove.push(JSON.parse(String(data)));
+  ws.on('message', capture);
+
+  const sendBaseline = stream.sendEvent(baseline);
+  // Queue the follow-up event synchronously behind baseline, then remove workspace before either sends.
+  const sendQueuedEvent = stream.sendEvent(queuedEvent);
+
+  registeredWorkspaces.delete('w');
+  await registry.recordEnded(firstRef, 'ended', 'done');
+  releaseModels();
+
+  expect(await headRequest).toMatchObject({
+    ok: false,
+    error: { code: 'NOT_PERMITTED' },
+  });
+  expect(await queuedPage2).toMatchObject({
+    ok: false,
+    error: { code: 'NOT_PERMITTED' },
+  });
+  expect(await queuedContinue).toMatchObject({
+    ok: false,
+    error: { code: 'NOT_PERMITTED' },
+  });
+  expect(await queuedSessions).toMatchObject({
+    ok: false,
+    error: { code: 'NOT_FOUND_OR_FORBIDDEN' },
+  });
+  await expect(sendBaseline).rejects.toThrow('HISTORY_FAILED');
+  await expect(sendQueuedEvent).rejects.toThrow('HISTORY_FAILED');
+  await new Promise((done) => setTimeout(done, 25));
+  ws.off('message', capture);
+
+  // Only the 4 request replies were sent after removal; neither work.changed nor queuedEvent arrived.
+  expect(
+    outboundAfterRemove.filter((f) => (f as { kind?: string }).kind !== 'res'),
+  ).toEqual([]);
+});
+
+it('applies the live workspace set on a later reconnect with the same token', async () => {
+  const first = await bound();
+  expect(await call(first, 'machine.info', {})).toMatchObject({
+    ok: true,
+    result: { protocol: 2, grant: { machineId: 'm', workspaceIds: ['w'] } },
+  });
+  first.close();
+
+  registeredWorkspaces.delete('w');
+
+  const reconnected = new WebSocket('ws://127.0.0.1:' + server.port + '/rpc');
+  sockets.push(reconnected);
+  await once(reconnected, 'open');
+  expect(
+    await call(reconnected, 'hello', {
+      protocol: { min: 1, max: 2 },
+      client: { name: 'fixture', version: '2' },
+    }),
+  ).toMatchObject({ ok: true, result: { protocol: 2 } });
+  expect(
+    await call(reconnected, 'auth', { token: credential.token }),
+  ).toMatchObject({
+    ok: true,
+    result: {
+      role: 'client',
+      tokenId: credential.tokenId,
+      grant: { machineId: 'm', workspaceIds: [] },
+    },
+  });
+  expect(
+    await call(reconnected, 'controller.bind', { controllerId }),
+  ).toMatchObject({ ok: true });
+  expect(await call(reconnected, 'machine.info', {})).toMatchObject({
+    ok: true,
+    result: { protocol: 2, grant: { machineId: 'm', workspaceIds: [] } },
+  });
+  expect(await call(reconnected, 'workspaces.list', {})).toMatchObject({
+    ok: true,
+    result: [],
+  });
+  expect(
+    await call(reconnected, 'sessions.list', { workspaceId: 'w' }),
+  ).toMatchObject({
+    ok: false,
+    error: { code: 'NOT_FOUND_OR_FORBIDDEN' },
+  });
+  expect(await call(reconnected, 'session.continue', turn)).toMatchObject({
+    ok: false,
+    error: { code: 'NOT_PERMITTED' },
   });
 });
