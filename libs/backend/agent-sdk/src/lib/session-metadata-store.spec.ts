@@ -3381,8 +3381,10 @@ describe('SessionMetadataStore', () => {
     });
 
     it('keeps the limit when a plain create runs at the same time as setChildLimit', async () => {
-      // Slow down only the first read, so a read made before the write queue
-      // is stale by the time the plain create writes.
+      // The create's read is slow and the limit write is queued right behind
+      // it. Were the read made before the write queue, the limit write would
+      // create the record in between, and the create would write a second
+      // fresh record over it and announce it as created a second time.
       const realGet = store.get.bind(store);
       let slowed = false;
       jest.spyOn(store, 'get').mockImplementation(async (id: string) => {
@@ -3393,17 +3395,27 @@ describe('SessionMetadataStore', () => {
         }
         return record;
       });
-      await Promise.all([
+      const kinds: string[] = [];
+      const stop = store.onMetadataChanged((payload) =>
+        kinds.push(`${payload.kind}:${payload.sessionId}`),
+      );
+      const [created, outcome] = await Promise.all([
         store.create('race', WORKSPACE, 'chat'),
-        new Promise((resolve) => setTimeout(resolve, 5)).then(() =>
-          store.setChildLimit('race', limit, {
-            workspaceId: WORKSPACE,
-            name: 'child',
-          }),
-        ),
+        store.setChildLimit('race', limit, {
+          workspaceId: WORKSPACE,
+          name: 'child',
+        }),
       ]);
+      stop();
       jest.restoreAllMocks();
-      expect((await store.get('race'))?.childLimit).toEqual(limit);
+      // The create ran first, so the limit write found its record and kept
+      // the name; one record was created, once.
+      expect(outcome).toBe('written');
+      expect(kinds).toEqual(['created:race']);
+      const record = await store.get('race');
+      expect(record?.childLimit).toEqual(limit);
+      expect(record?.name).toBe('chat');
+      expect(record?.createdAt).toBe(created.createdAt);
     });
 
     it('create adds a given limit to a record that has none, and keeps an existing one', async () => {
