@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2590_8bf5
-status: in_progress
+status: in_review
 type: BUGFIX
 title: Tighten the execution context of execute_code
 depends_on: []
 created: '2026-12-22T20:29:13.225Z'
-updated: '2026-12-22T20:39:46.916Z'
+updated: '2026-12-23T12:19:31.544Z'
 description: >-
   Run execute_code in a separate restricted process; keep the ptah API and its
   limits on the host.
