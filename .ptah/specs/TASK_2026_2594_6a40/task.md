@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2594_6a40
-status: in_progress
+status: in_review
 type: BUGFIX
 title: Confirm room for fresh Antigravity limit readings
 depends_on: []
