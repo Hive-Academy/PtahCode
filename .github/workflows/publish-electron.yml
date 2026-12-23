@@ -561,7 +561,7 @@ jobs:
       # Packs the already-verified win-unpacked tree as an appx. NEVER sign it:
       # Microsoft re-signs after certification. Assumption: --prepackaged works
       # with the appx target. Fallback if it does not: drop --prepackaged (full
-      # repack from dist/apps/ptah-electron) and re-run the four verify-packed-*
+      # repack from dist/apps/ptah-electron) and re-run all verify-packed-*
       # scripts after it.
       - name: Package Microsoft Store MSIX (appx, unsigned, from win-unpacked)
         if: runner.os == 'Windows'
