@@ -300,7 +300,7 @@ export const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, don
  * this text in a plain process to check each limit. Needs `wt` (the
  * `worker_threads` module) in scope.
  */
-export const WORKER_LOCK_SOURCE = String.raw`
+const WORKER_LOCK_SOURCE = String.raw`
 // Names of the limits that could not be set. The worker refuses to run the
 // code when the list is not empty.
 var lockFailures = [];
@@ -361,11 +361,12 @@ function seal(target, names) {
   // binding, a network client or host data, if a route is ever found.
   // A warning builds an error object and sets its name; after the freeze that
   // set would throw inside Node. The worker has no use for warnings.
+  var noWarning = function () {};
   try {
-    Object.defineProperty(process, 'emitWarning', { value: function () {}, writable: false, configurable: false });
+    Object.defineProperty(process, 'emitWarning', { value: noWarning, writable: false, configurable: false });
   } catch (e) {}
   var warningDescriptor = Object.getOwnPropertyDescriptor(process, 'emitWarning');
-  if (!warningDescriptor || warningDescriptor.writable || warningDescriptor.configurable) lockFailures.push('process.emitWarning');
+  if (!warningDescriptor || warningDescriptor.value !== noWarning || warningDescriptor.writable || warningDescriptor.configurable) lockFailures.push('process.emitWarning');
   seal(process, [
     'getBuiltinModule', 'binding', '_linkedBinding', 'dlopen', 'mainModule',
     '_rawDebug',
@@ -403,7 +404,7 @@ function seal(target, names) {
  * {@link WORKER_FREEZE_SOURCE}. An object that cannot be collected is a
  * failure, not a silent skip.
  */
-export const WORKER_COLLECT_SOURCE = String.raw`
+const WORKER_COLLECT_SOURCE = String.raw`
 var collectFailures = [];
 var hiddenIntrinsics = (function () {
   var list = [];
@@ -453,7 +454,7 @@ var hiddenIntrinsics = (function () {
  * that does not freeze goes to `lockFailures`. Needs the collect and the lock
  * text before it: use {@link WORKER_PRELUDE_SOURCE}.
  */
-export const WORKER_FREEZE_SOURCE = String.raw`
+const WORKER_FREEZE_SOURCE = String.raw`
 (function freezeRealm() {
   var seen = new Set();
   function freezeOne(o, label) {

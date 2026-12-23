@@ -94,6 +94,14 @@ describe('worker realm freeze (exact production order)', () => {
     expect(result).toEqual({ threw: false });
   });
 
+  it('lists a pre-fixed emitWarning descriptor that keeps another value', () => {
+    const failures = runAfterPrelude(
+      'console.log(JSON.stringify(lockFailures))',
+      `Object.defineProperty(process, 'emitWarning', { value: process.emitWarning, writable: false, configurable: false });`,
+    ) as string[];
+    expect(failures).toContain('process.emitWarning');
+  });
+
   it('lists a built-in object that does not freeze', () => {
     const failures = runAfterPrelude(
       'console.log(JSON.stringify(lockFailures))',
