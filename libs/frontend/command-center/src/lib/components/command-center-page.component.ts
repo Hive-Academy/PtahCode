@@ -21,7 +21,11 @@ import {
   PanelResizeService,
   ResizeHandleComponent,
 } from '@ptah-extension/chat';
-import { AppStateManager, VSCodeService } from '@ptah-extension/core';
+import {
+  AppStateManager,
+  NOTIFICATION_FOCUS_ROUTER,
+  VSCodeService,
+} from '@ptah-extension/core';
 import {
   sessionContextCue,
   SessionStatsSummaryComponent,
@@ -445,6 +449,54 @@ export class CommandCenterPageComponent {
         : this.page.answerOrdinaryQuestion(response.id, response.answer);
     this.answerResult.set({ id: response.id, accepted });
   }
+
+  /** Focuses the marked Command Center session in Chat so the user can review full tool inputs. */
+  public openPendingInChat(): void {
+    const tabId = this.page.store.markedTabId();
+    const lookup = tabId
+      ? this.page.tabs.findTabByIdAcrossWorkspaces?.(tabId)
+      : null;
+    const sessionId =
+      lookup?.tab.claudeSessionId ??
+      this.page.selectedSessionId() ??
+      this.page.store.sessionId() ??
+      '';
+    const workspacePath = lookup
+      ? (lookup.workspacePath ?? '')
+      : (this.page.store.workspace() ?? '');
+    if (this.focusRouter && (tabId || sessionId)) {
+      void this.focusRouter
+        .focus({
+          workspacePath,
+          ...(tabId ? { tabId } : {}),
+          sessionId,
+        })
+        .then((result) => {
+          if (!result.success) {
+            this.page.store.setToast({
+              message: 'Could not open this session in chat.',
+              tone: 'error',
+            });
+          }
+        })
+        .catch(() => {
+          this.page.store.setToast({
+            message: 'Could not open this session in chat.',
+            tone: 'error',
+          });
+        });
+      return;
+    }
+    this.appState?.setCurrentView('chat');
+    if (tabId) {
+      void this.appState?.requestCanvasTab?.(
+        tabId,
+        lookup?.workspacePath ?? null,
+        undefined,
+        true,
+      );
+    }
+  }
   private readonly destroyRef = inject(DestroyRef);
   private readonly injector = inject(Injector);
   private readonly scene = viewChild<CommandSceneComponent>('scene');
@@ -458,6 +510,9 @@ export class CommandCenterPageComponent {
   private bandObserver: ResizeObserver | null = null;
   private observedBand: HTMLElement | null = null;
   private readonly appState = inject(AppStateManager, { optional: true });
+  private readonly focusRouter = inject(NOTIFICATION_FOCUS_ROUTER, {
+    optional: true,
+  });
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   /** Key code that started a keyboard push-to-talk hold; its keyup sends. */
   private heldTalkKey: string | null = null;

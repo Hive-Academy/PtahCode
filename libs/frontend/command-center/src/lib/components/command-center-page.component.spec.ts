@@ -25,6 +25,7 @@ import { sessionContextCue } from '@ptah-extension/chat-ui';
 import { CommandCenterVoiceService } from '../voice/command-center-voice.service';
 import {
   AppStateManager,
+  NOTIFICATION_FOCUS_ROUTER,
   SURFACE_ACTIVE,
   VSCodeService,
 } from '@ptah-extension/core';
@@ -196,9 +197,9 @@ describe('CommandCenterPageComponent', () => {
           tabs().find((candidate) => candidate.id === id) ??
           backgroundTabs.find((candidate) => candidate.id === id);
         return tab
-          ? { tab }
+          ? { tab, workspacePath: store.workspace() }
           : otherWorkspaceTabIds.has(id)
-            ? { tab: { id } }
+            ? { tab: { id }, workspacePath: '/other-workspace' }
             : null;
       },
     },
@@ -1034,6 +1035,9 @@ describe('CommandCenterPageComponent', () => {
     const scroll = rule('.rail-scroll');
     const notices = rule('.rail-notices');
     const liveScroller = rule('.rail-scroll.live > .live-panel');
+    const noticeLiveScroller = rule(
+      '.rail-scroll.live > .rail-notices.has-notice ~ .live-panel',
+    );
     const narrow = styles.split('@container (max-width: 720px)')[1];
     expect(rail).toContain('flex-direction: column');
     expect(rail).toContain('overflow: hidden');
@@ -1045,10 +1049,11 @@ describe('CommandCenterPageComponent', () => {
     expect(scroll).toContain('min-height: 0');
     expect(scroll).toContain('overflow-y: auto');
     expect(scroll).toContain('overscroll-behavior: contain');
-    expect(notices).toContain('max-block-size: 45%');
+    expect(notices).toContain('max-block-size: 100%');
     expect(notices).toContain('overflow-y: auto');
-    expect(liveScroller).toContain('flex: 1 1 auto');
+    expect(liveScroller).toContain('flex: 1 1 0%');
     expect(liveScroller).toContain('min-block-size: 8rem');
+    expect(noticeLiveScroller).toContain('min-block-size: 0');
     // Live: the bound view's own scroller is the only one (TASK_2026_2493).
     expect(rule('.rail-scroll.live')).toContain('overflow: hidden');
     expect(rule('.rail-scroll.live')).not.toContain('overflow-y: auto');
@@ -1058,6 +1063,8 @@ describe('CommandCenterPageComponent', () => {
     expect(narrow).toContain(
       '.layout { display: flex; flex: none; flex-direction: column; }',
     );
+    expect(styles).toContain('@media (max-height: 720px)');
+    expect(styles).toContain('@media (max-height: 650px)');
     expect(narrow).toContain(
       '.stage-column, .dock, .rail { flex: none; width: 100%; }',
     );
@@ -1811,6 +1818,92 @@ describe('CommandCenterPageComponent', () => {
             Node.DOCUMENT_POSITION_FOLLOWING,
         ).toBeTruthy();
       }
+      fixture.destroy();
+    });
+
+    it('focuses the Command Center session in chat from the Pi approval Open in chat button', () => {
+      const focus = jest
+        .fn()
+        .mockResolvedValue({ success: true, outcome: 'focused' });
+      TestBed.overrideProvider(NOTIFICATION_FOCUS_ROUTER, {
+        useValue: { focus },
+      });
+      store.setSession('root-tab', 'root-session', '/workspace/demo');
+      store.setPendingInput({
+        id: 'pi-write-1',
+        kind: 'approval',
+        title: 'file permission',
+        description: 'write',
+        requiresChatReview: true,
+      });
+      const fixture = TestBed.createComponent(CommandCenterPageComponent);
+      fixture.detectChanges();
+      const pending = fixture.nativeElement.querySelector(
+        'ptah-command-pending-input',
+      ) as HTMLElement;
+      expect(pending.className).toContain('flex');
+      expect(pending.className).toContain('min-h-0');
+      recordWriteFailure.set({
+        workspacePath: '/workspace/demo',
+        record: 'lastSession',
+      });
+      fixture.detectChanges();
+      const writeAlert = fixture.nativeElement.querySelector(
+        '[data-testid="record-write-failure"]',
+      ) as HTMLElement | null;
+      expect(writeAlert?.className).toContain('shrink-0');
+      recordWriteFailure.set(null);
+      const openButton = pending.querySelector<HTMLButtonElement>(
+        '[data-testid="pending-open-in-chat"]',
+      );
+      expect(openButton?.textContent?.trim()).toBe('Open in chat');
+      expect(
+        Array.from(pending.querySelectorAll('button'), (btn) =>
+          btn.textContent?.trim(),
+        ),
+      ).toEqual(['Deny', 'Open in chat']);
+      openButton?.click();
+      expect(focus).toHaveBeenCalledWith({
+        workspacePath: '/workspace/demo',
+        tabId: 'root-tab',
+        sessionId: 'root-session',
+      });
+      fixture.destroy();
+    });
+
+    it('uses an empty workspacePath when the found tab has null workspacePath instead of falling back to store workspace', () => {
+      const focus = jest
+        .fn()
+        .mockResolvedValue({ success: true, outcome: 'focused' });
+      TestBed.overrideProvider(NOTIFICATION_FOCUS_ROUTER, {
+        useValue: { focus },
+      });
+      const lookupSpy = jest
+        .spyOn(controller.tabs, 'findTabByIdAcrossWorkspaces')
+        .mockReturnValue({
+          tab: { id: 'root-tab', claudeSessionId: 'root-session' } as never,
+          workspacePath: null,
+        });
+      store.setSession('root-tab', 'root-session', '/workspace/demo');
+      store.setPendingInput({
+        id: 'pi-write-null-ws',
+        kind: 'approval',
+        title: 'file permission',
+        description: 'write',
+        requiresChatReview: true,
+      });
+      const fixture = TestBed.createComponent(CommandCenterPageComponent);
+      fixture.detectChanges();
+      const openButton = fixture.nativeElement.querySelector(
+        '[data-testid="pending-open-in-chat"]',
+      ) as HTMLButtonElement | null;
+      openButton?.click();
+      expect(focus).toHaveBeenCalledWith({
+        workspacePath: '',
+        tabId: 'root-tab',
+        sessionId: 'root-session',
+      });
+      lookupSpy.mockRestore();
       fixture.destroy();
     });
 

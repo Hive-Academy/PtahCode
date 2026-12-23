@@ -31,6 +31,8 @@ import {
   type CompactSummaryContext,
   type CompactSummaryMetrics,
   type CompactTodoState,
+  approvalTextParts,
+  isPiInput,
   needsFullApprovalCard,
 } from '@ptah-extension/chat-ui';
 import {
@@ -491,7 +493,7 @@ export class CompactSessionCardComponent {
           canAlwaysAllow: request.canAlwaysAllow,
           needsFullCard: needsFullApprovalCard(request),
           tabId: this.tabId(),
-          text: request.description || request.toolName,
+          text: compactPermissionText(request),
         },
       })),
       ...this.sessionQuestions().map((request) => ({
@@ -1000,4 +1002,81 @@ export class CompactSessionCardComponent {
         .id === this.tabId()
     );
   }
+}
+
+function markHiddenText(value: string): string {
+  const collapsed = value
+    .replace(/[\n\t]+/g, ' ')
+    .replace(/ +/g, ' ')
+    .trim();
+  return approvalTextParts(collapsed, { keepCarriageReturn: true })
+    .map((part) => (part.marker ? `[${part.text}]` : part.text))
+    .join('');
+}
+
+function shortenCompactPath(rawPath: string, limit = 60): string {
+  const trimmed = rawPath.trim();
+  const parts = trimmed.replace(/\\/g, '/').split('/');
+  const shortened =
+    (trimmed.includes('/') || trimmed.includes('\\')) && parts.length > 2
+      ? `.../${parts.slice(-2).join('/')}`
+      : trimmed;
+  const marked = markHiddenText(shortened);
+  if (marked.length <= limit) return marked;
+  const lastSlash = marked.lastIndexOf('/');
+  const tailFile = lastSlash >= 0 ? marked.slice(lastSlash) : '';
+  const minHead = Math.min(12, Math.floor((limit - 3) / 3));
+  const maxTail = Math.max(0, limit - 3 - minHead);
+  const tailLen =
+    tailFile && tailFile.length <= maxTail
+      ? Math.max(tailFile.length, Math.floor((limit - 3) / 2))
+      : tailFile
+        ? maxTail
+        : Math.floor((limit - 3) / 2);
+  const headLen = limit - 3 - tailLen;
+  return `${marked.slice(0, headLen)}...${marked.slice(marked.length - tailLen)}`;
+}
+
+function shortenCompactId(rawId: string): string {
+  const marked = markHiddenText(rawId);
+  if (!marked) return '';
+  return marked.length > 20
+    ? `${marked.slice(0, 8)}...${marked.slice(-6)}`
+    : marked;
+}
+
+function compactPermissionText(request: {
+  readonly toolName: string;
+  readonly description: string;
+  readonly toolInput?: unknown;
+}): string {
+  const base = markHiddenText(request.description || request.toolName);
+  if (!isPiInput(request.toolInput)) return base;
+  const input = request.toolInput;
+  let detail = '';
+  if (typeof input['command'] === 'string' && input['command'].trim()) {
+    const markedCommand = markHiddenText(input['command']);
+    detail =
+      markedCommand.length > 40
+        ? `${markedCommand.slice(0, 40)}...`
+        : markedCommand;
+  } else if (typeof input['target'] === 'string' && input['target'].trim()) {
+    const rawTarget = input['target'].trim();
+    detail =
+      rawTarget.includes('/') || rawTarget.includes('\\')
+        ? shortenCompactPath(rawTarget)
+        : markHiddenText(rawTarget);
+  }
+  const targetId =
+    typeof input['targetId'] === 'string' && input['targetId'].trim()
+      ? shortenCompactId(input['targetId'])
+      : '';
+  const summary = [
+    base,
+    detail,
+    targetId && targetId !== detail ? targetId : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  return summary || base;
 }

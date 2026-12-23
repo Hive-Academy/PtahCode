@@ -15,7 +15,11 @@ import {
   AgentMonitorStore,
   PermissionHandlerService,
 } from '@ptah-extension/chat-streaming';
-import { needsFullApprovalCard } from '@ptah-extension/chat-ui';
+import {
+  approvalTextParts,
+  isPiInput,
+  needsFullApprovalCard,
+} from '@ptah-extension/chat-ui';
 import {
   AttentionItem,
   NotificationService,
@@ -62,36 +66,163 @@ const FLAG_SECRET = new RegExp(
   `(--${SECRET_NAME}\\s+)(?:"[^"]*"|'[^']*'|[^\\s]+)`,
   'gi',
 );
-const TOKEN_SHAPE =
-  /\b(?:sk-[\w-]{8,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9_]+|xoxb-[A-Za-z0-9-]+|[0-9a-f]{32,}|[A-Za-z0-9+/_-]{40,}={0,2})\b/gi;
+const EXPLICIT_TOKEN_SHAPE =
+  /\b(?:sk-[\w-]{8,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9_]+|xoxb-[A-Za-z0-9-]+|[0-9a-f]{32,})\b/gi;
+const GENERIC_TOKEN_SHAPE = /\b[A-Za-z0-9+/_-]{40,}={0,2}\b/g;
 
-function safePreview(text: string, limit: number): string {
-  const plain = text
-    // eslint-disable-next-line no-control-regex -- removing control characters is the point
-    .replace(/[\x00-\x1f\x7f]/g, ' ')
-    .replace(/\s+/g, ' ')
+function collapsePreviewWhitespace(value: string): string {
+  return value
+    .replace(/[\n\t]+/g, ' ')
+    .replace(/ +/g, ' ')
     .trim();
-  const redacted = plain
+}
+
+function markHiddenText(value: string): string {
+  return approvalTextParts(value, { keepCarriageReturn: true })
+    .map((part) => (part.marker ? `[${part.text}]` : part.text))
+    .join('');
+}
+
+function shortSegmentTag(segment: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < segment.length; i++) {
+    hash ^= segment.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0').slice(0, 4);
+}
+
+function redactPreviewText(text: string): string {
+  const collapsed = collapsePreviewWhitespace(text);
+  const redacted = collapsed
     .replace(ASSIGNED_SECRET, '$1***')
     .replace(FLAG_SECRET, '$1***')
-    .replace(TOKEN_SHAPE, '***');
+    .replace(EXPLICIT_TOKEN_SHAPE, '***')
+    .replace(GENERIC_TOKEN_SHAPE, '***');
+  return markHiddenText(redacted);
+}
+
+function redactPathSegment(segment: string): string {
+  const redacted = segment
+    .replace(ASSIGNED_SECRET, '$1***')
+    .replace(FLAG_SECRET, '$1***')
+    .replace(EXPLICIT_TOKEN_SHAPE, '***')
+    .replace(GENERIC_TOKEN_SHAPE, (match) =>
+      /[+/=]/.test(match)
+        ? '***'
+        : `${match.slice(0, 4)}***${shortSegmentTag(match)}***${match.slice(-4)}`,
+    );
+  return markHiddenText(redacted);
+}
+
+function safePreview(text: string, limit: number): string {
+  const redacted = redactPreviewText(text);
   return redacted.length > limit ? `${redacted.slice(0, limit)}...` : redacted;
+}
+
+function shortenPreviewPath(rawPath: string): string {
+  const parts = rawPath.replace(/\\/g, '/').split('/');
+  return parts.length > 2 ? `.../${parts.slice(-2).join('/')}` : rawPath;
+}
+
+function truncateMiddlePath(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  if (limit <= 3) return text.slice(0, limit);
+  const lastSlash = text.lastIndexOf('/');
+  const tailFile = lastSlash >= 0 ? text.slice(lastSlash) : '';
+  const minHead = Math.min(12, Math.floor((limit - 3) / 3));
+  const maxTail = Math.max(0, limit - 3 - minHead);
+  const tailLen =
+    tailFile && tailFile.length <= maxTail
+      ? Math.max(tailFile.length, Math.floor((limit - 3) / 2))
+      : tailFile
+        ? maxTail
+        : Math.floor((limit - 3) / 2);
+  const headLen = limit - 3 - tailLen;
+  return `${text.slice(0, headLen)}...${text.slice(text.length - tailLen)}`;
+}
+
+function safePathPreview(rawPath: string, limit: number): string {
+  const collapsed = collapsePreviewWhitespace(rawPath);
+  const hasSep = collapsed.includes('/') || collapsed.includes('\\');
+  const shortened = hasSep ? shortenPreviewPath(collapsed) : collapsed;
+  const sep = shortened.includes('/')
+    ? '/'
+    : shortened.includes('\\')
+      ? '\\'
+      : null;
+  const redacted = sep
+    ? shortened
+        .split(sep)
+        .map((segment) =>
+          segment === '...' ? segment : redactPathSegment(segment),
+        )
+        .join(sep)
+    : redactPathSegment(shortened);
+  return truncateMiddlePath(redacted, limit);
+}
+
+function shortenPreviewId(rawId: string): string {
+  const collapsed = collapsePreviewWhitespace(rawId);
+  if (!collapsed) return '';
+  const redacted = redactPreviewText(collapsed);
+  return redacted.length > 20
+    ? `${redacted.slice(0, 8)}...${redacted.slice(-6)}`
+    : redacted;
+}
+
+function piPermissionPreview(
+  request: PermissionRequest,
+  input: Record<string, unknown>,
+): string {
+  const operation =
+    safePreview(request.description, 40) ||
+    (typeof input['action'] === 'string'
+      ? safePreview(input['action'], 30)
+      : '');
+  let target = '';
+  if (typeof input['command'] === 'string') {
+    target = safePreview(input['command'], 50);
+  } else if (typeof input['target'] === 'string' && input['target'].trim()) {
+    const raw = input['target'].trim();
+    target =
+      raw.includes('/') || raw.includes('\\')
+        ? safePathPreview(raw, 60)
+        : safePreview(raw, 60);
+  } else if (typeof input['file_path'] === 'string') {
+    target = safePathPreview(input['file_path'], 60);
+  } else if (typeof input['path'] === 'string') {
+    target = safePathPreview(input['path'], 60);
+  } else if (typeof input['url'] === 'string') {
+    target = safePreview(input['url'], 60);
+  } else if (typeof input['query'] === 'string') {
+    target = safePreview(input['query'], 50);
+  }
+  const targetId =
+    typeof input['targetId'] === 'string' && input['targetId'].trim()
+      ? shortenPreviewId(input['targetId'])
+      : '';
+  const summary = [
+    operation,
+    target,
+    targetId && targetId !== target ? targetId : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  return (summary || safePreview(request.toolName, 40)).slice(0, 160);
 }
 
 /** Mirrors the old card's compact input fields, with control characters and sensitive values removed. */
 function permissionPreview(request: PermissionRequest): string {
   const input = request.toolInput;
-  let value = '';
+  if (isPiInput(input)) {
+    return piPermissionPreview(request, input);
+  }
+  let value: string;
   if (typeof input['command'] === 'string')
     value = safePreview(input['command'], 40);
   else if (typeof input['file_path'] === 'string') {
-    const parts = input['file_path'].replace(/\\/g, '/').split('/');
-    value = safePreview(
-      parts.length > 2
-        ? `.../${parts.slice(-2).join('/')}`
-        : input['file_path'],
-      50,
-    );
+    value = safePreview(shortenPreviewPath(input['file_path']), 50);
   } else if (typeof input['pattern'] === 'string')
     value = safePreview(input['pattern'], 30);
   else

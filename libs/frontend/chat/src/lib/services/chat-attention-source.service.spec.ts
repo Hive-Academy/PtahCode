@@ -313,6 +313,307 @@ describe('ChatAttentionSourceService', () => {
     },
   );
 
+  it('shows only operation and target in compact previews for Pi requests without Allow or internal fields', () => {
+    TestBed.inject(ChatAttentionSourceService);
+    permissions.set([
+      {
+        id: 'pi-write-preview',
+        toolName: 'file',
+        timestamp: 1,
+        timeoutAt: 0,
+        toolInput: {
+          target: '/tmp/demo-workspace/src/greeting.ts',
+          diff: { before: '', after: 'export const x = 1;' },
+          chatMode: 'ask',
+        },
+        description: 'write',
+        tabId: 'tab-1',
+        sessionId: 'session-1',
+      },
+    ]);
+    TestBed.tick();
+    const item = upsert.mock.lastCall?.[0];
+    expect(item?.permissionPreview).toBe('write · .../src/greeting.ts');
+    expect(item?.permissionPreview).not.toContain('chatMode');
+    expect(item?.permissionPreview).not.toContain('[structured input]');
+    expect(item?.actions.map((action) => action.id)).toEqual([
+      'deny',
+      'deny_with_message',
+      'open',
+    ]);
+  });
+
+  it('keeps distinct filenames in Pi path previews when directories are long or exceed 60 characters', () => {
+    TestBed.inject(ChatAttentionSourceService);
+    permissions.set([
+      {
+        id: 'pi-long-path-a',
+        toolName: 'file',
+        timestamp: 1,
+        timeoutAt: 0,
+        toolInput: {
+          target: '/workspace/twenty-char-folder/twenty-char-alpha-file.ts',
+          chatMode: 'ask',
+        },
+        description: 'edit',
+        tabId: 'tab-1',
+        sessionId: 'session-1',
+      },
+      {
+        id: 'pi-long-path-b',
+        toolName: 'file',
+        timestamp: 2,
+        timeoutAt: 0,
+        toolInput: {
+          target: '/workspace/twenty-char-folder/twenty-char-beta-file.ts',
+          chatMode: 'ask',
+        },
+        description: 'edit',
+        tabId: 'tab-1',
+        sessionId: 'session-1',
+      },
+      {
+        id: 'pi-over-60-path',
+        toolName: 'file',
+        timestamp: 3,
+        timeoutAt: 0,
+        toolInput: {
+          target:
+            '/workspace/very-long-parent-directory with spaces in name 1234567890/target-widget.ts',
+          chatMode: 'ask',
+        },
+        description: 'write',
+        tabId: 'tab-1',
+        sessionId: 'session-1',
+      },
+    ]);
+    TestBed.tick();
+    const items = upsert.mock.calls.slice(-3).map((call) => call[0]);
+    expect(items[0].permissionPreview).toBe(
+      'edit · .../twenty-char-folder/twenty-char-alpha-file.ts',
+    );
+    expect(items[1].permissionPreview).toBe(
+      'edit · .../twenty-char-folder/twenty-char-beta-file.ts',
+    );
+    expect(items[0].permissionPreview).not.toBe(items[1].permissionPreview);
+    expect(items[2].permissionPreview).toContain('target-widget.ts');
+    expect(items[2].permissionPreview).toContain('...');
+  });
+
+  it('includes a shortened targetId in Pi session and lane previews so distinct children do not collide', () => {
+    TestBed.inject(ChatAttentionSourceService);
+    permissions.set([
+      {
+        id: 'pi-stop-a',
+        toolName: 'session',
+        timestamp: 1,
+        timeoutAt: 0,
+        toolInput: {
+          action: 'stop',
+          target: 'ptah-pi',
+          targetId: 'child-session-alpha-1111111111',
+          chatMode: 'ask',
+        },
+        description: 'stop',
+        tabId: 'tab-1',
+        sessionId: 'session-1',
+      },
+      {
+        id: 'pi-stop-b',
+        toolName: 'session',
+        timestamp: 2,
+        timeoutAt: 0,
+        toolInput: {
+          action: 'stop',
+          target: 'ptah-pi',
+          targetId: 'child-session-beta-22222222222',
+          chatMode: 'ask',
+        },
+        description: 'stop',
+        tabId: 'tab-1',
+        sessionId: 'session-1',
+      },
+    ]);
+    TestBed.tick();
+    const items = upsert.mock.calls.slice(-2).map((call) => call[0]);
+    expect(items[0].permissionPreview).toBe(
+      'stop · ptah-pi · child-se...111111',
+    );
+    expect(items[1].permissionPreview).toBe(
+      'stop · ptah-pi · child-se...222222',
+    );
+    expect(items[0].permissionPreview).not.toBe(items[1].permissionPreview);
+  });
+
+  it('marks bidi, zero-width, and control characters with approvalTextParts in previews', () => {
+    TestBed.inject(ChatAttentionSourceService);
+    permissions.set([
+      {
+        id: 'pi-bidi-path',
+        toolName: 'file',
+        timestamp: 1,
+        timeoutAt: 0,
+        toolInput: {
+          target: '/repo/safe\u202E\u200Bevil.ts',
+          chatMode: 'ask',
+        },
+        description: 'write',
+        tabId: 'tab-1',
+        sessionId: 'session-1',
+      },
+      {
+        id: 'pi-ctrl-command',
+        toolName: 'shell',
+        timestamp: 2,
+        timeoutAt: 0,
+        toolInput: {
+          command: 'git status\r\n--short\u200B',
+          chatMode: 'ask',
+        },
+        description: 'shell',
+        tabId: 'tab-1',
+        sessionId: 'session-1',
+      },
+      {
+        id: 'non-pi-bidi',
+        toolName: 'Bash',
+        timestamp: 3,
+        timeoutAt: 0,
+        toolInput: {
+          command: ['echo \u202E password=', 'foo\u200B\u200Bbar'].join(''),
+        },
+        description: '',
+        tabId: 'tab-1',
+        sessionId: 'session-1',
+      },
+    ]);
+    TestBed.tick();
+    const items = upsert.mock.calls.slice(-3).map((call) => call[0]);
+    expect(items[0].permissionPreview).toBe(
+      'write · .../repo/safe[U+202E][U+200B]evil.ts',
+    );
+    expect(items[0].permissionPreview).not.toContain('\u202E');
+    expect(items[0].permissionPreview).not.toContain('\u200B');
+    expect(items[1].permissionPreview).toBe(
+      'shell · git status[U+000D] --short[U+200B]',
+    );
+    expect(items[2].permissionPreview).toBe(
+      'Input: echo [U+202E] password=***',
+    );
+  });
+
+  it('keeps distinct 40+ character dotless directory segments distinguishable in Pi previews without leaking tokens', () => {
+    TestBed.inject(ChatAttentionSourceService);
+    const dirAlpha = 'very-long-parent-directory-alpha-without-dot';
+    const dirBeta = 'very-long-parent-directory-beta-without-dot';
+    const opaqueToken = ['AbCdEfGhIjKlMnOpQrSt', 'UvWxYz0123456789abcd'].join(
+      '',
+    );
+    const skToken = ['sk-', '1234567890abcdef1234567890abcdef'].join('');
+    permissions.set([
+      {
+        id: 'pi-dotless-alpha',
+        toolName: 'file',
+        timestamp: 1,
+        timeoutAt: 0,
+        toolInput: {
+          target: `/workspace/${dirAlpha}/widget.ts`,
+          chatMode: 'ask',
+        },
+        description: 'edit',
+        tabId: 'tab-1',
+        sessionId: 'session-1',
+      },
+      {
+        id: 'pi-dotless-beta',
+        toolName: 'file',
+        timestamp: 2,
+        timeoutAt: 0,
+        toolInput: {
+          target: `/workspace/${dirBeta}/widget.ts`,
+          chatMode: 'ask',
+        },
+        description: 'edit',
+        tabId: 'tab-1',
+        sessionId: 'session-1',
+      },
+      {
+        id: 'pi-opaque-token-dir',
+        toolName: 'file',
+        timestamp: 3,
+        timeoutAt: 0,
+        toolInput: {
+          target: `/workspace/${opaqueToken}/widget.ts`,
+          chatMode: 'ask',
+        },
+        description: 'edit',
+        tabId: 'tab-1',
+        sessionId: 'session-1',
+      },
+      {
+        id: 'pi-sk-token-dir',
+        toolName: 'file',
+        timestamp: 4,
+        timeoutAt: 0,
+        toolInput: {
+          target: `/workspace/${skToken}/widget.ts`,
+          chatMode: 'ask',
+        },
+        description: 'edit',
+        tabId: 'tab-1',
+        sessionId: 'session-1',
+      },
+    ]);
+    TestBed.tick();
+    const items = upsert.mock.calls.slice(-4).map((call) => call[0]);
+    expect(items[0].permissionPreview).not.toBe('edit · .../***/widget.ts');
+    expect(items[1].permissionPreview).not.toBe('edit · .../***/widget.ts');
+    expect(items[0].permissionPreview).not.toBe(items[1].permissionPreview);
+    expect(items[0].permissionPreview).toContain('/widget.ts');
+    expect(items[1].permissionPreview).toContain('/widget.ts');
+    expect(items[2].permissionPreview).not.toContain(opaqueToken);
+    expect(items[2].permissionPreview).not.toContain('EfGhIjKlMnOpQrSt');
+    expect(items[2].permissionPreview).toContain('***');
+    expect(items[3].permissionPreview).toBe('edit · .../***/widget.ts');
+  });
+
+  it('keeps non-Pi file_path previews matching main behavior without middle cut or per-segment bypass', () => {
+    TestBed.inject(ChatAttentionSourceService);
+    permissions.set([
+      {
+        id: 'non-pi-long-path',
+        toolName: 'Write',
+        timestamp: 1,
+        timeoutAt: 0,
+        toolInput: {
+          file_path: '/workspace/twenty-char-folder/twenty-char-alpha-file.ts',
+        },
+        description: '',
+        tabId: 'tab-1',
+        sessionId: 'session-1',
+      },
+      {
+        id: 'non-pi-end-cut-path',
+        toolName: 'Write',
+        timestamp: 2,
+        timeoutAt: 0,
+        toolInput: {
+          file_path:
+            '/workspace/very-long-parent-directory with spaces in name 1234567890/target-widget.ts',
+        },
+        description: '',
+        tabId: 'tab-1',
+        sessionId: 'session-1',
+      },
+    ]);
+    TestBed.tick();
+    const items = upsert.mock.calls.slice(-2).map((call) => call[0]);
+    expect(items[0].permissionPreview).toBe('Input: .../***.ts');
+    expect(items[1].permissionPreview).toBe(
+      'Input: .../very-long-parent-directory with spaces in name...',
+    );
+  });
+
   it('withdraws a permission when its owner tab closes', () => {
     const source = TestBed.inject(ChatAttentionSourceService);
     permissions.set([

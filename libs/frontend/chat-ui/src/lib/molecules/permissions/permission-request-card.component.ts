@@ -1,11 +1,14 @@
 import {
   Component,
+  ElementRef,
+  afterRenderEffect,
   input,
   output,
   signal,
   computed,
   effect,
   inject,
+  viewChild,
   ChangeDetectionStrategy,
 } from '@angular/core';
 import {
@@ -47,16 +50,30 @@ import {
   isBashToolInput,
   isGrepToolInput,
   isGlobToolInput,
+  type EditToolInput,
 } from '@ptah-extension/shared';
+import { DiffDisplayComponent } from '../tool-execution/diff-display.component';
 
-interface ApprovalDetailRow {
+interface ApprovalScalarRow {
+  readonly kind: 'scalar';
   readonly key: string;
   readonly label: string;
   readonly parts: readonly ApprovalTextPart[];
 }
 
+interface ApprovalDiffRow {
+  readonly kind: 'diff';
+  readonly key: string;
+  readonly label: string;
+  readonly toolInput: EditToolInput;
+}
+
+type ApprovalDetailRow = ApprovalScalarRow | ApprovalDiffRow;
+
 interface ApprovalDetailsModel {
   readonly rows: readonly ApprovalDetailRow[];
+  readonly hasHiddenChars: boolean;
+  readonly hasDiff: boolean;
 }
 
 const FIELD_PRIORITY: readonly string[] = [
@@ -163,22 +180,91 @@ function extractUrlHost(rawUrl: string): string | null {
 /** Host objects of a Pi lane whose fields are shown as separate rows. */
 const FLAT_OBJECTS = new Set(['options', 'configuredAgent']);
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isPiDiffObject(
+  field: string,
+  parent: string,
+  value: unknown,
+): value is Record<string, unknown> {
+  if (parent || field !== 'diff' || !isPlainRecord(value)) return false;
+  return (
+    typeof value['before'] === 'string' || typeof value['after'] === 'string'
+  );
+}
+
 function buildApprovalInputDetails(
   toolInput: Record<string, unknown>,
 ): ApprovalDetailsModel {
-  const rows: (ApprovalDetailRow & { field: string; text: string })[] = [];
-  const add = (path: string, field: string, label: string, text: string) => {
+  const rows: (ApprovalDetailRow & { field: string })[] = [];
+  let hasHiddenChars = false;
+  const toParts = (text: string): readonly ApprovalTextPart[] => {
+    const parts = approvalTextParts(text, { keepCarriageReturn: true });
+    if (parts.some((part) => part.marker)) hasHiddenChars = true;
+    return parts;
+  };
+  const uniqueKey = (path: string): string => {
     // A literal key such as "options.model" can equal a nested path; each row keeps its own key.
     let key = path;
     for (let n = 2; rows.some((row) => row.key === key); n++)
       key = `${path}#${n}`;
+    return key;
+  };
+  const add = (path: string, field: string, label: string, text: string) => {
     rows.push({
-      key,
+      kind: 'scalar',
+      key: uniqueKey(path),
       field,
       label,
-      text,
-      parts: approvalTextParts(text, { keepCarriageReturn: true }),
+      parts: toParts(text),
     });
+  };
+  const addDiff = (
+    path: string,
+    field: string,
+    label: string,
+    value: Record<string, unknown>,
+  ) => {
+    const before = typeof value['before'] === 'string' ? value['before'] : '';
+    const after = typeof value['after'] === 'string' ? value['after'] : '';
+    toParts(before);
+    toParts(after);
+    const targetPath =
+      typeof toolInput['target'] === 'string' ? toolInput['target'] : '';
+    rows.push({
+      kind: 'diff',
+      key: uniqueKey(path),
+      field,
+      label,
+      toolInput: {
+        file_path: targetPath,
+        old_string: before,
+        new_string: after,
+      },
+    });
+    for (const [extraKey, extraValue] of Object.entries(value)) {
+      if (extraValue === undefined) continue;
+      if (
+        (extraKey === 'before' || extraKey === 'after') &&
+        typeof extraValue === 'string'
+      ) {
+        continue;
+      }
+      const extraPath = `${path}.${extraKey}`;
+      if (extraValue === null)
+        add(extraPath, extraKey, `Diff ${extraKey}`, 'none');
+      else if (isScalarValue(extraValue))
+        add(extraPath, extraKey, `Diff ${extraKey}`, scalarText(extraValue));
+      else
+        add(
+          extraPath,
+          extraKey,
+          `Diff ${extraKey}`,
+          JSON.stringify(extraValue, null, 2) ?? String(extraValue),
+        );
+    }
   };
   const visit = (value: object, parent: string): void => {
     for (const [field, item] of Object.entries(value) as [string, unknown][]) {
@@ -213,6 +299,8 @@ function buildApprovalInputDetails(
             );
         }
         add(path, field, label, scalarText(item));
+      } else if (isPiDiffObject(field, parent, item)) {
+        addDiff(path, field, field === 'diff' ? 'Diff' : label, item);
       } else if (!parent && FLAT_OBJECTS.has(field) && !Array.isArray(item))
         visit(item, path);
       else
@@ -227,7 +315,11 @@ function buildApprovalInputDetails(
   };
 
   rows.sort((a, b) => rankOf(a.field) - rankOf(b.field));
-  return { rows };
+  return {
+    rows,
+    hasHiddenChars,
+    hasDiff: rows.some((row) => row.kind === 'diff'),
+  };
 }
 
 /**
@@ -254,12 +346,13 @@ function buildApprovalInputDetails(
     LucideAngularModule,
     BrowserApprovalDetailsComponent,
     DenyMessagePopoverComponent,
+    DiffDisplayComponent,
     PtahBadgeDirective,
     PtahButtonDirective,
   ],
   template: `
     <div
-      class="relative min-w-0 bg-base-300/30 rounded border-l-2"
+      class="relative min-w-0 [container-type:inline-size] bg-base-300/30 rounded border-l-2"
       [class.animate-glow]="!isExpiringSoon()"
       [class.animate-glow-urgent]="isExpiringSoon()"
       [style.border-left-color]="getToolColor()"
@@ -334,8 +427,8 @@ function buildApprovalInputDetails(
           <span class="flex-1"></span>
         } @else {
           <span
-            class="text-base-content-muted truncate flex-1 font-mono text-[10px]"
-            [title]="getFormattedDescriptionPlain()"
+            class="text-base-content-muted min-w-0 flex-1 font-mono text-[10px] [overflow-wrap:anywhere] [@container(max-width:480px)]:order-last [@container(max-width:480px)]:flex-none [@container(max-width:480px)]:basis-full"
+            [title]="getHeaderTitle()"
           >
             {{ getFormattedDescriptionPlain() }}
           </span>
@@ -346,7 +439,7 @@ function buildApprovalInputDetails(
           ptahBadge
           size="xs"
           [tone]="isExpiringSoon() ? 'err' : 'warn'"
-          class="font-mono px-1.5 gap-0.5 flex-shrink-0"
+          class="font-mono px-1.5 gap-0.5 flex-shrink-0 [@container(max-width:480px)]:ml-auto"
         >
           <lucide-angular [img]="ClockIcon" class="w-2.5 h-2.5" />
           {{ remainingTime() }}
@@ -362,41 +455,88 @@ function buildApprovalInputDetails(
       } @else if (inputDetails(); as details) {
         <div class="px-2 pb-2" data-testid="permission-input-details">
           @if (details.rows.length > 0) {
+            @if (inputOverflows()) {
+              <p
+                class="mb-1 text-[11px] font-semibold text-base-content"
+                data-testid="permission-input-scroll-hint"
+              >
+                Scroll to read all tool inputs.
+              </p>
+            }
             <div
+              #inputScroll
               role="region"
               tabindex="0"
               aria-label="Proposed tool inputs"
-              class="max-h-48 overflow-y-auto rounded-[var(--ptah-card-radius)] border border-surface-border bg-base-100 p-[var(--ptah-gap-controls)] text-xs text-base-content focus-visible:outline focus-visible:outline-[length:var(--ptah-focus-ring-width)] focus-visible:outline-offset-[length:var(--ptah-focus-ring-offset)] focus-visible:outline-[color:var(--ptah-focus-ring-color)]"
+              class="overflow-y-auto rounded-[var(--ptah-card-radius)] border border-surface-border bg-base-100 p-[var(--ptah-gap-controls)] text-xs text-base-content focus-visible:outline focus-visible:outline-[length:var(--ptah-focus-ring-width)] focus-visible:outline-offset-[length:var(--ptah-focus-ring-offset)] focus-visible:outline-[color:var(--ptah-focus-ring-color)]"
+              [class.max-h-64]="!details.hasDiff"
+              [class.max-h-96]="details.hasDiff"
               data-testid="permission-input-scroll"
             >
+              @if (details.hasHiddenChars) {
+                <p
+                  class="mb-1.5 text-[11px] text-base-content-muted"
+                  data-testid="permission-input-hidden-hint"
+                >
+                  Hidden characters are shown as codes, for example
+                  <span
+                    class="rounded-sm border border-current px-0.5 text-[0.9em] font-semibold text-state-err"
+                    >U+200B</span
+                  >.
+                </p>
+              }
               <dl class="m-0 flex flex-col gap-[var(--ptah-gap-label)]">
                 @for (row of details.rows; track row.key) {
-                  <div
-                    class="flex flex-wrap items-baseline gap-x-[var(--ptah-gap-controls)] gap-y-0.5 min-w-0"
-                    [attr.data-testid]="'permission-input-row-' + row.key"
-                  >
-                    <dt class="font-semibold text-base-content-muted shrink-0">
-                      {{ row.label }}
-                    </dt>
-                    <dd
-                      dir="ltr"
-                      class="m-0 min-w-0 font-mono text-base-content [overflow-wrap:anywhere] whitespace-pre-wrap"
-                      [attr.data-testid]="'permission-input-value-' + row.key"
+                  @if (row.kind === 'diff') {
+                    <div
+                      class="flex flex-col gap-1 min-w-0"
+                      [attr.data-testid]="'permission-input-row-' + row.key"
                     >
-                      @for (part of row.parts; track $index) {
-                        @if (part.marker) {
-                          <span
-                            class="rounded-sm border border-current px-0.5 text-[0.9em] font-semibold text-state-err"
-                            data-hidden-character
-                            >{{ part.text }}</span
-                          >
-                        } @else {
-                          <!-- No loose text: it would keep a space on each side. -->
-                          <ng-container>{{ part.text }}</ng-container>
+                      <dt class="sr-only">
+                        {{ row.label }}
+                      </dt>
+                      <dd
+                        class="m-0 min-w-0"
+                        [attr.data-testid]="'permission-input-value-' + row.key"
+                      >
+                        <ptah-diff-display
+                          [toolInput]="row.toolInput"
+                          [replacements]="0"
+                          [showHiddenCharacters]="true"
+                          [constrainHeight]="false"
+                        />
+                      </dd>
+                    </div>
+                  } @else {
+                    <div
+                      class="flex flex-wrap items-baseline gap-x-[var(--ptah-gap-controls)] gap-y-0.5 min-w-0"
+                      [attr.data-testid]="'permission-input-row-' + row.key"
+                    >
+                      <dt
+                        class="font-semibold text-base-content-muted shrink-0"
+                      >
+                        {{ row.label }}
+                      </dt>
+                      <dd
+                        dir="ltr"
+                        class="m-0 min-w-0 font-mono text-base-content [overflow-wrap:anywhere] whitespace-pre-wrap"
+                        [attr.data-testid]="'permission-input-value-' + row.key"
+                      >
+                        @for (part of row.parts; track $index) {
+                          @if (part.marker) {
+                            <span
+                              class="rounded-sm border border-current px-0.5 text-[0.9em] font-semibold text-state-err"
+                              data-hidden-character
+                              >{{ part.text }}</span
+                            >
+                          } @else {
+                            <!-- No loose text: it would keep a space on each side. -->
+                            <ng-container>{{ part.text }}</ng-container>
+                          }
                         }
-                      }
-                    </dd>
-                  </div>
+                      </dd>
+                    </div>
+                  }
                 }
               </dl>
             </div>
@@ -518,6 +658,9 @@ export class PermissionRequestCardComponent {
   private expiredRequestId: string | null = null;
   private readonly _isDenyPopoverOpen = signal(false);
   readonly isDenyPopoverOpen = this._isDenyPopoverOpen.asReadonly();
+  private readonly inputScrollEl =
+    viewChild<ElementRef<HTMLElement>>('inputScroll');
+  protected readonly inputOverflows = signal(false);
 
   /**
    * Computed signal for countdown timer
@@ -575,13 +718,63 @@ export class PermissionRequestCardComponent {
         });
       }
     });
+    const measure = (): void => {
+      const scroll = this.inputScrollEl()?.nativeElement;
+      this.inputOverflows.set(
+        !!scroll && scroll.scrollHeight > scroll.clientHeight + 1,
+      );
+    };
+    afterRenderEffect(() => {
+      this.request();
+      this.inputDetails();
+      measure();
+    });
+    effect((onCleanup) => {
+      const scroll = this.inputScrollEl()?.nativeElement;
+      if (!scroll || typeof ResizeObserver === 'undefined') return;
+      const observer = new ResizeObserver(measure);
+      observer.observe(scroll);
+      onCleanup(() => observer.disconnect());
+    });
+  }
+
+  protected getHeaderTitle(): string {
+    const req = this.request();
+    const toolInput = req.toolInput;
+    if (!isPiInput(toolInput)) {
+      return this.getFormattedDescriptionPlain();
+    }
+    if (typeof toolInput['command'] === 'string') {
+      return toolInput['command'];
+    }
+    if (isPiFileToolInput(req.toolName, toolInput)) {
+      const op = req.description.trim();
+      return op && op.toLowerCase() !== req.toolName.toLowerCase()
+        ? `${op}: ${toolInput.target}`
+        : toolInput.target;
+    }
+    if (typeof toolInput['target'] === 'string' && toolInput['target']) {
+      return toolInput['target'];
+    }
+    return req.description;
+  }
+
+  private effectiveFileTool(): string {
+    const req = this.request();
+    if (isPiFileToolInput(req.toolName, req.toolInput)) {
+      const op = req.description.trim().toLowerCase();
+      if (op === 'edit') return 'Edit';
+      if (op === 'write') return 'Write';
+      if (op === 'read') return 'Read';
+    }
+    return req.toolName;
   }
 
   /**
    * Get tool-specific icon
    */
   protected getToolIcon(): typeof File {
-    const toolName = this.request().toolName;
+    const toolName = this.effectiveFileTool();
     switch (toolName) {
       case 'Read':
       case 'Write':
@@ -604,7 +797,7 @@ export class PermissionRequestCardComponent {
    * Uses oklch CSS variables for theme-aware styling
    */
   protected getToolColor(): string {
-    const toolName = this.request().toolName;
+    const toolName = this.effectiveFileTool();
     switch (toolName) {
       case 'Read':
         return 'oklch(var(--in))'; // info (blue) - file reading
@@ -627,7 +820,7 @@ export class PermissionRequestCardComponent {
    * Get the tool-specific badge tone.
    */
   protected getToolBadgeTone(): 'info' | 'ok' | 'warn' | 'accent' {
-    const toolName = this.request().toolName;
+    const toolName = this.effectiveFileTool();
     switch (toolName) {
       case 'Read':
         return 'info'; // file reading
@@ -671,7 +864,8 @@ export class PermissionRequestCardComponent {
       return `Edit file: \`${filePath}\``;
     }
     if (isPiFileToolInput(this.request().toolName, toolInput)) {
-      return `File: \`${toolInput.target}\``;
+      const op = this.request().description.trim();
+      return `${op || 'File'}: \`${toolInput.target}\``;
     }
     if (isGlobToolInput(toolInput)) {
       const pattern = toolInput.pattern;
@@ -711,7 +905,11 @@ export class PermissionRequestCardComponent {
       return this.shortenPath(toolInput.file_path);
     }
     if (isPiFileToolInput(this.request().toolName, toolInput)) {
-      return this.shortenPath(toolInput.target);
+      const shortPath = this.shortenPath(toolInput.target);
+      const op = this.request().description.trim();
+      return op && op.toLowerCase() !== this.request().toolName.toLowerCase()
+        ? `${op} · ${shortPath}`
+        : shortPath;
     }
     if (isGlobToolInput(toolInput)) {
       const pattern = toolInput.pattern;

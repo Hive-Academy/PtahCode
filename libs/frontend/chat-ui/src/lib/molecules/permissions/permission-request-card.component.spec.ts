@@ -327,7 +327,7 @@ describe(PermissionRequestCardComponent.name, () => {
       rights: 'Git can start programs from this file.',
     }).map(([label]) => label);
     expect(labels[0]).toBe('Rights');
-    expect(labels).toContain('diff');
+    expect(labels).toContain('Diff');
   });
 
   it('shows the model, effort, role and files of a lane from its options', () => {
@@ -542,7 +542,7 @@ describe(PermissionRequestCardComponent.name, () => {
     expect(scrollBox?.contains(allowBtn)).toBe(false);
   });
 
-  it('shows the shortened path in the header and full target details for Pi file edit cards', () => {
+  it('shows the operation name and shortened path in the header and reuses ptah-diff-display for Pi file edit cards', () => {
     render({
       id: 'pi-file-edit',
       toolName: 'file',
@@ -551,7 +551,10 @@ describe(PermissionRequestCardComponent.name, () => {
         target: '/workspace/repo/src/app/widget.ts',
         revision: '1:2:3',
         foldersToCreate: ['/workspace/repo/src/app', '/workspace/repo/src'],
-        diff: { before: 'old', after: 'new' },
+        diff: {
+          before: 'old line 1\nold line 2',
+          after: 'new line 1\nnew line 2',
+        },
         chatMode: 'ask',
       },
       timestamp: 1_000,
@@ -559,7 +562,7 @@ describe(PermissionRequestCardComponent.name, () => {
     });
 
     const root = fixture.nativeElement as HTMLElement;
-    expect(root.textContent).toContain('.../app/widget.ts');
+    expect(root.textContent).toContain('edit · .../app/widget.ts');
     expect(
       root.querySelector('[data-testid="permission-input-value-target"]')
         ?.textContent,
@@ -575,10 +578,52 @@ describe(PermissionRequestCardComponent.name, () => {
         2,
       ),
     );
+    const diffEl = root.querySelector(
+      '[data-testid="permission-input-value-diff"] ptah-diff-display',
+    );
+    expect(diffEl).not.toBeNull();
     expect(
-      root.querySelector('[data-testid="permission-input-value-diff"]')
+      diffEl?.querySelector('[data-testid="diff-counts"] .sr-only')
         ?.textContent,
-    ).toBe(JSON.stringify({ before: 'old', after: 'new' }, null, 2));
+    ).toBe('2 lines removed, 2 lines added');
+    expect(
+      Array.from(diffEl?.querySelectorAll('.diff-code') ?? []).map(
+        (el) => el.textContent,
+      ),
+    ).toEqual(['old line 1', 'old line 2', 'new line 1', 'new line 2']);
+    expect(diffEl?.textContent).not.toContain('"before"');
+    expect(diffEl?.textContent).not.toContain('\\n');
+  });
+
+  it('shows the write operation in the header and added lines in ptah-diff-display for new files', () => {
+    render({
+      id: 'pi-file-write',
+      toolName: 'file',
+      description: 'write',
+      toolInput: {
+        target: '/workspace/repo/src/greeting.ts',
+        diff: { before: '', after: 'export const x = 1;\nexport const y = 2;' },
+        chatMode: 'ask',
+      },
+      timestamp: 1_000,
+      timeoutAt: 0,
+    });
+
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.textContent).toContain('write · .../src/greeting.ts');
+    const diffEl = root.querySelector(
+      '[data-testid="permission-input-value-diff"] ptah-diff-display',
+    );
+    expect(diffEl).not.toBeNull();
+    expect(
+      diffEl?.querySelector('[data-testid="diff-counts"] .sr-only')
+        ?.textContent,
+    ).toBe('0 lines removed, 2 lines added');
+    expect(
+      Array.from(diffEl?.querySelectorAll('.diff-code') ?? []).map(
+        (el) => el.textContent,
+      ),
+    ).toEqual(['export const x = 1;', 'export const y = 2;']);
   });
 
   it('shows arrays and nested objects in full as JSON and binds text safely', () => {
@@ -666,16 +711,134 @@ describe(PermissionRequestCardComponent.name, () => {
     expect(value?.textContent).toContain('U+000D\nrm -rf build');
   });
 
-  it('shows CRLF before and LF after in a Pi diff as JSON escapes', () => {
+  it('keeps CRLF and hidden characters visible in ptah-diff-display for Pi diffs without innerHTML', () => {
+    const htmlPayload = '<img src=x onerror=alert(1)>\u200B';
     piRows('file', {
       target: '/workspace/a.txt',
-      diff: { before: 'a\r\nb', after: 'a\nb' },
+      diff: { before: 'a\r\nb', after: `${htmlPayload}\nc` },
     });
-    const value = fixture.nativeElement.querySelector(
-      '[data-testid="permission-input-value-diff"]',
+    const diffEl = fixture.nativeElement.querySelector(
+      '[data-testid="permission-input-value-diff"] ptah-diff-display',
     );
-    expect(value?.textContent).toContain('"before": "a\\r\\nb"');
-    expect(value?.textContent).toContain('"after": "a\\nb"');
+    const removed = diffEl?.querySelectorAll(
+      '[data-kind="removed"] .diff-code',
+    );
+    const added = diffEl?.querySelectorAll('[data-kind="added"] .diff-code');
+    expect(
+      removed?.[0]?.querySelector('[data-hidden-character]')?.textContent,
+    ).toBe('U+000D');
+    expect(removed?.[0]?.textContent).toBe('aU+000D');
+    expect(removed?.[1]?.textContent).toBe('b');
+    expect(
+      added?.[0]?.querySelector('[data-hidden-character]')?.textContent,
+    ).toBe('U+200B');
+    expect(added?.[0]?.querySelector('img')).toBeNull();
+    expect(added?.[0]?.textContent).toBe('<img src=x onerror=alert(1)>U+200B');
+    expect(added?.[1]?.textContent).toBe('c');
+    expect(
+      fixture.nativeElement.querySelector(
+        '[data-testid="permission-input-hidden-hint"]',
+      ),
+    ).not.toBeNull();
+  });
+
+  it('keeps non-Pi shortened headers unchanged without a show-full toggle or full-text title', () => {
+    const longCommand =
+      'echo "very safe prefix" && rm -rf /tmp/some-hidden-tail-argument-to-check';
+    render({
+      id: 'claude-bash',
+      toolName: 'Bash',
+      description: 'Run command',
+      toolInput: { command: longCommand },
+      timestamp: 1_000,
+      timeoutAt: 0,
+    });
+    const root = fixture.nativeElement as HTMLElement;
+    const headerSpan = root.querySelector('span[title]') as HTMLElement;
+    expect(headerSpan.getAttribute('title')).toBe(
+      'echo "very safe prefix" && rm -rf /tmp/s...',
+    );
+    expect(
+      root.querySelector('[data-testid="toggle-full-header-text"]'),
+    ).toBeNull();
+    expect(
+      root.querySelector('[data-testid="permission-full-text-details"]'),
+    ).toBeNull();
+  });
+
+  it('shows full untruncated target and command in Pi card title and input region without a show-full toggle', () => {
+    const longTarget = '/workspace/a/b/c/d/very-long-target-file.ts';
+    render({
+      id: 'pi-file-title',
+      toolName: 'file',
+      description: 'edit',
+      toolInput: { target: longTarget, chatMode: 'ask' },
+      timestamp: 1_000,
+      timeoutAt: 0,
+    });
+    const root = fixture.nativeElement as HTMLElement;
+    const headerSpan = root.querySelector('span[title]') as HTMLElement;
+    expect(headerSpan.getAttribute('title')).toBe(`edit: ${longTarget}`);
+    expect(
+      root.querySelector('[data-testid="toggle-full-header-text"]'),
+    ).toBeNull();
+    expect(
+      root.querySelector('[data-testid="permission-input-value-target"]')
+        ?.textContent,
+    ).toBe(longTarget);
+  });
+
+  it('uses a single scroll region for Pi diffs with a scroll hint when overflowing', () => {
+    const inputScrollSpy = jest
+      .spyOn(HTMLElement.prototype, 'scrollHeight', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        return this.getAttribute('data-testid') === 'permission-input-scroll'
+          ? 400
+          : 100;
+      });
+    const inputClientSpy = jest
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        return this.getAttribute('data-testid') === 'permission-input-scroll'
+          ? 200
+          : 100;
+      });
+    try {
+      render({
+        id: 'pi-diff-single-scroll',
+        toolName: 'file',
+        description: 'edit',
+        toolInput: {
+          target: '/workspace/repo/src/app.ts',
+          diff: { before: 'old\n'.repeat(40), after: 'new\n'.repeat(40) },
+          chatMode: 'ask',
+        },
+        timestamp: 1_000,
+        timeoutAt: 0,
+      });
+      const root = fixture.nativeElement as HTMLElement;
+      const inputScroll = root.querySelector(
+        '[data-testid="permission-input-scroll"]',
+      ) as HTMLElement | null;
+      const diffContainer = root.querySelector(
+        'ptah-diff-display .diff-container',
+      ) as HTMLElement | null;
+      expect(inputScroll?.classList).toContain('max-h-96');
+      expect(inputScroll?.classList).not.toContain('max-h-64');
+      expect(inputScroll?.classList).toContain('overflow-y-auto');
+      expect(diffContainer).not.toBeNull();
+      expect(diffContainer?.classList).not.toContain('max-h-64');
+      expect(diffContainer?.classList).not.toContain('overflow-y-auto');
+      expect(diffContainer?.getAttribute('tabindex')).toBeNull();
+      expect(
+        root.querySelector('[data-testid="permission-input-scroll-hint"]')
+          ?.textContent,
+      ).toContain('Scroll to read all tool inputs.');
+      expect(root.querySelector('[data-testid="diff-scroll-hint"]')).toBeNull();
+    } finally {
+      inputScrollSpy.mockRestore();
+      inputClientSpy.mockRestore();
+    }
   });
 
   it('announces only the header of a Pi card and labels the input region', () => {
@@ -731,5 +894,66 @@ describe(PermissionRequestCardComponent.name, () => {
       root.querySelector('[data-testid="permission-input-details"]'),
     ).toBeNull();
     expect(root.textContent).not.toContain('a.ts');
+  });
+
+  it('wraps the header target at narrow widths instead of truncating the filename and avoids duplicate Diff labels', () => {
+    render({
+      id: 'pi-narrow-long-edit',
+      toolName: 'file',
+      description: 'edit',
+      toolInput: {
+        target:
+          '/tmp/demo-workspace/packages/very-long/with-many-segments/configuration-values.service.implementation.ts',
+        diff: {
+          before: 'const a = 1;\n',
+          after: 'const a = 2;\n',
+        },
+        chatMode: 'ask',
+      },
+      timestamp: 1_000,
+      timeoutAt: 0,
+    });
+
+    const root = fixture.nativeElement as HTMLElement;
+    const card = root.firstElementChild as HTMLElement;
+    expect(card.className).toContain('[container-type:inline-size]');
+    const headerDesc = root.querySelector('span[title]') as HTMLElement;
+    expect(headerDesc.className).not.toContain('truncate');
+    expect(headerDesc.className).toContain('[overflow-wrap:anywhere]');
+    expect(headerDesc.className).toContain(
+      '[@container(max-width:480px)]:basis-full',
+    );
+    expect(headerDesc.textContent?.trim()).toContain(
+      'configuration-values.service.implementation.ts',
+    );
+
+    const diffDt = root.querySelector(
+      '[data-testid="permission-input-row-diff"] dt',
+    );
+    expect(diffDt?.classList).toContain('sr-only');
+    const diffLabel = root.querySelector(
+      '[data-testid="permission-input-value-diff"] [data-testid="diff-label"]',
+    );
+    expect(diffLabel?.textContent?.trim()).toBe('Diff');
+  });
+
+  it('keeps max-h-64 on non-diff Pi input cards while giving diff cards max-h-96', () => {
+    render({
+      id: 'pi-non-diff',
+      toolName: 'shell',
+      description: 'Run command',
+      toolInput: {
+        command: 'echo ok && '.repeat(30),
+        chatMode: 'ask',
+      },
+      timestamp: 1_000,
+      timeoutAt: 0,
+    });
+
+    const nonDiffScroll = (fixture.nativeElement as HTMLElement).querySelector(
+      '[data-testid="permission-input-scroll"]',
+    );
+    expect(nonDiffScroll?.classList).toContain('max-h-64');
+    expect(nonDiffScroll?.classList).not.toContain('max-h-96');
   });
 });

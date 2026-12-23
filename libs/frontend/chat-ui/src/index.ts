@@ -130,6 +130,8 @@ export {
 export { CompactionMarkerComponent } from './lib/molecules/notifications/compaction-marker.component';
 export { CompactionNotificationComponent } from './lib/molecules/notifications/compaction-notification.component';
 export {
+  approvalTextParts,
+  isPiInput,
   needsFullApprovalCard,
   needsFullApprovalText,
 } from './lib/molecules/permissions/browser-approval';
