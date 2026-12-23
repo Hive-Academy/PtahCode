@@ -8,15 +8,12 @@ import {
 } from '@angular/core';
 import { ClaudeRpcService, ClockService } from '@ptah-extension/core';
 import {
-  type ClipConsent,
-  transcribeApproved,
+  type SpeechConsent,
+  sendSpeech,
+  transcriptionRequest,
 } from '@ptah-extension/live-voice';
 
 export type VoiceInputState = 'idle' | 'recording' | 'transcribing';
-
-/** The provider that a recording may go to, or the message that says why it may not. */
-export type UploadApproval =
-  Exclude<ClipConsent, string> | { readonly refused: string };
 
 export interface VoiceTranscriptionResult {
   readonly ok: boolean;
@@ -142,9 +139,9 @@ export class VoiceInputService {
     this.startTimers(onLimit);
   }
 
-  /** `approve` runs before the audio leaves; a refusal from it stops the upload. */
+  /** `ask` runs before the audio leaves; a refusal from it stops the upload. */
   async stopRecording(
-    approve: () => Promise<UploadApproval>,
+    ask: () => Promise<SpeechConsent>,
   ): Promise<VoiceTranscriptionResult | null> {
     // The first stop owns the audio; a second one must not discard it.
     if (this._state() === 'transcribing') return null;
@@ -181,7 +178,7 @@ export class VoiceInputService {
     }
 
     try {
-      const result = await this.transcribe(blob, approve);
+      const result = await this.transcribe(blob, ask);
       this._state.set('idle');
       if (!result.ok && result.error) {
         this._error.set(result.error);
@@ -205,23 +202,26 @@ export class VoiceInputService {
 
   private async transcribe(
     blob: Blob,
-    approve: () => Promise<UploadApproval>,
+    ask: () => Promise<SpeechConsent>,
   ): Promise<VoiceTranscriptionResult> {
     const audioBase64 = await this.blobToBase64(blob);
-    let refused = '';
-    const result = await transcribeApproved(
+    const outcome = await sendSpeech(
       this.rpcService,
-      { audioBase64, mimeType: this.mimeType },
+      transcriptionRequest({ audioBase64, mimeType: this.mimeType }),
+      ask,
       TRANSCRIBE_TIMEOUT_MS,
-      async () => {
-        const approval = await approve();
-        if ('providerId' in approval) return approval.providerId;
-        refused = approval.refused;
-        return null;
-      },
     );
-    if (!result) return { ok: false, error: refused };
-
+    if (outcome.kind === 'not-sent') {
+      const messages = {
+        declined: 'The recording was not sent for transcription.',
+        unknown:
+          'Could not read the voice settings. The recording was not sent.',
+        cancelled:
+          'The recording was not sent, because this composer is no longer in use.',
+      };
+      return { ok: false, error: messages[outcome.reason] };
+    }
+    const result = outcome.result;
     if (!result.success || !result.data) {
       return {
         ok: false,

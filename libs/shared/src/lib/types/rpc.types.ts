@@ -3604,6 +3604,12 @@ export interface VoiceSynthesizeParams {
   text: string;
   /** Voice id override; defaults to the configured TTS voice. */
   voice?: string;
+  /**
+   * The provider that the user agreed to. If another one is active when the
+   * host is about to synthesize, the text is not sent and the result has the
+   * code `VOICE_PROVIDER_CHANGED`. Absent: the active provider is used.
+   */
+  expectedProviderId?: 'local' | 'elevenlabs';
 }
 
 export type VoiceSynthesizeResult =
