@@ -483,6 +483,18 @@ export class VoiceRpcHandlers {
     }
 
     try {
+      // Any client can change the provider. No await may come between this
+      // check and `activeTts()`, or the text could go to another provider.
+      const providerId = this.selector.activeProviderId('tts');
+      const { expectedProviderId } = parsed.data;
+      if (expectedProviderId && expectedProviderId !== providerId) {
+        return {
+          ok: false,
+          code: VOICE_PROVIDER_CHANGED,
+          providerId,
+          error: 'The speech provider changed. The text was not sent.',
+        };
+      }
       const { audio, mimeType } = await this.selector
         .activeTts()
         .synthesize({ text: parsed.data.text, voice: parsed.data.voice });
