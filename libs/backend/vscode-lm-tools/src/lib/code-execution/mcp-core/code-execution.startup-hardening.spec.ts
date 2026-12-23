@@ -179,4 +179,14 @@ describe('execute_code: no host object reaches the code', () => {
     },
     60000,
   );
+
+  it('ends a run with an error when the error object cannot be converted', async () => {
+    const outcome = run(`
+      Object.defineProperty(Object.prototype, 'toJSON', {
+        value: function () { throw new Error('no'); },
+        configurable: true,
+      });
+      throw new Error('first');`);
+    await expect(outcome).rejects.toThrow();
+  }, 20000);
 });
