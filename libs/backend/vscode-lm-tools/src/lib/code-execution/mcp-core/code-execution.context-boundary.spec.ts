@@ -23,7 +23,7 @@ import {
 } from './code-execution.engine';
 import { handleMCPRequest } from './protocol-dispatcher';
 import { buildSandboxEnv, buildSandboxFlags } from './sandbox-process';
-import { WORKER_LOCK_SOURCE } from './sandbox-child-source';
+import { WORKER_PRELUDE_SOURCE } from './sandbox-child-source';
 import type { MCPRequest } from './types/mcp-protocol.types';
 import type { PtahAPI } from '../types';
 
@@ -187,9 +187,52 @@ describe('execute_code execution context', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     });
 
+    it('lists each limit that could not be set', async () => {
+      const script = `var wt = require('node:worker_threads');
+Object.defineProperty(require('node:os'), 'homedir', { value: function () {}, writable: false, configurable: false });
+${WORKER_PRELUDE_SOURCE}
+process.stdout.write(JSON.stringify(lockFailures));`;
+      expect(JSON.parse(await runLikeExecutionProcess(script))).toEqual([
+        'homedir',
+      ]);
+    });
+
+    it.each([
+      [
+        'Error.captureStackTrace',
+        `Object.defineProperty(Error, 'captureStackTrace', { value: Error.captureStackTrace, writable: false, configurable: false });`,
+      ],
+      [
+        'Error.prepareStackTrace',
+        `Object.defineProperty(Error, 'prepareStackTrace', { value: function () {}, writable: false, configurable: false });`,
+      ],
+      [
+        'process.ppid',
+        `Object.defineProperty(process, 'ppid', { value: 5, writable: false, configurable: false });`,
+      ],
+    ])(
+      'lists %s when it is already fixed to another value',
+      async (name, pre) => {
+        const script = `var wt = require('node:worker_threads');
+${pre}
+${WORKER_PRELUDE_SOURCE}
+process.stdout.write(JSON.stringify(lockFailures));`;
+        expect(JSON.parse(await runLikeExecutionProcess(script))).toContain(
+          name,
+        );
+      },
+    );
+
+    it('lists no failure when every limit is set', async () => {
+      const script = `var wt = require('node:worker_threads');
+${WORKER_PRELUDE_SOURCE}
+process.stdout.write(JSON.stringify(lockFailures));`;
+      expect(JSON.parse(await runLikeExecutionProcess(script))).toEqual([]);
+    });
+
     it('has no environment, no file, no program, no signal and no network', async () => {
       const script = `var wt = require('node:worker_threads');
-${WORKER_LOCK_SOURCE}
+${WORKER_PRELUDE_SOURCE}
 var out = {};
 function t(name, f) { try { var r = f(); out[name] = 'allowed' + (r === undefined ? '' : ':' + String(r)); } catch (e) { out[name] = 'denied'; } }
 (async function () {
@@ -204,8 +247,19 @@ function t(name, f) { try { var r = f(); out[name] = 'allowed' + (r === undefine
   t('binding', function () { return typeof process.binding('fs'); });
   t('addon', function () { process.dlopen({ exports: {} }, 'libc.so.6'); });
   t('thread', function () { new wt.Worker('1', { eval: true }); });
+  t('loader', function () { return process.getBuiltinModule('node:net'); });
+  t('report', function () { return process.report.getReport(); });
+  t('webSocket', function () { new WebSocket('ws://127.0.0.1:${port}/'); });
   t('udp', function () { require('node:dgram').createSocket('udp4'); });
   t('lookup', function () { require('node:dns').lookup('localhost', function () {}); });
+  t('resolveMx', function () { require('node:dns').resolveMx('localhost', function () {}); });
+  t('reverse', function () { require('node:dns').reverse('127.0.0.1', function () {}); });
+  t('resolver', function () { new (require('node:dns').Resolver)(); });
+  t('promisesLookup', function () { return require('node:dns').promises.lookup('localhost'); });
+  t('promisesModule', function () { return require('node:dns/promises').resolveTxt('localhost'); });
+  t('promisesResolver', function () { new (require('node:dns/promises').Resolver)(); });
+  t('http', function () { require('node:http').get('http://127.0.0.1:${port}/'); });
+  t('tls', function () { require('node:tls').connect(${port}, '127.0.0.1'); });
   await new Promise(function (resolve) {
     t('network', function () {
       var s = require('node:net').connect(${port}, '127.0.0.1', function () { s.end(); resolve(); });
@@ -233,8 +287,19 @@ function t(name, f) { try { var r = f(); out[name] = 'allowed' + (r === undefine
         binding: 'denied',
         addon: 'denied',
         thread: 'denied',
+        loader: 'denied',
+        report: 'denied',
+        webSocket: 'denied',
         udp: 'denied',
         lookup: 'denied',
+        resolveMx: 'denied',
+        reverse: 'denied',
+        resolver: 'denied',
+        promisesLookup: 'denied',
+        promisesModule: 'denied',
+        promisesResolver: 'denied',
+        http: 'denied',
+        tls: 'denied',
         network: 'denied',
         fetch: 'denied',
       });

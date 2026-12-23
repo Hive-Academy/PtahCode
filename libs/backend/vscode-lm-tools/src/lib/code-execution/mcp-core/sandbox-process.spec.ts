@@ -257,6 +257,20 @@ describe('runInSandbox', () => {
     expect(child.signals).toContain('SIGKILL');
   });
 
+  it('counts the bytes of a complete line against the line limit', async () => {
+    const { child, result } = setup({ limits: { maxLineBytes: 100 } });
+    // 60 characters, 180 bytes: fewer characters than the limit, more bytes.
+    child.send(`D\t${'\u20ac'.repeat(60)}`);
+    await expect(result).rejects.toThrow(/line too long/);
+    expect(child.signals).toContain('SIGKILL');
+  });
+
+  it('refuses a complete line over the limit that arrives in one chunk with its break', async () => {
+    const { child, result } = setup({ limits: { maxLineBytes: 50 } });
+    child.stdout.write(`D\t${'x'.repeat(100)}\n`);
+    await expect(result).rejects.toThrow(/line too long/);
+  });
+
   it('ends the run on a line that never ends', async () => {
     const { child, result } = setup({ limits: { maxLineBytes: 1000 } });
     child.stdout.write('x'.repeat(1001));
@@ -269,6 +283,16 @@ describe('runInSandbox', () => {
     child.send('L\tlog\t"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"');
     child.send('L\tlog\t"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"');
     child.send('L\tlog\t"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"');
+    await expect(result).rejects.toThrow(/too much output/);
+    expect(child.signals).toContain('SIGKILL');
+  });
+
+  it('counts the bytes of a text chunk, not its characters', async () => {
+    const { child, result } = setup({ limits: { maxTotalOutputBytes: 100 } });
+    // 60 characters of 2 bytes each: 120 bytes.
+    // A text chunk (not a Buffer) reaches the counting branch for text.
+    child.stdout.setEncoding('utf8');
+    child.stdout.write('é'.repeat(60));
     await expect(result).rejects.toThrow(/too much output/);
     expect(child.signals).toContain('SIGKILL');
   });
@@ -469,6 +493,18 @@ describe('runInSandbox', () => {
     expect((error as Error).message).not.toContain('some start problem');
   });
 
+  it('still rejects when the diagnostic callback throws', async () => {
+    const onDiagnostic = jest.fn(() => {
+      throw new Error('logger failed');
+    });
+    const { child, result } = setup({ onDiagnostic });
+    child.stderr.write('some start problem');
+    await tick();
+    child.end(1, null);
+    const error = await result.catch((e: Error) => e);
+    expect((error as Error).message).toContain('stopped unexpectedly');
+  });
+
   it('fails closed when the process cannot start', async () => {
     const run = runInSandbox(
       {
@@ -551,8 +587,11 @@ describe('execution process environment and flags', () => {
     expect(nodeSupportsPermissionFlag(version)).toBe(expected);
   });
 
+  // The limit of a Windows command line is 32767 characters. Measured with the
+  // quoting rules of Windows: source 24803, flags 92; the whole line is 25254
+  // with a 260-character program path and 25044 with a typical path.
   it('keeps the process source small enough for a Windows command line', () => {
-    expect(buildSandboxMainSource().length).toBeLessThan(24_000);
+    expect(buildSandboxMainSource().length).toBeLessThan(28_000);
   });
 });
 
