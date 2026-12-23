@@ -11,7 +11,7 @@ export function createCodexChatMetadataPort(
   usageStore?: Pick<
     SessionMetadataStore,
     'get' | 'updateCodexUsageCheckpoint' | 'updateCodexTurnDuration'
-  > & { save?: SessionMetadataStore['save'] },
+  >,
 ): CodexChatMetadataPort {
   return {
     ...(usageStore ? {
@@ -50,13 +50,7 @@ export function createCodexChatMetadataPort(
         providerId: identity.providerId,
         workspaceId: identity.workspaceId,
         codex: { normalizedHome: identity.normalizedHome },
-      }), undefined, title);
-      if (questionCards === 'page' && usageStore?.save) {
-        const row = await usageStore.get(sessionId);
-        if (row && sessionQuestionCards(row) !== 'page') {
-          await usageStore.save({ ...row, questionCards: 'page' });
-        }
-      }
+      }), undefined, title, questionCards);
     },
   };
 }

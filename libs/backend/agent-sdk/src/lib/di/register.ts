@@ -1403,21 +1403,14 @@ export function registerCodexChatServices(
             ...(ports.metadata.readQuestionCards
               ? { readQuestionCards: ports.metadata.readQuestionCards }
               : {}),
-            save: async (sessionId, identity, title, questionCards) => {
-              await createCodexChatMetadataPort(identities).save(
+            // One queued write stores the identity, the title and the mode.
+            save: (sessionId, identity, title, questionCards) =>
+              createCodexChatMetadataPort(identities).save(
                 sessionId,
                 identity,
                 title,
-              );
-              if (questionCards === 'page') {
-                await ports.metadata.save(
-                  sessionId,
-                  identity,
-                  title,
-                  questionCards,
-                );
-              }
-            },
+                questionCards,
+              ),
             readUsage: ports.metadata.readUsage,
             persistUsage: ports.metadata.persistUsage,
             persistDuration: ports.metadata.persistDuration,
