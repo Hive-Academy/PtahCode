@@ -46,7 +46,14 @@ const REFUSED_SEQUENCES: readonly RefusedSequence[] = [
  * start, so only the full name is a risk. Options such as `--ours` stay free.
  */
 function writesNamedFile(token: string): boolean {
-  return token === '--output' || token.startsWith('--output=');
+  // The shell removes quotes and backslashes before git sees the word.
+  const word = token.replace(/['"\\]/g, '');
+  return word === '--output' || word.startsWith('--output=');
+}
+
+/** A word that the shell expands in a way this matcher cannot follow. */
+function hasUnresolvedExpansion(token: string): boolean {
+  return /[${}]/.test(token);
 }
 
 function tokenize(text: string): string[] {
@@ -85,15 +92,21 @@ export function evaluateUnattendedBash(
     }
 
     const commandTokens = tokenize(command);
-    // After a bare `--` every token is a path, not an option.
-    const optionEnd = commandTokens.indexOf('--');
-    const options = optionEnd < 0 ? commandTokens : commandTokens.slice(0, optionEnd);
     // Only git takes this option; other tools use the same start for other options.
-    if (commandTokens[0] === 'git' && options.some(writesNamedFile)) {
-      return {
-        allowed: false,
-        reason: 'the command has an option that writes to a named file',
-      };
+    // A bare `--` can be the value of an option, so every word is checked.
+    if (commandTokens[0] === 'git') {
+      if (commandTokens.some(hasUnresolvedExpansion)) {
+        return {
+          allowed: false,
+          reason: 'the command has a word that the shell expands before git runs',
+        };
+      }
+      if (commandTokens.some(writesNamedFile)) {
+        return {
+          allowed: false,
+          reason: 'the command has an option that writes to a named file',
+        };
+      }
     }
     for (const entry of allowlist) {
       if (typeof entry !== 'string') {

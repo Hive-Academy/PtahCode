@@ -99,6 +99,12 @@ describe('SystemCliLaneResumer', () => {
     await resumer.resume({ ...info, limitedByChild: true, effectivePolicy: policy }, 'continue');
     expect(spawn.mock.calls[0][0]).toMatchObject({ permission: expected });
   });
+  it('resumes an unmarked lane at plan when its parent is limited and no level is stored', async () => {
+    const spawn = jest.fn(async (_request: SpawnAgentRequest) => ({ agentId: NEW_AGENT_ID, cli: 'codex' as const, status: 'running' as const, startedAt: 'now' }));
+    const resumer = new SystemCliLaneResumer({ spawn, releaseIdleForResume: jest.fn(async () => undefined) }, undefined, () => true);
+    await resumer.resume({ ...info, effectivePolicy: { permission: 'yolo' } }, 'continue');
+    expect(spawn.mock.calls[0][0]).toMatchObject({ permission: 'plan' });
+  });
   it('leaves the stored level of an unmarked lane as it is', async () => {
     const spawn = jest.fn(async (_request: SpawnAgentRequest) => ({ agentId: NEW_AGENT_ID, cli: 'codex' as const, status: 'running' as const, startedAt: 'now' }));
     const resumer = new SystemCliLaneResumer({ spawn, releaseIdleForResume: jest.fn(async () => undefined) });

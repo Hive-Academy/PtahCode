@@ -39,7 +39,7 @@ export class SystemCliLaneResumer implements LaneResumer {
     // A stored limit with no stored level, or with yolo, resumes at plan.
     const stored = info.effectivePolicy;
     const policy =
-      info.limitedByChild === true && (!stored?.permission || stored.permission === 'yolo')
+      limited && (!stored?.permission || stored.permission === 'yolo')
         ? { permission: 'plan' as const }
         : stored;
     try {

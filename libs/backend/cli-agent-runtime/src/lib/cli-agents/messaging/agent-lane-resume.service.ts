@@ -186,9 +186,15 @@ export class AgentLaneResumeService {
     const model = request.model === undefined && previous && previous.cli === request.cli
       ? (await this.withResumeModel(previous)).model : undefined;
     // A lane of a limited child resumes at the level it ran at, never at a default.
-    const limitedPolicy = previous?.limitedByChild && request.resumePolicy === undefined
-      ? previous.effectivePolicy?.permission && previous.effectivePolicy.permission !== 'yolo'
-        ? previous.effectivePolicy
+    // The record of the CLI session is also read when the request names no previous agent.
+    const stored = previous ?? this.manager.resumeRecord?.(request.resumeSessionId, request.cli);
+    const unrestricted = previous?.unrestrictedByChild ?? stored?.unrestrictedByChild;
+    const limited = stored?.limitedByChild === true
+      || this.limitedParent?.(request.parentSessionId, unrestricted) === true;
+    const storedPolicy = previous?.effectivePolicy;
+    const limitedPolicy = limited && request.resumePolicy === undefined
+      ? storedPolicy?.permission && storedPolicy.permission !== 'yolo'
+        ? storedPolicy
         : { permission: 'plan' as const }
       : undefined;
     return this.manager.spawn({ ...forwarded,
@@ -199,12 +205,12 @@ export class AgentLaneResumeService {
       } : {}),
       ...(nativeConnectionId && previous ? { nativeConnectionId } : {}),
       ...(model ? { model } : {}),
-      ...(previous?.limitedByChild ? { limitedByChild: true } : {}),
+      ...(stored?.limitedByChild ? { limitedByChild: true } : {}),
       ...(this.parentLevel && request.parentSessionId
         ? { parentLevel: this.parentLevel(request.parentSessionId) } : {}),
       ...(this.limitedParent?.(request.parentSessionId, previous?.unrestrictedByChild)
         ? { limitedByChild: true }
-        : previous?.unrestrictedByChild ? { unrestrictedByChild: true } : {}),
+        : unrestricted ? { unrestrictedByChild: true } : {}),
     });
   }
 

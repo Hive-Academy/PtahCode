@@ -112,6 +112,22 @@ describe('evaluateUnattendedBash', () => {
     expect(evaluateUnattendedBash('git diff --output=x -- a', ['git diff']).allowed).toBe(false);
   });
 
+  it.each([
+    `git diff '--output'=x`,
+    'git diff "--output=x"',
+    'git diff --out"put"=x',
+    'git diff --out\\put=x',
+    'git log --grep -- --output=x',
+    'git diff --output${IFS}x',
+    "git diff --$'output'=x",
+  ])('refuses a quoted, escaped or expanded form of the option: %s', (command) => {
+    expect(evaluateUnattendedBash(command, ['git diff', 'git log']).allowed).toBe(false);
+  });
+
+  it('still allows a quoted commit message', () => {
+    expect(evaluateUnattendedBash('git commit -m "fix the parser"', ['git commit']).allowed).toBe(true);
+  });
+
   it.each(['git diff --stat', 'git log --oneline -5', 'git show HEAD'])('still allows %s', (command) => {
     expect(evaluateUnattendedBash(command, ['git diff', 'git log', 'git show']).allowed).toBe(true);
   });
