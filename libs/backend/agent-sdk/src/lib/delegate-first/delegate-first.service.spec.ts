@@ -800,6 +800,24 @@ describe('DelegateFirstService', () => {
       });
     });
 
+    it('starts no availability refresh for a session that is not gated', () => {
+      const { service } = createHarness({ childSetting: false });
+      const refresh = jest.fn();
+      service.connectAvailability({
+        read: () => ({ status: 'available', checkedAt: 100 }),
+        whenFresh: async () => ({ status: 'available', checkedAt: 100 }),
+        refresh,
+      });
+
+      service.begin('tab-child', 'child');
+      service.begin('tab-chat', 'chat');
+      service.noteLaneEnded(makeLaneEnded({ parentId: 'tab-child' }));
+      service.noteSpawnFailure('tab-chat', 'at-limit');
+      service.noteSpawnFailure('unknown', 'at-limit');
+
+      expect(refresh).not.toHaveBeenCalled();
+    });
+
     it('ignores a repeated runKey in noteLaneEnded and allows both tabId and sessionId as parentId/callerId', () => {
       const { service, emitResolved } = createHarness();
       const refresh = jest.fn();

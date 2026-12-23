@@ -63,6 +63,7 @@ import {
   type StreamlessFollowUpAdmission,
   type SessionEndCallbackRegistry,
   type SessionLifecycleManager,
+  type DelegateFirstService,
   type SessionTurnStateRegistry,
   type SessionMcpStatusCallbackRegistry,
   type SessionBudgetService,
@@ -704,6 +705,11 @@ export class ChatSessionService {
     private readonly liveChatSessions?: LiveChatSessionResolver,
     @inject(UserLaneSubmissionRecorder, { isOptional: true })
     private readonly userLanePins?: UserLaneSubmissionRecorder,
+    @inject(SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE, { isOptional: true })
+    private readonly delegateFirst?: Pick<
+      DelegateFirstService,
+      'begin' | 'inherit'
+    >,
   ) {
     this.subscribeToMcpStatus();
     this.subscribeToSessionEnd();
@@ -1460,7 +1466,12 @@ export class ChatSessionService {
 
       const { runtime } = await this.launchSdkSession({
         logLabel: 'chat:start',
-        beforeDispatch: () => this.userLanePins?.noteChat(params, launch ? '' : prompt),
+        beforeDispatch: () => {
+          // Here, not earlier: a start refused before the launch must keep the
+          // record of the session that still lives in this tab.
+          this.delegateFirst?.begin(tabId, 'chat');
+          return this.userLanePins?.noteChat(params, launch ? '' : prompt);
+        },
         ...(params.surfaceMode || params.mcpToolProfile === 'apps'
           ? {}
           : { mainChat: true }),
@@ -1793,6 +1804,7 @@ export class ChatSessionService {
         permissionLevel,
       });
 
+      this.delegateFirst?.begin(tabId, 'child');
       const { toolProfileApplied } = await this.launchSdkSession({
         logLabel: 'agent child session',
         phase: params.phase,
@@ -1895,6 +1907,12 @@ export class ChatSessionService {
         { logLabel: 'handoff session', cwdNoun: 'working directory' },
       );
       if (refused) return refused;
+      // Before the first await, like the role: the source id is the tab id
+      // while the SDK id is unknown, and stops matching once it resolves.
+      this.delegateFirst?.inherit(
+        { sessionId: params.sourceSessionId, tabId: params.sourceSessionId },
+        { tabId },
+      );
 
       const accountSelection = await this.gateAccount({
         workspacePath: workspaceRoot,

@@ -242,6 +242,7 @@ import { handleSessionToolCall } from './session-tool-handlers';
 import { lifecycleTools } from './lifecycle-tools';
 import { ROUTE_DECIDE_TOOL_NAME, buildRouteDecideTool } from './route-tools';
 import { describeZodIssues, handleRouteToolCall } from './route-tool-handlers';
+import { reportSpawnFailure, type NoteSpawnFailure } from './spawn-failure-cause';
 import { handleGrep } from './nav/grep';
 import { GREP_TOOL_NAME } from './nav/grep.limits';
 import { handleReadSymbol } from './nav/read-symbol';
@@ -479,6 +480,11 @@ export interface ProtocolHandlerDependencies {
    * auth secrets): `tools/list` and `tools/call` serve Ptah's tools only.
    */
   gateway?: IMcpGateway;
+  /**
+   * Tells the delegate-first gate why a session's spawn got no lane. Absent (a
+   * host without the gate): nothing is reported.
+   */
+  noteSpawnFailure?: NoteSpawnFailure;
 }
 
 /**
@@ -1716,6 +1722,12 @@ async function handleIndividualTool(
           } catch (error: unknown) {
             const failure =
               error instanceof SpawnAttemptError ? error.original : error;
+            reportSpawnFailure(failure, failure instanceof SpawnGateRefusal, {
+              callerAgentId,
+              callerSessionId,
+              note: deps.noteSpawnFailure,
+              logger,
+            });
             const replyGate =
               error instanceof SpawnAttemptError ? error.gate : gate;
             if (failure instanceof SpawnRouteRefusal) {

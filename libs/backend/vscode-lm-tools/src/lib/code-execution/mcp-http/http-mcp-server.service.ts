@@ -45,6 +45,7 @@ import type {
   McpCallerBinding,
   McpSubagentRootRetention,
 } from '@ptah-extension/platform-core';
+import { SDK_TOKENS, type DelegateFirstService } from '@ptah-extension/agent-sdk';
 import {
   PtahAPIBuilder,
   IDE_CAPABILITIES_TOKEN,
@@ -52,6 +53,7 @@ import {
 import { type IIDECapabilities } from '../namespace-builders';
 import { PermissionPromptService } from '../../permission/permission-prompt.service';
 import { PtahAPI } from '../types';
+import { LaneAvailabilitySnapshotStore } from '../lane-availability-snapshot';
 import { handleMCPRequest, type ToolResultCallback } from '../mcp-core';
 import type { ArtifactNotification } from '../mcp-core/artifact-tool-handlers';
 import { killRunningChecks } from '../mcp-core/run-check.tool';
@@ -253,6 +255,9 @@ export class CodeExecutionMCP
     private readonly gateway?: IMcpGateway,
     @inject(PLATFORM_TOKENS.LIVE_CHAT_SESSION_RESOLVER, { isOptional: true })
     private readonly liveChatSessions?: LiveChatSessionResolver,
+    /** The delegate-first gate. Absent in a host without it. */
+    @inject(SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE, { isOptional: true })
+    private readonly delegateFirst?: DelegateFirstService,
   ) {
     this.codeOutliner =
       treeSitterParser === undefined
@@ -261,6 +266,9 @@ export class CodeExecutionMCP
     this.hasIDECapabilities = ideCapabilities !== undefined;
     this.hasSqliteLayer = this.apiBuilder.hasSymbolAndMemoryLayer();
     this.ptahAPI = this.apiBuilder.build();
+    this.delegateFirst?.connectAvailability(
+      new LaneAvailabilitySnapshotStore(this.ptahAPI.agent, this.logger),
+    );
     this.callerCredentials = new McpCallerTokenRegistry({
       ...(globalState === undefined ? {} : { state: globalState }),
       logger: this.logger,
@@ -359,6 +367,8 @@ export class CodeExecutionMCP
               : undefined,
           hangBreadcrumbs,
           gateway: this.gateway,
+          noteSpawnFailure: (callerSessionId, cause) =>
+            this.delegateFirst?.noteSpawnFailure(callerSessionId, cause),
         }),
     });
 

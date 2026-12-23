@@ -102,7 +102,7 @@ class DelegateFirstHookSession {
           try {
             return await body(input);
           } catch (error: unknown) {
-            // degradation-audit: reported
+            // degradation-audit: reported - logged at warn; the call is allowed.
             this.warn(event, error);
             return {};
           }
@@ -230,7 +230,7 @@ class DelegateFirstHookSession {
       if (!service.isActive(ref)) return;
       service.apply(ref, { type: 'spawn-failed', cause: 'permission-denied' });
     } catch (error: unknown) {
-      // degradation-audit: reported
+      // degradation-audit: reported - logged at warn; the denial is unchanged.
       this.warn('watchPermission', error);
     }
   }

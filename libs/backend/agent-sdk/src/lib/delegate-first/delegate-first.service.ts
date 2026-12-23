@@ -106,7 +106,7 @@ export class DelegateFirstService implements LaneTerminalPort {
     const record = this.createRecord(kind, undefined, tabId, undefined);
     this.byTabId.set(tabId, record);
     this.addRecord(record);
-    this.safeRefreshAvailability();
+    this.refreshAvailabilityFor(record);
   }
 
   inherit(source: SessionRef, target: SessionRef): void {
@@ -137,10 +137,7 @@ export class DelegateFirstService implements LaneTerminalPort {
     const record = this.resolveRecord(ref);
     if (!record) return false;
     this.touch(record);
-    if (record.override !== undefined) {
-      return record.override === 'delegate-first';
-    }
-    return record.kind === 'child' ? this.isChildSettingEnabled() : false;
+    return this.isRecordActive(record);
   }
 
   noteUserMessage(ref: SessionRef): void {
@@ -153,9 +150,9 @@ export class DelegateFirstService implements LaneTerminalPort {
 
   noteLaneEnded(event: LaneEndedEvent): void {
     if (!this.rememberRunKey(event.runKey)) return;
-    this.safeRefreshAvailability();
     const record = this.resolveByAnyId(event.parentId);
     if (!record) return;
+    this.refreshAvailabilityFor(record);
     record.gate = reduceGate(record.gate, {
       type: 'lane-ended',
       result: laneEndResult(event),
@@ -177,9 +174,9 @@ export class DelegateFirstService implements LaneTerminalPort {
   }
 
   noteSpawnFailure(callerId: string, cause: SpawnFailureCause): void {
-    this.safeRefreshAvailability();
     const record = this.resolveByAnyId(callerId);
     if (!record) return;
+    this.refreshAvailabilityFor(record);
     record.gate = reduceGate(record.gate, { type: 'spawn-failed', cause });
     this.touch(record);
   }
@@ -454,6 +451,7 @@ export class DelegateFirstService implements LaneTerminalPort {
         ) === true
       );
     } catch (error: unknown) {
+      // degradation-audit: reported - logged at warn here; the gate stays off.
       this.logger.warn(`${LOG_TAG} Failed to read configuration`, {
         key: DELEGATE_FIRST_CHILD_SETTING,
         error: errorMessage(error),
@@ -462,8 +460,16 @@ export class DelegateFirstService implements LaneTerminalPort {
     }
   }
 
-  private safeRefreshAvailability(): void {
-    if (!this.availabilitySource) return;
+  private isRecordActive(record: SessionRecord): boolean {
+    if (record.override !== undefined) {
+      return record.override === 'delegate-first';
+    }
+    return record.kind === 'child' && this.isChildSettingEnabled();
+  }
+
+  /** Only for a gated session: a refresh can start provider processes. */
+  private refreshAvailabilityFor(record: SessionRecord): void {
+    if (!this.availabilitySource || !this.isRecordActive(record)) return;
     try {
       this.availabilitySource.refresh();
     } catch (error: unknown) {

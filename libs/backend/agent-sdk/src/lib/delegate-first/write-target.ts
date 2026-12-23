@@ -101,6 +101,8 @@ async function readGitDirPointer(dotGitFile: string): Promise<string | null> {
     }
     return null;
   } catch {
+    // degradation-audit: optional-capability - no readable git pointer means no
+    // linked worktree; the caller uses the session root.
     return null;
   }
 }
@@ -191,9 +193,12 @@ async function hasConflictMarkers(filePath: string): Promise<boolean> {
     }
     return false;
   } catch {
+    // degradation-audit: optional-capability - a new or unreadable file has no
+    // conflict markers.
     return false;
   } finally {
     if (handle !== null) {
+      // degradation-audit: optional-capability - the file was only read.
       await handle.close().catch(() => undefined);
     }
   }
@@ -276,6 +281,7 @@ export async function countFileLines(filePath: string): Promise<number | null> {
     }
     return lines;
   } catch {
+    // degradation-audit: optional-capability - the caller uses its default count.
     return null;
   }
 }

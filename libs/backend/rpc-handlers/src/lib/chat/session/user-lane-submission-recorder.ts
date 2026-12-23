@@ -1,5 +1,9 @@
 import { inject, injectable } from 'tsyringe';
 import {
+  SDK_TOKENS,
+  type DelegateFirstService,
+} from '@ptah-extension/agent-sdk';
+import {
   LANE_ROUTING_TOKENS,
   userLaneInventory,
   type UserLaneMessage,
@@ -28,6 +32,11 @@ export class UserLaneSubmissionRecorder {
     private readonly workspace?: Pick<IWorkspaceProvider, 'getConfiguration'>,
     @inject(TOKENS.LOGGER, { isOptional: true })
     private readonly logger?: Pick<Logger, 'warn'>,
+    @inject(SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE, { isOptional: true })
+    private readonly delegateFirst?: Pick<
+      DelegateFirstService,
+      'noteUserMessage'
+    >,
   ) {}
 
   noteChat(
@@ -53,7 +62,7 @@ export class UserLaneSubmissionRecorder {
   note(
     message: UserLaneMessage & { readonly clientMessageId?: string },
   ): { undo(): void } | undefined {
-    if (!this.registry || !message.tabId) return;
+    if ((!this.registry && !this.delegateFirst) || !message.tabId) return;
     try {
       const { clientMessageId, tabId, sessionId } = message;
       let tab = this.tabs.get(tabId);
@@ -72,7 +81,14 @@ export class UserLaneSubmissionRecorder {
         this.tabs.set(tabId, tab);
       }
       tab.sessionId ??= sessionId;
-      if (clientMessageId && tab.messageIds.has(clientMessageId)) return;
+      const ids = tab.messageIds;
+      if (clientMessageId && ids.has(clientMessageId)) return;
+      this.noteDelegateFirst(tabId, sessionId);
+      if (!this.registry) {
+        if (!clientMessageId) return;
+        ids.add(clientMessageId);
+        return { undo: () => void ids.delete(clientMessageId) };
+      }
       const configured = this.workspace?.getConfiguration<
         Parameters<typeof userLaneInventory>[0]
       >('ptah', 'ptahCliAgents', []);
@@ -84,8 +100,7 @@ export class UserLaneSubmissionRecorder {
         },
         userLaneInventory(configured ?? []),
       );
-      if (clientMessageId) tab.messageIds.add(clientMessageId);
-      const ids = tab.messageIds;
+      if (clientMessageId) ids.add(clientMessageId);
       return {
         undo: () => {
           if (clientMessageId) ids.delete(clientMessageId);
@@ -104,6 +119,22 @@ export class UserLaneSubmissionRecorder {
         errorName: error instanceof Error ? error.name : typeof error,
       });
       return undefined;
+    }
+  }
+
+  /**
+   * Opens the small edit of a delegate-first session again. `sessionId` is the
+   * one of the message: a reused tab can still hold the id of its old session.
+   */
+  private noteDelegateFirst(tabId: string, sessionId?: string): void {
+    try {
+      this.delegateFirst?.noteUserMessage({ tabId, sessionId });
+    } catch (error: unknown) {
+      // degradation-audit: reported - the warning states the error name only. The
+      // small edit stays as it was; the user's message must still be sent.
+      this.logger?.warn('[chat] delegate-first could not note a user message', {
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
     }
   }
 
