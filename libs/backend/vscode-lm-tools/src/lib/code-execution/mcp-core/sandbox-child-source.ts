@@ -460,8 +460,13 @@ var hostTimers = {
  hostTimers.setInterval, hostTimers.clearInterval, hostTimers.queueMicrotask]
   .forEach(function (f) { Object.setPrototypeOf(f, null); });
 Object.setPrototypeOf(hostTimers, null);
+var importCallbackRef = { fn: null };
+function importModuleDynamically() {
+  return importCallbackRef.fn.apply(undefined, arguments);
+}
 var context = vm.createContext(Object.create(null), {
   codeGeneration: { strings: true, wasm: false },
+  importModuleDynamically: importModuleDynamically,
 });
 // A dynamic import() that the code starts has no loader. Without a callback
 // Node rejects it with an error of the HOST realm, and that error leads to the
@@ -472,9 +477,9 @@ var makeImportError = vm.runInContext(
   context,
   { filename: 'ptah-sandbox-import.js' }
 );
-function importModuleDynamically() {
+importCallbackRef.fn = function () {
   throw makeImportError('Dynamic import is not available in the Ptah sandbox');
-}
+};
 var makeRunner = vm.runInContext(BOOTSTRAP, context, {
   filename: 'ptah-sandbox-bootstrap.js',
   importModuleDynamically: importModuleDynamically,
