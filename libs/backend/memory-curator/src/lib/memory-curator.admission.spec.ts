@@ -486,6 +486,43 @@ describe('MemoryCuratorService — a governed pass parks outside the slot betwee
     turn.governor.dispose();
   });
 
+  it('a governor that cleared before the queue is asked again at the first checkpoint, after a long queue wait', async () => {
+    const logger = makeLogger();
+    const turn = controllableTurn(logger);
+    const h = harness(turn.governor);
+    const release = h.holdFirstWindow();
+    const first = h.svc.curate({
+      sessionId: 'a',
+      workspaceRoot: '/ws',
+      transcript: multiWindowTranscript('A'),
+    });
+    await flush();
+    expect(h.order).toEqual(['A1']);
+    // A second background pass meets a busy governor and waits before the queue.
+    turn.setBusy(true);
+    const second = h.svc.curate({
+      sessionId: 'b',
+      workspaceRoot: '/ws',
+      transcript: 'B USER: short',
+    });
+    await flush();
+    // The governor clears: the second pass enters the queue behind the first.
+    turn.setBusy(false);
+    await flush();
+    // A chat turn starts while the second pass sits in the queue.
+    turn.setBusy(true);
+    release();
+    await flush();
+    await flush();
+    // Neither pass makes a model call during the turn.
+    expect(h.order).toEqual(['A1']);
+
+    turn.setBusy(false);
+    await expect(Promise.all([first, second])).resolves.toBeDefined();
+    expect(h.order).toContain('B1');
+    turn.governor.dispose();
+  });
+
   it('a user join ends the park and moves the pass to the user lane', async () => {
     const logger = makeLogger();
     const turn = controllableTurn(logger);

@@ -224,8 +224,9 @@ interface PassState {
    */
   governorWait: AbortController | null;
   /**
-   * True from the end of the pre-queue governor wait until the first
-   * checkpoint has passed: that checkpoint does not wait again.
+   * True when the pre-queue governor wait ended on the governor's ceiling (it
+   * was still busy), until the first checkpoint has passed: that checkpoint
+   * does not wait for a second ceiling.
    */
   governorWaited: boolean;
 }
@@ -612,10 +613,11 @@ export class MemoryCuratorService {
               });
             }
             if (outcome === 'promoted') state.userInitiated = true;
-            // The pass has had its governor wait (it ended on a clear
-            // governor or on the governor's own ceiling): its first
-            // checkpoint must not wait for a second ceiling.
-            state.governorWaited = true;
+            // The governor was still busy when the wait ended: that was its own
+            // ceiling, and the first checkpoint must not wait for a second
+            // one. A governor that answered clear is asked again there, as
+            // the pass can sit in the queue for minutes before its first call.
+            state.governorWaited = !this.admission.isClear();
             return this.enqueue(input, state, key);
           });
     const work: Promise<CuratorRunStats> = admitted.finally(() => {
