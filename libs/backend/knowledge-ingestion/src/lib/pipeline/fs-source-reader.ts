@@ -12,13 +12,18 @@
  *    to `/` would otherwise walk the machine.
  *  - **A file-size ceiling.** A single enormous file is skipped with its path
  *    reported, rather than read into memory.
+ *  - **No whole-repository buffer.** The walk returns paths. The consumer reads
+ *    each file when it needs it, so memory holds one file at a time.
  *  - **`.git` and dependency directories are never walked.** They carry no
  *    prose and would dominate every count.
  */
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { KnowledgeSourceRow } from '../store/knowledge.store';
-import type { DiscoveredFile, KnowledgeSourceReader } from './knowledge-pipeline';
+import type {
+  DiscoveredFile,
+  KnowledgeSourceReader,
+} from './knowledge-pipeline';
 
 /** Files above this are skipped. 4 MiB of prose is already a large document. */
 export const MAX_SOURCE_FILE_BYTES = 4 * 1024 * 1024;
@@ -90,7 +95,10 @@ const SKIPPED_FILES: ReadonlySet<string> = new Set([
 
 export interface FsReaderReport {
   /** Files skipped for being too large, with their size. */
-  readonly oversized: readonly { readonly relativePath: string; readonly bytes: number }[];
+  readonly oversized: readonly {
+    readonly relativePath: string;
+    readonly bytes: number;
+  }[];
   readonly skippedSymlinks: readonly string[];
 }
 
@@ -99,14 +107,14 @@ export class FsKnowledgeSourceReader implements KnowledgeSourceReader {
 
   /** What the last walk of a source skipped, for the review screen. */
   report(sourceId: string): FsReaderReport {
-    return (
-      this.reports.get(sourceId) ?? { oversized: [], skippedSymlinks: [] }
-    );
+    return this.reports.get(sourceId) ?? { oversized: [], skippedSymlinks: [] };
   }
 
   async walk(source: KnowledgeSourceRow): Promise<readonly DiscoveredFile[]> {
     const wanted =
-      source.kind === 'local-repo' ? REPOSITORY_EXTENSIONS : DOCUMENT_EXTENSIONS;
+      source.kind === 'local-repo'
+        ? REPOSITORY_EXTENSIONS
+        : DOCUMENT_EXTENSIONS;
     const found: DiscoveredFile[] = [];
     const oversized: { relativePath: string; bytes: number }[] = [];
     const skippedSymlinks: string[] = [];
@@ -139,7 +147,9 @@ export class FsKnowledgeSourceReader implements KnowledgeSourceReader {
           oversized.push({ relativePath: relative, bytes: stat.size });
           continue;
         }
-        found.push({ relativePath: relative, bytes: await fs.readFile(child) });
+        // The path only. The pipeline reads one file at a time, so a large
+        // repository is never held in memory as a whole.
+        found.push({ relativePath: relative, read: () => fs.readFile(child) });
       }
     };
 

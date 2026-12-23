@@ -63,7 +63,7 @@ const logger = {
 };
 
 /** Four files: two keepers, one to exclude, one damaged beyond use. */
-const FILES: readonly DiscoveredFile[] = [
+const FILES: readonly SpecFile[] = [
   {
     relativePath: 'keep-one.md',
     bytes: Buffer.from(
@@ -99,10 +99,24 @@ const FILES: readonly DiscoveredFile[] = [
   },
 ];
 
+/** A fixture file. The reader turns its bytes into a lazy `read()`. */
+interface SpecFile {
+  readonly relativePath: string;
+  readonly bytes: Uint8Array;
+}
+
 class FakeReader implements KnowledgeSourceReader {
-  files: readonly DiscoveredFile[] = FILES;
+  files: readonly SpecFile[] = FILES;
+  /** Paths in the order the pipeline asked for their content. */
+  readonly reads: string[] = [];
   async walk(): Promise<readonly DiscoveredFile[]> {
-    return this.files;
+    return this.files.map((file) => ({
+      relativePath: file.relativePath,
+      read: async () => {
+        this.reads.push(file.relativePath);
+        return file.bytes;
+      },
+    }));
   }
 }
 
@@ -286,6 +300,21 @@ maybe('the knowledge pipeline', () => {
     // `knowledge:progress` ties a tick to the run `prepare` returned.
     expect(ticks.length).toBeGreaterThan(0);
     expect(ticks.every((tick) => tick.runId === outcome.runId)).toBe(true);
+  });
+
+  it('reads one file at a time, in walk order, and none after a cancel', async () => {
+    // The walk returns paths. The content is read when the pipeline reaches the
+    // file, so a large repository is never held in memory as a whole.
+    await pipeline.prepare(sourceId, { stopAtReview: true });
+    expect(reader.reads).toEqual(FILES.map((file) => file.relativePath));
+
+    reader.reads.length = 0;
+    await pipeline.prepare(sourceId, {
+      restart: true,
+      stopAtReview: true,
+      cancelled: () => reader.reads.length >= 1,
+    });
+    expect(reader.reads).toEqual([FILES[0].relativePath]);
   });
 
   it('stops at the review boundary and leaves the source waiting for the user', async () => {
@@ -1032,6 +1061,96 @@ maybe('the knowledge store', () => {
         )
         .get('/workspace/project') as { n: number },
     ).toEqual({ n: 1 });
+  });
+
+  it('carries the project decision to a different base, but not the acknowledgement', () => {
+    const scopeKey = '/workspace/project';
+    const other = store.createBase({ name: 'Second base' }).id;
+    const first = store.setBinding({
+      baseId,
+      scopeKey,
+      enabled: true,
+      disclosureAcknowledged: true,
+      decisionBranch: 'product-accepted',
+    });
+
+    // The acknowledgement is per base: the second base needs its own.
+    expect(() =>
+      store.setBinding({
+        baseId: other,
+        scopeKey,
+        enabled: true,
+        disclosureAcknowledged: false,
+      }),
+    ).toThrow(/disclosure/i);
+
+    const second = store.setBinding({
+      baseId: other,
+      scopeKey,
+      enabled: true,
+      disclosureAcknowledged: true,
+    });
+
+    // The decision describes the project, so it follows the project.
+    expect(second.decisionBranch).toBe('product-accepted');
+    expect(store.enabledBinding(scopeKey)?.baseId).toBe(other);
+    expect(store.enabledBinding(scopeKey)?.decisionBranch).toBe(
+      'product-accepted',
+    );
+    expect(store.projectBinding(scopeKey).decisionBranch).toBe(
+      'product-accepted',
+    );
+    expect(second.disclosureAckAt).not.toBeNull();
+    expect(first.disclosureAckAt).not.toBeNull();
+  });
+
+  it('carries the project decision to a different base after the first one was turned off', () => {
+    const scopeKey = '/workspace/project';
+    const other = store.createBase({ name: 'Second base' }).id;
+    store.setBinding({
+      baseId,
+      scopeKey,
+      enabled: true,
+      disclosureAcknowledged: true,
+      decisionBranch: 'class-accepted',
+    });
+    store.setBinding({
+      baseId,
+      scopeKey,
+      enabled: false,
+      disclosureAcknowledged: false,
+    });
+
+    const result = store.setBinding({
+      baseId: other,
+      scopeKey,
+      enabled: true,
+      disclosureAcknowledged: true,
+    });
+
+    expect(result.decisionBranch).toBe('class-accepted');
+    expect(store.enabledBinding(scopeKey)?.decisionBranch).toBe(
+      'class-accepted',
+    );
+  });
+
+  it('does not carry a decision from another project', () => {
+    store.setBinding({
+      baseId,
+      scopeKey: '/workspace/project',
+      enabled: true,
+      disclosureAcknowledged: true,
+      decisionBranch: 'product-accepted',
+    });
+
+    const result = store.setBinding({
+      baseId,
+      scopeKey: '/workspace/other',
+      enabled: true,
+      disclosureAcknowledged: true,
+    });
+
+    expect(result.decisionBranch).toBeNull();
   });
 
   it('reports the stored decision of a project whose base is off', () => {

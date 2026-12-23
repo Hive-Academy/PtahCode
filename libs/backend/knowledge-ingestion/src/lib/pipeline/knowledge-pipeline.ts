@@ -48,11 +48,18 @@ import {
 import { chunkDocument, classifyPassage } from './chunker';
 import { redactPath, redactUrl } from './display-redaction';
 
-/** One file the walker found. */
+/**
+ * One file the walker found.
+ *
+ * It carries the path, not the content. A large repository holds more bytes
+ * than the main process can keep, so the pipeline reads one file at a time
+ * and lets each buffer go before it reads the next.
+ */
 export interface DiscoveredFile {
   /** Path relative to the source root, forward slashes. */
   readonly relativePath: string;
-  readonly bytes: Uint8Array;
+  /** Reads the content of this one file. The caller does not keep the result. */
+  read(): Promise<Uint8Array>;
 }
 
 /** Reads a source root. Injected so a spec needs no temporary directory. */
@@ -370,7 +377,7 @@ export class KnowledgePipeline {
     const seen: string[] = [];
     for (const file of files) {
       if (cancelled()) break;
-      const extracted = this.extractOne(source, file);
+      const extracted = this.extractOne(source, file, await file.read());
       const secrets = scanSecrets(extracted.text);
       const verdict = judgeQuality(
         { ...extracted, text: secrets.text },
@@ -431,17 +438,18 @@ export class KnowledgePipeline {
   private extractOne(
     source: KnowledgeSourceRow,
     file: DiscoveredFile,
+    bytes: Uint8Array,
   ): ExtractedDocument {
     if (source.kind === 'local-repo') {
-      return extractRepositoryFile(file.bytes, file.relativePath);
+      return extractRepositoryFile(bytes, file.relativePath);
     }
     if (source.kind === 'html-folder' || HTML.test(file.relativePath)) {
-      return extractHtml(file.bytes, file.relativePath);
+      return extractHtml(bytes, file.relativePath);
     }
     if (MARKDOWN.test(file.relativePath)) {
-      return extractMarkdown(file.bytes, file.relativePath);
+      return extractMarkdown(bytes, file.relativePath);
     }
-    return extractRepositoryFile(file.bytes, file.relativePath);
+    return extractRepositoryFile(bytes, file.relativePath);
   }
 
   /** Flags duplicates. Never deletes: every duplicate keeps a valid citation. */

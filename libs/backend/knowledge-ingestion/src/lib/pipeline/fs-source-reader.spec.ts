@@ -1,0 +1,75 @@
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import type { KnowledgeSourceRow } from '../store/knowledge.store';
+import {
+  FsKnowledgeSourceReader,
+  MAX_SOURCE_FILE_BYTES,
+} from './fs-source-reader';
+
+function sourceAt(rootPath: string, kind: string): KnowledgeSourceRow {
+  return { id: 'source-1', kind, rootPath } as unknown as KnowledgeSourceRow;
+}
+
+describe('FsKnowledgeSourceReader', () => {
+  let root: string;
+  const reader = new FsKnowledgeSourceReader();
+
+  beforeEach(async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'knowledge-fs-reader-'));
+  });
+
+  afterEach(async () => {
+    await fs.rm(root, { recursive: true, force: true });
+  });
+
+  it('returns the files in a stable sorted order', async () => {
+    await fs.mkdir(path.join(root, 'sub'));
+    await fs.writeFile(path.join(root, 'b.md'), '# b');
+    await fs.writeFile(path.join(root, 'a.md'), '# a');
+    await fs.writeFile(path.join(root, 'sub', 'c.md'), '# c');
+    await fs.writeFile(path.join(root, 'skip.txt'), 'not a document');
+
+    const files = await reader.walk(sourceAt(root, 'markdown-folder'));
+
+    expect(files.map((file) => file.relativePath)).toEqual([
+      'a.md',
+      'b.md',
+      'sub/c.md',
+    ]);
+  });
+
+  it('reads the content of a file only when read() is called', async () => {
+    const file = path.join(root, 'a.md');
+    await fs.writeFile(file, 'first');
+
+    const [found] = await reader.walk(sourceAt(root, 'markdown-folder'));
+    // If the walk had already read the file, this change would not show.
+    await fs.writeFile(file, 'second');
+
+    expect(Buffer.from(await found.read()).toString('utf8')).toBe('second');
+  });
+
+  it('holds no file content on the walk result', async () => {
+    await fs.writeFile(path.join(root, 'a.md'), '# a');
+
+    const [found] = await reader.walk(sourceAt(root, 'markdown-folder'));
+
+    expect(Object.keys(found).sort()).toEqual(['read', 'relativePath']);
+  });
+
+  it('reports an oversized file instead of dropping it silently', async () => {
+    await fs.writeFile(
+      path.join(root, 'big.md'),
+      Buffer.alloc(MAX_SOURCE_FILE_BYTES + 1, 0x61),
+    );
+    await fs.writeFile(path.join(root, 'small.md'), '# small');
+
+    const files = await reader.walk(sourceAt(root, 'markdown-folder'));
+
+    expect(files.map((file) => file.relativePath)).toEqual(['small.md']);
+    expect(reader.report('source-1').oversized).toEqual([
+      { relativePath: 'big.md', bytes: MAX_SOURCE_FILE_BYTES + 1 },
+    ]);
+  });
+});
