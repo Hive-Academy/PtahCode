@@ -335,7 +335,7 @@ export class CommandSceneComponent {
           theme,
         });
         this.cache = next;
-        if (previous !== next) previous?.sprites.prune(new Set());
+        if (previous !== next) previous?.sprites.dispose();
         cache.prune(live);
         this.renderer?.setCardAnchor(this.cardAnchor, this.cardAnchorNodeId);
       });
@@ -562,7 +562,7 @@ export class CommandSceneComponent {
       canvas.removeEventListener('pointerleave', this.onPointerLeave);
       canvas.removeEventListener('click', this.onCanvasClick);
       this.renderer?.destroy();
-      this.cache?.sprites.prune(new Set());
+      this.cache?.sprites.dispose();
       this.cache = undefined;
       this.hoveredId = null;
     });

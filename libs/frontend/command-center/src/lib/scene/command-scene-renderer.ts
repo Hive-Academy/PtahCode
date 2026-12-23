@@ -215,6 +215,7 @@ export class CommandSceneRenderer {
     this.voice = voice;
     if (!this.snapshot) return;
     if (stateChanged) this.recomputeActive();
+    if (!stateChanged && this.snapshot.reducedMotion) return;
     this.invalidate(stateChanged);
   }
 
@@ -525,6 +526,15 @@ export class CommandSceneRenderer {
     this.frameId = 0;
     const snapshot = this.snapshot;
     if (!snapshot || this.hidden || this.disposed) return;
+    if (time < this.lastPaintTime) {
+      const shift = time - this.lastPaintTime;
+      for (const [id, since] of this.failedSince) {
+        if (since !== null) this.failedSince.set(id, since + shift);
+      }
+      this.lastPaintTime = time;
+      this.lastMeterTime = time;
+      this.needsPaint = true;
+    }
     if (!this.needsPaint && time - this.lastPaintTime < MIN_PAINT_INTERVAL_MS) {
       this.frameId = this.requestFrame(this.draw);
       return;
