@@ -1799,14 +1799,14 @@ describe('Pi session supervision', () => {
       }),
     ).toThrow();
   });
-  it('requires an explicit boolean deferred flag on every open catalog entry', () => {
+  it('requires an explicit boolean deferred flag on open and replacement catalogs', () => {
     const address = { generation: 1, nonce: randomUUID() };
     const entry = {
       name: 'lookup',
       description: 'Look up a record',
       parameters: { type: 'object' },
     };
-    const decode = (catalog: unknown[]) => {
+    const decode = (catalog: unknown[], replacement = false) => {
       const open = {
         type: 'open',
         nativeId: 'chat',
@@ -1831,7 +1831,11 @@ describe('Pi session supervision', () => {
         transferId: randomUUID(),
         index: 0,
         end: true,
-        data: new Uint8Array(Buffer.from(JSON.stringify(open))),
+        data: new Uint8Array(
+          Buffer.from(
+            JSON.stringify(replacement ? { type: 'catalog', catalog } : open),
+          ),
+        ),
       });
     };
     const valid = [
@@ -1839,6 +1843,10 @@ describe('Pi session supervision', () => {
       { ...entry, name: 'search', deferred: false },
     ];
     expect(decode(valid)).toMatchObject({ type: 'open', catalog: valid });
+    expect(decode(valid, true)).toMatchObject({
+      type: 'catalog',
+      catalog: valid,
+    });
     for (const key of ['$id', '$anchor', '$dynamicRef', '$recursiveRef'])
       expect(
         validPiCatalogEntry(
@@ -1849,6 +1857,8 @@ describe('Pi session supervision', () => {
       ).toBe(false);
     expect(() => decode([valid[0], entry])).toThrow();
     expect(() => decode([{ ...entry, deferred: 'false' }])).toThrow();
+    expect(() => decode([valid[0], entry], true)).toThrow();
+    expect(() => decode([{ ...entry, deferred: 'false' }], true)).toThrow();
   });
   it('refuses an assembled record exceeding 16 MiB', () => {
     const address = { generation: 2, nonce: randomUUID() };

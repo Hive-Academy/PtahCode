@@ -209,7 +209,13 @@ export async function* streamProviderSessionTurn(
             option: 'images',
           },
         );
-      const prompt = await providerTurnInput(session, input, deps.realpath);
+      const prompt = {
+        ...(await providerTurnInput(session, input, deps.realpath)),
+        ...(options.clientMessageId && {
+          clientMessageId: options.clientMessageId,
+        }),
+        ...(options.inboundPeer && { inboundPeer: options.inboundPeer }),
+      };
       if (session.closing || session.stopRequested || session.pendingInterrupt)
         throw new ProviderSessionChatAdapterError('cancelled', 'turn');
       events = live.events(subscription.signal)[Symbol.asyncIterator]();

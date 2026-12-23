@@ -125,6 +125,8 @@ export class ProviderSessionFollowUpQueue {
 
   /** Start the next held turn. The caller checks the session is idle. */
   drain(session: Session): void {
+    // A pending steer still owns its FIFO slot until admission or requeue settles.
+    if (this.pendingSteers.get(session)?.size) return;
     const next = this.queues.get(session)?.shift();
     if (!next) return;
     this.deps
@@ -281,11 +283,11 @@ export class ProviderSessionFollowUpQueue {
             option: 'images',
           },
         );
-      const input = await providerTurnInput(
-        session,
-        item.input,
-        this.deps.realpath,
-      );
+      const input = {
+        ...(await providerTurnInput(session, item.input, this.deps.realpath)),
+        ...(item.clientMessageId && { clientMessageId: item.clientMessageId }),
+        ...(item.inboundPeer && { inboundPeer: item.inboundPeer }),
+      };
       // A refused change fails this steer through refuseHeld.
       let change = this.deps.pendingPermission(session);
       while (change) {

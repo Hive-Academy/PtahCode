@@ -52,6 +52,25 @@ describe('Pi checkpoints', () => {
       fs.chmodSync(b, 0o600);
     }
   });
+  it('keeps a concurrent save of a newly created file during rewind', () => {
+    record(a, null, 'new');
+    fs.writeFileSync(a, 'new');
+    const open = fs.openSync;
+    let writableOpens = 0;
+    jest.spyOn(fs, 'openSync').mockImplementation((target, flags, mode) => {
+      const fd = open(target, flags, mode);
+      if (
+        target === a &&
+        typeof flags === 'number' &&
+        flags & fs.constants.O_RDWR
+      ) {
+        if (++writableOpens === 2) fs.writeFileSync(a, 'concurrent save');
+      }
+      return fd;
+    });
+    expect(rewind()).toMatchObject({ conflict: true, filesChanged: [] });
+    expect(fs.readFileSync(a, 'utf8')).toBe('concurrent save');
+  });
   it('names completed restores and retries only the remaining files', () => {
     changed(a);
     changed(b);

@@ -1169,6 +1169,116 @@ describe('Pi branching and file rewind', () => {
     await store.append(c.op, message('u1', null, 'one'));
     return c;
   }
+  it('binds live client ids to the exact user entry, including repeated text and attachments', async () => {
+    const c = chat();
+    store.beginTurn(c.op);
+    await store.append(c.op, message('u1', null, 'fix this'), undefined, {
+      clientMessageId: 'client-first',
+    });
+    store.endTurn(c.op, 'completed');
+    const second = { ...c.op, turnId: 'second-turn' };
+    store.beginTurn(second);
+    await store.append(
+      second,
+      message('u2', 'u1', 'fix this\nfile:///tmp/a'),
+      undefined,
+      {
+        clientMessageId: 'client-second',
+      },
+    );
+    store.endTurn(second, 'completed');
+    const third = { ...c.op, turnId: 'third-turn' };
+    store.beginTurn(third);
+    await store.append(
+      third,
+      message('u3', 'u2', 'review this\nfile:///tmp/b'),
+      undefined,
+      { clientMessageId: 'client-unique' },
+    );
+    store.endTurn(third, 'completed');
+    const selected = { messageId: 'client-second', hint: { text: 'fix this' } };
+    const fork = store.fork(c.binding, 'selected', selected);
+    expect(store.read(fork).events.map((event) => event.id)).toEqual([
+      'entry/u1',
+      'entry/u2',
+    ]);
+    const unique = store.fork(c.binding, 'unique', {
+      messageId: 'client-unique',
+      hint: { text: 'review this' },
+    });
+    expect(store.read(unique).events.map((event) => event.id)).toEqual([
+      'entry/u1',
+      'entry/u2',
+      'entry/u3',
+    ]);
+    refused(
+      () =>
+        store.rewind(
+          c.binding,
+          { messageId: 'unbound', hint: { text: 'fix this' } },
+          false,
+        ),
+      'message-not-found',
+    );
+    refused(
+      () =>
+        store.fork(c.binding, 'unbound', {
+          messageId: 'unbound',
+          hint: { text: 'fix this' },
+        }),
+      'message-not-found',
+    );
+    refused(
+      () =>
+        store.fork(c.binding, 'unbound-unique', {
+          messageId: 'unbound-unique',
+          hint: { text: 'review this' },
+        }),
+      'message-not-found',
+    );
+  });
+  it('replays peer labels after reload and on a fork', async () => {
+    const c = chat();
+    store.beginTurn(c.op);
+    await store.append(
+      c.op,
+      message('peer', null, 'Please review'),
+      undefined,
+      {
+        peerLabel: 'reviewer',
+      },
+    );
+    store.endTurn(c.op, 'completed');
+    const child = { ...c.op, turnId: 'child-turn' };
+    store.beginTurn(child);
+    await store.append(
+      child,
+      message('child', 'peer', 'Task complete'),
+      undefined,
+      {
+        peerLabel: 'child agent',
+      },
+    );
+    store.endTurn(child, 'completed');
+    const reader = new PiHistory(dir, 'read-only');
+    const labels = (binding: typeof c.binding) =>
+      reader
+        .read(binding)
+        .stream.filter(
+          (event) =>
+            event.eventType === 'message_start' && 'inboundPeer' in event,
+        )
+        .map((event) =>
+          'inboundPeer' in event ? event.inboundPeer : undefined,
+        );
+    expect(labels(c.binding)).toEqual([
+      { label: 'reviewer' },
+      { label: 'child agent' },
+    ]);
+    expect(labels(store.fork(c.binding, 'peer-fork'))).toEqual(
+      labels(c.binding),
+    );
+  });
   it('copies the selected prefix and attaches with the same workspace without changing the source', async () => {
     const c = await setup();
     refused(() => store.fork(c.binding, 'busy'), 'busy');

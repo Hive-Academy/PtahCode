@@ -308,6 +308,7 @@ function restore(
     if (phase === 'check') return true;
     checkFile(fd, target);
     if (before === null) {
+      if (targetDigest(fd) !== current) throw new Error('Pi target changed');
       close();
       unlinkSync(target);
     } else replace(fd, target, before, current, close);

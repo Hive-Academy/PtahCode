@@ -286,6 +286,9 @@ export interface ProviderTurnInput {
   /** Host provenance for a user-entered Pi command. */
   readonly userTypedSlash?: true;
   readonly text: string;
+  /** Renderer identity of the submitted user message, when available. */
+  readonly clientMessageId?: string;
+  readonly inboundPeer?: { readonly label: string };
   readonly images?: readonly ProviderTurnImage[];
   readonly files?: readonly ProviderTurnFile[];
 }

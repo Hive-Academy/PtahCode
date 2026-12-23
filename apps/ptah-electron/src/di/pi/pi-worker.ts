@@ -53,6 +53,13 @@ const marker = 'ptah-inert-marker';
 const origin = 'https://pi.invalid';
 const object = z.record(z.string(), z.json());
 const refused = () => new Error('Pi host refused the request');
+let catalogRuntime:
+  | {
+      sdk: Sdk;
+      mcp: typeof import('@earendil-works/pi-mcp');
+      open: PiOpenMessage;
+    }
+  | undefined;
 type Reply = Extract<
   PiHostMessage,
   { type: 'toolResult' | 'inferenceReply' | 'refused' | 'stored' }
@@ -481,6 +488,7 @@ function relayFetch(open: PiOpenMessage): typeof fetch {
                 if (data) controller.enqueue(Buffer.from(data));
                 if (reply.end) controller.close();
               } catch {
+                // degradation-audit: optional-capability — The response stream was already consumed or closed.
                 consumed = true;
               }
             }
@@ -765,6 +773,7 @@ async function openSession(open: PiOpenMessage) {
     return;
   }
   session = created;
+  catalogRuntime = { sdk, mcp, open };
   unsubscribe = subscribeToDeltas(created);
   send({ type: 'ready', nativeId: open.nativeId });
 }
@@ -866,6 +875,32 @@ async function handle(message: PiHostMessage) {
     scheduleExit(() => {
       if (!exiting) process.exit(0);
     });
+    return;
+  }
+  if (message.type === 'catalog') {
+    if (!session || !catalogRuntime) throw refused();
+    const next = { ...catalogRuntime.open, catalog: message.catalog };
+    const tools = proxyTools(catalogRuntime.sdk, catalogRuntime.mcp, next);
+    // The pinned Pi SDK exposes activation but no public catalog replacement.
+    // Refresh its registry in place so the running turn and journal stay intact.
+    const registry = session as unknown as {
+      _customTools: ToolDefinition[];
+      _allowedTools: (name: string) => boolean;
+      _allowlistFiltersMcp: boolean;
+      _refreshToolRegistry(): void;
+    };
+    const allowed = new Set([...tools.map((tool) => tool.name), 'tool_search']);
+    registry._customTools = tools;
+    registry._allowedTools = (name) => allowed.has(name);
+    registry._allowlistFiltersMcp = true;
+    registry._refreshToolRegistry();
+    session.setActiveToolsByName([
+      ...tools
+        .filter((tool) => tool.exposure !== 'deferred')
+        .map((tool) => tool.name),
+      ...(next.toolProfile === 'disabled' ? [] : ['tool_search']),
+    ]);
+    catalogRuntime.open = next;
     return;
   }
   if (message.type === 'prompt' || message.type === 'compact') {

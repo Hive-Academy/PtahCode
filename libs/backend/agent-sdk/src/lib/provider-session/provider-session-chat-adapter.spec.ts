@@ -587,7 +587,10 @@ describe('ProviderSessionChatAdapter', () => {
       },
       undefined,
     );
-    expect(live.prompt).toHaveBeenCalledWith({ text: 'hello' });
+    expect(live.prompt).toHaveBeenCalledWith({
+      text: 'hello',
+      clientMessageId: 'client-1',
+    });
     expect(events.every((event) => event.sessionId === id)).toBe(true);
     expect(events.map((event) => event.eventType)).toEqual([
       'message_start', // user echo
@@ -903,7 +906,10 @@ describe('ProviderSessionChatAdapter', () => {
     });
     await events;
     await promptedTurn(live, 2);
-    expect(live.prompt).toHaveBeenLastCalledWith({ text: second });
+    expect(live.prompt).toHaveBeenLastCalledWith({
+      text: second,
+      clientMessageId: 'client-2',
+    });
     await flush();
     expect(h.ports.publish).toHaveBeenCalledTimes(1);
     expect(h.ports.publish).toHaveBeenCalledWith(id, expect.anything(), 'next');
@@ -952,7 +958,10 @@ describe('ProviderSessionChatAdapter', () => {
     await expect(h.adapter.steerQueuedFollowUp(id, 'a')).resolves.toEqual({
       ok: true,
     });
-    expect(live.steer).toHaveBeenCalledWith({ text: 'a' }, 'turn-1');
+    expect(live.steer).toHaveBeenCalledWith(
+      { text: 'a', clientMessageId: 'a' },
+      'turn-1',
+    );
     expect(h.adapter.resolveLiveSessionId('tab')).toBe(id);
     expect(h.ports.setTabId).not.toHaveBeenCalled();
     await expect(h.adapter.withdrawQueuedFollowUp(id, 'b')).resolves.toBe(true);
@@ -1797,7 +1806,10 @@ describe('ProviderSessionChatAdapter', () => {
       code: 'TURN_CHANGED',
     });
     await promptedTurn(live, 2);
-    expect(live.prompt).toHaveBeenLastCalledWith({ text: 'next' });
+    expect(live.prompt).toHaveBeenLastCalledWith({
+      text: 'next',
+      clientMessageId: 'c2',
+    });
     live.emit({
       type: 'terminal',
       status: 'completed',
@@ -2602,7 +2614,10 @@ describe('ProviderSessionChatAdapter durable usage', () => {
       origin: { kind: 'peer', from: 'peer', name: 'Peer' },
     });
     await promptedTurn(live, 2);
-    expect(live.prompt).toHaveBeenLastCalledWith({ text: '/fixture' });
+    expect(live.prompt).toHaveBeenLastCalledWith({
+      text: '/fixture',
+      inboundPeer: { label: 'Peer' },
+    });
     live.emit({
       type: 'terminal',
       status: 'completed',
@@ -3247,6 +3262,31 @@ describe('ProviderSessionChatAdapter Pi cancellation and queue regressions', () 
       });
       expect(live.steer).not.toHaveBeenCalled();
       await promptedTurn(live, 2);
+      end();
+    });
+
+    it('keeps a later follow-up behind the pending steer slot', async () => {
+      const { h, id, live, events, steering, release, end } = await preparing();
+      await h.adapter.sendMessageToSession(id, 'after the file', {
+        clientMessageId: 'c3',
+        queueIntent: 'next-turn',
+      });
+      end();
+      await events;
+      await flush();
+      expect(live.prompt).toHaveBeenCalledTimes(1);
+      release();
+      await expect(steering).resolves.toEqual({
+        ok: false,
+        code: 'TURN_CHANGED',
+      });
+      await promptedTurn(live, 2);
+      expect(live.prompt.mock.calls[1][0]).toMatchObject({ text: 'next' });
+      end();
+      await promptedTurn(live, 3);
+      expect(live.prompt.mock.calls[2][0]).toMatchObject({
+        text: 'after the file',
+      });
       end();
     });
 

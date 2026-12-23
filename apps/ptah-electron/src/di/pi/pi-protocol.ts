@@ -293,6 +293,14 @@ const text = {
     .optional(),
 };
 const credit = { requestId: id, index: uint };
+const catalog = z.array(
+  obj({
+    name: id,
+    description: str,
+    parameters: jsonObject,
+    deferred: z.boolean(),
+  }),
+);
 const host = z.discriminatedUnion('type', [
   obj({
     type: z.literal('open'),
@@ -319,16 +327,10 @@ const host = z.discriminatedUnion('type', [
     }),
     promptProfile: z.enum(['small', 'full']),
     toolProfile: z.enum(['coding', 'apps', 'disabled']),
-    catalog: z.array(
-      obj({
-        name: id,
-        description: str,
-        parameters: jsonObject,
-        deferred: z.boolean(),
-      }),
-    ),
+    catalog,
     history: z.array(jsonObject),
   }),
+  obj({ type: z.literal('catalog'), catalog }),
   obj({ type: z.literal('prompt'), ...text }),
   obj({ type: z.literal('steer'), ...text, requestId: id }),
   obj({ type: z.literal('compact'), ...turn }),

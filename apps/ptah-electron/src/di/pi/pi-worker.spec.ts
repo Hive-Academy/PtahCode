@@ -146,6 +146,7 @@ function launch(factoryEnv?: NodeJS.ProcessEnv) {
   writeFileSync(rules, 'POISONED_ANCESTOR');
   const child = fork(entry, [...poison, rules], {
     cwd: project,
+    windowsHide: true,
     execArgv: [
       '-r',
       require.resolve('ts-node/register/transpile-only'),
@@ -280,7 +281,8 @@ function harness(
   const next = async <T extends PiWorkerMessage['type']>(
     type: T,
   ): Promise<Message<T>> => {
-    const limit = Date.now() + 15000;
+    // A busy macOS runner needs more than 15 s to open a large tool catalog.
+    const limit = Date.now() + (process.platform === 'darwin' ? 60000 : 15000);
     while (Date.now() < limit) {
       const index = messages.findIndex((msg) => msg.type === type);
       if (index >= 0) return messages.splice(index, 1)[0] as Message<T>;
@@ -577,6 +579,7 @@ describe('pinned Pi worker', () => {
           await h.dispose();
         }
       },
+      90_000,
     );
   it('fails duplicate Anthropic tool ids before forwarding mixed arguments', async () => {
     const h = harness('anthropic-messages');
@@ -676,6 +679,65 @@ describe('pinned Pi worker', () => {
       }
     },
   );
+  it('declares a newly approved tool to the next model step in the same worker turn', async () => {
+    const approval = { ...lookupTool, name: 'ExitPlanMode', deferred: false };
+    const admitted = {
+      ...lookupTool,
+      name: 'ptah_after_plan',
+      deferred: false,
+    };
+    const deferred = { ...lookupTool, name: 'ptah_after_plan_search' };
+    const h = harness(undefined, 16384, {
+      toolProfile: 'apps',
+      catalog: [approval],
+    });
+    try {
+      await h.ready();
+      const turnId = await h.admit('prompt');
+      const first = await h.next('inference');
+      expect(JSON.stringify(first.body['tools'])).not.toContain(admitted.name);
+      await h.stream(
+        first,
+        completion(
+          '',
+          [{ name: approval.name, args: { alias: [1] } }],
+          ['approve'],
+        ),
+      );
+      const call = await h.next('invoke');
+      expect(call.name).toBe(approval.name);
+      h.send({ type: 'catalog', catalog: [approval, admitted, deferred] });
+      h.send({
+        type: 'toolResult',
+        turnId,
+        requestId: call.requestId,
+        result: 'Plan approved',
+      });
+      const next = await h.next('inference');
+      expect(JSON.stringify(next.body['tools'])).toContain(admitted.name);
+      expect(JSON.stringify(next.body['tools'])).not.toContain(deferred.name);
+      const query = { query: deferred.name, limit: 1 };
+      await h.stream(
+        next,
+        completion('', [{ name: 'tool_search', args: query }], ['search']),
+      );
+      const searched = await h.next('invoke');
+      expect(searched.name).toBe('tool_search');
+      h.send({
+        type: 'toolResult',
+        turnId,
+        requestId: searched.requestId,
+        result: JSON.stringify(query),
+      });
+      const loaded = await h.next('inference');
+      expect(JSON.stringify(loaded.body['tools'])).toContain(deferred.name);
+      h.send({ type: 'refused', turnId, requestId: loaded.requestId });
+      await h.next('settled');
+      await h.close();
+    } finally {
+      await h.dispose();
+    }
+  });
   it('offers flat small edits and forwards their original arguments', async () => {
     const h = harness(undefined, 16384, {
       promptProfile: 'small',

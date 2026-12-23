@@ -410,6 +410,8 @@ const record = z.discriminatedUnion('kind', [
     ...turn,
     entry,
     displayText: str.optional(),
+    clientMessageId: id.optional(),
+    peerLabel: str.optional(),
   }),
   obj({
     kind: z.literal('end'),
@@ -443,6 +445,7 @@ export interface PiJournalReceipt extends Turn {
 export interface PiDisplayEvent {
   id: string;
   turn: string;
+  clientMessageId?: string;
   kind:
     | 'user'
     | 'assistant'
@@ -457,8 +460,9 @@ function project(
   e: Entry,
   turnId: string,
   displayText?: string,
+  clientMessageId?: string,
 ): PiDisplayEvent | undefined {
-  const event = { id: 'entry/' + e.id, turn: turnId };
+  const event = { id: 'entry/' + e.id, turn: turnId, clientMessageId };
   if (e.type === 'compaction' || e.type === 'branch_summary')
     return { ...event, kind: 'compaction', text: 'Conversation compacted.' };
   if (e.type === 'custom_message' && e.display)
@@ -535,14 +539,23 @@ function replay(session: string, rows: RecordBody[], damaged: boolean) {
     if (row.kind !== 'entry' && row.kind !== 'end') continue;
     const emit = (body: ProviderSessionEventBody) => {
       append(
-        projector.project({
-          ...body,
-          contextId: session,
-          turnId: row.turn,
-          processGeneration: row.generation,
-          sequence: ++sequence,
-          replayed: true,
-        }),
+        projector
+          .project({
+            ...body,
+            contextId: session,
+            turnId: row.turn,
+            processGeneration: row.generation,
+            sequence: ++sequence,
+            replayed: true,
+          })
+          .map((event) =>
+            body.type === 'userText' &&
+            event.eventType === 'message_start' &&
+            row.kind === 'entry' &&
+            row.peerLabel
+              ? { ...event, inboundPeer: { label: row.peerLabel } }
+              : event,
+          ),
       );
     };
     if (row.kind === 'end') {
@@ -562,7 +575,12 @@ function replay(session: string, rows: RecordBody[], damaged: boolean) {
     }
     const entry = row.entry;
     time = Date.parse(entry.timestamp);
-    const display = project(entry, row.turn, row.displayText);
+    const display = project(
+      entry,
+      row.turn,
+      row.displayText,
+      row.clientMessageId,
+    );
     if (!display) continue;
     if (entry.type === 'message' && entry.message.role === 'assistant') {
       const parts = [...entry.message.content].sort(
@@ -793,7 +811,12 @@ class JournalState {
         refuse('mismatch');
       this.entries.push(e);
       this.ids.add(e.id);
-      const display = project(e, row.turn, row.displayText);
+      const display = project(
+        e,
+        row.turn,
+        row.displayText,
+        row.clientMessageId,
+      );
       if (display) this.events.push(display);
       return;
     }
@@ -872,7 +895,7 @@ function load(
       if (frame.previous !== state.checksum || frame.checksum !== digest)
         refuse('corrupt');
     } catch {
-      // A writable restore may discard only the final complete line.
+      // degradation-audit: reported — A writable restore marks only the final complete line corrupt.
       if (state.header && (allowPrefix || end + 1 === bytes.length)) {
         state.corruptTail = true;
         break;
@@ -963,24 +986,20 @@ function activeHistory(entries: Entry[]) {
 }
 
 function anchorIndex(users: PiDisplayEvent[], anchor: Anchor) {
-  const { messageId, hint } = anchor;
+  const { messageId } = anchor;
   if (!messageId) return refuse('message-not-found');
-  const index = users.findIndex(
-    (u) =>
+  const matches = users
+    .map((u, index) =>
+      u.clientMessageId === messageId ||
       u.id === messageId ||
       u.id === 'entry/' + messageId ||
-      u.turn + ':user:' + u.id === messageId,
-  );
-  if (index >= 0) return index;
-  // A stale journal identifier must never resolve to another message.
-  if (hint && !messageId.includes('/') && !messageId.includes(':user:')) {
-    const candidates = users.filter((u) => u.text.trim() === hint.text.trim());
-    const match =
-      hint.occurrenceFromEnd === undefined
-        ? candidates[hint.occurrence ?? 0]
-        : candidates.at(-1 - hint.occurrenceFromEnd);
-    if (match) return users.indexOf(match);
-  }
+      u.turn + ':user:' + u.id === messageId
+        ? index
+        : undefined,
+    )
+    .filter((value): value is number => value !== undefined);
+  if (matches.length === 1) return matches[0];
+  // A text occurrence cannot prove identity when prompts repeat or carry files.
   return refuse('message-not-found');
 }
 
@@ -1426,7 +1445,12 @@ export class PiHistory implements RuntimeJournal {
       generation: op.processGeneration,
     });
   }
-  async append(op: PiOperation, raw: WireEntry, displayText?: string) {
+  async append(
+    op: PiOperation,
+    raw: WireEntry,
+    displayText?: string,
+    identity?: { clientMessageId?: string; peerLabel?: string },
+  ) {
     const w = this.writer(op);
     this.commit(w, {
       kind: 'entry',
@@ -1436,6 +1460,10 @@ export class PiHistory implements RuntimeJournal {
       ...(displayText === undefined
         ? {}
         : { displayText: this.options.redactText(displayText) }),
+      ...(identity?.clientMessageId && {
+        clientMessageId: identity.clientMessageId,
+      }),
+      ...(identity?.peerLabel && { peerLabel: identity.peerLabel }),
     });
   }
   endTurn(op: PiOperation, status: 'completed' | 'interrupted' | 'failed') {

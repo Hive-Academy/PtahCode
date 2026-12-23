@@ -600,6 +600,7 @@ export class Turn {
   lastAssistantItemId?: string;
   lastAssistantText = '';
   typedCommand?: string;
+  userIdentities: Array<{ clientMessageId?: string; peerLabel?: string }> = [];
   /** The model writes an automatic history summary now. */
   compacting?: boolean;
   modelFailure?: ModelFailure;
@@ -614,6 +615,7 @@ export class Turn {
   steer?: {
     id: string;
     receipt: ReturnType<typeof deferred<ProviderTurnReceipt>>;
+    identity: { clientMessageId?: string; peerLabel?: string };
   };
   readonly timer?: PiOperationDeadline;
   constructor(

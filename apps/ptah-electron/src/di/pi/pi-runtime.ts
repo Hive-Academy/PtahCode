@@ -101,6 +101,7 @@ export interface PiJournalPort {
     op: PiOperation,
     entry: Entry['entry'],
     displayText?: string,
+    identity?: { clientMessageId?: string; peerLabel?: string },
   ): Promise<void>;
   endTurn(op: PiOperation, status: Outcome): void;
   pending(
@@ -122,6 +123,7 @@ export interface PiRuntimePorts {
       nativeSessionId: string;
       processGeneration: number;
       port: object;
+      updateCatalog?(entries: PiOpenMessage['catalog']): void;
     },
     signal: AbortSignal,
   ): Promise<
@@ -198,6 +200,9 @@ export class PiLiveSession implements ProviderSession {
   private rateSince = Date.now();
   private frames = 0;
   private descriptor?: Awaited<ReturnType<PiRuntimePorts['describe']>>;
+  private pendingCatalog?: PiOpenMessage['catalog'];
+  private catalogRevision = 0;
+  private openCatalogRevision = 0;
   private lastPreTokens?: number;
   private readonly agents = new Set<Promise<string>>();
 
@@ -271,7 +276,7 @@ export class PiLiveSession implements ProviderSession {
       try {
         if (this.ports.generation() === this.enabledGeneration) return;
       } catch {
-        // A failed generation read cannot authorize a pending open.
+        // degradation-audit: reported — A failed generation read aborts the pending open below.
       }
       this.opening.abort();
     }, 100);
@@ -284,6 +289,13 @@ export class PiLiveSession implements ProviderSession {
             nativeSessionId: this.nativeSessionId,
             processGeneration: this.processGeneration,
             port: this,
+            updateCatalog: (entries) => {
+              this.pendingCatalog = entries;
+              this.catalogRevision++;
+              if (this.descriptor) this.descriptor.catalog = entries;
+              if (this.readySeen && !this.closing)
+                this.send({ type: 'catalog', catalog: entries });
+            },
           },
           signal,
         ),
@@ -321,6 +333,7 @@ export class PiLiveSession implements ProviderSession {
       const descriptor =
         this.delegate?.descriptor ?? (await this.describe(signal));
       this.descriptor = descriptor;
+      if (this.pendingCatalog) descriptor.catalog = this.pendingCatalog;
       this.mode = thinkingMode(
         request.source.sourceId,
         request.model,
@@ -382,7 +395,10 @@ export class PiLiveSession implements ProviderSession {
       this.unabort = () => signal.removeEventListener('abort', abort);
       this.deadline = setTimeout(() => this.stop('handshake-timeout'), 30_000);
       if (signal.aborted) abort();
-      else this.send(open);
+      else {
+        this.openCatalogRevision = this.catalogRevision;
+        this.send(open);
+      }
     } catch {
       this.stop();
     }
@@ -439,6 +455,11 @@ export class PiLiveSession implements ProviderSession {
     if (msg.type === 'ready') {
       requireState(!this.readySeen && msg.nativeId === this.nativeSessionId);
       this.readySeen = true;
+      if (
+        this.catalogRevision !== this.openCatalogRevision &&
+        this.pendingCatalog
+      )
+        this.send({ type: 'catalog', catalog: this.pendingCatalog });
       clearTimeout(this.deadline);
       this.heartbeat = setInterval(() => {
         if (
@@ -480,7 +501,12 @@ export class PiLiveSession implements ProviderSession {
       if (msg.requestId !== undefined) {
         requireState(turn.steer?.id === msg.requestId);
         const receipt = turn.steer.receipt;
+        const identity = turn.steer.identity;
         turn.steer = undefined;
+        if (!accepted) {
+          const index = turn.userIdentities.indexOf(identity);
+          if (index >= 0) turn.userIdentities.splice(index, 1);
+        }
         if (turn.cancelling) return;
         if (accepted) receipt.resolve({ turnId: turn.id });
         else receipt.reject(failure('request-failed'));
@@ -699,21 +725,21 @@ export class PiLiveSession implements ProviderSession {
       if (turn.journalFailed || this.turn !== turn) return;
       try {
         const message = msg.entry['message'];
-        const display =
-          turn.typedCommand &&
+        const userEntry =
           msg.entry['type'] === 'message' &&
           typeof message === 'object' &&
           message !== null &&
           'role' in message &&
-          message['role'] === 'user'
-            ? turn.typedCommand
-            : undefined;
+          message['role'] === 'user';
+        const display =
+          turn.typedCommand && userEntry ? turn.typedCommand : undefined;
         if (this.delegate) this.delegate.append(msg.entry);
         else
           await this.ports.journal.append(
             this.operation(turn, msg.requestId),
             msg.entry,
-            ...(display ? [display] : []),
+            display,
+            userEntry ? turn.userIdentities.shift() : undefined,
           );
         if (display) turn.typedCommand = undefined;
         if (turn.summaryReceived && msg.entry['type'] === 'compaction')
@@ -1381,6 +1407,7 @@ export class PiLiveSession implements ProviderSession {
     typedCommand?: string,
     checkBeforeDispatch?: () => void,
     images?: ReturnType<typeof promptImages>,
+    identity?: Pick<ProviderTurnInput, 'clientMessageId' | 'inboundPeer'>,
   ) {
     if (this.closing) throw failure();
     if (!this.readySeen || this.turn || this.sub?.full)
@@ -1403,6 +1430,11 @@ export class PiLiveSession implements ProviderSession {
       });
     }
     turn.typedCommand = typedCommand;
+    if (kind === 'prompt')
+      turn.userIdentities.push({
+        clientMessageId: identity?.clientMessageId,
+        peerLabel: identity?.inboundPeer?.label,
+      });
     turn.promptText = typedCommand ?? text;
     this.turn = turn;
     this.notify('turn-started', turn.id);
@@ -1476,6 +1508,7 @@ export class PiLiveSession implements ProviderSession {
         input.text,
         checkBeforeDispatch,
         images,
+        input,
       ).admission.promise;
     }
     return this.begin(
@@ -1484,6 +1517,7 @@ export class PiLiveSession implements ProviderSession {
       undefined,
       checkBeforeDispatch,
       images,
+      input,
     ).admission.promise;
   }
   async compact(
@@ -1513,8 +1547,13 @@ export class PiLiveSession implements ProviderSession {
     const steer = {
       id: randomUUID(),
       receipt: deferred<ProviderTurnReceipt>(),
+      identity: {
+        clientMessageId: input.clientMessageId,
+        peerLabel: input.inboundPeer?.label,
+      },
     };
     turn.steer = steer;
+    turn.userIdentities.push(steer.identity);
     this.send({
       type: 'steer',
       text,

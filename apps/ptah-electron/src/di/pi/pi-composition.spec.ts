@@ -472,7 +472,10 @@ async function fixture(
     };
     /** Act as the worker: report the output of an approved Pi tool. */
     const report = async (output: string) => {
-      const approved = child.messages.at(-1);
+      // A mode change can send a new tool list after the result.
+      const approved = child.messages
+        .filter((message) => message.type !== 'catalog')
+        .at(-1);
       if (approved?.type !== 'toolResult') throw new Error();
       const { requestId } = approved;
       const count = child.messages.length;
