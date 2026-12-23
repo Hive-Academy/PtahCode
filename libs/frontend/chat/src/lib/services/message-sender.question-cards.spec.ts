@@ -186,4 +186,16 @@ describe('MessageSenderService question cards', () => {
     });
     expect(TestBed.inject(PROJECT_PAGE_HOST_AVAILABLE)()).toBe(true);
   });
+
+  it('has no page host on a paired remote client, which also reports isElectron', () => {
+    TestBed.configureTestingModule({
+      providers: [
+        {
+          provide: VSCodeService,
+          useValue: { isElectron: true, isRemoteClient: true },
+        },
+      ],
+    });
+    expect(TestBed.inject(PROJECT_PAGE_HOST_AVAILABLE)()).toBe(false);
+  });
 });

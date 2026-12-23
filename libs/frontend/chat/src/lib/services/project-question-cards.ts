@@ -15,7 +15,10 @@ export const PROJECT_PAGE_HOST_AVAILABLE = new InjectionToken<() => boolean>(
     providedIn: 'root',
     factory: () => {
       const host = inject(VSCodeService);
-      return () => host.isElectron === true;
+      // A paired remote client also reports `isElectron`, but it cannot read
+      // the project file (`harness:get-project-state` is host-only), so it
+      // keeps the classic cards.
+      return () => host.isElectron === true && host.isRemoteClient !== true;
     },
   },
 );
