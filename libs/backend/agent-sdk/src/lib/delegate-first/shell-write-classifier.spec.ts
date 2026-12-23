@@ -990,12 +990,13 @@ describe('classifyShellCommand', () => {
         name: '20k git commit && ... ; false',
         cmd: `${'git commit -m x && '.repeat(20_000)}echo ok; false`,
       },
-    ])('finishes $name under 1s without throwing', ({ cmd }) => {
+    ])('finishes $name in linear time without throwing', ({ cmd }) => {
       const start = Date.now();
       const res = classifyShellCommand(cmd, cwd);
       const elapsedMs = Date.now() - start;
 
-      expect(elapsedMs).toBeLessThan(1000);
+      // Quadratic time needs minutes for 1 MB; a slow CI runner with coverage needs about 2 s.
+      expect(elapsedMs).toBeLessThan(5000);
       expect(res.commit).not.toBe('plain');
     });
 
