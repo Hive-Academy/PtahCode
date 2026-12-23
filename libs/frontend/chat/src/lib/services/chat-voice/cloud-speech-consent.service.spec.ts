@@ -10,7 +10,9 @@ function setup() {
     local: { sttDownloaded: true, ttsDownloaded: true },
     elevenlabs: { apiKeyConfigured: true },
   };
-  const confirm = jest.fn(async (_options: { message: string }) => true);
+  const confirm = jest.fn(
+    async (_options: { title: string; message: string }) => true,
+  );
   const call = jest.fn(async () => ({
     success: true,
     data: { ok: true, config: { ...config } },
@@ -44,11 +46,81 @@ describe('CloudSpeechConsentService', () => {
     expect(confirm.mock.calls[1][0].message).toContain('is also sent to');
   });
 
-  it('asks nothing for local speech-to-text', async () => {
+  it('asks nothing for a clip when speech-to-text is local', async () => {
     const { config, confirm, consent } = setup();
     config.sttProvider = 'local';
+    config.ttsProvider = 'elevenlabs';
     expect(await consent.check()).toEqual({ providerId: 'local' });
     expect(confirm).not.toHaveBeenCalled();
+  });
+
+  describe('live voice with cloud text-to-speech and local speech-to-text', () => {
+    const cloudReplies = {
+      transcription: true,
+      synthesis: true,
+      stt: {
+        providerId: 'local',
+        providerLabel: 'Local',
+        modelLabel: 'm',
+        ready: true,
+        status: 'Ready',
+      },
+      tts: {
+        providerId: 'elevenlabs',
+        providerLabel: 'ElevenLabs',
+        modelLabel: 'm',
+        ready: true,
+        status: 'Ready',
+      },
+    };
+
+    it('asks before the first use, and sends nothing when the answer is no', async () => {
+      const { confirm, consent } = setup();
+      confirm.mockResolvedValueOnce(false);
+      expect(await consent.allows(cloudReplies)).toBe(false);
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(confirm.mock.calls[0][0].message).toContain(
+        'will be sent to ElevenLabs to be spoken',
+      );
+      // Only text leaves the device, so the title does not speak of the voice.
+      expect(confirm.mock.calls[0][0].title).toBe(
+        'Send spoken replies to the cloud?',
+      );
+      // A refusal is not remembered as a yes.
+      confirm.mockResolvedValueOnce(false);
+      expect(await consent.allows(cloudReplies)).toBe(false);
+      expect(confirm).toHaveBeenCalledTimes(2);
+    });
+
+    it('asks once, then remembers the yes for the same setup', async () => {
+      const { confirm, consent } = setup();
+      expect(await consent.allows(cloudReplies)).toBe(true);
+      expect(await consent.allows(cloudReplies)).toBe(true);
+      expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not let that answer cover a setup that also sends the voice', async () => {
+      const { confirm, consent } = setup();
+      expect(await consent.allows(cloudReplies)).toBe(true);
+      confirm.mockResolvedValueOnce(false);
+      expect(
+        await consent.allows({
+          ...cloudReplies,
+          stt: {
+            ...cloudReplies.stt,
+            providerId: 'elevenlabs',
+            providerLabel: 'ElevenLabs',
+          },
+        }),
+      ).toBe(false);
+      expect(confirm).toHaveBeenCalledTimes(2);
+      expect(confirm.mock.calls[1][0].message).toContain(
+        'Your voice will be sent to ElevenLabs',
+      );
+      expect(confirm.mock.calls[1][0].title).toBe(
+        'Send your voice and replies to the cloud?',
+      );
+    });
   });
 
   it('asks one question for callers that wait at the same time', async () => {

@@ -9,8 +9,12 @@ import {
 } from '@ptah-extension/live-voice';
 
 /**
- * Asks before speech goes to a cloud provider: once in each app run for each
- * provider setup, because an answer covers only what its question said. Live voice in chat and the lane dictate buttons share the answer.
+ * Asks before speech goes to a cloud provider, in either direction: your voice
+ * to speech-to-text, or the spoken text to text-to-speech. It asks once in each
+ * app run for each provider setup, because an answer covers only what its
+ * question said. A different provider set gives a different question and needs
+ * its own answer. A refusal sends nothing to the cloud. Live voice in chat and
+ * the lane dictate buttons share the answer.
  */
 @Injectable({ providedIn: 'root' })
 export class CloudSpeechConsentService {
@@ -25,11 +29,13 @@ export class CloudSpeechConsentService {
   public async allows(
     provider: VoiceProviderReadiness | null,
   ): Promise<boolean> {
-    const message = provider && voicePrivacyOf(provider).question;
-    if (!message || this.accepted.has(message)) return true;
+    const privacy = provider ? voicePrivacyOf(provider) : null;
+    if (!privacy?.question) return true;
+    const message = privacy.question;
+    if (this.accepted.has(message)) return true;
     if (this.open?.message !== message) {
       const answer = this.dialogs.confirm({
-        title: 'Send your voice to the cloud?',
+        title: privacy.title,
         message,
         confirmLabel: 'Continue',
         link: {
@@ -60,6 +66,10 @@ export class CloudSpeechConsentService {
       if (!response.success || !response.data?.ok) return 'unknown';
       const provider = summarizeVoiceProviders(response.data.config);
       if (!provider.stt) return 'unknown';
+      // A clip goes to speech-to-text only. With a local one nothing leaves the
+      // machine, and a cloud text-to-speech provider is asked about when live
+      // voice turns on, which is the only time that Ptah speaks.
+      if (provider.stt.providerId === 'local') return { providerId: 'local' };
       return (await this.allows(provider))
         ? { providerId: provider.stt.providerId }
         : 'declined';
