@@ -279,6 +279,9 @@ export class PtahCliRegistry {
    * optional-key (ollama-cloud) → the lane's key, else the main Ollama Cloud
    * key unless a custom URL is set, else placeholder (daemon signin still
    * works); key-required → saved key. Undefined when nothing can serve the run.
+   *
+   * A launch approved on a Pi card uses neither the main key nor the custom
+   * URL: the card cannot show them, so it stays with the lane's key or daemon.
    */
   private async resolveAgentCredential(
     provider: AnthropicProvider | undefined,
@@ -287,14 +290,21 @@ export class PtahCliRegistry {
     if (this.isTrulyLocal(provider)) {
       return { kind: 'instance-key', key: OLLAMA_AUTH_TOKEN_PLACEHOLDER };
     }
-    const key = await readPtahCliLaneKey(
-      this.authSecrets,
-      config,
-      this.ollamaCloudUrlOverride(),
-    );
+    const approvedOnCard = AgentSpawnEnvironment.piCall !== undefined;
+    const customUrl =
+      config.providerId === 'ollama-cloud' && !approvedOnCard
+        ? this.ollamaCloudUrlOverride()
+        : undefined;
+    const key = await readPtahCliLaneKey(this.authSecrets, config, {
+      ownKeyOnly: approvedOnCard || customUrl !== undefined,
+    });
     if (key !== null) return { kind: 'instance-key', key };
     if (provider?.supportsOptionalApiKey === true) {
-      return { kind: 'instance-key', key: OLLAMA_AUTH_TOKEN_PLACEHOLDER };
+      return {
+        kind: 'instance-key',
+        key: OLLAMA_AUTH_TOKEN_PLACEHOLDER,
+        ...(customUrl !== undefined && { baseUrl: customUrl }),
+      };
     }
     return undefined;
   }
@@ -1605,7 +1615,7 @@ export class PtahCliRegistry {
       usesDirectAgentKey(provider, credential)
     ) {
       return {
-        authEnv: this.buildAuthEnv(agentConfig, provider, apiKey, tiers),
+        authEnv: this.buildAuthEnv(agentConfig, provider, credential, tiers),
         stopProxy: noopStop,
       };
     }
@@ -1616,7 +1626,7 @@ export class PtahCliRegistry {
         `[PtahCliRegistry] No proxy factory for proxy-requiring provider '${provider.id}'; falling back to direct base URL`,
       );
       return {
-        authEnv: this.buildAuthEnv(agentConfig, provider, apiKey, tiers),
+        authEnv: this.buildAuthEnv(agentConfig, provider, credential, tiers),
         stopProxy: noopStop,
       };
     }
@@ -1732,12 +1742,10 @@ export class PtahCliRegistry {
   private buildAuthEnv(
     agentConfig: PtahCliConfig,
     provider: AnthropicProvider,
-    apiKey: string,
-    tiers: PtahCliConfig['tierMappings'] = this.resolveEffectiveTiers(
-      agentConfig,
-      { kind: 'instance-key', key: apiKey },
-    ),
+    credential: AgentCredential,
+    tiers: PtahCliConfig['tierMappings'],
   ): AuthEnv {
+    const apiKey = credential.key;
     const authEnv = createEmptyAuthEnv();
 
     // Native Claude provider: inherit the host's local Claude CLI login /
@@ -1759,7 +1767,7 @@ export class PtahCliRegistry {
         ? provider.baseUrl
         : apiKey !== OLLAMA_AUTH_TOKEN_PLACEHOLDER
           ? OLLAMA_CLOUD_DIRECT_BASE_URL
-          : (this.ollamaCloudUrlOverride() ?? provider.baseUrl);
+          : (credential.baseUrl ?? provider.baseUrl);
     const authEnvVar =
       provider.id === 'anthropic-api'
         ? 'ANTHROPIC_API_KEY'
@@ -1951,7 +1959,12 @@ export class PtahCliRegistry {
  * How one run of a Ptah CLI agent authenticates: its own key (or a local
  * provider's fixed placeholder).
  */
-type AgentCredential = { readonly kind: 'instance-key'; readonly key: string };
+type AgentCredential = {
+  readonly kind: 'instance-key';
+  readonly key: string;
+  /** The custom Ollama Cloud URL that goes with the placeholder key. */
+  readonly baseUrl?: string;
+};
 
 /**
  * The refusal for Codex in a Ptah CLI agent: only the native Codex runtime

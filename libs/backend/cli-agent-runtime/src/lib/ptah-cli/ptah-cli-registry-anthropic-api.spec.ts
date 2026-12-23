@@ -373,15 +373,17 @@ describe('Ptah CLI Ollama Cloud endpoint', () => {
 });
 
 describe('configured lane approval', () => {
-  async function launchFixture() {
+  async function launchFixture(cloud = false) {
     const h = harness();
     h.setSharedKey('fake');
-    const agent = await h.registry.createAgent(
-      'fixture',
-      'anthropic-api',
-      undefined,
-      'shared-connection',
-    );
+    const agent = await (cloud
+      ? h.registry.createAgent('llama code', 'ollama-cloud')
+      : h.registry.createAgent(
+          'fixture',
+          'anthropic-api',
+          undefined,
+          'shared-connection',
+        ));
     const folder = realpathSync('.');
     const card = {
       action: 'spawn',
@@ -431,6 +433,27 @@ describe('configured lane approval', () => {
       }),
     );
   });
+
+  it.each([undefined, 'https://gateway.example'])(
+    'never uses the main Ollama Cloud key or a custom URL (%s) that the card does not show',
+    async (cloudUrl) => {
+      const { h, card, options, id } = await launchFixture(true);
+      h.settings['provider.ollama-cloud.baseUrl'] = cloudUrl;
+      h.secrets.getProviderKey.mockImplementation(async (slot) =>
+        slot === 'ollama-cloud' ? 'main-cloud-key' : undefined,
+      );
+      await AgentSpawnEnvironment.withPiCall(
+        { ownerId: 'owner', chatMode: 'ask', card, check: jest.fn() },
+        () => h.registry.spawnAgent(id, card.instruction, options),
+      );
+      const env = h.query.mock.calls.at(-1)?.[0].options.env;
+      expect(env).toMatchObject({
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:11434',
+        ANTHROPIC_AUTH_TOKEN: 'ollama',
+      });
+      expect(JSON.stringify(env)).not.toMatch(/main-cloud-key|gateway/);
+    },
+  );
 
   it.each(['selectedModel', 'tierMappings'])(
     'refuses changed %s even with a stable timestamp',
