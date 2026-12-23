@@ -168,7 +168,7 @@ interface RailCloseRequest {
           [focusedTabId]="focusedId()" [density]="board().railDensity" [sort]="board().railSort"
           [revealRequest]="store.revealRequest()" [repairHold]="closeRepairHold()"
           [collapsed]="effectiveCollapsed()" [autoCollapsed]="autoCollapsed()"
-          [band]="band()" [runningCount]="store.runningSessionCount()" [runningLimit]="store.runningLimit()"
+          [band]="band()" [runningCount]="store.runningSessionCount()" [runningLimit]="store.runningLimit()" [capMessage]="store.runningCapMessage()"
           [canStart]="store.canStartRunningSession()" [canAdd]="store.canAddTile()"
           [holdTabId]="holdTabId()" [surfaceActive]="surfaceActive()"
           [previousSessionsOpen]="previousSessions.isOpen()"

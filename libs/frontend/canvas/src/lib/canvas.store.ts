@@ -17,6 +17,7 @@ import {
   runningSessionKeys,
   isRunningLimitReached,
   runningCapMessage,
+  RUNNING_LIMIT_PENDING_MESSAGE,
 } from './canvas-running-cap';
 import { CanvasRunningCapService } from './canvas-running-cap.service';
 import {
@@ -227,12 +228,18 @@ export class CanvasStore {
   readonly runningSessionCount = computed(() => this.runningSnapshot().count);
   /** The running-session limit; 0 means no limit. */
   readonly runningLimit = this.runningCap.limit;
+  /** False until the first read of the limit has ended (success, failure or deadline). */
+  readonly runningLimitReady = this.runningCap.settled;
   readonly canStartRunningSession = computed(
-    () => !isRunningLimitReached(this.runningSessionCount(), this.runningLimit()),
+    () =>
+      this.runningLimitReady() &&
+      !isRunningLimitReached(this.runningSessionCount(), this.runningLimit()),
   );
   /** The message that explains a refused start, with the real limit. */
   readonly runningCapMessage = computed(() =>
-    runningCapMessage(this.runningLimit()),
+    this.runningLimitReady()
+      ? runningCapMessage(this.runningLimit())
+      : RUNNING_LIMIT_PENDING_MESSAGE,
   );
   /** Re-read the limit from the setting. */
   refreshRunningLimit(): Promise<void> {

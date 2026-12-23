@@ -29,6 +29,10 @@ export function isRunningLimitReached(count: number, limit: number): boolean {
   return limit > 0 && count >= limit;
 }
 
+/** Shown for a start that arrives before the first read of the limit ends. */
+export const RUNNING_LIMIT_PENDING_MESSAGE =
+  'Checking the session limit. Try again in a moment.';
+
 export function runningCapMessage(limit: number): string {
   return `${limit} sessions are running. Wait for one to finish to start another.`;
 }

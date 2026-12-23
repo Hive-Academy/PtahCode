@@ -78,6 +78,7 @@ describe('CanvasStore', () => {
   let clockNow: ReturnType<typeof signal<number>>;
   let clockHolders: number;
   let runningLimit: ReturnType<typeof signal<number>>;
+  let limitSettled: ReturnType<typeof signal<boolean>>;
 
   beforeEach(() => {
     getWorkspaceTabs = jest.fn(() => []);
@@ -88,6 +89,7 @@ describe('CanvasStore', () => {
     clockNow = signal(1_000);
     clockHolders = 0;
     runningLimit = signal(15);
+    limitSettled = signal(true);
     persistence = {
       load: jest.fn((_path: string) => ({
         tiles: null,
@@ -117,7 +119,11 @@ describe('CanvasStore', () => {
         },
         {
           provide: CanvasRunningCapService,
-          useValue: { limit: runningLimit, refresh: jest.fn() },
+          useValue: {
+            limit: runningLimit,
+            settled: limitSettled,
+            refresh: jest.fn(),
+          },
         },
         { provide: AgentMonitorStore, useValue: { agents, subagents } },
         { provide: CanvasLayoutPersistenceService, useValue: persistence },
@@ -604,6 +610,33 @@ describe('CanvasStore', () => {
       expect(store.runningSessionCount()).toBe(16);
       expect(store.canStartRunningSession()).toBe(true);
       expect(store.startBlockReason('tab-0')).toBeNull();
+    });
+
+    it('refuses a start with a short message until the first read of the limit ends', () => {
+      limitSettled.set(false);
+      streamTabs(1, 3);
+      expect(store.canStartRunningSession()).toBe(false);
+      expect(store.runningCapMessage()).toBe(
+        'Checking the session limit. Try again in a moment.',
+      );
+      // A session that already runs is not blocked from its own turns.
+      expect(store.startBlockReason('tab-0')).toBeNull();
+      expect(store.startBlockReason('tab-2')).toBe(store.runningCapMessage());
+      limitSettled.set(true);
+      expect(store.canStartRunningSession()).toBe(true);
+      expect(store.startBlockReason('tab-2')).toBeNull();
+    });
+
+    it('applies the limit that the first read returns, never the default, once it ends', () => {
+      limitSettled.set(false);
+      streamTabs(1, 3);
+      // The saved limit is 1: the default 15 must not admit a second session.
+      runningLimit.set(1);
+      limitSettled.set(true);
+      expect(store.canStartRunningSession()).toBe(false);
+      expect(store.startBlockReason('tab-2')).toBe(
+        '1 sessions are running. Wait for one to finish to start another.',
+      );
     });
   });
 });

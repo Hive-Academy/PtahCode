@@ -724,6 +724,8 @@ export class CanvasRailComponent implements CanvasRailView {
   readonly band = input<'xl' | 'lg' | 'md' | 'sm'>('lg');
   readonly runningCount = input(0);
   readonly canStart = input(true);
+  /** Why a start is refused; the board passes the store's message. */
+  readonly capMessage = input(runningCapMessage(DEFAULT_MAX_RUNNING_SESSIONS));
   readonly canAdd = input(true);
   readonly holdTabId = input<string | null>(null);
   readonly surfaceActive = input(true);
@@ -1072,7 +1074,7 @@ export class CanvasRailComponent implements CanvasRailView {
     !this.canAdd()
       ? TILE_BOUND_MESSAGE
       : !this.canStart()
-        ? runningCapMessage(this.runningLimit())
+        ? this.capMessage()
         : null,
   );
   /** The board's reason wins; otherwise only the focused card cannot open beside. */
