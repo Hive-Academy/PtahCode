@@ -112,22 +112,12 @@ export class CodexChatSessionControls {
   }
   close(session: Session): Promise<void> {
     if (session.closing) return session.closing;
-    if (this.deps.sessions.get(session.id) === session) {
-      this.deps.sessions.delete(session.id);
-      this.deps.ports.sessions?.closed(session.id);
-    }
-    const releasePageQuestions = (session as TrackedSession)
-      .releasePageQuestions;
-    if (releasePageQuestions) {
-      (session as TrackedSession).releasePageQuestions = undefined;
-      try {
-        releasePageQuestions();
-      } catch (error) {
-        this.deps.failure(error, 'page question cleanup');
-      }
-    }
+    const tracked = session as TrackedSession;
+    const releasePageQuestions = tracked.releasePageQuestions;
+    tracked.releasePageQuestions = undefined;
     session.busy = false;
     session.blocked = false;
+    // Set closing before hooks so re-entrant closes share one teardown.
     session.closing = this.deps.safe('close', async () => {
       try {
         if (session.turnId) session.sink.endTurn(session.id, session.turnId);
@@ -139,10 +129,25 @@ export class CodexChatSessionControls {
         try {
           await session.scope.dispose();
         } finally {
-          (session as TrackedSession).lease.release();
+          tracked.lease.release();
         }
       }
     });
+    if (this.deps.sessions.get(session.id) === session) {
+      this.deps.sessions.delete(session.id);
+      try {
+        this.deps.ports.sessions?.closed(session.id);
+      } catch (error) {
+        this.deps.failure(error, 'lifecycle cleanup');
+      }
+    }
+    if (releasePageQuestions) {
+      try {
+        releasePageQuestions();
+      } catch (error) {
+        this.deps.failure(error, 'page question cleanup');
+      }
+    }
     return session.closing;
   }
   async interruptCurrentTurn(id: SessionId): Promise<boolean> {

@@ -1399,6 +1399,25 @@ export function registerCodexChatServices(
           ),
           metadata: {
             ...createCodexChatMetadataPort(identities),
+            // The host port stores the page-question mode with the session row.
+            ...(ports.metadata.readQuestionCards
+              ? { readQuestionCards: ports.metadata.readQuestionCards }
+              : {}),
+            save: async (sessionId, identity, title, questionCards) => {
+              await createCodexChatMetadataPort(identities).save(
+                sessionId,
+                identity,
+                title,
+              );
+              if (questionCards === 'page') {
+                await ports.metadata.save(
+                  sessionId,
+                  identity,
+                  title,
+                  questionCards,
+                );
+              }
+            },
             readUsage: ports.metadata.readUsage,
             persistUsage: ports.metadata.persistUsage,
             persistDuration: ports.metadata.persistDuration,

@@ -1820,6 +1820,45 @@ describe('SdkPermissionHandler - per-session level resolver', () => {
       expect(result).toMatchObject({ behavior: 'deny', message: DENY_MESSAGE });
       second();
     });
+
+    it('checks pageQuestionHint without needing routingHint', async () => {
+      const { handler, sent } = makeHandler();
+      const release = handler.holdPageQuestions(TAB_ID);
+      const callback = handler.createCallback(
+        asSessionId(SESSION_ID),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        TAB_ID,
+      );
+      const denied = await callback('AskUserQuestion', QUESTION_INPUT, {
+        signal: new AbortController().signal,
+        toolUseID: 'tool-page-hint',
+        requestId: 'tool-page-hint',
+      });
+      expect(denied).toEqual({
+        behavior: 'deny',
+        message: DENY_MESSAGE,
+        interrupt: false,
+      });
+      expect(sent).toEqual([]);
+
+      release();
+      const ac = new AbortController();
+      const pending = callback('AskUserQuestion', QUESTION_INPUT, {
+        signal: ac.signal,
+        toolUseID: 'tool-page-hint-released',
+        requestId: 'tool-page-hint-released',
+      });
+      await flushMicrotasks();
+      expect(
+        sent.filter((m) => m.type === MESSAGE_TYPES.ASK_USER_QUESTION_REQUEST),
+      ).toHaveLength(1);
+      ac.abort();
+      await pending;
+    });
   });
 
   it('AskUserQuestion bypasses yolo auto-approval: a yolo session still routes the question to the UI', async () => {

@@ -1,5 +1,13 @@
+import 'reflect-metadata';
 import { SessionId } from '@ptah-extension/shared';
-import type { SessionMetadataStore } from '../session-metadata-store';
+import { Logger } from '@ptah-extension/vscode-core';
+import { createMockStateStorage } from '@ptah-extension/platform-core/testing';
+import { createMockLogger } from '@ptah-extension/shared/testing';
+import {
+  SessionMetadataStore,
+  flushSessionMetadataStores,
+  sessionQuestionCards,
+} from '../session-metadata-store';
 import { createCodexChatMetadataPort } from './codex-chat-metadata-port';
 const workspace = process.platform === 'win32' ? 'D:/workspace' : '/workspace';
 const home = process.platform === 'win32' ? 'd:\\home' : '/home';
@@ -79,5 +87,34 @@ describe('native metadata port', () => {
     expect(usageStore?.updateCodexUsageCheckpoint).toHaveBeenCalledWith(
       sessionId, checkpoint, undefined, attribution,
     );
+  });
+
+  it('persists questionCards: "page" on the Codex metadata record and reads it back', async () => {
+    const storage = createMockStateStorage();
+    const logger = createMockLogger() as unknown as Logger;
+    const store = new SessionMetadataStore(storage, logger);
+    const port = createCodexChatMetadataPort(store, store);
+    const sessionId = SessionId.from('66666666-6666-4666-8666-666666666666');
+    const identity = {
+      threadId: sessionId,
+      contextId: 'context',
+      processGeneration: 1,
+      normalizedHome: home,
+      workspaceId: workspace,
+      providerId: 'openai-codex',
+      profileFingerprint: 'profile',
+    };
+    try {
+      await port.save(sessionId, identity, 'Wizard', 'page');
+      expect(sessionQuestionCards(await store.get(sessionId))).toBe('page');
+      await expect(port.readQuestionCards?.(sessionId)).resolves.toBe('page');
+
+      const ordinaryId = SessionId.from('77777777-7777-4777-8777-777777777777');
+      await port.save(ordinaryId, { ...identity, threadId: ordinaryId }, 'Normal');
+      expect(sessionQuestionCards(await store.get(ordinaryId))).toBeUndefined();
+      await expect(port.readQuestionCards?.(ordinaryId)).resolves.toBeUndefined();
+    } finally {
+      await flushSessionMetadataStores();
+    }
   });
 });

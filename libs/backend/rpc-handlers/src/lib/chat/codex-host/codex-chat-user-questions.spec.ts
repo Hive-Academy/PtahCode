@@ -42,9 +42,9 @@ function harness(delivered = true, customTabId: string = TAB) {
   }, logger, registry);
   const cleanupPendingPermissions = jest.fn();
   const handler: Pick<SdkPermissionHandler, 'createCallback' | 'cleanupPendingPermissions'> = {
-    createCallback: (sessionId, _agent, tabId, _level, routingHint) =>
+    createCallback: (sessionId, _agent, tabId, _level, _routing, _resolver, pageQuestionHint) =>
       async (_tool, input, options) => {
-        const key = routingHint ?? tabId;
+        const key = pageQuestionHint ?? tabId;
         if (key && heldTabs.has(key)) {
           return {
             behavior: 'deny',

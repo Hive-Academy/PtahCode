@@ -1,5 +1,8 @@
 import { CodexRuntimeCompositionError } from './codex-runtime-composition-error';
-import type { SessionMetadataStore } from '../session-metadata-store';
+import {
+  sessionQuestionCards,
+  type SessionMetadataStore,
+} from '../session-metadata-store';
 import type { CodexChatMetadataPort } from '../codex-app-server/codex-chat-adapter';
 
 /** Pass the initialized lookup as the writer so persistence also updates routing. */
@@ -8,10 +11,12 @@ export function createCodexChatMetadataPort(
   usageStore?: Pick<
     SessionMetadataStore,
     'get' | 'updateCodexUsageCheckpoint' | 'updateCodexTurnDuration'
-  >,
+  > & { save?: SessionMetadataStore['save'] },
 ): CodexChatMetadataPort {
   return {
     ...(usageStore ? {
+      readQuestionCards: async (sessionId) =>
+        sessionQuestionCards(await usageStore.get(sessionId)),
       readUsage: async (sessionId) => {
         const row = await usageStore.get(sessionId);
         return {
@@ -31,16 +36,14 @@ export function createCodexChatMetadataPort(
         usageStore.updateCodexTurnDuration(sessionId, duration),
     } satisfies Pick<
       CodexChatMetadataPort,
-      'readUsage' | 'persistUsage' | 'persistDuration'
+      'readQuestionCards' | 'readUsage' | 'persistUsage' | 'persistDuration'
     > : {}),
     completedTurn: (sessionId) => store.incrementCodexMessageCount(sessionId),
-    save: (sessionId, identity, title) => {
+    save: async (sessionId, identity, title, questionCards) => {
       if (sessionId !== identity.threadId) {
-        return Promise.reject(
-          new CodexRuntimeCompositionError('session-thread-mismatch'),
-        );
+        throw new CodexRuntimeCompositionError('session-thread-mismatch');
       }
-      return store.updateCodexExecution(sessionId, () => ({
+      await store.updateCodexExecution(sessionId, () => ({
         version: 1,
         runtime: 'codex-app-server',
         sessionId,
@@ -48,6 +51,12 @@ export function createCodexChatMetadataPort(
         workspaceId: identity.workspaceId,
         codex: { normalizedHome: identity.normalizedHome },
       }), undefined, title);
+      if (questionCards === 'page' && usageStore?.save) {
+        const row = await usageStore.get(sessionId);
+        if (row && sessionQuestionCards(row) !== 'page') {
+          await usageStore.save({ ...row, questionCards: 'page' });
+        }
+      }
     },
   };
 }

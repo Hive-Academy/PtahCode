@@ -62,6 +62,8 @@ export function createCodexChatUserQuestions(
       undefined,
       tabId,
       undefined,
+      undefined,
+      undefined,
       routingHint,
     );
     const result = await ask(
