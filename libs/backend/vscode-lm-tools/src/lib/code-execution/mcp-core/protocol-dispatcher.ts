@@ -5,6 +5,7 @@ import {
   droppedPinIsNowNamed,
   spawnRouteContext,
 } from './spawn-route-resolver';
+import { isUnavailableNamespace } from '../unavailable-namespace';
 import {
   auditSpawnRefusal,
   auditSpawnStart,
@@ -4990,9 +4991,11 @@ async function handleExecuteCodeCall(
         ptahAPI: {
           ...ptahAPI,
           cron: readOnlyCronNamespace(ptahAPI.cron),
-          route: {
-            decide: (args) => ptahAPI.route.decide(args, { sessionKey }),
-          },
+          route: isUnavailableNamespace(ptahAPI.route)
+            ? ptahAPI.route
+            : {
+                decide: (args) => ptahAPI.route.decide(args, { sessionKey }),
+              },
         },
         logger,
         signal: getRequestAbortSignal(),
