@@ -1,11 +1,14 @@
 import {
   isCostlyDecision,
   type ProjectDecision,
-  type ProjectDecisionOption,
   type ProjectPart,
   type ProjectQuestion,
   type ProjectState,
 } from '@ptah-extension/shared';
+
+import { choiceFingerprint } from '@ptah-extension/shared/schemas';
+
+export { choiceFingerprint };
 
 /**
  * Pure outbox logic: the local record of answers the user has put on the
@@ -191,23 +194,6 @@ export function confirmedOption(
     : undefined;
 }
 
-/** Only the chosen option and question wording matter, in either reading depth. */
-export function choiceFingerprint(
-  decision: Pick<ProjectDecision, 'title' | 'explain' | 'simple'>,
-  option: ProjectDecisionOption,
-): string {
-  return JSON.stringify([
-    decision.title,
-    decision.explain,
-    decision.simple?.what,
-    decision.simple?.meaning,
-    option.label,
-    option.description,
-    option.simple?.label,
-    option.simple?.meaning,
-  ]);
-}
-
 function storedFingerprint(record: OutboxRecord, id: string): string | undefined {
   const fingerprints = record.confirmationFingerprints;
   return fingerprints && Object.hasOwn(fingerprints, id) ? fingerprints[id] : undefined;
@@ -219,7 +205,9 @@ export function matchesChoice(
   fingerprint?: string,
 ): boolean {
   const option = decision.options.find((item) => item.id === optionId);
-  return !!option && (fingerprint === undefined || choiceFingerprint(decision, option) === fingerprint);
+  return !!option && (fingerprint === undefined
+    ? !isCostlyDecision(decision)
+    : choiceFingerprint(decision, option) === fingerprint);
 }
 
 function stripQuestionMark(label: string): string {

@@ -943,7 +943,6 @@ describe('applyProjectStateUpdate costly decision removal and rewrite', () => {
 
   it.each([
     ['a', 'decided'],
-    ['b', 'decided'],
     ['a', 'open'],
   ])('refuses rewriting option %s while recording an answer as %s', (changedId, status) => {
     const state = base();
@@ -958,7 +957,33 @@ describe('applyProjectStateUpdate costly decision removal and rewrite', () => {
       }] },
     }));
     expect(result.kind).toBe('rejected');
-    expect(messages(result)).toContain('options cannot be changed');
+    expect(messages(result)).toContain('cannot be changed in the patch that answers it');
+  });
+
+  it.each([
+    ['costNow', { costNow: 'Setup fee' }],
+    ['costLater', { costLater: '$500/month' }],
+    ['profile.cost', { profile: { cost: 'Subscription' } }],
+  ])('rejects changing the chosen %s while answering', (_, change) => {
+    const state = base();
+    const { id, options } = state.decisions[0];
+    const result = run(ok(state), parse({
+      upsert: { decisions: [{
+        id, status: 'decided', answer: 'a',
+        options: options.map((option) => option.id === 'a' ? { ...option, ...change } : option),
+      }] },
+    }));
+    expect(messages(result)).toContain('cannot be changed in the patch that answers it');
+  });
+
+  it('rejects changing the cost horizon while answering', () => {
+    const state = base();
+    const result = run(ok(state), parse({
+      upsert: { decisions: [{
+        id: state.decisions[0].id, status: 'decided', answer: 'a', expensiveAfter: 'After launch',
+      }] },
+    }));
+    expect(messages(result)).toContain('cannot be changed in the patch that answers it');
   });
 
   it('rejects changing the question and answering a costly decision in the same patch', () => {
@@ -968,14 +993,14 @@ describe('applyProjectStateUpdate costly decision removal and rewrite', () => {
       upsert: { decisions: [{ id, options, title: 'Pay for hosting?', status: 'decided', answer: 'a' }] },
     }));
     expect(result.kind).toBe('rejected');
-    expect(messages(result)).toContain('title cannot be changed in the patch that answers it');
+    expect(messages(result)).toContain('cannot be changed in the patch that answers it');
   });
 
   it('records a costly answer when the options match the stored choices', () => {
     const state = base();
     const { id, options } = state.decisions[0];
     const next = written(run(ok(state), parse({
-      upsert: { decisions: [{ id, options: [...options].reverse(), status: 'decided', answer: 'a' }] },
+      upsert: { decisions: [{ id, options: options.map((option) => option.id === 'b' ? { ...option, costNow: 'Extra' } : option).reverse(), status: 'decided', answer: 'a' }] },
     })));
     expect(next.decisions[0]).toMatchObject({ status: 'decided', answer: 'a' });
   });
