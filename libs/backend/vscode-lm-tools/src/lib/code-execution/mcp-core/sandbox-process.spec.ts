@@ -451,13 +451,34 @@ describe('execution process environment and flags', () => {
   });
 });
 
+describe('a process that cannot start', () => {
+  it('is not kept in the live set', async () => {
+    const real = process.execPath;
+    Object.defineProperty(process, 'execPath', {
+      value: '/nonexistent/ptah-test-binary',
+      configurable: true,
+    });
+    try {
+      const { launchSandboxProcess } = await import('./sandbox-process');
+      const child = launchSandboxProcess();
+      await new Promise((resolve) => child.on('error', resolve));
+      await until(() => liveSandboxProcessCount() === 0, 'live set');
+    } finally {
+      Object.defineProperty(process, 'execPath', {
+        value: real,
+        configurable: true,
+      });
+    }
+  });
+});
+
 describe('run slots', () => {
   it('refuses a caller that had already stopped waiting', async () => {
     const controller = new AbortController();
     controller.abort();
-    await expect(
-      acquireSandboxSlot(controller.signal, 'stopped waiting'),
-    ).rejects.toThrow('stopped waiting');
+    const attempt = acquireSandboxSlot(controller.signal, 'stopped waiting');
+    attempt.then((release) => release()).catch(() => undefined);
+    await expect(attempt).rejects.toThrow('stopped waiting');
     expect(sandboxSlotState().running).toBe(0);
   });
 

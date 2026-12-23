@@ -102,9 +102,10 @@ export function nodeSupportsPermissionFlag(version: string): boolean {
 }
 
 /**
- * Environment of the execution process. Empty on purpose: the only entry is
+ * Environment of the execution process. Minimal on purpose: the only entry is
  * the one that makes an Electron executable behave as plain Node (ignored by
- * Node itself). On Windows, `SystemRoot` is passed because Windows needs it
+ * Node itself). The code of a run executes in a worker that starts with an
+ * empty `env`. On Windows, `SystemRoot` is passed because Windows needs it
  * to start a process that loads system libraries; it names a system folder,
  * not a user path.
  */
