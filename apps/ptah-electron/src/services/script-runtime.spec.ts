@@ -1,9 +1,18 @@
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import {
   configureScriptRuntime,
   resolveBundledScriptRuntime,
 } from './script-runtime';
+import { configureSandboxRuntime } from '@ptah-extension/vscode-lm-tools';
 import type { Logger } from '@ptah-extension/vscode-core';
 
 describe('resolveBundledScriptRuntime', () => {
@@ -34,6 +43,37 @@ describe('resolveBundledScriptRuntime', () => {
   });
 });
 
+describe('resolveBundledScriptRuntime (real files)', () => {
+  let root: string;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'ptah-script-runtime-'));
+    mkdirSync(join(root, 'sandbox-runtime'));
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it('accepts a regular file', () => {
+    const file = join(root, 'sandbox-runtime', 'node');
+    writeFileSync(file, 'x');
+    expect(resolveBundledScriptRuntime(root, 'linux')).toBe(file);
+  });
+
+  it('rejects a folder', () => {
+    mkdirSync(join(root, 'sandbox-runtime', 'node'));
+    expect(resolveBundledScriptRuntime(root, 'linux')).toBeUndefined();
+  });
+
+  it('rejects a symbolic link', () => {
+    const target = join(root, 'target');
+    writeFileSync(target, 'x');
+    try {
+      symlinkSync(target, join(root, 'sandbox-runtime', 'node'));
+    } catch {
+      return; // this host does not allow a link
+    }
+    expect(resolveBundledScriptRuntime(root, 'linux')).toBeUndefined();
+  });
+});
+
 describe('configureScriptRuntime', () => {
   const info = process as NodeJS.Process & {
     resourcesPath?: string;
@@ -41,6 +81,7 @@ describe('configureScriptRuntime', () => {
   };
   const before = { r: info.resourcesPath, d: info.defaultApp };
   afterEach(() => {
+    configureSandboxRuntime({});
     info.resourcesPath = before.r;
     info.defaultApp = before.d;
   });

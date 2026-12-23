@@ -36,8 +36,7 @@ const PROBE_SOURCE = `
     done = true;
     var scopeDenied = false;
     try { scopeDenied = process.permission.has('net') === false; } catch (e) {}
-    process.stdout.write(JSON.stringify({ version: process.versions.node, netDenied: listenDenied && scopeDenied }));
-    process.exit(0);
+    process.stdout.write(JSON.stringify({ version: process.versions.node, netDenied: listenDenied && scopeDenied }), function () { process.exit(0); });
   }
   // The runtime throws the denial in a later tick, outside any try block.
   process.on('uncaughtException', function (e) { finish(!!e && e.code === 'ERR_ACCESS_DENIED'); });
@@ -69,6 +68,8 @@ export type SandboxRuntimeProber = (
 interface RuntimeState {
   config: SandboxRuntimeConfig;
   selection?: Promise<string>;
+  /** The runtime that the current choice gave, once the choice is made. */
+  chosen?: string;
   /** When set, the choice follows a failed bundled start and is made again after this time. */
   retryAt?: number;
   warned: boolean;
@@ -90,11 +91,15 @@ export function configureSandboxRuntime(config: SandboxRuntimeConfig): void {
 }
 
 /**
- * Forget the choice after the chosen runtime failed to start. The next run
- * makes the choice again, so a removed or broken runtime does not stay in use.
+ * Forget the choice after `executable` failed to start. The next run makes
+ * the choice again, so a removed or broken runtime does not stay in use. A
+ * late failure of an earlier choice does not remove a newer choice: the
+ * choice is forgotten only when it still gave `executable`.
  */
-export function invalidateSandboxRuntime(): void {
+export function invalidateSandboxRuntime(executable: string): void {
+  if (state.chosen !== executable) return;
   state.selection = undefined;
+  state.chosen = undefined;
   state.retryAt = undefined;
 }
 
@@ -218,13 +223,21 @@ export function resolveSandboxExecutable(): Promise<string> {
   ) {
     // The bundled runtime failed at the last choice: try it again.
     current.selection = undefined;
+    current.chosen = undefined;
     current.retryAt = undefined;
   }
   if (!current.selection) {
-    current.selection = selectExecutable(current).catch((error: unknown) => {
-      if (state === current) current.selection = undefined;
-      throw error;
-    });
+    const selection: Promise<string> = selectExecutable(current).then(
+      (executable) => {
+        if (current.selection === selection) current.chosen = executable;
+        return executable;
+      },
+      (error: unknown) => {
+        if (state === current) current.selection = undefined;
+        throw error;
+      },
+    );
+    current.selection = selection;
   }
   return current.selection;
 }

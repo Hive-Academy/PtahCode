@@ -336,32 +336,41 @@ function outcomeToValue(outcome: SandboxOutcome): unknown {
   }
 }
 
-/** A process that ends with an error within this time of its start makes the next run choose a runtime again. */
-const EARLY_EXIT_WINDOW_MS = 3_000;
-
 /**
  * Start the execution process with the chosen runtime. A runtime that cannot
- * start, or whose process dies at once with an error, is forgotten, so the
- * next run chooses again.
+ * start is forgotten, so the next run chooses again. This holds when the
+ * start throws, when the process reports an error, and when the process ends
+ * with an error before it sent any output and without a stop by the host. A
+ * result, an abort, a time limit or a stop by the host never forgets it.
  */
 export function launchChosenRuntime(
   executable: string,
   launch: (executable: string) => SandboxProcess = launchSandboxProcess,
-  now: () => number = Date.now,
 ): SandboxProcess {
   let child: SandboxProcess;
   try {
     child = launch(executable);
   } catch (error) {
-    invalidateSandboxRuntime();
+    invalidateSandboxRuntime(executable);
     throw error;
   }
-  const launchedAt = now();
-  child.on('error', () => invalidateSandboxRuntime());
+  let sentOutput = false;
+  let stoppedByHost = false;
+  child.stdout?.on('data', () => {
+    sentOutput = true;
+  });
+  const stop = child.kill.bind(child);
+  child.kill = (killSignal?: NodeJS.Signals): boolean => {
+    stoppedByHost = true;
+    return stop(killSignal);
+  };
+  child.on('error', () => {
+    if (!sentOutput) invalidateSandboxRuntime(executable);
+  });
   child.on('exit', (code, exitSignal) => {
     const failed = code !== 0 || exitSignal !== null;
-    if (failed && now() - launchedAt < EARLY_EXIT_WINDOW_MS) {
-      invalidateSandboxRuntime();
+    if (failed && !sentOutput && !stoppedByHost) {
+      invalidateSandboxRuntime(executable);
     }
   });
   return child;

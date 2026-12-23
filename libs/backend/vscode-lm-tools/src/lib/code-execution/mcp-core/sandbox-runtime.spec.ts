@@ -7,7 +7,10 @@ import {
   resolveSandboxExecutableWithin,
   type SandboxRuntimeProbe,
 } from './sandbox-runtime';
-import { SandboxUnavailableError } from './sandbox-process';
+import {
+  nodeSupportsPermissionFlag,
+  SandboxUnavailableError,
+} from './sandbox-process';
 
 type Answers = Record<string, SandboxRuntimeProbe | null>;
 
@@ -131,9 +134,23 @@ describe('invalidateSandboxRuntime', () => {
     await expect(resolveSandboxExecutable()).resolves.toBe('/b/node');
     await resolveSandboxExecutable();
     expect(calls).toEqual(['/b/node']);
-    invalidateSandboxRuntime();
+    invalidateSandboxRuntime('/b/node');
     await expect(resolveSandboxExecutable()).resolves.toBe('/b/node');
     expect(calls).toEqual(['/b/node', '/b/node']);
+  });
+
+  it('does not forget a newer choice after a late failure of an older runtime', async () => {
+    const calls = useProbes({
+      '/b/node': null,
+      [HOST]: { version: '26.0.0', netDenied: true },
+    });
+    configureSandboxRuntime({ bundledPath: '/b/node' });
+    await expect(resolveSandboxExecutable()).resolves.toBe(HOST);
+    expect(calls).toEqual(['/b/node', HOST]);
+    // A process that started with the earlier runtime fails late.
+    invalidateSandboxRuntime('/b/node');
+    await expect(resolveSandboxExecutable()).resolves.toBe(HOST);
+    expect(calls).toEqual(['/b/node', HOST]);
   });
 });
 
@@ -173,8 +190,10 @@ describe('resolveSandboxExecutableWithin', () => {
 describe('probeSandboxRuntime (real process)', () => {
   it('proves network denial by an attempt', async () => {
     const answer = await probeSandboxRuntime(process.execPath);
-    if (answer === null) return; // this runtime does not start with the flags
+    // A runtime that has the permission flag must answer the probe.
+    if (!nodeSupportsPermissionFlag(process.versions.node)) return;
+    expect(answer).not.toBeNull();
     const major = Number(process.versions.node.split('.')[0]);
-    expect(answer.netDenied).toBe(major >= 26);
+    expect(answer?.netDenied).toBe(major >= 26);
   }, 30000);
 });

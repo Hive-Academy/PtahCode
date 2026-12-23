@@ -1,8 +1,17 @@
-import { existsSync } from 'node:fs';
+import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
 
 import type { Logger } from '@ptah-extension/vscode-core';
 import { configureSandboxRuntime } from '@ptah-extension/vscode-lm-tools';
+
+/** True only for a regular file. A link or a folder is not accepted. */
+function isRegularFile(path: string): boolean {
+  try {
+    return lstatSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Path of the runtime bundled for script execution, or `undefined` when this
@@ -14,7 +23,7 @@ export function resolveBundledScriptRuntime(
     process as NodeJS.Process & { resourcesPath?: string }
   ).resourcesPath,
   platform: NodeJS.Platform = process.platform,
-  exists: (path: string) => boolean = existsSync,
+  exists: (path: string) => boolean = isRegularFile,
 ): string | undefined {
   if (!resourcesPath) return undefined;
   const candidate = join(
