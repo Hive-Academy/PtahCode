@@ -67,6 +67,8 @@ import {
 import {
   checkLimitedChildPathArgs,
   checkPhysicalWriteTarget,
+  isProtectedSettingsPath,
+  PROTECTED_SETTINGS_REFUSAL,
 } from './permission/limited-child-path-args';
 import {
   CRON_UNATTENDED_DENY_MESSAGE,
@@ -1292,6 +1294,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         policy.writableRoot,
         toolName,
         input,
+        isChild,
       );
       if (target.inside) {
         return allow;
@@ -1386,6 +1389,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     writableRoot: string,
     toolName: string,
     input: Record<string, unknown>,
+    protectSettings = false,
   ): { readonly inside: true } | { readonly inside: false; reason: string } {
     const key = toolName === 'NotebookEdit' ? 'notebook_path' : 'file_path';
     try {
@@ -1409,7 +1413,20 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
           reason: `the target ${target} is outside the writable root`,
         };
       }
-      return checkPhysicalWriteTarget(writableRoot, path.resolve(root, target));
+      // A limited child never writes the files that hold permission rules,
+      // because the SDK reads them before it asks for approval. The check
+      // runs on the lexical path and on the real path after links.
+      if (protectSettings && isProtectedSettingsPath(relative)) {
+        return {
+          inside: false,
+          reason: `the target ${target} ${PROTECTED_SETTINGS_REFUSAL}`,
+        };
+      }
+      return checkPhysicalWriteTarget(
+        writableRoot,
+        path.resolve(root, target),
+        protectSettings,
+      );
     } catch (error: unknown) {
       return {
         inside: false,

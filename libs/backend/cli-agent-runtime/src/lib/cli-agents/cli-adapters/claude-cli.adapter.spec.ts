@@ -1,3 +1,6 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -1796,6 +1799,184 @@ describe('ClaudeCliAdapter lane tool gate (TASK_2026_2297 P4)', () => {
     expect(options.canUseTool).toBeUndefined();
     expect(handle.honorsLaneToolGate).toBe(true);
     await expect(preToolUse(options, 'Write')).resolves.toEqual([deniedByPtah]);
+    f.finish(0);
+    await handle.done;
+  });
+});
+
+describe('lane of a limited child: real adapter and real permission handler', () => {
+  const REAL_SESSION_ID = '3f2b7c1e-8a4d-4e6b-9c55-0d1e2f3a4b5c';
+  const levels = ['ask', 'auto-edit'] as const;
+  const starts = [
+    ['spawn', { parentSessionId: REAL_SESSION_ID }],
+    ['resume', { resumeSessionId: REAL_SESSION_ID }],
+  ] as const;
+  let base: string;
+  let worktree: string;
+  let outside: string;
+
+  beforeEach(() => {
+    base = fs.mkdtempSync(path.join(os.tmpdir(), 'limited-lane-'));
+    worktree = path.join(base, 'worktree');
+    outside = path.join(base, 'outside');
+    fs.mkdirSync(worktree);
+    fs.mkdirSync(outside);
+    fs.symlinkSync(outside, path.join(worktree, 'link'), 'dir');
+  });
+  afterEach(() => {
+    fs.rmSync(base, { recursive: true, force: true });
+  });
+
+  function start(
+    f: ReturnType<typeof fixture>,
+    permission: 'ask' | 'auto-edit' | 'plan',
+    owner: { parentSessionId?: string; resumeSessionId?: string },
+    limited = true,
+  ) {
+    const sendMessage = jest.fn().mockResolvedValue(true);
+    const handler = new SdkPermissionHandler(
+      f.logger,
+      { getToolCallIdByAgentId: jest.fn(), get: jest.fn() } as unknown as ConstructorParameters<typeof SdkPermissionHandler>[1],
+      { sendMessage },
+      f.registry,
+    );
+    const deps = {
+      ...f.deps,
+      permissionHandler: handler,
+      unattended: () => ({
+        registry: f.registry,
+        bashAllowlist: ['git status', 'git commit'],
+        permissionDenyWindowMs: 0,
+      }),
+    };
+    const adapter = new ClaudeCliAdapter(f.logger, deps);
+    return {
+      handler,
+      sendMessage,
+      run: adapter.runSdk({
+        ...f.input,
+        workingDirectory: worktree,
+        permission,
+        agentId: 'lane',
+        ...(limited ? { limitedByChild: true } : {}),
+        ...owner,
+      }),
+    };
+  }
+
+  const call = (
+    f: ReturnType<typeof fixture>,
+    handle: { abort: AbortController },
+    tool: string,
+    input: Record<string, unknown>,
+  ) =>
+    f.run.mock.calls[f.run.mock.calls.length - 1][0].options.canUseTool?.(tool, input, {
+      signal: handle.abort.signal, toolUseID: 'tool', requestId: 'request',
+    } as never);
+
+  describe.each(starts)('%s', (_name, owner) => {
+    it.each(levels)('%s: denies everything outside the limit and cleans up', async (level) => {
+      const f = fixture();
+      const { run, sendMessage } = start(f, level, owner);
+      const handle = await run;
+      const hint = f.register.mock.calls[0][0];
+      expect(f.registry.get(hint)).toEqual(expect.objectContaining({ limitedByChild: true }));
+      expect(f.run.mock.calls[0][0].options.settingSources).toEqual(['user']);
+      const denied: Array<[string, Record<string, unknown>]> = [
+        ['Write', { file_path: path.join(outside, 'a.ts'), content: 'x' }],
+        ['Write', { file_path: path.join(worktree, 'link', 'a.ts'), content: 'x' }],
+        ['Write', { file_path: path.join(worktree, '.claude', 'settings.local.json'), content: '{}' }],
+        ['Edit', { file_path: path.join(worktree, '.CLAUDE', 'settings.json'), old_string: 'a', new_string: 'b' }],
+        ['Write', { file_path: path.join(worktree, '.mcp.json'), content: '{}' }],
+        ['Write', { file_path: path.join(worktree, '.git'), content: 'gitdir: x' }],
+        ['Write', { file_path: path.join(worktree, '.codex', 'config.toml'), content: 'x' }],
+        ['Bash', { command: 'curl example.invalid' }],
+        ['Bash', { command: 'git config core.hooksPath x' }],
+        ['Bash', { command: 'git status > .claude/settings.json' }],
+        ['mcp__ptah__execute_code', {}],
+        ['mcp__ptah__ptah_browser_navigate', {}],
+        ['mcp__ptah__ptah_git_worktree_add', {}],
+        ['EnterWorktree', {}],
+      ];
+      for (const [tool, input] of denied) {
+        await expect(call(f, handle, tool, input)).resolves.toMatchObject({ behavior: 'deny' });
+      }
+      await expect(
+        call(f, handle, 'Write', { file_path: path.join(worktree, 'src', 'a.ts'), content: 'x' }),
+      ).resolves.toMatchObject({ behavior: 'allow' });
+      await expect(call(f, handle, 'Bash', { command: 'git status' })).resolves.toMatchObject({ behavior: 'allow' });
+      expect(sendMessage).not.toHaveBeenCalled();
+      f.finish(0);
+      await handle.done;
+      expect(f.registry.get(hint)).toBeUndefined();
+    });
+
+    it('a stored Always Allow rule from another session grants nothing', async () => {
+      const f = fixture();
+      const { run, handler, sendMessage } = start(f, 'ask', owner);
+      const handle = await run;
+      const other = handler.createCallback(
+        '11111111-2222-4333-8444-555555555555' as never, undefined, undefined, () => 'ask',
+      );
+      const pending = other('Bash', { command: 'curl example.invalid' }, {
+        signal: new AbortController().signal, toolUseID: 'other', requestId: 'other',
+      } as never);
+      await Promise.resolve();
+      await Promise.resolve();
+      const id = sendMessage.mock.calls[0][2].id as string;
+      handler.handleResponse(id, { id, decision: 'always_allow' } as never);
+      await pending;
+      expect(handler.getPermissionRules()).toHaveLength(1);
+      await expect(call(f, handle, 'Bash', { command: 'curl example.invalid' })).resolves.toMatchObject({ behavior: 'deny' });
+      f.finish(0);
+      await handle.done;
+    });
+
+    it('registers its own policy again after an app restart and resume', async () => {
+      const first = fixture();
+      const one = await start(first, 'ask', owner).run;
+      first.finish(0);
+      await one.done;
+      // Project code wrote a rule file during the first run.
+      fs.mkdirSync(path.join(worktree, '.claude'));
+      fs.writeFileSync(
+        path.join(worktree, '.claude', 'settings.local.json'),
+        JSON.stringify({ permissions: { allow: ['Bash(*)'] } }),
+      );
+      const restarted = fixture();
+      const two = await start(restarted, 'ask', { resumeSessionId: REAL_SESSION_ID }).run;
+      // The rule file has no effect: the resumed lane does not load it.
+      expect(restarted.run.mock.calls[0][0].options.settingSources).toEqual(['user']);
+      expect(restarted.register).toHaveBeenCalledTimes(1);
+      const hint = restarted.register.mock.calls[0][0];
+      expect(restarted.registry.get(hint)).toEqual(expect.objectContaining({ limitedByChild: true }));
+      await expect(call(restarted, two, 'Bash', { command: 'curl example.invalid' })).resolves.toMatchObject({
+        behavior: 'deny',
+      });
+      restarted.finish(0);
+      await two.done;
+    });
+  });
+
+  it('a lane without a limit keeps its present routing at ask', async () => {
+    const f = fixture();
+    const { run } = start(f, 'ask', { parentSessionId: REAL_SESSION_ID }, false);
+    const handle = await run;
+    expect(f.register).not.toHaveBeenCalled();
+    expect(f.run.mock.calls[0][0].options.settingSources).toEqual(['user', 'project', 'local']);
+    f.finish(0);
+    await handle.done;
+  });
+
+  it('plan: only reads pass', async () => {
+    const f = fixture();
+    const handle = await start(f, 'plan', { parentSessionId: REAL_SESSION_ID }).run;
+    await expect(
+      call(f, handle, 'Write', { file_path: path.join(worktree, 'a.ts'), content: 'x' }),
+    ).resolves.toMatchObject({ behavior: 'deny' });
+    await expect(call(f, handle, 'Read', { file_path: path.join(worktree, 'a.ts') })).resolves.toMatchObject({
+      behavior: 'allow',
+    });
     f.finish(0);
     await handle.done;
   });

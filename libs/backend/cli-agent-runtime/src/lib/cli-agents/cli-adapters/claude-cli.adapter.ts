@@ -321,6 +321,7 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
         }),
         agentId: input.agentId,
         routingId,
+        ...(input.limitedByChild ? { limitedByChild: true } : {}),
         resumeSessionId: input.resumeSessionId,
         parentSessionId: input.parentSessionId,
         cliAgentResolver: () => agentIdHolder.value,

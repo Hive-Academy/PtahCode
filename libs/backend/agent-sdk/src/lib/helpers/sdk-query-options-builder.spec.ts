@@ -16,6 +16,10 @@
  */
 
 import 'reflect-metadata';
+import {
+  UnattendedSessionPolicyRegistry,
+  type UnattendedSessionPolicy,
+} from '../permission/unattended-session-policy.registry';
 import { fakeProviderEnvResolver } from '../auth/testing/fake-provider-env-resolver';
 import {
   mkdirSync,
@@ -1318,6 +1322,7 @@ describe('SdkQueryOptionsBuilder.build — dropped user-tier disclosure', () => 
   function makeBuilder(
     logger: LoggerStub,
     baseUrl: string | undefined,
+    unattended?: UnattendedSessionPolicyRegistry,
   ): SdkQueryOptionsBuilder {
     const noopHooks = { createHooks: jest.fn().mockReturnValue({}) };
     const ctor = SdkQueryOptionsBuilder as unknown as new (
@@ -1370,6 +1375,14 @@ describe('SdkQueryOptionsBuilder.build — dropped user-tier disclosure', () => 
         issue: jest.fn().mockReturnValue('test-token'),
         revokeSubject: jest.fn(),
       },
+      // Optional ports up to the last one, which is the child policy registry.
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      unattended,
     );
   }
 
@@ -1386,12 +1399,17 @@ describe('SdkQueryOptionsBuilder.build — dropped user-tier disclosure', () => 
     logger: LoggerStub,
     builderBaseUrl: string | undefined,
     authEnvOverride?: AuthEnv,
+    child?: {
+      registry: UnattendedSessionPolicyRegistry;
+      level?: 'ask' | 'auto-edit' | 'plan' | 'yolo';
+    },
   ): Promise<Awaited<ReturnType<SdkQueryOptionsBuilder['build']>>['options']> {
     const userMessageStream = (async function* () {
       // Intentionally empty.
     })();
-    const cfg = await makeBuilder(logger, builderBaseUrl).build({
+    const cfg = await makeBuilder(logger, builderBaseUrl, child?.registry).build({
       userMessageStream,
+      ...(child?.level ? { permissionLevelResolver: () => child.level! } : {}),
       abortController: new AbortController(),
       sessionConfig: {
         model: 'claude-sonnet-4-5',
@@ -1439,6 +1457,56 @@ describe('SdkQueryOptionsBuilder.build — dropped user-tier disclosure', () => 
       expect(opts.settingSources).toEqual(['user', 'project', 'local']);
     },
   );
+
+  describe('child session below yolo', () => {
+    const policy = (extra: Partial<UnattendedSessionPolicy> = {}): UnattendedSessionPolicy => ({
+      bashAllowlist: [],
+      writableRoot: '/tmp/child',
+      denyWindowMs: 0,
+      ownerLabel: 'owner',
+      childLabel: 'child',
+      parentRoutingId: 'parent-tab',
+      ...extra,
+    });
+
+    it.each(['ask', 'auto-edit', 'plan'] as const)(
+      '%s: loads only user settings, on every build of the same tab (resume, successor)',
+      async (level) => {
+        const registry = new UnattendedSessionPolicyRegistry();
+        registry.register('tab-fixture', policy());
+        for (let build = 0; build < 2; build++) {
+          const opts = await buildWith(makeLogger(), 'https://api.anthropic.com', undefined, { registry, level });
+          expect(opts.settingSources).toEqual(['user']);
+        }
+      },
+    );
+
+    it('a child with an unreadable level counts as limited', async () => {
+      const registry = new UnattendedSessionPolicyRegistry();
+      registry.register('tab-fixture', policy());
+      const opts = await buildWith(makeLogger(), 'https://api.anthropic.com', undefined, { registry });
+      expect(opts.settingSources).toEqual(['user']);
+    });
+
+    it('a child at yolo and a normal session keep all sources', async () => {
+      const registry = new UnattendedSessionPolicyRegistry();
+      registry.register('tab-fixture', policy());
+      const yolo = await buildWith(makeLogger(), 'https://api.anthropic.com', undefined, { registry, level: 'yolo' });
+      expect(yolo.settingSources).toEqual(['user', 'project', 'local']);
+      const other = await buildWith(makeLogger(), 'https://api.anthropic.com', undefined, {
+        registry: new UnattendedSessionPolicyRegistry(),
+        level: 'ask',
+      });
+      expect(other.settingSources).toEqual(['user', 'project', 'local']);
+    });
+
+    it('a localhost provider keeps no user tier for a limited child', async () => {
+      const registry = new UnattendedSessionPolicyRegistry();
+      registry.register('tab-fixture', policy());
+      const opts = await buildWith(makeLogger(), 'http://127.0.0.1:4000', undefined, { registry, level: 'ask' });
+      expect(opts.settingSources).toEqual([]);
+    });
+  });
 
   it('follows authEnvOverride, the same env settingSources is derived from', async () => {
     const logger = makeLogger();

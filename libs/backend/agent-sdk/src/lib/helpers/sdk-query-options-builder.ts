@@ -35,6 +35,7 @@ import {
   type IMcpGateway,
 } from '@ptah-extension/platform-core';
 import { createCronApprovalGate } from '../permission/cron-approval-gate';
+import type { UnattendedSessionPolicyRegistry } from '../permission/unattended-session-policy.registry';
 import {
   createSessionGatewayGate,
   gatewayServesPtah,
@@ -1476,6 +1477,15 @@ export class SdkQueryOptionsBuilder {
       isOptional: true,
     })
     private readonly knowledgeDecisions?: IKnowledgeDecisionResolver,
+    /**
+     * A child session below yolo is registered here under its tab id before
+     * it starts, on a first start, a resume and a successor. The builder
+     * reads it to drop the project and local setting sources.
+     */
+    @inject(SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY, {
+      isOptional: true,
+    })
+    private readonly unattendedPolicies?: UnattendedSessionPolicyRegistry,
   ) {}
 
   /**
@@ -2015,11 +2025,29 @@ export class SdkQueryOptionsBuilder {
     // skills and commands load. See .ptah/specs/TASK_2026_408/ownership.md.
     // A named run replaces the ambient sources with its certified launch
     // sources.
+    // A child session below yolo takes no permission rules, hooks or tool
+    // servers from project or local files: the child can write those files.
+    const childPolicy = this.unattendedPolicies?.get(routingId);
+    const limitedChild =
+      childPolicy !== undefined &&
+      (childPolicy.parentRoutingId !== undefined ||
+        childPolicy.limitedByChild === true) &&
+      (permissionLevelResolver?.() ?? 'ask') !== 'yolo';
+    if (limitedChild && named) {
+      // A certified launch fixes its setting sources. Fail closed.
+      throw new Error(
+        'A child session below yolo cannot use a named account route, because that route loads project and local settings. Run the parent session in yolo, or use the default account.',
+      );
+    }
     const settingSources: Array<'user' | 'project' | 'local'> = named
       ? [...named.launch.settingSources]
-      : includesUserSettingSource(effectiveAuthEnv.ANTHROPIC_BASE_URL)
-        ? ['user', 'project', 'local']
-        : ['project', 'local'];
+      : limitedChild
+        ? includesUserSettingSource(effectiveAuthEnv.ANTHROPIC_BASE_URL)
+          ? ['user']
+          : []
+        : includesUserSettingSource(effectiveAuthEnv.ANTHROPIC_BASE_URL)
+          ? ['user', 'project', 'local']
+          : ['project', 'local'];
 
     const policy = this.sessionCapabilityPolicy(capabilityPolicy, cwd);
     const bundledSkillDiscovery =

@@ -1506,6 +1506,7 @@ async function handleIndividualTool(
                   route: ptahAPI.route ?? {},
                   resumeRecord: ptahAPI.agent.resumeRecord,
                   spawnLimitModel: ptahAPI.agent.spawnLimitModel,
+                  limitedByChild: ptahAPI.agent.isLimitedChildCaller?.(),
                   transport: 'http',
                   debug: (message) => logger.debug(message, 'CodeExecutionMCP'),
                   callerSessionId: routeOwner,

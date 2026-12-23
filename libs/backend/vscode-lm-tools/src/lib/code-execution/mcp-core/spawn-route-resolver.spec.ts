@@ -158,6 +158,15 @@ it('preserves authoritative unknown-lane even when justified', async () => {
   deps.route.rankForSpawn.mockResolvedValue({ ...unavailable, cause: 'unknown-lane', reason: 'Unknown lane' });
   const result = await resolveSpawnRoute({ task: 'work', ptahCliId: 'absent', pinReason: 'intentional' }, deps);
   expect(result.refusal).toEqual({ code: 'unknown-lane', message: 'Unknown lane' });
+
+  const limited = await resolveSpawnRoute(
+    { task: 'work', ptahCliId: 'absent', pinReason: 'intentional' },
+    { ...deps, limitedByChild: true },
+  );
+  expect(limited.refusal).toEqual({
+    code: 'unknown-lane',
+    message: '[limited-child-lane-refused] Unknown lane',
+  });
 });
 
 it.each(['missing', 'unavailable', 'throw', 'timeout'] as const)('degrades a %s ranker', async (mode) => {

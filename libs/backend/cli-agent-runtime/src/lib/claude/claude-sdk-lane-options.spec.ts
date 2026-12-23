@@ -471,6 +471,83 @@ describe('Claude lane permission level binding', () => {
   });
 });
 
+describe('limited child lane: own policy under its own key', () => {
+  const REAL_SESSION_ID = '3f2b7c1e-8a4d-4e6b-9c55-0d1e2f3a4b5c';
+  type Level = 'ask' | 'auto-edit' | 'plan';
+
+  function build(
+    level: Level,
+    owner: { parentSessionId?: string; resumeSessionId?: string },
+    extra: Partial<ClaudeSdkLaneOptionsInput> = {},
+  ) {
+    const input = laneInput(assemblyFor(verifiedPolicy()));
+    const createCallback = jest.fn((..._args: Parameters<SdkPermissionHandler['createCallback']>) =>
+      async () => ({ behavior: 'allow' as const }));
+    const registerUnattended = jest.fn((_cwd: string) => ({ routingId: 'claude:own-key', denyWindowMs: 0 }));
+    const options = buildClaudeSdkLaneOptions({
+      ...input,
+      permissionHandler: { getPermissionLevel: () => 'yolo', createCallback },
+      lanePermissionLevel: level,
+      registerUnattended,
+      limitedByChild: true,
+      ...owner,
+      ...extra,
+    });
+    return { options, createCallback, registerUnattended };
+  }
+
+  it.each(['ask', 'auto-edit', 'plan'] as const)(
+    '%s: a spawn with a real parent session id registers and uses its own key',
+    (level) => {
+      const { options, createCallback, registerUnattended } = build(level, { parentSessionId: REAL_SESSION_ID });
+      expect(registerUnattended).toHaveBeenCalledTimes(1);
+      expect(createCallback.mock.calls[0]?.[0]).toBe(REAL_SESSION_ID);
+      expect(createCallback.mock.calls[0]?.[4]).toBe('claude:own-key');
+      expect(options.canUseTool).toBeDefined();
+      expect(options.settingSources).toEqual(['user']);
+    },
+  );
+
+  it.each(['ask', 'auto-edit', 'plan'] as const)(
+    '%s: a resume with a real session id registers and uses its own key',
+    (level) => {
+      const { createCallback, registerUnattended } = build(level, { resumeSessionId: REAL_SESSION_ID });
+      expect(registerUnattended).toHaveBeenCalledTimes(1);
+      expect(createCallback.mock.calls[0]?.[4]).toBe('claude:own-key');
+    },
+  );
+
+  it('refuses to start when no policy can be registered', () => {
+    expect(() => build('ask', { parentSessionId: REAL_SESSION_ID }, { registerUnattended: undefined })).toThrow(
+      /own permission policy/,
+    );
+  });
+
+  it('refuses a lane at yolo and a named account route', () => {
+    expect(() => build('ask', {}, { lanePermissionLevel: 'yolo' })).toThrow(/own permission policy/);
+    expect(() =>
+      build('ask', {}, { accountRoute: NAMED_ROUTE, launch: certifiedLaunch() }),
+    ).toThrow(/named account route/);
+  });
+
+  it('a lane without a limit keeps its present routing and setting sources', () => {
+    const input = laneInput(assemblyFor(verifiedPolicy()));
+    const createCallback = jest.fn((..._args: Parameters<SdkPermissionHandler['createCallback']>) =>
+      async () => ({ behavior: 'allow' as const }));
+    const registerUnattended = jest.fn((_cwd: string) => ({ routingId: 'claude:own-key', denyWindowMs: 0 }));
+    const options = buildClaudeSdkLaneOptions({
+      ...input,
+      permissionHandler: { getPermissionLevel: () => 'ask', createCallback },
+      lanePermissionLevel: 'ask',
+      registerUnattended,
+      parentSessionId: REAL_SESSION_ID,
+    });
+    expect(registerUnattended).not.toHaveBeenCalled();
+    expect(createCallback.mock.calls[0]?.[4]).toBe(REAL_SESSION_ID);
+    expect(options.settingSources).toEqual(['user', 'project', 'local']);
+  });
+});
+
 const supported = { state: 'supported' as const };
 const laneManifest: CliAdapterManifest = {
   messaging: { steer: supported, interrupt: supported, continuation: supported, resume: supported },

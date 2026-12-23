@@ -163,6 +163,31 @@ export function checkLimitedChildPathArgs(
   return { inside: true };
 }
 
+export const PROTECTED_SETTINGS_REFUSAL =
+  'holds permission, tool or git settings; only a parent session without limits may change it';
+
+const PROTECTED_DIRECTORIES: ReadonlySet<string> = new Set([
+  '.claude', '.git', '.codex', '.cursor', '.gemini', '.opencode', '.pi', '.grok', '.kimi',
+  '.antigravity', '.agents', '.copilot',
+]);
+const PROTECTED_FILES: ReadonlySet<string> = new Set([
+  '.mcp.json', '.claude.json', '.gitmodules', '.gitattributes', 'opencode.json', 'opencode.jsonc',
+]);
+
+/**
+ * Does a path, relative to the worktree, name a file that holds permission
+ * rules, tool servers, hooks or git settings? Names compare without case, at
+ * any depth. A `.git` entry is a directory or a file that points to one.
+ */
+export function isProtectedSettingsPath(relative: string): boolean {
+  const segments = relative.split(/[\\/]+/).map((part) => part.toLowerCase());
+  return segments.some(
+    (part, index) =>
+      PROTECTED_DIRECTORIES.has(part) ||
+      (index === segments.length - 1 && PROTECTED_FILES.has(part)),
+  );
+}
+
 /**
  * Check that a file target stays inside the writable root after symbolic
  * links are followed. The root itself is not a file target. Any failure
@@ -171,6 +196,7 @@ export function checkLimitedChildPathArgs(
 export function checkPhysicalWriteTarget(
   writableRoot: string,
   target: string,
+  protectSettings = false,
 ): PathArgCheck {
   try {
     const lexicalRoot = path.resolve(writableRoot);
@@ -178,6 +204,9 @@ export function checkPhysicalWriteTarget(
     const root = resolveThroughLinks(path.parse(lexicalRoot).root, lexicalRoot);
     const resolved = resolveThroughLinks(lexicalRoot, target);
     const relative = path.relative(root, resolved);
+    if (protectSettings && relative.length > 0 && isProtectedSettingsPath(relative)) {
+      return { inside: false, reason: `the target ${target} ${PROTECTED_SETTINGS_REFUSAL}` };
+    }
     return relative.length > 0 && isInside(root, resolved)
       ? { inside: true }
       : { inside: false, reason: `the target ${target} is outside the writable root` };

@@ -57,6 +57,7 @@ import {
   OUTCOME_ROUTING_SOURCES,
   OUTCOME_TASK_KINDS,
 } from '@ptah-extension/shared';
+import { LANE_ROUTING_TOKENS } from '@ptah-extension/lane-routing';
 import { Logger } from '@ptah-extension/vscode-core';
 import type { PtahAPI } from '../types';
 import { bindSpawnRouteToAgent, SpawnRouteRefusal, spawnRouteContext } from '../mcp-core/spawn-route-resolver';
@@ -464,6 +465,23 @@ describe('buildAgentNamespace — spawn (non-ptahCli)', () => {
     expect(mocks.processManager.spawn).toHaveBeenCalledWith(
       expect.objectContaining({ limitedByChild: true, parentLevel: 'auto-edit' }),
     );
+  });
+
+  it('tells a limited child that its lane loads no project instructions', async () => {
+    const { deps, mocks } = makeDeps();
+    (mocks.processManager as unknown as { findAgentInfo: jest.Mock }).findAgentInfo = jest.fn(() => ({
+      limitedByChild: true,
+      effectivePolicy: { permission: 'ask' },
+    }));
+    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1', status: 'running' });
+    const result = await runWithMcpRequestContext({ callerAgentId: 'lane-1' }, () =>
+      buildAgentNamespace(deps).spawn({ task: 't', cli: 'claude', pinReason: 'test pin' } as never),
+    );
+    expect((result as { notice?: string }).notice).toContain('Project instructions and project settings are not loaded');
+    const { deps: freeDeps, mocks: freeMocks } = makeDeps();
+    freeMocks.processManager.spawn.mockResolvedValue({ agentId: 'a2', status: 'running' });
+    const free = await buildAgentNamespace(freeDeps).spawn({ task: 't', cli: 'claude', pinReason: 'test pin' } as never);
+    expect((free as { notice?: string }).notice ?? '').not.toContain('project settings');
   });
 
   it('refuses a Ptah CLI lane started by a lane of a limited child', async () => {
@@ -3046,5 +3064,60 @@ describe('buildAgentNamespace — Code Mode spawn routing enforcement (PR4 S2)',
     const allowed = await namespace.spawn({ task: 'direct pin', cli: 'codex' });
     expect(allowed.status).toBe('running');
     expect(mocks.processManager.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it('prefixes [limited-child-lane-refused] on Code Mode route refusal once and keeps unlimited refusal exact', async () => {
+    const { deps, mocks } = makeDeps();
+    mocks.detection.detectAll.mockResolvedValue([
+      { cli: 'claude', installed: true, messagingMode: 'queue' },
+      { cli: 'codex', installed: true, messagingMode: 'steer' },
+    ]);
+    deps.getParentLevel = (id) => (id === 'child-ask' ? 'ask' : 'yolo');
+    deps.isChildCaller = () => true;
+    const namespace = buildAgentNamespace(deps);
+    const rankForSpawn = jest
+      .fn()
+      .mockResolvedValueOnce({
+        kind: 'unavailable',
+        cause: 'unknown-lane',
+        reason: 'unknown lane codex',
+      })
+      .mockResolvedValueOnce({
+        kind: 'unavailable',
+        cause: 'unknown-lane',
+        reason: 'unknown lane kimi',
+      });
+    buildRouteNamespace({
+      agent: namespace,
+      container: {
+        isRegistered: (token, recursive) => recursive === true && token === LANE_ROUTING_TOKENS.ROUTE_DECIDE_SERVICE,
+        resolve: <T>() => ({ rankForSpawn }) as T,
+      },
+      hasIDECapabilities: false,
+      readSpawnRoutingPolicy: () => 'enforce',
+    });
+
+    await expect(
+      runWithMcpRequestContext({ callerSessionId: 'child-ask' }, () =>
+        namespace.spawn({ task: 'pin codex', cli: 'codex', pinReason: 'user requested' } as SpawnAgentRequest),
+      ),
+    ).rejects.toMatchObject({
+      refusal: {
+        code: 'unknown-lane',
+        message: '[limited-child-lane-refused] unknown lane codex',
+      },
+    });
+    expect(mocks.processManager.spawn).not.toHaveBeenCalled();
+
+    await expect(
+      runWithMcpRequestContext({ callerSessionId: 'child-yolo' }, () =>
+        namespace.spawn({ task: 'pin kimi', cli: 'kimi', pinReason: 'user requested' } as SpawnAgentRequest),
+      ),
+    ).rejects.toMatchObject({
+      refusal: {
+        code: 'unknown-lane',
+        message: 'unknown lane kimi',
+      },
+    });
   });
 });

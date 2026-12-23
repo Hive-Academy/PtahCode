@@ -128,6 +128,11 @@ export interface ClaudeSdkLaneOptionsInput {
   lanePermissionLevel?: LanePermissionMode;
   /** Install a lane-local policy and return its unique callback routing hint. */
   registerUnattended?: (cwd: string) => LanePolicyRegistration;
+  /**
+   * The lane runs for a child session below yolo. It always gets its own
+   * policy under its own routing key; without one, the lane does not start.
+   */
+  limitedByChild?: boolean;
   logger: Logger;
   processSpawner: ISdkProcessSpawner;
   /** Ambient executable; a named lane uses the certified one instead. */
@@ -194,6 +199,7 @@ export function buildClaudeSdkLaneOptions(
     permissionHandler,
     lanePermissionLevel,
     registerUnattended,
+    limitedByChild,
     logger,
     processSpawner,
     executable,
@@ -240,6 +246,13 @@ export function buildClaudeSdkLaneOptions(
     );
   }
 
+  if (limitedByChild && certified) {
+    // A certified launch fixes its setting sources, so it cannot drop the
+    // project and local ones. Fail closed.
+    throw new Error(
+      'A lane of a limited child session cannot use a named account route, because that route loads project and local settings.',
+    );
+  }
   const effectiveCwd = certified ? certified.cwd : cwd;
   const options: Options = {
     abortController,
@@ -288,10 +301,15 @@ export function buildClaudeSdkLaneOptions(
       cliAgentResolver,
       lanePermissionLevel,
       registerUnattended && (() => registerUnattended(effectiveCwd)),
+      limitedByChild === true,
     ),
+    // A limited lane takes no permission rules, hooks or tool servers from
+    // project or local files: the child can write those files.
     settingSources: certified
       ? [...certified.settingSources]
-      : (['user', 'project', 'local'] as const),
+      : limitedByChild
+        ? (['user'] as const)
+        : (['user', 'project', 'local'] as const),
     includePartialMessages: true,
     persistSession: true,
     ...(resumeSessionId && { resume: resumeSessionId }),
@@ -331,6 +349,7 @@ export function resolveClaudeLanePermissionOptions(
   cliAgentResolver?: () => string | undefined,
   lanePermissionLevel?: LanePermissionMode,
   registerUnattended?: () => LanePolicyRegistration,
+  limitedByChild = false,
 ): {
   permissionMode: Options['permissionMode'];
   canUseTool?: ReturnType<SdkPermissionHandler['createCallback']>;
@@ -349,6 +368,13 @@ export function resolveClaudeLanePermissionOptions(
 
   const sdkMode = LEVEL_TO_SDK_MODE[level] ?? 'default';
 
+  if (limitedByChild && (sdkMode === 'bypassPermissions' || !registerUnattended)) {
+    // Fail closed: a limited lane never runs without its own policy.
+    throw new Error(
+      'A lane of a limited child session needs its own permission policy, and none can be registered.',
+    );
+  }
+
   if (sdkMode === 'bypassPermissions') {
     logger.info(
       '[PtahCliRegistry] YOLO mode: using bypassPermissions for subagent',
@@ -361,7 +387,8 @@ export function resolveClaudeLanePermissionOptions(
 
   const routableSessionId = SessionId.safeParse(routingId) ?? undefined;
   // Never share a policy across lanes with the same malformed session id.
-  const policy = !routableSessionId && level === 'auto-edit'
+  // A limited lane always registers, whatever its level or session id.
+  const policy = limitedByChild || (!routableSessionId && level === 'auto-edit')
     ? registerUnattended?.()
     : undefined;
   if (policy) {

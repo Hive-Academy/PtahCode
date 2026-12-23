@@ -779,20 +779,14 @@ export function buildAgentNamespace(
               resumeRecord: namespace.resumeRecord,
               spawnLimitModel: namespace.spawnLimitModel,
               callerSessionId: routeOwner,
+              limitedByChild,
               transport: 'http',
               debug: (message) => logger.debug?.(message),
             },
           );
           if (resolution.refusal) {
-            // A limited child sees only the lanes that it may start. Keep the original reason.
-            const refusal = limitedByChild
-              ? {
-                  ...resolution.refusal,
-                  message: `[limited-child-lane-refused] ${resolution.refusal.message}`,
-                }
-              : resolution.refusal;
-            auditSpawnRefusal(boundRoute, auditContext, resolution.audit, refusal, resolution.spawnArgs);
-            throw new SpawnRouteRefusal(refusal, resolution.audit);
+            auditSpawnRefusal(boundRoute, auditContext, resolution.audit, resolution.refusal, resolution.spawnArgs);
+            throw new SpawnRouteRefusal(resolution.refusal, resolution.audit);
           }
           codeModeResolution = resolution;
           route = resolution.spawnArgs.route;
@@ -878,7 +872,14 @@ export function buildAgentNamespace(
               spawned.routingWarnings,
             );
           }
-          const warning = formatIgnoredPinWarning(spawned).trim();
+          const warning = [
+            formatIgnoredPinWarning(spawned).trim(),
+            limitedByChild
+              ? 'This lane loads only user settings. Project instructions and project settings are not loaded, so put the rules that the work needs in the brief.'
+              : '',
+          ]
+            .filter(Boolean)
+            .join('\n');
           if (!isMcpRequestInFlight() || activeSessionId) {
             return warning ? { ...spawned, notice: warning } : spawned;
           }
@@ -1212,6 +1213,12 @@ export function buildAgentNamespace(
 
   const namespace: AgentNamespace = {
     resolveCallerParentId,
+    isLimitedChildCaller: (sessionId?: string) => {
+      const rawSessionId = isMcpRequestInFlight()
+        ? getCallerSessionId()?.trim() || undefined
+        : sessionId?.trim() || undefined;
+      return readCallerLimit(rawSessionId).limitedByChild;
+    },
     hasConfiguredSpawnLane: async (ptahCliId, signal) => {
       const registry = getPtahCliRegistry?.();
       if (!registry || signal.aborted) return undefined;
