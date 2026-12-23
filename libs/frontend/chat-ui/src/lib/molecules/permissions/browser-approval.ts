@@ -11,6 +11,25 @@ export function needsFullApprovalText(toolName: unknown): boolean {
   );
 }
 
+/** The Pi host adds the chat mode to each approval. Cards of other providers do not change. */
+export function isPiInput(input: unknown): input is Record<string, unknown> {
+  return (
+    typeof input === 'object' &&
+    input !== null &&
+    'chatMode' in input &&
+    typeof input.chatMode === 'string'
+  );
+}
+
+export function needsFullApprovalCard(request: {
+  readonly toolName: string;
+  readonly toolInput: unknown;
+}): boolean {
+  return (
+    needsFullApprovalText(request.toolName) || isPiInput(request.toolInput)
+  );
+}
+
 /** A piece of the approval text. A marker stands for characters that the text itself does not show. */
 export interface ApprovalTextPart {
   readonly text: string;

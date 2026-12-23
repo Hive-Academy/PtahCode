@@ -466,6 +466,34 @@ describe(PermissionRequestCardComponent.name, () => {
     );
   });
 
+  it('shows the Pi write target and diff with a one-time approval', () => {
+    render({
+      ...request(0),
+      sessionId:
+        '11111111-1111-4111-8111-111111111111' as PermissionRequest['sessionId'],
+      toolName: 'file',
+      description: 'Write',
+      toolInput: {
+        target: '/repo/a.ts',
+        diff: { before: '', after: 'hello' },
+        chatMode: 'ask',
+      },
+      canAlwaysAllow: false,
+    });
+    const root = fixture.nativeElement as HTMLElement;
+    const inputs = root.querySelector('dl');
+    expect(inputs?.textContent).toContain('/repo/a.ts');
+    expect(inputs?.textContent).toContain('hello');
+    expect(
+      root.querySelector('[aria-label="Allow this request once"]'),
+    ).not.toBeNull();
+    expect(
+      root.querySelector(
+        '[aria-label="Always allow this tool in this session"]',
+      ),
+    ).toBeNull();
+  });
+
   it('says that a written file is new', () => {
     expect(
       piRows('file', { target: '/workspace/new.ts', revision: null }),

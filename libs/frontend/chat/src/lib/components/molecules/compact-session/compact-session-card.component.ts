@@ -31,7 +31,7 @@ import {
   type CompactSummaryContext,
   type CompactSummaryMetrics,
   type CompactTodoState,
-  needsFullApprovalText,
+  needsFullApprovalCard,
 } from '@ptah-extension/chat-ui';
 import {
   injectWallClock,
@@ -489,7 +489,7 @@ export class CompactSessionCardComponent {
           source: 'session' as const,
           requestId: request.id,
           canAlwaysAllow: request.canAlwaysAllow,
-          needsFullCard: needsFullApprovalText(request.toolName),
+          needsFullCard: needsFullApprovalCard(request),
           tabId: this.tabId(),
           text: request.description || request.toolName,
         },

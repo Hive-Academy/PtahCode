@@ -14,14 +14,14 @@ Unsloth Studio speaks the Anthropic Messages protocol. Ptah sends requests direc
 
 ## Connect
 
+On Linux, install and unlock a keyring before saving the API key. If Electron cannot encrypt the key, Ptah stores it in plain text. [Where credentials are stored](/getting-started/signing-in/#where-credentials-are-stored)
+
 1. Start Unsloth Studio and load a model.
 2. In Ptah, open **Settings → Providers**.
 3. Select **Connect provider**, choose **Unsloth**, then select **Continue**.
 4. Paste your API key and select **Continue**. Select **Verify connection**.
 5. After verification succeeds, continue to **Models**, review the model choices, then continue to **Scope**.
 6. Choose where to save the connection. To keep your current main agent, select **Connect only**, then **Connect provider**. To switch to Unsloth, select **Use for main agent**, then **Connect and use for main agent**.
-
-Ptah stores the key in encrypted storage.
 
 ## Use it with Pi
 

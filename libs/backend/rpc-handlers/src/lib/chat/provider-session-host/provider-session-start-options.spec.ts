@@ -318,6 +318,19 @@ describe('provider-session start options', () => {
   });
 
   describe('option classifier (item 5)', () => {
+    it.each([
+      { ...start(), prompt: '/fixture', userTypedSlash: true },
+      {
+        prompt: '/fixture',
+        userTypedSlash: true,
+        clientMessageId: 'resume-command',
+      },
+    ])('accepts a typed Pi command through the host option check', (config) => {
+      const h = harness();
+      h.options.check(config);
+      expect(h.logger.info).not.toHaveBeenCalled();
+    });
+
     it('refuses an unreviewed option by name', () => {
       const h = harness();
       expect(() => h.options.check({ ...start(), corpusName: 'docs' })).toThrow(

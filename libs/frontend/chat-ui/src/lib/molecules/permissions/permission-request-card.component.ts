@@ -36,6 +36,7 @@ import { BrowserApprovalDetailsComponent } from './browser-approval-details.comp
 import {
   approvalTextParts,
   needsFullApprovalText,
+  isPiInput,
   type ApprovalTextPart,
 } from './browser-approval';
 import { DenyMessagePopoverComponent } from './deny-message-popover.component';
@@ -129,16 +130,6 @@ function isScalarValue(value: unknown): value is string | number | boolean {
     typeof value === 'string' ||
     typeof value === 'number' ||
     typeof value === 'boolean'
-  );
-}
-
-/** The Pi host adds the chat mode to each approval. Cards of other providers do not change. */
-function isPiInput(input: unknown): input is Record<string, unknown> {
-  return (
-    typeof input === 'object' &&
-    input !== null &&
-    'chatMode' in input &&
-    typeof input.chatMode === 'string'
   );
 }
 

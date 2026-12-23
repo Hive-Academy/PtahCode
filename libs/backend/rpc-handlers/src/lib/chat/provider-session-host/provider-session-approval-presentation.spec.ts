@@ -84,6 +84,21 @@ describe('Provider-session approval presentation', () => {
 
   const address = { sessionId, threadId: 'native-thread', requestId: 'req-5' };
 
+  it('presents Pi approvals as one-time decisions', () => {
+    const h = harness();
+    const pi = prompt();
+    const input = {
+      chatMode: 'ask',
+      target: '/repo/a.ts',
+      diff: { before: '', after: 'hello' },
+    };
+    h.present({ ...pi, request: { ...pi.request, kind: 'file', input } });
+    expect(h.broadcastMessage).toHaveBeenCalledWith(
+      MESSAGE_TYPES.PERMISSION_REQUEST,
+      expect.objectContaining({ canAlwaysAllow: false, toolInput: input }),
+    );
+  });
+
   it('sends a routed card with the request title, tool input and deadline', () => {
     const h = harness();
     const wireId = h.present();

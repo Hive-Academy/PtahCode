@@ -169,12 +169,16 @@ export function createProviderSessionApprovalPresentation(
         const entry: PendingPrompt = { prompt, timestamp, correlationKey };
         pending.set(id, entry);
         wireIds.set(correlationKey, id);
+        const toolInput = toolInputOf(prompt);
         const payload: PermissionRequest = {
           id,
           sessionId: prompt.sessionId,
           ...(tabId === prompt.sessionId ? {} : { tabId }),
           toolName: toolNameOf(prompt),
-          toolInput: toolInputOf(prompt),
+          toolInput,
+          ...(typeof toolInput['chatMode'] === 'string'
+            ? { canAlwaysAllow: false }
+            : {}),
           description: prompt.request.title,
           ...(prompt.request.toolCallId
             ? { toolUseId: prompt.request.toolCallId }

@@ -796,16 +796,32 @@ describe(CompactSessionCardComponent.name, () => {
     expect(stale).toHaveBeenCalledTimes(1);
   });
 
-  it('opens the full card instead of allowing a browser request', () => {
-    permissions.set([
-      permission({ id: 'browser', toolName: 'ptah_browser_evaluate' }),
-    ]);
+  it.each([
+    { toolName: 'ptah_browser_evaluate', toolInput: {} },
+    {
+      toolName: 'file',
+      toolInput: {
+        target: '/repo/a.ts',
+        diff: { before: '', after: 'hello' },
+        chatMode: 'ask',
+      },
+      canAlwaysAllow: false,
+    },
+  ])('opens the full card before allowing $toolName', (request) => {
+    permissions.set([permission(request)]);
     const fixture = render();
     const expanded = jest.fn();
     fixture.componentInstance.expandToFull.subscribe(expanded);
     const shown =
       fixture.componentInstance.callout() as chatUi.CompactPermissionCallout;
     expect(shown.needsFullCard).toBe(true);
+    const buttons = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll('button'),
+      (button) => button.textContent?.trim(),
+    );
+    expect(buttons).toContain('Open to read');
+    expect(buttons).not.toContain('Allow');
+    expect(buttons).not.toContain('Always allow in session');
     fixture.componentInstance.respond(shown, 'allow');
     expect(respondSession).not.toHaveBeenCalled();
     expect(expanded).toHaveBeenCalledTimes(1);

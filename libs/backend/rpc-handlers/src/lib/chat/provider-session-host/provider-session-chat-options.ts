@@ -13,6 +13,8 @@ const supportedKeys = new Set<string>([
   'model',
   'tabId',
   'prompt',
+  // The adapter forwards typed commands to Pi on the first turn and on resume.
+  'userTypedSlash',
   'name',
   'sessionName',
   'sessionTitle',
