@@ -51,6 +51,68 @@ describe('Pi desktop settings', () => {
     model: 'test-model',
     contextWindow: 65536,
   };
+  it('includes consent on source rows before a default is selected', async () => {
+    const h = setup();
+    h.target.consent = true;
+    expect(await h.handle({ action: 'read' })).toMatchObject({
+      sources: [{ connectionId: 'studio', consent: true }],
+      consent: false,
+    });
+  });
+
+  it('reports the consent that is current when the model list arrives', async () => {
+    const h = setup();
+    h.get.mockImplementationOnce(async () => {
+      const result = { models: [{ id: 'a' }] };
+      h.target.consent = true;
+      return result;
+    });
+    expect(
+      await h.handle({ action: 'models', connectionId: 'studio' }),
+    ).toMatchObject({ sources: [{ consent: true }] });
+  });
+
+  it('keeps Anthropic consent visible after saving Studio and withdraws it independently', async () => {
+    const h = setup();
+    let granted = true;
+    const anthropic = {
+      name: 'Anthropic',
+      connectionId: 'anthropic',
+      sourceId: 'anthropic',
+    } as const;
+    const connection = {
+      ...h.connection,
+      settingsSources: () => [anthropic, ...h.connection.settingsSources()],
+      settingsSource: (source: { connectionId: string }) => ({
+        ...h.target,
+        consent: source.connectionId === 'anthropic' && granted,
+      }),
+      withdraw: (id: string) => {
+        expect(id).toBe('anthropic');
+        granted = false;
+        return true;
+      },
+    };
+    const handle = createPiSettings(
+      () => connection,
+      { writeGlobal: h.write },
+      h.get,
+      h.show,
+    );
+    expect(await handle(save)).toMatchObject({
+      choice: { connectionId: 'studio' },
+      consent: false,
+      sources: [{ consent: true }, { consent: false }],
+    });
+    expect(
+      await handle({ action: 'withdraw', connectionId: 'anthropic' }),
+    ).toMatchObject({
+      choice: { connectionId: 'studio' },
+      sources: [{ consent: false }, { consent: false }],
+    });
+    expect(h.write).toHaveBeenCalledTimes(1);
+  });
+
   it('names the connection after the address on one bounded plain text line', async () => {
     const h = setup('Stu\n\r\t\u0000\u202e\u2028\u2029dio' + 'x'.repeat(100));
     await h.handle(save);

@@ -27,6 +27,8 @@ import type { ProviderSessionChatSession as Session } from './provider-session-t
 export interface ProviderSessionOpening {
   cancelled: boolean;
   readonly abort: AbortController;
+  /** Published session during admission handover so Stop/close reach it. */
+  session?: Session;
 }
 
 interface SessionControlsDependencies {
@@ -40,10 +42,13 @@ interface SessionControlsDependencies {
   acquire(session: Session): Promise<ProviderSession>;
   turnDependencies(): ProviderSessionTurnDependencies;
   onIdle(session: Session): void;
+  onStop?(session: Session): void;
   session(id: SessionId): Session;
   /** The cached process while the pool still holds it (else forgotten). */
   current(session: Session): ProviderSession | undefined;
   failure(error: unknown, operation: string): ProviderSessionChatAdapterError;
+  /** Fail the held turns after the provider refused a permission level. */
+  onPermissionRefused?(session: Session, error: unknown): void;
   /** Fail the follow-ups and peer turns still queued for a closing session. */
   rejectQueued(session: Session): void;
 }
@@ -64,17 +69,25 @@ function isProviderSessionPermission(
  */
 export class ProviderSessionSessionControls {
   private readonly permissionChanges = new WeakMap<Session, Promise<void>>();
+  /** The last permission change, if the process refused it. */
+  private readonly refusedPermissions = new WeakMap<Session, unknown>();
+  /** What the last process said about its model, for a chat without one. */
+  private readonly effortSupport = new WeakMap<
+    Session,
+    { model: string | undefined; supported: boolean }
+  >();
 
   constructor(private readonly deps: SessionControlsDependencies) {}
 
   owns(id: SessionId): boolean {
-    return this.deps.sessions.has(id) || this.deps.opening.has(id);
+    const opening = this.deps.opening.get(id);
+    if (opening?.session) return this.deps.sessions.has(opening.session.id);
+    return this.deps.sessions.has(id) || Boolean(opening);
   }
   isSessionActive(id: SessionId): boolean {
-    return (
-      this.deps.sessions.has(id) ||
-      this.deps.opening.get(id)?.cancelled === false
-    );
+    const opening = this.deps.opening.get(id);
+    if (opening?.session) return this.deps.sessions.has(opening.session.id);
+    return this.deps.sessions.has(id) || opening?.cancelled === false;
   }
   canSendFollowUp(id: SessionId): boolean {
     const session = this.deps.sessions.get(id);
@@ -86,10 +99,12 @@ export class ProviderSessionSessionControls {
 
   endSession(id: SessionId): void {
     // An open in flight releases what it got itself once cancelled.
-    const opening = this.deps.opening.has(id);
-    this.cancelOpening(id);
-    const session = this.deps.sessions.get(id);
-    if (!session && opening) return;
+    const opening = this.deps.opening.get(id);
+    if (opening && !opening.session) {
+      this.cancelOpening(id);
+      if (!this.deps.sessions.has(id)) return;
+    }
+    const session = opening?.session ?? this.deps.sessions.get(id);
     const closing = session
       ? this.close(session, 'tab-closed')
       : this.releaseUnowned(id);
@@ -99,8 +114,9 @@ export class ProviderSessionSessionControls {
   }
   /** Explicit teardown for commands that must finish closing before returning. */
   async closeSession(id: SessionId): Promise<void> {
-    this.cancelOpening(id);
-    const session = this.deps.sessions.get(id);
+    const opening = this.deps.opening.get(id);
+    if (opening && !opening.session) this.cancelOpening(id);
+    const session = opening?.session ?? this.deps.sessions.get(id);
     if (session) await this.close(session, 'tab-closed');
   }
   /** Each turn is its own stream; the session outlives it. */
@@ -161,12 +177,12 @@ export class ProviderSessionSessionControls {
     cause?: SessionEndCause,
   ): Promise<void> {
     const opening = this.deps.opening.get(id);
-    if (opening) {
+    if (opening && !opening.session) {
       opening.cancelled = true;
       opening.abort.abort();
       return;
     }
-    const session = this.deps.sessions.get(id);
+    const session = opening?.session ?? this.deps.sessions.get(id);
     if (!session) {
       if (cause === 'tab-close') await this.releaseUnowned(id);
       return;
@@ -174,10 +190,11 @@ export class ProviderSessionSessionControls {
     const hardStop = cause === 'parent-stop';
     if (session.busy && !session.stopRequested) {
       session.stopRequested = true;
+      this.deps.onStop?.(session);
       const turnId = session.turnId;
       let accepted: boolean;
       try {
-        accepted = await this.interruptCurrentTurn(id);
+        accepted = await this.interruptCurrentTurn(session.id);
       } catch (error) {
         // A refused interrupt leaves a turn nobody can stop: drop the process.
         await this.close(session, 'broken');
@@ -188,7 +205,7 @@ export class ProviderSessionSessionControls {
       if (!accepted && this.stillRunning(session, turnId)) {
         this.deps.logger.warn(
           '[ProviderSessionChatAdapter] turn interrupt was refused; releasing the session.',
-          { sessionId: id },
+          { sessionId: session.id },
         );
         await this.close(session, 'broken');
         return;
@@ -316,9 +333,16 @@ export class ProviderSessionSessionControls {
     const permission = level;
     const session = this.deps.session(id);
     await this.changePermission(session, async () => {
-      await this.apply(session, 'permission', (live) =>
-        live.setPermission(permission),
-      );
+      try {
+        await this.apply(session, 'permission', (live) =>
+          live.setPermission(permission),
+        );
+      } catch (error) {
+        this.refusedPermissions.set(session, error);
+        this.deps.onPermissionRefused?.(session, error);
+        throw error;
+      }
+      this.refusedPermissions.delete(session);
       session.settings = { ...session.settings, permission };
     });
   }
@@ -368,12 +392,43 @@ export class ProviderSessionSessionControls {
       })
       .then(change);
     this.permissionChanges.set(session, pending);
+    const settled = () => {
+      if (this.permissionChanges.get(session) === pending)
+        this.permissionChanges.delete(session);
+    };
+    pending.then(settled, settled);
     return pending;
   }
 
-  /** Wait for toggles queued while a replacement process was attaching. */
+  /** The last change that the provider has not answered yet. */
+  pendingChange(session: Session): Promise<void> | undefined {
+    return this.permissionChanges.get(session);
+  }
+
+  /** The attached process has the level of the session and its model. */
+  noteAttached(session: Session, live: ProviderSession): void {
+    this.refusedPermissions.delete(session);
+    this.effortSupport.set(session, {
+      model: session.settings.model,
+      supported: live.capabilities().setEffort !== false,
+    });
+  }
+
+  /**
+   * Wait for changes queued while a replacement process was attaching. A turn
+   * must not start in the old mode after one of them was refused.
+   */
   async waitForPermissionChanges(session: Session): Promise<void> {
-    await this.permissionChanges.get(session);
+    for (;;) {
+      const pending = this.permissionChanges.get(session);
+      if (!pending) break;
+      await pending.catch(() => {
+        // degradation-audit: reported - the change caller receives its own rejection.
+      });
+      if (this.permissionChanges.get(session) === pending) break;
+    }
+    if (this.refusedPermissions.has(session))
+      throw this.refusedPermissions.get(session);
   }
 
   async setSessionModel(
@@ -391,19 +446,28 @@ export class ProviderSessionSessionControls {
     ...[id, effort]: Parameters<IAgentAdapter['setSessionEffort']>
   ): Promise<void> {
     const session = this.deps.session(id);
-    // Without a process, the next one gets the saved effort when it starts.
-    const live = this.deps.current(session);
-    if (
-      session.prepared.seed.profile === 'pi' &&
-      live &&
-      !live.capabilities().setEffort
-    )
-      throw new RpcUserError(
-        'Reasoning effort is not available for this model.',
-        'PROVIDER_SESSION_UNSUPPORTED_OPTION',
-      );
-    await this.apply(session, 'effort', (live) => live.setEffort(effort));
-    session.settings = { ...session.settings, effort };
+    if (session.prepared.seed.profile !== 'pi') {
+      await this.apply(session, 'effort', (live) => live.setEffort(effort));
+      session.settings = { ...session.settings, effort };
+      return;
+    }
+    await this.changePermission(session, async () => {
+      // Without a process, the next one gets the saved effort when it starts.
+      const live = this.deps.current(session);
+      const known = this.effortSupport.get(session);
+      const refused = live
+        ? !live.capabilities().setEffort
+        : effort !== undefined &&
+          known?.supported === false &&
+          known.model === session.settings.model;
+      if (refused)
+        throw new RpcUserError(
+          'Reasoning effort is not available for this model.',
+          'PROVIDER_SESSION_UNSUPPORTED_OPTION',
+        );
+      await this.apply(session, 'effort', (live) => live.setEffort(effort));
+      session.settings = { ...session.settings, effort };
+    });
   }
 
   private stillRunning(session: Session, turnId: string | undefined): boolean {

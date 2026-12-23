@@ -49,6 +49,13 @@ interface FollowUpQueueDependencies {
   drainIfIdle(session: Session): void;
 }
 
+interface PendingSteer {
+  readonly item: ProviderSessionQueuedTurn;
+  /** The provider has the text, so only its answer says what happened. */
+  submitted?: boolean;
+  settled?: 'withdrawn' | 'steered' | 'failed';
+}
+
 /**
  * The backend-owned follow-up queue of provider sessions (TASK_2026_884
  * contract): FIFO per session, one turn at a time, admitted when the running
@@ -56,18 +63,33 @@ interface FollowUpQueueDependencies {
  */
 export class ProviderSessionFollowUpQueue {
   private readonly queues = new Map<Session, ProviderSessionQueuedTurn[]>();
+  private readonly pendingSteers = new Map<
+    Session,
+    Map<string, PendingSteer>
+  >();
+  private readonly stopGenerations = new WeakMap<Session, number>();
   private readonly listeners = new Set<
     (change: QueuedFollowUpStateChange) => void
   >();
 
   constructor(private readonly deps: FollowUpQueueDependencies) {}
 
+  noteStop(session: Session): void {
+    this.stopGenerations.set(session, this.stopGeneration(session) + 1);
+  }
+
   hasHeld(session: Session): boolean {
-    return (this.queues.get(session)?.length ?? 0) > 0;
+    return (
+      (this.queues.get(session)?.length ?? 0) > 0 ||
+      (this.pendingSteers.get(session)?.size ?? 0) > 0
+    );
   }
 
   isQueued(session: Session, clientMessageId: string): boolean {
-    return this.index(session, clientMessageId) >= 0;
+    return (
+      this.index(session, clientMessageId) >= 0 ||
+      this.pendingSteers.get(session)?.has(clientMessageId) === true
+    );
   }
 
   onState(listener: (change: QueuedFollowUpStateChange) => void): () => void {
@@ -135,36 +157,91 @@ export class ProviderSessionFollowUpQueue {
       );
   }
 
+  /**
+   * The provider refused a new permission level. A turn that was already held
+   * must not start by itself in the old level.
+   */
+  refuseHeld(session: Session, error: unknown): void {
+    const queue = this.queues.get(session) ?? [];
+    this.queues.delete(session);
+    for (const item of queue) {
+      if (item.followUp)
+        this.emit(
+          session.id,
+          item.followUp,
+          'failed',
+          'The new permission level was not applied, so this message was not sent.',
+        );
+      item.waiter?.reject(this.deps.failure(error, 'permission'));
+    }
+  }
+
   /** The session closed: every held turn fails. */
   rejectAll(session: Session): void {
     const queue = this.queues.get(session) ?? [];
     this.queues.delete(session);
     for (const item of queue) {
-      if (item.followUp)
-        this.emit(session.id, item.followUp, 'failed', 'The session ended.');
-      item.waiter?.reject(
-        new ProviderSessionChatAdapterError('unavailable', 'followUp'),
-      );
+      this.failEnded(session, item);
+    }
+    const steers = this.pendingSteers.get(session);
+    this.pendingSteers.delete(session);
+    if (steers) {
+      for (const pending of steers.values()) {
+        if (pending.settled) continue;
+        pending.settled = 'failed';
+        this.failEnded(session, pending.item);
+      }
     }
   }
 
   withdraw(session: Session, clientMessageId: string): boolean {
     const queue = this.queues.get(session);
     const index = this.index(session, clientMessageId);
-    if (!queue || index < 0) return false;
-    const [item] = queue.splice(index, 1);
-    if (item.followUp) this.emit(session.id, item.followUp, 'withdrawn');
+    if (queue && index >= 0) {
+      const [item] = queue.splice(index, 1);
+      if (item.followUp) this.emit(session.id, item.followUp, 'withdrawn');
+      return true;
+    }
+    const steers = this.pendingSteers.get(session);
+    const pending = steers?.get(clientMessageId);
+    if (!pending || pending.settled || pending.submitted) return false;
+    pending.settled = 'withdrawn';
+    steers?.delete(clientMessageId);
+    if (steers?.size === 0) this.pendingSteers.delete(session);
+    if (pending.item.followUp)
+      this.emit(session.id, pending.item.followUp, 'withdrawn');
+    // The file check of this steer can take long. No other turn waits for it.
+    this.deps.drainIfIdle(session);
     return true;
   }
 
   list(session: Session): readonly QueuedFollowUpSnapshot[] {
-    return (this.queues.get(session) ?? []).flatMap((item) =>
+    const queued = (this.queues.get(session) ?? []).flatMap((item) =>
       item.followUp ? [item.followUp] : [],
     );
+    const steering = [
+      ...(this.pendingSteers.get(session)?.values() ?? []),
+    ].flatMap((entry) =>
+      !entry.settled && entry.item.followUp ? [entry.item.followUp] : [],
+    );
+    return [...queued, ...steering];
   }
 
   /** Steer a held follow-up into the running turn when the provider can steer. */
   async steer(
+    session: Session,
+    clientMessageId: string,
+  ): Promise<SteerQueuedFollowUpResult> {
+    try {
+      return await this.steerHeld(session, clientMessageId);
+    } finally {
+      // The turn can end while the steer waits, and a held turn then counts on
+      // this one to start.
+      this.deps.drainIfIdle(session);
+    }
+  }
+
+  private async steerHeld(
     session: Session,
     clientMessageId: string,
   ): Promise<SteerQueuedFollowUpResult> {
@@ -179,8 +256,12 @@ export class ProviderSessionFollowUpQueue {
     )
       return { ok: false, code: 'UNSUPPORTED' };
     const turnId = session.turnId;
-    if (!session.busy || !turnId) return { ok: false, code: 'TURN_CHANGED' };
+    if (!session.busy || !turnId || session.stopRequested)
+      return { ok: false, code: 'TURN_CHANGED' };
+    const stopGeneration = this.stopGeneration(session);
     const [item] = queue.splice(index, 1);
+    const pending: PendingSteer = { item };
+    this.addPendingSteer(session, clientMessageId, pending);
     try {
       if (item.input.images?.length && !live.capabilities().images)
         throw new ProviderSessionChatAdapterError(
@@ -190,24 +271,70 @@ export class ProviderSessionFollowUpQueue {
             option: 'images',
           },
         );
-      await live.steer(
-        await providerTurnInput(session, item.input, this.deps.realpath),
-        turnId,
+      const input = await providerTurnInput(
+        session,
+        item.input,
+        this.deps.realpath,
       );
+      // The file check waits. The user can stop, close or withdraw meanwhile.
+      if (
+        pending.settled ||
+        session.closing ||
+        session.stopRequested ||
+        stopGeneration !== this.stopGeneration(session) ||
+        session.turnId !== turnId
+      )
+        throw new ProviderSessionChatAdapterError('cancelled', 'steer');
+      pending.submitted = true;
+      await live.steer(input, turnId);
     } catch (error) {
+      this.deletePendingSteer(session, clientMessageId, pending);
+      if (pending.settled) {
+        return {
+          ok: false,
+          code: pending.settled === 'withdrawn' ? 'NOT_QUEUED' : 'TURN_CHANGED',
+        };
+      }
       if (
         session.prepared.seed.profile === 'pi' &&
         error instanceof RpcUserError
       ) {
+        pending.settled = 'failed';
         if (item.followUp)
           this.emit(session.id, item.followUp, 'failed', error.message);
         item.waiter?.reject(error);
         return { ok: false, code: 'UNSUPPORTED' };
       }
       this.deps.failure(error, 'steer');
+      if (
+        stopGeneration !== this.stopGeneration(session) ||
+        session.stopRequested
+      ) {
+        pending.settled = 'failed';
+        if (item.followUp)
+          this.emit(
+            session.id,
+            item.followUp,
+            'failed',
+            'The turn was stopped.',
+          );
+        item.waiter?.reject(
+          new ProviderSessionChatAdapterError('cancelled', 'steer'),
+        );
+        return { ok: false, code: 'TURN_CHANGED' };
+      }
+      pending.settled = 'failed';
       this.requeue(session, item, index);
       return { ok: false, code: 'TURN_CHANGED' };
     }
+    this.deletePendingSteer(session, clientMessageId, pending);
+    if (pending.settled) {
+      return {
+        ok: false,
+        code: pending.settled === 'withdrawn' ? 'NOT_QUEUED' : 'TURN_CHANGED',
+      };
+    }
+    pending.settled = 'steered';
     if (item.followUp) this.emit(session.id, item.followUp, 'steered');
     return { ok: true };
   }
@@ -247,6 +374,40 @@ export class ProviderSessionFollowUpQueue {
       throw new ProviderSessionChatAdapterError('busy', 'followUpQueueFull');
     queue.push(item);
     this.queues.set(session, queue);
+  }
+
+  private stopGeneration(session: Session): number {
+    return this.stopGenerations.get(session) ?? 0;
+  }
+
+  private addPendingSteer(
+    session: Session,
+    clientMessageId: string,
+    pending: PendingSteer,
+  ): void {
+    const steers =
+      this.pendingSteers.get(session) ?? new Map<string, PendingSteer>();
+    steers.set(clientMessageId, pending);
+    this.pendingSteers.set(session, steers);
+  }
+
+  private deletePendingSteer(
+    session: Session,
+    clientMessageId: string,
+    pending: PendingSteer,
+  ): void {
+    const steers = this.pendingSteers.get(session);
+    if (steers?.get(clientMessageId) !== pending) return;
+    steers.delete(clientMessageId);
+    if (steers.size === 0) this.pendingSteers.delete(session);
+  }
+
+  private failEnded(session: Session, item: ProviderSessionQueuedTurn): void {
+    if (item.followUp)
+      this.emit(session.id, item.followUp, 'failed', 'The session ended.');
+    item.waiter?.reject(
+      new ProviderSessionChatAdapterError('unavailable', 'followUp'),
+    );
   }
 
   private index(session: Session, clientMessageId: string): number {

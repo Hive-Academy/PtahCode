@@ -1,3 +1,5 @@
+import { realpathSync } from 'node:fs';
+import { stat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { inject, injectable } from 'tsyringe';
@@ -82,18 +84,22 @@ export async function resolveClaudeExecution(
  */
 export function storedChatRuntimeIdentity(
   sessionId: SessionId,
-  metadata: {
-    codexExecution?: SessionRuntimeIdentity;
-    providerSessionExecution?: SessionRuntimeIdentity;
-    credentialKind?: NativeSessionRestoreInput['credentialKind'];
-    providerSessionSeed?: NativeSessionRestoreInput['originalSeed'];
-    recordedBillingModes?: NativeSessionRestoreInput['recordedBillingModes'];
-    providerId?: string;
-    workspaceId?: string;
-  } | null | undefined,
+  metadata:
+    | {
+        codexExecution?: SessionRuntimeIdentity;
+        providerSessionExecution?: SessionRuntimeIdentity;
+        credentialKind?: NativeSessionRestoreInput['credentialKind'];
+        providerSessionSeed?: NativeSessionRestoreInput['originalSeed'];
+        recordedBillingModes?: NativeSessionRestoreInput['recordedBillingModes'];
+        providerId?: string;
+        workspaceId?: string;
+      }
+    | null
+    | undefined,
   workspaceId: string,
 ): SessionRuntimeIdentity {
-  const identity = metadata?.codexExecution ?? metadata?.providerSessionExecution;
+  const identity =
+    metadata?.codexExecution ?? metadata?.providerSessionExecution;
   if (!identity) {
     return legacyClaudeSessionRuntimeIdentity({
       sessionId,
@@ -108,9 +114,26 @@ export function storedChatRuntimeIdentity(
     recordedBillingModes: metadata?.recordedBillingModes,
   });
   if (!restored.ok) {
-    throw new Error('Cannot resume this session. Repair its provider binding or start a new session.');
+    throw new Error(
+      'Cannot resume this session. Repair its provider binding or start a new session.',
+    );
   }
-  return restored.identity.providerId === identity.providerId ? identity : restored.identity;
+  return restored.identity.providerId === identity.providerId
+    ? identity
+    : restored.identity;
+}
+
+/**
+ * The Pi journal and consent have this spelling of a path. The native variants
+ * can return another letter case or a long name on Windows and macOS.
+ */
+export function piRealPath(path: string): string | undefined {
+  try {
+    return realpathSync(path);
+  } catch {
+    // degradation-audit: reported - the caller refuses a missing folder.
+    return undefined;
+  }
 }
 
 @injectable()
@@ -167,6 +190,23 @@ export class ChatRuntimeProfileService {
     return { ...resolved, workspacePath, cwd, config };
   }
 
+  /** A child preview can precede worktree creation. Check the physical root at open. */
+  async piWorkingDirectory(cwd: string): Promise<string> {
+    this.authorize(cwd);
+    const physical = piRealPath(cwd);
+    if (
+      !physical ||
+      !(await stat(physical).catch(() => undefined))?.isDirectory()
+    )
+      throw new Error('The Pi working directory is missing or unavailable.');
+    const roots = this.workspaceProvider.getWorkspaceFolders().map(piRealPath);
+    if (!roots.includes(physical))
+      throw new Error('The Pi working directory must be a registered folder.');
+    if (!isUnsafeWorkspacePath(physical, this.platformInfo).ok)
+      throw new Error('Cannot start a session in an unsafe workspace folder.');
+    return physical;
+  }
+
   /**
    * Call only after a successful launch. Each prepared result can publish once.
    * A notice is one ordinary chat message,
@@ -185,13 +225,22 @@ export class ChatRuntimeProfileService {
     const lines: string[] = [];
     if (execution.modelSubstitution) {
       const { requested, used } = execution.modelSubstitution;
-      if (requested.trim() && requested.trim().toLowerCase() !== 'default' && requested !== used) {
+      if (
+        requested.trim() &&
+        requested.trim().toLowerCase() !== 'default' &&
+        requested !== used
+      ) {
         lines.push(`Model notice: requested "${requested}"; using "${used}".`);
       }
     }
     const { config } = execution;
-    if (typeof config.outputStyleName === 'string' && config.outputStyleName.length > 0) {
-      lines.push(`Codex chat: output style '${config.outputStyleName}' is not applied`);
+    if (
+      typeof config.outputStyleName === 'string' &&
+      config.outputStyleName.length > 0
+    ) {
+      lines.push(
+        `Codex chat: output style '${config.outputStyleName}' is not applied`,
+      );
     }
     if (lines.length === 0) return;
     this.publishedNotices.add(execution);

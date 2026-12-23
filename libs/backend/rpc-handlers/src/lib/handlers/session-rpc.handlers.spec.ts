@@ -4149,7 +4149,7 @@ describe('SessionRpcHandlers', () => {
   // -------------------------------------------------------------------------
 
   describe('session:forkSession', () => {
-    function piHarness() {
+    function piHarness(withBranches = true) {
       const branches = {
         fork: jest
           .fn()
@@ -4159,7 +4159,10 @@ describe('SessionRpcHandlers', () => {
           .mockReturnValue({ canRewind: true, filesChanged: [] }),
         remove: jest.fn(),
       };
-      const providerSessionRelease = { release: jest.fn(), branches };
+      const providerSessionRelease = {
+        release: jest.fn(),
+        ...(withBranches ? { branches } : {}),
+      };
       const h = makeHarness({ providerSessionRelease });
       const update = jest.fn();
       Object.assign(h.metadataStore, {
@@ -4187,6 +4190,30 @@ describe('SessionRpcHandlers', () => {
       h.handlers.register();
       return { h, branches, sessionId, userMessageId, update, execution };
     }
+
+    it('keeps Pi metadata on journal removal failure and allows a retry', async () => {
+      const { h, branches, sessionId } = piHarness();
+      branches.remove.mockImplementationOnce(() => {
+        throw new Error('journal busy');
+      });
+      expect(await call(h, 'session:delete', { sessionId })).toMatchObject({
+        success: false,
+      });
+      expect(h.metadataStore.delete).not.toHaveBeenCalled();
+      expect(await call(h, 'session:delete', { sessionId })).toMatchObject({
+        success: true,
+      });
+      expect(branches.remove).toHaveBeenCalledTimes(2);
+      expect(h.metadataStore.delete).toHaveBeenCalledWith(sessionId);
+    });
+
+    it('keeps Pi metadata if the host has no branch support', async () => {
+      const { h, sessionId } = piHarness(false);
+      expect(await call(h, 'session:delete', { sessionId })).toMatchObject({
+        success: false,
+      });
+      expect(h.metadataStore.delete).not.toHaveBeenCalled();
+    });
 
     it.each([
       ['busy', 'PROVIDER_SESSION_BUSY'],

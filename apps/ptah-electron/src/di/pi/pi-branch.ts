@@ -78,9 +78,7 @@ interface BranchHost {
 export function createPiBranches(
   host: (session: string) => BranchHost,
 ): Branches {
-  function access(source: Source) {
-    const ports = host(source.session);
-    if (ports.busy) throw new PiHistoryError('busy');
+  function authorizedRoot(source: Source, ports: BranchHost) {
     const root = realpathSync(source.workspacePath);
     const roots = ports.roots.flatMap((path) => {
       try {
@@ -96,6 +94,16 @@ export function createPiBranches(
       if (!isAbsolute(path) && path !== '..' && !path.startsWith('..' + sep))
         throw new PiHistoryError('unsafe');
     }
+    return root;
+  }
+  function access(source: Source, operation: 'branch' | 'remove') {
+    const ports = host(source.session);
+    if (ports.busy) throw new PiHistoryError('busy');
+    // Deletion opens no workspace files, and the folder can be gone.
+    const root =
+      operation === 'remove'
+        ? source.workspacePath
+        : authorizedRoot(source, ports);
     const owner = {
       session: source.session,
       nativeId: source.nativeId,
@@ -109,7 +117,7 @@ export function createPiBranches(
   }
   return {
     fork(source, session, anchor) {
-      const { ports, journal, owner } = access(source);
+      const { ports, journal, owner } = access(source, 'branch');
       const target = journal.fork(owner, session, anchor);
       try {
         ports.copyChoice(source, target);
@@ -126,11 +134,11 @@ export function createPiBranches(
       };
     },
     rewind(source, anchor, dryRun) {
-      const { journal, owner } = access(source);
+      const { journal, owner } = access(source, 'branch');
       return journal.rewind(owner, anchor, dryRun);
     },
     remove(source) {
-      const { ports, journal, owner } = access(source);
+      const { ports, journal, owner } = access(source, 'remove');
       try {
         journal.delete(owner);
       } catch (error) {

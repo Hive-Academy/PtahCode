@@ -81,15 +81,82 @@ describe('SessionMetadataStore.updateProviderSessionExecution', () => {
     expect(nativeExecutionOf(row)).toEqual(row?.providerSessionExecution);
   });
 
+  it.each(['pi', 'copilot'] as const)(
+    'keeps the %s thread binding across generation changes',
+    async (profile) => {
+      const unit = store();
+      const identity = () =>
+        execution({
+          providerId: profile === 'pi' ? 'ptah-pi' : 'copilot-cli',
+          providerSession: { profile },
+        });
+      const cwd = resolve('/workspace/child');
+      const thread = {
+        nativeSessionId: 'native-1',
+        processGeneration: 1,
+        ...(profile === 'pi' ? { piCwd: cwd } : {}),
+      };
+      await unit.updateProviderSessionExecution(
+        SESSION,
+        identity,
+        () => thread,
+      );
+      await unit.updateProviderSessionExecution(SESSION, identity, () => ({
+        ...thread,
+        processGeneration: 2,
+      }));
+      expect((await unit.get(SESSION))?.providerSessionThread).toStrictEqual({
+        ...thread,
+        processGeneration: 2,
+      });
+      await expect(
+        unit.updateProviderSessionExecution(SESSION, identity, () => ({
+          ...thread,
+          piCwd: resolve('/other'),
+        })),
+      ).rejects.toThrow();
+      expect((await unit.get(SESSION))?.workspaceId).toBe(WORKSPACE);
+    },
+  );
+
+  it('keeps a legacy Pi thread bound to its workspace', async () => {
+    const unit = store();
+    const identity = () =>
+      execution({ providerId: 'ptah-pi', providerSession: { profile: 'pi' } });
+    const thread = { nativeSessionId: 'native-1', processGeneration: 1 };
+    await unit.updateProviderSessionExecution(SESSION, identity, () => thread);
+    await unit.updateProviderSessionExecution(SESSION, identity, () => ({
+      ...thread,
+      piCwd: WORKSPACE,
+    }));
+    expect((await unit.get(SESSION))?.providerSessionThread).toStrictEqual(
+      thread,
+    );
+    await expect(
+      unit.updateProviderSessionExecution(SESSION, identity, () => ({
+        ...thread,
+        piCwd: resolve('/other'),
+      })),
+    ).rejects.toThrow();
+  });
+
   it('skips the write when the thread updater returns the current record', async () => {
     const unit = store();
-    await unit.updateProviderSessionExecution(SESSION, () => execution(), () => ({
-      nativeSessionId: 'agy-session-1',
-      processGeneration: 1,
-    }));
+    await unit.updateProviderSessionExecution(
+      SESSION,
+      () => execution(),
+      () => ({
+        nativeSessionId: 'agy-session-1',
+        processGeneration: 1,
+      }),
+    );
     const before = await unit.get(SESSION);
     const updater = jest.fn(() => execution());
-    await unit.updateProviderSessionExecution(SESSION, updater, (current) => current);
+    await unit.updateProviderSessionExecution(
+      SESSION,
+      updater,
+      (current) => current,
+    );
     expect(updater).not.toHaveBeenCalled();
     expect(await unit.get(SESSION)).toEqual(before);
   });
@@ -117,9 +184,9 @@ describe('SessionMetadataStore.updateProviderSessionExecution', () => {
     expect((error as ProviderSessionMetadataError).code).toMatch(
       /binding-change|invalid-identity/,
     );
-    expect((await unit.get(SESSION))?.providerSessionExecution?.providerId).toBe(
-      'antigravity-cli',
-    );
+    expect(
+      (await unit.get(SESSION))?.providerSessionExecution?.providerId,
+    ).toBe('antigravity-cli');
   });
 
   it('refuses another runtime, a session id mismatch and a relative workspace', async () => {
@@ -145,10 +212,14 @@ describe('SessionMetadataStore.updateProviderSessionExecution', () => {
   it('refuses an invalid thread mapping', async () => {
     const unit = store();
     const error = await rejection(
-      unit.updateProviderSessionExecution(SESSION, () => execution(), () => ({
-        nativeSessionId: '',
-        processGeneration: 0,
-      })),
+      unit.updateProviderSessionExecution(
+        SESSION,
+        () => execution(),
+        () => ({
+          nativeSessionId: '',
+          processGeneration: 0,
+        }),
+      ),
     );
     expect(error).toMatchObject({ code: 'invalid-identity' });
   });
@@ -164,10 +235,14 @@ describe('SessionMetadataStore.updateProviderSessionExecution', () => {
 
   it('refuses direct writes and keeps the binding through ordinary saves', async () => {
     const unit = store();
-    await unit.updateProviderSessionExecution(SESSION, () => execution(), () => ({
-      nativeSessionId: 'agy-session-1',
-      processGeneration: 1,
-    }));
+    await unit.updateProviderSessionExecution(
+      SESSION,
+      () => execution(),
+      () => ({
+        nativeSessionId: 'agy-session-1',
+        processGeneration: 1,
+      }),
+    );
     const row = (await unit.get(SESSION)) as SessionMetadata;
 
     await expect(
@@ -181,16 +256,24 @@ describe('SessionMetadataStore.updateProviderSessionExecution', () => {
     await expect(
       unit.save({
         ...row,
-        providerSessionThread: { nativeSessionId: 'other', processGeneration: 2 },
+        providerSessionThread: {
+          nativeSessionId: 'other',
+          processGeneration: 2,
+        },
       }),
     ).rejects.toMatchObject({ code: 'direct-runtime-write' });
 
-    const { providerSessionExecution: _e, providerSessionThread: _t, ...plain } =
-      row;
+    const {
+      providerSessionExecution: _e,
+      providerSessionThread: _t,
+      ...plain
+    } = row;
     await unit.save({ ...plain, name: 'Renamed' });
     const saved = await unit.get(SESSION);
     expect(saved?.name).toBe('Renamed');
-    expect(saved?.providerSessionExecution).toEqual(row.providerSessionExecution);
+    expect(saved?.providerSessionExecution).toEqual(
+      row.providerSessionExecution,
+    );
     expect(saved?.providerSessionThread).toEqual(row.providerSessionThread);
   });
 });
@@ -223,11 +306,14 @@ describe('provider-session workspace key', () => {
     },
   );
 
-  it.each(['/', '/home/User/proj'])('keeps posix %p and is idempotent', (path) => {
-    const once = normalizeCodexWorkspaceKey(path, 'linux');
-    expect(once).toBe(path);
-    expect(normalizeCodexWorkspaceKey(once, 'linux')).toBe(once);
-  });
+  it.each(['/', '/home/User/proj'])(
+    'keeps posix %p and is idempotent',
+    (path) => {
+      const once = normalizeCodexWorkspaceKey(path, 'linux');
+      expect(once).toBe(path);
+      expect(normalizeCodexWorkspaceKey(once, 'linux')).toBe(once);
+    },
+  );
 
   it.each(['\\foo', '/foo', 'relative\\ws', '', 'C:'])(
     'refuses drive-less or relative win32 path %p (never the cwd drive)',
@@ -262,12 +348,18 @@ describe('provider-session workspace key', () => {
     expect(stored?.workspaceId).toBe(key(root));
     expect(key(stored?.workspaceId ?? '')).toBe(stored?.workspaceId);
     // A rewrite with the stored key itself is the same binding.
-    await unit.updateProviderSessionExecution(SESSION, (current) => current ?? execution());
+    await unit.updateProviderSessionExecution(
+      SESSION,
+      (current) => current ?? execution(),
+    );
   });
 });
 
 describe('cross-runtime isolation', () => {
-  const codex: Extract<SessionRuntimeIdentity, { runtime: 'codex-app-server' }> = {
+  const codex: Extract<
+    SessionRuntimeIdentity,
+    { runtime: 'codex-app-server' }
+  > = {
     version: 1,
     sessionId: SESSION,
     providerId: 'openai-codex',
@@ -292,7 +384,9 @@ describe('cross-runtime isolation', () => {
   it('refuses a Codex write over a provider-session row', async () => {
     const unit = store();
     await unit.updateProviderSessionExecution(SESSION, () => execution());
-    const error = await rejection(unit.updateCodexExecution(SESSION, () => codex));
+    const error = await rejection(
+      unit.updateCodexExecution(SESSION, () => codex),
+    );
     expect(error).toBeInstanceOf(CodexSessionMetadataError);
     expect(error).toMatchObject({ code: 'legacy-conversion' });
     const row = await unit.get(SESSION);
@@ -325,7 +419,9 @@ describe('session runtime identity cache with provider sessions', () => {
         workspaceId: key(WORKSPACE),
       });
       lookup.releaseSession(SESSION);
-      expect(lookup.lookup(SESSION)?.persisted?.runtime).toBe('provider-session');
+      expect(lookup.lookup(SESSION)?.persisted?.runtime).toBe(
+        'provider-session',
+      );
     } finally {
       lookup.dispose();
     }

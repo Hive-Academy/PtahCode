@@ -820,6 +820,25 @@ describe('chat launch preparation by provider', () => {
     return { ...h, grant, piChildConsent, route, effectiveRoute };
   }
 
+  it('passes the approved Pi worktree to launch and rechecks it at first dispatch', async () => {
+    const h = piChildHarness();
+    const worktreePath = mkdtempSync(join(OPEN_FOLDER, 'worktree-'));
+    const request = { ...child, worktreePath };
+    const approved = await h.service.prepareAgentChildSession(request);
+    const check = jest.fn();
+    await expect(
+      h.service.startAgentChildSession(request, check),
+    ).resolves.toMatchObject({ success: true });
+    const launch = h.startChatSession.mock.calls[0][0];
+    expect(launch).toMatchObject({
+      workspaceId: OPEN_FOLDER,
+      projectPath: worktreePath,
+    });
+    launch.checkBeforeDispatch();
+    expect(check).toHaveBeenCalledWith(approved);
+    expect(h.piChildConsent).toHaveBeenCalledWith(worktreePath, SESSION_ID);
+  });
+
   it.each(['missing', 'model', 'target', 'permission', 'network'])(
     'checks a Pi child live route without callback arguments (%s)',
     async (field) => {

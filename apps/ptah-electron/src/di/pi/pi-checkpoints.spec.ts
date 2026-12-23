@@ -139,6 +139,115 @@ describe('Pi checkpoints', () => {
     expect(data).toContain('"before":"next"');
     expect(data).toContain('"beforeHash"');
   });
+  describe('after an earlier rewind', () => {
+    const turn = (user: string, original: string, after: string) => {
+      recordPiCheckpoint(
+        path,
+        user,
+        { target: a, tool: 'write', original, after },
+        new Set(),
+      );
+      fs.writeFileSync(a, after);
+    };
+    const rewindTo = (...users: string[]) =>
+      rewindPiCheckpoints(path, root, new Set(users), false);
+    beforeEach(() => {
+      turn('one', 'A', 'B');
+      turn('two', 'B', 'C');
+      turn('three', 'C', 'D');
+      expect(rewindTo('two', 'three').filesChanged).toEqual([a]);
+      expect(fs.readFileSync(a, 'utf8')).toBe('B');
+    });
+    it('restores an earlier message', () => {
+      expect(rewindTo('one', 'two', 'three').filesChanged).toEqual([a]);
+      expect(fs.readFileSync(a, 'utf8')).toBe('A');
+    });
+    it('restores an earlier message after a new edit', () => {
+      turn('four', 'B', 'E');
+      expect(rewindTo('one', 'two', 'three', 'four').filesChanged).toEqual([a]);
+      expect(fs.readFileSync(a, 'utf8')).toBe('A');
+    });
+    it('keeps a change from outside', () => {
+      fs.writeFileSync(a, 'outside');
+      expect(rewindTo('one', 'two', 'three').conflict).toBe(true);
+      turn('four', 'outside', 'E');
+      expect(rewindTo('one', 'two', 'three', 'four').conflict).toBe(true);
+      expect(fs.readFileSync(a, 'utf8')).toBe('E');
+    });
+  });
+  it('stores no more file contents when the archive is full', () => {
+    const add = (target: string, user: string) => {
+      const original = 'x'.repeat(600);
+      const input = { target, tool: 'write' as const, original, after: 'new' };
+      recordPiCheckpoint(path, user, input, new Set(), 1000);
+      fs.writeFileSync(target, 'new');
+    };
+    add(a, 'first');
+    add(b, 'second');
+    expect(fs.statSync(path).size).toBeLessThan(1400);
+    const result = rewindPiCheckpoints(path, root, new Set(['second']), false);
+    expect(result).toMatchObject({
+      conflict: true,
+      error: expect.stringContaining(b),
+    });
+    expect(
+      rewindPiCheckpoints(path, root, new Set(['first']), false).filesChanged,
+    ).toEqual([a]);
+  });
+  it('refuses an oversized archive before it reads it', () => {
+    changed(a);
+    fs.truncateSync(path, 81 * 1024 * 1024);
+    const readFile = jest.spyOn(fs, 'readFileSync');
+    expect(() => rewind()).toThrow('too large');
+    expect(() =>
+      copyPiCheckpoints(path, path + '.copy', new Set(['user'])),
+    ).toThrow('too large');
+    expect(readFile).not.toHaveBeenCalled();
+  });
+  it('adds nothing to an oversized archive and does not scan or cut it', () => {
+    changed(a);
+    const size = 81 * 1024 * 1024;
+    fs.truncateSync(path, size);
+    const scan = jest.spyOn(fs, 'readSync');
+    expect(() =>
+      recordPiCheckpoint(path, 'user', { protectedTarget: a }, seen),
+    ).toThrow('full');
+    expect(scan).not.toHaveBeenCalled();
+    expect(fs.statSync(path).size).toBe(size);
+  });
+  it('counts the stored size of a text that JSON makes longer', () => {
+    const original = '\n'.repeat(700);
+    const input = { target: a, tool: 'write' as const, original, after: 'n' };
+    recordPiCheckpoint(path, 'user', input, seen, 1000);
+    expect(fs.statSync(path).size).toBeLessThan(700);
+  });
+  it.each(['replaced', 'grown'])(
+    'keeps a file that is %s while the restore runs',
+    (how) => {
+      changed(a);
+      const big = 'x'.repeat(5 * 1024 * 1024);
+      const { fsyncSync } = fs;
+      jest.spyOn(fs, 'fsyncSync').mockImplementationOnce((fd) => {
+        fsyncSync(fd);
+        if (how === 'replaced') {
+          fs.writeFileSync(b, big);
+          fs.renameSync(b, a);
+        } else fs.appendFileSync(a, big);
+      });
+      const readFile = jest.spyOn(fs, 'readFileSync');
+      expect(rewind()).toMatchObject({ conflict: true, filesChanged: [] });
+      expect(readFile.mock.calls.map(([file]) => file)).not.toContain(a);
+      expect(fs.statSync(a).size).toBeGreaterThanOrEqual(big.length);
+    },
+  );
+  it('refuses a very large replacement file without reading it', () => {
+    changed(a);
+    fs.truncateSync(a, 5 * 1024 * 1024);
+    const readFile = jest.spyOn(fs, 'readFileSync');
+    expect(rewind().conflict).toBe(true);
+    // Only the checkpoint archive.
+    expect(readFile).toHaveBeenCalledTimes(1);
+  });
   it('combines two case spellings on a case-insensitive volume', () => {
     const alias = join(root, 'A');
     changed(a);

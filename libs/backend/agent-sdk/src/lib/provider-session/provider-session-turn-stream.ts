@@ -96,7 +96,7 @@ export async function providerTurnInput(
 ): Promise<ProviderTurnInput> {
   const files = await confineTurnFiles(
     input.files ?? [],
-    session.prepared.seed.workspacePath,
+    session.prepared.open?.piCwd ?? session.prepared.seed.workspacePath,
     realpath,
   );
   return {
@@ -210,6 +210,8 @@ export async function* streamProviderSessionTurn(
           },
         );
       const prompt = await providerTurnInput(session, input, deps.realpath);
+      if (session.closing || session.stopRequested || session.pendingInterrupt)
+        throw new ProviderSessionChatAdapterError('cancelled', 'turn');
       events = live.events(subscription.signal)[Symbol.asyncIterator]();
       if (options.checkBeforeDispatch && !live.guardedPrompt)
         throw new ProviderSessionChatAdapterError(
@@ -239,11 +241,11 @@ export async function* streamProviderSessionTurn(
     admitted = true;
     if (input.tabId) deps.bindTab(session, input.tabId);
     options.admission?.accepted();
-    yield* userEcho(session.id, turnId, input.text, options);
     if (session.pendingInterrupt) {
       session.pendingInterrupt = false;
       await interruptQuietly(live, turnId, deps.logger);
     }
+    yield* userEcho(session.id, turnId, input.text, options);
     while (!terminal) {
       let next: IteratorResult<ProviderSessionEvent>;
       try {

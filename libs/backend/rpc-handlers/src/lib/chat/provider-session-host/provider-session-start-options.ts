@@ -58,7 +58,7 @@ export interface ProviderSessionStartOptionsDeps {
 
 export interface ProviderSessionStartContext {
   /**
-   * The session's workspace (the seed's), where memory and policy resolve.
+   * Project root for memory and capability policy (the canonical cwd for Pi).
    * Instructions are built for a stored session too: the runtime decides per
    * profile whether a restored session is sent them again.
    */

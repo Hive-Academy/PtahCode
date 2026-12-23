@@ -130,7 +130,12 @@ export function createPiSettings(
     const details = current && conn.settingsSource(current);
     const state: PiSettingsResult = {
       supported: true,
-      sources,
+      sources: sources.map((source) => ({
+        ...source,
+        consent:
+          (source === current ? details : conn.settingsSource(source))
+            ?.consent ?? false,
+      })),
       choice,
       consent: details?.consent ?? false,
       status: !choice
@@ -260,7 +265,13 @@ export function createPiSettings(
         status: 'unavailable',
         reason: 'The server has no usable models loaded.',
       };
-    if (action.action === 'models') return { ...state, models };
+    if (action.action === 'models')
+      // Consent can change while the dialog and the server answer.
+      return {
+        ...(await handle({ action: 'read' })),
+        models,
+        ...(state.skippedIds ? { skippedIds: true } : {}),
+      };
     const found = models.find((m) => m.id === action.model);
     if (
       !found ||

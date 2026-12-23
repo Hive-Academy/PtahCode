@@ -104,6 +104,12 @@ export function providerSessionBinding(
       },
     },
     thread: {
+      ...(seed.profile === 'pi' &&
+      !session.prepared.open?.workspaceAlias &&
+      session.prepared.open?.piCwd &&
+      session.prepared.open.piCwd !== seed.workspacePath
+        ? { piCwd: session.prepared.open.piCwd }
+        : {}),
       nativeSessionId: live.nativeSessionId,
       processGeneration: live.processGeneration,
     },

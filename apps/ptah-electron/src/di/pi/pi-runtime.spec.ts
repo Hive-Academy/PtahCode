@@ -1548,6 +1548,32 @@ describe('Pi session supervision', () => {
     expect(await fresh.prompt({ text: 'next' })).toHaveProperty('turnId');
     await runtime.dispose();
   });
+  it.each([
+    [256, true],
+    [257, false],
+  ])('opens a model with an ID of %d characters: %s', (length, valid) => {
+    const address = { generation: 1, nonce: randomUUID() };
+    const channel = new PiChannel('host', address, () => undefined);
+    const open = () =>
+      channel.send({
+        type: 'open',
+        nativeId: 'native',
+        cwd: __dirname,
+        instructions: '',
+        history: [],
+        toolProfile: 'disabled',
+        promptProfile: 'full',
+        catalog: [],
+        model: {
+          id: 'm'.repeat(length),
+          api: 'openai-completions',
+          contextWindow: 4096,
+          maxTokens: 512,
+        },
+      });
+    if (valid) expect(open).not.toThrow();
+    else expect(open).toThrow();
+  });
   it('limits transfers to four outstanding 64 KiB chunks and rejects a repeated acknowledgement', () => {
     const address = { generation: 1, nonce: randomUUID() };
     const frames: unknown[] = [];
@@ -1903,7 +1929,7 @@ describe('Pi session supervision', () => {
     [
       'over-capacity',
       'request-failed',
-      'The request needs about 5000 tokens, and the model window is 4096',
+      'The request needs about 6024 tokens with space for the answer, and the model window is 4096',
     ],
     [
       'server-unreachable',
@@ -1941,6 +1967,7 @@ describe('Pi session supervision', () => {
           code: reason,
           estimatedTokens: 5000,
           window: 4096,
+          shortfall: 1928,
         });
       };
       const session = await runtime.open(request()),

@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createMockWorkspaceProvider } from '@ptah-extension/platform-core/testing';
@@ -26,9 +26,10 @@ import {
   createProviderSessionChatHostPorts,
   type ProviderSessionChatHostPortsDeps,
 } from './provider-session-chat-host-ports';
-import type {
-  ProviderSessionOpenInput,
-  ProviderSessionOpenRequests,
+import {
+  createProviderSessionOpenRequests,
+  type ProviderSessionOpenInput,
+  type ProviderSessionOpenRequests,
 } from './provider-session-open-request';
 import type { ProviderSessionPoolRequest } from './provider-session-pool';
 import { PROVIDER_SESSION_PTAH_IDENTITY } from './provider-session-start-options';
@@ -77,7 +78,9 @@ jest.mock('@ptah-extension/auth-providers', () => ({
 describe('provider-session chat host ports', () => {
   let workspace: string;
   beforeAll(async () => {
-    workspace = await mkdtemp(join(tmpdir(), 'ptah-provider-session-host-'));
+    workspace = await realpath(
+      await mkdtemp(join(tmpdir(), 'ptah-provider-session-host-')),
+    );
   });
   afterAll(async () => {
     await rm(workspace, { recursive: true, force: true });
@@ -647,6 +650,121 @@ describe('provider-session chat host ports', () => {
       disabledPluginIds: [],
       harnessFingerprint: 'fp',
     };
+
+    it('opens an approved Pi child in its authorized project directory', async () => {
+      const worktree = await realpath(
+        await mkdtemp(join(tmpdir(), 'ptah-child-')),
+      );
+      try {
+        const h = harness(undefined, {
+          workspaceProvider: createMockWorkspaceProvider({
+            folders: [workspace, worktree],
+          }),
+          capabilityResolver: {
+            resolve: async () => verified,
+          } as unknown as ICapabilityResolver,
+        });
+        h.resolveExecutionProfile.mockResolvedValue({
+          runtime: 'provider-session',
+          seed: { ...seed(), profile: 'pi', providerId: 'ptah-pi' },
+        });
+        const readPermission = jest.fn(() => 'ask' as const);
+        const requests = createProviderSessionOpenRequests({
+          piRuntime: {
+            generation: () => 1,
+            selection: () => ({
+              model: 'grok-4',
+              source: {
+                sourceId: 'unsloth-local',
+                connectionId: 'local',
+                keyRevision: 1,
+                consentRevision: 1,
+              },
+            }),
+          },
+          cliDetection: { getDetection: jest.fn() },
+          readSavedPermissionLevel: readPermission,
+          mcpServerRunning: () => false,
+          baseEnv: () => ({}),
+          logger: h.deps.logger,
+        });
+        h.openRequests.request.mockImplementation(requests.request);
+        const nested = await mkdtemp(join(worktree, 'nested-'));
+        await expect(
+          h.ports.prepare({ workspaceId: workspace, projectPath: nested }),
+        ).rejects.toThrow('registered folder');
+        const prepared = await h.ports.prepare({
+          workspaceId: workspace,
+          projectPath: worktree,
+        });
+        await h.ports.acquire(
+          {
+            seed: prepared.seed,
+            open: prepared.open,
+            sessionId: id,
+            approvals: h.approvals,
+          },
+          new AbortController().signal,
+        );
+        const [input] = h.openRequests.request.mock.calls[0];
+        const request = requests.request(input);
+        expect(h.resolveExecutionProfile).toHaveBeenCalledWith(
+          expect.objectContaining({ workspacePath: workspace }),
+        );
+        expect(await request.build({})).toMatchObject({
+          policy: { cwd: worktree },
+        });
+        expect(readPermission).toHaveBeenCalledWith(workspace);
+        await h.ports.release(id, 'tab-closed');
+        h.metadata.get.mockResolvedValue(
+          storedSession({
+            workingDirectory: workspace,
+            providerSessionExecution: {
+              ...storedSession().providerSessionExecution,
+              providerId: 'ptah-pi',
+              providerSession: { profile: 'pi' },
+            },
+            providerSessionThread: {
+              nativeSessionId: 'native-1',
+              processGeneration: 1,
+              piCwd: worktree,
+            },
+          }),
+        );
+        const resumed = await h.ports.prepare(
+          { workspaceId: workspace, projectPath: workspace },
+          id,
+        );
+        expect(resumed).toMatchObject({
+          seed: { workspacePath: workspace },
+          open: { piCwd: worktree },
+          resume: { nativeSessionId: 'native-1' },
+        });
+        await h.ports.acquire(
+          {
+            seed: resumed.seed,
+            open: resumed.open,
+            resume: { nativeSessionId: 'native-1', onFailure: 'error' },
+            sessionId: id,
+            approvals: h.approvals,
+          },
+          new AbortController().signal,
+        );
+        const [reopen] = h.openRequests.request.mock.calls[1];
+        expect(await requests.request(reopen).build({})).toMatchObject({
+          policy: { cwd: worktree },
+        });
+        await rm(worktree, { recursive: true });
+        await expect(
+          h.ports.prepare(
+            { workspaceId: workspace, projectPath: workspace },
+            id,
+          ),
+        ).rejects.toThrow(/working directory/);
+      } finally {
+        await rm(worktree, { recursive: true, force: true });
+      }
+    });
 
     it('prepares a Pi chat with a verified policy while the listener is stopped', async () => {
       const h = harness(undefined, {

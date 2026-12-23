@@ -227,8 +227,9 @@ async function fixture(instructions?: string) {
     separateLaneSpending: true,
   } as const;
   const contexts: Array<typeof AgentSpawnEnvironment.piCall> = [];
+  const folders = [workspacePath];
   const deps = {
-    workspaceProvider: { getWorkspaceFolders: () => [workspacePath] },
+    workspaceProvider: { getWorkspaceFolders: () => folders },
     logger,
     onToolResult: jest.fn(),
     ptahAPI: {
@@ -282,7 +283,7 @@ async function fixture(instructions?: string) {
       getValueProtection: () => 'unknown' as const,
       onDidChange: () => ({ dispose: jest.fn() }),
     },
-    roots: () => [workspacePath],
+    roots: () => folders,
     manager: {
       getStatus: jest.fn(),
       previewPiLane: jest.fn().mockResolvedValue(card),
@@ -516,6 +517,7 @@ async function fixture(instructions?: string) {
     diagnostics: deps.ptahAPI.diagnostics,
     settings,
     ports,
+    folders,
     owner,
     disposeOwner,
     showMessageBox,
@@ -1240,6 +1242,11 @@ describe('Pi Electron host', () => {
       const id = SessionId.create();
       const storage = createMockStateStorage();
       const workspacePath = f.workspacePath;
+      const cwd = restart ? join(f.root, '..', 'registered-child') : f.root;
+      if (restart) {
+        mkdirSync(cwd);
+        f.folders.push(cwd);
+      }
       function connect({ pool, host }: ReturnType<typeof f.compose>) {
         const metadata = new SessionMetadataStore(
           storage,
@@ -1269,17 +1276,17 @@ describe('Pi Electron host', () => {
             }),
           },
           workspaceProvider: createMockWorkspaceProvider({
-            folders: [workspacePath],
+            folders: [workspacePath, cwd],
           }),
           platformInfo: {
-            extensionPath: f.root,
+            extensionPath: join(f.userData, 'extension'),
             globalStoragePath: f.userData,
           },
           hostCapabilities: { nativeCodex: false, providerSessions: ['pi'] },
           capabilityResolver: {
             resolve: async () => ({
-              physicalRoot: f.root,
-              policyKey: f.root,
+              physicalRoot: cwd,
+              policyKey: cwd,
               status: 'verified',
               reasons: [],
               ptahEnabled: true,
@@ -1305,7 +1312,12 @@ describe('Pi Electron host', () => {
           history,
           async acquire(resume?: SessionId) {
             const prepared = await ports.prepare(
-              { projectPath: workspacePath, mcpServerRunning: false },
+              {
+                workspaceId: workspacePath,
+                projectPath: resume || !restart ? workspacePath : cwd,
+                mcpServerRunning: false,
+                ...(restart && !resume ? { [PI_CHILD_SAVED_ONLY]: true } : {}),
+              },
               resume,
             );
             return ports.acquire(
@@ -1324,9 +1336,30 @@ describe('Pi Electron host', () => {
         };
       }
       await f.settings.writeGlobal(saved, choice);
+      if (restart) {
+        const parentId = SessionId.create();
+        const parent = await f.open(parentId);
+        await parent.finish();
+        await f.ports.release(parentId, 'tab-closed');
+        required(f.host.branches).remove({
+          session: parentId,
+          workspacePath,
+          nativeId: parent.session.nativeSessionId,
+        });
+      }
+      const approved = f.host.settingsConnection()?.savedChildConsent(cwd);
       const first = connect(f);
       const session = await first.acquire();
       const nativeSessionId = session.nativeSessionId;
+      const checkConsentAtDispatch = jest.fn(() => {
+        expect(approved).toBeDefined();
+        expect(f.host.settingsConnection()?.savedChildConsent(cwd, id)).toEqual(
+          approved,
+        );
+        expect(
+          f.host.settingsConnection()?.savedChildConsent(workspacePath, id),
+        ).toBeUndefined();
+      });
       await first.ports.identity.save(id, {
         execution: {
           runtime: 'provider-session',
@@ -1339,9 +1372,16 @@ describe('Pi Electron host', () => {
         thread: {
           nativeSessionId,
           processGeneration: session.processGeneration,
+          ...(restart ? { piCwd: cwd } : {}),
         },
       });
-      const turn = await session.prompt({ text: 'first' });
+      const turn = restart
+        ? await required(session.guardedPrompt?.bind(session))(
+            { text: 'first' },
+            checkConsentAtDispatch,
+          )
+        : await session.prompt({ text: 'first' });
+      if (restart) expect(checkConsentAtDispatch).toHaveBeenCalledTimes(1);
       const child = required(f.children.at(-1));
       const entry = {
         id: 'first',
@@ -1375,7 +1415,7 @@ describe('Pi Electron host', () => {
           }),
         );
         expect(f.services).not.toHaveBeenCalled();
-        expect(f.children).toHaveLength(1);
+        expect(f.children).toHaveLength(restart ? 2 : 1);
         const resumed = await chat.acquire(id);
         expect(resumed.nativeSessionId).toBe(nativeSessionId);
         const again = await resumed.prompt({ text: 'again' });
@@ -1418,7 +1458,7 @@ describe('Pi Electron host', () => {
           },
         });
         expect(
-          (await offline.readHistory(id, workspacePath, nativeSessionId)).events
+          (await offline.readHistory(id, cwd, nativeSessionId)).events
             .filter((e) => e.eventType === 'text_delta')
             .map((e) => e.delta),
         ).toEqual(['first', 'again']);
@@ -1426,6 +1466,37 @@ describe('Pi Electron host', () => {
           offline.readHistory(id, f.userData, nativeSessionId),
         ).rejects.toThrow();
         await offline.dispose();
+        if (restart) {
+          const branches = required(next.host.branches);
+          const source = {
+            session: id,
+            nativeId: nativeSessionId,
+            workspacePath: cwd,
+          };
+          const forkId = SessionId.create();
+          const fork = branches.fork(source, forkId);
+          expect(
+            (await next.host.readHistory(forkId, cwd, fork.nativeId)).events
+              .length,
+          ).toBeGreaterThan(0);
+          const anchor = { messageId: 'entry/second' };
+          branches.rewind(source, anchor, true);
+          branches.rewind(source, anchor, false);
+          rmSync(cwd, { recursive: true });
+          expect(() => branches.fork(source, SessionId.create())).toThrow();
+          expect(() => branches.rewind(source, anchor, true)).toThrow();
+          branches.remove({
+            ...source,
+            session: forkId,
+            nativeId: fork.nativeId,
+          });
+          branches.remove(source);
+          expect(
+            existsSync(
+              join(f.userData, 'pi', 'history', nativeSessionId + '.jsonl'),
+            ),
+          ).toBe(false);
+        }
       } finally {
         if (restart) {
           await next.pool.dispose();

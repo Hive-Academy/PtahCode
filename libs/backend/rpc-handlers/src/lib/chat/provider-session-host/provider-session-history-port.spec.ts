@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { piBranchActions, piJournalRemoval } from './pi-branch';
 import { SessionId, type FlatStreamEventUnion } from '@ptah-extension/shared';
 import { createProviderSessionHistoryPort } from './provider-session-history-port';
 import {
@@ -63,15 +64,90 @@ describe('provider-session history port', () => {
       stats: null,
     });
     expect(h.deps.readPi).toHaveBeenCalledWith(id, '/work/repo', 'native-1');
+    Object.assign(row.providerSessionThread, { piCwd: '/child' });
+    await h.port.read(id);
+    expect(h.deps.readPi).toHaveBeenLastCalledWith(id, '/child', 'native-1');
+    Object.assign(row.providerSessionThread, { piCwd: '../child' });
+    await expect(h.port.read(id)).rejects.toThrow();
+    Object.assign(row.providerSessionThread, { piCwd: '/child' });
     row.workspaceId = '/different';
     await expect(h.port.read(id)).rejects.toThrow();
     row.workspaceId = '/work/repo';
     row.providerSessionExecution.sessionId = SessionId.create();
     await expect(h.port.read(id)).rejects.toThrow();
-    expect(h.deps.readPi).toHaveBeenCalledTimes(1);
+    expect(h.deps.readPi).toHaveBeenCalledTimes(2);
     expect(h.deps.openRequests.request).not.toHaveBeenCalled();
     expect(h.deps.pool.acquireForHistory).not.toHaveBeenCalled();
   });
+  it('forks the Pi thread under its source cwd and retains the workspace identity', async () => {
+    const row = stored();
+    row.workspaceId = '/work/repo';
+    row.providerSessionExecution.providerId = 'ptah-pi';
+    row.providerSessionExecution.providerSession.profile = 'pi';
+    Object.assign(row.providerSessionThread, { piCwd: '/child' });
+    const port = {
+      fork: jest.fn().mockReturnValue({ nativeId: 'fork', discard: jest.fn() }),
+      rewind: jest.fn().mockReturnValue({}),
+      remove: jest.fn(),
+    };
+    const actions = piBranchActions(
+      row as unknown as Parameters<typeof piBranchActions>[0],
+      id,
+      port,
+    );
+    if (!actions) throw new Error('Missing Pi branches');
+    const updateProviderSessionExecution = jest.fn();
+    const { newSessionId } = await actions.fork(
+      { updateProviderSessionExecution },
+      { sessionId: id } as Parameters<typeof actions.fork>[1],
+    );
+    const [, identity, thread] = updateProviderSessionExecution.mock.calls[0];
+    expect(identity()).toMatchObject({
+      sessionId: newSessionId,
+      workspaceId: row.workspaceId,
+    });
+    expect(thread()).toEqual({
+      nativeSessionId: 'fork',
+      processGeneration: 1,
+      piCwd: '/child',
+    });
+    const source = {
+      session: id,
+      nativeId: 'native-1',
+      workspacePath: '/child',
+    };
+    expect(port.fork).toHaveBeenCalledWith(source, newSessionId, undefined);
+    actions.rewind({
+      sessionId: id,
+      userMessageId: 'entry/first',
+      dryRun: true,
+    } as Parameters<typeof actions.rewind>[0]);
+    expect(port.rewind).toHaveBeenCalledWith(
+      source,
+      expect.objectContaining({ messageId: 'entry/first' }),
+      true,
+    );
+  });
+
+  it('removes a Pi journal also when the saved folder or binding is damaged', () => {
+    const row = stored();
+    row.providerSessionExecution.providerId = 'ptah-pi';
+    row.providerSessionExecution.providerSession.profile = 'pi';
+    row.providerSessionExecution.workspaceId = '/elsewhere';
+    Object.assign(row.providerSessionThread, { piCwd: 'not/absolute' });
+    const port = { fork: jest.fn(), rewind: jest.fn(), remove: jest.fn() };
+    const metadata = row as unknown as Parameters<typeof piJournalRemoval>[0];
+    expect(() => piBranchActions(metadata, id, port)).toThrow('binding');
+    piJournalRemoval(metadata, id, port)?.();
+    expect(port.remove).toHaveBeenCalledWith(
+      expect.objectContaining({ session: id, nativeId: 'native-1' }),
+    );
+    expect(() => piJournalRemoval(metadata, id, undefined)).toThrow('binding');
+    // Without a native ID there is no journal, and the chat can still go.
+    const bare = { ...metadata, providerSessionThread: undefined };
+    expect(piJournalRemoval(bare, id, port)).toBeUndefined();
+  });
+
   it('loads the stored native session through the pool and returns its replay', async () => {
     const h = harness();
     const signal = new AbortController().signal;

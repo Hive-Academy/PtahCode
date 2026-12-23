@@ -949,7 +949,7 @@ export class PiLiveSession implements ProviderSession {
     const agent = piAgentOperation(
       this.request.policy.cwd,
       this.ports.discoverAgents,
-      async (instructions, prompt, signal) => {
+      async (instructions, prompt, signal, tools) => {
         signal.throwIfAborted();
         // From here the child supervisor owns the tool and model deadlines.
         // A sibling waiting for inference must not consume an Agent timeout.
@@ -970,6 +970,7 @@ export class PiLiveSession implements ProviderSession {
             if (this.turn === turn && !turn.ending && !turn.cancelling)
               this.event(event);
           },
+          tools,
         );
         const running = this.runAgent(delegate, prompt, signal);
         this.agents.add(running);

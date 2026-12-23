@@ -1661,26 +1661,43 @@ export class PiHistory implements RuntimeJournal {
       w.lock.close();
     }
   }
+  /**
+   * The owner index is a hard link to the journal, so it proves which chat the
+   * file belongs to. Damaged content and a missing folder do not matter here.
+   */
   delete(binding: PiHistoryBinding | Owner) {
     boundary(() => {
       checkPrivateDirectory(this.directory);
-      if (!existsSync(this.filename(binding.nativeId))) refuse('missing');
+      const file = this.filename(binding.nativeId);
+      const index = this.index(binding.session);
+      const entry = lstatSync(file, { throwIfNoEntry: false });
+      const owner = lstatSync(index, { throwIfNoEntry: false });
+      if (!entry && !owner) refuse('missing');
+      if (entry && !entry.isFile()) refuse('unsafe');
+      if (!owner?.isFile()) return refuse('foreign');
+      // A stopped deletion can leave the index as the only name of the file.
+      if (!entry && owner.nlink !== 1) refuse('foreign');
       const lock = this.lock(binding.nativeId);
       try {
-        const { fd } = this.openBound(
-          binding,
-          false,
-          undefined,
-          'modelRevision' in binding ? undefined : [],
-        );
-        closeSync(fd);
+        if (entry) this.proveOwner(binding);
         deletePiCheckpoints(this.checkpoints(binding.nativeId));
-        unlinkSync(this.index(binding.session));
-        unlinkSync(this.filename(binding.nativeId));
+        if (entry) unlinkSync(file);
+        unlinkSync(index);
         syncDir(this.directory);
       } finally {
         lock.close();
       }
     });
+  }
+  private proveOwner(binding: PiHistoryBinding | Owner) {
+    try {
+      const rows = 'modelRevision' in binding ? undefined : [];
+      closeSync(this.openBound(binding, false, undefined, rows).fd);
+    } catch (error) {
+      const reason = error instanceof PiHistoryError ? error.reason : 'io';
+      // openBound checks the private file and its hard link before it reads.
+      if (['missing', 'foreign', 'unsafe', 'busy', 'io'].includes(reason))
+        throw error;
+    }
   }
 }

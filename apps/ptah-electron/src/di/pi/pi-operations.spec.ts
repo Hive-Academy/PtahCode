@@ -99,6 +99,14 @@ describe('Pi tool approval', () => {
     '.gemini/settings.json',
     '.devcontainer/devcontainer.json',
     'opencode.json',
+    '.agents/skills/a/SKILL.md',
+    '.zed/tasks.json',
+    '.vs/tasks.vs.json',
+    '.gitmodules',
+    '.envrc',
+    '.bashrc',
+    '.zshenv',
+    '.ptah/mcp-installed.json',
     'plain/HEAD',
     'plain/head.',
   ])('asks before a change to %s in auto-edit mode', async (path) => {
@@ -123,10 +131,17 @@ describe('Pi tool approval', () => {
     );
   });
 
-  it('does not ask for files beside or in a folder named HEAD', async () => {
+  it('does not ask for ordinary files with a similar name', async () => {
     await mkdir(join(root, 'src/HEAD'), { recursive: true });
     const f = fixture('auto-edit');
-    for (const path of ['src/a.ts', 'src/HEAD/a.ts'])
+    for (const path of [
+      'src/a.ts',
+      'src/HEAD/a.ts',
+      'src/agents/a.ts',
+      'src/profile/a.ts',
+      '.gitignore',
+      '.ptah/specs/a.md',
+    ])
       await f.call('write', { path, content: 'new' });
     expect(f.request).not.toHaveBeenCalled();
   });
@@ -232,6 +247,19 @@ describe('Pi tool approval', () => {
     await expect(
       f.call('read', { path: join('link', 'file') }),
     ).rejects.toThrow();
+    expect(f.request).not.toHaveBeenCalled();
+  });
+
+  it('refuses a network path before it touches the file system', async () => {
+    const f = fixture();
+    const lstat = jest.spyOn(jest.requireActual('node:fs'), 'lstatSync');
+    try {
+      for (const path of ['//host/share/file', '//host/share/../../x'])
+        await expect(f.call('read', { path })).rejects.toThrow();
+      expect(lstat).not.toHaveBeenCalled();
+    } finally {
+      lstat.mockRestore();
+    }
     expect(f.request).not.toHaveBeenCalled();
   });
 

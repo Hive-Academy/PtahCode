@@ -47,4 +47,8 @@ export type {
   FlatStreamProjector,
   FlatStreamProjectorIds,
 } from './lib/flat-stream-projector';
+export {
+  isPiWorkingDirectory,
+  piWorkingDirectory,
+} from './lib/provider-session.types';
 export { parseKimiWireUsage } from './lib/kimi-wire-usage';

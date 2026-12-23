@@ -6,6 +6,7 @@
  * Every failure rejects; `SessionHistoryRouter` maps any port rejection to
  * `nativeReadFailed`, so no host error, path or payload reaches the caller.
  */
+import { piWorkingDirectory } from '@ptah-extension/provider-session-contracts';
 import type {
   ProviderSessionHistoryPort,
   SessionMetadataStore,
@@ -83,7 +84,7 @@ export function createProviderSessionHistoryPort(
             throw new PiHistoryReadError();
           const snapshot = await deps.readPi(
             id,
-            workspacePath,
+            piWorkingDirectory(workspacePath, stored.providerSessionThread),
             nativeSessionId,
           );
           signal?.throwIfAborted();

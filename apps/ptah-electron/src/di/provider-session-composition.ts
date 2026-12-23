@@ -1049,7 +1049,6 @@ export function bindElectronProviderSessionChat(
   const authStatus: ProviderSessionAuthStatusProbe = {
     readEligibility: authStatusProbe.readEligibility?.bind(authStatusProbe),
     async probe(options) {
-      if (!profiles.includes('copilot')) return authStatusProbe.probe();
       const refresh = options?.refreshProfile === 'copilot';
       const rows = refresh ? {} : await authStatusProbe.probe();
       if (refresh && !disposed) {

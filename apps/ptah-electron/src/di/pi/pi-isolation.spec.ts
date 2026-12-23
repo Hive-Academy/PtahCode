@@ -1,7 +1,8 @@
 import { mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
-import { EventEmitter } from 'node:events';
+import { spawn } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
 import type { UtilityProcess } from 'electron';
 import {
   piBundleDir,
@@ -220,6 +221,83 @@ describe('Pi worker launch', () => {
       rmSync(bundle, { recursive: true, force: true });
     }
   });
+  // Windows shells do not use POSIX process groups.
+  (process.platform === 'win32' ? it.skip : it).each([
+    ['a background command', 'sleep 30 & echo ready; wait'],
+    ['a command without its parent', '(sleep 30 &); echo ready; sleep 30'],
+    [
+      'a command that leads its own group',
+      // The inner shell stands for `timeout`, which macOS does not have.
+      `"$NODE" -e "require('node:child_process').spawn('sleep', ['30'], { detached: true, stdio: 'inherit' }).once('spawn', () => console.log('ready'))"`,
+    ],
+  ])(
+    'closes the detached shell and %s when the worker is killed',
+    async (_case, command) => {
+      const bundle = mkdtempSync(join(tmpdir(), 'pi-test-'));
+      writeFileSync(join(bundle, 'pi-worker.mjs'), '');
+      const child = spawn(
+        process.execPath,
+        [
+          '-e',
+          `
+        const shell = require('node:child_process').spawn('/bin/sh', [
+          '-c', ${JSON.stringify(command)}
+        ], {
+          detached: true,
+          stdio: ['ignore', 1, 2],
+          env: { ...process.env, NODE: process.execPath },
+        });
+        process.send(shell.pid);
+      `,
+        ],
+        { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] },
+      );
+      let shellPid: number | undefined;
+      try {
+        if (!child.stdout) throw Error('Missing worker stdout');
+        const ready = once(child.stdout, 'data');
+        const outputClosed = once(child.stdout, 'end');
+        const message = once(child, 'message');
+        const worker = piProcessFactory(bundle, {
+          fork: () => child as unknown as UtilityProcess,
+        })();
+        const [pid] = await message;
+        if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 1)
+          throw Error('Missing shell pid');
+        shellPid = pid;
+        await ready;
+        worker.kill();
+        await worker.exited;
+        // The sleep inherits stdout. EOF confirms every writer closed it.
+        let timer: NodeJS.Timeout | undefined;
+        try {
+          await Promise.race([
+            outputClosed,
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(
+                () => reject(Error('Shell output remained open')),
+                1500,
+              );
+            }),
+          ]);
+          shellPid = undefined;
+        } finally {
+          clearTimeout(timer);
+        }
+      } finally {
+        if (shellPid !== undefined) {
+          try {
+            process.kill(-shellPid, 'SIGKILL');
+          } catch {
+            /* Already exited. */
+          }
+        }
+        child.kill('SIGKILL');
+        rmSync(bundle, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('requires the sibling bundle, drains output, and removes private directories only on actual exit', async () => {
     const bundle = mkdtempSync(join(tmpdir(), 'pi-test-'));
     const child = Object.assign(new EventEmitter(), {

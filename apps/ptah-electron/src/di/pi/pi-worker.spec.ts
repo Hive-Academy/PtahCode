@@ -83,9 +83,13 @@ for (const source of [fs,fs.promises]) {
  }
 }
 syncBuiltinESMExports();
+const closedPort = require('node:path').join(process.cwd(), 'closed-port');
 Object.defineProperty(process,'parentPort',{value:{
  on:(_,cb)=>process.on('message',data=>cb({data})),
- postMessage:data=>process.send(data),
+ postMessage:data=>{
+   if(data.kind==='chunk' && fs.existsSync(closedPort))throw Error('Port closed');
+   process.send(data);
+ },
 }});
 require(process.argv[1]);
 `;
@@ -345,6 +349,7 @@ function harness(
     stream,
     ready,
     close,
+    exited,
     dispose,
     binding,
   };
@@ -1366,7 +1371,7 @@ describe('pinned Pi worker', () => {
       await h.dispose();
     }
   });
-  it.each(['cancel', 'refused'] as const)(
+  it.each(['cancel', 'refused', 'transport failure'] as const)(
     'stops a running command and its children after %s',
     async (type) => {
       const h = harness();
@@ -1396,7 +1401,11 @@ describe('pinned Pi worker', () => {
         while (!existsSync(join(h.project, 'up.txt')) && Date.now() < limit)
           await new Promise((resolve) => setTimeout(resolve, 20));
         expect(existsSync(join(h.project, 'up.txt'))).toBe(true);
-        if (type === 'cancel') {
+        if (type === 'transport failure') {
+          writeFileSync(join(h.project, 'closed-port'), '');
+          h.send({ type: 'ping', requestId: 'heartbeat' });
+          expect(await h.exited).toBe(1);
+        } else if (type === 'cancel') {
           h.send({ type, turnId });
           expect(await h.next('settled')).toMatchObject({
             status: 'interrupted',

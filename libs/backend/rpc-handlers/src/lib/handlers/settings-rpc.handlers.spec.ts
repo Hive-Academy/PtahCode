@@ -720,6 +720,18 @@ describe('SettingsRpcHandlers', () => {
       expect(h.workspaceProvider.setConfiguration).not.toHaveBeenCalled();
     });
 
+    it('refuses the Pi model choice and writes nothing', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+      expect(
+        await call<{ success: boolean }>(h, 'settings:set', {
+          key: 'provider.ptah-pi.selection',
+          value: { model: 'other' },
+        }),
+      ).toMatchObject({ success: false });
+      expect(h.workspaceProvider.setConfiguration).not.toHaveBeenCalled();
+    });
+
     it.each([
       ['an unusable selection', { kind: 'ollama', model: '' }],
       ['a valid selection', { kind: 'ollama', model: 'tev1' }],

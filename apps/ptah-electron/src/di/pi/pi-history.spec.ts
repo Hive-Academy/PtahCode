@@ -1,17 +1,20 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import {
-  realpathSync,
   chmodSync,
-  mkdirSync,
-  renameSync,
-  symlinkSync,
   constants,
+  existsSync,
+  linkSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
+  renameSync,
   rmSync,
   statSync,
+  symlinkSync,
+  truncateSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1438,3 +1441,145 @@ it('branches a closed chat despite an unavailable sibling root and rolls back ch
     binding.nativeId + '.jsonl',
   ]);
 });
+
+it('removes a bound journal after its workspace disappears, including a retry', () => {
+  store = new PiHistory(dir, {
+    workspaceId: (r) => createHash('sha256').update(r.policy.cwd).digest('hex'),
+    modelRevision: () => 'r1',
+    redactText: (s) => s,
+  });
+  const { binding, path } = chat();
+  store.close(binding.nativeId);
+  rmSync(binding.root, { recursive: true });
+  const branches = createPiBranches(() => ({
+    historyDirectory: dir,
+    roots: [binding.root],
+    busy: false,
+    redactText: (s) => s,
+    copyChoice: jest.fn(),
+    forget: jest.fn(),
+  }));
+  const owner = {
+    session: binding.session,
+    nativeId: binding.nativeId,
+    workspacePath: binding.root,
+  };
+  // Another chat cannot delete it, also when it names the same folder.
+  refused(() => branches.remove({ ...owner, session: 'other' }), 'foreign');
+  expect(statSync(path).isFile()).toBe(true);
+  branches.remove(owner);
+  expect(() => statSync(path)).toThrow(
+    expect.objectContaining({ code: 'ENOENT' }),
+  );
+  branches.remove(owner);
+});
+
+unixOnly('removes a journal whose workspace was opened through a link', () => {
+  store = new PiHistory(dir, {
+    workspaceId: (r) => createHash('sha256').update(r.policy.cwd).digest('hex'),
+    modelRevision: () => 'r1',
+    redactText: (s) => s,
+  });
+  const { binding, path } = chat();
+  store.close(binding.nativeId);
+  const link = join(home, 'linked-workspace');
+  symlinkSync(binding.root, link);
+  createPiBranches(() => ({
+    historyDirectory: dir,
+    roots: [link],
+    busy: false,
+    redactText: (s) => s,
+    copyChoice: jest.fn(),
+    forget: jest.fn(),
+  })).remove({
+    session: binding.session,
+    nativeId: binding.nativeId,
+    workspacePath: link,
+  });
+  expect(() => statSync(path)).toThrow(
+    expect.objectContaining({ code: 'ENOENT' }),
+  );
+});
+
+it('finishes a deletion that stopped after the journal was removed', () => {
+  const { binding, path } = chat();
+  store.close(binding.nativeId);
+  const index = join(
+    dir,
+    'chat-' + createHash('sha256').update(binding.session).digest('hex'),
+  );
+  // The second name of the file belongs to somebody else: not this deletion.
+  const copy = join(home, 'other-name');
+  linkSync(path, copy);
+  rmSync(path);
+  refused(() => store.delete(binding), 'foreign');
+  rmSync(copy);
+  store.delete(binding);
+  expect(existsSync(index)).toBe(false);
+  refused(() => store.delete(binding), 'missing');
+});
+
+it('deletes the journal of a chat whose folder has another path now', () => {
+  const { binding, path } = chat();
+  store.close(binding.nativeId);
+  const { session, nativeId } = binding;
+  store.delete({ session, nativeId, root: '/gone', workspace: 'other' });
+  expect(existsSync(path)).toBe(false);
+});
+
+unixOnly('refuses a dangling journal symlink during deletion', () => {
+  const { binding, path } = chat();
+  store.close(binding.nativeId);
+  rmSync(path);
+  symlinkSync(join(home, 'missing'), path);
+  refused(() => store.delete(binding), 'unsafe');
+});
+
+it.each(['a damaged first record', 'an oversized file'])(
+  'deletes a proved journal and checkpoints with %s',
+  (damage) => {
+    const { binding, path } = chat();
+    const index = join(
+      dir,
+      'chat-' + createHash('sha256').update(binding.session).digest('hex'),
+    );
+    const checkpoints = path + '.checkpoints';
+    writeFileSync(checkpoints, 'private checkpoint', { mode: 0o600 });
+    if (damage === 'an oversized file')
+      truncateSync(path, 16 * 1024 * 1024 + 1);
+    else writeFileSync(path, 'broken header\n');
+    refused(() => journal().delete(binding), 'busy');
+    store.close(binding.nativeId);
+    const foreign = chat('foreign');
+    store.close(foreign.binding.nativeId);
+    refused(
+      () => store.delete({ ...binding, session: foreign.binding.session }),
+      'foreign',
+    );
+    expect(readFileSync(checkpoints, 'utf8')).toBe('private checkpoint');
+    store.delete(binding);
+    for (const item of [path, checkpoints, index]) {
+      expect(() => statSync(item)).toThrow(
+        expect.objectContaining({ code: 'ENOENT' }),
+      );
+    }
+    expect(statSync(foreign.path).isFile()).toBe(true);
+  },
+);
+
+unixOnly(
+  'refuses a symlink owner index even when it points at the damaged journal',
+  () => {
+    const { binding, path } = chat();
+    store.close(binding.nativeId);
+    const index = join(
+      dir,
+      'chat-' + createHash('sha256').update(binding.session).digest('hex'),
+    );
+    rmSync(index);
+    symlinkSync(path, index);
+    writeFileSync(path, 'broken header\n');
+    refused(() => store.delete(binding), 'foreign');
+    expect(readFileSync(path, 'utf8')).toBe('broken header\n');
+  },
+);

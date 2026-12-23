@@ -57,6 +57,7 @@ import {
   type ActiveProviderResolver,
   type WorkspaceProviderProfileResolver,
 } from '@ptah-extension/auth-providers';
+import { piWorkingDirectory } from '@ptah-extension/provider-session-contracts';
 import { CodeExecutionMCP } from '@ptah-extension/vscode-lm-tools';
 import {
   SessionMetadataStore,
@@ -849,7 +850,13 @@ export class ChatSessionService {
     let sourceRoot: string;
     let ancestors: readonly string[];
     if (metadata) {
-      sourceRoot = metadata.workingDirectory || metadata.workspaceId;
+      sourceRoot =
+        metadata.providerSessionExecution?.providerSession?.profile === 'pi'
+          ? piWorkingDirectory(
+              metadata.workspaceId,
+              metadata.providerSessionThread,
+            )
+          : metadata.workingDirectory || metadata.workspaceId;
       if (!sourceRoot) {
         throw new RpcUserError(
           'Source session execution root is unavailable.',
@@ -867,9 +874,9 @@ export class ChatSessionService {
       ancestors =
         state.status === 'valid'
           ? state.roots
-          : metadata.workingDirectory &&
+          : sourceRoot &&
               metadata.workspaceId &&
-              this.canonicalRoot(metadata.workingDirectory) !==
+              this.canonicalRoot(sourceRoot) !==
                 this.canonicalRoot(metadata.workspaceId)
             ? [metadata.workspaceId]
             : [];
@@ -2359,7 +2366,11 @@ export class ChatSessionService {
         input.admissionDeadline,
         async () => {
           const enhancedPromptsContent =
-            await this.sdkContext.resolveEnhancedPromptsContent(workspaceId);
+            await this.sdkContext.resolveEnhancedPromptsContent(
+              input.preparationProviderId === 'ptah-pi'
+                ? projectPath
+                : workspaceId,
+            );
 
           this.logger.info(`[ptah.main] ${logLabel} - prompt config`, {
             hasEnhancedPrompts: !!enhancedPromptsContent,
@@ -3406,7 +3417,10 @@ export class ChatSessionService {
       const metadata = await timing.measure('metadataLoad', () =>
         this.sessionMetadataStore.get(sessionId),
       );
-      const savedFolder = metadata?.workingDirectory;
+      const savedFolder =
+        metadata?.providerSessionExecution?.providerSession?.profile === 'pi'
+          ? await this.historyRead.resolveSessionFolder(sessionId)
+          : metadata?.workingDirectory;
       const fileSystemProvider = this.fileSystemProvider;
       if (savedFolder && fileSystemProvider) {
         let present = false;
@@ -4854,16 +4868,22 @@ export class ChatSessionService {
           named,
           params.admissionDeadline,
           async () => {
+            const metadata = await this.sessionMetadataStore.get(sessionId);
+            const providerWorkspace =
+              pi && metadata ? metadata.workspaceId : workspacePath;
             const outputStyle =
               await this.outputStyleActivation.resolveSessionFields({
-                workspaceRoot: workspacePath,
+                workspaceRoot: providerWorkspace,
               });
-            const metadata = await this.sessionMetadataStore.get(sessionId);
             const knownSessionChild =
               !!this.sessionChildren?.get(sessionId) ||
               metadata?.isChildSession === true;
             const identity = this.runtimeProfile
-              ? storedChatRuntimeIdentity(sessionId, metadata, workspacePath)
+              ? storedChatRuntimeIdentity(
+                  sessionId,
+                  metadata,
+                  providerWorkspace,
+                )
               : undefined;
             // Read after the last await before prepare(), so the model and the
             // provider profile see the same provider.
@@ -4874,6 +4894,7 @@ export class ChatSessionService {
               'default';
 
             const config: AgentSessionResumeConfig = {
+              ...(pi ? { workspaceId: providerWorkspace } : {}),
               projectPath: workspacePath,
               pluginConfigAncestorRoots: lineage.roots,
               model: currentModel,

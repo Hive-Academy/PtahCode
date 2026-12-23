@@ -2,7 +2,6 @@ import { promises as dns } from 'node:dns';
 import * as http from 'node:http';
 import * as https from 'node:https';
 import { isIP } from 'node:net';
-import type { DefaultTreeAdapterMap } from 'parse5';
 import { z } from 'zod';
 import { classifyHost } from '@ptah-extension/vscode-lm-tools';
 import { PiGateRefusal, type PiHostOperation } from './pi-gate';
@@ -91,25 +90,80 @@ function request(url: URL, address: string, signal: AbortSignal) {
   });
 }
 
+/** HTML tags that end SVG and MathML content without their end tag. */
+const endsForeign = new Set(
+  (
+    'b big blockquote body br center code dd div dl dt em embed h1 h2 h3 h4 h5 ' +
+    'h6 head hr i img li listing menu meta nobr ol p pre ruby s small span ' +
+    'strong strike sub sup table tt u ul var'
+  ).split(' '),
+);
+
 async function plainText(html: string) {
-  const { parse } = await import('parse5');
-  const pending: DefaultTreeAdapterMap['node'][] = [parse(html)];
-  const parts: string[] = [];
-  while (pending.length) {
-    const node = pending.pop();
-    if (!node) break;
-    if (
-      'tagName' in node &&
-      ['script', 'style', 'template', 'noscript'].includes(node.tagName)
-    )
-      continue;
-    if ('value' in node) parts.push(node.value);
-    if ('childNodes' in node) {
-      for (let i = node.childNodes.length - 1; i >= 0; i--)
-        pending.push(node.childNodes[i]);
+  const { Tokenizer, TokenizerMode } = await import('parse5');
+  class TextTokenizer extends Tokenizer {
+    protected override _leaveAttrName(): void {
+      // Text extraction needs no attributes or duplicate-name lookup.
     }
   }
-  return parts.join(' ').replace(/\s+/g, ' ').trim();
+
+  const parts: string[] = [];
+  let templates = 0;
+  // Depth of SVG and MathML content, where `<style/>` is a complete element.
+  let foreign = 0;
+  let hiddenRawText = false;
+  const boundary = () => {
+    if (parts.length && parts.at(-1) !== ' ') parts.push(' ');
+  };
+  const characters = ({ chars }: { chars: string }) => {
+    if (!hiddenRawText && !templates) parts.push(chars);
+  };
+  const tokenizer = new TextTokenizer(
+    {},
+    {
+      onCharacter: characters,
+      onWhitespaceCharacter: characters,
+      onNullCharacter: () => undefined,
+      onComment: boundary,
+      onDoctype: boundary,
+      onEof: () => undefined,
+      onStartTag({ tagName, selfClosing }) {
+        boundary();
+        const starts = tagName === 'svg' || tagName === 'math';
+        if (selfClosing && (foreign || starts)) return;
+        if (starts) foreign++;
+        else if (foreign && endsForeign.has(tagName)) foreign = 0;
+        tokenizer.inForeignNode = foreign > 0;
+        if (tagName === 'template') templates++;
+        hiddenRawText = ['script', 'style', 'noscript'].includes(tagName);
+        if (tagName === 'script') tokenizer.state = TokenizerMode.SCRIPT_DATA;
+        else if (['title', 'textarea'].includes(tagName))
+          tokenizer.state = TokenizerMode.RCDATA;
+        else if (
+          [
+            'style',
+            'noscript',
+            'iframe',
+            'xmp',
+            'noembed',
+            'noframes',
+          ].includes(tagName)
+        )
+          tokenizer.state = TokenizerMode.RAWTEXT;
+        else if (tagName === 'plaintext')
+          tokenizer.state = TokenizerMode.PLAINTEXT;
+      },
+      onEndTag({ tagName }) {
+        if (tagName === 'template' && templates) templates--;
+        if ((tagName === 'svg' || tagName === 'math') && foreign) foreign--;
+        tokenizer.inForeignNode = foreign > 0;
+        hiddenRawText = false;
+        boundary();
+      },
+    },
+  );
+  tokenizer.write(html, true);
+  return parts.join('').replace(/\s+/g, ' ').trim();
 }
 
 async function body(response: http.IncomingMessage) {

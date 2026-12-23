@@ -1,3 +1,4 @@
+import { piWorkingDirectory } from '@ptah-extension/provider-session-contracts';
 import { RpcUserError } from '@ptah-extension/vscode-core';
 import { randomUUID } from 'node:crypto';
 import type {
@@ -57,18 +58,36 @@ function piAction<T>(run: () => T): T {
   }
 }
 
+const isPiChat = ({ providerId, providerSessionExecution }: SessionMetadata) =>
+  providerId === 'ptah-pi' ||
+  providerSessionExecution?.providerId === 'ptah-pi' ||
+  providerSessionExecution?.providerSession?.profile === 'pi';
+
+/**
+ * Removes the journal of a chat. The journal proves its owner by itself, so a
+ * damaged record or a missing folder does not keep a chat from deletion.
+ */
+export function piJournalRemoval(
+  metadata: SessionMetadata,
+  id: string,
+  port: PiBranches | undefined,
+): (() => void) | undefined {
+  const nativeId = metadata.providerSessionThread?.nativeSessionId;
+  // A chat without a native ID never got a journal.
+  if (!isPiChat(metadata) || !nativeId) return undefined;
+  if (!port || metadata.sessionId !== id)
+    throw new Error('Pi session binding unavailable.');
+  const workspacePath = metadata.workspaceId;
+  return () => port.remove({ session: id, nativeId, workspacePath });
+}
+
 export function piBranchActions(
   metadata: SessionMetadata,
   id: string,
   port: PiBranches | undefined,
 ) {
   const execution = metadata.providerSessionExecution;
-  if (
-    metadata.providerId !== 'ptah-pi' &&
-    execution?.providerId !== 'ptah-pi' &&
-    execution?.providerSession.profile !== 'pi'
-  )
-    return undefined;
+  if (!isPiChat(metadata)) return undefined;
   const workspacePath = metadata.workspaceId;
   const nativeId = metadata.providerSessionThread?.nativeSessionId;
   if (
@@ -85,7 +104,8 @@ export function piBranchActions(
       execution.workspaceId
   )
     throw new Error('Pi session binding unavailable.');
-  const source = { session: id, nativeId, workspacePath };
+  const cwd = piWorkingDirectory(workspacePath, metadata.providerSessionThread);
+  const source = { session: id, nativeId, workspacePath: cwd };
   return {
     async fork(
       store: Pick<SessionMetadataStore, 'updateProviderSessionExecution'>,
@@ -112,7 +132,11 @@ export function piBranchActions(
               workspaceId: workspacePath,
             };
           },
-          () => ({ nativeSessionId: branch.nativeId, processGeneration: 1 }),
+          () => ({
+            nativeSessionId: branch.nativeId,
+            processGeneration: 1,
+            ...(cwd !== workspacePath ? { piCwd: cwd } : {}),
+          }),
           params.title ??
             metadata.name +
               (params.kind === 'rewind' ? ' (rewind)' : ' (fork)'),
@@ -139,9 +163,6 @@ export function piBranchActions(
           'PROVIDER_SESSION_RUNTIME_FAILED',
         );
       return result;
-    },
-    remove() {
-      port.remove(source);
     },
   };
 }

@@ -121,6 +121,9 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
       acquire: (session) => this.live(session),
       turnDependencies: () => this.turnDeps,
       onIdle: (session) => this.drain(session),
+      onStop: (session) => this.followUps.noteStop(session),
+      onPermissionRefused: (session, error) =>
+        this.followUps.refuseHeld(session, error),
       current: (session) => this.current(session),
       failure: (error, operation) => this.failure(error, operation),
       rejectQueued: (session) => this.followUps.rejectAll(session),
@@ -263,7 +266,8 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
         sessionId: session.id,
         tabId: session.tabId,
         workspaceRoot: session.prepared.seed.workspacePath,
-        cwd: session.prepared.seed.workspacePath,
+        cwd:
+          session.prepared.open?.piCwd ?? session.prepared.seed.workspacePath,
         model:
           (session.prepared.seed.profile === 'pi'
             ? live?.effectiveRoute?.()?.model
@@ -367,18 +371,10 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
       slash.userTypedSlash &&
       (session.busy || this.followUps.hasHeld(session))
     ) {
-      const { clientMessageId } = options;
-      if (!clientMessageId)
-        throw new ProviderSessionChatAdapterError(
-          'busy',
-          'Wait for the current turn before sending a command.',
-        );
-      if (!this.followUps.isQueued(session, clientMessageId))
-        this.followUps.holdFollowUp(session, first, {
-          clientMessageId,
-          content: input.text,
-        });
-      return emptyStream();
+      throw new ProviderSessionChatAdapterError(
+        'busy',
+        'Wait for the current turn before sending a command.',
+      );
     }
     return checkBeforeDispatch || session.prepared.seed.profile === 'pi'
       ? startUntilAdmitted((admission) =>
@@ -443,11 +439,20 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
           session,
           await restoring,
         );
+      if (
+        opening.cancelled ||
+        this.disposed ||
+        generation !== this.generation
+      ) {
+        await this.releaseQuietly(id, 'tab-closed');
+        throw new ProviderSessionChatAdapterError('cancelled', 'open');
+      }
       if (this.sessions.has(id)) {
         await this.releaseQuietly(id, 'tab-closed');
         throw new ProviderSessionChatAdapterError('busy', 'open');
       }
       this.sessions.set(id, session);
+      opening.session = session;
       this.resolved?.(config.tabId, id);
       this.sessionIdResolvedRegistry?.notifyAll({
         tabId: config.tabId,
@@ -529,9 +534,11 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
         session.title,
       );
       check?.();
-      if (session.settings.effort !== undefined)
+      if (seed.profile !== 'pi' && session.settings.effort !== undefined)
         await live.setEffort(session.settings.effort);
       await this.controls.changePermission(session, async () => {
+        if (seed.profile === 'pi' && Object.hasOwn(session.settings, 'effort'))
+          await live.setEffort(session.settings.effort);
         const permission =
           session.settings.permission ?? session.inheritedPermission;
         if (permission !== undefined) await live.setPermission(permission);
@@ -549,6 +556,7 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
           session.settings = { ...session.settings, model: activeModel };
         session.contextId = randomUUID();
         session.live = live;
+        this.controls.noteAttached(session, live);
       });
     } catch (error) {
       // A session closed while its process opened is released for good, so
@@ -652,6 +660,13 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
   /** Start the next held turn once the session is idle. */
   private drain(session: Session): void {
     if (session.busy || session.closing || this.disposed) return;
+    // A refused permission change must find the held turns still in the queue.
+    const change = this.controls.pendingChange(session);
+    if (change) {
+      const retry = () => this.drain(session);
+      void change.then(retry, retry);
+      return;
+    }
     this.followUps.drain(session);
   }
 

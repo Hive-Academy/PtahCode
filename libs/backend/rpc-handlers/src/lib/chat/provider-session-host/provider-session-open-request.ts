@@ -100,7 +100,7 @@ export interface ProviderSessionOpenInput {
   readonly sessionId: SessionId;
   readonly providerId: string;
   readonly profile: ProviderSessionProfileId;
-  /** Workspace of the session: the credential binding and the process cwd. */
+  /** Workspace identity for provider settings and the pool. Pi can open in a separate cwd. */
   readonly workspacePath: string;
   /** Stored native id; the pool attaches with `resume` or `load`. */
   readonly nativeSessionId?: string;
@@ -145,9 +145,13 @@ function piPoolRequest(
     throw new ProviderSessionChatAdapterError('unavailable', 'pi-runtime');
   // Chat start sends 'default' when no model is selected. Pi then uses its own selection.
   const requested = piRequestedModel(input.model);
+  const cwd = input.open?.piCwd ?? input.workspacePath;
   const binding = {
     runId: input.sessionId,
-    workspacePath: input.workspacePath,
+    workspacePath: cwd,
+    ...(input.open?.workspaceAlias
+      ? { workspaceAlias: input.open.workspaceAlias }
+      : {}),
     model: requested,
     nativeSessionId: input.nativeSessionId,
   };
@@ -178,6 +182,7 @@ function piPoolRequest(
       JSON.stringify([
         generation,
         input.workspacePath,
+        cwd,
         snapshot,
         model,
         toolProfile,
@@ -211,6 +216,9 @@ function piPoolRequest(
     build: ({ attach }) => ({
       profile: 'pi',
       consumer: 'chat',
+      ...(binding.workspaceAlias
+        ? { workspaceAlias: binding.workspaceAlias }
+        : {}),
       model,
       source: snapshot,
       toolProfile,
@@ -219,7 +227,7 @@ function piPoolRequest(
       runId: input.sessionId,
       approvals,
       policy: {
-        cwd: input.workspacePath,
+        cwd,
         permission:
           input.permission ??
           deps.readSavedPermissionLevel(input.workspacePath),

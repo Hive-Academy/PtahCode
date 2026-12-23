@@ -1,4 +1,5 @@
-import { constants, promises as fs } from 'node:fs';
+import { piWorkingDirectory } from '@ptah-extension/provider-session-contracts';
+import { constants, promises as fs, realpathSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import type { SessionMetadataStore } from '@ptah-extension/agent-sdk';
 import type {
@@ -72,11 +73,22 @@ export async function resolveSessionFolder({
       'SESSION_NOT_FOUND',
     );
   }
-  const candidate = metadata.workingDirectory?.trim()
-    ? metadata.workingDirectory
-    : metadata.workspaceId;
+  let candidate: string | undefined;
   try {
+    const pi =
+      metadata.providerSessionExecution?.providerSession?.profile === 'pi';
+    candidate = pi
+      ? piWorkingDirectory(metadata.workspaceId, metadata.providerSessionThread)
+      : metadata.workingDirectory?.trim()
+        ? metadata.workingDirectory
+        : metadata.workspaceId;
     await validateSessionPolicyRoot(candidate, workspaceProvider, platformInfo);
+    if (
+      pi &&
+      metadata.providerSessionThread?.piCwd &&
+      realpathSync(candidate) !== candidate
+    )
+      throw new Error('The saved Pi working directory has changed.');
     return candidate;
   } catch (error) {
     const cause =

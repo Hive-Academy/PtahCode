@@ -300,7 +300,7 @@ const host = z.discriminatedUnion('type', [
     cwd: str,
     instructions: str,
     model: obj({
-      id,
+      id: str.min(1).max(256),
       api: z.enum(['openai-completions', 'anthropic-messages']),
       contextWindow: positive,
       maxTokens: positive,

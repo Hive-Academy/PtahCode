@@ -7,6 +7,8 @@
  * lane subset (`AcpSession` in `@ptah-extension/acp-runtime`) and emits the
  * shared {@link ProviderSessionEvent} stream.
  */
+import { isAbsolute, resolve } from 'node:path';
+
 import type {
   AppliedSettings,
   SessionRewindResult,
@@ -19,6 +21,26 @@ import type {
   ProviderSessionEvent,
   ProviderUsage,
 } from './provider-session-events';
+
+/** Lexical validation also works when the saved worktree has been removed. */
+export function isPiWorkingDirectory(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    !value.includes('\0') &&
+    isAbsolute(value) &&
+    resolve(value) === value
+  );
+}
+
+export function piWorkingDirectory(
+  workspace: string,
+  thread: { readonly piCwd?: string } | undefined,
+): string {
+  if (!thread || !('piCwd' in thread)) return workspace;
+  if (!isPiWorkingDirectory(thread.piCwd))
+    throw new Error('Invalid saved Pi working directory.');
+  return thread.piCwd;
+}
 
 export type { ProviderSessionProfileId } from '@ptah-extension/shared';
 
@@ -138,6 +160,7 @@ export interface PiProviderSessionOpenRequest extends Pick<
   | 'promptTimeoutMs'
 > {
   readonly profile: 'pi';
+  readonly workspaceAlias?: string;
   readonly consumer: 'chat';
   readonly model: string;
   readonly source: PiSourceSelection;
@@ -193,6 +216,7 @@ export interface PiChatRuntimePort {
   /** Resolve only a validated, nonsecret host binding. A resume uses its stored source. */
   selection(input: {
     runId: string;
+    workspaceAlias?: string;
     workspacePath: string;
     model?: string;
     nativeSessionId?: string;

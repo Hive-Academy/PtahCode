@@ -7,6 +7,7 @@
  * broadcaster, identity through the session metadata store. Electron binds
  * it to `SDK_TOKENS.PROVIDER_SESSION_CHAT_PORTS` (P8).
  */
+import { piWorkingDirectory } from '@ptah-extension/provider-session-contracts';
 import {
   ProviderSessionChatAdapterError,
   type HostAttentionCoordinator,
@@ -27,6 +28,7 @@ import {
   createChatRuntimeProfileService,
   type ChatRuntimeAdmissionDeps,
 } from '../session/chat-runtime-admission';
+import { piRealPath } from '../session/chat-runtime-profile.service';
 import type { ChatStreamBroadcaster } from '../streaming/chat-stream-broadcaster.service';
 import { createProviderSessionApprovalPresentation } from './provider-session-approval-presentation';
 import type { ProviderSessionOpenRequests } from './provider-session-open-request';
@@ -113,13 +115,30 @@ export function createProviderSessionChatHostPorts(
     const execution = stored?.providerSessionExecution;
     const nativeSessionId = stored?.providerSessionThread?.nativeSessionId;
     if (
+      !stored ||
       execution?.runtime !== 'provider-session' ||
       execution.sessionId !== sessionId ||
+      (execution.providerSession.profile === 'pi' && !stored.workspaceId) ||
       !nativeSessionId
     )
       throw new ProviderSessionChatAdapterError('resume-failed', 'prepare');
     const identity: SessionRuntimeIdentity = execution;
-    return { identity, nativeSessionId };
+    const piConfig =
+      execution.providerSession.profile === 'pi'
+        ? {
+            workspaceId: stored.workspaceId,
+            projectPath: piWorkingDirectory(
+              stored.workspaceId,
+              stored.providerSessionThread,
+            ),
+          }
+        : undefined;
+    return {
+      identity,
+      nativeSessionId,
+      piConfig,
+      piCwd: piConfig ? stored.providerSessionThread?.piCwd : undefined,
+    };
   };
 
   return {
@@ -129,11 +148,26 @@ export function createProviderSessionChatHostPorts(
       // Refused before anything resolves or spawns.
       startOptions.check(config);
       const stored = sessionId ? await storedBinding(sessionId) : undefined;
-      const execution = await service.prepare(config, stored?.identity);
+      const execution = await service.prepare(
+        stored?.piConfig ? { ...config, ...stored.piConfig } : config,
+        stored?.identity,
+      );
       if (execution.runtime !== 'provider-session')
         throw new ProviderSessionChatAdapterError('unavailable', 'prepare');
+      const piCwd =
+        execution.seed.profile === 'pi'
+          ? await service.piWorkingDirectory(execution.cwd)
+          : undefined;
+      if (stored?.piCwd !== undefined && stored.piCwd !== piCwd)
+        throw new Error('The saved Pi working directory has changed.');
+      const workspaceAlias =
+        piCwd &&
+        piCwd !== execution.seed.workspacePath &&
+        piRealPath(execution.seed.workspacePath) === piCwd
+          ? execution.seed.workspacePath
+          : undefined;
       const open = await startOptions.resolve(config, {
-        workspacePath: execution.seed.workspacePath,
+        workspacePath: piCwd ?? execution.seed.workspacePath,
         ...(execution.seed.profile === 'pi'
           ? { builtInPi: true }
           : { requirePtahMcp: true }),
@@ -149,7 +183,9 @@ export function createProviderSessionChatHostPorts(
         ...(stored
           ? { resume: { nativeSessionId: stored.nativeSessionId } }
           : {}),
-        open,
+        open: piCwd
+          ? { ...open, piCwd, ...(workspaceAlias ? { workspaceAlias } : {}) }
+          : open,
         ...(permission ? { permission } : {}),
       };
     },

@@ -126,11 +126,11 @@ function applyEdits(
 
 /**
  * Files that can start programs: Git settings and hooks, editor tasks, agent
- * hooks and MCP servers. Windows also accepts a short name such as `GIT~1`, and
+ * hooks, MCP servers and shell start files. Windows also accepts a short name such as `GIT~1`, and
  * a trailing dot, space or stream.
  */
 const RUNS_CODE =
-  /(?:^|[\\/])(?:\.(?:git|husky|vscode|idea|claude|cursor|codex|gemini|opencode|devcontainer|mcp\.json|devcontainer\.json)|opencode\.jsonc?|[^\\/]*~\d[^\\/]*|[^\\/]*\.code-workspace)[ .]*(?::[^\\/]*)?(?=[\\/]|$)/i;
+  /(?:^|[\\/])(?:\.(?:git|gitmodules|husky|vscode|vs|idea|fleet|zed|claude|cursor|codex|gemini|opencode|agents|copilot|grok|kimi|kiro|windsurf|devcontainer|mcp\.json|devcontainer\.json|envrc|bashrc|bash_(?:profile|login|logout|aliases)|profile|zshrc|zshenv|zprofile|zlogin|zlogout)|opencode\.jsonc?|mcp-installed\.json|[^\\/]*~\d[^\\/]*|[^\\/]*\.code-workspace)[ .]*(?::[^\\/]*)?(?=[\\/]|$)/i;
 
 function runsCode(root: string, path: string): boolean {
   // macOS ignores some characters and treats look-alike letters as equal.
@@ -172,6 +172,12 @@ function fileOperation(
         ? writeSchema.parse(input)
         : editSchema.parse(input);
   const requested = resolve(roots[0], args.path);
+  // Windows contacts the host of a network path at the first file system call.
+  if (
+    /^[\\/]{2}/.test(args.path) &&
+    !roots.some((root) => inside(root, requested))
+  )
+    changed();
   const target = canonical(requested);
   if (!roots.some((root) => root !== target && inside(root, target))) changed();
   // Pi turns these into plain spaces, which can name a different file.

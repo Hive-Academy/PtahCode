@@ -30,6 +30,7 @@
  *     cost one `IStateStorage.update`, not ten.
  */
 
+import { isPiWorkingDirectory } from '@ptah-extension/provider-session-contracts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { injectable, inject } from 'tsyringe';
 import EventEmitter from 'eventemitter3';
@@ -209,6 +210,7 @@ function codexSessionName(
 const providerSessionThreadRecordSchema = z
   .object({
     nativeSessionId: z.string().min(1),
+    piCwd: z.string().refine(isPiWorkingDirectory).optional(),
     processGeneration: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   })
   .strict();
@@ -257,10 +259,13 @@ function providerSessionCallerPath(
  * `undefined` for a Claude SDK or legacy session.
  */
 export function nativeExecutionOf(
-  metadata: (SessionEvidence & {
-    readonly codexExecution?: CodexExecution;
-    readonly providerSessionExecution?: ProviderSessionExecution;
-  }) | null | undefined,
+  metadata:
+    | (SessionEvidence & {
+        readonly codexExecution?: CodexExecution;
+        readonly providerSessionExecution?: ProviderSessionExecution;
+      })
+    | null
+    | undefined,
 ): CodexExecution | ProviderSessionExecution | undefined {
   if (!metadata) return undefined;
   const stored = metadata.codexExecution ?? metadata.providerSessionExecution;
@@ -281,24 +286,36 @@ interface SessionEvidence {
 // A malformed persisted value is neither absence nor proof of sign-in.
 const evidenceSchema = z.object({
   credentialKind: SessionCredentialKindSchema.optional(),
-  providerSessionSeed: z.object({
-    providerId: z.string(),
-    profile: z.string().optional(),
-    billingMode: z.enum(['api-key', 'subscription', 'unknown']).optional(),
-    billingBasis: z.literal('api-key').optional(),
-    credentialKind: SessionCredentialKindSchema.optional(),
-  }).optional(),
-  recordedBillingModes: z.array(z.enum(['api-key', 'subscription', 'unknown'])).optional(),
+  providerSessionSeed: z
+    .object({
+      providerId: z.string(),
+      profile: z.string().optional(),
+      billingMode: z.enum(['api-key', 'subscription', 'unknown']).optional(),
+      billingBasis: z.literal('api-key').optional(),
+      credentialKind: SessionCredentialKindSchema.optional(),
+    })
+    .optional(),
+  recordedBillingModes: z
+    .array(z.enum(['api-key', 'subscription', 'unknown']))
+    .optional(),
 });
 
-function restoreBinding(identity: SessionRuntimeIdentity, row?: SessionEvidence) {
+function restoreBinding(
+  identity: SessionRuntimeIdentity,
+  row?: SessionEvidence,
+) {
   const codex = identity.runtime === 'codex-app-server';
-  const checkpoint = codex && row?.codexUsageCheckpoint !== undefined
-    ? validCheckpoint(identity.sessionId, row.codexUsageCheckpoint) : undefined;
+  const checkpoint =
+    codex && row?.codexUsageCheckpoint !== undefined
+      ? validCheckpoint(identity.sessionId, row.codexUsageCheckpoint)
+      : undefined;
   if (
-    (row && (codex || nativeSessionCredentialKind(identity.providerId)) &&
+    (row &&
+      (codex || nativeSessionCredentialKind(identity.providerId)) &&
       !evidenceSchema.safeParse(row).success) ||
-    (codex && row?.sessionId !== undefined && row.sessionId !== identity.sessionId) ||
+    (codex &&
+      row?.sessionId !== undefined &&
+      row.sessionId !== identity.sessionId) ||
     (codex && row?.codexUsageCheckpoint !== undefined && !checkpoint)
   ) {
     throw new ProviderSessionMetadataError(
@@ -316,12 +333,19 @@ function restoreBinding(identity: SessionRuntimeIdentity, row?: SessionEvidence)
   });
   // Price data cannot establish the payer, but mixed coverage contradicts
   // a single-payer restore even when the last billing mode was known.
-  const bases = checkpoint?.pricing?.segments?.map(segment => segment.basis) ?? [];
+  const bases =
+    checkpoint?.pricing?.segments?.map((segment) => segment.basis) ?? [];
   if (checkpoint?.pricing?.basis) bases.push(checkpoint.pricing.basis);
-  if (!result.ok || (codex && (
-    !isCodexConnectionId(result.identity.providerId) ||
-    bases.includes(result.credentialKind === 'api-key' ? 'covered-by-subscription' : 'estimated')
-  ))) {
+  if (
+    !result.ok ||
+    (codex &&
+      (!isCodexConnectionId(result.identity.providerId) ||
+        bases.includes(
+          result.credentialKind === 'api-key'
+            ? 'covered-by-subscription'
+            : 'estimated',
+        )))
+  ) {
     throw new ProviderSessionMetadataError(
       'invalid-identity',
       'Cannot resume this session. Repair its provider binding or start a new session.',
@@ -339,11 +363,21 @@ function sessionView(row: SessionMetadata): SessionMetadata {
   const { providerSessionSeed: _seed, ...view } = row;
   return execution.runtime === 'codex-app-server'
     ? {
-        ...view, providerId: execution.providerId, codexExecution: execution,
+        ...view,
+        providerId: execution.providerId,
+        codexExecution: execution,
         // The cache projects the view again. Retain only the seed's resolved label.
-        ...(_seed ? { credentialKind: nativeSessionCredentialKind(execution.providerId) } : {}),
+        ...(_seed
+          ? {
+              credentialKind: nativeSessionCredentialKind(execution.providerId),
+            }
+          : {}),
       }
-    : { ...view, providerId: execution.providerId, providerSessionExecution: execution };
+    : {
+        ...view,
+        providerId: execution.providerId,
+        providerSessionExecution: execution,
+      };
 }
 
 function summaryView(row: SessionMetadata): SessionMetadata {
@@ -357,34 +391,73 @@ function summaryView(row: SessionMetadata): SessionMetadata {
   }
 }
 
-const codexMessageCountSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional();
+const codexMessageCountSchema = z
+  .number()
+  .int()
+  .nonnegative()
+  .max(Number.MAX_SAFE_INTEGER)
+  .optional();
 
 function codexMessageCount(value: unknown): number {
   const parsed = codexMessageCountSchema.safeParse(value);
-  return parsed.success ? parsed.data ?? 0 : 0;
+  return parsed.success ? (parsed.data ?? 0) : 0;
 }
 
-function checkpointRegresses(next: CodexUsageCheckpoint, current: CodexUsageCheckpoint): boolean {
-  const classes = ['uncachedInputTokens', 'outputTokens', 'cacheReadTokens',
-    'cacheCreationTokens', 'reasoningOutputTokens', 'totalTokens'] as const;
-  if (next.rootThreadId !== current.rootThreadId || next.revision < current.revision ||
-    (current.childInclusion === 'disjoint' && next.childInclusion !== 'disjoint')) return true;
-  if (current.pricing && (!next.pricing ||
-    next.pricing.throughRevision < current.pricing.throughRevision ||
-    next.pricing.knownCost < current.pricing.knownCost ||
-    (next.revision === current.revision && current.pricing.complete &&
-      !next.pricing.complete))) return true;
-  if (next.revision === current.revision &&
+function checkpointRegresses(
+  next: CodexUsageCheckpoint,
+  current: CodexUsageCheckpoint,
+): boolean {
+  const classes = [
+    'uncachedInputTokens',
+    'outputTokens',
+    'cacheReadTokens',
+    'cacheCreationTokens',
+    'reasoningOutputTokens',
+    'totalTokens',
+  ] as const;
+  if (
+    next.rootThreadId !== current.rootThreadId ||
+    next.revision < current.revision ||
+    (current.childInclusion === 'disjoint' &&
+      next.childInclusion !== 'disjoint')
+  )
+    return true;
+  if (
+    current.pricing &&
+    (!next.pricing ||
+      next.pricing.throughRevision < current.pricing.throughRevision ||
+      next.pricing.knownCost < current.pricing.knownCost ||
+      (next.revision === current.revision &&
+        current.pricing.complete &&
+        !next.pricing.complete))
+  )
+    return true;
+  if (
+    next.revision === current.revision &&
     (next.threads.length !== current.threads.length ||
-      classes.some((key) => next.total[key] !== current.total[key] ||
-        next.childTotal[key] !== current.childTotal[key]))) return true;
-  if (classes.some((key) => next.total[key] < current.total[key] ||
-    next.childTotal[key] < current.childTotal[key])) return true;
+      classes.some(
+        (key) =>
+          next.total[key] !== current.total[key] ||
+          next.childTotal[key] !== current.childTotal[key],
+      ))
+  )
+    return true;
+  if (
+    classes.some(
+      (key) =>
+        next.total[key] < current.total[key] ||
+        next.childTotal[key] < current.childTotal[key],
+    )
+  )
+    return true;
   const byId = new Map(next.threads.map((thread) => [thread.threadId, thread]));
   return current.threads.some((thread) => {
     const updated = byId.get(thread.threadId);
-    return !updated || updated.epoch < thread.epoch ||
-      classes.some((key) => updated.accrued[key] < thread.accrued[key]);
+    return (
+      !updated ||
+      updated.epoch < thread.epoch ||
+      classes.some((key) => updated.accrued[key] < thread.accrued[key])
+    );
   });
 }
 
@@ -398,35 +471,55 @@ function nextTurnDuration(
   stored: unknown,
 ): CodexTurnDuration | undefined {
   const current = codexTurnDurationSchema.safeParse(stored);
-  const incoming = next === undefined ? undefined : codexTurnDurationSchema.safeParse(next);
+  const incoming =
+    next === undefined ? undefined : codexTurnDurationSchema.safeParse(next);
   const kept = current.success ? current.data : undefined;
   const offered = incoming?.success ? incoming.data : undefined;
   if (!offered) return kept;
   if (!kept) return offered;
-  return codexTurnDurationTotal(offered) >= codexTurnDurationTotal(kept) ? offered : kept;
+  return codexTurnDurationTotal(offered) >= codexTurnDurationTotal(kept)
+    ? offered
+    : kept;
 }
 
-function validCheckpoint(sessionId: string, raw: unknown): CodexUsageCheckpoint | undefined {
+function validCheckpoint(
+  sessionId: string,
+  raw: unknown,
+): CodexUsageCheckpoint | undefined {
   const parsed = codexUsageCheckpointSchema.safeParse(raw);
   return parsed.success &&
     CodexSessionUsageOwner.restore(
-      sessionId, parsed.data.rootThreadId, parsed.data,
+      sessionId,
+      parsed.data.rootThreadId,
+      parsed.data,
     ).isRestoredCheckpoint()
-    ? parsed.data : undefined;
+    ? parsed.data
+    : undefined;
 }
 
-function nativeCheckpointCostBasis(checkpoint: CodexUsageCheckpoint): 'covered-by-subscription' | 'estimated' | 'unknown' {
-  return checkpoint.pricing?.basis ?? (checkpoint.billingMode === 'subscription'
-    ? 'covered-by-subscription' : checkpoint.billingMode === 'api-key'
-      ? 'estimated' : 'unknown');
+function nativeCheckpointCostBasis(
+  checkpoint: CodexUsageCheckpoint,
+): 'covered-by-subscription' | 'estimated' | 'unknown' {
+  return (
+    checkpoint.pricing?.basis ??
+    (checkpoint.billingMode === 'subscription'
+      ? 'covered-by-subscription'
+      : checkpoint.billingMode === 'api-key'
+        ? 'estimated'
+        : 'unknown')
+  );
 }
 
 function nativeCheckpointCost(checkpoint: CodexUsageCheckpoint): number | null {
   const price = checkpoint.pricing;
-  return checkpoint.revision > 0 && checkpoint.threads.length > 0 &&
-    checkpoint.coverage === 'complete' && price?.complete &&
+  return checkpoint.revision > 0 &&
+    checkpoint.threads.length > 0 &&
+    checkpoint.coverage === 'complete' &&
+    price?.complete &&
     nativeCheckpointCostBasis(checkpoint) !== 'unknown' &&
-    price.throughRevision === checkpoint.revision ? price.knownCost : null;
+    price.throughRevision === checkpoint.revision
+    ? price.knownCost
+    : null;
 }
 
 /**
@@ -474,9 +567,12 @@ function checkpointTurnContribution(
       continue;
     }
     const key = thread.modelId ?? null;
-    const row =
-      rowsByModel.get(key) ??
-      { input: 0, output: 0, cacheRead: 0, cacheCreation: 0 };
+    const row = rowsByModel.get(key) ?? {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheCreation: 0,
+    };
     row.input += input;
     row.output += output;
     row.cacheRead += cacheRead;
@@ -503,7 +599,9 @@ function checkpointTurnContribution(
       ? acceptedCost
       : previousCost !== null && acceptedCost !== null
         ? acceptedCost - previousCost
-        : previousCost === null ? acceptedCost : null;
+        : previousCost === null
+          ? acceptedCost
+          : null;
   const totalCostMicroUsd =
     costDeltaUsd === null ? null : usdToMicroUsd(costDeltaUsd);
   if (models.length === 0 && (totalCostMicroUsd ?? 0) === 0) return null;
@@ -543,7 +641,10 @@ function checkpointTurnContribution(
     // the provider never reports dollars on a native checkpoint.
     totalCostAuthority:
       totalCostMicroUsd === null ? 'unpriced' : 'model-priced',
-    totalCostBasis: totalCostMicroUsd === null ? 'unknown' : nativeCheckpointCostBasis(accepted),
+    totalCostBasis:
+      totalCostMicroUsd === null
+        ? 'unknown'
+        : nativeCheckpointCostBasis(accepted),
     pricingVersion:
       accepted.pricing?.provenance.at(-1)?.catalogVersion ??
       accepted.catalogVersion ??
@@ -1131,74 +1232,104 @@ function countReferencesWithBulk(metadata: SessionMetadata): number {
   ).length;
 }
 
-const laneCapabilitySupportSchema = z.object({
-  state: z.enum(['supported', 'unsupported']),
-  reason: z.string().optional(),
-}).strict();
-const lanePermissionCapabilitySchema = laneCapabilitySupportSchema.extend({
-  nativeMode: z.string().optional(),
-  networkModes: z.array(z.enum(['allow', 'deny'])),
-}).strict();
+const laneCapabilitySupportSchema = z
+  .object({
+    state: z.enum(['supported', 'unsupported']),
+    reason: z.string().optional(),
+  })
+  .strict();
+const lanePermissionCapabilitySchema = laneCapabilitySupportSchema
+  .extend({
+    nativeMode: z.string().optional(),
+    networkModes: z.array(z.enum(['allow', 'deny'])),
+  })
+  .strict();
 /** `LaneTurnInputCapabilities` and its item types (shared `agent-process.types.ts`). */
-const laneTurnSettingSchema = laneCapabilitySupportSchema.extend({
-  appliesAt: z.enum(['next-turn', 'next-spawn']).optional(),
-}).strict();
-const laneTurnInputSchema = z.object({
-  model: laneTurnSettingSchema,
-  effort: laneTurnSettingSchema,
-  images: laneCapabilitySupportSchema.extend({
-    onSteer: z.boolean().optional(),
-    onResume: z.boolean().optional(),
-  }).strict(),
-  files: laneCapabilitySupportSchema.extend({
-    delivery: z.enum(['reference', 'path-text']).optional(),
-  }).strict(),
-  commands: laneCapabilitySupportSchema.extend({
-    blocked: z.array(z.string().max(200)).max(200).optional(),
-  }).strict(),
-  skills: laneCapabilitySupportSchema,
-}).strict();
-const cliAdapterManifestSchema = z.object({
-  messaging: z.object({
-    steer: laneCapabilitySupportSchema,
-    interrupt: laneCapabilitySupportSchema,
-    continuation: laneCapabilitySupportSchema,
-    resume: laneCapabilitySupportSchema,
-  }).strict(),
-  roleChannel: z.enum([
-    'task-prompt',
-    'developer-instructions',
-    'system-prompt',
-    'agent-selection',
-  ]),
-  permissionModes: z.object({
-    plan: lanePermissionCapabilitySchema.optional(),
-    ask: lanePermissionCapabilitySchema.optional(),
-    'auto-edit': lanePermissionCapabilitySchema.optional(),
-    yolo: lanePermissionCapabilitySchema.optional(),
-  }).strict(),
-  networkModes: z.object({
-    allow: laneCapabilitySupportSchema,
-    deny: laneCapabilitySupportSchema,
-  }).strict(),
-  limitReader: z.object({
-    state: z.enum(['available', 'no-reliable-source']),
-    source: z.string().optional(),
-    reason: z.string().optional(),
-  }).strict(),
-  mcp: laneCapabilitySupportSchema,
-  // Optional sections (`CliAdapterManifest` in shared): absent in manifests
-  // persisted before they existed, exact and strict when present.
-  turnInput: laneTurnInputSchema.optional(),
-  usage: z.object({
-    timing: z.enum(['live', 'turn-end']),
-    reason: z.string().optional(),
-  }).strict().optional(),
-  prompts: z.object({
-    approvals: laneCapabilitySupportSchema,
-    questions: laneCapabilitySupportSchema,
-  }).strict().optional(),
-}).strict();
+const laneTurnSettingSchema = laneCapabilitySupportSchema
+  .extend({
+    appliesAt: z.enum(['next-turn', 'next-spawn']).optional(),
+  })
+  .strict();
+const laneTurnInputSchema = z
+  .object({
+    model: laneTurnSettingSchema,
+    effort: laneTurnSettingSchema,
+    images: laneCapabilitySupportSchema
+      .extend({
+        onSteer: z.boolean().optional(),
+        onResume: z.boolean().optional(),
+      })
+      .strict(),
+    files: laneCapabilitySupportSchema
+      .extend({
+        delivery: z.enum(['reference', 'path-text']).optional(),
+      })
+      .strict(),
+    commands: laneCapabilitySupportSchema
+      .extend({
+        blocked: z.array(z.string().max(200)).max(200).optional(),
+      })
+      .strict(),
+    skills: laneCapabilitySupportSchema,
+  })
+  .strict();
+const cliAdapterManifestSchema = z
+  .object({
+    messaging: z
+      .object({
+        steer: laneCapabilitySupportSchema,
+        interrupt: laneCapabilitySupportSchema,
+        continuation: laneCapabilitySupportSchema,
+        resume: laneCapabilitySupportSchema,
+      })
+      .strict(),
+    roleChannel: z.enum([
+      'task-prompt',
+      'developer-instructions',
+      'system-prompt',
+      'agent-selection',
+    ]),
+    permissionModes: z
+      .object({
+        plan: lanePermissionCapabilitySchema.optional(),
+        ask: lanePermissionCapabilitySchema.optional(),
+        'auto-edit': lanePermissionCapabilitySchema.optional(),
+        yolo: lanePermissionCapabilitySchema.optional(),
+      })
+      .strict(),
+    networkModes: z
+      .object({
+        allow: laneCapabilitySupportSchema,
+        deny: laneCapabilitySupportSchema,
+      })
+      .strict(),
+    limitReader: z
+      .object({
+        state: z.enum(['available', 'no-reliable-source']),
+        source: z.string().optional(),
+        reason: z.string().optional(),
+      })
+      .strict(),
+    mcp: laneCapabilitySupportSchema,
+    // Optional sections (`CliAdapterManifest` in shared): absent in manifests
+    // persisted before they existed, exact and strict when present.
+    turnInput: laneTurnInputSchema.optional(),
+    usage: z
+      .object({
+        timing: z.enum(['live', 'turn-end']),
+        reason: z.string().optional(),
+      })
+      .strict()
+      .optional(),
+    prompts: z
+      .object({
+        approvals: laneCapabilitySupportSchema,
+        questions: laneCapabilitySupportSchema,
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
 const restoredWorkspaceKeySchema = z.string().min(1).max(2_048);
 /** A persisted Ptah CLI agent name: a non-blank, bounded label (TASK_2026_905). */
 const restoredPtahCliNameSchema = z
@@ -1230,7 +1361,10 @@ function failClosedLanePolicy(
  * checks below would throw on it, and restore must never throw.
  */
 /** Told when a persisted manifest fails validation and is dropped from the restored reference. */
-type DroppedManifestReport = (agentId: unknown, issuePaths: readonly string[]) => void;
+type DroppedManifestReport = (
+  agentId: unknown,
+  issuePaths: readonly string[],
+) => void;
 
 function restoreQuotaOwner(
   ref: CliSessionReference,
@@ -1264,11 +1398,15 @@ function restoreQuotaOwner(
   const owner = parseQuotaOwnerRef(quotaOwner);
   const scope =
     modelScope === null || typeof modelScope === 'string' ? { modelScope } : {};
-  const capabilities = cliAdapterManifestSchema.safeParse(potentialCapabilities);
+  const capabilities = cliAdapterManifestSchema.safeParse(
+    potentialCapabilities,
+  );
   if (!capabilities.success && potentialCapabilities !== undefined)
     onDroppedManifest?.(
       rest.agentId,
-      capabilities.error.issues.slice(0, 8).map((issue) => issue.path.join('.') || '(root)'),
+      capabilities.error.issues
+        .slice(0, 8)
+        .map((issue) => issue.path.join('.') || '(root)'),
     );
   const workspace = restoredWorkspaceKeySchema.safeParse(workspaceKey);
   const agentName = restoredPtahCliNameSchema.safeParse(ptahCliName);
@@ -1360,8 +1498,7 @@ function restoreInterruptedReference(
   const activity = persistedActivitySchema.safeParse(ref.lastActivityAt);
   const interruptedAt =
     activity.success &&
-    Date.parse(activity.data) <=
-      Date.parse(restoredAt) + RESTORE_CLOCK_SKEW_MS
+    Date.parse(activity.data) <= Date.parse(restoredAt) + RESTORE_CLOCK_SKEW_MS
       ? activity.data
       : restoredAt;
   return {
@@ -1412,7 +1549,9 @@ export async function flushSessionMetadataStores(): Promise<void> {
  */
 @injectable()
 export class SessionMetadataStore {
-  private readonly codexStartLineage = new AsyncLocalStorage<readonly string[]>();
+  private readonly codexStartLineage = new AsyncLocalStorage<
+    readonly string[]
+  >();
 
   /** Carry validated start lineage to the native metadata write in this async launch. */
   withCodexStartLineage<T>(
@@ -1747,7 +1886,10 @@ export class SessionMetadataStore {
       const existing = await this.readRuntimeWriteDetail(sessionId);
       const stored = existing?.codexExecution;
       const restored = stored && restoreBinding(stored, existing);
-      const current = restored?.identity.runtime === 'codex-app-server' ? restored.identity : undefined;
+      const current =
+        restored?.identity.runtime === 'codex-app-server'
+          ? restored.identity
+          : undefined;
       // The thread updater runs inside the queued write, so its compare and
       // the write are atomic; returning the current record skips the write.
       const currentThread = parseCodexThreadRecord(existing?.codexThread);
@@ -1772,9 +1914,7 @@ export class SessionMetadataStore {
         );
       }
       kind = existing ? 'updated' : 'created';
-      const proposed = updater(
-        current ? structuredClone(current) : undefined,
-      );
+      const proposed = updater(current ? structuredClone(current) : undefined);
       const parsed = SessionRuntimeIdentitySchema.safeParse({
         ...proposed,
         workspaceId: normalizeCodexWorkspaceKey(
@@ -1852,33 +1992,44 @@ export class SessionMetadataStore {
       const checkpoint = restored?.checkpoint;
       const detail: SessionMetadata = {
         ...existing,
-        ...(existing?.pluginConfigAncestorRoots === undefined && startLineage !== undefined
+        ...(existing?.pluginConfigAncestorRoots === undefined &&
+        startLineage !== undefined
           ? { pluginConfigAncestorRoots: startLineage }
           : {}),
         sessionId,
         name: codexSessionName(existing?.name, sessionId, title),
         workspaceId,
-        providerId: existing?.providerId ?? stored?.providerId ?? execution.providerId,
+        providerId:
+          existing?.providerId ?? stored?.providerId ?? execution.providerId,
         codexExecution: stored ?? execution,
-        ...(!stored ? { credentialKind: nativeSessionCredentialKind(execution.providerId) } : {}),
+        ...(!stored
+          ? {
+              credentialKind: nativeSessionCredentialKind(execution.providerId),
+            }
+          : {}),
         ...(existing?.codexUsageCheckpoint
           ? { codexUsageCheckpoint: existing.codexUsageCheckpoint }
           : {}),
         ...(threadRecord?.success ? { codexThread: threadRecord.data } : {}),
         ...(threadRecord?.success && threadRecord.data.consumer === 'lane'
-          ? { isChildSession: true } : {}),
+          ? { isChildSession: true }
+          : {}),
         createdAt: existing?.createdAt ?? now,
         lastActiveAt: now,
-        totalCost: checkpoint ? nativeCheckpointCost(checkpoint) :
-          existing?.codexExecution ? null : existing?.totalCost ?? null,
+        totalCost: checkpoint
+          ? nativeCheckpointCost(checkpoint)
+          : existing?.codexExecution
+            ? null
+            : (existing?.totalCost ?? null),
         totalTokens: checkpoint
           ? {
-              input: checkpoint.total.uncachedInputTokens +
+              input:
+                checkpoint.total.uncachedInputTokens +
                 checkpoint.total.cacheReadTokens +
                 checkpoint.total.cacheCreationTokens,
               output: checkpoint.total.outputTokens,
             }
-          : existing?.totalTokens ?? { input: 0, output: 0 },
+          : (existing?.totalTokens ?? { input: 0, output: 0 }),
       };
       await this.persistMetadata(detail);
       // Identity is a launch checkpoint, durable even when other writes are queued.
@@ -1939,12 +2090,22 @@ export class SessionMetadataStore {
       const existing = await this.readRuntimeWriteDetail(sessionId);
       const stored = existing?.providerSessionExecution;
       const restored = stored && restoreBinding(stored, existing);
-      const current = restored?.identity.runtime === 'provider-session'
-        ? restored.identity
-        : undefined;
+      const current =
+        restored?.identity.runtime === 'provider-session'
+          ? restored.identity
+          : undefined;
       const currentThread = parseProviderSessionThreadRecord(
         existing?.providerSessionThread,
       );
+      if (
+        stored?.providerSession.profile === 'pi' &&
+        existing?.providerSessionThread &&
+        !currentThread
+      )
+        throw new ProviderSessionMetadataError(
+          'invalid-identity',
+          'Invalid saved Pi thread',
+        );
       const nextThread = thread?.(
         currentThread,
         current && structuredClone(current),
@@ -1966,9 +2127,7 @@ export class SessionMetadataStore {
         );
       }
       kind = existing ? 'updated' : 'created';
-      const proposed = updater(
-        current && structuredClone(current),
-      );
+      const proposed = updater(current && structuredClone(current));
       let workspaceKey: string;
       try {
         workspaceKey = normalizeCodexWorkspaceKey(
@@ -1996,7 +2155,8 @@ export class SessionMetadataStore {
         );
       }
       const execution = parsed.data;
-      const credentialKind = !stored && nativeSessionCredentialKind(execution.providerId);
+      const credentialKind =
+        !stored && nativeSessionCredentialKind(execution.providerId);
       if (!stored) restoreBinding(execution);
       if (
         stored &&
@@ -2026,6 +2186,22 @@ export class SessionMetadataStore {
           'invalid-identity',
           'Invalid provider-session thread mapping',
         );
+      }
+      if (threadRecord?.success) {
+        const next = threadRecord.data;
+        if (
+          execution.providerSession.profile === 'pi' &&
+          next.piCwd === proposed.workspaceId
+        )
+          delete next.piCwd;
+        if (
+          (next.piCwd && execution.providerSession.profile !== 'pi') ||
+          (currentThread && next.piCwd !== currentThread.piCwd)
+        )
+          throw new ProviderSessionMetadataError(
+            'binding-change',
+            'Cannot change a provider-session working directory',
+          );
       }
       workspaceId = providerSessionCallerPath(
         existing?.workspaceId,
@@ -2065,46 +2241,78 @@ export class SessionMetadataStore {
   ): Promise<void> {
     const validated = codexUsageCheckpointSchema.parse(checkpoint);
     if (validated.sessionId !== sessionId) {
-      throw new CodexSessionMetadataError('invalid-identity', 'Usage checkpoint session mismatch');
+      throw new CodexSessionMetadataError(
+        'invalid-identity',
+        'Usage checkpoint session mismatch',
+      );
     }
-    if (!CodexSessionUsageOwner.restore(
-      sessionId, validated.rootThreadId, validated,
-    ).isRestoredCheckpoint()) {
-      throw new CodexSessionMetadataError('invalid-identity', 'Invalid usage checkpoint aggregate');
+    if (
+      !CodexSessionUsageOwner.restore(
+        sessionId,
+        validated.rootThreadId,
+        validated,
+      ).isRestoredCheckpoint()
+    ) {
+      throw new CodexSessionMetadataError(
+        'invalid-identity',
+        'Invalid usage checkpoint aggregate',
+      );
     }
     let workspaceId: string | undefined;
     await this.enqueueWrite(async () => {
       const current = await this.storedDetail(sessionId);
       if (current?.codexExecution?.runtime !== 'codex-app-server') {
-        throw new CodexSessionMetadataError('invalid-identity', 'Cannot store native usage for a non-native session');
+        throw new CodexSessionMetadataError(
+          'invalid-identity',
+          'Cannot store native usage for a non-native session',
+        );
       }
       const stored = validCheckpoint(sessionId, current.codexUsageCheckpoint);
       // A damaged checkpoint can only be replaced with independent payer proof.
       const restored = restoreBinding(current.codexExecution, {
-        ...current, codexUsageCheckpoint: stored,
+        ...current,
+        codexUsageCheckpoint: stored,
       });
       if (current.codexUsageCheckpoint !== undefined && !stored) {
         // A valid replacement can repair corrupt stored usage.
-        this.logger.warn('[SessionMetadataStore] Replacing invalid native usage checkpoint', { sessionId });
+        this.logger.warn(
+          '[SessionMetadataStore] Replacing invalid native usage checkpoint',
+          { sessionId },
+        );
       }
       if (stored && checkpointRegresses(validated, stored)) {
-        this.logger.warn('[SessionMetadataStore] Rejected regressing native usage checkpoint', { sessionId });
+        this.logger.warn(
+          '[SessionMetadataStore] Rejected regressing native usage checkpoint',
+          { sessionId },
+        );
         throw new CodexSessionMetadataError(
-          'usage-regression', 'Native usage checkpoint regression',
+          'usage-regression',
+          'Native usage checkpoint regression',
         );
       }
       workspaceId = current.workspaceId;
       // Older callers may supply the admitted mode only on the write. Never
       // use retained restore evidence to attribute an unknown dispatch.
       const mode = attribution?.billingMode;
-      if (mode && mode !== 'unknown' && validated.billingMode &&
-          validated.billingMode !== 'unknown' && validated.billingMode !== mode) {
-        throw new CodexSessionMetadataError('invalid-identity', 'Conflicting usage billing modes');
+      if (
+        mode &&
+        mode !== 'unknown' &&
+        validated.billingMode &&
+        validated.billingMode !== 'unknown' &&
+        validated.billingMode !== mode
+      ) {
+        throw new CodexSessionMetadataError(
+          'invalid-identity',
+          'Conflicting usage billing modes',
+        );
       }
       const nextCheckpoint = validated;
       if (mode && mode !== 'unknown') {
         nextCheckpoint.billingMode = mode;
-      } else if (stored?.billingMode && (!validated.billingMode || validated.billingMode === 'unknown')) {
+      } else if (
+        stored?.billingMode &&
+        (!validated.billingMode || validated.billingMode === 'unknown')
+      ) {
         nextCheckpoint.billingMode = stored.billingMode;
       }
       const accepted = restoreBinding(current.codexExecution, {
@@ -2112,14 +2320,20 @@ export class SessionMetadataStore {
         credentialKind: restored.credentialKind,
         codexUsageCheckpoint: nextCheckpoint,
       });
-      const turnDuration = nextTurnDuration(duration, current.codexTurnDuration);
+      const turnDuration = nextTurnDuration(
+        duration,
+        current.codexTurnDuration,
+      );
       await this.persistMetadata({
         ...current,
         codexUsageCheckpoint: nextCheckpoint,
         ...(turnDuration ? { codexTurnDuration: turnDuration } : {}),
         totalCost: nativeCheckpointCost(nextCheckpoint),
         totalTokens: {
-          input: validated.total.uncachedInputTokens + validated.total.cacheReadTokens + validated.total.cacheCreationTokens,
+          input:
+            validated.total.uncachedInputTokens +
+            validated.total.cacheReadTokens +
+            validated.total.cacheCreationTokens,
           output: validated.total.outputTokens,
         },
       });
@@ -2128,7 +2342,13 @@ export class SessionMetadataStore {
       // checkpoint is in scope: a failed write captures nothing, and the
       // next delivery of the same checkpoint recomputes the same deltas
       // against the old base. Capture never undoes the write above.
-      this.captureCheckpointUsage(sessionId, accepted.identity.providerId, nextCheckpoint, stored, attribution);
+      this.captureCheckpointUsage(
+        sessionId,
+        accepted.identity.providerId,
+        nextCheckpoint,
+        stored,
+        attribution,
+      );
     });
     if (workspaceId) this.emitChange('updated', sessionId, workspaceId);
   }
@@ -2153,7 +2373,11 @@ export class SessionMetadataStore {
       }
       const next = nextTurnDuration(offered, current.codexTurnDuration);
       // Nothing new: the stored record already wins (or equals the offer).
-      if (!next || JSON.stringify(next) === JSON.stringify(current.codexTurnDuration)) return;
+      if (
+        !next ||
+        JSON.stringify(next) === JSON.stringify(current.codexTurnDuration)
+      )
+        return;
       await this.persistMetadata({ ...current, codexTurnDuration: next });
       await this.flush();
     });
@@ -2192,9 +2416,14 @@ export class SessionMetadataStore {
         );
         return;
       }
-      void Promise.resolve(this.usageSink.recordUsage(contribution)).catch((error: unknown) => {
-        this.logger.error('[SessionMetadataStore] Native usage capture failed', error instanceof Error ? error : new Error(String(error)));
-      });
+      void Promise.resolve(this.usageSink.recordUsage(contribution)).catch(
+        (error: unknown) => {
+          this.logger.error(
+            '[SessionMetadataStore] Native usage capture failed',
+            error instanceof Error ? error : new Error(String(error)),
+          );
+        },
+      );
     } catch (error: unknown) {
       this.logger.error(
         '[SessionMetadataStore] Native usage capture failed; the checkpoint write is unaffected',
@@ -2244,7 +2473,8 @@ export class SessionMetadataStore {
     const existing = await this.storedDetail(metadata.sessionId);
     const view = existing && sessionView(existing);
     if (
-      (metadata.codexUsageCheckpoint !== undefined && !existing?.codexUsageCheckpoint) ||
+      (metadata.codexUsageCheckpoint !== undefined &&
+        !existing?.codexUsageCheckpoint) ||
       (metadata.codexExecution !== undefined &&
         JSON.stringify(metadata.codexExecution) !==
           JSON.stringify(view?.codexExecution)) ||
@@ -2276,11 +2506,14 @@ export class SessionMetadataStore {
       );
     }
     if (
-      (metadata.credentialKind !== undefined && metadata.credentialKind !== view?.credentialKind) ||
+      (metadata.credentialKind !== undefined &&
+        metadata.credentialKind !== view?.credentialKind) ||
       (metadata.providerSessionSeed !== undefined &&
-        JSON.stringify(metadata.providerSessionSeed) !== JSON.stringify(existing?.providerSessionSeed)) ||
+        JSON.stringify(metadata.providerSessionSeed) !==
+          JSON.stringify(existing?.providerSessionSeed)) ||
       (metadata.recordedBillingModes !== undefined &&
-        JSON.stringify(metadata.recordedBillingModes) !== JSON.stringify(existing?.recordedBillingModes)) ||
+        JSON.stringify(metadata.recordedBillingModes) !==
+          JSON.stringify(existing?.recordedBillingModes)) ||
       (metadata.providerSessionExecution !== undefined &&
         JSON.stringify(metadata.providerSessionExecution) !==
           JSON.stringify(view?.providerSessionExecution)) ||
@@ -2317,20 +2550,31 @@ export class SessionMetadataStore {
     ) {
       throw new SessionAccountBindingError('binding-conflict');
     }
-    const checkpoint = validCheckpoint(metadata.sessionId, existing?.codexUsageCheckpoint);
+    const checkpoint = validCheckpoint(
+      metadata.sessionId,
+      existing?.codexUsageCheckpoint,
+    );
     if (existing?.codexUsageCheckpoint !== undefined && !checkpoint) {
       // Keep existing sidebar totals when usage is corrupt.
-      this.logger.warn('[SessionMetadataStore] Invalid native usage checkpoint', { sessionId: metadata.sessionId });
+      this.logger.warn(
+        '[SessionMetadataStore] Invalid native usage checkpoint',
+        { sessionId: metadata.sessionId },
+      );
     }
     const merged: SessionMetadata = {
       ...metadata,
       ...(existing?.codexExecution
         ? {
             codexExecution: existing.codexExecution,
-            providerId: existing.providerId ?? existing.codexExecution.providerId,
+            providerId:
+              existing.providerId ?? existing.codexExecution.providerId,
             credentialKind: existing.credentialKind,
-            ...(existing.providerSessionSeed ? { providerSessionSeed: existing.providerSessionSeed } : {}),
-            ...(existing.recordedBillingModes ? { recordedBillingModes: existing.recordedBillingModes } : {}),
+            ...(existing.providerSessionSeed
+              ? { providerSessionSeed: existing.providerSessionSeed }
+              : {}),
+            ...(existing.recordedBillingModes
+              ? { recordedBillingModes: existing.recordedBillingModes }
+              : {}),
             workspaceId: existing.workspaceId,
           }
         : {}),
@@ -2338,9 +2582,15 @@ export class SessionMetadataStore {
       ...(existing?.providerSessionExecution
         ? {
             providerSessionExecution: existing.providerSessionExecution,
-            ...(existing.credentialKind ? { credentialKind: existing.credentialKind } : {}),
-            ...(existing.providerSessionSeed ? { providerSessionSeed: existing.providerSessionSeed } : {}),
-            ...(existing.recordedBillingModes ? { recordedBillingModes: existing.recordedBillingModes } : {}),
+            ...(existing.credentialKind
+              ? { credentialKind: existing.credentialKind }
+              : {}),
+            ...(existing.providerSessionSeed
+              ? { providerSessionSeed: existing.providerSessionSeed }
+              : {}),
+            ...(existing.recordedBillingModes
+              ? { recordedBillingModes: existing.recordedBillingModes }
+              : {}),
             workspaceId: existing.workspaceId,
           }
         : {}),
@@ -2353,11 +2603,18 @@ export class SessionMetadataStore {
       ...(existing?.codexTurnDuration
         ? { codexTurnDuration: existing.codexTurnDuration }
         : {}),
-      ...(checkpoint ? { totalTokens: {
-        input: checkpoint.total.uncachedInputTokens + checkpoint.total.cacheReadTokens +
-          checkpoint.total.cacheCreationTokens,
-        output: checkpoint.total.outputTokens,
-      }, totalCost: nativeCheckpointCost(checkpoint) } : {}),
+      ...(checkpoint
+        ? {
+            totalTokens: {
+              input:
+                checkpoint.total.uncachedInputTokens +
+                checkpoint.total.cacheReadTokens +
+                checkpoint.total.cacheCreationTokens,
+              output: checkpoint.total.outputTokens,
+            },
+            totalCost: nativeCheckpointCost(checkpoint),
+          }
+        : {}),
       ...(existing?.codexExecution && existing.codexMessageCount !== undefined
         ? { codexMessageCount: existing.codexMessageCount }
         : {}),
@@ -2385,7 +2642,11 @@ export class SessionMetadataStore {
       ...(existing && !allowLineageUpgrade
         ? { pluginConfigAncestorRoots: existing.pluginConfigAncestorRoots }
         : {}),
-      ...(providerOverride && !existing?.providerSessionExecution && !existing?.codexExecution ? { providerId: providerOverride } : {}),
+      ...(providerOverride &&
+      !existing?.providerSessionExecution &&
+      !existing?.codexExecution
+        ? { providerId: providerOverride }
+        : {}),
       ...(existing?.resumableSdkSubagents &&
       metadata.resumableSdkSubagents === undefined
         ? { resumableSdkSubagents: existing.resumableSdkSubagents }
@@ -2528,7 +2789,9 @@ export class SessionMetadataStore {
     return row && sessionView(row);
   }
 
-  private async storedDetail(sessionId: string): Promise<SessionMetadata | null> {
+  private async storedDetail(
+    sessionId: string,
+  ): Promise<SessionMetadata | null> {
     const stray = this.strays.get(sessionId);
     if (stray) return validateAccountLinkage({ ...stray });
     if (this.records) {
@@ -2683,7 +2946,8 @@ export class SessionMetadataStore {
       const rows = await this.records.listForWorkspace(workspaceId, {
         includeChildren,
       });
-      return rows.map((r) => summaryView(listAccountLinkage(r.summary)))
+      return rows
+        .map((r) => summaryView(listAccountLinkage(r.summary)))
         .filter((row) => row.codexThread?.consumer !== 'lane');
     }
     const all = await this.getAll();
@@ -2769,7 +3033,9 @@ export class SessionMetadataStore {
     > = {
       ...(output.cli !== undefined ? { cli: output.cli } : {}),
       ...(output.model !== undefined ? { model: output.model } : {}),
-      ...(output.startedAt !== undefined ? { startedAt: output.startedAt } : {}),
+      ...(output.startedAt !== undefined
+        ? { startedAt: output.startedAt }
+        : {}),
       ...(output.segmentsTruncated !== undefined
         ? { segmentsTruncated: output.segmentsTruncated }
         : {}),
@@ -3045,7 +3311,10 @@ export class SessionMetadataStore {
     const entries = await Promise.all(
       [...hostRunIds].map(
         async (hostRunId) =>
-          [hostRunId, await this.readOneHostRunLiveness(hostRunId, now)] as const,
+          [
+            hostRunId,
+            await this.readOneHostRunLiveness(hostRunId, now),
+          ] as const,
       ),
     );
     return new Map(entries);
@@ -3084,12 +3353,17 @@ export class SessionMetadataStore {
    * The restore projection with a warning for a dropped manifest: the lane id
    * and the failing schema paths only, never the persisted values.
    */
-  private readonly projectRestored = (ref: CliSessionReference): CliSessionReference =>
+  private readonly projectRestored = (
+    ref: CliSessionReference,
+  ): CliSessionReference =>
     projectForRestore(ref, (agentId, issuePaths) => {
-      this.logger.warn('[SessionMetadataStore] Dropped an invalid persisted lane manifest', {
-        agentId: typeof agentId === 'string' ? agentId.slice(0, 128) : null,
-        issuePaths,
-      });
+      this.logger.warn(
+        '[SessionMetadataStore] Dropped an invalid persisted lane manifest',
+        {
+          agentId: typeof agentId === 'string' ? agentId.slice(0, 128) : null,
+          issuePaths,
+        },
+      );
     });
 
   async getCliSessionsForRestore(
@@ -3156,7 +3430,7 @@ export class SessionMetadataStore {
 
   /**
    * Add a CLI session reference to a parent session's metadata.
-    * Called on CLI agent lifecycle updates with a captured cliSessionId.
+   * Called on CLI agent lifecycle updates with a captured cliSessionId.
    *
    * Serialized through writeQueue to prevent race conditions when
    * multiple CLI agents exit simultaneously and try to add their
@@ -3181,16 +3455,21 @@ export class SessionMetadataStore {
       const existing = metadata.cliSessions ?? [];
       // A spawn write can arrive after the fallback has already replaced its
       // thread. The newer reference is authoritative for that abandoned ID.
-      if (existing.some((s) => s.replacesCliSessionIds?.includes(cliSession.cliSessionId))) {
+      if (
+        existing.some((s) =>
+          s.replacesCliSessionIds?.includes(cliSession.cliSessionId),
+        )
+      ) {
         return;
       }
       const replacedIds = new Set(cliSession.replacesCliSessionIds ?? []);
       const exactIndex = existing.findIndex(
         (s) => s.cliSessionId === cliSession.cliSessionId,
       );
-      const existingIndex = exactIndex >= 0 ? exactIndex : existing.findIndex(
-        (s) => replacedIds.has(s.cliSessionId),
-      );
+      const existingIndex =
+        exactIndex >= 0
+          ? exactIndex
+          : existing.findIndex((s) => replacedIds.has(s.cliSessionId));
       const prior = existingIndex >= 0 ? existing[existingIndex] : undefined;
       const allReplacedIds = new Set([
         ...replacedIds,
@@ -3214,22 +3493,34 @@ export class SessionMetadataStore {
       const displacedAgentIds: string[] = [];
       if (existingIndex >= 0) {
         updated = existing.flatMap((entry, index) =>
-          index === existingIndex ? [replacement] :
-            allReplacedIds.has(entry.cliSessionId) ? [] : [entry],
+          index === existingIndex
+            ? [replacement]
+            : allReplacedIds.has(entry.cliSessionId)
+              ? []
+              : [entry],
         );
         this.logger.info(
           `[SessionMetadataStore] Updated CLI session ${cliSession.cliSessionId} (${cliSession.cli}) in session ${sessionId}`,
         );
       } else {
-        updated = [...existing.filter((entry) => !allReplacedIds.has(entry.cliSessionId)), replacement];
+        updated = [
+          ...existing.filter(
+            (entry) => !allReplacedIds.has(entry.cliSessionId),
+          ),
+          replacement,
+        ];
         this.logger.info(
           `[SessionMetadataStore] Linked CLI session ${cliSession.cliSessionId} (${cliSession.cli}) to session ${sessionId}`,
         );
       }
       for (const entry of existing) {
-        if (updated.includes(entry) || blankToUndefined(entry.agentId) === undefined ||
+        if (
+          updated.includes(entry) ||
+          blankToUndefined(entry.agentId) === undefined ||
           updated.some((retained) => retained.agentId === entry.agentId) ||
-          displacedAgentIds.includes(entry.agentId)) continue;
+          displacedAgentIds.includes(entry.agentId)
+        )
+          continue;
         displacedAgentIds.push(entry.agentId);
       }
 
@@ -3386,7 +3677,10 @@ export class SessionMetadataStore {
       const updated = {
         ...existing,
         ...(phase ? { phase } : {}),
-        phaseState: phase || existing.phase ? 'present' as const : existing.phaseState ?? 'none' as const,
+        phaseState:
+          phase || existing.phase
+            ? ('present' as const)
+            : (existing.phaseState ?? ('none' as const)),
         lastActiveAt: Date.now(),
         ...(knownProviderId ? { providerId: knownProviderId } : {}),
       };

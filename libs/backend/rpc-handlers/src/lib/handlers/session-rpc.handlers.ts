@@ -9,6 +9,7 @@
 
 import {
   piBranchActions,
+  piJournalRemoval,
   type PiBranches,
 } from '../chat/provider-session-host/pi-branch';
 import { injectable, inject } from 'tsyringe';
@@ -1112,12 +1113,15 @@ export class SessionRpcHandlers {
     >('session:delete', async (params: { sessionId: SessionId }) => {
       try {
         const sessionId = this.validateSessionId(params.sessionId);
-        await this.authorizeSessionAccess(sessionId);
+        const metadata = await this.authorizeSessionAccess(sessionId);
 
         this.logger.info('RPC: session:delete called', { sessionId });
         this.chatSession.recordSessionStop(sessionId);
-        const metadata = await this.metadataStore.get(sessionId);
-        const workspacePath = metadata?.workspaceId;
+        const removePiJournal = piJournalRemoval(
+          metadata,
+          sessionId,
+          this.providerSessionRelease?.branches,
+        );
         await this.releaseProviderSession(sessionId, metadata);
         await this.beginMessagingPurge(sessionId);
         const transcriptCleanup = await this.sessionFileLock.run(
@@ -1125,22 +1129,11 @@ export class SessionRpcHandlers {
           () =>
             this.deleteMetadataAndTranscripts(
               sessionId,
-              workspacePath,
-              metadata?.workingDirectory,
+              metadata.workspaceId,
+              metadata.workingDirectory,
+              removePiJournal,
             ),
         );
-        if (metadata && this.providerSessionRelease?.branches) {
-          try {
-            piBranchActions(
-              metadata,
-              sessionId,
-              this.providerSessionRelease.branches,
-            )?.remove();
-          } catch {
-            // degradation-audit: reported — metadata was already deleted.
-            this.logger.warn('Pi history cleanup failed.');
-          }
-        }
         this.submissions?.clear(sessionId);
         const messagingCleanup = await this.finishMessagingPurge(sessionId);
         await this.removeTurnChangeSets(sessionId);
@@ -1205,6 +1198,7 @@ export class SessionRpcHandlers {
     sessionId: string,
     workspacePath: string | undefined,
     workingDirectory: string | undefined,
+    removePiJournal?: () => void,
   ): Promise<'incomplete' | undefined> {
     let staged: StagedSessionTranscripts | null = null;
     if (workspacePath) {
@@ -1220,6 +1214,7 @@ export class SessionRpcHandlers {
       );
     }
     try {
+      removePiJournal?.();
       await this.metadataStore.delete(sessionId);
     } catch (error: unknown) {
       await this.undoStagedSessionFiles(sessionId, staged);

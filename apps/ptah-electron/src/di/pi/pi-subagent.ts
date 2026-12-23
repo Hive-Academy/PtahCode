@@ -23,7 +23,12 @@ export const piAgentTool = {
 };
 export type PiDiscoverAgents = (root: string) => Promise<{
   success: boolean;
-  agents?: readonly { name: string; prompt: string; scope?: string }[];
+  agents?: readonly {
+    name: string;
+    prompt: string;
+    scope?: string;
+    tools?: readonly string[];
+  }[];
 }>;
 type Descriptor = Awaited<ReturnType<PiRuntimePorts['describe']>>;
 export function piAgentOperation(
@@ -33,6 +38,7 @@ export function piAgentOperation(
     instructions: string,
     prompt: string,
     signal: AbortSignal,
+    tools?: readonly string[],
   ) => Promise<string>,
 ): PiHostOperation<string> {
   return {
@@ -47,6 +53,7 @@ export function piAgentOperation(
       const { prompt, subagent_type: type } = parsed.data;
       let instructions =
         'Complete the assigned task independently and report your findings concisely.';
+      let tools: readonly string[] | undefined;
       if (type) {
         const result = await discover?.(root);
         check();
@@ -69,13 +76,14 @@ export function piAgentOperation(
                 'none'),
           );
         instructions = match.prompt;
+        tools = match.tools;
       }
       return {
         card: parsed.data,
         async execute(commit, signal) {
           commit();
           try {
-            const answer = await run(instructions, prompt, signal);
+            const answer = await run(instructions, prompt, signal, tools);
             commit();
             if (answer.trim()) return answer;
           } catch (error) {
@@ -112,18 +120,29 @@ export function piAgentOperation(
 export class PiInferenceQueue {
   private tail = Promise.resolve();
   async acquire(signal: AbortSignal) {
+    signal.throwIfAborted();
     const before = this.tail;
     const slot = deferred<void>();
     const release = () => slot.resolve();
     this.tail = before.then(() => slot.promise);
-    signal.addEventListener('abort', release, { once: true });
-    await before;
-    if (signal.aborted) release();
-    signal.throwIfAborted();
-    return () => {
-      signal.removeEventListener('abort', release);
+    let onAbort!: () => void;
+    const aborted = new Promise<never>((_, reject) => {
+      onAbort = () => {
+        release();
+        reject(signal.reason);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+    try {
+      await Promise.race([before, aborted]);
+      signal.throwIfAborted();
+      return release;
+    } catch (error) {
       release();
-    };
+      throw error;
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+    }
   }
 }
 
@@ -131,6 +150,34 @@ function allowed(name: string) {
   return !/^(?:Agent$|Task$|AskUserQuestion$|ExitPlanMode$|execute_code$|ptah_(?:agent_|session_|lane_|route_decide$|outcome_report$|execute_code$))/.test(
     name,
   );
+}
+/** Pi names of the tools that an agent file names differently. */
+const piNames: Record<string, readonly string[]> = {
+  grep: ['ptah_grep'],
+  glob: ['ptah_search_files'],
+  multiedit: ['edit'],
+};
+/**
+ * The limit that the `tools` line of an agent file sets. An entry that Pi
+ * cannot enforce, such as `Bash(git *)`, allows nothing.
+ */
+function declared(
+  tools: readonly string[] | undefined,
+): (name: string) => boolean {
+  const entries = tools?.filter(Boolean) ?? [];
+  if (!entries.length || entries.some((t) => /^(?:\*|all tools)$/i.test(t)))
+    return () => true;
+  const names = new Set(
+    entries.flatMap((entry) => {
+      const name = entry.toLowerCase();
+      return [
+        name,
+        name.replace(/^mcp__(?:ptah__)?/, ''),
+        ...(piNames[name] ?? []),
+      ];
+    }),
+  );
+  return (name) => names.has(name.toLowerCase());
 }
 const assistant = z.object({
   type: z.literal('message'),
@@ -145,27 +192,39 @@ export class PiSubagent {
   answer = '';
   private readonly namespace = randomUUID();
   readonly descriptor: Descriptor;
+  private readonly declared: (name: string) => boolean;
   constructor(
     readonly parent: PiOperation,
     descriptor: Descriptor,
     instructions: string,
     readonly usage: (counts: PiTokenCounts | null) => void,
     private readonly emit: (event: ProviderSessionEventBody) => void,
+    tools?: readonly string[],
   ) {
+    this.declared = declared(tools);
+    const refused = [...PI_NATIVE_TOOLS].filter((name) => !this.declared(name));
     this.descriptor = {
       ...descriptor,
       instructions: [
         descriptor.instructions,
         instructions,
         'Work independently. Do not delegate or ask the user questions.',
+        ...(refused.length
+          ? [
+              'Your definition does not allow these tools: ' +
+                refused.join(', '),
+            ]
+          : []),
       ].join('\n\n'),
-      catalog: descriptor.catalog.filter((tool) => allowed(tool.name)),
+      catalog: descriptor.catalog.filter(
+        (tool) => allowed(tool.name) && this.declared(tool.name),
+      ),
     };
   }
   canInvoke(name: string) {
     return (
       allowed(name) &&
-      (PI_NATIVE_TOOLS.has(name) ||
+      ((PI_NATIVE_TOOLS.has(name) && this.declared(name)) ||
         name === 'tool_search' ||
         this.descriptor.catalog.some((t) => t.name === name))
     );

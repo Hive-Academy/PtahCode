@@ -91,7 +91,7 @@ const savedChat = z.strictObject({
 type Input = Parameters<PiChatRuntimePort['selection']>[0];
 type Request = Pick<
   PiProviderSessionOpenRequest,
-  'runId' | 'model' | 'source' | 'attach'
+  'runId' | 'model' | 'source' | 'attach' | 'workspaceAlias'
 > & { policy: { cwd: string } };
 type Owner = {
   /** Aborted by main on close, navigation or loss of the initiating selection. */
@@ -119,6 +119,7 @@ type Candidate = {
   previous?: Choice;
 };
 type Live = Candidate & {
+  workspaceAlias?: string;
   workspacePath: string;
   nativeSessionId?: string;
   controller: AbortController;
@@ -132,8 +133,8 @@ function slot(value: Identity) {
 const revision = () => randomInt(1, 2 ** 48 - 1);
 const hash = (value: string) =>
   createHash('sha256').update(value).digest('hex');
-const ownerId = ({ runId, workspacePath }: Input) =>
-  hash(JSON.stringify([runId, workspacePath]));
+const ownerId = ({ runId, workspacePath, workspaceAlias }: Input) =>
+  hash(JSON.stringify([runId, workspaceAlias ?? workspacePath]));
 const filename = (id: string) => 'source-' + hash(id) + '.json';
 
 // One main-process writer. No await between revalidation and atomic replacement.
@@ -554,6 +555,11 @@ export function createPiConnection(ports: Ports) {
     if (!runId || !workspacePath || generation() === undefined)
       return undefined;
     try {
+      if (
+        input.workspaceAlias &&
+        fs.realpathSync(input.workspaceAlias) !== workspacePath
+      )
+        return undefined;
       const active = currentChat(runId);
       if (active) {
         if (
@@ -677,6 +683,7 @@ export function createPiConnection(ports: Ports) {
     const input = {
       runId: request.runId,
       workspacePath: request.policy.cwd,
+      workspaceAlias: request.workspaceAlias,
       model: request.model,
       nativeSessionId: request.attach?.nativeSessionId,
     };
@@ -746,6 +753,7 @@ export function createPiConnection(ports: Ports) {
         live.set(input.runId, {
           ...selected,
           workspacePath: input.workspacePath,
+          workspaceAlias: input.workspaceAlias,
           nativeSessionId: input.nativeSessionId,
           controller: new AbortController(),
         });
@@ -772,7 +780,11 @@ export function createPiConnection(ports: Ports) {
       return false;
     try {
       const path = filename(nativeSessionId);
-      const owner = ownerId({ runId, workspacePath: chat.workspacePath });
+      const owner = ownerId({
+        runId,
+        workspacePath: chat.workspacePath,
+        workspaceAlias: chat.workspaceAlias,
+      });
       const existing = disk.read(path);
       const data = { version: 1, owner, choice: chat.choice };
       if (existing === undefined && chat.nativeSessionId) return false;

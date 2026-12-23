@@ -46,6 +46,9 @@ export type ProviderSessionReleaseReason =
  * uses it only when it opens a process.
  */
 export interface ProviderSessionOpenOptions {
+  readonly piCwd?: string;
+  /** Original spelling of the same physical folder, for legacy saved Pi choices. */
+  readonly workspaceAlias?: string;
   /**
    * Ptah's instructions for a new session (identity, user system prompt,
    * enhanced prompt, output style, memory blocks). Absent on a resume: the
@@ -135,6 +138,7 @@ export interface ProviderSessionChatBinding {
   readonly execution: ProviderSessionExecutionIdentity;
   /** The native session mapping (`providerSessionThread`). */
   readonly thread: {
+    readonly piCwd?: string;
     readonly nativeSessionId: string;
     readonly processGeneration: number;
   };

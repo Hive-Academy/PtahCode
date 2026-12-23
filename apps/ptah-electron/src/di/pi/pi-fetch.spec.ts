@@ -19,25 +19,15 @@ jest.mock('chrome-remote-interface', () => {
 jest.mock('node:http', () => ({ request: jest.fn() }));
 jest.mock('node:https', () => ({ request: jest.fn() }));
 jest.mock('node:dns', () => ({ promises: { lookup: jest.fn() } }));
-// Jest uses CommonJS here. Run the installed ESM parser in Node and omit circular links.
-jest.mock('parse5', () => ({
-  parse(html: string) {
-    const { execFileSync } =
-      jest.requireActual<typeof import('node:child_process')>(
-        'node:child_process',
-      );
-    const script = `import {parse} from 'parse5';
-      import {readFileSync} from 'node:fs';
-      console.log(JSON.stringify(parse(readFileSync(0, 'utf8')), (key, value) =>
-        key === 'parentNode' ? undefined : value));`;
-    return JSON.parse(
-      execFileSync(process.execPath, ['--input-type=module', '-e', script], {
-        input: html,
-        encoding: 'utf8',
-      }),
-    );
-  },
-}));
+// Use Node's ESM loader for the installed parse5 package in this CommonJS suite.
+jest.mock('parse5', () => {
+  const { Module } =
+    jest.requireActual<typeof import('node:module')>('node:module');
+  const { Tokenizer, TokenizerMode } = new Module(__filename).require(
+    require.resolve('parse5'),
+  ) as typeof import('parse5');
+  return { Tokenizer, TokenizerMode };
+});
 
 const lookup = dns.lookup as jest.Mock;
 const get = https.request as jest.Mock;
@@ -181,6 +171,58 @@ describe(piFetchTool.name, () => {
       ]),
     );
     expect(await run('http://example.org:80')).toMatch(/\nA & B$/);
+  });
+
+  it('extracts deeply nested text within the page budget', async () => {
+    const html = '<div>'.repeat(95000) + 'inside' + '</div>'.repeat(95000);
+    get.mockImplementationOnce(
+      reply(200, { 'content-type': 'text/html' }, [html]),
+    );
+    const start = performance.now();
+    expect((await run()).split('\n').at(-1)).toBe('inside');
+    expect(performance.now() - start).toBeLessThan(2000);
+  });
+
+  it('keeps visible text across raw text, entities and malformed markup', async () => {
+    const html =
+      '<title>A&amp;B</title><script>"<template>"</script>' +
+      '<style>ignore</style><noscript>ignore</noscript><template>hidden</template>' +
+      '<textarea>&lt;b&gt;</textarea><!-- separator -->A<b>B</b></stray>' +
+      '<svg><text>diagram</text><p>still visible<template>hidden until EOF';
+    get.mockImplementationOnce(
+      reply(200, { 'content-type': 'text/html' }, [html]),
+    );
+    expect((await run()).split('\n').at(-1)).toBe(
+      'A&B <b> A B diagram still visible',
+    );
+  });
+
+  it.each([
+    ['<svg><style/></svg><p>page text', 'page text'],
+    ['<svg><script href="a"/></svg>page', 'page'],
+    ['<svg><template/></svg>page', 'page'],
+    ['<svg/><p>page<script>secret</script>', 'page'],
+    ['<math><textarea/></math><p>x</p><script>secret</script>', 'x'],
+    ['<svg><![CDATA[label]]></svg>x', 'label x'],
+    ['<svg><path><p>x<script/>secret</script>y', 'x y'],
+    ['<template><body>secret', ''],
+  ])('reads %s as a browser does', async (html, text) => {
+    get.mockImplementationOnce(
+      reply(200, { 'content-type': 'text/html' }, [html]),
+    );
+    expect((await run()).split('\n').at(-1)).toBe(text);
+  });
+
+  it('reads one tag with very many attributes in linear time', async () => {
+    const names = Array.from({ length: 100000 }, (_, i) => ' a' + i);
+    get.mockImplementationOnce(
+      reply(200, { 'content-type': 'text/html' }, [
+        `<p${names.join('')}>inside`,
+      ]),
+    );
+    const start = performance.now();
+    expect((await run()).split('\n').at(-1)).toBe('inside');
+    expect(performance.now() - start).toBeLessThan(2000);
   });
 
   it('bounds bytes before and during streaming and rejects binary and compressed data', async () => {

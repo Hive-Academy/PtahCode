@@ -120,7 +120,7 @@ function transmit(message: PiWorkerMessage) {
     channel.send(message);
   } catch {
     // The channel cannot safely carry another record after a transport failure.
-    process.exit(1);
+    exitWorker(1);
   }
 }
 function active(): Turn {
@@ -805,6 +805,13 @@ function subscribeToDeltas(created: AgentSession) {
     }
   });
 }
+function exitWorker(code: number): never {
+  try {
+    abort();
+  } finally {
+    process.exit(code);
+  }
+}
 function abort() {
   if (!turn) return;
   turn.abort.abort();
@@ -967,6 +974,6 @@ port.on('message', ({ data }) => {
     if (message) void handle(message).catch(fault);
   } catch {
     if (channel) fault();
-    else process.exit(1);
+    else exitWorker(1);
   }
 });
