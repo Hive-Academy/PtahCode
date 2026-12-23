@@ -245,7 +245,7 @@ function renderIntakeBlock(
  * for writing to it. The file already exists when the seed worked; the block
  * tells the agent how to recover when it did not.
  */
-function renderProjectStateBlock(context: NewProjectPromptContext): string[] {
+function renderProjectStateBlock(context: NewProjectPromptContext, intake: NewProjectIntake): string[] {
   const lines = [
     '## Project state file',
     '',
@@ -284,9 +284,18 @@ function renderProjectStateBlock(context: NewProjectPromptContext): string[] {
       '',
     );
   } else {
+    const savedText = intake.blueprintInput
+      ? 'The file already exists and holds only my typed text.'
+      : 'The file already exists and holds what I told you.';
     lines.push(
-      'The file already exists and holds what I told you. Read it first with ' +
-        'an empty patch and `read: "digest"` before you ask me anything.',
+      savedText + ' Read it first with an empty patch and `read: "digest"` before you ask me anything.',
+      '',
+    );
+  }
+  if (intake.blueprintInput && (context.stateSeeded === false || !context.blueprintSeeded)) {
+    lines.push(
+      `Use \`${PROJECT_STATE_TOOL_NAME}\` to add the blueprint answers listed in my message ` +
+        'to the page. Mark them as my own answers.',
       '',
     );
   }
@@ -844,7 +853,7 @@ export function buildNewProjectSeedPrompt(
     '',
     NEW_PROJECT_IDENTITY,
     '',
-    ...renderProjectStateBlock(context),
+    ...renderProjectStateBlock(context, intake),
     '',
     ...BUILD_PATH_BLOCK,
     '',

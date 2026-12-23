@@ -807,6 +807,19 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
       expect(prompt).not.toContain('holds what I told you');
     });
 
+    it.each([
+      [true, 'The file already exists and holds only my typed text.'],
+      [false, 'Create it with your first call: send a complete valid state with `baseRevision: 0`.'],
+    ] as const)('recovers the listed answers when stateSeeded is %s', (stateSeeded, disclosure) => {
+      const intake = { ...BASE_INTAKE, blueprintInput: { name: 'Club' } };
+      const fallback = buildNewProjectSeedPrompt(intake, { stateSeeded, blueprintSeeded: false });
+      expect(fallback).toContain(disclosure);
+      expect(fallback).toContain('Use `ptah_project_state_update` to add the blueprint answers listed in my message to the page. Mark them as my own answers.');
+      expect(fallback).not.toContain('holds what I told you');
+      const seeded = buildNewProjectSeedPrompt(intake, { stateSeeded: true, blueprintSeeded: true });
+      expect(seeded).not.toContain('Mark them as my own answers.');
+    });
+
     it('refines with the state tool after reading first', () => {
       expect(prompt).toContain('Read it first with an empty patch');
       expect(prompt).toContain('refine it with `ptah_project_state_update`');

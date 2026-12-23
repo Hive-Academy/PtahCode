@@ -281,11 +281,17 @@ describe('HarnessChatLauncherService', () => {
         'countries: Germany, Italy',
         'pricing: monthly',
       ];
+      const textFallback = 'The project page holds only your text. Your blueprint answers are listed below so Ptah can add them.';
+      const writeFailure = 'The project page could not be saved. Ptah will write it from your answers below.';
       if (flags.blueprintSeeded) {
+        expect(summary).not.toContain(textFallback);
+        expect(summary).not.toContain(writeFailure);
         expect(summary).toContain('Started from the blueprint paid-community, version 1.0.0 (draft)');
         for (const answer of answers) expect(summary).not.toContain(answer);
       } else {
         expect(summary).not.toMatch(/from (the |a )?blueprint/i);
+        expect(summary).toContain(flags.stateSeeded ? textFallback : writeFailure);
+        expect(summary).not.toContain(flags.stateSeeded ? writeFailure : textFallback);
         for (const answer of answers) expect(summary).toContain(answer);
       }
       expect(summary).toContain('Deadline: 12 weeks');

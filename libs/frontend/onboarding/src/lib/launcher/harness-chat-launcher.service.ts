@@ -129,7 +129,7 @@ export class HarnessChatLauncherService {
       title: 'New Project',
       workflow: 'harness-new-project',
       preamble: result.data.seedPrompt,
-      visibleMessage: formatIntakeSummary(intake, result.data.blueprintSeeded),
+      visibleMessage: formatIntakeSummary(intake, result.data),
       authoredText: intake.what.trim(),
       attachmentSnapshot,
     });

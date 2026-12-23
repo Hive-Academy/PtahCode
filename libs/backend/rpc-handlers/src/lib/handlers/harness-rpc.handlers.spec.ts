@@ -2892,6 +2892,11 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
         blueprintSeeded: false,
       });
       expect(result.success && result.seedPrompt).toContain('`baseRevision: 0`');
+      expect(result.success && result.seedPrompt).toContain('Create it with your first call');
+      expect(result.success && result.seedPrompt).toContain(
+        'Use `ptah_project_state_update` to add the blueprint answers listed in my message to the page. Mark them as my own answers.',
+      );
+      expect(result.success && result.seedPrompt).not.toContain('holds what I told you');
       expect(result.success && result.seedPrompt).not.toMatch(/from (the |a )?blueprint/i);
     });
 
@@ -2981,6 +2986,11 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
         intake: { ...INTAKE, blueprint, blueprintInput: BLUEPRINT_INPUT },
       });
 
+      expect(result.success && result.seedPrompt).toContain('The file already exists and holds only my typed text.');
+      expect(result.success && result.seedPrompt).toContain(
+        'Use `ptah_project_state_update` to add the blueprint answers listed in my message to the page. Mark them as my own answers.',
+      );
+      expect(result.success && result.seedPrompt).not.toContain('holds what I told you');
       // The file is written from the text, and the result says it is not the blueprint.
       expect(result).toMatchObject({
         success: true,

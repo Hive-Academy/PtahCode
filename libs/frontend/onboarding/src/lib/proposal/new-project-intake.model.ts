@@ -111,7 +111,7 @@ function labelFor(
  */
 export function formatIntakeSummary(
   intake: NewProjectIntake,
-  blueprintSeeded = false,
+  seed?: { blueprintSeeded?: boolean; stateSeeded: boolean },
 ): string {
   const lines = [intake.what.trim()];
 
@@ -141,12 +141,20 @@ export function formatIntakeSummary(
   }
 
   const input = intake.blueprintInput;
-  if (intake.blueprint && blueprintSeeded) {
+  if (intake.blueprint && seed?.blueprintSeeded) {
     lines.push(
       '',
       `Started from the blueprint ${intake.blueprint.id}, version ${intake.blueprint.version}${intake.blueprint.status === 'draft' ? ' (draft)' : ''}.`,
     );
   } else if (input) {
+    if (seed) {
+      lines.push(
+        '',
+        seed.stateSeeded
+          ? 'The project page holds only your text. Your blueprint answers are listed below so Ptah can add them.'
+          : 'The project page could not be saved. Ptah will write it from your answers below.',
+      );
+    }
     lines.push('', `Project name: ${input.name}`);
     if (input.groups) {
       lines.push(`Groups: ${input.groups.join(', ') || 'None'}`);
