@@ -6,7 +6,13 @@ import {
   CREATE_GATE_SENTENCE,
   CreateGateComponent,
 } from './create-gate.component';
-import { makeDecision, makeState, STATE_ID, viewOf } from './section-test-data';
+import {
+  confirmedRecord,
+  makeDecision,
+  makeState,
+  STATE_ID,
+  viewOf,
+} from './section-test-data';
 
 const TAB = 'tab-1';
 
@@ -17,7 +23,7 @@ function render(
   const fixture = TestBed.createComponent(CreateGateComponent);
   fixture.componentRef.setInput(
     'view',
-    viewOf(state, { ...emptyOutboxRecord(state.stateId), confirmations }),
+    viewOf(state, confirmedRecord(state, confirmations)),
   );
   fixture.componentRef.setInput('tabId', TAB);
   fixture.detectChanges();
@@ -305,10 +311,10 @@ describe('CreateGateComponent', () => {
     // Ready again: the old press does not come back.
     fixture.componentRef.setInput(
       'view',
-      viewOf(makeState({ decisions: [decided] }), {
-        ...emptyOutboxRecord(STATE_ID),
-        confirmations: { auth: 'sso' },
-      }),
+      viewOf(
+        makeState({ decisions: [decided] }),
+        confirmedRecord(makeState({ decisions: [decided] }), { auth: 'sso' }),
+      ),
     );
     fixture.detectChanges();
     expect(status().trim()).toBe('');
