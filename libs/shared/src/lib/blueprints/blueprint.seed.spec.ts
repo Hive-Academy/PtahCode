@@ -45,6 +45,20 @@ describe.each(ALL.map((blueprint) => [blueprint.id, blueprint] as const))(
       });
     });
 
+    it('uses deadlineWeeks for a conflicting gap answer', () => {
+      const state = seed(blueprint, {
+        deadlineWeeks: 1,
+        gapAnswers: { deadline: '12 weeks' },
+      });
+      expect(state.deadline?.weeks).toBe(1);
+      expect(
+        state.questions.find((question) => question.id === 'deadline'),
+      ).toMatchObject({
+        answer: '1 week',
+        source: 'user',
+      });
+    });
+
     it('seeds a state that passes ProjectStateSchema and fits the size limit', () => {
       const state = seed(blueprint);
       expect(ProjectStateSchema.safeParse(state).success).toBe(true);
@@ -283,6 +297,26 @@ describe('buildBlueprintSeedState: build path', () => {
     const state = seed(blueprint, { facts: leaningConvex });
     expect(recommendedIds(state)).toEqual(['convex']);
   });
+
+  it.each(['Maybe Supabase', 'Use Supabase and Convex'])(
+    'leaves every option unmarked for "%s" despite a scoring lead',
+    (quote) => {
+      const state = seed(blueprint, {
+        facts: [
+          ...leaningConvex,
+          {
+            id: 'platform',
+            label: 'Platform',
+            value: quote,
+            source: 'text',
+            quote,
+          },
+        ],
+      });
+      expect(recommendedIds(state)).toEqual([]);
+      expect(buildPath(state).simple?.why).toContain('Not enough facts');
+    },
+  );
 
   it.each([
     ['Supabase', 'We want to use Supabase.'],

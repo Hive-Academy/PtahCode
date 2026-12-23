@@ -27,6 +27,7 @@
  * teams; a custom build fits rules and constraints that no platform covers.
  */
 
+import { buildPlatformPreferences } from './build-path.preferences';
 import { negatedBefore } from './build-path.negation';
 import type {
   ProjectBuildPath,
@@ -426,7 +427,16 @@ function needAnswer(level: BuildPathNeedLevel): Answer | null {
 /** Suggest a build path, or say why none is suggested. Pure and deterministic. */
 export function suggestBuildPath(
   input: BuildPathSuggestionInput,
+  preferences = buildPlatformPreferences(input.facts),
 ): BuildPathSuggestion {
+  if (preferences.ask) {
+    return {
+      status: 'not-enough-facts',
+      because: [],
+      missing: [],
+      note: NOT_ENOUGH_FACTS,
+    };
+  }
   const scores: Record<ProjectBuildPath, number> = {
     supabase: 0,
     convex: 0,

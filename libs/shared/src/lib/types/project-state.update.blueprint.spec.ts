@@ -196,6 +196,61 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
     source: 'text',
   };
 
+  it.each([
+    [
+      'parts',
+      'identity',
+      'vendorClass',
+      'managed sign-in service',
+      'New vendor',
+    ],
+    ['risks', 'risk-tax', 'kind', 'money', 'time'],
+  ] as const)(
+    'attributes a change to %s.%s.%s',
+    (key, id, field, original, changed) => {
+      const state = seedWith([]);
+      for (const [value, source] of [
+        [original, 'blueprint'],
+        [changed, 'agent'],
+      ] as const) {
+        const updated = write(state, {
+          upsert: { [key]: [{ id, [field]: value }] },
+        });
+        expect(updated[key]?.find((item) => item.id === id)).toMatchObject({
+          [field]: value,
+          source,
+        });
+      }
+    },
+  );
+
+  it('replaces agent prose about a removed option when a named option survives', () => {
+    const state = seedWith(LEANS_CONVEX);
+    const decision = buildPath(state);
+    const why = 'Choose Convex for live screens.';
+    const named = write(state, {
+      upsert: {
+        facts: [NAMES_SUPABASE],
+        decisions: [{ id: decision.id, simple: { ...decision.simple, why } }],
+      },
+    });
+    expect(buildPath(named).simple?.why).toBe(why);
+    const removed = write(named, {
+      upsert: {
+        decisions: [
+          {
+            id: decision.id,
+            options: decision.options.filter(
+              (option) => option.id !== 'convex',
+            ),
+          },
+        ],
+      },
+    });
+    expect(buildPath(removed).simple?.why).toContain('You named Supabase');
+    expect(buildPath(removed).simple?.why).not.toContain('Convex');
+  });
+
   it('attributes a rewritten option estimate to the agent', () => {
     const state = seedWith([]);
     const decision = buildPath(state);
@@ -245,12 +300,11 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
     const state = write(seedWith(LEANS_CONVEX), {
       upsert: { facts: [{ ...NAMES_SUPABASE, quote }] },
     });
-    const platform = quote.includes('Convex') ? 'Convex' : 'Supabase';
-    expect(buildPath(state).simple?.why).not.toContain(platform);
-    expect(recommended(state)).not.toContain(platform.toLowerCase());
+    expect(buildPath(state).simple?.why).toContain('Not enough facts');
+    expect(recommended(state)).toEqual([]);
   });
 
-  it('recognizes a platform when the alternatives are its uses', () => {
+  it('asks when the fact compares uses of a platform', () => {
     const state = write(seedWith(LEANS_CONVEX), {
       upsert: {
         facts: [
@@ -261,7 +315,8 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
         ],
       },
     });
-    expect(buildPath(state).simple?.why).toContain('You named Supabase');
+    expect(buildPath(state).simple?.why).toContain('Not enough facts');
+    expect(recommended(state)).toEqual([]);
   });
 
   it.each(['', '   '])('replaces a blank agent explanation (%j)', (why) => {
@@ -330,7 +385,11 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
 
     const named = write(decided, { upsert: { facts: [NAMES_SUPABASE] } });
     expect(JSON.stringify(buildPath(named))).toBe(before);
-    const renamed = write(named, { set: { title: 'Another title' } });
+    const uncertain = write(named, {
+      upsert: { facts: [{ ...NAMES_SUPABASE, quote: 'Supabase is out' }] },
+    });
+    expect(JSON.stringify(buildPath(uncertain))).toBe(before);
+    const renamed = write(uncertain, { set: { title: 'Another title' } });
     expect(JSON.stringify(buildPath(renamed))).toBe(before);
   });
 

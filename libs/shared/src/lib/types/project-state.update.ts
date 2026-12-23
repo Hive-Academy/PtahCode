@@ -290,25 +290,14 @@ function referrersOf(
   return names;
 }
 
-// Fields carrying authored content. Lifecycle flags and references can change
-// independently of the text and estimates supplied by the blueprint.
-const BLUEPRINT_CONTENT_FIELDS = new Set([
-  'label',
-  'answer',
-  'description',
-  'value',
-  'quote',
-  'editedFrom',
-  'why',
-  'simple',
-  'learn',
-  'name',
-  'role',
-  'pathMap',
-  'title',
-  'explain',
-  'expensiveAfter',
-  'level',
+// All fields count as authored content except item metadata and decision state.
+const BLUEPRINT_METADATA_FIELDS = new Set([
+  'id',
+  'source',
+  'status',
+  'createdAt',
+  'updatedAt',
+  'answeredAt',
 ]);
 
 /** Upsert one list. A new id must arrive as a full item; a known id merges shallowly. */
@@ -369,7 +358,7 @@ function upsertList<T extends { id: string; source?: ProjectValueSource }>(
       }
     }
     if (existing.source === 'blueprint' && merged.source === 'blueprint') {
-      const changed = Object.entries(patch).some(([field, value]) => {
+      const changed = Object.entries<unknown>(patch).some(([field, value]) => {
         const previous = (existing as Record<string, unknown>)[field];
         if (
           field === 'options' &&
@@ -378,9 +367,21 @@ function upsertList<T extends { id: string; source?: ProjectValueSource }>(
         ) {
           return !sameOptions(previous, value);
         }
+        if (
+          key === 'decisions' &&
+          field === 'affects' &&
+          Array.isArray(previous) &&
+          Array.isArray(value)
+        ) {
+          return !sameIds(previous, value);
+        }
+        if (key === 'decisions' && field === 'blocksStage') {
+          return (previous === true) !== (value === true);
+        }
         return (
           value !== undefined &&
-          BLUEPRINT_CONTENT_FIELDS.has(field) &&
+          !BLUEPRINT_METADATA_FIELDS.has(field) &&
+          !(key === 'decisions' && field === 'answer') &&
           canonicalJson(previous) !== canonicalJson(value)
         );
       });
@@ -492,6 +493,12 @@ function guardCostlyDecisions(
         'source',
         'expensiveAfter',
       ] as const) {
+        // The host may reattribute an allowed edit, such as removing a part reference.
+        if (
+          field === 'source' &&
+          (patch.source ?? previous.source) === previous.source
+        )
+          continue;
         const unchanged =
           field === 'affects'
             ? sameIds(

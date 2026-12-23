@@ -11,14 +11,19 @@ export function negatedBefore(text: string, index: number): boolean {
   return NEGATION.test(clause.trim().split(/\s+/).slice(-3).join(' '));
 }
 
-const REFUSAL = /\b(?:forbidden|banned|avoid|rejected|ruled out|instead of)\b/;
-const AFTER_REFUSAL =
-  /^\s+(?:(?:is|was|has been)\s+)?(?:forbidden|banned|rejected|not allowed|ruled out|out)\b/;
+const PLATFORM_CUES = new Set(
+  (
+    'no not never without but except exclude excluded avoid ban banned forbid forbidden ' +
+    'reject rejected out rather cannot nothing dont doesnt isnt arent wont ' +
+    'or vs versus instead either than compare between alternative maybe perhaps unsure ' +
+    'undecided consider might thinking wondering depends unless however'
+  ).split(' '),
+);
 
-/** Platform refusals can precede the name or be a short predicate after it. */
-export function refusedPlatform(before: string, after: string): boolean {
-  const prefix = before.trim().split(/\s+/).slice(-8).join(' ');
+export function hasPlatformCue(text: string): boolean {
+  const words = text.toLowerCase().split(/\W+/);
   return (
-    NEGATION.test(prefix) || REFUSAL.test(prefix) || AFTER_REFUSAL.test(after)
+    words.some((word) => PLATFORM_CUES.has(word)) ||
+    /n['’]t\b|\boff\s+the\s+table\b/i.test(text)
   );
 }

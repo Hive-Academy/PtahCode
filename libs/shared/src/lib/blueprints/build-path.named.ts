@@ -6,16 +6,18 @@
  */
 
 import type {
-  ProjectBuildPath,
   ProjectDecisionOption,
   ProjectFact,
 } from '../types/project-state.types';
-import { refusedPlatform } from './build-path.negation';
+import { PROJECT_BUILD_PATHS } from '../types/project-state.types';
+import {
+  buildPlatformPreferences,
+  type NamedPlatform,
+} from './build-path.preferences';
 import { NOT_ENOUGH_FACTS } from './build-path.suggestion';
 
-export type NamedPlatform = Extract<ProjectBuildPath, 'supabase' | 'convex'>;
+export { buildPlatformPreferences, type NamedPlatform };
 
-const PLATFORMS = ['supabase', 'convex'] as const;
 const LABELS: Record<NamedPlatform, string> = {
   supabase: 'Supabase',
   convex: 'Convex',
@@ -23,60 +25,6 @@ const LABELS: Record<NamedPlatform, string> = {
 
 /** The opening of the text that says the user named a platform. */
 const NAMED_PREFIX = 'You named ';
-
-const CONNECTOR = '(?:or|vs\\.?|versus|instead of)';
-const OPTION =
-  '(?:supabase|convex|firebase|custom|another|an? alternative|a different)';
-const directAfter = new RegExp(`^\\s+${CONNECTOR}\\s+\\w`);
-const directBefore = new RegExp(`\\w\\s+${CONNECTOR}\\s+$`);
-const otherAfter = new RegExp(
-  `^(?:\\s+[\\w'-]+){0,3}\\s+${CONNECTOR}\\s+(?:a |the )?${OPTION}\\b`,
-);
-const otherBefore = new RegExp(
-  `\\b${OPTION}(?:\\s+[\\w'-]+){0,3}\\s+${CONNECTOR}(?:\\s+[\\w'-]+){0,3}\\s+$`,
-);
-
-export function buildPlatformPreferences(facts: readonly ProjectFact[]): {
-  named: NamedPlatform[];
-  refused: NamedPlatform[];
-} {
-  const named = new Set<NamedPlatform>();
-  const refused = new Set<NamedPlatform>();
-  for (const fact of facts) {
-    if (
-      fact.id === 'name' ||
-      (fact.source !== 'text' && fact.source !== 'user')
-    )
-      continue;
-    const words = fact.quote ?? (fact.source === 'user' ? fact.value : null);
-    if (!words) continue;
-    for (const clause of words
-      .toLowerCase()
-      .replace(/’/g, "'")
-      .replace(/\bvs\./g, 'vs')
-      .split(/[.;!?,\n]|\bbut\b/)) {
-      for (const match of clause.matchAll(/\b(?:supabase|convex)\b/g)) {
-        const platform = match[0] as NamedPlatform;
-        const before = clause.slice(0, match.index);
-        const after = clause.slice(match.index + platform.length);
-        if (refusedPlatform(before, after)) {
-          refused.add(platform);
-        } else if (
-          !directBefore.test(before) &&
-          !otherBefore.test(before) &&
-          !directAfter.test(after) &&
-          !otherAfter.test(after)
-        ) {
-          named.add(platform);
-        }
-      }
-    }
-  }
-  return {
-    named: PLATFORMS.filter((id) => named.has(id) && !refused.has(id)),
-    refused: [...refused],
-  };
-}
 
 export function namedBuildPlatforms(
   facts: readonly ProjectFact[],
@@ -107,7 +55,7 @@ export function isHostWritten(why: string | undefined): boolean {
  * The options and Simple text of a build-path decision when the user named a
  * platform: `recommended` stays only on a named option, and a `why` that the
  * host wrote (or none) becomes the named-platform text. A `why` the agent
- * wrote stays.
+ * wrote stays while its platforms are still offered.
  */
 export function applyNamedPlatform<T extends ProjectDecisionOption>(
   options: readonly T[],
@@ -116,6 +64,10 @@ export function applyNamedPlatform<T extends ProjectDecisionOption>(
 ): { options: T[]; why: string } {
   const offered = names.filter((name) =>
     options.some((option) => option.id === name),
+  );
+  const words = new Set(why?.toLowerCase().split(/\W+/));
+  const stale = PROJECT_BUILD_PATHS.some(
+    (path) => words.has(path) && !options.some((option) => option.id === path),
   );
   return {
     options: options.map((option) => {
@@ -131,7 +83,7 @@ export function applyNamedPlatform<T extends ProjectDecisionOption>(
     why:
       offered.length === 0
         ? NOT_ENOUGH_FACTS
-        : isHostWritten(why)
+        : stale || isHostWritten(why)
           ? describeNamedPlatform(offered)
           : (why ?? ''),
   };

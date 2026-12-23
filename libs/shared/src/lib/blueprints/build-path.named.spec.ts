@@ -4,6 +4,7 @@ import type {
 } from '../types/project-state.types';
 import {
   applyNamedPlatform,
+  buildPlatformPreferences,
   describeNamedPlatform,
   isHostWritten,
   namedBuildPlatforms,
@@ -49,14 +50,41 @@ describe('namedBuildPlatforms', () => {
     ).toEqual(['convex']);
   });
 
-  it('returns both platforms in a fixed order when the user names both', () => {
-    expect(namedBuildPlatforms([fact('We use Convex and Supabase')])).toEqual([
-      'supabase',
-      'convex',
-    ]);
+  it('asks when both platforms are named cleanly', () => {
+    expect(
+      buildPlatformPreferences([fact('We use Convex and Supabase')]),
+    ).toEqual({
+      named: [],
+      ask: true,
+    });
   });
 
   it.each([
+    'we do not want Supabase',
+    "we'd rather not use Supabase",
+    'Supabase is out',
+    'not Supabase',
+    'anything but Convex',
+    "we can't use Convex",
+    'Supabase is off the table',
+    'exclude Supabase',
+    'Supabase is not an option',
+    'use Supabase or Convex',
+    'Supabase, or Convex?',
+    'Supabase, not Convex',
+    'Supabase instead of Convex',
+    'Supabase instead of Firebase',
+    'we use Supabase for auth or storage',
+    'We use Supabase for auth or another feature',
+    'Use Supabase for auth or custom tokens',
+    'We ruled out Firebase. Convex is our choice.',
+    ...(
+      'except exclude avoid ban forbid reject rather cannot either than compare between alternative ' +
+      'maybe perhaps unsure undecided consider might thinking wondering depends unless however'
+    )
+      .split(' ')
+      .map((cue) => `Supabase, ${cue}.`),
+    'We won’t use Convex',
     'NO Convex',
     'We do not want Supabase, they ran an outage on us',
     'We don’t use Supabase',
@@ -70,16 +98,23 @@ describe('namedBuildPlatforms', () => {
     'Supabase or Convex, undecided',
     'Convex instead of Supabase',
   ])('asks for a choice when the user says "%s"', (words) => {
-    expect(namedBuildPlatforms([fact(words)])).toEqual([]);
+    expect(buildPlatformPreferences([fact(words)])).toEqual({
+      named: [],
+      ask: true,
+    });
     expect(namedBuildPlatforms([fact('Supabase', 'text', words)])).toEqual([]);
   });
 
-  it('scopes refusals to their sentence', () => {
+  it('lets a separate clean fact establish one choice', () => {
     expect(
-      namedBuildPlatforms([
-        fact('We ruled out Firebase. Convex is our choice.'),
-      ]),
-    ).toEqual(['convex']);
+      buildPlatformPreferences([fact('Maybe Supabase'), fact('We use Convex')]),
+    ).toEqual({ named: ['convex'], ask: false });
+  });
+
+  it('checks cues in the value as well as the quote', () => {
+    expect(buildPlatformPreferences([fact('Maybe', 'text', 'Convex')])).toEqual(
+      { named: [], ask: true },
+    );
   });
 
   it('requires the text quote itself to name the platform', () => {

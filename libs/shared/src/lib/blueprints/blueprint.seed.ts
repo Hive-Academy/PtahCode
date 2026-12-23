@@ -300,28 +300,30 @@ export function buildBlueprintSeedState(
       (fact.value ?? '').trim() !== '',
   );
   // A platform the user named is theirs to choose: nothing else is suggested.
-  const { named: namedPlatforms, refused } = buildPlatformPreferences(facts);
-  const buildPathSuggestion = suggestBuildPath({
-    facts:
-      scaleAnswer === null || scaleGap === undefined || scaleKnown
-        ? facts
-        : [
-            ...facts,
-            {
-              id: SCALE_GAP_ID,
-              label: scaleGap.label,
-              value: scaleAnswer,
-              source: 'user',
-            },
-          ],
-    needs: blueprint.needs,
-    excludedPaths: refused,
-  });
+  const preferences = buildPlatformPreferences(facts);
+  const buildPathSuggestion = suggestBuildPath(
+    {
+      facts:
+        scaleAnswer === null || scaleGap === undefined || scaleKnown
+          ? facts
+          : [
+              ...facts,
+              {
+                id: SCALE_GAP_ID,
+                label: scaleGap.label,
+                value: scaleAnswer,
+                source: 'user',
+              },
+            ],
+      needs: blueprint.needs,
+    },
+    preferences,
+  );
 
   const questionAnswers = { ...answers };
   const weeks = input.deadlineWeeks;
   const deadlineText = `${weeks} ${weeks === 1 ? 'week' : 'weeks'}`;
-  if (weeks !== undefined && answerText(answers['deadline']) === null) {
+  if (weeks !== undefined) {
     questionAnswers['deadline'] = deadlineText;
   }
 
@@ -347,13 +349,13 @@ export function buildBlueprintSeedState(
     decisions: blueprint.decisions
       .map((decision) => {
         if (decision.kind !== 'build-path') return decision;
-        if (namedPlatforms.length === 0) {
+        if (preferences.named.length === 0) {
           return applyBuildPathSuggestion(decision, buildPathSuggestion);
         }
         const named = applyNamedPlatform(
           decision.options,
           decision.simple.why,
-          namedPlatforms,
+          preferences.named,
         );
         return {
           ...decision,
