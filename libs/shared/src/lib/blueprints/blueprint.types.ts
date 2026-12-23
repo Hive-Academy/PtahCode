@@ -174,14 +174,10 @@ export interface BlueprintRoadmapItem {
 }
 
 /** How much a product kind needs of one trait that separates the build paths. */
-export type BuildPathNeedLevel = 'high' | 'medium' | 'low';
+type BuildPathNeedLevel = 'high' | 'medium' | 'low';
 
-/**
- * What this kind of product needs, as product-kind knowledge. It is one input
- * of the build-path suggestion (`build-path.suggestion.ts`). The user's own
- * facts override it: a need only counts where the user stated nothing.
- */
-export interface BuildPathNeeds {
+/** Product-kind traits described by the blueprint. */
+interface BuildPathNeeds {
   /** Relational data and reports: members, plans, orders, invoices. */
   relationalData: BuildPathNeedLevel;
   /** Screens that several people watch and change at the same time. */
@@ -208,7 +204,7 @@ export interface Blueprint {
   decisions: BlueprintDecision[];
   crossCutting: BlueprintCrossCutting[];
   gaps: BlueprintGap[];
-  /** Product-kind needs; one input of the build-path suggestion. */
+  /** Product-kind needs. */
   needs: BuildPathNeeds;
   features: BlueprintFeature[];
   scope: BlueprintScope;

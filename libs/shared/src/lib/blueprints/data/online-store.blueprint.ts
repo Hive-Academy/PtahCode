@@ -1562,8 +1562,7 @@ export const ONLINE_STORE_BLUEPRINT: Blueprint = {
       why: 'The smaller first version is the recommendation. Each optional feature you turn on adds a part to the map and weeks to the roadmap.',
     },
   ],
-  // Needs: product-kind knowledge for the build-path suggestion. The user's
-  // own facts override each one.
+  // Product-kind needs described by this blueprint.
   // - relationalData high: products, variants, stock, orders and prices
   //   link to each other, and the shop owner needs sales reports.
   // - liveScreens low: a shopper rarely needs a screen that updates live;

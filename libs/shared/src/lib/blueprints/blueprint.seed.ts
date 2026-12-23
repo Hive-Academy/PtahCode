@@ -28,10 +28,7 @@ import type {
 } from '../types/project-state.types';
 import type { NewProjectUnknownFact } from '../types/rpc/rpc-harness.types';
 import type { Blueprint, BlueprintGroup } from './blueprint.types';
-import { applyNamedPlatform } from './build-path.named';
-import { buildPathEvidence } from './build-path.preferences';
-import { suggestBuildPath } from './build-path.suggestion';
-import { applyBuildPathSuggestion } from './data/build-path.decision';
+import { refreshBuildPathSuggestionForState } from './build-path.refresh';
 
 /** What the user gave on the start screen and in the fill-in-the-gaps step. */
 export interface BlueprintSeedInput {
@@ -61,8 +58,6 @@ export type BlueprintSeedResult =
 /** Gap ids the seed fills from its own inputs; every other gap is a question. */
 const NAME_GAP_ID = 'name';
 const GROUPS_GAP_ID = 'groups';
-/** The gap whose answer can name a platform. */
-const SCALE_GAP_ID = 'scale';
 /** The state schema's own bound for a deadline, in weeks. */
 const MAX_DEADLINE_WEEKS = 520;
 
@@ -287,26 +282,6 @@ export function buildBlueprintSeedState(
     });
   }
 
-  // The build path is suggested from the facts, never fixed by the blueprint.
-  // The scale gap can name a platform but does not supply a scoring fact.
-  const scaleAnswer = answerText(answers[SCALE_GAP_ID]);
-  const scaleGap = blueprint.gaps.find((gap) => gap.id === SCALE_GAP_ID);
-  const { scoringFacts, preferences } = buildPathEvidence(
-    facts,
-    scaleAnswer === null || scaleGap === undefined
-      ? undefined
-      : {
-          id: SCALE_GAP_ID,
-          label: scaleGap.label,
-          value: scaleAnswer,
-          source: 'user',
-        },
-  );
-  const buildPathSuggestion = suggestBuildPath(
-    { facts: scoringFacts, needs: blueprint.needs },
-    preferences,
-  );
-
   const questionAnswers = { ...answers };
   const weeks = input.deadlineWeeks;
   const deadlineText = `${weeks} ${weeks === 1 ? 'week' : 'weeks'}`;
@@ -332,45 +307,27 @@ export function buildBlueprintSeedState(
     facts,
     groups,
     parts,
-    // Every decision starts open: the blueprint recommends, the user decides.
-    decisions: blueprint.decisions
-      .map((decision) => {
-        if (decision.kind !== 'build-path') return decision;
-        if (preferences.named.length === 0) {
-          return applyBuildPathSuggestion(decision, buildPathSuggestion);
-        }
-        const named = applyNamedPlatform(
-          decision.options,
-          decision.simple.why,
-          preferences.named,
-        );
-        return {
-          ...decision,
-          options: named.options,
-          simple: { ...decision.simple, why: named.why },
-        };
-      })
-      .map((decision) => ({
-        id: decision.id,
-        title: decision.title,
-        explain: decision.explain,
-        expensive: decision.expensive,
-        ...(decision.expensiveAfter === undefined
-          ? {}
-          : { expensiveAfter: decision.expensiveAfter }),
-        affects: [...decision.affects],
-        options: structuredClone(decision.options),
-        status: 'open',
-        source: 'blueprint',
-        simple: { ...decision.simple },
-        ...(decision.kind === undefined ? {} : { kind: decision.kind }),
-        ...(decision.blocksStage === undefined
-          ? {}
-          : { blocksStage: decision.blocksStage }),
-        ...(decision.learn === undefined
-          ? {}
-          : { learn: structuredClone(decision.learn) }),
-      })),
+    decisions: blueprint.decisions.map((decision) => ({
+      id: decision.id,
+      title: decision.title,
+      explain: decision.explain,
+      expensive: decision.expensive,
+      ...(decision.expensiveAfter === undefined
+        ? {}
+        : { expensiveAfter: decision.expensiveAfter }),
+      affects: [...decision.affects],
+      options: structuredClone(decision.options),
+      status: 'open',
+      source: 'blueprint',
+      simple: { ...decision.simple },
+      ...(decision.kind === undefined ? {} : { kind: decision.kind }),
+      ...(decision.blocksStage === undefined
+        ? {}
+        : { blocksStage: decision.blocksStage }),
+      ...(decision.learn === undefined
+        ? {}
+        : { learn: structuredClone(decision.learn) }),
+    })),
     questions: buildQuestions(blueprint, questionAnswers),
     roadmap: blueprint.roadmap.map((item) => ({
       id: item.id,
@@ -416,7 +373,9 @@ export function buildBlueprintSeedState(
     crossCutting: blueprint.crossCutting.map((item) => ({ ...item })),
     scope: structuredClone(blueprint.scope),
   };
-  const checked = ProjectStateSchema.safeParse(candidate);
+  const checked = ProjectStateSchema.safeParse(
+    refreshBuildPathSuggestionForState(candidate),
+  );
   return checked.success
     ? { kind: 'ok', state: checked.data }
     : { kind: 'invalid', issues: toProjectStateIssues(checked.error) };

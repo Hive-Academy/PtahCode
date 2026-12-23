@@ -1403,8 +1403,7 @@ export const B2B_SAAS_WORKSPACE_BLUEPRINT: Blueprint = {
       why: 'The smaller first version is the recommendation. Each optional feature you turn on adds a part to the map and weeks to the roadmap.',
     },
   ],
-  // Needs: product-kind knowledge for the build-path suggestion. The user's
-  // own facts override each one.
+  // Product-kind needs described by this blueprint.
   // - relationalData high: organizations, seats, roles, plans, invoices and
   //   audit logs are linked records, and customers ask for reports.
   // - liveScreens medium: shared workspaces gain from live updates, but how

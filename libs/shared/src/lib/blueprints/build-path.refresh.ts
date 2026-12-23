@@ -1,127 +1,117 @@
-/**
- * Keeps the build-path suggestion of a project state in line with its facts.
- * Pure and zod-free, so the renderer and the host may both use it. The same
- * rule (`suggestBuildPath`) serves a project that started from the user's own
- * text and one that started from a blueprint: only the needs differ.
- *
- * It never answers the decision and never changes a fact. It acts only on an
- * open `build-path` decision that the user has not touched, and it creates
- * nothing: no decision, no suggestion.
- */
-
 import type {
   ProjectDecision,
   ProjectFact,
   ProjectState,
 } from '../types/project-state.types';
-import { PROJECT_BUILD_PATHS } from '../types/project-state.types';
-import type { BuildPathNeeds } from './blueprint.types';
-import { applyNamedPlatform, isHostWritten } from './build-path.named';
-import { buildPathEvidence } from './build-path.preferences';
-import {
-  describeBuildPathSuggestion,
-  markSuggestedOption,
-  suggestBuildPath,
-} from './build-path.suggestion';
 
-/** Check the same platform field that the blueprint seed received. */
-const SCALE_QUESTION_ID = 'scale';
+const PICK_PATH = 'Ptah does not suggest a path. Pick one of the three paths.';
 
-export function isRefreshableBuildPath(decision: ProjectDecision): boolean {
-  return (
-    decision.kind === 'build-path' &&
-    decision.status === 'open' &&
-    decision.answer === undefined &&
-    decision.source !== 'user'
-  );
-}
+type NamedPlatform = 'supabase' | 'convex';
 
-function scaleAnswerOf(state: ProjectState): ProjectFact | undefined {
-  const question = state.questions.find(
-    (item) => item.id === SCALE_QUESTION_ID,
-  );
-  if (
-    question === undefined ||
-    question.answer === null ||
-    question.answer.trim() === '' ||
-    question.source === 'blueprint' ||
-    question.source === 'unknown'
-  ) {
-    return undefined;
+function namedPlatform(
+  facts: readonly ProjectFact[],
+): NamedPlatform | undefined {
+  const names = new Set<NamedPlatform>();
+  for (const fact of facts) {
+    if (fact.source !== 'user' || fact.id === 'name') continue;
+    switch (fact.value?.trim().toLowerCase()) {
+      case 'convex':
+      case 'convex.dev':
+        names.add('convex');
+        break;
+      case 'supabase':
+      case 'supabase.com':
+        names.add('supabase');
+        break;
+    }
   }
-  return {
-    id: SCALE_QUESTION_ID,
-    label: question.label,
-    value: question.answer,
-    source: question.source,
-  };
+  return names.size === 1 ? [...names][0] : undefined;
 }
 
-/** The options and Simple text from the rule: one option marked, or none. */
-function suggestedOptions(
+function namedCopy(platform: NamedPlatform): string {
+  const label = platform === 'supabase' ? 'Supabase' : 'Convex';
+  return `You named ${label}. Pick a path to confirm your choice.`;
+}
+
+// Recognize persisted host wording without running the retired scoring rule.
+function hostCopy(text: string): boolean {
+  return (
+    text === PICK_PATH ||
+    text === namedCopy('supabase') ||
+    text === namedCopy('convex') ||
+    /^You named (?:Supabase|Convex)(?: and (?:Supabase|Convex))?\. Ptah does not suggest another build path next to that\. Check that this is what you want before you answer\.$/.test(
+      text,
+    ) ||
+    /^Not enough facts yet to suggest a path\.(?: Pick one of the three paths\.)?(?: No clear leader among the three paths\.)?(?: Still missing: [^.]+\.)?$/.test(
+      text,
+    ) ||
+    /^Ptah suggests (?:Supabase|Convex|a custom build), from your facts\. This is a suggestion and an estimate, not an answer\.(?: (?:You said|You expect|This kind of product has) [^.:]+: (?:Supabase|Convex|A custom build) fits\.)+(?: Still missing: [^.]+\.)?$/.test(
+      text,
+    )
+  );
+}
+
+function refreshDecision(
   decision: ProjectDecision,
-  facts: ProjectFact[],
-  needs: Partial<BuildPathNeeds>,
-  preferences: ReturnType<typeof buildPathEvidence>['preferences'],
-): { options: ProjectDecision['options']; why: string } {
-  const suggestion = suggestBuildPath(
-    {
-      facts,
-      needs,
-      excludedPaths: PROJECT_BUILD_PATHS.filter(
-        (path) => !decision.options.some((option) => option.id === path),
-      ),
+  name?: NamedPlatform,
+  previous?: ProjectDecision,
+): ProjectDecision {
+  if (decision.kind !== 'build-path') return decision;
+  const options = decision.options.some(
+    (option) => option.recommended !== undefined,
+  )
+    ? decision.options.map(({ recommended: _mark, ...option }) => option)
+    : decision.options;
+  // A click records the answer. Clearing a legacy flag must never rewrite it.
+  if (
+    decision.status !== 'open' ||
+    decision.answer !== undefined ||
+    decision.source === 'user'
+  ) {
+    return options === decision.options ? decision : { ...decision, options };
+  }
+  const optionsChanged =
+    previous &&
+    (previous.options.length !== decision.options.length ||
+      previous.options.some(
+        (option, index) => option.id !== decision.options[index].id,
+      ));
+  const copy =
+    name && decision.options.some((option) => option.id === name)
+      ? namedCopy(name)
+      : PICK_PATH;
+  const refreshedText = (text?: string) =>
+    optionsChanged || !text?.trim() || hostCopy(text.trim()) ? copy : text;
+  const next = {
+    ...decision,
+    explain: refreshedText(decision.explain),
+    options,
+    simple: {
+      what: decision.title,
+      ...decision.simple,
+      meaning: refreshedText(decision.simple?.meaning ?? decision.explain),
+      why: refreshedText(decision.simple?.why),
     },
-    preferences,
-  );
-  return {
-    options: markSuggestedOption(decision.options, suggestion),
-    why: describeBuildPathSuggestion(suggestion),
   };
+  return JSON.stringify(next) === JSON.stringify(decision) ? decision : next;
 }
 
-/**
- * The state with the build-path suggestion computed from its facts, or the
- * same object when there is nothing to change. `needs` are the blueprint's
- * product-kind needs; an own-text project passes none.
- *
- * Sets `recommended` on exactly one option and writes the reasons into the
- * decision's Simple text, or marks no option and writes the "Not enough facts
- * yet" note. Repeating the call gives the same result. A platform the user
- * named is not scored: no other option stays recommended.
- */
-export function refreshBuildPathSuggestion(
+/** Keep every unanswered build path open for a click, including on older states. */
+export function refreshBuildPathSuggestionForState(
   state: ProjectState,
-  needs: Partial<BuildPathNeeds> = {},
-  optionsChanged = false,
+  previous?: ProjectState,
 ): ProjectState {
-  const index = state.decisions.findIndex(isRefreshableBuildPath);
-  if (index < 0) return state;
-  const decision = state.decisions[index];
-  // A named platform is the user's choice, not a score. Nothing else stays
-  // recommended next to it, and an earlier suggestion for another path goes.
-  const { scoringFacts, preferences } = buildPathEvidence(
-    state.facts,
-    scaleAnswerOf(state),
+  const name = namedPlatform(state.facts);
+  const decisions = state.decisions.map((decision) =>
+    refreshDecision(
+      decision,
+      name,
+      previous?.decisions.find(
+        (item) => item.id === decision.id && item.kind === 'build-path',
+      ),
+    ),
   );
-  const { options, why } =
-    preferences.named.length > 0
-      ? applyNamedPlatform(decision.options, undefined, preferences.named)
-      : suggestedOptions(decision, scoringFacts, needs, preferences);
-  const refreshedText = (text?: string) =>
-    optionsChanged || !text || text.trim() === why || isHostWritten(text, needs)
-      ? why
-      : text;
-  const explain = refreshedText(decision.explain);
-  const simple = {
-    what: decision.title,
-    ...decision.simple,
-    meaning: refreshedText(decision.simple?.meaning ?? decision.explain),
-    why: refreshedText(decision.simple?.why),
-  };
-  const next: ProjectDecision = { ...decision, explain, options, simple };
-  if (JSON.stringify(next) === JSON.stringify(decision)) return state;
-  const decisions = [...state.decisions];
-  decisions[index] = next;
-  return { ...state, decisions };
+  return decisions.every((decision, i) => decision === state.decisions[i])
+    ? state
+    : { ...state, decisions };
 }

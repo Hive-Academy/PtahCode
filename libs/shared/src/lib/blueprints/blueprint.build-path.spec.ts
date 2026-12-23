@@ -10,11 +10,9 @@ import { BlueprintSchema } from './blueprint.schemas';
 import { buildBlueprintSeedState } from './blueprint.seed';
 import type { BlueprintSeedInput } from './blueprint.seed';
 import type { Blueprint, BlueprintDecision } from './blueprint.types';
-import { NOT_ENOUGH_FACTS } from './build-path.suggestion';
 import { B2B_SAAS_WORKSPACE_BLUEPRINT } from './data/b2b-saas-workspace.blueprint';
 import {
   BUILD_PATH_DECISION,
-  applyBuildPathSuggestion,
   buildPathDecisionFor,
 } from './data/build-path.decision';
 import { ONLINE_STORE_BLUEPRINT } from './data/online-store.blueprint';
@@ -313,72 +311,10 @@ describe('buildPathDecisionFor', () => {
     expect(decision.learn?.mistakes).toEqual(['One.']);
     expect(decision.learn?.ask).toBe('Ask.');
   });
-
-  it('marks the suggested option and says why in plain words', () => {
-    const decision = buildPathDecisionFor({
-      ...input,
-      suggestion: {
-        status: 'suggested',
-        path: 'convex',
-        because: ['You said your team writes only TypeScript: Convex fits.'],
-        missing: ['budget'],
-      },
-    });
-    expect(recommendedIds(decision)).toEqual(['convex']);
-    expect(decision.simple.why).toContain('Ptah suggests Convex');
-    expect(decision.simple.why).toContain('not an answer');
-    expect(decision.simple.why).toContain('only TypeScript');
-    expect(decision.simple.why).toContain('Still missing: budget.');
-  });
-
-  it('recommends nothing and says what is missing when there is no suggestion', () => {
-    const decision = buildPathDecisionFor({
-      ...input,
-      suggestion: {
-        status: 'not-enough-facts',
-        because: [],
-        missing: ['expected scale', 'budget'],
-        note: NOT_ENOUGH_FACTS,
-      },
-    });
-    expect(recommendedIds(decision)).toEqual([]);
-    expect(decision.simple.why).toBe(
-      'Not enough facts yet to suggest a path. Pick one of the three paths. Still missing: expected scale; budget.',
-    );
-  });
-
-  it('keeps the tie note after the opening sentence', () => {
-    const why = applyBuildPathSuggestion(buildPathDecisionFor(input), {
-      status: 'not-enough-facts',
-      because: [],
-      missing: [],
-      note: 'No clear leader among the three paths.',
-    }).simple.why;
-    expect(why).toBe(
-      'Not enough facts yet to suggest a path. Pick one of the three paths. No clear leader among the three paths.',
-    );
-  });
-
-  it('clears an earlier recommendation before it applies a new one', () => {
-    const first = applyBuildPathSuggestion(buildPathDecisionFor(input), {
-      status: 'suggested',
-      path: 'supabase',
-      because: [],
-      missing: [],
-    });
-    const second = applyBuildPathSuggestion(first, {
-      status: 'not-enough-facts',
-      because: [],
-      missing: [],
-      note: NOT_ENOUGH_FACTS,
-    });
-    expect(recommendedIds(first)).toEqual(['supabase']);
-    expect(recommendedIds(second)).toEqual([]);
-  });
 });
 
 describe.each(ALL)(
-  'build-path suggestion in the seed: %s',
+  'build-path choice in the seed: %s',
   (_id, blueprint) => {
     const FACTS: ProjectFact[] = [
       { id: 'team', label: 'Team', value: 'yes', source: 'user' },
@@ -394,46 +330,21 @@ describe.each(ALL)(
       expect(decision.simple.why).toBeUndefined();
     });
 
-    it('recommends nothing and says what is missing when no facts are known', () => {
-      const state = seed(blueprint);
-      expect(optionsOf(state).some((option) => option.recommended)).toBe(false);
-      const decision = state.decisions.find(
-        (item) => item.kind === 'build-path',
-      );
-      expect(decision?.simple?.why).toMatch(
-        /^Not enough facts yet to suggest a path\. Pick one of the three paths\. Still missing: /,
-      );
-    });
-
-    it('recommends the suggested path when the facts are known, and still leaves it open', () => {
-      const state = seed(blueprint, { facts: FACTS });
-      const recommended = optionsOf(state).filter(
-        (option) => option.recommended,
-      );
-      expect(recommended.map((option) => option.id)).toEqual(['convex']);
-      const decision = state.decisions.find(
-        (item) => item.kind === 'build-path',
-      );
-      expect(decision?.simple?.why).toContain('Ptah suggests Convex');
-      expect(decision?.simple?.why).toContain('only TypeScript');
-      expect(decision?.status).toBe('open');
-      expect(decision?.answer).toBeUndefined();
-      expect(ProjectStateSchema.safeParse(state).success).toBe(true);
-    });
-
-    it('keeps scale gap prose out of scoring', () => {
-      const withoutScale = FACTS.filter((fact) => fact.id !== 'scale');
-      const open = seed(blueprint, { facts: withoutScale });
-      expect(optionsOf(open).some((option) => option.recommended)).toBe(false);
-      const answered = seed(blueprint, {
-        facts: withoutScale,
-        gapAnswers: { scale: '200 people' },
-      });
-      expect(
-        optionsOf(answered)
-          .filter((option) => option.recommended)
-          .map((option) => option.id),
-      ).toEqual([]);
+    it('leaves all choices open with or without facts', () => {
+      for (const facts of [[], FACTS]) {
+        const state = seed(blueprint, { facts });
+        expect(optionsOf(state).filter((option) => option.recommended)).toEqual(
+          [],
+        );
+        const decision = state.decisions.find(
+          (item) => item.kind === 'build-path',
+        );
+        expect(decision?.simple?.why).toBe(
+          'Ptah does not suggest a path. Pick one of the three paths.',
+        );
+        expect(decision?.status).toBe('open');
+        expect(decision?.answer).toBeUndefined();
+      }
     });
 
     it('ignores unknown facts, so they never count as a no', () => {

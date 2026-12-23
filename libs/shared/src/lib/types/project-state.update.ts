@@ -26,8 +26,7 @@ import {
   toProjectStateIssues,
 } from './project-state.schemas';
 import type { ProjectStateUpdate } from './project-state.schemas';
-import { isRefreshableBuildPath } from '../blueprints/build-path.refresh';
-import { refreshBuildPathSuggestionForState } from '../blueprints/build-path.refresh.blueprint';
+import { refreshBuildPathSuggestionForState } from '../blueprints/build-path.refresh';
 import { isCostlyDecision } from './project-state.build-path';
 import {
   PROJECT_STATE_ARRAY_KEYS,
@@ -980,20 +979,7 @@ export function applyProjectStateUpdate(
   });
   if (issues.length > 0) return reject(issues);
 
-  // The suggestion follows the facts the patch just wrote, so the file the
-  // page reads is already refreshed. It runs before the check below.
-  const nextBuildPath = draft.decisions.find(isRefreshableBuildPath);
-  const previousBuildPath = base.decisions.find(
-    (item) => item.kind === 'build-path' && item.id === nextBuildPath?.id,
-  );
-  const optionsChanged =
-    nextBuildPath !== undefined &&
-    previousBuildPath !== undefined &&
-    (previousBuildPath.options.length !== nextBuildPath.options.length ||
-      previousBuildPath.options.some(
-        (option, index) => option.id !== nextBuildPath.options[index].id,
-      ));
-  const refreshed = refreshBuildPathSuggestionForState(draft, optionsChanged);
+  const refreshed = refreshBuildPathSuggestionForState(draft, base);
   refreshed.revision = recovered ? 1 : base.revision + 1;
   refreshed.updatedAt = now;
   const checked = ProjectStateSchema.safeParse(refreshed);

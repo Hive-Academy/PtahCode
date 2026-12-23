@@ -296,7 +296,7 @@ describe('buildBlueprintSeedState: build path', () => {
       .map((option) => option.id);
   }
 
-  it('uses the complete extracted quote when the model shortens a refusal', () => {
+  it('ignores a refusal extracted by the model', () => {
     const decision = buildPath(
       seed(blueprint, {
         facts: [
@@ -322,13 +322,13 @@ describe('buildBlueprintSeedState: build path', () => {
     expect(buildPath(state).simple?.why).not.toContain('Convex');
   });
 
-  it('suggests a path from the facts when the user named no platform', () => {
+  it('leaves all options unmarked when the user named no platform', () => {
     const state = seed(blueprint, { facts: leaningConvex });
-    expect(recommendedIds(state)).toEqual(['convex']);
+    expect(recommendedIds(state)).toEqual([]);
   });
 
   it.each(['Maybe Supabase', 'Use Supabase and Convex'])(
-    'keeps the independent scoring lead for "%s"',
+    'leaves all options unmarked for "%s"',
     (quote) => {
       const state = seed(blueprint, {
         facts: [
@@ -342,15 +342,15 @@ describe('buildBlueprintSeedState: build path', () => {
           },
         ],
       });
-      expect(recommendedIds(state)).toEqual(['convex']);
-      expect(buildPath(state).simple?.why).toContain('Ptah suggests Convex');
+      expect(recommendedIds(state)).toEqual([]);
+      expect(buildPath(state).simple?.why).not.toContain('You named');
     },
   );
 
   it.each([
     ['Supabase', ' supabase.com '],
     ['Convex', ' CONVEX.dev '],
-  ])('recommends no other path than the %s the user named', (label, said) => {
+  ])('acknowledges the explicit user value for %s', (label, said) => {
     const state = seed(blueprint, {
       facts: [
         ...leaningConvex,
@@ -358,7 +358,7 @@ describe('buildBlueprintSeedState: build path', () => {
           id: 'platform',
           label: 'Platform',
           value: said,
-          source: 'text',
+          source: 'user',
           quote: said,
         },
       ],

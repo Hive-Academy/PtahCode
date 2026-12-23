@@ -886,42 +886,11 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
       expect(text).toContain('"How do you want to build it?"');
     });
 
-    it('recommends only from at least 3 known signals and lists the facts in explain', () => {
+    it('leaves the choice to the user click', () => {
       const text = block(buildNewProjectSeedPrompt(BASE_INTAKE));
-      expect(text).toContain('only when at least 3 of these 8 signals');
-      expect(text).toContain('relational or reporting data');
-      expect(text).toContain('a team that writes only TypeScript');
-      expect(text).toContain('a self-hosting or data-location rule');
-      expect(text).toContain('Unknown is not no');
-      expect(text).toContain('list the facts that led to it in `explain`');
-    });
-
-    it('recommends nothing and says so when the facts are too few or no path leads', () => {
-      const text = block(buildNewProjectSeedPrompt(BASE_INTAKE));
-      expect(text).toContain('mark no option');
-      expect(text).toContain('Not enough facts yet to suggest a path');
-      expect(text).toContain('no clear leader');
-      expect(text).toContain('name the missing signals');
-    });
-
-    it('says the host re-checks the suggestion against the facts', () => {
-      const text = block(buildNewProjectSeedPrompt(BASE_INTAKE));
-      expect(text).toContain('re-checks this suggestion against the facts');
-      expect(text).toContain('write each fact you rely on as a fact');
-    });
-
-    it('keeps the wording a suggestion and honours a platform I named', () => {
-      const text = block(buildNewProjectSeedPrompt(BASE_INTAKE));
-      expect(text).toContain('a suggestion, never an answer: I decide');
-      expect(text).toContain('for a text fact, the whole quote');
-      expect(text).toContain('supabase, supabase.com, convex or convex.dev');
-      expect(text).toContain('save my answer under that id');
-      for (const id of ['relational', 'live', 'team', 'location', 'rules', 'existing', 'budget']) {
-        expect(text).toContain(id + ' (yes/no)');
-      }
-      expect(text).toContain('scale (number)');
-      expect(text).toContain('Never read a platform name out of longer text');
-      expect(text).not.toContain('Recommend one option from my facts');
+      expect(text).toContain('Never set `recommended`');
+      expect(text).toContain('Never claim that I named a platform');
+      expect(text).toContain('I pick a path by clicking its option');
     });
 
     it('describes both platforms and says custom code is not a fourth option', () => {

@@ -1,10 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { refreshBuildPathSuggestionForState } from '../blueprints/build-path.refresh.blueprint';
-import {
-  NOT_ENOUGH_FACTS,
-  suggestBuildPath,
-} from '../blueprints/build-path.suggestion';
+import { refreshBuildPathSuggestionForState } from '../blueprints/build-path.refresh';
 import { buildBlueprintSeedState } from '../blueprints/blueprint.seed';
 import { PAID_COMMUNITY_BLUEPRINT } from '../blueprints/data/paid-community.blueprint';
 import { ProjectStateSchema } from './project-state.schemas';
@@ -140,7 +136,7 @@ describe('applyProjectStateUpdate: blueprint values belong to the host', () => {
 });
 
 describe('applyProjectStateUpdate: build path with a named platform', () => {
-  const LEANS_CONVEX: ProjectFact[] = [
+  const EXTRACTED_FACTS: ProjectFact[] = [
     {
       id: 'relational-data',
       label: 'Data',
@@ -204,7 +200,7 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
     return result.state;
   }
 
-  const NAMES_SUPABASE = {
+  const EXTRACTED_PLATFORM = {
     id: 'platform',
     label: 'Platform',
     value: 'Supabase',
@@ -212,66 +208,40 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
     source: 'text',
   };
 
-  it.each([
-    '< 500 users, no Convex, latency > 1s',
-    '500 users, no Convex, latency > 1s',
-    'Maybe <Convex>',
-    'No Con&#118;ex',
-    'No Con&ZeroWidthSpace;vex',
-    'Avoid Con<span title="a>b">v</span>ex',
-    'Avoid Conᴠex',
-    'No Con&#x76;ex',
-    'No Cοnνеx',
-    'Do not use Cónvex',
-    'Convéx maybe',
-    'No Convex',
-    'We use Convex',
-    'Reject Cоnvex',
-    'Maybe Cоnvex',
-    'like Cоnvex',
-    'Cónvex or Firebase',
-    'Conve\u0301x maybe',
-    'No Con<em>v</em>ex',
-    'No Con&shy;vex',
-    'No Sυpabase',
-    'No Supa<b>base</b>',
-    'Avoid Cоnvex',
-    'Avoid Convex',
-    'Use Convex',
-    'Never use Convex',
-    'Avoid Supabase',
-    'Use Supabase',
-    'Never use Supabase',
-    'No __Convex__',
-    'We use Supabase for auth or storage',
-  ])(
-    'ignores the whole field %j in scoring, seed, update and refresh',
-    (words) => {
-      const platform: ProjectFact = {
-        ...NAMES_SUPABASE,
-        source: 'text',
-        value: words,
-        quote: words,
-      };
-      for (const id of ['scale', 'live', 'platform', 'preferences']) {
-        expect(
-          suggestBuildPath({ facts: [{ ...platform, id }], needs: {} }),
-        ).toEqual(suggestBuildPath({ facts: [], needs: {} }));
-      }
-      for (const signals of [LEANS_CONVEX, LEANS_CONVEX.slice(0, 2)]) {
-        const baseline = seedWith(signals);
-        const score = suggestBuildPath({ facts: signals, needs: {} });
-        const facts = [...signals, platform];
-        expect(suggestBuildPath({ facts, needs: {} })).toEqual(score);
-        for (const state of [
-          seedWith(facts),
-          seedWith(signals, { scale: words }),
-          write(baseline, { upsert: { facts: [platform] } }),
-          refreshBuildPathSuggestionForState(seedWith(facts, { scale: words })),
-        ]) {
-          expect(buildPath(state)).toEqual(buildPath(baseline));
-          expect(buildPath(state).answer).toBeUndefined();
-        }
+  it.each(['agent', 'text'] as const)(
+    'leaves the path open despite misleading %s extractions',
+    (source) => {
+      const facts = [
+        ...EXTRACTED_FACTS,
+        {
+          id: 'live',
+          label: 'Send me email updates?',
+          source,
+          value: 'yes',
+          quote: 'yes',
+        },
+        {
+          id: 'scale',
+          label: 'Budget',
+          source,
+          value: '1,000,000',
+          quote: '1,000,000',
+        },
+        {
+          id: 'preferences',
+          label: 'Never use Supabase for my app.',
+          source,
+          value: 'Supabase',
+          quote: 'Supabase',
+        },
+      ];
+      for (const state of [
+        seedWith(facts),
+        write(seedWith([]), { upsert: { facts } }),
+      ]) {
+        expect(recommended(state)).toEqual([]);
+        expect(JSON.stringify(buildPath(state))).not.toContain('You named');
+        expect(buildPath(state).answer).toBeUndefined();
       }
     },
   );
@@ -307,12 +277,12 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
   it.each(['Convex', '__Convex__'])(
     'replaces agent prose about a removed option written as %s',
     (platform) => {
-      const state = seedWith(LEANS_CONVEX);
+      const state = seedWith(EXTRACTED_FACTS);
       const decision = buildPath(state);
       const why = `Choose ${platform} for live screens.`;
       const named = write(state, {
         upsert: {
-          facts: [NAMES_SUPABASE],
+          facts: [EXTRACTED_PLATFORM],
           decisions: [{ id: decision.id, simple: { ...decision.simple, why } }],
         },
       });
@@ -329,7 +299,9 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
           ],
         },
       });
-      expect(buildPath(removed).simple?.why).toContain('You named Supabase');
+      expect(buildPath(removed).simple?.why).toContain(
+        'Pick one of the three paths',
+      );
       expect(buildPath(removed).simple?.why).not.toContain('Convex');
       expect(recommended(removed)).toEqual([]);
     },
@@ -370,8 +342,8 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
   it.each(['remove', 'add', 'reorder'] as const)(
     'replaces positional agent prose when options %s',
     (change) => {
-      const named = write(seedWith(LEANS_CONVEX), {
-        upsert: { facts: [NAMES_SUPABASE] },
+      const named = write(seedWith(EXTRACTED_FACTS), {
+        upsert: { facts: [EXTRACTED_PLATFORM] },
       });
       const original = buildPath(named);
       const starting =
@@ -415,7 +387,9 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
       const updated = write(agent, {
         upsert: { decisions: [{ id: decision.id, options }] },
       });
-      expect(buildPath(updated).simple?.why).toContain('You named Supabase');
+      expect(buildPath(updated).simple?.why).toContain(
+        'Pick one of the three paths',
+      );
       expect(buildPath(updated).explain).toBe(buildPath(updated).simple?.why);
       expect(buildPath(updated).simple?.meaning).toBe(
         buildPath(updated).explain,
@@ -424,107 +398,36 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
     },
   );
 
-  it('names an exact scale answer independently of a stored scale measurement', () => {
-    const state = seedWith(
-      [
-        ...LEANS_CONVEX,
-        {
-          id: 'scale',
-          label: 'Scale',
-          value: '450',
-          quote: '450',
-          source: 'text',
-        },
-      ],
-      { scale: '  SUPABASE.COM  ' },
-    );
-    for (const current of [state, write(state, { set: { title: 'Later' } })]) {
-      expect(buildPath(current).simple?.why).toContain('You named Supabase.');
-      expect(buildPath(current).answer).toBeUndefined();
-    }
-  });
-
-  it('keeps numeric scale fact precedence over a different numeric gap answer', () => {
-    const facts: ProjectFact[] = [
-      ...LEANS_CONVEX,
-      {
-        id: 'scale',
-        label: 'Scale',
-        value: '300',
-        quote: '300',
-        source: 'text',
-      },
-    ];
-    const expected = buildPath(seedWith(facts)).simple?.why;
-    expect(expected).toContain('Ptah suggests Convex');
-    const seed = seedWith(facts, { scale: '1 million' });
-    const refreshed = write(seed, { set: { title: 'Later' } });
-    expect(buildPath(seed).simple?.why).toBe(expected);
-    expect(buildPath(refreshed).simple?.why).toBe(expected);
-  });
-
-  it('refreshes every named-platform copy after a reorder and a later refusal', () => {
-    const fact = { ...NAMES_SUPABASE, value: 'Convex', quote: 'Convex' };
-    const named = write(seedWith(LEANS_CONVEX), { upsert: { facts: [fact] } });
-    const decision = buildPath(named);
-    const reordered = write(named, {
-      upsert: {
-        decisions: [
-          { id: decision.id, options: [...decision.options].reverse() },
-        ],
-      },
-    });
-    expect(buildPath(reordered).explain).toContain('You named Convex');
-    const refused = write(reordered, {
-      upsert: {
-        facts: [{ ...fact, quote: 'Avoid Convex' }],
-      },
-    });
-    expect(recommended(refused)).toEqual(['convex']);
-    const expected = buildPath(seedWith(LEANS_CONVEX)).simple?.why;
-    expect(buildPath(refused)).toMatchObject({
-      explain: expected,
-      simple: { meaning: expected, why: expected },
-    });
-    expect(JSON.stringify(buildPath(refused))).not.toContain(
-      'You named Convex',
-    );
-  });
-
-  it.each(['scored', 'missing'] as const)(
-    'replaces all trimmed %s host copies when the evidence changes',
-    (kind) => {
-      const seed = seedWith(kind === 'scored' ? LEANS_CONVEX : []);
-      const decision = buildPath(seed);
-      const oldText = decision.simple?.why;
-      expect(oldText).toContain(
-        kind === 'scored' ? 'Ptah suggests Convex' : NOT_ENOUGH_FACTS,
-      );
-      const copied = write(seed, {
+  it.each([
+    'Not enough facts yet to suggest a path. Still missing: expected scale; budget.',
+    'Not enough facts yet to suggest a path. Pick one of the three paths. No clear leader among the three paths.',
+    'Ptah suggests Convex, from your facts. This is a suggestion and an estimate, not an answer. You said people work on live shared screens: Convex fits. You expect a small number of users: Convex fits. Still missing: budget.',
+    'You named Supabase. Ptah does not suggest another build path next to that. Check that this is what you want before you answer.',
+  ])('replaces legacy host wording in every field: %s', (oldText) => {
+    const seed = seedWith([]);
+    const decision = buildPath(seed);
+    const current = buildPath(
+      write(seed, {
         upsert: {
           decisions: [
             {
               id: decision.id,
-              explain: `  ${oldText}  `,
-              simple: {
-                ...decision.simple,
-                meaning: `\n${oldText}\n`,
-                why: ` ${oldText} `,
-              },
+              explain: oldText,
+              simple: { ...decision.simple, meaning: oldText, why: oldText },
             },
           ],
         },
-      });
-      const changed = write(copied, { upsert: { facts: [NAMES_SUPABASE] } });
-      const current = buildPath(changed);
-      expect(current.explain).toContain('You named Supabase.');
-      expect(current.simple?.meaning).toBe(current.explain);
-      expect(current.simple?.why).toBe(current.explain);
-    },
-  );
+      }),
+    );
+    expect(current.explain).toBe(
+      'Ptah does not suggest a path. Pick one of the three paths.',
+    );
+    expect(current.simple?.meaning).toBe(current.explain);
+    expect(current.simple?.why).toBe(current.explain);
+  });
 
   it('keeps agent prose sharing a host prefix through an evidence change', () => {
-    const seed = seedWith(LEANS_CONVEX);
+    const seed = seedWith(EXTRACTED_FACTS);
     const decision = buildPath(seed);
     const prose = 'You named Convex during the planning session.';
     const edited = write(seed, {
@@ -538,7 +441,9 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
         ],
       },
     });
-    const refreshed = write(edited, { upsert: { facts: [NAMES_SUPABASE] } });
+    const refreshed = write(edited, {
+      upsert: { facts: [EXTRACTED_PLATFORM] },
+    });
     expect(buildPath(refreshed)).toMatchObject({
       explain: prose,
       simple: { meaning: prose, why: prose },
@@ -546,27 +451,30 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
   });
 
   it.each(['', '   '])('replaces a blank agent explanation (%j)', (why) => {
-    const seed = seedWith(LEANS_CONVEX);
+    const seed = seedWith(EXTRACTED_FACTS);
     const decision = buildPath(seed);
     const state = write(seed, {
       upsert: {
-        facts: [NAMES_SUPABASE],
+        facts: [EXTRACTED_PLATFORM],
         decisions: [{ id: decision.id, simple: { ...decision.simple, why } }],
       },
     });
-    expect(buildPath(state).simple?.why).toContain('You named Supabase');
+    expect(buildPath(state).simple?.why).toContain(
+      'Pick one of the three paths',
+    );
   });
 
   it.each([false, true])(
-    'clears advice when the scored or named option is removed (named=%s)',
+    'clears advice when an option is removed (trusted name=%s)',
     (named) => {
-      const state = seedWith(LEANS_CONVEX);
+      const state = seedWith(
+        named
+          ? [{ ...EXTRACTED_PLATFORM, source: 'user', value: 'Convex' }]
+          : [],
+      );
       const decision = buildPath(state);
       const changed = write(state, {
         upsert: {
-          facts: named
-            ? [{ ...NAMES_SUPABASE, value: 'Convex', quote: 'Convex' }]
-            : [],
           decisions: [
             {
               id: decision.id,
@@ -580,26 +488,8 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
     },
   );
 
-  it('starts with the suggestion from the facts when the text names no platform', () => {
-    expect(recommended(seedWith(LEANS_CONVEX))).toEqual(['convex']);
-  });
-
-  it('keeps the named platform through an update and through every later refresh', () => {
-    const seeded = seedWith(LEANS_CONVEX);
-    const named = write(seeded, { upsert: { facts: [NAMES_SUPABASE] } });
-    expect(recommended(named)).toEqual([]);
-    expect(buildPath(named).simple?.why).toContain('You named Supabase');
-    expect(buildPath(named).simple?.why).not.toContain('Ptah suggests');
-
-    const later = write(named, { set: { title: 'Another title' } });
-    expect(recommended(later)).toEqual([]);
-    expect(buildPath(later).simple?.why).toContain('You named Supabase');
-    expect(buildPath(later).status).toBe('open');
-    expect(buildPath(later).answer).toBeUndefined();
-  });
-
   it('preserves the decided build path through a fact write and a title change', () => {
-    const seeded = seedWith(LEANS_CONVEX);
+    const seeded = seedWith(EXTRACTED_FACTS);
     const { id, expensive } = buildPath(seeded);
     expect(expensive).toBe(true);
     const decided = write(seeded, {
@@ -609,12 +499,13 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
       status: 'decided',
       answer: 'convex',
     });
+    expect(refreshBuildPathSuggestionForState(decided)).toBe(decided);
     const before = JSON.stringify(buildPath(decided));
 
-    const named = write(decided, { upsert: { facts: [NAMES_SUPABASE] } });
+    const named = write(decided, { upsert: { facts: [EXTRACTED_PLATFORM] } });
     expect(JSON.stringify(buildPath(named))).toBe(before);
     const uncertain = write(named, {
-      upsert: { facts: [{ ...NAMES_SUPABASE, quote: 'Supabase is out' }] },
+      upsert: { facts: [{ ...EXTRACTED_PLATFORM, quote: 'Supabase is out' }] },
     });
     expect(JSON.stringify(buildPath(uncertain))).toBe(before);
     const renamed = write(uncertain, { set: { title: 'Another title' } });
@@ -622,8 +513,8 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
   });
 
   it('clears a recommendation the agent writes for another platform than the named one', () => {
-    const named = write(seedWith(LEANS_CONVEX), {
-      upsert: { facts: [NAMES_SUPABASE] },
+    const named = write(seedWith(EXTRACTED_FACTS), {
+      upsert: { facts: [EXTRACTED_PLATFORM] },
     });
     const decision = buildPath(named);
     const remarked = write(named, {
@@ -642,10 +533,8 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
     expect(recommended(remarked)).toEqual([]);
   });
 
-  it('keeps an option and a reason the agent wrote for the named platform', () => {
-    const named = write(seedWith(LEANS_CONVEX), {
-      upsert: { facts: [NAMES_SUPABASE] },
-    });
+  it('clears a matching agent mark even when a trusted user fact names the option', () => {
+    const named = seedWith([{ ...EXTRACTED_PLATFORM, source: 'user' }]);
     const decision = buildPath(named);
     const reason = 'I recommend Supabase, because it is the one you asked for.';
     const agent = write(named, {
@@ -662,20 +551,8 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
         ],
       },
     });
-    expect(recommended(agent)).toEqual(['supabase']);
+    expect(recommended(agent)).toEqual([]);
     expect(buildPath(agent).simple?.why).toBe(reason);
-    expect(recommended(write(agent, { set: { title: 'Again' } }))).toEqual([
-      'supabase',
-    ]);
-  });
-
-  it('gives an unnamed project the suggestion from the facts once they are enough', () => {
-    const seeded = seedWith(LEANS_CONVEX.slice(0, 2));
-    expect(recommended(seeded)).toEqual([]);
-    expect(buildPath(seeded).simple?.why).toContain('Not enough facts');
-
-    const written = write(seeded, { upsert: { facts: [LEANS_CONVEX[2]] } });
-    expect(recommended(written)).toEqual(['convex']);
-    expect(buildPath(written).simple?.why).toContain('Ptah suggests Convex');
+    expect(recommended(write(agent, { set: { title: 'Again' } }))).toEqual([]);
   });
 });

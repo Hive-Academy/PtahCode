@@ -511,7 +511,7 @@ describe('project-state-io', () => {
       expect(fs.writeFile).not.toHaveBeenCalled();
     });
 
-    it('refreshes the build-path suggestion from the facts after each patch', async () => {
+    it('persists unmarked build paths after fact patches', async () => {
       store(fs, JSON.stringify(seed()));
       await updateProjectState(
         fs,
@@ -521,7 +521,7 @@ describe('project-state-io', () => {
       );
       const before = stored(fs).decisions.find((d) => d.id === 'build-path');
       expect(recommendedIds(stored(fs))).toEqual([]);
-      expect(before?.simple?.why).toContain('Not enough facts yet');
+      expect(before?.simple?.why).toContain('Pick one of the three paths');
 
       const facts = [
         {
@@ -554,10 +554,10 @@ describe('project-state-io', () => {
       );
       expect(result.kind).toBe('written');
       const after = stored(fs);
-      expect(recommendedIds(after)).toEqual(['supabase']);
+      expect(recommendedIds(after)).toEqual([]);
       expect(
         after.decisions.find((d) => d.id === 'build-path')?.simple?.why,
-      ).toContain('Ptah suggests Supabase');
+      ).toContain('Pick one of the three paths');
       expect((await readProjectState(fs, ROOT)).kind).toBe('ok');
     });
 

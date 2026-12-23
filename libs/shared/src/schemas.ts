@@ -37,7 +37,7 @@ export * from './lib/types/project-state.seed';
 export * from './lib/blueprints/blueprint.schemas';
 export * from './lib/blueprints/blueprint.registry';
 export * from './lib/blueprints/blueprint.seed';
-export * from './lib/blueprints/build-path.refresh.blueprint';
+export { refreshBuildPathSuggestionForState } from './lib/blueprints/build-path.refresh';
 export * from './lib/blueprints/data/paid-community.blueprint';
 export * from './lib/blueprints/data/b2b-saas-workspace.blueprint';
 export * from './lib/blueprints/data/online-store.blueprint';

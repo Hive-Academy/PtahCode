@@ -366,24 +366,8 @@ const BUILD_PATH_BLOCK = [
   'Early in discovery, add one decision with id `build-path` and ' +
     '`kind: "build-path"` and `expensive: true`. It has three options, with ' +
     'ids `supabase`, `convex` and `custom`. Ask it in plain words: "How do ' +
-    'you want to build it?" A recommendation is a suggestion, never an ' +
-    'answer: I decide. A whole user value or, for a text fact, the whole quote, ' +
-    'trimmed and case-insensitive, can name supabase, supabase.com, convex or convex.dev. ' +
-    'A named platform stays open for confirmation. Never read a platform name out of longer text. ' +
-    'Otherwise recommend an option only when at least 3 of these 8 signals are known. ' +
-    'When you need a signal, ask me a yes/no question (a number question for scale) and save my answer under that id. ' +
-    'Use relational (yes/no): relational or reporting data; live (yes/no): live shared screens; ' +
-    'team (yes/no): a team that writes only TypeScript; location (yes/no): a self-hosting or data-location rule; ' +
-    'rules (yes/no): special business rules; existing (yes/no): existing systems to connect; ' +
-    'scale (number): expected user count; budget (yes/no): a tight budget. ' +
-    'For extracted and agent facts the whole quote must also give the same structured answer. Unknown is not no. Then ' +
-    'mark one option `recommended` and list the facts that led to it in ' +
-    '`explain`, in short plain sentences. Never mark an option because it is ' +
-    'popular. With fewer than 3 known signals, or no clear leader, mark no ' +
-    'option, write "Not enough facts yet to suggest a path. Pick one of the three paths." in `explain`, ' +
-    'and name the missing signals. After each update the host re-checks ' +
-    'this suggestion against the facts, so write each fact you rely on as a ' +
-    'fact.',
+    'you want to build it?" Never set `recommended`. Never claim that I named a platform. ' +
+    'Leave the decision open. I pick a path by clicking its option.',
   '',
   '- Supabase is hosted Postgres with sign-in, file storage, realtime and ' +
     'row-level access rules. Convex is a hosted reactive backend: the data ' +

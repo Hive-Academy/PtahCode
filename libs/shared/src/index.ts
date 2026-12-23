@@ -103,8 +103,6 @@ export * from './lib/types/project-state.root';
 export * from './lib/types/project-state.build-path';
 export * from './lib/types/project-state.terms';
 export * from './lib/blueprints/blueprint.types';
-export * from './lib/blueprints/build-path.suggestion';
-export * from './lib/blueprints/build-path.refresh';
 export * from './lib/types/rpc/rpc-error-codes.types';
 export * from './lib/types/rpc/rpc-persistence.types';
 export * from './lib/types/rpc/rpc-readiness.types';

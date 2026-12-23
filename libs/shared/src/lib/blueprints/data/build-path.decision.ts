@@ -1,10 +1,4 @@
 import type { BlueprintDecision } from '../blueprint.types';
-import {
-  describeBuildPathSuggestion,
-  markSuggestedOption,
-} from '../build-path.suggestion';
-import type { BuildPathSuggestion } from '../build-path.suggestion';
-
 /**
  * The "How do you want to build it?" decision, shared by every blueprint. It
  * holds only what does not depend on the product kind: the three build paths,
@@ -153,38 +147,13 @@ export const BUILD_PATH_DECISION: BlueprintDecision = {
 };
 
 /** What differs between blueprints; the rest is `BUILD_PATH_DECISION`. */
-export interface BuildPathDecisionInput {
+interface BuildPathDecisionInput {
   /** Part ids the build path affects. */
   affects: string[];
   /** Mistakes people make with this kind of product. */
   mistakes: string[];
   /** Text for the composer, never sent by the page. */
   ask: string;
-  /**
-   * The suggestion computed from the user's facts and the blueprint's needs
-   * (`suggestBuildPath`). Absent in a blueprint data file: the seed applies it
-   * once the facts are known. Never a fixed winner.
-   */
-  suggestion?: BuildPathSuggestion;
-}
-
-/**
- * The decision with the suggestion applied: `recommended` on the suggested
- * option only when the status is `suggested`, and the Simple text says why.
- * Any `recommended` flag already on an option is cleared first.
- */
-export function applyBuildPathSuggestion(
-  decision: BlueprintDecision,
-  suggestion: BuildPathSuggestion,
-): BlueprintDecision {
-  return {
-    ...decision,
-    simple: {
-      ...decision.simple,
-      why: describeBuildPathSuggestion(suggestion),
-    },
-    options: markSuggestedOption(decision.options, suggestion),
-  };
 }
 
 /** The shared decision with this blueprint's affected parts and advice. */
@@ -194,7 +163,7 @@ export function buildPathDecisionFor(
   const shared = JSON.parse(
     JSON.stringify(BUILD_PATH_DECISION),
   ) as typeof BUILD_PATH_DECISION;
-  const decision: BlueprintDecision = {
+  return {
     ...shared,
     affects: [...input.affects],
     ...(shared.learn === undefined
@@ -207,7 +176,4 @@ export function buildPathDecisionFor(
           },
         }),
   };
-  return input.suggestion === undefined
-    ? decision
-    : applyBuildPathSuggestion(decision, input.suggestion);
 }
