@@ -254,4 +254,122 @@ describe('CliSetupService', () => {
     expect(jest.getTimerCount()).toBe(0);
     expect(service.signInWatch('claude-cli')()).toBe('watching');
   });
+
+  it('retries failed capability probes with bounded backoff and stops on disconnect or destroy', async () => {
+    const { service, rpc, connected } = setup();
+    rpc.call
+      .mockResolvedValueOnce(rpcError('timeout'))
+      .mockResolvedValueOnce(rpcError('timeout'))
+      .mockResolvedValueOnce(rpcSuccess({ state: null }));
+    TestBed.flushEffects();
+    await jest.advanceTimersByTimeAsync(0);
+    expect(service.available).toBe(false);
+    expect(rpc.call).toHaveBeenCalledTimes(1);
+    expect(jest.getTimerCount()).toBe(1);
+
+    await jest.advanceTimersByTimeAsync(999);
+    expect(rpc.call).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(rpc.call).toHaveBeenCalledTimes(2);
+    expect(service.available).toBe(false);
+
+    await jest.advanceTimersByTimeAsync(2_000);
+    expect(rpc.call).toHaveBeenCalledTimes(3);
+    expect(service.available).toBe(true);
+    expect(jest.getTimerCount()).toBe(0);
+
+    // Bounded at 3 retries after the initial failure, and clears on disconnect/destroy.
+    connected.set(false);
+    TestBed.flushEffects();
+    rpc.call.mockResolvedValue(rpcError('timeout'));
+    connected.set(true);
+    TestBed.flushEffects();
+    await jest.advanceTimersByTimeAsync(0);
+    expect(rpc.call).toHaveBeenCalledTimes(4);
+    await jest.advanceTimersByTimeAsync(1_000);
+    await jest.advanceTimersByTimeAsync(2_000);
+    await jest.advanceTimersByTimeAsync(4_000);
+    await jest.advanceTimersByTimeAsync(20_000);
+    expect(rpc.call).toHaveBeenCalledTimes(7);
+    expect(jest.getTimerCount()).toBe(0);
+
+    // Stops scheduled retry immediately on disconnect and destroy.
+    connected.set(false);
+    TestBed.flushEffects();
+    connected.set(true);
+    TestBed.flushEffects();
+    await jest.advanceTimersByTimeAsync(0);
+    expect(jest.getTimerCount()).toBe(1);
+    connected.set(false);
+    TestBed.flushEffects();
+    expect(jest.getTimerCount()).toBe(0);
+
+    connected.set(true);
+    TestBed.flushEffects();
+    await jest.advanceTimersByTimeAsync(0);
+    expect(jest.getTimerCount()).toBe(1);
+    TestBed.resetTestingModule();
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('refreshes non-claude running snapshots after disconnect and reconnect', async () => {
+    const { service, rpc, connected } = await setupAvailable();
+    const codexRunning: CliInstallState = {
+      ...running,
+      providerId: 'openai-codex',
+      runId: 'codex-run',
+    };
+    push(service, codexRunning);
+    expect(service.installState('openai-codex')()).toEqual(codexRunning);
+
+    connected.set(false);
+    TestBed.flushEffects();
+    rpc.call.mockImplementation(async () => rpcSuccess({ state: null }));
+    connected.set(true);
+    TestBed.flushEffects();
+    await jest.advanceTimersByTimeAsync(0);
+    expect(rpc.call).toHaveBeenCalledWith(
+      'agent:getCliInstallState',
+      { providerId: 'openai-codex' },
+      { timeout: 15_000 },
+    );
+    expect(service.installState('openai-codex')()).toBeNull();
+  });
+
+  it('R7: refreshes other running providers when refreshState proves capability during a probe retry wait', async () => {
+    const { service, rpc, connected } = await setupAvailable();
+    const codexRunning: CliInstallState = {
+      ...running,
+      providerId: 'openai-codex',
+      runId: 'codex-run',
+    };
+    push(service, codexRunning);
+    expect(service.installState('openai-codex')()).toEqual(codexRunning);
+
+    connected.set(false);
+    TestBed.flushEffects();
+    rpc.call.mockImplementation(async (_method: string, args: unknown) => {
+      const providerId = (args as { providerId?: string })?.providerId;
+      if (providerId === 'claude-cli') return rpcError('timeout');
+      return rpcSuccess({ state: null });
+    });
+    connected.set(true);
+    TestBed.flushEffects();
+    await jest.advanceTimersByTimeAsync(0);
+    expect(service.available).toBe(false);
+    expect(jest.getTimerCount()).toBe(1);
+
+    const refreshed = await service.refreshState('kimi-cli');
+    expect(refreshed).toBe(true);
+    expect(service.available).toBe(true);
+    expect(jest.getTimerCount()).toBe(0);
+    await jest.advanceTimersByTimeAsync(0);
+
+    expect(rpc.call).toHaveBeenCalledWith(
+      'agent:getCliInstallState',
+      { providerId: 'openai-codex' },
+      { timeout: 15_000 },
+    );
+    expect(service.installState('openai-codex')()).toBeNull();
+  });
 });
