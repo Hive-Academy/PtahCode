@@ -38,6 +38,8 @@ const NON_PRODUCTION_FILE =
 const DIRECT_GIT_CALL: readonly RegExp[] = [
   // execFile('git', ...), spawn('git', ...), crossSpawn('git', ...), ...
   /(?:execFile|execFileSync|execFileAsync|spawn|spawnSync|crossSpawn|exec|execSync)\w*\(\s*['"`]git['"`]/,
+  // A shell command string: execSync('git status'), exec(`git log ${ref}`)
+  /(?:exec|execSync)\w*\(\s*['"`]git\s/,
   // promisify(execFile)('git', ...)
   /promisify\(\s*(?:execFile|execFileSync|spawn)\w*\s*\)\(\s*['"`]git['"`]/,
   // spawner.spawnProcess({ command: 'git', ... })
@@ -93,6 +95,16 @@ for (const scanRoot of SCAN_ROOTS) {
 }
 
 describe('host source files that start git', () => {
+  it.each([
+    "execFile('git', args)",
+    "spawn('git', args)",
+    "execSync('git status', { cwd })",
+    'exec(`git log ${ref}`)',
+    "promisify(execFile)('git', args)",
+  ])('recognizes the launch %s', (source) => {
+    expect(DIRECT_GIT_CALL.some((pattern) => pattern.test(source))).toBe(true);
+  });
+
   it('finds the shared runner, so the scan is not empty', () => {
     expect(filesThatStartGit.map((entry) => entry.file)).toContain(
       'libs/backend/vscode-core/src/utils/exec-git.ts',

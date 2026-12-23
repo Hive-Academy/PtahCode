@@ -187,6 +187,16 @@ interface ReadForm {
   readonly shortListing: string;
   /** True when a form without operands is a listing. */
   readonly bareIsListing: boolean;
+  /**
+   * Long options that take the next argument as the value, but use HEAD when
+   * they are the last argument (`branch --merged`).
+   */
+  readonly lastArgDefault?: readonly string[];
+  /**
+   * True when option parsing ends at the first operand and every later
+   * argument is an operand (the legacy form of `git config`).
+   */
+  readonly stopAtOperand?: boolean;
 }
 
 interface ParsedForm {
@@ -201,6 +211,7 @@ interface ParsedForm {
 function parseForm(
   rest: readonly string[],
   form: ReadForm,
+  stopAtOperand = form.stopAtOperand === true,
 ): ParsedForm | undefined {
   let listing = false;
   let operands = 0;
@@ -212,6 +223,10 @@ function parseForm(
     }
     if (arg === '-' || !arg.startsWith('-')) {
       operands += 1;
+      if (stopAtOperand) {
+        operands += rest.length - index - 1;
+        break;
+      }
       continue;
     }
     if (arg.startsWith('--')) {
@@ -223,8 +238,11 @@ function parseForm(
         return undefined;
       }
       if (needsValue && equals === -1) {
-        if (index + 1 >= rest.length) return undefined;
-        index += 1;
+        if (index + 1 >= rest.length) {
+          if (!form.lastArgDefault?.includes(name)) return undefined;
+        } else {
+          index += 1;
+        }
       }
       listing ||= isListing;
       continue;
@@ -289,6 +307,7 @@ const BRANCH_READ: ReadForm = {
   shortWithValue: '',
   shortListing: 'lar',
   bareIsListing: true,
+  lastArgDefault: ['--merged', '--no-merged'],
 };
 
 const CONFIG_READ: ReadForm = {
@@ -317,6 +336,7 @@ const CONFIG_READ: ReadForm = {
   shortWithValue: 'f',
   shortListing: 'l',
   bareIsListing: false,
+  stopAtOperand: true,
 };
 
 const SYMBOLIC_REF_READ: ReadForm = {
@@ -357,6 +377,7 @@ const TAG_READ: ReadForm = {
   shortWithValue: '',
   shortListing: 'l',
   bareIsListing: true,
+  lastArgDefault: ['--merged', '--no-merged'],
 };
 
 /**
@@ -373,7 +394,8 @@ const GIT_CONDITIONAL_READ_SUBCOMMANDS: Readonly<
   config: (rest) =>
     isReadForm(rest, CONFIG_READ) ||
     ((rest[0] === 'get' || rest[0] === 'list') &&
-      parseForm(rest.slice(1), CONFIG_READ) !== undefined),
+      // After `get` or `list`, the options can follow the operands.
+      parseForm(rest.slice(1), CONFIG_READ, false) !== undefined),
   // `git symbolic-ref [-q] [--short] HEAD`, without a target.
   'symbolic-ref': (rest) => parseForm(rest, SYMBOLIC_REF_READ)?.operands === 1,
   // `git remote`, `git remote -v`, `git remote get-url <name>`. A leading

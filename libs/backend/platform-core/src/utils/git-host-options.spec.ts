@@ -170,6 +170,9 @@ describe('gitHostOptionArgs', () => {
         ['branch', '-r'],
         ['branch', '--contains', 'abc123'],
         ['branch', '--merged', 'main'],
+        // A filter at the end of the arguments uses HEAD.
+        ['branch', '--merged'],
+        ['branch', '--no-merged'],
         ['branch', '--points-at', 'HEAD'],
         ['branch', '-vl', 'topic*'],
         ['branch', '--format=%(refname)', '--contains', 'abc123'],
@@ -239,6 +242,10 @@ describe('gitHostOptionArgs', () => {
         // The key and the value are operands after `--`.
         ['config', '--local', '--', 'review.example', '--get'],
         ['config', '--', 'a.b', '--list'],
+        // The legacy form ends option parsing at the first operand: the
+        // value here is the text `--list` or `--get`.
+        ['config', '--local', 'review.example', '--list'],
+        ['config', 'a.b', '--get'],
         // An option value is not an option: `--list` is the file name here.
         ['config', '-f', '--list', 'review.example', 'value'],
         ['config', '--file', '--list', 'review.example', 'value'],
@@ -326,6 +333,8 @@ describe('gitHostOptionArgs', () => {
         ['tag', '--list', 'v*'],
         ['tag', '--contains', 'abc123'],
         ['tag', '--points-at', 'HEAD'],
+        ['tag', '--merged'],
+        ['tag', '--no-merged'],
         ['tag', '-il', 'v*'],
         [
           'tag',
