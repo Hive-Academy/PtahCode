@@ -479,6 +479,14 @@ describe('ProjectOutboxService', () => {
       expect(record().entries[0].phase).toBe('sent-seen');
       expect(record().confirmations).toEqual({ auth: 'sso' });
       expect(stored()?.confirmations).toEqual({ auth: 'sso' });
+      const changed = auth({ title: 'How do paying customers sign in?' });
+      store.applyPush(ROOT, {
+        kind: 'ok',
+        state: makeState({ revision: 2, decisions: [changed] }),
+      });
+      TestBed.tick();
+      expect(record().confirmations).toEqual({});
+      expect(outbox.storageNotice()).toContain('Please confirm it again');
     });
 
     it('does not count an older message, an assistant message, or other text', () => {
@@ -593,6 +601,21 @@ describe('ProjectOutboxService', () => {
       expect(queue.get('tab-1')).toBe(
         'Remove the part "API" from the project.',
       );
+    });
+
+    it('removes only the obsolete queued answer when its option changes while open', () => {
+      outbox.draftDecision(ROOT, auth(), 'sso');
+      outbox.draftPartRemoval(ROOT, { id: 'api', name: 'API' });
+      outbox.composeDrafted(ROOT, 'tab-1');
+      const changed = auth();
+      changed.options[0].label = 'Paid';
+      store.applyPush(ROOT, {
+        kind: 'ok',
+        state: makeState({ revision: 2, decisions: [changed] }),
+      });
+      TestBed.tick();
+      expect(queue.get('tab-1')).toBe('Remove the part "API" from the project.');
+      expect(outbox.storageNotice()).toContain('Please confirm it again');
     });
 
     it('removes a contradicted answer from its originating tab after another tab opens the root', () => {

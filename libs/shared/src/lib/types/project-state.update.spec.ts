@@ -969,6 +969,16 @@ describe('applyProjectStateUpdate costly decision removal and rewrite', () => {
     expect(messages(result)).toContain('options cannot be changed');
   });
 
+  it('rejects changing the question and answering a costly decision in the same patch', () => {
+    const state = base();
+    const { id, options } = state.decisions[0];
+    const result = run(ok(state), parse({
+      upsert: { decisions: [{ id, options, title: 'Pay for hosting?', status: 'decided', answer: 'a' }] },
+    }));
+    expect(result.kind).toBe('rejected');
+    expect(messages(result)).toContain('title cannot be changed in the patch that answers it');
+  });
+
   it('records a costly answer when the options match the stored choices', () => {
     const state = base();
     const { id, options } = state.decisions[0];

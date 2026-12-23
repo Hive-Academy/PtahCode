@@ -13,16 +13,20 @@ import type {
   ProjectDecision,
   ProjectPart,
   ProjectQuestion,
+  ProjectState,
 } from '@ptah-extension/shared';
 import {
   applyOutbox,
+  choiceFingerprint,
   clampEntryText,
   decisionAnswerText,
   emptyOutboxRecord,
+  matchesChoice,
   parseOutboxRecordCounting,
   partRemovalText,
   questionAnswerText,
   reconcileOutbox,
+  reconcileOutboxResult,
   type OutboxEntry,
   type OutboxEntryKind,
   type OutboxRecord,
@@ -108,9 +112,12 @@ export class ProjectOutboxService {
       for (const [rootKey, record] of records) {
         const state = entries.get(rootKey)?.state;
         if (!state) continue;
-        const next = reconcileOutbox(record, state);
+        const { record: next, choiceChanged } = reconcileOutboxResult(record, state);
         if (next !== record) {
           untracked(() => {
+            if (choiceChanged) {
+              this._storageNotice.set('The choice changed after you answered. Please confirm it again.');
+            }
             this.dropQueuedText(record, next);
             this.write(rootKey, next);
           });
@@ -137,7 +144,8 @@ export class ProjectOutboxService {
           ),
         );
         if (seen.length > 0) {
-          untracked(() => this.markSent(rootKey, seen));
+          const state = this.store.entry(rootKey)().state;
+          untracked(() => this.markSent(rootKey, seen, state));
         }
       }
     });
@@ -187,12 +195,15 @@ export class ProjectOutboxService {
     decision: Pick<ProjectDecision, 'id' | 'title' | 'options'>,
     optionId: string,
   ): boolean {
+    const storedDecision = this.store.entry(rootKey)().state?.decisions.find((item) => item.id === decision.id);
+    if (!storedDecision) return false;
     const option = decision.options.find((o) => o.id === optionId);
     if (!option) return false;
     return this.draft(rootKey, {
       kind: 'decision',
       targetId: decision.id,
       value: option.id,
+      fingerprint: choiceFingerprint({ ...storedDecision, ...decision }, option),
       text: decisionAnswerText(decision, option.label),
     });
   }
@@ -359,10 +370,15 @@ export class ProjectOutboxService {
   ): void {
     this.ensureLoaded(rootKey);
     const record = this.records().get(rootKey) ?? emptyOutboxRecord();
+    const decision = this.store.entry(rootKey)().state?.decisions.find((item) => item.id === decisionId);
+    const option = decision?.options.find((item) => item.id === optionId);
+    if (!decision || !option) return;
+    const fingerprint = choiceFingerprint(decision, option);
     this.write(rootKey, {
       ...record,
       stateId: record.stateId || this.currentStateId(rootKey),
       confirmations: { ...record.confirmations, [decisionId]: optionId },
+      confirmationFingerprints: { ...record.confirmationFingerprints, [decisionId]: fingerprint },
     });
   }
 
@@ -380,7 +396,7 @@ export class ProjectOutboxService {
 
   private draft(
     rootKey: string,
-    input: Pick<OutboxEntry, 'kind' | 'targetId' | 'value' | 'text'>,
+    input: Pick<OutboxEntry, 'kind' | 'targetId' | 'value' | 'text' | 'fingerprint'>,
   ): boolean {
     this.ensureLoaded(rootKey);
     const record = this.records().get(rootKey) ?? emptyOutboxRecord();
@@ -498,18 +514,28 @@ export class ProjectOutboxService {
   }
 
   /** `in-composer` to `sent-seen`; a decision also stores the user's confirmation. */
-  private markSent(rootKey: string, seen: OutboxEntry[]): void {
+  private markSent(rootKey: string, seen: OutboxEntry[], state: ProjectState | null): void {
     const record = this.records().get(rootKey);
     if (!record) return;
-    const ids = new Set(seen.map((e) => e.id));
-    const confirmations = { ...record.confirmations };
+    const ids = new Set<string>();
+    const confirmations = new Map(Object.entries(record.confirmations));
+    const fingerprints = new Map(Object.entries(record.confirmationFingerprints ?? {}));
     for (const entry of seen) {
-      if (entry.kind === 'decision')
-        confirmations[entry.targetId] = entry.value;
+      if (entry.kind === 'decision' && entry.fingerprint !== undefined) {
+        const decision = state?.decisions.find((item) => item.id === entry.targetId);
+        if (!decision || !matchesChoice(decision, entry.value, entry.fingerprint)) continue;
+      }
+      ids.add(entry.id);
+      if (entry.kind !== 'decision') continue;
+      confirmations.set(entry.targetId, entry.value);
+      if (entry.fingerprint === undefined) fingerprints.delete(entry.targetId);
+      else fingerprints.set(entry.targetId, entry.fingerprint);
     }
+    if (ids.size === 0) return;
     this.write(rootKey, {
       ...record,
-      confirmations,
+      confirmations: Object.fromEntries(confirmations),
+      confirmationFingerprints: Object.fromEntries(fingerprints),
       entries: record.entries.map((e) =>
         ids.has(e.id) && e.phase === 'in-composer'
           ? { ...e, phase: 'sent-seen' }
