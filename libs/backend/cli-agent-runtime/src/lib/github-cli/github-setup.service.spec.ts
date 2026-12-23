@@ -1,3 +1,4 @@
+import { RepositoryOperationRunner } from './repository-operation-runner';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
@@ -913,7 +914,7 @@ describe('GithubSetupService', () => {
       value: { access: 'declined' },
     });
 
-    // Even after an offline inconclusive check, a subsequent auth failure stays declined.
+    // An offline check preserves the refusal and its manual command.
     offline = true;
     const offlineCheck = await h.service.checkGitAccess(
       1,
@@ -921,7 +922,10 @@ describe('GithubSetupService', () => {
     );
     expect(offlineCheck).toMatchObject({
       ok: true,
-      value: { access: 'inconclusive' },
+      value: {
+        access: 'declined',
+        manualGitCommand: expect.stringContaining('auth setup-git'),
+      },
     });
     offline = false;
     const afterOfflineCheck = await h.service.checkGitAccess(
@@ -1828,6 +1832,38 @@ describe('GithubSetupService', () => {
     expect(dump).not.toContain(SYNTHETIC_DEVICE_CODE);
   });
 
+  it('opens the page of an unproven namesake, but not of an unsafe or unrelated name', async () => {
+    const h = createTrackedHarness();
+    const view = (createCheck: string, owner: string, name: string) =>
+      jest
+        .spyOn(RepositoryOperationRunner.prototype, 'getOperation')
+        .mockReturnValue({
+          record: {
+            createCheck,
+            failure: {
+              code: 'create-unconfirmed',
+              repository: { owner, name },
+            },
+          },
+        } as unknown as ReturnType<RepositoryOperationRunner['getOperation']>);
+    const open = () =>
+      h.service.openPage(1, { target: 'repository', operationId: 'op' });
+    try {
+      view('namesake', 'alice', 'demo');
+      expect(await open()).toEqual({ opened: true });
+      expect(h.openedPages).toEqual([
+        { ownerWindowId: 1, url: 'https://github.com/alice/demo' },
+      ]);
+      view('namesake', 'alice/..', 'demo?x=1');
+      expect(await open()).toEqual({ opened: false });
+      view('not-found', 'alice', 'demo');
+      expect(await open()).toEqual({ opened: false });
+      expect(h.openedPages).toHaveLength(1);
+    } finally {
+      jest.restoreAllMocks();
+    }
+  });
+
   it('exercises remaining facade actions: cancelInstall, listRepositories, openPage, showFolder, checkCreated, allow git access, and dismissOperation', async () => {
     const h = createTrackedHarness();
     jest.spyOn(catalog, 'ghRelease').mockReturnValue(TEST_ASSET);
@@ -2370,7 +2406,7 @@ describe('GithubSetupService', () => {
     expect(probeService.getState(1).busy).toBe(false);
   });
 
-  it('retries ownerless stop-failed sign-in, install, and boot recovery on destruction and before starts, and prevents concurrent starts from both passing (N3, Y2)', async () => {
+  it('retries ownerless stop-failed sign-in on destruction and before starts, and prevents concurrent starts from both passing (N3, Y2)', async () => {
     const h = createTrackedHarness();
     let allowSignInStop = false;
     let signInStopCalls = 0;
@@ -2688,6 +2724,89 @@ describe('GithubSetupService', () => {
     expect(setupGitCalls).toBe(1);
   });
 
+  it('pushes idle after a confirmed retry of an ownerless stop-failed install in a replacement window', async () => {
+    const h = createTrackedHarness();
+    jest.spyOn(catalog, 'ghRelease').mockReturnValue(TEST_ASSET);
+    jest.spyOn(pathChecks, 'executableGuard').mockReturnValue({});
+    const extractionStarted = deferred<void>();
+    const extractionEnd = deferred<{ kind: 'closed'; code: number | null }>();
+    const destroyedRetry = deferred<void>();
+    let ownerDestroyed = false;
+    let stopResult: 'confirmed' | 'unconfirmed' = 'unconfirmed';
+    h.setProcessHandler((input) => {
+      if (input.args[0] === '-tvf') {
+        extractionStarted.resolve();
+        return {
+          stdout: asyncBytes(['-rwx------ owner ' + TEST_ASSET.member]),
+          stderr: asyncBytes(['']),
+          end: extractionEnd.promise,
+          stop: async () => {
+            if (ownerDestroyed) destroyedRetry.resolve();
+            if (stopResult === 'confirmed')
+              extractionEnd.resolve({ kind: 'closed', code: null });
+            return stopResult;
+          },
+        };
+      }
+      return makeFakeRepoHandler({ login: 'alice', nodeId: 'USR_A' })(input);
+    });
+    const install = await h.service.installCli(1);
+    if (!install.ok) throw new Error('Expected install start');
+    await extractionStarted.promise;
+    expect(
+      await h.service.cancelInstall(1, install.value.installId),
+    ).toMatchObject({
+      ok: true,
+      value: { state: 'stop-failed' },
+    });
+    ownerDestroyed = true;
+    h.mainWindow.triggerDestroyed(1);
+    h.mainWindow.setMainWindow(2);
+    await destroyedRetry.promise;
+    expect(h.service.getState(2)).toMatchObject({ busy: true, install: null });
+    expect(await h.service.installCli(2)).toEqual({
+      ok: false,
+      failure: { code: 'busy' },
+    });
+    h.pushes.length = 0;
+    stopResult = 'confirmed';
+    const readinessStarted = deferred<void>();
+    const readinessGate = deferred<void>();
+    h.setProcessHandler((input) => {
+      const reply = makeFakeRepoHandler({ login: 'alice', nodeId: 'USR_A' })(
+        input,
+      );
+      if (input.args[0] === 'auth' && input.args[1] === 'status') {
+        readinessStarted.resolve();
+        return { ...reply, end: readinessGate.promise.then(() => reply.end) };
+      }
+      return reply;
+    });
+    const refresh = h.service.getReadiness(2, { refresh: true });
+    await readinessStarted.promise;
+    try {
+      // The retry must push before a readiness result can emit another snapshot.
+      expect(h.pushes).toEqual(
+        expect.arrayContaining([
+          {
+            ownerWindowId: 2,
+            push: expect.objectContaining({
+              state: expect.objectContaining({ busy: false, install: null }),
+            }),
+          },
+        ]),
+      );
+      expect(h.service.getState(2)).toMatchObject({
+        busy: false,
+        install: null,
+      });
+      expect(h.pushes.every((entry) => entry.ownerWindowId === 2)).toBe(true);
+    } finally {
+      readinessGate.resolve();
+      await refresh;
+    }
+  });
+
   it('reports busy: false after a confirmed Retry stop that follows a failed host retry', async () => {
     const h = createTrackedHarness();
     const cloneStarted = deferred<void>();
@@ -2737,53 +2856,143 @@ describe('GithubSetupService', () => {
     expect(h.service.getState(1).busy).toBe(false);
   });
 
-  it('stores "Not now" while a check still waits for an unconfirmed stop', async () => {
-    const h = createTrackedHarness();
-    h.setProcessHandler(
-      makeFakeRepoHandler({
-        login: 'alice',
-        nodeId: 'USR_A',
-        gitAuthFail: true,
-      }),
-    );
-    const r = await h.service.getReadiness(1);
-    const dest = await h.service.chooseDestination(1);
-    if (!dest.ok || !dest.value) throw new Error('Expected dest');
-    const op = await h.service.startOperation(1, {
-      requestId: 'waiting-check',
-      expectedLogin: 'alice',
-      accountGeneration: r.accountGeneration,
-      destinationId: dest.value.destinationId,
-      expectedChildPath: join(dest.value.parentPath, 'demo'),
-      kind: 'clone',
-      repository: 'alice/demo',
-    });
-    if (!op.ok) throw new Error('Expected op');
-    const { operationId } = op.value;
-    await waitForOperationSettlement(h.service, 1, operationId);
-    h.setActiveWorkspacePath(join(dest.value.parentPath, 'demo'));
-    expect(await h.service.checkGitAccess(1, operationId)).toMatchObject({
-      value: { access: 'needs-setup' },
-    });
+  it.each(['needs-setup', 'offline-api', 'offline-git', 'verified'] as const)(
+    'stores "Not now" during a waiting check that ends with %s',
+    async (outcome) => {
+      const h = createTrackedHarness();
+      let checking = false;
+      h.setProcessHandler((input) => {
+        if (
+          checking &&
+          ((outcome === 'offline-api' &&
+            basename(input.path) === 'gh' &&
+            input.args[0] === 'api') ||
+            (outcome === 'offline-git' &&
+              basename(input.path) === 'git' &&
+              input.args.includes('ls-remote')))
+        ) {
+          return {
+            stdout: asyncBytes(['']),
+            stderr: asyncBytes(['network error']),
+            end: Promise.resolve({ kind: 'closed', code: 1 }),
+            stop: async () => 'confirmed',
+          };
+        }
+        return makeFakeRepoHandler({
+          login: 'alice',
+          nodeId: 'USR_A',
+          gitAuthFail: !checking || outcome !== 'verified',
+        })(input);
+      });
+      const r = await h.service.getReadiness(1);
+      const dest = await h.service.chooseDestination(1);
+      if (!dest.ok || !dest.value) throw new Error('Expected dest');
+      const op = await h.service.startOperation(1, {
+        requestId: 'waiting-check',
+        expectedLogin: 'alice',
+        accountGeneration: r.accountGeneration,
+        destinationId: dest.value.destinationId,
+        expectedChildPath: join(dest.value.parentPath, 'demo'),
+        kind: 'clone',
+        repository: 'alice/demo',
+      });
+      if (!op.ok) throw new Error('Expected op');
+      const { operationId } = op.value;
+      await waitForOperationSettlement(h.service, 1, operationId);
+      h.setActiveWorkspacePath(join(dest.value.parentPath, 'demo'));
+      expect(await h.service.checkGitAccess(1, operationId)).toMatchObject({
+        value: { access: 'needs-setup' },
+      });
 
-    const stopGate = deferred<void>();
-    let fenced = true;
-    h.processes.hasFenced = () => fenced;
-    h.processes.retryFenced = async () => {
-      await stopGate.promise;
-      fenced = false;
-      return 'confirmed';
-    };
-    const check = h.service.checkGitAccess(1, operationId);
-    expect(
-      await h.service.answerGitAccess(1, { operationId, answer: 'not-now' }),
-    ).toMatchObject({ ok: true, value: { access: 'declined' } });
-    stopGate.resolve();
-    expect(await check).toMatchObject({
-      ok: true,
-      value: { access: 'declined' },
-    });
-  });
+      const stopGate = deferred<void>();
+      let fenced = true;
+      h.processes.hasFenced = () => fenced;
+      h.processes.retryFenced = async () => {
+        await stopGate.promise;
+        fenced = false;
+        return 'confirmed';
+      };
+      checking = true;
+      const check = h.service.checkGitAccess(1, operationId);
+      expect(
+        await h.service.answerGitAccess(1, { operationId, answer: 'not-now' }),
+      ).toMatchObject({ ok: true, value: { access: 'declined' } });
+      stopGate.resolve();
+      expect(await check).toMatchObject({
+        ok: true,
+        value: { access: outcome === 'verified' ? 'verified' : 'declined' },
+      });
+      if (outcome !== 'verified') {
+        expect(h.service.getState(1).operations).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              operationId,
+              access: 'declined',
+              manualGitCommand: expect.stringContaining('auth setup-git'),
+            }),
+          ]),
+        );
+      }
+    },
+  );
+
+  it.each(['verified', 'read-only', 'empty'] as const)(
+    'ends a refusal when a check proves %s, but not when it proves nothing',
+    async (proven) => {
+      const h = createTrackedHarness();
+      let mode: 'needs-setup' | 'proven' | 'offline' = 'needs-setup';
+      h.setProcessHandler((input) => {
+        if (
+          mode === 'offline' &&
+          (input.args[0] === 'api' || input.args.includes('ls-remote'))
+        )
+          return {
+            stdout: asyncBytes(['']),
+            stderr: asyncBytes(['network error']),
+            end: Promise.resolve({ kind: 'closed', code: 1 }),
+            stop: async () => 'confirmed',
+          };
+        return makeFakeRepoHandler({
+          login: 'alice',
+          nodeId: 'USR_A',
+          gitAuthFail: mode === 'needs-setup',
+          canPush: mode !== 'proven' || proven !== 'read-only',
+          empty: mode === 'proven' && proven === 'empty',
+        })(input);
+      });
+      const r = await h.service.getReadiness(1);
+      const dest = await h.service.chooseDestination(1);
+      if (!dest.ok || !dest.value) throw new Error('Expected dest');
+      const op = await h.service.startOperation(1, {
+        requestId: 'proof-after-refusal',
+        expectedLogin: 'alice',
+        accountGeneration: r.accountGeneration,
+        destinationId: dest.value.destinationId,
+        expectedChildPath: join(dest.value.parentPath, 'demo'),
+        kind: 'clone',
+        repository: 'alice/demo',
+      });
+      if (!op.ok) throw new Error('Expected op');
+      const { operationId } = op.value;
+      await waitForOperationSettlement(h.service, 1, operationId);
+      h.setActiveWorkspacePath(join(dest.value.parentPath, 'demo'));
+      const check = async () => {
+        const result = await h.service.checkGitAccess(1, operationId);
+        return result.ok ? result.value.access : result.failure.code;
+      };
+      expect(await check()).toBe('needs-setup');
+      expect(
+        await h.service.answerGitAccess(1, { operationId, answer: 'not-now' }),
+      ).toMatchObject({ ok: true, value: { access: 'declined' } });
+
+      mode = 'offline';
+      expect(await check()).toBe('declined');
+      mode = 'proven';
+      expect(await check()).toBe(proven);
+      mode = 'offline';
+      expect(await check()).toBe('inconclusive');
+    },
+  );
 
   it('never reports network/timeout/http failures as identity-changed, clears readiness and pushes on account loss, and still reports real account changes as identity-changed (N5, M2)', async () => {
     const h = createTrackedHarness();

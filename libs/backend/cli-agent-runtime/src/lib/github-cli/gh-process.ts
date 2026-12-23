@@ -136,6 +136,7 @@ export class GhProcess implements GhProcessPort {
     let errorCode: string | undefined;
     let safe = false;
     let stopping = false;
+    let hostStopped = false;
     let kill: Promise<boolean> | undefined;
     let killRequested = false;
     let knownPid: number | null | undefined;
@@ -223,6 +224,8 @@ export class GhProcess implements GhProcessPort {
       if (safe) return Promise.resolve('confirmed');
       if (attempt) return attempt;
       stopping = true;
+      // After the exit, a stop only confirms the end. The exit code is then still evidence.
+      if (!rootExited && child.exitCode === null) hostStopped = true;
       this.fenced.add(handle);
       const limit = this.options.stopMs ?? 10000;
       let timer: ReturnType<typeof setTimeout>;
@@ -277,7 +280,7 @@ export class GhProcess implements GhProcessPort {
       ended =
         pid === null
           ? { kind: 'not-started', errorCode }
-          : { kind: 'closed', code };
+          : { kind: 'closed', code, ...(hostStopped && { hostStopped }) };
       close(ended);
       if (!stopping) {
         if (pid === null || (Number.isSafeInteger(pid) && pid > 0 && gone(pid)))

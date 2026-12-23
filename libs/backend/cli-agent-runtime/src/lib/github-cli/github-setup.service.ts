@@ -42,6 +42,7 @@ import {
   type OperationFailure,
   type RunnerOperationView,
 } from './repository-operation-runner';
+import { canonicalRepositoryTarget } from './repository-target';
 
 export type { GitAccessState } from './git-access';
 
@@ -1127,8 +1128,23 @@ export class GithubSetupService {
     } else if (target.target === 'git-downloads') {
       url = GIT_DOWNLOADS_URL;
     } else if (target.target === 'repository') {
-      const op = this.runner.getOperation(ownerWindowId, target.operationId);
-      const remoteUrl = op?.record.remote?.repository.url;
+      const record = this.runner.getOperation(
+        ownerWindowId,
+        target.operationId,
+      )?.record;
+      // A namesake is not proven to be ours, so it has no remote. The user can still look at it.
+      const namesake =
+        record?.createCheck === 'namesake'
+          ? record.failure?.repository
+          : undefined;
+      const remoteUrl =
+        record?.remote?.repository.url ??
+        (namesake &&
+          canonicalRepositoryTarget(
+            namesake.owner,
+            namesake.name,
+            this.platform,
+          )?.httpsUrl);
       if (remoteUrl && remoteUrl.startsWith('https://github.com/')) {
         url = remoteUrl;
       }
@@ -1903,7 +1919,12 @@ export class GithubSetupService {
         : { ok: false, failure: { code: 'unexpected' } };
     }
 
-    this.runner.updateAccess(ownerWindowId, operationId, 'checking', false);
+    this.runner.updateAccess(
+      ownerWindowId,
+      operationId,
+      savedPreviousAccess === 'declined' ? 'declined' : 'checking',
+      false,
+    );
 
     return this.runWindowScoped(
       ownerWindowId,
@@ -1920,11 +1941,11 @@ export class GithubSetupService {
           return { ok: false, failure: { code: 'unexpected' } };
         }
         if (pushAllowed === null) {
-          this.runner.updateAccess(
+          this.applyAccessResult(
             ownerWindowId,
             operationId,
             'inconclusive',
-            false,
+            manualCmd,
           );
           const updated = this.runner.getOperation(ownerWindowId, operationId);
           return updated
@@ -1941,15 +1962,9 @@ export class GithubSetupService {
           pushAllowed,
           ghPath,
         );
-        let next = await this.gitAccess.check(context, signal);
+        const next = await this.gitAccess.check(context, signal);
         if (this.destroyedWindows.has(ownerWindowId) || this.shuttingDown) {
           return { ok: false, failure: { code: 'unexpected' } };
-        }
-        if (
-          this.declinedOperations.has(operationId) &&
-          next === 'needs-setup'
-        ) {
-          next = 'declined';
         }
         this.applyAccessResult(ownerWindowId, operationId, next, manualCmd);
         const updated = this.runner.getOperation(ownerWindowId, operationId);
@@ -1969,7 +1984,8 @@ export class GithubSetupService {
   ): void {
     if (
       access === 'declined' ||
-      (this.declinedOperations.has(operationId) && access === 'needs-setup')
+      (this.declinedOperations.has(operationId) &&
+        (access === 'needs-setup' || access === 'inconclusive'))
     ) {
       this.declinedOperations.add(operationId);
       this.runner.updateAccess(
@@ -1980,6 +1996,10 @@ export class GithubSetupService {
         manualCmd,
       );
       return;
+    }
+    // Proof of another state ends the refusal. A later offline check must not show it again.
+    if (access === 'verified' || access === 'read-only' || access === 'empty') {
+      this.declinedOperations.delete(operationId);
     }
     if (access === 'needs-setup') {
       this.runner.updateAccess(

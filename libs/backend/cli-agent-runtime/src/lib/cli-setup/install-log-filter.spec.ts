@@ -74,6 +74,113 @@ describe('InstallLogFilter', () => {
     }
   });
 
+  it.each([
+    'GH_AUTH=Basic hunter2',
+    'GH_PAT=ab"c hunter2"',
+    'GH_PAT=abc\\ hunter2',
+    'GH_PAT => hunter2',
+    'GH_PAT == hunter2',
+    '_GH_PAT=hunter2',
+    'npm_config__GH_PAT=hunter2',
+    'GH_PAT=ab"c hunter2',
+    'GH_PAT=abc\\',
+  ])('removes the entire uncertain credential value in %s', (input) => {
+    const filter = new InstallLogFilter();
+    expect(filter.write(input.slice(0, 6))).toEqual([]);
+    expect(filter.write(input.slice(6) + '\n')).toEqual(['[removed]']);
+  });
+
+  it.each([
+    ['https://h.example/tokens?=hunter2', 'https://h.example/tokens?[removed]'],
+    [
+      'get https://h.example/token?=x&sig=hunter2 done',
+      'get https://h.example/token?[removed] done',
+    ],
+  ])(
+    'removes a query without a name after a secret word: %s',
+    (input, output) => {
+      expect(new InstallLogFilter().write(input + '\n')).toEqual([output]);
+    },
+  );
+
+  it.each(['+=', '?='])(
+    'removes values after the %s separator in the same forms as after =',
+    (separator) => {
+      const cases: Array<[string, string]> = [
+        ['GH_PAT@hunter2', '[removed]'],
+        ['GH_PAT @ hunter2', '[removed]'],
+        ['GH_PAT@"hunter 2" done', '[removed] done'],
+        ["GH_PAT@'hunter 2' done", '[removed] done'],
+        ['GH_PAT@ab"c hunter2" done', '[removed] done'],
+        ['GH_PAT@abc\\ hunter2 done', '[removed] done'],
+        ['GH_PAT@"hunter 2', '[removed]'],
+        ['GH_AUTH@Basic hunter2', '[removed]'],
+        ['_GH_PAT@hunter2 done', '[removed] done'],
+        ['GH_TOKEN@hunter2 done', 'GH_TOKEN=[removed] done'],
+        ['NPM_TOKEN@"hunter 2" done', 'NPM_TOKEN="[removed]" done'],
+        ['password @ hunter2 done', 'password =[removed] done'],
+      ];
+      for (const [input, expected] of cases) {
+        const line = input.replace('@', separator);
+        const [output] = new InstallLogFilter().write(line + '\n');
+        expect(output.replace('= [', '=[')).toBe(expected);
+      }
+      for (const name of ['API_KEY ', 'NPM_TOKEN']) {
+        for (const form of [separator, '=']) {
+          const output = new InstallLogFilter().write(
+            name + form + ' Bearer hunter2\n',
+          );
+          expect(output.join()).not.toContain('hunter2');
+        }
+      }
+      for (const name of ['AUTHORIZATION', 'Proxy-Authorization ']) {
+        const output = new InstallLogFilter().write(
+          name + separator + 'Basic hunter2\n',
+        );
+        expect(output.join()).not.toContain('hunter2');
+      }
+      expect(
+        new InstallLogFilter().write('count ' + separator + ' 1\n'),
+      ).toEqual(['count ' + separator + ' 1']);
+    },
+  );
+
+  it('bounds credential filtering near the line limit for ambiguous shell words and prefixes', () => {
+    const patterns = [
+      'GH_AUTH=Basic hunter2',
+      'GH_PAT=ab"c hunter2"',
+      'GH_PAT=abc\\ hunter2',
+      'GH_PAT => hunter2',
+      'GH_PAT == hunter2',
+      'GH_PAT+=hunter2',
+      'GH_PAT ?= hunter2 ',
+      'GH_TOKEN+=hunter2',
+      'token_',
+      'token' + ' '.repeat(40),
+      '_GH_PAT=hunter2',
+      'npm_config__GH_PAT=hunter2',
+      'GH_PAT="unterminated',
+      "GH_PAT='unterminated",
+      'GH_PAT=abc\\',
+      'GH_PAT: Basic hunter2',
+      'a_'.repeat(20),
+      'a'.repeat(40),
+      ' '.repeat(40),
+    ];
+    const began = performance.now();
+    for (const pattern of patterns) {
+      const input = pattern
+        .repeat(Math.ceil(4090 / pattern.length))
+        .slice(0, 4090);
+      for (const ending of ['\n', '\r', '']) {
+        const filter = new InstallLogFilter();
+        const lines = [...filter.write(input + ending), ...filter.end()];
+        expect(lines.join('\n')).not.toContain('hunter2');
+      }
+    }
+    expect(performance.now() - began).toBeLessThan(1000);
+  });
+
   it('keeps paths, versions, credential-free URLs and CR progress readable', () => {
     const filter = new InstallLogFilter();
     const line =

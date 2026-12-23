@@ -112,7 +112,11 @@ describe('GhProcess', () => {
     other.child.emit('close', 0);
     f.child.emit('close', 0);
     await expect(done).resolves.toBe('confirmed');
-    await expect(first.end).resolves.toEqual({ kind: 'closed', code: 0 });
+    await expect(first.end).resolves.toEqual({
+      kind: 'closed',
+      code: 0,
+      hostStopped: true,
+    });
     await expect(second.stop()).resolves.toBe('confirmed');
   });
   it('keeps output and the fence after timeout and late close until full confirmation', async () => {
@@ -141,6 +145,38 @@ describe('GhProcess', () => {
     expect(await child.stop()).toBe('confirmed');
     expect(ended).toHaveBeenCalledTimes(1);
   });
+  it.each(['linux', 'win32'] as const)(
+    'marks an end only when the host asked for the stop before the exit on %s',
+    async (platform) => {
+      jest.spyOn(paths, 'executableGuard').mockReturnValue({});
+      const setup = () => {
+        const f = fixture(platform);
+        f.input.cwd = platform === 'win32' ? 'C:\\\\work' : '/work';
+        const child = f.processes.start(f.input);
+        f.spawned(42);
+        return { ...f, owned: child };
+      };
+      const stopped = setup();
+      stopped.kill.mockImplementation(async () => {
+        stopped.child.emit('exit', 1);
+        stopped.child.emit('close', 1);
+      });
+      expect(await stopped.processes.terminateAll()).toBe('confirmed');
+      expect(await stopped.owned.end).toEqual({
+        kind: 'closed',
+        code: 1,
+        hostStopped: true,
+      });
+
+      // The program ended by itself. The later stop only confirms it.
+      const exited = setup();
+      exited.child.emit('exit', 1);
+      const done = exited.processes.terminateAll();
+      exited.child.emit('close', 1);
+      expect(await done).toBe('confirmed');
+      expect(await exited.owned.end).toEqual({ kind: 'closed', code: 1 });
+    },
+  );
   it('retains a kill error until close and absent group confirm stop (POSIX M9)', async () => {
     const f = fixture('linux');
     jest.spyOn(paths, 'executableGuard').mockReturnValue({});

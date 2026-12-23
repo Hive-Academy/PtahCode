@@ -1,10 +1,14 @@
 import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { PassThrough } from 'node:stream';
+import type { SpawnedProcessHandle } from '@ptah-extension/platform-core';
 import { GhInstaller } from './gh-installer';
 import { GhExecutableResolver, GhUseLock } from './gh-executable-resolver';
 import { ghEnvironment } from './gh-environment';
+import { GhProcess } from './gh-process';
 import * as catalog from './gh-release-catalog';
 import * as pathChecks from './gh-paths';
 import type { GhProcessPort, OwnedProcess } from './github-ports';
@@ -54,15 +58,16 @@ describe('GhInstaller', () => {
       setManagedBlocked: block,
       invalidate: jest.fn(),
     },
+    processes: GhProcessPort = {
+      start,
+      terminateAll: async () => 'confirmed',
+      retryFenced: async () => 'confirmed',
+    },
   ) =>
     new GhInstaller({
       paths: { root, bin, executable: live },
       platform,
-      processes: {
-        start,
-        terminateAll: async () => 'confirmed',
-        retryFenced: async () => 'confirmed',
-      },
+      processes,
       lock: {
         acquireExclusive: async () => ({ release }),
         acquireShared: () => {
@@ -563,6 +568,341 @@ describe('GhInstaller', () => {
     expect(fs.existsSync(marker)).toBe(false);
     expect(block).toHaveBeenLastCalledWith(false);
   });
+  it.each([
+    { kind: 'closed' as const, code: null },
+    { kind: 'not-started' as const, errorCode: 'EMFILE' },
+    { kind: 'not-started' as const, errorCode: 'ETXTBSY' },
+  ])(
+    'retains first installs and updates when a recovery probe has no exit code: %j',
+    async (end) => {
+      const launch = start.getMockImplementation();
+      if (!launch) throw new Error('Expected the start fixture');
+      for (const updating of [false, true]) {
+        put(live, next);
+        if (updating) put(backup, old);
+        mark(updating ? hash(old) : null);
+        const pending = fs.readFileSync(marker);
+        start.mockImplementation(() => ({
+          stdout: bytes(Buffer.alloc(0)),
+          stderr: bytes(Buffer.alloc(0)),
+          end: Promise.resolve(end),
+          stop: async () => 'confirmed',
+        }));
+        expect(await make().recoverAtBoot(signal())).toBe(
+          'not-found-after-install',
+        );
+        expect(fs.readFileSync(live)).toEqual(next);
+        expect(fs.readFileSync(marker)).toEqual(pending);
+        expect(fs.existsSync(backup)).toBe(updating);
+        expect(block).toHaveBeenLastCalledWith(true);
+        expect(append).not.toHaveBeenCalled();
+        expect(
+          fs.readdirSync(root).some((name) => name.startsWith('gh-rejected-')),
+        ).toBe(false);
+
+        start.mockImplementation(launch);
+        expect(await make().recoverAtBoot(signal())).toBe('pinned');
+        expect(fs.readFileSync(live)).toEqual(next);
+        expect(fs.existsSync(marker)).toBe(false);
+        expect(fs.existsSync(backup)).toBe(false);
+        expect(block).toHaveBeenLastCalledWith(false);
+        append.mockClear();
+      }
+    },
+  );
+
+  describe('a pending copy that gives no exit code', () => {
+    type End = Awaited<OwnedProcess['end']>;
+    const rejected = () =>
+      fs.readdirSync(root).filter((name) => name.startsWith('gh-rejected-'));
+    const pend = (updating: boolean, pending = next) => {
+      put(live, pending);
+      if (updating) put(backup, old);
+      put(
+        marker,
+        JSON.stringify({
+          next: hash(pending),
+          prior: updating ? hash(old) : null,
+        }),
+      );
+    };
+    /** Each start of the present live file ends with `end`. A replaced file runs. */
+    const breakLive = (end: End | 'hangs') => {
+      const { ino } = fs.statSync(live);
+      const launch = start.getMockImplementation();
+      if (!launch) throw new Error('Expected the start fixture');
+      const evidence: { marker: boolean; backup: boolean }[] = [];
+      start.mockImplementation((options) => {
+        if (options.path !== live) return launch(options);
+        if (fs.statSync(live).ino !== ino) {
+          evidence.push({
+            marker: fs.existsSync(marker),
+            backup: fs.existsSync(backup),
+          });
+          return launch(options);
+        }
+        if (end !== 'hangs')
+          return {
+            stdout: bytes(Buffer.alloc(0)),
+            stderr: bytes(Buffer.alloc(0)),
+            end: Promise.resolve(end),
+            stop: () => stop(),
+          };
+        let close!: (value: End) => void;
+        const ended = new Promise<End>((resolve) => (close = resolve));
+        // The time limit starts in the same turn as the process.
+        queueMicrotask(() => jest.advanceTimersByTime(60_000));
+        return {
+          stdout: (async function* () {
+            await ended;
+            yield Buffer.alloc(0);
+          })(),
+          stderr: bytes(Buffer.alloc(0)),
+          end: ended,
+          stop: async () => {
+            const result = await stop();
+            if (result === 'confirmed')
+              close({ kind: 'closed', code: 1, hostStopped: true });
+            return result;
+          },
+        };
+      });
+      return { evidence, ino };
+    };
+    const limitOnly = () =>
+      jest.useFakeTimers({
+        doNotFake: [
+          'Date',
+          'hrtime',
+          'nextTick',
+          'performance',
+          'queueMicrotask',
+          'setImmediate',
+          'clearImmediate',
+          'setInterval',
+          'clearInterval',
+        ],
+      });
+    afterEach(() => jest.useRealTimers());
+
+    const ends: [string, End | 'hangs'][] = [
+      ['a null code', { kind: 'closed', code: null }],
+      ['a start failure', { kind: 'not-started', errorCode: 'EACCES' }],
+      ['the time limit', 'hangs'],
+    ];
+    const cases = ends.flatMap(([name, end]) => [
+      { name, end, kind: 'first install', updating: false },
+      { name, end, kind: 'update', updating: true },
+    ]);
+
+    it.each(cases)(
+      'keeps marker and file at boot, then install repairs it: $kind with $name',
+      async ({ end, updating }) => {
+        limitOnly();
+        pend(updating);
+        const { evidence, ino } = breakLive(end);
+        expect(await make().recoverAtBoot(signal())).toBe(
+          'not-found-after-install',
+        );
+        expect(fs.statSync(live).ino).toBe(ino);
+        expect(fs.existsSync(marker)).toBe(true);
+        expect(fs.existsSync(backup)).toBe(updating);
+        expect(block).toHaveBeenLastCalledWith(true);
+
+        expect(await make().install(signal())).toBe('installed');
+        expect(fs.statSync(live).ino).not.toBe(ino);
+        expect(fs.readFileSync(live)).toEqual(next);
+        // The old version stays available until the new copy passes.
+        expect(evidence).toEqual([{ marker: true, backup: updating }]);
+        expect(fs.existsSync(marker)).toBe(false);
+        expect(fs.existsSync(backup)).toBe(false);
+        expect(rejected()).toEqual([]);
+        expect(block).toHaveBeenLastCalledWith(false);
+        expect(append).toHaveBeenCalledWith([bin]);
+        expect(await make().recoverAtBoot(signal())).toBe('pinned');
+      },
+    );
+    it.each([false, true])(
+      'restores the earlier state when the replacement reports a wrong version (update: %s)',
+      async (updating) => {
+        pend(updating);
+        breakLive({ kind: 'closed', code: null });
+        version = (path) =>
+          fs.readFileSync(path).equals(old)
+            ? '2.70.0'
+            : path === live
+              ? '0.0.0'
+              : catalog.GH_VERSION;
+        expect(await make().install(signal())).toBe('not-found-after-install');
+        expect(fs.existsSync(live)).toBe(updating);
+        if (updating) expect(fs.readFileSync(live)).toEqual(old);
+        expect(fs.existsSync(marker)).toBe(false);
+      },
+    );
+    it('keeps the backup and marker when the replacement also gives no exit code', async () => {
+      pend(true);
+      const launch = start.getMockImplementation();
+      if (!launch) throw new Error('Expected the start fixture');
+      start.mockImplementation((options) => ({
+        ...launch(options),
+        ...(options.path === live && {
+          end: Promise.resolve<End>({ kind: 'closed', code: null }),
+        }),
+      }));
+      expect(await make().install(signal())).toBe('not-found-after-install');
+      expect(fs.readFileSync(live)).toEqual(next);
+      expect(fs.readFileSync(backup)).toEqual(old);
+      expect(fs.existsSync(marker)).toBe(true);
+      expect(block).toHaveBeenLastCalledWith(true);
+      start.mockImplementation(launch);
+      expect(await make().recoverAtBoot(signal())).toBe('pinned');
+    });
+    it.each([false, true])(
+      'installs another release over the pending one (update: %s)',
+      async (updating) => {
+        pend(updating, Buffer.from('earlier release fixture'));
+        breakLive({ kind: 'closed', code: null });
+        expect(await make().install(signal())).toBe('installed');
+        expect(fs.readFileSync(live)).toEqual(next);
+        expect(fs.existsSync(marker)).toBe(false);
+        expect(fs.existsSync(backup)).toBe(false);
+      },
+    );
+    it('never replaces a live file with a hash that the marker does not name', async () => {
+      pend(true);
+      put(live, 'foreign');
+      breakLive({ kind: 'closed', code: null });
+      expect(await make().install(signal())).toBe('policy-blocked');
+      expect(fs.readFileSync(live, 'utf8')).toBe('foreign');
+      expect(fs.existsSync(marker)).toBe(true);
+    });
+    it('does not replace the file after the user cancels', async () => {
+      pend(true);
+      const controller = new AbortController();
+      const { ino } = breakLive({ kind: 'closed', code: null });
+      stop = async () => {
+        if (start.mock.lastCall?.[0].path === live) controller.abort();
+        return 'confirmed';
+      };
+      expect(await make().install(controller.signal)).toBe('cancelled');
+      expect(fs.statSync(live).ino).toBe(ino);
+      expect(fs.existsSync(marker)).toBe(true);
+      expect(fs.existsSync(backup)).toBe(true);
+    });
+    it('ends as stop-failed without a replacement when the stop is not confirmed', async () => {
+      limitOnly();
+      pend(true);
+      const { ino } = breakLive('hangs');
+      stop = async () =>
+        start.mock.lastCall?.[0].path === live ? 'unconfirmed' : 'confirmed';
+      expect(await make().install(signal())).toBe('stop-failed');
+      expect(fs.statSync(live).ino).toBe(ino);
+      expect(fs.existsSync(marker)).toBe(true);
+      expect(fs.existsSync(backup)).toBe(true);
+    });
+
+    describe('with the real process owner and exit code 1', () => {
+      /** The first start of the new live file ends with code 1, after a quit or by itself. */
+      const owner = (quit: boolean) => {
+        const children = new Map<number, () => void>();
+        let pid = 1000;
+        let probes = 0;
+        const processes: GhProcess = new GhProcess(
+          {
+            spawnProcess: ({ command, args }) => {
+              const id = ++pid;
+              const stdout = new PassThrough();
+              const stderr = new PassThrough();
+              const child = Object.assign(new EventEmitter(), {
+                whenSpawned: Promise.resolve<number | null>(id),
+                pid: id,
+                killed: false,
+                exitCode: null,
+                kill: () => false,
+                stdin: new PassThrough(),
+                stdout,
+                stderr,
+              }) satisfies SpawnedProcessHandle;
+              const finish = (code: number, output: string | Buffer = '') => {
+                stdout.end(output);
+                stderr.end();
+                child.emit('exit', code);
+                child.emit('close', code);
+              };
+              children.set(id, () => finish(1));
+              const failing =
+                command === live &&
+                fs.readFileSync(live).equals(next) &&
+                ++probes === 1;
+              setImmediate(() => {
+                if (failing && quit) void processes.terminateAll();
+                else if (failing) finish(1);
+                else if (args[0] === '-tvf') finish(0, listing);
+                else if (basename(command) === 'tar') finish(0, next);
+                else finish(0, 'gh version ' + version(command));
+              });
+              return child;
+            },
+          },
+          {
+            platform: 'linux',
+            lock: { retain: () => ({ release: jest.fn() }) },
+            // `taskkill /F` ends the child with code 1.
+            killTree: async (id) => children.get(id)?.(),
+            groupAbsent: () => true,
+          },
+        );
+        return make(undefined, processes);
+      };
+
+      it.each([false, true])(
+        'keeps the new copy when a quit stops its last probe (update: %s)',
+        async (updating) => {
+          if (updating) put(live, old);
+          expect(await owner(true).install(signal())).toBe(
+            'not-found-after-install',
+          );
+          expect(fs.readFileSync(live)).toEqual(next);
+          expect(fs.existsSync(marker)).toBe(true);
+          expect(fs.existsSync(backup)).toBe(updating);
+          expect(rejected()).toEqual([]);
+          expect(block).toHaveBeenLastCalledWith(true);
+
+          expect(await make().recoverAtBoot(signal())).toBe('pinned');
+          expect(fs.existsSync(marker)).toBe(false);
+          expect(fs.existsSync(backup)).toBe(false);
+          expect(block).toHaveBeenLastCalledWith(false);
+        },
+      );
+      it('does not replace the live file when a quit stops the recovery inside install', async () => {
+        pend(true);
+        const { ino } = fs.statSync(live);
+        expect(await owner(true).install(signal())).toBe(
+          'not-found-after-install',
+        );
+        expect(fs.statSync(live).ino).toBe(ino);
+        expect(fs.existsSync(marker)).toBe(true);
+        expect(fs.existsSync(backup)).toBe(true);
+        expect(await make().recoverAtBoot(signal())).toBe('pinned');
+      });
+      it.each([false, true])(
+        'rejects the new copy when it ends with code 1 by itself (update: %s)',
+        async (updating) => {
+          if (updating) put(live, old);
+          expect(await owner(false).install(signal())).toBe(
+            'not-found-after-install',
+          );
+          expect(fs.existsSync(live)).toBe(updating);
+          if (updating) expect(fs.readFileSync(live)).toEqual(old);
+          else expect(rejected()).toHaveLength(1);
+          expect(fs.existsSync(marker)).toBe(false);
+          expect(fs.existsSync(backup)).toBe(false);
+          expect(block).toHaveBeenLastCalledWith(false);
+        },
+      );
+    });
+  });
+
   it('keeps managed blocked when retryStop recovery hits an uncertain file state', async () => {
     put(live, old);
     stop = async () => 'unconfirmed';

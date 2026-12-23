@@ -13,9 +13,11 @@ export interface OwnedProcess {
   /** Reports child close or definite non-start. Normal POSIX completion also needs
    * an absent group before lease release. After a failed stop, a late close starts one
    * new confirmation of the same tree, and only its result can lift the fence.
+   * `hostStopped` marks a stop request before the child ended. Its code then proves
+   * nothing: `taskkill /F` ends a child with code 1, not with a signal.
    */
   readonly end: Promise<
-    | { kind: 'closed'; code: number | null }
+    | { kind: 'closed'; code: number | null; hostStopped?: true }
     | { kind: 'not-started'; errorCode?: string }
   >;
   /** Confirm non-start or close and successful tree termination (also ESRCH for a POSIX group).

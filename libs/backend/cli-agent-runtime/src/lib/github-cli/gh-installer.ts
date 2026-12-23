@@ -171,13 +171,20 @@ type Resources = {
   cleanup: (() => void)[];
   child?: OwnedProcess;
   uncertain?: boolean;
-  /** The host refused to start the last command, so it proves nothing about the file. */
-  startRefused?: boolean;
+  /** Why the last command proves nothing about its file. Absent after a normal exit. */
+  unproven?: 'no-exit-code' | 'host-stopped';
   retained?: boolean;
   exclusive?: boolean;
   retrying?: Promise<boolean>;
   committing?: boolean;
   recovered?: boolean;
+};
+type Staged = { path: string; snapshot: Snapshot; signal: AbortSignal };
+type Pending = {
+  marker: Marker;
+  markerIdentity: Stat;
+  live?: Snapshot;
+  backup?: Snapshot;
 };
 const freshSignal = () => new AbortController().signal;
 
@@ -300,7 +307,10 @@ export class GhInstaller {
       }
       await this.exclusive(run, signal);
       if (this.options.operationActive()) refuse('busy');
-      await this.recoverLocked(run, false);
+      const staging: Staged = { path: temp, snapshot: staged, signal };
+      const recovered = await this.recoverLocked(run, false, staging);
+      // The recovery used the staged copy to finish the pending installation.
+      if (run.committing) return this.installed(recovered);
       const live = this.paths.executable;
       const old = optional(() => fingerprint(live));
       if (old) await this.version(run, live, signal, old);
@@ -358,40 +368,52 @@ export class GhInstaller {
         verifiedBackup = fingerprint(this.backup);
         if (verifiedBackup.hash !== old.hash) refuse('policy-blocked');
       }
-      const until = performance.now() + 2000;
-      for (;;) {
-        if (run.committing && performance.now() >= until) {
+      await this.commit(run, staging, {
+        marker,
+        markerIdentity,
+        live: old,
+        backup: verifiedBackup,
+      });
+      return this.installed(await this.recoverLocked(run));
+    }, signal);
+  }
+
+  private installed(state: 'pinned' | 'previous' | 'absent') {
+    if (state !== 'pinned') refuse('not-found-after-install');
+    return 'installed' as const;
+  }
+
+  private async commit(run: Resources, staged: Staged, pending: Pending) {
+    const until = performance.now() + 2000;
+    for (;;) {
+      if (run.committing && performance.now() >= until) {
+        await this.recoverLocked(run);
+        run.recovered = true;
+        refuse('policy-blocked');
+      }
+      this.directories(false);
+      this.readMarker(pending.marker);
+      if (!same(pending.markerIdentity, inspect(this.marker)))
+        refuse('policy-blocked');
+      unchanged(this.backup, pending.backup);
+      unchanged(staged.path, staged.snapshot);
+      unchanged(this.paths.executable, pending.live);
+      try {
+        run.committing = true;
+        renameSync(staged.path, this.paths.executable);
+        break;
+      } catch (error) {
+        if (
+          !hasCode(error, 'EPERM', 'EACCES', 'EBUSY') ||
+          performance.now() >= until
+        ) {
           await this.recoverLocked(run);
           run.recovered = true;
           refuse('policy-blocked');
         }
-        this.directories(false);
-        this.readMarker(marker);
-        if (!same(markerIdentity, inspect(this.marker)))
-          refuse('policy-blocked');
-        unchanged(this.backup, verifiedBackup);
-        unchanged(temp, staged);
-        unchanged(live, old);
-        try {
-          run.committing = true;
-          renameSync(temp, live);
-          break;
-        } catch (error) {
-          if (
-            !hasCode(error, 'EPERM', 'EACCES', 'EBUSY') ||
-            performance.now() >= until
-          ) {
-            await this.recoverLocked(run);
-            run.recovered = true;
-            refuse('policy-blocked');
-          }
-          await new Promise((resolve) => setTimeout(resolve, 50));
-        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
       }
-      if ((await this.recoverLocked(run)) !== 'pinned')
-        refuse('not-found-after-install');
-      return 'installed' as const;
-    }, signal);
+    }
   }
 
   async recoverAtBoot(signal: AbortSignal) {
@@ -583,6 +605,7 @@ export class GhInstaller {
     input?: { path: string; snapshot: Snapshot },
   ): Promise<string> {
     signal.throwIfAborted();
+    run.unproven = undefined;
     const controller = new AbortController();
     let guard;
     try {
@@ -629,7 +652,8 @@ export class GhInstaller {
       guard,
     });
     run.child = child;
-    run.startRefused = false;
+    // Only a normal end gives evidence. A stop, a timeout or a broken stream does not.
+    let unproven: Resources['unproven'] = 'no-exit-code';
     const abort = () => controller.abort();
     const timer = setTimeout(abort, 60_000);
     signal.addEventListener('abort', abort, { once: true });
@@ -683,13 +707,17 @@ export class GhInstaller {
           run.uncertain = true;
           refuse('stop-failed');
         }
-        run.startRefused =
-          end.kind === 'not-started' && end.errorCode === 'ECANCELED';
-        if (
-          end.kind !== 'closed' ||
-          end.code !== 0 ||
-          controller.signal.aborted
-        )
+        // The own limit of this command counts as no exit code. A quit or a refused start is the host.
+        if (!controller.signal.aborted) {
+          if (end.kind === 'closed')
+            unproven = end.hostStopped
+              ? 'host-stopped'
+              : end.code === null
+                ? 'no-exit-code'
+                : undefined;
+          else if (end.errorCode === 'ECANCELED') unproven = 'host-stopped';
+        }
+        if (unproven || end.kind !== 'closed' || end.code !== 0)
           refuse(failure);
         await confirmedEnd(child);
         return out;
@@ -702,6 +730,7 @@ export class GhInstaller {
     } finally {
       clearTimeout(timer);
       signal.removeEventListener('abort', abort);
+      run.unproven = unproven;
       if (!run.uncertain) run.child = undefined;
     }
   }
@@ -776,7 +805,11 @@ export class GhInstaller {
     });
   }
 
-  private async recoverLocked(run: Resources, publish = true) {
+  private async recoverLocked(
+    run: Resources,
+    publish = true,
+    staged?: Staged,
+  ): Promise<'pinned' | 'previous' | 'absent'> {
     if (publish) this.blockManaged();
     else this.options.resolver.setManagedBlocked(true);
     if (!optional(() => inspect(this.paths.root, true))) return 'absent';
@@ -818,6 +851,7 @@ export class GhInstaller {
       unchanged(live, current);
     };
     let state: 'pinned' | 'previous' | 'absent' = 'absent';
+    let replacement: Staged | undefined;
     if (current) {
       if (
         marker &&
@@ -831,13 +865,40 @@ export class GhInstaller {
         freshSignal(),
         current,
       ).catch((error: unknown) => {
-        if (!marker || run.uncertain || run.startRefused) {
+        if (
+          staged &&
+          !staged.signal.aborted &&
+          !run.uncertain &&
+          run.unproven === 'no-exit-code' &&
+          current.hash === marker?.next
+        ) {
+          // The staged copy passed the same probe, so a repair is possible here.
+          replacement = staged;
+          return undefined;
+        }
+        if (!marker || run.uncertain || run.unproven) {
           this.blockManaged();
           throw error;
         }
         return undefined;
       });
       recheck();
+      if (
+        replacement &&
+        marker &&
+        markerIdentity &&
+        replacement.snapshot.hash === marker.next
+      ) {
+        // The marker and the backup already describe this commit. Keep both until the last probe.
+        this.blockManaged();
+        await this.commit(run, replacement, {
+          marker,
+          markerIdentity,
+          live: current,
+          backup,
+        });
+        return this.recoverLocked(run);
+      }
       if (version === GH_VERSION) state = 'pinned';
       else if (version && (!marker || current.hash === marker.prior))
         state = 'previous';

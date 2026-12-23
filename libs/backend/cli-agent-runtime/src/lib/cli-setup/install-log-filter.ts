@@ -5,6 +5,67 @@ import { REDACTED, redactSecrets } from '@ptah-extension/shared';
 const MAX_LINE_CHARS = 4096;
 const REMOVED = '[removed]';
 
+function credentialValueEnd(
+  line: string,
+  start: number,
+  separator: string,
+): number {
+  const first = line[start];
+  // Headers and malformed assignments have no reliable word boundary.
+  if (
+    (separator === ':' && first !== '"' && first !== "'") ||
+    first === '=' ||
+    first === '>' ||
+    /^(?:Basic|Bearer)\b/i.test(line.slice(start))
+  )
+    return line.length;
+
+  let quote: string | undefined;
+  for (let i = start; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '\\' && quote !== "'") {
+      if (++i === line.length) return line.length;
+    } else if (quote) {
+      if (ch === quote) {
+        if (separator === ':')
+          return i + 1 === line.length || /\s/.test(line[i + 1])
+            ? i + 1
+            : line.length;
+        quote = undefined;
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      return i;
+    }
+  }
+  return line.length;
+}
+
+function redactCredentialAssignments(line: string): string {
+  const names =
+    /\b(?!gh_(?:enterprise_)?token\b)(?:[a-z\d_]*_)?(?:github_pat_|gh[a-z]*_|sk-)[a-z\d_-]+["']?\s*([:=]|[+?]=)\s*/gi;
+  let result = '';
+  let offset = 0;
+  for (let match = names.exec(line); match; match = names.exec(line)) {
+    const end = credentialValueEnd(line, names.lastIndex, match[1]);
+    result += line.slice(offset, match.index) + REMOVED;
+    offset = names.lastIndex = end;
+  }
+  return result + line.slice(offset);
+}
+
+/**
+ * The shared redactor knows only `=` and `:`. Give it shell append and make forms as `=`.
+ * The `?` of a URL stays, because the URL rule needs it to remove the query.
+ */
+function normalizeSecretAssignments(line: string): string {
+  return line.replace(
+    /(\b[a-z][a-z\d+.-]*:\/\/[^\s?#]*\?)|((?:token|secret|password|passwd|pwd|key|authorization)[a-z\d_-]{0,64}["']?\s*)[+?]=/gi,
+    (_match, url?: string, name?: string) => url ?? `${name}=`,
+  );
+}
+
 function sanitize(line: string): string {
   const plain = stripVTControlCharacters(line);
   // An incomplete or unsupported escape can hide a credential's prefix.
@@ -14,18 +75,16 @@ function sanitize(line: string): string {
     )
   )
     return '';
-  const cleaned = redactSecrets(plain)
+  // First, because the shared redactor can remove only the word `Bearer`.
+  const bearer = plain.replace(/\b(bearer\s+)[^\s,;"']+/gi, '$1' + REMOVED);
+  const cleaned = redactCredentialAssignments(
+    redactSecrets(normalizeSecretAssignments(bearer)),
+  )
     .replace(/(\b[a-z][a-z\d+.-]*:\/\/[^\s?#]*)\?[^\s]*/gi, '$1?' + REMOVED)
-    // Remove a closed quoted value, one word after "=", and in each other case the rest of the line.
-    .replace(
-      /\b(?!gh_(?:enterprise_)?token\b)(?:[a-z\d]+_)*(?:github_pat_|gh[a-z]*_|sk-)[a-z\d_-]+["']?\s*(?:[:=]\s*(?:(["'])(?:(?!\1)[^\\]|\\.)*\1(?=\s|$)|["'].*)|=\s*\S*|:.*)/gi,
-      REMOVED,
-    )
     .replace(
       /\b(?!gh_(?:enterprise_)?token\b)(?:github_pat_|gh[a-z]*_|sk-)[a-z\d_-]+/gi,
       REMOVED,
-    )
-    .replace(/\b(bearer\s+)[^\s,;"']+/gi, '$1' + REMOVED);
+    );
   return cleaned.split(REDACTED).join(REMOVED).trimEnd();
 }
 
