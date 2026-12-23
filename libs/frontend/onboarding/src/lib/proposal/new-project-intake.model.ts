@@ -163,6 +163,7 @@ export function formatIntakeSummary(
       lines.push(`Optional feature ${id.replace(/[-_]/g, ' ')}: ${enabled ? 'on' : 'off'}`);
     }
     for (const [id, answer] of Object.entries(input.gapAnswers ?? {})) {
+      if (id === 'deadline' && input.deadlineWeeks !== undefined) continue;
       const value = Array.isArray(answer) ? answer.join(', ') : answer;
       lines.push(`${id.replace(/[-_]/g, ' ')}: ${value}`);
     }
