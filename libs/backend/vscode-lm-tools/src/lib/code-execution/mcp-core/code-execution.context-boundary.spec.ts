@@ -209,6 +209,14 @@ function t(name, f) { try { var r = f(); out[name] = 'allowed' + (r === undefine
   t('webSocket', function () { new WebSocket('ws://127.0.0.1:${port}/'); });
   t('udp', function () { require('node:dgram').createSocket('udp4'); });
   t('lookup', function () { require('node:dns').lookup('localhost', function () {}); });
+  t('resolveMx', function () { require('node:dns').resolveMx('localhost', function () {}); });
+  t('reverse', function () { require('node:dns').reverse('127.0.0.1', function () {}); });
+  t('resolver', function () { new (require('node:dns').Resolver)(); });
+  t('promisesLookup', function () { return require('node:dns').promises.lookup('localhost'); });
+  t('promisesModule', function () { return require('node:dns/promises').resolveTxt('localhost'); });
+  t('promisesResolver', function () { new (require('node:dns/promises').Resolver)(); });
+  t('http', function () { require('node:http').get('http://127.0.0.1:${port}/'); });
+  t('tls', function () { require('node:tls').connect(${port}, '127.0.0.1'); });
   await new Promise(function (resolve) {
     t('network', function () {
       var s = require('node:net').connect(${port}, '127.0.0.1', function () { s.end(); resolve(); });
@@ -241,6 +249,14 @@ function t(name, f) { try { var r = f(); out[name] = 'allowed' + (r === undefine
         webSocket: 'denied',
         udp: 'denied',
         lookup: 'denied',
+        resolveMx: 'denied',
+        reverse: 'denied',
+        resolver: 'denied',
+        promisesLookup: 'denied',
+        promisesModule: 'denied',
+        promisesResolver: 'denied',
+        http: 'denied',
+        tls: 'denied',
         network: 'denied',
         fetch: 'denied',
       });

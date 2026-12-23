@@ -1093,12 +1093,21 @@ export class PtahAPIBuilder {
       ),
       webSearch: this.buildNamespaceSafe(
         'webSearch',
-        () =>
-          new WebSearchService({
+        () => {
+          const service = new WebSearchService({
             secretStorage: this.secretStorage,
             workspaceProvider: this.workspaceProvider,
             logger: this.logger,
-          }),
+          });
+          // An explicit surface: execute_code lists the methods named here
+          // and never the fields or private methods of the service.
+          return {
+            search: (
+              query: string,
+              options?: Parameters<WebSearchService['search']>[1],
+            ) => service.search(query, options),
+          };
+        },
       ),
       memory: this.buildNamespaceSafe('memory', () =>
         buildMemoryNamespace({

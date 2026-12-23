@@ -57,11 +57,37 @@ export const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, don
   var shape = _parse(shapeJson);
 
   function inContext(cb) { return function () { cb(); }; }
-  function setTimeoutCtx(cb, ms) { return hostTimers.setTimeout(inContext(cb), ms); }
-  function clearTimeoutCtx(id) { hostTimers.clearTimeout(id); }
-  function setIntervalCtx(cb, ms) { return hostTimers.setInterval(inContext(cb), ms); }
-  function clearIntervalCtx(id) { hostTimers.clearInterval(id); }
-  function queueMicrotaskCtx(cb) { hostTimers.queueMicrotask(inContext(cb)); }
+
+  // A call into a host function can fail with an error of the HOST realm. This
+  // happens when the stack is full at the moment of the call: V8 makes the
+  // error in the realm of the function that it tries to enter. Such an error
+  // would lead to the host process object. Every call goes through a catch
+  // clause, and only the text of the failure is used to make a new error
+  // inside the context. The host error is never handed to the code.
+  var _RangeError = RangeError;
+  function hostFailure(failure) {
+    var message;
+    try { message = _String(failure && failure.message); } catch (e) { message = 'The host call failed'; }
+    return message === 'Maximum call stack size exceeded' ? new _RangeError(message) : new _Error(message);
+  }
+  function setTimeoutCtx(cb, ms) {
+    try { return hostTimers.setTimeout(inContext(cb), ms); } catch (e) { throw hostFailure(e); }
+  }
+  function clearTimeoutCtx(id) {
+    try { hostTimers.clearTimeout(id); } catch (e) { throw hostFailure(e); }
+  }
+  function setIntervalCtx(cb, ms) {
+    try { return hostTimers.setInterval(inContext(cb), ms); } catch (e) { throw hostFailure(e); }
+  }
+  function clearIntervalCtx(id) {
+    try { hostTimers.clearInterval(id); } catch (e) { throw hostFailure(e); }
+  }
+  function queueMicrotaskCtx(cb) {
+    try { hostTimers.queueMicrotask(inContext(cb)); } catch (e) { throw hostFailure(e); }
+  }
+  function log(level, args) {
+    try { logConsole(level, argsToText(args)); } catch (e) { throw hostFailure(e); }
+  }
 
   function argsToText(args) {
     try {
@@ -70,11 +96,11 @@ export const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, don
     } catch (e) { return ''; }
   }
   var console = {
-    log: function () { logConsole('log', argsToText(arguments)); },
-    info: function () { logConsole('info', argsToText(arguments)); },
-    warn: function () { logConsole('warn', argsToText(arguments)); },
-    error: function () { logConsole('error', argsToText(arguments)); },
-    debug: function () { logConsole('debug', argsToText(arguments)); },
+    log: function () { log('log', arguments); },
+    info: function () { log('info', arguments); },
+    warn: function () { log('warn', arguments); },
+    error: function () { log('error', arguments); },
+    debug: function () { log('debug', arguments); },
   };
 
   function requireStub(moduleName) {
@@ -188,7 +214,9 @@ export const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, don
   function makeMethod(path) {
     return async function () {
       var argsJson = encodeArgs(path, _slice.call(arguments));
-      var envelope = _parse(await bridge(path, argsJson));
+      var reply;
+      try { reply = await bridge(path, argsJson); } catch (e) { throw hostFailure(e); }
+      var envelope = _parse(reply);
       if (!envelope.ok) {
         var error = new _Error(envelope.error);
         if (typeof envelope.code === 'string') error.code = envelope.code;
@@ -296,9 +324,23 @@ function seal(target, names) {
   var dgram = require('node:dgram');
   seal(dgram.Socket.prototype, ['bind', 'connect', 'send']);
   seal(dgram, ['createSocket']);
+  // Every function of the name-resolution modules is sealed, not a list of
+  // names: a name that is missing from a list stays open (resolveMx, reverse,
+  // setServers, a resolver class and so on).
+  function sealAll(target) {
+    Object.getOwnPropertyNames(target).forEach(function (name) {
+      var descriptor = Object.getOwnPropertyDescriptor(target, name);
+      if (descriptor && typeof descriptor.value === 'function') seal(target, [name]);
+    });
+  }
   var dns = require('node:dns');
-  seal(dns, ['lookup', 'lookupService', 'resolve', 'resolve4', 'resolve6', 'resolveAny', 'Resolver']);
-  seal(dns.promises, ['lookup', 'lookupService', 'resolve', 'resolve4', 'resolve6', 'resolveAny', 'Resolver']);
+  sealAll(dns);
+  sealAll(dns.promises);
+  sealAll(require('node:dns/promises'));
+  seal(require('node:http'), ['request', 'get', 'createServer']);
+  seal(require('node:https'), ['request', 'get', 'createServer']);
+  seal(require('node:tls'), ['connect', 'createServer']);
+  seal(require('node:http2'), ['connect', 'createServer', 'createSecureServer']);
   seal(wt, ['Worker']);
   var os = require('node:os');
   seal(os, ['userInfo', 'homedir', 'hostname', 'networkInterfaces']);
@@ -310,6 +352,20 @@ function seal(target, names) {
     '_rawDebug',
   ]);
   if (process.report) seal(process.report, ['getReport', 'writeReport']);
+  // Third layer: if an error of the host realm ever reaches the code (the
+  // engine hands one out when a dynamic import() meets a full stack, because
+  // Node itself fails before the callback of the import runs), the way from
+  // that error to a new function or to the stack frames of the host is
+  // closed. The code of the sandbox makes its functions in its own context.
+  seal(Function.prototype, ['constructor']);
+  seal(Object.getPrototypeOf(async function () {}), ['constructor']);
+  seal(Object.getPrototypeOf(function* () {}), ['constructor']);
+  seal(Object.getPrototypeOf(async function* () {}), ['constructor']);
+  ['prepareStackTrace', 'captureStackTrace'].forEach(function (name) {
+    try {
+      Object.defineProperty(Error, name, { value: name === 'prepareStackTrace' ? undefined : unavailable, writable: false, configurable: false });
+    } catch (e) {}
+  });
   // A delete does not run the lazy getter that loads the client library.
   ['fetch', 'WebSocket', 'EventSource'].forEach(function (name) {
     try { delete globalThis[name]; } catch (e) {}

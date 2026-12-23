@@ -245,7 +245,7 @@ import {
 } from '@ptah-extension/platform-core';
 import { WebSearchService } from './services/web-search.service';
 import { PtahAPIBuilder } from './ptah-api-builder.service';
-import { executeCode } from './mcp-core/code-execution.engine';
+import { describeApi, executeCode } from './mcp-core/code-execution.engine';
 import { runWithMcpRequestContext } from './mcp-core/mcp-request-context';
 import type { DiagnosticsCacheInvalidator } from '../diagnostics/diagnostics-cache-invalidator.service';
 import type { SurfaceStateService } from '../surface';
@@ -1117,6 +1117,60 @@ describe('PtahAPIBuilder.build() — help lists every namespace', () => {
     const noTopic = names.filter((name) => HELP_DOCS[name] === undefined);
     expect(noTopic.sort()).toEqual([...NAMESPACES_WITHOUT_TOPIC].sort());
     expect(HELP_DOCS['code']).toContain('ptah.code.searchSymbols');
+  });
+});
+
+describe('PtahAPIBuilder.build() — documented API against the callable surface', () => {
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  const built = (): ReturnType<PtahAPIBuilder['build']> =>
+    buildTestBuilder(makeRawWorkspaceProvider(), makeSessionManager()).build();
+
+  it('can call ptah.webSearch.search', () => {
+    const { scope, shapeJson } = describeApi(built());
+    expect(scope.has('webSearch.search')).toBe(true);
+    expect(shapeJson).not.toContain('__deps');
+  });
+
+  it('holds only object literals: a class instance has no public surface', () => {
+    const offenders: string[] = [];
+    const seen = new Set<object>();
+    const walk = (node: unknown, path: string): void => {
+      if (node === null || typeof node !== 'object' || seen.has(node)) return;
+      seen.add(node);
+      const proto: unknown = Object.getPrototypeOf(node);
+      if (proto !== Object.prototype && proto !== null) {
+        offenders.push(path);
+        return;
+      }
+      for (const [key, value] of Object.entries(node)) {
+        walk(value, path ? `${path}.${key}` : key);
+      }
+    };
+    walk(built(), '');
+    expect(offenders).toEqual([]);
+  });
+
+  it('can call each method that the help texts name on a built namespace', () => {
+    const api = built();
+    const { scope } = describeApi(api);
+    // Namespace builders are mocked to empty objects in this spec, so only a
+    // namespace that has a real member is compared (route, cron, webSearch...).
+    const present = new Set(
+      [...scope].map((path) => path.split('.')[0]).filter(Boolean),
+    );
+    const documented = new Set<string>();
+    for (const text of Object.values(HELP_DOCS)) {
+      for (const match of text.matchAll(
+        /\bptah\.([A-Za-z]+)\.([A-Za-z]+)\(/g,
+      )) {
+        if (present.has(match[1])) documented.add(`${match[1]}.${match[2]}`);
+      }
+    }
+    const missing = [...documented].filter((path) => !scope.has(path));
+    expect(missing).toEqual([]);
   });
 });
 

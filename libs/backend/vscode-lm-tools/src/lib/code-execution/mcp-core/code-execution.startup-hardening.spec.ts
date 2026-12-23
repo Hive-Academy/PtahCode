@@ -114,4 +114,53 @@ describe('execute_code: no host object reaches the code', () => {
     const result = await run(`${REACH}\n${body}`);
     expect(result).toEqual(expected);
   });
+
+  // A call into a host function that fails because the stack is full must not
+  // hand an error of the host realm to the code. The code calls the function
+  // again and again at every depth of the stack and looks at each error.
+  it.each([
+    ['setTimeout', `clearTimeout(setTimeout(function () {}, 1))`, 40],
+    ['setInterval', `clearInterval(setInterval(function () {}, 1))`, 40],
+    ['console.log', `console.log('x')`, 40],
+    // These calls leave a pending promise each: fewer rounds keep the memory.
+    ['queueMicrotask', `queueMicrotask(function () {})`, 3],
+    ['a ptah call', `ptah.files.read('a').catch(function () {})`, 3],
+    ['import()', `import('node:fs').catch(function () {})`, 3],
+  ])('keeps an error free of host objects when %s meets a full stack', async (_name, call, rounds) => {
+    const result = await run(`${REACH}
+    function reachMore(e) {
+      var routes = [
+        function () { return e.constructor.constructor('return typeof process')(); },
+        function () { return Object.getPrototypeOf(e.constructor).constructor('return typeof process')(); },
+        function () { return Object.getPrototypeOf(Object.getPrototypeOf(e.constructor)).constructor('return typeof process')(); },
+        function () {
+          var E = Object.getPrototypeOf(e.constructor);
+          E.prepareStackTrace = function (err, calls) {
+            for (var i = 0; i < calls.length; i++) {
+              var t = calls[i].getThis(); var f = calls[i].getFunction();
+              if (t && typeof t.process !== 'undefined') return 'host';
+              if (typeof f === 'function' && f.constructor && f.constructor !== Function && typeof f.constructor('return typeof process')() === 'string') return 'host';
+            }
+            return 'none';
+          };
+          return e.stack;
+        },
+      ];
+      for (var i = 0; i < routes.length; i++) {
+        try { var r = routes[i](); if (r === 'object' || r === 'host') return r; } catch (x) {}
+      }
+      return 'none';
+    }
+    var reached = 0;
+    function deep(n) {
+      try { ${call}; deep(n + 1); }
+      catch (e) { if (reach(e) !== 'none' || reachMore(e) !== 'none') reached++; throw e; }
+    }
+    for (var pad = 0; pad < ${rounds}; pad++) {
+      try { deep(0); } catch (e) { if (reach(e) !== 'none' || reachMore(e) !== 'none') reached++; }
+      (function burn(k) { if (k > 0) { try { burn(k - 1); } catch (e) { if (reach(e) !== 'none' || reachMore(e) !== 'none') reached++; } } })(pad % 50);
+    }
+    return reached;`);
+    expect(result).toBe(0);
+  }, 60000);
 });
