@@ -165,7 +165,10 @@ describe('Electron remote dispatch', () => {
       'to-renderer',
       expect.objectContaining({
         correlationId,
-        data: [{ kind: 'desktop' }, { kind: 'desktop' }],
+        data: [
+          { kind: 'desktop', windowId: h.sender.id },
+          { kind: 'desktop', windowId: h.sender.id },
+        ],
       }),
     );
     expect(currentRpcSource()).toEqual({ kind: 'internal' });

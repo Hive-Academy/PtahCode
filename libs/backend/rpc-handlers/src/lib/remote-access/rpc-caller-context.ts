@@ -2,7 +2,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomBytes } from 'node:crypto';
 
 export type RpcSource =
-  { kind: 'desktop' } | { kind: 'remote'; deviceId: string; clientId: string };
+  | { kind: 'desktop'; windowId?: number }
+  | { kind: 'remote'; deviceId: string; clientId: string };
 export const INTERNAL_SOURCE = { kind: 'internal' } as const;
 export type GuardSource = RpcSource | typeof INTERNAL_SOURCE;
 
