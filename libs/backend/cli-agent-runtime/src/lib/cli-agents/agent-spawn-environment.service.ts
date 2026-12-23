@@ -135,15 +135,31 @@ export class AgentSpawnEnvironment {
     return piCalls.run(call, run);
   }
 
+  static checkPiConfiguredOptions(
+    options: Pick<PiLaneOptions, 'effort' | 'files'>,
+  ): void {
+    if (options.effort !== undefined) {
+      throw new Error(
+        'Configured agents (ptahCliId) do not accept "effort"; effort comes from the saved agent.',
+      );
+    }
+    if (options.files !== undefined) {
+      throw new Error(
+        'Configured agents (ptahCliId) do not accept "files"; put file paths in the task text.',
+      );
+    }
+  }
+
   static piConfiguredAgent(
     configs: readonly PtahCliConfig[],
     id: string,
-    options?: Pick<PiLaneOptions, 'model' | 'modelTier'>,
+    options?: Pick<PiLaneOptions, 'model' | 'modelTier' | 'effort' | 'files'>,
     models?: Pick<
       import('@ptah-extension/auth-providers').ProviderModelsService,
       'getModelTiers' | 'resolveEffectiveTiers'
     >,
   ): NonNullable<PiInstruction['configuredAgent']> {
+    if (options) this.checkPiConfiguredOptions(options);
     const matches = configs.filter((config) => config.id === id);
     const config = matches[0];
     if (

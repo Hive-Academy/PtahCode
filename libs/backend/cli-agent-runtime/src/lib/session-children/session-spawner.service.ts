@@ -1373,6 +1373,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     } = resolution;
 
     const pi = AgentSpawnEnvironment.piCall;
+    let checkPi: (() => void) | undefined;
     if (pi) {
       const folder = await plannedPiFolder(root, branch);
       const route = await this.preparePiStart(
@@ -1381,7 +1382,16 @@ export class SessionSpawnerService implements ISessionSpawner {
         folder,
         resolvedModel,
       );
-      this.checkPiStart(pi, guard.caller, folder, task, route, resolvedEffort);
+      checkPi = () =>
+        this.checkPiStart(
+          pi,
+          guard.caller,
+          folder,
+          task,
+          route,
+          resolvedEffort,
+        );
+      checkPi();
     }
     const beforeProvision = admission.cancelled;
     if (beforeProvision)
@@ -1509,6 +1519,7 @@ export class SessionSpawnerService implements ISessionSpawner {
             });
           },
           childTabId,
+          ...(checkPi ? [checkPi] : []),
         );
       } finally {
         clearDeadline();
@@ -2236,6 +2247,7 @@ export class SessionSpawnerService implements ISessionSpawner {
           '; the user can resume it from its tab',
       };
     }
+    const adapter = this.adapter;
     if (pi) {
       const message = request.message;
       const check = () => {
@@ -2261,16 +2273,19 @@ export class SessionSpawnerService implements ISessionSpawner {
       };
       check();
       AgentSpawnEnvironment.consumePiInstruction(pi);
-      return this.sendApprovedChild(
-        this.adapter,
-        target,
-        caller,
-        child,
-        message,
-        check,
+      return this.runWithResumeProbe(child, runtime, () =>
+        this.sendApprovedChild(adapter, target, caller, child, message, check),
       );
     }
-    const adapter = this.adapter;
+    return this.runWithResumeProbe(child, runtime, () =>
+      this.deliverMessage(request, child, caller, target, adapter),
+    );
+  }
+
+  private beginResumeProbe(
+    child: SessionChildRecord,
+    runtime: ChildRuntime | undefined,
+  ): ResumeProbe | undefined {
     let probe = runtime?.resumeProbe;
     if (runtime && !runtime.stopping && child.paused) {
       probe = {
@@ -2283,21 +2298,25 @@ export class SessionSpawnerService implements ISessionSpawner {
       this.resumeChild(child, runtime);
     }
     if (probe) probe.inflight += 1;
-    const result = await this.deliverMessage(
-      request,
-      child,
-      caller,
-      target,
-      adapter,
-    );
-    if (probe && runtime)
-      this.settleResumeProbe(
-        child.childSessionId,
-        runtime,
-        probe,
-        result.delivered,
-      );
-    return result;
+    return probe;
+  }
+
+  private async runWithResumeProbe(
+    child: SessionChildRecord,
+    runtime: ChildRuntime | undefined,
+    deliver: () => Promise<SessionChildSendResult>,
+  ): Promise<SessionChildSendResult> {
+    const probe = this.beginResumeProbe(child, runtime);
+    let delivered = false;
+    try {
+      const result = await deliver();
+      delivered = result.delivered;
+      return result;
+    } finally {
+      if (probe && runtime) {
+        this.settleResumeProbe(child.childSessionId, runtime, probe, delivered);
+      }
+    }
   }
 
   /** Keep the pause when no send that resumed the child was accepted. */

@@ -970,4 +970,30 @@ describe('AgentSpawnEnvironment', () => {
       );
     });
   });
+
+  describe('piConfiguredAgent()', () => {
+    const configs = [
+      {
+        id: 'agent-a',
+        name: 'Agent A',
+        providerId: 'anthropic',
+        enabled: true,
+        updatedAt: 1,
+        credentialSource: 'instance' as const,
+      },
+    ];
+
+    it('refuses effort and files on a configured Pi lane with guidance', () => {
+      expect(() =>
+        AgentSpawnEnvironment.piConfiguredAgent(configs, 'agent-a', {
+          effort: 'low',
+        } as never),
+      ).toThrow(/saved agent/i);
+      expect(() =>
+        AgentSpawnEnvironment.piConfiguredAgent(configs, 'agent-a', {
+          files: ['src/index.ts'],
+        } as never),
+      ).toThrow(/task text/i);
+    });
+  });
 });

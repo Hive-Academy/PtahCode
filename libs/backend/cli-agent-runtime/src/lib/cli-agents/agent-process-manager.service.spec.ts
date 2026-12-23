@@ -1718,6 +1718,55 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       ).toBe(1);
     });
 
+    it('follows a configured lane outside the Pi call that started it', async () => {
+      const { handle } = createMockSdkHandle();
+      const onOutput = jest.spyOn(handle, 'onOutput');
+      const seen: unknown[] = [];
+      onOutput.mockImplementation(() => {
+        seen.push(AgentSpawnEnvironment.piCall);
+      });
+      await AgentSpawnEnvironment.withPiCall(
+        { ownerId: 'owner', chatMode: 'ask', check: jest.fn() },
+        () =>
+          manager.spawnFromSdkHandle(handle, {
+            task: 'B',
+            cli: 'ptah-cli',
+            workingDirectory: '/workspace/root',
+            expectsMcp: false,
+          }),
+      );
+      expect(seen).toEqual([undefined]);
+    });
+
+    it.each(['folder', 'capacity'])(
+      'stops a running configured lane that the %s check refuses',
+      async (check) => {
+        const meta = {
+          task: 'B',
+          cli: 'ptah-cli' as const,
+          workingDirectory: '/workspace/root',
+          expectsMcp: false,
+        };
+        if (check === 'capacity') {
+          setupVscodeConfig({ maxConcurrentAgents: 1 });
+          await manager.spawnFromSdkHandle(createMockSdkHandle().handle, meta);
+        }
+        const { handle } = createMockSdkHandle();
+        const abort = jest.spyOn(handle.abort, 'abort');
+        const before = (manager.getStatus() as AgentProcessInfo[]).length;
+        await expect(
+          manager.spawnFromSdkHandle(handle, {
+            ...meta,
+            ...(check === 'folder'
+              ? { workingDirectory: '/outside/root' }
+              : {}),
+          }),
+        ).rejects.toThrow();
+        expect(abort).toHaveBeenCalledTimes(1);
+        expect(manager.getStatus()).toHaveLength(before);
+      },
+    );
+
     it('records a tool-profile result and stamps the lane credential', async () => {
       setupVscodeConfig({ maxConcurrentAgents: 8 });
       getMcpPort.mockReturnValue(51820);
@@ -7899,6 +7948,43 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         expect(lease).toHaveBeenCalled();
       },
     );
+    it('does not deliver a queued message after its cancellation', async () => {
+      const controls = createMockSdkHandle({ supportsContinuation: true });
+      const agentId = await spawnWithHandle(controls.handle);
+      const card = await preview();
+      const tracked = manager.getMessageRoutableAgent(agentId);
+      if (!tracked) throw new Error('Missing lane');
+      Object.assign(tracked.info, {
+        parentSessionId: 'owner',
+        workingDirectory: card.folder,
+        effectivePolicy: { permission: 'plan', network: 'allow' },
+      });
+      const messageCard = await manager.previewPiLane('owner', {
+        action: 'message',
+        targetId: agentId,
+        instruction: 'review',
+      });
+      const receipt = await AgentSpawnEnvironment.withPiCall(
+        {
+          ownerId: 'owner',
+          chatMode: 'ask',
+          card: messageCard,
+          check: jest.fn(),
+          lease: jest.fn(),
+        },
+        () => manager.sendToAgent(agentId, 'review', 'queue'),
+      );
+      if (!receipt.messageId) throw new Error('Expected a queued message');
+      expect(
+        manager.cancelPendingAgentMessage(agentId, receipt.messageId),
+      ).toBe(true);
+      controls.resolve(0);
+      await settle();
+      expect(controls.continueMessages).toEqual([]);
+      expect(manager.getAgentMessageStatus(agentId, receipt.messageId)).toEqual(
+        { status: 'failed', reason: 'cancelled' },
+      );
+    });
     it('binds a fresh configured lane admission to its exact configuration', async () => {
       Object.assign(manager, {
         configuredLanes: {

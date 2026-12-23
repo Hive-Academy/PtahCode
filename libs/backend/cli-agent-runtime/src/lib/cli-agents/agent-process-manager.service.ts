@@ -2364,8 +2364,12 @@ export class AgentProcessManager {
       routeFacts?: TrustedSpawnRouteFacts;
     },
   ): Promise<SpawnAgentResult> {
-    if (!meta.admission) await this.reserveSpawnSlot();
+    let reserved = false;
     try {
+      if (!meta.admission) {
+        await this.reserveSpawnSlot();
+        reserved = true;
+      }
       await this.spawnEnvironment.validateWorkingDirectory(
         meta.workingDirectory,
       );
@@ -2492,22 +2496,28 @@ export class AgentProcessManager {
       });
 
       // No model log: Ptah CLI lanes resolve the model in the provider tier mapping.
-      const spawned = this.trackSdkHandle(
-        sdkHandle,
-        infoWithSession,
-        meta.timeout,
-        () => sdkHandle.getSessionId?.(),
-        { mcpPort: meta.mcpPort, expectsMcp: meta.expectsMcp },
-        undefined,
-        meta.admission?.agentId,
-        meta.externalOwner,
-        meta.usageWorkspaceRoot,
+      const spawned = AgentSpawnEnvironment.outsidePiCall(() =>
+        this.trackSdkHandle(
+          sdkHandle,
+          infoWithSession,
+          meta.timeout,
+          () => sdkHandle.getSessionId?.(),
+          { mcpPort: meta.mcpPort, expectsMcp: meta.expectsMcp },
+          undefined,
+          meta.admission?.agentId,
+          meta.externalOwner,
+          meta.usageWorkspaceRoot,
+        ),
       );
       return meta.resumeDecision
         ? { ...spawned, resumeDecision: meta.resumeDecision }
         : spawned;
+    } catch (error) {
+      // The handle already runs and nothing else can stop it.
+      if (!sdkHandle.abort.signal.aborted) sdkHandle.abort.abort();
+      throw error;
     } finally {
-      if (!meta.admission) this.spawning--;
+      if (reserved) this.spawning--;
     }
   }
 
@@ -4146,6 +4156,15 @@ export class AgentProcessManager {
       agentId,
       this.agents.get(agentId),
       messageId,
+    );
+  }
+
+  /** Cancel a queued message that a Pi chat sent; false when it is not queued. */
+  cancelPendingAgentMessage(agentId: string, messageId: string): boolean {
+    const tracked = this.agents.get(agentId);
+    return (
+      tracked !== undefined &&
+      this.messageRouter.cancelPending(agentId, tracked, messageId)
     );
   }
 
