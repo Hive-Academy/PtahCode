@@ -290,6 +290,8 @@ describe('runInSandbox', () => {
   it('counts the bytes of a text chunk, not its characters', async () => {
     const { child, result } = setup({ limits: { maxTotalOutputBytes: 100 } });
     // 60 characters of 2 bytes each: 120 bytes.
+    // A text chunk (not a Buffer) reaches the counting branch for text.
+    child.stdout.setEncoding('utf8');
     child.stdout.write('é'.repeat(60));
     await expect(result).rejects.toThrow(/too much output/);
     expect(child.signals).toContain('SIGKILL');

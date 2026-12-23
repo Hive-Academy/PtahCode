@@ -9,7 +9,7 @@ import { spawn } from 'node:child_process';
 
 import {
   buildSandboxMainSource,
-  WORKER_FREEZE_SOURCE,
+  WORKER_PRELUDE_SOURCE,
   SANDBOX_WORKER_SOURCE,
 } from './sandbox-child-source';
 
@@ -84,6 +84,14 @@ describe('execution process input limit', () => {
     ).toEqual({ answered: false, signal: 'SIGKILL' });
   }, 20000);
 
+  it('ends the process for a part of a line that is over the limit without a line break', async () => {
+    const part = 'a'.repeat(LIMIT + 1);
+    expect(await runChild([part])).toEqual({
+      answered: false,
+      signal: 'SIGKILL',
+    });
+  }, 20000);
+
   it('accepts a line of exactly the limit that arrives in two chunks', async () => {
     const frame = frameOfBytes(LIMIT, 'a');
     const cut = Math.floor(LIMIT / 2);
@@ -140,9 +148,9 @@ setTimeout(function () { console.log(JSON.stringify(out)); process.exit(0); }, 8
     expect(messages[0]).toContain('could not be set');
   }, 20000);
 
-  it('keeps the freeze text in the worker source', () => {
+  it('starts with the collect, lock and freeze text', () => {
     expect(SANDBOX_WORKER_SOURCE).toContain(
-      WORKER_FREEZE_SOURCE.trim().slice(0, 40),
+      WORKER_PRELUDE_SOURCE.trim().slice(0, 40),
     );
   });
 });
