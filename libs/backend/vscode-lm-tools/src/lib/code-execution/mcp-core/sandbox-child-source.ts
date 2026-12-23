@@ -638,12 +638,13 @@ process.stdin.on('data', function (text) {
     parts = [];
     partsLength = 0;
     text = text.slice(at + 1);
+    if (Buffer.byteLength(line, 'utf8') > MAX_LINE) { die(); return; }
     onLine(line);
     at = text.indexOf('\n');
   }
   if (text.length > 0) {
     parts.push(text);
-    partsLength += text.length;
+    partsLength += Buffer.byteLength(text, 'utf8');
     if (partsLength > MAX_LINE) die();
   }
 });

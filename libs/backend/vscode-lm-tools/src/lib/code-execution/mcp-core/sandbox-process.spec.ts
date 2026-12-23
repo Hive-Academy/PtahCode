@@ -483,6 +483,18 @@ describe('runInSandbox', () => {
     expect((error as Error).message).not.toContain('some start problem');
   });
 
+  it('still rejects when the diagnostic callback throws', async () => {
+    const onDiagnostic = jest.fn(() => {
+      throw new Error('logger failed');
+    });
+    const { child, result } = setup({ onDiagnostic });
+    child.stderr.write('some start problem');
+    await tick();
+    child.end(1, null);
+    const error = await result.catch((e: Error) => e);
+    expect((error as Error).message).toContain('stopped unexpectedly');
+  });
+
   it('fails closed when the process cannot start', async () => {
     const run = runInSandbox(
       {
