@@ -27,9 +27,11 @@ import { GatePinPolicyRefusal } from './gate-pin-policy-refusal';
 import { SpawnRouteRefusal } from './spawn-route-resolver';
 import {
   acquireSandboxSlot,
+  launchSandboxProcess,
   runAsSandboxCall,
   runInSandbox,
 } from './sandbox-process';
+import { resolveSandboxExecutable } from './sandbox-runtime';
 import {
   MAX_SHAPE_CHARS,
   MAX_SOURCE_CHARS,
@@ -354,28 +356,32 @@ export async function executeCode(
   const release = await acquireSandboxSlot(signal, EXECUTION_CANCELLED_MESSAGE);
 
   try {
-    const outcome = await runInSandbox({
-      source: wrappedCode,
-      shapeJson: api.shapeJson,
-      scope: api.scope,
-      timeoutMs: timeout,
-      ...(signal ? { signal } : {}),
-      timeoutMessage: `Execution timeout (${timeout}ms)`,
-      cancelledMessage: EXECUTION_CANCELLED_MESSAGE,
-      invoke,
-      onLog: (level, message) => {
-        logger.debug(
-          `[sandbox console.${level}] ${message}`,
-          'CodeExecutionMCP',
-        );
+    const executable = await resolveSandboxExecutable();
+    const outcome = await runInSandbox(
+      {
+        source: wrappedCode,
+        shapeJson: api.shapeJson,
+        scope: api.scope,
+        timeoutMs: timeout,
+        ...(signal ? { signal } : {}),
+        timeoutMessage: `Execution timeout (${timeout}ms)`,
+        cancelledMessage: EXECUTION_CANCELLED_MESSAGE,
+        invoke,
+        onLog: (level, message) => {
+          logger.debug(
+            `[sandbox console.${level}] ${message}`,
+            'CodeExecutionMCP',
+          );
+        },
+        onDiagnostic: (text) => {
+          logger.warn(
+            `Execution process reported: ${text.slice(0, 500)}`,
+            'CodeExecutionMCP',
+          );
+        },
       },
-      onDiagnostic: (text) => {
-        logger.warn(
-          `Execution process reported: ${text.slice(0, 500)}`,
-          'CodeExecutionMCP',
-        );
-      },
-    });
+      () => launchSandboxProcess(executable),
+    );
     const result = outcomeToValue(outcome);
 
     logger.info('Code execution successful', 'CodeExecutionMCP', {

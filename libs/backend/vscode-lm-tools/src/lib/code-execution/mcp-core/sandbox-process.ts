@@ -162,8 +162,13 @@ export function liveSandboxProcessCount(): number {
 }
 
 /** Start the real execution process. Throws {@link SandboxUnavailableError}. */
-export function launchSandboxProcess(): SandboxProcess {
-  if (!nodeSupportsPermissionFlag(process.versions.node)) {
+export function launchSandboxProcess(
+  executable: string = process.execPath,
+): SandboxProcess {
+  if (
+    executable === process.execPath &&
+    !nodeSupportsPermissionFlag(process.versions.node)
+  ) {
     throw new SandboxUnavailableError(
       `it needs Node ${MIN_NODE.join('.')} or newer (this host runs Node ${process.versions.node})`,
     );
@@ -171,7 +176,7 @@ export function launchSandboxProcess(): SandboxProcess {
   let child: ChildProcess;
   try {
     child = spawn(
-      process.execPath,
+      executable,
       [...buildSandboxFlags(), '-e', buildSandboxMainSource()],
       {
         env: buildSandboxEnv(),
@@ -425,7 +430,7 @@ function failureEnvelope(message: string): string {
  */
 export function runInSandbox(
   options: SandboxRunOptions,
-  launcher: SandboxLauncher = launchSandboxProcess,
+  launcher: SandboxLauncher = () => launchSandboxProcess(),
 ): Promise<SandboxOutcome> {
   return new Promise<SandboxOutcome>((resolve, reject) => {
     let child: SandboxProcess;
