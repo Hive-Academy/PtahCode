@@ -110,13 +110,14 @@ interface SignalDefinition {
 }
 
 function scaleOf(text: string): Answer | null {
-  const count =
-    /(\d{1,3}(?:[,\s]\d{3})+|\d+(?:\.\d+)?)\s*(k|m|thousand|million)?(?![\p{L}\p{N}])/iu.exec(
-      text,
-    );
-  if (count !== null) {
-    const base = Number(count[1].replace(/[,\s]/g, ''));
-    const unit = (count[2] ?? '').toLowerCase();
+  const numbers = /\d{1,3}(?:[,\s]\d{3}(?!\d))+|\d+(?:\.\d+)?/g;
+  const suffix = /(?:\s*(thousand|million|k|m))?(?![\p{L}\p{N}])/iuy;
+  for (const count of text.matchAll(numbers)) {
+    suffix.lastIndex = count.index + count[0].length;
+    const unitMatch = suffix.exec(text);
+    if (!unitMatch) continue;
+    const base = Number(count[0].replace(/[,\s]/g, ''));
+    const unit = (unitMatch[1] ?? '').toLowerCase();
     const factor =
       unit === 'k' || unit === 'thousand'
         ? 1_000
@@ -440,6 +441,25 @@ export function suggestBuildPath(
       note: NOT_ENOUGH_FACTS,
     };
   }
+  // Platform-bearing prose belongs to the preference rule. In particular,
+  // an agent value cannot turn an uncertain platform into a feature signal.
+  const signalFacts = input.facts.filter((fact) =>
+    [fact.value, fact.quote].every(
+      (field) => classifyPlatformField(field).mentions.length === 0,
+    ),
+  );
+  return scoreSignals(
+    SIGNALS.map((signal) => readSignal(signal, signalFacts)),
+    input.needs,
+    input.excludedPaths,
+  );
+}
+
+function scoreSignals(
+  answers: readonly (Answer | null)[],
+  needs: Partial<BuildPathNeeds>,
+  excludedPaths?: readonly ProjectBuildPath[],
+): BuildPathSuggestion {
   const scores: Record<ProjectBuildPath, number> = {
     supabase: 0,
     convex: 0,
@@ -453,20 +473,13 @@ export function suggestBuildPath(
   const missing: string[] = [];
   let known = 0;
 
-  // Platform-bearing prose belongs to the preference rule. In particular,
-  // an agent value cannot turn an uncertain platform into a feature signal.
-  const signalFacts = input.facts.filter((fact) =>
-    [fact.value, fact.quote].every(
-      (field) => classifyPlatformField(field).mentions.length === 0,
-    ),
-  );
-  for (const signal of SIGNALS) {
-    const given = readSignal(signal, signalFacts);
+  for (const [index, signal] of SIGNALS.entries()) {
+    const given = answers[index];
     if (given === null) missing.push(signal.missing);
     else known += 1;
 
     const needLevel =
-      signal.need === undefined ? undefined : input.needs[signal.need.key];
+      signal.need === undefined ? undefined : needs[signal.need.key];
     const fromNeed =
       given === null && needLevel !== undefined ? needAnswer(needLevel) : null;
     const answer = given ?? fromNeed;
@@ -495,7 +508,7 @@ export function suggestBuildPath(
   }
   const ranked = [...PATHS].sort((a, b) => scores[b] - scores[a]);
   const [best, second] = ranked;
-  const excluded = input.excludedPaths?.includes(best);
+  const excluded = excludedPaths?.includes(best);
   if (excluded || scores[best] - scores[second] < BUILD_PATH_MIN_LEAD) {
     return {
       status: 'not-enough-facts',
@@ -541,6 +554,43 @@ export function describeBuildPathSuggestion(
     'This is a suggestion and an estimate, not an answer. ' +
     `${suggestion.because.slice(0, MAX_REASONS).join(' ')}${missing}`
   );
+}
+
+/**
+ * Regenerate candidate texts for the missing signals in a stored explanation.
+ * Eight yes/no signals bound the search to 256 scores, independent of fact count.
+ */
+export function isGeneratedSuggestion(
+  text: string,
+  needs: Partial<BuildPathNeeds>,
+): boolean {
+  if (!text.startsWith(NOT_ENOUGH_FACTS) && !text.startsWith('Ptah suggests '))
+    return false;
+  const missingText = text.split(' Still missing: ')[1] ?? '';
+  const missing = SIGNALS.filter((signal) =>
+    missingText.includes(signal.missing),
+  );
+  // Excluding the winning option can produce this note for any missing list.
+  if (
+    text ===
+    describeBuildPathSuggestion({
+      status: 'not-enough-facts',
+      note: NOT_ENOUGH_FACTS,
+      because: [],
+      missing: missing.map((signal) => signal.missing),
+    })
+  )
+    return true;
+  const knownCount = SIGNALS.length - missing.length;
+  for (let mask = 0; mask < 2 ** knownCount; mask++) {
+    let bit = 0;
+    const answers = SIGNALS.map((signal) =>
+      missing.includes(signal) ? null : mask & (1 << bit++) ? 'yes' : 'no',
+    );
+    if (describeBuildPathSuggestion(scoreSignals(answers, needs)) === text)
+      return true;
+  }
+  return false;
 }
 
 /**

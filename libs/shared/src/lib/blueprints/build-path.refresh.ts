@@ -16,10 +16,8 @@ import type {
 } from '../types/project-state.types';
 import { PROJECT_BUILD_PATHS } from '../types/project-state.types';
 import type { BuildPathNeeds } from './blueprint.types';
-import {
-  applyNamedPlatform,
-  buildPlatformPreferences,
-} from './build-path.named';
+import { applyNamedPlatform, isHostWritten } from './build-path.named';
+import { buildPathEvidence } from './build-path.preferences';
 import {
   describeBuildPathSuggestion,
   markSuggestedOption,
@@ -41,36 +39,25 @@ export function isRefreshableBuildPath(decision: ProjectDecision): boolean {
   );
 }
 
-/** The facts the rule reads: the state's facts plus an answered scale question. */
-function factsOf(state: ProjectState): ProjectFact[] {
-  const scaleKnown = state.facts.some(
-    (fact) =>
-      fact.id === SCALE_QUESTION_ID &&
-      fact.source !== 'unknown' &&
-      (fact.value ?? '').trim() !== '',
-  );
+function scaleAnswerOf(state: ProjectState): ProjectFact | undefined {
   const question = state.questions.find(
     (item) => item.id === SCALE_QUESTION_ID,
   );
   if (
-    scaleKnown ||
     question === undefined ||
     question.answer === null ||
     question.answer.trim() === '' ||
     question.source === 'blueprint' ||
     question.source === 'unknown'
   ) {
-    return state.facts;
+    return undefined;
   }
-  return [
-    ...state.facts,
-    {
-      id: SCALE_QUESTION_ID,
-      label: question.label,
-      value: question.answer,
-      source: question.source,
-    },
-  ];
+  return {
+    id: SCALE_QUESTION_ID,
+    label: question.label,
+    value: question.answer,
+    source: question.source,
+  };
 }
 
 /** The options and Simple text from the rule: one option marked, or none. */
@@ -78,7 +65,7 @@ function suggestedOptions(
   decision: ProjectDecision,
   facts: ProjectFact[],
   needs: Partial<BuildPathNeeds>,
-  preferences: ReturnType<typeof buildPlatformPreferences>,
+  preferences: ReturnType<typeof buildPathEvidence>['preferences'],
 ): { options: ProjectDecision['options']; why: string } {
   const suggestion = suggestBuildPath(
     {
@@ -116,23 +103,24 @@ export function refreshBuildPathSuggestion(
   const decision = state.decisions[index];
   // A named platform is the user's choice, not a score. Nothing else stays
   // recommended next to it, and an earlier suggestion for another path goes.
-  const facts = factsOf(state);
-  const preferences = buildPlatformPreferences(facts);
+  const { scoringFacts, preferences } = buildPathEvidence(
+    state.facts,
+    scaleAnswerOf(state),
+  );
   const { options, why } =
     preferences.named.length > 0
-      ? applyNamedPlatform(
-          decision.options,
-          optionsChanged ? undefined : decision.simple?.why,
-          preferences.named,
-        )
-      : suggestedOptions(decision, facts, needs, preferences);
-  const explain = optionsChanged ? why : decision.explain;
+      ? applyNamedPlatform(decision.options, undefined, preferences.named)
+      : suggestedOptions(decision, scoringFacts, needs, preferences);
+  const refreshedText = (text?: string) =>
+    optionsChanged || !text || text.trim() === why || isHostWritten(text, needs)
+      ? why
+      : text;
+  const explain = refreshedText(decision.explain);
   const simple = {
     what: decision.title,
-    meaning: explain,
     ...decision.simple,
-    ...(optionsChanged ? { meaning: explain } : {}),
-    why,
+    meaning: refreshedText(decision.simple?.meaning ?? decision.explain),
+    why: refreshedText(decision.simple?.why),
   };
   const next: ProjectDecision = { ...decision, explain, options, simple };
   if (JSON.stringify(next) === JSON.stringify(decision)) return state;

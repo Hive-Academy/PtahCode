@@ -9,7 +9,11 @@ import {
   isHostWritten,
   namedBuildPlatforms,
 } from './build-path.named';
-import { NOT_ENOUGH_FACTS } from './build-path.suggestion';
+import {
+  describeBuildPathSuggestion,
+  NOT_ENOUGH_FACTS,
+  suggestBuildPath,
+} from './build-path.suggestion';
 
 function fact(
   value: string | null,
@@ -219,12 +223,26 @@ describe('describeNamedPlatform', () => {
   });
 });
 
+const scoredText = describeBuildPathSuggestion(
+  suggestBuildPath({
+    facts: [
+      { ...fact('Only TypeScript'), id: 'team' },
+      { ...fact('300 people'), id: 'scale' },
+      { ...fact('Live collaborative editing'), id: 'live' },
+    ],
+    needs: {},
+  }),
+);
+
 describe('isHostWritten', () => {
   it.each([
     ['no text', undefined],
-    ['a suggestion', 'Ptah suggests Convex, because of the facts.'],
-    ['the not-enough-facts note', `${NOT_ENOUGH_FACTS} Still missing: scale.`],
-    ['the named-platform text', 'You named Convex. More text.'],
+    ['a suggestion', scoredText],
+    [
+      'the not-enough-facts note',
+      `${NOT_ENOUGH_FACTS} Still missing: expected scale.`,
+    ],
+    ['the named-platform text', describeNamedPlatform(['convex'])],
   ])('is true for %s', (_name, why) => {
     expect(isHostWritten(why)).toBe(true);
   });
@@ -265,11 +283,7 @@ describe('applyNamedPlatform', () => {
   });
 
   it('replaces a text the host wrote with the named-platform text', () => {
-    const result = applyNamedPlatform(
-      options,
-      'Ptah suggests Supabase, because of the facts.',
-      ['convex'],
-    );
+    const result = applyNamedPlatform(options, scoredText, ['convex']);
     expect(result.why).toBe(describeNamedPlatform(['convex']));
     expect(applyNamedPlatform(options, undefined, ['convex']).why).toBe(
       describeNamedPlatform(['convex']),

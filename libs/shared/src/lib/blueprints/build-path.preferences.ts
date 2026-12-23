@@ -18,14 +18,55 @@ const AFFIRMATIVE = new RegExp(
     '(?: please)?[.,]?$',
 );
 
+const LOOKALIKES: Record<string, string> = {
+  а: 'a',
+  е: 'e',
+  о: 'o',
+  р: 'p',
+  с: 'c',
+  х: 'x',
+  у: 'y',
+  і: 'i',
+  ѕ: 's',
+  ј: 'j',
+  к: 'k',
+  м: 'm',
+  н: 'h',
+  т: 't',
+  в: 'b',
+  ο: 'o',
+  υ: 'u',
+  ν: 'v',
+  ε: 'e',
+  α: 'a',
+  ι: 'i',
+  κ: 'k',
+  ρ: 'p',
+  τ: 't',
+  χ: 'x',
+};
+
 export function classifyPlatformField(field: string | null | undefined) {
-  const normalized = (field ?? '')
+  const text = field ?? '';
+  let markCount = 0;
+  for (const _mark of text.matchAll(/\p{M}/gu)) {
+    if (++markCount > 64) return { mentions: [...PLATFORMS], clean: false };
+  }
+  const normalized = text
     .normalize('NFKC')
     .replace(/\p{Cf}/gu, '')
     .toLowerCase()
     .replace(/\s+/gu, ' ')
     .trim();
-  const squashed = normalized.replace(/[^\p{L}\p{N}]/gu, '');
+  const squashed = normalized
+    .replace(/<[^>]{0,64}>|&[a-z#0-9]{1,10};/g, '')
+    .normalize('NFKD')
+    .replace(/\p{M}/gu, '')
+    .replace(
+      /[\p{Script=Cyrillic}\p{Script=Greek}]/gu,
+      (ch) => LOOKALIKES[ch] ?? ch,
+    )
+    .replace(/[^\p{L}\p{N}]/gu, '');
   const mentions = PLATFORMS.filter((platform) => squashed.includes(platform));
   return {
     mentions,
@@ -69,5 +110,18 @@ export function buildPlatformPreferences(facts: readonly ProjectFact[]): {
   return {
     named: named.length === 1 ? named : [],
     ask: named.length !== 1 && (uncertain.size > 0 || named.length > 1),
+  };
+}
+
+/** Always classify the scale answer, but prefer an existing scale fact for scoring. */
+export function buildPathEvidence(facts: ProjectFact[], scale?: ProjectFact) {
+  const all = scale ? [...facts, scale] : facts;
+  const hasScale = facts.some(
+    (fact) =>
+      fact.id === 'scale' && fact.source !== 'unknown' && fact.value?.trim(),
+  );
+  return {
+    scoringFacts: hasScale ? facts : all,
+    preferences: buildPlatformPreferences(all),
   };
 }

@@ -88,6 +88,24 @@ describe('suggestBuildPath: a path wins', () => {
     ).toBe('not-enough-facts');
   });
 
+  it.each(['agent', 'text', 'user'] as const)(
+    'excludes a live signal quoting an uncertain platform for source %s',
+    (source) => {
+      const other = [
+        fact('team', 'Only TypeScript'),
+        fact('scale', '300 people'),
+      ];
+      for (const quote of ['Avoid Convex', 'Avoid Cоnvex']) {
+        const live = {
+          ...fact('live', 'Live collaborative editing'),
+          source,
+          quote,
+        };
+        expect(suggest([...other, live]).status).toBe('not-enough-facts');
+      }
+    },
+  );
+
   it('suggests a custom build for a data-location rule, existing systems, special rules and large scale', () => {
     const result = suggest([
       fact('data-location', 'Patient data must stay in Germany'),
@@ -330,12 +348,18 @@ describe('suggestBuildPath: phrasing of free text', () => {
       '2 million',
       'a few hundred',
       '40 members',
+      '9'.repeat(1490) + 'x 400 users',
       'huge traffic',
     ]) {
       expect(scaleRead(text)).toBe(true);
     }
     // A mid-size number or a vague word is no signal.
-    for (const text of ['40,000 members', 'thousands', 'quite a lot']) {
+    for (const text of [
+      '40,000 members',
+      'thousands',
+      'quite a lot',
+      '9'.repeat(1499) + 'x',
+    ]) {
       expect(scaleRead(text)).toBe(false);
     }
   });

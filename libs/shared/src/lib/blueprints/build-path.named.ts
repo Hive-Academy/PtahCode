@@ -14,7 +14,11 @@ import {
   buildPlatformPreferences,
   type NamedPlatform,
 } from './build-path.preferences';
-import { NOT_ENOUGH_FACTS } from './build-path.suggestion';
+import type { BuildPathNeeds } from './blueprint.types';
+import {
+  isGeneratedSuggestion,
+  NOT_ENOUGH_FACTS,
+} from './build-path.suggestion';
 
 export { buildPlatformPreferences, type NamedPlatform };
 
@@ -42,13 +46,17 @@ export function describeNamedPlatform(names: readonly NamedPlatform[]): string {
 }
 
 /** True for a `why` that the host wrote, so the host may replace it. */
-export function isHostWritten(why: string | undefined): boolean {
-  return (
-    !why?.trim() ||
-    why.startsWith('Ptah suggests ') ||
-    why.startsWith(NOT_ENOUGH_FACTS) ||
-    why.startsWith(NAMED_PREFIX)
-  );
+const namedTexts = new Set([
+  describeNamedPlatform(['convex']),
+  describeNamedPlatform(['supabase']),
+]);
+
+export function isHostWritten(
+  why: string | undefined,
+  needs: Partial<BuildPathNeeds> = {},
+): boolean {
+  const text = why?.trim();
+  return !text || namedTexts.has(text) || isGeneratedSuggestion(text, needs);
 }
 
 /**

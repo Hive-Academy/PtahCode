@@ -28,10 +28,8 @@ import type {
 } from '../types/project-state.types';
 import type { NewProjectUnknownFact } from '../types/rpc/rpc-harness.types';
 import type { Blueprint, BlueprintGroup } from './blueprint.types';
-import {
-  applyNamedPlatform,
-  buildPlatformPreferences,
-} from './build-path.named';
+import { applyNamedPlatform } from './build-path.named';
+import { buildPathEvidence } from './build-path.preferences';
 import { suggestBuildPath } from './build-path.suggestion';
 import { applyBuildPathSuggestion } from './data/build-path.decision';
 
@@ -293,26 +291,17 @@ export function buildBlueprintSeedState(
   // The user's answer to the scale gap counts as a fact when the text had none.
   const scaleAnswer = answerText(answers[SCALE_GAP_ID]);
   const scaleGap = blueprint.gaps.find((gap) => gap.id === SCALE_GAP_ID);
-  const scaleKnown = facts.some(
-    (fact) =>
-      fact.id === SCALE_GAP_ID &&
-      fact.source !== 'unknown' &&
-      (fact.value ?? '').trim() !== '',
+  const { scoringFacts, preferences } = buildPathEvidence(
+    facts,
+    scaleAnswer === null || scaleGap === undefined
+      ? undefined
+      : {
+          id: SCALE_GAP_ID,
+          label: scaleGap.label,
+          value: scaleAnswer,
+          source: 'user',
+        },
   );
-  // A platform the user named is theirs to choose: nothing else is suggested.
-  const scoringFacts: ProjectFact[] =
-    scaleAnswer === null || scaleGap === undefined || scaleKnown
-      ? facts
-      : [
-          ...facts,
-          {
-            id: SCALE_GAP_ID,
-            label: scaleGap.label,
-            value: scaleAnswer,
-            source: 'user',
-          },
-        ];
-  const preferences = buildPlatformPreferences(scoringFacts);
   const buildPathSuggestion = suggestBuildPath(
     { facts: scoringFacts, needs: blueprint.needs },
     preferences,
