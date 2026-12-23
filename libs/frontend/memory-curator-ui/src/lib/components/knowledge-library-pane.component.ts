@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  OnDestroy,
   OnInit,
   computed,
   inject,
@@ -95,9 +96,7 @@ const SOURCE_KINDS: readonly {
         <ptah-alert tone="success" live="polite">
           <span data-testid="knowledge-commit-receipt">
             Stored {{ receipt.storedDocumentCount }}
-            {{
-              receipt.storedDocumentCount === 1 ? 'document' : 'documents'
-            }}
+            {{ receipt.storedDocumentCount === 1 ? 'document' : 'documents' }}
             and
             {{ receipt.storedChunkCount }}
             {{ receipt.storedChunkCount === 1 ? 'passage' : 'passages' }} from
@@ -170,8 +169,8 @@ const SOURCE_KINDS: readonly {
             >
               {{ base.sourceCount }}
               {{ base.sourceCount === 1 ? 'source' : 'sources' }} ·
-              {{ base.documentCount }} documents ·
-              {{ base.chunkCount }} passages · {{ base.conceptCount }} topics
+              {{ documentsLabel(base) }} · {{ base.chunkCount }} passages ·
+              {{ base.conceptCount }} topics
             </p>
           }
         }
@@ -273,7 +272,7 @@ const SOURCE_KINDS: readonly {
                       {{ source.rootPath }}
                     </p>
                     <p class="text-xs text-base-content-muted">
-                      {{ source.documentCount }} documents ·
+                      {{ documentsLabel(source) }} ·
                       {{ source.chunkCount }} passages · captured
                       {{ source.capturedDate }}
                       @if (source.revision) {
@@ -465,7 +464,7 @@ const SOURCE_KINDS: readonly {
     </div>
   `,
 })
-export class KnowledgeLibraryPaneComponent implements OnInit {
+export class KnowledgeLibraryPaneComponent implements OnInit, OnDestroy {
   protected readonly state = inject(KnowledgeStateService);
   protected readonly sourceKinds = SOURCE_KINDS;
 
@@ -488,8 +487,14 @@ export class KnowledgeLibraryPaneComponent implements OnInit {
   });
 
   public ngOnInit(): void {
+    // Before the first read, so that read can arm the watch.
+    this.state.startWatching();
     void this.state.refreshBases();
     void this.state.refreshBinding();
+  }
+
+  public ngOnDestroy(): void {
+    this.state.stopWatching();
   }
 
   protected asValue(event: Event): string {
@@ -561,6 +566,22 @@ export class KnowledgeLibraryPaneComponent implements OnInit {
       source.syncState === 'review' ||
       source.syncState === 'error'
     );
+  }
+
+  /**
+   * "40 documents (1 excluded)": the count is every document found, so it says
+   * how many of them the commit leaves out. The commit receipt names the
+   * stored number, and the two then add up.
+   */
+  protected documentsLabel(entry: {
+    readonly documentCount: number;
+    readonly excludedDocumentCount?: number;
+  }): string {
+    const noun = entry.documentCount === 1 ? 'document' : 'documents';
+    const excluded = entry.excludedDocumentCount ?? 0;
+    return excluded > 0
+      ? `${entry.documentCount} ${noun} (${excluded} excluded)`
+      : `${entry.documentCount} ${noun}`;
   }
 
   protected syncLabel(source: KnowledgeSourceEntry): string {

@@ -102,7 +102,10 @@ export interface KnowledgeBaseEntry {
   readonly name: string;
   readonly description: string | null;
   readonly sourceCount: number;
+  /** Every document found, kept or not. */
   readonly documentCount: number;
+  /** How many of those the user or the quality gate left out. */
+  readonly excludedDocumentCount?: number;
   readonly chunkCount: number;
   readonly conceptCount: number;
   /** `null` until the first source has been stored. */
@@ -145,7 +148,10 @@ export interface KnowledgeSourceEntry {
   readonly syncState: KnowledgeSyncStateWire;
   readonly lastError: string | null;
   readonly lastSyncedAt: number | null;
+  /** Every document found, kept or not. */
   readonly documentCount: number;
+  /** How many of those the user or the quality gate left out. */
+  readonly excludedDocumentCount?: number;
   readonly chunkCount: number;
 }
 

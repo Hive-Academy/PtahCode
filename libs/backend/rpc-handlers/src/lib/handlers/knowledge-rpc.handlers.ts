@@ -468,11 +468,13 @@ export class KnowledgeRpcHandlers {
   private toWireBase(base: KnowledgeBaseRow): KnowledgeBaseEntry {
     const sources = this.store.listSources(base.id);
     let documentCount = 0;
+    let excludedDocumentCount = 0;
     let chunkCount = 0;
     let lastPreparedAt: number | null = null;
     for (const source of sources) {
       const counts = this.store.countDerived(source.id);
       documentCount += counts.documentCount;
+      excludedDocumentCount += this.store.countExcludedDocuments(source.id);
       chunkCount += counts.chunkCount;
       if (source.lastSyncedAt !== null) {
         lastPreparedAt = Math.max(lastPreparedAt ?? 0, source.lastSyncedAt);
@@ -484,6 +486,7 @@ export class KnowledgeRpcHandlers {
       description: base.description === null ? null : display(base.description),
       sourceCount: sources.length,
       documentCount,
+      excludedDocumentCount,
       chunkCount,
       conceptCount: this.conceptCount(base.id),
       lastPreparedAt,
@@ -508,6 +511,7 @@ export class KnowledgeRpcHandlers {
       lastError: source.lastError ? 'Source preparation failed' : null,
       lastSyncedAt: source.lastSyncedAt,
       documentCount,
+      excludedDocumentCount: this.store.countExcludedDocuments(source.id),
       chunkCount,
     };
   }
