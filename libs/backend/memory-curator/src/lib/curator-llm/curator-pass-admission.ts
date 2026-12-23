@@ -74,8 +74,11 @@ const CURATOR_GOVERNED_LANE = 'memory-curator';
  * `promoted` — a user-initiated call for the same session ended the wait; the
  * pass must run as user-initiated. `cancelled` — the governor was disposed
  * (host shutdown) while the pass waited; it must defer without dispatching.
+ * `ceiling` — the governor was still busy when its own ceiling ended the wait;
+ * the pass goes on, and its first checkpoint must not wait for a second
+ * ceiling.
  */
-export type CuratorClearance = 'proceed' | 'promoted' | 'cancelled';
+export type CuratorClearance = 'proceed' | 'ceiling' | 'promoted' | 'cancelled';
 
 interface PendingClearance {
   readonly controller: AbortController;
@@ -135,7 +138,12 @@ export class CuratorPassAdmission {
         lane: CURATOR_GOVERNED_LANE,
       })
       .then(
-        (): CuratorClearance => (entry.promoted ? 'promoted' : 'proceed'),
+        (result): CuratorClearance =>
+          entry.promoted
+            ? 'promoted'
+            : result === 'timeout'
+              ? 'ceiling'
+              : 'proceed',
         (error: unknown): CuratorClearance => {
           if (entry.promoted) return 'promoted';
           // The caller withdrew: let the pass reach dispatch, where

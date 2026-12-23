@@ -97,6 +97,31 @@ describe('CuratorPassAdmission — clearance', () => {
     governor.dispose();
   });
 
+  it("ends the wait as 'ceiling' when the governor reaches its own ceiling, and as 'proceed' when it cleared", async () => {
+    const busy = {
+      isClear: () => false,
+      whenClear: () => Promise.resolve('timeout' as const),
+    };
+    await expect(
+      new CuratorPassAdmission(makeLogger(), busy).clearance(
+        'k',
+        false,
+        undefined,
+      ),
+    ).resolves.toBe('ceiling');
+    const cleared = {
+      isClear: () => false,
+      whenClear: () => Promise.resolve('clear' as const),
+    };
+    await expect(
+      new CuratorPassAdmission(makeLogger(), cleared).clearance(
+        'k',
+        false,
+        undefined,
+      ),
+    ).resolves.toBe('proceed');
+  });
+
   it('promote() ends the wait of the pass under that key', async () => {
     const logger = makeLogger();
     const { governor } = busyGovernor(logger);

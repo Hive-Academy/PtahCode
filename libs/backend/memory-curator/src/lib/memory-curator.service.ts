@@ -613,11 +613,11 @@ export class MemoryCuratorService {
               });
             }
             if (outcome === 'promoted') state.userInitiated = true;
-            // The governor was still busy when the wait ended: that was its own
-            // ceiling, and the first checkpoint must not wait for a second
-            // one. A governor that answered clear is asked again there, as
-            // the pass can sit in the queue for minutes before its first call.
-            state.governorWaited = !this.admission.isClear();
+            // The wait ended on the governor's own ceiling: the first
+            // checkpoint must not wait for a second one. A governor that
+            // answered clear is asked again there, as the pass can sit in the
+            // queue for minutes before its first call.
+            state.governorWaited = outcome === 'ceiling';
             return this.enqueue(input, state, key);
           });
     const work: Promise<CuratorRunStats> = admitted.finally(() => {
