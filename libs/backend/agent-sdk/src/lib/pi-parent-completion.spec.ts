@@ -147,13 +147,19 @@ it.each(['ptah-agent', 'ptah-session'])(
     finish();
     await first;
     await flush();
-    expect(prompt).toHaveBeenLastCalledWith({ text: 'held' });
+    expect(prompt).toHaveBeenLastCalledWith({
+      text: 'held',
+      inboundPeer: { label: 'peer session' },
+    });
     finish();
     await held;
     await flush();
     const idle = adapter.sendMessageToSession(id, 'idle', { origin });
     await flush();
-    expect(prompt).toHaveBeenLastCalledWith({ text: 'idle' });
+    expect(prompt).toHaveBeenLastCalledWith({
+      text: 'idle',
+      inboundPeer: { label: 'peer session' },
+    });
     expect(prompt).toHaveBeenCalledTimes(3);
     finish();
     await idle;
