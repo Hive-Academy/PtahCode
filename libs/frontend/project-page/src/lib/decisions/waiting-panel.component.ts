@@ -8,6 +8,7 @@ import {
   signal,
 } from '@angular/core';
 import { isCostlyDecision, type ProjectDecision } from '@ptah-extension/shared';
+import { isWaitingOnUser } from '../sections/waiting-on-user';
 import type { DecisionView, ProjectView } from '../state/apply-outbox';
 import {
   ProjectOutboxService,
@@ -74,19 +75,22 @@ export class WaitingPanelComponent {
   );
   /**
    * What the strip above does not say: how many hold up the next step and how
-   * many are on hold. `null` when there is nothing to add.
+   * many are saved for later. `null` when there is nothing to add.
    */
   protected readonly summary = computed((): string | null => {
     const held = this.rows().filter((r) => r.standing === 'deferred').length;
-    const blocking = this.rows().filter(
-      (r) => this.holdsStep(r) !== null,
-    ).length;
+    const blockers = this.rows().filter((r) => this.holdsStep(r) !== null);
+    const blocking = blockers.filter(isWaitingOnUser).length;
+    const heldBlocking = blockers.length - blocking;
     const parts = [
       blocking > 0
-        ? `${blocking} of them hold${blocking === 1 ? 's' : ''} up the next step.`
+        ? `${plural(blocking, 'decision needs', 'decisions need')} your answer before the next step.`
         : '',
       held > 0
-        ? `${plural(held, 'decision is', 'decisions are')} on hold.`
+        ? `${plural(held, 'decision is', 'decisions are')} saved for later.`
+        : '',
+      heldBlocking > 0
+        ? `${heldBlocking} of those saved for later ${heldBlocking === 1 ? 'needs' : 'need'} an answer before the next step.`
         : '',
     ].filter((part) => part !== '');
     return parts.length > 0 ? parts.join(' ') : null;

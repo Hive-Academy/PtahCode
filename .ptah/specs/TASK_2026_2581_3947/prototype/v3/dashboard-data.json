@@ -618,7 +618,7 @@
           "label": "Convex",
           "description": "Hosted live-data platform. The data model and the server code are TypeScript. Screens update live by default.",
           "costNow": "Low to medium (estimate). Professional starts at $25 per developer a month, as read on 2026-12-22. Check current terms.",
-          "costLater": "Medium to high (estimate). Extra calls cost about $2 per 1M. Leaving means a large rewrite.",
+          "costLater": "Medium to high (estimate). Extra calls cost about $2 per million calls. Leaving means a large rewrite.",
           "simple": {
             "label": "Ready-made live-data platform",
             "meaning": "Screens update live without extra work. Your team writes everything in one programming language. Leaving later takes a rewrite."
@@ -626,7 +626,7 @@
           "scoreNow": 2,
           "scoreLater": 4,
           "profile": {
-            "cost": "Free and Starter from $0. Professional $25 per developer a month. Extra calls about $2 per 1M. Read 2026-12-22; check current terms.",
+            "cost": "Free and Starter from $0. Professional $25 per developer a month. Extra calls about $2 per million calls. Read 2026-12-22; check current terms.",
             "limits": "Free: 1M calls, 0.5 GB data, 1 GB files. Queries run up to 1 s and read up to 16 MiB. Built-in sign-in v2 has no second step and no company sign-in.",
             "lockIn": "Open source with self-hosting. The licence is described as fair source (FSL Apache 2.0); the licence file was not read.",
             "leave": "Export a zip from the dashboard or by command line. Whether the zip holds files is not confirmed. Streaming export needs Professional."

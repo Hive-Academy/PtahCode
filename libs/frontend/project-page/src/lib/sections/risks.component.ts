@@ -7,7 +7,7 @@ import {
 } from '@angular/core';
 import {
   Clock,
-  Coins,
+  CircleDollarSign,
   LucideAngularModule,
   type LucideIconData,
 } from 'lucide-angular';
@@ -36,7 +36,7 @@ const KIND_WORD: Record<ProjectRiskKind, string> = {
 };
 const KIND_ICON: Partial<Record<ProjectRiskKind, LucideIconData>> = {
   time: Clock,
-  money: Coins,
+  money: CircleDollarSign,
 };
 
 /** Needle angle in degrees on the half circle: 180 is the left end, 0 the right end. */

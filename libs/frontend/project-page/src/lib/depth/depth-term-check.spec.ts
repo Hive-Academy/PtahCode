@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { listSimpleViewTerms, type ProjectState } from '@ptah-extension/shared';
 import { depthTestState } from './depth-test-data';
 
@@ -13,6 +15,19 @@ function withTenancy(
 }
 
 describe('Simple view term check on the dashboard sample', () => {
+  it('spells out the usage unit for the live-data option', () => {
+    const shotFile = resolve(
+      __dirname,
+      '../../../../../../.ptah/specs/TASK_2026_2581_3947/prototype/v3/dashboard-data.json',
+    );
+    const shotState = JSON.parse(readFileSync(shotFile, 'utf8')) as ProjectState;
+    const liveData = (state: ProjectState) => state.decisions.find((d) => d.kind === 'build-path')
+      ?.options.find((o) => o.id === 'convex');
+    expect(liveData(depthTestState)?.costLater).toBe(liveData(shotState)?.costLater);
+    expect(liveData(shotState)?.costLater).toContain('$2 per million calls');
+    expect(liveData(shotState)?.profile?.cost).toContain('$2 per million calls');
+  });
+
   it('leaves no technical word without a glossary entry', () => {
     const rows = listSimpleViewTerms(depthTestState);
     const missing = rows.filter((row) => row.where === 'missing');

@@ -6,7 +6,7 @@ import {
   input,
   output,
 } from '@angular/core';
-import { Coins, Flag, LucideAngularModule } from 'lucide-angular';
+import { CircleDollarSign, Flag, LucideAngularModule } from 'lucide-angular';
 import type { ProjectValueSource } from '@ptah-extension/shared';
 import {
   PtahBadgeDirective,
@@ -120,7 +120,7 @@ export class DecisionRowComponent {
   );
   /** `expensive` or `expensiveAfter`: the word for the marker, or `null` for a cheap decision. */
   protected readonly costly = computed(() => costlyLabel(this.decision()));
-  protected readonly Coins = Coins;
+  protected readonly CircleDollarSign = CircleDollarSign;
   protected readonly Flag = Flag;
   protected readonly pendingLabel = computed(() =>
     this.optionLabel(this.view().pendingOptionId),

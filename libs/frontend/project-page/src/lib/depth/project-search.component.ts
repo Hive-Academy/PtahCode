@@ -59,7 +59,7 @@ function matches(
         type="search"
         autocomplete="off"
         placeholder="Search this page"
-        class="np-body h-8 w-full rounded-full border border-base-content/30 bg-base-100 px-4 text-base-content placeholder:text-base-content/70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+        class="np-body h-8 w-full rounded-full border border-base-content/30 bg-base-100 px-4 text-base-content placeholder:text-base-content-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
         [value]="query()"
         (input)="onInput($event)"
         (keydown.escape)="clear()"
@@ -72,7 +72,7 @@ function matches(
         >
           @for (group of groups(); track group.kind) {
             <h3
-              class="np-meta m-0 px-2 pt-2 font-semibold text-base-content/70"
+              class="np-meta m-0 px-2 pt-2 font-semibold text-base-content-muted"
             >
               {{ group.heading }}
             </h3>
@@ -87,7 +87,7 @@ function matches(
                     (click)="choose(group.kind, hit.id)"
                   >
                     <span class="np-body">{{ hit.title }}</span>
-                    <span class="np-meta text-base-content/70">{{
+                    <span class="np-meta text-base-content-muted">{{
                       hit.note
                     }}</span>
                   </button>

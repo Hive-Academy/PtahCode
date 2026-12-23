@@ -55,7 +55,7 @@
     <ul class="coverage" data-testid="map-coverage">
       @for (row of coverage(); track row.path.id) {
         <li>
-          <strong>{{ row.path.label }}:</strong>
+          <strong>{{ depth() === 'simple' ? row.path.simpleLabel : row.path.label }}:</strong>
           <span class="cover" [attr.data-how]="row.how">
             <lucide-angular
               [img]="icons[row.how]"

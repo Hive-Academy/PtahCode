@@ -237,13 +237,20 @@ describe('WaitingPanelComponent', () => {
   });
 
   it('says which step a blocking decision holds up', () => {
-    setup([decision('gate', { expensive: true, blocksStage: true })]);
+    setup([
+      decision('gate', { expensive: true, blocksStage: true }),
+      decision('later', { status: 'deferred', blocksStage: true }),
+      decision('optional', { status: 'deferred' }),
+    ]);
     expect(el.querySelector('[data-testid="holds-up"]')?.textContent).toContain(
       'Holds up step 2',
     );
     expect(
       el.querySelector('[data-testid="waiting-summary"]')?.textContent,
-    ).toContain('1 of them holds up the next step');
+    ).toContain(
+      '1 decision needs your answer before the next step. 2 decisions are saved for later. ' +
+        '1 of those saved for later needs an answer before the next step.',
+    );
   });
 
   it('asks open questions next to the decisions and saves an answer to the outbox only', () => {

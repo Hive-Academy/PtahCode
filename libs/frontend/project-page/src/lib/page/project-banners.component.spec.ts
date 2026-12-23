@@ -76,6 +76,13 @@ describe('ProjectBannersComponent', () => {
     expect(labels).toEqual(['Ask Ptah to fix it']);
   });
 
+  it('makes the fix the only primary action for an invalid file', () => {
+    const { root } = render({ invalid: { newerVersion: false } });
+    const primary = root.querySelectorAll('[data-testid="banner-invalid"] button.btn-primary');
+    expect(primary).toHaveLength(1);
+    expect(primary[0].textContent?.trim()).toBe('Ask Ptah to fix it');
+  });
+
   it('does not offer a fix for a file written by a newer Ptah', () => {
     const { root } = render({ invalid: { newerVersion: true } });
     expect(root.textContent).toContain('newer');
