@@ -56,7 +56,11 @@ import type {
 } from '@ptah-extension/harness-sync';
 import type { HarnessHealth, SkillSummary } from '@ptah-extension/shared';
 import { summarizeHarnessHealth } from '@ptah-extension/shared';
-import { FileType } from '@ptah-extension/platform-core';
+import {
+  FileType,
+  PlatformType,
+  type IPlatformInfo,
+} from '@ptah-extension/platform-core';
 import type {
   IWorkspaceProvider,
   IPlatformCommands,
@@ -211,7 +215,10 @@ function cleanHealth(): HarnessHealth {
   };
 }
 
-function buildSuite(folders: string[] = ['/ws']): Suite {
+function buildSuite(
+  folders: string[] = ['/ws'],
+  hostType: PlatformType = PlatformType.Electron,
+): Suite {
   const logger = createMockLogger();
   const rpc = createMockRpcHandler();
   const sentry = createMockSentryService();
@@ -450,6 +457,7 @@ function buildSuite(folders: string[] = ['/ws']): Suite {
     skillSyncGate as unknown as SkillSyncGate,
     newProjectFacts as never,
     fileSystem,
+    { type: hostType } as IPlatformInfo,
   );
 
   return {
@@ -1049,7 +1057,7 @@ describe('HarnessRpcHandlers (thin facade)', () => {
       const result = await getHandler(suite.rpc, 'harness:initialize')({});
       expect(
         suite.workspaceContext.resolveWorkspaceContext,
-      ).toHaveBeenCalledWith(undefined);
+      ).toHaveBeenCalledWith('/ws');
       expect(suite.configStore.loadPresetsFromDisk).toHaveBeenCalled();
       expect(result).toMatchObject({
         workspaceContext: { projectName: 'demo' },
@@ -1114,6 +1122,29 @@ describe('HarnessRpcHandlers (thin facade)', () => {
           configurable: true,
         });
       }
+    });
+
+    it('harness:initialize reads one folder when the active folder changes during the call', async () => {
+      const activeRoot = join(tmpdir(), 'harness-active');
+      const otherRoot = join(tmpdir(), 'harness-other');
+      const suite = buildSuite([activeRoot, otherRoot]);
+      suite.workspaceProvider.getWorkspaceRoot
+        .mockReturnValueOnce(activeRoot)
+        .mockReturnValue(otherRoot);
+      suite.handlers.register();
+
+      const result = await getHandler(suite.rpc, 'harness:initialize')({});
+
+      expect(result).toMatchObject({ workspaceRoot: activeRoot });
+      expect(
+        suite.workspaceContext.resolveWorkspaceContext,
+      ).toHaveBeenCalledWith(activeRoot);
+      expect(
+        suite.workspaceContext.discoverAvailableSkills,
+      ).toHaveBeenCalledWith(activeRoot);
+      expect(
+        suite.workspaceContext.isWorkspaceEffectivelyEmpty,
+      ).toHaveBeenCalledWith(activeRoot);
     });
 
     it('harness:initialize resolves a pinned open folder while another folder is active', async () => {
@@ -2081,6 +2112,27 @@ describe('HarnessRpcHandlers (thin facade)', () => {
           NODE_TS_PROFILE_SKILLS,
         );
       });
+    });
+
+    it.each([
+      [PlatformType.Electron, true],
+      [PlatformType.VSCode, false],
+      [PlatformType.CLI, false],
+    ])('on host %s the seed prompt uses the page: %s', async (host, page) => {
+      const suite = buildSuite(['/ws'], host);
+      suite.handlers.register();
+
+      const result = (await getHandler(
+        suite.rpc,
+        'harness:start-new-project',
+      )({ intake: VALID_INTAKE })) as Extract<
+        HarnessStartNewProjectResult,
+        { success: true }
+      >;
+
+      expect(result.seedPrompt.includes('Never use AskUserQuestion here')).toBe(
+        page,
+      );
     });
 
     it('rejects an intake with no brief without touching plugin config', async () => {

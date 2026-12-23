@@ -48,6 +48,8 @@ import {
 import {
   FileType,
   PLATFORM_TOKENS,
+  PlatformType,
+  type IPlatformInfo,
   type IWorkspaceProvider,
   type IPlatformCommands,
   type IHarnessProposalStore,
@@ -313,6 +315,8 @@ export class HarnessRpcHandlers {
     private readonly newProjectFacts: NewProjectFactsService,
     @inject(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER)
     private readonly fileSystem: IFileSystemProvider,
+    @inject(PLATFORM_TOKENS.PLATFORM_INFO)
+    private readonly platformInfo: IPlatformInfo,
   ) {}
 
   /**
@@ -549,18 +553,23 @@ export class HarnessRpcHandlers {
           throw new Error(
             'Pinned workspace root is not an open workspace folder.',
           );
-        const [workspaceContext, existingPresets] = await Promise.all([
-          this.workspaceContext.resolveWorkspaceContext(pinnedFolder),
-          this.configStore.loadPresetsFromDisk(),
-        ]);
-        const availableAgents = this.workspaceContext.getAvailableAgents();
-        const availableSkills =
-          this.workspaceContext.discoverAvailableSkills(pinnedFolder);
+        // One capture of the folder: every read below uses it, so a change of
+        // the active folder during the call cannot mix two folders.
         // Return the resolved workspace root so the frontend can PIN it. Later
         // `harness:apply` calls echo this back, keeping file writes bound to the
         // workspace the build started in even after an Electron workspace switch.
         const workspaceRoot =
           pinnedFolder ?? this.workspaceProvider.getWorkspaceRoot() ?? null;
+        const [workspaceContext, existingPresets] = await Promise.all([
+          this.workspaceContext.resolveWorkspaceContext(
+            workspaceRoot ?? undefined,
+          ),
+          this.configStore.loadPresetsFromDisk(),
+        ]);
+        const availableAgents = this.workspaceContext.getAvailableAgents();
+        const availableSkills = this.workspaceContext.discoverAvailableSkills(
+          workspaceRoot ?? undefined,
+        );
         let workspaceEffectivelyEmpty = false;
         try {
           workspaceEffectivelyEmpty =
@@ -1208,8 +1217,9 @@ export class HarnessRpcHandlers {
           ...(workspaceRoot ? { projectRoot: workspaceRoot } : {}),
           stateSeeded: seeded.stateSeeded,
           gitignoreCovered: seeded.gitignoreCovered,
-          // The start screen exists only where the project page does.
-          pageMode: true,
+          // The project page exists only in the desktop host. Other hosts keep
+          // the question card.
+          pageMode: this.platformInfo.type === PlatformType.Electron,
         });
 
         try {
