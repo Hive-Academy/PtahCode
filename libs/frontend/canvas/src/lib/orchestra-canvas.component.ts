@@ -287,8 +287,13 @@ export class OrchestraCanvasComponent implements OnDestroy {
       const next = this.canvasStore.runningCapMessage();
       const prior = priorCapMessage;
       priorCapMessage = next;
-      if (prior !== null && prior !== next && untracked(this.headerMessage) === prior) {
-        this.headerMessage.set(next);
+      if (
+        prior !== null &&
+        prior !== next &&
+        untracked(this.headerMessage) === prior
+      ) {
+        // The new limit may allow a start, or leave only the tile bound.
+        this.headerMessage.set(untracked(() => this.createBlockReason()));
       }
     });
     let priorSource = '';

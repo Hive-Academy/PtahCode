@@ -257,7 +257,9 @@ test('captures the canvas running-session cap in Settings and the canvas Rail', 
     }
   } finally {
     writeFileSync(join(OUT, 'report.json'), JSON.stringify(report, null, 2) + '\n');
+    // degradation-audit: optional-capability - best-effort cleanup of the preview session; the test result does not depend on it.
     await cdp.send('Emulation.clearDeviceMetricsOverride').catch(() => undefined);
+    // degradation-audit: optional-capability - best-effort cleanup of the preview session; the test result does not depend on it.
     await cdp.detach().catch(() => undefined);
   }
 });

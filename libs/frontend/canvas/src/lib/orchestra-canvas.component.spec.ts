@@ -370,6 +370,34 @@ describe('OrchestraCanvasComponent workspace effects', () => {
     expect(header()).toContain('10 sessions are running');
   });
 
+  it('shows the tile bound, not the running cap, when a limit change frees a start at the tile bound', () => {
+    const fixture = mount();
+    canStartRunningSession.set(false);
+    (
+      fixture.componentInstance as unknown as {
+        handleCreateSession: () => void;
+      }
+    ).handleCreateSession();
+    const header = () =>
+      (
+        fixture.componentInstance as unknown as {
+          headerMessage: () => string | null;
+        }
+      ).headerMessage();
+    expect(header()).toContain('15 sessions are running');
+    // The limit becomes 0 (no limit): a start is allowed, but the board is full.
+    canAddTile.set(false);
+    canStartRunningSession.set(true);
+    runningCapMessage.set(
+      '0 sessions are running. Wait for one to finish to start another.',
+    );
+    flush();
+    fixture.detectChanges();
+    expect(header()).toBe(
+      'The board holds 20 sessions. Close one to add another.',
+    );
+  });
+
   it('refuses popover creation at the running cap', () => {
     const fixture = mount();
     canStartRunningSession.set(false);
