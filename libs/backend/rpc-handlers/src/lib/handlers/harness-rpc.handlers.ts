@@ -1134,7 +1134,7 @@ export class HarnessRpcHandlers {
         const workspaceRoot =
           pinnedFolder ?? this.workspaceProvider.getWorkspaceRoot();
         const config =
-          await this.pluginLoader.getWorkspacePluginConfigForWrite();
+          await this.pluginLoader.getWorkspacePluginConfigForWrite(workspaceRoot);
         const effectiveConfig =
           await this.pluginLoader.getEffectivePluginConfig(workspaceRoot);
         const disabledPlugins = new Set(
@@ -1156,10 +1156,13 @@ export class HarnessRpcHandlers {
           for (const id of newlyEnabled) {
             enabled.add(id);
           }
-          await this.pluginLoader.saveWorkspacePluginConfig({
-            enabledPluginIds: Array.from(enabled),
-            disabledSkillIds: config.disabledSkillIds,
-          });
+          await this.pluginLoader.saveWorkspacePluginConfig(
+            {
+              enabledPluginIds: Array.from(enabled),
+              disabledSkillIds: config.disabledSkillIds,
+            },
+            workspaceRoot,
+          );
           pluginConfigChanged = true;
           this.logger.info(
             '[harness:start-new-project] Enabled bundled plugins for workspace',

@@ -164,6 +164,7 @@ interface Suite {
     Pick<
       PluginLoaderService,
       | 'getWorkspacePluginConfig'
+      | 'getWorkspacePluginConfigForWrite'
       | 'getEffectivePluginConfig'
       | 'discoverSkillsForPlugins'
       | 'resolvePluginPaths'
@@ -1289,6 +1290,7 @@ describe('HarnessRpcHandlers (thin facade)', () => {
           enabledPluginIds: ['ptah-nx-saas', 'ptah-core'],
           disabledSkillIds: [],
         },
+        '/ws',
       );
       expect(suite.skillSyncGate.keepSelected).toHaveBeenCalledWith(
         '/ws',
@@ -1554,6 +1556,7 @@ describe('HarnessRpcHandlers (thin facade)', () => {
           enabledPluginIds: ['ptah-dotnet', 'ptah-core'],
           disabledSkillIds: [],
         },
+        '/ws',
       );
     });
 
@@ -1943,6 +1946,26 @@ describe('HarnessRpcHandlers (thin facade)', () => {
       // step survived with the name stripped out. The instruction itself must
       // be gone, so no stage asks for a visual direction nobody can produce.
       expect(payload.seedPrompt).not.toMatch(/one visual direction/);
+    });
+
+    it('reads and saves the plugin config of the pinned folder, not the active one', async () => {
+      const activeRoot = join(tmpdir(), 'harness-active');
+      const pinnedRoot = join(tmpdir(), 'harness-pinned');
+      const suite = buildSuite([activeRoot, pinnedRoot]);
+      suite.handlers.register();
+
+      await getHandler(
+        suite.rpc,
+        'harness:start-new-project',
+      )({ intake: VALID_INTAKE, workspaceRoot: pinnedRoot });
+
+      expect(
+        suite.pluginLoader.getWorkspacePluginConfigForWrite,
+      ).toHaveBeenCalledWith(pinnedRoot);
+      expect(suite.pluginLoader.saveWorkspacePluginConfig).toHaveBeenCalledWith(
+        expect.objectContaining({ enabledPluginIds: expect.any(Array) }),
+        pinnedRoot,
+      );
     });
 
     it('rejects an intake with no brief without touching plugin config', async () => {
