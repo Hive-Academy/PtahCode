@@ -63,7 +63,6 @@ export class WaitingPanelComponent {
   protected readonly dialogId = signal<string | null>(null);
   /** What to tell the user about an answer in the chat box: why it was refused, or that its text may remain. */
   protected readonly clearBlock = signal('');
-  private resetKey = 0;
   private readonly refusedChoice = signal<{
     view: ProjectView;
     decisionId: string;
@@ -202,7 +201,6 @@ export class WaitingPanelComponent {
         optionId,
         changed: reason === null,
         reset: {
-          key: ++this.resetKey,
           selectedId: current?.pendingOptionId ?? null,
         },
       });

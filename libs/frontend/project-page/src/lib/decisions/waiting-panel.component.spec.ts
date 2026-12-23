@@ -142,12 +142,15 @@ describe('WaitingPanelComponent', () => {
       kind: 'ok',
       state: { ...makeState([updated]), revision: 2 },
     });
-    const radio = () =>
-      el.querySelector('input[type="radio"]') as HTMLInputElement;
+    const radios = el.querySelectorAll<HTMLInputElement>('input[type="radio"]');
+    const radio = radios[1];
+    radio.focus();
+    expect(document.activeElement).toBe(radio);
 
-    radio().click();
+    radio.click();
     fixture.detectChanges();
-    expect(radio().checked).toBe(false);
+    expect(document.activeElement).toBe(radio);
+    expect(Array.from(radios, (input) => input.checked)).toEqual([false, false]);
     expect(
       el.querySelector('[data-testid="choice-changed"]')?.textContent,
     ).toContain(
@@ -159,21 +162,43 @@ describe('WaitingPanelComponent', () => {
     expect(draft.mock.results[0].value).toBe(false);
 
     bind();
+    expect(document.activeElement).toBe(radio);
     expect(titles()).toEqual(['Updated decision?']);
     expect(el.querySelector('[data-testid="choice-changed"]')).toBeNull();
-    radio().click();
+    radio.click();
     bind();
-    expect(radio().checked).toBe(true);
+    expect(document.activeElement).toBe(radio);
+    expect(radio.checked).toBe(true);
     expect(record().entries).toHaveLength(1);
-    expect(record().entries[0]).toMatchObject({ value: 'a' });
+    expect(record().entries[0]).toMatchObject({ value: 'b' });
     expect(record().entries[0].text).toContain(
       updated.title.replace(/\?$/, ''),
     );
     expect(draft).toHaveBeenCalledTimes(2);
-    expect(draft).toHaveBeenLastCalledWith(ROOT, updated, 'a');
+    expect(draft).toHaveBeenLastCalledWith(ROOT, updated, 'b');
     expect(draft.mock.results[1].value).toBe(true);
     expect(restore).toHaveBeenCalledTimes(1);
     expect(el.querySelector('[data-testid="choice-changed"]')).toBeNull();
+  });
+
+  it('preserves focus on an unrelated button through refusal and refresh', () => {
+    setup([decision('one')]);
+    const other = el.querySelectorAll<HTMLButtonElement>('h3 button')[0];
+    other.focus();
+    expect(document.activeElement).toBe(other);
+    store.applyPull(ROOT, {
+      kind: 'ok',
+      state: {
+        ...makeState([decision('one', { title: 'Updated decision?' })]),
+        revision: 2,
+      },
+    });
+    el.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1].click();
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="choice-changed"]')).toBeTruthy();
+    expect(document.activeElement).toBe(other);
+    bind();
+    expect(document.activeElement).toBe(other);
   });
 
   it('lists costly decisions first, then costly-after, then the rest', () => {
@@ -393,11 +418,14 @@ describe('WaitingPanelComponent', () => {
     (el.querySelectorAll('input[type="radio"]')[0] as HTMLInputElement).click();
     queued = []; // the chat box took the text
     bind();
-    (el.querySelectorAll('input[type="radio"]')[1] as HTMLInputElement).click();
+    const radios = el.querySelectorAll<HTMLInputElement>('input[type="radio"]');
+    radios[1].focus();
+    expect(document.activeElement).toBe(radios[1]);
+    radios[1].click();
     fixture.detectChanges();
     expect(blocked()).toContain('earlier answer is already in your chat box');
     expect(record().entries.map((e) => e.value)).toEqual(['a']);
-    const radios = el.querySelectorAll<HTMLInputElement>('input[type="radio"]');
+    expect(document.activeElement).toBe(radios[1]);
     expect(radios[0].checked).toBe(true);
     expect(radios[1].checked).toBe(false);
     expect(el.querySelector('[data-testid="choice-changed"]')).toBeNull();
