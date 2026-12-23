@@ -216,7 +216,7 @@ const ok = { ok: true };
 const success = { success: true };
 const broadcaster = { broadcastMessage: async () => undefined };
 const dispose = () => undefined;
-const cli = { id, name: 'Test agent', providerId, credentialSource: 'dedicated' };
+const cli = { id, name: 'Test agent', providerId, credentialSource: 'instance' };
 const cliRegistry = { listAgents: async () => [cli], testConnection: async () => success };
 const models = {
   registerDynamicFetcher: () => undefined,
