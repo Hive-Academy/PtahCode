@@ -352,3 +352,82 @@ Review of the host correction (Claude opus, same family as the author, code-logi
 | AD3 (K2) | Open, goes to B5c. The log filter must also remove `GH_AUTH=Basic x`, `GH_PAT=ab"c x"`, `GH_PAT=abc\ x`, `GH_PAT => x` and `_GH_PAT=x` |
 | AD4 (K3) | Open, goes to B5c. A quit that stops the last running probe must not reject the new copy |
 | AD5 (K5) | Open, goes to B5c, together with the test of AB5 |
+
+Start of work that PR 1985 does not block (Command Center message, 20:00 UTC; file lists of all open pull requests compared):
+
+| # | Ruling |
+| - | ------ |
+| AE1 | B14a starts now as B14a-1 and B14a-2. It needs the GitHub types only. `rpc-workspace.types.ts` is exported and no open pull request changes it, so it exports the type file until B5c. No RPC name is added (C2 stays for names) |
+| AE2 | B8b is split. B8b-1 (activation in the layout service) starts now. `GithubSetupService` waits for B5c |
+| AE3 | The Minor host findings of AD2 to AD5 become batch HF4 and do not wait for B5c |
+| AE4 | B15: the CLI tools component and the link guard can start before B14b. The change of `onboarding-home.component.ts` overlaps with open PR 1969: do it later, together with B16 |
+| AE5 | B5b, B11, B5c wait for the merge of PR 1985. B5b and B11 have no file of PR 1985, but they have files of PR 1974, which stay closed until then (C10). B12b and B14b wait for B5c |
+
+| # | Ruling |
+| - | ------ |
+| AF1 | The Command Center proposed to start B5b and B11 before the merge of PR 1985, with small additive edits in files of PR 1974. The user's task message permits these edits only after that merge, and a peer message does not change a user rule. The user decides |
+| AF2 | B5b is split. B5b-1 has only files that PR 1974 and PR 1985 do not change. B5b-2 is the wiring in the four closed files (cli-agent-runtime index.ts and di/tokens.ts, bootstrap.ts, phase-4-handlers.ts) |
+| AF3 | B11 stays closed: its main file is providers-settings.component.ts, a file of PR 1974 |
+
+B8b-1 review (Claude subagent, code-logic-review-b8b-1.md): REVISE, 1 Blocking, 3 Moderate, 2 Minor. Rulings:
+
+| # | Ruling |
+| - | ------ |
+| AG1 (D1) | Accepted. One commit can send two pushes, and the first had no origin. Host and renderer both change: each push of a commit or its rollback carries the commit origin, and the attempt ignores all of them |
+| AG2 (D2 to D6) | Accepted. Fix batch B8b-1F, one round, then a short second review. B8b-1 is not committed before |
+
+B14a review (Claude subagent, code-logic-review-b14a.md): REVISE, 1 Blocking, 6 Serious, 7 Moderate, 4 Minor. Rulings:
+
+| # | Ruling |
+| - | ------ |
+| AH1 | B1, S1 to S5, M1 to M7 and m1 to m4 are accepted. Fix batches B14a-F1 (setup, operation, Git access, choice) and B14a-F2 (clone, create, destination) |
+| AH2 (S6) | Host fix, after HF4: the runner keeps the repository address of an unproven namesake for "View on GitHub", and it is still no proof that the repository belongs to this operation. Batch HF5 |
+| AH3 (texts) | Each approved text and control of design-spec.md and the prototype returns, with one exception: the Git question names github.com and gist.github.com "for this user" (plan 4.8), because the command changes both |
+| AH4 (states without a design) | The lane texts stay for now, corrected where the review found a false claim. The coordinator shows the final list to the user before the pull request is ready |
+| AH5 (visibility after a copy failure) | The snapshot has no visibility. The panel gets an optional input, and it shows no visibility when the value is not known |
+| AH6 (interface) | Inputs `busy` and a refused-request message, focus methods, and separate actions for "open the copy" and "open that folder" are added now. `signInStorage` keeps the neutral text when the host does not know the storage |
+
+Peer message (20:40 UTC, relayed, not typed by the user in this session): the user approved the clean branch and did not approve early edits in files of PR 1974.
+AF1 is settled in the strict direction: B5b-2 and B11 wait for the merge of PR 1985. The clean branch still needs the user's own message here before the first push.
+
+Executor limits (20:51 UTC): the Gemini lanes of B8b-1F and B14a-F1 stopped at their 5-hour limit without a file change (reset in about 23 minutes). Codex is at 98% weekly,
+grok and kimi are at their limit. Subagent reason: no other lane has room, thus Claude subagents implement B8b-1F, B14a-F1 and B14a-F2. Reviewer of these fixes: a Gemini lane after the reset.
+
+HF4 and HF5 review (Claude subagent, code-logic-review-hf4.md): REVISE, 2 Moderate, 2 Minor. Rulings:
+
+| # | Ruling |
+| - | ------ |
+| AI1 (D1) | Accepted. In the recovery inside `install`, the verified staged copy replaces a live file that equals `marker.next` and gives no exit code. The boot recovery keeps marker and block, as now |
+| AI2 (D2) | Accepted. A probe that the host stopped (quit or abort) proves nothing, whatever its exit code is. Reason: `taskkill /F` ends the child with code 1 on Windows |
+| AI3 (D3) | Accepted. A check that proves another state removes the ID from `declinedOperations` |
+| AI4 (D4) | Accepted. The log filter also accepts `+=` and `?=` as separators |
+| AI5 | One fix batch, HF4-F, with a test for each point that fails without the fix. Then a short second review |
+
+B15-1 review (Claude subagent, code-logic-review-b15-1.md): REVISE, 1 Serious, 2 Moderate, 5 Minor. Rulings:
+
+| # | Ruling |
+| - | ------ |
+| AJ1 (S1) | Accepted. B11 owns the fix: a Codex value for `PendingSettingsTab.drawer` in core, and its mapping in Settings. The component payload and its test change in the same batch |
+| AJ2 (M1) | Accepted for B16: the matrix link "Check Claude account" must keep the return record to setup |
+| AJ3 (M2) | B11 and B16 return the focus to the control that opened Settings, as the accepted B11 contract says |
+| AJ4 (m4, m5) | Fix now in a small batch B15-1F: role of the loading label, and tests that fail without the named behavior |
+| AJ5 (m1, m2, m3) | m1 is not reachable today and m2 follows the plan: no change. m3: B16 checks the split in the Electron build of the visual check |
+
+B5b-1 corrections by the coordinator: bracket access to environment keys, type-only exports for the native file tests, the active folder and not the first folder,
+and plain `gh` in the pull request reader when the resolver finds no executable (W2). The old reader test for a null resolution expected the opposite and is removed.
+The 8 lint errors "Static imports of lazy-loaded libraries" came from an old Nx project graph. After a graph refresh, lint has 0 errors.
+
+## Execution of the fix batches and second reviews (coordinator, 21:13 UTC)
+
+| # | Ruling |
+| - | ------ |
+| AK1 | HF4-F and B15-1F run as Claude subagents. The router proposed codex for B15-1F, but codex is at 98% of its weekly limit |
+| AK2 | Reviews of B5b-1 (first), B8b-1 and B14a (second): the coordinator asked for the listed Ollama Cloud fallback. The host ignored that choice (`pin-not-user-named`) and started the routed antigravity lane with a Claude model. The reviewer family is the author family for the Claude parts, thus weaker evidence. The final review and the security review (C8) must come from another family |
+| AK3 | B8b-1 second review: APPROVED (Claude model, weaker evidence). N1 (Minor: the list can stay on the base folder when a refused switch and the next read both fail) goes to B8b-2 |
+| AK4 | B14a second review: APPROVED (Claude model, weaker evidence). n2 (a changed target after a create did not say that Ptah will not create it again) corrected by the coordinator with a test. n1 (the panel shows two manual commands, the prototype shows one) goes to B5c: the host sends only the command of its platform. B14b: `review-target` of `clone-created` opens the clone form, never the create form |
+| AK5 | B5b-1 first review: REVISE (Claude model). D1 (Moderate) accepted: the request adapter pauses the response when the consumer is slow, and does not abort. D2 accepted: `resolveForPr` returns null only for `missing` and `failed`; a lock timeout or an exception reaches the reader, which answers `failed`. The coordinator makes both edits in github-setup-composition.ts + spec |
+| AK6 | B5b-1 D3 (Minor) goes to B5c: each `github:` handler compares the calling window with `mainWindowId()` before it calls the facade. This check also starts the observation of the window. Test: a reload after the first `listRepositories` revokes its grants |
+| AK7 | HF4-F, HF5 and B15-1F second review: APPROVED (Claude subagent, weaker evidence). R1 (a URL query without a name stayed after a secret word) and R2 (`authorization` with `+=` or `?=`) corrected by the coordinator in the log filter, with tests |
+| AK8 | B5b-1 D1 and D2 corrected by the coordinator. Each test failed when its fix was removed. A short second review follows |
+| AK9 | B5b-1 second review: REVISE. B1 (Blocking, reproduced in Electron 44.4.3) accepted: the request emits `close` before the response, so each download failed. The adapter now watches the response only, and the test double closes the request like Electron. M1 (`NAME+=Bearer value`) corrected in the log filter |
+| AK10 | Proof of B1 by the coordinator: the adapter ran in the real Electron (Linux) against a local HTTP server. 32 MiB, the same with a slow reader, a late response and a 302 succeeded; a cut connection gave the download error. Not proven: TLS, a proxy, GitHub, Windows, macOS. The final full review covers this correction |

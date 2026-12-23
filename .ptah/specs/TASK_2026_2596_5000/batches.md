@@ -23,10 +23,19 @@ Source: implementation-plan.md section 11 (write sets, contracts, acceptance). H
 | HF2 host fixes: clone, create, facade | 4 | B5a | antigravity | COMMITTED (17:28 UTC); second host review open |
 | HF3a second host fix: installer, log filter | 4 | none | antigravity | DONE, APPROVED; K1, K2, K3, K5 (Minor) go to B5c |
 | HF3b second host fix: processes, API, access, runner, facade | 4 | none | antigravity | DONE, APPROVED; K1, K2, K3, K5 (Minor) go to B5c |
-| B5b, B11 | 5 | PR 1974 | - | PENDING |
+| HF4 minor host findings | 6 | none | lane | DONE, APPROVED after HF4-F |
+| B8b-1 activation in the layout service | 6 | B6c | lane | DONE, APPROVED after B8b-1F; N1 (Minor) goes to B8b-2 |
+| B14a-1 panels: choice, setup, operation, Git access | 6 | none | lane | DONE, APPROVED after B14a-F1; n1 goes to B5c |
+| B14a-2 panels: destination, clone, create | 6 | none | lane | DONE, APPROVED after B14a-F2 |
+| B5b-1 composition without files of PR 1974 | 5 | none | codex | DONE; D1, D2, B1 corrected; D3 goes to B5c |
+| B15-1 CLI tools content and link guard | 6 | none | lane | DONE, APPROVED after B15-1F; AJ1 to AJ3 go to B11 and B16 |
+| HF5 address of a namesake (S6 of B14a) | 6 | HF4 | coordinator | DONE, APPROVED |
+| B5b-2, B11 | 5 | PR 1974 | - | PENDING |
 | B6c host commit for activation | 6 | none (files are free) | antigravity | DONE, APPROVED with B6c-F |
 | B6c-F fixes of the B6c review | 6 | B6c | antigravity | DONE, APPROVED; N1, N2 corrected |
-| B5c, B8b, B14a, B12b, B14b, B15, B16 | 6-12 | PR 1974 and PR 1985 | - | PENDING |
+| HF4-F fixes of the HF4 review (AI1 to AI5) | 6 | HF4, HF5 | claude | DONE, APPROVED; R1, R2 corrected |
+| B15-1F fixes of the B15-1 review (AJ4) | 9 | B15-1 | claude | DONE, APPROVED |
+| B5c, B8b-2, B12b, B14b, B15, B16 | 6-12 | PR 1974 and PR 1985 | - | PENDING |
 
 ## Wave 1 acceptance (coordinator)
 
