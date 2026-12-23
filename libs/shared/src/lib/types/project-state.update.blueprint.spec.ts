@@ -141,17 +141,25 @@ describe('applyProjectStateUpdate: blueprint values belong to the host', () => {
 
 describe('applyProjectStateUpdate: build path with a named platform', () => {
   const LEANS_CONVEX: ProjectFact[] = [
-    { id: 'relational-data', label: 'Data', value: 'No SQL', source: 'text' },
+    {
+      id: 'relational-data',
+      label: 'Data',
+      value: 'no',
+      quote: 'no',
+      source: 'text',
+    },
     {
       id: 'live-screens',
       label: 'Live',
-      value: 'Live collaborative editing',
+      value: 'yes',
+      quote: 'yes',
       source: 'text',
     },
     {
       id: 'team',
       label: 'Team',
-      value: 'We write only TypeScript',
+      value: 'yes',
+      quote: 'yes',
       source: 'text',
     },
   ];
@@ -420,7 +428,13 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
     const state = seedWith(
       [
         ...LEANS_CONVEX,
-        { id: 'scale', label: 'Scale', value: '450', source: 'text' },
+        {
+          id: 'scale',
+          label: 'Scale',
+          value: '450',
+          quote: '450',
+          source: 'text',
+        },
       ],
       { scale: '  SUPABASE.COM  ' },
     );
@@ -433,7 +447,13 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
   it('keeps numeric scale fact precedence over a different numeric gap answer', () => {
     const facts: ProjectFact[] = [
       ...LEANS_CONVEX,
-      { id: 'scale', label: 'Scale', value: '300', source: 'text' },
+      {
+        id: 'scale',
+        label: 'Scale',
+        value: '300',
+        quote: '300',
+        source: 'text',
+      },
     ];
     const expected = buildPath(seedWith(facts)).simple?.why;
     expect(expected).toContain('Ptah suggests Convex');
@@ -444,7 +464,7 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
   });
 
   it('refreshes every named-platform copy after a reorder and a later refusal', () => {
-    const fact = { ...NAMES_SUPABASE, value: 'Convex', quote: 'Use Convex' };
+    const fact = { ...NAMES_SUPABASE, value: 'Convex', quote: 'Convex' };
     const named = write(seedWith(LEANS_CONVEX), { upsert: { facts: [fact] } });
     const decision = buildPath(named);
     const reordered = write(named, {
@@ -457,7 +477,7 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
     expect(buildPath(reordered).explain).toContain('You named Convex');
     const refused = write(reordered, {
       upsert: {
-        facts: [{ ...fact, value: 'backend', quote: 'Never use Convex' }],
+        facts: [{ ...fact, quote: 'Avoid Convex' }],
       },
     });
     expect(recommended(refused)).toEqual(['convex']);

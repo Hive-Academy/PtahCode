@@ -343,7 +343,7 @@ describe('buildPathDecisionFor', () => {
     });
     expect(recommendedIds(decision)).toEqual([]);
     expect(decision.simple.why).toBe(
-      'Not enough facts yet to suggest a path. Still missing: expected scale; budget.',
+      'Not enough facts yet to suggest a path. Pick one of the three paths. Still missing: expected scale; budget.',
     );
   });
 
@@ -355,7 +355,7 @@ describe('buildPathDecisionFor', () => {
       note: 'No clear leader among the three paths.',
     }).simple.why;
     expect(why).toBe(
-      'Not enough facts yet to suggest a path. No clear leader among the three paths.',
+      'Not enough facts yet to suggest a path. Pick one of the three paths. No clear leader among the three paths.',
     );
   });
 
@@ -381,9 +381,9 @@ describe.each(ALL)(
   'build-path suggestion in the seed: %s',
   (_id, blueprint) => {
     const FACTS: ProjectFact[] = [
-      { id: 'team', label: 'Team', value: 'only TypeScript', source: 'user' },
+      { id: 'team', label: 'Team', value: 'yes', source: 'user' },
       { id: 'live', label: 'Live', value: 'yes', source: 'user' },
-      { id: 'scale', label: 'Scale', value: '200 people', source: 'user' },
+      { id: 'scale', label: 'Scale', value: '200', source: 'user' },
     ];
     const optionsOf = (state: ProjectState) =>
       state.decisions.find((item) => item.kind === 'build-path')?.options ?? [];
@@ -401,7 +401,7 @@ describe.each(ALL)(
         (item) => item.kind === 'build-path',
       );
       expect(decision?.simple?.why).toMatch(
-        /^Not enough facts yet to suggest a path\. Still missing: /,
+        /^Not enough facts yet to suggest a path\. Pick one of the three paths\. Still missing: /,
       );
     });
 

@@ -261,17 +261,25 @@ describe('buildBlueprintSeedState inputs', () => {
 describe('buildBlueprintSeedState: build path', () => {
   const blueprint = PAID_COMMUNITY_BLUEPRINT;
   const leaningConvex: ProjectFact[] = [
-    { id: 'relational-data', label: 'Data', value: 'No SQL', source: 'text' },
+    {
+      id: 'relational-data',
+      label: 'Data',
+      value: 'no',
+      quote: 'no',
+      source: 'text',
+    },
     {
       id: 'live-screens',
       label: 'Live',
-      value: 'Live collaborative editing',
+      value: 'yes',
+      quote: 'yes',
       source: 'text',
     },
     {
       id: 'team',
       label: 'Team',
-      value: 'We write only TypeScript',
+      value: 'yes',
+      quote: 'yes',
       source: 'text',
     },
   ];
@@ -287,6 +295,27 @@ describe('buildBlueprintSeedState: build path', () => {
       .options.filter((option) => option.recommended === true)
       .map((option) => option.id);
   }
+
+  it('uses the complete extracted quote when the model shortens a refusal', () => {
+    const decision = buildPath(
+      seed(blueprint, {
+        facts: [
+          ...leaningConvex,
+          {
+            id: 'preferences',
+            label: 'Preference',
+            source: 'text',
+            value: 'Convex',
+            quote: 'Avoid Convex',
+          },
+        ],
+      }),
+    );
+    expect(decision).toEqual(
+      buildPath(seed(blueprint, { facts: leaningConvex })),
+    );
+    expect(JSON.stringify(decision)).not.toContain('You named Convex');
+  });
 
   it('ignores a platform appearing only in the project name', () => {
     const state = seed(blueprint, { name: 'Convex Hull Club' });

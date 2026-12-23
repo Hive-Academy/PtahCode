@@ -527,20 +527,22 @@ describe('project-state-io', () => {
         {
           id: 'relational',
           label: 'Relational data',
-          value:
-            'We know SQL well and want plain Postgres, with reports for the finance team.',
+          value: 'yes',
+          quote: 'yes',
           source: 'agent',
         },
         {
           id: 'scale',
           label: 'Scale',
-          value: 'About 2,000 members in the first year',
+          value: '2,000',
+          quote: '2,000',
           source: 'agent',
         },
         {
           id: 'budget',
           label: 'Budget',
-          value: 'Our budget is tight',
+          value: 'yes',
+          quote: 'yes',
           source: 'agent',
         },
       ];

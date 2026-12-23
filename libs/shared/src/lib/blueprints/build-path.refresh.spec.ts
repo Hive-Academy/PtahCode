@@ -26,12 +26,9 @@ function fact(id: string, value: string | null): ProjectFact {
 
 /** Three known signals: relational data, expected scale and budget. */
 const THREE_SIGNALS: ProjectFact[] = [
-  fact(
-    'relational-data',
-    'We know SQL well and want plain Postgres, with reports for the finance team.',
-  ),
-  fact('scale', 'About 2,000 members in the first year'),
-  fact('budget', 'Our budget is tight'),
+  fact('relational-data', 'yes'),
+  fact('scale', '2,000'),
+  fact('budget', 'yes'),
 ];
 
 function openDecision(patch: Partial<ProjectDecision> = {}): ProjectDecision {
@@ -97,8 +94,8 @@ describe('refreshBuildPathSuggestion: own-text project', () => {
 
   it('marks no option and says "Not enough facts yet" with fewer than 3 known signals', () => {
     const state = ownText([
-      fact('relational-data', 'We want plain Postgres and reports.'),
-      fact('budget', 'Our budget is tight'),
+      fact('relational-data', 'yes'),
+      fact('budget', 'yes'),
     ]);
     const next = refreshBuildPathSuggestion(state);
     expect(recommended(next)).toEqual([]);
@@ -256,9 +253,9 @@ describe('refreshBuildPathSuggestionForState: blueprint project', () => {
    * Supabase, so the two sides of the refresh differ.
    */
   const FACTS: ProjectFact[] = [
-    fact('existing', 'We have no existing system to connect'),
-    fact('scale', 'About 2,000 members in the first year'),
-    fact('budget', 'Our budget is tight'),
+    fact('existing', 'no'),
+    fact('scale', '2,000'),
+    fact('budget', 'yes'),
   ];
 
   function seeded(): ProjectState {

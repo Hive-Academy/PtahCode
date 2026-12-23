@@ -41,16 +41,16 @@ function option(id: string, recommended?: boolean): ProjectDecisionOption {
 }
 
 describe('namedBuildPlatforms', () => {
-  it('counts exact value and quote fields independently', () => {
+  it('reads text quotes and direct user values', () => {
     expect(
-      namedBuildPlatforms([fact('  CONVEX.dev ', 'text', 'maybe')]),
+      namedBuildPlatforms([fact('maybe', 'text', ' CONVEX.dev ')]),
     ).toEqual(['convex']);
     expect(
-      namedBuildPlatforms([fact('maybe', 'user', ' Supabase.COM ')]),
+      namedBuildPlatforms([fact(' Supabase.COM ', 'user', 'maybe')]),
     ).toEqual(['supabase']);
     expect(
       buildPlatformPreferences([fact('Supabase', 'user', 'Convex')]),
-    ).toEqual({ named: [], ask: true });
+    ).toEqual({ named: ['supabase'], ask: false });
   });
 
   it('ignores unrelated words beside a confirmed name', () => {
@@ -99,9 +99,9 @@ describe('describeNamedPlatform', () => {
 const scoredText = describeBuildPathSuggestion(
   suggestBuildPath({
     facts: [
-      { ...fact('Only TypeScript'), id: 'team' },
-      { ...fact('300 people'), id: 'scale' },
-      { ...fact('Live collaborative editing'), id: 'live' },
+      { ...fact('yes'), id: 'team' },
+      { ...fact('300'), id: 'scale' },
+      { ...fact('yes'), id: 'live' },
     ],
     needs: {},
   }),
@@ -114,6 +114,10 @@ describe('isHostWritten', () => {
     [
       'the not-enough-facts note',
       `${NOT_ENOUGH_FACTS} Still missing: expected scale.`,
+    ],
+    [
+      'a stored older host explanation',
+      'Not enough facts yet to suggest a path. Still missing: expected scale.',
     ],
     ['the named-platform text', describeNamedPlatform(['convex'])],
   ])('is true for %s', (_name, why) => {

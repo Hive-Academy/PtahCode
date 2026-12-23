@@ -210,7 +210,12 @@ function renderIntakeBlock(
   );
   if (stated.length > 0) {
     lines.push('', '**What I told you, as understood**');
-    for (const fact of stated) lines.push(`- ${fact.label}: ${fact.value}`);
+    for (const fact of stated) {
+      const evidence = fact.source === 'text' || fact.source === 'agent'
+        ? fact.quote ?? `Unconfirmed interpretation: ${fact.value}`
+        : fact.value;
+      lines.push(`- ${fact.label}: ${evidence}`);
+    }
   }
   const groups = intake.groups ?? [];
   if (groups.length > 0) {
@@ -362,17 +367,20 @@ const BUILD_PATH_BLOCK = [
     '`kind: "build-path"` and `expensive: true`. It has three options, with ' +
     'ids `supabase`, `convex` and `custom`. Ask it in plain words: "How do ' +
     'you want to build it?" A recommendation is a suggestion, never an ' +
-    'answer: I decide. Only when a whole fact value or quote of mine is ' +
-    'exactly a platform name, recommend it and say that I named it. Never ' +
-    'read a platform name out of longer text of mine. Otherwise recommend an option only when at least 3 of ' +
-    'these 8 signals are known from my facts: relational or reporting data, ' +
-    'live shared screens, a team that writes only TypeScript, a ' +
-    'self-hosting or data-location rule, special business rules, existing ' +
-    'systems to connect, expected scale, budget. Unknown is not no. Then ' +
+    'answer: I decide. A whole user value or, for a text fact, the whole quote, ' +
+    'trimmed and case-insensitive, can name supabase, supabase.com, convex or convex.dev. ' +
+    'A named platform stays open for confirmation. Never read a platform name out of longer text. ' +
+    'Otherwise recommend an option only when at least 3 of these 8 signals are known. ' +
+    'When you need a signal, ask me a yes/no question (a number question for scale) and save my answer under that id. ' +
+    'Use relational (yes/no): relational or reporting data; live (yes/no): live shared screens; ' +
+    'team (yes/no): a team that writes only TypeScript; location (yes/no): a self-hosting or data-location rule; ' +
+    'rules (yes/no): special business rules; existing (yes/no): existing systems to connect; ' +
+    'scale (number): expected user count; budget (yes/no): a tight budget. ' +
+    'For extracted and agent facts the whole quote must also give the same structured answer. Unknown is not no. Then ' +
     'mark one option `recommended` and list the facts that led to it in ' +
     '`explain`, in short plain sentences. Never mark an option because it is ' +
     'popular. With fewer than 3 known signals, or no clear leader, mark no ' +
-    'option, write "Not enough facts yet to suggest a path" in `explain`, ' +
+    'option, write "Not enough facts yet to suggest a path. Pick one of the three paths." in `explain`, ' +
     'and name the missing signals. After each update the host re-checks ' +
     'this suggestion against the facts, so write each fact you rely on as a ' +
     'fact.',

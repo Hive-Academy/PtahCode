@@ -32,10 +32,10 @@ export function buildPlatformPreferences(facts: readonly ProjectFact[]): {
       (fact.source !== 'text' && fact.source !== 'user')
     )
       continue;
-    for (const field of [fact.value, fact.quote]) {
-      const platform = classifyPlatformField(field);
-      if (platform) names.add(platform);
-    }
+    const platform = classifyPlatformField(
+      fact.source === 'text' ? fact.quote : fact.value,
+    );
+    if (platform) names.add(platform);
   }
   return { named: names.size === 1 ? [...names] : [], ask: names.size > 1 };
 }

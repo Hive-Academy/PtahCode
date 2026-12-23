@@ -26,7 +26,6 @@
  */
 
 import { buildPlatformPreferences } from './build-path.preferences';
-import { negatedBefore } from './build-path.negation';
 import type {
   ProjectBuildPath,
   ProjectDecisionOption,
@@ -70,7 +69,9 @@ export type BuildPathSuggestion =
     };
 
 /** The sentence that opens every "no suggestion yet" text. */
-export const NOT_ENOUGH_FACTS = 'Not enough facts yet to suggest a path.';
+const PREVIOUS_NO_SUGGESTION = 'Not enough facts yet to suggest a path.';
+export const NOT_ENOUGH_FACTS =
+  PREVIOUS_NO_SUGGESTION + ' Pick one of the three paths.';
 /** Known signals the user's facts must answer before a path is suggested. */
 export const BUILD_PATH_MIN_KNOWN_SIGNALS = 3;
 /** Points the best path must lead by; a smaller lead is "no clear leader". */
@@ -87,10 +88,6 @@ interface SignalDefinition {
   missing: string;
   /** Fact ids written for this signal; a bare yes or no is accepted here. */
   ownIds: readonly string[];
-  yes: readonly RegExp[];
-  no: readonly RegExp[];
-  /** Replaces the keyword rule (a number or a size word decides). */
-  classify?: (text: string) => Answer | null;
   /** Points per path for each answer. */
   points: Record<Answer, Points>;
   /** What the user said, per answer; plain words, one short sentence start. */
@@ -100,44 +97,6 @@ interface SignalDefinition {
     key: keyof BuildPathNeeds;
     label: string;
   };
-}
-
-function scaleOf(text: string): Answer | null {
-  // A stored scale measurement supplies a count. Digits inside arbitrary prose
-  // (including markup and entities) do not constitute a measurement.
-  const count =
-    /^(?:(?:about|around|approximately)\s+)?(\d{1,3}(?:[, ]\d{3})+|\d+(?:\.\d+)?)(?:\s*(thousand|million|k|m))?(?:\s+(?:users|members|people))?(?:\s+in the first year)?$/.exec(
-      text,
-    );
-  if (count) {
-    const base = Number(count[1].replace(/[, ]/g, ''));
-    const unit = count[2];
-    const factor =
-      unit === 'k' || unit === 'thousand'
-        ? 1_000
-        : unit === 'm' || unit === 'million'
-          ? 1_000_000
-          : 1;
-    const size = base * factor;
-    if (size >= 100_000) return 'yes';
-    if (size <= 5_000) return 'no';
-    return null;
-  }
-  if (
-    /^(millions?|huge|massive|very large|large scale|high traffic|internet scale)(?: traffic| users)?$/.test(
-      text,
-    )
-  ) {
-    return 'yes';
-  }
-  if (
-    /^(a few(?: hundred)?|handful|dozens?|hundreds?|small|tiny|just me|friends|family|pilot|prototype|beta)(?: users| members)?$/.test(
-      text,
-    )
-  ) {
-    return 'no';
-  }
-  return null;
 }
 
 /**
@@ -160,18 +119,6 @@ const SIGNALS: readonly SignalDefinition[] = [
     id: 'relational',
     missing: 'relational or reporting data',
     ownIds: ['relational-data', 'relational', 'reporting', 'data-shape'],
-    yes: [
-      /\brelational\b/,
-      /\bsql\b/,
-      /\bpostgres(ql)?\b/,
-      /\breport(s|ing)?\b/,
-      /\banalytics\b/,
-      /\bledger\b/,
-      /\bspreadsheets?\b/,
-      /\baccounting\b/,
-      /\bjoins?\b/,
-    ],
-    no: [/\bnosql\b/, /\bdocument (store|database|db)\b/],
     points: { yes: { supabase: 3 }, no: { convex: 1 } },
     said: {
       yes: 'You said your data is relational or needs reports',
@@ -183,20 +130,6 @@ const SIGNALS: readonly SignalDefinition[] = [
     id: 'live',
     missing: 'live shared screens',
     ownIds: ['live-screens', 'live', 'realtime'],
-    yes: [
-      /\blive\b/,
-      /\breal[- ]?time\b/,
-      /\bcollaborat\w*/,
-      /\bmultiplayer\b/,
-      /\bco[- ]?edit\w*/,
-      /\bpresence\b/,
-      /\binstant(ly)?\b/,
-      /\bchat\b/,
-      /\bshared (screens?|boards?|documents?|canvas)\b/,
-      /\bwhiteboard\b/,
-      /\b(at the same time|simultaneous\w*)/,
-    ],
-    no: [],
     points: { yes: { convex: 3, supabase: 1 }, no: { supabase: 1 } },
     said: {
       yes: 'You said people work on live shared screens',
@@ -208,15 +141,6 @@ const SIGNALS: readonly SignalDefinition[] = [
     id: 'team',
     missing: 'whether your team writes only TypeScript',
     ownIds: ['team', 'team-skills', 'typescript-only', 'skills', 'language'],
-    yes: [
-      /\b(only|just|exclusively|all)\s+(?:in\s+|use\s+|write\s+|know\s+|knows\s+|code\s+in\s+)?(typescript|javascript|ts|js)\b/,
-      /\b(typescript|javascript|ts|js)\b[^.,;]{0,20}\bonly\b/,
-    ],
-    no: [
-      /\b(python|java|csharp|golang|ruby|rails|php|rust|kotlin|swift|elixir|django|laravel)\b/,
-      /\bc#/,
-      /\.net\b/,
-    ],
     points: { yes: { convex: 3 }, no: { supabase: 1, custom: 1 } },
     said: {
       yes: 'You said your team writes only TypeScript',
@@ -226,19 +150,13 @@ const SIGNALS: readonly SignalDefinition[] = [
   {
     id: 'location',
     missing: 'a self-hosting or data-location rule',
-    ownIds: ['data-location', 'self-hosting', 'hosting', 'residency'],
-    yes: [
-      /\bself[- ]?host\w*/,
-      /\bhost (it )?ourselves\b/,
-      /\bon[- ]?prem\w*/,
-      /\bresidency\b/,
-      /\bsovereign\w*/,
-      /\bair[- ]?gapped\b/,
-      /\bown servers?\b/,
-      /\bin[- ]house (servers?|hosting)\b/,
-      /\b(must|has to|have to|should|needs? to|required to)\s+(stay|remain|be (stored|kept|hosted))\b[^.]{0,30}\b(in|inside|within|on)\b/,
+    ownIds: [
+      'location',
+      'data-location',
+      'self-hosting',
+      'hosting',
+      'residency',
     ],
-    no: [],
     points: { yes: { custom: 3, supabase: 1 }, no: {} },
     said: {
       yes: 'You said your data must stay in one place or on your own machines',
@@ -249,21 +167,6 @@ const SIGNALS: readonly SignalDefinition[] = [
     id: 'rules',
     missing: 'special business rules',
     ownIds: ['business-rules', 'special-rules', 'rules'],
-    yes: [
-      /\b(custom|complex|special|unusual|strict) (pricing|billing|logic|rules?|workflows?|calculations?|approvals?)\b/,
-      /\b(special|custom|complex|unusual|strict) business (rules?|logic)\b/,
-      /\bback[- ]?office workflows?\b/,
-      /\bapproval (flows?|chains?|steps?)\b/,
-      /\brevenue[- ]shar\w*/,
-      /\bcommissions?\b/,
-      /\btiered pricing\b/,
-      /\bworkflow engine\b/,
-    ],
-    no: [
-      /\b(standard|simple) (pricing|rules?|checkout|billing)\b/,
-      /\bflat (price|pricing|fee)\b/,
-      /\bnothing special\b/,
-    ],
     points: { yes: { custom: 2 }, no: { supabase: 1, convex: 1 } },
     said: {
       yes: 'You said your business rules are special',
@@ -275,20 +178,6 @@ const SIGNALS: readonly SignalDefinition[] = [
     id: 'existing',
     missing: 'existing systems to connect',
     ownIds: ['existing-systems', 'existing', 'integrations'],
-    yes: [
-      /\bexisting (database|db|system|systems|api|apis|backend|software|erp|crm|data|tools?|stack|infrastructure)\b/,
-      /\blegacy\b/,
-      /\bconnects? to (our|an|the existing)\b/,
-      /\bintegrat\w+ with (our|the existing|an existing)\b/,
-      /\bour (erp|crm|database)\b/,
-    ],
-    no: [
-      /\bgreenfield\b/,
-      /\bfrom scratch\b/,
-      /\bbrand[- ]new\b/,
-      /\bstarting fresh\b/,
-      /\bnothing (yet|exists|existing)\b/,
-    ],
     points: { yes: { custom: 3 }, no: { supabase: 1, convex: 1 } },
     said: {
       yes: 'You said you must connect existing systems',
@@ -299,9 +188,6 @@ const SIGNALS: readonly SignalDefinition[] = [
     id: 'scale',
     missing: 'expected scale',
     ownIds: ['scale', 'expected-scale', 'users'],
-    yes: [],
-    no: [],
-    classify: scaleOf,
     points: {
       yes: { custom: 2, supabase: 1 },
       no: { supabase: 1, convex: 1 },
@@ -315,21 +201,6 @@ const SIGNALS: readonly SignalDefinition[] = [
     id: 'budget',
     missing: 'budget',
     ownIds: ['budget', 'money', 'cost'],
-    yes: [
-      /\b(tight|limited|small|low|shoestring|minimal|zero|no) (budget|funding|money)\b/,
-      /\bbudgets? (is|are|stays?|remains?)\s+(very |quite |really |fairly )?(tight|limited|small|low|minimal)\b/,
-      /\bbootstrapp\w*/,
-      /\bas cheap as possible\b/,
-      /\bcheapest\b/,
-      /\bfree tier\b/,
-      /\bside project\b/,
-    ],
-    no: [
-      /\b(flexible|big|large|generous|healthy|ample|enough) (budget|funding|money)\b/,
-      /\bbudgets? (is|are|stays?|remains?)\s+(very |quite |really |fairly )?(flexible|big|large|generous|healthy|ample|fine)\b/,
-      /\bwell[- ]funded\b/,
-      /\bfunded\b/,
-    ],
     points: { yes: { supabase: 2, convex: 1 }, no: { custom: 1 } },
     said: {
       yes: 'You said your budget is tight',
@@ -346,43 +217,23 @@ const PATH_NAME: Record<ProjectBuildPath, string> = {
 
 const PATHS: readonly ProjectBuildPath[] = ['supabase', 'convex', 'custom'];
 
-const BARE_YES = /^(yes|y|yep|yeah|true|sure|definitely|needed|required)$/;
-const BARE_NO = /^(no|n|nope|false|none|not needed|not required)$/;
-
-function hits(
-  patterns: readonly RegExp[],
-  text: string,
-): { plain: boolean; negated: boolean } {
-  let plain = false;
-  let negated = false;
-  for (const pattern of patterns) {
-    const match = pattern.exec(text);
-    if (match === null) continue;
-    if (negatedBefore(text, match.index)) negated = true;
-    else plain = true;
+// Compare counts themselves, even when both fall in the same scoring band.
+function structuredAnswer(
+  id: BuildPathSignalId,
+  field?: string | null,
+): string | null {
+  const text = field?.trim().toLowerCase() ?? '';
+  if (id === 'scale') {
+    const count = /^(\d+|\d{1,3}(?:,\d{3})+|\d{1,3}(?: \d{3})+)[.!?]?$/.exec(
+      text,
+    );
+    return count
+      ? count[1].replace(/[, ]/g, '').replace(/^0+(?=\d)/, '')
+      : null;
   }
-  return { plain, negated };
-}
-
-function classifyText(signal: SignalDefinition, text: string): Answer | null {
-  if (signal.classify !== undefined) return signal.classify(text);
-  if (BARE_YES.test(text)) return 'yes';
-  if (BARE_NO.test(text)) return 'no';
-  const yes = hits(signal.yes, text);
-  const no = hits(signal.no, text);
-  // A negated "yes" word ("no live updates") says no; a negated "no" word
-  // ("no Python") says nothing.
-  const saysYes = yes.plain;
-  const saysNo = no.plain || yes.negated;
-  if (saysYes === saysNo) return null;
-  return saysYes ? 'yes' : 'no';
-}
-
-/** A fact says something only with a real value from the user, the text or the agent. */
-function usableText(fact: ProjectFact): string | null {
-  if (fact.source === 'unknown' || fact.source === 'blueprint') return null;
-  const value = fact.value?.trim().toLowerCase() ?? '';
-  return value === '' ? null : value;
+  if (/^(yes|true)[.!?]*$/.test(text)) return 'yes';
+  if (/^(no|false)[.!?]*$/.test(text)) return 'no';
+  return null;
 }
 
 function readSignal(
@@ -391,10 +242,18 @@ function readSignal(
 ): Answer | null {
   for (const fact of facts) {
     if (!signal.ownIds.includes(fact.id)) continue;
-    const text = usableText(fact);
-    if (text === null) continue;
-    const answer = classifyText(signal, text);
-    if (answer !== null) return answer;
+    if (fact.source === 'unknown' || fact.source === 'blueprint') continue;
+    const value = structuredAnswer(signal.id, fact.value);
+    if (value === null) continue;
+    if (
+      fact.source !== 'user' &&
+      structuredAnswer(signal.id, fact.quote) !== value
+    )
+      continue;
+    if (value === 'yes' || value === 'no') return value;
+    const count = Number(value);
+    if (count >= 100_000) return 'yes';
+    if (count <= 5_000) return 'no';
   }
   return null;
 }
@@ -532,6 +391,13 @@ export function isGeneratedSuggestion(
   text: string,
   needs: Partial<BuildPathNeeds>,
 ): boolean {
+  // Validate stored host explanations from before the explicit pick instruction.
+  if (
+    text.startsWith(PREVIOUS_NO_SUGGESTION) &&
+    !text.startsWith(NOT_ENOUGH_FACTS)
+  ) {
+    text = NOT_ENOUGH_FACTS + text.slice(PREVIOUS_NO_SUGGESTION.length);
+  }
   if (!text.startsWith(NOT_ENOUGH_FACTS) && !text.startsWith('Ptah suggests '))
     return false;
   const missingText = text.split(' Still missing: ')[1] ?? '';

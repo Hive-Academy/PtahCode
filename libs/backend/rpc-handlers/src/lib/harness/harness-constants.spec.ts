@@ -913,7 +913,13 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
     it('keeps the wording a suggestion and honours a platform I named', () => {
       const text = block(buildNewProjectSeedPrompt(BASE_INTAKE));
       expect(text).toContain('a suggestion, never an answer: I decide');
-      expect(text).toContain('is exactly a platform name, recommend it');
+      expect(text).toContain('for a text fact, the whole quote');
+      expect(text).toContain('supabase, supabase.com, convex or convex.dev');
+      expect(text).toContain('save my answer under that id');
+      for (const id of ['relational', 'live', 'team', 'location', 'rules', 'existing', 'budget']) {
+        expect(text).toContain(id + ' (yes/no)');
+      }
+      expect(text).toContain('scale (number)');
       expect(text).toContain('Never read a platform name out of longer text');
       expect(text).not.toContain('Recommend one option from my facts');
     });
@@ -1066,7 +1072,12 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
           id: 'what',
           label: 'What you are building',
           value: 'A paid community',
+          quote: 'A paid community for creators',
           source: 'text',
+        },
+        {
+          id: 'preferences', label: 'Platform preference', value: 'Convex',
+          quote: 'Avoid Convex', source: 'text',
         },
         {
           id: 'earning',
@@ -1087,7 +1098,9 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
     });
     expect(prompt).not.toContain('**Who is it for?**');
     expect(prompt).not.toContain('**Tech stack preference:**');
-    expect(prompt).toContain('- What you are building: A paid community');
+    expect(prompt).toContain('- What you are building: A paid community for creators');
+    expect(prompt).toContain('- Platform preference: Avoid Convex');
+    expect(prompt).not.toContain('- Platform preference: Convex');
     expect(prompt).toContain('- Creators: Run spaces');
     expect(prompt).toContain('**Not said yet**');
     expect(prompt).toContain('- How it earns money');

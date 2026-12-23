@@ -41,12 +41,9 @@ function suggestedPath(result: BuildPathSuggestion): string {
 describe('suggestBuildPath: a path wins', () => {
   it('suggests Supabase for relational data, reports, a SQL-friendly team and a tight budget', () => {
     const result = suggest([
-      fact(
-        'relational-data',
-        'We know SQL well and want plain Postgres, with reports for the finance team.',
-      ),
-      fact('scale', 'About 2,000 members in the first year'),
-      fact('budget', 'Our budget is tight'),
+      fact('relational-data', 'yes'),
+      fact('scale', '2,000'),
+      fact('budget', 'yes'),
     ]);
     expect(suggestedPath(result)).toBe('supabase');
     if (result.status !== 'suggested') return;
@@ -59,9 +56,9 @@ describe('suggestBuildPath: a path wins', () => {
 
   it('suggests Convex for a TypeScript-only small team with live collaborative screens', () => {
     const result = suggest([
-      fact('team', 'Three people, we write only TypeScript'),
-      fact('live', 'Several people edit one board at the same time.'),
-      fact('scale', '300 people'),
+      fact('team', 'yes'),
+      fact('live', 'yes'),
+      fact('scale', '300'),
     ]);
     expect(suggestedPath(result)).toBe('convex');
     if (result.status !== 'suggested') return;
@@ -74,12 +71,9 @@ describe('suggestBuildPath: a path wins', () => {
   });
 
   it('scores the structured live fact independently of an unrelated quote', () => {
-    const facts = [
-      fact('team', 'Only TypeScript'),
-      fact('scale', '300 people'),
-    ];
+    const facts = [fact('team', 'yes'), fact('scale', '300')];
     const live = {
-      ...fact('live', 'Live collaborative editing'),
+      ...fact('live', 'yes'),
       quote: 'Avoid Cоnvex',
     };
     expect(suggestedPath(suggest([...facts, live]))).toBe('convex');
@@ -87,10 +81,10 @@ describe('suggestBuildPath: a path wins', () => {
 
   it('suggests a custom build for a data-location rule, existing systems, special rules and large scale', () => {
     const result = suggest([
-      fact('data-location', 'Patient data must stay in Germany'),
-      fact('existing-systems', 'We must connect to our ERP and a legacy API'),
-      fact('rules', 'Complex pricing rules and back-office workflows.'),
-      fact('scale', 'Around 2 million users'),
+      fact('data-location', 'yes'),
+      fact('existing-systems', 'yes'),
+      fact('rules', 'yes'),
+      fact('scale', '2000000'),
     ]);
     expect(suggestedPath(result)).toBe('custom');
     if (result.status !== 'suggested') return;
@@ -104,9 +98,9 @@ describe('suggestBuildPath: a path wins', () => {
 
   it('lists the signals the facts leave open as missing', () => {
     const result = suggest([
-      fact('team', 'only TypeScript'),
+      fact('team', 'yes'),
       fact('live', 'yes'),
-      fact('scale', '50 people'),
+      fact('scale', '50'),
     ]);
     expect(result.missing).toEqual([
       'relational or reporting data',
@@ -138,7 +132,7 @@ describe('suggestBuildPath: no suggestion', () => {
   it('never counts an unknown fact as a no', () => {
     // Two known signals and one unknown: below the minimum, so no path.
     const result = suggest([
-      fact('team', 'only TypeScript'),
+      fact('team', 'yes'),
       fact('live', 'yes'),
       fact('data-location', null),
     ]);
@@ -152,8 +146,7 @@ describe('suggestBuildPath: no suggestion', () => {
       source: 'unknown',
     };
     expect(
-      suggest([fact('team', 'only TypeScript'), fact('scale', '20'), flagged])
-        .status,
+      suggest([fact('team', 'yes'), fact('scale', '20'), flagged]).status,
     ).toBe('not-enough-facts');
   });
 
@@ -161,7 +154,7 @@ describe('suggestBuildPath: no suggestion', () => {
     const fromBlueprint: ProjectFact = {
       id: 'team',
       label: 'team',
-      value: 'only TypeScript',
+      value: 'yes',
       source: 'blueprint',
     };
     expect(suggest([fromBlueprint]).missing).toContain(
@@ -172,7 +165,7 @@ describe('suggestBuildPath: no suggestion', () => {
   it('says no clear leader when two paths tie', () => {
     const result = suggest([
       fact('relational-data', 'yes'),
-      fact('team', 'only TypeScript'),
+      fact('team', 'yes'),
       fact('scale', '800'),
     ]);
     expect(result.status).toBe('not-enough-facts');
@@ -196,9 +189,9 @@ describe('suggestBuildPath: no suggestion', () => {
 describe('suggestBuildPath: blueprint needs and the user', () => {
   it('adds the blueprint needs as half-weight product knowledge, named as such', () => {
     const facts = [
-      fact('budget', 'tight budget'),
-      fact('scale', '500 members'),
-      fact('team', 'we use Python and TypeScript'),
+      fact('budget', 'yes'),
+      fact('scale', '500'),
+      fact('team', 'no'),
     ];
     const result = suggest(facts, {
       relationalData: 'high',
@@ -215,8 +208,8 @@ describe('suggestBuildPath: blueprint needs and the user', () => {
   it('lets a fact of the user override the blueprint need', () => {
     const facts = [
       fact('relational-data', 'no'),
-      fact('scale', '500 members'),
-      fact('team', 'only TypeScript'),
+      fact('scale', '500'),
+      fact('team', 'yes'),
     ];
     const needs: BuildPathNeeds = { ...NEUTRAL, relationalData: 'high' };
     const result = suggest(facts, needs);
@@ -227,8 +220,8 @@ describe('suggestBuildPath: blueprint needs and the user', () => {
 
   it('is deterministic', () => {
     const facts = [
-      fact('team', 'only TypeScript'),
-      fact('live', 'real-time collaboration'),
+      fact('team', 'yes'),
+      fact('live', 'yes'),
       fact('scale', '300'),
     ];
     expect(suggest(facts)).toEqual(suggest(facts));
@@ -243,136 +236,84 @@ describe('suggestBuildPath: blueprint needs and the user', () => {
   });
 });
 
-describe('suggestBuildPath: phrasing of free text', () => {
-  const isRead = (id: string, text: string, phrase: string): boolean =>
-    !suggest([fact(id, text)]).missing.includes(phrase);
-  const teamRead = (text: string): boolean =>
-    isRead('team', text, 'whether your team writes only TypeScript');
-
-  it('reads several phrasings of a TypeScript-only team', () => {
-    for (const text of [
-      'Only TypeScript',
-      'we all write just TypeScript here',
-      'TypeScript only',
-      'The team uses JavaScript only',
-      'exclusively typescript',
-    ]) {
-      expect(teamRead(text)).toBe(true);
-    }
-    for (const text of ['We like TypeScript', 'Some developers', 'maybe']) {
-      expect(teamRead(text)).toBe(false);
+describe('structured scoring evidence', () => {
+  const two = [fact('team', 'yes'), fact('scale', '300')];
+  const lead = [
+    fact('relational', 'yes'),
+    fact('scale', '300'),
+    fact('existing', 'no'),
+  ];
+  it('ignores an incidental live keyword above and below the threshold', () => {
+    const value = 'Would Convex live up to expectations?';
+    expect(suggest(two).status).toBe('not-enough-facts');
+    expect(suggestedPath(suggest(lead))).toBe('supabase');
+    for (const facts of [two, lead]) {
+      for (const source of ['user', 'text'] as const) {
+        expect(
+          suggest([...facts, { ...fact('live', value), source, quote: value }]),
+        ).toEqual(suggest(facts));
+      }
     }
   });
 
-  it('reads a negated or mixed team as not TypeScript-only', () => {
-    const result = (text: string): BuildPathSuggestion =>
-      suggest([
-        fact('team', text),
-        fact('scale', '20'),
-        fact('budget', 'tight budget'),
-        fact('relational-data', 'yes'),
-      ]);
-    for (const text of [
-      'We write Python and TypeScript',
-      'not only TypeScript, also Go',
-      'Java and some C#',
-    ]) {
-      expect(result(text).status).toBe('suggested');
-      expect(JSON.stringify(result(text))).toContain('other languages');
-    }
-    // "no Python" says nothing about other languages.
-    const onlyTs = suggest([
-      fact('team', 'only TypeScript, no Python'),
-      fact('live', 'yes'),
-      fact('scale', '20'),
-    ]);
-    expect(onlyTs).toMatchObject({ status: 'suggested', path: 'convex' });
-    expect(JSON.stringify(onlyTs)).not.toContain('other languages');
-  });
-
-  it('reads negation of a live need', () => {
-    const result = suggest([
-      fact('live', 'We need no live updates, a page refresh is fine'),
-      fact('scale', '50'),
-      fact('budget', 'tight budget'),
-    ]);
-    expect(JSON.stringify(result)).toContain(
-      'You said you do not need live shared screens',
+  it.each(['Yes.', 'Yes!', 'TRUE'])('scores live=%s', (value) => {
+    expect(suggestedPath(suggest([...two, fact('live', value)]))).toBe(
+      'convex',
     );
   });
 
-  it('reads data-location phrasings', () => {
-    for (const text of [
-      'We want to self-host',
-      'Everything runs on-premises',
-      'Data residency in the EU is required',
-      'Customer data has to be stored in Canada',
-      'we want to host it ourselves',
-    ]) {
-      const result = suggest([
-        fact('data-location', text),
-        fact('scale', '3 million'),
-        fact('existing-systems', 'a legacy system'),
-      ]);
-      expect(suggestedPath(result)).toBe('custom');
-    }
+  it.each(['300', '1,000', '300.'])('reads scale=%s', (value) => {
+    expect(suggest([fact('scale', value)]).missing).not.toContain(
+      'expected scale',
+    );
   });
+  it.each(['300 users', '~500 users', '300!!', '1,00', '40,000', 'yes'])(
+    'leaves scale=%s unknown',
+    (value) => {
+      expect(suggest([fact('scale', value)]).missing).toContain(
+        'expected scale',
+      );
+    },
+  );
 
-  it('reads scale from numbers, suffixes and size words', () => {
-    const scaleRead = (text: string): boolean =>
-      isRead('scale', text, 'expected scale');
-    for (const text of [
-      '1,000,000 users',
-      '250k users',
-      '2 million',
-      'a few hundred',
-      '40 members',
-      'huge traffic',
-    ]) {
-      expect(scaleRead(text)).toBe(true);
-    }
-    // A mid-size number or a vague word is no signal.
-    for (const text of [
-      '9'.repeat(1490) + 'x 400 users',
-      '40,000 members',
-      'thousands',
-      'quite a lot',
-      '9'.repeat(1499) + 'x',
-    ]) {
-      expect(scaleRead(text)).toBe(false);
-    }
-  });
-
-  it('reads yes and no answers of a fact written for the signal', () => {
-    const a = suggest([
-      fact('relational-data', 'Yes'),
-      fact('budget', 'No'),
-      fact('team', 'nope'),
-    ]);
-    expect(JSON.stringify(a)).toContain('relational or needs reports');
-    expect(a.missing).not.toContain('budget');
-    expect(a.missing).not.toContain('whether your team writes only TypeScript');
-  });
+  it.each(['agent', 'text'] as const)(
+    'requires matching structured evidence for %s',
+    (source) => {
+      for (const quote of [undefined, 'no', 'yes we need it']) {
+        expect(
+          suggest([...two, { ...fact('live', 'yes'), source, quote }]),
+        ).toEqual(suggest(two));
+      }
+      expect(
+        suggestedPath(
+          suggest([...two, { ...fact('live', 'yes'), source, quote: 'YES!' }]),
+        ),
+      ).toBe('convex');
+      expect(
+        suggest([{ ...fact('scale', '300'), source, quote: '301' }]),
+      ).toEqual(suggest([]));
+    },
+  );
 });
 
 describe('suggestBuildPath: wording', () => {
   const all: BuildPathSuggestion[] = [
     suggest([
       fact('relational-data', 'yes'),
-      fact('budget', 'tight budget'),
+      fact('budget', 'yes'),
       fact('scale', '100'),
-      fact('team', 'Python'),
+      fact('team', 'no'),
       fact('live', 'no'),
-      fact('rules', 'standard pricing'),
-      fact('existing-systems', 'from scratch'),
+      fact('rules', 'no'),
+      fact('existing-systems', 'no'),
       fact('data-location', 'no'),
     ]),
     suggest([
-      fact('data-location', 'self-hosted'),
-      fact('existing-systems', 'legacy'),
-      fact('rules', 'complex rules'),
-      fact('scale', '5 million'),
-      fact('budget', 'flexible budget'),
+      fact('data-location', 'yes'),
+      fact('existing-systems', 'yes'),
+      fact('rules', 'yes'),
+      fact('scale', '5000000'),
+      fact('budget', 'no'),
     ]),
     suggest([]),
   ];
