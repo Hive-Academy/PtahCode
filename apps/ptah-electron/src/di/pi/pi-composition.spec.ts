@@ -3043,6 +3043,65 @@ setTimeout(() => {}, 30000);
     }
   });
 
+  it('never confirms a sweep with a query of another chat that started before its first snapshot', async () => {
+    const g = await fixture(undefined, 'ask');
+    const gates: Array<() => void> = [];
+    let gated = false;
+    const h = setupWin32PreservedWorkerHarness(g, {
+      queryImpl: async (currentRows) => {
+        if (gated) await new Promise<void>((resolve) => gates.push(resolve));
+        return currentRows;
+      },
+    });
+    let nowMs = 1_700_000_000_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => nowMs);
+    const flush = () => new Promise((resolve) => setTimeout(resolve, 20));
+    try {
+      const preserve = async (name: string) => {
+        const start = nowMs;
+        await h.openWin(name);
+        const pid = h.workerRecords[h.workerRecords.length - 1]?.pid ?? 0;
+        nowMs += 5_000;
+        for (let k = 0; k < 3; k++) await h.openWin(`${name}-other-${k}`);
+        return {
+          ProcessId: pid + 6000,
+          ParentProcessId: pid,
+          CreationDate: new Date(start + 2_500).toISOString(),
+        };
+      };
+      const childB = await preserve('chat-b');
+      nowMs += 1_000;
+      const betweenExits = nowMs;
+      nowMs += 1_000;
+      const childA = await preserve('chat-a');
+      h.setRows([childB, childA]);
+      // The query of chat B starts before the last worker exit of chat A, so
+      // chat A cannot join it and starts its own query.
+      nowMs = betweenExits;
+      gated = true;
+      const releaseB = g.ports.release('chat-b' as never, 'tab-closed');
+      await flush();
+      expect(h.querySpy).toHaveBeenCalledTimes(1);
+      const releaseA = g.ports.release('chat-a' as never, 'tab-closed');
+      await flush();
+      expect(h.querySpy).toHaveBeenCalledTimes(2);
+
+      gates[0]?.();
+      await flush();
+      // B's confirmation is a new query, not the one that A already started.
+      expect(h.querySpy).toHaveBeenCalledTimes(3);
+
+      gated = false;
+      for (const release of gates) release();
+      await Promise.all([releaseA, releaseB]);
+    } finally {
+      gated = false;
+      for (const release of gates) release();
+      nowSpy.mockRestore();
+      await h.cleanup();
+    }
+  });
+
   it('awaits sweeps scheduled from proc.exited.finally during dispose() when a live worker has preserved workers', async () => {
     const g = await fixture(undefined, 'ask');
     let delayExit = false;

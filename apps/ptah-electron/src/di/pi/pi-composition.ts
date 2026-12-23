@@ -335,35 +335,47 @@ export function createPiComposition(options: {
       // degradation-audit: optional-capability — scratch ledger dir cleanup cannot fail close or dispose.
     }
   }
-  let inflightProcessQuery:
-    | {
-        readonly batch: symbol;
-        readonly at: number;
-        readonly promise: ReturnType<OrphanCleanupDependencies['query']>;
-      }
-    | undefined;
+  type ProcessQueryEntry = {
+    readonly batch: symbol;
+    readonly at: number;
+    readonly seq: number;
+    /** Highest sequence number that existed when this query settled. */
+    settledSeq: number;
+    promise: ReturnType<OrphanCleanupDependencies['query']>;
+  };
+  let processQuerySeq = 0;
+  let inflightProcessQuery: ProcessQueryEntry | undefined;
+  function startProcessQuery(batch: symbol): ProcessQueryEntry {
+    const entry = {
+      batch,
+      at: Date.now(),
+      seq: ++processQuerySeq,
+      settledSeq: 0,
+    } as ProcessQueryEntry;
+    entry.promise = defaultOrphanCleanupDependencies.query().finally(() => {
+      entry.settledSeq = processQuerySeq;
+      if (inflightProcessQuery === entry) inflightProcessQuery = undefined;
+    });
+    inflightProcessQuery = entry;
+    return entry;
+  }
+  /** One closure for each worker, so that its confirmation query is newer. */
   function sharedProcessQuery(
     batch: symbol,
     minAt: number,
   ): OrphanCleanupDependencies['query'] {
+    let after = 0;
     return () => {
-      if (
-        inflightProcessQuery &&
-        (inflightProcessQuery.batch === batch ||
-          inflightProcessQuery.at >= minAt)
-      ) {
-        return inflightProcessQuery.promise;
-      }
-      const at = Date.now();
-      const entry = {
-        batch,
-        at,
-        promise: defaultOrphanCleanupDependencies.query().finally(() => {
-          if (inflightProcessQuery === entry) inflightProcessQuery = undefined;
-        }),
-      };
-      inflightProcessQuery = entry;
-      return entry.promise;
+      const current = inflightProcessQuery;
+      const entry =
+        current &&
+        current.seq > after &&
+        (current.batch === batch || current.at >= minAt)
+          ? current
+          : startProcessQuery(batch);
+      return entry.promise.finally(() => {
+        after = entry.settledSeq;
+      });
     };
   }
   function sweepPreservedWindowsWorkers(chat: Chat): Promise<void> | undefined {
@@ -374,7 +386,6 @@ export function createPiComposition(options: {
       (max, worker) => Math.max(max, worker.exitedAt),
       0,
     );
-    const query = sharedProcessQuery(batch, maxExitedAt);
     const reportError = (error: unknown) => {
       services.logger.warn(
         `PI_SHELL_CLEANUP_FAILED ${safeShellErrorTag(error)}`,
@@ -389,7 +400,7 @@ export function createPiComposition(options: {
           reportError,
           {
             ...defaultOrphanCleanupDependencies,
-            query,
+            query: sharedProcessQuery(batch, maxExitedAt),
             now: () => worker.exitedAt,
           },
         ),

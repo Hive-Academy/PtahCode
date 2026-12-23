@@ -14,6 +14,7 @@ import {
   ownedBashOperations,
   stopWorkerShells,
   stopWorkerShellsAsync,
+  WorkerShellSurvivorError,
 } from './pi-worker-shells';
 
 const run = promisify(execFile);
@@ -851,6 +852,43 @@ setTimeout(() => {}, 30000);
       }
     },
   );
+
+  it('keeps the survivor error when the follow-up scan throws', async () => {
+    let terminated = false;
+    let failedScans = 0;
+    const eperm = Object.assign(new Error('operation not permitted'), {
+      code: 'EPERM',
+    });
+    await expect(
+      stopWorkerShellsAsync('owner-scan', {
+        platform: 'linux',
+        hostPid: 100,
+        graceMs: 1,
+        recordedGroups: new Set([200, 300]),
+        listProcesses: () => {
+          if (terminated) {
+            failedScans++;
+            throw new Error('scan failed');
+          }
+          return [
+            '    1     0     1     1 /sbin/init',
+            '  100     1   100   100 /usr/bin/electron',
+            '  200     1   200   200 /bin/sleep 30',
+            '  300     1   300   300 /bin/sh',
+          ].join('\n');
+        },
+        readProcStartTime: () => '42',
+        readProcState: () => 'S',
+        readProcEnviron: (pid) =>
+          pid === 200 || pid === 300 ? 'PTAH_PI_OWNER=owner-scan/call-1\0' : '',
+        kill: (target, signal) => {
+          if (target === -200 && signal === 'SIGTERM') throw eperm;
+          if (target === -300 && signal === 'SIGTERM') terminated = true;
+        },
+      }),
+    ).rejects.toBeInstanceOf(WorkerShellSurvivorError);
+    expect(failedScans).toBe(1);
+  });
 
   it('kills follow-up children and keeps the first error when the initial pass hits EPERM', async () => {
     const signals: Array<{ target: number; signal: NodeJS.Signals | 0 }> = [];

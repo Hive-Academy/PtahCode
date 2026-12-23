@@ -554,11 +554,16 @@ export async function stopWorkerShellsAsync(
     }
     // A process woken for SIGTERM grace may fork a child and exit before
     // the grace deadline; run a fresh verified kill pass for any newcomers.
-    const followUp = collectStoppedTargets(owner, deps);
-    detachedTaggedPids = followUp.detachedTaggedPids;
-    if (followUp.stopped.length) {
-      const followUpError = killStoppedTargets(owner, followUp.stopped, deps);
-      firstError ??= followUpError;
+    try {
+      const followUp = collectStoppedTargets(owner, deps);
+      detachedTaggedPids = followUp.detachedTaggedPids;
+      if (followUp.stopped.length) {
+        const followUpError = killStoppedTargets(owner, followUp.stopped, deps);
+        firstError ??= followUpError;
+      }
+    } catch (error) {
+      // An earlier survivor error must reach the caller, not the scan error.
+      firstError ??= error;
     }
   }
   warnDetachedTagged(detachedTaggedPids, deps);
