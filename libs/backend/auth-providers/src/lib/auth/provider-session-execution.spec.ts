@@ -180,7 +180,7 @@ it('requires Pi host admission and bypasses ACP catalog lookup', () => {
   const catalog = jest.fn();
   expect(() =>
     resolveProviderSessionExecution(input, target, catalog, active),
-  ).toThrow('Pi support');
+  ).toThrow('Pi is not ready');
   const request = {
     ...input,
     hostCapabilities: { nativeCodex: false, providerSessions: ['pi'] as const },

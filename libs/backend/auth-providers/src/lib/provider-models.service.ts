@@ -88,6 +88,29 @@ export function credentialFingerprint(apiKey: string | null): string {
     .slice(0, 16);
 }
 
+/** A provider with a keyed model list whose default server is this computer. */
+function isLocalServer(provider: AnthropicProvider): boolean {
+  return (
+    !!provider.modelsEndpoint &&
+    provider.baseUrl.startsWith('http://127.0.0.1:')
+  );
+}
+
+function isLoopbackAddress(address: string): boolean {
+  try {
+    const { protocol, hostname, username, password } = new URL(address);
+    return (
+      /^https?:$/.test(protocol) &&
+      ['127.0.0.1', 'localhost', '[::1]'].includes(hostname) &&
+      !username &&
+      !password
+    );
+  } catch {
+    // degradation-audit: reported - the caller refuses the list with a typed reason.
+    return false;
+  }
+}
+
 /**
  * The credential a synchronous catalog read is for: the key one run
  * authenticates with (`null` without one). The read then answers only from a
@@ -666,8 +689,10 @@ export class ProviderModelsService {
     // A clearCache() during any await below makes this request stale: it
     // then writes nothing (memory, context windows, marker, saved catalog).
     const generation = this.generationOf(providerId);
+    // So does a new address of a server on this computer.
     const isCurrent = (): boolean =>
-      this.generationOf(providerId) === generation;
+      this.generationOf(providerId) === generation &&
+      this.catalogCredentialFor(providerId, apiKey) === credential;
 
     const signedIn = this.fetcherSignIn.get(fetcherId);
     const revisionAtStart = this.cacheRevision;
@@ -702,6 +727,10 @@ export class ProviderModelsService {
       (cached.credential ?? '') === credential &&
       Date.now() - cached.timestamp < this.CACHE_TTL_MS
     ) {
+      // The address can be back at the server of this list. A credential
+      // failure (`null`) still hides the list from the synchronous reads.
+      if (isCurrent() && this.catalogCredential.get(providerId) !== null)
+        this.catalogCredential.set(providerId, credential);
       return shape(cached.models, 'live');
     }
 
@@ -804,7 +833,30 @@ export class ProviderModelsService {
       !this.dynamicFetchers.has(providerId) &&
       !isOpenCodeProviderId(providerId) &&
       !!getPtahCliLaneProvider(providerId)?.modelsEndpoint;
-    return usesApiKey ? credentialFingerprint(apiKey) : '';
+    return usesApiKey
+      ? credentialFingerprint(apiKey) + this.movedAddressTag(providerId)
+      : '';
+  }
+
+  /**
+   * Marks lists of a server on this computer that uses another address than
+   * the default: a list of one server never answers for another one.
+   */
+  private movedAddressTag(providerId: string): string {
+    const provider = getPtahCliLaneProvider(providerId);
+    const base = provider && this.movedLocalBase(provider);
+    return base
+      ? '@' + createHash('sha256').update(base).digest('hex').slice(0, 16)
+      : '';
+  }
+
+  /** The saved address of a provider on this computer, if not the default. */
+  private movedLocalBase(provider: AnthropicProvider): string | undefined {
+    if (!isLocalServer(provider)) return undefined;
+    const saved = this.config.get<unknown>(`provider.${provider.id}.baseUrl`);
+    if (typeof saved !== 'string' || !saved.trim()) return undefined;
+    const base = saved.trim().replace(/\/+$/, '').replace(/\/v1$/, '');
+    return base === provider.baseUrl ? undefined : base;
   }
 
   /** The invalidation generation a request captures (see {@link clearCache}). */
@@ -872,20 +924,16 @@ export class ProviderModelsService {
   /**
    * A server on this computer can use another port. Its models come from the
    * address that chats use (`provider.<id>.baseUrl`), and so does its key.
+   * A list request never takes the key to another computer.
    */
   private modelsEndpointFor(
     provider: AnthropicProvider,
     endpoint: string,
   ): string {
-    if (!provider.baseUrl.startsWith('http://127.0.0.1:')) return endpoint;
-    const override = this.config.get<unknown>(
-      `provider.${provider.id}.baseUrl`,
-    );
-    if (typeof override !== 'string' || !override.trim()) return endpoint;
-    return (
-      override.trim().replace(/\/+$/, '') +
-      endpoint.slice(provider.baseUrl.length)
-    );
+    const base = this.movedLocalBase(provider);
+    if (!base) return endpoint;
+    if (!isLoopbackAddress(base)) throw new ModelListError('no-live-source');
+    return base + endpoint.slice(provider.baseUrl.length);
   }
 
   /**
@@ -946,6 +994,8 @@ export class ProviderModelsService {
       const { data } = await axios.get<unknown>(url, {
         headers,
         timeout: 10_000,
+        // The key of a server on this computer stays on this computer.
+        ...(isLocalServer(provider) ? { maxRedirects: 0, proxy: false } : {}),
       });
       const envelope =
         data && typeof data === 'object'
@@ -1148,16 +1198,15 @@ export class ProviderModelsService {
     const wanted = scope
       ? this.catalogCredentialFor(providerId, scope.apiKey)
       : active;
+    const tag = this.movedAddressTag(providerId).slice(1);
+    const answers = (credential = ''): boolean =>
+      (wanted === undefined || credential === wanted) &&
+      (credential.split('@')[1] ?? '') === tag;
     const cached = this.modelCache.get(providerId);
-    if (
-      cached &&
-      cached.models.length > 0 &&
-      (wanted === undefined || (cached.credential ?? '') === wanted)
-    )
+    if (cached && cached.models.length > 0 && answers(cached.credential))
       return cached.models;
     const saved = this.readPersistedCatalog(providerId);
-    if (!saved || (wanted !== undefined && saved.credential !== wanted))
-      return null;
+    if (!saved || !answers(saved.credential)) return null;
     this.recordContextWindows(saved.models, providerId);
     return saved.models;
   }

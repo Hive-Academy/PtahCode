@@ -101,6 +101,7 @@ describe('Anthropic API lane catalog and tiers', () => {
   it.each([
     [undefined, 'http://127.0.0.1:8888/v1/models'],
     ['http://127.0.0.1:9000/', 'http://127.0.0.1:9000/v1/models'],
+    ['http://localhost:9000/v1', 'http://localhost:9000/v1/models'],
   ])(
     'reads the Unsloth models from the chat address (%s)',
     async (set, url) => {
@@ -113,11 +114,88 @@ describe('Anthropic API lane catalog and tiers', () => {
         });
         await service.fetchModels('unsloth-studio', 'sk-test');
         expect(get.mock.calls.map(([address]) => address)).toEqual([url]);
+        expect(get.mock.calls[0][1]).toMatchObject({
+          maxRedirects: 0,
+          proxy: false,
+        });
       } finally {
         get.mockRestore();
       }
     },
   );
+
+  it.each([
+    'http://models.example.test:8888',
+    'http://127.0.0.1.example.test:8888',
+    'http://127.0.0.1:8888@models.example.test',
+    'not an address',
+  ])('never sends the Unsloth key for a model list to %s', async (set) => {
+    const get = jest.spyOn(axios, 'get');
+    try {
+      const { service } = makeService({
+        configValues: { 'provider.unsloth-studio.baseUrl': set },
+      });
+      expect(
+        await service.fetchModels('unsloth-studio', 'sk-test'),
+      ).toMatchObject({ models: [], failureReason: 'no-live-source' });
+      expect(get).not.toHaveBeenCalled();
+    } finally {
+      get.mockRestore();
+    }
+  });
+
+  it('never answers with the models of another Unsloth server', async () => {
+    const get = jest
+      .spyOn(axios, 'get')
+      .mockResolvedValueOnce({ data: { data: [{ id: 'server-a' }] } })
+      .mockRejectedValue(new Error('offline'));
+    try {
+      const { service, config } = makeService({});
+      const ids = async () =>
+        (await service.fetchModels('unsloth-studio', 'sk-test')).models.map(
+          ({ id }) => id,
+        );
+      expect(await ids()).toEqual(['server-a']);
+      expect(service.getCachedModelIds('unsloth-studio')).toEqual(['server-a']);
+
+      await config.set(
+        'provider.unsloth-studio.baseUrl',
+        'http://127.0.0.1:9000',
+      );
+      expect(service.getCachedModelIds('unsloth-studio') ?? []).toEqual([]);
+      // Neither the warm list nor the saved one belongs to this server.
+      expect(await ids()).toEqual([]);
+
+      await config.set('provider.unsloth-studio.baseUrl', undefined);
+      expect(await ids()).toEqual(['server-a']);
+      expect(service.getCachedModelIds('unsloth-studio')).toEqual(['server-a']);
+    } finally {
+      get.mockRestore();
+    }
+  });
+
+  it('keeps the list of the new Unsloth address when the old one answers late', async () => {
+    let answerA!: (reply: object) => void;
+    const get = jest
+      .spyOn(axios, 'get')
+      .mockReturnValueOnce(new Promise((resolve) => (answerA = resolve)))
+      .mockResolvedValueOnce({ data: { data: [{ id: 'server-b' }] } });
+    try {
+      const { service, config } = makeService({});
+      const late = service.fetchModels('unsloth-studio', 'sk-test');
+      await config.set(
+        'provider.unsloth-studio.baseUrl',
+        'http://127.0.0.1:9000',
+      );
+      await service.fetchModels('unsloth-studio', 'sk-test');
+      answerA({ data: { data: [{ id: 'server-a' }] } });
+      await late;
+      expect(service.getCachedModelIds('unsloth-studio')).toEqual(['server-b']);
+      expect(get).toHaveBeenCalledTimes(2);
+    } finally {
+      get.mockRestore();
+    }
+  });
 
   it('fetches the live list with the Anthropic key headers', async () => {
     const entry = getPtahCliLaneProvider('anthropic-api');
