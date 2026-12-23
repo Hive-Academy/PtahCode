@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { TestBed } from '@angular/core/testing';
 import { VoiceOrbComponent } from './voice-orb.component';
 import { orbStateOf, type OrbStateInput } from '../state/orb-state';
@@ -250,5 +252,42 @@ describe('VoiceOrbComponent', () => {
     });
     button.click();
     expect(events).toEqual(['activate']);
+  });
+
+  it('keeps the idle microphone ring static without animation while listening animates', () => {
+    const { el } = setup();
+    expect(el.querySelector('.orb[data-state="idle"] .ring-a')).not.toBeNull();
+    const source = readFileSync(
+      join(__dirname, 'voice-orb.component.ts'),
+      'utf8',
+    );
+    const styles = /styles:\s*`([\s\S]*?)`/.exec(source)?.[1] ?? '';
+    const idleRing =
+      /\.orb\[data-state=['"]idle['"]\]\s+\.ring-a\s*\{([^}]*)\}/.exec(styles);
+    expect(idleRing).not.toBeNull();
+    expect(idleRing?.[1]).toMatch(/opacity:\s*0\.35/);
+    expect(idleRing?.[1]).toMatch(/transform:\s*scale\(1\.18\)/);
+    expect(idleRing?.[1]).not.toMatch(/\banimation\b/i);
+    // Unscoped ring rules also apply to the idle ring.
+    const idleRules = [...styles.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(
+      ([, selectors]) =>
+        selectors
+          .split(',')
+          .some(
+            (selector) =>
+              /data-state=['"]idle['"]/.test(selector) ||
+              (/\.ring\b/.test(selector) && !selector.includes('data-state')),
+          ),
+    );
+    expect(idleRules.length).toBeGreaterThan(1);
+    for (const [, , declarations] of idleRules) {
+      expect(declarations).not.toMatch(/\banimation(-name)?:(?!\s*none)/i);
+    }
+    expect(styles).not.toMatch(/@keyframes\s+orb-breathe\b/);
+    const listeningRing =
+      /\.orb\[data-state=['"]listening['"]\]\s+\.ring\s*\{([^}]*)\}/.exec(
+        styles,
+      );
+    expect(listeningRing?.[1]).toMatch(/animation:\s*orb-ripple/);
   });
 });
