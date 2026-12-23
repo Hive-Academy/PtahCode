@@ -386,7 +386,8 @@ export class KnowledgePipeline {
     let done = 0;
     // Files that were listed but are no longer readable: gone, or grown above
     // the size limit since the walk. They count as handled, so the cursor can
-    // still finish, and they are not "seen", so an older copy is removed.
+    // still finish, and they are not "seen", so an older copy is removed. An
+    // unstable file is the exception: it exists, so its older copy is kept.
     let skipped = 0;
     const seen: string[] = [];
     const advance = (file: DiscoveredFile): void => {

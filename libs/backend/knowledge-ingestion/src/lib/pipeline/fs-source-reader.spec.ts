@@ -248,6 +248,7 @@ describe('FsKnowledgeSourceReader', () => {
       } finally {
         spy.mockRestore();
       }
+      expect(reader.report('source-1').skippedSymlinks).toContain('doc.md');
     });
 
     (process.platform === 'win32' ? it.skip : it)(
@@ -260,12 +261,14 @@ describe('FsKnowledgeSourceReader', () => {
         execFileSync('mkfifo', [file]);
 
         // The open of a pipe without a writer would wait for ever.
+        let timer: ReturnType<typeof setTimeout> | undefined;
         const result = await Promise.race([
           found.read(),
-          new Promise<'blocked'>((resolve) =>
-            setTimeout(() => resolve('blocked'), 3000),
-          ),
+          new Promise<'blocked'>((resolve) => {
+            timer = setTimeout(() => resolve('blocked'), 3000);
+          }),
         ]);
+        clearTimeout(timer);
         expect(result).toBeNull();
       },
     );

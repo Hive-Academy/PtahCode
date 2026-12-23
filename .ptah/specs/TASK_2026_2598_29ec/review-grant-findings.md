@@ -60,3 +60,12 @@ No Critical and no Major. Minor, recorded without change:
   was too late. The answer is kept.
 - A tab switch discards the dictated audio. The notice goes through `failed`, which the
   owner of the hidden composer shows.
+
+## Review of the reader fix 7968cba0b3
+
+One Major, fixed: an unstable file was no longer reported, so the warning of the review
+screen did not show it. The path goes to the skipped list again. Minor, recorded: the
+count of documents can be lower than the number of kept documents when a file is unstable;
+`FILE_UNSTABLE` is not exported from the package index; a FIFO that replaces a file is
+labelled a skipped link; an unstable file is read again only by a restart of the source,
+which the sync in the UI sends.

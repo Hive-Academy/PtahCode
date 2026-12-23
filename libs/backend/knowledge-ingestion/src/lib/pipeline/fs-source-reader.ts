@@ -197,7 +197,9 @@ async function openChecked(
     // 'saved': another file took the name. Look again.
   }
   // The name kept changing: it is not stable enough to read now. The pipeline
-  // keeps what it indexed for this path, and the next run reads the file.
+  // keeps what it indexed for this path, and the next run reads the file. It is
+  // reported with the skipped paths, so that the review screen shows it.
+  skippedSymlinks.push(relativePath);
   return FILE_UNSTABLE;
 }
 
