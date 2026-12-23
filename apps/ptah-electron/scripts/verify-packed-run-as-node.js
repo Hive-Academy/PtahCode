@@ -169,10 +169,13 @@ async function checkRoundTrip(executable) {
       throw new Error(`round trip ${index + 1} returned an unexpected outcome`);
     }
   });
-  const timer = new Promise((resolve) =>
-    setTimeout(() => resolve('stuck'), 20000),
-  );
-  if ((await Promise.race([Promise.all(ended), timer])) === 'stuck') {
+  let timeout;
+  const timer = new Promise((resolve) => {
+    timeout = setTimeout(() => resolve('stuck'), 20000);
+  });
+  const outcome = await Promise.race([Promise.all(ended), timer]);
+  clearTimeout(timeout);
+  if (outcome === 'stuck') {
     throw new Error('a run did not end its process');
   }
 }
@@ -229,7 +232,7 @@ async function main() {
   await checkRoundTrip(executable);
   console.log(
     `[verify] OK  ${path.relative(ROOT, executable)} runs the execution process ` +
-      `(Node ${out.node}, permission model on, no host variables, worker thread ok, ` +
+      `(Node ${out.node}, permission model on, no unexpected host variables, worker thread ok, ` +
       `round trip with a call, a small and a large result ok)`,
   );
 }
