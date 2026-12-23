@@ -464,6 +464,20 @@ export class SqliteTaskEndStore implements ITaskEndStore, ITaskCloseOutStore {
     if (result.changes !== 1) throw new Error('close-out step unavailable');
   }
 
+  recordCloseOutStepProgress(
+    runId: string,
+    step: CloseOutStep,
+    detail: string,
+  ): void {
+    const result = this.db
+      .prepare(
+        `UPDATE task_close_out_steps SET detail = ?, updated_at = ?
+      WHERE run_id = ? AND step = ? AND state = 'running'`,
+      )
+      .run(detail, this.now(), runId, step);
+    if (result.changes !== 1) throw new Error('close-out step unavailable');
+  }
+
   finishCloseOutStep(
     runId: string,
     step: CloseOutStep,

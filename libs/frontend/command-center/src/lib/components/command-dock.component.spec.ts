@@ -1,16 +1,19 @@
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import type { CommandVoiceOutputState } from '../model/command-center.store';
-import { NarrationDraft } from '../model/narration-draft';
 import {
-  commandDockStyles,
-  CommandDockComponent,
   dockAlertOf,
+  type DockKeyContext,
+  NarrationDraft,
+  type OrbStateInput,
+  orbStateOf,
   resolveDockKeydown,
   STATUS_SHORTCUT,
   TYPE_SHORTCUT,
-  type DockKeyContext,
+} from '@ptah-extension/live-voice';
+import {
+  commandDockStyles,
+  CommandDockComponent,
 } from './command-dock.component';
-import { orbStateOf, type OrbStateInput } from './command-orb-state';
 
 describe('CommandDockComponent', () => {
   let fixture: ComponentFixture<CommandDockComponent>;
@@ -71,7 +74,7 @@ describe('CommandDockComponent', () => {
     expect(dock.getAttribute('aria-label')).toBe('Command dock');
     const order = [
       ...dock.querySelectorAll(
-        '[data-testid="dock-type"], [data-testid="dock-status-request"], [data-testid="orb-button"], [data-testid="dock-status"], ptah-command-voice-output-controls, ptah-command-session-controls, ptah-command-draft-composer',
+        '[data-testid="dock-type"], [data-testid="dock-status-request"], [data-testid="orb-button"], [data-testid="dock-status"], ptah-voice-output-controls, ptah-command-session-controls, ptah-voice-draft-composer',
       ),
     ].map(
       (node) => node.getAttribute('data-testid') ?? node.tagName.toLowerCase(),
@@ -81,9 +84,9 @@ describe('CommandDockComponent', () => {
       'dock-status-request',
       'orb-button',
       'dock-status',
-      'ptah-command-voice-output-controls',
+      'ptah-voice-output-controls',
       'ptah-command-session-controls',
-      'ptah-command-draft-composer',
+      'ptah-voice-draft-composer',
     ]);
   });
 
@@ -177,7 +180,7 @@ describe('CommandDockComponent', () => {
     const corner = q('.dock-corner-end') as HTMLElement;
     const order = [
       ...corner.querySelectorAll(
-        '[data-testid="dock-status-request"], [data-testid="chat-attach-btn"], ptah-command-mic-controls, [data-testid="dock-close-session"]',
+        '[data-testid="dock-status-request"], [data-testid="chat-attach-btn"], ptah-voice-mic-controls, [data-testid="dock-close-session"]',
       ),
     ].map(
       (node) => node.getAttribute('data-testid') ?? node.tagName.toLowerCase(),
@@ -185,7 +188,7 @@ describe('CommandDockComponent', () => {
     expect(order).toEqual([
       'dock-status-request',
       'chat-attach-btn',
-      'ptah-command-mic-controls',
+      'ptah-voice-mic-controls',
       'dock-close-session',
     ]);
     const close = q<HTMLButtonElement>(
@@ -211,7 +214,7 @@ describe('CommandDockComponent', () => {
     const corner = q('.dock-corner-end') as HTMLElement;
     const order = [
       ...corner.querySelectorAll(
-        '[data-testid="dock-status-request"], [data-testid="chat-attach-btn"], ptah-command-mic-controls, [data-testid="dock-end-voice"], [data-testid="dock-close-session"]',
+        '[data-testid="dock-status-request"], [data-testid="chat-attach-btn"], ptah-voice-mic-controls, [data-testid="dock-end-voice"], [data-testid="dock-close-session"]',
       ),
     ].map(
       (node) => node.getAttribute('data-testid') ?? node.tagName.toLowerCase(),
@@ -219,7 +222,7 @@ describe('CommandDockComponent', () => {
     expect(order).toEqual([
       'dock-status-request',
       'chat-attach-btn',
-      'ptah-command-mic-controls',
+      'ptah-voice-mic-controls',
       'dock-end-voice',
       'dock-close-session',
     ]);
