@@ -379,7 +379,8 @@ export class PlanUsageService {
       !(options.allowCliFallback && cached.reading.status !== 'available') &&
       this.servesCached(cached, options)
     ) {
-      if (this.now() - cached.readAt >= PLAN_USAGE_CACHE_TTL_MS) this.refreshInBackground(target, options);
+      if (options.background && this.now() - cached.readAt >= PLAN_USAGE_CACHE_TTL_MS)
+        this.refreshInBackground(target, options);
       this.cacheHits += 1;
       this.logger.debug('[PlanUsage] owner snapshot request', {
         outcome: 'cache-hit', providerId: target.providerId,
