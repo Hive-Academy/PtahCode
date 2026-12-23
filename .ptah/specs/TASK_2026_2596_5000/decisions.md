@@ -431,3 +431,15 @@ The 8 lint errors "Static imports of lazy-loaded libraries" came from an old Nx 
 | AK8 | B5b-1 D1 and D2 corrected by the coordinator. Each test failed when its fix was removed. A short second review follows |
 | AK9 | B5b-1 second review: REVISE. B1 (Blocking, reproduced in Electron 44.4.3) accepted: the request emits `close` before the response, so each download failed. The adapter now watches the response only, and the test double closes the request like Electron. M1 (`NAME+=Bearer value`) corrected in the log filter |
 | AK10 | Proof of B1 by the coordinator: the adapter ran in the real Electron (Linux) against a local HTTP server. 32 MiB, the same with a slow reader, a late response and a 302 succeeded; a cut connection gave the download error. Not proven: TLS, a proxy, GitHub, Windows, macOS. The final full review covers this correction |
+
+## Visual check of the live Connect and CLI install surface (coordinator, 21:55 UTC)
+
+| # | Ruling |
+| - | ------ |
+| AL1 | visual-review-connect.md: REVISE. Items 1 to 4 and 6 to 15 are accepted. Fix batch VF1. They bring the surface back to the approved design, so they are no design change |
+| AL2 | Item 5 (install progress bar in the light theme) waits for the merge of PR 1985, because `styles.css` is a file of that pull request. Owner: B16 |
+| AL3 | The capture file `onboarding-connect-check.shot.ts` stays until the second check. B16 decides if it stays in the branch |
+| AL4 | Incident: the default e2e fixture does not isolate HOME, and a trial run wrote to the real Ptah home of the user. Each later visual run uses a temporary HOME. The fixture is on main and is not changed here; the user decides about a separate task |
+| AL5 | VF1 code review: REVISE (Claude subagent, weaker evidence). D1 (empty live regions left the accessibility tree), D2 (the failure text named a control in the closed Details) and D4 (the text named a button that Connect does not have) corrected by the coordinator, with tests. New texts: "Ptah could not start the install." and "choose Do it myself in Details". They go into the text list for the user (AH4) |
+| AL6 | VF1 D3 (Minor: the log can show twice when a new start fails after a cancelled run) is accepted and stays |
+| AL7 | Second visual check: APPROVED (Claude subagent, weaker evidence; images of the build before AL5). B16 owns the rest: item 5, `min-h-6` on the Details summary of a CLI card, side space for the heading ring, and new captures at 320 and 660 px and of `no-installer` |

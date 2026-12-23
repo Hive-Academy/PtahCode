@@ -35,6 +35,7 @@ Source: implementation-plan.md section 11 (write sets, contracts, acceptance). H
 | B6c-F fixes of the B6c review | 6 | B6c | antigravity | DONE, APPROVED; N1, N2 corrected |
 | HF4-F fixes of the HF4 review (AI1 to AI5) | 6 | HF4, HF5 | claude | DONE, APPROVED; R1, R2 corrected |
 | B15-1F fixes of the B15-1 review (AJ4) | 9 | B15-1 | claude | DONE, APPROVED |
+| VF1 fixes of the visual check of Connect and CLI install | 6 | B13, B10 | claude | DONE, APPROVED; item 5 and two Minor points go to B16 |
 | B5c, B8b-2, B12b, B14b, B15, B16 | 6-12 | PR 1974 and PR 1985 | - | PENDING |
 
 ## Wave 1 acceptance (coordinator)
