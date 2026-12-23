@@ -57,6 +57,14 @@ export const PUT_BACK_MESSAGE =
   'Put back in your chat box. If the answer is still there too, delete one copy.';
 
 /**
+ * One line ending and no trailing space or tab on any line, so a sent text
+ * and a stored answer compare the same way on every line, not only the last.
+ */
+function normalizeSentLines(text: string): string {
+  return text.replace(/\r\n?/g, '\n').replace(/[ \t]+$/gm, '');
+}
+
+/**
  * Index of `target` in the queued `pending` text where it fills whole lines
  * (it starts the text or follows a line break, and it ends the text or is
  * followed by one), or -1. A text that only sits inside another line, such
@@ -141,10 +149,8 @@ export class ProjectOutboxService {
               message.role === 'user' &&
               message.timestamp >= (entry.composedAt ?? entry.createdAt) &&
               findWholeLines(
-                (message.rawContent ?? '')
-                  .replace(/\r\n/g, '\n')
-                  .replace(/[ \t]+$/gm, ''),
-                entry.text.replace(/\r\n/g, '\n').trim(),
+                normalizeSentLines(message.rawContent ?? ''),
+                normalizeSentLines(entry.text).trim(),
               ) >= 0,
           ),
         );

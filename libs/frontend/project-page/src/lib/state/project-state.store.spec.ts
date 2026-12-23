@@ -224,6 +224,43 @@ describe('ProjectStateStore', () => {
       });
     });
 
+    it('drops a refusal when the file it reads was written after that refusal', async () => {
+      store.applyPull(ROOT, { kind: 'ok', state: makeState({ revision: 2 }) });
+      let release: (value: unknown) => void = () => undefined;
+      call.mockReturnValueOnce(new Promise((resolve) => (release = resolve)));
+      const pending = store.refresh(ROOT);
+      store.applyPush(ROOT, {
+        kind: 'rejected',
+        issues: [{ path: 'decisions[0].answer', message: 'not an option' }],
+        at: '2026-01-01T00:00:01.000Z',
+      });
+      // A retry wrote revision 3 after the refusal, before the pull replied.
+      release(
+        ok({
+          success: true,
+          result: {
+            kind: 'ok',
+            state: makeState({
+              revision: 3,
+              updatedAt: '2026-01-01T00:00:02.000Z',
+            }),
+          },
+        }),
+      );
+      await pending;
+      expect(store.entry(ROOT)().state?.revision).toBe(3);
+      expect(store.entry(ROOT)().rejection).toBeNull();
+      // The push of the same revision arrives late and changes nothing.
+      store.applyPush(ROOT, {
+        kind: 'ok',
+        state: makeState({
+          revision: 3,
+          updatedAt: '2026-01-01T00:00:02.000Z',
+        }),
+      });
+      expect(store.entry(ROOT)().rejection).toBeNull();
+    });
+
     describe.each([false, true])('rejection during a pull with prior state: %s', (hasState) => {
       it.each(['ok', 'missing', 'invalid'] as const)(
         'applies the read and keeps the rejection that arrived during it when it returns %s',

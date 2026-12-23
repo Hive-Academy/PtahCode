@@ -532,6 +532,25 @@ describe('ProjectOutboxService', () => {
       expect(stored()?.confirmations).toEqual(sent ? { auth: 'free' } : {});
     });
 
+    it('counts a multi-line answer as sent when an inner line ends with a space', () => {
+      const state = makeState({
+        revision: 2,
+        openQuestions: [{ id: 'q1', label: 'Who pays?' }],
+      } as Partial<ProjectState>);
+      store.applyPull(ROOT, { kind: 'ok', state });
+      outbox.draftQuestion(
+        ROOT,
+        { id: 'q1', label: 'Who pays?' },
+        'The clinic \nand the patient',
+      );
+      outbox.composeDrafted(ROOT, 'tab-1');
+      const text = record().entries[0].text;
+      expect(text).toContain(' \n');
+      tabList.set([{ id: 'tab-1', messages: [userMessage(text, 2_000)] }]);
+      TestBed.tick();
+      expect(record().entries[0].phase).toBe('sent-seen');
+    });
+
     it('does not count an older message, an assistant message, or other text', () => {
       outbox.draftDecision(ROOT, auth(), 'sso');
       outbox.composeDrafted(ROOT, 'tab-1');
