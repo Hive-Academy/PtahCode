@@ -1,7 +1,17 @@
+import {
+  ProfileDispatch,
+  profileError,
+  type ProfileOptions,
+} from './profile-dispatch';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { WebSocket } from 'ws';
 import {
   PROTOCOL_VERSION,
+  PROFILE2_PROTOCOL_RANGE,
+  SUPPORTED_PROTOCOL_RANGE,
+  PROFILE2_INHERITED_METHOD_SCHEMAS,
+  negotiateProfile,
+  type Profile,
   WORKER_LIMITS,
   WORKER_CLOSE_CODES,
   parseClientFrame,
@@ -32,6 +42,8 @@ export interface WorkerPeer {
 }
 
 export interface ConnectionOptions {
+  /** Supplying the complete composition opts this listener into profile 2. */
+  profile2?: ProfileOptions;
   identity: WorkerIdentity;
   pairing: PairingWindow;
   tokens: TokenStore;
@@ -61,6 +73,8 @@ function concurrent(text: string): boolean {
 
 export class WorkerConnection {
   private state: 'new' | 'hello' | 'client' | 'admin' = 'new';
+  private profile: Profile = 1;
+  private dispatch?: ProfileDispatch;
   private failures = 0;
   private nextPairAt = 0;
   private readonly id = randomUUID();
@@ -81,6 +95,7 @@ export class WorkerConnection {
   constructor(
     private readonly socket: WebSocket,
     private readonly options: ConnectionOptions,
+    private readonly localAdmin = false,
   ) {
     this.authTimer = setTimeout(
       () => this.close(WORKER_CLOSE_CODES.NOT_AUTHENTICATED),
@@ -122,7 +137,16 @@ export class WorkerConnection {
       // same connection (a `session.start` can wait 30 s for its session ID).
       // They address an existing turn, so arrival order against other calls
       // carries no meaning; every other call keeps its order.
-      if (this.state === 'client' && concurrent(text)) {
+      if (
+        (this.state === 'client' && concurrent(text)) ||
+        (this.dispatch &&
+          [
+            'work.stop',
+            'question.respond',
+            'admin.work.stop',
+            'permission.respond',
+          ].includes(this.methodOf(text)))
+      ) {
         void run();
         return;
       }
@@ -130,6 +154,45 @@ export class WorkerConnection {
     });
     socket.on('close', () => this.dispose());
     socket.on('error', (error) => options.onError?.(error));
+  }
+
+  private methodOf(text: string): string {
+    const parsed = parseClientFrame(text, WORKER_LIMITS.maxPayloadBytes);
+    return parsed.ok ? parsed.frame.method : '';
+  }
+
+  private current(grant: WorkerGrant | null): boolean {
+    if (
+      this.closed ||
+      grant !== this.grant ||
+      this.socket.readyState !== this.socket.OPEN
+    )
+      return false;
+    if (!grant) return this.localAdmin && this.state === 'admin';
+    const record = this.options.tokens
+      .list()
+      .find((token) => token.tokenId === this.tokenId);
+    return (
+      !!record &&
+      !record.revokedAt &&
+      grant.machineId === this.options.identity.machineId &&
+      record.grant.machineId === grant.machineId &&
+      record.grant.workspaceIds.length === grant.workspaceIds.length &&
+      grant.workspaceIds.every((id) => record.grant.workspaceIds.includes(id))
+    );
+  }
+
+  private startDispatch(): void {
+    if (this.profile !== 2 || !this.options.profile2) return;
+    const grant = this.grant;
+    this.dispatch = new ProfileDispatch(this.options.profile2, {
+      grant,
+      tokenId: this.tokenId,
+      admin: this.localAdmin,
+      current: () => this.current(grant),
+      send: (frame) => this.send(frame),
+      onError: this.options.onError,
+    });
   }
 
   /** This connection's ID, as its peers report it. */
@@ -144,6 +207,10 @@ export class WorkerConnection {
 
   /** Replaces the grant of an authenticated client after an operator change. */
   refreshGrant(grant: WorkerGrant): void {
+    if (this.dispatch) {
+      this.close(WORKER_CLOSE_CODES.REVOKED);
+      return;
+    }
     if (this.state === 'client') this.grant = grant;
   }
 
@@ -160,6 +227,7 @@ export class WorkerConnection {
   private dispose(): void {
     if (this.closed) return;
     this.closed = true;
+    this.dispatch?.close();
     clearTimeout(this.authTimer);
     clearInterval(this.pingTimer);
     if (this.pongDue) clearTimeout(this.pongDue);
@@ -225,6 +293,13 @@ export class WorkerConnection {
       this.close(WORKER_CLOSE_CODES.PROTOCOL_ERROR);
       return;
     }
+    if (
+      this.dispatch &&
+      !Object.hasOwn(PROFILE2_INHERITED_METHOD_SCHEMAS, parsed.frame.method)
+    ) {
+      this.send(profileError(parsed.frame.id, 'PRESSURE'));
+      return;
+    }
     this.reject(parsed.frame.id, 'WORKER_BUSY');
   }
 
@@ -254,6 +329,32 @@ export class WorkerConnection {
       this.close(WORKER_CLOSE_CODES.METHOD_NOT_ALLOWED);
       return;
     }
+    if (this.closed) return;
+    if (
+      this.localAdmin &&
+      !this.dispatch &&
+      method !== 'hello' &&
+      method !== 'auth'
+    ) {
+      this.close(WORKER_CLOSE_CODES.METHOD_NOT_ALLOWED);
+      return;
+    }
+    if (
+      this.dispatch &&
+      (this.localAdmin ||
+        !Object.hasOwn(PROFILE2_INHERITED_METHOD_SCHEMAS, method))
+    ) {
+      await this.dispatch.receive(parsed.frame, text);
+      return;
+    }
+    if (
+      params &&
+      typeof params === 'object' &&
+      Object.hasOwn(params, 'force')
+    ) {
+      this.reject(id, 'INVALID_PARAMS');
+      return;
+    }
     const validated = parseMethodParams(method, params);
     if (!validated.ok) {
       this.reject(id, 'INVALID_PARAMS');
@@ -269,14 +370,15 @@ export class WorkerConnection {
           protocol: { min: number; max: number };
           client: { name: string; version: string };
         };
-        if (
-          hello.protocol.min > PROTOCOL_VERSION ||
-          hello.protocol.max < PROTOCOL_VERSION
-        ) {
+        const range = this.options.profile2
+          ? PROFILE2_PROTOCOL_RANGE
+          : SUPPORTED_PROTOCOL_RANGE;
+        const profile = negotiateProfile(hello.protocol, range);
+        if (!profile || (this.localAdmin && profile !== 2)) {
           this.reject(id, 'VERSION_MISMATCH', {
             worker: {
-              min: PROTOCOL_VERSION,
-              max: PROTOCOL_VERSION,
+              min: this.localAdmin ? 2 : PROTOCOL_VERSION,
+              max: range.max,
               ptahVersion: this.options.identity.ptahVersion,
             },
             client: {
@@ -288,9 +390,10 @@ export class WorkerConnection {
           this.close(WORKER_CLOSE_CODES.VERSION_MISMATCH);
           return;
         }
+        this.profile = profile;
         this.state = 'hello';
         this.respond(id, {
-          protocol: PROTOCOL_VERSION,
+          protocol: profile,
           worker: this.options.identity,
           adminChallenge: this.adminChallenge,
         });
@@ -323,6 +426,15 @@ export class WorkerConnection {
           return;
         }
         const input = params as { token?: string; adminProof?: string };
+        if (
+          (this.localAdmin && !input.adminProof) ||
+          (this.profile === 2 &&
+            !this.localAdmin &&
+            input.adminProof !== undefined)
+        ) {
+          this.close(WORKER_CLOSE_CODES.NOT_AUTHENTICATED);
+          return;
+        }
         if (input.adminProof !== undefined) {
           // The admin key never crosses the wire: the caller proves it holds
           // the key with an HMAC over this connection's challenge.
@@ -373,16 +485,46 @@ export class WorkerConnection {
             grant: current.grant,
           });
         }
+        this.startDispatch();
         clearTimeout(this.authTimer);
       } else {
         const replyTasks: (() => void)[] = [];
-        const result = await this.options.handle(
+        const grant = this.grant;
+        if (
+          this.dispatch &&
+          (!this.current(grant) ||
+            !grant ||
+            (method === 'sessions.list' &&
+              !grant.workspaceIds.includes(
+                (params as { workspaceId: string }).workspaceId,
+              )))
+        ) {
+          this.reject(id, 'NOT_FOUND_OR_FORBIDDEN');
+          return;
+        }
+        let result = await this.options.handle(
           method,
           validated.value,
           this.grant,
           this.state === 'admin',
           this.peerFor(replyTasks),
         );
+        if (this.dispatch && method !== 'token.revokeSelf') {
+          if (!grant || !this.current(grant)) {
+            this.reject(id, 'NOT_FOUND_OR_FORBIDDEN');
+            return;
+          }
+          if (method === 'machine.info')
+            result = {
+              ...PROFILE2_INHERITED_METHOD_SCHEMAS[method].result.parse(result),
+              protocol: this.profile,
+              grant,
+            };
+          if (method === 'workspaces.list')
+            result = PROFILE2_INHERITED_METHOD_SCHEMAS[method].result
+              .parse(result)
+              .filter((w) => grant.workspaceIds.includes(w.workspaceId));
+        }
         this.respond(id, result);
         // The response is already sent: a failing task must not answer twice.
         for (const task of replyTasks) {

@@ -1,4 +1,6 @@
 import { readdir, rm } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import type { EndpointExtension, EngineAdmission } from './engine-admission';
 import {
   WORKER_CLOSE_CODES,
   type ReadinessReport,
@@ -14,6 +16,9 @@ import { ensureWorkerDirectory, type WorkerPaths } from './paths';
 import type { WorkerPeer } from './connection';
 import {
   createWorkerServer,
+  createAdminListener,
+  isAdminAddress,
+  type AdminListener,
   type WorkerServer,
   type WorkerServerOptions,
 } from './worker-server';
@@ -24,6 +29,8 @@ export interface WorkerServiceOptions extends Omit<
   'handle'
 > {
   paths: WorkerPaths;
+  /** Only the complete injected composition installs the engine and private listener. */
+  admission?: EngineAdmission;
   registry: WorkspaceRegistry;
   workspacePaths: readonly string[];
   argv?: readonly string[];
@@ -47,7 +54,7 @@ export interface WorkerServiceOptions extends Omit<
 }
 
 /** `endpoint.json`: where the running worker listens, and who it is. */
-export interface WorkerEndpointRecord {
+export interface WorkerEndpointRecord extends EndpointExtension {
   host: string;
   port: number;
   pid: number;
@@ -55,6 +62,8 @@ export interface WorkerEndpointRecord {
 }
 
 export class WorkerService {
+  private admin?: AdminListener;
+  private readonly opening = new Map<string, Promise<SessionLogWriter>>();
   private server: WorkerServer | undefined;
   private readonly logs = new Map<string, SessionEventLog>();
   private readonly writers = new Map<string, SessionLogWriter>();
@@ -92,6 +101,19 @@ export class WorkerService {
             .map((check) => check.id)
             .join(', ')}`,
         );
+      const { admission, profile2, adminKey, paths } = this.options;
+      if (admission) {
+        if (!profile2 || profile2.registry !== admission.registry || !adminKey)
+          throw new Error('Incomplete worker runtime');
+        await admission.recover();
+        this.admin = await createAdminListener({
+          ...this.options,
+          profile2,
+          adminKey,
+        });
+        if (!isAdminAddress(paths, this.admin.address))
+          throw new Error('Invalid worker admin address');
+      }
       this.server = await createWorkerServer(this.options);
       // The PID and machine ID let an operator command confirm that the
       // listener is this worker before it sends the admin key.
@@ -100,6 +122,7 @@ export class WorkerService {
         port: this.server.port,
         pid: process.pid,
         machineId: this.options.identity.machineId,
+        ...(this.admin ? { admin: this.admin.address } : {}),
       };
       await writeJsonAtomic(this.options.paths.endpoint, endpoint);
       this.endpointWritten = true;
@@ -151,6 +174,18 @@ export class WorkerService {
 
   async openSession(sessionId: string): Promise<SessionLogWriter> {
     if (this.writers.has(sessionId)) return this.writer(sessionId);
+    const pending = this.opening.get(sessionId);
+    if (pending) return pending;
+    const opening = this.createWriter(sessionId);
+    this.opening.set(sessionId, opening);
+    try {
+      return await opening;
+    } finally {
+      this.opening.delete(sessionId);
+    }
+  }
+
+  private async createWriter(sessionId: string): Promise<SessionLogWriter> {
     const log = await SessionEventLog.open(this.options.paths, sessionId);
     this.logs.set(sessionId, log);
     const writer = new SessionLogWriter(log, new SessionFanOut(), {
@@ -167,9 +202,19 @@ export class WorkerService {
   }
 
   private async recoverLogs(): Promise<void> {
+    const events = this.options.paths.events;
+    const names = new Set([
+      ...(await this.scan(events)),
+      ...(await this.scan(join(dirname(events), 'events-v2'))),
+    ]);
+    for (const name of names)
+      if (name.endsWith('.jsonl')) await this.openSession(name.slice(0, -6));
+  }
+
+  private async scan(directory: string): Promise<string[]> {
     let names: string[];
     try {
-      names = await readdir(this.options.paths.events);
+      names = await readdir(directory);
     } catch (error) {
       if (
         typeof error === 'object' &&
@@ -177,13 +222,10 @@ export class WorkerService {
         'code' in error &&
         error.code === 'ENOENT'
       )
-        return;
+        return [];
       throw error;
     }
-    for (const name of names) {
-      if (!name.endsWith('.jsonl')) continue;
-      await this.openSession(name.slice(0, -6));
-    }
+    return names;
   }
 
   private async shutdown(): Promise<void> {
@@ -191,8 +233,13 @@ export class WorkerService {
     this.options.pairing.close();
     for (const connection of this.server?.connections ?? [])
       connection.sendControl('goodbye', { reason: 'shutdown' });
-    if (this.server) await this.server.close();
+    await Promise.all([this.admin?.close(), this.server?.close()]);
     await this.options.drainTurns?.();
+    await this.options.admission?.close();
+    for (const [sessionId, writer] of this.writers.entries()) {
+      await writer.close();
+      this.logs.delete(sessionId);
+    }
     for (const log of this.logs.values()) {
       await log.sync();
       await log.close();
