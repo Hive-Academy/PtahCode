@@ -225,6 +225,8 @@ describe('gitHostOptionArgs', () => {
         ['config', '--file', '.git/config', '--get', 'core.bare'],
         ['config', '-f', 'a.cfg', '--list'],
         ['config', '--local', '--default', 'x', '--get', 'a.b'],
+        // Legacy form: `--unset` after the key is a value pattern.
+        ['config', '--get', 'a.b', '--unset'],
       ],
       [
         ['config', 'user.name', 'x'],
@@ -239,6 +241,7 @@ describe('gitHostOptionArgs', () => {
         ['config', '--unset-al', 'a.b'],
         ['config', '--get', '--unset', 'a.b'],
         ['config', 'get', '--unset', 'a.b'],
+        ['config', 'get', 'a.b', '--unset'],
         // The key and the value are operands after `--`.
         ['config', '--local', '--', 'review.example', '--get'],
         ['config', '--', 'a.b', '--list'],

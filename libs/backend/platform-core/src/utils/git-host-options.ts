@@ -394,7 +394,7 @@ const GIT_CONDITIONAL_READ_SUBCOMMANDS: Readonly<
   config: (rest) =>
     isReadForm(rest, CONFIG_READ) ||
     ((rest[0] === 'get' || rest[0] === 'list') &&
-      // After `get` or `list`, the options can follow the operands.
+      // After `get` or `list`, every option is still checked, also after an operand.
       parseForm(rest.slice(1), CONFIG_READ, false) !== undefined),
   // `git symbolic-ref [-q] [--short] HEAD`, without a target.
   'symbolic-ref': (rest) => parseForm(rest, SYMBOLIC_REF_READ)?.operands === 1,
