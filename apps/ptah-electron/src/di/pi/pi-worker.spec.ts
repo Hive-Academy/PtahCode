@@ -7,6 +7,8 @@ import { buildPiCatalog } from './pi-tools';
 import type { PiProviderSessionOpenRequest } from '@ptah-extension/provider-session-contracts';
 import { piAgentTool } from './pi-subagent';
 import { PiChatRuntime, type PiJournalPort } from './pi-runtime';
+import type { UtilityProcess } from 'electron';
+import { piProcessFactory } from './pi-isolation';
 import { PiHistory } from './pi-history';
 import { fork, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -85,7 +87,13 @@ for (const source of [fs,fs.promises]) {
 syncBuiltinESMExports();
 const closedPort = require('node:path').join(process.cwd(), 'closed-port');
 Object.defineProperty(process,'parentPort',{value:{
- on:(_,cb)=>process.on('message',data=>cb({data})),
+ on:(_,cb)=>process.on('message',data=>{
+   if(data==='simulate-windows-exit') {
+     Object.defineProperty(process,'platform',{value:'win32'});
+     return;
+   }
+   cb({data});
+ }),
  postMessage:data=>{
    if(data.kind==='chunk' && fs.existsSync(closedPort))throw Error('Port closed');
    process.send(data);
@@ -93,7 +101,23 @@ Object.defineProperty(process,'parentPort',{value:{
 }});
 require(process.argv[1]);
 `;
-function launch() {
+function delayedShellWrite(crash: boolean) {
+  if (process.platform !== 'linux')
+    return '(sleep 4; echo late > late.txt) & echo up > up.txt; wait';
+  if (!crash)
+    return "timeout 10 sh -c 'echo up > up.txt; sleep 4; echo late > late.txt'; :";
+  // Report readiness only after Bash exits. The orphaned group keeps the
+  // SDK call active by continuing to write to the inherited output pipe.
+  return `timeout 10 sh -c '
+    while kill -0 "$1" 2>/dev/null; do echo waiting; sleep .02; done
+    echo up > up.txt
+    i=0
+    while [ $i -lt 100 ]; do echo tick; sleep .04; i=$((i+1)); done
+    echo late > late.txt
+  ' sh "$$" &`;
+}
+
+function launch(factoryEnv?: NodeJS.ProcessEnv) {
   const scratch = realpathSync(
     mkdtempSync(join(tmpdir(), 'ptah-worker-spec-')),
   );
@@ -139,7 +163,8 @@ function launch() {
         : {}),
       HOME: home,
       USERPROFILE: home,
-      TMPDIR: scratch,
+      TMPDIR: factoryEnv?.['TMPDIR'] ?? scratch,
+      PTAH_PI_SHELL_OWNER: factoryEnv?.['PTAH_PI_SHELL_OWNER'],
       ANTHROPIC_API_KEY: 'synthetic-worker-poison',
       // On Windows, Git Bash must find HOME from the profile.
       ...(process.platform === 'win32'
@@ -188,9 +213,24 @@ function harness(
       'catalog' | 'toolProfile' | 'promptProfile' | 'model'
     >
   > = {},
+  withFactory = false,
 ) {
+  const bundle = withFactory
+    ? mkdtempSync(join(tmpdir(), 'pi-harness-'))
+    : undefined;
+  let launched = bundle ? undefined : launch();
+  if (bundle) writeFileSync(join(bundle, 'pi-worker.mjs'), '');
+  const worker =
+    bundle &&
+    piProcessFactory(bundle, {
+      fork: (_path, _args, opts) => {
+        launched = launch(opts?.env as NodeJS.ProcessEnv);
+        return launched.child as unknown as UtilityProcess;
+      },
+    })();
+  if (!launched) throw Error('Worker did not launch');
   const { child, scratch, userHome, project, forbidden, errors, mark, check } =
-    launch();
+    launched;
   const cancelled = new Set<string>();
   const messages: PiWorkerMessage[] = [];
   let autoOutput: string | undefined;
@@ -333,11 +373,17 @@ function harness(
       check();
     } finally {
       rmSync(scratch, { recursive: true, force: true });
+      if (bundle) rmSync(bundle, { recursive: true, force: true });
     }
   };
   return {
     project,
     userHome,
+    crash: async () => {
+      child.kill('SIGKILL');
+      if (worker) await worker.exited;
+    },
+    simulateWindowsExit: () => child.send('simulate-windows-exit'),
     /** Answer each finished tool with this text. */
     answerTools: (text: string) => {
       autoOutput = text;
@@ -716,7 +762,24 @@ describe('pinned Pi worker', () => {
       await h.dispose();
     }
   });
-  it.each(['pi-worker.ts', 'pi-protocol.ts'])(
+  it.each(['close', 'fault'] as const)(
+    'allows Windows taskkill to finish on %s',
+    async (action) => {
+      const h = harness();
+      try {
+        await h.ready();
+        h.simulateWindowsExit();
+        const start = performance.now();
+        if (action === 'close') h.send({ type: 'close' });
+        else h.send({ type: 'cancel', turnId: 'unknown' });
+        expect(await h.exited).toBe(action === 'close' ? 0 : 1);
+        expect(performance.now() - start).toBeGreaterThanOrEqual(950);
+      } finally {
+        await h.dispose();
+      }
+    },
+  );
+  it.each(['pi-worker.ts', 'pi-protocol.ts', 'pi-worker-shells.ts'])(
     'keeps %s within the worker dependency boundary',
     (file) => {
       const source = readFileSync(join(__dirname, file), 'utf8');
@@ -729,8 +792,11 @@ describe('pinned Pi worker', () => {
         '@earendil-works/pi-ai/compat',
         '@earendil-works/pi-mcp',
       ]);
-      if (file === 'pi-worker.ts') allowed.add('./pi-protocol');
-      expect(imports).toContain('zod');
+      if (file === 'pi-worker.ts') {
+        allowed.add('./pi-protocol');
+        allowed.add('./pi-worker-shells');
+      }
+      if (file !== 'pi-worker-shells.ts') expect(imports).toContain('zod');
       expect(
         imports.filter((name) => !isBuiltin(name) && !allowed.has(name)),
       ).toEqual([]);
@@ -967,7 +1033,7 @@ describe('pinned Pi worker', () => {
         trap,
         entry,
       ],
-      { encoding: 'utf8', env: loaderEnv, timeout: 10000 },
+      { encoding: 'utf8', env: loaderEnv, timeout: 10000, windowsHide: true },
     );
     expect(child.status).toBe(1);
     expect(child.stderr).toContain(
@@ -1371,10 +1437,16 @@ describe('pinned Pi worker', () => {
       await h.dispose();
     }
   });
-  it.each(['cancel', 'refused', 'transport failure'] as const)(
+  it.each([
+    'cancel',
+    'refused',
+    'timeout',
+    'transport failure',
+    'crash',
+  ] as const)(
     'stops a running command and its children after %s',
     async (type) => {
-      const h = harness();
+      const h = harness(undefined, undefined, {}, type === 'crash');
       try {
         await h.ready();
         const turnId = await h.admit('prompt');
@@ -1384,8 +1456,7 @@ describe('pinned Pi worker', () => {
             {
               name: 'bash',
               args: {
-                command:
-                  '(sleep 4; echo late > late.txt) & echo up > up.txt; wait',
+                command: delayedShellWrite(type === 'crash'),
               },
             },
           ]),
@@ -1395,13 +1466,20 @@ describe('pinned Pi worker', () => {
           type: 'toolResult',
           turnId,
           requestId,
-          result: JSON.stringify({ cwd: h.project, timeout: 60 }),
+          result: JSON.stringify({
+            cwd: h.project,
+            timeout: type === 'timeout' ? 2 : 60,
+          }),
         });
         const limit = Date.now() + 10_000;
         while (!existsSync(join(h.project, 'up.txt')) && Date.now() < limit)
           await new Promise((resolve) => setTimeout(resolve, 20));
         expect(existsSync(join(h.project, 'up.txt'))).toBe(true);
-        if (type === 'transport failure') {
+        if (type === 'timeout') {
+          expect((await h.next('toolDone')).output).toContain('timed out');
+        } else if (type === 'crash') {
+          await h.crash();
+        } else if (type === 'transport failure') {
           writeFileSync(join(h.project, 'closed-port'), '');
           h.send({ type: 'ping', requestId: 'heartbeat' });
           expect(await h.exited).toBe(1);
@@ -1411,7 +1489,12 @@ describe('pinned Pi worker', () => {
             status: 'interrupted',
           });
         } else {
-          h.send({ type, turnId, requestId, reason: 'The tool timed out' });
+          h.send({
+            type: 'refused',
+            turnId,
+            requestId,
+            reason: 'The tool timed out',
+          });
           await h.next('inference');
         }
         await new Promise((resolve) => setTimeout(resolve, 4500));

@@ -228,7 +228,7 @@ describe('Pi worker launch', () => {
     [
       'a command that leads its own group',
       // The inner shell stands for `timeout`, which macOS does not have.
-      `"$NODE" -e "require('node:child_process').spawn('sleep', ['30'], { detached: true, stdio: 'inherit' }).once('spawn', () => console.log('ready'))"`,
+      `"$NODE" -e "require('node:child_process').spawn('sleep', ['30'], { detached: true, stdio: 'inherit', windowsHide: true }).once('spawn', () => console.log('ready'))"`,
     ],
   ])(
     'closes the detached shell and %s when the worker is killed',
@@ -244,13 +244,14 @@ describe('Pi worker launch', () => {
           '-c', ${JSON.stringify(command)}
         ], {
           detached: true,
+          windowsHide: true,
           stdio: ['ignore', 1, 2],
           env: { ...process.env, NODE: process.execPath },
         });
         process.send(shell.pid);
       `,
         ],
-        { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] },
+        { stdio: ['ignore', 'pipe', 'pipe', 'ipc'], windowsHide: true },
       );
       let shellPid: number | undefined;
       try {
@@ -303,7 +304,7 @@ describe('Pi worker launch', () => {
     const child = Object.assign(new EventEmitter(), {
       stdout: { resume: jest.fn() },
       stderr: { resume: jest.fn() },
-      pid: 321,
+      pid: process.platform === 'win32' ? undefined : 321,
       kill: jest.fn(),
       postMessage: jest.fn(),
     });

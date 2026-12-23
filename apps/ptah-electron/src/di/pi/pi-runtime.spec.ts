@@ -345,6 +345,53 @@ describe('Pi session supervision', () => {
       }
     },
   );
+  it.each(['Stop', 'mode change'])(
+    'revokes a queued native approval on %s',
+    async (action) => {
+      const child = new Child();
+      const { runtime, gate } = fixture(child);
+      const mode = new AbortController();
+      let approve!: () => void;
+      gate.mockImplementationOnce(async () => {
+        await new Promise<void>((resolve) => {
+          approve = resolve;
+        });
+        return {
+          outcome: 'completed',
+          output: 'approved',
+          modeSignal: mode.signal,
+        };
+      });
+      const session = await runtime.open(request());
+      const { turnId } = await session.prompt({ text: 'fixture' });
+      child.send({
+        type: 'invoke',
+        turnId,
+        requestId: 'shell',
+        name: 'bash',
+        args: { command: 'pwd' },
+      });
+      await tick();
+      const receive = required(child.listener);
+      const held: unknown[] = [];
+      child.listener = (frame) => held.push(frame);
+      jest.advanceTimersByTime(5000);
+      await tick();
+      expect(child.messages.at(-1)?.type).toBe('ping');
+      approve();
+      await tick();
+      if (action === 'Stop') await session.interrupt(turnId);
+      else mode.abort();
+      child.listener = receive;
+      for (const frame of held) receive(frame);
+      await tick();
+      expect(child.messages.some((m) => m.type === 'toolResult')).toBe(false);
+      expect(child.messages.at(-1)?.type).toBe(
+        action === 'Stop' ? 'cancel' : 'refused',
+      );
+      await runtime.dispose();
+    },
+  );
   it('delivers the close after a turn timeout behind an outstanding ACK', async () => {
     const child = new Child();
     const { runtime } = fixture(child);
@@ -1525,6 +1572,20 @@ describe('Pi session supervision', () => {
     });
     expect((await events.next()).done).toBe(true);
     expect(child.messages.some((msg) => msg.type === 'toolResult')).toBe(false);
+    await runtime.dispose();
+  });
+  it('waits for host cleanup after a confirmed process exit', async () => {
+    const child = Object.assign(new Child(), { hasExited: false });
+    child.autoClose = false;
+    child.kill.mockImplementation(() => undefined);
+    const { runtime } = fixture(child);
+    const session = await runtime.open(request());
+    const closing = session.close();
+    child.hasExited = true;
+    jest.advanceTimersByTime(4000);
+    await tick();
+    child.exit();
+    await expect(closing).resolves.toBeUndefined();
     await runtime.dispose();
   });
   it('reopens after unconfirmed kill and ignores late exit of the retired child', async () => {

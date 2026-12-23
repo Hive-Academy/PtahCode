@@ -1,3 +1,4 @@
+import { ownedBashOperations } from './pi-worker-shells';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
@@ -30,6 +31,7 @@ import {
 const port = process.parentPort;
 if (!port) throw new Error('Pi worker requires an Electron parent port');
 preparePiBootstrap(process.env);
+const shellOwner = process.env['PTAH_PI_SHELL_OWNER'] ?? randomUUID();
 const root = mkdtempSync(join(tmpdir(), 'pi-session-'));
 const env = piEnvironment(root);
 const shellEnv = piShellEnvironment(env, process.env);
@@ -310,6 +312,13 @@ function nativeTool(sdk: Sdk, name: string, cwd: string): ToolDefinition {
     bash: () =>
       sdk.createBashToolDefinition(cwd, {
         exposeSessionEnvironment: false,
+        ...(process.platform !== 'win32' && {
+          operations: ownedBashOperations(
+            sdk.createLocalBashOperations(),
+            shellOwner,
+            root,
+          ),
+        }),
         // The SDK session itself runs in the scratch folder.
         spawnHook: (spawn) => ({ ...spawn, cwd, env: { ...shellEnv } }),
       }),
@@ -818,9 +827,12 @@ function exitWorker(code: number) {
   } finally {
     // Windows: taskkill finds the children of a command only while this process,
     // and so the shell, is alive. It runs on its own, so give it time.
-    if (process.platform === 'win32') setTimeout(exit, 1000);
-    else exit();
+    scheduleExit(exit);
   }
+}
+function scheduleExit(exit: () => void) {
+  if (process.platform === 'win32') setTimeout(exit, 1000);
+  else setImmediate(exit);
 }
 function abort() {
   if (!turn) return;
@@ -851,7 +863,7 @@ async function handle(message: PiHostMessage) {
     unsubscribe?.();
     session?.dispose();
     send({ type: 'closed' });
-    setImmediate(() => {
+    scheduleExit(() => {
       if (!exiting) process.exit(0);
     });
     return;
@@ -974,7 +986,7 @@ function fault() {
   unsubscribe?.();
   session?.dispose();
   send({ type: 'fault' });
-  setImmediate(() => {
+  scheduleExit(() => {
     if (!exiting) process.exit(1);
   });
 }

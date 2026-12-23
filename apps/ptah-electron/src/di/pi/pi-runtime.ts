@@ -877,12 +877,30 @@ export class PiLiveSession implements ProviderSession {
                   result.output +
                   '\n[Images omitted. This model accepts text only.]',
               };
-            this.send({
-              type: 'toolResult',
-              ...ids,
-              result: result.output,
-              ...(images && { images }),
-            });
+            const mode = result.modeSignal;
+            this.send(
+              {
+                type: 'toolResult',
+                ...ids,
+                result: result.output,
+                ...(images && { images }),
+              },
+              call.running
+                ? {
+                    check: () =>
+                      requireState(
+                        this.turn === turn &&
+                          !this.closing &&
+                          !turn.cancelling &&
+                          turn.calls.get(msg.requestId) === call &&
+                          !op.signal.aborted &&
+                          !mode?.aborted,
+                      ),
+                    // Cancellation and mode revocation already send their own record.
+                    refused: () => undefined,
+                  }
+                : undefined,
+            );
             if (call.running) {
               this.watchMode(turn, call, msg.requestId, result.modeSignal);
               return;
@@ -1210,6 +1228,7 @@ export class PiLiveSession implements ProviderSession {
     this.ready.reject(failure(code));
     if (this.exited) return;
     const unconfirmed = () => {
+      if (this.child?.hasExited) return;
       this.idleRelease = false;
       this.notify('closed');
       this.unlisten?.();

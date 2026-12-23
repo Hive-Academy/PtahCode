@@ -28,12 +28,18 @@ import {
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { homedir, tmpdir, userInfo } from 'node:os';
 import { isAbsolute, join } from 'node:path';
+import {
+  defaultOrphanCleanupDependencies,
+  scheduleWindowsOrphanCleanup,
+} from '@ptah-extension/platform-core';
 import type { UtilityProcess } from 'electron';
 import { hostEnvAllowlist } from '@ptah-extension/agent-sdk';
 
 export interface PiProcess {
   readonly pid: number | undefined;
   readonly exited: Promise<void>;
+  /** The OS exit event can precede completion of host-side cleanup. */
+  readonly hasExited?: boolean;
   post(frame: unknown): void;
   listen(receive: (frame: unknown) => void): () => void;
   kill(): void;
@@ -122,6 +128,7 @@ export function piProcessFactory(
     if (!isAbsolute(file) || !existsSync(file))
       throw new Error('Pi worker bundle unavailable');
     const root = mkdtempSync(join(tmpdir(), 'ptah-pi-'));
+    const shellOwner = randomUUID();
     const clean = () => {
       try {
         rmSync(root, { recursive: true, force: true });
@@ -129,6 +136,7 @@ export function piProcessFactory(
         /* Scratch cleanup cannot change the process exit or fork error. */
       }
     };
+    const startedAt = Date.now();
     let child: UtilityProcess;
     try {
       for (const name of ['tmp', 'config', 'cache', 'agent'])
@@ -137,6 +145,7 @@ export function piProcessFactory(
         cwd: root,
         env: {
           ...piEnvironment(root),
+          PTAH_PI_SHELL_OWNER: shellOwner,
           ...Object.fromEntries(
             Object.entries(piUserEnvironment()).map(([name, value]) => [
               PI_SHELL_PREFIX + name,
@@ -154,15 +163,41 @@ export function piProcessFactory(
     }
     child.stdout?.resume();
     child.stderr?.resume();
+    let pid = child.pid;
+    child.once('spawn', () => {
+      pid = child.pid;
+    });
     let hasExited = false;
-    const exited = new Promise<void>((resolve) =>
+    const exited = new Promise<void>((resolve, reject) =>
       child.once('exit', () => {
         hasExited = true;
+        const windowsCleanup =
+          process.platform === 'win32'
+            ? scheduleWindowsOrphanCleanup(
+                pid,
+                startedAt,
+                false,
+                reject,
+                defaultOrphanCleanupDependencies,
+              )
+            : undefined;
         clean();
-        resolve();
+        // Removing scratch revokes startup for a shell still inside spawn().
+        try {
+          if (windowsCleanup) void windowsCleanup.then(resolve, reject);
+          else {
+            stopWorkerShells(shellOwner);
+            resolve();
+          }
+        } catch (error) {
+          reject(error);
+        }
       }),
     );
     return {
+      get hasExited() {
+        return hasExited;
+      },
       get pid() {
         return child.pid;
       },
