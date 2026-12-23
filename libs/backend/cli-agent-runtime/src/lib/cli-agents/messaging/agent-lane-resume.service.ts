@@ -186,16 +186,19 @@ export class AgentLaneResumeService {
     const model = request.model === undefined && previous && previous.cli === request.cli
       ? (await this.withResumeModel(previous)).model : undefined;
     // A lane of a limited child resumes at the level it ran at, never at a default.
-    // The record of the CLI session is also read when the request names no previous agent.
-    const stored = previous ?? this.manager.resumeRecord?.(request.resumeSessionId, request.cli);
-    const unrestricted = previous?.unrestrictedByChild ?? stored?.unrestrictedByChild;
-    const limited = stored?.limitedByChild === true
-      || this.limitedParent?.(request.parentSessionId, unrestricted) === true;
-    const storedPolicy = previous?.effectivePolicy;
-    const limitedPolicy = limited && request.resumePolicy === undefined
-      ? storedPolicy?.permission && storedPolicy.permission !== 'yolo'
-        ? storedPolicy
-        : { permission: 'plan' as const }
+    // Both the previous agent and the record of the CLI session can carry a mark.
+    const session = this.manager.resumeRecord?.(request.resumeSessionId, request.cli);
+    const marked = previous?.limitedByChild === true || session?.limitedByChild === true;
+    const unrestricted = !marked
+      && (previous?.unrestrictedByChild === true || session?.unrestrictedByChild === true);
+    const limited = marked || this.limitedParent?.(request.parentSessionId, unrestricted) === true;
+    // A level from the caller counts only when it is below yolo.
+    const requested = request.resumePolicy?.permission && request.resumePolicy.permission !== 'yolo'
+      ? request.resumePolicy : undefined;
+    const storedPolicy = previous?.effectivePolicy?.permission
+      && previous.effectivePolicy.permission !== 'yolo' ? previous.effectivePolicy : undefined;
+    const limitedPolicy = limited
+      ? requested ?? storedPolicy ?? { permission: 'plan' as const }
       : undefined;
     return this.manager.spawn({ ...forwarded,
       ...(limitedPolicy ? {
@@ -205,12 +208,9 @@ export class AgentLaneResumeService {
       } : {}),
       ...(nativeConnectionId && previous ? { nativeConnectionId } : {}),
       ...(model ? { model } : {}),
-      ...(stored?.limitedByChild ? { limitedByChild: true } : {}),
       ...(this.parentLevel && request.parentSessionId
         ? { parentLevel: this.parentLevel(request.parentSessionId) } : {}),
-      ...(this.limitedParent?.(request.parentSessionId, previous?.unrestrictedByChild)
-        ? { limitedByChild: true }
-        : unrestricted ? { unrestrictedByChild: true } : {}),
+      ...(limited ? { limitedByChild: true } : unrestricted ? { unrestrictedByChild: true } : {}),
     });
   }
 

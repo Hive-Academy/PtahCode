@@ -141,6 +141,38 @@ describe('AgentLaneResumeService', () => {
     expect(spawn.mock.calls[0][0]).toMatchObject({ limitedByChild: true, permission: 'plan' });
   });
 
+  it('caps a resume when the previous agent is unmarked but the session record is marked', async () => {
+    const spawn = jest.fn().mockResolvedValue({ agentId: AgentId.create() });
+    const previous = { ...info } as AgentProcessInfo;
+    const resumeRecord = jest.fn(() => ({ cli: 'codex' as const, limitedByChild: true as const, routeFacts: null }));
+    const resume = new AgentLaneResumeService({ spawn, prepareSdkHandleSpawn: jest.fn(), findAgentInfo: jest.fn(() => previous), releaseIdleForResume: jest.fn(), resumeRecord }, ptahCli());
+    await resume.resumeRequest({ cli: 'codex', task: 'continue', workingDirectory: '.', resumeSessionId: 'session', resumedFromAgentId: previous.agentId });
+    expect(spawn.mock.calls[0][0]).toMatchObject({ limitedByChild: true, permission: 'plan' });
+  });
+
+  it('keeps an unrestricted lane unrestricted when the parent level is unknown', async () => {
+    const spawn = jest.fn().mockResolvedValue({ agentId: AgentId.create() });
+    const resumeRecord = jest.fn(() => ({ cli: 'codex' as const, unrestrictedByChild: true as const, routeFacts: null }));
+    const resume = new AgentLaneResumeService({ spawn, prepareSdkHandleSpawn: jest.fn(), findAgentInfo: jest.fn(), releaseIdleForResume: jest.fn(), resumeRecord }, ptahCli(),
+      undefined, undefined, undefined, (_parent, unrestricted) => unrestricted !== true);
+    await resume.resumeRequest({ cli: 'codex', task: 'continue', workingDirectory: '.', resumeSessionId: 'session', parentSessionId: 'parent' });
+    const sent = spawn.mock.calls[0][0];
+    expect(sent.limitedByChild).toBeUndefined();
+    expect(sent.unrestrictedByChild).toBe(true);
+    expect(sent).not.toHaveProperty('resumePolicy');
+  });
+
+  it.each([
+    ['yolo', 'plan'],
+    ['auto-edit', 'auto-edit'],
+  ] as const)('does not let a caller policy of %s lift a marked lane (resumes at %s)', async (level, expected) => {
+    const spawn = jest.fn().mockResolvedValue({ agentId: AgentId.create() });
+    const previous = { ...info, limitedByChild: true } as AgentProcessInfo;
+    const resume = new AgentLaneResumeService({ spawn, prepareSdkHandleSpawn: jest.fn(), findAgentInfo: jest.fn(() => previous), releaseIdleForResume: jest.fn() }, ptahCli());
+    await resume.resumeRequest({ cli: 'codex', task: 'continue', workingDirectory: '.', resumeSessionId: 'session', resumedFromAgentId: previous.agentId, resumePolicy: { permission: level } });
+    expect(spawn.mock.calls[0][0]).toMatchObject({ permission: expected });
+  });
+
   it('adds no policy to a resume of a lane that has no limit', async () => {
     const spawn = jest.fn().mockResolvedValue({ agentId: AgentId.create() });
     const previous = { ...info, effectivePolicy: { permission: 'yolo' } } as AgentProcessInfo;

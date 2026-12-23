@@ -124,6 +124,33 @@ describe('evaluateUnattendedBash', () => {
     expect(evaluateUnattendedBash(command, ['git diff', 'git log']).allowed).toBe(false);
   });
 
+  it.each([
+    'git diff -*/tmp/x/victim',
+    'git diff --stat -- *.ts',
+    'git log --grep -- *x',
+    'git add *.ts',
+    'git diff --out?ut=x',
+    'git diff --outp[u]t=x',
+    'git diff {--output=x,}',
+    'git diff --output={a,b}',
+    'git diff --output={1..2}',
+    'ls *(e:touch:)',
+    'git diff *(e:touch:)',
+    'git diff =(touch x)',
+  ])('refuses a glob, a list or a code qualifier: %s', (command) => {
+    expect(evaluateUnattendedBash(command, ['git diff', 'git log', 'git add', 'ls']).allowed).toBe(false);
+  });
+
+  it.each([
+    'git show HEAD@{1}',
+    'git diff @{u}',
+    'git show HEAD^{tree}',
+    'git diff HEAD -- src/*.ts',
+    'git commit -m "fix (parser)"',
+  ])('still allows %s', (command) => {
+    expect(evaluateUnattendedBash(command, ['git show', 'git diff', 'git commit']).allowed).toBe(true);
+  });
+
   it('still allows a quoted commit message', () => {
     expect(evaluateUnattendedBash('git commit -m "fix the parser"', ['git commit']).allowed).toBe(true);
   });

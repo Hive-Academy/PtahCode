@@ -39,6 +39,9 @@ const REFUSED_SEQUENCES: readonly RefusedSequence[] = [
   { text: '>', label: '">"' },
 ];
 
+/** Other shells run code from a glob qualifier or a process substitution. */
+const SHELL_CODE_PATTERN = /[*?\])=]\(/;
+
 /**
  * The git option that makes an otherwise read-only command write to a file the
  * caller names. Git takes a short form of a long option only when it is not
@@ -51,9 +54,15 @@ function writesNamedFile(token: string): boolean {
   return word === '--output' || word.startsWith('--output=');
 }
 
-/** A word that the shell expands in a way this matcher cannot follow. */
-function hasUnresolvedExpansion(token: string): boolean {
-  return /[${}]/.test(token);
+/**
+ * A word that the shell expands in a way this matcher cannot follow: a
+ * variable, a brace list or range, or a glob. A glob can match a file that
+ * the child made, for example a file named like an option. Git revision
+ * words such as `HEAD@{1}` have no list and no range, so they stay free.
+ */
+function hasUnresolvedExpansion(token: string, afterPathMark: boolean): boolean {
+  if (/[$]/.test(token) || /\{[^{}]*(,|\.\.)[^{}]*\}/.test(token)) return true;
+  return !afterPathMark && /[*?[]/.test(token);
 }
 
 function tokenize(text: string): string[] {
@@ -91,11 +100,21 @@ export function evaluateUnattendedBash(
       }
     }
 
+    if (SHELL_CODE_PATTERN.test(command)) {
+      return {
+        allowed: false,
+        reason: 'the command has a glob qualifier or substitution that can run code',
+      };
+    }
+
     const commandTokens = tokenize(command);
     // Only git takes this option; other tools use the same start for other options.
     // A bare `--` can be the value of an option, so every word is checked.
     if (commandTokens[0] === 'git') {
-      if (commandTokens.some(hasUnresolvedExpansion)) {
+      // After a bare `--` that follows a plain word, a word is a path, not an option.
+      const mark = commandTokens.indexOf('--');
+      const pathStart = mark > 0 && !commandTokens[mark - 1].startsWith('-') ? mark : -1;
+      if (commandTokens.some((word, index) => hasUnresolvedExpansion(word, pathStart >= 0 && index > pathStart))) {
         return {
           allowed: false,
           reason: 'the command has a word that the shell expands before git runs',
