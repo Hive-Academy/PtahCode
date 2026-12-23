@@ -30,6 +30,7 @@ import {
   launchSandboxProcess,
   runAsSandboxCall,
   runInSandbox,
+  type SandboxProcess,
 } from './sandbox-process';
 import { isUnavailableNamespace } from '../unavailable-namespace';
 import {
@@ -335,6 +336,37 @@ function outcomeToValue(outcome: SandboxOutcome): unknown {
   }
 }
 
+/** A process that ends with an error within this time of its start makes the next run choose a runtime again. */
+const EARLY_EXIT_WINDOW_MS = 3_000;
+
+/**
+ * Start the execution process with the chosen runtime. A runtime that cannot
+ * start, or whose process dies at once with an error, is forgotten, so the
+ * next run chooses again.
+ */
+export function launchChosenRuntime(
+  executable: string,
+  launch: (executable: string) => SandboxProcess = launchSandboxProcess,
+  now: () => number = Date.now,
+): SandboxProcess {
+  let child: SandboxProcess;
+  try {
+    child = launch(executable);
+  } catch (error) {
+    invalidateSandboxRuntime();
+    throw error;
+  }
+  const launchedAt = now();
+  child.on('error', () => invalidateSandboxRuntime());
+  child.on('exit', (code, exitSignal) => {
+    const failed = code !== 0 || exitSignal !== null;
+    if (failed && now() - launchedAt < EARLY_EXIT_WINDOW_MS) {
+      invalidateSandboxRuntime();
+    }
+  });
+  return child;
+}
+
 /**
  * Execute code in an execution process with the ptah membrane.
  * Timeout protection ends the process; the caller's signal does too.
@@ -408,17 +440,7 @@ export async function executeCode(
           );
         },
       },
-      () => {
-        try {
-          const child = launchSandboxProcess(executable);
-          // A process that cannot start makes the next run choose again.
-          child.on('error', () => invalidateSandboxRuntime());
-          return child;
-        } catch (error) {
-          invalidateSandboxRuntime();
-          throw error;
-        }
-      },
+      () => launchChosenRuntime(executable),
     );
     const result = outcomeToValue(outcome);
 

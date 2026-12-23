@@ -95,7 +95,7 @@ describe('local-production packaging configuration', () => {
       'node apps/ptah-electron/scripts/fetch-sandbox-runtime.js',
       'node apps/ptah-electron/scripts/package-local-production.js',
       'node apps/ptah-electron/scripts/verify-packed-native.js',
-      'node apps/ptah-electron/scripts/verify-packed-sandbox-runtime.js',
+      'node apps/ptah-electron/scripts/verify-packed-sandbox-runtime.js --release-dir dist/release/local-production',
       'node apps/ptah-electron/scripts/verify-packed-wasm.js',
       'node apps/ptah-electron/scripts/verify-packed-onnx.js',
     ]);
@@ -109,7 +109,7 @@ describe('local-production packaging configuration', () => {
       'node apps/ptah-electron/scripts/fetch-sandbox-runtime.js',
       'electron-builder --config electron-builder.yml --project dist/apps/ptah-electron',
       'node apps/ptah-electron/scripts/verify-packed-native.js',
-      'node apps/ptah-electron/scripts/verify-packed-sandbox-runtime.js',
+      'node apps/ptah-electron/scripts/verify-packed-sandbox-runtime.js --release-dir dist/release',
       'node apps/ptah-electron/scripts/verify-packed-wasm.js',
       'node apps/ptah-electron/scripts/verify-packed-onnx.js',
     ]);

@@ -84,6 +84,11 @@ const verifier = require('../../scripts/verify-packed-sandbox-runtime.js') as {
     isAdhoc: boolean;
   };
   parsePackedDirArg: (argv?: string[]) => string | null;
+  parseReleaseDirArg: (argv?: string[]) => string | null;
+  findPackedSandboxBinaries: (
+    releaseDir?: string,
+    platform?: NodeJS.Platform,
+  ) => string[];
   resolveSandboxRuntimeBinary: (
     packedAppDir: string,
     platform?: NodeJS.Platform,
@@ -308,6 +313,49 @@ describe('sandbox runtime packaging', () => {
       'worker netListen expected ERR_ACCESS_DENIED, got ALLOWED',
       'worker fsWrite expected ERR_ACCESS_DENIED, got ALLOWED',
     ]);
+  });
+
+  it('reads only the release folder it is given, and fails when it is missing', () => {
+    const platform = process.platform;
+    const appFolder =
+      platform === 'win32'
+        ? 'win-unpacked'
+        : platform === 'darwin'
+          ? join('mac-arm64', 'Ptah.app')
+          : 'linux-unpacked';
+    const binName = platform === 'win32' ? 'node.exe' : 'node';
+    const sandboxDir = (release: string) =>
+      platform === 'darwin'
+        ? join(release, appFolder, 'Contents', 'Resources', 'sandbox-runtime')
+        : join(release, appFolder, 'resources', 'sandbox-runtime');
+    const standard = join(tmpDir, 'release');
+    const local = join(standard, 'local-production');
+    for (const release of [standard, local]) {
+      mkdirSync(sandboxDir(release), { recursive: true });
+      writeFileSync(join(sandboxDir(release), binName), 'x');
+    }
+    // The local-production folder holds one package; the standard folder is stale.
+    const fromLocal = verifier.findPackedSandboxBinaries(local, platform);
+    expect(fromLocal).toHaveLength(1);
+    expect(fromLocal[0].startsWith(local)).toBe(true);
+    const fromStandard = verifier.findPackedSandboxBinaries(standard, platform);
+    expect(fromStandard).toHaveLength(1);
+    expect(fromStandard[0].startsWith(local)).toBe(false);
+    expect(() =>
+      verifier.findPackedSandboxBinaries(join(tmpDir, 'missing'), platform),
+    ).toThrow('Release folder not found');
+  });
+
+  it('reads the release folder argument', () => {
+    expect(verifier.parseReleaseDirArg(['--release-dir', 'a/b'])).toBe('a/b');
+    expect(verifier.parseReleaseDirArg(['--release-dir=a/b'])).toBe('a/b');
+    expect(verifier.parseReleaseDirArg([])).toBeNull();
+    expect(() => verifier.parseReleaseDirArg(['--release-dir'])).toThrow(
+      '--release-dir requires a path',
+    );
+    expect(
+      verifier.parsePackedDirArg(['--release-dir', 'a/b', 'app-dir']),
+    ).toBe('app-dir');
   });
 
   it('starts the runtime with the flags of the execution process', () => {

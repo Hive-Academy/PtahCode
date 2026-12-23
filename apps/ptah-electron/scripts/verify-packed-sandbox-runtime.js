@@ -53,9 +53,28 @@ function parsePackedDirArg(argv = process.argv.slice(2)) {
       if (!value) throw new Error('--dir requires a path');
       return value;
     }
+    if (arg === '--release-dir') {
+      i += 1;
+      continue;
+    }
     if (!arg.startsWith('-')) {
       return arg;
     }
+  }
+  return null;
+}
+
+/** Read `--release-dir <path>` or `--release-dir=<path>`; null when absent. */
+function parseReleaseDirArg(argv = process.argv.slice(2)) {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    let value = null;
+    if (arg === '--release-dir') value = argv[i + 1];
+    else if (arg.startsWith('--release-dir='))
+      value = arg.slice('--release-dir='.length);
+    else continue;
+    if (!value) throw new Error('--release-dir requires a path');
+    return value;
   }
   return null;
 }
@@ -95,11 +114,11 @@ function findPackedSandboxBinaries(
   releaseDir = RELEASE_DIR,
   platform = process.platform,
 ) {
-  // The local-production package target writes to a sub-folder of the release folder.
-  const dirs = [
-    ...listDirs(releaseDir),
-    ...listDirs(path.join(releaseDir, 'local-production')),
-  ];
+  // Only the folder of the target that ran is read. A missing folder is an error.
+  if (!fs.existsSync(releaseDir)) {
+    throw new Error(`Release folder not found: ${releaseDir}`);
+  }
+  const dirs = listDirs(releaseDir);
   const appDirs = [];
   if (platform === 'win32') {
     appDirs.push(...dirs.filter((d) => path.basename(d) === 'win-unpacked'));
@@ -476,11 +495,14 @@ function verifyRuntimeBinary(
 
 function main(argv = process.argv.slice(2)) {
   const expectedVersion = loadExpectedVersion();
+  const releaseDirArg = parseReleaseDirArg(argv);
   const explicitDir =
     parsePackedDirArg(argv) || process.env.PTAH_PACKED_APP_DIR || null;
   const binaries = explicitDir
     ? [resolveSandboxRuntimeBinary(path.resolve(explicitDir))]
-    : findPackedSandboxBinaries();
+    : findPackedSandboxBinaries(
+        releaseDirArg ? path.resolve(ROOT, releaseDirArg) : RELEASE_DIR,
+      );
 
   for (const binaryPath of binaries) {
     verifyRuntimeBinary(binaryPath, expectedVersion);
@@ -499,6 +521,7 @@ module.exports = {
   main,
   parseCodesignOutput,
   parsePackedDirArg,
+  parseReleaseDirArg,
   resolveSandboxRuntimeBinary,
   verifyMacCodesign,
   verifyRuntimeBinary,
