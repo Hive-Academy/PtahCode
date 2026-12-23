@@ -974,8 +974,21 @@ export class KnowledgeStore {
       existing && existing['disclosure_ack_at'] !== null
         ? num(existing['disclosure_ack_at'])
         : null;
+    // The decision state describes the project, not one base, so it follows the
+    // project to a different base. It comes from the row `projectBinding` reads:
+    // the enabled base, or the most recent one when none is on. The row of this
+    // base is the last resort. The acknowledgement stays per base: a user who
+    // agreed to the disclosure for one base has not agreed for another.
+    const projectRow = this.db
+      .prepare(
+        `SELECT decision_branch FROM knowledge_project_binding
+          WHERE scope_key = ?
+          ORDER BY enabled DESC, updated_at DESC LIMIT 1`,
+      )
+      .get(input.scopeKey) as Row | undefined;
     const branch =
       input.decisionBranch ??
+      (projectRow ? releaseBranchOf(projectRow['decision_branch']) : null) ??
       (existing ? releaseBranchOf(existing['decision_branch']) : null);
 
     if (input.enabled && !input.disclosureAcknowledged && priorAck === null) {
