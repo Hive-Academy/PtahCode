@@ -94,7 +94,12 @@ const verifier = require('../../scripts/verify-packed-sandbox-runtime.js') as {
         file: string,
         args: string[],
         opts: unknown,
-      ) => { status: number | null; stdout?: string; stderr?: string; error?: Error };
+      ) => {
+        status: number | null;
+        stdout?: string;
+        stderr?: string;
+        error?: Error;
+      };
     },
   ) => { skipped: boolean; reason?: string; authority?: string };
 };
@@ -276,13 +281,15 @@ describe('sandbox runtime packaging', () => {
     const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
     try {
       expect(
-        verifier.verifyMacCodesign('/app/Ptah.app/Contents/Resources/sandbox-runtime/node', {
-          platform: 'linux',
-        }),
+        verifier.verifyMacCodesign(
+          '/app/Ptah.app/Contents/Resources/sandbox-runtime/node',
+          {
+            platform: 'linux',
+          },
+        ),
       ).toEqual({ skipped: true, reason: 'non-darwin (linux)' });
 
-      const binPath =
-        '/tmp/Ptah.app/Contents/Resources/sandbox-runtime/node';
+      const binPath = '/tmp/Ptah.app/Contents/Resources/sandbox-runtime/node';
       expect(
         verifier.verifyMacCodesign(binPath, {
           platform: 'darwin',
@@ -292,6 +299,16 @@ describe('sandbox runtime packaging', () => {
           }),
         }),
       ).toEqual({ skipped: true, reason: 'unsigned-app' });
+
+      expect(() =>
+        verifier.verifyMacCodesign(binPath, {
+          platform: 'darwin',
+          spawnSyncImpl: () => ({
+            status: null,
+            error: new Error('spawn failed'),
+          }),
+        }),
+      ).toThrow();
 
       const signedSpawn = jest
         .fn()

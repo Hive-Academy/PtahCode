@@ -120,7 +120,11 @@ function assertSha256Match(actual, expected, label = 'archive') {
   }
 }
 
-function verifyFileSha256(filePath, expectedSha256, label = path.basename(filePath)) {
+function verifyFileSha256(
+  filePath,
+  expectedSha256,
+  label = path.basename(filePath),
+) {
   const actual = computeFileSha256(filePath);
   assertSha256Match(actual, expectedSha256, label);
   return actual;
@@ -169,6 +173,16 @@ async function downloadArchive(url, destPath, fetchImpl = fetch) {
   await pipeline(bodyStream, fs.createWriteStream(destPath));
 }
 
+/** True for a regular, non-empty file. A symbolic link is refused. */
+function isRegularNonEmptyFile(filePath) {
+  try {
+    const info = fs.lstatSync(filePath);
+    return info.isFile() && info.size > 0;
+  } catch {
+    return false;
+  }
+}
+
 function extractArchiveEntries(archivePath, extractDir, layout, tarExe) {
   fs.mkdirSync(extractDir, { recursive: true });
   execFileSync(
@@ -186,23 +200,20 @@ function extractArchiveEntries(archivePath, extractDir, layout, tarExe) {
       windowsHide: true,
     },
   );
-  const extractedBinary = path.join(extractDir, ...layout.binaryEntry.split('/'));
+  const extractedBinary = path.join(
+    extractDir,
+    ...layout.binaryEntry.split('/'),
+  );
   const extractedLicense = path.join(
     extractDir,
     ...layout.licenseEntry.split('/'),
   );
-  if (
-    !fs.existsSync(extractedBinary) ||
-    !fs.statSync(extractedBinary).isFile() ||
-    fs.statSync(extractedBinary).size === 0
-  ) {
-    throw new Error(`Extracted Node binary missing or empty: ${extractedBinary}`);
+  if (!isRegularNonEmptyFile(extractedBinary)) {
+    throw new Error(
+      `Extracted Node binary missing or empty: ${extractedBinary}`,
+    );
   }
-  if (
-    !fs.existsSync(extractedLicense) ||
-    !fs.statSync(extractedLicense).isFile() ||
-    fs.statSync(extractedLicense).size === 0
-  ) {
+  if (!isRegularNonEmptyFile(extractedLicense)) {
     throw new Error(`Extracted LICENSE missing or empty: ${extractedLicense}`);
   }
   return { extractedBinary, extractedLicense };
@@ -212,7 +223,9 @@ async function main(argv = process.argv.slice(2)) {
   const { target, version, spec } = resolveTarget({ argv });
   const layout = getArchiveLayout(target, spec.file);
   const outDir = path.join(OUTPUT_ROOT, target);
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-sandbox-runtime-'));
+  const tmpDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'ptah-sandbox-runtime-'),
+  );
 
   try {
     const archivePath = path.join(tmpDir, spec.file);

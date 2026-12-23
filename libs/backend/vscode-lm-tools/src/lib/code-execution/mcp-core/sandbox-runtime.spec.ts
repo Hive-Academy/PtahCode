@@ -1,5 +1,6 @@
 import {
   configureSandboxRuntime,
+  probeSandboxRuntime,
   resetSandboxRuntimeForTests,
   resolveSandboxExecutable,
   type SandboxRuntimeProbe,
@@ -78,4 +79,23 @@ describe('resolveSandboxExecutable', () => {
     await resolveSandboxExecutable();
     expect(calls).toHaveLength(1);
   });
+
+  it('states both facts in one warning when the bundled runtime fails and the host has no network denial', async () => {
+    useProbes({ [HOST]: { version: '24.1.0', netDenied: false } });
+    const warn = jest.fn();
+    configureSandboxRuntime({ bundledPath: '/b/node', warn });
+    await resolveSandboxExecutable();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toContain('did not start');
+    expect(warn.mock.calls[0][0]).toContain('no network denial');
+  });
+});
+
+describe('probeSandboxRuntime (real process)', () => {
+  it('proves network denial by an attempt', async () => {
+    const answer = await probeSandboxRuntime(process.execPath);
+    if (answer === null) return; // this runtime does not start with the flags
+    const major = Number(process.versions.node.split('.')[0]);
+    expect(answer.netDenied).toBe(major >= 26);
+  }, 30000);
 });

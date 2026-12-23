@@ -23,11 +23,30 @@ import {
 /** Longest time a runtime may take to answer the probe, in ms. */
 const PROBE_TIMEOUT_MS = 15_000;
 
-/** Fixed probe script. It reads only the process version and its own permissions. */
+/**
+ * Fixed probe script. It reads only the process version and its own
+ * permissions. Network denial is proved by an attempt: a runtime that does not
+ * know the permission scope also answers `false` to `has('net')`.
+ */
 const PROBE_SOURCE = `
-let netDenied = false;
-try { netDenied = process.permission.has('net') === false; } catch { netDenied = false; }
-process.stdout.write(JSON.stringify({ version: process.versions.node, netDenied }));
+(function () {
+  var done = false;
+  function finish(listenDenied) {
+    if (done) return;
+    done = true;
+    var scopeDenied = false;
+    try { scopeDenied = process.permission.has('net') === false; } catch (e) {}
+    process.stdout.write(JSON.stringify({ version: process.versions.node, netDenied: listenDenied && scopeDenied }));
+    process.exit(0);
+  }
+  // The runtime throws the denial in a later tick, outside any try block.
+  process.on('uncaughtException', function (e) { finish(!!e && e.code === 'ERR_ACCESS_DENIED'); });
+  try {
+    var server = require('node:net').createServer();
+    server.on('error', function (e) { finish(!!e && e.code === 'ERR_ACCESS_DENIED'); });
+    server.listen(0, '127.0.0.1', function () { server.close(); finish(false); });
+  } catch (e) { finish(!!e && e.code === 'ERR_ACCESS_DENIED'); }
+})();
 `;
 
 export interface SandboxRuntimeConfig {
@@ -137,23 +156,30 @@ async function selectExecutable(current: RuntimeState): Promise<string> {
   }
 
   let fallback: { executable: string; version: string } | undefined;
+  let bundledFailed = false;
   for (const executable of candidates) {
     const probe = await prober(executable);
     if (!probe) {
-      if (executable === bundledPath) {
+      if (executable === bundledPath) bundledFailed = true;
+      continue;
+    }
+    if (!nodeSupportsPermissionFlag(probe.version)) continue;
+    if (probe.netDenied) {
+      if (bundledFailed) {
         warnOnce(
           'The bundled script runtime did not start. The host runtime is used for execute_code.',
         );
       }
-      continue;
+      return executable;
     }
-    if (!nodeSupportsPermissionFlag(probe.version)) continue;
-    if (probe.netDenied) return executable;
     fallback ??= { executable, version: probe.version };
   }
   if (fallback) {
+    // One message that states every fact of the choice.
     warnOnce(
-      `The runtime for execute_code (Node ${fallback.version}) has no network denial. Use a runtime with Node 26 or newer.`,
+      `${
+        bundledFailed ? 'The bundled script runtime did not start. ' : ''
+      }The runtime for execute_code (Node ${fallback.version}) has no network denial. Use a runtime with Node 26 or newer.`,
     );
     return fallback.executable;
   }

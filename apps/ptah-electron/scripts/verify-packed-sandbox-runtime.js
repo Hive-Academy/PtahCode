@@ -64,11 +64,20 @@ function binaryNameForPlatform(platform = process.platform) {
   return platform === 'win32' ? 'node.exe' : 'node';
 }
 
-function resolveSandboxRuntimeBinary(packedAppDir, platform = process.platform) {
+function resolveSandboxRuntimeBinary(
+  packedAppDir,
+  platform = process.platform,
+) {
   const binName = binaryNameForPlatform(platform);
   const candidates = [
     path.join(packedAppDir, 'resources', 'sandbox-runtime', binName),
-    path.join(packedAppDir, 'Contents', 'Resources', 'sandbox-runtime', binName),
+    path.join(
+      packedAppDir,
+      'Contents',
+      'Resources',
+      'sandbox-runtime',
+      binName,
+    ),
     path.join(packedAppDir, 'Resources', 'sandbox-runtime', binName),
     path.join(packedAppDir, 'sandbox-runtime', binName),
   ];
@@ -91,7 +100,9 @@ function findPackedSandboxBinaries(
   if (platform === 'win32') {
     appDirs.push(...dirs.filter((d) => path.basename(d) === 'win-unpacked'));
   } else if (platform === 'darwin') {
-    for (const macDir of dirs.filter((d) => path.basename(d).startsWith('mac'))) {
+    for (const macDir of dirs.filter((d) =>
+      path.basename(d).startsWith('mac'),
+    )) {
       for (const entry of listDirs(macDir)) {
         if (entry.endsWith('.app')) appDirs.push(entry);
       }
@@ -105,10 +116,7 @@ function findPackedSandboxBinaries(
   return appDirs.map((dir) => resolveSandboxRuntimeBinary(dir, platform));
 }
 
-function buildMinimalEnv(
-  platform = process.platform,
-  source = process.env,
-) {
+function buildMinimalEnv(platform = process.platform, source = process.env) {
   const env = {};
   const systemRoot = source.SystemRoot || source.SYSTEMROOT;
   if (platform === 'win32' && systemRoot) {
@@ -179,7 +187,7 @@ const PROBE_SCRIPT = [
   '  out.worker = await new Promise((resolve) => {',
   '    const timer = setTimeout(() => resolve("TIMEOUT"), 5000);',
   '    try {',
-  "      const w = new Worker('require(\"node:worker_threads\").parentPort.postMessage(7)', { eval: true, env: {} });",
+  '      const w = new Worker(\'require("node:worker_threads").parentPort.postMessage(7)\', { eval: true, env: {} });',
   "      w.on('message', (m) => { clearTimeout(timer); resolve(m); });",
   "      w.on('error', (e) => { clearTimeout(timer); resolve(errorCode(e)); });",
   '    } catch (e) {',
@@ -255,9 +263,7 @@ function verifyMacCodesign(
   { platform = process.platform, spawnSyncImpl = spawnSync } = {},
 ) {
   if (platform !== 'darwin') {
-    console.log(
-      `[verify] NOTICE skipping macOS codesign check on ${platform}`,
-    );
+    console.log(`[verify] NOTICE skipping macOS codesign check on ${platform}`);
     return { skipped: true, reason: `non-darwin (${platform})` };
   }
 
@@ -275,7 +281,13 @@ function verifyMacCodesign(
   });
   const appText = `${appResult.stdout || ''}\n${appResult.stderr || ''}`;
   const appInfo = parseCodesignOutput(appText);
-  if (appResult.error || appResult.status !== 0 || appInfo.isAdhoc || !appInfo.authority) {
+  if (appResult.error) {
+    throw new Error(`codesign could not run: ${appResult.error.message}`);
+  }
+  if (appResult.status !== 0 && !/not signed/i.test(appText)) {
+    throw new Error(`codesign failed on the app bundle: ${appText.trim()}`);
+  }
+  if (appResult.status !== 0 || appInfo.isAdhoc || !appInfo.authority) {
     console.log(
       `[verify] NOTICE macOS app is unsigned (or ad-hoc signed); skipping nested codesign check`,
     );
