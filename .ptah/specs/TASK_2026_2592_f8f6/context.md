@@ -36,7 +36,12 @@ gone (`ENOENT`) when it is read is a fact, not a failed capture.
 `ENOENT` and `ENOTDIR` count as gone. Every other read error (permission, unsupported entry, indirect path) still gives `null` as before.
 
 Tests (`worktree-change-tracker.spec.ts`, deterministic, `lstat` made to fail for one path): untracked
-path gone, tracked path gone, another error code still unknown. The first two fail without the fix.
+path gone, tracked path gone, added path gone, path gone at the baseline gives unknown, another error
+code still unknown. The first three and the baseline case fail without the fix.
+
+`lane-completion-outcome.spec.ts` now keeps its evidence store outside the observed repository, as the
+app does. That removes the self-made race (each run's evidence file appearing in the other run's
+capture); the product fix covers the same race for any other writer.
 
 ## Proof
 
