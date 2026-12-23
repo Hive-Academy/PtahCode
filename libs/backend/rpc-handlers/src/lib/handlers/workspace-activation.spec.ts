@@ -1631,4 +1631,117 @@ describe('WorkspaceActivationCoordinator', () => {
     expect(serializedLogs).not.toContain(h.beta);
     expect(serializedLogs).not.toContain(missing);
   });
+
+  /** Reads and clears the origin at each event, as the desktop broadcast does. */
+  function recordPushes(h: Awaited<ReturnType<typeof buildHarness>>) {
+    const pushes: Array<{ active: string | null; origin: string | null }> = [];
+    h.workspace.onDidChangeWorkspaceFolders(() => {
+      pushes.push({
+        active: h.workspace.getActiveFolder() ?? null,
+        origin: h.workspace.pendingOrigin,
+      });
+      h.workspace.pendingOrigin = null;
+    });
+    return pushes;
+  }
+
+  async function commitWithOrigin(
+    h: Awaited<ReturnType<typeof buildHarness>>,
+    expectedActive: string | null,
+    target: string,
+  ) {
+    const desktop: RpcSource = { kind: 'desktop', windowId: 10 };
+    const begin = await runWithRpcSource(desktop, () =>
+      h.coordinator.handle({ action: 'begin', activationId: 'origin' }, {}),
+    );
+    return runWithRpcSource(desktop, () =>
+      h.coordinator.handle(
+        {
+          action: 'commit',
+          activationId: 'origin',
+          generation: requireActivation(begin).generation,
+          expectedActive,
+          register: true,
+        },
+        { path: target, origin: 'commit-origin' },
+      ),
+    );
+  }
+
+  it('sends the commit origin with both pushes of a new folder beside an open one', async () => {
+    const h = await buildHarness();
+    await h.contextManager.switchWorkspace(h.alpha);
+    h.workspace.addFolder(h.alpha);
+    const pushes = recordPushes(h);
+
+    const outcome = await commitWithOrigin(h, h.alpha, h.beta);
+
+    expect(outcome.success).toBe(true);
+    expect(pushes).toEqual([
+      { active: path.resolve(h.alpha), origin: 'commit-origin' },
+      { active: path.resolve(h.beta), origin: 'commit-origin' },
+    ]);
+    expect(h.workspace.pendingOrigin).toBeNull();
+  });
+
+  it('sends the commit origin with the only push of a first folder and keeps none', async () => {
+    const h = await buildHarness();
+    const pushes = recordPushes(h);
+
+    const outcome = await commitWithOrigin(h, null, h.alpha);
+
+    expect(outcome.success).toBe(true);
+    expect(pushes).toEqual([
+      { active: path.resolve(h.alpha), origin: 'commit-origin' },
+    ]);
+    expect(h.workspace.pendingOrigin).toBeNull();
+  });
+
+  it('sends the commit origin with each undo step of a rollback', async () => {
+    const h = await buildHarness();
+    await h.contextManager.switchWorkspace(h.beta);
+    h.workspace.addFolder(h.alpha);
+    h.workspace.addFolder(h.beta);
+    h.workspace.setActiveFolder(h.beta);
+    const pushes = recordPushes(h);
+    let failed = false;
+    h.workspace.onDidChangeWorkspaceFolders(() => {
+      if (failed || h.workspace.getActiveFolder() !== path.resolve(h.gamma))
+        return;
+      failed = true;
+      throw new Error('listener crashed');
+    });
+
+    const outcome = await commitWithOrigin(h, h.beta, h.gamma);
+
+    expect(outcome.activation?.state).toBe('failed');
+    expect(pushes).toEqual(
+      [h.beta, h.gamma, h.alpha, h.beta].map((active) => ({
+        active: path.resolve(active),
+        origin: 'commit-origin',
+      })),
+    );
+    expect(h.workspace.pendingOrigin).toBeNull();
+  });
+
+  it('keeps undoing the commit when the origin cannot be set', async () => {
+    const h = await buildHarness();
+    await h.contextManager.switchWorkspace(h.alpha);
+    h.workspace.addFolder(h.alpha);
+    let failing = false;
+    const setPendingOrigin = h.workspace.setPendingOrigin.bind(h.workspace);
+    jest.spyOn(h.workspace, 'setPendingOrigin').mockImplementation((origin) => {
+      if (failing) throw new Error('origin unavailable');
+      setPendingOrigin(origin);
+    });
+    h.workspace.onDidChangeWorkspaceFolders(() => {
+      failing = true;
+    });
+
+    const outcome = await commitWithOrigin(h, h.alpha, h.beta);
+
+    expect(outcome.activation?.state).toBe('failed');
+    expect(h.workspace.getWorkspaceFolders()).toEqual([path.resolve(h.alpha)]);
+    expect(h.workspace.getActiveFolder()).toBe(path.resolve(h.alpha));
+  });
 });

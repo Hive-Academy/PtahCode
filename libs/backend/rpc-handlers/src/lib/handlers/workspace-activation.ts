@@ -542,14 +542,20 @@ export class WorkspaceActivationCoordinator {
           previousLifecycleActive = lifecycle.getActiveFolder();
           const folders = this.deps.workspaceProvider.getWorkspaceFolders();
           const alreadyReg = folders.some((f) => pathsEqual(f, normalizedPath));
-          const activateOnAdd = register && !alreadyReg && folders.length === 0;
-          if (activateOnAdd) lifecycle.setPendingOrigin?.(origin ?? null);
+          // The provider consumes the origin at each event, so every step sets it.
+          const withOrigin = (step: () => void): void => {
+            lifecycle.setPendingOrigin?.(origin ?? null);
+            try {
+              step();
+            } finally {
+              lifecycle.setPendingOrigin?.(null);
+            }
+          };
           if (register && !alreadyReg) {
             addedFolderPath = rawPath;
-            lifecycle.addFolder(rawPath);
+            withOrigin(() => lifecycle.addFolder(rawPath));
           }
-          if (!activateOnAdd) lifecycle.setPendingOrigin?.(origin ?? null);
-          lifecycle.setActiveFolder(rawPath);
+          withOrigin(() => lifecycle.setActiveFolder(rawPath));
           if (
             !pathsEqual(lifecycle.getActiveFolder() ?? null, normalizedPath)
           ) {
@@ -563,6 +569,7 @@ export class WorkspaceActivationCoordinator {
             record,
             addedFolderPath,
             previousLifecycleActive,
+            origin,
           ),
         onRollbackError: (step) =>
           this.logEvent(
@@ -691,6 +698,7 @@ export class WorkspaceActivationCoordinator {
     record: ActivationRecord,
     addedFolderPath: string | null,
     previousLifecycleActive: string | undefined,
+    origin: string | undefined,
   ): void {
     const rbMsg = '[RPC] workspace:switch activation rollback';
     this.logEvent('warn', rbMsg, record, 'lifecycle-failed');
@@ -702,17 +710,26 @@ export class WorkspaceActivationCoordinator {
         this.logEvent('error', stepMsg, record, reason);
       }
     };
-    run('rollback-clear-origin-failed', () =>
-      this.deps.workspaceLifecycle.setPendingOrigin?.(null),
-    );
+    const lifecycle = this.deps.workspaceLifecycle;
+    // Undo events belong to this commit too. A failing origin call must not
+    // stop the undo step itself.
+    const undo = (reason: string, step: () => void): void => {
+      run('rollback-set-origin-failed', () =>
+        lifecycle.setPendingOrigin?.(origin ?? null),
+      );
+      run(reason, step);
+      run('rollback-clear-origin-failed', () =>
+        lifecycle.setPendingOrigin?.(null),
+      );
+    };
     if (addedFolderPath !== null) {
-      run('rollback-remove-folder-failed', () =>
-        this.deps.workspaceLifecycle.removeFolder(addedFolderPath),
+      undo('rollback-remove-folder-failed', () =>
+        lifecycle.removeFolder(addedFolderPath),
       );
     }
     if (previousLifecycleActive !== undefined) {
-      run('rollback-restore-active-failed', () =>
-        this.deps.workspaceLifecycle.setActiveFolder(previousLifecycleActive),
+      undo('rollback-restore-active-failed', () =>
+        lifecycle.setActiveFolder(previousLifecycleActive),
       );
     }
   }
