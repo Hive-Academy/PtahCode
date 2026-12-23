@@ -399,6 +399,7 @@ describe('InternalQueryConcurrencyGate — background-work governor', () => {
       signal?: AbortSignal;
       queueTimeoutMs?: number;
       limit?: number;
+      governorAdmitted?: boolean;
     } = {},
   ): Promise<() => void> {
     return gate.acquire({
@@ -407,6 +408,7 @@ describe('InternalQueryConcurrencyGate — background-work governor', () => {
       lane,
       signal: opts.signal,
       queueTimeoutMs: opts.queueTimeoutMs,
+      governorAdmitted: opts.governorAdmitted,
     });
   }
 
@@ -728,6 +730,143 @@ describe('InternalQueryConcurrencyGate — background-work governor', () => {
       });
       expect(gate.inFlight).toBe(0);
       (await acquire(gate, 'default'))();
+    });
+  });
+
+  describe('governorAdmitted', () => {
+    it('admits a governed-lane call at once while the governor is busy, and keeps the same call without the flag queued', async () => {
+      const governor = createSignal(false);
+      const gate = new InternalQueryConcurrencyGate({
+        governor: governor.signal,
+      });
+
+      const held = acquire(gate, MEMORY_CURATOR_QUERY_LANE);
+      expect(gate.queued).toBe(1);
+      expect(gate.inFlight).toBe(0);
+
+      const release = await acquire(gate, SKILL_SYNTHESIS_QUERY_LANE, {
+        governorAdmitted: true,
+      });
+      expect(gate.inFlight).toBe(1);
+      expect(gate.queued).toBe(1);
+
+      release();
+      governor.set(true);
+      (await held)();
+      expect(gate.inFlight).toBe(0);
+    });
+
+    it('starts the queue timeout at once for an admitted call that waits for a slot, even while the governor is busy', async () => {
+      const governor = createSignal(false);
+      const gate = new InternalQueryConcurrencyGate({
+        governor: governor.signal,
+      });
+      const releaseDefault = await acquire(gate, 'default', { limit: 1 });
+
+      const blocked = acquire(gate, MEMORY_CURATOR_QUERY_LANE, {
+        limit: 1,
+        queueTimeoutMs: 100,
+        governorAdmitted: true,
+      });
+      const rejected = expect(blocked).rejects.toThrow(
+        InternalQueryQueueTimeoutError,
+      );
+      // No deferral timer: only the 100 ms queue timeout is pending.
+      expect(jest.getTimerCount()).toBe(1);
+
+      await jest.advanceTimersByTimeAsync(100);
+      await rejected;
+      expect(gate.queued).toBe(0);
+      releaseDefault();
+    });
+
+    it('still respects the lane ceiling and the background cap', async () => {
+      const governor = createSignal(false);
+      const gate = new InternalQueryConcurrencyGate({
+        governor: governor.signal,
+      });
+
+      // limit 2 gives a background cap of one.
+      const releaseCurator = await acquire(gate, MEMORY_CURATOR_QUERY_LANE, {
+        governorAdmitted: true,
+      });
+      const sameLane = acquire(gate, MEMORY_CURATOR_QUERY_LANE, {
+        governorAdmitted: true,
+      });
+      const capped = acquire(gate, SKILL_SYNTHESIS_QUERY_LANE, {
+        governorAdmitted: true,
+      });
+      await flush();
+      expect(gate.inFlight).toBe(1);
+      expect(gate.queued).toBe(2);
+
+      releaseCurator();
+      const releaseNext = await sameLane;
+      expect(gate.inFlightForLane(MEMORY_CURATOR_QUERY_LANE)).toBe(1);
+      expect(gate.queued).toBe(1);
+      releaseNext();
+      (await capped)();
+      expect(gate.inFlight).toBe(0);
+    });
+
+    it('rejects an admitted governed-lane acquire with the shutdown AbortError once the governor is disposed', async () => {
+      const governor = createSignal(true);
+      const gate = new InternalQueryConcurrencyGate({
+        governor: governor.signal,
+      });
+
+      governor.dispose();
+
+      await expect(
+        acquire(gate, MEMORY_CURATOR_QUERY_LANE, { governorAdmitted: true }),
+      ).rejects.toMatchObject({
+        name: 'AbortError',
+        message: expect.stringContaining('shutting down'),
+      });
+      expect(gate.inFlight).toBe(0);
+    });
+
+    it('rejects an admitted governed-lane waiter that is already queued when the governor is disposed', async () => {
+      const governor = createSignal(true);
+      const gate = new InternalQueryConcurrencyGate({
+        governor: governor.signal,
+      });
+      const releaseDefault = await acquire(gate, 'default', { limit: 1 });
+
+      const queued = acquire(gate, MEMORY_CURATOR_QUERY_LANE, {
+        limit: 1,
+        governorAdmitted: true,
+      });
+      const rejected = expect(queued).rejects.toMatchObject({
+        name: 'AbortError',
+        message: expect.stringContaining('shutting down'),
+      });
+      expect(gate.queued).toBe(1);
+
+      governor.dispose();
+      await rejected;
+      expect(gate.queued).toBe(0);
+      releaseDefault();
+      expect(gate.inFlight).toBe(0);
+    });
+
+    it('does not change a lane that is not governed', async () => {
+      const governor = createSignal(false);
+      const gate = new InternalQueryConcurrencyGate({
+        governor: governor.signal,
+      });
+      const releaseHolder = await acquire(gate, 'default', { limit: 1 });
+
+      const flagged = acquire(gate, 'default', {
+        limit: 1,
+        queueTimeoutMs: 100,
+        governorAdmitted: true,
+      });
+      expect(gate.queued).toBe(1);
+
+      releaseHolder();
+      (await flagged)();
+      expect(gate.inFlight).toBe(0);
     });
   });
 });

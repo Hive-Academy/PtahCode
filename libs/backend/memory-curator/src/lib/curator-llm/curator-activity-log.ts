@@ -40,8 +40,8 @@ import { redactSecrets } from '../triggers/redact-secrets';
  * `ptah.internalQuery.queueTimeoutMs` (TASK_2026_376 F4) — that one used to be
  * reported as `'ran'` with `extracted: 0`, which is how two sessions had their
  * observation rows marked processed for a curation that never happened. R1 adds
- * three more with the same property: a pass that waited past
- * `CURATOR_QUEUE_WAIT_CEILING_MS` for its turn in `CuratorJobQueue`, a pass
+ * three more with the same property: a pass that waited past its class
+ * ceiling (`CURATOR_QUEUE_CEILING_MS`) for its turn in `CuratorJobQueue`, a pass
  * whose caller had already aborted, and a pass whose model spent its turns and
  * returned no JSON (`recordNoOutput`). TASK_2026_437 C14 f adds a pass whose
  * provider was unreachable and a background pass held by the network back-off
@@ -73,6 +73,14 @@ export interface CuratorRunStats {
    * made no upstream call (TASK_2026_437 C14 f).
    */
   readonly deferral?: CuratorDeferralReason;
+  /**
+   * True on a deferral whose caller must get the hourly curate slot back
+   * because the pass was refused before it queued (the waiting room was
+   * full), TASK_2026_2584. `MemoryTriggerService.refundUndispatched` reads it.
+   * A pass that waited and then timed out keeps charging its slot, so this is
+   * not implied by the reason.
+   */
+  readonly refundSlot?: boolean;
   /**
    * Why the pass did not run cleanly: a stall, a deferral, a run without
    * output, or a failure. Absent on a pass that ran (TASK_2026_878).
@@ -127,8 +135,7 @@ const KEPT = 'Observations are kept for the next pass.';
  * until it has a sentence.
  */
 const CURATOR_RUN_MESSAGES: Readonly<Record<CuratorRunReason, string>> = {
-  'provider-unsupported':
-    `The memory curator cannot run on ${CONNECTION_DISPLAY_NAMES['openai-codex']}. Choose another provider for Memory curator in Settings > Background model roles.`,
+  'provider-unsupported': `The memory curator cannot run on ${CONNECTION_DISPLAY_NAMES['openai-codex']}. Choose another provider for Memory curator in Settings > Background model roles.`,
   'auth-required':
     "The memory curator's provider is not signed in or its sign-in expired. Check it in Settings > Background model roles, then run again.",
   'curator-error': 'The curator run failed. See the logs for details.',
@@ -190,6 +197,8 @@ export interface CuratorDeferralDetail {
   readonly completedWindows: number;
   readonly windows: number;
   readonly retriesSpent: number;
+  /** Copied into the returned stats; see {@link CuratorRunStats.refundSlot}. */
+  readonly refundSlot?: boolean;
 }
 
 /** Zero counts for a pass that consumed nothing. */
@@ -463,6 +472,7 @@ export class CuratorActivityLog {
       deferral: detail.reason,
       reason: detail.reason,
       error: curatorRunMessage(detail.reason),
+      ...(detail.refundSlot === true ? { refundSlot: true } : {}),
     };
   }
 
