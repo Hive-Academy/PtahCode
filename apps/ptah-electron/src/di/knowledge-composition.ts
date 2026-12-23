@@ -48,6 +48,7 @@ import {
 } from '@ptah-extension/knowledge-ingestion';
 import { PERSISTENCE_TOKENS } from '@ptah-extension/persistence-sqlite';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
+import { KNOWLEDGE_COMPOSED } from './knowledge-composed';
 
 /** The one method of the webview manager these sinks use. */
 interface BroadcastSurface {
@@ -116,7 +117,9 @@ const scopeDecisionsFile: ScopeDecisionsFileReader = {
 
 /**
  * Binds the knowledge ports: absent by default, real when this host has a
- * SQLite connection. Returns a disposer for the session-end subscription.
+ * SQLite connection. Binds `KNOWLEDGE_COMPOSED` only for the real services; the
+ * RPC host profile keeps `knowledge:*` off without it. Returns a disposer for
+ * the session-end subscription.
  *
  * The progress and injection sinks push to the renderer through the webview
  * manager, so the library pane shows progress and the "Knowledge used" strip
@@ -177,7 +180,34 @@ export function registerKnowledgeComposition(
   );
 
   logger.info('[Electron DI] Knowledge services registered');
-  return forgetInjectionsOnSessionEnd(container, logger);
+  // Before the session-end subscription: the services above are all bound, so
+  // a failure of that cleanup hook must not turn the library off.
+  container.registerInstance(KNOWLEDGE_COMPOSED, true);
+  try {
+    return forgetInjectionsOnSessionEnd(container, logger);
+  } catch (error) {
+    logger.warn('[Electron DI] Knowledge session-end hook skipped', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return () => undefined;
+  }
+}
+
+/**
+ * Composes knowledge for boot. A throw is not fatal: it is logged, the marker
+ * stays unbound, and the RPC host profile leaves `knowledge:*` off for the run.
+ */
+export function composeKnowledgeForBoot(
+  container: DependencyContainer,
+  logger: Logger,
+): void {
+  try {
+    registerKnowledgeComposition(container, logger);
+  } catch (error) {
+    logger.warn('[Electron DI] Knowledge registration skipped (non-fatal)', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 /** Without this, the injector keeps an ended session's dedupe state. */
