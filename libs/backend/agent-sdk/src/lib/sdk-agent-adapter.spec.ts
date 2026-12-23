@@ -3455,6 +3455,23 @@ describe('SdkAgentAdapter', () => {
       expect(slashConfig.continuationRedelivery).toBe(false);
     });
 
+    it('carries the tab id into the session config of a slash relaunch', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      h.metadataStore.get.mockResolvedValue(null as never);
+      h.sessionLifecycle.executeSlashCommandQuery.mockResolvedValueOnce({
+        sdkQuery: createFakeQuery(),
+        initialModel: 'claude',
+        abortController: new AbortController(),
+      } as ExecuteQueryResult);
+      await h.adapter.executeSlashCommand('sess-tab' as SessionId, '/compact', {
+        tabId: 'tab-1',
+      });
+      const [, , slashConfig] =
+        h.sessionLifecycle.executeSlashCommandQuery.mock.calls[0];
+      expect(slashConfig.sessionConfig?.tabId).toBe('tab-1');
+    });
+
     describe('restored child limit on slash relaunch', () => {
       const limitRecord = (level: 'ask' | 'auto-edit' | 'plan') => ({
         version: 1,

@@ -662,8 +662,14 @@ export class SessionSpawnerService implements ISessionSpawner {
   isChildSession(callerSessionId: string | undefined): boolean {
     const id = callerSessionId?.trim();
     if (!id) return false;
+    if (this.registry.isChild(id) || this.registry.isChild(this.sdkIdOf(id))) {
+      return true;
+    }
+    // After an app restart the registry is empty. A resumed limited child
+    // still has its stored policy under its tab id, so it counts as a child.
     return (
-      this.registry.isChild(id) || this.registry.isChild(this.sdkIdOf(id))
+      this.policies.get(id)?.limitedByChild === true ||
+      this.policies.get(this.sdkIdOf(id))?.limitedByChild === true
     );
   }
 

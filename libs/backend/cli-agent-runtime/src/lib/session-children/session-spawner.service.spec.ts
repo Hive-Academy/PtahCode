@@ -1451,6 +1451,29 @@ describe('SessionSpawnerService.start — guards in order', () => {
     expect(h.spawner.isChildSession(undefined)).toBe(false);
     expect(h.spawner.isChildSession('  ')).toBe(false);
   });
+  it('counts a resumed limited child as a child after a restart', () => {
+    const h = makeHarness();
+    // The registry is empty after a restart. Only the stored policy is left.
+    expect(h.spawner.isChildSession('restored-tab')).toBe(false);
+    h.policies.register('restored-tab', {
+      bashAllowlist: [],
+      writableRoot: '/work',
+      denyWindowMs: 0,
+      ownerLabel: 'child',
+      childLabel: 'child session',
+      limitedByChild: true,
+    });
+    expect(h.spawner.isChildSession('restored-tab')).toBe(true);
+    // A policy without the limit mark does not make a child.
+    h.policies.register('other-tab', {
+      bashAllowlist: [],
+      writableRoot: '/work',
+      denyWindowMs: 0,
+      ownerLabel: 'owner',
+      childLabel: 'x',
+    });
+    expect(h.spawner.isChildSession('other-tab')).toBe(false);
+  });
   it('refuses a child calling start as depth-exceeded', async () => {
     const h = makeHarness();
     const child = await h.startChild();

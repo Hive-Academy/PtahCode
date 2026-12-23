@@ -2449,10 +2449,17 @@ export class SdkAgentAdapter implements IAgentAdapter {
       | (AISessionConfig & {
           accountSelection?: ProviderAccountSelection;
         })
-      | undefined =
-      accountSelection?.kind === 'named'
-        ? { ...profiledConfig, accountSelection }
-        : profiledConfig;
+      | undefined = (() => {
+      // The restored child policy is registered under the tab id. The query
+      // looks it up by the tab id of the session config, so carry it there.
+      const withTab =
+        config.tabId && !profiledConfig?.tabId
+          ? { ...profiledConfig, tabId: config.tabId }
+          : profiledConfig;
+      return accountSelection?.kind === 'named'
+        ? { ...withTab, accountSelection }
+        : withTab;
+    })();
 
     this.logger.info(
       `[SdkAgentAdapter] Executing slash command for session: ${sessionId}`,
