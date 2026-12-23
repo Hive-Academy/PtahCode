@@ -26,7 +26,10 @@ function useProbes(answers: Answers): string[] {
 const HOST = process.execPath;
 
 describe('resolveSandboxExecutable', () => {
-  afterEach(() => resetSandboxRuntimeForTests());
+  afterEach(() => {
+    jest.useRealTimers();
+    resetSandboxRuntimeForTests();
+  });
 
   it('prefers the bundled runtime when it denies the network', async () => {
     useProbes({
@@ -123,7 +126,10 @@ describe('choice after a failed bundled start', () => {
 });
 
 describe('a runtime choice', () => {
-  afterEach(() => resetSandboxRuntimeForTests());
+  afterEach(() => {
+    jest.useRealTimers();
+    resetSandboxRuntimeForTests();
+  });
 
   it('makes the next run choose again after the choice is forgotten', async () => {
     const calls = useProbes({
@@ -155,29 +161,34 @@ describe('a runtime choice', () => {
     expect(third.executable).toBe(second.executable);
   });
 
-  it('keeps the retry time of a newer choice after a late failure', async () => {
+  it('keeps a newer choice and its retry time after a late failure of the same executable', async () => {
     jest.useFakeTimers({ now: 1_000_000, doNotFake: ['setTimeout'] });
-    let bundledWorks = true;
     const calls: string[] = [];
     resetSandboxRuntimeForTests(async (executable) => {
       calls.push(executable);
-      if (executable === '/b/node') {
-        return bundledWorks ? { version: '26.15.1', netDenied: true } : null;
-      }
-      return { version: '26.0.0', netDenied: true };
+      return executable === HOST
+        ? { version: '26.0.0', netDenied: true }
+        : null;
     });
     configureSandboxRuntime({ bundledPath: '/b/node' });
+    // First choice: the bundled runtime fails, the host runtime is chosen.
     const first = await resolveSandboxRuntime();
-    first.forget();
-    bundledWorks = false;
+    expect(first.executable).toBe(HOST);
+    // After the retry time the choice is made again and gives the same path.
+    jest.setSystemTime(1_000_000 + 61_000);
     const second = await resolveSandboxRuntime();
     expect(second.executable).toBe(HOST);
+    expect(calls).toEqual(['/b/node', HOST, '/b/node', HOST]);
+    // A late failure of the first choice changes nothing.
     first.forget();
-    jest.setSystemTime(1_000_000 + 10_000);
+    jest.setSystemTime(1_000_000 + 62_000);
     await resolveSandboxRuntime();
-    // The retry time of the newer choice still holds: no new probe.
-    expect(calls).toEqual(['/b/node', '/b/node', HOST]);
-    jest.useRealTimers();
+    expect(calls).toHaveLength(4);
+    // The retry time of the second choice still holds: the bundled runtime
+    // is tried again once it has passed.
+    jest.setSystemTime(1_000_000 + 122_000);
+    await resolveSandboxRuntime();
+    expect(calls.slice(4)).toEqual(['/b/node', HOST]);
   });
 });
 

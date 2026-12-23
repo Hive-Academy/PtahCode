@@ -997,21 +997,41 @@ describe('runInSandbox: failed start report', () => {
     },
   );
 
-  it('does not report when the run ends by abort or time limit', async () => {
+  /** Resolves when the host has stopped the process and `close` came. */
+  const closed = (child: FakeProcess): Promise<void> =>
+    new Promise((resolve) => child.once('close', () => resolve()));
+
+  it('does not report when the host stops the run after a valid frame', async () => {
     const controller = new AbortController();
-    const aborted = watch({ signal: controller.signal });
-    aborted.child.send('L\tlog\t"hello"');
+    const run = watch({ signal: controller.signal });
+    const done = closed(run.child);
+    run.child.send('L\tlog\t"hello"');
     await tick();
     controller.abort();
-    await expect(aborted.result).rejects.toThrow('cancelled!');
-    aborted.child.end(null, 'SIGKILL');
+    await expect(run.result).rejects.toThrow('cancelled!');
+    await done;
     await tick();
-    expect(aborted.onStartupFailure).not.toHaveBeenCalled();
+    expect(run.onStartupFailure).not.toHaveBeenCalled();
+  });
 
-    const timed = watch({ timeoutMs: 20 });
-    await expect(timed.result).rejects.toThrow('timeout!');
+  it('does not report when an abort stops the run before the first frame', async () => {
+    const controller = new AbortController();
+    const run = watch({ signal: controller.signal });
+    const done = closed(run.child);
+    controller.abort();
+    await expect(run.result).rejects.toThrow('cancelled!');
+    await done;
     await tick();
-    expect(timed.onStartupFailure).not.toHaveBeenCalled();
+    expect(run.onStartupFailure).not.toHaveBeenCalled();
+  });
+
+  it('does not report when the time limit stops the run before the first frame', async () => {
+    const run = watch({ timeoutMs: 20 });
+    const done = closed(run.child);
+    await expect(run.result).rejects.toThrow('timeout!');
+    await done;
+    await tick();
+    expect(run.onStartupFailure).not.toHaveBeenCalled();
   });
 
   it('reports once when the launch throws', async () => {

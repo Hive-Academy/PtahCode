@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   chmodSync,
   mkdirSync,
@@ -74,6 +74,7 @@ const fetcher = require('../../scripts/fetch-sandbox-runtime.js') as {
 
 const verifier = require('../../scripts/verify-packed-sandbox-runtime.js') as {
   PROBE_FLAGS: string[];
+  PROBE_SCRIPT: string;
   evaluateProbeOutcome: (
     out: Record<string, unknown>,
     expectedVersion: string,
@@ -315,31 +316,55 @@ describe('sandbox runtime packaging', () => {
     ]);
   });
 
-  it('does not accept a worker start error as a passed denial check', () => {
-    const base = {
-      version: 'v26.15.1',
-      tcpConnect: 'ERR_ACCESS_DENIED',
-      udpSend: 'ERR_ACCESS_DENIED',
-      dnsLookup: 'ERR_ACCESS_DENIED',
-      unixConnect: 'ERR_ACCESS_DENIED',
-      netListen: 'ERR_ACCESS_DENIED',
-      fetch: 'ERR_ACCESS_DENIED',
-      fsRead: 'ERR_ACCESS_DENIED',
-      fsWrite: 'ERR_ACCESS_DENIED',
-      childSpawn: 'ERR_ACCESS_DENIED',
-      nativeAddon: 'ERR_DLOPEN_DISABLED',
-      worker: 7,
+  describe('the probe script with a real process', () => {
+    const supportsPermission = (() => {
+      const [major, minor] = process.versions.node.split('.').map(Number);
+      return major > 23 || (major === 23 && minor >= 5);
+    })();
+    const run = (flags: string[]) => {
+      const startedAt = Date.now();
+      const result = spawnSync(
+        process.execPath,
+        [...flags, '-e', verifier.PROBE_SCRIPT],
+        { env: {}, encoding: 'utf8', timeout: 30_000, windowsHide: true },
+      );
+      const lastLine = (result.stdout || '').trim().split('\n').pop() ?? '';
+      return {
+        out: JSON.parse(lastLine) as {
+          workerChecks: { netListen: string; fsWrite: string };
+        },
+        ms: Date.now() - startedAt,
+      };
     };
-    const code = 'WORKER_START_ERROR:ERR_ACCESS_DENIED';
-    expect(
-      verifier.evaluateProbeOutcome(
-        { ...base, workerChecks: { netListen: code, fsWrite: code } },
-        'v26.15.1',
-      ),
-    ).toEqual([
-      `worker netListen expected ERR_ACCESS_DENIED, got ${code}`,
-      `worker fsWrite expected ERR_ACCESS_DENIED, got ${code}`,
-    ]);
+
+    (supportsPermission ? it : it.skip)(
+      'gives a worker start error its own code, and the check fails',
+      () => {
+        // Without the worker permission, the worker cannot start at all.
+        const flags = verifier.PROBE_FLAGS.filter(
+          (f) => f !== '--allow-worker',
+        );
+        const { out } = run(flags);
+        expect(out.workerChecks.netListen).toMatch(/^WORKER_START_ERROR:/);
+        expect(out.workerChecks.fsWrite).toMatch(/^WORKER_START_ERROR:/);
+        const failures = verifier.evaluateProbeOutcome(
+          { ...out, worker: 7 },
+          process.version,
+        );
+        expect(failures.join('\n')).toContain('worker netListen expected');
+        expect(failures.join('\n')).toContain('worker fsWrite expected');
+      },
+      60_000,
+    );
+
+    (supportsPermission ? it : it.skip)(
+      'ends at once when the worker answers, without the 5 s timer',
+      () => {
+        const { ms } = run(verifier.PROBE_FLAGS);
+        expect(ms).toBeLessThan(4_000);
+      },
+      60_000,
+    );
   });
 
   it('reads only the release folder it is given, and fails when it is missing', () => {
