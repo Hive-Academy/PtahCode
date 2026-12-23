@@ -90,6 +90,10 @@
 .detail-note {
   color: var(--sec-muted);
 }
+/* Angular drops the blank between the label and its note: give the note room. */
+.coverage-notes .cover-note {
+  margin-inline-start: 0.35em;
+}
 .detail-note {
   margin: var(--np-space-group, 0.5rem) 0 0;
   font-size: var(--np-text-meta, 0.75rem);
