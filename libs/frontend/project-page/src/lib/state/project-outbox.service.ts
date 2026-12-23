@@ -141,7 +141,9 @@ export class ProjectOutboxService {
               message.role === 'user' &&
               message.timestamp >= (entry.composedAt ?? entry.createdAt) &&
               findWholeLines(
-                (message.rawContent ?? '').replace(/\r\n/g, '\n'),
+                (message.rawContent ?? '')
+                  .replace(/\r\n/g, '\n')
+                  .replace(/[ \t]+$/gm, ''),
                 entry.text.replace(/\r\n/g, '\n').trim(),
               ) >= 0,
           ),

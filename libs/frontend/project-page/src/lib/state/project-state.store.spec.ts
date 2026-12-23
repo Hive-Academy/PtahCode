@@ -226,7 +226,7 @@ describe('ProjectStateStore', () => {
 
     describe.each([false, true])('rejection during a pull with prior state: %s', (hasState) => {
       it.each(['ok', 'missing', 'invalid'] as const)(
-        'keeps the rejection and last good state when the older read returns %s',
+        'applies the read and keeps the rejection that arrived during it when it returns %s',
         async (kind) => {
           const held = hasState ? makeState({ revision: 2 }) : null;
           if (held) store.applyPull(ROOT, { kind: 'ok', state: held });
@@ -246,8 +246,16 @@ describe('ProjectStateStore', () => {
           release(ok({ success: true, result }));
           await pending;
           expect(store.entry(ROOT)().rejection).toEqual(rejection);
-          expect(store.entry(ROOT)().state).toBe(held);
-          expect(store.entry(ROOT)().loading).toBe(false);
+          const entry = store.entry(ROOT)();
+          // A refused patch writes nothing, so the reply is the file as it is.
+          if (kind === 'ok') expect(entry.state?.revision).toBe(3);
+          if (kind === 'missing') expect(entry.phase).toBe('missing');
+          if (kind === 'invalid') {
+            expect(entry.phase).toBe('invalid');
+            expect(entry.state).toBe(held);
+          }
+          expect(entry.loading).toBe(false);
+          expect(entry.error).toBeNull();
 
           call.mockResolvedValueOnce(ok({
             success: true,

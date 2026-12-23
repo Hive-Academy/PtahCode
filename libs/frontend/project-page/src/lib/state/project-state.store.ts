@@ -163,16 +163,19 @@ export class ProjectStateStore {
         this.patch(rootKey, { loading: false, error: data.error });
         return;
       }
-      if (
-        (this.pushCount.get(rootKey) ?? 0) !== pushesBefore ||
-        this.entry(rootKey)().rejection !== rejectionBefore
-      ) {
-        // A state or rejection push arrived while the read was in flight.
-        // Keep it, including a rejection during the initial load.
+      if ((this.pushCount.get(rootKey) ?? 0) !== pushesBefore) {
+        // A newer state push arrived while the read was in flight. Keep it,
+        // even when the reply is missing or from another project.
         this.patch(rootKey, { loading: false, error: null });
         return;
       }
+      // A refused patch writes nothing, so the reply is still the file as it is.
+      // Apply it and keep a rejection that arrived while the read was in flight.
+      const rejectionNow = this.entry(rootKey)().rejection;
       this.applyPull(rootKey, data.result);
+      if (rejectionNow !== rejectionBefore) {
+        this.patch(rootKey, { rejection: rejectionNow });
+      }
     } catch {
       // degradation-audit: reported - the page shows "Could not read the project file" with Retry.
       this.patch(rootKey, {

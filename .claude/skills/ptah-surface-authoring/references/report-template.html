@@ -151,6 +151,7 @@ footer.wrap { padding: 16px 16px 28px; font-size: 12px; }
 </main>
 <footer class="wrap muted">Sample data - replace before publishing</footer>
 <script>
+document.querySelectorAll('[data-w]').forEach((el) => { el.style.width = el.dataset.w + '%'; });
 document.querySelectorAll('[data-progress]').forEach((card) => {
   const progress = Math.max(0, Math.min(100, Number(card.dataset.progress) || 0));
   card.querySelector('[data-progress-label]').textContent = progress + '%';

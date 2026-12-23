@@ -510,6 +510,7 @@ describe('ProjectOutboxService', () => {
       ['Plan: Free. More text.', false],
       ['Okay.\nPlan: Free.\nThanks.', true],
       ['Okay.\r\nPlan: Free.\r\nThanks.', true],
+      ['Okay.\nPlan: Free.  \t\nThanks.', true],
     ])('matches only whole answer lines in %j', (message, sent) => {
       const decision = auth({
         title: 'Plan',
