@@ -592,11 +592,15 @@ export class GithubApi implements GithubApiPort {
     const actor = await this.verified(beforeDispatch);
     if (actor.kind === 'stop-failed')
       return { kind: 'not-dispatched', reason: 'stop-failed' };
-    if (beforeDispatch.aborted || stale()) return stopped();
+    if (beforeDispatch.aborted)
+      return { kind: 'not-dispatched', reason: 'cancelled' };
+    if (actor.kind === 'cancelled')
+      return stale()
+        ? { kind: 'not-dispatched', reason: 'stale' }
+        : { kind: 'not-dispatched', reason: 'cancelled' };
     if (actor.kind !== 'ok')
-      return actor.kind === 'cancelled'
-        ? { kind: 'not-dispatched', reason: 'cancelled' }
-        : { kind: 'not-dispatched', reason: 'api-failed', failure: actor };
+      return { kind: 'not-dispatched', reason: 'api-failed', failure: actor };
+    if (stale()) return { kind: 'not-dispatched', reason: 'stale' };
     const variables = {
       input: {
         ownerId: input.ownerId,

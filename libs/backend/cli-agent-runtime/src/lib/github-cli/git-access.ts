@@ -311,11 +311,16 @@ export class GitAccess {
     choice: 'allow' | 'decline' | 'check-again',
     signal: AbortSignal,
   ): Promise<GitAccessState> {
+    if (choice === 'decline') {
+      return context.currentWindowId() === context.ownerWindowId &&
+        context.operationOpen()
+        ? 'declined'
+        : 'inconclusive';
+    }
     if (!checkoutMatches(context)) return 'inconclusive';
     if (choice === 'check-again') return this.check(context, signal);
     if (!context.operationOpen() || !sameAccount(context))
       return 'inconclusive';
-    if (choice === 'decline') return 'declined';
     const key = context.checkout;
     if (this.pending.has(key)) return 'inconclusive';
     this.pending.add(key);

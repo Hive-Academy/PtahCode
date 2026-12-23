@@ -1,4 +1,11 @@
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { lstat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -50,7 +57,9 @@ function makeGitProcesses(options?: {
   const processes: GhProcessPort = {
     start(input) {
       call++;
-      const urlArg = input.args.find((a) => a.startsWith('https://github.com/'));
+      const urlArg = input.args.find((a) =>
+        a.startsWith('https://github.com/'),
+      );
       if (urlArg) lastUrl = urlArg;
       const cloneUrl = lastUrl;
       if (options?.hangClone && input.args.includes('clone')) {
@@ -87,7 +96,8 @@ function makeGitProcesses(options?: {
         writeFileSync(join(input.cwd, 'README.md'), 'repo\n');
       }
       async function* out() {
-        if (input.args.includes('--get-url')) yield Buffer.from(cloneUrl + '\n');
+        if (input.args.includes('--get-url'))
+          yield Buffer.from(cloneUrl + '\n');
         else if (input.args.includes('--show-toplevel')) {
           yield Buffer.from(input.cwd + '\n');
         } else if (input.args.includes('remote.origin.url')) {
@@ -107,6 +117,7 @@ function makeGitProcesses(options?: {
       };
     },
     terminateAll: async () => (call >= 0 ? 'confirmed' : 'confirmed'),
+    retryFenced: async () => 'confirmed',
   };
   return Object.assign(state, { processes });
 }
@@ -142,12 +153,10 @@ describe('RepositoryOperationRunner', () => {
         kind: 'ok' as const,
         value: { login: 'octo', nodeId: 'U_1' },
       })),
-      repository: jest.fn(
-        async (): Promise<GhApiResult<GhRepository>> => ({
-          kind: 'http',
-          status: 404,
-        }),
-      ),
+      repository: jest.fn(async (): Promise<GhApiResult<GhRepository>> => ({
+        kind: 'http',
+        status: 404,
+      })),
       activeMembership: jest.fn(async () => ({
         kind: 'ok' as const,
         value: { active: true, ownerId: 'ORG_1' },
@@ -426,9 +435,9 @@ describe('RepositoryOperationRunner', () => {
     });
     if (!op1.ok) throw new Error('Expected op1');
     await new Promise((r) => setTimeout(r, 20));
-    expect(f1.runner.getOperation(1, op1.value.operationId)?.record.failure?.code).toBe(
-      'identity-changed',
-    );
+    expect(
+      f1.runner.getOperation(1, op1.value.operationId)?.record.failure?.code,
+    ).toBe('identity-changed');
     expect(f1.api.createRepository).not.toHaveBeenCalled();
 
     // Stale A -> B -> A (generation changed from 1 to 3 even with same login/actorId)
@@ -480,9 +489,9 @@ describe('RepositoryOperationRunner', () => {
     });
     if (!op3.ok) throw new Error('Expected op3');
     await new Promise((r) => setTimeout(r, 20));
-    expect(f3.runner.getOperation(1, op3.value.operationId)?.record.failure?.code).toBe(
-      'owner-denied',
-    );
+    expect(
+      f3.runner.getOperation(1, op3.value.operationId)?.record.failure?.code,
+    ).toBe('owner-denied');
     expect(f3.api.createRepository).not.toHaveBeenCalled();
   });
 
@@ -676,13 +685,11 @@ describe('RepositoryOperationRunner', () => {
     const f1 = setupRunner({
       api: {
         repository: jest.fn(async () => repoRes),
-        createRepository: jest.fn(
-          async (): Promise<GhCreateOutcome> => ({
-            kind: 'unconfirmed',
-            repositoryId: 'R_50',
-            contradiction: false,
-          }),
-        ),
+        createRepository: jest.fn(async (): Promise<GhCreateOutcome> => ({
+          kind: 'unconfirmed',
+          repositoryId: 'R_50',
+          contradiction: false,
+        })),
       },
     });
     const d1 = await f1.pickFor(1);
@@ -822,7 +829,10 @@ describe('RepositoryOperationRunner', () => {
     // Now get a fresh retryId when 404, and lose the race on server => name-taken, block stays.
     repoRes2 = { kind: 'http', status: 404 };
     await f2.runner.checkCreated(1, first.value.operationId);
-    const retryId2 = f2.runner.getOperation(1, first.value.operationId)?.retryId;
+    const retryId2 = f2.runner.getOperation(
+      1,
+      first.value.operationId,
+    )?.retryId;
     expect(retryId2).toBeDefined();
     const raceLoss = await f2.runner.startOperation(1, {
       requestId: 'req-r4',
@@ -929,22 +939,20 @@ describe('RepositoryOperationRunner', () => {
     // Clone target-changed when GitHub canonical casing differs from displayed path
     const fClone = setupRunner({
       api: {
-        repository: jest.fn(
-          async (): Promise<GhApiResult<GhRepository>> => ({
-            kind: 'ok',
-            value: {
-              nodeId: 'R_1',
-              ownerId: 'U_1',
-              owner: 'Octo',
-              name: 'My-Repo',
-              url: 'https://github.com/Octo/My-Repo',
-              visibility: 'private',
-              canPush: true,
-              empty: false,
-              pushedAt: '2026-01-01T00:00:00Z',
-            },
-          }),
-        ),
+        repository: jest.fn(async (): Promise<GhApiResult<GhRepository>> => ({
+          kind: 'ok',
+          value: {
+            nodeId: 'R_1',
+            ownerId: 'U_1',
+            owner: 'Octo',
+            name: 'My-Repo',
+            url: 'https://github.com/Octo/My-Repo',
+            visibility: 'private',
+            canPush: true,
+            empty: false,
+            pushedAt: '2026-01-01T00:00:00Z',
+          },
+        })),
       },
     });
     const dClone = await fClone.pickFor(1);
@@ -991,7 +999,10 @@ describe('RepositoryOperationRunner', () => {
 
     // Organization create where post-create identity check detects actor switch
     const idFn = jest
-      .fn<Promise<GhApiResult<{ login: string; nodeId: string }>>, [AbortSignal]>()
+      .fn<
+        Promise<GhApiResult<{ login: string; nodeId: string }>>,
+        [AbortSignal]
+      >()
       .mockResolvedValueOnce({
         kind: 'ok',
         value: { login: 'octo', nodeId: 'U_1' },
@@ -1022,7 +1033,10 @@ describe('RepositoryOperationRunner', () => {
     });
     if (!orgOp.ok) throw new Error('Expected orgOp');
     await new Promise((r) => setTimeout(r, 20));
-    const orgAfter = fOrg.runner.getOperation(1, orgOp.value.operationId)?.record;
+    const orgAfter = fOrg.runner.getOperation(
+      1,
+      orgOp.value.operationId,
+    )?.record;
     expect(orgAfter?.state).toBe('unconfirmed');
     expect(orgAfter?.createCheck).toBe('namesake');
     expect(orgAfter?.remote).toBeUndefined();
@@ -1191,6 +1205,7 @@ describe('RepositoryOperationRunner', () => {
         };
       },
       terminateAll: async () => 'confirmed',
+      retryFenced: async () => 'confirmed',
     };
 
     const { runner, api, pickFor } = setupRunner({ processes });
@@ -1226,7 +1241,9 @@ describe('RepositoryOperationRunner', () => {
       ok: true,
       value: { state: 'stop-failed' },
     });
-    const stagePath = firstCancel.ok ? firstCancel.value.retainedPath : undefined;
+    const stagePath = firstCancel.ok
+      ? firstCancel.value.retainedPath
+      : undefined;
     expect(stagePath).toBeDefined();
 
     const secondCancel = runner.cancelOperation(1, op.value.operationId);
@@ -1253,6 +1270,7 @@ describe('RepositoryOperationRunner', () => {
         createGate.resolve({ kind: 'unconfirmed', contradiction: false });
         return 'confirmed' as const;
       }),
+      retryFenced: async () => 'confirmed',
     };
     const { runner, pickFor, grantOwner } = setupRunner({
       processes,
@@ -1317,7 +1335,9 @@ describe('RepositoryOperationRunner', () => {
     if (!opFail.ok) throw new Error('Expected opFail');
     await new Promise((r) => setTimeout(r, 30));
     expect(fFail.api.createRepository).not.toHaveBeenCalled();
-    expect(fFail.runner.getOperation(1, opFail.value.operationId)?.record).toMatchObject({
+    expect(
+      fFail.runner.getOperation(1, opFail.value.operationId)?.record,
+    ).toMatchObject({
       state: 'failed',
       failure: { code: 'destination-not-writable' },
     });
@@ -1353,10 +1373,12 @@ describe('RepositoryOperationRunner', () => {
     });
     if (!opOk.ok) throw new Error('Expected opOk');
     await new Promise((r) => setTimeout(r, 40));
-    expect(fNoChmod.runner.getOperation(1, opOk.value.operationId)?.record.state).toBe(
-      'succeeded',
-    );
-    expect(lstatSync(join(dOk.parentPath, 'my-repo', 'README.md'))).toBeDefined();
+    expect(
+      fNoChmod.runner.getOperation(1, opOk.value.operationId)?.record.state,
+    ).toBe('succeeded');
+    expect(
+      lstatSync(join(dOk.parentPath, 'my-repo', 'README.md')),
+    ).toBeDefined();
   });
 
   it('maps api-failed preflight in not-dispatched (M2), aborts start if window destroyed during verifyDestination (M6), retries ownerless stop-failed (M7), and handles minors 1 & 2', async () => {
@@ -1386,7 +1408,9 @@ describe('RepositoryOperationRunner', () => {
     });
     if (!opM2.ok) throw new Error('Expected opM2');
     await new Promise((r) => setTimeout(r, 30));
-    expect(fM2.runner.getOperation(1, opM2.value.operationId)?.record).toMatchObject({
+    expect(
+      fM2.runner.getOperation(1, opM2.value.operationId)?.record,
+    ).toMatchObject({
       state: 'failed',
       failure: { code: 'network' },
     });
@@ -1396,14 +1420,16 @@ describe('RepositoryOperationRunner', () => {
     const fM6 = setupRunner();
     const dM6 = await fM6.pickFor(1);
     fM6.grantOwner(1);
-    jest.spyOn(fM6.destinations, 'verifyDestination').mockImplementation(async () => {
-      await verifyGate.promise;
-      return {
-        ok: true,
-        parent: { realPath: parentDir, dev: BigInt(1), ino: BigInt(1) },
-        childPath: join(dM6.parentPath, 'my-repo'),
-      };
-    });
+    jest
+      .spyOn(fM6.destinations, 'verifyDestination')
+      .mockImplementation(async () => {
+        await verifyGate.promise;
+        return {
+          ok: true,
+          parent: { realPath: parentDir, dev: BigInt(1), ino: BigInt(1) },
+          childPath: join(dM6.parentPath, 'my-repo'),
+        };
+      });
     const pendingM6 = fM6.runner.startOperation(1, {
       requestId: 'req-m6',
       expectedLogin: 'octo',
@@ -1447,9 +1473,9 @@ describe('RepositoryOperationRunner', () => {
     if (!opM7.ok) throw new Error('Expected opM7');
     await new Promise((r) => setTimeout(r, 30));
     await fM7.runner.cancelOperation(1, opM7.value.operationId);
-    expect(fM7.runner.getOperation(1, opM7.value.operationId)?.record.state).toBe(
-      'stop-failed',
-    );
+    expect(
+      fM7.runner.getOperation(1, opM7.value.operationId)?.record.state,
+    ).toBe('stop-failed');
     // Destroy window 1: triggers host retry. Resolve stop to confirmed.
     fM7.runner.handleWindowDestroyed(1);
     await new Promise((r) => setTimeout(r, 10));
@@ -1494,7 +1520,9 @@ describe('RepositoryOperationRunner', () => {
     });
     if (!opMin1.ok) throw new Error('Expected opMin1');
     await new Promise((r) => setTimeout(r, 30));
-    expect(fMin1.runner.getOperation(1, opMin1.value.operationId)?.record).toMatchObject({
+    expect(
+      fMin1.runner.getOperation(1, opMin1.value.operationId)?.record,
+    ).toMatchObject({
       state: 'unconfirmed',
       createCheck: 'unknown',
       failure: { code: 'create-unconfirmed' },
@@ -1519,14 +1547,131 @@ describe('RepositoryOperationRunner', () => {
     });
     if (!opMin2.ok) throw new Error('Expected opMin2');
     await new Promise((r) => setTimeout(r, 40));
-    expect(fMin2.runner.getOperation(1, opMin2.value.operationId)?.record.state).toBe(
-      'succeeded',
-    );
+    expect(
+      fMin2.runner.getOperation(1, opMin2.value.operationId)?.record.state,
+    ).toBe('succeeded');
     expect(
       await fMin2.runner.checkCreated(1, opMin2.value.operationId),
     ).toEqual({ ok: false, failure: { code: 'unexpected' } });
     expect(
       fMin2.runner.getOperation(1, opMin2.value.operationId)?.record.remote,
     ).toBeDefined();
+  });
+
+  it('refuses a second checkCreated once createCheck is created (minor 2 rest) and does not wait past unconfirmed terminateAll (N9)', async () => {
+    // Minor 2 rest: unconfirmed create -> checkCreated sets created -> visibility changes -> second checkCreated is refused and remote stays intact.
+    let vis: 'private' | 'public' = 'private';
+    const fMin2 = setupRunner({
+      api: {
+        createRepository: jest.fn(async () => ({
+          kind: 'unconfirmed' as const,
+          repositoryId: 'R_CREATED',
+          verifiedActorId: 'U_1',
+          contradiction: false,
+        })),
+        repository: jest.fn(async (ref) => {
+          if ('owner' in ref) {
+            return { kind: 'http' as const, status: 404 };
+          }
+          return {
+            kind: 'ok' as const,
+            value: {
+              nodeId: 'R_CREATED',
+              ownerId: 'U_1',
+              owner: 'octo',
+              name: 'my-repo',
+              url: 'https://github.com/octo/my-repo',
+              visibility: vis,
+              canPush: true,
+              empty: true,
+              pushedAt: null,
+            },
+          };
+        }),
+      },
+    });
+    const dMin2 = await fMin2.pickFor(1);
+    fMin2.grantOwner(1);
+    const opMin2 = await fMin2.runner.startOperation(1, {
+      requestId: 'req-min2-rest',
+      expectedLogin: 'octo',
+      accountGeneration: 1,
+      destinationId: dMin2.destinationId,
+      expectedChildPath: join(dMin2.parentPath, 'my-repo'),
+      kind: 'create',
+      owner: 'octo',
+      ownerChoiceId: 'oc-1',
+      name: 'my-repo',
+      visibility: 'private',
+    });
+    if (!opMin2.ok) throw new Error('Expected opMin2');
+    await new Promise((r) => setTimeout(r, 30));
+
+    const firstCheck = await fMin2.runner.checkCreated(
+      1,
+      opMin2.value.operationId,
+    );
+    expect(firstCheck).toMatchObject({
+      ok: true,
+      value: { state: 'unconfirmed', createCheck: 'created' },
+    });
+
+    vis = 'public';
+    const secondCheck = await fMin2.runner.checkCreated(
+      1,
+      opMin2.value.operationId,
+    );
+    expect(secondCheck).toEqual({
+      ok: false,
+      failure: { code: 'unexpected' },
+    });
+    const stored = fMin2.runner.getOperation(
+      1,
+      opMin2.value.operationId,
+    )?.record;
+    expect(stored?.createCheck).toBe('created');
+    expect(stored?.remote?.repository.nodeId).toBe('R_CREATED');
+
+    // N9: terminateAll stops waiting and keeps record unconfirmed when processes.terminateAll returns unconfirmed.
+    const hangingCreate = deferred<GhCreateOutcome>();
+    const processStop = deferred<'confirmed' | 'unconfirmed'>();
+    const n9Processes: GhProcessPort = {
+      start: jest.fn(),
+      terminateAll: jest.fn(() => processStop.promise),
+      retryFenced: async () => 'confirmed',
+    };
+    const fN9 = setupRunner({
+      processes: n9Processes,
+      api: {
+        createRepository: jest.fn(() => hangingCreate.promise),
+      },
+    });
+    const dN9 = await fN9.pickFor(1);
+    fN9.grantOwner(1);
+    const opN9 = await fN9.runner.startOperation(1, {
+      requestId: 'req-n9',
+      expectedLogin: 'octo',
+      accountGeneration: 1,
+      destinationId: dN9.destinationId,
+      expectedChildPath: join(dN9.parentPath, 'n9-repo'),
+      kind: 'create',
+      owner: 'octo',
+      ownerChoiceId: 'oc-1',
+      name: 'n9-repo',
+      visibility: 'private',
+    });
+    if (!opN9.ok) throw new Error('Expected opN9');
+    await new Promise((r) => setTimeout(r, 20));
+
+    const termPromise = fN9.runner.terminateAll();
+    processStop.resolve('unconfirmed');
+    expect(await termPromise).toBe('unconfirmed');
+    expect(
+      fN9.runner.getOperation(1, opN9.value.operationId)?.record,
+    ).toMatchObject({
+      state: 'unconfirmed',
+      createCheck: 'unknown',
+      failure: { code: 'create-unconfirmed' },
+    });
   });
 });

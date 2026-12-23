@@ -9,19 +9,25 @@ jest.mock('@ptah-extension/shared', () => {
 });
 
 describe('InstallLogFilter', () => {
-  it.each(['GH_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_TOKEN', 'GITHUB_ENTERPRISE_TOKEN'])(
-    'redacts %s values with either separator across chunks',
-    (key) => {
-      for (const separator of ['=', ': ']) {
-        const value = 'synthetic' + '-value';
-        const line = key + separator + value;
-        const filter = new InstallLogFilter();
-        expect(filter.write(line.slice(0, 5))).toEqual([]);
-        expect(filter.write(line.slice(5) + '\n')).toEqual([key + separator + '[removed]']);
-        expect(new InstallLogFilter().write(line + '\n')).toEqual([key + separator + '[removed]']);
-      }
-    },
-  );
+  it.each([
+    'GH_TOKEN',
+    'GH_ENTERPRISE_TOKEN',
+    'GITHUB_TOKEN',
+    'GITHUB_ENTERPRISE_TOKEN',
+  ])('redacts %s values with either separator across chunks', (key) => {
+    for (const separator of ['=', ': ']) {
+      const value = 'synthetic' + '-value';
+      const line = key + separator + value;
+      const filter = new InstallLogFilter();
+      expect(filter.write(line.slice(0, 5))).toEqual([]);
+      expect(filter.write(line.slice(5) + '\n')).toEqual([
+        key + separator + '[removed]',
+      ]);
+      expect(new InstallLogFilter().write(line + '\n')).toEqual([
+        key + separator + '[removed]',
+      ]);
+    }
+  });
   it('redacts credential forms after joining chunks and stripping ANSI', () => {
     const tokens = [
       'ghp_' + 'fixture',
@@ -44,6 +50,28 @@ describe('InstallLogFilter', () => {
       'GITHUB_TOKEN="[removed]"',
       'https://[removed]@example.test/path?[removed]',
     ]);
+  });
+
+  it('removes quoted and unquoted values for other gh_ names with = or :', () => {
+    const cases: Array<[string, string]> = [
+      ['GH_PAT=hunter2', '[removed]'],
+      ['GH_PAT: hunter2', '[removed]'],
+      ['GH_PAT="hunter 2"', '[removed]'],
+      ["GH_PAT='hunter 2'", '[removed]'],
+      ['gh_custom: "my \\"quoted\\" value" done', '[removed] done'],
+      [
+        'GH_AUTH_KEY=secret-val GH_TOKEN=kept-name /opt/task-runner/bin v2.108.0',
+        '[removed] GH_TOKEN=[removed] /opt/task-runner/bin v2.108.0',
+      ],
+      ['GH_AUTH: Basic hunter2', '[removed]'],
+      ['GH_PAT=abc;def', '[removed]'],
+      ['GH_PAT=ab"cd"', '[removed]'],
+      ['GH_PAT="hunter 2', '[removed]'],
+      ['MY_GH_PAT=hunter2 /opt/bin', '[removed] /opt/bin'],
+    ];
+    for (const [input, expected] of cases) {
+      expect(new InstallLogFilter().write(input + '\n')).toEqual([expected]);
+    }
   });
 
   it('keeps paths, versions, credential-free URLs and CR progress readable', () => {

@@ -40,7 +40,11 @@ function host(status: string, code = 0) {
     invalidate: jest.fn(),
   });
   return {
-    processes: { start: jest.fn(() => child), terminateAll: jest.fn() },
+    processes: {
+      start: jest.fn(() => child),
+      terminateAll: jest.fn(),
+      retryFenced: async () => 'confirmed' as const,
+    },
     lock: {
       acquireShared: jest.fn(async () => ({ release })),
       acquireExclusive: jest.fn(),
@@ -244,7 +248,10 @@ describe('GithubCommands', () => {
         'git',
         ['ls-remote', '--heads', 'origin'],
         { signal, limit: 4, allowStdoutOverflow: true },
-        (stdout, _stderr, code) => ({ code, nonEmpty: stdout.trim().length > 0 }),
+        (stdout, _stderr, code) => ({
+          code,
+          nonEmpty: stdout.trim().length > 0,
+        }),
       ),
     ).toEqual({ kind: 'ok', value: { code: 0, nonEmpty: true } });
   });

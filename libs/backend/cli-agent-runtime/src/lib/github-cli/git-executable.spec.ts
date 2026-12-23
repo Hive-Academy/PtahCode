@@ -46,6 +46,7 @@ it.each([
           stop: async () => 'confirmed',
         }),
         terminateAll: async () => 'confirmed',
+        retryFenced: async () => 'confirmed',
       },
     });
     const result = await resolver.resolve({

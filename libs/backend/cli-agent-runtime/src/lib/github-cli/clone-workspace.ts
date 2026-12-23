@@ -128,7 +128,10 @@ function errorCode(error: unknown): string | undefined {
     : undefined;
 }
 
-function mapFsError(error: unknown, fallback: CloneFailureCode): CloneFailureCode {
+function mapFsError(
+  error: unknown,
+  fallback: CloneFailureCode,
+): CloneFailureCode {
   const code = errorCode(error);
   if (code === 'EEXIST' || code === 'ENOTEMPTY') return 'target-exists';
   if (code === 'ENAMETOOLONG') return 'path-too-long';
@@ -225,7 +228,9 @@ async function verifyIdentityWithHooks(
   expected: FolderIdentity,
   platform: NodeJS.Platform,
   lstatFn: NonNullable<CloneWorkspaceFsHooks['lstat']> = lstat,
-  realpathFn: NonNullable<CloneWorkspaceFsHooks['realpath']> = realpathSync.native,
+  realpathFn: NonNullable<
+    CloneWorkspaceFsHooks['realpath']
+  > = realpathSync.native,
 ): Promise<boolean> {
   try {
     const stat = await lstatFn(targetPath, { bigint: true });
@@ -247,7 +252,9 @@ async function verifyPrivateStage(
   platform: NodeJS.Platform,
   lstatFn: NonNullable<CloneWorkspaceFsHooks['lstat']> = lstat,
   enforcePrivateMode = true,
-  realpathFn: NonNullable<CloneWorkspaceFsHooks['realpath']> = realpathSync.native,
+  realpathFn: NonNullable<
+    CloneWorkspaceFsHooks['realpath']
+  > = realpathSync.native,
 ): Promise<boolean> {
   if (
     !(await verifyIdentityWithHooks(
@@ -434,6 +441,7 @@ export async function preparePrivateStage(input: {
   let createdStagePath: string | undefined;
   let realStagePath: string | undefined;
   let expectedDevIno: Pick<FolderIdentity, 'dev' | 'ino'> | undefined;
+  let provedStaging: FolderIdentity | undefined;
   const cleanupEmptyOnError = async (
     code: CloneFailureCode,
   ): Promise<PrepareStageResult> => {
@@ -447,7 +455,12 @@ export async function preparePrivateStage(input: {
       expectedDevIno,
     );
     if (!removed && (await pathExists(target, fsHooks.lstat))) {
-      return { ok: false, code, retainedPath: target };
+      return {
+        ok: false,
+        code,
+        ...(provedStaging ? { staging: provedStaging } : {}),
+        retainedPath: target,
+      };
     }
     return { ok: false, code };
   };
@@ -480,6 +493,11 @@ export async function preparePrivateStage(input: {
     ) {
       return await cleanupEmptyOnError('identity-changed');
     }
+    provedStaging = {
+      realPath: realStagePath,
+      dev: stat.dev,
+      ino: stat.ino,
+    };
     if (platform !== 'win32') {
       const uid = process.getuid?.();
       if (uid !== undefined && Number(stat.uid) !== uid) {
@@ -615,6 +633,7 @@ export async function publishStage(input: {
       readonly ok: false;
       readonly code: CloneFailureCode;
       readonly childPath?: string;
+      readonly staging?: FolderIdentity;
       readonly retainedPath?: string;
     }
 > {
@@ -750,14 +769,15 @@ export async function publishStage(input: {
     }
   }
 
+  const publishedIdentityOk = await verifyIdentityWithHooks(
+    childPath,
+    expectedPublished,
+    platform,
+    fsHooks.lstat,
+    fsHooks.realpath,
+  );
   if (
-    !(await verifyIdentityWithHooks(
-      childPath,
-      expectedPublished,
-      platform,
-      fsHooks.lstat,
-      fsHooks.realpath,
-    )) ||
+    !publishedIdentityOk ||
     !(await verifyGitDirectory(
       childPath,
       platform,
@@ -769,6 +789,7 @@ export async function publishStage(input: {
       ok: false,
       code: 'identity-changed',
       childPath,
+      ...(publishedIdentityOk ? { staging: expectedPublished } : {}),
       retainedPath: childPath,
     };
   }
@@ -903,407 +924,421 @@ export async function cloneWorkspace(
       return await cleanupIncompleteAndReturn({ kind: 'cancelled' });
     }
 
-  const resolveTools = async (): Promise<
-    | {
-        readonly ok: true;
-        readonly gitPath: string;
-        readonly gitGuard: Extract<
-          Awaited<ReturnType<GhResolverPort['resolve']>>,
-          { kind: 'ready' }
-        >['guard'];
-        readonly ghPath: string;
-      }
-    | { readonly ok: false; readonly result: CloneWorkspaceResult }
-  > => {
-    if (options.signal.aborted) {
-      return { ok: false, result: { kind: 'cancelled' } };
-    }
-    let gitRes: Awaited<ReturnType<GhResolverPort['resolve']>>;
-    let ghRes: Awaited<ReturnType<GhResolverPort['resolve']>>;
-    try {
-      gitRes = await options.gitResolver.resolve({ signal: options.signal });
-      ghRes = await options.ghResolver.resolve({ signal: options.signal });
-    } catch {
-      return {
-        ok: false,
-        result: options.signal.aborted
-          ? { kind: 'cancelled' }
-          : { kind: 'failed', code: 'git-missing' },
-      };
-    }
-    if (options.signal.aborted) {
-      return { ok: false, result: { kind: 'cancelled' } };
-    }
-    if (gitRes.kind !== 'ready') {
-      return { ok: false, result: { kind: 'failed', code: 'git-missing' } };
-    }
-    if (ghRes.kind !== 'ready') {
-      return { ok: false, result: { kind: 'failed', code: 'gh-missing' } };
-    }
-    return {
-      ok: true,
-      gitPath: gitRes.path,
-      gitGuard: gitRes.guard,
-      ghPath: ghRes.path,
-    };
-  };
-
-  const runGit = async (
-    gitArgs: readonly string[],
-    allowGuardRetry: boolean,
-  ): Promise<
-    | { readonly kind: 'ok'; readonly stdout: string }
-    | { readonly kind: 'exit-error'; readonly stderr: string }
-    | { readonly kind: 'terminated'; readonly result: CloneWorkspaceResult }
-  > => {
-    for (let attempt = 0; attempt < (allowGuardRetry ? 2 : 1); attempt++) {
+    const resolveTools = async (): Promise<
+      | {
+          readonly ok: true;
+          readonly gitPath: string;
+          readonly gitGuard: Extract<
+            Awaited<ReturnType<GhResolverPort['resolve']>>,
+            { kind: 'ready' }
+          >['guard'];
+          readonly ghPath: string;
+        }
+      | { readonly ok: false; readonly result: CloneWorkspaceResult }
+    > => {
       if (options.signal.aborted) {
-        return { kind: 'terminated', result: { kind: 'cancelled' } };
+        return { ok: false, result: { kind: 'cancelled' } };
       }
-      if (
-        !(await verifyPrivateStage(
-          options.parent,
-          staging,
-          platform,
-          fsHooks.lstat,
-          enforcePrivateMode,
-          fsHooks.realpath,
-        ))
-      ) {
+      let gitRes: Awaited<ReturnType<GhResolverPort['resolve']>>;
+      let ghRes: Awaited<ReturnType<GhResolverPort['resolve']>>;
+      try {
+        gitRes = await options.gitResolver.resolve({ signal: options.signal });
+        ghRes = await options.ghResolver.resolve({ signal: options.signal });
+      } catch {
         return {
-          kind: 'terminated',
-          result: {
-            kind: 'failed',
-            code: 'identity-changed',
-            ...(cloneCompleted && (await pathExists(staging.realPath, fsHooks.lstat))
-              ? { staging, retainedPath: staging.realPath }
-              : {}),
-          },
+          ok: false,
+          result: options.signal.aborted
+            ? { kind: 'cancelled' }
+            : { kind: 'failed', code: 'git-missing' },
         };
       }
-      const tools = await resolveTools();
-      if (!tools.ok) {
-        return { kind: 'terminated', result: tools.result };
+      if (options.signal.aborted) {
+        return { ok: false, result: { kind: 'cancelled' } };
       }
-
-      const prefixArgs = buildGitClonePrefix(tools.ghPath, target.cloneUrl);
-      const childEnv: Record<string, string> = {
-        ...ghEnvironment(options.env, platform),
-        GIT_ALLOW_PROTOCOL: 'https',
-        GIT_CEILING_DIRECTORIES: options.parent.realPath,
+      if (gitRes.kind !== 'ready') {
+        return { ok: false, result: { kind: 'failed', code: 'git-missing' } };
+      }
+      if (ghRes.kind !== 'ready') {
+        return { ok: false, result: { kind: 'failed', code: 'gh-missing' } };
+      }
+      return {
+        ok: true,
+        gitPath: gitRes.path,
+        gitGuard: gitRes.guard,
+        ghPath: ghRes.path,
       };
-      const child = options.processes.start({
-        path: tools.gitPath,
-        guard: tools.gitGuard,
-        args: [...prefixArgs, ...gitArgs],
-        cwd: staging.realPath,
-        env: childEnv,
-        signal: options.signal,
-      });
+    };
 
-      const run = await runOwnedChild(child, options.signal);
-      if (run.kind === 'stop-failed') {
-        const activeLease = lease;
-        lease = undefined;
-        return {
-          kind: 'terminated',
-          result: {
-            kind: 'stop-failed',
+    const runGit = async (
+      gitArgs: readonly string[],
+      allowGuardRetry: boolean,
+    ): Promise<
+      | { readonly kind: 'ok'; readonly stdout: string }
+      | { readonly kind: 'exit-error'; readonly stderr: string }
+      | { readonly kind: 'terminated'; readonly result: CloneWorkspaceResult }
+    > => {
+      for (let attempt = 0; attempt < (allowGuardRetry ? 2 : 1); attempt++) {
+        if (options.signal.aborted) {
+          return { kind: 'terminated', result: { kind: 'cancelled' } };
+        }
+        if (
+          !(await verifyPrivateStage(
+            options.parent,
             staging,
-            retainedPath: staging.realPath,
-            retryStop: async () => {
-              const stopResult = await run.retryStop();
-              if (stopResult === 'confirmed') {
-                activeLease?.release();
-                if (!cloneCompleted && shouldDeleteIncomplete()) {
-                  const removed = await removePrivateStageSafely(
-                    options.parent,
-                    staging,
-                    platform,
-                    enforcePrivateMode,
-                    fsHooks,
-                  );
-                  if (
-                    removed ||
-                    !(await pathExists(staging.realPath, fsHooks.lstat))
-                  ) {
-                    return { stop: 'confirmed' };
+            platform,
+            fsHooks.lstat,
+            enforcePrivateMode,
+            fsHooks.realpath,
+          ))
+        ) {
+          return {
+            kind: 'terminated',
+            result: {
+              kind: 'failed',
+              code: 'identity-changed',
+              ...(cloneCompleted &&
+              (await pathExists(staging.realPath, fsHooks.lstat))
+                ? { staging, retainedPath: staging.realPath }
+                : {}),
+            },
+          };
+        }
+        const tools = await resolveTools();
+        if (!tools.ok) {
+          return { kind: 'terminated', result: tools.result };
+        }
+
+        const prefixArgs = buildGitClonePrefix(tools.ghPath, target.cloneUrl);
+        const childEnv: Record<string, string> = {
+          ...ghEnvironment(options.env, platform),
+          GIT_ALLOW_PROTOCOL: 'https',
+          GIT_CEILING_DIRECTORIES: options.parent.realPath,
+        };
+        const child = options.processes.start({
+          path: tools.gitPath,
+          guard: tools.gitGuard,
+          args: [...prefixArgs, ...gitArgs],
+          cwd: staging.realPath,
+          env: childEnv,
+          signal: options.signal,
+        });
+
+        const run = await runOwnedChild(child, options.signal);
+        if (run.kind === 'stop-failed') {
+          const activeLease = lease;
+          lease = undefined;
+          return {
+            kind: 'terminated',
+            result: {
+              kind: 'stop-failed',
+              staging,
+              retainedPath: staging.realPath,
+              retryStop: async () => {
+                const stopResult = await run.retryStop();
+                if (stopResult === 'confirmed') {
+                  activeLease?.release();
+                  if (!cloneCompleted && shouldDeleteIncomplete()) {
+                    const removed = await removePrivateStageSafely(
+                      options.parent,
+                      staging,
+                      platform,
+                      enforcePrivateMode,
+                      fsHooks,
+                    );
+                    if (
+                      removed ||
+                      !(await pathExists(staging.realPath, fsHooks.lstat))
+                    ) {
+                      return { stop: 'confirmed' };
+                    }
                   }
+                  return {
+                    stop: 'confirmed',
+                    ...((await pathExists(staging.realPath, fsHooks.lstat))
+                      ? { retainedPath: staging.realPath }
+                      : {}),
+                  };
                 }
                 return {
-                  stop: 'confirmed',
-                  ...(await pathExists(staging.realPath, fsHooks.lstat)
-                    ? { retainedPath: staging.realPath }
-                    : {}),
+                  stop: 'unconfirmed',
+                  retainedPath: staging.realPath,
                 };
-              }
-              return {
-                stop: 'unconfirmed',
-                retainedPath: staging.realPath,
-              };
+              },
             },
-          },
-        };
+          };
+        }
+        if (run.kind === 'cancelled') {
+          return { kind: 'terminated', result: { kind: 'cancelled' } };
+        }
+        if (
+          run.end.kind === 'not-started' &&
+          run.end.errorCode === 'ELAUNCHGUARD' &&
+          allowGuardRetry &&
+          attempt === 0
+        ) {
+          options.gitResolver.invalidate();
+          options.ghResolver.invalidate();
+          continue;
+        }
+        if (run.end.kind !== 'closed') {
+          return {
+            kind: 'terminated',
+            result: { kind: 'failed', code: 'git-missing' },
+          };
+        }
+        if (run.end.code !== 0) {
+          return { kind: 'exit-error', stderr: run.stderr };
+        }
+        return { kind: 'ok', stdout: run.stdout };
       }
-      if (run.kind === 'cancelled') {
-        return { kind: 'terminated', result: { kind: 'cancelled' } };
-      }
-      if (
-        run.end.kind === 'not-started' &&
-        run.end.errorCode === 'ELAUNCHGUARD' &&
-        allowGuardRetry &&
-        attempt === 0
-      ) {
-        options.gitResolver.invalidate();
-        options.ghResolver.invalidate();
-        continue;
-      }
-      if (run.end.kind !== 'closed') {
-        return {
-          kind: 'terminated',
-          result: { kind: 'failed', code: 'git-missing' },
-        };
-      }
-      if (run.end.code !== 0) {
-        return { kind: 'exit-error', stderr: run.stderr };
-      }
-      return { kind: 'ok', stdout: run.stdout };
+      return {
+        kind: 'terminated',
+        result: { kind: 'failed', code: 'git-missing' },
+      };
+    };
+
+    // Preflight effective fetch address offline before any network contact.
+    const preflight = await runGit(
+      ['ls-remote', '--get-url', '--', target.cloneUrl],
+      true,
+    );
+    if (preflight.kind === 'terminated') {
+      return cleanupIncompleteAndReturn(preflight.result);
     }
-    return {
-      kind: 'terminated',
-      result: { kind: 'failed', code: 'git-missing' },
-    };
-  };
-
-  // Preflight effective fetch address offline before any network contact.
-  const preflight = await runGit(
-    ['ls-remote', '--get-url', '--', target.cloneUrl],
-    true,
-  );
-  if (preflight.kind === 'terminated') {
-    return cleanupIncompleteAndReturn(preflight.result);
-  }
-  if (preflight.kind === 'exit-error') {
-    return cleanupIncompleteAndReturn({ kind: 'failed', code: 'clone-failed' });
-  }
-  const preflightUrl = stripSingleLineEnding(preflight.stdout);
-  if (
-    preflightUrl !== target.cloneUrl ||
-    preflightUrl.includes('\n') ||
-    preflightUrl.includes('\r')
-  ) {
-    return cleanupIncompleteAndReturn({ kind: 'failed', code: 'clone-failed' });
-  }
-
-  // Clone into empty private staging.
-  const cloneRun = await runGit(
-    ['clone', '--progress', '--origin', 'origin', '--', target.cloneUrl, '.'],
-    true,
-  );
-  if (cloneRun.kind === 'terminated') {
-    return cleanupIncompleteAndReturn(cloneRun.result);
-  }
-  if (cloneRun.kind === 'exit-error') {
-    return cleanupIncompleteAndReturn({
-      kind: 'failed',
-      code: classifyCloneStderr(cloneRun.stderr),
-    });
-  }
-
-  cloneCompleted = true;
-
-  if (options.signal.aborted) {
-    lease.release();
-    lease = undefined;
-    return {
-      kind: 'cancelled',
-      staging,
-      retainedPath: staging.realPath,
-    };
-  }
-
-  if (
-    !(await verifyPrivateStage(
-      options.parent,
-      staging,
-      platform,
-      fsHooks.lstat,
-      enforcePrivateMode,
-      fsHooks.realpath,
-    ))
-  ) {
-    lease.release();
-    lease = undefined;
-    return {
-      kind: 'failed',
-      code: 'identity-changed',
-      staging,
-      retainedPath: staging.realPath,
-    };
-  }
-
-  if (
-    !(await verifyGitDirectory(
-      staging.realPath,
-      platform,
-      fsHooks.lstat,
-      fsHooks.realpath,
-    ))
-  ) {
-    lease.release();
-    lease = undefined;
-    return {
-      kind: 'failed',
-      code: 'clone-failed',
-      staging,
-      retainedPath: staging.realPath,
-    };
-  }
-
-  const finishPostCloneFailure = (
-    runResult:
-      | { readonly kind: 'exit-error'; readonly stderr: string }
-      | { readonly kind: 'terminated'; readonly result: CloneWorkspaceResult },
-  ): CloneWorkspaceResult => {
+    if (preflight.kind === 'exit-error') {
+      return cleanupIncompleteAndReturn({
+        kind: 'failed',
+        code: 'clone-failed',
+      });
+    }
+    const preflightUrl = stripSingleLineEnding(preflight.stdout);
     if (
-      runResult.kind === 'terminated' &&
-      runResult.result.kind === 'stop-failed'
+      preflightUrl !== target.cloneUrl ||
+      preflightUrl.includes('\n') ||
+      preflightUrl.includes('\r')
     ) {
-      return runResult.result;
+      return cleanupIncompleteAndReturn({
+        kind: 'failed',
+        code: 'clone-failed',
+      });
     }
-    lease?.release();
-    lease = undefined;
-    if (runResult.kind === 'terminated') {
-      if (runResult.result.kind === 'cancelled') {
-        return { kind: 'cancelled', staging, retainedPath: staging.realPath };
+
+    // Clone into empty private staging.
+    const cloneRun = await runGit(
+      ['clone', '--progress', '--origin', 'origin', '--', target.cloneUrl, '.'],
+      true,
+    );
+    if (cloneRun.kind === 'terminated') {
+      return cleanupIncompleteAndReturn(cloneRun.result);
+    }
+    if (cloneRun.kind === 'exit-error') {
+      return cleanupIncompleteAndReturn({
+        kind: 'failed',
+        code: classifyCloneStderr(cloneRun.stderr),
+      });
+    }
+
+    cloneCompleted = true;
+
+    if (options.signal.aborted) {
+      lease.release();
+      lease = undefined;
+      return {
+        kind: 'cancelled',
+        staging,
+        retainedPath: staging.realPath,
+      };
+    }
+
+    if (
+      !(await verifyPrivateStage(
+        options.parent,
+        staging,
+        platform,
+        fsHooks.lstat,
+        enforcePrivateMode,
+        fsHooks.realpath,
+      ))
+    ) {
+      lease.release();
+      lease = undefined;
+      return {
+        kind: 'failed',
+        code: 'identity-changed',
+        staging,
+        retainedPath: staging.realPath,
+      };
+    }
+
+    if (
+      !(await verifyGitDirectory(
+        staging.realPath,
+        platform,
+        fsHooks.lstat,
+        fsHooks.realpath,
+      ))
+    ) {
+      lease.release();
+      lease = undefined;
+      return {
+        kind: 'failed',
+        code: 'clone-failed',
+        staging,
+        retainedPath: staging.realPath,
+      };
+    }
+
+    const finishPostCloneFailure = (
+      runResult:
+        | { readonly kind: 'exit-error'; readonly stderr: string }
+        | {
+            readonly kind: 'terminated';
+            readonly result: CloneWorkspaceResult;
+          },
+    ): CloneWorkspaceResult => {
+      if (
+        runResult.kind === 'terminated' &&
+        runResult.result.kind === 'stop-failed'
+      ) {
+        return runResult.result;
       }
-      if (runResult.result.kind === 'failed') {
+      lease?.release();
+      lease = undefined;
+      if (runResult.kind === 'terminated') {
+        if (runResult.result.kind === 'cancelled') {
+          return { kind: 'cancelled', staging, retainedPath: staging.realPath };
+        }
+        if (runResult.result.kind === 'failed') {
+          return {
+            kind: 'failed',
+            code: runResult.result.code,
+            staging,
+            retainedPath: staging.realPath,
+          };
+        }
+      }
+      return {
+        kind: 'failed',
+        code: 'clone-failed',
+        staging,
+        retainedPath: staging.realPath,
+      };
+    };
+
+    const topLevel = await runGit(['rev-parse', '--show-toplevel'], false);
+    if (topLevel.kind !== 'ok') return finishPostCloneFailure(topLevel);
+    if (
+      !sameRealPath(
+        stripSingleLineEnding(topLevel.stdout),
+        staging.realPath,
+        platform,
+      )
+    ) {
+      lease.release();
+      lease = undefined;
+      return {
+        kind: 'failed',
+        code: 'identity-changed',
+        staging,
+        retainedPath: staging.realPath,
+      };
+    }
+
+    const rawOrigin = await runGit(
+      ['config', '--local', '--null', '--get-all', 'remote.origin.url'],
+      false,
+    );
+    if (rawOrigin.kind !== 'ok') return finishPostCloneFailure(rawOrigin);
+    const rawUrls = rawOrigin.stdout.split('\0').filter((v) => v.length > 0);
+    if (rawUrls.length !== 1 || rawUrls[0] !== target.cloneUrl) {
+      lease.release();
+      lease = undefined;
+      return {
+        kind: 'failed',
+        code: 'clone-failed',
+        staging,
+        retainedPath: staging.realPath,
+      };
+    }
+
+    const effectiveFetch = await runGit(
+      ['ls-remote', '--get-url', '--', 'origin'],
+      false,
+    );
+    if (effectiveFetch.kind !== 'ok') {
+      return finishPostCloneFailure(effectiveFetch);
+    }
+    const fetchUrl = stripSingleLineEnding(effectiveFetch.stdout);
+    if (
+      fetchUrl !== target.cloneUrl ||
+      fetchUrl.includes('\n') ||
+      fetchUrl.includes('\r')
+    ) {
+      lease.release();
+      lease = undefined;
+      return {
+        kind: 'failed',
+        code: 'clone-failed',
+        staging,
+        retainedPath: staging.realPath,
+      };
+    }
+
+    const refs = await runGit(
+      ['for-each-ref', '--count=1', '--format=%(refname)'],
+      false,
+    );
+    if (refs.kind !== 'ok') return finishPostCloneFailure(refs);
+    const empty = refs.stdout.trim().length === 0;
+
+    lease.release();
+    lease = undefined;
+
+    if (options.signal.aborted) {
+      return {
+        kind: 'cancelled',
+        staging,
+        retainedPath: staging.realPath,
+      };
+    }
+
+    const published = await publishStage({
+      parent: options.parent,
+      staging,
+      childPath: options.childPath,
+      platform,
+      enforcePrivateMode,
+      fsHooks,
+    });
+    if (!published.ok) {
+      if (published.retainedPath) {
         return {
           kind: 'failed',
-          code: runResult.result.code,
-          staging,
-          retainedPath: staging.realPath,
+          code: published.code,
+          ...(published.staging ? { staging: published.staging } : {}),
+          retainedPath: published.retainedPath,
+          childPath: published.childPath,
         };
       }
-    }
-    return {
-      kind: 'failed',
-      code: 'clone-failed',
-      staging,
-      retainedPath: staging.realPath,
-    };
-  };
-
-  const topLevel = await runGit(['rev-parse', '--show-toplevel'], false);
-  if (topLevel.kind !== 'ok') return finishPostCloneFailure(topLevel);
-  if (
-    !sameRealPath(
-      stripSingleLineEnding(topLevel.stdout),
-      staging.realPath,
-      platform,
-    )
-  ) {
-    lease.release();
-    lease = undefined;
-    return {
-      kind: 'failed',
-      code: 'identity-changed',
-      staging,
-      retainedPath: staging.realPath,
-    };
-  }
-
-  const rawOrigin = await runGit(
-    ['config', '--local', '--null', '--get-all', 'remote.origin.url'],
-    false,
-  );
-  if (rawOrigin.kind !== 'ok') return finishPostCloneFailure(rawOrigin);
-  const rawUrls = rawOrigin.stdout.split('\0').filter((v) => v.length > 0);
-  if (rawUrls.length !== 1 || rawUrls[0] !== target.cloneUrl) {
-    lease.release();
-    lease = undefined;
-    return {
-      kind: 'failed',
-      code: 'clone-failed',
-      staging,
-      retainedPath: staging.realPath,
-    };
-  }
-
-  const effectiveFetch = await runGit(
-    ['ls-remote', '--get-url', '--', 'origin'],
-    false,
-  );
-  if (effectiveFetch.kind !== 'ok') {
-    return finishPostCloneFailure(effectiveFetch);
-  }
-  const fetchUrl = stripSingleLineEnding(effectiveFetch.stdout);
-  if (
-    fetchUrl !== target.cloneUrl ||
-    fetchUrl.includes('\n') ||
-    fetchUrl.includes('\r')
-  ) {
-    lease.release();
-    lease = undefined;
-    return {
-      kind: 'failed',
-      code: 'clone-failed',
-      staging,
-      retainedPath: staging.realPath,
-    };
-  }
-
-  const refs = await runGit(
-    ['for-each-ref', '--count=1', '--format=%(refname)'],
-    false,
-  );
-  if (refs.kind !== 'ok') return finishPostCloneFailure(refs);
-  const empty = refs.stdout.trim().length === 0;
-
-  lease.release();
-  lease = undefined;
-
-  if (options.signal.aborted) {
-    return {
-      kind: 'cancelled',
-      staging,
-      retainedPath: staging.realPath,
-    };
-  }
-
-  const published = await publishStage({
-    parent: options.parent,
-    staging,
-    childPath: options.childPath,
-    platform,
-    enforcePrivateMode,
-    fsHooks,
-  });
-  if (!published.ok) {
-    if (published.retainedPath) {
+      const stageStillExists = await pathExists(
+        staging.realPath,
+        fsHooks.lstat,
+      );
       return {
         kind: 'failed',
         code: published.code,
-        retainedPath: published.retainedPath,
+        ...(stageStillExists
+          ? { staging, retainedPath: staging.realPath }
+          : {}),
         childPath: published.childPath,
       };
     }
-    const stageStillExists = await pathExists(staging.realPath, fsHooks.lstat);
-    return {
-      kind: 'failed',
-      code: published.code,
-      ...(stageStillExists
-        ? { staging, retainedPath: staging.realPath }
-        : {}),
-      childPath: published.childPath,
-    };
-  }
 
-  return {
-    kind: 'succeeded',
-    checkout: published.checkout,
-    empty,
-  };
+    return {
+      kind: 'succeeded',
+      checkout: published.checkout,
+      empty,
+    };
   } catch {
     if (cloneCompleted) {
       const stageStillExists = await pathExists(

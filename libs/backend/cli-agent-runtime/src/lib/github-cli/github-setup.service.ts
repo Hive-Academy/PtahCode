@@ -9,7 +9,11 @@ import {
 import type { CloneWorkspaceFsHooks } from './clone-workspace';
 import { GhInstaller } from './gh-installer';
 import { ghPaths } from './gh-paths';
-import { GitAccess, type GitAccessContext, type GitAccessState } from './git-access';
+import {
+  GitAccess,
+  type GitAccessContext,
+  type GitAccessState,
+} from './git-access';
 import { GithubApi } from './github-api';
 import type {
   AccountGeneration,
@@ -119,6 +123,7 @@ export interface GithubCliInstallState {
     | 'succeeded'
     | 'failed'
     | 'cancelled';
+  /** Meaningful only when `state === 'failed'`; running installs show progress without a stage. */
   readonly stage: 'download' | 'verify' | 'extract' | 'activate';
   readonly error?:
     | 'download'
@@ -135,6 +140,7 @@ export interface GithubSignInState {
   readonly state:
     | 'starting'
     | 'waiting'
+    /** Reserved in the contract; sign-in transitions directly to 'signed-in' or a failure state. */
     | 'verifying'
     | 'cancelling'
     | 'stop-failed'
@@ -397,7 +403,6 @@ function mapApiErrorCode(
   currentGeneration: AccountGeneration,
 ): GithubFailureCode {
   if (result.kind === 'stop-failed') return 'stop-failed';
-  if (currentGeneration !== expectedGeneration) return 'identity-changed';
   if (result.kind === 'http') {
     if (result.status === 401) return 'signed-out';
     if (result.status === 403 || result.status === 429) return 'rate-limited';
@@ -406,6 +411,7 @@ function mapApiErrorCode(
   }
   if (result.kind === 'timeout') return 'timeout';
   if (result.kind === 'network') return 'network';
+  if (currentGeneration !== expectedGeneration) return 'identity-changed';
   return 'unexpected';
 }
 
@@ -485,10 +491,19 @@ export class GithubSetupService {
     string,
     Promise<GithubResult<GithubOperationSnapshot>>
   >();
+  private readonly inFlightAnswer = new Map<
+    string,
+    Promise<GithubResult<GithubOperationSnapshot>>
+  >();
+  private readonly activeAnswerTokens = new Map<string, symbol>();
 
   private revision = 0;
   private shuttingDown = false;
   private probingRunnerBusy = false;
+  private bootRecoveryStopFailed = false;
+  private lastReportedBusy = false;
+  private stopRetryPromise: Promise<boolean> | null = null;
+  private retryNeededAfterCurrent = false;
 
   private readiness: GithubReadiness | null = null;
   private readinessOwnerWindowId: OwnerWindowId | null = null;
@@ -566,7 +581,9 @@ export class GithubSetupService {
       platform: this.platform,
       apiTimeoutMs: options.apiTimeoutMs,
       fsHooks: options.fsHooks,
-      retryCommandStop: () => this.commands.retryStop(),
+      retryCommandStop: async () =>
+        (await this.commands.retryStop()) &&
+        (await this.processes.retryFenced()) === 'confirmed',
     });
 
     this.unsubReload = this.mainWindow.onReload((windowId) => {
@@ -575,11 +592,19 @@ export class GithubSetupService {
     this.unsubDestroyed = this.mainWindow.onDestroyed((windowId) => {
       this.handleWindowDestroyed(windowId);
     });
+    options.processes.onFenceChange?.(() => this.handleFenceChange());
   }
 
   /** Synchronous mutual-exclusion check for the installer. */
   operationActive(): boolean {
-    if (this.shuttingDown || this.activeSignIn !== null || this.signingOut) {
+    if (
+      this.shuttingDown ||
+      this.activeSignIn !== null ||
+      this.signingOut ||
+      this.bootRecoveryStopFailed ||
+      this.commands.hasUnconfirmed() ||
+      (this.processes.hasFenced?.() ?? false)
+    ) {
       return true;
     }
     this.probingRunnerBusy = true;
@@ -594,12 +619,21 @@ export class GithubSetupService {
     signal?: AbortSignal,
   ): Promise<Awaited<ReturnType<GhInstaller['recoverAtBoot']>>> {
     if (this.shuttingDown) return 'cancelled';
+    if (this.bootRecoveryStopFailed) {
+      await this.retryUnconfirmedStops();
+      if (this.shuttingDown) return 'cancelled';
+    }
     const controller = new AbortController();
     const onAbort = () => controller.abort();
     signal?.addEventListener('abort', onAbort, { once: true });
     if (signal?.aborted) controller.abort();
     try {
-      return await this.installer.recoverAtBoot(controller.signal);
+      const res = await this.installer.recoverAtBoot(controller.signal);
+      if (res === 'stop-failed' && !this.shuttingDown) {
+        this.bootRecoveryStopFailed = true;
+        this.bumpAndEmit();
+      }
+      return res;
     } finally {
       signal?.removeEventListener('abort', onAbort);
     }
@@ -634,8 +668,10 @@ export class GithubSetupService {
       ? this.runner.getOperations(ownerWindowId).map(projectOperation)
       : [];
 
+    const busy = this.isBusy();
+    if (alive) this.lastReportedBusy = busy;
     return {
-      busy: this.isBusy(),
+      busy,
       revision: this.revision,
       readiness,
       install,
@@ -650,6 +686,16 @@ export class GithubSetupService {
   ): Promise<GithubReadiness> {
     if (this.shuttingDown || this.destroyedWindows.has(ownerWindowId)) {
       return this.failedReadinessSnapshot();
+    }
+    if (this.hasPendingUnconfirmedStops()) {
+      const cleared = await this.retryUnconfirmedStops();
+      if (
+        this.shuttingDown ||
+        this.destroyedWindows.has(ownerWindowId) ||
+        !cleared
+      ) {
+        return this.failedReadinessSnapshot();
+      }
     }
     const refresh = params?.refresh === true;
     if (
@@ -707,6 +753,18 @@ export class GithubSetupService {
   ): Promise<GithubResult<GithubCliInstallState>> {
     if (this.destroyedWindows.has(ownerWindowId)) {
       return { ok: false, failure: { code: 'unexpected' } };
+    }
+    if (this.shuttingDown) {
+      return { ok: false, failure: { code: 'busy' } };
+    }
+    if (this.hasPendingUnconfirmedStops()) {
+      const cleared = await this.retryUnconfirmedStops();
+      if (this.destroyedWindows.has(ownerWindowId)) {
+        return { ok: false, failure: { code: 'unexpected' } };
+      }
+      if (this.shuttingDown || !cleared) {
+        return { ok: false, failure: { code: 'busy' } };
+      }
     }
     if (this.isBusy()) {
       return { ok: false, failure: { code: 'busy' } };
@@ -780,21 +838,19 @@ export class GithubSetupService {
         };
       }
       if (active.state === 'stop-failed') {
-        const confirmed = await this.installer.retryStop().catch(() => false);
-        if (confirmed) {
-          const finalState: GithubCliInstallState = {
-            installId,
-            state: 'cancelled',
-            stage: active.stage,
+        const confirmed = await this.retryUnconfirmedStops();
+        if (confirmed && this.activeInstall !== active) {
+          if (
+            this.lastInstall &&
+            this.lastInstall.installId === installId &&
+            this.lastInstallOwnerWindowId === ownerWindowId
+          ) {
+            return { ok: true, value: cloneInstall(this.lastInstall) };
+          }
+          return {
+            ok: true,
+            value: { installId, state: 'cancelled', stage: active.stage },
           };
-          if (this.activeInstall === active) {
-            this.activeInstall = null;
-          }
-          if (!this.destroyedWindows.has(ownerWindowId)) {
-            this.lastInstall = finalState;
-          }
-          this.bumpAndEmit();
-          return { ok: true, value: cloneInstall(finalState) };
         }
         return {
           ok: true,
@@ -818,6 +874,18 @@ export class GithubSetupService {
   ): Promise<GithubResult<GithubSignInState>> {
     if (this.destroyedWindows.has(ownerWindowId)) {
       return { ok: false, failure: { code: 'unexpected' } };
+    }
+    if (this.shuttingDown) {
+      return { ok: false, failure: { code: 'busy' } };
+    }
+    if (this.hasPendingUnconfirmedStops()) {
+      const cleared = await this.retryUnconfirmedStops();
+      if (this.destroyedWindows.has(ownerWindowId)) {
+        return { ok: false, failure: { code: 'unexpected' } };
+      }
+      if (this.shuttingDown || !cleared) {
+        return { ok: false, failure: { code: 'busy' } };
+      }
     }
     if (this.isBusy()) {
       return { ok: false, failure: { code: 'busy' } };
@@ -926,20 +994,16 @@ export class GithubSetupService {
         };
       }
       if (active.state === 'stop-failed') {
-        const confirmed = await this.signIn.retryStop().catch(() => false);
-        if (confirmed) {
-          const finalState: GithubSignInState = {
-            attemptId,
-            state: 'cancelled',
-          };
-          if (this.activeSignIn === active) {
-            this.activeSignIn = null;
+        const confirmed = await this.retryUnconfirmedStops();
+        if (confirmed && this.activeSignIn !== active) {
+          if (
+            this.lastSignIn &&
+            this.lastSignIn.attemptId === attemptId &&
+            this.lastSignInOwnerWindowId === ownerWindowId
+          ) {
+            return { ok: true, value: cloneSignIn(this.lastSignIn) };
           }
-          if (!this.destroyedWindows.has(ownerWindowId)) {
-            this.lastSignIn = finalState;
-          }
-          this.bumpAndEmit();
-          return { ok: true, value: cloneSignIn(finalState) };
+          return { ok: true, value: { attemptId, state: 'cancelled' } };
         }
         return { ok: true, value: { attemptId, state: 'stop-failed' } };
       }
@@ -957,10 +1021,25 @@ export class GithubSetupService {
 
   async signOut(
     ownerWindowId: OwnerWindowId,
-    params: { readonly expectedLogin: string; readonly accountGeneration: number },
+    params: {
+      readonly expectedLogin: string;
+      readonly accountGeneration: number;
+    },
   ): Promise<GithubResult<GithubReadiness>> {
     if (this.destroyedWindows.has(ownerWindowId)) {
       return { ok: false, failure: { code: 'unexpected' } };
+    }
+    if (this.shuttingDown) {
+      return { ok: false, failure: { code: 'busy' } };
+    }
+    if (this.hasPendingUnconfirmedStops()) {
+      const cleared = await this.retryUnconfirmedStops();
+      if (this.destroyedWindows.has(ownerWindowId)) {
+        return { ok: false, failure: { code: 'unexpected' } };
+      }
+      if (this.shuttingDown || !cleared) {
+        return { ok: false, failure: { code: 'busy' } };
+      }
     }
     if (this.isBusy()) {
       return { ok: false, failure: { code: 'busy' } };
@@ -1076,37 +1155,56 @@ export class GithubSetupService {
     if (!Number.isSafeInteger(params.page) || params.page < 1) {
       return { ok: false, failure: { code: 'unexpected' } };
     }
+    if (this.hasPendingUnconfirmedStops()) {
+      const cleared = await this.retryUnconfirmedStops();
+      if (this.destroyedWindows.has(ownerWindowId)) {
+        return { ok: false, failure: { code: 'unexpected' } };
+      }
+      if (this.shuttingDown || !cleared) {
+        return { ok: false, failure: { code: 'busy' } };
+      }
+    }
     if (!this.account.actor) {
+      this.syncLostAccountReadiness();
       return { ok: false, failure: { code: 'signed-out' } };
     }
     if (this.account.generation !== params.accountGeneration) {
+      this.syncLostAccountReadiness();
       return { ok: false, failure: { code: 'identity-changed' } };
     }
 
     return this.runWindowScoped(
       ownerWindowId,
       async (signal) => {
+        const beforeActor = this.account.actor;
+        const beforeGeneration = this.account.generation;
         try {
           const res = await this.api.repositories(signal, params.page);
           if (this.destroyedWindows.has(ownerWindowId)) {
             return { ok: false, failure: { code: 'unexpected' } };
           }
           if (res.kind !== 'ok') {
-            return {
-              ok: false,
-              failure: {
-                code: mapApiErrorCode(
-                  res,
-                  params.accountGeneration,
-                  this.account.generation,
-                ),
-              },
-            };
+            const code = mapApiErrorCode(
+              res,
+              params.accountGeneration,
+              this.account.generation,
+            );
+            if (code === 'signed-out') {
+              this.account.observe(null);
+            }
+            const lostAccount =
+              (beforeActor !== null && !this.account.actor) ||
+              code === 'signed-out';
+            if (lostAccount || this.account.generation !== beforeGeneration) {
+              this.syncLostAccountReadiness(lostAccount);
+            }
+            return { ok: false, failure: { code } };
           }
           if (
             res.value.accountGeneration !== params.accountGeneration ||
             this.account.generation !== params.accountGeneration
           ) {
+            this.syncLostAccountReadiness();
             return { ok: false, failure: { code: 'identity-changed' } };
           }
           return {
@@ -1142,16 +1240,29 @@ export class GithubSetupService {
         failure: { code: this.shuttingDown ? 'busy' : 'unexpected' },
       };
     }
+    if (this.hasPendingUnconfirmedStops()) {
+      const cleared = await this.retryUnconfirmedStops();
+      if (this.destroyedWindows.has(ownerWindowId)) {
+        return { ok: false, failure: { code: 'unexpected' } };
+      }
+      if (this.shuttingDown || !cleared) {
+        return { ok: false, failure: { code: 'busy' } };
+      }
+    }
     if (!this.account.actor) {
+      this.syncLostAccountReadiness();
       return { ok: false, failure: { code: 'signed-out' } };
     }
     if (this.account.generation !== params.accountGeneration) {
+      this.syncLostAccountReadiness();
       return { ok: false, failure: { code: 'identity-changed' } };
     }
 
     return this.runWindowScoped(
       ownerWindowId,
       async (signal) => {
+        const beforeActor = this.account.actor;
+        const beforeGeneration = this.account.generation;
         try {
           const res = await this.api.owners(ownerWindowId, signal);
           if (this.destroyedWindows.has(ownerWindowId)) {
@@ -1159,22 +1270,28 @@ export class GithubSetupService {
             return { ok: false, failure: { code: 'unexpected' } };
           }
           if (res.kind !== 'ok') {
-            return {
-              ok: false,
-              failure: {
-                code: mapApiErrorCode(
-                  res,
-                  params.accountGeneration,
-                  this.account.generation,
-                ),
-              },
-            };
+            const code = mapApiErrorCode(
+              res,
+              params.accountGeneration,
+              this.account.generation,
+            );
+            if (code === 'signed-out') {
+              this.account.observe(null);
+            }
+            const lostAccount =
+              (beforeActor !== null && !this.account.actor) ||
+              code === 'signed-out';
+            if (lostAccount || this.account.generation !== beforeGeneration) {
+              this.syncLostAccountReadiness(lostAccount);
+            }
+            return { ok: false, failure: { code } };
           }
           if (
             res.value.accountGeneration !== params.accountGeneration ||
             this.account.generation !== params.accountGeneration
           ) {
             this.api.revokeWindow(ownerWindowId);
+            this.syncLostAccountReadiness();
             return { ok: false, failure: { code: 'identity-changed' } };
           }
 
@@ -1240,6 +1357,18 @@ export class GithubSetupService {
     if (this.destroyedWindows.has(ownerWindowId)) {
       return { ok: false, failure: { code: 'unexpected' } };
     }
+    if (this.shuttingDown) {
+      return { ok: false, failure: { code: 'busy' } };
+    }
+    if (this.hasPendingUnconfirmedStops()) {
+      const cleared = await this.retryUnconfirmedStops();
+      if (this.destroyedWindows.has(ownerWindowId)) {
+        return { ok: false, failure: { code: 'unexpected' } };
+      }
+      if (this.shuttingDown || !cleared) {
+        return { ok: false, failure: { code: 'busy' } };
+      }
+    }
     const res = await this.runner.startOperation(ownerWindowId, params);
     if (!res.ok) {
       return { ok: false, failure: projectFailure(res.failure) };
@@ -1283,8 +1412,23 @@ export class GithubSetupService {
         failure: { code: this.shuttingDown ? 'busy' : 'unexpected' },
       };
     }
+    if (this.hasPendingUnconfirmedStops()) {
+      const cleared = await this.retryUnconfirmedStops();
+      if (this.destroyedWindows.has(ownerWindowId)) {
+        return { ok: false, failure: { code: 'unexpected' } };
+      }
+      if (this.shuttingDown || !cleared) {
+        return { ok: false, failure: { code: 'busy' } };
+      }
+    }
     const res = await this.runner.checkCreated(ownerWindowId, operationId);
     if (!res.ok) {
+      if (res.failure.code === 'signed-out') {
+        this.account.observe(null);
+        this.syncLostAccountReadiness(true);
+      } else if (!this.account.actor) {
+        this.syncLostAccountReadiness();
+      }
       return { ok: false, failure: projectFailure(res.failure) };
     }
     const view = this.runner.getOperation(
@@ -1298,17 +1442,22 @@ export class GithubSetupService {
     ownerWindowId: OwnerWindowId,
     operationId: string,
   ): Promise<GithubResult<GithubOperationSnapshot>> {
-    const existing = this.inFlightAccess.get(operationId);
+    const accessKey = `${ownerWindowId}:${operationId}`;
+    const existing = this.inFlightAccess.get(accessKey);
     if (existing) return existing;
 
+    let finished = false;
     const task = this.performCheckGitAccess(ownerWindowId, operationId).finally(
       () => {
-        if (this.inFlightAccess.get(operationId) === task) {
-          this.inFlightAccess.delete(operationId);
+        finished = true;
+        if (this.inFlightAccess.get(accessKey) === task) {
+          this.inFlightAccess.delete(accessKey);
         }
       },
     );
-    this.inFlightAccess.set(operationId, task);
+    if (!finished) {
+      this.inFlightAccess.set(accessKey, task);
+    }
     return task;
   }
 
@@ -1325,136 +1474,117 @@ export class GithubSetupService {
         failure: { code: this.shuttingDown ? 'busy' : 'unexpected' },
       };
     }
-    const pendingCheck = this.inFlightAccess.get(params.operationId);
-    if (pendingCheck) await pendingCheck;
-
-    const view = this.runner.getOperation(ownerWindowId, params.operationId);
-    if (!view) {
-      return { ok: false, failure: { code: 'unexpected' } };
-    }
-    const record = view.record;
-    if (
-      record.state !== 'succeeded' ||
-      !record.checkout ||
-      !record.remote ||
-      !record.opened
-    ) {
+    const accessKey = `${ownerWindowId}:${params.operationId}`;
+    if (this.inFlightAnswer.has(accessKey)) {
       return {
         ok: false,
         failure: { code: 'unexpected', operationId: params.operationId },
       };
     }
-    if (
-      this.declinedOperations.has(params.operationId) ||
-      record.access === 'declined'
-    ) {
-      if (params.answer === 'not-now') {
-        return { ok: true, value: projectOperation(view) };
+
+    let finished = false;
+    let answerToken: symbol | undefined;
+    const task = (async (): Promise<GithubResult<GithubOperationSnapshot>> => {
+      const pendingCheck = this.inFlightAccess.get(accessKey);
+      // "Not now" to an open question does not wait: the check could close the question first.
+      const declinesOpenQuestion =
+        params.answer === 'not-now' &&
+        this.runner.getOperation(ownerWindowId, params.operationId)?.record
+          .questionOpen === true;
+      if (pendingCheck && !declinesOpenQuestion) {
+        await pendingCheck.catch(() => undefined);
       }
-      return {
-        ok: false,
-        failure: { code: 'unexpected', operationId: params.operationId },
-      };
-    }
-    if (!record.questionOpen || record.access !== 'needs-setup') {
-      return {
-        ok: false,
-        failure: { code: 'unexpected', operationId: params.operationId },
-      };
-    }
-    if (!(await this.isCheckoutActive(record.checkout))) {
-      return {
-        ok: false,
-        failure: { code: 'unexpected', operationId: params.operationId },
-      };
-    }
+      if (this.shuttingDown || this.destroyedWindows.has(ownerWindowId)) {
+        return {
+          ok: false,
+          failure: { code: this.shuttingDown ? 'busy' : 'unexpected' },
+        };
+      }
 
-    const checkout = record.checkout;
-    const expectedRemote = record.remote.repository.url;
-    const remoteNodeId = record.remote.repository.nodeId;
-    const savedPreviousAccess = record.access;
-
-    return this.runWindowScoped(
-      ownerWindowId,
-      async (signal) => {
-        const ghPath = await this.resolveGhPath(signal);
-        const manualCmd = manualSetupGitCommand(ghPath, this.platform);
+      const view = this.runner.getOperation(ownerWindowId, params.operationId);
+      if (!view) {
+        return { ok: false, failure: { code: 'unexpected' } };
+      }
+      const record = view.record;
+      if (
+        record.state !== 'succeeded' ||
+        !record.checkout ||
+        !record.remote ||
+        !record.opened
+      ) {
+        return {
+          ok: false,
+          failure: { code: 'unexpected', operationId: params.operationId },
+        };
+      }
+      if (
+        this.declinedOperations.has(params.operationId) ||
+        record.access === 'declined'
+      ) {
         if (params.answer === 'not-now') {
-          const context = this.buildGitAccessContext(
-            ownerWindowId,
-            record,
-            checkout,
-            expectedRemote,
-            savedPreviousAccess,
-            false,
-            ghPath,
-          );
-          const next = await this.gitAccess.answer(context, 'decline', signal);
-          if (this.destroyedWindows.has(ownerWindowId) || this.shuttingDown) {
-            return { ok: false, failure: { code: 'unexpected' } };
-          }
-          if (next === 'declined') {
-            this.declinedOperations.add(params.operationId);
-            this.runner.updateAccess(
-              ownerWindowId,
-              params.operationId,
-              'declined',
-              false,
-              manualCmd,
-            );
-          } else {
-            this.runner.updateAccess(
-              ownerWindowId,
-              params.operationId,
-              next,
-              false,
-            );
-          }
-          const updated = this.runner.getOperation(
-            ownerWindowId,
-            params.operationId,
-          );
-          return updated
-            ? { ok: true, value: projectOperation(updated) }
-            : { ok: false, failure: { code: 'unexpected' } };
+          return { ok: true, value: projectOperation(view) };
         }
+        return {
+          ok: false,
+          failure: { code: 'unexpected', operationId: params.operationId },
+        };
+      }
+      if (!record.questionOpen || record.access !== 'needs-setup') {
+        return {
+          ok: false,
+          failure: { code: 'unexpected', operationId: params.operationId },
+        };
+      }
 
-        const pushAllowed = await this.resolveCanPush(
-          params.operationId,
-          remoteNodeId,
-          record.accountGeneration,
-          signal,
-        );
-        if (
-          pushAllowed === null ||
-          this.destroyedWindows.has(ownerWindowId) ||
-          this.shuttingDown
-        ) {
-          return {
-            ok: false,
-            failure: { code: 'unexpected', operationId: params.operationId },
-          };
-        }
+      const checkout = record.checkout;
+      const expectedRemote = record.remote.repository.url;
+      const remoteNodeId = record.remote.repository.nodeId;
+      const savedPreviousAccess = record.access;
 
+      if (params.answer === 'not-now') {
+        const manualCmd =
+          record.manualGitCommand ??
+          manualSetupGitCommand(undefined, this.platform);
         const context = this.buildGitAccessContext(
           ownerWindowId,
           record,
           checkout,
           expectedRemote,
           savedPreviousAccess,
-          pushAllowed,
-          ghPath,
+          false,
+          undefined,
         );
-        const next = await this.gitAccess.answer(context, 'allow', signal);
+        // `answer` tests the open question before it returns its promise. Record the refusal
+        // in the same turn, so that a check that continues now cannot replace it.
+        const decision = this.gitAccess.answer(
+          context,
+          'decline',
+          new AbortController().signal,
+        );
+        if (this.mainWindow.mainWindowId() === ownerWindowId) {
+          this.declinedOperations.add(params.operationId);
+        }
+        const next = await decision;
         if (this.destroyedWindows.has(ownerWindowId) || this.shuttingDown) {
           return { ok: false, failure: { code: 'unexpected' } };
         }
-        this.applyAccessResult(
-          ownerWindowId,
-          params.operationId,
-          next,
-          manualCmd,
-        );
+        if (next === 'declined') {
+          this.declinedOperations.add(params.operationId);
+          this.runner.updateAccess(
+            ownerWindowId,
+            params.operationId,
+            'declined',
+            false,
+            manualCmd,
+          );
+        } else {
+          this.runner.updateAccess(
+            ownerWindowId,
+            params.operationId,
+            next,
+            false,
+          );
+        }
         const updated = this.runner.getOperation(
           ownerWindowId,
           params.operationId,
@@ -1462,9 +1592,130 @@ export class GithubSetupService {
         return updated
           ? { ok: true, value: projectOperation(updated) }
           : { ok: false, failure: { code: 'unexpected' } };
-      },
-      READ_TIMEOUT_MS,
-    );
+      }
+
+      // Consume the open question in the same turn so concurrent answers are refused.
+      answerToken = Symbol();
+      this.activeAnswerTokens.set(params.operationId, answerToken);
+      this.runner.updateAccess(
+        ownerWindowId,
+        params.operationId,
+        'checking',
+        false,
+      );
+
+      const restoreQuestionIfOpenable = () => {
+        if (
+          !this.declinedOperations.has(params.operationId) &&
+          !this.destroyedWindows.has(ownerWindowId) &&
+          !this.shuttingDown
+        ) {
+          this.runner.updateAccess(
+            ownerWindowId,
+            params.operationId,
+            savedPreviousAccess,
+            true,
+          );
+        }
+      };
+
+      if (this.hasPendingUnconfirmedStops()) {
+        const cleared = await this.retryUnconfirmedStops();
+        if (this.destroyedWindows.has(ownerWindowId)) {
+          return { ok: false, failure: { code: 'unexpected' } };
+        }
+        if (this.shuttingDown || !cleared) {
+          restoreQuestionIfOpenable();
+          return {
+            ok: false,
+            failure: { code: 'busy', operationId: params.operationId },
+          };
+        }
+      }
+
+      if (!(await this.isCheckoutActive(checkout))) {
+        restoreQuestionIfOpenable();
+        return {
+          ok: false,
+          failure: { code: 'unexpected', operationId: params.operationId },
+        };
+      }
+      if (this.destroyedWindows.has(ownerWindowId) || this.shuttingDown) {
+        return { ok: false, failure: { code: 'unexpected' } };
+      }
+
+      const answerGeneration = this.account.generation;
+      return this.runWindowScoped(
+        ownerWindowId,
+        async (signal) => {
+          const ghPath = await this.resolveGhPath(signal);
+          const manualCmd = manualSetupGitCommand(ghPath, this.platform);
+          const pushAllowed = await this.resolveCanPush(
+            params.operationId,
+            remoteNodeId,
+            answerGeneration,
+            signal,
+          );
+          if (
+            pushAllowed === null ||
+            this.destroyedWindows.has(ownerWindowId) ||
+            this.shuttingDown
+          ) {
+            restoreQuestionIfOpenable();
+            return {
+              ok: false,
+              failure: { code: 'unexpected', operationId: params.operationId },
+            };
+          }
+
+          const context = this.buildGitAccessContext(
+            ownerWindowId,
+            record,
+            checkout,
+            expectedRemote,
+            savedPreviousAccess,
+            pushAllowed,
+            ghPath,
+            answerGeneration,
+            answerToken,
+          );
+          const next = await this.gitAccess.answer(context, 'allow', signal);
+          if (this.destroyedWindows.has(ownerWindowId) || this.shuttingDown) {
+            return { ok: false, failure: { code: 'unexpected' } };
+          }
+          this.applyAccessResult(
+            ownerWindowId,
+            params.operationId,
+            next,
+            manualCmd,
+          );
+          const updated = this.runner.getOperation(
+            ownerWindowId,
+            params.operationId,
+          );
+          return updated
+            ? { ok: true, value: projectOperation(updated) }
+            : { ok: false, failure: { code: 'unexpected' } };
+        },
+        READ_TIMEOUT_MS,
+      );
+    })().finally(() => {
+      finished = true;
+      if (this.inFlightAnswer.get(accessKey) === task) {
+        this.inFlightAnswer.delete(accessKey);
+      }
+      if (
+        answerToken &&
+        this.activeAnswerTokens.get(params.operationId) === answerToken
+      ) {
+        this.activeAnswerTokens.delete(params.operationId);
+      }
+    });
+
+    if (!finished) {
+      this.inFlightAnswer.set(accessKey, task);
+    }
+    return task;
   }
 
   async showFolder(
@@ -1539,6 +1790,7 @@ export class GithubSetupService {
     const processPromise = this.processes.terminateAll();
 
     await Promise.all([
+      this.stopRetryPromise,
       this.activeInstall?.promise,
       this.activeSignIn?.resolvePromise,
       this.activeSignIn?.promise,
@@ -1546,9 +1798,15 @@ export class GithubSetupService {
     ]);
 
     let installConfirmed = true;
-    if (this.activeInstall?.state === 'stop-failed') {
+    if (
+      this.activeInstall?.state === 'stop-failed' ||
+      this.bootRecoveryStopFailed
+    ) {
       installConfirmed = await this.installer.retryStop().catch(() => false);
-      if (installConfirmed) this.activeInstall = null;
+      if (installConfirmed) {
+        this.activeInstall = null;
+        this.bootRecoveryStopFailed = false;
+      }
     }
 
     let signInConfirmed = true;
@@ -1561,7 +1819,9 @@ export class GithubSetupService {
       runnerPromise,
       processPromise,
     ]);
-    const commandsConfirmed = await this.commands.retryStop().catch(() => false);
+    const commandsConfirmed = await this.commands
+      .retryStop()
+      .catch(() => false);
     this.bumpAndEmit();
 
     return runnerResult === 'confirmed' &&
@@ -1577,11 +1837,25 @@ export class GithubSetupService {
     ownerWindowId: OwnerWindowId,
     operationId: string,
   ): Promise<GithubResult<GithubOperationSnapshot>> {
+    const accessKey = `${ownerWindowId}:${operationId}`;
+    const pendingAnswer = this.inFlightAnswer.get(accessKey);
+    if (pendingAnswer) {
+      await pendingAnswer.catch(() => undefined);
+    }
     if (this.shuttingDown || this.destroyedWindows.has(ownerWindowId)) {
       return {
         ok: false,
         failure: { code: this.shuttingDown ? 'busy' : 'unexpected' },
       };
+    }
+    if (this.hasPendingUnconfirmedStops()) {
+      const cleared = await this.retryUnconfirmedStops();
+      if (this.destroyedWindows.has(ownerWindowId)) {
+        return { ok: false, failure: { code: 'unexpected' } };
+      }
+      if (this.shuttingDown || !cleared) {
+        return { ok: false, failure: { code: 'busy' } };
+      }
     }
     const view = this.runner.getOperation(ownerWindowId, operationId);
     if (!view) {
@@ -1615,7 +1889,7 @@ export class GithubSetupService {
       this.runner.markOpened(ownerWindowId, operationId, true);
     }
     if (!active) {
-      if (savedPreviousAccess !== 'declined') {
+      if (!this.declinedOperations.has(operationId)) {
         this.runner.updateAccess(
           ownerWindowId,
           operationId,
@@ -1693,7 +1967,10 @@ export class GithubSetupService {
     access: GitAccessState,
     manualCmd: string,
   ): void {
-    if (access === 'declined') {
+    if (
+      access === 'declined' ||
+      (this.declinedOperations.has(operationId) && access === 'needs-setup')
+    ) {
       this.declinedOperations.add(operationId);
       this.runner.updateAccess(
         ownerWindowId,
@@ -1735,6 +2012,8 @@ export class GithubSetupService {
     savedPreviousAccess: GitAccessState,
     pushAllowed: boolean,
     ghPath: string | undefined,
+    accountGeneration: AccountGeneration = record.accountGeneration,
+    answerToken?: symbol,
   ): GitAccessContext {
     return {
       checkout: checkout.realPath,
@@ -1748,7 +2027,7 @@ export class GithubSetupService {
       ownerWindowId,
       currentWindowId: () => this.mainWindow.mainWindowId(),
       login: record.login,
-      accountGeneration: record.accountGeneration,
+      accountGeneration,
       currentAccount: () => ({
         login: this.account.actor?.login ?? '',
         generation: this.account.generation,
@@ -1758,14 +2037,21 @@ export class GithubSetupService {
           ownerWindowId,
           record.operationId,
         );
-        return Boolean(
-          current &&
-            current.record.opened &&
-            current.record.questionOpen &&
-            current.record.access !== 'declined' &&
-            !this.declinedOperations.has(record.operationId) &&
-            !this.destroyedWindows.has(ownerWindowId),
-        );
+        if (
+          !current ||
+          !current.record.opened ||
+          current.record.access === 'declined' ||
+          this.declinedOperations.has(record.operationId) ||
+          this.destroyedWindows.has(ownerWindowId)
+        ) {
+          return false;
+        }
+        if (answerToken !== undefined) {
+          return (
+            this.activeAnswerTokens.get(record.operationId) === answerToken
+          );
+        }
+        return current.record.questionOpen;
       },
       previousAccess: () => savedPreviousAccess,
       permissions: { push: pushAllowed },
@@ -1853,6 +2139,12 @@ export class GithubSetupService {
         this.lastInstall = nextState;
       }
       this.bumpAndEmit();
+      if (
+        this.destroyedWindows.has(active.ownerWindowId) &&
+        !this.shuttingDown
+      ) {
+        void this.retryUnconfirmedStops(true);
+      }
       return;
     }
     if (this.activeInstall === active) {
@@ -1923,6 +2215,12 @@ export class GithubSetupService {
         this.lastSignIn = { attemptId: active.attemptId, state: 'stop-failed' };
       }
       this.bumpAndEmit();
+      if (
+        this.destroyedWindows.has(active.ownerWindowId) &&
+        !this.shuttingDown
+      ) {
+        void this.retryUnconfirmedStops(true);
+      }
       return;
     }
 
@@ -1945,6 +2243,9 @@ export class GithubSetupService {
     if (this.destroyedWindows.has(windowId)) return;
     this.abortWindowControllers(windowId);
     this.api.revokeWindow(windowId);
+    if (this.inFlightReadiness?.ownerWindowId === windowId) {
+      this.inFlightReadiness = null;
+    }
     if (this.activeSignIn?.ownerWindowId === windowId) {
       this.activeSignIn.promptAllowed = false;
     }
@@ -1960,6 +2261,9 @@ export class GithubSetupService {
       this.readiness = null;
       this.readinessOwnerWindowId = null;
     }
+    if (this.inFlightReadiness?.ownerWindowId === windowId) {
+      this.inFlightReadiness = null;
+    }
     if (this.lastInstallOwnerWindowId === windowId) {
       this.lastInstall = null;
       this.lastInstallOwnerWindowId = null;
@@ -1974,10 +2278,182 @@ export class GithubSetupService {
       this.lastSignInOwnerWindowId = null;
     }
     this.runner.handleWindowDestroyed(windowId);
+    if (!this.shuttingDown && this.hasPendingUnconfirmedStops()) {
+      void this.retryUnconfirmedStops();
+    }
+  }
+
+  private hasPendingUnconfirmedStops(): boolean {
+    return (
+      this.stopRetryPromise !== null ||
+      this.bootRecoveryStopFailed ||
+      this.activeInstall?.state === 'stop-failed' ||
+      this.activeSignIn?.state === 'stop-failed' ||
+      this.commands.hasUnconfirmed() ||
+      (this.processes.hasFenced?.() ?? false) ||
+      this.runner.hasStopFailed()
+    );
+  }
+
+  private retryUnconfirmedStops(fromNewStop = false): Promise<boolean> {
+    if (this.shuttingDown) return Promise.resolve(false);
+    if (this.stopRetryPromise) {
+      if (fromNewStop) this.retryNeededAfterCurrent = true;
+      return this.stopRetryPromise;
+    }
+    this.retryNeededAfterCurrent = false;
+    const promise = this.runRetryUnconfirmedStops().finally(() => {
+      if (this.stopRetryPromise === promise) {
+        this.stopRetryPromise = null;
+      }
+    });
+    this.stopRetryPromise = promise;
+    return promise;
+  }
+
+  private async runRetryUnconfirmedStops(): Promise<boolean> {
+    let allClear: boolean;
+    do {
+      this.retryNeededAfterCurrent = false;
+      if (this.shuttingDown) return false;
+
+      let changed = false;
+      const tasks: Array<Promise<boolean>> = [];
+
+      if (this.activeInstall?.state === 'stop-failed') {
+        const active = this.activeInstall;
+        tasks.push(
+          this.installer
+            .retryStop()
+            .catch(() => false)
+            .then((confirmed) => {
+              if (confirmed) {
+                if (this.activeInstall === active) {
+                  this.activeInstall = null;
+                }
+                if (!this.destroyedWindows.has(active.ownerWindowId)) {
+                  this.lastInstall = {
+                    installId: active.installId,
+                    state: 'cancelled',
+                    stage: active.stage,
+                  };
+                }
+                changed = true;
+              }
+              return confirmed;
+            }),
+        );
+      } else if (this.bootRecoveryStopFailed) {
+        tasks.push(
+          this.installer
+            .retryStop()
+            .catch(() => false)
+            .then((confirmed) => {
+              if (confirmed) {
+                this.bootRecoveryStopFailed = false;
+                changed = true;
+              }
+              return confirmed;
+            }),
+        );
+      }
+
+      if (this.activeSignIn?.state === 'stop-failed') {
+        const active = this.activeSignIn;
+        tasks.push(
+          this.signIn
+            .retryStop()
+            .catch(() => false)
+            .then((confirmed) => {
+              if (confirmed) {
+                if (this.activeSignIn === active) {
+                  this.activeSignIn = null;
+                }
+                if (!this.destroyedWindows.has(active.ownerWindowId)) {
+                  this.lastSignIn = {
+                    attemptId: active.attemptId,
+                    state: 'cancelled',
+                  };
+                }
+                changed = true;
+              }
+              return confirmed;
+            }),
+        );
+      }
+
+      if (this.runner.hasStopFailed()) {
+        tasks.push(this.runner.retryStopFailed().catch(() => false));
+      }
+
+      if (this.commands.hasUnconfirmed()) {
+        tasks.push(this.commands.retryStop().catch(() => false));
+      }
+
+      tasks.push(
+        this.processes
+          .retryFenced()
+          .then((res) => res === 'confirmed')
+          .catch(() => false),
+      );
+
+      const results = await Promise.all(tasks);
+      if (this.shuttingDown) return false;
+
+      allClear = results.every(Boolean);
+      if (changed) {
+        this.bumpAndEmit();
+      } else {
+        this.pushBusyChange();
+      }
+    } while (this.retryNeededAfterCurrent && !this.shuttingDown);
+
+    return allClear && !this.shuttingDown;
+  }
+
+  private syncLostAccountReadiness(forceBump = false): void {
+    const readinessStale =
+      this.readiness !== null &&
+      (!this.account.actor ||
+        this.readiness.accountGeneration !== this.account.generation);
+    if (readinessStale) {
+      this.readiness = null;
+      this.readinessOwnerWindowId = null;
+    }
+    if (readinessStale || forceBump) {
+      this.bumpAndEmit();
+    }
   }
 
   private handleRunnerChange(): void {
+    if (
+      this.readiness !== null &&
+      (!this.account.actor ||
+        this.readiness.accountGeneration !== this.account.generation)
+    ) {
+      this.readiness = null;
+      this.readinessOwnerWindowId = null;
+    }
     this.bumpAndEmit();
+  }
+
+  private handleFenceChange(): void {
+    if (this.shuttingDown) return;
+    if (!this.processes.hasFenced?.() && this.commands.hasUnconfirmed()) {
+      // The children ended, so this only releases the records of their commands.
+      void this.commands
+        .retryStop()
+        .catch(() => false)
+        .then(() => this.pushBusyChange());
+      return;
+    }
+    this.pushBusyChange();
+  }
+
+  private pushBusyChange(): void {
+    if (!this.shuttingDown && this.isBusy() !== this.lastReportedBusy) {
+      this.bumpAndEmit();
+    }
   }
 
   private bumpAndEmit(): void {
@@ -2019,7 +2495,10 @@ export class GithubSetupService {
       this.shuttingDown ||
       this.activeInstall !== null ||
       this.activeSignIn !== null ||
-      this.signingOut
+      this.signingOut ||
+      this.bootRecoveryStopFailed ||
+      this.commands.hasUnconfirmed() ||
+      (this.processes.hasFenced?.() ?? false)
     );
   }
 

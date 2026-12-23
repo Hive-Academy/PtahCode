@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import type { SpawnedProcessHandle } from '@ptah-extension/platform-core';
-import { GhUseLock } from './gh-executable-resolver';
+import { GhExecutableResolver, GhUseLock } from './gh-executable-resolver';
 import * as pathChecks from './gh-paths';
 import { GhProcess } from './gh-process';
 import * as catalog from './gh-release-catalog';
@@ -17,6 +17,7 @@ import type {
   GhResolution,
   GhResolverPort,
   MainWindowPort,
+  OperationRecord,
   OwnedProcess,
   OwnerWindowId,
 } from './github-ports';
@@ -222,31 +223,28 @@ function createHarness(
   const processes: Harness['processes'] = {
     start: (input) => processHandler(input),
     terminateAll: terminateAllMock,
+    retryFenced: async () => 'confirmed',
   };
 
   const ghResolver: Harness['ghResolver'] = {
-    resolve: jest.fn(
-      async (): Promise<GhResolution> => ({
-        kind: 'ready',
-        path: '/usr/bin/gh',
-        version: catalog.GH_VERSION,
-        origin: 'user',
-        guard: {},
-      }),
-    ),
+    resolve: jest.fn(async (): Promise<GhResolution> => ({
+      kind: 'ready',
+      path: '/usr/bin/gh',
+      version: catalog.GH_VERSION,
+      origin: 'user',
+      guard: {},
+    })),
     invalidate: jest.fn(),
     setManagedBlocked: jest.fn(),
   };
   const gitResolver: GhResolverPort = {
-    resolve: jest.fn(
-      async (): Promise<GhResolution> => ({
-        kind: 'ready',
-        path: '/usr/bin/git',
-        version: '2.45.0',
-        origin: 'user',
-        guard: {},
-      }),
-    ),
+    resolve: jest.fn(async (): Promise<GhResolution> => ({
+      kind: 'ready',
+      path: '/usr/bin/git',
+      version: '2.45.0',
+      origin: 'user',
+      guard: {},
+    })),
     invalidate: jest.fn(),
   };
 
@@ -642,11 +640,7 @@ async function waitForOperationSettlement(
     const op = service
       .getState(ownerWindowId)
       .operations.find((o) => o.operationId === operationId);
-    if (
-      op &&
-      op.state !== 'running' &&
-      op.state !== 'cancelling'
-    ) {
+    if (op && op.state !== 'running' && op.state !== 'cancelling') {
       return;
     }
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -674,7 +668,9 @@ describe('GithubSetupService', () => {
 
   it('starts code-free with no checks on getState, deduplicates readiness, and advances revisions', async () => {
     const h = createTrackedHarness();
-    h.setProcessHandler(makeFakeRepoHandler({ login: 'alice', nodeId: 'USR_A' }));
+    h.setProcessHandler(
+      makeFakeRepoHandler({ login: 'alice', nodeId: 'USR_A' }),
+    );
 
     const initial = h.service.getState(1);
     expect(initial).toEqual({
@@ -836,7 +832,9 @@ describe('GithubSetupService', () => {
     await waitForOperationSettlement(h.service, 1, opCRes.value.operationId);
 
     // Opened + settled A was pruned; unopened B stayed retained alongside C.
-    const opsAfterC = h.service.getState(1).operations.map((o) => o.operationId);
+    const opsAfterC = h.service
+      .getState(1)
+      .operations.map((o) => o.operationId);
     expect(opsAfterC).not.toContain(opAId);
     expect(opsAfterC).toContain(opBRes.value.operationId);
     expect(opsAfterC).toContain(opCRes.value.operationId);
@@ -1038,9 +1036,10 @@ describe('GithubSetupService', () => {
     expect(
       await h.service.listRepositories(1, { page: 1, accountGeneration: gen1 }),
     ).toEqual({ ok: false, failure: { code: 'identity-changed' } });
-    expect(
-      await h.service.listOwners(1, { accountGeneration: gen1 }),
-    ).toEqual({ ok: false, failure: { code: 'identity-changed' } });
+    expect(await h.service.listOwners(1, { accountGeneration: gen1 })).toEqual({
+      ok: false,
+      failure: { code: 'identity-changed' },
+    });
     expect(
       await h.service.signOut(1, {
         expectedLogin: 'alice',
@@ -1250,7 +1249,10 @@ describe('GithubSetupService', () => {
         return {
           stdout: asyncBytes(['']),
           stderr: asyncBytes(['']),
-          end: signOutGate.promise.then(() => ({ kind: 'closed' as const, code: 0 })),
+          end: signOutGate.promise.then(() => ({
+            kind: 'closed' as const,
+            code: 0,
+          })),
           stop: async () => {
             signOutGate.resolve();
             return 'confirmed';
@@ -1287,7 +1289,10 @@ describe('GithubSetupService', () => {
         return {
           stdout: asyncBytes(['']),
           stderr,
-          end: loginEnd.promise.then(() => ({ kind: 'closed' as const, code: 0 })),
+          end: loginEnd.promise.then(() => ({
+            kind: 'closed' as const,
+            code: 0,
+          })),
           stop: async () => {
             stderr.end();
             loginEnd.resolve();
@@ -1342,7 +1347,10 @@ describe('GithubSetupService', () => {
         return {
           stdout: asyncBytes(['']),
           stderr: stderr2,
-          end: loginEnd2.promise.then(() => ({ kind: 'closed' as const, code: 0 })),
+          end: loginEnd2.promise.then(() => ({
+            kind: 'closed' as const,
+            code: 0,
+          })),
           stop: async () => {
             stderr2.end();
             loginEnd2.resolve();
@@ -1534,14 +1542,16 @@ describe('GithubSetupService', () => {
     const h = createTrackedHarness();
     const idGate = deferred<void>();
     h.setProcessHandler((input) => {
-      if (
-        basename(input.path) === 'gh' &&
-        input.args.includes('user')
-      ) {
+      if (basename(input.path) === 'gh' && input.args.includes('user')) {
         return {
-          stdout: asyncBytes([httpReply(200, { login: 'alice', node_id: 'USR_A' })]),
+          stdout: asyncBytes([
+            httpReply(200, { login: 'alice', node_id: 'USR_A' }),
+          ]),
           stderr: asyncBytes(['']),
-          end: idGate.promise.then(() => ({ kind: 'closed' as const, code: 0 })),
+          end: idGate.promise.then(() => ({
+            kind: 'closed' as const,
+            code: 0,
+          })),
           stop: async () => {
             idGate.resolve();
             return 'confirmed';
@@ -1558,7 +1568,8 @@ describe('GithubSetupService', () => {
       accountGeneration: r1.accountGeneration,
     });
     const dest = await h.service.chooseDestination(1);
-    if (!owners.ok || !dest.ok || !dest.value) throw new Error('Expected grants');
+    if (!owners.ok || !dest.ok || !dest.value)
+      throw new Error('Expected grants');
 
     // Now gate the identity pre-check inside runCreateFlow so cancel fires before dispatch.
     const preDispatchGate = deferred<void>();
@@ -1669,28 +1680,24 @@ describe('GithubSetupService', () => {
     jest.spyOn(pathChecks, 'executableGuard').mockReturnValue({});
 
     const ghResolver: GhResolverPort & { setManagedBlocked: jest.Mock } = {
-      resolve: jest.fn(
-        async (): Promise<GhResolution> => ({
-          kind: 'ready',
-          path: '/usr/bin/gh',
-          version: catalog.GH_VERSION,
-          origin: 'user',
-          guard: {},
-        }),
-      ),
+      resolve: jest.fn(async (): Promise<GhResolution> => ({
+        kind: 'ready',
+        path: '/usr/bin/gh',
+        version: catalog.GH_VERSION,
+        origin: 'user',
+        guard: {},
+      })),
       invalidate: jest.fn(),
       setManagedBlocked: jest.fn(),
     };
     const gitResolver: GhResolverPort = {
-      resolve: jest.fn(
-        async (): Promise<GhResolution> => ({
-          kind: 'ready',
-          path: '/usr/bin/git',
-          version: '2.45.0',
-          origin: 'user',
-          guard: {},
-        }),
-      ),
+      resolve: jest.fn(async (): Promise<GhResolution> => ({
+        kind: 'ready',
+        path: '/usr/bin/git',
+        version: '2.45.0',
+        origin: 'user',
+        guard: {},
+      })),
       invalidate: jest.fn(),
     };
     const service = new GithubSetupService({
@@ -1771,7 +1778,9 @@ describe('GithubSetupService', () => {
     jest.spyOn(pathChecks, 'executableGuard').mockReturnValue({});
 
     h.setRequestHandler(async () => {
-      throw new Error(`Redirect failed for ${SYNTHETIC_SIGNED_URL} token=${SYNTHETIC_TOKEN}`);
+      throw new Error(
+        `Redirect failed for ${SYNTHETIC_SIGNED_URL} token=${SYNTHETIC_TOKEN}`,
+      );
     });
 
     const installStart = await h.service.installCli(1);
@@ -1837,7 +1846,9 @@ describe('GithubSetupService', () => {
       ok: false,
       failure: { code: 'unexpected' },
     });
-    expect(await h.service.cancelInstall(1, inst.value.installId)).toMatchObject({
+    expect(
+      await h.service.cancelInstall(1, inst.value.installId),
+    ).toMatchObject({
       ok: true,
       value: { installId: inst.value.installId, state: 'cancelled' },
     });
@@ -1960,7 +1971,11 @@ describe('GithubSetupService', () => {
       visibility: 'private',
     });
     if (!unconfirmed.ok) throw new Error('Expected create start');
-    await waitForOperationSettlement(h.service, 1, unconfirmed.value.operationId);
+    await waitForOperationSettlement(
+      h.service,
+      1,
+      unconfirmed.value.operationId,
+    );
     const checked = await h.service.checkCreated(
       1,
       unconfirmed.value.operationId,
@@ -2045,7 +2060,10 @@ describe('GithubSetupService', () => {
     if (!op.ok) throw new Error('Expected op');
     await cloneStarted.promise;
     const cancel1 = await h.service.cancelOperation(1, op.value.operationId);
-    expect(cancel1).toMatchObject({ ok: true, value: { state: 'stop-failed' } });
+    expect(cancel1).toMatchObject({
+      ok: true,
+      value: { state: 'stop-failed' },
+    });
     expect(h.service.getState(1).busy).toBe(true);
 
     h.mainWindow.triggerDestroyed(1);
@@ -2058,5 +2076,983 @@ describe('GithubSetupService', () => {
       busy: false,
       operations: [],
     });
+  });
+
+  it('recovers fenced reads and resolver probes via retryFenced() with real GhProcess (N1)', async () => {
+    const root = fs.mkdtempSync(join(tmpdir(), 'gh-facade-n1-'));
+    roots.push(root);
+    let groupGone = false;
+    let currentEvents = new EventEmitter();
+    let failKill = true;
+    const spawnedChildren: EventEmitter[] = [];
+
+    const spawnProcess = jest.fn(
+      (req: { args: readonly string[]; stdin?: string }) => {
+        const events = new EventEmitter();
+        currentEvents = events;
+        spawnedChildren.push(events);
+        const stdout = new PassThrough();
+        const stderr = new PassThrough();
+        const pid = 5000 + spawnedChildren.length;
+        const handle: SpawnedProcessHandle = Object.assign(events, {
+          whenSpawned: Promise.resolve(pid),
+          pid,
+          killed: false,
+          exitCode: null,
+          kill: () => false,
+          stdin: new PassThrough(),
+          stdout,
+          stderr,
+        });
+
+        if (
+          req.args.includes(
+            'user/repos?sort=pushed&per_page=50&page=1&affiliation=owner,collaborator,organization_member',
+          )
+        ) {
+          // Leave this repository read hanging until aborted & closed manually.
+          return handle;
+        }
+
+        setImmediate(() => {
+          if (req.args.includes('--version')) {
+            stdout.end(`gh version ${catalog.GH_VERSION}\n`);
+          } else if (req.args.includes('user')) {
+            stdout.end(httpReply(200, { login: 'alice', node_id: 'USR_A' }));
+          } else if (req.args.includes('status')) {
+            stdout.end('Logged in to github.com account alice (keyring)\n');
+          }
+          stderr.end();
+          events.emit('close', 0);
+        });
+        return handle;
+      },
+    );
+
+    const lock = new GhUseLock();
+    const realProcesses = new GhProcess(
+      { spawnProcess },
+      {
+        platform: 'linux',
+        lock,
+        killTree: jest.fn(async (_pid, _sig, onError) => {
+          if (failKill) onError?.(new Error('kill error'));
+        }),
+        groupAbsent: () => groupGone,
+        stopMs: 15,
+      },
+    );
+    jest.spyOn(pathChecks, 'executableGuard').mockReturnValue({});
+
+    const ghResolver: GhResolverPort & { setManagedBlocked: jest.Mock } = {
+      resolve: jest.fn(async (): Promise<GhResolution> => ({
+        kind: 'ready',
+        path: '/usr/bin/gh',
+        version: catalog.GH_VERSION,
+        origin: 'user',
+        guard: {},
+      })),
+      invalidate: jest.fn(),
+      setManagedBlocked: jest.fn(),
+    };
+    const gitResolver: GhResolverPort = {
+      resolve: jest.fn(async (): Promise<GhResolution> => ({
+        kind: 'ready',
+        path: '/usr/bin/git',
+        version: '2.45.0',
+        origin: 'user',
+        guard: {},
+      })),
+      invalidate: jest.fn(),
+    };
+
+    let reloadListener: ((id: OwnerWindowId) => void) | undefined;
+    const service = new GithubSetupService({
+      processes: realProcesses,
+      lock,
+      ghResolver,
+      gitResolver,
+      request: {
+        request: async () => ({ status: 200, body: asyncBytes(['']) }),
+      },
+      mainWindow: {
+        mainWindowId: () => 1,
+        captureDelivery: () => (d) => d(),
+        onReload: (l) => {
+          reloadListener = l;
+          return () => undefined;
+        },
+        onDestroyed: () => () => undefined,
+      },
+      folderPicker: {
+        chooseDirectory: async () => root,
+        showFolder: async () => true,
+      },
+      externalPage: { open: async () => true },
+      getActiveWorkspacePath: () => null,
+      cwd: root,
+      installSupported: true,
+      platform: 'linux',
+    });
+
+    groupGone = true;
+    const r0 = await service.getReadiness(1);
+    expect(r0.account).toMatchObject({ state: 'signed-in', login: 'alice' });
+
+    // Start listRepositories, then reload window 1 while kill fails -> unconfirmed stop fence.
+    groupGone = false;
+    const listPending = service.listRepositories(1, {
+      page: 1,
+      accountGeneration: r0.accountGeneration,
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    const listEvents = currentEvents;
+    reloadListener?.(1);
+    const listRes = await listPending;
+    expect(listRes).toEqual({ ok: false, failure: { code: 'stop-failed' } });
+    expect(service.getState(1).busy).toBe(true);
+
+    // While fence remains unconfirmed, readiness fails check-failed and sign-in returns busy.
+    expect(await service.getReadiness(1, { refresh: true })).toMatchObject({
+      git: { state: 'check-failed' },
+      cli: { state: 'check-failed' },
+      account: { state: 'check-failed' },
+    });
+    expect(await service.startSignIn(1)).toEqual({
+      ok: false,
+      failure: { code: 'busy' },
+    });
+
+    // Once child exits and group is gone, next read/start retries fenced stop and recovers.
+    listEvents.emit('close', 0);
+    groupGone = true;
+    failKill = false;
+    const r1 = await service.getReadiness(1, { refresh: true });
+    expect(r1.account).toMatchObject({ state: 'signed-in', login: 'alice' });
+    expect(service.getState(1).busy).toBe(false);
+
+    // A normal stop after a reload, and an end after a failed stop, both reach the window by push.
+    const busyPushes: boolean[] = [];
+    const unsubscribe = service.onChange((_id, push) => {
+      if ('state' in push && push.state) busyPushes.push(push.state.busy);
+    });
+    for (const failed of [false, true]) {
+      failKill = failed;
+      const pending = service.listRepositories(1, {
+        page: 1,
+        accountGeneration: r1.accountGeneration,
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      const events = currentEvents;
+      reloadListener?.(1);
+      expect(service.getState(1).busy).toBe(true);
+      if (failed) {
+        expect(await pending).toEqual({
+          ok: false,
+          failure: { code: 'stop-failed' },
+        });
+        expect(busyPushes.at(-1)).toBe(true);
+      }
+      events.emit('close', 0);
+      await pending;
+      await new Promise((r) => setTimeout(r, 5));
+      expect(busyPushes.at(-1)).toBe(false);
+    }
+    unsubscribe();
+    expect(service.getState(1).busy).toBe(false);
+
+    // Also test a fenced resolver --version probe (only GhProcess knows that child).
+    const probeChildEvents = new EventEmitter();
+    const probeHandle: SpawnedProcessHandle = Object.assign(probeChildEvents, {
+      whenSpawned: Promise.resolve(6001),
+      pid: 6001,
+      killed: false,
+      exitCode: null,
+      kill: () => false,
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+    });
+    let probeCall = 0;
+    const probeSpawner = {
+      spawnProcess: jest.fn((req: { args: readonly string[] }) => {
+        if (req.args.includes('--version')) {
+          probeCall++;
+          if (probeCall === 1) return probeHandle;
+          const okEvents = new EventEmitter();
+          const okOut = new PassThrough();
+          const okErr = new PassThrough();
+          setImmediate(() => {
+            okOut.end(`gh version ${catalog.GH_VERSION}\n`);
+            okErr.end();
+            okEvents.emit('close', 0);
+          });
+          return Object.assign(okEvents, {
+            whenSpawned: Promise.resolve(6002),
+            pid: 6002,
+            killed: false,
+            exitCode: null,
+            kill: () => false,
+            stdin: new PassThrough(),
+            stdout: okOut,
+            stderr: okErr,
+          }) satisfies SpawnedProcessHandle;
+        }
+        return spawnProcess(req as { args: readonly string[]; stdin?: string });
+      }),
+    };
+    const probeLock = new GhUseLock();
+    let probeGroupGone = false;
+    const probeProcesses = new GhProcess(probeSpawner, {
+      platform: 'linux',
+      lock: probeLock,
+      killTree: jest.fn(async (_pid, _sig, onError) => {
+        onError?.(new Error('kill failed'));
+      }),
+      groupAbsent: () => probeGroupGone,
+      stopMs: 15,
+    });
+    const realGhDir = join(root, 'bin');
+    fs.mkdirSync(realGhDir, { recursive: true });
+    const fakeGhBin = join(realGhDir, 'gh');
+    fs.writeFileSync(fakeGhBin, 'stub');
+    fs.chmodSync(fakeGhBin, 0o755);
+    const realGhResolver = Object.assign(
+      new GhExecutableResolver(
+        {
+          processes: probeProcesses,
+          lock: probeLock,
+          cwd: root,
+          env: { PATH: realGhDir },
+          platform: 'linux',
+          timeoutMs: 15,
+        },
+        'gh',
+      ),
+      { setManagedBlocked: jest.fn() },
+    );
+    const probeService = new GithubSetupService({
+      processes: probeProcesses,
+      lock: probeLock,
+      ghResolver: realGhResolver,
+      gitResolver,
+      request: {
+        request: async () => ({ status: 200, body: asyncBytes(['']) }),
+      },
+      mainWindow: {
+        mainWindowId: () => 1,
+        captureDelivery: () => (d) => d(),
+        onReload: () => () => undefined,
+        onDestroyed: () => () => undefined,
+      },
+      folderPicker: {
+        chooseDirectory: async () => root,
+        showFolder: async () => true,
+      },
+      externalPage: { open: async () => true },
+      getActiveWorkspacePath: () => null,
+      cwd: root,
+      installSupported: true,
+      platform: 'linux',
+    });
+
+    const probeFail = await probeService.getReadiness(1);
+    expect(probeFail.cli.state).toBe('check-failed');
+    await new Promise((r) => setTimeout(r, 25));
+    expect(probeService.getState(1).busy).toBe(true);
+
+    probeChildEvents.emit('close', 0);
+    probeGroupGone = true;
+    const probeRecovered = await probeService.getReadiness(1, {
+      refresh: true,
+    });
+    expect(probeRecovered.cli.state).toBe('ready');
+    expect(probeService.getState(1).busy).toBe(false);
+  });
+
+  it('retries ownerless stop-failed sign-in, install, and boot recovery on destruction and before starts, and prevents concurrent starts from both passing (N3, Y2)', async () => {
+    const h = createTrackedHarness();
+    let allowSignInStop = false;
+    let signInStopCalls = 0;
+    const signInEnd = deferred<{ kind: 'closed'; code: number | null }>();
+    h.setProcessHandler((input) => {
+      if (input.args[0] === 'auth' && input.args[1] === 'login') {
+        return {
+          stdout: asyncBytes(['']),
+          stderr: asyncBytes([
+            `one-time code: ${SYNTHETIC_DEVICE_CODE}\n${SIGN_IN_DEVICE_ADDRESS}\n`,
+          ]),
+          end: signInEnd.promise,
+          stop: async () => {
+            signInStopCalls++;
+            if (!allowSignInStop) return 'unconfirmed';
+            signInEnd.resolve({ kind: 'closed', code: 0 });
+            return 'confirmed';
+          },
+        };
+      }
+      return makeFakeRepoHandler({ login: 'alice', nodeId: 'USR_A' })(input);
+    });
+
+    const signIn = await h.service.startSignIn(1);
+    if (!signIn.ok) throw new Error('Expected signIn start');
+    await new Promise((r) => setTimeout(r, 15));
+
+    // Window 1 destroyed -> signIn enters stop-failed -> host retries on ownerless entry -> still unconfirmed.
+    h.mainWindow.triggerDestroyed(1);
+    h.mainWindow.setMainWindow(2);
+    await new Promise((r) => setTimeout(r, 25));
+    expect(h.service.getState(2)).toMatchObject({ busy: true, signIn: null });
+    expect(signInStopCalls).toBeGreaterThanOrEqual(2);
+
+    // While unconfirmed, new starts in window 2 return busy.
+    expect(await h.service.installCli(2)).toEqual({
+      ok: false,
+      failure: { code: 'busy' },
+    });
+    expect(await h.service.startSignIn(2)).toEqual({
+      ok: false,
+      failure: { code: 'busy' },
+    });
+
+    // Once stop confirms, concurrent starts share one retry and only one acquires the slot!
+    allowSignInStop = true;
+    jest.spyOn(catalog, 'ghRelease').mockReturnValue(TEST_ASSET);
+    jest.spyOn(pathChecks, 'executableGuard').mockReturnValue({});
+    const dlGate = deferred<void>();
+    h.setRequestHandler(async (_url, signal) => {
+      signal.addEventListener('abort', () => dlGate.resolve(), { once: true });
+      await dlGate.promise;
+      throw new Error('aborted');
+    });
+
+    const [c1, c2] = await Promise.all([
+      h.service.installCli(2),
+      h.service.startSignIn(2),
+    ]);
+    const okCount = [c1.ok, c2.ok].filter(Boolean).length;
+    expect(okCount).toBe(1);
+    if (c1.ok) {
+      expect(c2).toEqual({ ok: false, failure: { code: 'busy' } });
+      await h.service.cancelInstall(2, c1.value.installId);
+    } else if (c2.ok) {
+      expect(c1).toEqual({ ok: false, failure: { code: 'busy' } });
+      await h.service.cancelSignIn(2, c2.value.attemptId);
+    }
+
+    // No retry after shutdown starts.
+    const callsAtShutdown = signInStopCalls;
+    await h.service.terminateAll();
+    expect(await h.service.startSignIn(2)).toEqual({
+      ok: false,
+      failure: { code: 'busy' },
+    });
+    expect(signInStopCalls).toBe(callsAtShutdown);
+  });
+
+  it('allows or declines Git access after an offline generation bump for the same login (N2)', async () => {
+    const h = createTrackedHarness();
+    let offline = false;
+    let gitAuthFail = true;
+    let setupGitCalls = 0;
+    let currentUser = { login: 'alice', nodeId: 'USR_A' };
+
+    h.setProcessHandler((input) => {
+      if (basename(input.path) === 'gh' && input.args[0] === 'api' && offline) {
+        return {
+          stdout: asyncBytes(['']),
+          stderr: asyncBytes(['network error']),
+          end: Promise.resolve({ kind: 'closed', code: 1 }),
+          stop: async () => 'confirmed',
+        };
+      }
+      if (
+        basename(input.path) === 'gh' &&
+        input.args[0] === 'auth' &&
+        input.args[1] === 'setup-git'
+      ) {
+        setupGitCalls++;
+        gitAuthFail = false;
+        return {
+          stdout: asyncBytes(['']),
+          stderr: asyncBytes(['']),
+          end: Promise.resolve({ kind: 'closed', code: 0 }),
+          stop: async () => 'confirmed',
+        };
+      }
+      return makeFakeRepoHandler({
+        login: currentUser.login,
+        nodeId: currentUser.nodeId,
+        gitAuthFail,
+      })(input);
+    });
+
+    const r1 = await h.service.getReadiness(1);
+    const dest = await h.service.chooseDestination(1);
+    if (!dest.ok || !dest.value) throw new Error('Expected dest');
+
+    const op1 = await h.service.startOperation(1, {
+      requestId: 'n2-op1',
+      expectedLogin: 'alice',
+      accountGeneration: r1.accountGeneration,
+      destinationId: dest.value.destinationId,
+      expectedChildPath: join(dest.value.parentPath, 'demo'),
+      kind: 'clone',
+      repository: 'alice/demo',
+    });
+    if (!op1.ok) throw new Error('Expected op1');
+    await waitForOperationSettlement(h.service, 1, op1.value.operationId);
+    const checkout1 = join(dest.value.parentPath, 'demo');
+    h.setActiveWorkspacePath(checkout1);
+    expect(
+      await h.service.checkGitAccess(1, op1.value.operationId),
+    ).toMatchObject({
+      ok: true,
+      value: { access: 'needs-setup' },
+    });
+
+    // Offline listRepositories advances accountGeneration, then online readiness restores alice at higher generation.
+    offline = true;
+    await h.service.listRepositories(1, {
+      page: 1,
+      accountGeneration: r1.accountGeneration,
+    });
+    offline = false;
+    const r2 = await h.service.getReadiness(1, { refresh: true });
+    expect(r2.accountGeneration).toBeGreaterThan(r1.accountGeneration);
+
+    // Allow succeeds with the same login despite the higher accountGeneration.
+    const allowed = await h.service.answerGitAccess(1, {
+      operationId: op1.value.operationId,
+      answer: 'allow',
+    });
+    expect(allowed).toMatchObject({
+      ok: true,
+      value: { access: 'verified' },
+    });
+    expect(setupGitCalls).toBe(1);
+
+    // Second clone: Not now succeeds even after generation bump and stays declined.
+    gitAuthFail = true;
+    const dir2 = join(h.root, 'parent2');
+    fs.mkdirSync(dir2, { recursive: true });
+    h.folderPicker.chooseDirectory = async () => dir2;
+    const dest2 = await h.service.chooseDestination(1);
+    if (!dest2.ok || !dest2.value) throw new Error('Expected dest2');
+    const op2 = await h.service.startOperation(1, {
+      requestId: 'n2-op2',
+      expectedLogin: 'alice',
+      accountGeneration: r2.accountGeneration,
+      destinationId: dest2.value.destinationId,
+      expectedChildPath: join(dest2.value.parentPath, 'demo'),
+      kind: 'clone',
+      repository: 'alice/demo',
+    });
+    if (!op2.ok) throw new Error('Expected op2');
+    await waitForOperationSettlement(h.service, 1, op2.value.operationId);
+    h.setActiveWorkspacePath(join(dest2.value.parentPath, 'demo'));
+    expect(
+      await h.service.checkGitAccess(1, op2.value.operationId),
+    ).toMatchObject({
+      ok: true,
+      value: { access: 'needs-setup' },
+    });
+
+    // Switch account to bob -> allow is refused (inconclusive).
+    currentUser = { login: 'bob', nodeId: 'USR_B' };
+    await h.service.getReadiness(1, { refresh: true });
+    const allowWrongUser = await h.service.answerGitAccess(1, {
+      operationId: op2.value.operationId,
+      answer: 'allow',
+    });
+    expect(allowWrongUser).toMatchObject({
+      ok: true,
+      value: { access: 'inconclusive' },
+    });
+    expect(setupGitCalls).toBe(1);
+
+    // Re-check as alice -> needs-setup, then switch to bob and decline -> stores declined.
+    currentUser = { login: 'alice', nodeId: 'USR_A' };
+    await h.service.getReadiness(1, { refresh: true });
+    expect(
+      await h.service.checkGitAccess(1, op2.value.operationId),
+    ).toMatchObject({
+      ok: true,
+      value: { access: 'needs-setup' },
+    });
+    currentUser = { login: 'bob', nodeId: 'USR_B' };
+    await h.service.getReadiness(1, { refresh: true });
+    const declined = await h.service.answerGitAccess(1, {
+      operationId: op2.value.operationId,
+      answer: 'not-now',
+    });
+    expect(declined).toMatchObject({
+      ok: true,
+      value: { access: 'declined' },
+    });
+    currentUser = { login: 'alice', nodeId: 'USR_A' };
+    expect(
+      await h.service.checkGitAccess(1, op2.value.operationId),
+    ).toMatchObject({
+      ok: true,
+      value: { access: 'declined' },
+    });
+  });
+
+  it('accepts one answer per open question in a turn and serializes concurrent checks (N4, Y3)', async () => {
+    const h = createTrackedHarness();
+    let gitAuthFail = true;
+    let setupGitCalls = 0;
+    const setupGate = deferred<void>();
+
+    h.setProcessHandler((input) => {
+      if (
+        basename(input.path) === 'gh' &&
+        input.args[0] === 'auth' &&
+        input.args[1] === 'setup-git'
+      ) {
+        setupGitCalls++;
+        gitAuthFail = false;
+        return {
+          stdout: asyncBytes(['']),
+          stderr: asyncBytes(['']),
+          end: setupGate.promise.then(() => ({
+            kind: 'closed' as const,
+            code: 0,
+          })),
+          stop: async () => 'confirmed',
+        };
+      }
+      return makeFakeRepoHandler({
+        login: 'alice',
+        nodeId: 'USR_A',
+        gitAuthFail,
+      })(input);
+    });
+
+    const r = await h.service.getReadiness(1);
+    const dest = await h.service.chooseDestination(1);
+    if (!dest.ok || !dest.value) throw new Error('Expected dest');
+    const op = await h.service.startOperation(1, {
+      requestId: 'n4-op',
+      expectedLogin: 'alice',
+      accountGeneration: r.accountGeneration,
+      destinationId: dest.value.destinationId,
+      expectedChildPath: join(dest.value.parentPath, 'demo'),
+      kind: 'clone',
+      repository: 'alice/demo',
+    });
+    if (!op.ok) throw new Error('Expected op');
+    await waitForOperationSettlement(h.service, 1, op.value.operationId);
+    h.setActiveWorkspacePath(join(dest.value.parentPath, 'demo'));
+    expect(
+      await h.service.checkGitAccess(1, op.value.operationId),
+    ).toMatchObject({
+      ok: true,
+      value: { access: 'needs-setup' },
+    });
+
+    // Two answers in the same turn (allow + allow, plus not-now) + concurrent check:
+    const pAllow1 = h.service.answerGitAccess(1, {
+      operationId: op.value.operationId,
+      answer: 'allow',
+    });
+    const pAllow2 = h.service.answerGitAccess(1, {
+      operationId: op.value.operationId,
+      answer: 'allow',
+    });
+    const pNotNow = h.service.answerGitAccess(1, {
+      operationId: op.value.operationId,
+      answer: 'not-now',
+    });
+    const pCheck = h.service.checkGitAccess(1, op.value.operationId);
+
+    expect(await pAllow2).toEqual({
+      ok: false,
+      failure: { code: 'unexpected', operationId: op.value.operationId },
+    });
+    expect(await pNotNow).toEqual({
+      ok: false,
+      failure: { code: 'unexpected', operationId: op.value.operationId },
+    });
+
+    setupGate.resolve();
+    expect(await pAllow1).toMatchObject({
+      ok: true,
+      value: { access: 'verified' },
+    });
+    expect(await pCheck).toMatchObject({
+      ok: true,
+      value: { access: 'verified' },
+    });
+    expect(setupGitCalls).toBe(1);
+  });
+
+  it('reports busy: false after a confirmed Retry stop that follows a failed host retry', async () => {
+    const h = createTrackedHarness();
+    const cloneStarted = deferred<void>();
+    let closeChild!: (v: { kind: 'closed'; code: number | null }) => void;
+    let stopResult: 'confirmed' | 'unconfirmed' = 'unconfirmed';
+    h.setProcessHandler((input) => {
+      if (basename(input.path) === 'git' && input.args.includes('clone')) {
+        cloneStarted.resolve();
+        return {
+          stdout: asyncBytes(['']),
+          stderr: asyncBytes(['']),
+          end: new Promise((resolve) => {
+            closeChild = resolve;
+          }),
+          stop: async () => stopResult,
+        };
+      }
+      return makeFakeRepoHandler({ login: 'alice', nodeId: 'USR_A' })(input);
+    });
+    const r = await h.service.getReadiness(1);
+    const dest = await h.service.chooseDestination(1);
+    if (!dest.ok || !dest.value) throw new Error('Expected dest');
+    const op = await h.service.startOperation(1, {
+      requestId: 'retry-stop-busy',
+      expectedLogin: 'alice',
+      accountGeneration: r.accountGeneration,
+      destinationId: dest.value.destinationId,
+      expectedChildPath: join(dest.value.parentPath, 'demo'),
+      kind: 'clone',
+      repository: 'alice/demo',
+    });
+    if (!op.ok) throw new Error('Expected op');
+    await cloneStarted.promise;
+    expect(
+      await h.service.cancelOperation(1, op.value.operationId),
+    ).toMatchObject({ value: { state: 'stop-failed' } });
+    // The host retries before this read, and the stop fails again.
+    await h.service.getReadiness(1, { refresh: true });
+    expect(h.service.getState(1).busy).toBe(true);
+
+    stopResult = 'confirmed';
+    closeChild({ kind: 'closed', code: null });
+    expect(
+      await h.service.cancelOperation(1, op.value.operationId),
+    ).toMatchObject({ value: { state: 'cancelled' } });
+    expect(h.pushes.at(-1)?.push).toMatchObject({ state: { busy: false } });
+    expect(h.service.getState(1).busy).toBe(false);
+  });
+
+  it('stores "Not now" while a check still waits for an unconfirmed stop', async () => {
+    const h = createTrackedHarness();
+    h.setProcessHandler(
+      makeFakeRepoHandler({
+        login: 'alice',
+        nodeId: 'USR_A',
+        gitAuthFail: true,
+      }),
+    );
+    const r = await h.service.getReadiness(1);
+    const dest = await h.service.chooseDestination(1);
+    if (!dest.ok || !dest.value) throw new Error('Expected dest');
+    const op = await h.service.startOperation(1, {
+      requestId: 'waiting-check',
+      expectedLogin: 'alice',
+      accountGeneration: r.accountGeneration,
+      destinationId: dest.value.destinationId,
+      expectedChildPath: join(dest.value.parentPath, 'demo'),
+      kind: 'clone',
+      repository: 'alice/demo',
+    });
+    if (!op.ok) throw new Error('Expected op');
+    const { operationId } = op.value;
+    await waitForOperationSettlement(h.service, 1, operationId);
+    h.setActiveWorkspacePath(join(dest.value.parentPath, 'demo'));
+    expect(await h.service.checkGitAccess(1, operationId)).toMatchObject({
+      value: { access: 'needs-setup' },
+    });
+
+    const stopGate = deferred<void>();
+    let fenced = true;
+    h.processes.hasFenced = () => fenced;
+    h.processes.retryFenced = async () => {
+      await stopGate.promise;
+      fenced = false;
+      return 'confirmed';
+    };
+    const check = h.service.checkGitAccess(1, operationId);
+    expect(
+      await h.service.answerGitAccess(1, { operationId, answer: 'not-now' }),
+    ).toMatchObject({ ok: true, value: { access: 'declined' } });
+    stopGate.resolve();
+    expect(await check).toMatchObject({
+      ok: true,
+      value: { access: 'declined' },
+    });
+  });
+
+  it('never reports network/timeout/http failures as identity-changed, clears readiness and pushes on account loss, and still reports real account changes as identity-changed (N5, M2)', async () => {
+    const h = createTrackedHarness();
+    let mode: 'ok' | 'network' | 'http-401' | 'http-503' | 'bob' = 'ok';
+
+    h.setProcessHandler((input) => {
+      if (basename(input.path) === 'gh' && input.args[0] === 'api') {
+        if (mode === 'network') {
+          return {
+            stdout: asyncBytes(['']),
+            stderr: asyncBytes(['connection refused']),
+            end: Promise.resolve({ kind: 'closed', code: 1 }),
+            stop: async () => 'confirmed',
+          };
+        }
+        if (mode === 'http-401') {
+          return {
+            stdout: asyncBytes([
+              httpReply(401, { message: 'Bad credentials' }),
+            ]),
+            stderr: asyncBytes(['']),
+            end: Promise.resolve({ kind: 'closed', code: 1 }),
+            stop: async () => 'confirmed',
+          };
+        }
+        if (mode === 'http-503') {
+          return {
+            stdout: asyncBytes([httpReply(503, { message: 'Unavailable' })]),
+            stderr: asyncBytes(['']),
+            end: Promise.resolve({ kind: 'closed', code: 1 }),
+            stop: async () => 'confirmed',
+          };
+        }
+        if (mode === 'bob') {
+          return makeFakeRepoHandler({ login: 'bob', nodeId: 'USR_B' })(input);
+        }
+      }
+      return makeFakeRepoHandler({ login: 'alice', nodeId: 'USR_A' })(input);
+    });
+
+    const r1 = await h.service.getReadiness(1);
+    expect(r1.account).toMatchObject({ state: 'signed-in', login: 'alice' });
+    const pushesBefore = h.pushes.length;
+
+    // 1. Offline failure on listRepositories returns network (not identity-changed), clears readiness, and pushes.
+    mode = 'network';
+    const netRes = await h.service.listRepositories(1, {
+      page: 1,
+      accountGeneration: r1.accountGeneration,
+    });
+    expect(netRes).toEqual({ ok: false, failure: { code: 'network' } });
+    expect(h.service.getState(1).readiness).toBeNull();
+    expect(h.pushes.length).toBeGreaterThan(pushesBefore);
+    expect(h.pushes[h.pushes.length - 1].push.state.readiness).toBeNull();
+
+    // Subsequent call without re-checking readiness agrees with state (signed-out).
+    mode = 'ok';
+    expect(
+      await h.service.listRepositories(1, {
+        page: 1,
+        accountGeneration: r1.accountGeneration,
+      }),
+    ).toEqual({ ok: false, failure: { code: 'signed-out' } });
+
+    // Re-check readiness, then HTTP 503 on listOwners -> unexpected (not identity-changed).
+    const r2 = await h.service.getReadiness(1, { refresh: true });
+    mode = 'http-503';
+    expect(
+      await h.service.listOwners(1, {
+        accountGeneration: r2.accountGeneration,
+      }),
+    ).toEqual({ ok: false, failure: { code: 'unexpected' } });
+    expect(h.service.getState(1).readiness).toBeNull();
+
+    // Re-check readiness, then HTTP 401 -> signed-out and readiness cleared + pushed.
+    const r3 = await h.service.getReadiness(1, { refresh: true });
+    const pushesBefore401 = h.pushes.length;
+    mode = 'http-401';
+    expect(
+      await h.service.listRepositories(1, {
+        page: 1,
+        accountGeneration: r3.accountGeneration,
+      }),
+    ).toEqual({ ok: false, failure: { code: 'signed-out' } });
+    expect(h.service.getState(1).readiness).toBeNull();
+    expect(h.pushes.length).toBeGreaterThan(pushesBefore401);
+    expect(h.pushes[h.pushes.length - 1].push.state.readiness).toBeNull();
+
+    // Real account switch to bob -> still gives identity-changed.
+    mode = 'ok';
+    const r4 = await h.service.getReadiness(1, { refresh: true });
+    mode = 'bob';
+    expect(
+      await h.service.listRepositories(1, {
+        page: 1,
+        accountGeneration: r4.accountGeneration,
+      }),
+    ).toEqual({ ok: false, failure: { code: 'identity-changed' } });
+  });
+
+  it('refuses foreign checkGitAccess in flight (N7), clears inFlightReadiness on reload (N11), retries retained boot recovery (N1), and opens retainedPath with proved identity in showFolder (N10)', async () => {
+    const h = createTrackedHarness();
+    const checkGate = deferred<void>();
+    let holdLsRemote = false;
+
+    h.setProcessHandler((input) => {
+      if (
+        basename(input.path) === 'git' &&
+        input.args.includes('ls-remote') &&
+        holdLsRemote
+      ) {
+        return {
+          stdout: asyncBytes(['']),
+          stderr: asyncBytes(['']),
+          end: checkGate.promise.then(() => ({
+            kind: 'closed' as const,
+            code: 0,
+          })),
+          stop: async () => {
+            checkGate.resolve();
+            return 'confirmed';
+          },
+        };
+      }
+      return makeFakeRepoHandler({ login: 'alice', nodeId: 'USR_A' })(input);
+    });
+
+    const r = await h.service.getReadiness(1);
+    const dest = await h.service.chooseDestination(1);
+    if (!dest.ok || !dest.value) throw new Error('Expected dest');
+    const op = await h.service.startOperation(1, {
+      requestId: 'n7-op',
+      expectedLogin: 'alice',
+      accountGeneration: r.accountGeneration,
+      destinationId: dest.value.destinationId,
+      expectedChildPath: join(dest.value.parentPath, 'demo'),
+      kind: 'clone',
+      repository: 'alice/demo',
+    });
+    if (!op.ok) throw new Error('Expected op');
+    await waitForOperationSettlement(h.service, 1, op.value.operationId);
+
+    // N7: while window 1's checkGitAccess is in flight, window 2 receives unexpected refusal, never window 1's data.
+    h.setActiveWorkspacePath(join(dest.value.parentPath, 'demo'));
+    holdLsRemote = true;
+    const p1 = h.service.checkGitAccess(1, op.value.operationId);
+    await new Promise((res) => setTimeout(res, 15));
+    const p2 = await h.service.checkGitAccess(2, op.value.operationId);
+    expect(p2).toEqual({ ok: false, failure: { code: 'unexpected' } });
+    checkGate.resolve();
+    expect(await p1).toMatchObject({
+      ok: true,
+      value: { operationId: op.value.operationId },
+    });
+
+    // N11: reload aborts readiness check and clears inFlightReadiness so the reloaded page runs a fresh check.
+    const slowReadinessGate = deferred<void>();
+    let allowFastReadiness = false;
+    h.setProcessHandler((input) => {
+      if (
+        basename(input.path) === 'gh' &&
+        input.args.includes('user') &&
+        !allowFastReadiness
+      ) {
+        return {
+          stdout: asyncBytes(['']),
+          stderr: asyncBytes(['']),
+          end: slowReadinessGate.promise.then(() => ({
+            kind: 'closed' as const,
+            code: 1,
+          })),
+          stop: async () => 'confirmed',
+        };
+      }
+      return makeFakeRepoHandler({ login: 'alice', nodeId: 'USR_A' })(input);
+    });
+    const abortedReadiness = h.service.getReadiness(1, { refresh: true });
+    await new Promise((res) => setTimeout(res, 10));
+    h.mainWindow.triggerReload(1);
+    allowFastReadiness = true;
+    const freshReadiness = await h.service.getReadiness(1);
+    expect(freshReadiness.account).toMatchObject({
+      state: 'signed-in',
+      login: 'alice',
+    });
+    slowReadinessGate.resolve();
+    expect((await abortedReadiness).account.state).toBe('check-failed');
+
+    // N1 retained boot recovery: recoverAtBoot returns stop-failed -> busy: true -> next start retries installer.retryStop() and frees slot.
+    const hBoot = createTrackedHarness();
+    hBoot.setProcessHandler(
+      makeFakeRepoHandler({ login: 'alice', nodeId: 'USR_A' }),
+    );
+    const installer = (
+      hBoot.service as unknown as {
+        installer: {
+          recoverAtBoot: () => Promise<string>;
+          retryStop: () => Promise<boolean>;
+        };
+      }
+    ).installer;
+    jest.spyOn(installer, 'recoverAtBoot').mockResolvedValueOnce('stop-failed');
+    const retrySpy = jest
+      .spyOn(installer, 'retryStop')
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+    expect(await hBoot.service.recoverAtBoot()).toBe('stop-failed');
+    expect(hBoot.service.getState(1).busy).toBe(true);
+    expect(await hBoot.service.startSignIn(1)).toEqual({
+      ok: false,
+      failure: { code: 'busy' },
+    });
+    expect(retrySpy).toHaveBeenCalledTimes(1);
+    expect(await hBoot.service.getReadiness(1)).toMatchObject({
+      account: { state: 'signed-in' },
+    });
+    expect(retrySpy).toHaveBeenCalledTimes(2);
+    expect(hBoot.service.getState(1).busy).toBe(false);
+
+    // N10: showFolder opens a retainedPath whose identity was proved (post-rename .git missing), and refuses unproved retainedPath.
+    const provedDir = join(h.root, 'retained-proved');
+    fs.mkdirSync(provedDir, { recursive: true });
+    const provedStat = fs.statSync(provedDir, { bigint: true });
+    const runner = (
+      h.service as unknown as {
+        runner: {
+          operations: Map<
+            string,
+            {
+              ownerWindowId: number;
+              blockKey?: string;
+              record: OperationRecord;
+              abortController: AbortController;
+              dismissed: boolean;
+            }
+          >;
+        };
+      }
+    ).runner;
+    const opEntry = runner.operations.get(op.value.operationId);
+    if (!opEntry) throw new Error('Expected opEntry');
+    // Inject a cloned-failure-like retainedPath + proved staging on a dedicated record copy.
+    const provedId = 'op-n10-proved';
+    const unprovedId = 'op-n10-unproved';
+    runner.operations.set(provedId, {
+      ...opEntry,
+      record: {
+        ...opEntry.record,
+        operationId: provedId,
+        checkout: undefined,
+        retainedPath: provedDir,
+        staging: {
+          realPath: fs.realpathSync.native(provedDir),
+          dev: provedStat.dev,
+          ino: provedStat.ino,
+        },
+      },
+    });
+    runner.operations.set(unprovedId, {
+      ...opEntry,
+      record: {
+        ...opEntry.record,
+        operationId: unprovedId,
+        checkout: undefined,
+        retainedPath: provedDir,
+        staging: undefined,
+      },
+    });
+    expect(await h.service.showFolder(1, provedId)).toEqual({ shown: true });
+    expect(await h.service.showFolder(1, unprovedId)).toEqual({ shown: false });
   });
 });

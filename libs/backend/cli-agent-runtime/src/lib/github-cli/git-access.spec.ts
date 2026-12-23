@@ -524,7 +524,12 @@ describe('GitAccess with isolated real Git', () => {
   });
 
   it('uses ls-remote --heads origin and treats tags-only and >1 MiB branch refs as non-failures (M4)', async () => {
-    const oid = await rawGit(['--git-dir', bare, 'rev-parse', 'refs/heads/main']);
+    const oid = await rawGit([
+      '--git-dir',
+      bare,
+      'rev-parse',
+      'refs/heads/main',
+    ]);
     await rawGit(['--git-dir', bare, 'update-ref', '-d', 'refs/heads/main']);
     await rawGit([
       '--git-dir',
@@ -543,7 +548,9 @@ describe('GitAccess with isolated real Git', () => {
 
     // Simulated >1 MiB ls-remote --heads stdout with exit 0 via real GithubCommands.
     const bigLine = 'a'.repeat(40) + '\trefs/heads/branch\n';
-    const bigChunk = Buffer.from(bigLine.repeat(Math.ceil((1024 * 1024 + 4096) / bigLine.length)));
+    const bigChunk = Buffer.from(
+      bigLine.repeat(Math.ceil((1024 * 1024 + 4096) / bigLine.length)),
+    );
     const makeStream = (data: Buffer) =>
       (async function* () {
         if (data.length > 0) yield data;
@@ -566,6 +573,7 @@ describe('GitAccess with isolated real Git', () => {
       cwd: checkout,
       processes: {
         terminateAll: async () => 'confirmed',
+        retryFenced: async () => 'confirmed',
         start: (req) => {
           const isLsRemote = req.args.includes('ls-remote');
           const isGetUrl = req.args.includes('get-url');
@@ -598,5 +606,29 @@ describe('GitAccess with isolated real Git', () => {
       new AbortController().signal,
     );
     expect(result).toBe('inconclusive');
+  });
+
+  it('decline requires only the owner window and open question regardless of account generation or inactive checkout (N2)', async () => {
+    const ctxChanged = context({
+      activePath: () => null,
+      currentAccount: () => ({ login: '', generation: 99 }),
+    });
+    expect(
+      await sut().answer(ctxChanged, 'decline', new AbortController().signal),
+    ).toBe('declined');
+    expect(
+      await sut().answer(
+        context({ currentWindowId: () => 2 }),
+        'decline',
+        new AbortController().signal,
+      ),
+    ).toBe('inconclusive');
+    expect(
+      await sut().answer(
+        context({ operationOpen: () => false }),
+        'decline',
+        new AbortController().signal,
+      ),
+    ).toBe('inconclusive');
   });
 });

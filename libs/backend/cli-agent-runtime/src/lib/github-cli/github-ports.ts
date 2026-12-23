@@ -11,7 +11,8 @@ export interface OwnedProcess {
   readonly stdout: AsyncIterable<Uint8Array>;
   readonly stderr: AsyncIterable<Uint8Array>;
   /** Reports child close or definite non-start. Normal POSIX completion also needs
-   * an absent group before lease release. A late close cannot clear a failed stop.
+   * an absent group before lease release. After a failed stop, a late close starts one
+   * new confirmation of the same tree, and only its result can lift the fence.
    */
   readonly end: Promise<
     | { kind: 'closed'; code: number | null }
@@ -39,6 +40,12 @@ export interface GhProcessPort {
   }): OwnedProcess;
   /** Fence new stages and initiate every owned stop before awaiting any result. */
   terminateAll(): Promise<Awaited<ReturnType<OwnedProcess['stop']>>>;
+  /** Retry stop() on every currently fenced handle, or confirm immediately when none exist. */
+  retryFenced(): Promise<Awaited<ReturnType<OwnedProcess['stop']>>>;
+  /** Synchronously report whether any handle is currently fenced. */
+  hasFenced?(): boolean;
+  /** Report an unconfirmed stop, and the end of the last fence. Returns the unsubscribe function. */
+  onFenceChange?(listener: () => void): () => void;
 }
 
 export interface GhRequestPort {
@@ -142,12 +149,7 @@ export type GhApiResult<T> =
   | { kind: 'ok'; value: T }
   | { kind: 'http'; status: number }
   | {
-      kind:
-        | 'network'
-        | 'timeout'
-        | 'cancelled'
-        | 'stop-failed'
-        | 'unreadable';
+      kind: 'network' | 'timeout' | 'cancelled' | 'stop-failed' | 'unreadable';
     };
 
 /** Evidence from exactly one dispatch. Observed fields describe the returned candidate.

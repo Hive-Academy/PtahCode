@@ -142,9 +142,13 @@ describe('cloneWorkspace', () => {
     const env = isolatedGitEnv();
     execFileSync(gitPath, ['init', '--bare', barePath], { env });
     execFileSync(gitPath, ['init', seedPath], { env });
-    execFileSync(gitPath, ['-C', seedPath, 'config', 'user.name', 'Ptah Test'], {
-      env,
-    });
+    execFileSync(
+      gitPath,
+      ['-C', seedPath, 'config', 'user.name', 'Ptah Test'],
+      {
+        env,
+      },
+    );
     execFileSync(
       gitPath,
       ['-C', seedPath, 'config', 'user.email', 'test@example.invalid'],
@@ -155,18 +159,26 @@ describe('cloneWorkspace', () => {
     writeFileSync(join(seedPath, 'sub', 'data.txt'), 'payload-bytes\n');
     execFileSync(gitPath, ['-C', seedPath, 'add', '.'], { env });
     execFileSync(gitPath, ['-C', seedPath, 'commit', '-m', 'init'], { env });
-    execFileSync(gitPath, ['-C', seedPath, 'push', barePath, 'HEAD:refs/heads/main'], {
-      env,
-    });
+    execFileSync(
+      gitPath,
+      ['-C', seedPath, 'push', barePath, 'HEAD:refs/heads/main'],
+      {
+        env,
+      },
+    );
     execFileSync(
       gitPath,
       ['-C', barePath, 'symbolic-ref', 'HEAD', 'refs/heads/main'],
       { env },
     );
-    const headSha = execFileSync(gitPath, ['-C', barePath, 'rev-parse', 'HEAD'], {
-      env,
-      encoding: 'utf8',
-    }).trim();
+    const headSha = execFileSync(
+      gitPath,
+      ['-C', barePath, 'rev-parse', 'HEAD'],
+      {
+        env,
+        encoding: 'utf8',
+      },
+    ).trim();
     return { barePath, headSha };
   }
 
@@ -251,13 +263,18 @@ describe('cloneWorkspace', () => {
             .map((a) => (a === httpsUrl ? fileUrl : a));
           return runDirectGit(
             input,
-            ['-c', 'credential.helper=', '-c', 'http.followRedirects=false', ...mappedArgs],
+            [
+              '-c',
+              'credential.helper=',
+              '-c',
+              'http.followRedirects=false',
+              ...mappedArgs,
+            ],
             true,
           );
         }
         const firstMapped = addressMap.entries().next().value as
-          | [string, string]
-          | undefined;
+          [string, string] | undefined;
         if (
           firstMapped &&
           (input.args.includes('remote.origin.url') ||
@@ -274,6 +291,7 @@ describe('cloneWorkspace', () => {
         return realProcesses.start(input);
       },
       terminateAll: () => realProcesses.terminateAll(),
+      retryFenced: () => realProcesses.retryFenced(),
     };
     return { processes, starts };
   }
@@ -293,6 +311,7 @@ describe('cloneWorkspace', () => {
         return realProcesses.start(input);
       },
       terminateAll: () => realProcesses.terminateAll(),
+      retryFenced: () => realProcesses.retryFenced(),
     };
 
     const parent = await readFolderIdentity(parentDir);
@@ -533,7 +552,9 @@ describe('cloneWorkspace', () => {
       childPath,
       retainedPath: stagingPath,
     });
-    expect(readFileSync(join(childPath, 'foreign.txt'), 'utf8')).toBe('foreign');
+    expect(readFileSync(join(childPath, 'foreign.txt'), 'utf8')).toBe(
+      'foreign',
+    );
     expect(readFileSync(join(stagingPath, 'README.md'), 'utf8')).toBe(
       'hello ptah\n',
     );
@@ -565,6 +586,7 @@ describe('cloneWorkspace', () => {
         };
       },
       terminateAll: async () => 'confirmed',
+      retryFenced: async () => 'confirmed',
     };
 
     const parent = await readFolderIdentity(parentDir);
@@ -642,6 +664,7 @@ describe('cloneWorkspace', () => {
         };
       },
       terminateAll: async () => 'confirmed',
+      retryFenced: async () => 'confirmed',
     };
 
     const parent = await readFolderIdentity(parentDir);
@@ -670,7 +693,8 @@ describe('cloneWorkspace', () => {
     stopResolved('unconfirmed');
     const firstResult = await runPromise;
     expect(firstResult.kind).toBe('stop-failed');
-    if (firstResult.kind !== 'stop-failed') throw new Error('Expected stop-failed');
+    if (firstResult.kind !== 'stop-failed')
+      throw new Error('Expected stop-failed');
     expect(firstResult.retainedPath).toBe(stageDir);
     expect(existsSync(stageDir)).toBe(true);
 
@@ -813,6 +837,7 @@ describe('cloneWorkspace', () => {
         };
       },
       terminateAll: async () => 'confirmed',
+      retryFenced: async () => 'confirmed',
     };
 
     const parent = await readFolderIdentity(parentDir);
@@ -876,9 +901,13 @@ describe('cloneWorkspace', () => {
         lstat: async (p, opts) => {
           const stat = await lstat(p, opts);
           if (String(p).includes('.ptah-clone-')) {
-            return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, {
-              mode: (stat.mode & ~BigInt(0o777)) | BigInt(0o777),
-            });
+            return Object.assign(
+              Object.create(Object.getPrototypeOf(stat)),
+              stat,
+              {
+                mode: (stat.mode & ~BigInt(0o777)) | BigInt(0o777),
+              },
+            );
           }
           return stat;
         },
@@ -902,7 +931,9 @@ describe('cloneWorkspace', () => {
     expect(failChmod).toEqual({ ok: false, code: 'destination-not-writable' });
     expect(rmdirSpy).toHaveBeenCalledTimes(1);
     expect(
-      readdirSync(parentDir).filter((entry) => entry.startsWith('.ptah-clone-')),
+      readdirSync(parentDir).filter((entry) =>
+        entry.startsWith('.ptah-clone-'),
+      ),
     ).toEqual([]);
 
     const failBoth = await preparePrivateStage({
@@ -952,9 +983,13 @@ describe('cloneWorkspace', () => {
         lstat: async (p, opts) => {
           const stat = await lstat(p, opts);
           if (renamed && String(p) === childPath) {
-            return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, {
-              ino: stat.ino + BigInt(999),
-            });
+            return Object.assign(
+              Object.create(Object.getPrototypeOf(stat)),
+              stat,
+              {
+                ino: stat.ino + BigInt(999),
+              },
+            );
           }
           return stat;
         },
@@ -996,13 +1031,16 @@ describe('cloneWorkspace', () => {
           })(),
           stderr: (async function* () {
             yield Buffer.alloc(80 * 1024, 'x');
-            yield Buffer.from('\nfatal: write error: No space left on device\n');
+            yield Buffer.from(
+              '\nfatal: write error: No space left on device\n',
+            );
           })(),
           end: Promise.resolve({ kind: 'closed', code: 128 }),
           stop: async () => 'confirmed',
         };
       },
       terminateAll: async () => 'confirmed',
+      retryFenced: async () => 'confirmed',
     };
     const hk2Result = await cloneWorkspace({
       owner: 'Owner',
@@ -1049,6 +1087,7 @@ describe('cloneWorkspace', () => {
         };
       },
       terminateAll: async () => 'confirmed',
+      retryFenced: async () => 'confirmed',
     };
     const hk1Result = await cloneWorkspace({
       owner: 'Owner',
@@ -1103,6 +1142,7 @@ describe('cloneWorkspace', () => {
         };
       },
       terminateAll: async () => 'confirmed',
+      retryFenced: async () => 'confirmed',
     };
     let errStage = '';
     const errResult = await cloneWorkspace({
@@ -1123,5 +1163,95 @@ describe('cloneWorkspace', () => {
     expect(existsSync(errStage)).toBe(false);
     const excl = await lock.acquireExclusive(new AbortController().signal);
     excl.release();
+  });
+
+  it('attaches staging identity to retainedPath when proved and omits it when unproved (N10, Y5)', async () => {
+    const { barePath } = createCommittedBareRepo();
+    const cloneUrl = 'https://github.com/Owner/Repo.git';
+    const adapter = createRelocationProcessAdapter(
+      new Map([[cloneUrl, pathToFileURL(barePath).href]]),
+    );
+    const parent = await readFolderIdentity(parentDir);
+    const childPath = join(parentDir, 'RepoVerifiedFailGit');
+    let renamed = false;
+
+    const result = await cloneWorkspace({
+      owner: 'Owner',
+      name: 'Repo',
+      parent,
+      childPath,
+      processes: adapter.processes,
+      lock: new GhUseLock(),
+      gitResolver: readyResolver(gitPath),
+      ghResolver: readyResolver(fakeGhPath, 'ptah'),
+      signal: new AbortController().signal,
+      env: { PATH: dirname(gitPath), HOME: homeDir },
+      fsHooks: {
+        rename: async (src, dst) => {
+          renamed = true;
+          return rename(src, dst);
+        },
+        lstat: async (p, opts) => {
+          if (renamed && String(p) === join(childPath, '.git')) {
+            throw Object.assign(new Error('missing git'), { code: 'ENOENT' });
+          }
+          return lstat(p, opts);
+        },
+      },
+    });
+    expect(result.kind).toBe('failed');
+    if (result.kind !== 'failed') throw new Error('Expected failed');
+    expect(result.code).toBe('identity-changed');
+    expect(result.retainedPath).toBe(childPath);
+    const realChildStat = await lstat(childPath, { bigint: true });
+    expect(result.staging).toEqual({
+      realPath: childPath,
+      dev: realChildStat.dev,
+      ino: realChildStat.ino,
+    });
+
+    // preparePrivateStage retains staging identity only when lstat proved the stage.
+    const uidSpy = jest.spyOn(process, 'getuid').mockReturnValue(999_999);
+    try {
+      const uidFail = await preparePrivateStage({
+        parent,
+        childPath: join(parentDir, 'RepoUidFail'),
+        fsHooks: {
+          rmdir: async () => {
+            throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+          },
+        },
+      });
+      expect(uidFail.ok).toBe(false);
+      if (uidFail.ok) throw new Error('Expected failure');
+      expect(uidFail.retainedPath).toBeDefined();
+      expect(uidFail.staging?.realPath).toBe(uidFail.retainedPath);
+    } finally {
+      uidSpy.mockRestore();
+    }
+
+    let stageLstatCalls = 0;
+    const lstatFail = await preparePrivateStage({
+      parent,
+      childPath: join(parentDir, 'RepoLstatFail'),
+      fsHooks: {
+        lstat: async (p, opts) => {
+          if (String(p).includes('.ptah-clone-')) {
+            stageLstatCalls++;
+            if (stageLstatCalls === 1) {
+              throw Object.assign(new Error('io'), { code: 'EIO' });
+            }
+          }
+          return lstat(p, opts);
+        },
+        rmdir: async () => {
+          throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+        },
+      },
+    });
+    expect(lstatFail.ok).toBe(false);
+    if (lstatFail.ok) throw new Error('Expected failure');
+    expect(lstatFail.retainedPath).toBeDefined();
+    expect(lstatFail.staging).toBeUndefined();
   });
 });

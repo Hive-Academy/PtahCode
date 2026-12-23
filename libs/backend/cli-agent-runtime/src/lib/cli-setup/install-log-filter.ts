@@ -16,6 +16,11 @@ function sanitize(line: string): string {
     return '';
   const cleaned = redactSecrets(plain)
     .replace(/(\b[a-z][a-z\d+.-]*:\/\/[^\s?#]*)\?[^\s]*/gi, '$1?' + REMOVED)
+    // Remove a closed quoted value, one word after "=", and in each other case the rest of the line.
+    .replace(
+      /\b(?!gh_(?:enterprise_)?token\b)(?:[a-z\d]+_)*(?:github_pat_|gh[a-z]*_|sk-)[a-z\d_-]+["']?\s*(?:[:=]\s*(?:(["'])(?:(?!\1)[^\\]|\\.)*\1(?=\s|$)|["'].*)|=\s*\S*|:.*)/gi,
+      REMOVED,
+    )
     .replace(
       /\b(?!gh_(?:enterprise_)?token\b)(?:github_pat_|gh[a-z]*_|sk-)[a-z\d_-]+/gi,
       REMOVED,

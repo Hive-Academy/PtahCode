@@ -94,6 +94,10 @@ export class GithubCommands {
     return result;
   }
 
+  hasUnconfirmed(): boolean {
+    return this.unconfirmed.size > 0;
+  }
+
   async retryStop(): Promise<boolean> {
     const results = await Promise.all(
       Array.from(this.unconfirmed, (child) => this.stop(child)),
@@ -210,7 +214,8 @@ export class GithubCommands {
       CommandResult<T> | { kind: 'guard-refused' }
     > => {
       const [end, [stdout, stderr]] = await Promise.all([child.end, pipes]);
-      // A raw close cannot clear a failed stop. Only an explicit retry may do that.
+      // A raw close alone does not prove a stop: the command ends as `stop-failed`,
+      // also when the process layer lifts its fence later.
       if (
         this.unconfirmed.has(child) ||
         (await this.stop(child)) !== 'confirmed'

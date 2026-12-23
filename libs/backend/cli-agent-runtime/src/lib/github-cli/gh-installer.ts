@@ -163,6 +163,7 @@ interface Options {
   platform?: NodeJS.Platform;
   arch?: NodeJS.Architecture;
   addPath?: typeof addPathDirectories;
+  lockTimeoutMs?: number;
 }
 type Marker = { next: string; prior: string | null };
 type Resources = {
@@ -170,7 +171,11 @@ type Resources = {
   cleanup: (() => void)[];
   child?: OwnedProcess;
   uncertain?: boolean;
+  /** The host refused to start the last command, so it proves nothing about the file. */
+  startRefused?: boolean;
   retained?: boolean;
+  exclusive?: boolean;
+  retrying?: Promise<boolean>;
   committing?: boolean;
   recovered?: boolean;
 };
@@ -196,88 +201,103 @@ export class GhInstaller {
       if (!asset) refuse('unsupported-platform');
       if (this.options.operationActive()) refuse('busy');
       this.directories(true);
-      const archive = join(this.paths.root, 'download-' + randomUUID());
-      const handle = await open(archive, 'wx', 0o600);
-      try {
-        this.ownScratch(run, archive, await handle.stat({ bigint: true }));
-        await downloadGh(asset, handle, signal, this.options.request).catch(
-          (error: unknown) => {
-            if (signal.aborted) refuse('cancelled');
-            refuse(
-              error instanceof Error && error.message === 'integrity'
-                ? 'integrity'
-                : 'download',
-            );
-          },
-        );
-      } finally {
-        await handle.close();
-      }
-      const archiveSnapshot = fingerprint(archive);
-      if (
-        archiveSnapshot.hash !== asset.sha256 ||
-        archiveSnapshot.stat.size !== BigInt(asset.bytes)
-      )
-        refuse('integrity');
-      const temp = join(
-        this.paths.bin,
-        'gh-' + randomUUID() + (this.platform === 'win32' ? '.exe' : ''),
-      );
+      let archiveSnapshot: Snapshot;
+      let temp: string;
       let staged: Snapshot;
-      const fd = openSync(temp, 'wx', 0o700);
       try {
-        this.ownScratch(run, temp, fstatSync(fd, { bigint: true }));
-        const tar = this.tar();
-        const listing = await this.command(
-          run,
-          tar,
-          ['-tvf', archive, asset.member],
-          signal,
-          'extract',
-          undefined,
-          { path: archive, snapshot: archiveSnapshot },
-        );
-        const entry = String(listing).trimEnd();
+        const archive = join(this.paths.root, 'download-' + randomUUID());
+        const handle = await open(archive, 'wx', 0o600);
+        try {
+          this.ownScratch(run, archive, await handle.stat({ bigint: true }));
+          await downloadGh(asset, handle, signal, this.options.request).catch(
+            (error: unknown) => {
+              if (signal.aborted) refuse('cancelled');
+              refuse(
+                error instanceof Error && error.message === 'integrity'
+                  ? 'integrity'
+                  : 'download',
+              );
+            },
+          );
+        } finally {
+          await handle.close();
+        }
+        archiveSnapshot = fingerprint(archive);
         if (
-          !entry.startsWith('-') ||
-          entry.includes('\n') ||
-          !entry.endsWith(' ' + asset.member)
-        )
-          refuse('extract');
-        unchanged(archive, archiveSnapshot);
-        const extracted = await this.command(
-          run,
-          tar,
-          [this.platform === 'linux' ? '-xzOf' : '-xOf', archive, asset.member],
-          signal,
-          'extract',
-          fd,
-          { path: archive, snapshot: archiveSnapshot },
-        );
-        if (!extracted) refuse('extract');
-        unchanged(archive, archiveSnapshot);
-        fsyncSync(fd);
-        staged = fingerprint(temp);
-        if (
-          !same(fstatSync(fd, { bigint: true }), staged.stat) ||
-          staged.hash !== extracted
+          archiveSnapshot.hash !== asset.sha256 ||
+          archiveSnapshot.stat.size !== BigInt(asset.bytes)
         )
           refuse('integrity');
-      } finally {
-        closeSync(fd);
-      }
-      if (this.platform === 'darwin')
-        await this.command(
-          run,
-          '/usr/bin/codesign',
-          ['--verify', '--strict', temp],
-          signal,
-          'integrity',
-          undefined,
-          { path: temp, snapshot: staged },
+        temp = join(
+          this.paths.bin,
+          'gh-' + randomUUID() + (this.platform === 'win32' ? '.exe' : ''),
         );
-      if ((await this.version(run, temp, signal, staged)) !== GH_VERSION)
-        refuse('integrity');
+        const fd = openSync(temp, 'wx', 0o700);
+        try {
+          this.ownScratch(run, temp, fstatSync(fd, { bigint: true }));
+          const tar = this.tar();
+          const listing = await this.command(
+            run,
+            tar,
+            ['-tvf', archive, asset.member],
+            signal,
+            'extract',
+            undefined,
+            { path: archive, snapshot: archiveSnapshot },
+          );
+          const entry = String(listing).trimEnd();
+          if (
+            !entry.startsWith('-') ||
+            entry.includes('\n') ||
+            !entry.endsWith(' ' + asset.member)
+          )
+            refuse('extract');
+          unchanged(archive, archiveSnapshot);
+          const extracted = await this.command(
+            run,
+            tar,
+            [
+              this.platform === 'linux' ? '-xzOf' : '-xOf',
+              archive,
+              asset.member,
+            ],
+            signal,
+            'extract',
+            fd,
+            { path: archive, snapshot: archiveSnapshot },
+          );
+          if (!extracted) refuse('extract');
+          unchanged(archive, archiveSnapshot);
+          fsyncSync(fd);
+          staged = fingerprint(temp);
+          if (
+            !same(fstatSync(fd, { bigint: true }), staged.stat) ||
+            staged.hash !== extracted
+          )
+            refuse('integrity');
+        } finally {
+          closeSync(fd);
+        }
+        if (this.platform === 'darwin')
+          await this.command(
+            run,
+            '/usr/bin/codesign',
+            ['--verify', '--strict', temp],
+            signal,
+            'integrity',
+            undefined,
+            { path: temp, snapshot: staged },
+          );
+        if ((await this.version(run, temp, signal, staged)) !== GH_VERSION)
+          refuse('integrity');
+      } catch (error) {
+        if (!run.uncertain && !signal.aborted && !(error instanceof Refused)) {
+          await this.exclusive(run, signal);
+          await this.recoverLocked(run);
+          run.recovered = true;
+        }
+        throw error;
+      }
       await this.exclusive(run, signal);
       if (this.options.operationActive()) refuse('busy');
       await this.recoverLocked(run, false);
@@ -290,12 +310,26 @@ export class GhInstaller {
       this.directories(false);
       const marker: Marker = { next: staged.hash, prior: old?.hash ?? null };
       this.blockManaged();
-      const markerIdentity = this.writeMarker(marker);
+      let markerIdentity: Stat;
+      try {
+        markerIdentity = this.writeMarker(marker);
+      } catch (error) {
+        if (!hasCode(error, 'EEXIST')) {
+          this.directories(false);
+          if (!optional(() => inspect(this.marker))) {
+            unchanged(live, old);
+            await this.recoverLocked(run);
+            run.recovered = true;
+          }
+        }
+        throw error;
+      }
       let verifiedBackup: Snapshot | undefined;
       if (old) {
-        const backup = openSync(this.backup, 'wx', 0o700);
-        const backupIdentity = fstatSync(backup, { bigint: true });
+        let backupIdentity: Stat | undefined;
         try {
+          const backup = openSync(this.backup, 'wx', 0o700);
+          backupIdentity = fstatSync(backup, { bigint: true });
           try {
             if (fingerprint(live, backup).hash !== old.hash)
               refuse('policy-blocked');
@@ -305,13 +339,17 @@ export class GhInstaller {
           }
         } catch (error) {
           this.directories(false);
-          if (!same(backupIdentity, inspect(this.backup)))
+          if (backupIdentity) {
+            if (!same(backupIdentity, inspect(this.backup)))
+              refuse('policy-blocked');
+          } else if (optional(() => inspect(this.backup))) {
             refuse('policy-blocked');
+          }
           if (!same(markerIdentity, inspect(this.marker)))
             refuse('policy-blocked');
           this.readMarker(marker);
           unchanged(live, old);
-          unlinkSync(this.backup);
+          if (backupIdentity) unlinkSync(this.backup);
           unlinkSync(this.marker);
           await this.recoverLocked(run);
           run.recovered = true;
@@ -363,16 +401,44 @@ export class GhInstaller {
     }, signal);
   }
 
-  async retryStop() {
+  retryStop(): Promise<boolean> {
     const run = this.active;
-    if (
-      !run?.retained ||
-      !run.child ||
-      (await run.child.stop()) !== 'confirmed'
-    )
-      return false;
-    if (this.active === run) this.finish(run);
-    return true;
+    if (!run) return Promise.resolve(false);
+    if (run.retrying) return run.retrying;
+    if (!run.retained) return Promise.resolve(false);
+    return (run.retrying = this.completeRetained(run).finally(() => {
+      run.retrying = undefined;
+    }));
+  }
+
+  private async completeRetained(run: Resources): Promise<boolean> {
+    if (run.child) {
+      const stopped = await run.child
+        .stop()
+        .catch(() => 'unconfirmed' as const);
+      if (stopped !== 'confirmed') return false;
+      run.uncertain = false;
+      run.child = undefined;
+    }
+    try {
+      if (!(await this.exclusiveWithTimeout(run))) {
+        this.blockManaged();
+        return false;
+      }
+      await this.recoverLocked(run);
+      run.retained = false;
+      if (this.active === run) this.finish(run);
+      return true;
+    } catch {
+      this.blockManaged();
+      if (run.uncertain && run.child) {
+        run.retained = true;
+        return false;
+      }
+      run.retained = false;
+      if (this.active === run) this.finish(run);
+      return true;
+    }
   }
 
   private async run<T>(
@@ -443,9 +509,40 @@ export class GhInstaller {
     });
   }
 
+  private async exclusiveWithTimeout(run: Resources): Promise<boolean> {
+    if (run.exclusive) return true;
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(
+      () => {
+        timedOut = true;
+        controller.abort(new Refused('busy'));
+      },
+      Math.max(0, this.options.lockTimeoutMs ?? 2000),
+    );
+    try {
+      await this.exclusive(run, controller.signal);
+      return true;
+    } catch (error) {
+      if (timedOut || controller.signal.aborted) return false;
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   private async exclusive(run: Resources, signal: AbortSignal) {
+    if (run.exclusive) return;
     const lease = await this.options.lock.acquireExclusive(signal);
-    run.cleanup.unshift(() => lease.release());
+    if (signal.aborted) {
+      lease.release();
+      throw signal.reason;
+    }
+    run.exclusive = true;
+    run.cleanup.unshift(() => {
+      run.exclusive = false;
+      lease.release();
+    });
   }
 
   private directories(create: boolean) {
@@ -532,6 +629,7 @@ export class GhInstaller {
       guard,
     });
     run.child = child;
+    run.startRefused = false;
     const abort = () => controller.abort();
     const timer = setTimeout(abort, 60_000);
     signal.addEventListener('abort', abort, { once: true });
@@ -585,6 +683,8 @@ export class GhInstaller {
           run.uncertain = true;
           refuse('stop-failed');
         }
+        run.startRefused =
+          end.kind === 'not-started' && end.errorCode === 'ECANCELED';
         if (
           end.kind !== 'closed' ||
           end.code !== 0 ||
@@ -628,12 +728,23 @@ export class GhInstaller {
 
   private writeMarker(marker: Marker) {
     const fd = openSync(this.marker, 'wx', 0o600);
+    let identity: Stat | undefined;
+    let completed = false;
     try {
+      identity = fstatSync(fd, { bigint: true });
       writeBytes(fd, Buffer.from(JSON.stringify(marker)));
       fsyncSync(fd);
-      return fstatSync(fd, { bigint: true });
+      const end = fstatSync(fd, { bigint: true });
+      completed = true;
+      return end;
     } finally {
       closeSync(fd);
+      if (!completed && identity) {
+        this.directories(false);
+        const current = optional(() => inspect(this.marker));
+        if (current && !same(identity, current)) refuse('policy-blocked');
+        if (current) unlinkSync(this.marker);
+      }
     }
   }
 
@@ -686,8 +797,7 @@ export class GhInstaller {
       )
         refuse('policy-blocked');
       this.directories(false);
-      if (!same(markerIdentity, inspect(this.marker)))
-        refuse('policy-blocked');
+      if (!same(markerIdentity, inspect(this.marker))) refuse('policy-blocked');
       this.readMarker(marker);
       unchanged(live, current);
       unchanged(this.backup, backup);
@@ -721,7 +831,7 @@ export class GhInstaller {
         freshSignal(),
         current,
       ).catch((error: unknown) => {
-        if (!marker || run.uncertain) {
+        if (!marker || run.uncertain || run.startRefused) {
           this.blockManaged();
           throw error;
         }

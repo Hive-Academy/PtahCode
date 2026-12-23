@@ -61,7 +61,11 @@ function fixture() {
     process.platform === 'win32' ? 'managed.exe' : 'managed',
   );
   const resolver = new GhExecutableResolver({
-    processes: { start, terminateAll: async () => 'confirmed' },
+    processes: {
+      start,
+      terminateAll: async () => 'confirmed',
+      retryFenced: async () => 'confirmed',
+    },
     lock,
     managedPath: managed,
     cwd: dir,

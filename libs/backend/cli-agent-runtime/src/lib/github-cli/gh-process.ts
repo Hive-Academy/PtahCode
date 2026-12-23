@@ -62,6 +62,7 @@ async function* bytes(
 export class GhProcess implements GhProcessPort {
   private readonly active = new Set<OwnedProcess>();
   private readonly fenced = new Set<OwnedProcess>();
+  private readonly fenceListeners = new Set<() => void>();
   private shutdown = false;
 
   constructor(
@@ -163,9 +164,10 @@ export class GhProcess implements GhProcessPort {
       if (!ended || safe) return;
       safe = true;
       this.active.delete(handle);
-      this.fenced.delete(handle);
+      const lastFence = this.fenced.delete(handle) && !this.fenced.size;
       input.signal.removeEventListener('abort', abort);
       finish(ended);
+      if (lastFence) this.notifyFenceChange();
     };
     const killOwned = (pid: number) => {
       // A numeric Windows PID cannot identify the old tree after root exit.
@@ -233,6 +235,7 @@ export class GhProcess implements GhProcessPort {
       ])
         .then((result) => {
           if (result === 'confirmed') release();
+          else this.notifyFenceChange();
           return result;
         })
         .finally(() => {
@@ -280,6 +283,9 @@ export class GhProcess implements GhProcessPort {
         if (pid === null || (Number.isSafeInteger(pid) && pid > 0 && gone(pid)))
           release();
         else void stop();
+      } else if (!attempt) {
+        // The child ended after a failed stop. This confirms the end without a new signal.
+        void stop();
       }
     };
     child.on('error', (error) => {
@@ -299,6 +305,33 @@ export class GhProcess implements GhProcessPort {
     }
     if (input.signal.aborted) abort();
     return handle;
+  }
+
+  onFenceChange(listener: () => void): () => void {
+    this.fenceListeners.add(listener);
+    return () => {
+      this.fenceListeners.delete(listener);
+    };
+  }
+
+  private notifyFenceChange(): void {
+    for (const listener of [...this.fenceListeners]) {
+      try {
+        listener();
+      } catch {
+        // A listener error must not change the stop result.
+      }
+    }
+  }
+
+  hasFenced(): boolean {
+    return this.fenced.size > 0;
+  }
+
+  async retryFenced(): Promise<Stop> {
+    if (this.fenced.size === 0) return 'confirmed';
+    const results = await Promise.all(Array.from(this.fenced, (h) => h.stop()));
+    return results.includes('unconfirmed') ? 'unconfirmed' : 'confirmed';
   }
 
   async terminateAll(): Promise<Stop> {

@@ -47,7 +47,10 @@ describe('GhInstaller', () => {
   const mark = (prior: string | null = hash(old)) =>
     put(marker, JSON.stringify({ next: hash(next), prior }));
   const make = (
-    resolver: { setManagedBlocked(blocked: boolean): void; invalidate(): void } = {
+    resolver: {
+      setManagedBlocked(blocked: boolean): void;
+      invalidate(): void;
+    } = {
       setManagedBlocked: block,
       invalidate: jest.fn(),
     },
@@ -55,7 +58,11 @@ describe('GhInstaller', () => {
     new GhInstaller({
       paths: { root, bin, executable: live },
       platform,
-      processes: { start, terminateAll: async () => 'confirmed' },
+      processes: {
+        start,
+        terminateAll: async () => 'confirmed',
+        retryFenced: async () => 'confirmed',
+      },
       lock: {
         acquireExclusive: async () => ({ release }),
         acquireShared: () => {
@@ -123,21 +130,30 @@ describe('GhInstaller', () => {
     const probePath = ghEnvironment(undefined, platform).PATH;
     expect(await installer.install(signal())).toBe('installed');
     const calls = start.mock.calls.map(([options]) => options);
-    expect(calls.filter(({ args }) => args[0] === '-tvf' || args[0] === '-xzOf')
-      .map(({ env }) => env.PATH)).toEqual(['/usr/bin:/bin', '/usr/bin:/bin']);
-    expect(calls.find(({ args }) => args[0] === '--version')?.env.PATH)
-      .toBe(probePath);
+    expect(
+      calls
+        .filter(({ args }) => args[0] === '-tvf' || args[0] === '-xzOf')
+        .map(({ env }) => env.PATH),
+    ).toEqual(['/usr/bin:/bin', '/usr/bin:/bin']);
+    expect(calls.find(({ args }) => args[0] === '--version')?.env.PATH).toBe(
+      probePath,
+    );
   });
   it('removes its partial backup after a copy write error and permits retry and boot recovery', async () => {
     put(live, old);
     const write = fs.writeSync;
-    const spy = jest.spyOn(fs, 'writeSync').mockImplementation((...args: Parameters<typeof fs.writeSync>) => {
-      if (fs.existsSync(backup) && fs.fstatSync(args[0]).ino === fs.statSync(backup).ino) {
-        write(args[0], Buffer.from('part'));
-        throw Object.assign(new Error('full'), { code: 'ENOSPC' });
-      }
-      return Reflect.apply(write, fs, args) as number;
-    });
+    const spy = jest
+      .spyOn(fs, 'writeSync')
+      .mockImplementation((...args: Parameters<typeof fs.writeSync>) => {
+        if (
+          fs.existsSync(backup) &&
+          fs.fstatSync(args[0]).ino === fs.statSync(backup).ino
+        ) {
+          write(args[0], Buffer.from('part'));
+          throw Object.assign(new Error('full'), { code: 'ENOSPC' });
+        }
+        return Reflect.apply(write, fs, args) as number;
+      });
     expect(await installer.install(signal())).toBe('policy-blocked');
     spy.mockRestore();
     expect(fs.readFileSync(live)).toEqual(old);
@@ -148,18 +164,25 @@ describe('GhInstaller', () => {
     expect(await installer.install(signal())).toBe('installed');
     expect(await installer.recoverAtBoot(signal())).toBe('pinned');
   });
-  it.each(['partial', ''])('quarantines a %j backup after power loss when live matches prior', async (partial) => {
-    put(live, old);
-    mark();
-    put(backup, partial);
-    expect(await installer.recoverAtBoot(signal())).toBe('previous');
-    expect(fs.readFileSync(live)).toEqual(old);
-    expect(fs.existsSync(marker)).toBe(false);
-    expect(fs.existsSync(backup)).toBe(false);
-    const rejected = fs.readdirSync(root).find((name) => name.startsWith('gh-rejected-'));
-    expect(rejected).toBeDefined();
-    expect(fs.readFileSync(join(root, rejected as string), 'utf8')).toBe(partial);
-  });
+  it.each(['partial', ''])(
+    'quarantines a %j backup after power loss when live matches prior',
+    async (partial) => {
+      put(live, old);
+      mark();
+      put(backup, partial);
+      expect(await installer.recoverAtBoot(signal())).toBe('previous');
+      expect(fs.readFileSync(live)).toEqual(old);
+      expect(fs.existsSync(marker)).toBe(false);
+      expect(fs.existsSync(backup)).toBe(false);
+      const rejected = fs
+        .readdirSync(root)
+        .find((name) => name.startsWith('gh-rejected-'));
+      expect(rejected).toBeDefined();
+      expect(fs.readFileSync(join(root, rejected as string), 'utf8')).toBe(
+        partial,
+      );
+    },
+  );
   it('blocks a partial backup when live does not match the prior hash', async () => {
     put(live, next);
     mark();
@@ -217,8 +240,12 @@ describe('GhInstaller', () => {
     expect(fs.readdirSync(root)).toEqual(['bin']);
   });
   it('keeps the exclusive lease and pending evidence after an unconfirmed live probe', async () => {
+    let tripped = false;
     version = (path) => {
-      if (path === live) stop = async () => 'unconfirmed';
+      if (!tripped && path === live) {
+        tripped = true;
+        stop = async () => 'unconfirmed';
+      }
       return catalog.GH_VERSION;
     };
     expect(await installer.install(signal())).toBe('stop-failed');
@@ -227,6 +254,8 @@ describe('GhInstaller', () => {
     expect(block).toHaveBeenLastCalledWith(true);
     stop = async () => 'confirmed';
     expect(await installer.retryStop()).toBe(true);
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(block).toHaveBeenLastCalledWith(false);
     expect(release).toHaveBeenCalledTimes(1);
   });
   it('preserves a partial pending marker and refuses PATH publication', async () => {
@@ -260,12 +289,18 @@ describe('GhInstaller', () => {
     put(live, old);
     const originalPath = process.env['PATH'];
     process.env['PATH'] = '/usr/bin';
-    append.mockImplementation((dirs: string[]) => { process.env['PATH'] += ':' + dirs[0]; });
+    append.mockImplementation((dirs: string[]) => {
+      process.env['PATH'] += ':' + dirs[0];
+    });
     jest.spyOn(fs, 'renameSync').mockImplementation(() => {
       throw Object.assign(Error(), { code: 'EBUSY' });
     });
     const resolver = new GhExecutableResolver({
-      processes: { start, terminateAll: async () => 'confirmed' },
+      processes: {
+        start,
+        terminateAll: async () => 'confirmed',
+        retryFenced: async () => 'confirmed',
+      },
       lock: new GhUseLock(),
       cwd: root,
       env: { PATH: '' },
@@ -278,9 +313,16 @@ describe('GhInstaller', () => {
       expect(fs.readFileSync(live)).toEqual(old);
       expect(fs.existsSync(backup)).toBe(false);
       expect(setBlocked).toHaveBeenLastCalledWith(false);
-      expect(await resolver.resolve({ signal: signal() })).toMatchObject({ path: live });
+      expect(await resolver.resolve({ signal: signal() })).toMatchObject({
+        path: live,
+      });
       expect(process.env['PATH']?.split(':')).toContain(bin);
-      expect(start.mock.calls.some(([options]) => options.path === live && options.args[0] === '--version')).toBe(true);
+      expect(
+        start.mock.calls.some(
+          ([options]) =>
+            options.path === live && options.args[0] === '--version',
+        ),
+      ).toBe(true);
     } finally {
       process.env['PATH'] = originalPath;
     }
@@ -362,5 +404,452 @@ describe('GhInstaller', () => {
     expect(fs.readFileSync(live)).toEqual(old);
     expect(fs.existsSync(marker)).toBe(true);
     expect(block).toHaveBeenLastCalledWith(true);
+  });
+  it('recovers the old working copy inside retryStop before freeing the slot', async () => {
+    put(live, old);
+    const originalPath = process.env['PATH'];
+    process.env['PATH'] = '/usr/bin';
+    append.mockImplementation((dirs: string[]) => {
+      process.env['PATH'] += ':' + dirs[0];
+    });
+    const lock = new GhUseLock();
+    const resolver = new GhExecutableResolver({
+      processes: {
+        start,
+        terminateAll: async () => 'confirmed',
+        retryFenced: async () => 'confirmed',
+      },
+      lock,
+      cwd: root,
+      env: { PATH: '' },
+      managedPath: live,
+      platform,
+    });
+    const setBlocked = jest.spyOn(resolver, 'setManagedBlocked');
+    const local = new GhInstaller({
+      paths: { root, bin, executable: live },
+      platform,
+      processes: {
+        start,
+        terminateAll: async () => 'confirmed',
+        retryFenced: async () => 'confirmed',
+      },
+      lock,
+      resolver,
+      addPath: append,
+      operationActive,
+      request: { request: async () => ({ status: 200, body: bytes(payload) }) },
+    });
+    stop = async () => 'unconfirmed';
+    expect(await local.install(signal())).toBe('stop-failed');
+    expect(setBlocked).toHaveBeenLastCalledWith(true);
+    expect(process.env['PATH']?.split(':')).not.toContain(bin);
+
+    let busyDuringRecovery: string | undefined;
+    let probeStarted!: () => void;
+    const startedProbe = new Promise<void>((resolve) => {
+      probeStarted = resolve;
+    });
+    let releaseProbe!: () => void;
+    const probeGate = new Promise<void>((resolve) => {
+      releaseProbe = resolve;
+    });
+    start.mockImplementationOnce(({ path }) => {
+      probeStarted();
+      const output = Buffer.from('gh version ' + version(path));
+      return {
+        stdout: (async function* () {
+          await probeGate;
+          yield output;
+        })(),
+        stderr: bytes(Buffer.from('')),
+        end: probeGate.then(() => ({ kind: 'closed' as const, code: 0 })),
+        stop: () => stop(),
+      };
+    });
+    stop = async () => 'confirmed';
+    try {
+      const retrying = local.retryStop();
+      await startedProbe;
+      busyDuringRecovery = await local.install(signal());
+      releaseProbe();
+      expect(busyDuringRecovery).toBe('busy');
+      expect(await retrying).toBe(true);
+      expect(setBlocked).toHaveBeenLastCalledWith(false);
+      expect(process.env['PATH']?.split(':')).toContain(bin);
+      expect(await resolver.resolve({ signal: signal() })).toMatchObject({
+        kind: 'ready',
+        path: live,
+      });
+      expect(await local.install(signal())).toBe('installed');
+    } finally {
+      process.env['PATH'] = originalPath;
+    }
+  });
+  it('handles retained boot recovery stops and secondary unconfirmed stops without deadlock', async () => {
+    put(live, next);
+    put(backup, old);
+    mark();
+    const lock = new GhUseLock();
+    const resolver = new GhExecutableResolver({
+      processes: {
+        start,
+        terminateAll: async () => 'confirmed',
+        retryFenced: async () => 'confirmed',
+      },
+      lock,
+      cwd: root,
+      env: { PATH: '' },
+      managedPath: live,
+      platform,
+    });
+    const setBlocked = jest.spyOn(resolver, 'setManagedBlocked');
+    const local = new GhInstaller({
+      paths: { root, bin, executable: live },
+      platform,
+      processes: {
+        start,
+        terminateAll: async () => 'confirmed',
+        retryFenced: async () => 'confirmed',
+      },
+      lock,
+      resolver,
+      addPath: append,
+      operationActive,
+      request: { request: async () => ({ status: 200, body: bytes(payload) }) },
+    });
+    stop = async () => 'unconfirmed';
+    expect(await local.recoverAtBoot(signal())).toBe('stop-failed');
+    expect(setBlocked).toHaveBeenLastCalledWith(true);
+
+    let stops = 0;
+    stop = async () => (++stops === 1 ? 'confirmed' : 'unconfirmed');
+    expect(await local.retryStop()).toBe(false);
+    expect(await local.recoverAtBoot(signal())).toBe('busy');
+    expect(setBlocked).toHaveBeenLastCalledWith(true);
+
+    stop = async () => 'confirmed';
+    expect(await local.retryStop()).toBe(true);
+    expect(setBlocked).toHaveBeenLastCalledWith(false);
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(await local.recoverAtBoot(signal())).toBe('pinned');
+  });
+  it('keeps a new copy and its marker when the host refuses to start the recovery probe', async () => {
+    let probes = 0;
+    version = (path) => {
+      if (path === live && ++probes === 1) stop = async () => 'unconfirmed';
+      return catalog.GH_VERSION;
+    };
+    expect(await installer.install(signal())).toBe('stop-failed');
+    stop = async () => 'confirmed';
+    const launch = start.getMockImplementation();
+    if (!launch) throw new Error('Expected the start fixture');
+    start.mockImplementation(() => ({
+      stdout: bytes(Buffer.alloc(0)),
+      stderr: bytes(Buffer.alloc(0)),
+      end: Promise.resolve({
+        kind: 'not-started' as const,
+        errorCode: 'ECANCELED',
+      }),
+      stop: async () => 'confirmed',
+    }));
+    expect(await installer.retryStop()).toBe(true);
+    expect(fs.readFileSync(live)).toEqual(next);
+    expect(fs.existsSync(marker)).toBe(true);
+    expect(block).toHaveBeenLastCalledWith(true);
+
+    start.mockImplementation(launch);
+    expect(await make().recoverAtBoot(signal())).toBe('pinned');
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(block).toHaveBeenLastCalledWith(false);
+  });
+  it('keeps managed blocked when retryStop recovery hits an uncertain file state', async () => {
+    put(live, old);
+    stop = async () => 'unconfirmed';
+    expect(await installer.install(signal())).toBe('stop-failed');
+    put(backup, 'partial');
+    stop = async () => 'confirmed';
+    expect(await installer.retryStop()).toBe(true);
+    expect(block).toHaveBeenLastCalledWith(true);
+    expect(append).not.toHaveBeenCalled();
+    expect(await installer.recoverAtBoot(signal())).toBe('policy-blocked');
+  });
+  it.each([
+    'open-archive',
+    'open-marker',
+    'write-marker',
+    'fsync-temp',
+    'fsync-marker',
+  ] as const)(
+    'keeps the old copy usable and cleans up on ENOSPC at %s',
+    async (stage) => {
+      put(live, old);
+      const originalPath = process.env['PATH'];
+      process.env['PATH'] = '/usr/bin:' + bin;
+      append.mockImplementation((dirs: string[]) => {
+        if (!process.env['PATH']?.split(':').includes(dirs[0])) {
+          process.env['PATH'] += ':' + dirs[0];
+        }
+      });
+      const fullError = () =>
+        Object.assign(new Error('full'), { code: 'ENOSPC' });
+      const openPromises = fs.promises.open;
+      const openSync = fs.openSync;
+      const writeSync = fs.writeSync;
+      const fsyncSync = fs.fsyncSync;
+      let markerFd: number | undefined;
+      let tempFd: number | undefined;
+      const openPromisesSpy = jest
+        .spyOn(fs.promises, 'open')
+        .mockImplementation((...args: Parameters<typeof fs.promises.open>) => {
+          if (stage === 'open-archive') {
+            return Promise.reject(fullError());
+          }
+          return Reflect.apply(openPromises, fs.promises, args) as ReturnType<
+            typeof fs.promises.open
+          >;
+        });
+      const openSyncSpy = jest
+        .spyOn(fs, 'openSync')
+        .mockImplementation((...args: Parameters<typeof fs.openSync>) => {
+          if (stage === 'open-marker' && args[0] === marker) {
+            throw fullError();
+          }
+          const fd = Reflect.apply(openSync, fs, args) as number;
+          if (args[0] === marker) markerFd = fd;
+          if (
+            typeof args[0] === 'string' &&
+            args[0].startsWith(join(bin, 'gh-'))
+          ) {
+            tempFd = fd;
+          }
+          return fd;
+        });
+      const writeSyncSpy = jest
+        .spyOn(fs, 'writeSync')
+        .mockImplementation((...args: Parameters<typeof fs.writeSync>) => {
+          if (stage === 'write-marker' && args[0] === markerFd) {
+            writeSync(args[0], Buffer.from('{'));
+            throw fullError();
+          }
+          return Reflect.apply(writeSync, fs, args) as number;
+        });
+      const fsyncSyncSpy = jest
+        .spyOn(fs, 'fsyncSync')
+        .mockImplementation((...args: Parameters<typeof fs.fsyncSync>) => {
+          if (
+            (stage === 'fsync-marker' && args[0] === markerFd) ||
+            (stage === 'fsync-temp' && args[0] === tempFd)
+          ) {
+            throw fullError();
+          }
+          return Reflect.apply(fsyncSync, fs, args);
+        });
+      try {
+        expect(await installer.install(signal())).toBe('policy-blocked');
+        openPromisesSpy.mockRestore();
+        openSyncSpy.mockRestore();
+        writeSyncSpy.mockRestore();
+        fsyncSyncSpy.mockRestore();
+        expect(fs.readFileSync(live)).toEqual(old);
+        expect(fs.existsSync(marker)).toBe(false);
+        expect(block).toHaveBeenLastCalledWith(false);
+        expect(process.env['PATH']?.split(':')).toContain(bin);
+        expect(await installer.recoverAtBoot(signal())).toBe('previous');
+        expect(await installer.install(signal())).toBe('installed');
+        expect(fs.readFileSync(live)).toEqual(next);
+      } finally {
+        process.env['PATH'] = originalPath;
+      }
+    },
+  );
+  it.each(['eexist', 'swapped-before-cleanup'] as const)(
+    'preserves another run marker on %s failure',
+    async (mode) => {
+      put(live, old);
+      const openSync = fs.openSync;
+      const writeSync = fs.writeSync;
+      const writeForeign = () => {
+        const fd = openSync(marker, 'w', 0o700);
+        try {
+          writeSync(fd, Buffer.from('foreign'));
+        } finally {
+          fs.closeSync(fd);
+        }
+      };
+      let markerFd: number | undefined;
+      jest
+        .spyOn(fs, 'openSync')
+        .mockImplementation((...args: Parameters<typeof fs.openSync>) => {
+          if (mode === 'eexist' && args[0] === marker) {
+            writeForeign();
+            throw Object.assign(new Error('exists'), { code: 'EEXIST' });
+          }
+          const fd = Reflect.apply(openSync, fs, args) as number;
+          if (args[0] === marker) markerFd = fd;
+          return fd;
+        });
+      jest
+        .spyOn(fs, 'writeSync')
+        .mockImplementation((...args: Parameters<typeof fs.writeSync>) => {
+          if (mode === 'swapped-before-cleanup' && args[0] === markerFd) {
+            fs.unlinkSync(marker);
+            writeForeign();
+            throw Object.assign(new Error('full'), { code: 'ENOSPC' });
+          }
+          return Reflect.apply(writeSync, fs, args) as number;
+        });
+      expect(await installer.install(signal())).toBe('policy-blocked');
+      expect(fs.readFileSync(marker, 'utf8')).toBe('foreign');
+      expect(block).toHaveBeenLastCalledWith(true);
+    },
+  );
+  it('bounds retryStop lock wait when a reader is retained and resumes recovery without re-killing the child', async () => {
+    put(live, old);
+    const originalPath = process.env['PATH'];
+    process.env['PATH'] = '/usr/bin';
+    append.mockImplementation((dirs: string[]) => {
+      process.env['PATH'] += ':' + dirs[0];
+    });
+    const lock = new GhUseLock();
+    const resolver = new GhExecutableResolver({
+      processes: {
+        start,
+        terminateAll: async () => 'confirmed',
+        retryFenced: async () => 'confirmed',
+      },
+      lock,
+      cwd: root,
+      env: { PATH: '' },
+      managedPath: live,
+      platform,
+    });
+    const setBlocked = jest.spyOn(resolver, 'setManagedBlocked');
+    const local = new GhInstaller({
+      paths: { root, bin, executable: live },
+      platform,
+      processes: {
+        start,
+        terminateAll: async () => 'confirmed',
+        retryFenced: async () => 'confirmed',
+      },
+      lock,
+      resolver,
+      addPath: append,
+      operationActive,
+      request: { request: async () => ({ status: 200, body: bytes(payload) }) },
+      lockTimeoutMs: 25,
+    });
+    let unconfirmedChildStops = 0;
+    const baseStart = start.getMockImplementation();
+    if (!baseStart) throw new Error('Missing base start implementation');
+    start.mockImplementation((options) => {
+      const handle = baseStart(options);
+      if (options.args[0] === '-tvf') {
+        return {
+          ...handle,
+          stop: async () => {
+            unconfirmedChildStops++;
+            return unconfirmedChildStops === 1 ? 'unconfirmed' : 'confirmed';
+          },
+        };
+      }
+      return handle;
+    });
+    const pin = lock.retain();
+    try {
+      expect(await local.install(signal())).toBe('stop-failed');
+      expect(setBlocked).toHaveBeenLastCalledWith(true);
+
+      const started = Date.now();
+      expect(await local.retryStop()).toBe(false);
+      expect(Date.now() - started).toBeLessThan(500);
+      expect(unconfirmedChildStops).toBe(2);
+      expect(setBlocked).toHaveBeenLastCalledWith(true);
+      expect(await local.install(signal())).toBe('busy');
+
+      pin.release();
+      expect(await local.retryStop()).toBe(true);
+      expect(unconfirmedChildStops).toBe(2);
+      expect(setBlocked).toHaveBeenLastCalledWith(false);
+      expect(fs.readFileSync(live)).toEqual(old);
+      expect(process.env['PATH']?.split(':')).toContain(bin);
+    } finally {
+      pin.release();
+      process.env['PATH'] = originalPath;
+    }
+  });
+  it('shares the active retryStop promise and result across concurrent callers during recovery', async () => {
+    put(live, old);
+    stop = async () => 'unconfirmed';
+    expect(await installer.install(signal())).toBe('stop-failed');
+
+    let probeStarted!: () => void;
+    const startedProbe = new Promise<void>((resolve) => {
+      probeStarted = resolve;
+    });
+    let releaseProbe!: () => void;
+    const probeGate = new Promise<void>((resolve) => {
+      releaseProbe = resolve;
+    });
+    start.mockImplementationOnce(({ path }) => {
+      probeStarted();
+      const output = Buffer.from('gh version ' + version(path));
+      return {
+        stdout: (async function* () {
+          await probeGate;
+          yield output;
+        })(),
+        stderr: bytes(Buffer.from('')),
+        end: probeGate.then(() => ({ kind: 'closed' as const, code: 0 })),
+        stop: () => stop(),
+      };
+    });
+    stop = async () => 'confirmed';
+
+    const first = installer.retryStop();
+    await startedProbe;
+    const second = installer.retryStop();
+    expect(second).toBe(first);
+    releaseProbe();
+    expect(await Promise.all([first, second])).toEqual([true, true]);
+  });
+  it('removes a timed-out retryStop exclusive waiter from GhUseLock so later readers and writers succeed', async () => {
+    put(live, old);
+    const lock = new GhUseLock();
+    const local = new GhInstaller({
+      paths: { root, bin, executable: live },
+      platform,
+      processes: {
+        start,
+        terminateAll: async () => 'confirmed',
+        retryFenced: async () => 'confirmed',
+      },
+      lock,
+      resolver: { setManagedBlocked: block, invalidate: jest.fn() },
+      addPath: append,
+      operationActive,
+      request: { request: async () => ({ status: 200, body: bytes(payload) }) },
+      lockTimeoutMs: 20,
+    });
+    stop = async () => 'unconfirmed';
+    expect(await local.install(signal())).toBe('stop-failed');
+
+    const pin = lock.retain();
+    try {
+      stop = async () => 'confirmed';
+      expect(await local.retryStop()).toBe(false);
+
+      const laterReader = await lock.acquireShared(signal());
+      laterReader.release();
+
+      pin.release();
+      const laterWriter = await lock.acquireExclusive(signal());
+      laterWriter.release();
+
+      expect(await local.retryStop()).toBe(true);
+    } finally {
+      pin.release();
+    }
   });
 });

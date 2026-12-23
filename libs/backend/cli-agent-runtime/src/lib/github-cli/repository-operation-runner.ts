@@ -1,8 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import {
-  checkTargetAbsent,
-  CloneDestinationStore,
-} from './clone-destination';
+import { checkTargetAbsent, CloneDestinationStore } from './clone-destination';
 import {
   cloneWorkspace,
   preparePrivateStage,
@@ -252,6 +249,24 @@ export class RepositoryOperationRunner {
     );
   }
 
+  hasStopFailed(): boolean {
+    return (
+      this.activeOperationId !== null &&
+      this.operations.get(this.activeOperationId)?.record.state ===
+        'stop-failed'
+    );
+  }
+
+  async retryStopFailed(): Promise<boolean> {
+    if (this.shuttingDown) return false;
+    if (this.activeOperationId === null) return true;
+    const activeOp = this.operations.get(this.activeOperationId);
+    if (!activeOp || activeOp.record.state !== 'stop-failed') return true;
+    if (!activeOp.activeStop) return false;
+    await this.retryOwnerlessStop(activeOp);
+    return activeOp.record.state !== 'stop-failed';
+  }
+
   getOperations(ownerWindowId: OwnerWindowId): RunnerOperationView[] {
     if (this.destroyedWindows.has(ownerWindowId)) return [];
     const session = this.options.getAccountSession();
@@ -398,7 +413,10 @@ export class RepositoryOperationRunner {
         });
       }
       const stopResult = await op.stopRetryPromise;
-      if (stopResult.stop === 'confirmed' && op.record.state === 'stop-failed') {
+      if (
+        stopResult.stop === 'confirmed' &&
+        op.record.state === 'stop-failed'
+      ) {
         this.applyConfirmedStop(op, stopResult);
       }
       return { ok: true, value: cloneRecord(op.record) };
@@ -448,7 +466,10 @@ export class RepositoryOperationRunner {
     ) {
       return { ok: false, failure: { code: 'busy' } };
     }
-    if (op.record.state !== 'unconfirmed') {
+    if (
+      op.record.state !== 'unconfirmed' ||
+      op.record.createCheck === 'created'
+    ) {
       return { ok: false, failure: { code: 'unexpected' } };
     }
     const lastAttempt =
@@ -698,9 +719,58 @@ export class RepositoryOperationRunner {
       active.abortController.abort();
     }
     const processPromise = this.options.processes.terminateAll();
+    const unconfirmedProcess = processPromise.then((res) =>
+      res === 'unconfirmed' ? ('unconfirmed' as const) : null,
+    );
+    const raceWithUnconfirmed = <T>(
+      work: Promise<T>,
+    ): Promise<
+      | { readonly kind: 'done'; readonly value: T }
+      | { readonly kind: 'unconfirmed' }
+    > => {
+      type Outcome =
+        | { readonly kind: 'done'; readonly value: T }
+        | { readonly kind: 'unconfirmed' };
+      const done: Promise<Outcome> = work.then((value) => ({
+        kind: 'done' as const,
+        value,
+      }));
+      const processUnconfirmed: Promise<Outcome> = unconfirmedProcess.then(
+        (res) =>
+          res === 'unconfirmed' ? { kind: 'unconfirmed' as const } : done,
+      );
+      return Promise.race([done, processUnconfirmed]);
+    };
     if (active) {
       if (active.pendingPromise) {
-        await active.pendingPromise;
+        const winner = await raceWithUnconfirmed(active.pendingPromise);
+        if (winner.kind === 'unconfirmed') {
+          if (
+            active.record.createAttempts.length > 0 &&
+            !active.record.remote
+          ) {
+            const lastAttempt =
+              active.record.createAttempts[
+                active.record.createAttempts.length - 1
+              ];
+            if (lastAttempt && !lastAttempt.outcome) {
+              lastAttempt.outcome = {
+                kind: 'unconfirmed',
+                contradiction: false,
+                stopFailed: true,
+              };
+            }
+            active.record.state = 'unconfirmed';
+            active.record.createCheck = 'unknown';
+            active.record.failure = {
+              code: 'create-unconfirmed',
+              repository: { ...active.record.repository },
+              operationId: active.record.operationId,
+            };
+            this.emitChange();
+          }
+          return 'unconfirmed';
+        }
       }
       if (active.record.state === 'stop-failed' && active.activeStop) {
         if (!active.stopRetryPromise) {
@@ -708,9 +778,15 @@ export class RepositoryOperationRunner {
             active.stopRetryPromise = undefined;
           });
         }
-        const stopRes = await active.stopRetryPromise;
-        if (stopRes.stop === 'confirmed' && active.record.state === 'stop-failed') {
-          this.applyConfirmedStop(active, stopRes);
+        const stopWinner = await raceWithUnconfirmed(active.stopRetryPromise);
+        if (stopWinner.kind === 'unconfirmed') {
+          return 'unconfirmed';
+        }
+        if (
+          stopWinner.value.stop === 'confirmed' &&
+          active.record.state === 'stop-failed'
+        ) {
+          this.applyConfirmedStop(active, stopWinner.value);
         }
       }
     }
@@ -799,7 +875,10 @@ export class RepositoryOperationRunner {
       repository: { owner: parsed.owner, name: parsed.name },
     });
     if (!dest.ok) {
-      this.dedupByRequest.set(reqKey, { kind: 'failure', failure: dest.failure });
+      this.dedupByRequest.set(reqKey, {
+        kind: 'failure',
+        failure: dest.failure,
+      });
       return { ok: false, failure: dest.failure };
     }
 
@@ -900,7 +979,10 @@ export class RepositoryOperationRunner {
       },
     });
     if (!dest.ok) {
-      this.dedupByRequest.set(reqKey, { kind: 'failure', failure: dest.failure });
+      this.dedupByRequest.set(reqKey, {
+        kind: 'failure',
+        failure: dest.failure,
+      });
       return { ok: false, failure: dest.failure };
     }
 
@@ -1056,7 +1138,10 @@ export class RepositoryOperationRunner {
       repository: { owner: safeTarget.owner, name: safeTarget.name },
     });
     if (!dest.ok) {
-      this.dedupByRequest.set(reqKey, { kind: 'failure', failure: dest.failure });
+      this.dedupByRequest.set(reqKey, {
+        kind: 'failure',
+        failure: dest.failure,
+      });
       return { ok: false, failure: dest.failure };
     }
 
@@ -1805,7 +1890,10 @@ export class RepositoryOperationRunner {
       }
       if (!op.record.remote) {
         if (currentAttempt && !currentAttempt.outcome) {
-          currentAttempt.outcome = { kind: 'unconfirmed', contradiction: false };
+          currentAttempt.outcome = {
+            kind: 'unconfirmed',
+            contradiction: false,
+          };
         }
         op.record.state = 'unconfirmed';
         op.record.createCheck = 'unknown';

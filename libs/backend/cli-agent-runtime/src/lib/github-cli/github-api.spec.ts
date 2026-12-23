@@ -117,7 +117,11 @@ function fixture(
   const commands = new GithubCommands({
     gh: resolver,
     git: resolver,
-    processes: { start, terminateAll: jest.fn() },
+    processes: {
+      start,
+      terminateAll: jest.fn(),
+      retryFenced: async () => 'confirmed',
+    },
     lock,
     cwd: '/tools',
   });
@@ -225,9 +229,19 @@ describe('GithubApi reads', () => {
   });
   it('skips invalid repository and organization items on a page instead of failing the whole list (M3)', async () => {
     const badRepo = { ...restRepo, name: '-bad-name' };
-    const goodRepo = { ...restRepo, name: 'good-repo', html_url: 'https://github.com/ada/good-repo' };
-    const badOrg = { state: 'active', organization: { login: '-bad-org', node_id: 'BAD' } };
-    const goodOrg = { state: 'active', organization: { login: 'good-org', node_id: 'GOOD' } };
+    const goodRepo = {
+      ...restRepo,
+      name: 'good-repo',
+      html_url: 'https://github.com/ada/good-repo',
+    };
+    const badOrg = {
+      state: 'active',
+      organization: { login: '-bad-org', node_id: 'BAD' },
+    };
+    const goodOrg = {
+      state: 'active',
+      organization: { login: 'good-org', node_id: 'GOOD' },
+    };
     const f = fixture((call) => {
       if (call.args.includes('user')) return { body: user };
       if (call.args.some((arg) => arg.startsWith('user/repos')))
@@ -417,11 +431,13 @@ describe('GithubApi create dispatch', () => {
         ? { noHttp: true, code: 1 }
         : standard(call),
     );
-    expect(await fRepo.api.createRepository(input, controllerSignal())).toEqual({
-      kind: 'not-dispatched',
-      reason: 'api-failed',
-      failure: { kind: 'network' },
-    });
+    expect(await fRepo.api.createRepository(input, controllerSignal())).toEqual(
+      {
+        kind: 'not-dispatched',
+        reason: 'api-failed',
+        failure: { kind: 'network' },
+      },
+    );
 
     const fOrg = fixture((call) =>
       call.args.includes('user/memberships/orgs/acme')
@@ -437,6 +453,29 @@ describe('GithubApi create dispatch', () => {
       kind: 'not-dispatched',
       reason: 'api-failed',
       failure: { kind: 'http', status: 503 },
+    });
+
+    const fUser = fixture((call) =>
+      call.args.includes('user') ? { noHttp: true, code: 1 } : standard(call),
+    );
+    expect(await fUser.api.createRepository(input, controllerSignal())).toEqual(
+      {
+        kind: 'not-dispatched',
+        reason: 'api-failed',
+        failure: { kind: 'network' },
+      },
+    );
+
+    const fUserChanged = fixture((call) =>
+      call.args.includes('user')
+        ? { body: { login: 'bob', node_id: 'OTHER' } }
+        : standard(call),
+    );
+    expect(
+      await fUserChanged.api.createRepository(input, controllerSignal()),
+    ).toEqual({
+      kind: 'not-dispatched',
+      reason: 'stale',
     });
   });
   it('preserves stop-failed across abort in page reads and createRepository (S1)', async () => {
@@ -461,11 +500,18 @@ describe('GithubApi create dispatch', () => {
         };
       },
       terminateAll: jest.fn(),
+      retryFenced: async () => 'confirmed',
     };
     const account = new GithubAccount();
     account.observe({ login: user.login, nodeId: user.node_id });
     const api = new GithubApi(
-      new GithubCommands({ gh: resolver, git: resolver, processes, lock, cwd: '/tools' }),
+      new GithubCommands({
+        gh: resolver,
+        git: resolver,
+        processes,
+        lock,
+        cwd: '/tools',
+      }),
       account,
     );
 
@@ -494,6 +540,7 @@ describe('GithubApi create dispatch', () => {
         };
       },
       terminateAll: jest.fn(),
+      retryFenced: async () => 'confirmed',
     };
     const apiPreflightStop = new GithubApi(
       new GithubCommands({
@@ -580,6 +627,7 @@ describe('GithubApi create dispatch', () => {
         };
       },
       terminateAll: jest.fn(),
+      retryFenced: async () => 'confirmed',
     };
     const apiPostStop = new GithubApi(
       new GithubCommands({

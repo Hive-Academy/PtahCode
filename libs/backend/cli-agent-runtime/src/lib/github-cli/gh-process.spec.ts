@@ -254,4 +254,76 @@ describe('GhProcess', () => {
     });
     expect(await child.stop()).toBe('confirmed');
   });
+  it('retryFenced() returns confirmed when empty, retries all fenced handles in one turn, and lifts the fence on confirmation', async () => {
+    const f1 = fixture('linux');
+    const f2 = fixture('linux');
+    jest.spyOn(paths, 'executableGuard').mockReturnValue({});
+    let groupGone = false;
+    const f = new GhProcess(
+      {
+        spawnProcess: jest
+          .fn()
+          .mockReturnValueOnce(f1.child)
+          .mockReturnValueOnce(f2.child),
+      },
+      {
+        platform: 'linux',
+        lock: { retain: () => ({ release: jest.fn() }) },
+        killTree: jest.fn(async (_pid, _sig, onError) => {
+          onError?.(new Error('kill error'));
+        }),
+        groupAbsent: () => groupGone,
+        stopMs: 15,
+      },
+    );
+
+    expect(await f.retryFenced()).toBe('confirmed');
+    expect(f.hasFenced()).toBe(false);
+
+    const p1 = f.start(f1.input);
+    const p2 = f.start(f2.input);
+    f1.spawned(101);
+    f2.spawned(102);
+    await Promise.resolve();
+
+    expect(await Promise.all([p1.stop(), p2.stop()])).toEqual([
+      'unconfirmed',
+      'unconfirmed',
+    ]);
+    expect(f.hasFenced()).toBe(true);
+    expect(await f.retryFenced()).toBe('unconfirmed');
+    expect(await f.start(f1.input).end).toMatchObject({ kind: 'not-started' });
+
+    f1.child.emit('close', 0);
+    f2.child.emit('close', 0);
+    groupGone = true;
+
+    const p1StopSpy = jest.spyOn(p1, 'stop');
+    const p2StopSpy = jest.spyOn(p2, 'stop');
+    const retried = f.retryFenced();
+    expect(p1StopSpy).toHaveBeenCalledTimes(1);
+    expect(p2StopSpy).toHaveBeenCalledTimes(1);
+    expect(await retried).toBe('confirmed');
+    expect(f.hasFenced()).toBe(false);
+  });
+  it('lifts the fence without a new signal when the child ends after a failed stop, and reports both changes', async () => {
+    const f = fixture('linux');
+    jest.spyOn(paths, 'executableGuard').mockReturnValue({});
+    f.kill.mockImplementation(async (_pid, _signal, error) =>
+      error?.(new Error('failed')),
+    );
+    const fenced: boolean[] = [];
+    const unsubscribe = f.processes.onFenceChange(() =>
+      fenced.push(f.processes.hasFenced()),
+    );
+    const child = f.processes.start(f.input);
+    f.spawned(42);
+    expect(await child.stop()).toBe('unconfirmed');
+    expect(fenced).toEqual([true]);
+    f.child.emit('close', 0);
+    await confirmedEnd(child);
+    expect(fenced).toEqual([true, false]);
+    expect(f.kill).toHaveBeenCalledTimes(1);
+    unsubscribe();
+  });
 });
