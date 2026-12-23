@@ -81,6 +81,12 @@ export type { SpeechScope, SpeechGrant, SpeechConsent } from './speech-send';
 export type ClipConsent = SpeechConsent;
 
 /** What a surface (Command Center, a chat session) gives the voice loop that runs for it. */
+/** The scope of one capture start: the press itself, and the voice session around it. */
+export interface CaptureScope extends SpeechScope {
+  /** True until the voice session ends. A release of the press does not end it. */
+  readonly session: SpeechScope;
+}
+
 export interface VoiceSurfacePort extends VoiceLoopOptions {
   readonly state: VoiceSurfaceState;
   /**
@@ -89,9 +95,11 @@ export interface VoiceSurfacePort extends VoiceLoopOptions {
    * voice. `false` means the claim was lost: the loop opens nothing and
    * changes no state. Must not reject. `scope.valid()` turns false when the
    * pending start was cancelled, for example by a release of push-to-talk
-   * while a question was open: the surface must then claim nothing.
+   * while a question was open: the surface must then claim nothing. The
+   * question about a cloud provider uses `scope.session` instead: a release
+   * does not close it, so the user can still answer it and the answer is kept.
    */
-  readonly beforeOpenCapture: (scope: SpeechScope) => Promise<boolean>;
+  readonly beforeOpenCapture: (scope: CaptureScope) => Promise<boolean>;
   /**
    * Runs before each clip leaves the renderer, retries included, and again if
    * the host has another provider by then. `declined` and `unknown` keep the

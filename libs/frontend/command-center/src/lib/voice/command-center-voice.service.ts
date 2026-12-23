@@ -165,9 +165,11 @@ export class CommandCenterVoiceService {
       // Before every microphone opening, so a provider that changed to a cloud
       // one is asked about, and a refusal opens nothing.
       beforeOpenCapture: async (scope) => {
+        // The question outlives a release of push-to-talk; the claim does not.
+        const question = this.generationScope(scope.session);
         const capture = this.generationScope(scope);
         return (
-          (await this.consent.allows(this.store.provider(), capture)) &&
+          (await this.consent.allows(this.store.provider(), question)) &&
           capture.valid() &&
           this.claimVoice()
         );

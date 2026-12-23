@@ -82,6 +82,7 @@ function createHarness(
       | 'beforeSendClip'
       | 'beforeSynthesis'
       | 'isStillOwner'
+      | 'onStartAbandoned'
     >
   > = {},
 ): Harness {
@@ -4128,6 +4129,44 @@ describe('VoiceSessionLoop', () => {
         expect.anything(),
         expect.anything(),
       );
+    });
+
+    it('keeps the question of a press open after its release, and ends it with the voice', async () => {
+      const question = deferred<boolean>();
+      let seen: Parameters<VoiceSurfacePort['beforeOpenCapture']>[0] | null =
+        null;
+      const beforeOpenCapture = jest.fn((scope) => {
+        seen = scope;
+        return question.promise;
+      });
+      const h = createHarness('ptt', {}, { beforeOpenCapture });
+      const start = h.loop.startPtt();
+      await flush();
+      await h.loop.releasePtt();
+      // The press is over, but the user can still answer the question.
+      expect(seen!.valid()).toBe(false);
+      expect(seen!.session.valid()).toBe(true);
+      question.resolve(true);
+      expect(await start).toBe(false);
+      expect(h.store.captureOpen()).toBe(false);
+      await h.loop.exit();
+      expect(seen!.session.valid()).toBe(false);
+    });
+
+    it('gives up the claim of a press that ended after the claim', async () => {
+      const claim = deferred<boolean>();
+      const onStartAbandoned = jest.fn();
+      const h = createHarness(
+        'ptt',
+        {},
+        { beforeOpenCapture: () => claim.promise, onStartAbandoned },
+      );
+      const start = h.loop.startPtt();
+      await flush();
+      await h.loop.releasePtt();
+      claim.resolve(true);
+      expect(await start).toBe(false);
+      expect(onStartAbandoned).toHaveBeenCalled();
     });
   });
 });

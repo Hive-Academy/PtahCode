@@ -42,7 +42,10 @@ describe('Command Center failure and fallback integration', () => {
     await page.open();
     page.coordinator.chooseCurrentTab();
     expect(
-      await page.voice['port'].beforeOpenCapture({ valid: () => true }),
+      await page.voice['port'].beforeOpenCapture({
+        valid: () => true,
+        session: { valid: () => true },
+      }),
     ).toBe(true);
     page.voice['active'] = true;
     answerTranscription(rpc, { transcript: 'First command' });
@@ -87,7 +90,10 @@ describe('Command Center failure and fallback integration', () => {
     await page.open();
     page.coordinator.chooseCurrentTab();
     expect(
-      await page.voice['port'].beforeOpenCapture({ valid: () => true }),
+      await page.voice['port'].beforeOpenCapture({
+        valid: () => true,
+        session: { valid: () => true },
+      }),
     ).toBe(true);
     page.voice['active'] = true;
     rpc.call.mockImplementation((async (method: string) => {
@@ -116,7 +122,10 @@ describe('Command Center failure and fallback integration', () => {
     await page.open();
     page.coordinator.chooseCurrentTab();
     expect(
-      await page.voice['port'].beforeOpenCapture({ valid: () => true }),
+      await page.voice['port'].beforeOpenCapture({
+        valid: () => true,
+        session: { valid: () => true },
+      }),
     ).toBe(true);
     page.voice['active'] = true;
     answerTranscription(rpc, { transcript: 'Summarize the build' });
@@ -213,7 +222,10 @@ describe('Command Center failure and fallback integration', () => {
     // The work list lives behind the rail's Work tab.
     fixture.componentInstance.activeTab.set('work');
     expect(
-      await page.voice['port'].beforeOpenCapture({ valid: () => true }),
+      await page.voice['port'].beforeOpenCapture({
+        valid: () => true,
+        session: { valid: () => true },
+      }),
     ).toBe(true);
     page.voice['active'] = true;
     answerTranscription(rpc, { transcript: 'Status' });

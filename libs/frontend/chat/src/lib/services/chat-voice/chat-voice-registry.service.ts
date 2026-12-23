@@ -338,14 +338,14 @@ export class ChatVoiceRegistry {
         // The provider can change to a cloud one while live voice is on.
         beforeOpenCapture: async (scope) => {
           // A first capture belongs to the selected session until claim binds its token.
-          const capture = scopeAnd(
-            scope,
-            () =>
-              this.current() === session &&
-              (session.ownerToken === null || this.owns(session)),
-          );
+          const ownsSelected = () =>
+            this.current() === session &&
+            (session.ownerToken === null || this.owns(session));
+          // The question outlives a release of push-to-talk; the claim does not.
+          const question = scopeAnd(scope.session, ownsSelected);
+          const capture = scopeAnd(scope, ownsSelected);
           return (
-            (await this.consent.allows(session.store.provider(), capture)) &&
+            (await this.consent.allows(session.store.provider(), question)) &&
             capture.valid() &&
             this.claim(session)
           );

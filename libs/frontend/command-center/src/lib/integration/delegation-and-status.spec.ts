@@ -240,7 +240,10 @@ describe('Command Center delegation and status integration', () => {
     await page.open();
     page.coordinator.chooseCurrentTab();
     expect(
-      await page.voice['port'].beforeOpenCapture({ valid: () => true }),
+      await page.voice['port'].beforeOpenCapture({
+        valid: () => true,
+        session: { valid: () => true },
+      }),
     ).toBe(true);
     page.voice['active'] = true;
     let transcript = 'Status';

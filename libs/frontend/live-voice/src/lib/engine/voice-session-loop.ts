@@ -1043,10 +1043,10 @@ export class VoiceSessionLoop {
     }
     if (!this.starting) {
       const starting = this.openCapture().finally(() => {
-        if (this.starting === starting) {
-          this.starting = null;
-          if (!this.active) this.port.onStartAbandoned?.();
-        }
+        if (this.starting === starting) this.starting = null;
+        // A press that ended before its start did leaves no claim behind. A newer
+        // start keeps the claim it shares with this one.
+        if (!this.active && !this.starting) this.port.onStartAbandoned?.();
       });
       this.starting = starting;
     }
@@ -1057,9 +1057,12 @@ export class VoiceSessionLoop {
     const epoch = ++this.captureEpoch;
     if (!(await this.providersReady())) return false;
     if (epoch !== this.captureEpoch) return false;
+    const exits = this.exits;
     if (
       !(await this.port.beforeOpenCapture({
         valid: () => epoch === this.captureEpoch,
+        // The question about the provider outlives a release: its answer is stored.
+        session: { valid: () => this.exits === exits },
       }))
     )
       return false;

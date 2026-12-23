@@ -50,6 +50,8 @@ function setup(options: { electron?: boolean; realConsent?: boolean } = {}) {
       if (!startError) state.set('recording');
     }),
     stopRecording: jest.fn(async (ask: () => Promise<SpeechConsent>) => {
+      // The real service leaves the recording state as soon as a stop begins.
+      state.set('transcribing');
       const outcome = await sendSpeech(
         TestBed.inject(ClaudeRpcService),
         transcriptionRequest({ audioBase64: 'AA==', mimeType: 'audio/wav' }),
@@ -158,6 +160,23 @@ describe('ComposerVoiceButtonComponent', () => {
       ).toBe(false);
       expect(transcripts).toEqual([]);
       expect(failures).toHaveLength(1);
+    },
+  );
+
+  it.each(['tab switch', 'hidden composer'])(
+    'closes the microphone of a running recording on %s',
+    async (reason) => {
+      const { component, activeTabId, visible, failures, voice } = setup();
+      await component.toggle();
+      expect(voice.isRecording()).toBe(true);
+      if (reason === 'hidden composer') visible.set(false);
+      else activeTabId.set('b');
+      TestBed.flushEffects();
+      expect(voice.cancelRecording).toHaveBeenCalledTimes(1);
+      expect(voice.isRecording()).toBe(false);
+      expect(failures).toEqual([
+        'The recording was dropped because this composer is no longer in use.',
+      ]);
     },
   );
 

@@ -81,7 +81,10 @@ describe('Command Center voice loop integration', () => {
     await page.open();
     page.coordinator.chooseCurrentTab();
     expect(
-      await page.voice['port'].beforeOpenCapture({ valid: () => true }),
+      await page.voice['port'].beforeOpenCapture({
+        valid: () => true,
+        session: { valid: () => true },
+      }),
     ).toBe(true);
     page.voice['active'] = true;
     transcribeAs(rpc, '  \n ');
@@ -106,7 +109,10 @@ describe('Command Center voice loop integration', () => {
     // Binding flushes before the turn can end, as it does in the app.
     fixture.detectChanges();
     expect(
-      await page.voice['port'].beforeOpenCapture({ valid: () => true }),
+      await page.voice['port'].beforeOpenCapture({
+        valid: () => true,
+        session: { valid: () => true },
+      }),
     ).toBe(true);
     page.voice['active'] = true;
     transcribeAs(rpc, 'Summarize the result.', false);

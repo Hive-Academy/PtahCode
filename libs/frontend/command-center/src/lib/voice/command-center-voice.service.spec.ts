@@ -950,6 +950,32 @@ describe('CommandCenterVoiceService', () => {
       expect(port.owner()?.surface).toBe('chat');
     });
 
+    it('keeps the question open after a push-to-talk release and stores the answer', async () => {
+      const { page } = await prepare('local', 'elevenlabs');
+      let answer: (value: boolean) => void = () => undefined;
+      const confirm = jest
+        .spyOn(TestBed.inject(ConfirmationDialogService), 'confirm')
+        .mockReturnValue(new Promise<boolean>((resolve) => (answer = resolve)));
+      await page.voice.setMicMode('ptt');
+
+      const pressed = page.voice.startPtt();
+      await new Promise((r) => setTimeout(r, 400));
+      await page.voice.releasePtt();
+      // The question is still there after the release and after the poll interval.
+      await new Promise((r) => setTimeout(r, 400));
+      const signal = confirm.mock.calls[0]?.[0].signal;
+      expect(signal?.aborted).toBe(false);
+      answer(true);
+      expect(await pressed).toBe(false);
+
+      // The answer was kept: the next press asks nothing.
+      const again = page.voice.startPtt();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(confirm).toHaveBeenCalledTimes(1);
+      await page.voice.releasePtt();
+      await again;
+    });
+
     it('shares the answer with live voice in chat', async () => {
       const { page } = await prepare('local', 'elevenlabs');
       const confirm = dialog(true);

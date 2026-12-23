@@ -134,7 +134,16 @@ export class ComposerVoiceButtonComponent {
   constructor() {
     inject(DestroyRef).onDestroy(() => (this.destroyed = true));
     effect(() => {
-      if (!this.activeComposer()) ++this.operation;
+      if (this.activeComposer()) return;
+      untracked(() => {
+        ++this.operation;
+        // A hidden composer shows no recording sign: the microphone must not stay open.
+        if (!this.isRecording()) return;
+        this.voiceInput.cancelRecording();
+        this.failed.emit(
+          'The recording was dropped because this composer is no longer in use.',
+        );
+      });
     });
     // Live voice took the microphone: end this recording, and keep its words.
     effect(() => {
