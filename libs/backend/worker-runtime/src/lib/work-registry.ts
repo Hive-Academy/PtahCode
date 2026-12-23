@@ -200,6 +200,8 @@ export class WorkRegistry implements Journal {
     try {
       capacity = await TurnCapacity.open(paths, options.capacity);
     } catch (error) {
+      // degradation-audit: reported - best-effort journal close cleanup
+      // before rethrowing the TurnCapacity.open error so it does not mask it.
       await journal.close().catch(() => undefined);
       throw error;
     }

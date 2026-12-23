@@ -206,6 +206,8 @@ export class EngineAdmission {
       const proof = await this.options.engine.recover({ ...owner, ref });
       return provedEngineEnd(owner, proof) ? 'ended' : 'unknown';
     } catch (error) {
+      // degradation-audit: reported - engine.recover failures are forwarded
+      // to options.onError and fail closed as 'unknown'.
       this.options.onError(error);
       return 'unknown';
     }
@@ -487,6 +489,8 @@ export class EngineAdmission {
           ? 'ended'
           : 'unknown';
       } catch (error) {
+        // degradation-audit: reported - handle.stop failures are forwarded
+        // to options.onError and fail closed as 'unknown'.
         this.options.onError(error);
         return 'unknown';
       }

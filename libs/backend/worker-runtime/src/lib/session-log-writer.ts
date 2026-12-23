@@ -139,6 +139,8 @@ export class SessionLogWriter {
     this.flushTimer = setTimeout(() => {
       this.flushTimer = undefined;
       if (this.closed || this.failed) return;
+      // degradation-audit: reported - a failed timer sync degrades the writer
+      // via fail(), invoking onAppendFailed and notifying subscribers.
       void this.sync().catch(() => undefined);
     }, 1000);
     this.flushTimer.unref?.();

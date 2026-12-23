@@ -92,7 +92,7 @@ export type ChatCommandParams<K extends ChatCommandMethod> = Omit<
 >;
 
 export type ChatQueryV2Method =
-  'models.list' | 'work.list' | 'work.watch' | 'work.get';
+  'models.list' | 'work.list' | 'work.watch' | 'work.get' | 'capacity.get';
 
 export type ChatAttachResult =
   | {
@@ -654,6 +654,8 @@ export class ChatConnection {
     this.reason = 're-pair-required';
     this.state = 'unpaired';
     this.emit();
+    // degradation-audit: reported - the machine is already 'unpaired' and the state
+    // push reports it; a failed keyring delete leaves only a token the worker rejected.
     void this.options.onTokenRejected?.().catch(() => undefined);
   }
 
@@ -676,6 +678,8 @@ export class ChatConnection {
     const timer = (this.options.setTimer ?? setTimeout)(() => {
       if (this.timer !== timer) return;
       this.timer = undefined;
+      // degradation-audit: reported - open() transitions state (offline, unpaired, or
+      // version-mismatch), emits onState, and schedules the next retry before rejecting.
       void this.connect().catch(() => undefined);
     }, delay);
     this.timer = timer;
@@ -794,7 +798,9 @@ export class ChatConnection {
       for (const { owner, gen } of autoTargets) {
         if (this.active !== attempt || !attempt.verified) break;
         await this.attachOwnerInternal(owner, { auto: true }, gen).catch(
-          () => undefined,
+          (error: unknown) => {
+            this.handleAutoAttachFailure(attempt, owner, gen, error);
+          },
         );
       }
     } catch (error) {
@@ -973,6 +979,8 @@ export class ChatConnection {
         this.ledger instanceof ControllerReceiptsLedger &&
         isReceiptValue(result)
       ) {
+        // degradation-audit: reported - the worker already executed the command and the
+        // caller receives result; the durable pending record stays in the ledger for reconciliation.
         await this.ledger.updateReceipt(operationId, result).catch(() => null);
       }
       if (this.active !== attempt || this.disposed) {
@@ -990,6 +998,8 @@ export class ChatConnection {
 
   private async markNeverSentRefused(operationId: Id): Promise<void> {
     if (!(this.ledger instanceof ControllerReceiptsLedger)) return;
+    // degradation-audit: reported - the caller receives the original NOT_CONNECTED error;
+    // the durable pending record remains in the ledger.
     await this.ledger
       .updateReceipt(operationId, {
         operationId,
@@ -1043,6 +1053,8 @@ export class ChatConnection {
           existing.state === 'refused' ||
           existing.state === 'applied');
       if (locationMatches && !isDowngradeToUnknown) {
+        // degradation-audit: reported - the caller receives the authoritative receipt from
+        // operation.get; any prior ledger entry remains intact on disk.
         await this.ledger.updateReceipt(operationId, receipt).catch(() => null);
       }
     }
@@ -1556,6 +1568,8 @@ export class ChatConnection {
     try {
       owner.callbacks.onEvent?.(frame, pendingProgress);
     } catch (error) {
+      // degradation-audit: reported - failViewOwner() marks the view failed, notifies
+      // owner.callbacks.onError, and returns false to halt frame drain before advancing applied.
       this.failViewOwner(owner, error);
       return false;
     }
@@ -1628,19 +1642,42 @@ export class ChatConnection {
       // Isolate gap listener errors from frame dispatch.
     }
 
+    const attempt = this.active;
     if (
       owner.gapReattachFrom === undefined &&
       !owner.disposed &&
       !owner.historyBlocked &&
       owner.generation === gapGen &&
       this.state === 'connected' &&
-      this.active?.verified
+      attempt?.verified
     ) {
       owner.gapReattachFrom = owner.applied ? { ...owner.applied } : null;
       void this.attachOwnerInternal(owner, { auto: true }, gapGen).catch(
-        () => undefined,
+        (error: unknown) => {
+          this.handleAutoAttachFailure(attempt, owner, gapGen, error);
+        },
       );
     }
+  }
+
+  private handleAutoAttachFailure(
+    attempt: ChatAttempt,
+    owner: ViewOwnerState,
+    targetGen: number,
+    error: unknown,
+  ): void {
+    if (
+      this.active !== attempt ||
+      !attempt.verified ||
+      owner.disposed ||
+      owner.generation !== targetGen ||
+      isHistoryFailureError(error) ||
+      (error instanceof WorkerClientError &&
+        (error.code === 'NOT_CONNECTED' || error.code === 'CONNECTION_CLOSED'))
+    ) {
+      return;
+    }
+    this.failViewOwner(owner, error);
   }
 
   private failViewOwner(owner: ViewOwnerState, error: unknown): void {

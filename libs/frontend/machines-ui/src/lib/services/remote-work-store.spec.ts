@@ -763,4 +763,136 @@ describe('RemoteWorkStore & services entry', () => {
     });
     adapter.release();
   });
+
+  it('allows lifecycle and recovery intents before catch-up and while offline while keeping session actions gated', async () => {
+    const owner = makeOwner('proj-a', 'sess-1');
+    const unboundOwner: Owner = {
+      ownerId: 'owner-unbound',
+      revision: 1,
+      target: {
+        kind: 'remote',
+        location: {
+          machineId: 'm1',
+          workerId: 'worker-1',
+          label: 'Workstation',
+          workspaceId: 'proj-a',
+          workspaceLabel: 'proj-a',
+        },
+        binding: {
+          phase: 'unbound',
+          work: { workspaceId: 'proj-a', workId: 'work-1', generation: 1 },
+        },
+      },
+    };
+    const transport = jest
+      .fn<ReturnType<UITransport>, Parameters<UITransport>>()
+      .mockResolvedValue({ state: 'done' } satisfies Delivery);
+
+    const adapter = store.createAdapter(
+      { owner, connectionGeneration: 1 },
+      transport,
+    );
+    const unboundAdapter = store.createAdapter(
+      { owner: unboundOwner, connectionGeneration: 1 },
+      transport,
+    );
+
+    // Initially offline (before any registerConnection): retryConnection and detach pass; send stays blocked.
+    await expect(
+      adapter.dispatch({ owner, op: 'retryConnection', input: null }),
+    ).resolves.toEqual({ state: 'done' });
+    await expect(
+      adapter.dispatch({ owner, op: 'detach', input: null }),
+    ).resolves.toEqual({ state: 'done' });
+    await expect(
+      adapter.dispatch({
+        owner,
+        op: 'send',
+        input: { text: 'blocked offline', draftRevision: 1 },
+      }),
+    ).resolves.toMatchObject({ state: 'blocked' });
+
+    // Connected, before snapshot or session catch-up: all lifecycle/recovery intents pass (bound & unbound).
+    store.registerConnection(CONNECTION_1, ['proj-a']);
+    for (const intent of [
+      { owner, op: 'open', input: null },
+      { owner, op: 'subscribe', input: null },
+      { owner, op: 'replay', input: { epoch: 'ep-1', afterSeq: 0 } },
+      { owner, op: 'refresh', input: null },
+      { owner, op: 'detach', input: null },
+      { owner, op: 'retryConnection', input: null },
+    ] as const) {
+      await expect(adapter.dispatch(intent)).resolves.toEqual({
+        state: 'done',
+      });
+    }
+    await expect(
+      unboundAdapter.dispatch({
+        owner: unboundOwner,
+        op: 'open',
+        input: null,
+      }),
+    ).resolves.toEqual({ state: 'done' });
+
+    // Session-mutating actions stay blocked before catch-up.
+    for (const gated of [
+      { owner, op: 'send', input: { text: 'early', draftRevision: 2 } },
+      { owner, op: 'selectMode', input: { mode: 'plan' } },
+      {
+        owner,
+        op: 'selectModel',
+        input: { model: 'claude-sonnet-4-6', effort: 'medium' },
+      },
+      {
+        owner,
+        op: 'stop',
+        input: {
+          work: { workspaceId: 'proj-a', workId: 'work-1', generation: 1 },
+        },
+      },
+    ] as const) {
+      await expect(adapter.dispatch(gated)).resolves.toMatchObject({
+        state: 'blocked',
+      });
+    }
+
+    // While offline after disconnect (stale): recovery, attach, and detach pass; send stays blocked.
+    store.markOffline('m1', 1);
+    for (const intent of [
+      { owner, op: 'retryConnection', input: null },
+      { owner, op: 'open', input: null },
+      { owner, op: 'subscribe', input: null },
+      { owner, op: 'replay', input: { epoch: 'ep-1', afterSeq: 2 } },
+      { owner, op: 'refresh', input: null },
+      { owner, op: 'detach', input: null },
+    ] as const) {
+      await expect(adapter.dispatch(intent)).resolves.toEqual({
+        state: 'done',
+      });
+    }
+    await expect(
+      adapter.dispatch({
+        owner,
+        op: 'send',
+        input: { text: 'stale', draftRevision: 3 },
+      }),
+    ).resolves.toMatchObject({ state: 'blocked' });
+
+    // Unauthorized workspace blocks attach/sync lifecycle ops.
+    store.registerConnection(CONNECTION_1, []);
+    await expect(
+      adapter.dispatch({ owner, op: 'open', input: null }),
+    ).resolves.toMatchObject({ state: 'blocked' });
+
+    // Superseded connection generation blocks all lifecycle ops on the old adapter.
+    store.registerConnection({ ...CONNECTION_1, connectionGeneration: 2 }, [
+      'proj-a',
+    ]);
+    await expect(
+      adapter.dispatch({ owner, op: 'retryConnection', input: null }),
+    ).resolves.toMatchObject({ state: 'blocked' });
+    await expect(
+      adapter.dispatch({ owner, op: 'detach', input: null }),
+    ).resolves.toMatchObject({ state: 'blocked' });
+  });
 });

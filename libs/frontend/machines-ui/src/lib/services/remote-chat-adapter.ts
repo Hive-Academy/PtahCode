@@ -136,6 +136,15 @@ function sameWork(expected: Ref, current: Ref | null): boolean {
   );
 }
 
+const LIFECYCLE_OPS: ReadonlySet<Op> = new Set<Op>([
+  'retryConnection',
+  'open',
+  'subscribe',
+  'replay',
+  'refresh',
+  'detach',
+]);
+
 /** One adapter per view lifetime. Replace it on rebind or reconnect. */
 export class RemoteChatAdapter {
   private readonly owner: RemoteOwner;
@@ -148,6 +157,7 @@ export class RemoteChatAdapter {
     scope: RemoteChatScope,
     private readonly resolveGrant: (
       purpose: 'event' | 'action',
+      op?: Op,
     ) => RemoteChatGrant | null,
     private readonly transport: UITransport = blockedTransport,
   ) {
@@ -170,18 +180,29 @@ export class RemoteChatAdapter {
     );
   }
 
-  private hasGrant(purpose: 'event' | 'action', expected?: Ref): boolean {
+  private hasGrant(
+    purpose: 'event' | 'action',
+    expected?: Ref,
+    op?: Op,
+  ): boolean {
     if (!this.project) return false;
     try {
-      const grant = this.resolveGrant(purpose);
+      const grant = this.resolveGrant(purpose, op);
       if (!grant || !this.matches(grant)) return false;
       const { location, binding } = this.owner.target;
       if (grant.work && grant.work.workspaceId !== location.workspaceId)
         return false;
-      if (binding.phase === 'unbound' && !sameWork(binding.work, grant.work))
+      const bypassWorkBinding = op !== undefined && LIFECYCLE_OPS.has(op);
+      if (
+        !bypassWorkBinding &&
+        binding.phase === 'unbound' &&
+        !sameWork(binding.work, grant.work)
+      )
         return false;
       return !expected || sameWork(expected, grant.work);
     } catch {
+      // degradation-audit: optional-capability - fail closed to false when grant resolution
+      // throws so unverified actions and events remain blocked.
       return false;
     }
   }
@@ -205,9 +226,9 @@ export class RemoteChatAdapter {
     if (!parsed.success || viewKey(parsed.data.owner) !== this.key) {
       return { state: 'blocked', reason: 'Invalid remote chat intent.' };
     }
-    const { input } = parsed.data;
+    const { op, input } = parsed.data;
     const expected = input && 'work' in input ? input.work : undefined;
-    if (!this.hasGrant('action', expected)) {
+    if (!this.hasGrant('action', expected, op)) {
       return {
         state: 'blocked',
         reason: 'Remote chat access or work is no longer current.',
@@ -229,7 +250,7 @@ export class RemoteChatAdapter {
         ...parsed.data,
         owner: this.owner,
       });
-      if (this.hasGrant('action', expected)) {
+      if (this.hasGrant('action', expected, op)) {
         if (revision !== undefined && result.state === 'blocked')
           this.sentDrafts.delete(revision);
         return result;

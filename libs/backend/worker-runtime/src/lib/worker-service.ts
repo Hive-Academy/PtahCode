@@ -207,8 +207,14 @@ export class WorkerService {
       ...(await this.scan(events)),
       ...(await this.scan(join(dirname(events), 'events-v2'))),
     ]);
-    for (const name of names)
-      if (name.endsWith('.jsonl')) await this.openSession(name.slice(0, -6));
+    for (const name of names) {
+      if (!name.endsWith('.jsonl')) continue;
+      try {
+        await this.openSession(name.slice(0, -6));
+      } catch (error) {
+        this.options.onError?.(error);
+      }
+    }
   }
 
   private async scan(directory: string): Promise<string[]> {

@@ -4,6 +4,7 @@ import type {
   Id,
   Live,
   Location,
+  Op,
   Ref,
   Session,
   Work,
@@ -261,6 +262,22 @@ function prefersWork(candidate: Work, current: Work | undefined): boolean {
     return candidate.generation > current.generation;
   }
   return candidate.revision >= current.revision;
+}
+
+type LifecycleOp =
+  'retryConnection' | 'open' | 'subscribe' | 'replay' | 'refresh' | 'detach';
+
+const LIFECYCLE_OPS: ReadonlySet<Op> = new Set<LifecycleOp>([
+  'retryConnection',
+  'open',
+  'subscribe',
+  'replay',
+  'refresh',
+  'detach',
+]);
+
+function isLifecycleOp(op: Op): op is LifecycleOp {
+  return LIFECYCLE_OPS.has(op);
 }
 
 /**
@@ -900,8 +917,13 @@ export class RemoteWorkStore implements Leases {
   ): RemoteChatAdapter {
     return new RemoteChatAdapter(
       scope,
-      (purpose) => {
-        if (purpose === 'action') return this.resolveGrant(scope);
+      (purpose, op) => {
+        if (purpose === 'action') {
+          if (op !== undefined && isLifecycleOp(op)) {
+            return this.resolveLifecycleGrant(scope, op);
+          }
+          return this.resolveGrant(scope);
+        }
         const { owner, connectionGeneration } = scope;
         if (
           owner.target.kind !== 'remote' ||
@@ -915,6 +937,36 @@ export class RemoteWorkStore implements Leases {
       },
       transport,
     );
+  }
+
+  private resolveLifecycleGrant(
+    scope: RemoteChatScope,
+    op: LifecycleOp,
+  ): RemoteChatGrant | null {
+    const { owner, connectionGeneration } = scope;
+    if (owner.target.kind !== 'remote') return null;
+    const { location } = owner.target;
+    const record = this._machines().get(location.machineId);
+    if (record === undefined) {
+      return op === 'retryConnection' || op === 'detach'
+        ? Object.freeze({ owner, connectionGeneration, work: null })
+        : null;
+    }
+    if (
+      record.workerId !== location.workerId ||
+      record.connectionGeneration !== connectionGeneration
+    ) {
+      return null;
+    }
+    if (
+      op !== 'retryConnection' &&
+      op !== 'detach' &&
+      record.authorizedWorkspaces !== null &&
+      !record.authorizedWorkspaces.has(location.workspaceId)
+    ) {
+      return null;
+    }
+    return Object.freeze({ owner, connectionGeneration, work: null });
   }
 
   private stagePage(

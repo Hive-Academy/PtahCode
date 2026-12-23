@@ -1086,6 +1086,8 @@ export class WorkJournal implements Journal {
         recovery,
       });
     } catch (error) {
+      // degradation-audit: reported - best-effort handle cleanup before
+      // rethrowing the journal open failure so it does not mask it.
       await handle.close().catch(() => undefined);
       if (
         error instanceof JournalStorageError ||
@@ -1320,6 +1322,8 @@ export class WorkJournal implements Journal {
       await this.syncFile(this.handle, checked);
       this.fileSize = previousSize + bytes;
     } catch (error) {
+      // degradation-audit: reported - best-effort rollback truncate before
+      // throwing JournalStorageError so it does not mask the sync failure.
       await this.handle.truncate(previousSize).catch(() => undefined);
       throw new JournalStorageError(
         `Failed to sync journal record (${checked.kind})`,

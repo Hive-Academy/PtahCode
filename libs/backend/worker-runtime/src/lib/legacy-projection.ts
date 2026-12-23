@@ -302,6 +302,9 @@ export class LegacyProjection {
     const visible = project(record, this.legacy.length + 1, this.sessionId);
     if (isSessionEventType(type) && visible) record.p = visible.p;
     this.writing = true;
+    // degradation-audit: reported - prior ioQueue rejections already
+    // surfaced to their caller and latched this.failed, which throws
+    // TranscriptUnavailableError in .then().
     const op = this.ioQueue
       .catch(() => undefined)
       .then(async () => {
@@ -344,6 +347,9 @@ export class LegacyProjection {
   }
 
   async sync(): Promise<void> {
+    // degradation-audit: reported - prior ioQueue rejections already
+    // surfaced to their caller and latched this.failed, which throws
+    // TranscriptUnavailableError in .then().
     const op = this.ioQueue
       .catch(() => undefined)
       .then(async () => {
@@ -364,6 +370,9 @@ export class LegacyProjection {
     this.closed = true;
     this.closing = (async () => {
       try {
+        // degradation-audit: reported - prior ioQueue rejections already
+        // surfaced to their caller and latched this.failed; close waits only
+        // to settle before closing handles.
         await this.ioQueue.catch(() => undefined);
         if (!this.failed && this.pendingLines.length) await this.sync();
       } finally {

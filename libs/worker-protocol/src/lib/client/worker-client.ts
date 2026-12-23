@@ -1008,6 +1008,8 @@ export class WorkerClient {
     try {
       raw = JSON.parse(data);
     } catch {
+      // degradation-audit: reported - invalid JSON triggers protocolError(),
+      // closing the socket with PROTOCOL_ERROR_CLOSE and failing pending calls.
       this.protocolError(socket);
       return;
     }

@@ -192,6 +192,8 @@ async function atomicWriteJson(
     renamed = true;
   } catch (error) {
     if (created && !renamed) {
+      // degradation-audit: reported - best-effort temp-file cleanup on failure; the original
+      // write or rename error is rethrown below.
       await io.unlink(tempPath).catch(() => undefined);
     }
     if (error instanceof ControllerLedgerError) {

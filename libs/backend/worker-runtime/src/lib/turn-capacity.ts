@@ -153,8 +153,12 @@ async function writeDurableSnapshot(
     await syncDirectory(dirname(path));
   } catch (error) {
     if (handle) {
+      // degradation-audit: reported - best-effort handle cleanup before
+      // throwing CapacityStorageError so it does not mask the write error.
       await handle.close().catch(() => undefined);
     }
+    // degradation-audit: reported - best-effort temp-file cleanup before
+    // throwing CapacityStorageError so it does not mask the write error.
     await rm(temporary, { force: true }).catch(() => undefined);
     throw new CapacityStorageError('Failed to sync turn capacity file', error);
   }

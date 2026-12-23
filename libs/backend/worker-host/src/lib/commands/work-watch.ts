@@ -175,6 +175,8 @@ export async function replayCanonical(
       subscription.detach();
       return;
     }
+    // degradation-audit: reported - sendEvent emits any history-error before rejecting;
+    // stop() unsubscribes fan-out and detaches the subscription.
     tail = tail
       .then(async () => {
         if (!signal.aborted) await subscription.sendEvent(frame);
@@ -456,9 +458,11 @@ function captureEngine(
     (key, event) => {
       const route = routes.get(key);
       if (!route) return;
-      if (route.writer)
+      if (route.writer) {
+        // degradation-audit: reported - onError logs the enqueue failure via deps.log;
+        // SessionLogWriter also surfaces append failures via its writer callbacks.
         void route.writer.enqueue(event.type, event.payload).catch(onError);
-      else route.pending.push(structuredClone(event));
+      } else route.pending.push(structuredClone(event));
     },
     2,
   );
@@ -476,8 +480,11 @@ function captureEngine(
         if (!work || !active(work)) throw new Error('Retired work');
         await writer.enqueue('worker:turn.begin', { turnId: work.turnId });
         route.writer = writer;
-        for (const event of pending.splice(0))
+        for (const event of pending.splice(0)) {
+          // degradation-audit: reported - onError logs the enqueue failure via deps.log;
+          // SessionLogWriter also surfaces append failures via its writer callbacks.
           void writer.enqueue(event.type, event.payload).catch(onError);
+        }
         waiting.clear();
       };
       const handle = options.port.prepare(input, async (item) => {
@@ -552,7 +559,9 @@ function captureEngine(
         )
           continue;
         routes.delete(tab);
-        if (route.writer)
+        if (route.writer) {
+          // degradation-audit: reported - onError logs the enqueue failure via deps.log;
+          // SessionLogWriter also surfaces append failures via its writer callbacks.
           void route.writer
             .enqueue(
               work.state === 'ended'
@@ -561,6 +570,7 @@ function captureEngine(
               { turnId: work.turnId },
             )
             .catch(onError);
+        }
       }
     });
   }

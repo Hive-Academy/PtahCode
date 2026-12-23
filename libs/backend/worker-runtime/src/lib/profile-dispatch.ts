@@ -203,6 +203,8 @@ export class ProfileDispatch {
       allowed(this.socket.current());
       this.socket.send(response.data);
     } catch (error) {
+      // degradation-audit: reported - sends a profileError response frame to
+      // the caller and forwards unexpected errors to socket.onError.
       subscription?.detach();
       if (!(error instanceof ProfileFailure)) this.socket.onError?.(error);
       this.socket.send(

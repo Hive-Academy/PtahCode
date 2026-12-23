@@ -1632,4 +1632,61 @@ describe('ChatConnection', () => {
 
     h.connection.dispose();
   });
+
+  it('queries capacity.get via callV2', async () => {
+    const capacity = { limit: 4, used: 2, revision: 1 };
+    const h = createHarness(
+      ledger,
+      { protocolRange: PROFILE2_PROTOCOL_RANGE },
+      (req, socket) => {
+        if (req.method === 'capacity.get') {
+          h.replyOk(socket, req.id, capacity, true);
+          return;
+        }
+        h.defaultRespond(req, socket);
+      },
+    );
+    await h.connection.connect();
+
+    await expect(h.connection.callV2('capacity.get', {})).resolves.toEqual(
+      capacity,
+    );
+    h.connection.dispose();
+  });
+
+  it('reports non-history auto-attach failures to onError instead of swallowing', async () => {
+    const errors: Array<{ error: unknown; progress: ViewProgress }> = [];
+    const h = createHarness(
+      ledger,
+      { protocolRange: PROFILE2_PROTOCOL_RANGE },
+      (req, socket) => {
+        if (req.method === 'session.attach') {
+          h.replyV2Error(socket, req.id, 'NOT_FOUND', 'Session not found.');
+          return;
+        }
+        h.defaultRespond(req, socket);
+      },
+    );
+
+    const view = h.connection.openView(
+      {
+        ownerId: id('auto-fail-tab'),
+        workspaceId: WS_ID,
+        sessionId: SESSION_ID,
+        autoAttach: true,
+      },
+      {
+        onError: (error, progress) => {
+          errors.push({ error, progress });
+        },
+      },
+    );
+
+    await h.connection.connect();
+    expect(errors).toHaveLength(1);
+    expect(errors[0].progress.failed).toBe(true);
+    expect(view.getProgress().attached).toBe(false);
+    expect(view.getProgress().failed).toBe(true);
+    h.connection.dispose();
+  });
 });
