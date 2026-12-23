@@ -300,23 +300,21 @@ export function buildBlueprintSeedState(
       (fact.value ?? '').trim() !== '',
   );
   // A platform the user named is theirs to choose: nothing else is suggested.
-  const preferences = buildPlatformPreferences(facts);
+  const scoringFacts: ProjectFact[] =
+    scaleAnswer === null || scaleGap === undefined || scaleKnown
+      ? facts
+      : [
+          ...facts,
+          {
+            id: SCALE_GAP_ID,
+            label: scaleGap.label,
+            value: scaleAnswer,
+            source: 'user',
+          },
+        ];
+  const preferences = buildPlatformPreferences(scoringFacts);
   const buildPathSuggestion = suggestBuildPath(
-    {
-      facts:
-        scaleAnswer === null || scaleGap === undefined || scaleKnown
-          ? facts
-          : [
-              ...facts,
-              {
-                id: SCALE_GAP_ID,
-                label: scaleGap.label,
-                value: scaleAnswer,
-                source: 'user',
-              },
-            ],
-      needs: blueprint.needs,
-    },
+    { facts: scoringFacts, needs: blueprint.needs },
     preferences,
   );
 

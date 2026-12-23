@@ -116,7 +116,8 @@ export function refreshBuildPathSuggestion(
   const decision = state.decisions[index];
   // A named platform is the user's choice, not a score. Nothing else stays
   // recommended next to it, and an earlier suggestion for another path goes.
-  const preferences = buildPlatformPreferences(state.facts);
+  const facts = factsOf(state);
+  const preferences = buildPlatformPreferences(facts);
   const { options, why } =
     preferences.named.length > 0
       ? applyNamedPlatform(
@@ -124,15 +125,13 @@ export function refreshBuildPathSuggestion(
           optionsChanged ? undefined : decision.simple?.why,
           preferences.named,
         )
-      : suggestedOptions(decision, factsOf(state), needs, preferences);
+      : suggestedOptions(decision, facts, needs, preferences);
   const explain = optionsChanged ? why : decision.explain;
   const simple = {
     what: decision.title,
     meaning: explain,
     ...decision.simple,
-    ...(optionsChanged && decision.simple?.meaning === decision.explain
-      ? { meaning: explain }
-      : {}),
+    ...(optionsChanged ? { meaning: explain } : {}),
     why,
   };
   const next: ProjectDecision = { ...decision, explain, options, simple };

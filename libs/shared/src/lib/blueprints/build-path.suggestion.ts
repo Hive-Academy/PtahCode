@@ -27,7 +27,10 @@
  * teams; a custom build fits rules and constraints that no platform covers.
  */
 
-import { buildPlatformPreferences } from './build-path.preferences';
+import {
+  buildPlatformPreferences,
+  classifyPlatformField,
+} from './build-path.preferences';
 import { negatedBefore } from './build-path.negation';
 import type {
   ProjectBuildPath,
@@ -429,7 +432,7 @@ export function suggestBuildPath(
   input: BuildPathSuggestionInput,
   preferences = buildPlatformPreferences(input.facts),
 ): BuildPathSuggestion {
-  if (preferences.ask) {
+  if (preferences.ask || preferences.named.length > 0) {
     return {
       status: 'not-enough-facts',
       because: [],
@@ -450,8 +453,15 @@ export function suggestBuildPath(
   const missing: string[] = [];
   let known = 0;
 
+  // Platform-bearing prose belongs to the preference rule. In particular,
+  // an agent value cannot turn an uncertain platform into a feature signal.
+  const signalFacts = input.facts.filter((fact) =>
+    [fact.value, fact.quote].every(
+      (field) => classifyPlatformField(field).mentions.length === 0,
+    ),
+  );
   for (const signal of SIGNALS) {
-    const given = readSignal(signal, input.facts);
+    const given = readSignal(signal, signalFacts);
     if (given === null) missing.push(signal.missing);
     else known += 1;
 

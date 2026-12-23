@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
+import { classifyPlatformField } from '../blueprints/build-path.preferences';
+import { NOT_ENOUGH_FACTS, suggestBuildPath } from '../blueprints/build-path.suggestion';
 import { buildBlueprintSeedState } from '../blueprints/blueprint.seed';
 import { PAID_COMMUNITY_BLUEPRINT } from '../blueprints/data/paid-community.blueprint';
 import { ProjectStateSchema } from './project-state.schemas';
@@ -196,6 +198,133 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
     source: 'text',
   };
 
+  // Round-four review probes, followed by three affirmative controls.
+  it.each<[string, string[], boolean]>([
+    ['drop Convex', ['convex'], false],
+    ['No Convex', ['convex'], false],
+    ['No __Convex__', ['convex'], false],
+    ['skip _Convex_', ['convex'], false],
+    ['__Convex__', ['convex'], false],
+    ['No `Convex`', ['convex'], false],
+    ['No **Convex**', ['convex'], false],
+    ['No cOnVeX', ['convex'], false],
+    ["don't use Convex", ['convex'], false],
+    ['avoid Convex-like', ['convex'], false],
+    ['convex-like', ['convex'], false],
+    ['Supabases', ['supabase'], false],
+    ['not MyConvex', ['convex'], false],
+    ['Convex?', ['convex'], false],
+    ['Convex？', ['convex'], false],
+    ['Convex؟', ['convex'], false],
+    ['Convex⁇', ['convex'], false],
+    ['Convex⁉', ['convex'], false],
+    ['Convex 🤔', ['convex'], false],
+    ['Convex ❌', ['convex'], false],
+    ['🚫 Convex', ['convex'], false],
+    ['👎 Convex', ['convex'], false],
+    ['~~Convex~~', ['convex'], false],
+    ['Convex = 0', ['convex'], false],
+    ['Convex: -1', ['convex'], false],
+    ['Convex…', ['convex'], false],
+    ['Convex?!', ['convex'], false],
+    ['Convex / custom', ['convex'], false],
+    ['Convex vs Firebase', ['convex'], false],
+    ['Convex or Postgres', ['convex'], false],
+    ['Convex and Firebase', ['convex'], false],
+    ['Convex and Postgres', ['convex'], false],
+    ['Convex and custom', ['convex'], false],
+    ['we use Supabase and Convex', ['supabase', 'convex'], false],
+    ['Convex Convex?', ['convex'], false],
+    ['Convex Convex', ['convex'], false],
+    ['Supabase？', ['supabase'], false],
+    ['Supabase ❌', ['supabase'], false],
+    ['Supabase ≠ Convex', ['supabase', 'convex'], false],
+    ['Supabase and Go', ['supabase'], false],
+    ['Go + Convex', ['convex'], false],
+    ['Go > Convex', ['convex'], false],
+    ['Go ≠ Convex', ['convex'], false],
+    ['a backend like Convex', ['convex'], false],
+    ['a database like Supabase', ['supabase'], false],
+    ['we need a platform like Convex', ['convex'], false],
+    ['build a Convex-like app', ['convex'], false],
+    ['https://convex.dev', ['convex'], false],
+    ['https://example.org/Convex?x=1', ['convex'], false],
+    ['No https://convex.dev', ['convex'], false],
+    ['No Convex_db', ['convex'], false],
+    ['No Convex!', ['convex'], false],
+    ['بدون Convex', ['convex'], false],
+    ['pas de Convex', ['convex'], false],
+    ['不要Convex', ['convex'], false],
+    ['不要 Convex', ['convex'], false],
+    ['No Ｃｏｎｖｅｘ', ['convex'], false],
+    ['No Con\u200bvex', ['convex'], false],
+    ['Compare __Convex__ and Firebase', ['convex'], false],
+    ['__Convex__?', ['convex'], false],
+    ['Convex vs. Supabase', ['supabase', 'convex'], false],
+    ['use Supabase', ['supabase'], true],
+    ['Supabase only', ['supabase'], false],
+    ['we used Convex', ['convex'], false],
+    ['We want to use Convex.', ['convex'], true],
+    ['Convex, Convex—no', ['convex'], false],
+    ['No Convex or Supabase', ['supabase', 'convex'], false],
+    ['not Convex, use Supabase', ['supabase', 'convex'], false],
+    ['Convex < Go', ['convex'], false],
+    ['Supabase < Go', ['supabase'], false],
+    ['Convex ❓', ['convex'], false],
+    ['Convex ‽', ['convex'], false],
+    ['Convex (？)', ['convex'], false],
+    ['use '.repeat(373) + 'Convex？.', ['convex'], false],
+    ['No ' + '_'.repeat(1491) + 'Convex', ['convex'], false],
+    ['9'.repeat(1493) + 'Convex?', ['convex'], false],
+    ['Convex', ['convex'], true],
+    ['Supabase', ['supabase'], true],
+    ['we use Supabase for our backend', ['supabase'], true],
+  ])(
+    'classifies and refreshes platform evidence %j',
+    (quote, mentions, clean) => {
+      expect(classifyPlatformField(quote)).toEqual({ mentions, clean });
+      const state = write(seedWith(LEANS_CONVEX), {
+        upsert: { facts: [{ ...NAMES_SUPABASE, value: 'backend', quote }] },
+      });
+      const label = mentions[0] === 'convex' ? 'Convex' : 'Supabase';
+      expect(buildPath(state).simple?.why).toContain(
+        clean ? `You named ${label}.` : NOT_ENOUGH_FACTS,
+      );
+      expect(recommended(state)).toEqual(
+        clean && label === 'Convex' ? ['convex'] : [],
+      );
+    },
+  );
+
+  it.each([
+    ['No __Convex__', 'backend'],
+    ['backend', 'No __Convex__'],
+    ['No Convex', 'backend'],
+    ['we use Supabase and Convex', 'Convex'],
+  ])(
+    'suppresses uncertain evidence in seed, score and update (%s, %s)',
+    (value, quote) => {
+      const fact: ProjectFact = {
+        id: 'platform',
+        label: 'Platform',
+        source: 'text',
+        value,
+        quote,
+      };
+      const facts = [...LEANS_CONVEX, fact];
+      expect(suggestBuildPath({ facts, needs: {} }).status).toBe(
+        'not-enough-facts',
+      );
+      for (const state of [
+        seedWith(facts),
+        write(seedWith(LEANS_CONVEX), { upsert: { facts: [fact] } }),
+      ]) {
+        expect(buildPath(state).simple?.why).toContain(NOT_ENOUGH_FACTS);
+        expect(recommended(state)).toEqual([]);
+      }
+    },
+  );
+
   it.each([
     [
       'parts',
@@ -314,6 +443,7 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
     'Supabase only',
     'We do not want to use Supabase',
     'Supabase is forbidden',
+    'We decided on Supabase',
     'no Supabase',
     'without Convex',
     'avoid Convex',
@@ -336,7 +466,7 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
     ['we use Supabase', 'Supabase'],
     ['We want to use Convex.', 'Convex'],
     ['Supabase', 'Supabase'],
-    ['We decided on Supabase', 'Supabase'],
+    ['We decided to use Supabase', 'Supabase'],
   ])('names a platform after a neutral fact: %s', (quote, platform) => {
     const state = write(seedWith(LEANS_CONVEX), {
       upsert: { facts: [{ ...NAMES_SUPABASE, quote }] },
@@ -350,7 +480,7 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
       upsert: {
         facts: [
           { ...NAMES_SUPABASE, id: 'refusal', quote: 'No Convex' },
-          { ...NAMES_SUPABASE, id: 'choice', quote: 'We used Convex' },
+          { ...NAMES_SUPABASE, id: 'choice', quote: 'We use Convex' },
         ],
       },
     });
@@ -364,7 +494,7 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
         facts: [
           NAMES_SUPABASE,
           { ...NAMES_SUPABASE, id: 'refusal', quote: 'No Convex' },
-          { ...NAMES_SUPABASE, id: 'choice', quote: 'We used Convex' },
+          { ...NAMES_SUPABASE, id: 'choice', quote: 'We use Convex' },
         ],
       },
     });
@@ -399,11 +529,18 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
       const agent = write(starting, {
         upsert: {
           decisions: [
-            { id: decision.id, explain: why, simple: { ...decision.simple, why } },
+            {
+              id: decision.id,
+              explain: 'Agent explanation',
+              simple: { ...decision.simple, meaning: why, why },
+            },
           ],
         },
       });
-      expect(buildPath(agent).simple?.why).toBe(why);
+      expect(buildPath(agent)).toMatchObject({
+        explain: 'Agent explanation',
+        simple: { meaning: why, why },
+      });
       const options =
         change === 'remove'
           ? decision.options.filter((option) => option.id !== 'convex')
@@ -415,6 +552,7 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
       });
       expect(buildPath(updated).simple?.why).toContain('You named Supabase');
       expect(buildPath(updated).explain).toBe(buildPath(updated).simple?.why);
+      expect(buildPath(updated).simple?.meaning).toBe(buildPath(updated).explain);
       expect(recommended(updated)).toEqual([]);
     },
   );

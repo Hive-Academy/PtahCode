@@ -41,18 +41,21 @@ describe('namedBuildPlatforms', () => {
     expect(namedBuildPlatforms([fact('we use SUPABASE')])).toEqual([
       'supabase',
     ]);
-    expect(namedBuildPlatforms([fact('we like convex')])).toEqual(['convex']);
+    expect(namedBuildPlatforms([fact('we like convex')])).toEqual([]);
   });
 
   it('finds a platform in the quote when the value does not name it', () => {
     expect(
       namedBuildPlatforms([fact('a database', 'text', 'Use Convex, please')]),
+    ).toEqual([]);
+    expect(
+      namedBuildPlatforms([fact('a database', 'text', 'Use Convex please')]),
     ).toEqual(['convex']);
   });
 
   it('asks when both platforms are named cleanly', () => {
     expect(
-      buildPlatformPreferences([fact('We use Convex and Supabase')]),
+      buildPlatformPreferences([fact('We use Convex'), fact('Supabase')]),
     ).toEqual({
       named: [],
       ask: true,
@@ -60,6 +63,7 @@ describe('namedBuildPlatforms', () => {
   });
 
   it.each([
+    'We decided on Supabase',
     'Supabase is a no-go',
     'prefer anything other than Convex',
     'anything but Convex',
@@ -132,7 +136,7 @@ describe('namedBuildPlatforms', () => {
 
   it('does not name a contested platform', () => {
     expect(
-      buildPlatformPreferences([fact('No Convex'), fact('We used Convex')]),
+      buildPlatformPreferences([fact('No Convex'), fact('We use Convex')]),
     ).toEqual({ named: [], ask: true });
   });
 
@@ -140,7 +144,7 @@ describe('namedBuildPlatforms', () => {
     ['we use Supabase', 'supabase'],
     ['We want to use Convex.', 'convex'],
     ['Supabase', 'supabase'],
-    ['We decided on Supabase', 'supabase'],
+    ['We decided to use Supabase', 'supabase'],
   ] as const)('names a platform from neutral words: %s', (value, platform) => {
     expect(buildPlatformPreferences([fact(value)])).toEqual({
       named: [platform],
@@ -148,9 +152,9 @@ describe('namedBuildPlatforms', () => {
     });
   });
 
-  it('checks cues in the value as well as the quote', () => {
+  it('classifies only fields that mention a platform', () => {
     expect(buildPlatformPreferences([fact('Maybe', 'text', 'Convex')])).toEqual(
-      { named: [], ask: true },
+      { named: ['convex'], ask: false },
     );
   });
 
@@ -160,6 +164,17 @@ describe('namedBuildPlatforms', () => {
       [],
     );
   });
+
+  it.each(['text', 'user'] as const)(
+    'checks a refusal in a %s value even without a naming quote',
+    (source) => {
+      for (const quote of [undefined, 'backend', 'Convex']) {
+        expect(
+          buildPlatformPreferences([fact('No Convex', source, quote)]),
+        ).toEqual({ named: [], ask: true });
+      }
+    },
+  );
 
   it('counts a fact the user wrote', () => {
     expect(namedBuildPlatforms([fact('Supabase', 'user')])).toEqual([

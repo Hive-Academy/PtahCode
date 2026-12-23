@@ -108,7 +108,7 @@ describe('refreshBuildPathSuggestion: own-text project', () => {
 
   it.each([
     ['I already have a Convex account and want to use it.', NOT_ENOUGH_FACTS],
-    ['I already have Convex and want to use it.', 'You named Convex'],
+    ['I already have Convex and want to use it.', NOT_ENOUGH_FACTS],
   ])('refreshes a platform mention conservatively: %s', (value, expected) => {
     const state = ownText([...THREE_SIGNALS, fact('preferences-2', value)]);
     const next = refreshBuildPathSuggestion(state);

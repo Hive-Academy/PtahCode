@@ -73,6 +73,21 @@ describe('suggestBuildPath: a path wins', () => {
     );
   });
 
+  it('excludes an uncertain agent fact from feature scoring', () => {
+    const facts = [
+      fact('team', 'Only TypeScript'),
+      fact('scale', '300 people'),
+    ];
+    const live: ProjectFact = {
+      ...fact('live', 'Live collaborative editing'),
+      source: 'agent',
+    };
+    expect(suggestedPath(suggest([...facts, live]))).toBe('convex');
+    expect(
+      suggest([...facts, { ...live, quote: 'No __Convex__' }]).status,
+    ).toBe('not-enough-facts');
+  });
+
   it('suggests a custom build for a data-location rule, existing systems, special rules and large scale', () => {
     const result = suggest([
       fact('data-location', 'Patient data must stay in Germany'),
