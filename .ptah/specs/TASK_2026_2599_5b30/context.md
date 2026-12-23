@@ -32,3 +32,9 @@ Keep values clear across the process boundary of execute_code (follow-up of TASK
 - Fixed: a real Error that has a `toStringTag` keeps its message where `Error.isError` exists. Older runtimes use the class check, where a tagged Error is sent as a plain object.
 - Fixed: a throwing `name` getter no longer hides the message.
 - Recorded: an Error with a message over the frame limit fails with a size error that comes from the frame parser. A result over 64 MiB can end with a "line too long" error. This existed before this change.
+
+## Value table review (different vendor, head 806a5e931e)
+Each kind of value was run in three directions (argument, host reply, script result).
+- Fixed: the check of a failed argument no longer runs toJSON a second time. A private holder with getters gives the true argument number in every case. The error text no longer names a wrong cause.
+- Fixed: a host reply that is a function, a symbol, or has a toJSON that gives nothing now gives a clear error. It no longer looks like a reply of undefined.
+- Documented contract: an Error crosses as plain data with name and message only. A top-level BigInt crosses as decimal text. A function or symbol result is text, as before PR 1989 (String of the value). Date, Map, Set, typed arrays, NaN, Infinity and undefined fields follow normal JSON.

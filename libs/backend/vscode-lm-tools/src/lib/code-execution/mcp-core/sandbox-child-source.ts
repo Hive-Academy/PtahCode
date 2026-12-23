@@ -140,50 +140,42 @@ export const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, don
     if (isError(value)) return errorData(value);
     return value;
   }
-  function checkValue(value) {
-    var type = typeof value;
-    if (type === 'function' || type === 'symbol' || type === 'bigint') {
-      throw new _Error('a ' + type + ' value cannot be sent');
-    }
-  }
   function encodeArgs(path, args) {
     var holes = [];
+    // The private holder gives each argument through a getter. The getter
+    // runs before toJSON, so at is the position of the argument in work,
+    // also when toJSON or a property getter throws. Each toJSON runs once.
+    var holder = [];
+    var at = 0;
     for (var i = 0; i < args.length; i++) {
       if (args[i] === undefined) holes.push(i);
+      (function (index) {
+        Object.defineProperty(holder, index, {
+          enumerable: true,
+          get: function () { at = index; return args[index]; },
+        });
+      })(i);
     }
-    // One pass over the whole array: toJSON gets the true key of each
-    // argument. A function, a symbol or a BigInt cannot be sent. A value that
-    // turns into undefined (a toJSON that returns nothing) cannot be sent
-    // either: it would arrive as null and hide a default parameter.
+    // toJSON gets the true key of each argument. A function, a symbol or a
+    // BigInt cannot be sent. A value that turns into undefined (a toJSON that
+    // returns nothing) cannot be sent either: it would arrive as null and
+    // hide a default parameter.
     function argReplacer(key, value) {
-      checkValue(value);
-      if (this === args && value === undefined && args[Number(key)] !== undefined) {
+      var type = typeof value;
+      if (type === 'function' || type === 'symbol' || type === 'bigint') {
+        throw new _Error('a ' + type + ' value cannot be sent');
+      }
+      if (this === holder && value === undefined && args[Number(key)] !== undefined) {
         throw new _Error('an undefined value cannot be sent');
       }
       return replacer(key, value);
     }
     var text;
-    try { text = _stringify(args, argReplacer); } catch (e) { text = undefined; }
+    try { text = _stringify(holder, argReplacer); } catch (e) { text = undefined; }
     if (typeof text !== 'string') {
-      // Find the first argument that fails alone, to name it.
-      var bad = 0;
-      for (var j = 0; j < args.length; j++) {
-        try {
-          var one = args[j];
-          var holder = [one];
-          var alone = _stringify(holder, function (key, value) {
-            checkValue(value);
-            if (this === holder && value === undefined && one !== undefined) {
-              throw new _Error('an undefined value cannot be sent');
-            }
-            return value;
-          });
-          if (typeof alone !== 'string') { bad = j; break; }
-        } catch (e) { bad = j; break; }
-      }
       throw new _Error(
-        'Argument ' + bad + ' of ptah.' + path + ' cannot be sent: ' +
-        'it must not contain a function, a symbol, a BigInt or a circular reference'
+        'Argument ' + at + ' of ptah.' + path + ' cannot be sent: it could not be converted to JSON ' +
+        '(for example a function, a symbol, a BigInt, a circular reference or a conversion method that failed)'
       );
     }
     // The count and the positions of undefined values are fields of the
@@ -216,7 +208,7 @@ export const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, don
       if (value !== null && typeof value === 'object') {
         return _stringify({
           k: 'e',
-          m: 'The result cannot be converted: it contains a BigInt or a circular reference',
+          m: 'The result cannot be converted to JSON (for example a BigInt, a circular reference or a conversion method that failed)',
         });
       }
       var text;

@@ -181,6 +181,30 @@ describe('execute_code value fidelity', () => {
       ]);
     });
 
+    it('runs toJSON once and names the argument that fails, also with a key-dependent hook', async () => {
+      const mock = jest.fn(async () => 'ok');
+      const result = await run(
+        `var count = 0;
+         try {
+           await ptah.files.read(
+             { toJSON() { count++; return 1; } },
+             0,
+             { toJSON(k) { if (k === '2') throw new Error('custom'); return 1; } },
+             10n
+           );
+           return 'called';
+         } catch (e) { return [e.message, count]; }`,
+        apiWith(mock),
+      );
+      expect(result).toEqual([
+        expect.stringMatching(
+          /^Argument 2 of ptah\.files\.read cannot be sent/,
+        ),
+        1,
+      ]);
+      expect(mock).not.toHaveBeenCalled();
+    });
+
     it('keeps the name and message of an Error argument', async () => {
       const mock = jest.fn(async () => 'ok');
       await run(
@@ -218,6 +242,20 @@ describe('execute_code value fidelity', () => {
         apiWith(jest.fn(async () => new TypeError('bad'))),
       );
       expect(result).toEqual({ name: 'TypeError', message: 'bad' });
+    });
+
+    it('gives a clear error for a reply that has no JSON form, not undefined', async () => {
+      for (const reply of [
+        () => () => 1,
+        () => Symbol('s'),
+        () => ({ toJSON: () => undefined }),
+      ]) {
+        const result = await run(
+          `try { await ptah.files.read(); return 'returned'; } catch (e) { return e.message; }`,
+          apiWith(jest.fn(async () => reply())),
+        );
+        expect(result).toMatch(/cannot be converted to JSON/);
+      }
     });
 
     it('gives a clear error for a reply that JSON cannot hold', async () => {

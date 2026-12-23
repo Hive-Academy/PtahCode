@@ -241,23 +241,35 @@ function encodeHostValue(value: unknown): string {
     return JSON.stringify({ ok: true, value: String(value) });
   }
   try {
-    const text = JSON.stringify({ ok: true, value }, (_key, entry: unknown) =>
-      entry instanceof Error
-        ? { name: entry.name, message: entry.message }
-        : entry,
+    const envelope = { ok: true, value };
+    const text = JSON.stringify(
+      envelope,
+      function (this: unknown, key: string, entry: unknown) {
+        // A function, a symbol or a toJSON that gives nothing has no JSON
+        // form. It must not look like a reply of undefined.
+        if (
+          this === envelope &&
+          key === 'value' &&
+          (entry === undefined ||
+            typeof entry === 'function' ||
+            typeof entry === 'symbol')
+        ) {
+          throw new TypeError('The reply has no JSON form');
+        }
+        return entry instanceof Error
+          ? { name: entry.name, message: entry.message }
+          : entry;
+      },
     );
     if (typeof text === 'string') return text;
   } catch {
     // degradation-audit: reported - the code receives the error below.
   }
-  if (value !== null && typeof value === 'object') {
-    return JSON.stringify({
-      ok: false,
-      error:
-        'The result of the ptah call cannot be converted: it contains a BigInt or a circular reference',
-    });
-  }
-  return JSON.stringify({ ok: true, value: String(value) });
+  return JSON.stringify({
+    ok: false,
+    error:
+      'The result of the ptah call cannot be converted to JSON (for example a function, a symbol, a BigInt, a circular reference or a conversion method that failed)',
+  });
 }
 
 /** Turn the outcome of the process into a host value, or throw its error. */
