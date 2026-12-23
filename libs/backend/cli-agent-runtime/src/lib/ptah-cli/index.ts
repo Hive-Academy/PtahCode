@@ -11,6 +11,7 @@ export { PtahCliSpawnOptions, type PtahSpawnAssembly } from './helpers';
 export { PtahCliStreamLoop, type PtahCliStreamLoopConfig } from './helpers';
 export {
   PTAH_CLI_KEY_PREFIX,
+  readPtahCliLaneKey,
   PTAH_CLI_AGENTS_CONFIG_KEY,
   PTAH_CLI_ROLE_DELIVERY,
   generateAgentId,

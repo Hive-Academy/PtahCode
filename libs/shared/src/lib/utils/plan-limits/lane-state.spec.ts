@@ -128,6 +128,31 @@ describe('model pool lane state', () => {
     expect(classifyLaneState(applicableLimits(owner, model), laneCtx()).state).toBe(state);
   });
 
+  it('gives confirmed room to fresh Antigravity CLI readings with no known last reset', () => {
+    const cli = {
+      usedSource: 'provider-unofficial',
+      resetSource: 'provider-unofficial',
+      lastResetAt: undefined,
+    } as const;
+    const idle = { ...cli, resetSource: undefined, resetsAt: undefined };
+    const percent = (value: number) => ({ kind: 'percent', percent: value }) as const;
+    const fresh = snapshot({
+      owner: ref('antigravity', 'cli-store', 'aaaa'),
+      windows: [
+        weekly({ ...cli, group: 'Gemini Models', used: percent(50) }),
+        win({ ...cli, group: 'Gemini Models', used: percent(12) }),
+        weekly({ ...cli, group: 'Claude and GPT models', used: percent(10) }),
+        win({ ...idle, group: 'Claude and GPT models', used: percent(0) }),
+      ],
+    });
+    for (const model of ['gemini-3-pro', 'claude-sonnet-4-6']) {
+      expect(classifyLaneState(applicableLimits(fresh, model), laneCtx())).toMatchObject({
+        state: 'confirmed-room',
+        reasons: [],
+      });
+    }
+  });
+
   it('intersects matching pool marks, unscoped windows, owner marks and cooldown', () => {
     const poolMark = ownerHit({ modelScope: 'antigravity/claude-gpt' });
     const unknownGroup = win({ group: 'Unmapped group' });

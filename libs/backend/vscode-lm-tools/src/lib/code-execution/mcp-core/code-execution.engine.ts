@@ -212,15 +212,7 @@ function createBridge(
           ),
         ),
       );
-      try {
-        return JSON.stringify({
-          ok: true,
-          value: value === undefined ? null : value,
-        });
-      } catch {
-        // Non-serialisable (e.g. circular) result: fall back to a string form.
-        return JSON.stringify({ ok: true, value: String(value) });
-      }
+      return encodeHostValue(value);
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
       const code =
@@ -236,6 +228,48 @@ function createBridge(
       });
     }
   };
+}
+
+/**
+ * Encode the value that a ptah method returned. `undefined` has its own
+ * field, so it stays different from `null`. An Error keeps its name and
+ * message. A value that JSON cannot hold gives a clear error.
+ */
+function encodeHostValue(value: unknown): string {
+  if (value === undefined) return JSON.stringify({ ok: true, undef: true });
+  if (typeof value === 'bigint') {
+    return JSON.stringify({ ok: true, value: String(value) });
+  }
+  try {
+    const envelope = { ok: true, value };
+    const text = JSON.stringify(
+      envelope,
+      function (this: unknown, key: string, entry: unknown) {
+        // A function, a symbol or a toJSON that gives nothing has no JSON
+        // form. It must not look like a reply of undefined.
+        if (
+          this === envelope &&
+          key === 'value' &&
+          (entry === undefined ||
+            typeof entry === 'function' ||
+            typeof entry === 'symbol')
+        ) {
+          throw new TypeError('The reply has no JSON form');
+        }
+        return entry instanceof Error
+          ? { name: entry.name, message: entry.message }
+          : entry;
+      },
+    );
+    if (typeof text === 'string') return text;
+  } catch {
+    // degradation-audit: reported - the code receives the error below.
+  }
+  return JSON.stringify({
+    ok: false,
+    error:
+      'The result of the ptah call cannot be converted to JSON (for example a function, a symbol, a BigInt, a circular reference or a conversion method that failed)',
+  });
 }
 
 /** Turn the outcome of the process into a host value, or throw its error. */

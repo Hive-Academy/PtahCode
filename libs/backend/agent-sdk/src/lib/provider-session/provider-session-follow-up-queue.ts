@@ -60,7 +60,12 @@ export class ProviderSessionFollowUpQueue {
   constructor(private readonly deps: FollowUpQueueDependencies) {}
 
   hasHeld(session: Session): boolean {
-    return (this.queues.get(session)?.length ?? 0) > 0;
+    return this.heldCount(session) > 0;
+  }
+
+  /** Every held turn of the FIFO, follow-ups and peer messages alike. */
+  heldCount(session: Session): number {
+    return this.queues.get(session)?.length ?? 0;
   }
 
   isQueued(session: Session, clientMessageId: string): boolean {
