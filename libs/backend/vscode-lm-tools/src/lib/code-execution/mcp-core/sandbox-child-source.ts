@@ -51,6 +51,7 @@ export const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, don
   var _String = String;
   var _Error = Error;
   var _toString = Object.prototype.toString;
+  var _tag = Symbol.toStringTag;
   var shape = _parse(shapeJson);
 
   function inContext(cb) { return function () { cb(); }; }
@@ -114,53 +115,56 @@ export const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, don
   }
 
   // An Error has no own enumerable fields, so JSON would turn it into {}.
-  // It becomes a plain object with its name and message instead.
+  // It becomes a plain object with its name and message instead. The check
+  // uses the internal class of the value. A value that has a toStringTag
+  // property can fake that class, so it never counts as an Error.
   function isError(value) {
-    try { return _toString.call(value) === '[object Error]'; } catch (e) { return false; }
+    try {
+      if (value === null || typeof value !== 'object') return false;
+      if (_tag in value) return false;
+      return _toString.call(value) === '[object Error]';
+    } catch (e) { return false; }
   }
   function errorData(value) {
     var name, message;
     try { name = value.name; message = value.message; } catch (e) {}
     return {
-      name: typeof name === 'string' ? name.slice(0, 64) : 'Error',
-      message: typeof message === 'string' ? message.slice(0, 65536) : '',
+      name: typeof name === 'string' ? name : 'Error',
+      message: typeof message === 'string' ? message : '',
     };
   }
   function replacer(key, value) {
     if (isError(value)) return errorData(value);
     return value;
   }
-  // Arguments: a function, a symbol or a BigInt cannot be sent. They are
-  // rejected here, with the position of the argument, and never reach the host.
-  function argReplacer(key, value) {
-    var type = typeof value;
-    if (type === 'function' || type === 'symbol' || type === 'bigint') {
-      throw new _Error('a ' + type + ' value cannot be sent');
-    }
-    return replacer(key, value);
-  }
   function encodeArgs(path, args) {
-    var parts = [];
     var holes = [];
+    var at = -1;
     for (var i = 0; i < args.length; i++) {
-      var text;
-      if (args[i] === undefined) {
-        holes.push(i);
-        parts.push('null');
-        continue;
+      if (args[i] === undefined) holes.push(i);
+    }
+    // One pass over the whole array: toJSON gets the true key of each
+    // argument. A function, a symbol or a BigInt cannot be sent. They are
+    // rejected here, with the position of the argument, and never reach the host.
+    function argReplacer(key, value) {
+      if (this === args) at = Number(key);
+      var type = typeof value;
+      if (type === 'function' || type === 'symbol' || type === 'bigint') {
+        throw new _Error('a ' + type + ' value cannot be sent');
       }
-      try { text = _stringify(args[i], argReplacer); } catch (e) { text = undefined; }
-      if (typeof text !== 'string') {
-        throw new _Error(
-          'Argument ' + i + ' of ptah.' + path + ' cannot be sent: ' +
-          'it must not contain a function, a symbol, a BigInt or a circular reference'
-        );
-      }
-      parts.push(text);
+      return replacer(key, value);
+    }
+    var text;
+    try { text = _stringify(args, argReplacer); } catch (e) { text = undefined; }
+    if (typeof text !== 'string') {
+      throw new _Error(
+        'Argument ' + (at < 0 ? 0 : at) + ' of ptah.' + path + ' cannot be sent: ' +
+        'it must not contain a function, a symbol, a BigInt or a circular reference'
+      );
     }
     // The count and the positions of undefined values are fields of the
     // envelope. The values of the code can never write these fields.
-    return '{"n":' + args.length + ',"u":' + _stringify(holes) + ',"a":[' + _join.call(parts, ',') + ']}';
+    return '{"n":' + args.length + ',"u":' + _stringify(holes) + ',"a":' + text + '}';
   }
 
   function makeMethod(path) {

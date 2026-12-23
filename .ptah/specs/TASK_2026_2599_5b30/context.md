@@ -20,3 +20,8 @@ Keep values clear across the process boundary of execute_code (follow-up of TASK
 - Fixed in tests: queue-byte test limit; strict comparison of the dropped undefined field; tests for false return and for exit before retry.
 - Not changed, by design: an object with its own `toJSON` is sent as that method returns, as in normal JSON. The code controls its own objects, and a host method controls its own results.
 - Recorded: names over 64 and messages over 65536 characters of an Error are cut in the child. A function or symbol returned by a host method becomes undefined (as before).
+
+## Bot review of head 079fbd2501
+- Fixed: a value with a `Symbol.toStringTag` of "Error" is no longer treated as an Error.
+- Fixed: arguments are encoded in one pass, so `toJSON` gets the true key of each argument.
+- Fixed: Error names and messages are no longer cut in the child. The frame size limits still apply.

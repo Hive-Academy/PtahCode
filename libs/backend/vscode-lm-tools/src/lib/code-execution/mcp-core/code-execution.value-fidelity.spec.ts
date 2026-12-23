@@ -106,6 +106,45 @@ describe('execute_code value fidelity', () => {
       expect(mock).not.toHaveBeenCalled();
     });
 
+    it('keeps the fields of an object that only claims to be an Error', async () => {
+      const mock = jest.fn(async () => 'ok');
+      await run(
+        `await ptah.files.read({ [Symbol.toStringTag]: 'Error', useful: 42 });`,
+        apiWith(mock),
+      );
+      expect(mock.mock.calls[0]).toStrictEqual([{ useful: 42 }]);
+    });
+
+    it('gives toJSON the position of its argument as the key', async () => {
+      const mock = jest.fn(async () => 'ok');
+      await run(
+        `await ptah.files.read('a', { toJSON(key) { return { key }; } });`,
+        apiWith(mock),
+      );
+      expect(mock.mock.calls[0]).toStrictEqual(['a', { key: '1' }]);
+    });
+
+    it('keeps a long Error name and message', async () => {
+      const mock = jest.fn(async () => 'ok');
+      await run(
+        `const e = new Error('m'.repeat(70000)); e.name = 'N'.repeat(100);
+         await ptah.files.read(e);`,
+        apiWith(mock),
+      );
+      expect(mock.mock.calls[0]).toStrictEqual([
+        { name: 'N'.repeat(100), message: 'm'.repeat(70000) },
+      ]);
+    });
+
+    it('keeps the fields of a returned object that only claims to be an Error', async () => {
+      expect(
+        await run(
+          `return { [Symbol.toStringTag]: 'Error', useful: 42 };`,
+          apiWith(jest.fn()),
+        ),
+      ).toEqual({ useful: 42 });
+    });
+
     it('keeps the name and message of an Error argument', async () => {
       const mock = jest.fn(async () => 'ok');
       await run(
