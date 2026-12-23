@@ -165,7 +165,7 @@ function launch(factoryEnv?: NodeJS.ProcessEnv) {
       HOME: home,
       USERPROFILE: home,
       TMPDIR: factoryEnv?.['TMPDIR'] ?? scratch,
-      PTAH_PI_SHELL_OWNER: factoryEnv?.['PTAH_PI_SHELL_OWNER'],
+      PTAH_PI_OWNER: factoryEnv?.['PTAH_PI_OWNER'] ?? 'worker-spec-owner',
       ANTHROPIC_API_KEY: 'synthetic-worker-poison',
       // On Windows, Git Bash must find HOME from the profile.
       ...(process.platform === 'win32'
@@ -1455,10 +1455,10 @@ describe('pinned Pi worker', () => {
         [
           'bash',
           bash(
-            'cat nested/file.txt; echo "offline=$PI_OFFLINE key=${ANTHROPIC_API_KEY:-none} agent=${PI_CODING_AGENT_DIR:-none} sent=${PTAH_PI_SHELL_HOME:-none}"; echo mine > "$HOME/home.txt"; echo temp > "$TMPDIR/temp.txt"',
+            'cat nested/file.txt; echo "offline=$PI_OFFLINE key=${ANTHROPIC_API_KEY:-none} agent=${PI_CODING_AGENT_DIR:-none} sent=${PTAH_PI_SHELL_HOME:-none} owner=${OWNER-unset}"; echo mine > "$HOME/home.txt"; echo temp > "$TMPDIR/temp.txt"',
           ),
           { cwd: h.project, timeout: 60 },
-          'two\noffline=1 key=none agent=none sent=none',
+          'two\noffline=1 key=none agent=none sent=none owner=unset',
         ],
         [
           'bash',

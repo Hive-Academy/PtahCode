@@ -13,6 +13,14 @@ import type { BashOperations } from '@earendil-works/pi-coding-agent';
 
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
 
+export class WorkerShellSurvivorError extends Error {
+  constructor(readonly group: number) {
+    super(
+      `Pi shell process group ${group} survived cleanup: permission denied`,
+    );
+  }
+}
+
 /** Keep a recognizable shell group leader waiting for the approved command.
  * A late SDK spawn must observe the revoked directory before starting work. */
 export function ownedBashOperations(
@@ -36,7 +44,7 @@ export function ownedBashOperations(
             stopWorkerShells(tag);
           }
         } catch (error) {
-          // The SDK still has its group kill and timeout as a fallback.
+          // The SDK kill is a fallback; the error is raised after exec.
           cleanupError = error;
         }
       };
@@ -67,8 +75,8 @@ export function ownedBashOperations(
         const reader = quote(marker + ' IFS= read -r release <&3');
         const script = `${marker}
 exec 3<>${quote(fifo)} || exit 1
-/bin/sh -c ${reader} </dev/null >/dev/null 2>&1 &
-[ -p ${quote(fifo)} ] || { kill "$!"; exit 1; }
+(/bin/sh -c ${reader} </dev/null >/dev/null 2>&1 &)
+[ -p ${quote(fifo)} ] || exit 1
 exec 3>&-
 exec "\${BASH:-/bin/sh}" -c ${quote(command)}`;
         const result = await local.exec(script, cwd, options);
@@ -113,6 +121,9 @@ function signalGroup(group: number, signal: NodeJS.Signals) {
   try {
     process.kill(-group, signal);
   } catch (error) {
+    // ESRCH means the group already exited.
+    if ((error as NodeJS.ErrnoException).code === 'EPERM')
+      throw new WorkerShellSurvivorError(group);
     if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
   }
 }

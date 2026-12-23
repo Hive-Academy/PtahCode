@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import type { UtilityProcess } from 'electron';
+import { defaultOrphanCleanupDependencies } from '@ptah-extension/platform-core';
+import * as shells from './pi-worker-shells';
 import {
   piBundleDir,
   piEnvironment,
@@ -22,6 +24,84 @@ const shellValues = (env: Record<string, string>) =>
   );
 
 describe('Pi worker launch', () => {
+  it.each([
+    ['linux', 'query', false],
+    ['linux', 'survivor', true],
+    ['win32', 'query', false],
+    ['win32', 'raced kill', false],
+    ['win32', 'survivor', true],
+  ] as const)(
+    'closes on %s cleanup %s; rejects only a confirmed survivor',
+    async (platform, failure, survives) => {
+      const bundle = mkdtempSync(join(tmpdir(), 'pi-cleanup-spec-'));
+      const platformDescriptor = Object.getOwnPropertyDescriptor(
+        process,
+        'platform',
+      );
+      if (!platformDescriptor) throw new Error('Missing platform descriptor');
+      const envMock = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        SystemRoot: bundle,
+      });
+      Object.defineProperty(process, 'platform', {
+        ...platformDescriptor,
+        value: platform,
+      });
+      const warn = jest
+        .spyOn(console, 'warn')
+        .mockImplementation(() => undefined);
+      const stopped = jest
+        .spyOn(shells, 'stopWorkerShells')
+        .mockImplementation(() => {
+          throw failure === 'survivor'
+            ? new shells.WorkerShellSurvivorError(321)
+            : Error('ps unavailable');
+        });
+      const rows = [
+        {
+          ProcessId: 322,
+          ParentProcessId: 321,
+          CreationDate: new Date().toISOString(),
+        },
+      ];
+      const query = jest.spyOn(defaultOrphanCleanupDependencies, 'query');
+      if (failure === 'query')
+        query.mockRejectedValue(Error('CIM unavailable'));
+      else if (failure === 'raced kill')
+        query
+          .mockResolvedValueOnce(rows)
+          .mockResolvedValueOnce(rows)
+          .mockResolvedValue([]);
+      else query.mockResolvedValue(rows);
+      const kill = jest
+        .spyOn(defaultOrphanCleanupDependencies, 'kill')
+        .mockRejectedValue(Error('taskkill failed'));
+      const child = Object.assign(new EventEmitter(), { pid: 321 });
+      try {
+        writeFileSync(join(bundle, 'pi-worker.mjs'), '');
+        const worker = piProcessFactory(bundle, {
+          fork: () => child as unknown as UtilityProcess,
+        })();
+        const result = survives
+          ? expect(worker.exited).rejects.toThrow('survived cleanup')
+          : expect(worker.exited).resolves.toBeUndefined();
+        child.emit('exit');
+        await result;
+        expect(warn).toHaveBeenCalledWith(
+          'PI_SHELL_CLEANUP_FAILED',
+          expect.any(Error),
+        );
+      } finally {
+        kill.mockRestore();
+        query.mockRestore();
+        stopped.mockRestore();
+        warn.mockRestore();
+        Object.defineProperty(process, 'platform', platformDescriptor);
+        envMock.restore();
+        rmSync(bundle, { recursive: true, force: true });
+      }
+    },
+  );
   it.each(['/', '\\'])(
     'resolves packaged worker paths with %s separators',
     (sep) => {
@@ -290,7 +370,7 @@ describe('Pi worker launch', () => {
           try {
             process.kill(-shellPid, 'SIGKILL');
           } catch {
-            /* Already exited. */
+            // degradation-audit: cleanup — the test shell may have already exited.
           }
         }
         child.kill('SIGKILL');
@@ -324,6 +404,9 @@ describe('Pi worker launch', () => {
       expect(root).not.toBe(bundle);
       expect(options.env).toMatchObject({ HOME: root });
       expect(options.env).toMatchObject(shellValues(piUserEnvironment()));
+      expect(
+        piShellEnvironment(piEnvironment(root), { ...options.env }),
+      ).not.toHaveProperty('OWNER');
       expect(existsSync(join(root, 'agent'))).toBe(true);
       expect(child.stdout.resume).toHaveBeenCalledTimes(1);
       expect(child.stderr.resume).toHaveBeenCalledTimes(1);

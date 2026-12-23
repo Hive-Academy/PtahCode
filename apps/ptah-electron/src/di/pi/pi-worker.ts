@@ -31,7 +31,7 @@ import {
 const port = process.parentPort;
 if (!port) throw new Error('Pi worker requires an Electron parent port');
 preparePiBootstrap(process.env);
-const shellOwner = process.env['PTAH_PI_SHELL_OWNER'] ?? randomUUID();
+const shellOwner = process.env['PTAH_PI_OWNER'] ?? randomUUID();
 const root = mkdtempSync(join(tmpdir(), 'pi-session-'));
 const env = piEnvironment(root);
 const shellEnv = piShellEnvironment(env, process.env);
@@ -131,7 +131,7 @@ function transmit(message: PiWorkerMessage) {
   try {
     channel.send(message);
   } catch {
-    // The channel cannot safely carry another record after a transport failure.
+    // degradation-audit: reported — worker exit reports a channel that cannot safely carry another record.
     exitWorker(1);
   }
 }
@@ -379,6 +379,7 @@ async function runNative(
       .join('\n');
     isError = 'isError' in result && result.isError === true;
   } catch (error) {
+    // degradation-audit: reported — return the native tool failure through the host approval channel.
     output = error instanceof Error ? error.message : 'Tool failed';
     isError = true;
   }
@@ -931,6 +932,7 @@ async function handle(message: PiHostMessage) {
           images: message.images,
         });
     } catch {
+      // degradation-audit: reported — the failed owner settles the turn with a failure status.
       owner.failed = true;
     }
     if (!closed) await flushEntries(owner);
@@ -984,6 +986,7 @@ async function handle(message: PiHostMessage) {
       await session.steer(message.text, message.images);
       send({ type: 'admitted', turnId, requestId });
     } catch {
+      // degradation-audit: reported — reject the steering request explicitly on the host channel.
       send({ type: 'rejected', turnId, requestId });
     } finally {
       owner.steering = false;
@@ -1035,6 +1038,7 @@ port.on('message', ({ data }) => {
     // degradation-audit: reported — fault() sends a fault frame to the host and schedules worker exit.
     if (message) void handle(message).catch(fault);
   } catch {
+    // degradation-audit: reported — report a fault or exit if no channel can carry it.
     if (channel) fault();
     else exitWorker(1);
   }

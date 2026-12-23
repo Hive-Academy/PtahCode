@@ -16,13 +16,17 @@ export type ProcessQuery = () => Promise<ProcessRow[]>;
 export async function queryWindowsProcesses(
   run: (file: string, args: string[], timeoutMs: number) => Promise<string>,
 ): Promise<ProcessRow[]> {
-  const script = 'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CreationDate | ConvertTo-Json -Compress';
+  const script =
+    'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CreationDate | ConvertTo-Json -Compress';
   const systemRoot = process.env['SystemRoot'] ?? process.env['windir'];
   const executable = systemRoot
     ? String.raw`${systemRoot}\System32\WindowsPowerShell\v1.0\powershell.exe`
     : 'powershell.exe';
-  const output = await run(executable,
-    ['-NoProfile', '-NonInteractive', '-Command', script], QUERY_TIMEOUT_MS);
+  const output = await run(
+    executable,
+    ['-NoProfile', '-NonInteractive', '-Command', script],
+    QUERY_TIMEOUT_MS,
+  );
   if (!output.trim()) return [];
   const parsed = rows.parse(JSON.parse(output));
   return Array.isArray(parsed) ? parsed : [parsed];
@@ -39,6 +43,12 @@ interface TimedRow {
   pid: number;
   parentPid: number;
   createdAtMs: number;
+}
+
+export class WindowsOrphanSurvivorError extends Error {
+  constructor(readonly pid: number) {
+    super(`Windows orphan process ${pid} survived cleanup`);
+  }
 }
 
 /** Finds live descendants of a root that exited within the supplied clock window.
@@ -61,41 +71,66 @@ export class WindowsOrphanDescendants {
     const timed: TimedRow[] = live.flatMap((row) => {
       if (row.ProcessId === this.rootPid) return [];
       const createdAtMs = creationTime(row.CreationDate);
-      return createdAtMs === undefined ? [] : [{
-        pid: row.ProcessId,
-        parentPid: row.ParentProcessId,
-        createdAtMs,
-      }];
+      return createdAtMs === undefined
+        ? []
+        : [
+            {
+              pid: row.ProcessId,
+              parentPid: row.ParentProcessId,
+              createdAtMs,
+            },
+          ];
     });
     const selected = new Map<number, TimedRow>();
-    let frontier = timed.filter((row) =>
-      row.parentPid === this.rootPid &&
-      // Allow clock rounding at start; after exit, a reused root PID is unsafe.
-      row.createdAtMs >= this.rootStartedAtMs - ROOT_TIME_TOLERANCE_MS &&
-      row.createdAtMs <= this.rootExitedAtMs);
+    let frontier = timed.filter(
+      (row) =>
+        row.parentPid === this.rootPid &&
+        // Allow clock rounding at start; after exit, a reused root PID is unsafe.
+        row.createdAtMs >= this.rootStartedAtMs - ROOT_TIME_TOLERANCE_MS &&
+        row.createdAtMs <= this.rootExitedAtMs,
+    );
     const levels: TimedRow[][] = [];
     while (frontier.length > 0) {
       levels.push(frontier);
       for (const row of frontier) selected.set(row.pid, row);
       frontier = timed.filter((row) => {
         const parent = selected.get(row.parentPid);
-        return parent !== undefined && !selected.has(row.pid) &&
-          row.createdAtMs >= parent.createdAtMs;
+        return (
+          parent !== undefined &&
+          !selected.has(row.pid) &&
+          row.createdAtMs >= parent.createdAtMs
+        );
       });
     }
     if (levels.length === 0) return;
     const current = await this.snapshot();
     if (current === undefined) return;
-    const stillLive = new Set(current.map((row) =>
-      `${row.ProcessId}:${row.ParentProcessId}:${creationTime(row.CreationDate)}`));
+    const stillLive = new Set(
+      current.map(
+        (row) =>
+          `${row.ProcessId}:${row.ParentProcessId}:${creationTime(row.CreationDate)}`,
+      ),
+    );
     // A race remains between this query and taskkill; a Windows job object is the complete fix.
     for (const level of levels.reverse()) {
       for (const row of level) {
-        if (!stillLive.has(`${row.pid}:${row.parentPid}:${row.createdAtMs}`)) continue;
+        if (!stillLive.has(`${row.pid}:${row.parentPid}:${row.createdAtMs}`))
+          continue;
         try {
           await this.kill(row.pid);
         } catch (error: unknown) {
+          // degradation-audit: reported — log the failed kill and confirm identity before reporting a survivor.
           this.report(error);
+          const remaining = await this.snapshot();
+          if (
+            remaining?.some(
+              (live) =>
+                live.ProcessId === row.pid &&
+                live.ParentProcessId === row.parentPid &&
+                creationTime(live.CreationDate) === row.createdAtMs,
+            )
+          )
+            this.report(new WindowsOrphanSurvivorError(row.pid));
         }
       }
     }
@@ -104,6 +139,7 @@ export class WindowsOrphanDescendants {
   /** One query. A failure is reported and gives no rows, so no process is selected. */
   private snapshot(): Promise<ProcessRow[] | undefined> {
     return this.query().catch((error: unknown) => {
+      // degradation-audit: reported — a failed query is logged and cannot safely select processes.
       this.report(error);
       return undefined;
     });

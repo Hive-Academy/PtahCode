@@ -425,6 +425,7 @@ export {
 } from './utils/run-process-to-completion';
 export {
   WindowsOrphanDescendants,
+  WindowsOrphanSurvivorError,
   queryWindowsProcesses,
   type ProcessQuery,
 } from './utils/windows-orphan-descendants';

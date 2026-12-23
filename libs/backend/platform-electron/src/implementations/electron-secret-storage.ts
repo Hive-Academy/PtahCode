@@ -76,7 +76,7 @@ export class ElectronSecretStorage implements ISecretStorage {
           return 'unknown';
       }
     } catch {
-      // degradation-audit: reported - The typed unknown backend blocks protected writes and strict credential use.
+      // degradation-audit: reported — The typed unknown backend blocks protected writes and strict credential use.
       return 'unknown';
     }
   }
@@ -84,12 +84,9 @@ export class ElectronSecretStorage implements ISecretStorage {
   getValueRevision(key: string): string | undefined {
     if (!Object.hasOwn(this.secrets, key)) return undefined;
     const stored = this.secrets[key];
-    if (
-      !stored ||
-      typeof stored !== 'string' ||
-      stored.startsWith(PLAIN_MARKER)
-    )
-      return undefined;
+    if (!stored || typeof stored !== 'string') return undefined;
+    // A revision tracks replacement, not storage protection. Include the marker
+    // so a protection-mode change also requires renewed consent.
     return createHash('sha256').update(stored).digest('hex');
   }
 
@@ -151,6 +148,7 @@ export class ElectronSecretStorage implements ISecretStorage {
       const buffer = Buffer.from(encoded, 'base64');
       return this.safeStorage.decryptString(buffer);
     } catch {
+      // degradation-audit: reported — log decryption failure and expose the secret as unavailable.
       console.error('[ElectronSecretStorage] Failed to decrypt secret');
       return undefined;
     }
@@ -240,6 +238,7 @@ export class ElectronSecretStorage implements ISecretStorage {
       const raw = fs.readFileSync(this.filePath, 'utf-8');
       this.secrets = JSON.parse(raw);
     } catch {
+      // degradation-audit: optional-capability — a missing or unreadable store starts empty; secret reads remain unavailable.
       this.secrets = {};
     }
   }
@@ -261,6 +260,7 @@ export class ElectronSecretStorage implements ISecretStorage {
       await fsPromises
         .unlink(tmpPath)
         .catch((cleanupError: NodeJS.ErrnoException) => {
+          // degradation-audit: reported — preserve the write error; log temporary-file cleanup failures.
           if (cleanupError.code !== 'ENOENT') {
             console.error(
               '[ElectronSecretStorage] Failed to remove a temporary secrets file',

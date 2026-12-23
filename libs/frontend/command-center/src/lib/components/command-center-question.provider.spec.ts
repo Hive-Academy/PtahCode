@@ -142,4 +142,21 @@ describe('CommandCenterQuestionProvider', () => {
       isIdleWithoutPendingRequest(tabService, chat, 'root', 'session'),
     ).toBe(false);
   });
+
+  it('routes Pi bash approval to the full card', () => {
+    permissionRequests.set([
+      {
+        id: 'pi-bash',
+        tabId: 'root',
+        toolName: 'bash',
+        toolInput: { chatMode: 'agent', command: 'echo approved' },
+        description: 'Run command',
+      },
+    ]);
+    TestBed.tick();
+    expect(store.pendingInput()).toMatchObject({
+      id: 'pi-bash',
+      needsFullText: true,
+    });
+  });
 });

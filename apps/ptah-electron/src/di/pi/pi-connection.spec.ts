@@ -701,6 +701,20 @@ describe('Pi main connection', () => {
     await f.open();
     expect(f.showMessageBox).toHaveBeenCalledTimes(2);
   });
+  it('retains plaintext consent across restart but revokes it for an offline key replacement', async () => {
+    let storedRevision = 'first-stored-entry';
+    f.ports.secrets.getValueProtection = () => 'plaintext';
+    f.ports.secrets.getValueRevision = () => storedRevision;
+    await enable();
+    await f.open();
+    f.restart();
+    await f.open();
+    expect(f.showMessageBox).toHaveBeenCalledTimes(1);
+    storedRevision = 'replacement-stored-entry';
+    f.restart();
+    await f.open();
+    expect(f.showMessageBox).toHaveBeenCalledTimes(2);
+  });
   it('stops when a rotation cannot be persisted and asks again after the model is saved again', async () => {
     await enable();
     const req = await f.open();

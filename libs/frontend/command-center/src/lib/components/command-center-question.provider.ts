@@ -1,7 +1,7 @@
 import { computed, effect } from '@angular/core';
 import { TabManagerService } from '@ptah-extension/chat-state';
 import { ChatStore } from '@ptah-extension/chat';
-import { needsFullApprovalText } from '@ptah-extension/chat-ui';
+import { needsFullApprovalCard } from '@ptah-extension/chat-ui';
 import { CommandCenterStore } from '../model/command-center.store';
 
 export function isIdleWithoutPendingRequest(
@@ -63,7 +63,7 @@ export class CommandCenterQuestionProvider {
         title: `${permission.toolName} permission`,
         description: permission.description,
         prompt: `${permission.toolName} requests permission. Use the card to approve or deny.`,
-        ...(needsFullApprovalText(permission.toolName) && {
+        ...(needsFullApprovalCard(permission) && {
           needsFullText: true,
           browserOrigin: permission.toolInput['origin'],
         }),

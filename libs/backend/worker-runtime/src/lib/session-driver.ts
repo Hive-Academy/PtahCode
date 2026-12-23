@@ -373,6 +373,7 @@ export class SessionDriver {
         {
           tabId: params.tabId,
           prompt: params.prompt,
+          clientMessageId: randomUUID(),
           workspacePath: params.workspacePath,
           ...(params.name ? { name: params.name } : {}),
         },

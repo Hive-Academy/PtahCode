@@ -5,7 +5,7 @@ import type {
 } from './pi-inference';
 
 import { piBillingBasis, piUsageCounts } from './pi-billing';
-import { stopWorkerShells } from './pi-worker-shells';
+import { stopWorkerShells, WorkerShellSurvivorError } from './pi-worker-shells';
 import { randomUUID } from 'node:crypto';
 import type {
   ProviderSessionEvent,
@@ -31,6 +31,7 @@ import { isAbsolute, join } from 'node:path';
 import {
   defaultOrphanCleanupDependencies,
   scheduleWindowsOrphanCleanup,
+  WindowsOrphanSurvivorError,
 } from '@ptah-extension/platform-core';
 import type { UtilityProcess } from 'electron';
 import { hostEnvAllowlist } from '@ptah-extension/agent-sdk';
@@ -133,7 +134,7 @@ export function piProcessFactory(
       try {
         rmSync(root, { recursive: true, force: true });
       } catch {
-        /* Scratch cleanup cannot change the process exit or fork error. */
+        // degradation-audit: optional-capability — scratch cleanup cannot change the process exit or fork error.
       }
     };
     const startedAt = Date.now();
@@ -145,7 +146,7 @@ export function piProcessFactory(
         cwd: root,
         env: {
           ...piEnvironment(root),
-          PTAH_PI_SHELL_OWNER: shellOwner,
+          PTAH_PI_OWNER: shellOwner,
           ...Object.fromEntries(
             Object.entries(piUserEnvironment()).map(([name, value]) => [
               PI_SHELL_PREFIX + name,
@@ -168,7 +169,15 @@ export function piProcessFactory(
       pid = child.pid;
     });
     let hasExited = false;
-    const exited = new Promise<void>((resolve, reject) =>
+    const exited = new Promise<void>((resolve, reject) => {
+      const cleanupFailed = (error: unknown) => {
+        console.warn('PI_SHELL_CLEANUP_FAILED', error);
+        if (
+          error instanceof WorkerShellSurvivorError ||
+          error instanceof WindowsOrphanSurvivorError
+        )
+          reject(error);
+      };
       child.once('exit', () => {
         hasExited = true;
         const windowsCleanup =
@@ -177,23 +186,30 @@ export function piProcessFactory(
                 pid,
                 startedAt,
                 false,
-                reject,
+                cleanupFailed,
                 defaultOrphanCleanupDependencies,
               )
             : undefined;
         clean();
         // Removing scratch revokes startup for a shell still inside spawn().
         try {
-          if (windowsCleanup) void windowsCleanup.then(resolve, reject);
+          if (windowsCleanup)
+            void windowsCleanup.then(resolve, (error) => {
+              // An unavailable cleanup query must not break an exited worker's chat.
+              cleanupFailed(error);
+              resolve();
+            });
           else {
             stopWorkerShells(shellOwner);
             resolve();
           }
         } catch (error) {
-          reject(error);
+          // degradation-audit: reported — only a confirmed survivor changes the close outcome.
+          cleanupFailed(error);
+          resolve();
         }
-      }),
-    );
+      });
+    });
     return {
       get hasExited() {
         return hasExited;
@@ -221,12 +237,14 @@ export function piProcessFactory(
           return;
         try {
           stopWorkerShells(pid);
-        } catch {
-          // The worker still needs to stop if the process table is unavailable.
+        } catch (error) {
+          // degradation-audit: reported — stop the worker even when descendant enumeration fails.
+          console.warn('PI_SHELL_CLEANUP_FAILED', error);
         }
         try {
           process.kill(pid, 'SIGKILL');
         } catch (error) {
+          // ESRCH confirms the worker has already exited.
           if (!(
             error instanceof Error &&
             'code' in error &&

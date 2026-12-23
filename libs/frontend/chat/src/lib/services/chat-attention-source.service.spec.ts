@@ -280,28 +280,38 @@ describe('ChatAttentionSourceService', () => {
     ).toBe(false);
   });
 
-  it('offers no Allow for a browser request, because the preview is not its full text', () => {
-    TestBed.inject(ChatAttentionSourceService);
-    permissions.set([
-      {
-        id: 'browser-script',
-        toolName: 'ptah_browser_evaluate',
-        timestamp: 1,
-        timeoutAt: 0,
-        toolInput: { origin: 'https://example.com', summary: 'document.title' },
-        description: 'document.title',
-        tabId: 'tab-1',
-        sessionId: 'session-1',
-      },
-    ]);
-    TestBed.tick();
-    const actions = upsert.mock.lastCall?.[0].actions ?? [];
-    expect(actions.map((action) => action.id)).toEqual([
-      'deny',
-      'deny_with_message',
-      'open',
-    ]);
-  });
+  it.each([
+    [
+      'ptah_browser_evaluate',
+      { origin: 'https://example.com', summary: 'document.title' },
+    ],
+    ['bash', { chatMode: 'agent', command: 'echo approved' }],
+    ['write', { chatMode: 'agent', path: 'file', content: 'approved' }],
+  ])(
+    'offers no Allow for %s when the full card is required',
+    (toolName, toolInput) => {
+      TestBed.inject(ChatAttentionSourceService);
+      permissions.set([
+        {
+          id: 'browser-script',
+          toolName,
+          timestamp: 1,
+          timeoutAt: 0,
+          toolInput,
+          description: 'document.title',
+          tabId: 'tab-1',
+          sessionId: 'session-1',
+        },
+      ]);
+      TestBed.tick();
+      const actions = upsert.mock.lastCall?.[0].actions ?? [];
+      expect(actions.map((action) => action.id)).toEqual([
+        'deny',
+        'deny_with_message',
+        'open',
+      ]);
+    },
+  );
 
   it('withdraws a permission when its owner tab closes', () => {
     const source = TestBed.inject(ChatAttentionSourceService);

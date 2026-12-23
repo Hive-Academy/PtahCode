@@ -14,6 +14,7 @@ import {
   type VoiceReleaseReason,
 } from '@ptah-extension/chat-state';
 import { ChatStore } from '@ptah-extension/chat';
+import { needsFullApprovalCard } from '@ptah-extension/chat-ui';
 import { buildStatusContext } from '../model/status-context';
 import {
   computeAgesMs,
@@ -605,6 +606,7 @@ export class CommandCenterVoiceService {
     if (
       !request ||
       request.id !== id ||
+      (answer === 'Approve' && needsFullApprovalCard(request)) ||
       (answer !== 'Approve' && answer !== 'Deny')
     )
       return false;

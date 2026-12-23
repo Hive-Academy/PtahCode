@@ -15,7 +15,7 @@ import {
   AgentMonitorStore,
   PermissionHandlerService,
 } from '@ptah-extension/chat-streaming';
-import { needsFullApprovalText } from '@ptah-extension/chat-ui';
+import { needsFullApprovalCard } from '@ptah-extension/chat-ui';
 import {
   AttentionItem,
   NotificationService,
@@ -375,10 +375,9 @@ export class ChatAttentionSourceService {
     const surfaceOwned = !!surfaceOwner && (surfaceMode || !owner);
     const open =
       !!resolvedSessionId && (surfaceOwned || (!!owner && !surfaceMode));
-    // A notification shows a short preview only. A browser request is allowed on its full card: Open leads there.
+    // A notification shows a short preview only. Open leads to the full approval card.
     const fullCardOnly =
-      target.kind === 'permission' &&
-      needsFullApprovalText(target.request.toolName);
+      target.kind === 'permission' && needsFullApprovalCard(target.request);
     const actions: AttentionItem['actions'][number][] =
       kind === 'question'
         ? [
