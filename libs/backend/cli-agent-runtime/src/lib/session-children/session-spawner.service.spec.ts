@@ -5431,6 +5431,51 @@ describe('SessionSpawnerService — child limit record', () => {
       ([id]) => id === tabId,
     );
 
+  describe.each([['plan'], ['ask'], ['auto-edit']] as const)(
+    'registered policy at %s',
+    (level) => {
+      it('marks a started child and its successor as limited', async () => {
+        const h = makeHarness({ metadataStore: makeStore() });
+        h.parentLevel.value = level;
+        const child = await h.startChild();
+        expect(h.policies.get(child.childSessionId)).toMatchObject({
+          writableRoot: WORKTREE,
+          parentRoutingId: PARENT,
+          limitedByChild: true,
+        });
+        const next = await h.spawner.succeed({
+          callerSessionId: child.childSessionId,
+          handoffPath: `${child.worktreePath}/HANDOFF.md`,
+          prompt: 'step 2',
+        });
+        if (!next.ok) throw new Error('expected a successor');
+        expect(h.policies.get(next.successor.childSessionId)).toMatchObject({
+          parentRoutingId: PARENT,
+          limitedByChild: true,
+        });
+      });
+    },
+  );
+
+  it('does not mark a yolo child or its successor as limited', async () => {
+    const h = makeHarness({ metadataStore: makeStore() });
+    h.parentLevel.value = 'yolo';
+    const child = await h.startChild();
+    expect(h.policies.get(child.childSessionId)).toBeDefined();
+    expect(h.policies.get(child.childSessionId)).not.toHaveProperty(
+      'limitedByChild',
+    );
+    const next = await h.spawner.succeed({
+      callerSessionId: child.childSessionId,
+      handoffPath: `${child.worktreePath}/HANDOFF.md`,
+      prompt: 'step 2',
+    });
+    if (!next.ok) throw new Error('expected a successor');
+    expect(h.policies.get(next.successor.childSessionId)).not.toHaveProperty(
+      'limitedByChild',
+    );
+  });
+
   it('writes the full limit of a limited child when its id resolves', async () => {
     const metadataStore = makeStore();
     const h = makeHarness({ metadataStore });

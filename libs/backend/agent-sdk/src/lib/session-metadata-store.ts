@@ -3391,70 +3391,86 @@ export class SessionMetadataStore {
         'Cannot create session metadata with an empty sessionId — the SDK session UUID from the system init message is the only valid key.',
       );
     }
-    const existing = await this.get(sessionId);
-    if (existing) {
-      this.logger.info(
-        `[SessionMetadataStore] Metadata already exists for ${sessionId}, preserving name "${existing.name}"`,
-      );
-      const knownProviderId = blankToUndefined(providerId);
-      const updated = {
-        ...existing,
-        // A limit given with the create is kept only when none is stored.
-        ...(childLimit !== undefined && existing.childLimit === undefined
-          ? { childLimit, isChildSession: true }
+    // The read and the write run in one queued step, so a concurrent
+    // `setChildLimit` cannot land between them and be overwritten.
+    let result: SessionMetadata | undefined;
+    let emitted: { kind: SessionMetadataChangeKind } | undefined;
+    await this.enqueueWrite(async () => {
+      const existing = await this.get(sessionId);
+      if (existing) {
+        this.logger.info(
+          `[SessionMetadataStore] Metadata already exists for ${sessionId}, preserving name "${existing.name}"`,
+        );
+        const knownProviderId = blankToUndefined(providerId);
+        const updated = {
+          ...existing,
+          // A limit given with the create is kept only when none is stored.
+          ...(childLimit !== undefined && existing.childLimit === undefined
+            ? { childLimit, isChildSession: true }
+            : {}),
+          ...(phase ? { phase } : {}),
+          phaseState:
+            phase || existing.phase
+              ? ('present' as const)
+              : existing.phaseState ?? ('none' as const),
+          lastActiveAt: Date.now(),
+          ...(knownProviderId ? { providerId: knownProviderId } : {}),
+        };
+        await this._saveInternal(updated, knownProviderId);
+        result = updated;
+        emitted = { kind: 'updated' };
+        return;
+      }
+
+      if (
+        pluginConfigAncestorRoots !== undefined &&
+        !isSessionPluginConfigAncestorRoots(pluginConfigAncestorRoots)
+      ) {
+        throw new SdkError(
+          'Cannot create session metadata with malformed plugin configuration lineage',
+        );
+      }
+
+      const now = Date.now();
+      const metadata: SessionMetadata = {
+        sessionId,
+        name,
+        workspaceId,
+        workingDirectory: blankToUndefined(workingDirectory) ?? workspaceId,
+        createdAt: now,
+        lastActiveAt: now,
+        totalCost: 0,
+        totalTokens: { input: 0, output: 0 },
+        ...(pluginConfigAncestorRoots !== undefined
+          ? { pluginConfigAncestorRoots }
           : {}),
         ...(phase ? { phase } : {}),
-        phaseState: phase || existing.phase ? 'present' as const : existing.phaseState ?? 'none' as const,
-        lastActiveAt: Date.now(),
-        ...(knownProviderId ? { providerId: knownProviderId } : {}),
+        phaseState: phase ? 'present' : 'none',
+        ...(blankToUndefined(providerId)
+          ? { providerId: blankToUndefined(providerId) }
+          : {}),
+        // The limit goes into the first write, so no record exists without it.
+        ...(childLimit !== undefined
+          ? { childLimit, isChildSession: true }
+          : {}),
       };
-      await this.enqueueWrite(() =>
-        this._saveInternal(updated, knownProviderId),
+      await this._saveInternal(metadata);
+      this.logger.info(
+        `[SessionMetadataStore] Created metadata for session ${sessionId}: "${name}"`,
       );
-      this.emitChange('updated', updated.sessionId, updated.workspaceId);
-      return updated;
+      result = metadata;
+      emitted = { kind };
+    });
+    const saved = result as SessionMetadata | undefined;
+    if (!saved || !emitted) {
+      throw new SdkError(`Session metadata write for ${sessionId} did not run`);
     }
-
-    if (
-      pluginConfigAncestorRoots !== undefined &&
-      !isSessionPluginConfigAncestorRoots(pluginConfigAncestorRoots)
-    ) {
-      throw new SdkError(
-        'Cannot create session metadata with malformed plugin configuration lineage',
-      );
-    }
-
-    const now = Date.now();
-    const metadata: SessionMetadata = {
-      sessionId,
-      name,
-      workspaceId,
-      workingDirectory: blankToUndefined(workingDirectory) ?? workspaceId,
-      createdAt: now,
-      lastActiveAt: now,
-      totalCost: 0,
-      totalTokens: { input: 0, output: 0 },
-      ...(pluginConfigAncestorRoots !== undefined
-        ? { pluginConfigAncestorRoots }
-        : {}),
-      ...(phase ? { phase } : {}),
-      phaseState: phase ? 'present' : 'none',
-      ...(blankToUndefined(providerId)
-        ? { providerId: blankToUndefined(providerId) }
-        : {}),
-      // The limit goes into the first write, so no record exists without it.
-      ...(childLimit !== undefined
-        ? { childLimit, isChildSession: true }
-        : {}),
-    };
-
-    await this.enqueueWrite(() => this._saveInternal(metadata));
-    this.logger.info(
-      `[SessionMetadataStore] Created metadata for session ${sessionId}: "${name}"`,
+    this.emitChange(
+      (emitted as { kind: SessionMetadataChangeKind }).kind,
+      saved.sessionId,
+      saved.workspaceId,
     );
-    this.emitChange(kind, sessionId, workspaceId);
-
-    return metadata;
+    return saved;
   }
 
   /** Upgrade only a legacy record; existing lineage, including corrupt data, is immutable. */

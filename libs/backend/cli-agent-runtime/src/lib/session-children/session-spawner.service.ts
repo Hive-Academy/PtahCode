@@ -1567,6 +1567,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         worktree.worktreePath,
         guard.caller,
         branch,
+        guard.permissionLevel,
       ),
       settings: guard.settings,
       permissionLevel: guard.permissionLevel,
@@ -4499,6 +4500,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     worktreePath: string,
     parentRoutingId: string,
     branch: string,
+    permissionLevel: PermissionLevel | undefined,
   ): UnattendedSessionPolicy {
     return {
       bashAllowlist: settings.bashAllowlist,
@@ -4507,6 +4509,9 @@ export class SessionSpawnerService implements ISessionSpawner {
       ownerLabel: `child session ${label}`,
       parentRoutingId,
       childLabel: `${label} (${branch})`,
+      // Same rule as the start guard: only a yolo child has no limit. The
+      // adapter reads this mark to store the limit in the first record.
+      ...(permissionLevel === 'yolo' ? {} : { limitedByChild: true }),
     };
   }
 
@@ -4840,6 +4845,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         successor.worktreePath,
         successor.parentSessionId,
         successor.branch,
+        runtime.permissionLevel,
       ),
       stopping: false,
       succeeding: false,

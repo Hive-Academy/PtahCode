@@ -2596,7 +2596,9 @@ export class SdkAgentAdapter implements IAgentAdapter {
         'Cannot relaunch a legacy child without phase evidence',
       );
     }
-    const slashRoutingId = (config.tabId ?? sessionId) as string;
+    const slashRoutingId = (config.tabId ??
+      config.sessionConfig?.tabId ??
+      sessionId) as string;
     const slashRestoredLevel = this.restoreChildLimit(
       slashCanonicalId,
       slashRoutingId,

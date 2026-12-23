@@ -3380,6 +3380,32 @@ describe('SessionMetadataStore', () => {
       expect(record?.isChildSession).toBe(true);
     });
 
+    it('keeps the limit when a plain create runs at the same time as setChildLimit', async () => {
+      // Slow down only the first read, so a read made before the write queue
+      // is stale by the time the plain create writes.
+      const realGet = store.get.bind(store);
+      let slowed = false;
+      jest.spyOn(store, 'get').mockImplementation(async (id: string) => {
+        const record = await realGet(id);
+        if (!slowed) {
+          slowed = true;
+          await new Promise((resolve) => setTimeout(resolve, 30));
+        }
+        return record;
+      });
+      await Promise.all([
+        store.create('race', WORKSPACE, 'chat'),
+        new Promise((resolve) => setTimeout(resolve, 5)).then(() =>
+          store.setChildLimit('race', limit, {
+            workspaceId: WORKSPACE,
+            name: 'child',
+          }),
+        ),
+      ]);
+      jest.restoreAllMocks();
+      expect((await store.get('race'))?.childLimit).toEqual(limit);
+    });
+
     it('create adds a given limit to a record that has none, and keeps an existing one', async () => {
       await store.create('plain', WORKSPACE, 'chat');
       await store.create('plain', WORKSPACE, 'chat', 'created', undefined,

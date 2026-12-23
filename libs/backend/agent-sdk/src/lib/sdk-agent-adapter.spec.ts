@@ -1784,6 +1784,72 @@ describe('SdkAgentAdapter', () => {
       });
     });
 
+    describe('policy shaped like the one the session spawner registers', () => {
+      // Same fields as SessionSpawnerService.policyFor() (for a started child
+      // and for a handed-off successor); only `limitedByChild` depends on the
+      // level, and a yolo child gets none.
+      const spawnerPolicy = (limited: boolean) => ({
+        bashAllowlist: ['git status'],
+        writableRoot: '/work/tree',
+        denyWindowMs: 30_000,
+        ownerLabel: 'child session parser fix',
+        parentRoutingId: 'tab-parent',
+        childLabel: 'parser fix (feat/x)',
+        ...(limited ? { limitedByChild: true as const } : {}),
+      });
+      async function firstCreate(
+        limited: boolean,
+        level: 'plan' | 'ask' | 'auto-edit' | 'yolo',
+        tabId: string,
+      ) {
+        const registry = new UnattendedSessionPolicyRegistry();
+        registry.register(tabId, spawnerPolicy(limited));
+        const h = makeAdapter({ unattendedPolicies: registry });
+        await h.adapter.initialize();
+        h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
+          sdkQuery: createFakeQuery(),
+          initialModel: 'claude',
+          abortController: new AbortController(),
+        } as ExecuteQueryResult);
+        await h.adapter.startChatSession(makeSessionConfig({ tabId }));
+        h.sessionLifecycle.find.mockReturnValue({
+          tabId,
+          realSessionId: null,
+          permissionLevel: level,
+        } as never);
+        const callback =
+          h.streamTransformer.transform.mock.calls[0][0].onSessionIdResolved;
+        if (!callback) throw new Error('Expected session ID callback');
+        await callback(tabId, 'resolved-session-id');
+        return h;
+      }
+
+      it.each(['plan', 'ask', 'auto-edit'] as const)(
+        'carries the limit in the first create at level %s (started child and successor tab)',
+        async (level) => {
+          for (const tabId of ['tab_child', 'tab_successor']) {
+            const h = await firstCreate(true, level, tabId);
+            expect(h.metadataStore.create).toHaveBeenCalledTimes(1);
+            expect(h.metadataStore.create.mock.calls[0][8]).toEqual({
+              version: 1,
+              level,
+              writableRoot: '/work/tree',
+              parentRoutingId: 'tab-parent',
+              childLabel: 'parser fix (feat/x)',
+              bashAllowlist: ['git status'],
+              denyWindowMs: 30_000,
+            });
+          }
+        },
+      );
+
+      it('writes a plain record for a yolo child', async () => {
+        const h = await firstCreate(false, 'yolo', 'tab_child');
+        expect(h.metadataStore.create).toHaveBeenCalledTimes(1);
+        expect(h.metadataStore.create.mock.calls[0]).toHaveLength(6);
+      });
+    });
+
     it('stops a limited child whose record with the limit cannot be written', async () => {
       const registry = new UnattendedSessionPolicyRegistry();
       registry.register('tab_1', {
@@ -3646,6 +3712,54 @@ describe('SdkAgentAdapter', () => {
         const h = await relaunch(null, registry, undefined, 'tab-c');
         expect(slashConfig(h).permissionLevel).toBe('ask');
       });
+
+      it('keys the policy by sessionConfig.tabId when no top-level tabId is given', async () => {
+        const registry = new UnattendedSessionPolicyRegistry();
+        const h = makeAdapter({ unattendedPolicies: registry });
+        h.metadataStore.get.mockResolvedValue(
+          record(limitRecord('plan')) as never,
+        );
+        h.sessionLifecycle.find.mockReturnValue(undefined as never);
+        h.sessionLifecycle.executeSlashCommandQuery.mockResolvedValueOnce({
+          sdkQuery: createFakeQuery(),
+          initialModel: 'claude',
+          abortController: new AbortController(),
+        } as ExecuteQueryResult);
+        await h.adapter.initialize();
+        await h.adapter.executeSlashCommand('sess-c' as SessionId, '/compact', {
+          sessionConfig: { tabId: 'tab-c' },
+        } as never);
+        expect(registry.get('tab-c')?.limitedByChild).toBe(true);
+        expect(registry.get('sess-c')).toBeUndefined();
+        expect(slashConfig(h).permissionLevel).toBe('plan');
+      });
+
+      it.each([
+        [undefined, 'ask'],
+        ['plan', 'plan'],
+        ['auto-edit', 'auto-edit'],
+      ] as const)(
+        'keeps a live child with a spawner-shaped policy and no record at the limited level (live %s)',
+        async (live, expected) => {
+          const registry = new UnattendedSessionPolicyRegistry();
+          registry.register('tab-c', {
+            bashAllowlist: ['git status'],
+            writableRoot: '/work/tree',
+            denyWindowMs: 30_000,
+            ownerLabel: 'child session parser fix',
+            parentRoutingId: 'tab-parent',
+            childLabel: 'parser fix (feat/x)',
+            limitedByChild: true,
+          });
+          const h = await relaunch(
+            null,
+            registry,
+            live ? { permissionLevel: live } : undefined,
+            'tab-c',
+          );
+          expect(slashConfig(h).permissionLevel).toBe(expected);
+        },
+      );
 
       it('reads the record by the SDK id when it is given the tab id', async () => {
         const registry = new UnattendedSessionPolicyRegistry();
