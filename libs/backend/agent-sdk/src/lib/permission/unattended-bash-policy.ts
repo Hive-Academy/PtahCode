@@ -87,7 +87,8 @@ export function evaluateUnattendedBash(
     // After a bare `--` every token is a path, not an option.
     const optionEnd = commandTokens.indexOf('--');
     const options = optionEnd < 0 ? commandTokens : commandTokens.slice(0, optionEnd);
-    if (options.some(writesNamedFile)) {
+    // Only git takes this option; other tools use the same start for other options.
+    if (commandTokens[0] === 'git' && options.some(writesNamedFile)) {
       return {
         allowed: false,
         reason: 'the command has an option that writes to a named file',

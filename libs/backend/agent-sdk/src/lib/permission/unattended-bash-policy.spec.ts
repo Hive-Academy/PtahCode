@@ -94,6 +94,13 @@ describe('evaluateUnattendedBash', () => {
     expect(decision.reason).toContain('writes to a named file');
   });
 
+  it.each([
+    'npx nx test app --outputStyle=static',
+    'npm test -- --outputFile=x',
+  ])('does not treat an option of another tool as a git option: %s', (command) => {
+    expect(evaluateUnattendedBash(command, ['npx nx', 'npm test']).allowed).toBe(true);
+  });
+
   it('allows a file name that starts with --ou after a bare --', () => {
     expect(evaluateUnattendedBash('git diff -- --outline.md', ['git diff']).allowed).toBe(true);
     expect(evaluateUnattendedBash('git diff --output=x -- a', ['git diff']).allowed).toBe(false);
