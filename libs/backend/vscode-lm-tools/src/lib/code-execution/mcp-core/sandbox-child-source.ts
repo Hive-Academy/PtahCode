@@ -111,6 +111,17 @@ export const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, don
     );
   }
 
+  // A namespace that could not start: every member reports that failure.
+  function buildUnavailable(path) {
+    var report = makeMethod(path + '.unavailable');
+    return new Proxy({ unavailable: report }, {
+      get: function (target, prop) {
+        if (typeof prop === 'symbol' || prop === 'then' || prop === 'help' || prop === 'toJSON') return undefined;
+        return report;
+      },
+    });
+  }
+
   function build(node, prefix) {
     var base = {};
     var keys = _keys(node);
@@ -119,6 +130,8 @@ export const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, don
       var path = prefix ? prefix + '.' + key : key;
       if (node[key] === 1) {
         base[key] = makeMethod(path);
+      } else if (node[key] === 2) {
+        base[key] = buildUnavailable(path);
       } else {
         base[key] = build(node[key], path);
       }

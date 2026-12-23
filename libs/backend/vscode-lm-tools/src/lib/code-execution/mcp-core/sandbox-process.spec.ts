@@ -588,7 +588,7 @@ describe('execution process environment and flags', () => {
   });
 
   // The limit of a Windows command line is 32767 characters. Measured with the
-  // quoting rules of Windows: the source is about 27400 characters and the flags
+  // quoting rules of Windows: the source is about 27900 characters and the flags
   // 92, so the line stays below 32767 even with a 260-character program path.
   // The cap below leaves a small margin: recalculate before you raise it.
   it('keeps the process source small enough for a Windows command line', () => {

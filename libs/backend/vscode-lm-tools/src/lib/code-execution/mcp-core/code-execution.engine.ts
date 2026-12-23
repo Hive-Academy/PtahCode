@@ -31,6 +31,7 @@ import {
   runAsSandboxCall,
   runInSandbox,
 } from './sandbox-process';
+import { isUnavailableNamespace } from '../unavailable-namespace';
 import { resolveSandboxExecutableWithin } from './sandbox-runtime';
 import {
   MAX_PATH_CHARS,
@@ -129,7 +130,7 @@ function publicMembers(node: object): Map<string, unknown> {
 
 /**
  * Describe the ptah API surface: `1` marks a callable method, a nested object
- * marks a sub-namespace. Only the public members of each node are listed (see
+ * marks a sub-namespace, `2` a namespace that could not start. Only the public members of each node are listed (see
  * `publicMembers`), and a namespace without a callable method is left out.
  * Only this description (never the API itself) is sent to the execution
  * process, and its set of callable paths is the exact scope of the run.
@@ -167,6 +168,11 @@ export function describeApi(api: unknown): ApiDescription {
       if (typeof value === 'function') {
         shape[key] = 1;
         scope.add(path);
+      } else if (isUnavailableNamespace(value)) {
+        // `2` marks a namespace that could not start: each member of it
+        // reports that failure through its `unavailable` method.
+        shape[key] = 2;
+        scope.add(`${path}.unavailable`);
       } else if (value !== null && typeof value === 'object') {
         const child = walk(value, path, depth + 1, seen);
         if (Object.keys(child).length > 0) shape[key] = child;

@@ -5762,6 +5762,28 @@ describe('protocol-handlers › tool-result budget (TASK_2026_559 2f.1)', () => 
     expect(text).not.toContain('decide');
   });
 
+  it('reports the start failure for any member of a failed namespace in execute_code', async () => {
+    const deps = buildDeps({
+      ptahAPI: buildPtahAPIStub({
+        route: buildUnavailableNamespace('route') as unknown as PtahAPI['route'],
+      }),
+    });
+
+    const text = textOf(
+      await callTool(
+        'execute_code',
+        {
+          code: "try { await ptah.route.decide({}); } catch (e) { return e.message; }",
+        },
+        deps,
+      ),
+    );
+
+    expect(text).toContain('ptah.route is unavailable');
+    expect(text).toContain('could not start');
+    expect(text).not.toContain('is not available');
+  });
+
   it('returns an under-budget result unchanged, spools nothing, and logs its telemetry at debug', async () => {
     const logger = createMockLogger();
     const deps = buildDeps({
