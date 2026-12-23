@@ -384,6 +384,42 @@ describe('SdkPermissionHandler — unattended session policy', () => {
       });
     });
 
+    describe('lane started by a limited child', () => {
+      const lanePolicy = (denyWindowMs = 0) => makePolicy({ limitedByChild: true, denyWindowMs });
+
+      it.each(['ask', 'auto-edit'] as const)('follows the child table at %s', async (level) => {
+        const h = makeHarness();
+        h.registry.register(CHILD_TAB, lanePolicy());
+        const callback = h.callbackFor(CHILD_TAB, level);
+        for (const tool of LIMITED_CHILD_FREE_PTAH_TOOLS) {
+          expect((await invoke(callback, tool, {})).behavior).toBe('allow');
+        }
+        for (const tool of promptTools) {
+          const message = denyMessage(await invoke(callback, tool, {}));
+          expect(message).toContain(tool);
+          expect(message).toContain(`this lane runs for a child session at level ${level}`);
+        }
+        const outside = await invoke(callback, 'mcp__ptah__ptah_agent_spawn', { workingDirectory: path.resolve(WRITABLE_ROOT, '..') });
+        expect(outside.behavior).toBe('deny');
+        expect(h.webviewManager.sendMessage).not.toHaveBeenCalled();
+      });
+
+      it('keeps worktree writes and allowlisted Bash free', async () => {
+        const h = makeHarness();
+        h.registry.register(CHILD_TAB, lanePolicy());
+        const callback = h.callbackFor(CHILD_TAB, 'ask');
+        expect((await invoke(callback, 'Write', { file_path: path.join(WRITABLE_ROOT, 'a.ts') })).behavior).toBe('allow');
+        expect((await invoke(callback, 'Bash', { command: 'git status' })).behavior).toBe('allow');
+      });
+
+      it('leaves a yolo lane without a new limit', async () => {
+        const h = makeHarness();
+        h.registry.register(CHILD_TAB, lanePolicy());
+        const callback = h.callbackFor(CHILD_TAB, 'yolo');
+        expect((await invoke(callback, 'mcp__ptah__execute_code', {})).behavior).toBe('allow');
+      });
+    });
+
     it('treats a child whose level cannot be read as ask', async () => {
       const h = makeHarness();
       h.registry.register(CHILD_TAB, childPolicy(0));

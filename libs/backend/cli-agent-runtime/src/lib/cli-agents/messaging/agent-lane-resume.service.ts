@@ -22,7 +22,7 @@ import type {
   PtahCliResumeParams,
 } from './lane-resumers/ptah-cli-lane-resumer';
 import { SystemCliLaneResumer } from './lane-resumers/system-cli-lane-resumer';
-import type { ParentLaneLevel } from './parent-lane-level';
+import type { LimitedParent, ParentLaneLevel } from './parent-lane-level';
 import { LANE_IMAGES_NEED_RUNNING_TEXT } from './agent-effective-capabilities';
 
 export class CodexProviderResumeError extends LaneResumeError {
@@ -99,13 +99,14 @@ export class AgentLaneResumeService {
     private readonly manager: Pick<
       AgentProcessManager,
       'spawn' | 'prepareSdkHandleSpawn' | 'releaseIdleForResume' | 'findAgentInfo'
-    > & Partial<Pick<AgentProcessManager, 'assertCodexResume'>>,
+    > & Partial<Pick<AgentProcessManager, 'assertCodexResume' | 'resumeRecord'>>,
     private readonly ptahCli: Pick<PtahCliLaneResumer, 'resume' | 'resumePtahCli'>,
     private readonly parentLevel?: ParentLaneLevel,
     private readonly lastModel?: LaneResumeModelLookup,
     private readonly fileExists: (path: string) => boolean = existsSync,
+    private readonly limitedParent?: LimitedParent,
   ) {
-    this.system = new SystemCliLaneResumer(manager, parentLevel);
+    this.system = new SystemCliLaneResumer(manager, parentLevel, limitedParent);
   }
 
   /**
@@ -157,7 +158,7 @@ export class AgentLaneResumeService {
       const bound = new SystemCliLaneResumer({
         releaseIdleForResume: (id) => this.manager.releaseIdleForResume(id),
         spawn: (request) => this.manager.spawn({ ...request, nativeConnectionId }),
-      }, this.parentLevel);
+      }, this.parentLevel, this.limitedParent);
       return bound.resume(resumed, task, files, images);
     }
     if (hasImages) return this.system.resume(resumed, task, files, images);
@@ -187,8 +188,12 @@ export class AgentLaneResumeService {
     return this.manager.spawn({ ...forwarded,
       ...(nativeConnectionId && previous ? { nativeConnectionId } : {}),
       ...(model ? { model } : {}),
+      ...(previous?.limitedByChild ? { limitedByChild: true } : {}),
       ...(this.parentLevel && request.parentSessionId
         ? { parentLevel: this.parentLevel(request.parentSessionId) } : {}),
+      ...(this.limitedParent?.(request.parentSessionId, previous?.unrestrictedByChild)
+        ? { limitedByChild: true }
+        : previous?.unrestrictedByChild ? { unrestrictedByChild: true } : {}),
     });
   }
 
@@ -229,6 +234,15 @@ export class AgentLaneResumeService {
     params: PtahCliResumeParams,
     workspaceRoot: string,
   ): Promise<SpawnAgentResult> {
-    return this.ptahCli.resumePtahCli(params, workspaceRoot);
+    // The stored record of the thread decides too, not only the caller fields.
+    const stored = this.manager.resumeRecord?.(params.cliSessionId, 'ptah-cli');
+    return this.ptahCli.resumePtahCli(
+      {
+        ...params,
+        ...(stored?.limitedByChild ? { limitedByChild: true } : {}),
+        ...(stored?.unrestrictedByChild ? { unrestrictedByChild: true } : {}),
+      },
+      workspaceRoot,
+    );
   }
 }

@@ -37,6 +37,12 @@ export interface UnattendedSessionPolicy {
    * question or plan-approval card routed to the parent's tab.
    */
   readonly childLabel: string;
+  /**
+   * Set for a lane that a child session below yolo started. The lane follows
+   * the same free and prompted tool table as that child. Absent for a
+   * top-level lane, which keeps its own table.
+   */
+  readonly limitedByChild?: boolean;
 }
 
 interface RegistryEntry {
@@ -76,6 +82,7 @@ export class UnattendedSessionPolicyRegistry {
           ? { parentRoutingId: policy.parentRoutingId }
           : {}),
         childLabel: policy.childLabel,
+        ...(policy.limitedByChild ? { limitedByChild: true } : {}),
       }),
     };
     this.entries.set(routingId, entry);

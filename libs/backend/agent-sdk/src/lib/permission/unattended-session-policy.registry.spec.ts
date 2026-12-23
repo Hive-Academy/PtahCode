@@ -38,6 +38,13 @@ describe('UnattendedSessionPolicyRegistry', () => {
     });
   });
 
+  it('keeps the limited-by-child marker only when it is set', () => {
+    registry.register(TAB_ID, makePolicy({ limitedByChild: true }));
+    expect(registry.get(TAB_ID)?.limitedByChild).toBe(true);
+    registry.register(TAB_ID, makePolicy());
+    expect(registry.get(TAB_ID)).not.toHaveProperty('limitedByChild');
+  });
+
   it('returns undefined for an unknown or undefined id', () => {
     registry.register(TAB_ID, makePolicy());
     expect(registry.get('other-tab')).toBeUndefined();

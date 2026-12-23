@@ -26,6 +26,9 @@ jest.mock('@ptah-extension/cli-agent-runtime', () => ({
   AgentMessageError: class extends Error {
     constructor(readonly code: string, message: string) { super(message); }
   },
+  limitedChildLaneRefusal: jest.requireActual<
+    typeof import('@ptah-extension/cli-agent-runtime')
+  >('@ptah-extension/cli-agent-runtime').limitedChildLaneRefusal,
   MAX_AGENT_WAIT_MS: 900_000,
   PTAH_CLI_ROLE_DELIVERY: {
     roleDelivery: 'native',
@@ -372,6 +375,80 @@ describe('buildAgentNamespace — spawn (non-ptahCli)', () => {
     );
     expect(mocks.processManager.spawn).toHaveBeenCalledWith(expect.objectContaining({ parentLevel: 'plan' }));
     expect(mocks.processManager.spawn.mock.calls[0][0].resumePolicy).toBeUndefined();
+  });
+
+  it.each([
+    ['ask', true, true],
+    ['auto-edit', true, true],
+    ['plan', true, true],
+    ['yolo', true, false],
+    ['ask', false, false],
+  ] as const)('marks a lane of a %s caller (child %s) as limited: %s', async (level, isChild, marked) => {
+    const { deps, mocks } = makeDeps();
+    deps.getParentLevel = () => level;
+    deps.isChildCaller = () => isChild;
+    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
+    await runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
+      buildAgentNamespace(deps).spawn({ task: 't', limitedByChild: false } as never),
+    );
+    const sent = mocks.processManager.spawn.mock.calls[0][0];
+    expect(sent.limitedByChild).toBe(marked ? true : undefined);
+  });
+
+  it.each([
+    ['ptahCliId', { ptahCliId: 'agent-a' }],
+    ['pi', { cli: 'pi' }],
+  ] as const)('refuses a %s lane for a limited child before any spawn', async (_name, lane) => {
+    const { deps, mocks } = makeDeps();
+    deps.getParentLevel = () => 'auto-edit';
+    deps.isChildCaller = () => true;
+    await expect(
+      runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
+        buildAgentNamespace(deps).spawn({ task: 't', pinReason: 'test pin', ...lane } as never),
+      ),
+    ).rejects.toThrow('limited child session');
+    expect(mocks.processManager.spawn).not.toHaveBeenCalled();
+    expect(mocks.processManager.spawnFromSdkHandle).not.toHaveBeenCalled();
+    expect(mocks.registry?.spawnAgent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['unrestricted parent', 'yolo', true],
+    ['top-level caller', 'ask', false],
+  ] as const)('does not refuse a Pi lane for a %s', async (_name, level, isChild) => {
+    const { deps, mocks } = makeDeps();
+    deps.getParentLevel = () => level;
+    deps.isChildCaller = () => isChild;
+    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
+    await runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
+      buildAgentNamespace(deps).spawn({ task: 't', cli: 'pi', pinReason: 'test pin' } as never),
+    );
+    expect(mocks.processManager.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a caller-supplied limitedByChild marker', async () => {
+    const { deps, mocks } = makeDeps();
+    deps.getParentLevel = () => 'ask';
+    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
+    await runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
+      buildAgentNamespace(deps).spawn({ task: 't', limitedByChild: true } as never),
+    );
+    expect(mocks.processManager.spawn.mock.calls[0][0].limitedByChild).toBeUndefined();
+  });
+
+  it.each([
+    ['yolo', true, true],
+    ['yolo', false, false],
+    ['ask', true, false],
+  ] as const)('marks a lane of a %s caller (child %s) as unrestricted: %s', async (level, isChild, marked) => {
+    const { deps, mocks } = makeDeps();
+    deps.getParentLevel = () => level;
+    deps.isChildCaller = () => isChild;
+    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
+    await runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
+      buildAgentNamespace(deps).spawn({ task: 't', unrestrictedByChild: true } as never),
+    );
+    expect(mocks.processManager.spawn.mock.calls[0][0].unrestrictedByChild).toBe(marked ? true : undefined);
   });
 
   it('uses the verified execute_code caller and reports an ownerless spawn', async () => {

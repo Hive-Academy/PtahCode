@@ -116,6 +116,10 @@ A child copies the parent's permission level when it starts. Later changes to th
 - **Ask and auto-edit.** Worktree edits and allowlisted Bash commands can run without approval. For Ptah tools, only a fixed list of reads, reports, lane and task tools can run without approval. A free lane or task tool needs approval when its `workingDirectory`, `taskFolder` or `worktreePath` resolves outside the child's worktree. An omitted path defaults to the child's worktree. Lane control tools (`ptah_agent_message`, `ptah_agent_stop`, `ptah_agent_message_control`) take any lane of the workspace, so they wait for approval. A child gives its lane a complete brief at the start, reads the result, and starts a new lane or asks for approval when it must steer. `ptah_agent_message_ack` and the status tools stay free. Other Ptah tools, including `execute_code`, browser, harness and worktree tools, wait for approval in the child's tab. Unanswered requests are denied when the deny window expires.
 - **Full autopilot (YOLO).** The child runs without permission prompts.
 
+A lane that a child below YOLO starts gets no more Ptah tools than that child. A Claude lane at auto-edit follows the same free and prompted tool table as the child. A lane of another CLI gets a Ptah token that allows reads and reports only. Lanes that a YOLO child starts, and lanes that a top-level session starts, do not change. Pi lanes and Ptah CLI lanes cannot enforce the permission level of a child, so a child below YOLO cannot start or resume them. The start fails with a message. A lane keeps the limit of its child after an app restart.
+
+At ask and auto-edit, the child can still edit files inside its worktree and run allowlisted shell commands without approval. The worktree is the boundary, so a parent that needs stricter control should start the child at plan.
+
 A child cannot start sessions of its own (depth is limited to 1).
 
 ## Settings

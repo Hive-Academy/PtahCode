@@ -641,6 +641,15 @@ export class SessionSpawnerService implements ISessionSpawner {
     this.attachClaims.delete(claimed);
   }
 
+  /** True when the id belongs to a recorded child session (live or ended). */
+  isChildSession(callerSessionId: string | undefined): boolean {
+    const id = callerSessionId?.trim();
+    if (!id) return false;
+    return (
+      this.registry.isChild(id) || this.registry.isChild(this.sdkIdOf(id))
+    );
+  }
+
   canStart(callerSessionId: string | undefined): SessionChildEligibility {
     const eligibility = this.checkStartEligibility(callerSessionId);
     if (!eligibility.ok) return eligibility;

@@ -1698,9 +1698,10 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     });
 
     it.each([
-      [undefined, 'privileged'],
-      ['plan', 'lane-report'],
-    ] as const)('issues a phase-scoped Kimi MCP binding for permission %s with capability %s', async (permission, capability) => {
+      [undefined, 'privileged', undefined],
+      ['plan', 'lane-report', undefined],
+      ['auto-edit', 'lane-report', true],
+    ] as const)('issues a phase-scoped Kimi MCP binding for permission %s with capability %s (limitedByChild %s)', async (permission, capability, limitedByChild) => {
       const port = 51821;
       const workingDirectory = '/workspace/root';
       const token = 'a'.repeat(43);
@@ -1739,6 +1740,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
           task: 'Use Ptah tools',
           cli: 'kimi',
           permission,
+          ...(limitedByChild ? { limitedByChild } : {}),
           workingDirectory,
           phase: phaseDispatch(['ptah_task_create']),
         });
@@ -2497,6 +2499,23 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         expect(runSdkCall.reasoningEffort).toBe(expected);
       },
     );
+
+    it('refuses a Pi lane of a limited child before the adapter runs', async () => {
+      await expect(
+        manager.spawn({
+          task: 'Task',
+          cli: 'pi',
+          workingDirectory: '/workspace/root',
+          limitedByChild: true,
+        }),
+      ).rejects.toThrow('limited child session');
+      expect(sdkAdapter.runSdk as jest.Mock).not.toHaveBeenCalled();
+    });
+
+    it('does not mark or refuse a Pi lane of a top-level caller', async () => {
+      const runSdkCall = await spawnPi();
+      expect(runSdkCall).not.toHaveProperty('limitedByChild');
+    });
 
     it('is undefined for Pi when neither a setting nor a UI effort is set', async () => {
       setupVscodeConfig({ piReasoningEffort: '' });

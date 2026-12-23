@@ -61,6 +61,7 @@ import {
 import {
   MAX_AGENT_WAIT_MS,
   AgentMessageError,
+  limitedChildLaneRefusal,
   PTAH_CLI_ROLE_DELIVERY,
   renderLaneCompletionContract,
   type AgentProcessManager,
@@ -296,6 +297,11 @@ export interface AgentNamespaceDependencies {
   getParentLevel?: (
     tabIdOrSessionId: string,
   ) => SpawnAgentRequest['parentLevel'];
+  /**
+   * True when the caller is a recorded child session. A lane that a child
+   * below yolo starts gets no more Ptah tools than that child.
+   */
+  isChildCaller?: (tabIdOrSessionId: string) => boolean;
   /**
    * Deliver a child agent's or child session's report to the session that
    * started it (TASK_2026_402, Component 7; the `childSessionId` form is
@@ -617,6 +623,7 @@ export function buildAgentNamespace(
     getPreferredAgentOrder,
     resolveSessionId,
     getParentLevel,
+    isChildCaller,
     deliverAgentReport,
     resolveAgentRole,
     listAgentRoles,
@@ -691,6 +698,16 @@ export function buildAgentNamespace(
         const parentLevel = rawSessionId
           ? getParentLevel?.(rawSessionId)
           : undefined;
+        const limitedByChild =
+          rawSessionId !== undefined &&
+          parentLevel !== undefined &&
+          parentLevel !== 'yolo' &&
+          isChildCaller?.(rawSessionId) === true;
+        // A child at yolo: the host records that the lane has no limit.
+        const unrestrictedByChild =
+          rawSessionId !== undefined &&
+          parentLevel === 'yolo' &&
+          isChildCaller?.(rawSessionId) === true;
 
         const boundRoute = getBoundSpawnRoute(namespace);
         const bridgeCaller = codeModeRouteCaller.getStore();
@@ -864,6 +881,11 @@ export function buildAgentNamespace(
         if (timing && roleStartedAt !== null) {
           timing.roleMs = Math.round(performance.now() - roleStartedAt);
         }
+        const limitedLaneRefusal = limitedChildLaneRefusal(
+          request.ptahCliId ? 'ptah-cli' : request.cli,
+          limitedByChild,
+        );
+        if (limitedLaneRefusal) throw new Error(limitedLaneRefusal);
         let routeFacts: TrustedSpawnRouteFacts | undefined;
         if (route) {
           const { routeId, phaseId } = route;
@@ -1019,6 +1041,7 @@ export function buildAgentNamespace(
                 ? { originalTask: prepared.originalTask }
                 : {}),
               agentId,
+              ...(unrestrictedByChild ? { unrestrictedByChild: true } : {}),
               ...(admission ? { admission } : {}),
               ...(request.phase ? { phase: request.phase } : {}),
               ...(roleDefinition
@@ -1092,6 +1115,8 @@ export function buildAgentNamespace(
           parentSessionId: _rawParentSessionId,
           externalOwner: _rawExternalOwner,
           parentLevel: _rawParentLevel,
+          limitedByChild: _rawLimitedByChild,
+          unrestrictedByChild: _rawUnrestrictedByChild,
           resumePolicy: _rawResumePolicy,
           roleDefinition: _callerRoleDefinition,
           systemPrompt: _callerSystemPrompt,
@@ -1118,6 +1143,8 @@ export function buildAgentNamespace(
           ...(activeSessionId && { parentSessionId: activeSessionId }),
           ...(getAuthenticatedExternalOwner() && { externalOwner: getAuthenticatedExternalOwner() }),
           ...(parentLevel && { parentLevel }),
+          ...(limitedByChild && { limitedByChild: true }),
+          ...(unrestrictedByChild && { unrestrictedByChild: true }),
           ...(roleDefinition && { roleDefinition }),
           ...(projectGuidance && { projectGuidance }),
           ...(pluginPaths && pluginPaths.length > 0 && { pluginPaths }),

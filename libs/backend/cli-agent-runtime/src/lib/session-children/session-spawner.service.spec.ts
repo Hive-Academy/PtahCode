@@ -1438,6 +1438,14 @@ describe('SessionSpawnerService.start — guards in order', () => {
     );
     expect(result).toMatchObject({ ok: false, refusal: 'unattributed-caller' });
   });
+  it('tells a child caller from a top-level caller', async () => {
+    const h = makeHarness();
+    const child = await h.startChild();
+    expect(h.spawner.isChildSession(child.childSessionId)).toBe(true);
+    expect(h.spawner.isChildSession(PARENT)).toBe(false);
+    expect(h.spawner.isChildSession(undefined)).toBe(false);
+    expect(h.spawner.isChildSession('  ')).toBe(false);
+  });
   it('refuses a child calling start as depth-exceeded', async () => {
     const h = makeHarness();
     const child = await h.startChild();

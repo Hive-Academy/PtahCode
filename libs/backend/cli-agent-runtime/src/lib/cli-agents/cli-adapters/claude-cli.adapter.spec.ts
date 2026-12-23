@@ -525,6 +525,15 @@ describe('ClaudeCliAdapter native SDK execution', () => {
     expect(f.registry.get(hint)).toBeUndefined();
   });
 
+  it('marks the lane policy when a limited child started the lane', async () => {
+    const f = fixture();
+    const handle = await f.adapter.runSdk({ ...f.input, permission: 'auto-edit', limitedByChild: true });
+    const hint = f.permissionHandler.createCallback.mock.calls[0][4];
+    expect(f.registry.get(hint)).toEqual(expect.objectContaining({ limitedByChild: true }));
+    f.finish(0);
+    await handle.done;
+  });
+
   it('releases the registration if the runner throws before returning a handle', async () => {
     const f = fixture();
     f.run.mockImplementationOnce(() => { throw new Error('launch failed'); });

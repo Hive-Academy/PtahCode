@@ -3,7 +3,7 @@ import { createMockLogger } from '@ptah-extension/shared/testing';
 import type { Logger } from '@ptah-extension/vscode-core';
 import { CodexAppServerLaneAdapter } from './cli-adapters/codex/codex-app-server-lane.adapter';
 import { CliDetectionService } from './cli-detection.service';
-import { laneMcpTokenCapability, laneMcpUsesSdkAssembly } from './lane-mcp-token-rule';
+import { laneMcpTokenCapability, laneMcpUsesSdkAssembly, limitedChildLaneRefusal } from './lane-mcp-token-rule';
 
 describe('lane MCP token rule', () => {
   const logger = createMockLogger() as unknown as Logger;
@@ -63,4 +63,34 @@ describe('lane MCP token rule', () => {
       );
     },
   );
+
+  it.each(['codex', 'kimi', 'antigravity'] as const)(
+    'gives a %s lane of a limited child the report capability',
+    (cli) => {
+      expect(laneMcpTokenCapability(cli, 'ask', true)).toBe('lane-report');
+      expect(laneMcpTokenCapability(cli, 'auto-edit', true)).toBe('lane-report');
+      expect(laneMcpTokenCapability(cli, 'ask', false)).toBe('privileged');
+      expect(laneMcpTokenCapability(cli, 'ask')).toBe('privileged');
+    },
+  );
+
+  it.each(['claude', 'ptah-cli'] as const)('issues no manager token for %s of a limited child', (cli) => {
+    expect(laneMcpTokenCapability(cli, 'ask', true)).toBeNull();
+  });
+
+  it.each(['pi', 'ptah-cli'] as const)('refuses a %s lane of a limited child with a reason and a remedy', (cli) => {
+    const message = limitedChildLaneRefusal(cli, true);
+    expect(message).toContain('limited child session');
+    expect(message).toContain('permission level of the child');
+    expect(message).toContain('run the parent session in yolo');
+  });
+
+  it.each(['pi', 'ptah-cli'] as const)('does not refuse a %s lane of a top-level or unrestricted caller', (cli) => {
+    expect(limitedChildLaneRefusal(cli, undefined)).toBeUndefined();
+    expect(limitedChildLaneRefusal(cli, false)).toBeUndefined();
+  });
+
+  it.each(['claude', 'codex', 'kimi', undefined] as const)('does not refuse a %s lane of a limited child', (cli) => {
+    expect(limitedChildLaneRefusal(cli, true)).toBeUndefined();
+  });
 });

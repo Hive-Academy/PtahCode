@@ -116,7 +116,7 @@ const PAUSED_SESSION_ALLOWED_TOOLS: ReadonlySet<string> = new Set([
 
 /** Child sessions carry a parent routing id even while the parent tab is closed. */
 function isChildSessionPolicy(policy: UnattendedSessionPolicy): boolean {
-  return policy.parentRoutingId !== undefined;
+  return policy.parentRoutingId !== undefined || policy.limitedByChild === true;
 }
 
 /** Used when a paused disposition carries no notice. */
@@ -1317,7 +1317,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
             toolName,
             childPathCheck && !childPathCheck.inside
               ? `this call needs approval because ${childPathCheck.reason}`
-              : `this call needs approval because the child session runs at level ${childLevel} under its parent`,
+              : `this call needs approval because ${policy.parentRoutingId === undefined ? 'this lane runs for a child session at' : 'the child session runs at'} level ${childLevel} under its parent`,
             'Reads, status tools, ptah_agent_report, ptah_agent_spawn, ptah_task_create and ptah_task_update are available without approval when their path arguments stay inside the child worktree. To steer a lane, give it a complete brief at the start, read its result, and start a new lane or ask for approval. Do not retry. Report the blocker with ptah_agent_report and continue with other work.',
           )
         : this.buildUnattendedDenyMessage(policy, toolName, outOfPolicyReason);

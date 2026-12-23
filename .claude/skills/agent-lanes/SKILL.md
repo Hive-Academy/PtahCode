@@ -388,7 +388,9 @@ the parent.
   and only while their `workingDirectory`, `taskFolder` or `worktreePath` stays inside the child's
   worktree (an omitted path means the worktree). Lane control tools (`ptah_agent_message`,
   `ptah_agent_stop`, `ptah_agent_message_control`) wait for approval: give a lane a complete brief at
-  the start, read its result, and start a new lane or ask for approval to steer. A plan child keeps the handoff tools, which need an
+  the start, read its result, and start a new lane or ask for approval to steer. A lane that a child
+  below YOLO starts gets no more Ptah tools than the child: a Claude lane at auto-edit follows the
+  child's table, and a lane of another CLI gets reads and reports only. A child below YOLO cannot start or resume a Pi lane or a Ptah CLI lane: the start fails with a message. A plan child keeps the handoff tools, which need an
   existing absolute `handoffPath`.
   Other Ptah tools, including `execute_code`, browser, harness and worktree tools, wait for approval
   in the child's tab and are denied when the deny window expires. The child's `AskUserQuestion`

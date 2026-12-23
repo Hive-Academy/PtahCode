@@ -314,6 +314,7 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
             denyWindowMs: permissionDenyWindowMs,
             ownerLabel: 'the Claude CLI lane spawner',
             childLabel: agentName,
+            ...(input.limitedByChild ? { limitedByChild: true } : {}),
           });
           abortController.signal.addEventListener('abort', disposePolicy, { once: true });
           return { routingId, denyWindowMs: permissionDenyWindowMs };
