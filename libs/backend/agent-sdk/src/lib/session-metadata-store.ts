@@ -3562,9 +3562,19 @@ export class SessionMetadataStore {
    */
   async delete(sessionId: string): Promise<void> {
     const existing = await this.storedDetail(sessionId);
-    await this.enqueueWrite(() => this._deleteInternal(sessionId));
-    if (existing) {
-      this.emitChange('deleted', sessionId, existing.workspaceId);
+    let rowRemoved = false;
+    try {
+      await this.enqueueWrite(() =>
+        this._deleteInternal(sessionId, () => {
+          rowRemoved = true;
+        }),
+      );
+      rowRemoved = true;
+    } finally {
+      // A cleanup that fails after the row is gone is still a deletion.
+      if (existing && rowRemoved) {
+        this.emitChange('deleted', sessionId, existing.workspaceId);
+      }
     }
   }
 
@@ -3572,7 +3582,10 @@ export class SessionMetadataStore {
    * Internal delete implementation (NOT serialized).
    * Public callers must use delete() which wraps this in enqueueWrite().
    */
-  private async _deleteInternal(sessionId: string): Promise<void> {
+  private async _deleteInternal(
+    sessionId: string,
+    onRowRemoved?: () => void,
+  ): Promise<void> {
     this.strays.delete(sessionId);
     if (this.records) {
       const removed = await this.storedDetail(sessionId);
@@ -3580,6 +3593,7 @@ export class SessionMetadataStore {
       // Row first, output second: a failure can leak output, never leave a
       // live reference to output that is gone.
       await this.records.delete(sessionId);
+      onRowRemoved?.();
       // Agent output and any other per-session files go with the session.
       await this.blobs?.removeAll(sessionId);
       this.logger.info(

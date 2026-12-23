@@ -304,6 +304,31 @@ describe('SessionMetadataStore.updateProviderSessionExecution', () => {
   });
 });
 
+describe('SessionMetadataStore.delete', () => {
+  it.each([
+    ['the blob cleanup fails after the row is gone', false, ['deleted']],
+    ['the row delete fails', true, []],
+  ])('reports the deletion when %s', async (_name, rowFails, kinds) => {
+    const fail = async () => {
+      throw new Error('disk');
+    };
+    const records = { delete: rowFails ? fail : async () => undefined };
+    const unit = new SessionMetadataStore(
+      createMockStateStorage(),
+      createMockLogger() as unknown as Logger,
+      records as never,
+      { removeAll: fail } as never,
+    );
+    jest
+      .spyOn(unit as never, 'storedDetail')
+      .mockResolvedValue({ workspaceId: WORKSPACE } as never);
+    const seen: string[] = [];
+    unit.onMetadataChanged((change) => seen.push(change.kind));
+    await expect(unit.delete(SESSION)).rejects.toThrow('disk');
+    expect(seen).toEqual(kinds);
+  });
+});
+
 describe('nativeExecutionOf', () => {
   it('returns undefined for Claude and legacy metadata', () => {
     expect(nativeExecutionOf(undefined)).toBeUndefined();
