@@ -328,6 +328,15 @@ export interface SandboxRunOptions {
   readonly invoke: (path: string, args: unknown[]) => Promise<string>;
   readonly onLog: (level: SandboxLogLevel, message: string) => void;
   readonly onDiagnostic?: (text: string) => void;
+  /**
+   * Called once when the process failed before it sent a valid frame: the
+   * launch threw, the process reported an error, the output was not valid, or
+   * the process ended without a result. A stop by the host (result, abort,
+   * time limit) after a valid frame never calls it. The process guard that
+   * ends the process before the first frame counts as a failed start: the
+   * cost is one more probe, and a broken runtime is not kept.
+   */
+  readonly onStartupFailure?: () => void;
   /** Lower limits than the defaults (for tests). */
   readonly limits?: Partial<SandboxRunLimits>;
 }
@@ -433,10 +442,22 @@ export function runInSandbox(
   launcher: SandboxLauncher = () => launchSandboxProcess(),
 ): Promise<SandboxOutcome> {
   return new Promise<SandboxOutcome>((resolve, reject) => {
+    let sawFrame = false;
+    let startupReported = false;
+    const startupFailed = (): void => {
+      if (sawFrame || startupReported) return;
+      startupReported = true;
+      try {
+        options.onStartupFailure?.();
+      } catch {
+        /* a failing callback must not change the result of the run */
+      }
+    };
     let child: SandboxProcess;
     try {
       child = launcher();
     } catch (error) {
+      startupFailed();
       // degradation-audit: reported - the run rejects with a clear
       // "unavailable" error; the code never runs in the host process.
       reject(
@@ -580,6 +601,7 @@ export function runInSandbox(
 
     const onLine = (line: string): void => {
       const frame = parseProcessFrame(line);
+      sawFrame = true;
       if (frame.type === 'call') {
         onCall(frame);
       } else if (frame.type === 'log') {
@@ -636,6 +658,7 @@ export function runInSandbox(
           }
         }
       } catch (error) {
+        if (!settled) startupFailed();
         fail(
           error instanceof Error
             ? error
@@ -651,18 +674,20 @@ export function runInSandbox(
       }
     });
     child.stdin?.on('error', () => undefined);
-    child.on('error', (error: Error) =>
+    child.on('error', (error: Error) => {
+      if (!settled) startupFailed();
       fail(
         new SandboxUnavailableError(
           `the execution process could not start (${error.message})`,
         ),
-      ),
-    );
+      );
+    });
     // The outcome frame can still be in the pipe when `exit` fires, so the
     // run only counts as lost once the pipes are closed (`close`). `exit`
     // arms a bound for a pipe that never closes.
     const ended = (code: number | null, signal: string | null): void => {
       if (settled) return;
+      startupFailed();
       try {
         if (stderrTail) options.onDiagnostic?.(stderrTail);
       } catch {

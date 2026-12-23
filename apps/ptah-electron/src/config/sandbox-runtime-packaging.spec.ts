@@ -315,6 +315,33 @@ describe('sandbox runtime packaging', () => {
     ]);
   });
 
+  it('does not accept a worker start error as a passed denial check', () => {
+    const base = {
+      version: 'v26.15.1',
+      tcpConnect: 'ERR_ACCESS_DENIED',
+      udpSend: 'ERR_ACCESS_DENIED',
+      dnsLookup: 'ERR_ACCESS_DENIED',
+      unixConnect: 'ERR_ACCESS_DENIED',
+      netListen: 'ERR_ACCESS_DENIED',
+      fetch: 'ERR_ACCESS_DENIED',
+      fsRead: 'ERR_ACCESS_DENIED',
+      fsWrite: 'ERR_ACCESS_DENIED',
+      childSpawn: 'ERR_ACCESS_DENIED',
+      nativeAddon: 'ERR_DLOPEN_DISABLED',
+      worker: 7,
+    };
+    const code = 'WORKER_START_ERROR:ERR_ACCESS_DENIED';
+    expect(
+      verifier.evaluateProbeOutcome(
+        { ...base, workerChecks: { netListen: code, fsWrite: code } },
+        'v26.15.1',
+      ),
+    ).toEqual([
+      `worker netListen expected ERR_ACCESS_DENIED, got ${code}`,
+      `worker fsWrite expected ERR_ACCESS_DENIED, got ${code}`,
+    ]);
+  });
+
   it('reads only the release folder it is given, and fails when it is missing', () => {
     const platform = process.platform;
     const appFolder =

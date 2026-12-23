@@ -30,13 +30,9 @@ import {
   launchSandboxProcess,
   runAsSandboxCall,
   runInSandbox,
-  type SandboxProcess,
 } from './sandbox-process';
 import { isUnavailableNamespace } from '../unavailable-namespace';
-import {
-  invalidateSandboxRuntime,
-  resolveSandboxExecutableWithin,
-} from './sandbox-runtime';
+import { resolveSandboxRuntimeWithin } from './sandbox-runtime';
 import {
   MAX_PATH_CHARS,
   MAX_SHAPE_CHARS,
@@ -337,46 +333,6 @@ function outcomeToValue(outcome: SandboxOutcome): unknown {
 }
 
 /**
- * Start the execution process with the chosen runtime. A runtime that cannot
- * start is forgotten, so the next run chooses again. This holds when the
- * start throws, when the process reports an error, and when the process ends
- * with an error before it sent any output and without a stop by the host. A
- * result, an abort, a time limit or a stop by the host never forgets it.
- */
-export function launchChosenRuntime(
-  executable: string,
-  launch: (executable: string) => SandboxProcess = launchSandboxProcess,
-): SandboxProcess {
-  let child: SandboxProcess;
-  try {
-    child = launch(executable);
-  } catch (error) {
-    invalidateSandboxRuntime(executable);
-    throw error;
-  }
-  let sentOutput = false;
-  let stoppedByHost = false;
-  child.stdout?.on('data', () => {
-    sentOutput = true;
-  });
-  const stop = child.kill.bind(child);
-  child.kill = (killSignal?: NodeJS.Signals): boolean => {
-    stoppedByHost = true;
-    return stop(killSignal);
-  };
-  child.on('error', () => {
-    if (!sentOutput) invalidateSandboxRuntime(executable);
-  });
-  child.on('exit', (code, exitSignal) => {
-    const failed = code !== 0 || exitSignal !== null;
-    if (failed && !sentOutput && !stoppedByHost) {
-      invalidateSandboxRuntime(executable);
-    }
-  });
-  return child;
-}
-
-/**
  * Execute code in an execution process with the ptah membrane.
  * Timeout protection ends the process; the caller's signal does too.
  */
@@ -412,7 +368,7 @@ export async function executeCode(
   // The first choice can take time. It runs before the slot is taken and
   // ends with the signal or the time limit of this run.
   const startedAt = Date.now();
-  const executable = await resolveSandboxExecutableWithin({
+  const runtime = await resolveSandboxRuntimeWithin({
     signal,
     timeoutMs: timeout,
     cancelledMessage: EXECUTION_CANCELLED_MESSAGE,
@@ -442,6 +398,7 @@ export async function executeCode(
             'CodeExecutionMCP',
           );
         },
+        onStartupFailure: runtime.forget,
         onDiagnostic: (text) => {
           logger.warn(
             `Execution process reported: ${text.slice(0, 500)}`,
@@ -449,7 +406,7 @@ export async function executeCode(
           );
         },
       },
-      () => launchChosenRuntime(executable),
+      () => launchSandboxProcess(runtime.executable),
     );
     const result = outcomeToValue(outcome);
 

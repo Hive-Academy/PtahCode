@@ -68,8 +68,6 @@ export type SandboxRuntimeProber = (
 interface RuntimeState {
   config: SandboxRuntimeConfig;
   selection?: Promise<string>;
-  /** The runtime that the current choice gave, once the choice is made. */
-  chosen?: string;
   /** When set, the choice follows a failed bundled start and is made again after this time. */
   retryAt?: number;
   warned: boolean;
@@ -88,19 +86,6 @@ let prober: SandboxRuntimeProber = probeSandboxRuntime;
  */
 export function configureSandboxRuntime(config: SandboxRuntimeConfig): void {
   state = { config, warned: false };
-}
-
-/**
- * Forget the choice after `executable` failed to start. The next run makes
- * the choice again, so a removed or broken runtime does not stay in use. A
- * late failure of an earlier choice does not remove a newer choice: the
- * choice is forgotten only when it still gave `executable`.
- */
-export function invalidateSandboxRuntime(executable: string): void {
-  if (state.chosen !== executable) return;
-  state.selection = undefined;
-  state.chosen = undefined;
-  state.retryAt = undefined;
 }
 
 /** For tests: replace the probe and clear the configuration. */
@@ -209,12 +194,23 @@ async function selectExecutable(current: RuntimeState): Promise<string> {
   );
 }
 
+/** A runtime choice, and the way to forget exactly this choice. */
+export interface SandboxRuntimeChoice {
+  readonly executable: string;
+  /**
+   * Forget this choice after the runtime failed to start. The next run makes
+   * the choice again. It does nothing when a newer choice replaced this one,
+   * so a late failure never removes the newer choice or its retry time.
+   */
+  readonly forget: () => void;
+}
+
 /**
- * Executable for the next run. The first call probes the candidates and
- * keeps the answer until {@link configureSandboxRuntime} runs again. A
- * failed selection is not kept, so the next run tries again.
+ * Runtime for the next run. The first call probes the candidates and keeps
+ * the answer until {@link configureSandboxRuntime} runs again. A failed
+ * selection is not kept, so the next run tries again.
  */
-export function resolveSandboxExecutable(): Promise<string> {
+export async function resolveSandboxRuntime(): Promise<SandboxRuntimeChoice> {
   const current = state;
   if (
     current.selection &&
@@ -223,23 +219,35 @@ export function resolveSandboxExecutable(): Promise<string> {
   ) {
     // The bundled runtime failed at the last choice: try it again.
     current.selection = undefined;
-    current.chosen = undefined;
     current.retryAt = undefined;
   }
   if (!current.selection) {
-    const selection: Promise<string> = selectExecutable(current).then(
-      (executable) => {
-        if (current.selection === selection) current.chosen = executable;
-        return executable;
-      },
+    const selection: Promise<string> = selectExecutable(current).catch(
       (error: unknown) => {
-        if (state === current) current.selection = undefined;
+        if (state === current && current.selection === selection) {
+          current.selection = undefined;
+        }
         throw error;
       },
     );
     current.selection = selection;
   }
-  return current.selection;
+  const selection = current.selection;
+  const executable = await selection;
+  return {
+    executable,
+    forget: () => {
+      if (state === current && current.selection === selection) {
+        current.selection = undefined;
+        current.retryAt = undefined;
+      }
+    },
+  };
+}
+
+/** Executable for the next run. See {@link resolveSandboxRuntime}. */
+export async function resolveSandboxExecutable(): Promise<string> {
+  return (await resolveSandboxRuntime()).executable;
 }
 
 export interface SandboxRuntimeWaitOptions {
@@ -250,15 +258,15 @@ export interface SandboxRuntimeWaitOptions {
 }
 
 /**
- * Like {@link resolveSandboxExecutable}, but the caller stops waiting when its
+ * Like {@link resolveSandboxRuntime}, but the caller stops waiting when its
  * signal aborts or its time limit ends. The shared choice continues.
  */
-export function resolveSandboxExecutableWithin(
+export function resolveSandboxRuntimeWithin(
   options: SandboxRuntimeWaitOptions,
-): Promise<string> {
+): Promise<SandboxRuntimeChoice> {
   const { signal, timeoutMs, cancelledMessage, timeoutMessage } = options;
   if (signal?.aborted) return Promise.reject(new Error(cancelledMessage));
-  return new Promise<string>((resolve, reject) => {
+  return new Promise<SandboxRuntimeChoice>((resolve, reject) => {
     const finish = (settle: () => void): void => {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
@@ -271,8 +279,8 @@ export function resolveSandboxExecutableWithin(
       timeoutMs,
     );
     signal?.addEventListener('abort', onAbort, { once: true });
-    resolveSandboxExecutable().then(
-      (executable) => finish(() => resolve(executable)),
+    resolveSandboxRuntime().then(
+      (choice) => finish(() => resolve(choice)),
       (error: unknown) => finish(() => reject(error)),
     );
   });

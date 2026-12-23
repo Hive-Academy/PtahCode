@@ -1,10 +1,10 @@
 import {
   configureSandboxRuntime,
-  invalidateSandboxRuntime,
   probeSandboxRuntime,
   resetSandboxRuntimeForTests,
   resolveSandboxExecutable,
-  resolveSandboxExecutableWithin,
+  resolveSandboxRuntime,
+  resolveSandboxRuntimeWithin,
   type SandboxRuntimeProbe,
 } from './sandbox-runtime';
 import {
@@ -122,43 +122,70 @@ describe('choice after a failed bundled start', () => {
   });
 });
 
-describe('invalidateSandboxRuntime', () => {
+describe('a runtime choice', () => {
   afterEach(() => resetSandboxRuntimeForTests());
 
-  it('makes the next run choose again after the chosen runtime failed to start', async () => {
+  it('makes the next run choose again after the choice is forgotten', async () => {
     const calls = useProbes({
       '/b/node': { version: '26.15.1', netDenied: true },
       [HOST]: { version: '26.0.0', netDenied: true },
     });
     configureSandboxRuntime({ bundledPath: '/b/node' });
-    await expect(resolveSandboxExecutable()).resolves.toBe('/b/node');
+    const choice = await resolveSandboxRuntime();
+    expect(choice.executable).toBe('/b/node');
     await resolveSandboxExecutable();
     expect(calls).toEqual(['/b/node']);
-    invalidateSandboxRuntime('/b/node');
+    choice.forget();
     await expect(resolveSandboxExecutable()).resolves.toBe('/b/node');
     expect(calls).toEqual(['/b/node', '/b/node']);
   });
 
-  it('does not forget a newer choice after a late failure of an older runtime', async () => {
+  it('does not forget a newer choice after a late failure of an older one', async () => {
     const calls = useProbes({
-      '/b/node': null,
-      [HOST]: { version: '26.0.0', netDenied: true },
+      '/b/node': { version: '26.15.1', netDenied: true },
     });
     configureSandboxRuntime({ bundledPath: '/b/node' });
-    await expect(resolveSandboxExecutable()).resolves.toBe(HOST);
-    expect(calls).toEqual(['/b/node', HOST]);
-    // A process that started with the earlier runtime fails late.
-    invalidateSandboxRuntime('/b/node');
-    await expect(resolveSandboxExecutable()).resolves.toBe(HOST);
-    expect(calls).toEqual(['/b/node', HOST]);
+    const first = await resolveSandboxRuntime();
+    first.forget();
+    const second = await resolveSandboxRuntime();
+    // Same executable, newer choice: the late failure of the first is ignored.
+    first.forget();
+    const third = await resolveSandboxRuntime();
+    expect(calls).toEqual(['/b/node', '/b/node']);
+    expect(third.executable).toBe(second.executable);
+  });
+
+  it('keeps the retry time of a newer choice after a late failure', async () => {
+    jest.useFakeTimers({ now: 1_000_000, doNotFake: ['setTimeout'] });
+    let bundledWorks = true;
+    const calls: string[] = [];
+    resetSandboxRuntimeForTests(async (executable) => {
+      calls.push(executable);
+      if (executable === '/b/node') {
+        return bundledWorks ? { version: '26.15.1', netDenied: true } : null;
+      }
+      return { version: '26.0.0', netDenied: true };
+    });
+    configureSandboxRuntime({ bundledPath: '/b/node' });
+    const first = await resolveSandboxRuntime();
+    first.forget();
+    bundledWorks = false;
+    const second = await resolveSandboxRuntime();
+    expect(second.executable).toBe(HOST);
+    first.forget();
+    jest.setSystemTime(1_000_000 + 10_000);
+    await resolveSandboxRuntime();
+    // The retry time of the newer choice still holds: no new probe.
+    expect(calls).toEqual(['/b/node', '/b/node', HOST]);
+    jest.useRealTimers();
   });
 });
 
-describe('resolveSandboxExecutableWithin', () => {
+describe('resolveSandboxRuntimeWithin', () => {
   afterEach(() => resetSandboxRuntimeForTests());
 
   const wait = (signal?: AbortSignal, timeoutMs = 5000) =>
-    resolveSandboxExecutableWithin({
+    resolveSandboxRuntimeWithin({
       signal,
       timeoutMs,
       cancelledMessage: 'cancelled',
@@ -183,7 +210,7 @@ describe('resolveSandboxExecutableWithin', () => {
   it('gives the choice when the probe answers in time', async () => {
     useProbes({ [HOST]: { version: '26.0.0', netDenied: true } });
     configureSandboxRuntime({});
-    await expect(wait()).resolves.toBe(HOST);
+    await expect(wait()).resolves.toMatchObject({ executable: HOST });
   });
 });
 

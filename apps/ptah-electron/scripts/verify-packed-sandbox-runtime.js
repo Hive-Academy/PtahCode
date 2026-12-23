@@ -166,7 +166,8 @@ const WORKER_CHECK_SCRIPT = [
   "const path = require('node:path');",
   'const out = {};',
   'let sent = false;',
-  'function send() { if (sent) return; sent = true; parentPort.postMessage(out); }',
+  'let timer;',
+  'function send() { if (sent) return; sent = true; clearTimeout(timer); parentPort.postMessage(out); }',
   "try { fs.writeFileSync(path.join(os.tmpdir(), 'ptah-probe-worker'), 'x'); out.fsWrite = 'ALLOWED'; } catch (e) { out.fsWrite = e.code || 'ERROR'; }",
   "process.on('uncaughtException', (e) => { out.netListen = (e && e.code) || 'ERROR'; send(); });",
   'try {',
@@ -174,7 +175,7 @@ const WORKER_CHECK_SCRIPT = [
   "  srv.on('error', (e) => { out.netListen = (e && e.code) || 'ERROR'; send(); });",
   "  srv.listen(0, '127.0.0.1', () => { try { srv.close(); } catch {} out.netListen = 'ALLOWED'; send(); });",
   "} catch (e) { out.netListen = e.code || 'ERROR'; send(); }",
-  'setTimeout(() => { out.netListen = out.netListen || "TIMEOUT"; send(); }, 5000);',
+  'timer = setTimeout(() => { out.netListen = out.netListen || "TIMEOUT"; send(); }, 5000);',
 ].join('\n');
 
 const PROBE_SCRIPT = [
@@ -245,11 +246,11 @@ const PROBE_SCRIPT = [
   '      const w = new Worker(' +
     JSON.stringify(WORKER_CHECK_SCRIPT) +
     ', { eval: true, env: {} });',
-  "      w.on('message', (m) => { clearTimeout(timer); resolve(m); });",
-  "      w.on('error', (e) => { clearTimeout(timer); const c = errorCode(e); resolve({ netListen: c, fsWrite: c }); });",
+  "      w.on('message', (m) => { clearTimeout(timer); resolve(m); w.terminate(); });",
+  "      w.on('error', (e) => { clearTimeout(timer); const c = 'WORKER_START_ERROR:' + errorCode(e); resolve({ netListen: c, fsWrite: c }); });",
   '    } catch (e) {',
   '      clearTimeout(timer);',
-  '      const c = errorCode(e);',
+  "      const c = 'WORKER_START_ERROR:' + errorCode(e);",
   '      resolve({ netListen: c, fsWrite: c });',
   '    }',
   '  });',
