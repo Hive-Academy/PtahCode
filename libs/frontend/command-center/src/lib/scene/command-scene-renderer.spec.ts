@@ -354,14 +354,83 @@ describe('CommandSceneRenderer', () => {
     },
   );
 
-  it('limits ambient paints to one per 33ms while live work paints every frame', () => {
-    renderer.setSnapshot(snapshot());
-    for (const time of [1000, 1016, 1032, 1048, 1064, 1080]) callback(time);
-    expect(context.clearRect).toHaveBeenCalledTimes(2);
-    expect(frame).toHaveBeenCalledTimes(7);
+  it.each(['completed', 'running'] as const)(
+    'paints every second jittered 60 Hz frame with %s nodes',
+    (state) => {
+      renderer.setSnapshot(snapshot(state));
+      const times = [1000, 1016.7, 1031, 1050, 1065.6, 1083.3, 1099.1];
+      times.forEach((time, index) => {
+        callback(time);
+        expect(context.clearRect).toHaveBeenCalledTimes(
+          1 + Math.floor(index / 2),
+        );
+      });
+      expect(frame).toHaveBeenCalledTimes(times.length + 1);
+      renderer.destroy();
+    },
+  );
+
+  it('samples frequent level updates on the next capped paint', () => {
+    renderer.setSnapshot({ ...snapshot(), voiceState: 'speaking' });
+    callback(1000);
+    for (const time of [1008, 1016, 1024, 1033]) {
+      for (const outputLevel of [0.1, 0.3, 1]) {
+        renderer.setVoice({
+          voiceState: 'speaking',
+          inputLevel: 0,
+          outputLevel,
+        });
+      }
+      callback(time);
+      expect(context.clearRect).toHaveBeenCalledTimes(time === 1033 ? 2 : 1);
+    }
+    expect(context.arc).toHaveBeenCalledWith(100, 80, 48, 0, Math.PI * 2);
+    renderer.destroy();
+  });
+
+  it('paints hover on the next frame during live work', () => {
     renderer.setSnapshot(snapshot('running'));
-    for (const time of [1096, 1112, 1128]) callback(time);
-    expect(context.clearRect).toHaveBeenCalledTimes(5);
+    callback(1000);
+    renderer.setHoveredId(child.id);
+    callback(1008);
+    expect(context.clearRect).toHaveBeenCalledTimes(2);
+    renderer.destroy();
+  });
+
+  it('paints the voice state change that stops the loop on the next frame', () => {
+    const data = snapshot();
+    renderer.setSnapshot({
+      ...data,
+      voiceState: 'speaking',
+      layout: {
+        ...data.layout,
+        nodes: data.layout.nodes.filter((n) => n.kind === 'root'),
+      },
+    });
+    callback(1000);
+    renderer.setVoice({ voiceState: 'idle', inputLevel: 0, outputLevel: 0 });
+    callback(1008);
+    expect(context.clearRect).toHaveBeenCalledTimes(2);
+    expect(frame).toHaveBeenCalledTimes(2);
+    renderer.destroy();
+  });
+
+  it('schedules a prompt paint for a level update under reduced motion', () => {
+    renderer.setSnapshot({
+      ...snapshot(),
+      voiceState: 'speaking',
+      reducedMotion: true,
+    });
+    callback(1000);
+    renderer.setVoice({
+      voiceState: 'speaking',
+      inputLevel: 0,
+      outputLevel: 1,
+    });
+    expect(frame).toHaveBeenCalledTimes(2);
+    callback(1008);
+    expect(context.clearRect).toHaveBeenCalledTimes(2);
+    expect(frame).toHaveBeenCalledTimes(2);
     renderer.destroy();
   });
 
@@ -371,7 +440,7 @@ describe('CommandSceneRenderer', () => {
       renderer.setSnapshot(snapshot());
       renderer.setVoice({ voiceState, inputLevel: 0, outputLevel: 0 });
       for (const time of [1000, 1016, 1032, 1048, 1064, 1080]) callback(time);
-      expect(context.clearRect).toHaveBeenCalledTimes(2);
+      expect(context.clearRect).toHaveBeenCalledTimes(3);
       renderer.destroy();
     },
   );

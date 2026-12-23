@@ -64,14 +64,17 @@ export type SceneVoiceSnapshot = Pick<
   'voiceState' | 'inputLevel' | 'outputLevel'
 >;
 
-/** Graphic ink for child rings, orbits and ownership tethers. */
-/** Voice states that animate the root every frame; others use the ambient frame cap. */
+// Leave 3 ms of jitter margin so an early second frame at 60 Hz still paints.
+const MIN_PAINT_INTERVAL_MS = 30;
+
+/** Voice states that keep the root animating even when it is alone. */
 const LIVE_VOICE_STATES: ReadonlySet<CommandVoiceState> = new Set([
   'listening',
   'thinking',
   'speaking',
 ]);
 
+/** Graphic ink for child rings, orbits and ownership tethers. */
 export const CHILD_SILVER_INK = {
   dark: '#898ba5',
   light: '#777a91',
@@ -88,7 +91,6 @@ export class CommandSceneRenderer {
   private hidden = false;
   private disposed = false;
   private active = false;
-  private live = false;
   private needsPaint = true;
   private lastPaintTime = Number.NEGATIVE_INFINITY;
   private anchor: HTMLElement | null = null;
@@ -181,11 +183,12 @@ export class CommandSceneRenderer {
   }
 
   public setVoice(voice: SceneVoiceSnapshot): void {
-    if (this.voice.voiceState !== voice.voiceState) this.ripples.clear();
+    const stateChanged = this.voice.voiceState !== voice.voiceState;
+    if (stateChanged) this.ripples.clear();
     this.voice = voice;
     if (!this.snapshot) return;
-    this.recomputeActive();
-    this.invalidate();
+    if (stateChanged) this.recomputeActive();
+    this.invalidate(stateChanged);
   }
 
   public setHoveredId(id: string | null): void {
@@ -244,8 +247,8 @@ export class CommandSceneRenderer {
     } else if (!hidden) this.invalidate();
   }
 
-  public invalidate(): void {
-    this.needsPaint = true;
+  public invalidate(immediate = true): void {
+    this.needsPaint ||= immediate || !this.frameId;
     if (!this.hidden && !this.disposed && this.snapshot && !this.frameId)
       this.frameId = this.requestFrame(this.draw);
   }
@@ -295,17 +298,15 @@ export class CommandSceneRenderer {
 
   private recomputeActive(): void {
     const snapshot = this.snapshot;
-    this.live =
+    this.active =
       !!snapshot &&
-      (LIVE_VOICE_STATES.has(this.voice.voiceState) ||
+      !snapshot.reducedMotion &&
+      (snapshot.layout.nodes.length > 1 ||
+        LIVE_VOICE_STATES.has(this.voice.voiceState) ||
         snapshot.layout.nodes.some(
           (node) =>
             node.node.state === 'running' || node.node.state === 'starting',
         ));
-    this.active =
-      !!snapshot &&
-      !snapshot.reducedMotion &&
-      (snapshot.layout.nodes.length > 1 || this.live);
   }
 
   private prepareBackdrop(snapshot: SceneRenderSnapshot): void {
@@ -479,12 +480,7 @@ export class CommandSceneRenderer {
     this.frameId = 0;
     const snapshot = this.snapshot;
     if (!snapshot || this.hidden || this.disposed) return;
-    if (
-      this.active &&
-      !this.live &&
-      !this.needsPaint &&
-      time - this.lastPaintTime < 33
-    ) {
+    if (!this.needsPaint && time - this.lastPaintTime < MIN_PAINT_INTERVAL_MS) {
       this.frameId = this.requestFrame(this.draw);
       return;
     }
