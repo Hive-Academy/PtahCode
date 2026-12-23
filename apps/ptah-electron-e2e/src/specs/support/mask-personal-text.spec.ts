@@ -47,10 +47,10 @@ test('masks text without regard to case, every occurrence', () => {
 
 test('masks input values, textarea values and the named attributes', () => {
   const doc = maskIn(
-    `<input id="i" value="/home/alex/app" placeholder="alex's folder">
-     <textarea id="t">alex</textarea>
-     <button id="b" title="Open /Users/alex" aria-label="alex menu">x</button>`,
-    'alex',
+    `<input id="i" value="/home/dev/app" placeholder="dev's folder">
+     <textarea id="t">dev</textarea>
+     <button id="b" title="Open /Users/dev" aria-label="dev menu">x</button>`,
+    'dev',
   );
   const input = doc.getElementById('i') as HTMLInputElement;
   expect(input.value).toBe('/home/user/app');
@@ -62,9 +62,9 @@ test('masks input values, textarea values and the named attributes', () => {
 });
 
 test('masks a value set after load, which has no attribute', () => {
-  const doc = maskIn('<input id="i">', 'alex', (page) => {
+  const doc = maskIn('<input id="i">', 'dev', (page) => {
     (page.getElementById('i') as HTMLInputElement).value =
-      'C:\\Users\\alex\\code';
+      'C:\\Users\\dev\\code';
   });
   expect((doc.getElementById('i') as HTMLInputElement).value).toBe(
     'C:\\Users\\user\\code',
