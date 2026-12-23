@@ -144,6 +144,7 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
         this.publishTurn(session, input, options),
       failure: (error, operation) => this.failure(error, operation),
       drainIfIdle: (session) => this.drain(session),
+      pendingPermission: (session) => this.controls.pendingChange(session),
     });
     this.turnDeps = {
       turnState,

@@ -47,6 +47,8 @@ interface FollowUpQueueDependencies {
   failure(error: unknown, operation: string): ProviderSessionChatAdapterError;
   /** Start the next held turn if the session is idle (after a re-queue). */
   drainIfIdle(session: Session): void;
+  /** The last permission change that the provider has not answered yet. */
+  pendingPermission(session: Session): Promise<void> | undefined;
 }
 
 interface PendingSteer {
@@ -162,9 +164,17 @@ export class ProviderSessionFollowUpQueue {
    * must not start by itself in the old level.
    */
   refuseHeld(session: Session, error: unknown): void {
-    const queue = this.queues.get(session) ?? [];
+    const held = [...(this.queues.get(session) ?? [])];
     this.queues.delete(session);
-    for (const item of queue) {
+    // A steer that still prepares its text is held too.
+    for (const [id, pending] of this.pendingSteers.get(session) ?? []) {
+      if (pending.settled || pending.submitted) continue;
+      pending.settled = 'failed';
+      // At once, so a retry with the same id does not count as queued.
+      this.deletePendingSteer(session, id, pending);
+      held.push(pending.item);
+    }
+    for (const item of held) {
       if (item.followUp)
         this.emit(
           session.id,
@@ -276,13 +286,22 @@ export class ProviderSessionFollowUpQueue {
         item.input,
         this.deps.realpath,
       );
-      // The file check waits. The user can stop, close or withdraw meanwhile.
+      // A refused change fails this steer through refuseHeld.
+      let change = this.deps.pendingPermission(session);
+      while (change) {
+        await change.catch(() => {
+          // degradation-audit: reported - the change caller receives its own rejection.
+        });
+        change = this.deps.pendingPermission(session);
+      }
+      // These waits are long. The user can stop, close or withdraw meanwhile.
       if (
         pending.settled ||
         session.closing ||
         session.stopRequested ||
         stopGeneration !== this.stopGeneration(session) ||
-        session.turnId !== turnId
+        session.turnId !== turnId ||
+        session.live !== live
       )
         throw new ProviderSessionChatAdapterError('cancelled', 'steer');
       pending.submitted = true;

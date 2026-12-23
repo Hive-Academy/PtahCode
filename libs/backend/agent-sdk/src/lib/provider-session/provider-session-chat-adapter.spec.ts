@@ -1629,6 +1629,102 @@ describe('ProviderSessionChatAdapter', () => {
     expect(h.adapter.owns(id)).toBe(true);
   });
 
+  it.each([
+    ['refused', false],
+    ['applied', true],
+  ])(
+    'holds a steer until a pending permission change is %s',
+    async (_name, ok) => {
+      const h = setup();
+      const stream = await h.adapter.startChatSession({
+        tabId: 'tab',
+        prompt: 'first',
+      });
+      const events = collect(stream);
+      const live = h.lives[0];
+      await promptedTurn(live);
+      const id = h.resolved.mock.calls[0][1] as SessionId;
+      await h.adapter.sendMessageToSession(id, 'next', {
+        clientMessageId: 'c2',
+        queueIntent: 'next-turn',
+      });
+      live.caps = { ...live.caps, steer: true };
+      live.steer = jest.fn(async () => ({ turnId: 'turn-1' }));
+      let answer!: () => void;
+      live.setPermission.mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            answer = () =>
+              ok ? resolve(applied) : reject(new Error('refused'));
+          }),
+      );
+      const toggle = h.adapter.setSessionPermissionLevel(id, 'ask').then(
+        () => true,
+        () => false,
+      );
+      await flush();
+      const steering = h.adapter.steerQueuedFollowUp(id, 'c2');
+      await flush();
+      expect(live.steer).not.toHaveBeenCalled();
+      answer();
+      await expect(toggle).resolves.toBe(ok);
+      await expect(steering).resolves.toEqual(
+        ok ? { ok: true } : { ok: false, code: 'TURN_CHANGED' },
+      );
+      expect(live.steer).toHaveBeenCalledTimes(ok ? 1 : 0);
+      expect(h.followUps.at(-1)).toMatchObject({
+        clientMessageId: 'c2',
+        state: ok ? 'steered' : 'failed',
+      });
+      h.adapter.endSession(id);
+      live.exit();
+      await events;
+    },
+  );
+
+  it.each(['stop', 'close', 'withdraw'])(
+    'sends no steer after a %s during a permission wait',
+    async (action) => {
+      const h = setup();
+      const events = collect(
+        await h.adapter.startChatSession({ tabId: 'tab', prompt: 'first' }),
+      );
+      const live = h.lives[0];
+      await promptedTurn(live);
+      const id = h.resolved.mock.calls[0][1] as SessionId;
+      await h.adapter.sendMessageToSession(id, 'next', {
+        clientMessageId: 'c2',
+        queueIntent: 'next-turn',
+      });
+      live.caps = { ...live.caps, steer: true };
+      live.steer = jest.fn(async () => ({ turnId: 'turn-1' }));
+      let answer!: () => void;
+      live.setPermission.mockImplementationOnce(
+        () => new Promise((resolve) => (answer = () => resolve(applied))),
+      );
+      const toggle = h.adapter.setSessionPermissionLevel(id, 'ask');
+      await flush();
+      const steering = h.adapter.steerQueuedFollowUp(id, 'c2');
+      await flush();
+      if (action === 'stop') await h.adapter.interruptSession(id, 'user-stop');
+      else if (action === 'close') h.adapter.endSession(id);
+      else await h.adapter.withdrawQueuedFollowUp(id, 'c2');
+      answer();
+      await toggle.catch(() => undefined);
+      await expect(steering).resolves.toMatchObject({ ok: false });
+      expect(live.steer).not.toHaveBeenCalled();
+      expect(live.prompt).toHaveBeenCalledTimes(1);
+      expect(
+        h.followUps.filter(
+          (f) => f.clientMessageId === 'c2' && f.state !== 'queued',
+        ),
+      ).toHaveLength(1);
+      h.adapter.endSession(id);
+      live.exit();
+      await events;
+    },
+  );
+
   it('fails a follow-up whose steer is refused after the session closed (M-5)', async () => {
     const h = setup();
     const stream = await h.adapter.startChatSession({
@@ -3111,6 +3207,31 @@ describe('ProviderSessionChatAdapter Pi cancellation and queue regressions', () 
       expect(live.steer).not.toHaveBeenCalled();
       expect(h.followUps.at(-1)).toMatchObject({ state: 'withdrawn' });
       end();
+      await events;
+    });
+
+    it('accepts a retry at once after a refused permission change', async () => {
+      const { h, id, live, events, steering, release, end } = await preparing();
+      live.setPermission.mockRejectedValueOnce(new Error('refused'));
+      await expect(
+        h.adapter.setSessionPermissionLevel(id, 'ask'),
+      ).rejects.toThrow();
+      await h.adapter.sendMessageToSession(id, 'next', {
+        clientMessageId: 'c2',
+        queueIntent: 'next-turn',
+      });
+      expect(h.followUps.at(-1)).toMatchObject({
+        clientMessageId: 'c2',
+        state: 'queued',
+      });
+      release();
+      await expect(steering).resolves.toMatchObject({ ok: false });
+      expect(live.steer).not.toHaveBeenCalled();
+      end();
+      await promptedTurn(live, 2);
+      end();
+      h.adapter.endSession(id);
+      live.exit();
       await events;
     });
 
