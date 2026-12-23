@@ -153,6 +153,19 @@ export class CuratorQueueClosedError extends Error {
   }
 }
 
+/**
+ * The caller of a pass withdrew (its `AbortSignal` fired) while the pass waited
+ * for the slot: before its first turn, after a slice yield or while parked for
+ * the governor. The pass leaves the line at once; it does not wait for a turn
+ * it could not use.
+ */
+export class CuratorPassAbortedError extends Error {
+  constructor() {
+    super('The curator pass was aborted while it waited for the slot.');
+    this.name = 'CuratorPassAbortedError';
+  }
+}
+
 /** What a pass has used of the queue so far. */
 export interface CuratorTurnStats {
   readonly priority: CuratorPriority;
@@ -199,6 +212,13 @@ export interface CuratorRunOptions {
   readonly priority?: CuratorPriority;
   /** Identity for {@link CuratorJobQueue.promote}. */
   readonly key?: string | null;
+  /**
+   * The caller's abort signal. While the pass waits for the slot (first turn,
+   * yielded or parked) an abort removes it from the line and rejects with
+   * {@link CuratorPassAbortedError}. A pass that holds the slot handles the
+   * signal itself.
+   */
+  readonly signal?: AbortSignal;
 }
 
 export interface CuratorJobQueueOptions {
@@ -232,6 +252,8 @@ interface Entry {
   onGrant: (() => void) | null;
   /** Called when the entry is dropped while it holds no slot. */
   onCancel: ((error: Error) => void) | null;
+  /** Removes the abort listener; `null` without a signal. */
+  detachSignal: (() => void) | null;
 }
 
 type GateOutcome<T> =
@@ -335,10 +357,22 @@ export class CuratorJobQueue {
       timer: null,
       onGrant: null,
       onCancel: null,
+      detachSignal: null,
     };
 
     return new Promise<T>((resolve, reject) => {
       entry.onCancel = (error) => reject(error);
+      const signal = options.signal;
+      if (signal) {
+        const onAbort = (): void => {
+          if (entry.state === 'ready' || entry.state === 'parked') {
+            this.dropWaiting(entry, new CuratorPassAbortedError());
+            this.dispatch();
+          }
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        entry.detachSignal = () => signal.removeEventListener('abort', onAbort);
+      }
       entry.onGrant = () => this.invoke(entry, job, resolve, reject);
       this.entries.add(entry);
       this.ready.add(entry);
@@ -423,6 +457,11 @@ export class CuratorJobQueue {
     entry.timer = timer;
   }
 
+  private detach(entry: Entry): void {
+    entry.detachSignal?.();
+    entry.detachSignal = null;
+  }
+
   private clearTimer(entry: Entry): void {
     if (entry.timer !== null) {
       clearTimeout(entry.timer);
@@ -438,6 +477,7 @@ export class CuratorJobQueue {
    */
   private dropWaiting(entry: Entry, error: Error): void {
     this.clearTimer(entry);
+    this.detach(entry);
     this.ready.delete(entry);
     const onCancel = entry.onCancel;
     entry.onGrant = null;
@@ -524,6 +564,7 @@ export class CuratorJobQueue {
   /** The job settled: free the slot and hand it on. */
   private finish(entry: Entry): void {
     this.clearTimer(entry);
+    this.detach(entry);
     this.ready.delete(entry);
     this.entries.delete(entry);
     if (this.running === entry) {

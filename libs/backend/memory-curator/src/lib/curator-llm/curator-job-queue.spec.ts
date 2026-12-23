@@ -8,6 +8,7 @@ import {
   CURATOR_QUEUE_WAIT_CEILING_MS,
   CURATOR_SLICE_MS,
   CuratorJobQueue,
+  CuratorPassAbortedError,
   CuratorQueueClosedError,
   CuratorQueueFullError,
   CuratorQueueWaitTimeoutError,
@@ -901,6 +902,110 @@ describe('CuratorJobQueue', () => {
       expect((error as Error).message).toBe('gate failed');
       expect(order).toEqual(['b holds', 'b done', 'a caught gate failed']);
       expect(queue.pending).toBe(0);
+    });
+  });
+
+  describe('caller abort while a pass waits', () => {
+    it('removes a pass that has not started and never calls its job', async () => {
+      const queue = new CuratorJobQueue();
+      const blocker = deferred();
+      const controller = new AbortController();
+      const job = jest.fn(() => Promise.resolve('never'));
+
+      const running = queue.run(() => blocker.promise);
+      const waiting = outcome(queue.run(job, { signal: controller.signal }));
+      controller.abort();
+
+      await expect(waiting).resolves.toBeInstanceOf(CuratorPassAbortedError);
+      expect(queue.pending).toBe(1);
+      expect(jest.getTimerCount()).toBe(0);
+      blocker.resolve();
+      await running;
+      expect(job).not.toHaveBeenCalled();
+    });
+
+    it('ends a yielded pass at once while another pass holds the slot', async () => {
+      const queue = new CuratorJobQueue();
+      const controller = new AbortController();
+      const other = deferred();
+      const log: string[] = [];
+
+      const yielding = outcome(
+        queue.run(
+          async (turn) => {
+            log.push('a-start');
+            await sleep(CURATOR_SLICE_MS + 1);
+            await turn.yieldIfDue();
+            log.push('a-resumed');
+            return 'a';
+          },
+          { signal: controller.signal },
+        ),
+      );
+      await tick(0);
+      const second = queue.run(async () => {
+        log.push('b-start');
+        await other.promise;
+        return 'b';
+      });
+      await tick(CURATOR_SLICE_MS + 1);
+      // `b` holds the slot; `a` waits in the line for a re-grant.
+      expect(log).toEqual(['a-start', 'b-start']);
+
+      controller.abort();
+      await expect(yielding).resolves.toBeInstanceOf(CuratorPassAbortedError);
+      expect(log).not.toContain('a-resumed');
+      expect(queue.pending).toBe(1);
+
+      other.resolve();
+      await second;
+      await tick();
+      expect(queue.pending).toBe(0);
+    });
+
+    it('ends a parked pass at once, and a late gate does not bring it back', async () => {
+      const queue = new CuratorJobQueue();
+      const controller = new AbortController();
+      const gate = deferred<string>();
+      const other = deferred();
+
+      const parked = outcome(
+        queue.run((turn) => turn.parkWhile(gate.promise), {
+          signal: controller.signal,
+        }),
+      );
+      await tick(0);
+      const second = queue.run(() => other.promise);
+      await tick(0);
+
+      controller.abort();
+      await expect(parked).resolves.toBeInstanceOf(CuratorPassAbortedError);
+
+      gate.resolve('late');
+      await tick();
+      other.resolve();
+      await second;
+      await tick();
+      expect(queue.pending).toBe(0);
+    });
+
+    it('leaves a running pass to its own signal handling', async () => {
+      const queue = new CuratorJobQueue();
+      const controller = new AbortController();
+      const release = deferred();
+
+      const running = queue.run(
+        async () => {
+          await release.promise;
+          return 'done';
+        },
+        { signal: controller.signal },
+      );
+      await tick(0);
+      controller.abort();
+      release.resolve();
+
+      await expect(running).resolves.toBe('done');
     });
   });
 

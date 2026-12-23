@@ -62,6 +62,7 @@ import { CuratorPassAdmission } from './curator-llm/curator-pass-admission';
 import { parkForGovernor } from './curator-llm/curator-governor-park';
 import {
   CuratorJobQueue,
+  CuratorPassAbortedError,
   CuratorQueueClosedError,
   CuratorQueueFullError,
   CuratorQueueWaitTimeoutError,
@@ -700,7 +701,7 @@ export class MemoryCuratorService {
             { op: 'ai.curate', trigger: input.tier ?? 'recall' },
             () => this.doCurate(input, state, turn),
           ),
-        { priority: this.passClass(state), key },
+        { priority: this.passClass(state), key, signal: input.signal },
       )
       .catch((error: unknown) => {
         // A pass that never got its turn is a deferral, not a failure: no
@@ -726,6 +727,15 @@ export class MemoryCuratorService {
             ...NOT_DISPATCHED,
           });
         }
+        if (error instanceof CuratorPassAbortedError) {
+          // Only a pass that never started leaves through here: a started
+          // pass handles the abort at its own checkpoint.
+          this.logDropped(state, 'aborted', submittedAt);
+          return this.activity.recordDeferral(input.sessionId, {
+            reason: 'caller-aborted',
+            ...NOT_DISPATCHED,
+          });
+        }
         if (error instanceof CuratorQueueClosedError) {
           this.logDropped(state, 'closed', submittedAt);
           return this.activity.recordDeferral(input.sessionId, {
@@ -745,7 +755,7 @@ export class MemoryCuratorService {
   /** One line per pass the queue dropped. Numbers and fixed words only. */
   private logDropped(
     state: PassState,
-    cause: 'wait-timeout' | 'queue-full' | 'closed',
+    cause: 'wait-timeout' | 'queue-full' | 'closed' | 'aborted',
     submittedAt: number,
   ): void {
     this.logger.info('[memory-curator] curator pass left the queue unrun', {
@@ -1069,15 +1079,18 @@ export class MemoryCuratorService {
     // rejects here and leaves through the enqueue catch as `host-shutdown`.
     // A stop() after this checkpoint is deliberately not checked again: the
     // resolve call is paid for, so the pass finishes and stores its work.
+    let leftTheLine = false;
     try {
       await checkpoint();
     } catch (error: unknown) {
-      if (!(error instanceof CuratorPassWithdrawnError)) throw error;
-      return withdrawn();
+      // The queue took the pass out of the line when the caller withdrew.
+      if (error instanceof CuratorPassAbortedError) leftTheLine = true;
+      else if (error instanceof CuratorPassWithdrawnError) return withdrawn();
+      else throw error;
     }
     // The caller may have cancelled while the checkpoint was parked or waiting
     // for its slice; nothing below this line may start for a cancelled pass.
-    if (input.signal?.aborted) {
+    if (leftTheLine || input.signal?.aborted) {
       return this.activity.recordDeferral(input.sessionId, {
         reason: 'caller-aborted',
         stage: 'resolve',

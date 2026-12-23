@@ -22,7 +22,10 @@ import {
   CURATOR_WINDOW_MAX_CHARS,
   type CuratorWindow,
 } from './transcript-windows';
-import { CuratorQueueClosedError } from './curator-job-queue';
+import {
+  CuratorPassAbortedError,
+  CuratorQueueClosedError,
+} from './curator-job-queue';
 import { isQueueSlotTimeout, QueueSlotRetryBudget } from './queue-slot-timeout';
 
 /**
@@ -197,7 +200,16 @@ export class CuratorWindowRunner {
     for (const chunk of windows) {
       if (signal?.aborted) return { status: 'aborted', completedWindows };
       if (checkpoint) {
-        await checkpoint();
+        try {
+          await checkpoint();
+        } catch (error: unknown) {
+          // The caller withdrew while the pass waited outside the slot: the
+          // same end as an abort seen between two windows.
+          if (error instanceof CuratorPassAbortedError) {
+            return { status: 'aborted', completedWindows };
+          }
+          throw error;
+        }
         // The checkpoint can wait minutes (parked or yielded); a caller that
         // withdrew in that time must not cost one more provider call.
         if (signal?.aborted) return { status: 'aborted', completedWindows };
