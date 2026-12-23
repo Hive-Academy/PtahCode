@@ -969,6 +969,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
     this.events.emitDisposed({ timestamp: Date.now() });
     this.flushAllPendingUserActivity();
     this.phaseBySession.clear();
+    this.releaseRestoredLimitsFor([...this.restoredLimits.keys()]);
     const endedIds = this.sessionLifecycle
       .getLiveSessionIds()
       .flatMap((id) => this.sessionKeys(id as SessionId));
@@ -1447,6 +1448,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
   endSession(sessionId: SessionId, cause: SessionEndCause = 'unknown'): void {
     this.flushPendingUserActivityFor(sessionId);
     const budgetKeys = this.sessionKeys(sessionId);
+    this.releaseRestoredLimitsFor(budgetKeys);
     const statsLeases = this.captureStatsLeases(budgetKeys);
     for (const key of budgetKeys) this.clearPendingBudgetCompaction(key);
     this.sessionLifecycle
@@ -1679,6 +1681,38 @@ export class SdkAgentAdapter implements IAgentAdapter {
   }
 
   async resumeSession(
+    sessionId: SessionId,
+    config?: AISessionConfig & {
+      phase?: PhaseDispatchV1;
+      skills?: readonly PhaseSkillV1[];
+      accountSelection?: ProviderAccountSelection;
+      mcpServerRunning?: boolean;
+      enhancedPromptsContent?: string;
+      tabId?: string;
+      permissionLevel?: PermissionLevel;
+      includePartialMessages?: boolean;
+      providerProfile?: ProviderProfile;
+      /** See `ExecuteQueryConfig.admissionDeadline` (named admission only). */
+      admissionDeadline?: number;
+      knownSessionChild?: boolean;
+      /** See `ExecuteQueryConfig.continuationRedelivery`. */
+      continuationRedelivery?: boolean;
+    },
+  ): Promise<
+    AsyncIterable<FlatStreamEventUnion> & { readonly toolProfileApplied?: true }
+  > {
+    try {
+      return await this.resumeSessionStarting(sessionId, config);
+    } catch (error) {
+      this.releaseRestoredLimit(
+        (config?.tabId ?? sessionId) as string,
+        sessionId as string,
+      );
+      throw error;
+    }
+  }
+
+  private async resumeSessionStarting(
     sessionId: SessionId,
     config?: AISessionConfig & {
       phase?: PhaseDispatchV1;
@@ -2081,6 +2115,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
       cause,
     );
     if (ended) {
+      this.releaseRestoredLimitsFor(budgetKeys);
       for (const id of budgetKeys) this.statsOwner.requestFinalization(id);
       this.releaseStatsOwners(statsLeases);
       this.releaseBudget(budgetKeys);
@@ -2336,6 +2371,39 @@ export class SdkAgentAdapter implements IAgentAdapter {
     this.callbacks.setCompactionStart(callback);
   }
 
+  /** Policies this adapter registered itself on restore, by routing id. */
+  private readonly restoredLimits = new Map<
+    string,
+    { sessionId: string; dispose: () => void }
+  >();
+
+  /**
+   * Drops this adapter's own restored policy for a routing id. A policy the
+   * spawner registered is never in the map, so it is never touched.
+   * `anySession` drops it whichever session owns it; otherwise only when the
+   * entry belongs to `sessionId`.
+   */
+  private releaseRestoredLimit(
+    routingId: string,
+    sessionId: string,
+    anySession = false,
+  ): void {
+    const own = this.restoredLimits.get(routingId);
+    if (!own) return;
+    if (!anySession && own.sessionId !== sessionId) return;
+    this.restoredLimits.delete(routingId);
+    own.dispose();
+  }
+
+  /** Session end: drop own restored policies tied to any key of this session. */
+  private releaseRestoredLimitsFor(keys: readonly string[]): void {
+    for (const [routingId, own] of [...this.restoredLimits]) {
+      if (keys.includes(routingId) || keys.includes(own.sessionId)) {
+        this.releaseRestoredLimit(routingId, own.sessionId, true);
+      }
+    }
+  }
+
   /**
    * A child that was limited when it started stays limited after a restart.
    * The policy is registered under the tab id BEFORE the options are built,
@@ -2352,7 +2420,11 @@ export class SdkAgentAdapter implements IAgentAdapter {
   ): 'ask' | 'auto-edit' | 'plan' | undefined {
     const childLimitRead = readChildLimit(storedMetadata?.childLimit);
     const restoredLevel = levelOfChildLimit(childLimitRead);
-    if (restoredLevel === undefined) return undefined;
+    if (restoredLevel === undefined) {
+      // An ordinary session on a tab that held a restored limited child.
+      this.releaseRestoredLimit(routingId, sessionId, true);
+      return undefined;
+    }
     const restoredPolicy = policyFromChildLimit(
       childLimitRead,
       storedMetadata?.workingDirectory ?? storedMetadata?.workspaceId ?? '',
@@ -2362,8 +2434,19 @@ export class SdkAgentAdapter implements IAgentAdapter {
         'Cannot resume a limited child session: its policy registry is missing',
       );
     }
-    if (restoredPolicy && !this.unattendedPolicies.get(routingId)) {
-      this.unattendedPolicies.register(routingId, restoredPolicy);
+    const ownRestored = this.restoredLimits.get(routingId);
+    if (ownRestored && ownRestored.sessionId !== sessionId) {
+      this.releaseRestoredLimit(routingId, sessionId, true);
+    }
+    if (
+      restoredPolicy &&
+      !this.restoredLimits.has(routingId) &&
+      !this.unattendedPolicies.get(routingId)
+    ) {
+      this.restoredLimits.set(routingId, {
+        sessionId,
+        dispose: this.unattendedPolicies.register(routingId, restoredPolicy),
+      });
     }
     if (childLimitRead.status === 'damaged') {
       this.logger.warn(
@@ -2464,6 +2547,31 @@ export class SdkAgentAdapter implements IAgentAdapter {
   }
 
   async executeSlashCommand(
+    sessionId: SessionId,
+    command: string,
+    config: SlashCommandConfig & {
+      accountSelection?: ProviderAccountSelection;
+      tabId?: string;
+      providerProfile?: ProviderProfile;
+      knownSessionChild?: boolean;
+    },
+  ): Promise<AsyncIterable<FlatStreamEventUnion>> {
+    try {
+      return await this.executeSlashCommandStarting(
+        sessionId,
+        command,
+        config,
+      );
+    } catch (error) {
+      this.releaseRestoredLimit(
+        (config.tabId ?? config.sessionConfig?.tabId ?? sessionId) as string,
+        sessionId as string,
+      );
+      throw error;
+    }
+  }
+
+  private async executeSlashCommandStarting(
     sessionId: SessionId,
     command: string,
     config: SlashCommandConfig & {

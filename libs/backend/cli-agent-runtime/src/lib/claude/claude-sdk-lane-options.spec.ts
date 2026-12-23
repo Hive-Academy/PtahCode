@@ -420,6 +420,25 @@ describe('Claude lane permission level binding', () => {
     },
   );
 
+  it('a limited auto-edit lane gets default, a plain auto-edit lane keeps acceptEdits', () => {
+    const createCallback = jest.fn((..._args: Parameters<SdkPermissionHandler['createCallback']>) =>
+      async () => ({ behavior: 'allow' as const }));
+    const registerUnattended = jest.fn(() => ({ routingId: 'claude:own-key', denyWindowMs: 0 }));
+    const resolve = (limited: boolean) =>
+      resolveClaudeLanePermissionOptions(
+        { getPermissionLevel: () => 'ask', createCallback },
+        laneInput(assemblyFor(verifiedPolicy())).logger,
+        'ptah-cli:fixture',
+        undefined,
+        'auto-edit',
+        registerUnattended,
+        limited,
+      );
+    expect(resolve(true).permissionMode).toBe('default');
+    expect(resolve(true).canUseTool).toBeDefined();
+    expect(resolve(false).permissionMode).toBe('acceptEdits');
+  });
+
   it('freezes the level read at start for a limited lane with no lane level', () => {
     let globalLevel: 'ask' | 'yolo' = 'ask';
     const createCallback = jest.fn((..._args: Parameters<SdkPermissionHandler['createCallback']>) =>

@@ -2037,6 +2037,14 @@ export class SdkQueryOptionsBuilder {
       (childPolicy.parentRoutingId !== undefined ||
         childPolicy.limitedByChild === true) &&
       (permissionLevelResolver?.() ?? 'ask') !== 'yolo';
+    // `acceptEdits` approves an edit inside the working directory in the CLI's
+    // own check, before `canUseTool` runs, so a limited child could write a
+    // protected settings file without a prompt. `default` hands every call to
+    // the permission handler, which already allows the in-root edits.
+    const effectivePermissionMode =
+      limitedChild && permissionMode === 'acceptEdits'
+        ? 'default'
+        : permissionMode;
     if (limitedChild && named) {
       // A certified launch fixes its setting sources. Fail closed.
       throw new Error(
@@ -2264,7 +2272,7 @@ export class SdkQueryOptionsBuilder {
           policy,
           gatewayServesPtah(this.mcpGateway, configuredMcpServers),
         ),
-        permissionMode,
+        permissionMode: effectivePermissionMode,
         allowDangerouslySkipPermissions: permissionMode === 'bypassPermissions',
         canUseTool: canUseToolCallback,
         includePartialMessages: includePartialMessages ?? true,

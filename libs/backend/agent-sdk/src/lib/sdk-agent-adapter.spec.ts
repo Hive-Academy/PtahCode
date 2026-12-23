@@ -2730,6 +2730,103 @@ describe('SdkAgentAdapter', () => {
         expect(executedLevel(h)).toBe('yolo');
       });
 
+      describe('lifetime of the restored policy on a reused tab', () => {
+        const resumeOn = (h: AdapterHarness, id: string, tab: string) =>
+          h.adapter.resumeSession(
+            id as SessionId,
+            { tabId: tab } as AISessionConfig & { tabId: string },
+          );
+        const recordFor = (id: string, childLimit?: unknown) => ({
+          ...childRecord(childLimit),
+          sessionId: id,
+        });
+
+        it('drops the policy when an ordinary session resumes on the tab', async () => {
+          const registry = new UnattendedSessionPolicyRegistry();
+          const h = setup(recordFor('sess-c', limitRecord('ask')), registry);
+          await h.adapter.initialize();
+          await resumeOn(h, 'sess-c', 'tab-t');
+          expect(registry.get('tab-t')?.limitedByChild).toBe(true);
+
+          h.metadataStore.get.mockResolvedValue(
+            { sessionId: 'sess-o', workspaceId: '/w', name: 'o' } as never,
+          );
+          await resumeOn(h, 'sess-o', 'tab-t');
+
+          expect(registry.get('tab-t')).toBeUndefined();
+        });
+
+        it('installs the policy of a second limited child on the tab', async () => {
+          const registry = new UnattendedSessionPolicyRegistry();
+          const h = setup(recordFor('sess-c', limitRecord('ask')), registry);
+          await h.adapter.initialize();
+          await resumeOn(h, 'sess-c', 'tab-t');
+
+          h.metadataStore.get.mockResolvedValue(
+            recordFor('sess-d', {
+              ...limitRecord('plan'),
+              childLabel: 'child two',
+            }) as never,
+          );
+          await resumeOn(h, 'sess-d', 'tab-t');
+
+          expect(registry.get('tab-t')?.childLabel).toBe('child two');
+        });
+
+        it('keeps one policy when the same session is restored twice', async () => {
+          const registry = new UnattendedSessionPolicyRegistry();
+          const register = jest.spyOn(registry, 'register');
+          const h = setup(recordFor('sess-c', limitRecord('ask')), registry);
+          await h.adapter.initialize();
+          await resumeOn(h, 'sess-c', 'tab-t');
+          await resumeOn(h, 'sess-c', 'tab-t');
+
+          expect(register).toHaveBeenCalledTimes(1);
+          expect(registry.get('tab-t')).toBeDefined();
+        });
+
+        it('drops the policy when the start fails', async () => {
+          const registry = new UnattendedSessionPolicyRegistry();
+          const h = setup(recordFor('sess-c', limitRecord('ask')), registry);
+          h.sessionLifecycle.executeQuery.mockRejectedValue(new Error('boom'));
+          await h.adapter.initialize();
+
+          await expect(resumeOn(h, 'sess-c', 'tab-t')).rejects.toThrow('boom');
+
+          expect(registry.get('tab-t')).toBeUndefined();
+        });
+
+        it('drops the policy when the session ends', async () => {
+          const registry = new UnattendedSessionPolicyRegistry();
+          const h = setup(recordFor('sess-c', limitRecord('ask')), registry);
+          h.sessionLifecycle.endSession.mockResolvedValue(undefined);
+          await h.adapter.initialize();
+          await resumeOn(h, 'sess-c', 'tab-t');
+
+          h.adapter.endSession('tab-t' as SessionId);
+
+          expect(registry.get('tab-t')).toBeUndefined();
+        });
+
+        it('never drops a policy the spawner registered', async () => {
+          const registry = new UnattendedSessionPolicyRegistry();
+          registry.register('tab-t', {
+            bashAllowlist: [],
+            writableRoot: '/w',
+            denyWindowMs: 0,
+            ownerLabel: 'spawner',
+            childLabel: 'spawned',
+            limitedByChild: true,
+          } as never);
+          const h = setup(recordFor('sess-c', limitRecord('ask')), registry);
+          await h.adapter.initialize();
+          await resumeOn(h, 'sess-c', 'tab-t');
+          h.adapter.endSession('tab-t' as SessionId);
+
+          expect(registry.get('tab-t')?.childLabel).toBe('spawned');
+        });
+      });
+
       it('treats a damaged record as limited at ask with a restricted policy', async () => {
         const registry = new UnattendedSessionPolicyRegistry();
         const h = setup(childRecord({ version: 1, level: 'bogus' }), registry);

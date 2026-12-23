@@ -102,6 +102,17 @@ function isInside(root: string, target: string): boolean {
   );
 }
 
+/**
+ * Does the path hold a `..` segment? `path.resolve` collapses it as text
+ * before links are followed, so `link/..` would name a place other than the
+ * one the file system reaches. A path with such a segment is refused.
+ */
+function hasParentSegment(value: string): boolean {
+  return value.split(/[\\/]+/).includes('..');
+}
+
+const PARENT_SEGMENT_REASON = 'has a ".." segment; use a path without ".."';
+
 function outside(argName: string, reason: string): PathArgCheck {
   return { inside: false, reason: `the ${argName} argument ${reason}` };
 }
@@ -143,6 +154,9 @@ export function checkLimitedChildPathArgs(
     const value = typeof raw === 'string' ? raw.trim() : '';
     if (value.length === 0) {
       return outside(argName, 'is not a usable path');
+    }
+    if (hasParentSegment(value)) {
+      return outside(argName, `${value} ${PARENT_SEGMENT_REASON}`);
     }
     const isAbsolute = path.isAbsolute(value);
     if (!isAbsolute && argName !== 'taskFolder') {
@@ -252,6 +266,9 @@ export function checkPhysicalWriteTarget(
   protectSettings = false,
 ): PathArgCheck {
   try {
+    if (hasParentSegment(target)) {
+      return { inside: false, reason: `the target ${target} ${PARENT_SEGMENT_REASON}` };
+    }
     const lexicalRoot = path.resolve(writableRoot);
     // A root that does not exist has no links; resolve it like any path.
     const root = resolveThroughLinks(path.parse(lexicalRoot).root, lexicalRoot);

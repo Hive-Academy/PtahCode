@@ -304,10 +304,11 @@ describe('SdkPermissionHandler — unattended session policy', () => {
         ['ptah_agent_spawn', { workingDirectory: '$ROOT/sub/dir', taskFolder: 'specs/x' }],
         ['ptah_task_create', { worktreePath: '$ROOT' }],
         ['ptah_task_update', { worktreePath: '$ROOT/not-yet', taskId: 'T' }],
-        ['ptah_agent_spawn', { workingDirectory: '$ROOT/sub', taskFolder: '../x' }],
-        ['ptah_agent_spawn', { workingDirectory: '$ROOT/a/../b' }],
       ];
       const outsideCalls: Array<[string, Record<string, unknown>]> = [
+        // A `..` segment is refused even when the result stays inside the root.
+        ['ptah_agent_spawn', { workingDirectory: '$ROOT/sub', taskFolder: '../x' }],
+        ['ptah_agent_spawn', { workingDirectory: '$ROOT/a/../b' }],
         // An omitted path defaults to the main checkout, so it needs approval.
         ['ptah_agent_spawn', {}],
         ['ptah_task_create', { title: 'T' }],

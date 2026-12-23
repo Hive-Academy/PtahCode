@@ -373,7 +373,13 @@ export function resolveClaudeLanePermissionOptions(
     plan: 'plan',
   };
 
-  const sdkMode = LEVEL_TO_SDK_MODE[level] ?? 'default';
+  // `acceptEdits` approves an edit in the working directory in the CLI's own
+  // check, before `canUseTool` runs. A limited lane uses `default` so its
+  // policy sees every call.
+  const sdkMode =
+    limitedByChild && level === 'auto-edit'
+      ? 'default'
+      : (LEVEL_TO_SDK_MODE[level] ?? 'default');
 
   if (limitedByChild && (sdkMode === 'bypassPermissions' || !registerUnattended)) {
     // Fail closed: a limited lane never runs without its own policy.

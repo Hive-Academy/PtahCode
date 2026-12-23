@@ -1405,6 +1405,7 @@ describe('SdkQueryOptionsBuilder.build — dropped user-tier disclosure', () => 
     child?: {
       registry: UnattendedSessionPolicyRegistry;
       level?: 'ask' | 'auto-edit' | 'plan' | 'yolo';
+      permissionMode?: 'acceptEdits' | 'default';
     },
   ): Promise<Awaited<ReturnType<SdkQueryOptionsBuilder['build']>>['options']> {
     const userMessageStream = (async function* () {
@@ -1413,6 +1414,7 @@ describe('SdkQueryOptionsBuilder.build — dropped user-tier disclosure', () => 
     const cfg = await makeBuilder(logger, builderBaseUrl, child?.registry).build({
       userMessageStream,
       ...(child?.level ? { permissionLevelResolver: () => child.level! } : {}),
+      ...(child?.permissionMode ? { permissionMode: child.permissionMode } : {}),
       abortController: new AbortController(),
       sessionConfig: {
         model: 'claude-sonnet-4-5',
@@ -1483,6 +1485,28 @@ describe('SdkQueryOptionsBuilder.build — dropped user-tier disclosure', () => 
         }
       },
     );
+
+    it('a limited auto-edit child never gets acceptEdits, so canUseTool runs first', async () => {
+      const registry = new UnattendedSessionPolicyRegistry();
+      registry.register('tab-fixture', policy());
+      const opts = await buildWith(makeLogger(), 'https://api.anthropic.com', undefined, {
+        registry,
+        level: 'auto-edit',
+        permissionMode: 'acceptEdits',
+      });
+      expect(opts.permissionMode).toBe('default');
+      expect(opts.canUseTool).toBeDefined();
+    });
+
+    it('an auto-edit session that is not limited keeps acceptEdits', async () => {
+      const registry = new UnattendedSessionPolicyRegistry();
+      const opts = await buildWith(makeLogger(), 'https://api.anthropic.com', undefined, {
+        registry,
+        level: 'auto-edit',
+        permissionMode: 'acceptEdits',
+      });
+      expect(opts.permissionMode).toBe('acceptEdits');
+    });
 
     it('a child with an unreadable level counts as limited', async () => {
       const registry = new UnattendedSessionPolicyRegistry();

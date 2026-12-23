@@ -453,6 +453,27 @@ interface StartEligibilityPass {
   readonly host: IChildChatSessionHost;
 }
 
+const LEVEL_RANK: Record<PermissionLevel, number> = {
+  plan: 0,
+  ask: 1,
+  'auto-edit': 2,
+  yolo: 3,
+};
+
+/**
+ * The stricter of the level a child started with and its live level. An
+ * unknown live level keeps the start level. A missing start level counts as
+ * limited, so a live level above `ask` does not lift it.
+ */
+function stricterPermissionLevel(
+  start: PermissionLevel | undefined,
+  live: PermissionLevel | undefined,
+): PermissionLevel | undefined {
+  if (!live) return start;
+  const startRank = start ? LEVEL_RANK[start] : LEVEL_RANK.ask;
+  return LEVEL_RANK[live] < startRank ? live : start;
+}
+
 @injectable()
 export class SessionSpawnerService implements ISessionSpawner {
   private readonly runtimes = new Map<string, ChildRuntime>();
@@ -4832,11 +4853,17 @@ export class SessionSpawnerService implements ISessionSpawner {
         : {}),
       ...(child.toolProfileApplied ? { toolProfileApplied: true } : {}),
     };
+    // The user can lower the live level of the child after it started. The
+    // successor keeps the stricter of the two; a raise never widens it.
+    const successorLevel = stricterPermissionLevel(
+      runtime.permissionLevel,
+      this.lifecycle.find(child.childSessionId)?.permissionLevel,
+    );
     const nextRuntime: ChildRuntime = {
       lineageId: runtime.lineageId,
       worktree: runtime.worktree,
       settings,
-      permissionLevel: runtime.permissionLevel,
+      permissionLevel: successorLevel,
       model: runtime.model,
       effort: runtime.effort,
       policy: this.policyFor(
@@ -4845,7 +4872,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         successor.worktreePath,
         successor.parentSessionId,
         successor.branch,
-        runtime.permissionLevel,
+        successorLevel,
       ),
       stopping: false,
       succeeding: false,
@@ -4903,8 +4930,8 @@ export class SessionSpawnerService implements ISessionSpawner {
         worktreePath: child.worktreePath,
         bashAllowlist: settings.bashAllowlist,
         denyWindowMs: settings.permissionDenyWindowMs,
-        ...(runtime.permissionLevel
-          ? { permissionLevel: runtime.permissionLevel }
+        ...(successorLevel
+          ? { permissionLevel: successorLevel }
           : {}),
         ...(child.taskFolder ? { taskFolder: child.taskFolder } : {}),
         deliverables: child.deliverables,
@@ -4940,8 +4967,8 @@ export class SessionSpawnerService implements ISessionSpawner {
         ),
         descriptor: this.descriptorOf(successor),
         sessionName: successor.label,
-        ...(runtime.permissionLevel
-          ? { permissionLevel: runtime.permissionLevel }
+        ...(successorLevel
+          ? { permissionLevel: successorLevel }
           : {}),
         ...(runtime.model ? { model: runtime.model } : {}),
         ...(runtime.effort ? { effort: runtime.effort } : {}),

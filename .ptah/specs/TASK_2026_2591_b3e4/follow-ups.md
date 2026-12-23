@@ -20,3 +20,19 @@ These items are known and accepted for this change. None is a release blocker.
    Allowlisted commands (`npm run`, `npx nx`, `npm test`, `npx jest`, git hooks and
    `ptah_run_check`) run project code. The limited level is not a sandbox. The docs and the
    child contract say so.
+
+## Added after the bot review of 5f64f24fa0
+
+6. Codex children.
+   Only the Claude adapter restores a stored child limit after a restart. A resumed
+   Codex child does not read it. Nothing restored it before this change.
+7. Stored lane policy.
+   A lane resume without a previous agent id cannot read the stored policy of the lane,
+   so the resume is capped at plan. This is stricter than needed and fails closed.
+8. Handoff of a resumed child.
+   After a restart a resumed limited child gets a refusal named `unattributed-caller`.
+   It is a refusal. The message name is misleading.
+9. A busy child when the limit write fails.
+   The child is not stopped. Its in-memory policy still applies.
+10. Lane notice text.
+   The notice says project instructions are not loaded. They are appended as plain text.

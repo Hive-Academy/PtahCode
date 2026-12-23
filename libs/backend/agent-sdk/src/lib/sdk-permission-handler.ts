@@ -1424,7 +1424,8 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       }
       return checkPhysicalWriteTarget(
         writableRoot,
-        path.resolve(root, target),
+        // The raw target: a `..` segment must reach the check before it is collapsed.
+        target,
         protectSettings,
       );
     } catch (error: unknown) {

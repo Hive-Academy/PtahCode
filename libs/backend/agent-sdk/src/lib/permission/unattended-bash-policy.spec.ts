@@ -164,6 +164,25 @@ describe('evaluateUnattendedBash', () => {
     expect(evaluateUnattendedBash(command, ['git show', 'git diff', 'git commit']).allowed).toBe(true);
   });
 
+  it.each([
+    `git log --grep "x -- " -*`,
+    `git log --grep 'x -- ' -*`,
+    'git log --grep x\\ -- -*',
+    `git log --grep $'x -- ' -*`,
+    'git log -- -- -*',
+    `git log "--" --out*`,
+    'git log a -- b -- -*',
+    'git log -*',
+    'git log --out*',
+    'git log --ou[t]put=x',
+  ])('refuses a glob when the -- mark is not plain: %s', (command) => {
+    expect(evaluateUnattendedBash(command, ['git log']).allowed).toBe(false);
+  });
+
+  it('keeps the path exemption for a plain command with one --', () => {
+    expect(evaluateUnattendedBash('git log -- src/*.ts', ['git log']).allowed).toBe(true);
+  });
+
   it('still allows a quoted commit message', () => {
     expect(evaluateUnattendedBash('git commit -m "fix the parser"', ['git commit']).allowed).toBe(true);
   });

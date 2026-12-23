@@ -71,6 +71,11 @@ function hasUnresolvedExpansion(token: string, afterPathMark: boolean): boolean 
   return !afterPathMark && /[*?[]/.test(token);
 }
 
+/** Printable ASCII only: no quote, backslash, `$`, backtick or control character. */
+function isPlainAsciiCommand(command: string): boolean {
+  return /^[\t\x20-\x7e]*$/.test(command) && !/['"\\$`]/.test(command);
+}
+
 function tokenize(text: string): string[] {
   return text
     .trim()
@@ -118,8 +123,11 @@ export function evaluateUnattendedBash(
     // A bare `--` can be the value of an option, so every word is checked.
     if (commandTokens[0] === 'git') {
       // After a bare `--` that follows a plain word, a word is a path, not an option.
+      // Only a plain command is trusted to place the `--` the way git reads it: a
+      // quote, escape or second `--` can hide the real mark from this matcher.
       const mark = commandTokens.indexOf('--');
-      const pathStart = mark > 0 && !commandTokens[mark - 1].startsWith('-') ? mark : -1;
+      const plain = isPlainAsciiCommand(command) && commandTokens.filter((word) => word === '--').length === 1;
+      const pathStart = plain && mark > 0 && !commandTokens[mark - 1].startsWith('-') ? mark : -1;
       if (commandTokens.some((word, index) => hasUnresolvedExpansion(word, pathStart >= 0 && index > pathStart))) {
         return {
           allowed: false,

@@ -64,4 +64,21 @@ describe('checkPhysicalWriteTarget', () => {
   it('refuses a missing folder below a link that leaves the root', () => {
     expect(checkPhysicalWriteTarget(root, path.join(root, 'linked-dir', 'new', 'a.ts')).inside).toBe(false);
   });
+
+  it.each(['a/../b.ts', 'linked-dir/../x.ts', '../worktree/src/a.ts', 'src\\..\\b.ts'])(
+    'refuses a raw target with a ".." segment: %s',
+    (target) => {
+      const result = checkPhysicalWriteTarget(root, target);
+      expect(result.inside).toBe(false);
+      expect(JSON.stringify(result)).toContain('..');
+    },
+  );
+
+  it.each(['src/a.ts', './x.ts', '.ptah/specs/T/task.md'])('accepts a relative target: %s', (target) => {
+    expect(checkPhysicalWriteTarget(root, target)).toEqual({ inside: true });
+  });
+
+  it('accepts an absolute target inside the root without ".."', () => {
+    expect(checkPhysicalWriteTarget(root, path.join(root, 'src', 'a.ts'))).toEqual({ inside: true });
+  });
 });

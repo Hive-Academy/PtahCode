@@ -1232,3 +1232,34 @@ it('keeps reminders advisory when the succession allowance is exhausted', async 
   expect(h.adapter.sendMessageToSession).toHaveBeenCalledWith(child.childSessionId,
     expect.stringContaining('This is advice, not a stop'), expect.anything());
 });
+
+describe('SessionSpawnerService succession level', () => {
+  const succeedAt = async (
+    startLevel: 'plan' | 'ask' | 'auto-edit' | 'yolo',
+    liveLevel: 'plan' | 'ask' | 'auto-edit' | 'yolo',
+  ) => {
+    const h = makeHarness();
+    h.parentLevel.value = startLevel;
+    const child = await h.startChild();
+    h.parentLevel.value = liveLevel;
+    const result = await requestHandoff(h, child.childSessionId);
+    if (!result.ok) throw new Error('handoff should start');
+    const input = h.host.startChildSession.mock.calls.at(-1)?.[0];
+    return { h, input, successorId: result.successor.childSessionId };
+  };
+
+  it.each([
+    ['auto-edit', 'ask', 'ask'],
+    ['auto-edit', 'plan', 'plan'],
+    ['ask', 'yolo', 'ask'],
+    ['yolo', 'plan', 'plan'],
+  ] as const)('starts at %s, live %s: successor is %s', async (start, live, want) => {
+    const { input } = await succeedAt(start, live);
+    expect(input?.permissionLevel).toBe(want);
+  });
+
+  it('marks the policy of a successor lowered from yolo as limited', async () => {
+    const { h, successorId } = await succeedAt('yolo', 'plan');
+    expect(h.policies.get(successorId)?.limitedByChild).toBe(true);
+  });
+});
