@@ -5,6 +5,7 @@
   "sourceRoot": "libs/backend/worker-host/src",
   "tags": ["scope:cli", "type:feature"],
   "targets": {
+    "typecheck-spec": {},
     "test": {
       "options": {
         "passWithNoTests": true
