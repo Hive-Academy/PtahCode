@@ -9,7 +9,8 @@
  * - starts with `--permission --allow-worker` (the flags must be accepted by
  *   the Node that ships inside the app, with the signing and fuses of this
  *   build);
- * - sees none of the parent's environment variables;
+ * - sees none of the parent's environment variables (the system itself adds a
+ *   few names to every Windows process);
  * - cannot read a file or start a child process (the permission model holds);
  * - can still run one worker thread;
  * - completes a real run: start, one API call, a small result, a result of
@@ -168,10 +169,13 @@ async function checkRoundTrip(executable) {
       throw new Error(`round trip ${index + 1} returned an unexpected outcome`);
     }
   });
-  const timer = new Promise((resolve) =>
-    setTimeout(() => resolve('stuck'), 20000),
-  );
-  if ((await Promise.race([Promise.all(ended), timer])) === 'stuck') {
+  let timeout;
+  const timer = new Promise((resolve) => {
+    timeout = setTimeout(() => resolve('stuck'), 20000);
+  });
+  const outcome = await Promise.race([Promise.all(ended), timer]);
+  clearTimeout(timeout);
+  if (outcome === 'stuck') {
     throw new Error('a run did not end its process');
   }
 }
@@ -212,13 +216,23 @@ async function main() {
   if (out.env.some((name) => /secret|PTAH_VERIFY/i.test(name))) {
     problems.push('the parent environment reached the process');
   }
+  // The system adds a few variables to every Windows process, so the check
+  // skips those names there.
+  const userNames =
+    process.platform === 'win32'
+      ? /^(home|user|appdata|localappdata|computername|tmp)$/i
+      : /^(path|home|user(name|profile)?|appdata|localappdata|computername|temp|tmp)$/i;
+  const extra = out.env.filter((name) => userNames.test(name));
+  if (extra.length > 0) {
+    problems.push(`the process received host variables: ${extra.join(', ')}`);
+  }
   if (problems.length > 0) {
     throw new Error(`Execution process check failed: ${problems.join('; ')}`);
   }
   await checkRoundTrip(executable);
   console.log(
     `[verify] OK  ${path.relative(ROOT, executable)} runs the execution process ` +
-      `(Node ${out.node}, permission model on, empty environment, worker thread ok, ` +
+      `(Node ${out.node}, permission model on, no unexpected host variables, worker thread ok, ` +
       `round trip with a call, a small and a large result ok)`,
   );
 }

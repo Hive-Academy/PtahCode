@@ -117,8 +117,15 @@ export class SandboxProtocolError extends Error {
   }
 }
 
-/** JSON.parse without the `__proto__` key: no object gets a changed prototype. */
+/**
+ * JSON.parse without the `__proto__` key: no object gets a changed prototype.
+ * A key can only be spelled with escapes through a `\u` escape, so text with
+ * neither `__proto__` nor `\u` takes the plain (fast) path.
+ */
 export function parseJsonText(text: string): unknown {
+  if (!text.includes('__proto__') && !text.includes('\\u')) {
+    return JSON.parse(text);
+  }
   return JSON.parse(text, (key, value: unknown) =>
     key === '__proto__' ? undefined : value,
   );
