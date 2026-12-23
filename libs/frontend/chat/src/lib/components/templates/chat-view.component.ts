@@ -1878,6 +1878,18 @@ export class ChatViewComponent implements OnDestroy {
   async onBranchRequested(messageId: string): Promise<void> {
     // The tab this branch was started from; a late failure is scoped to it.
     const originTabId = this.resolvedTabId();
+    // Read before the fork request: the user can close the tab while it runs.
+    const originTab = originTabId
+      ? this._tabManager.findTabByIdAcrossWorkspaces(originTabId)
+      : null;
+    const wizardOrigin =
+      originTab?.tab.workflow === 'harness-new-project' &&
+      originTab.workspacePath
+        ? {
+            workspacePath: originTab.workspacePath,
+            workflow: originTab.tab.workflow,
+          }
+        : null;
     const sessionId = this.resolvedSessionId();
     if (!sessionId) {
       this.showActionError('No active session to branch from.');
@@ -1900,17 +1912,11 @@ export class ChatViewComponent implements OnDestroy {
         const newSessionId = result.data.newSessionId;
         // The backend keeps the wizard's page-only questions on the branch, so
         // the branch tab must open with the wizard workflow.
-        const origin = originTabId
-          ? this._tabManager.findTabByIdAcrossWorkspaces(originTabId)
-          : null;
-        if (
-          origin?.tab.workflow === 'harness-new-project' &&
-          origin.workspacePath
-        ) {
+        if (wizardOrigin) {
           this._tabManager.rememberWorkflowSession(
             newSessionId,
-            origin.workspacePath,
-            origin.tab.workflow,
+            wizardOrigin.workspacePath,
+            wizardOrigin.workflow,
           );
         }
         // `false` covers the tile cap, the canvas not draining in time, and a
