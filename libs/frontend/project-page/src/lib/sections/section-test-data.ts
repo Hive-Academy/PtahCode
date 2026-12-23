@@ -8,6 +8,7 @@ import type {
 } from '@ptah-extension/shared';
 import {
   applyOutbox,
+  choiceFingerprint,
   emptyOutboxRecord,
   type OutboxRecord,
   type ProjectView,
@@ -90,6 +91,22 @@ export function viewOf(
   record: OutboxRecord = emptyOutboxRecord(),
 ): ProjectView {
   return applyOutbox(state, record);
+}
+
+/** A record with the confirmations the real outbox writes: the id and the fingerprint. */
+export function confirmedRecord(
+  state: ProjectState,
+  confirmations: Record<string, string>,
+): OutboxRecord {
+  const confirmationFingerprints: Record<string, string> = {};
+  for (const [id, optionId] of Object.entries(confirmations)) {
+    const decision = state.decisions.find((item) => item.id === id);
+    const option = decision?.options.find((item) => item.id === optionId);
+    if (decision && option) {
+      confirmationFingerprints[id] = choiceFingerprint(decision, option);
+    }
+  }
+  return { ...emptyOutboxRecord(state.stateId), confirmations, confirmationFingerprints };
 }
 
 /** Stand-ins for the host and the tabs, so the real outbox and store can run. */

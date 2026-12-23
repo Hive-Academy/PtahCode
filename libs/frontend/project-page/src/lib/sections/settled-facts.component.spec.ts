@@ -2,17 +2,17 @@ import { TestBed } from '@angular/core/testing';
 import { SettledFactsComponent } from './settled-facts.component';
 import {
   makeDecision,
+  confirmedRecord,
   makeState,
   viewOf,
 } from './section-test-data';
-import { emptyOutboxRecord } from '../state/apply-outbox';
 import type { ProjectState } from '@ptah-extension/shared';
 
 function render(state: ProjectState, confirmations: Record<string, string> = {}) {
   const fixture = TestBed.createComponent(SettledFactsComponent);
   fixture.componentRef.setInput(
     'view',
-    viewOf(state, { ...emptyOutboxRecord(state.stateId), confirmations }),
+    viewOf(state, confirmedRecord(state, confirmations)),
   );
   fixture.detectChanges();
   return fixture.nativeElement as HTMLElement;

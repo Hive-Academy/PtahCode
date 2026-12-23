@@ -5,7 +5,13 @@ import type { ProjectRoadmapItem } from '@ptah-extension/shared';
 import { emptyOutboxRecord } from '../state/apply-outbox';
 import { RoadmapComponent } from './roadmap.component';
 import { buildTimeline } from './roadmap-timeline';
-import { makeDecision, makePart, makeState, viewOf } from './section-test-data';
+import {
+  confirmedRecord,
+  makeDecision,
+  makePart,
+  makeState,
+  viewOf,
+} from './section-test-data';
 
 const roadmap: ProjectRoadmapItem[] = [
   { id: 'r1', label: 'Foundations', weeks: 'Weeks 1-2', items: ['Set up the API', 'Sign in'], dependsOnDecisions: ['auth'], dependsOnParts: ['api'], startWeek: 1, endWeek: 2 },
@@ -78,7 +84,7 @@ describe('RoadmapComponent', () => {
 
   it('drops the dependency note once the decision is decided and confirmed', () => {
     const state = makeState({ parts, roadmap, decisions: [makeDecision({ status: 'decided', answer: 'sso' })] });
-    const { root } = render(state, { ...emptyOutboxRecord(state.stateId), confirmations: { auth: 'sso' } });
+    const { root } = render(state, confirmedRecord(state, { auth: 'sso' }));
     expect(root.querySelector('[data-testid="roadmap-r1"]')?.textContent).not.toContain('Waits for');
   });
 
