@@ -1753,6 +1753,27 @@ describe('PlanUsageService', () => {
       expect(h.getAccountUsage).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['stale when a newer read failed', true, 'stale'],
+      ['available when a newer read succeeded', false, 'available'],
+    ])('gives a background caller that joined a slow read %s', async (_case, fails, status) => {
+      const h = harness();
+      const slow = deferred<CodexAccountUsageResult>();
+      h.getAccountUsage.mockReturnValueOnce(slow.promise);
+      const cli = { background: true, allowCliFallback: true };
+      const first = h.service.getOwnerSnapshot(codexTarget(), cli);
+      const card = h.service.getOwnerSnapshot(codexTarget(), { allowCliFallback: true });
+      if (fails) h.getAccountUsage.mockRejectedValueOnce(new Error('signed out'));
+      await h.service.getOwnerSnapshot(codexTarget(), { refresh: true });
+      const joined = fails ? h.service.getOwnerSnapshot(codexTarget(), cli) : first;
+      slow.resolve(codexAvailable(h.time()));
+
+      await expect(first).resolves.toMatchObject({ status });
+      await expect(joined).resolves.toMatchObject({ status });
+      await expect(card).resolves.toMatchObject({ status: 'available' });
+      expect(h.getAccountUsage).toHaveBeenCalledTimes(2);
+    });
+
     it('still cancels a background refresh when its caller leaves', async () => {
       const h = harness();
       h.getAccountUsage.mockReturnValueOnce(deferred<CodexAccountUsageResult>().promise);

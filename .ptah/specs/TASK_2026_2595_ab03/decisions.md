@@ -12,3 +12,5 @@
 | D8 | D5 and D6 apply to routing inside the 30 s cache time too, and an older read that succeeds late keeps the mark of a newer failure. Other callers keep the 30 s rule. | Re-review findings. |
 | D9 | The mark of a newer failure also survives with an empty cache: it is kept on the older read that still runs. | PR review (CodeRabbit, PtahCode): the case I had accepted could report confirmed room after a sign-out. |
 | D10 | The CLI host disposes the plan usage service at shutdown, with the 2 s budget of the Electron host. | PR review: routing reads now outlive their caller. |
+| D11 | A routing caller that waits for a read gets `stale` when a newer read failed meanwhile. Other callers get the real reading. | `code-logic-review-pr.md`, Major: the mark protected only saved readings. |
+| D12 | The CLI host disposes the plan usage service only after its first use. | `code-logic-review-pr.md`, Minor: teardown could create the service only to close it. |

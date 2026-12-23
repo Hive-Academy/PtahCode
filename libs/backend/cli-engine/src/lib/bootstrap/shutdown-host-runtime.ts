@@ -18,7 +18,7 @@
  *      agent's exit stages an outcome write, so the drain runs after the
  *      agents are ended and before Thoth closes SQLite (`with-engine.ts`).
  *      The drain bounds itself (`startAndRegisterLaneOutcomes`).
- *   5. `AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE` — limit reads that routing
+ *   5. {@link PLAN_USAGE_DISPOSER_TOKEN} — limit reads that routing
  *      started. They outlive their caller on purpose and can own a provider
  *      CLI subprocess, so nothing else ends them. Bounded at 2 s.
  *
@@ -173,6 +173,23 @@ export async function shutdownWorkspaceWatcher(
   );
 }
 
+/**
+ * The plan usage service, bound at its first use. Teardown reads this token,
+ * so it never creates the service only to dispose it.
+ */
+const PLAN_USAGE_DISPOSER_TOKEN = Symbol.for('CliPlanUsageDisposer');
+
+/** Let {@link shutdownPlanUsage} find the plan usage service once something uses it. */
+export function trackPlanUsageForShutdown(container: DependencyContainer): void {
+  container.afterResolution(
+    AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE,
+    (_token, service) => {
+      container.register(PLAN_USAGE_DISPOSER_TOKEN, { useValue: service });
+    },
+    { frequency: 'Once' },
+  );
+}
+
 /** The Electron host gives this step the same budget. */
 const PLAN_USAGE_DISPOSE_BUDGET_MS = 2000;
 
@@ -183,7 +200,7 @@ export async function shutdownPlanUsage(
   if (!container) return;
   let budget: ReturnType<typeof setTimeout> | undefined;
   await Promise.race([
-    disposeSubsystem(container, AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE, 'plan usage', 'dispose'),
+    disposeSubsystem(container, PLAN_USAGE_DISPOSER_TOKEN, 'plan usage', 'dispose'),
     new Promise<void>((resolve) => {
       budget = setTimeout(resolve, PLAN_USAGE_DISPOSE_BUDGET_MS);
     }),

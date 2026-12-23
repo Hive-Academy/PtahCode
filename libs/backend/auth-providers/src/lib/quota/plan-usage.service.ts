@@ -214,7 +214,7 @@ interface Flight {
   /** A caller without a signal, or a `background` one, joined: never cancelled. */
   pinned: boolean;
   replacement?: Flight;
-  /** The latest read of this scope that completed while this older one still ran. */
+  /** The latest read of this scope that failed while this older one still ran. */
   supersededBy?: number;
   readonly redirect: (replacement: Flight) => void;
 }
@@ -415,7 +415,17 @@ export class PlanUsageService {
       active ?? this.startFlight(target, options.refresh === true, options.allowCliFallback === true,
         antigravity && options.refresh ? refreshKey : keyForFlight);
     if (options.background && !options.refresh) flight.pinned = true;
-    return this.join(flight, signal);
+    const snapshot = this.join(flight, signal);
+    return options.background ? snapshot.then((value) => this.withDoubt(flight, value)) : snapshot;
+  }
+
+  /** Routing must not read confirmed room from a read that a newer failure put in doubt. */
+  private withDoubt(flight: Flight, snapshot: PlanLimitOwnerSnapshot): PlanLimitOwnerSnapshot {
+    let last = flight;
+    while (last.replacement) last = last.replacement;
+    return last.supersededBy !== undefined && snapshot.status === 'available'
+      ? { ...snapshot, status: 'stale' }
+      : snapshot;
   }
 
   /** Routing (`background`) trusts only a reading no later read has put in doubt. */
@@ -683,7 +693,7 @@ export class PlanUsageService {
     let supersededBy: number | undefined;
     for (const flight of this.flights.values()) {
       if (flight.scopeKey !== key) continue;
-      if (flight.sequence < sequence) flight.supersededBy = sequence;
+      if (flight.sequence < sequence) flight.supersededBy = Math.max(flight.supersededBy ?? 0, sequence);
       else if (flight.sequence === sequence) supersededBy = flight.supersededBy;
     }
     if (reading.sourceInvalid) return this.assemble(owner, reading);
@@ -722,6 +732,10 @@ export class PlanUsageService {
         reading, readAt: this.now(), sequence,
         ...(supersededBy !== undefined && { supersededBy }),
       });
+      // Older reads now answer with this entry, so its success puts none in doubt.
+      for (const flight of this.flights.values()) {
+        if (flight.scopeKey === key && flight.supersededBy === sequence) flight.supersededBy = undefined;
+      }
       this.evictCache();
     }
     if (reading.status === 'available') {
