@@ -79,6 +79,12 @@ import {
 } from '@ptah-extension/shared';
 import { SDK_TOKENS } from '../di/tokens';
 import {
+  createDelegateFirstHooks,
+  isSpawnTool,
+  type DelegateFirstHooks,
+} from '../delegate-first/delegate-first-hooks';
+import type { DelegateFirstService } from '../delegate-first/delegate-first.service';
+import {
   AUTH_PROVIDERS_TOKENS,
   type ClaudeAccountNamedRoute,
   type ClaudeAccountNamedResolvedResourceContext,
@@ -1476,6 +1482,9 @@ export class SdkQueryOptionsBuilder {
       isOptional: true,
     })
     private readonly knowledgeDecisions?: IKnowledgeDecisionResolver,
+    /** Delegate-first edit gate. LAST and optional; without it no gate exists. */
+    @inject(SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE, { isOptional: true })
+    private readonly delegateFirst?: DelegateFirstService,
   ) {}
 
   /**
@@ -2110,6 +2119,23 @@ export class SdkQueryOptionsBuilder {
       policy,
       capabilityFlags.deniedMcpServers,
     );
+    const delegateFirstHooks = this.createDelegateFirst(
+      input,
+      cwd,
+      mcpServerRunning && PTAH_MCP_SERVER_NAME in configuredMcpServers,
+      disallowedTools,
+    );
+    if (delegateFirstHooks) {
+      // Last on each event, so every existing hook keeps its position.
+      for (const [event, matcher] of [
+        ['PreToolUse', delegateFirstHooks.preToolUse],
+        ['PostToolUse', delegateFirstHooks.postToolUse],
+        ['PostToolUseFailure', delegateFirstHooks.postToolUseFailure],
+        ['Stop', delegateFirstHooks.stop],
+      ] as const) {
+        hooks[event] = [...(hooks[event] ?? []), matcher];
+      }
+    }
     if (policy.status !== 'verified' && capabilityPolicy && routingId) {
       // Published once, at build, on the same channel and under the same
       // routing id as the CLI's own stderr notice below; the consumer re-keys
@@ -2221,7 +2247,9 @@ export class SdkQueryOptionsBuilder {
         ),
         permissionMode,
         allowDangerouslySkipPermissions: permissionMode === 'bypassPermissions',
-        canUseTool: canUseToolCallback,
+        canUseTool:
+          delegateFirstHooks?.watchPermission(canUseToolCallback) ??
+          canUseToolCallback,
         includePartialMessages: includePartialMessages ?? true,
         // Forward the full nested subagent conversation (assistant/user text +
         // thinking) through the message stream. Forwarded messages carry
@@ -2974,6 +3002,39 @@ export class SdkQueryOptionsBuilder {
       (sessionConfig?.mcpToolProfile ?? 'coding') === 'coding' &&
       sessionConfig?.ptahUiFence === true
     );
+  }
+
+  /**
+   * The delegate-first hooks, or null for a session that is never gated: it
+   * cannot start a lane, or it is a Command Center session. The hooks read the
+   * mode on each call, so a change applies to a running session.
+   */
+  private createDelegateFirst(
+    { sessionConfig, sessionId, sessionIdResolver }: QueryOptionsInput,
+    cwd: string,
+    hasPtahServer: boolean,
+    disallowedTools: readonly string[],
+  ): DelegateFirstHooks | null {
+    if (
+      !this.delegateFirst ||
+      !hasPtahServer ||
+      sessionConfig?.mcpToolProfile === 'apps' ||
+      sessionConfig?.sessionRole === 'command-center' ||
+      disallowedTools.some(isSpawnTool)
+    ) {
+      return null;
+    }
+    return createDelegateFirstHooks({
+      service: this.delegateFirst,
+      // `sessionId` can be the tab id of a new chat, so it is never reported as
+      // the SDK id. Until the resolver knows that id, the hook input gives it.
+      ref: () => ({
+        tabId: sessionConfig?.tabId ?? sessionId,
+        sessionId: sessionIdResolver?.(),
+      }),
+      sessionRoot: cwd,
+      logger: this.logger,
+    });
   }
 
   /** Create merged lifecycle hooks (subagent + compaction + worktree) for SDK query options. */
