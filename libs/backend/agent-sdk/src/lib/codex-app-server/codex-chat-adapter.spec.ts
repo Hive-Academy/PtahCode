@@ -4300,3 +4300,61 @@ it('releases page-question holds exactly once on reset, dispose, endSession, and
     expect(release).toHaveBeenCalledTimes(1);
   }
 });
+
+it('rejects an unreadable question mode and releases the open context and lease without a hold', async () => {
+  const { adapter, ports, context, dispose, lifecycle } = setup();
+  const release = jest.fn();
+  const holdPageQuestions = jest.fn(() => jest.fn());
+  ports.driver.admit = jest.fn(async () => ({ release }));
+  ports.metadata.readQuestionCards = jest.fn(async () => {
+    throw new Error('question mode unavailable');
+  });
+  Object.assign(ports, { holdPageQuestions });
+
+  await expect(adapter.resumeSession(id, { tabId })).rejects.toMatchObject({
+    code: 'runtime-failed',
+  });
+  expect(ports.metadata.readQuestionCards).toHaveBeenCalledWith(id);
+  expect(holdPageQuestions).not.toHaveBeenCalled();
+  expect(context.startTurn).not.toHaveBeenCalled();
+  expect(context.close).toHaveBeenCalledTimes(1);
+  expect(dispose).toHaveBeenCalledTimes(1);
+  expect(release).toHaveBeenCalledTimes(1);
+  expect(lifecycle.opened).not.toHaveBeenCalled();
+  expect(adapter.owns(id)).toBe(false);
+});
+
+it('rejects a live resume with a different consumer before acquiring a hold', async () => {
+  const { adapter, ports, context } = setup();
+  const holdPageQuestions = jest.fn(() => jest.fn());
+  Object.assign(ports, { holdPageQuestions });
+  const stream = await adapter.startChatSession({ tabId, prompt: 'ordinary' });
+  for await (const event of stream) void event;
+
+  await expect(adapter.resumeSession(id, {
+    tabId, consumer: 'gateway', questionCards: 'page', prompt: 'resume',
+  })).rejects.toMatchObject({ code: 'identity-mismatch' });
+  expect(holdPageQuestions).not.toHaveBeenCalled();
+  expect(context.startTurn).toHaveBeenCalledTimes(1);
+  await adapter.closeSession(id);
+});
+
+it('unwinds a live-resume hold when re-entrant close makes the turn throw', async () => {
+  const { adapter, ports } = setup();
+  const stream = await adapter.startChatSession({ tabId, prompt: 'ordinary' });
+  for await (const event of stream) void event;
+  const release = jest.fn();
+  const holdPageQuestions = jest.fn(() => {
+    adapter.endSession(id);
+    return release;
+  });
+  Object.assign(ports, { holdPageQuestions });
+
+  await expect(adapter.resumeSession(id, {
+    tabId, questionCards: 'page', prompt: 'outer',
+  })).rejects.toMatchObject({ code: 'unavailable' });
+  expect(holdPageQuestions).toHaveBeenCalledTimes(1);
+  expect(release).toHaveBeenCalledTimes(1);
+  await adapter.closeSession(id);
+  expect(release).toHaveBeenCalledTimes(1);
+});

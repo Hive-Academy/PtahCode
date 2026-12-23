@@ -118,21 +118,23 @@ export class CodexChatSessionControls {
     session.busy = false;
     session.blocked = false;
     // Set closing before hooks so re-entrant closes share one teardown.
-    session.closing = this.deps.safe('close', async () => {
-      try {
-        if (session.turnId) session.sink.endTurn(session.id, session.turnId);
-        session.abort.abort();
-        session.sink.dispose();
-        session.context.setUserInputAnswerHandler?.(undefined);
-        await session.context.close();
-      } finally {
+    session.closing = Promise.resolve().then(() =>
+      this.deps.safe('close', async () => {
         try {
-          await session.scope.dispose();
+          if (session.turnId) session.sink.endTurn(session.id, session.turnId);
+          session.abort.abort();
+          session.sink.dispose();
+          session.context.setUserInputAnswerHandler?.(undefined);
+          await session.context.close();
         } finally {
-          tracked.lease.release();
+          try {
+            await session.scope.dispose();
+          } finally {
+            tracked.lease.release();
+          }
         }
-      }
-    });
+      }),
+    );
     if (this.deps.sessions.get(session.id) === session) {
       this.deps.sessions.delete(session.id);
       try {
