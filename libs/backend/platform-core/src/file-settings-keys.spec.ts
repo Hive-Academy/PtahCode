@@ -443,6 +443,7 @@ describe('isFileBasedSettingKey', () => {
       'agentOrchestration.laneHealthBreaker': true,
       'agentOrchestration.routingGuidance': '',
       'agentOrchestration.childKeywordPromotion': false,
+      'agentOrchestration.delegateFirst.childSessions': false,
       'cron.defaultModel': '',
     };
     it.each(Object.entries(expected))('registers %s with its default', (key, value) => {

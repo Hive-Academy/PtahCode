@@ -162,6 +162,8 @@ export const FILE_BASED_SETTINGS_KEYS = new Set<string>([
   'agentOrchestration.routingGuidance',
   // Opt-in: child-session keyword tier promotion (default off).
   'agentOrchestration.childKeywordPromotion',
+  // Opt-in: delegate-first gate for child sessions (default off).
+  'agentOrchestration.delegateFirst.childSessions',
   // Model for scheduled runs without their own model; '' = off.
   'cron.defaultModel',
   // Compaction threshold and budgets are file-based for Electron.
@@ -421,6 +423,7 @@ export const FILE_BASED_SETTINGS_DEFAULTS: Record<string, unknown> = {
   // Free-text guidance for the decision model, max 1000 chars (clamped on read).
   'agentOrchestration.routingGuidance': '',
   'agentOrchestration.childKeywordPromotion': false,
+  'agentOrchestration.delegateFirst.childSessions': false,
   'cron.defaultModel': '',
   // Compaction budgets: see ADVANCED_SETTINGS_DEFAULTS.
   // Preserve old reader defaults until every host has run agentBudgetV1.
