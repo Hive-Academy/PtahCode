@@ -94,6 +94,11 @@ describe('evaluateUnattendedBash', () => {
     expect(decision.reason).toContain('writes to a named file');
   });
 
+  it('allows a file name that starts with --ou after a bare --', () => {
+    expect(evaluateUnattendedBash('git diff -- --outline.md', ['git diff']).allowed).toBe(true);
+    expect(evaluateUnattendedBash('git diff --output=x -- a', ['git diff']).allowed).toBe(false);
+  });
+
   it.each(['git diff --stat', 'git log --oneline -5', 'git show HEAD'])('still allows %s', (command) => {
     expect(evaluateUnattendedBash(command, ['git diff', 'git log', 'git show']).allowed).toBe(true);
   });
