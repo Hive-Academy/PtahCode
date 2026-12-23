@@ -1,0 +1,636 @@
+import {
+  computed,
+  DestroyRef,
+  effect,
+  inject,
+  Injectable,
+  signal,
+  untracked,
+} from '@angular/core';
+import {
+  CommandCenterSendLockService,
+  TabManagerService,
+  type TerminalTurnPulse,
+  VoiceOwnerService,
+  type VoiceReleaseReason,
+} from '@ptah-extension/chat-state';
+import { ClaudeRpcService, VSCodeService } from '@ptah-extension/core';
+import {
+  type DraftSource,
+  replyExcerpt,
+  type SubmitDraftResult,
+  summarizeVoiceProviders,
+  voicePrivacyOf,
+  type VoiceProviderReadiness,
+  voiceReplySource,
+} from '@ptah-extension/live-voice';
+import { stripSpokenBlock } from '@ptah-extension/shared';
+import { ChatStore } from '../chat.store';
+import { fileForSend, imageForSend } from '../composer-attachments.service';
+import {
+  type ComposerDraft,
+  ComposerDraftStore,
+} from '../composer-draft.store';
+import { SessionFolderUnavailableStore } from '../message-sender.service';
+import { CloudSpeechConsentService } from './cloud-speech-consent.service';
+import { ChatVoiceSession } from './chat-voice-session';
+
+/** The mounted composer of a tab. Without one, the registry uses the stored draft. */
+export interface ChatVoiceComposer {
+  /** Sends `text` with the composer's attachments. False: nothing was sent. */
+  send(text: string): Promise<boolean>;
+  /** Takes the draft back when its voice session is gone. */
+  takeDraft(text: string): void;
+  /** Some speech of an ended voice session could not be transcribed. */
+  reportLostWords(): void;
+  /** A send for this tab took these attachments from the stored draft. */
+  dropAttachments(sent: Pick<ComposerDraft, 'files' | 'images'>): void;
+}
+
+export type ChatVoiceStart = 'on' | 'no-provider' | 'send-locked' | 'cancelled';
+
+const INFO_TOAST_MS = 4000;
+
+/**
+ * Live voice for chat sessions. It outlives every composer, so speech goes on
+ * while the user views another tab. At most one tab has live voice on; nothing
+ * is persisted, so every tab reads off after a restart.
+ */
+@Injectable({ providedIn: 'root' })
+export class ChatVoiceRegistry {
+  private readonly tabs = inject(TabManagerService);
+  private readonly chat = inject(ChatStore);
+  private readonly rpc = inject(ClaudeRpcService);
+  private readonly voiceOwner = inject(VoiceOwnerService);
+  private readonly sendLock = inject(CommandCenterSendLockService);
+  private readonly drafts = inject(ComposerDraftStore);
+  private readonly consent = inject(CloudSpeechConsentService);
+  private readonly folders = inject(SessionFolderUnavailableStore);
+
+  /** Live voice needs the Electron host. */
+  public readonly available = inject(VSCodeService).isElectron;
+
+  private readonly current = signal<ChatVoiceSession | null>(null);
+  /** Ended sessions whose last clip or send has not settled; their words must still land. */
+  private readonly settling = signal<readonly ChatVoiceSession[]>([]);
+  private readonly composers = new Map<string, ChatVoiceComposer[]>();
+  /** Tabs whose lost words no composer has reported yet. */
+  private readonly lostWords = new Set<string>();
+  private startRequest = 0;
+  /** Turned on again while its last send still ran; the microphone opens after it. */
+  private readonly startAfterSend = signal<ChatVoiceSession | null>(null);
+
+  private readonly _provider = signal<VoiceProviderReadiness | null>(null);
+  /** False once a check found no usable speech provider. */
+  public readonly providerReady = computed(() => {
+    const provider = this._provider();
+    return !provider || (provider.transcription && provider.synthesis);
+  });
+
+  /** Where speech is processed, once the provider setup is known. */
+  public readonly privacy = computed(() => {
+    const provider = this._provider();
+    return provider && this.providerReady() ? voicePrivacyOf(provider) : null;
+  });
+
+  /** Mutes replies in every chat session until the app restarts. */
+  private readonly _muted = signal(false);
+  public readonly muted = this._muted.asReadonly();
+
+  /** The request that waits for the user in the tab with live voice on. */
+  private readonly pending = computed(() => {
+    const tabId = this.current()?.tabId;
+    return tabId ? this.pendingRequest(tabId) : null;
+  });
+  public readonly answersQuestion = computed(
+    () => this.pending()?.kind === 'question',
+  );
+
+  public constructor() {
+    if (!this.available) return;
+    const offClosed = this.tabs.onTabClosed(({ tabId }) => {
+      const session = this.sessionFor(tabId);
+      if (session) void this.end(session, 'tab-closed');
+    });
+    const onHide = () => void this.turnOff('page-hide');
+    window.addEventListener('pagehide', onHide);
+    inject(DestroyRef).onDestroy(() => {
+      offClosed();
+      window.removeEventListener('pagehide', onHide);
+      void this.turnOff();
+    });
+
+    // A removed workspace drops its tabs without a close event for each one.
+    effect(() => {
+      if (!this.tabs.removedWorkspace$()) return;
+      untracked(() => {
+        for (const session of [this.current(), ...this.settling()])
+          if (session && !this.tabs.findTabByIdAcrossWorkspaces(session.tabId))
+            void this.end(session, 'tab-closed');
+      });
+    });
+
+    // A session that failed to open its microphone holds no claim, so no
+    // release reaches it when another surface takes the voice.
+    let lastOwner: string | null = null;
+    effect(() => {
+      const owner = this.voiceOwner.owner();
+      const token = owner?.token ?? null;
+      if (token === lastOwner) return;
+      lastOwner = token;
+      untracked(() => {
+        const session = this.current();
+        if (!owner || !session) return;
+        if (owner.surface !== 'chat' || owner.tabId !== session.tabId)
+          void this.end(session, 'preempted');
+      });
+    });
+    effect(() => {
+      const session = this.startAfterSend();
+      if (!session || session.store.micState() === 'sending') return;
+      untracked(() => {
+        this.startAfterSend.set(null);
+        // An open microphone would hide that the send failed.
+        if (this.current() === session && !session.store.sendError())
+          void session.loop.start();
+      });
+    });
+    effect(() => this.publishPresence());
+    effect(() => {
+      const session = this.current();
+      if (!session) return;
+      const tab = this.tabs.findTabByIdAcrossWorkspaces(session.tabId)?.tab;
+      const running =
+        tab?.status === 'streaming' || this.tabs.isTabStreaming(session.tabId);
+      if (running && session.waitsForBackground) {
+        // The stop belonged to the turn that ended in the wait.
+        session.waitsForBackground = false;
+        session.stopped = false;
+      }
+      session.store.setSessionStatus(running ? 'running' : 'idle');
+    });
+    effect(() => {
+      const session = this.current();
+      if (!session?.store.voiceActive()) return;
+      const pulse = this.tabs.lastTerminalPulseByTab().get(session.tabId);
+      if (!pulse || pulse.seq <= session.deliveredPulseSeq) return;
+      untracked(() => this.speak(session, pulse));
+    });
+    // A turn that leaves background work running has its reply complete now;
+    // the terminal pulse comes only when that work ends.
+    effect(() => {
+      const session = this.current();
+      if (!session?.store.voiceActive()) return;
+      const tab = this.tabs.findTabByIdAcrossWorkspaces(session.tabId)?.tab;
+      if (tab?.status !== 'awaiting-background' && tab?.status !== 'sleeping')
+        return;
+      session.waitsForBackground = true;
+      untracked(() => this.speakWaitingTurn(session));
+    });
+    effect(() => {
+      const session = this.current();
+      const pending = this.pending();
+      const refused = session?.store.sendError();
+      // Before the microphone opens the loop cannot speak.
+      const active = session?.store.voiceActive();
+      untracked(() => {
+        if (!session) return;
+        // The refusal ends with the request that caused it.
+        if (!pending && (refused === 'question' || refused === 'approval'))
+          session.store.setSendError(null);
+        if (!active || !pending || session.announcedRequestId === pending.id)
+          return;
+        session.announcedRequestId = pending.id;
+        session.loop.onPendingPrompt(pending.prompt);
+      });
+    });
+    effect((onCleanup) => {
+      const store = this.current()?.store;
+      const toast = store?.toast();
+      if (!store || !toast || toast.tone !== 'info') return;
+      const timer = setTimeout(() => store.setToast(null), INFO_TOAST_MS);
+      onCleanup(() => clearTimeout(timer));
+    });
+    effect(() => {
+      for (const session of this.settling())
+        if (!session.isSettling) untracked(() => this.drop(session));
+    });
+  }
+
+  /** The tab's live voice while it is on, else null. */
+  public activeFor(tabId: string | null): ChatVoiceSession | null {
+    const session = this.current();
+    return session && session.tabId === tabId ? session : null;
+  }
+
+  /** The session that holds the tab's draft: on, or off with words still to land. */
+  public sessionFor(tabId: string | null): ChatVoiceSession | null {
+    return (
+      this.activeFor(tabId) ??
+      this.settling().find((session) => session.tabId === tabId) ??
+      null
+    );
+  }
+
+  /** Registers the composer that shows `tabId`; the newest one wins. */
+  public bindComposer(tabId: string, composer: ChatVoiceComposer): () => void {
+    this.composers.set(tabId, [...(this.composers.get(tabId) ?? []), composer]);
+    if (this.lostWords.delete(tabId)) composer.reportLostWords();
+    return () => {
+      const rest = (this.composers.get(tabId) ?? []).filter(
+        (entry) => entry !== composer,
+      );
+      if (rest.length > 0) this.composers.set(tabId, rest);
+      else this.composers.delete(tabId);
+    };
+  }
+
+  /** Reads the speech provider setup, so the toggle can say that voice is not set up. */
+  public async refreshProvider(): Promise<boolean> {
+    let readiness = summarizeVoiceProviders(null);
+    try {
+      const response = await this.rpc.call(
+        'voice:getProviderConfig',
+        {},
+        { timeout: 10_000 },
+      );
+      if (response.success && response.data?.ok)
+        readiness = summarizeVoiceProviders(response.data.config);
+    } catch {
+      // degradation-audit: reported — the toggle shows that voice is not set up
+    }
+    this._provider.set(readiness);
+    return readiness.transcription && readiness.synthesis;
+  }
+
+  /**
+   * Turns live voice on for a tab and opens its microphone. `draft` is read
+   * after the provider check, so text typed meanwhile is kept.
+   */
+  public async turnOn(
+    tabId: string,
+    draft: () => string,
+  ): Promise<ChatVoiceStart> {
+    if (!this.available) return 'cancelled';
+    if (this.sendLock.isHeld(tabId)) return 'send-locked';
+    if (this.activeFor(tabId)) return 'on';
+    const request = ++this.startRequest;
+    const ready = await this.refreshProvider();
+    if (request !== this.startRequest) return 'cancelled';
+    if (!ready) return 'no-provider';
+    if (!(await this.consent.allows(this._provider()))) return 'cancelled';
+    if (request !== this.startRequest) return 'cancelled';
+    if (!this.tabs.findTabByIdAcrossWorkspaces(tabId)) return 'cancelled';
+    if (this.sendLock.isHeld(tabId)) return 'send-locked';
+
+    const previous = this.current();
+    if (previous) void this.end(previous, 'preempted');
+    const session = this.sessionFor(tabId) ?? this.create(tabId, draft());
+    this.settling.update((all) => all.filter((entry) => entry !== session));
+    const provider = this._provider();
+    if (provider) session.store.setProvider(provider);
+    if (this._muted() && !session.store.muted())
+      session.loop.toggleOutputMute();
+    this.current.set(session);
+    // The microphone cannot open while the last send of this draft still runs.
+    if (session.store.micState() === 'sending')
+      this.startAfterSend.set(session);
+    else await session.loop.start();
+    return 'on';
+  }
+
+  public turnOff(reason: VoiceReleaseReason = 'user'): Promise<void> {
+    this.startRequest++;
+    const session = this.current();
+    return session ? this.end(session, reason) : Promise.resolve();
+  }
+
+  public toggleMute(): void {
+    const session = this.current();
+    if (!session) return;
+    session.loop.toggleOutputMute();
+    this._muted.set(session.store.muted());
+  }
+
+  /** The user stops the turn of this tab: its end is then not a failure to report. */
+  public markStopped(tabId: string | null, stopped: boolean): void {
+    const session = this.activeFor(tabId);
+    if (session) session.stopped = stopped;
+  }
+
+  /** A new user message makes older speech stale. */
+  public silenceSpeech(tabId: string | null): void {
+    this.activeFor(tabId)?.loop.silenceSpeech();
+  }
+
+  private create(tabId: string, text: string): ChatVoiceSession {
+    return new ChatVoiceSession(
+      tabId,
+      text,
+      (session) => ({
+        submitDraft: (content, source) => this.submit(session, content, source),
+        // The provider can change to a cloud one while live voice is on.
+        beforeOpenCapture: async () =>
+          (await this.consent.allows(session.store.provider())) &&
+          this.claim(session),
+        // It can also change while the microphone is open or a clip waits for Retry.
+        beforeSendClip: () => this.consent.check(),
+        isStillOwner: () => this.owns(session),
+        onStartAbandoned: () => this.abandonClaim(session),
+        onCaptureOpened: (justActivated) => {
+          // Replies that finished before voice was on are history. Later
+          // microphone openings must not hide a reply that waits to be spoken.
+          session.textBeforeCapture = session.store.draft().text;
+          if (justActivated) {
+            session.deliveredPulseSeq = Math.max(
+              session.deliveredPulseSeq,
+              this.tabs.lastTerminalPulseByTab().get(tabId)?.seq ?? 0,
+            );
+            session.handledReplyId = this.lastReplyId(tabId);
+          }
+          this.publishPresence();
+        },
+      }),
+      this.rpc,
+    );
+  }
+
+  private owns(session: ChatVoiceSession): boolean {
+    return (
+      session.ownerToken !== null && this.voiceOwner.isOwner(session.ownerToken)
+    );
+  }
+
+  private async claim(session: ChatVoiceSession): Promise<boolean> {
+    if (this.owns(session)) return true;
+    if (this.current() !== session) return false;
+    const claim = await this.voiceOwner.claim('chat', session.tabId, {
+      toggleMute: () => this.toggleMute(),
+      // Without a token there is no live session to end, only a claim given up.
+      release: (reason) =>
+        session.ownerToken ? this.teardown(session, reason) : Promise.resolve(),
+    });
+    if (!claim.ok) return false;
+    session.ownerToken = claim.token;
+    if (this.current() === session) return true;
+    // Live voice was turned off while the claim waited.
+    this.abandonClaim(session);
+    return false;
+  }
+
+  private abandonClaim(session: ChatVoiceSession): void {
+    const token = session.ownerToken;
+    session.ownerToken = null;
+    if (token) void this.voiceOwner.release(token, 'error');
+  }
+
+  private end(
+    session: ChatVoiceSession,
+    reason: VoiceReleaseReason,
+  ): Promise<void> {
+    const token = session.ownerToken;
+    return token && this.voiceOwner.isOwner(token)
+      ? this.voiceOwner.release(token, reason)
+      : this.teardown(session, reason);
+  }
+
+  /** Everything up to the first await runs before the next owner can start. */
+  private teardown(
+    session: ChatVoiceSession,
+    reason: VoiceReleaseReason,
+  ): Promise<void> {
+    session.ownerToken = null;
+    const keepDraft = reason !== 'tab-closed';
+    const exit = session.loop.exit({ keepDraft });
+    if (this.current() === session) this.current.set(null);
+    this.settling.update((all) => all.filter((entry) => entry !== session));
+    if (keepDraft && session.isSettling)
+      this.settling.update((all) => [...all, session]);
+    else if (keepDraft) this.handBack(session);
+    return exit;
+  }
+
+  private drop(session: ChatVoiceSession): void {
+    this.settling.update((all) => all.filter((entry) => entry !== session));
+    this.handBack(session);
+  }
+
+  /** The draft becomes ordinary text again, on screen or in the stored draft. */
+  private handBack(session: ChatVoiceSession): void {
+    const { tabId } = session;
+    const text = session.store.draft().text;
+    const composers = this.composers.get(tabId);
+    if (session.lostWords && !composers) this.lostWords.add(tabId);
+    if (composers) {
+      for (const composer of composers) composer.takeDraft(text);
+      if (session.lostWords) composers.at(-1)?.reportLostWords();
+      return;
+    }
+    const stored = this.drafts.get(tabId);
+    if (text || stored?.files.length || stored?.images.length)
+      this.drafts.save(tabId, {
+        text,
+        files: stored?.files ?? [],
+        images: stored?.images ?? [],
+      });
+    else this.drafts.clear(tabId);
+  }
+
+  /** Routes a finished draft: a voice answer, a refusal, or an ordinary chat send. */
+  private async submit(
+    session: ChatVoiceSession,
+    text: string,
+    source: DraftSource,
+  ): Promise<SubmitDraftResult> {
+    const { tabId, store } = session;
+    const pending = this.pendingRequest(tabId);
+    // Typed text keeps the chat behavior: it queues behind the open request.
+    if (pending && source === 'voice') {
+      if (pending.answer) {
+        pending.answer(text);
+        return 'answered';
+      }
+      store.setSendError(pending.kind);
+      return 'refused';
+    }
+    const composer = this.composers.get(tabId)?.at(-1);
+    let sent: boolean;
+    try {
+      sent = composer
+        ? await composer.send(text)
+        : await this.sendStored(tabId, text);
+    } catch {
+      // degradation-audit: reported — the draft is kept and the stage offers Retry send
+      sent = false;
+    }
+    if (!sent) {
+      store.setSendError('failed');
+      return 'failed';
+    }
+    this.silenceSpeech(tabId);
+    return 'sent';
+  }
+
+  /** Sends for a tab whose composer is not on screen, with its stored attachments. */
+  private async sendStored(tabId: string, text: string): Promise<boolean> {
+    const tab = this.tabs.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    if (!tab || tab.attachedBinding || this.sendLock.isHeld(tabId))
+      return false;
+    if (this.folders.forTab(tabId) !== null) return false;
+    const stored = this.drafts.get(tabId);
+    await this.chat.sendOrQueueMessage(text, {
+      tabId,
+      files: stored?.files.length ? stored.files.map(fileForSend) : undefined,
+      images: stored?.images.length
+        ? stored.images.map(imageForSend)
+        : undefined,
+    });
+    // The missing folder is the one failure that withdraws the message.
+    if (this.folders.forTab(tabId) !== null) return false;
+    if (this.drafts.get(tabId) === stored) this.drafts.clear(tabId);
+    // The user can have come back to the tab while the send ran.
+    if (stored)
+      for (const composer of this.composers.get(tabId) ?? [])
+        composer.dropAttachments(stored);
+    return true;
+  }
+
+  /** The approval or question that waits in a tab. `answer` exists when speech can answer it. */
+  private pendingRequest(tabId: string): {
+    id: string;
+    kind: 'question' | 'approval';
+    prompt: string;
+    answer?: (text: string) => void;
+  } | null {
+    const sessionId =
+      this.tabs.findTabByIdAcrossWorkspaces(tabId)?.tab.claudeSessionId ?? null;
+    const belongs = (request: { tabId?: string; sessionId?: string }) =>
+      request.tabId
+        ? request.tabId === tabId
+        : !!sessionId && request.sessionId === sessionId;
+    const permission = this.chat.permissionRequests().find(belongs);
+    if (permission)
+      return {
+        id: permission.id,
+        kind: 'approval',
+        prompt: `${permission.toolName} requests permission. Use the card to approve or deny.`,
+      };
+    const request = this.chat.questionRequests().find(belongs);
+    const question = request?.questions[0];
+    if (!request || !question) return null;
+    return {
+      id: request.id,
+      kind: 'question',
+      prompt: question.question,
+      // One spoken answer cannot fill a card with several questions.
+      ...(request.questions.length === 1 && {
+        answer: (text: string) =>
+          this.chat.handleQuestionResponse(
+            { id: request.id, answers: { [question.question]: text } },
+            tabId,
+          ),
+      }),
+    };
+  }
+
+  private lastReplyId(tabId: string): string | null {
+    return (
+      this.tabs
+        .findTabByIdAcrossWorkspaces(tabId)
+        ?.tab.messages.filter((message) => message.role === 'assistant')
+        .at(-1)?.id ?? null
+    );
+  }
+
+  private speakWaitingTurn(session: ChatVoiceSession): void {
+    const { tabId, loop } = session;
+    const tab = this.tabs.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    const replyId = this.lastReplyId(tabId);
+    if (!tab?.claudeSessionId || !replyId || replyId === session.handledReplyId)
+      return;
+    session.handledReplyId = replyId;
+    const reason = tab.lastTerminalReason;
+    if (session.stopped || (reason && reason !== 'completed')) return;
+    const { text } = voiceReplySource(
+      {
+        tabId,
+        sessionId: tab.claudeSessionId,
+        finalAssistantMessageId: replyId,
+        lastAssistantMessage: null,
+      },
+      tab,
+    );
+    if (!text) return;
+    this.countSpokenBlock(session, text);
+    const token = session.armFinishedTurn(session.deliveredPulseSeq);
+    if (token !== null) loop.onTurnBoundary(text, token);
+  }
+
+  private countSpokenBlock(session: ChatVoiceSession, reply: string): void {
+    if (!session.loop.speaksReplies) return;
+    const hasBlock = stripSpokenBlock(reply) !== reply;
+    session.blocklessReplies.update((count) => (hasBlock ? 0 : count + 1));
+  }
+
+  private speak(session: ChatVoiceSession, pulse: TerminalTurnPulse): void {
+    const { loop } = session;
+    const replyId =
+      pulse.finalAssistantMessageId ?? this.lastReplyId(session.tabId);
+    if (
+      pulse.classification === 'success' &&
+      replyId !== null &&
+      replyId === session.handledReplyId
+    ) {
+      // Spoken when the turn began to wait for its background work.
+      session.deliveredPulseSeq = pulse.seq;
+      session.stopped = false;
+      return;
+    }
+    session.handledReplyId = replyId;
+    const token = session.armFinishedTurn(pulse.seq);
+    if (token === null) return;
+    if (pulse.classification !== 'success') {
+      const stopped =
+        session.stopped ||
+        pulse.terminalReason === 'aborted_streaming' ||
+        pulse.terminalReason === 'aborted_tools';
+      session.stopped = false;
+      loop.abandonTurn(token, stopped ? 'aborted' : 'failed');
+      return;
+    }
+    session.stopped = false;
+    const tab = this.tabs.findTabByIdAcrossWorkspaces(pulse.tabId)?.tab;
+    const reply = voiceReplySource(pulse, tab);
+    // The recap never holds the block, so only the full reply tells.
+    if (tab?.messages.some((message) => message.id === replyId))
+      this.countSpokenBlock(session, reply.text);
+    // A recap cut to its length limit can end inside a word: show it, do not speak it.
+    const excerpt = reply.truncated ? replyExcerpt(reply.text) : '';
+    if (excerpt && loop.speaksReplies) loop.showReplyCaption(excerpt);
+    loop.onTurnBoundary(reply.text, token, !excerpt);
+  }
+
+  private publishPresence(): void {
+    const session = this.current();
+    const active = session?.store.voiceActive();
+    const state = session?.store.voiceState();
+    const micOpen = session?.store.captureOpen() ?? false;
+    const muted = session?.store.muted() ?? false;
+    if (!session?.ownerToken) return;
+    this.voiceOwner.publishPresence(
+      session.ownerToken,
+      active
+        ? {
+            state:
+              state === 'listening' ||
+              state === 'speaking' ||
+              state === 'thinking'
+                ? state
+                : 'idle',
+            micOpen,
+            muted,
+          }
+        : null,
+    );
+  }
+}

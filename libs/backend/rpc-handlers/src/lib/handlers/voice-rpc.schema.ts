@@ -3,12 +3,15 @@ import { z } from 'zod';
 const MAX_DECODED_BYTES = 25 * 1024 * 1024;
 const MAX_BASE64_LENGTH = Math.ceil(MAX_DECODED_BYTES / 3) * 4;
 
+const PROVIDER_ID = z.enum(['local', 'elevenlabs']);
+
 export const VoiceTranscribeParamsSchema = z.object({
   audioBase64: z
     .string()
     .min(1, 'audioBase64 must be a non-empty string')
     .max(MAX_BASE64_LENGTH, 'audioBase64 exceeds the 25MB size limit'),
   mimeType: z.string().min(1, 'mimeType must be a non-empty string'),
+  expectedProviderId: PROVIDER_ID.optional(),
 });
 
 export type VoiceTranscribeParamsParsed = z.infer<
@@ -103,7 +106,6 @@ export type VoiceSynthesizeParamsParsed = z.infer<
 // --- Provider-agnostic voice surface (FR-8) -------------------------------
 
 /** The set of selectable voice providers. */
-const PROVIDER_ID = z.enum(['local', 'elevenlabs']);
 
 /** A generic non-secret identifier (voice id, model id, output format). */
 const CONFIG_ID = z

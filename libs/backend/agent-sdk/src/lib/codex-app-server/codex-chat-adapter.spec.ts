@@ -1108,6 +1108,17 @@ describe('CodexChatAdapter', () => {
     await h.adapter.dispose();
   });
 
+  it('forwards a trailing reminder block unchanged', async () => {
+    const h = setup();
+    const prompt = 'more\n\n<system-reminder>\nSpeak.\n</system-reminder>';
+    const stream = await h.adapter.startChatSession({ tabId, prompt });
+    for await (const event of stream) void event;
+    expect(h.context.startTurn).toHaveBeenCalledWith(
+      expect.objectContaining({ text: prompt }),
+    );
+    await h.adapter.dispose();
+  });
+
   it('applies turn preparation only after a follow-up skill is resolved', async () => {
     const h = setup();
     await h.adapter.startChatSession({ tabId });
