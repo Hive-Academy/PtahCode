@@ -11,6 +11,11 @@ import {
 } from '@angular/core';
 import type { DoCheck } from '@angular/core';
 import { NgTemplateOutlet } from '@angular/common';
+import type { SessionVoice } from '@ptah-extension/chat-state';
+import {
+  SessionVoiceMarkComponent,
+  sessionVoiceLabel,
+} from '../../atoms/session-voice-mark.component';
 import type {
   CompactGitState,
   CompactLinkedTask,
@@ -47,7 +52,11 @@ const EMPTY_LANES: CompactLaneSummary = {
   selector: 'ptah-compact-rail-card',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [CompactRailMetaComponent, NgTemplateOutlet],
+  imports: [
+    CompactRailMetaComponent,
+    NgTemplateOutlet,
+    SessionVoiceMarkComponent,
+  ],
   host: {
     class:
       'rc-card block relative overflow-hidden rounded-lg border border-base-content/10 text-base-content',
@@ -331,6 +340,9 @@ const EMPTY_LANES: CompactLaneSummary = {
         <span class="rc-ellipsis flex-1 font-semibold" [title]="title()">{{
           title()
         }}</span>
+        @if (voice(); as mark) {
+          <ptah-session-voice-mark [voice]="mark" />
+        }
         @if (visibleChildCount() > 0) {
           <span
             class="rc-child-count rc-pill shrink-0 rounded px-1 text-[10px]"
@@ -560,6 +572,8 @@ export class CompactRailCardComponent implements DoCheck {
   readonly linkedTask = input<CompactLinkedTask | null>(null);
   readonly state = input<CompactRailState>('idle');
   readonly density = input<CompactRailDensity>('comfortable');
+  /** Set only while this session owns live voice. */
+  readonly voice = input<SessionVoice | null>(null);
   readonly focused = input(false);
   readonly tabStop = input(false);
   readonly innerTabbable = input(false);
@@ -641,8 +655,12 @@ export class CompactRailCardComponent implements DoCheck {
   );
   readonly selectName = computed(
     () =>
-      `${this.title()}${this.childOf() !== null ? ', child session of ' + this.childOf() : ''}${this.childCount() > 0 ? ', ' + this.childCountTooltip() : ''}, ${this.stateLabel()}${this.branch() ? ', branch ' + this.branch() : ''}${this.linkedTask() ? ', task ' + this.linkedTask()?.taskId : ''}${this.callout()?.kind === 'permission' ? ', asks permission' : ''}${this.focused() ? ', in focus' : ''}`,
+      `${this.title()}${this.childOf() !== null ? ', child session of ' + this.childOf() : ''}${this.childCount() > 0 ? ', ' + this.childCountTooltip() : ''}, ${this.stateLabel()}${this.voiceName()}${this.branch() ? ', branch ' + this.branch() : ''}${this.linkedTask() ? ', task ' + this.linkedTask()?.taskId : ''}${this.callout()?.kind === 'permission' ? ', asks permission' : ''}${this.focused() ? ', in focus' : ''}`,
   );
+  private readonly voiceName = computed(() => {
+    const voice = this.voice();
+    return voice ? `, ${sessionVoiceLabel(voice)}` : '';
+  });
   readonly stateLabel = computed(() => compactRailStateLabel(this.state()));
   readonly treeName = computed(() => {
     const relation = this.treeRelation();
@@ -654,7 +672,7 @@ export class CompactRailCardComponent implements DoCheck {
           branch: this.branch(),
           task: this.linkedTask()?.taskId ?? null,
           asksPermission: this.callout()?.kind === 'permission',
-        })
+        }) + this.voiceName()
       : '';
   });
   /** Every CLI lane of the session, including rows capped into `+N more`. */

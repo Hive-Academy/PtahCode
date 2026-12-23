@@ -1,7 +1,7 @@
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import {
-  CommandCenterVoiceSessionService,
+  VoiceOwnerService,
   TabManagerService,
 } from '@ptah-extension/chat-state';
 import {
@@ -121,7 +121,7 @@ describe('ChatAttentionSourceService', () => {
           },
         },
         {
-          provide: CommandCenterVoiceSessionService,
+          provide: VoiceOwnerService,
           useValue: { isActive: voice },
         },
         {

@@ -16,17 +16,19 @@ describe('Command Center accessible page integration', () => {
       fixture.nativeElement.querySelector('ptah-command-work-list'),
     ).not.toBeNull();
     expect(
-      fixture.nativeElement.querySelector('ptah-command-mic-controls button'),
+      fixture.nativeElement.querySelector('ptah-voice-mic-controls button'),
     ).not.toBeNull();
     // The orb is the voice control; Ptah voice controls show only while Ptah speaks (D35).
     expect(
-      fixture.nativeElement.querySelector('ptah-command-voice-orb [data-testid="orb-button"]'),
+      fixture.nativeElement.querySelector(
+        'ptah-voice-orb [data-testid="orb-button"]',
+      ),
     ).not.toBeNull();
     expect(
-      fixture.nativeElement.querySelector('ptah-command-voice-output-controls button'),
+      fixture.nativeElement.querySelector('ptah-voice-output-controls button'),
     ).toBeNull();
     expect(
-      fixture.nativeElement.querySelector('ptah-command-draft-composer textarea'),
+      fixture.nativeElement.querySelector('ptah-voice-draft-composer textarea'),
     ).not.toBeNull();
     fixture.destroy();
   });
@@ -44,18 +46,30 @@ describe('Command Center accessible page integration', () => {
     const abort = jest.spyOn(page.coordinator, 'stop');
     const control = (selector: string): HTMLButtonElement | null =>
       fixture.nativeElement.querySelector(selector);
-    const expectReachable = (button: HTMLButtonElement | null, name: string) => {
+    const expectReachable = (
+      button: HTMLButtonElement | null,
+      name: string,
+    ) => {
       expect(button).not.toBeNull();
       expect(
-        (button?.getAttribute('aria-label') ?? button?.textContent ?? '').trim(),
+        (
+          button?.getAttribute('aria-label') ??
+          button?.textContent ??
+          ''
+        ).trim(),
       ).toContain(name);
       expect(button?.disabled).toBe(false);
       expect(button?.getAttribute('tabindex')).not.toBe('-1');
     };
 
-    page.store.setProvider({ transcription: true, synthesis: true, stt: null, tts: null });
+    page.store.setProvider({
+      transcription: true,
+      synthesis: true,
+      stt: null,
+      tts: null,
+    });
     fixture.detectChanges();
-    const orb = control('ptah-command-voice-orb [data-testid="orb-button"]');
+    const orb = control('ptah-voice-orb [data-testid="orb-button"]');
     expectReachable(orb, '');
     expect(orb?.getAttribute('aria-label')?.trim()).toBeTruthy();
     orb?.click();
@@ -64,8 +78,9 @@ describe('Command Center accessible page integration', () => {
     page.store.setVoiceOutputState('speaking');
     fixture.detectChanges();
     expect(
-      fixture.nativeElement
-        .querySelector('[role="group"][aria-label="Ptah voice"]'),
+      fixture.nativeElement.querySelector(
+        '[role="group"][aria-label="Ptah voice"]',
+      ),
     ).not.toBeNull();
     expectReachable(control('[data-output-pause]'), 'Pause');
     expectReachable(control('[data-output-skip]'), 'Skip');
@@ -93,7 +108,7 @@ describe('Command Center accessible page integration', () => {
     fixture.componentInstance.page.coordinator.chooseCurrentTab();
     fixture.detectChanges();
     const field: HTMLTextAreaElement = fixture.nativeElement.querySelector(
-      'ptah-command-draft-composer textarea',
+      'ptah-voice-draft-composer textarea',
     );
     expect(
       fixture.nativeElement.querySelector(`label[for="${field.id}"]`)
@@ -103,7 +118,11 @@ describe('Command Center accessible page integration', () => {
     field.dispatchEvent(new Event('input'));
     fixture.detectChanges();
     field.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+      }),
     );
     for (let i = 0; i < 5; i++) await fixture.whenStable();
     expect(sender.send).toHaveBeenCalledTimes(1);
