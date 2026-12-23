@@ -37,6 +37,14 @@ function seed(
 describe.each(ALL.map((blueprint) => [blueprint.id, blueprint] as const))(
   'buildBlueprintSeedState: %s',
   (_id, blueprint) => {
+    it('answers the deadline gap from the supplied weeks', () => {
+      const state = seed(blueprint, { deadlineWeeks: 12 });
+      expect(state.questions.find((q) => q.id === 'deadline')).toMatchObject({
+        answer: '12 weeks',
+        source: 'user',
+      });
+    });
+
     it('seeds a state that passes ProjectStateSchema and fits the size limit', () => {
       const state = seed(blueprint);
       expect(ProjectStateSchema.safeParse(state).success).toBe(true);
@@ -265,6 +273,11 @@ describe('buildBlueprintSeedState: build path', () => {
       .options.filter((option) => option.recommended === true)
       .map((option) => option.id);
   }
+
+  it('ignores a platform appearing only in the project name', () => {
+    const state = seed(blueprint, { name: 'Convex Hull Club' });
+    expect(buildPath(state).simple?.why).not.toContain('Convex');
+  });
 
   it('suggests a path from the facts when the user named no platform', () => {
     const state = seed(blueprint, { facts: leaningConvex });

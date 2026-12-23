@@ -10,3 +10,15 @@ export function negatedBefore(text: string, index: number): boolean {
       .pop() ?? '';
   return NEGATION.test(clause.trim().split(/\s+/).slice(-3).join(' '));
 }
+
+const REFUSAL = /\b(?:forbidden|banned|avoid|rejected|ruled out|instead of)\b/;
+const AFTER_REFUSAL =
+  /^\s+(?:(?:is|was|has been)\s+)?(?:forbidden|banned|rejected|not allowed|ruled out|out)\b/;
+
+/** Platform refusals can precede the name or be a short predicate after it. */
+export function refusedPlatform(before: string, after: string): boolean {
+  const prefix = before.trim().split(/\s+/).slice(-8).join(' ');
+  return (
+    NEGATION.test(prefix) || REFUSAL.test(prefix) || AFTER_REFUSAL.test(after)
+  );
+}

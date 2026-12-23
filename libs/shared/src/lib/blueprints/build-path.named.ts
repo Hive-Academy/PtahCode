@@ -10,48 +10,84 @@ import type {
   ProjectDecisionOption,
   ProjectFact,
 } from '../types/project-state.types';
-import { negatedBefore } from './build-path.negation';
+import { refusedPlatform } from './build-path.negation';
 import { NOT_ENOUGH_FACTS } from './build-path.suggestion';
 
 export type NamedPlatform = Extract<ProjectBuildPath, 'supabase' | 'convex'>;
 
-const PLATFORMS: readonly { id: NamedPlatform; label: string; word: RegExp }[] =
-  [
-    { id: 'supabase', label: 'Supabase', word: /\bsupabase\b/i },
-    { id: 'convex', label: 'Convex', word: /\bconvex\b/i },
-  ];
+const PLATFORMS = ['supabase', 'convex'] as const;
+const LABELS: Record<NamedPlatform, string> = {
+  supabase: 'Supabase',
+  convex: 'Convex',
+};
 
 /** The opening of the text that says the user named a platform. */
 const NAMED_PREFIX = 'You named ';
 
-/** Platforms that the user's text or the user's own facts name; none when they name none. */
+const CONNECTOR = '(?:or|vs\\.?|versus|instead of)';
+const OPTION =
+  '(?:supabase|convex|firebase|custom|another|an? alternative|a different)';
+const directAfter = new RegExp(`^\\s+${CONNECTOR}\\s+\\w`);
+const directBefore = new RegExp(`\\w\\s+${CONNECTOR}\\s+$`);
+const otherAfter = new RegExp(
+  `^(?:\\s+[\\w'-]+){0,3}\\s+${CONNECTOR}\\s+(?:a |the )?${OPTION}\\b`,
+);
+const otherBefore = new RegExp(
+  `\\b${OPTION}(?:\\s+[\\w'-]+){0,3}\\s+${CONNECTOR}(?:\\s+[\\w'-]+){0,3}\\s+$`,
+);
+
+export function buildPlatformPreferences(facts: readonly ProjectFact[]): {
+  named: NamedPlatform[];
+  refused: NamedPlatform[];
+} {
+  const named = new Set<NamedPlatform>();
+  const refused = new Set<NamedPlatform>();
+  for (const fact of facts) {
+    if (
+      fact.id === 'name' ||
+      (fact.source !== 'text' && fact.source !== 'user')
+    )
+      continue;
+    const words = fact.quote ?? (fact.source === 'user' ? fact.value : null);
+    if (!words) continue;
+    for (const clause of words
+      .toLowerCase()
+      .replace(/’/g, "'")
+      .replace(/\bvs\./g, 'vs')
+      .split(/[.;!?,\n]|\bbut\b/)) {
+      for (const match of clause.matchAll(/\b(?:supabase|convex)\b/g)) {
+        const platform = match[0] as NamedPlatform;
+        const before = clause.slice(0, match.index);
+        const after = clause.slice(match.index + platform.length);
+        if (refusedPlatform(before, after)) {
+          refused.add(platform);
+        } else if (
+          !directBefore.test(before) &&
+          !otherBefore.test(before) &&
+          !directAfter.test(after) &&
+          !otherAfter.test(after)
+        ) {
+          named.add(platform);
+        }
+      }
+    }
+  }
+  return {
+    named: PLATFORMS.filter((id) => named.has(id) && !refused.has(id)),
+    refused: [...refused],
+  };
+}
+
 export function namedBuildPlatforms(
   facts: readonly ProjectFact[],
 ): NamedPlatform[] {
-  const said = facts
-    .filter((fact) => fact.source === 'text' || fact.source === 'user')
-    .map((fact) => fact.quote ?? (fact.source === 'user' ? fact.value : null))
-    .filter(
-      (text): text is string =>
-        text != null && !/\b(or|vs|versus|instead\s+of)\b/i.test(text),
-    )
-    .map((text) => text.toLowerCase().replace(/’/g, "'"));
-  return PLATFORMS.filter((platform) =>
-    said.some((text) => {
-      const match = platform.word.exec(text);
-      return match !== null && !negatedBefore(text, match.index);
-    }),
-  ).map((platform) => platform.id);
-}
-
-function labelOf(id: NamedPlatform): string {
-  return PLATFORMS.find((platform) => platform.id === id)?.label ?? id;
+  return buildPlatformPreferences(facts).named;
 }
 
 /** The plain text for a decision whose platform the user named. */
 export function describeNamedPlatform(names: readonly NamedPlatform[]): string {
   return (
-    `${NAMED_PREFIX}${names.map(labelOf).join(' and ')}. ` +
+    `${NAMED_PREFIX}${names.map((name) => LABELS[name]).join(' and ')}. ` +
     'Ptah does not suggest another build path next to that. ' +
     'Check that this is what you want before you answer.'
   );
@@ -60,7 +96,7 @@ export function describeNamedPlatform(names: readonly NamedPlatform[]): string {
 /** True for a `why` that the host wrote, so the host may replace it. */
 export function isHostWritten(why: string | undefined): boolean {
   return (
-    why === undefined ||
+    !why?.trim() ||
     why.startsWith('Ptah suggests ') ||
     why.startsWith(NOT_ENOUGH_FACTS) ||
     why.startsWith(NAMED_PREFIX)
@@ -78,6 +114,9 @@ export function applyNamedPlatform<T extends ProjectDecisionOption>(
   why: string | undefined,
   names: readonly NamedPlatform[],
 ): { options: T[]; why: string } {
+  const offered = names.filter((name) =>
+    options.some((option) => option.id === name),
+  );
   return {
     options: options.map((option) => {
       if (
@@ -89,6 +128,11 @@ export function applyNamedPlatform<T extends ProjectDecisionOption>(
       const { recommended: _cleared, ...rest } = option;
       return rest as T;
     }),
-    why: isHostWritten(why) ? describeNamedPlatform(names) : (why ?? ''),
+    why:
+      offered.length === 0
+        ? NOT_ENOUGH_FACTS
+        : isHostWritten(why)
+          ? describeNamedPlatform(offered)
+          : (why ?? ''),
   };
 }

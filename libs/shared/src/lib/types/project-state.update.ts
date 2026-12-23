@@ -290,6 +290,27 @@ function referrersOf(
   return names;
 }
 
+// Fields carrying authored content. Lifecycle flags and references can change
+// independently of the text and estimates supplied by the blueprint.
+const BLUEPRINT_CONTENT_FIELDS = new Set([
+  'label',
+  'answer',
+  'description',
+  'value',
+  'quote',
+  'editedFrom',
+  'why',
+  'simple',
+  'learn',
+  'name',
+  'role',
+  'pathMap',
+  'title',
+  'explain',
+  'expensiveAfter',
+  'level',
+]);
+
 /** Upsert one list. A new id must arrive as a full item; a known id merges shallowly. */
 function upsertList<T extends { id: string; source?: ProjectValueSource }>(
   key: ListKey,
@@ -346,6 +367,24 @@ function upsertList<T extends { id: string; source?: ProjectValueSource }>(
       if (value !== undefined) {
         (merged as Record<string, unknown>)[field] = value;
       }
+    }
+    if (existing.source === 'blueprint' && merged.source === 'blueprint') {
+      const changed = Object.entries(patch).some(([field, value]) => {
+        const previous = (existing as Record<string, unknown>)[field];
+        if (
+          field === 'options' &&
+          Array.isArray(previous) &&
+          Array.isArray(value)
+        ) {
+          return !sameOptions(previous, value);
+        }
+        return (
+          value !== undefined &&
+          BLUEPRINT_CONTENT_FIELDS.has(field) &&
+          canonicalJson(previous) !== canonicalJson(value)
+        );
+      });
+      if (changed) merged.source = 'agent';
     }
     list[at] = merged;
   });

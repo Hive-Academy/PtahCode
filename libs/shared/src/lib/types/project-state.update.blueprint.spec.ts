@@ -103,7 +103,7 @@ describe('applyProjectStateUpdate: blueprint values belong to the host', () => {
     expect(messages(result)).toContain('set by the blueprint seed only');
   });
 
-  it('lets a patch repeat source blueprint on an item that already has it', () => {
+  it('attributes a changed label to the agent even when the patch repeats blueprint', () => {
     const result = apply({
       upsert: {
         groups: [{ id: 'buyers', label: 'Shoppers', source: 'blueprint' }],
@@ -113,6 +113,21 @@ describe('applyProjectStateUpdate: blueprint values belong to the host', () => {
     if (result.kind === 'written') {
       expect(result.state.groups[0]).toMatchObject({
         label: 'Shoppers',
+        source: 'agent',
+      });
+    }
+  });
+
+  it('keeps blueprint provenance on an identical patch', () => {
+    const result = apply({
+      upsert: {
+        groups: [{ id: 'buyers', label: 'Buyers', source: 'blueprint' }],
+      },
+    });
+    expect(result.kind).toBe('written');
+    if (result.kind === 'written') {
+      expect(result.state.groups[0]).toMatchObject({
+        label: 'Buyers',
         source: 'blueprint',
       });
     }
@@ -180,6 +195,107 @@ describe('applyProjectStateUpdate: build path with a named platform', () => {
     quote: 'We want to use Supabase.',
     source: 'text',
   };
+
+  it('attributes a rewritten option estimate to the agent', () => {
+    const state = seedWith([]);
+    const decision = buildPath(state);
+    const updated = write(state, {
+      upsert: {
+        decisions: [
+          {
+            id: decision.id,
+            options: decision.options.map((o, i) =>
+              i === 0 ? { ...o, costNow: 'New estimate' } : o,
+            ),
+          },
+        ],
+      },
+    });
+    expect(buildPath(updated).source).toBe('agent');
+  });
+
+  it.each([{}, { source: 'blueprint' }])(
+    'attributes an edited blueprint answer to the agent with %j',
+    (source) => {
+      const state = write(seedWith([]), {
+        upsert: {
+          questions: [{ id: 'countries', answer: 'Several', ...source }],
+        },
+      });
+      expect(state.questions.find((q) => q.id === 'countries')?.source).toBe(
+        'agent',
+      );
+    },
+  );
+
+  it.each([
+    'We do not want to use Supabase',
+    'Supabase is forbidden',
+    'no Supabase',
+    'without Convex',
+    'avoid Convex',
+    'Convex is not allowed',
+    'Convex is ruled out',
+    'We ruled out Convex',
+    'Convex is out',
+    'Convex is banned',
+    'Convex was rejected',
+    'We would rather not use Convex',
+  ])('keeps a refused platform out of the refresh for "%s"', (quote) => {
+    const state = write(seedWith(LEANS_CONVEX), {
+      upsert: { facts: [{ ...NAMES_SUPABASE, quote }] },
+    });
+    const platform = quote.includes('Convex') ? 'Convex' : 'Supabase';
+    expect(buildPath(state).simple?.why).not.toContain(platform);
+    expect(recommended(state)).not.toContain(platform.toLowerCase());
+  });
+
+  it('recognizes a platform when the alternatives are its uses', () => {
+    const state = write(seedWith(LEANS_CONVEX), {
+      upsert: {
+        facts: [
+          {
+            ...NAMES_SUPABASE,
+            quote: 'We use Supabase for auth or storage',
+          },
+        ],
+      },
+    });
+    expect(buildPath(state).simple?.why).toContain('You named Supabase');
+  });
+
+  it.each(['', '   '])('replaces a blank agent explanation (%j)', (why) => {
+    const seed = seedWith(LEANS_CONVEX);
+    const decision = buildPath(seed);
+    const state = write(seed, {
+      upsert: {
+        facts: [NAMES_SUPABASE],
+        decisions: [{ id: decision.id, simple: { ...decision.simple, why } }],
+      },
+    });
+    expect(buildPath(state).simple?.why).toContain('You named Supabase');
+  });
+
+  it.each([false, true])(
+    'clears advice when the scored or named option is removed (named=%s)',
+    (named) => {
+      const state = seedWith(LEANS_CONVEX);
+      const decision = buildPath(state);
+      const changed = write(state, {
+        upsert: {
+          facts: named ? [{ ...NAMES_SUPABASE, quote: 'We use Convex' }] : [],
+          decisions: [
+            {
+              id: decision.id,
+              options: decision.options.filter((o) => o.id !== 'convex'),
+            },
+          ],
+        },
+      });
+      expect(recommended(changed)).toEqual([]);
+      expect(buildPath(changed).simple?.why).not.toContain('Convex');
+    },
+  );
 
   it('starts with the suggestion from the facts when the text names no platform', () => {
     expect(recommended(seedWith(LEANS_CONVEX))).toEqual(['convex']);

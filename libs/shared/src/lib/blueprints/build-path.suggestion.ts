@@ -47,6 +47,7 @@ export type BuildPathSignalId =
 
 export interface BuildPathSuggestionInput {
   facts: readonly ProjectFact[];
+  excludedPaths?: readonly ProjectBuildPath[];
   /** Product-kind needs; a project without a blueprint passes `{}`. */
   needs: Partial<BuildPathNeeds>;
 }
@@ -474,12 +475,15 @@ export function suggestBuildPath(
   }
   const ranked = [...PATHS].sort((a, b) => scores[b] - scores[a]);
   const [best, second] = ranked;
-  if (scores[best] - scores[second] < BUILD_PATH_MIN_LEAD) {
+  const excluded = input.excludedPaths?.includes(best);
+  if (excluded || scores[best] - scores[second] < BUILD_PATH_MIN_LEAD) {
     return {
       status: 'not-enough-facts',
       because: [],
       missing,
-      note: 'No clear leader among the three paths.',
+      note: excluded
+        ? NOT_ENOUGH_FACTS
+        : 'No clear leader among the three paths.',
     };
   }
   return {

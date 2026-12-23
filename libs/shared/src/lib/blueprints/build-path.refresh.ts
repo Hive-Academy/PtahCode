@@ -10,12 +10,17 @@
  */
 
 import type {
+  ProjectBuildPath,
   ProjectDecision,
   ProjectFact,
   ProjectState,
 } from '../types/project-state.types';
+import { PROJECT_BUILD_PATHS } from '../types/project-state.types';
 import type { BuildPathNeeds } from './blueprint.types';
-import { applyNamedPlatform, namedBuildPlatforms } from './build-path.named';
+import {
+  applyNamedPlatform,
+  buildPlatformPreferences,
+} from './build-path.named';
 import {
   describeBuildPathSuggestion,
   markSuggestedOption,
@@ -74,8 +79,17 @@ function suggestedOptions(
   decision: ProjectDecision,
   facts: ProjectFact[],
   needs: Partial<BuildPathNeeds>,
+  excludedPaths: readonly ProjectBuildPath[],
 ): { options: ProjectDecision['options']; why: string } {
-  const suggestion = suggestBuildPath({ facts, needs });
+  const suggestion = suggestBuildPath({
+    facts,
+    needs,
+    excludedPaths: PROJECT_BUILD_PATHS.filter(
+      (path) =>
+        excludedPaths.includes(path) ||
+        !decision.options.some((option) => option.id === path),
+    ),
+  });
   return {
     options: markSuggestedOption(decision.options, suggestion),
     why: describeBuildPathSuggestion(suggestion),
@@ -101,11 +115,11 @@ export function refreshBuildPathSuggestion(
   const decision = state.decisions[index];
   // A named platform is the user's choice, not a score. Nothing else stays
   // recommended next to it, and an earlier suggestion for another path goes.
-  const named = namedBuildPlatforms(state.facts);
+  const { named, refused } = buildPlatformPreferences(state.facts);
   const { options, why } =
     named.length > 0
       ? applyNamedPlatform(decision.options, decision.simple?.why, named)
-      : suggestedOptions(decision, factsOf(state), needs);
+      : suggestedOptions(decision, factsOf(state), needs, refused);
   const simple = {
     what: decision.title,
     meaning: decision.explain,

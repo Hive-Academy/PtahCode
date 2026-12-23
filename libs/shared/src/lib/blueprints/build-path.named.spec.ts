@@ -61,12 +61,25 @@ describe('namedBuildPlatforms', () => {
     'We do not want Supabase, they ran an outage on us',
     'We don’t use Supabase',
     'Supabase vs Firebase',
+    'Supabase or Convex',
+    'Supabase vs Convex',
+    'Supabase or DynamoDB',
+    'DynamoDB versus Convex',
+    'We tried Convex and later ruled out Convex',
     'Supabase versus Firebase',
     'Supabase or Convex, undecided',
     'Convex instead of Supabase',
   ])('asks for a choice when the user says "%s"', (words) => {
     expect(namedBuildPlatforms([fact(words)])).toEqual([]);
     expect(namedBuildPlatforms([fact('Supabase', 'text', words)])).toEqual([]);
+  });
+
+  it('scopes refusals to their sentence', () => {
+    expect(
+      namedBuildPlatforms([
+        fact('We ruled out Firebase. Convex is our choice.'),
+      ]),
+    ).toEqual(['convex']);
   });
 
   it('requires the text quote itself to name the platform', () => {

@@ -28,7 +28,10 @@ import type {
 } from '../types/project-state.types';
 import type { NewProjectUnknownFact } from '../types/rpc/rpc-harness.types';
 import type { Blueprint, BlueprintGroup } from './blueprint.types';
-import { applyNamedPlatform, namedBuildPlatforms } from './build-path.named';
+import {
+  applyNamedPlatform,
+  buildPlatformPreferences,
+} from './build-path.named';
 import { suggestBuildPath } from './build-path.suggestion';
 import { applyBuildPathSuggestion } from './data/build-path.decision';
 
@@ -297,7 +300,7 @@ export function buildBlueprintSeedState(
       (fact.value ?? '').trim() !== '',
   );
   // A platform the user named is theirs to choose: nothing else is suggested.
-  const namedPlatforms = namedBuildPlatforms(facts);
+  const { named: namedPlatforms, refused } = buildPlatformPreferences(facts);
   const buildPathSuggestion = suggestBuildPath({
     facts:
       scaleAnswer === null || scaleGap === undefined || scaleKnown
@@ -312,7 +315,15 @@ export function buildBlueprintSeedState(
             },
           ],
     needs: blueprint.needs,
+    excludedPaths: refused,
   });
+
+  const questionAnswers = { ...answers };
+  const weeks = input.deadlineWeeks;
+  const deadlineText = `${weeks} ${weeks === 1 ? 'week' : 'weeks'}`;
+  if (weeks !== undefined && answerText(answers['deadline']) === null) {
+    questionAnswers['deadline'] = deadlineText;
+  }
 
   const { groups, kept } = buildGroups(blueprint, input.groups);
   const candidate: ProjectState = {
@@ -371,7 +382,7 @@ export function buildBlueprintSeedState(
           ? {}
           : { learn: structuredClone(decision.learn) }),
       })),
-    questions: buildQuestions(blueprint, answers),
+    questions: buildQuestions(blueprint, questionAnswers),
     roadmap: blueprint.roadmap.map((item) => ({
       id: item.id,
       label: item.label,
@@ -395,9 +406,7 @@ export function buildBlueprintSeedState(
       ? {}
       : {
           deadline: {
-            label: `Launch in about ${input.deadlineWeeks} ${
-              input.deadlineWeeks === 1 ? 'week' : 'weeks'
-            }`,
+            label: `Launch in about ${deadlineText}`,
             weeks: input.deadlineWeeks,
             source: 'user' as const,
           },
