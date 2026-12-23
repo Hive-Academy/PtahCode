@@ -40,12 +40,13 @@ const REFUSED_SEQUENCES: readonly RefusedSequence[] = [
 ];
 
 /**
- * Options that make an otherwise read-only command write to a file the
- * caller names. A command with one of them is never allowed without a prompt.
- * Git accepts a short form of a long option, so the check looks at the start.
+ * The git option that makes an otherwise read-only command write to a file the
+ * caller names. Git takes a short form of a long option only when it is not
+ * the start of another option, and `--output` has other options with the same
+ * start, so only the full name is a risk. Options such as `--ours` stay free.
  */
 function writesNamedFile(token: string): boolean {
-  return token.startsWith('--ou');
+  return token === '--output' || token.startsWith('--output=');
 }
 
 function tokenize(text: string): string[] {

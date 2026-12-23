@@ -87,7 +87,6 @@ describe('evaluateUnattendedBash', () => {
     'git diff --output=/tmp/x',
     'git log --output=x',
     'git show --output x',
-    'git diff --outp=x',
   ])('refuses an option that writes to a named file: %s', (command) => {
     const decision = evaluateUnattendedBash(command, ['git diff', 'git log', 'git show']);
     expect(decision.allowed).toBe(false);
@@ -100,6 +99,13 @@ describe('evaluateUnattendedBash', () => {
   ])('does not treat an option of another tool as a git option: %s', (command) => {
     expect(evaluateUnattendedBash(command, ['npx nx', 'npm test']).allowed).toBe(true);
   });
+
+  it.each(['git diff --ours', 'git diff --output-indicator-new=+', 'git log --oneline --outline'])(
+    'does not refuse another option that starts the same way: %s',
+    (command) => {
+      expect(evaluateUnattendedBash(command, ['git diff', 'git log']).allowed).toBe(true);
+    },
+  );
 
   it('allows a file name that starts with --ou after a bare --', () => {
     expect(evaluateUnattendedBash('git diff -- --outline.md', ['git diff']).allowed).toBe(true);

@@ -36,6 +36,12 @@ export class SystemCliLaneResumer implements LaneResumer {
     const limited =
       info.limitedByChild === true ||
       this.limitedParent?.(info.parentSessionId, info.unrestrictedByChild) === true;
+    // A stored limit with no stored level, or with yolo, resumes at plan.
+    const stored = info.effectivePolicy;
+    const policy =
+      info.limitedByChild === true && (!stored?.permission || stored.permission === 'yolo')
+        ? { permission: 'plan' as const }
+        : stored;
     try {
       await this.manager.releaseIdleForResume(info.agentId);
       return await this.manager.spawn({
@@ -58,9 +64,9 @@ export class SystemCliLaneResumer implements LaneResumer {
           ? { parentLevel: this.parentLevel(info.parentSessionId) } : {}),
         ptahCliId: info.ptahCliId,
         resumedFromAgentId: info.agentId,
-        permission: info.effectivePolicy?.permission,
-        network: info.effectivePolicy?.network,
-        resumePolicy: info.effectivePolicy,
+        permission: policy?.permission,
+        network: policy?.network,
+        resumePolicy: policy,
       });
     } catch (error: unknown) {
       if (error instanceof LaneTurnInputRefusal)
