@@ -2048,10 +2048,15 @@ export class PluginLoaderService {
    * The skillId is the directory name (matching HarnessManifestBuilder skill slugs).
    *
    * @param pluginPaths - Absolute paths to plugin directories
+   * @param workspaceRoot - Folder whose disabled skills mark `invocability`.
+   *   Omitted: the active folder, as before.
    * @returns Flat list of PluginSkillEntry with directory-name-based skillId
    */
-  discoverSkillsForPlugins(pluginPaths: string[]): PluginSkillEntry[] {
-    return this.scanPluginSkills(pluginPaths).skills;
+  discoverSkillsForPlugins(
+    pluginPaths: string[],
+    workspaceRoot?: string,
+  ): PluginSkillEntry[] {
+    return this.scanPluginSkills(pluginPaths, workspaceRoot).skills;
   }
 
   /**
@@ -2066,10 +2071,13 @@ export class PluginLoaderService {
    * broken plugin becomes something the user can see and act on
    * (TASK_2026_354).
    */
-  private scanPluginSkills(pluginPaths: string[]): PluginSkillScan {
+  private scanPluginSkills(
+    pluginPaths: string[],
+    workspaceRoot?: string,
+  ): PluginSkillScan {
     const skills: PluginSkillEntry[] = [];
     const issues: PluginHealthIssue[] = [];
-    const disabledSkillIds = new Set(this.getDisabledSkillIds());
+    const disabledSkillIds = new Set(this.getDisabledSkillIds(workspaceRoot));
 
     for (const pluginPath of pluginPaths) {
       const pluginId = this.pluginIdForPath(pluginPath);

@@ -175,6 +175,7 @@ interface Suite {
     Pick<HarnessPropagationService, 'propagate' | 'propagateWithReport'>
   >;
   platformCommands: MockPlatformCommands;
+  workspaceProvider: ReturnType<typeof createMockWorkspaceProvider>;
   container: MockContainer;
   workspaceContext: Mocked<HarnessWorkspaceContextService>;
   suggestion: Mocked<HarnessSuggestionService>;
@@ -256,8 +257,9 @@ function buildSuite(folders: string[] = ['/ws']): Suite {
     fingerprint: 'test',
     overlayPluginPaths: ['/plugins'],
   }));
-  pluginLoader.discoverSkillsForPlugins.mockImplementation(() =>
-    workspaceContext.discoverAvailableSkills().map((skill) => ({
+  pluginLoader.discoverSkillsForPlugins.mockImplementation(
+    (_paths: string[], root?: string) =>
+    workspaceContext.discoverAvailableSkills(root).map((skill) => ({
       skillId: skill.id,
       descriptorId: skill.descriptorId,
       invocationName: skill.invocationName,
@@ -458,6 +460,7 @@ function buildSuite(folders: string[] = ['/ws']): Suite {
     pluginLoader,
     harnessPropagation,
     platformCommands,
+    workspaceProvider,
     container,
     workspaceContext,
     suggestion,
@@ -1968,6 +1971,118 @@ describe('HarnessRpcHandlers (thin facade)', () => {
       );
     });
 
+    describe('two open folders', () => {
+      // Real folders with a `.ptah` marker: the handler resolves a root to its
+      // nearest marker folder, so a bare path under a shared temp folder would
+      // resolve to that parent instead.
+      const sandbox = mkdtempSync(join(tmpdir(), 'harness-two-folders-'));
+      const [activeRoot, pinnedRoot, otherRoot] = ['active', 'pinned', 'other'].map(
+        (name) => {
+          const root = join(sandbox, name);
+          mkdirSync(join(root, '.ptah'), { recursive: true });
+          return root;
+        },
+      );
+      afterAll(() => rmSync(sandbox, { recursive: true, force: true }));
+
+      /** The active folder has no plugin skills; the pinned folder has the profile skills. */
+      function twoFolderSuite(): ReturnType<typeof buildSuite> {
+        const suite = buildSuite([activeRoot, pinnedRoot, otherRoot]);
+        withBroadcast(suite);
+        suite.workspaceContext.discoverAvailableSkills.mockImplementation(
+          (root?: string) =>
+            root === pinnedRoot
+              ? installedSkills(...NODE_TS_PROFILE_SKILLS)
+              : [],
+        );
+        suite.handlers.register();
+        return suite;
+      }
+
+      it('reconciles the pinned folder, not the active one', async () => {
+        const suite = twoFolderSuite();
+
+        await getHandler(
+          suite.rpc,
+          'harness:start-new-project',
+        )({ intake: VALID_INTAKE, workspaceRoot: pinnedRoot });
+
+        expect(suite.harnessPropagation.propagate).toHaveBeenCalledWith(
+          pinnedRoot,
+          'harness:start-new-project',
+        );
+        expect(suite.harnessPropagation.propagate).not.toHaveBeenCalledWith(
+          activeRoot,
+          expect.anything(),
+        );
+      });
+
+      it('builds the seed prompt from the skills of the pinned folder', async () => {
+        const suite = twoFolderSuite();
+
+        const result = (await getHandler(
+          suite.rpc,
+          'harness:start-new-project',
+        )({ intake: VALID_INTAKE, workspaceRoot: pinnedRoot })) as Extract<
+          HarnessStartNewProjectResult,
+          { success: true }
+        >;
+
+        expect(
+          suite.workspaceContext.discoverAvailableSkills,
+        ).toHaveBeenCalledWith(pinnedRoot);
+        expect(result.plugins.availableSkillIds).toEqual(
+          expect.arrayContaining(NODE_TS_SKILLS),
+        );
+      });
+
+      it('keeps the pinned folder when the active folder changes during the flow', async () => {
+        const suite = twoFolderSuite();
+        suite.pluginLoader.saveWorkspacePluginConfig.mockImplementation(
+          async () => {
+            suite.workspaceProvider.getWorkspaceRoot.mockReturnValue(otherRoot);
+          },
+        );
+
+        const result = (await getHandler(
+          suite.rpc,
+          'harness:start-new-project',
+        )({ intake: VALID_INTAKE, workspaceRoot: pinnedRoot })) as Extract<
+          HarnessStartNewProjectResult,
+          { success: true }
+        >;
+
+        expect(suite.harnessPropagation.propagate).toHaveBeenCalledWith(
+          pinnedRoot,
+          'harness:start-new-project',
+        );
+        expect(
+          suite.workspaceContext.discoverAvailableSkills,
+        ).not.toHaveBeenCalledWith(otherRoot);
+        expect(result.plugins.availableSkillIds).toEqual(
+          expect.arrayContaining(NODE_TS_SKILLS),
+        );
+      });
+
+      it('harness:initialize lists the skills of the pinned folder', async () => {
+        const suite = twoFolderSuite();
+
+        const result = (await getHandler(
+          suite.rpc,
+          'harness:initialize',
+        )({ workspaceRoot: pinnedRoot })) as {
+          availableSkills: SkillSummary[];
+        };
+
+        expect(
+          suite.workspaceContext.discoverAvailableSkills,
+        ).toHaveBeenCalledWith(pinnedRoot);
+        expect(result.availableSkills.map((skill) => skill.id)).toEqual(
+          NODE_TS_PROFILE_SKILLS,
+        );
+      });
+    });
+
     it('rejects an intake with no brief without touching plugin config', async () => {
       const suite = buildSuite();
       suite.handlers.register();
@@ -2274,6 +2389,29 @@ describe('HarnessRpcHandlers (thin facade)', () => {
       expect(suite.agentFileWriter.writeSubagentFiles).toHaveBeenCalledWith(
         '/pinned/workspace',
         subagents,
+      );
+    });
+
+    it('reconciles the pinned folder, not the active one', async () => {
+      const activeRoot = join(tmpdir(), 'harness-active');
+      const pinnedRoot = join(tmpdir(), 'harness-pinned');
+      const suite = buildSuite([activeRoot, pinnedRoot]);
+      const config = normalizedConfig();
+      suite.configStore.normalizeHarnessConfig.mockReturnValue(config as never);
+      suite.handlers.register();
+
+      await getHandler(
+        suite.rpc,
+        'harness:apply',
+      )({ config, outputFormat: 'json', workspaceRoot: pinnedRoot });
+
+      expect(suite.harnessPropagation.propagate).toHaveBeenCalledWith(
+        pinnedRoot,
+        'harness:apply',
+      );
+      expect(suite.harnessPropagation.propagate).not.toHaveBeenCalledWith(
+        activeRoot,
+        expect.anything(),
       );
     });
 

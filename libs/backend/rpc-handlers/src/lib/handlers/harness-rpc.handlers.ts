@@ -375,8 +375,12 @@ export class HarnessRpcHandlers {
    * warning without letting it fail the whole apply — the skill files ARE on
    * disk in the user layer either way, and the next activation heals the copy.
    */
-  private async reconcileHarness(reason: string): Promise<string | null> {
-    const workspaceRoot = this.workspaceProvider.getWorkspaceRoot();
+  private async reconcileHarness(
+    reason: string,
+    targetWorkspaceRoot?: string,
+  ): Promise<string | null> {
+    const workspaceRoot =
+      targetWorkspaceRoot ?? this.workspaceProvider.getWorkspaceRoot();
     if (workspaceRoot === undefined || workspaceRoot === null) return null;
     try {
       const health = await this.harnessPropagation.propagate(
@@ -550,7 +554,8 @@ export class HarnessRpcHandlers {
           this.configStore.loadPresetsFromDisk(),
         ]);
         const availableAgents = this.workspaceContext.getAvailableAgents();
-        const availableSkills = this.workspaceContext.discoverAvailableSkills();
+        const availableSkills =
+          this.workspaceContext.discoverAvailableSkills(pinnedFolder);
         // Return the resolved workspace root so the frontend can PIN it. Later
         // `harness:apply` calls echo this back, keeping file writes bound to the
         // workspace the build started in even after an Electron workspace switch.
@@ -808,7 +813,10 @@ export class HarnessRpcHandlers {
         // left `{ws}/.claude/agents` mirrored into the user layer with nothing
         // fanning it out to Codex, Copilot or Cursor. The pass is idempotent —
         // an apply that changed nothing costs a directory walk.
-        const failure = await this.reconcileHarness('harness:apply');
+        const failure = await this.reconcileHarness(
+          'harness:apply',
+          workspaceRoot ?? undefined,
+        );
         if (failure !== null) {
           warnings.push(`Failed to sync harness skills: ${failure}`);
         }
@@ -1001,12 +1009,12 @@ export class HarnessRpcHandlers {
         await this.pluginLoader.getEffectivePluginConfig(normalizedRoot);
       const effectiveSkills = new Set(
         this.pluginLoader
-          .discoverSkillsForPlugins(effective.overlayPluginPaths)
+          .discoverSkillsForPlugins(effective.overlayPluginPaths, normalizedRoot)
           .map((skill) => skill.descriptorId),
       );
       const disabled = new Set(effective.config.disabledSkillIds);
       const discovered = this.workspaceContext
-        .discoverAvailableSkills()
+        .discoverAvailableSkills(normalizedRoot)
         .filter(
           (skill) =>
             skill.isActive &&
@@ -1181,6 +1189,7 @@ export class HarnessRpcHandlers {
         ) {
           const reconcileFailure = await this.reconcileHarness(
             'harness:start-new-project',
+            workspaceRoot,
           );
           reconcileSucceeded = reconcileFailure === null;
         }
