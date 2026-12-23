@@ -58,11 +58,22 @@ function resolveThroughLinks(base: string, value: string): string {
       if (code !== 'ENOENT' && code !== 'ENOTDIR') {
         throw error;
       }
+      if (isDanglingLink(next)) {
+        throw new Error('a symbolic link in the path has no target');
+      }
       missing = true;
       current = next;
     }
   }
   return current;
+}
+
+function isDanglingLink(candidate: string): boolean {
+  try {
+    return fs.lstatSync(candidate).isSymbolicLink();
+  } catch {
+    return false;
+  }
 }
 
 function isInside(root: string, target: string): boolean {
@@ -100,7 +111,9 @@ export function checkLimitedChildPathArgs(
   if (typeof writableRoot !== 'string' || writableRoot.trim() === '') {
     return { inside: false, reason: 'no writable root is configured' };
   }
-  let laneDirectory = path.resolve(writableRoot);
+  const lexicalRoot = path.resolve(writableRoot);
+  let laneDirectory = lexicalRoot;
+  let lexicalLaneDirectory = lexicalRoot;
   for (const argName of argNames) {
     const raw = input?.[argName];
     if (raw === undefined || raw === null) {
@@ -118,13 +131,22 @@ export function checkLimitedChildPathArgs(
       );
     }
     try {
-      const root = fs.realpathSync(path.resolve(writableRoot));
+      const root = fs.realpathSync(lexicalRoot);
+      // Some consumers resolve ".." as plain text, others follow links first.
+      // Both results must stay inside the worktree.
+      const lexicalTarget = path.resolve(lexicalLaneDirectory, value);
       const target = resolveThroughLinks(laneDirectory, value);
-      if (!isInside(root, target)) {
+      if (
+        !(
+          isInside(lexicalRoot, lexicalTarget) || isInside(root, lexicalTarget)
+        ) ||
+        !isInside(root, target)
+      ) {
         return outside(argName, `${value} is outside the child worktree`);
       }
       if (argName === 'workingDirectory') {
         laneDirectory = target;
+        lexicalLaneDirectory = lexicalTarget;
       }
     } catch (error: unknown) {
       return outside(

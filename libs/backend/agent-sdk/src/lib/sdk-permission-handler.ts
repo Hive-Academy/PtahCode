@@ -1318,7 +1318,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
             childPathCheck && !childPathCheck.inside
               ? `this call needs approval because ${childPathCheck.reason}`
               : `this call needs approval because the child session runs at level ${childLevel} under its parent`,
-            'Reads, status tools, ptah_agent_report, lane tools (ptah_agent_spawn, ptah_agent_message) and task tools (ptah_task_create, ptah_task_update) are available without approval when their path arguments stay inside the child worktree. Do not retry. Report the blocker with ptah_agent_report and continue with other work.',
+            'Reads, status tools, ptah_agent_report, ptah_agent_spawn, ptah_task_create and ptah_task_update are available without approval when their path arguments stay inside the child worktree. To steer a lane, give it a complete brief at the start, read its result, and start a new lane or ask for approval. Do not retry. Report the blocker with ptah_agent_report and continue with other work.',
           )
         : this.buildUnattendedDenyMessage(policy, toolName, outOfPolicyReason);
 

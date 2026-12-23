@@ -21,7 +21,6 @@ export const LIMITED_CHILD_FREE_PTAH_TOOLS: ReadonlySet<string> = new Set([
     'ptah_session_handoff',
     'ptah_session_handoff_ack',
     'ptah_agent_spawn',
-    'ptah_agent_message',
     'ptah_route_decide',
     'ptah_outcome_report',
     'ptah_task_create',
@@ -63,8 +62,10 @@ export const LIMITED_CHILD_PROMPTED_PTAH_TOOLS: ReadonlySet<string> = new Set(
     'ptah_json_validate',
     'ptah_web_search',
     'ptah_lane_usage',
-    // Stop and message control take any lane id of the workspace and have no
-    // owner check yet, so a child must ask first.
+    // Steering tools take any lane id of the workspace and have no owner check
+    // yet, so a child must ask first. A child gives its lane a complete brief at
+    // the start and reads the result. To steer, it starts a new lane or asks.
+    'ptah_agent_message',
     'ptah_agent_stop',
     'ptah_agent_message_control',
     'ptah_session_start',

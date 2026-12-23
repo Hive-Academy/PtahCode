@@ -39,7 +39,9 @@ export function renderSessionChildContract(
       'replies under your name in the parent tab. With no live parent, ' +
       'AskUserQuestion is refused. Decide, note your assumption and continue.',
     'MCP server `ptah` provides ptah_agent_report, ptah_agent_list, ' +
-      'ptah_agent_spawn and ptah_agent_message. Use exact listed names (bare ' +
+      'ptah_agent_spawn and ptah_agent_message. At ask or auto-edit, ' +
+      'ptah_agent_message needs approval: give each lane a complete brief at the start. ' +
+      'Use exact listed names (bare ' +
       'or prefixed). For deferred tools, search `ptah` and call there with the ' +
       'returned identifier. Never guess prefixes.',
     'Send progress, decisions and blockers to the parent via ' +

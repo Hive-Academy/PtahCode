@@ -170,6 +170,7 @@ describe('SdkPermissionHandler — unattended session policy', () => {
     const promptTools = [
       'mcp__ptah__execute_code',
       'mcp__ptah__ptah_future_tool',
+      'mcp__ptah__ptah_agent_message',
       'mcp__ptah__ptah_agent_stop',
       'mcp__ptah__ptah_agent_message_control',
     ];
@@ -232,6 +233,7 @@ describe('SdkPermissionHandler — unattended session policy', () => {
           expect(message).toContain(tool);
           expect(message).toContain(`needs approval because the child session runs at level ${level} under its parent`);
           expect(message).toContain('ptah_agent_report');
+          expect(message).toContain('start a new lane or ask for approval');
         }
       });
 
@@ -286,6 +288,9 @@ describe('SdkPermissionHandler — unattended session policy', () => {
         fs.mkdirSync(root);
         fs.mkdirSync(outside);
         fs.symlinkSync(outside, path.join(root, 'link'));
+        fs.mkdirSync(path.join(root, 'a', 'b', 'c'), { recursive: true });
+        fs.symlinkSync(path.join(root, 'a', 'b', 'c'), path.join(root, 'lnkin'));
+        fs.symlinkSync(path.join(base, 'nowhere'), path.join(root, 'dangling'));
       });
 
       afterEach(() => {
@@ -320,6 +325,8 @@ describe('SdkPermissionHandler — unattended session policy', () => {
         ['ptah_agent_spawn', { workingDirectory: '$ROOT/../main' }],
         ['ptah_agent_spawn', { workingDirectory: '$ROOT', taskFolder: '../main/specs' }],
         ['ptah_agent_spawn', { workingDirectory: ['$OUT'] }],
+        ['ptah_task_create', { worktreePath: '$ROOT/lnkin/../../..' }],
+        ['ptah_agent_spawn', { workingDirectory: '$ROOT', taskFolder: '$ROOT/dangling/x' }],
       ];
       const fill = (input: Record<string, unknown>) =>
         Object.fromEntries(

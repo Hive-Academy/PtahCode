@@ -26,7 +26,7 @@ describe('renderSessionChildContract', () => {
       You are child session "parser fix", started by the parent session orchestrator (11111111-2222-4333-8444-555555555555) with ptah_session_start.
       You work on branch feat/parser-fix in the git worktree /repo/.claude-worktrees/feat-parser-fix-0123456789ab. Stay inside that worktree.
       You run unattended in your tab but users may type there. You can enter plan mode. AskUserQuestion and plan approval (ExitPlanMode) await user replies under your name in the parent tab. With no live parent, AskUserQuestion is refused. Decide, note your assumption and continue.
-      MCP server \`ptah\` provides ptah_agent_report, ptah_agent_list, ptah_agent_spawn and ptah_agent_message. Use exact listed names (bare or prefixed). For deferred tools, search \`ptah\` and call there with the returned identifier. Never guess prefixes.
+      MCP server \`ptah\` provides ptah_agent_report, ptah_agent_list, ptah_agent_spawn and ptah_agent_message. At ask or auto-edit, ptah_agent_message needs approval: give each lane a complete brief at the start. Use exact listed names (bare or prefixed). For deferred tools, search \`ptah\` and call there with the returned identifier. Never guess prefixes.
       Send progress, decisions and blockers to the parent via ptah_agent_report. If \`ptah\` is missing or an offline parent causes refusal, include the full report in this turn’s final message and continue the task.
       Child sessions cannot start sessions (ptah_session_start is refused).
       For initial and later parent fixes, delegate edits to a permitted lane with write paths, read ranges and a focused verify command unless one bounded edit is allowed.
