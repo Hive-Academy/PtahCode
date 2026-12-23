@@ -128,7 +128,8 @@ describe('CommandSceneComponent', () => {
       return snapshot.sprites
         .flatMap(({ image, halo }) => [image, halo])
         .filter(
-          (item): item is HTMLCanvasElement => item instanceof HTMLCanvasElement,
+          (item): item is HTMLCanvasElement =>
+            item instanceof HTMLCanvasElement,
         );
     };
     const previous = currentCanvases();
@@ -146,6 +147,107 @@ describe('CommandSceneComponent', () => {
       expect(canvas.width).toBeGreaterThan(0);
       expect(canvas.height).toBeGreaterThan(0);
     }
+    fixture.destroy();
+  });
+
+  it('rebuilds the idle scene on context restoration and observes visibility and teardown', async () => {
+    sprite.mockRestore();
+    jest.mocked(SpriteCache.prototype.getHalo).mockRestore();
+    jest.mocked(SpriteCache.prototype.getVoiceHalo).mockRestore();
+    const pending = new Map<number, FrameRequestCallback>();
+    let nextId = 0;
+    jest.spyOn(window, 'requestAnimationFrame').mockImplementation((next) => {
+      pending.set(++nextId, next);
+      return nextId;
+    });
+    jest.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      pending.delete(id);
+    });
+    const snapshots = jest.spyOn(CommandSceneRenderer.prototype, 'setSnapshot');
+    const hidden = jest.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    const fixture = await create();
+    fixture.componentRef.setInput('projection', {
+      nodes: [root, { ...root, id: 'a', parentId: root.id, kind: 'agent' }],
+      edges: [],
+    });
+    fixture.detectChanges();
+    const canvas: HTMLCanvasElement =
+      fixture.nativeElement.querySelector('canvas');
+    const resources = () => {
+      const [snap] = snapshots.mock.calls[snapshots.mock.calls.length - 1];
+      return [
+        snap.sprites[0].image,
+        snap.sprites[1].image,
+        snap.sprites[1].halo,
+        snap.voiceHalo,
+      ];
+    };
+    const before = resources();
+    expect(before.every((item) => item instanceof HTMLCanvasElement)).toBe(
+      true,
+    );
+    const paint = (time: number) => {
+      const callbacks = [...pending.values()];
+      pending.clear();
+      context.drawImage.mockClear();
+      for (const callback of callbacks) callback(time);
+      expect(pending.size).toBe(0);
+      expect(context.drawImage).toHaveBeenCalled();
+      return context.drawImage.mock.calls[0][0];
+    };
+    const backdrop = paint(1000);
+    context.createLinearGradient.mockClear();
+    canvas.dispatchEvent(new Event('contextrestored'));
+    fixture.detectChanges();
+    const [parent, child] = fixture.componentInstance.layout().nodes;
+    expect(context.createLinearGradient).toHaveBeenCalledWith(
+      parent.x,
+      parent.y,
+      child.x,
+      child.y,
+    );
+    resources().forEach((item, i) => expect(item).not.toBe(before[i]));
+    const restoredBackdrop = paint(1100);
+    expect(restoredBackdrop).not.toBe(backdrop);
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event('visibilitychange'));
+    canvas.dispatchEvent(new Event('contextrestored'));
+    fixture.detectChanges();
+    expect(pending.size).toBe(0);
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+    fixture.detectChanges();
+    expect(paint(1200)).not.toBe(restoredBackdrop);
+    const remove = jest.spyOn(canvas, 'removeEventListener');
+    fixture.destroy();
+    expect(remove).toHaveBeenCalledWith(
+      'contextrestored',
+      expect.any(Function),
+    );
+    canvas.dispatchEvent(new Event('contextrestored'));
+    expect(pending.size).toBe(0);
+  });
+
+  it('includes failed ids beyond the admission cap in renderer snapshots', async () => {
+    const snapshots = jest.spyOn(CommandSceneRenderer.prototype, 'setSnapshot');
+    const fixture = await create();
+    const failed = Array.from({ length: 24 }, (_, i) => ({
+      ...root,
+      id: 'failed' + i,
+      kind: 'agent',
+      parentId: root.id,
+      state: 'failed',
+    }));
+    fixture.componentRef.setInput('projection', {
+      nodes: [root, ...failed],
+      edges: [],
+    });
+    fixture.detectChanges();
+    const [snap] = snapshots.mock.calls[snapshots.mock.calls.length - 1];
+    expect(snap.layout.nodes.length).toBeLessThan(25);
+    expect(snap.projectedFailedIds).toEqual(
+      new Set(failed.map((node) => node.id)),
+    );
     fixture.destroy();
   });
 
