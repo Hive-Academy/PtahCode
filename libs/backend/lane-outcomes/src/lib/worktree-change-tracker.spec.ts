@@ -2,7 +2,14 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import * as fsPromises from 'node:fs/promises';
 import { WorktreeChangeTracker } from './worktree-change-tracker';
+
+// The real `lstat`, wrapped so a test can make one path vanish.
+jest.mock('node:fs/promises', () => {
+  const actual = jest.requireActual<typeof import('node:fs/promises')>('node:fs/promises');
+  return { ...actual, lstat: jest.fn(actual.lstat) };
+});
 
 describe('WorktreeChangeTracker', () => {
   const tracker = new WorktreeChangeTracker();
@@ -103,6 +110,68 @@ describe('WorktreeChangeTracker', () => {
       tracker.diff(await capture(), await tracker.snapshot(root, '0'.repeat(40)), { startedAtMs }),
     ).toEqual({
       source: null, paths: null, filesChanged: null, linesChanged: null,
+    });
+  });
+
+  describe('a path that vanishes after Git listed it', () => {
+    const lstatMock = jest.mocked(fsPromises.lstat);
+    const realLstat = lstatMock.getMockImplementation();
+    // Another writer in the worktree removes the path between the listing and
+    // the read. The lstat of that one path then fails with the given code.
+    function failRead(name: string, code: string): void {
+      lstatMock.mockImplementation(((path: string, ...rest: unknown[]) => {
+        if (String(path).endsWith('/' + name)) {
+          return Promise.reject(Object.assign(new Error(code), { code }));
+        }
+        return (realLstat as (...args: unknown[]) => Promise<unknown>)(path, ...rest);
+      }) as unknown as typeof fsPromises.lstat);
+    }
+    afterEach(() => lstatMock.mockImplementation(realLstat));
+
+    it('skips an untracked file that is gone and keeps the other files', async () => {
+      write('transient.tmp', 'x');
+      write('kept', 'y');
+      failRead('transient.tmp', 'ENOENT');
+      const snapshot = await capture();
+      expect(snapshot).not.toBeNull();
+      expect([...(snapshot?.files.keys() ?? [])]).toEqual(['kept']);
+    });
+
+    it('reads a listed tracked file that is gone as a deletion', async () => {
+      const startedAtMs = Date.now() + 1;
+      const start = await capture();
+      write('a', 'changed');
+      failRead('a', 'ENOENT');
+      const end = await capture();
+      expect(end?.files.get('a')?.hash).toBeNull();
+      expect(tracker.diff(start, end, { startedAtMs })).toMatchObject({ source: 'git', paths: ['a'] });
+    });
+
+    it('leaves out a listed added file that is gone, because it was never in the base', async () => {
+      write('added', 'x');
+      git('add', 'added');
+      failRead('added', 'ENOENT');
+      const snapshot = await capture();
+      expect(snapshot).not.toBeNull();
+      expect(snapshot?.files.has('added')).toBe(false);
+    });
+
+    it('reports unknown when a path vanished while the baseline was read', async () => {
+      write('transient.tmp', 'x');
+      failRead('transient.tmp', 'ENOENT');
+      const start = await capture();
+      lstatMock.mockImplementation(realLstat);
+      write('new', 'z');
+      const end = await capture();
+      expect(tracker.diff(start, end, { startedAtMs: Date.now() + 5000 })).toEqual({
+        source: null, paths: null, filesChanged: null, linesChanged: null,
+      });
+    });
+
+    it('still reports unknown for any other read error', async () => {
+      write('extra', 'x');
+      failRead('extra', 'EACCES');
+      expect(await capture()).toBeNull();
     });
   });
 
