@@ -197,8 +197,8 @@ interface CachedReading {
   readonly reading: PlanUsageReading;
   readonly readAt: number;
   readonly sequence: number;
-  /** A later read completed without replacing this entry: it may be out of date. */
-  superseded?: boolean;
+  /** The latest read that completed without replacing this entry: it may be out of date. */
+  supersededBy?: number;
 }
 
 interface Flight {
@@ -377,7 +377,7 @@ export class PlanUsageService {
       cached &&
       !(isClaudeConnectionProviderId(target.providerId) && cached.reading.source === 'provider-cli') &&
       !(options.allowCliFallback && cached.reading.status !== 'available') &&
-      (this.now() - cached.readAt < PLAN_USAGE_CACHE_TTL_MS || this.servesWhileRefreshing(cached, options))
+      this.servesCached(cached, options)
     ) {
       if (this.now() - cached.readAt >= PLAN_USAGE_CACHE_TTL_MS) this.refreshInBackground(target, options);
       this.cacheHits += 1;
@@ -415,8 +415,11 @@ export class PlanUsageService {
     return this.join(flight, signal);
   }
 
-  private servesWhileRefreshing(cached: CachedReading, options: PlanUsageRequestOptions): boolean {
-    if (!options.background || cached.superseded || cached.reading.status !== 'available') return false;
+  /** Routing (`background`) trusts only a reading no later read has put in doubt. */
+  private servesCached(cached: CachedReading, options: PlanUsageRequestOptions): boolean {
+    if (!options.background || cached.reading.status !== 'available')
+      return this.now() - cached.readAt < PLAN_USAGE_CACHE_TTL_MS;
+    if (cached.supersededBy !== undefined) return false;
     // The provider's read time: a reader may return a reading it saved earlier.
     const readAt = cached.reading.readAt ?? cached.reading.fetchedAt ?? cached.readAt;
     return this.now() - readAt <= FRESHNESS_MS;
@@ -672,7 +675,8 @@ export class PlanUsageService {
     const key = usageScopeKey(target);
     const cached = this.cache.get(key);
     // A successful read replaces the entry below; every other outcome leaves it marked.
-    if (cached && cached.sequence < sequence) cached.superseded = true;
+    if (cached && cached.sequence < sequence)
+      cached.supersededBy = Math.max(cached.supersededBy ?? 0, sequence);
     if (reading.sourceInvalid) return this.assemble(owner, reading);
     if (cached && cached.sequence > sequence) return this.assemble(owner, cached.reading);
     if (isTransientFailure(reading)) {
@@ -705,7 +709,12 @@ export class PlanUsageService {
     this.failingSince.delete(key);
     // No open session says nothing about the owner; the next read retries.
     if (reading.unavailableReason !== 'no-open-session') {
-      this.cache.set(key, { reading, readAt: this.now(), sequence });
+      // A slow success must not clear the mark of a failure that started after it.
+      const supersededBy = cached?.supersededBy;
+      this.cache.set(key, {
+        reading, readAt: this.now(), sequence,
+        ...(supersededBy !== undefined && supersededBy > sequence && { supersededBy }),
+      });
       this.evictCache();
     }
     if (reading.status === 'available') {

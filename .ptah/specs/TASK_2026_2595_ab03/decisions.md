@@ -9,3 +9,4 @@
 | D5 | A saved reading is not served early after a later read completed without replacing it. | Review finding 1: a sign-out would show confirmed room for up to 15 minutes. |
 | D6 | The 15 minutes start at the provider's read time. `background` with `refresh` does not pin the read. | Review findings 2 and 4. |
 | D7 | Deferred, exists on `main`: the Kimi usage command can start after disposal while its temporary directory is created. | Review finding 3; `kimi-cli-usage.source.ts`, `fallback-usage.runner.ts`. |
+| D8 | D5 and D6 apply to routing inside the 30 s cache time too, and an older read that succeeds late keeps the mark of a newer failure. Other callers keep the 30 s rule. | Re-review findings. |

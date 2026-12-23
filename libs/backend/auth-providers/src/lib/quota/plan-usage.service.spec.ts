@@ -1715,6 +1715,35 @@ describe('PlanUsageService', () => {
         .resolves.toMatchObject({ status: 'stale' });
     });
 
+    it.each([
+      ['a refresh failed', 0, true],
+      ['the provider was read more than 15 minutes ago', FRESHNESS_MS + 1, false],
+    ])('does not serve a just-saved reading to a background caller when %s', async (_case, age, failRefresh) => {
+      const h = harness();
+      h.getAccountUsage.mockResolvedValueOnce(codexAvailable(h.time() - age));
+      await h.service.getOwnerSnapshot(codexTarget());
+      h.getAccountUsage.mockRejectedValue(new Error('signed out'));
+      if (failRefresh) await h.service.getOwnerSnapshot(codexTarget(), { refresh: true });
+
+      await expect(h.service.getOwnerSnapshot(codexTarget(), { background: true }))
+        .resolves.toMatchObject({ status: 'stale' });
+    });
+
+    it('keeps the mark of a newer failure when an older read succeeds after it', async () => {
+      const h = harness();
+      await h.service.getOwnerSnapshot(codexTarget());
+      const slow = deferred<CodexAccountUsageResult>();
+      h.getAccountUsage.mockReturnValueOnce(slow.promise);
+      const older = h.service.getOwnerSnapshot(codexTarget(), { refresh: true });
+      h.getAccountUsage.mockRejectedValue(new Error('signed out'));
+      await h.service.getOwnerSnapshot(codexTarget(), { refresh: true, allowCliFallback: true });
+      slow.resolve(codexAvailable(h.time()));
+      await older;
+
+      await expect(h.service.getOwnerSnapshot(codexTarget(), { background: true }))
+        .resolves.toMatchObject({ status: 'stale' });
+    });
+
     it('still cancels a background refresh when its caller leaves', async () => {
       const h = harness();
       h.getAccountUsage.mockReturnValueOnce(deferred<CodexAccountUsageResult>().promise);
