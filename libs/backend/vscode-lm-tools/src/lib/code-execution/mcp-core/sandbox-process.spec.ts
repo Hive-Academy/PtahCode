@@ -312,12 +312,14 @@ describe('runInSandbox', () => {
 
   it('bounds the bytes of waiting calls', async () => {
     const { child, result } = setup({
-      limits: { maxActiveCalls: 1, maxQueuedBytes: 50 },
+      limits: { maxActiveCalls: 1, maxQueuedBytes: 80 },
       invoke: () => new Promise<string>(() => undefined),
     });
     child.send('C\t1\tfiles.read\t{"n":0,"u":[],"a":[]}');
     await tick();
     child.send(`C\t2\tfiles.read\t{"n":1,"u":[],"a":["${'a'.repeat(30)}"]}`);
+    await tick();
+    expect(child.signals).not.toContain('SIGKILL');
     child.send(`C\t3\tfiles.read\t{"n":1,"u":[],"a":["${'a'.repeat(30)}"]}`);
     await expect(result).rejects.toThrow(/too many pending calls/);
   });
@@ -361,6 +363,39 @@ describe('runInSandbox', () => {
     );
     await expect(result).resolves.toEqual({ k: 's', v: 'first' });
     expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('tries the kill again when the kill call returns false', async () => {
+    const { child, result } = setup();
+    const kill = child.kill.bind(child);
+    let failed = false;
+    child.kill = (signal?: NodeJS.Signals): boolean => {
+      if (!failed) {
+        failed = true;
+        child.signals.push(signal ?? 'SIGTERM');
+        return false;
+      }
+      return kill(signal);
+    };
+    child.send('D\t{"k":"u"}');
+    await result;
+    await until(
+      () => child.signals.filter((s) => s === 'SIGKILL').length === 2,
+      'second kill',
+    );
+  });
+
+  it('does not try the kill again after the process ended', async () => {
+    const { child, result } = setup();
+    child.kill = (signal?: NodeJS.Signals): boolean => {
+      child.signals.push(signal ?? 'SIGTERM');
+      child.end(null, 'SIGKILL');
+      return false;
+    };
+    child.send('D\t{"k":"u"}');
+    await result;
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(child.signals.filter((s) => s === 'SIGKILL')).toHaveLength(1);
   });
 
   it('tries the kill again when the first kill call fails', async () => {

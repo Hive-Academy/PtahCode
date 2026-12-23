@@ -384,18 +384,30 @@ function decodeCallArguments(raw: unknown): unknown[] {
  * and the kill is tried once more after a short delay.
  */
 function killChild(child: SandboxProcess): void {
+  let ended = false;
+  let retry: NodeJS.Timeout | undefined;
+  const stop = (): void => {
+    ended = true;
+    if (retry) clearTimeout(retry);
+  };
+  child.on('exit', stop);
+  child.on('close', stop);
+  let sent = false;
   try {
-    child.kill('SIGKILL');
+    sent = child.kill('SIGKILL');
   } catch {
-    const retry = setTimeout(() => {
-      try {
-        child.kill('SIGKILL');
-      } catch {
-        /* the next exit or close event removes the child, or the exit hook kills it */
-      }
-    }, KILL_RETRY_MS);
-    retry.unref?.();
+    sent = false;
   }
+  // `kill` returns false when the signal did not arrive (for example EPERM).
+  if (sent || ended) return;
+  retry = setTimeout(() => {
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      /* the next exit or close event removes the child, or the exit hook kills it */
+    }
+  }, KILL_RETRY_MS);
+  retry.unref?.();
 }
 
 function failureEnvelope(message: string): string {

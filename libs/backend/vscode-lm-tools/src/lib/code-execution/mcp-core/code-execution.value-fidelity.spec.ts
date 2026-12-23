@@ -85,7 +85,7 @@ describe('execute_code value fidelity', () => {
         `await ptah.files.read({ a: 1, b: undefined });`,
         apiWith(mock),
       );
-      expect(mock.mock.calls[0]).toEqual([{ a: 1 }]);
+      expect(mock.mock.calls[0]).toStrictEqual([{ a: 1 }]);
     });
 
     it.each([
