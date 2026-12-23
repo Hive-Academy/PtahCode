@@ -7,28 +7,65 @@ describe('Command Center delegation and status integration', () => {
 
   it('uses identical Electron start params for voice and typed drafts', async () => {
     const { fixture, tabs, rpc } = createHarness({ realSender: true });
-    jest.spyOn(TestBed.inject(VSCodeService), 'isElectron', 'get').mockReturnValue(true);
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isElectron', 'get')
+      .mockReturnValue(true);
     const page = fixture.componentInstance.page;
     await page.open();
-    tabs.update(items => items.map(tab => ({ ...tab, claudeSessionId: '', messages: [] })));
+    tabs.update((items) =>
+      items.map((tab) => ({ ...tab, claudeSessionId: '', messages: [] })),
+    );
     page.coordinator.chooseCurrentTab();
     for (const source of ['voice', 'text'] as const) {
       expect(await page.submitDraft('Delegate the fix', source)).toBe('sent');
     }
-    const starts = rpc.call.mock.calls.filter(([method]) => method === 'chat:start');
+    const starts = rpc.call.mock.calls.filter(
+      ([method]) => method === 'chat:start',
+    );
     expect(starts).toHaveLength(2);
-    expect(starts[0][1]).toMatchObject({ sessionRole: 'command-center', ptahUiFence: true, prompt: 'Delegate the fix' });
-    expect(starts[1][1]).toEqual(starts[0][1]);
+    expect(starts[0][1]).toMatchObject({
+      sessionRole: 'command-center',
+      ptahUiFence: true,
+      prompt: 'Delegate the fix',
+    });
+    const firstParams = starts[0][1] as Record<string, unknown>;
+    const secondParams = starts[1][1] as Record<string, unknown>;
+    expect(firstParams?.clientMessageId).toEqual(
+      expect.stringMatching(/^msg_.+/),
+    );
+    expect(secondParams?.clientMessageId).toEqual(
+      expect.stringMatching(/^msg_.+/),
+    );
+    expect(secondParams?.clientMessageId).not.toBe(
+      firstParams?.clientMessageId,
+    );
+    expect(secondParams).toEqual({
+      ...firstParams,
+      clientMessageId: secondParams?.clientMessageId,
+    });
 
     fixture.detectChanges();
-    const toggle = fixture.nativeElement.querySelector('[aria-label="Hands-on"]') as HTMLButtonElement;
+    const toggle = fixture.nativeElement.querySelector(
+      '[aria-label="Hands-on"]',
+    ) as HTMLButtonElement;
     for (const enabled of [true, false]) {
       toggle.click();
       fixture.detectChanges();
       expect(await page.submitDraft('Delegate the fix', 'text')).toBe('sent');
-      const params = rpc.call.mock.calls.filter(([method]) => method === 'chat:start').at(-1)?.[1];
+      const params = rpc.call.mock.calls
+        .filter(([method]) => method === 'chat:start')
+        .at(-1)?.[1] as Record<string, unknown>;
       if (enabled) expect(params).not.toHaveProperty('sessionRole');
-      else expect(params).toEqual(starts[0][1]);
+      else {
+        expect(params?.clientMessageId).toEqual(
+          expect.stringMatching(/^msg_.+/),
+        );
+        expect(params?.clientMessageId).not.toBe(firstParams?.clientMessageId);
+        expect(params).toEqual({
+          ...firstParams,
+          clientMessageId: params?.clientMessageId,
+        });
+      }
     }
     fixture.destroy();
   });
@@ -39,11 +76,15 @@ describe('Command Center delegation and status integration', () => {
     await page.open();
     page.coordinator.chooseCurrentTab();
     fixture.detectChanges();
-    const toggle = fixture.nativeElement.querySelector('[aria-label="Hands-on"]') as HTMLButtonElement;
+    const toggle = fixture.nativeElement.querySelector(
+      '[aria-label="Hands-on"]',
+    ) as HTMLButtonElement;
     toggle.click();
     fixture.detectChanges();
     expect(tabs()[0]).toHaveProperty('commandCenterHandsOn', true);
-    tabs.update(items => items.map(tab => ({ ...tab, status: 'streaming' })));
+    tabs.update((items) =>
+      items.map((tab) => ({ ...tab, status: 'streaming' })),
+    );
     fixture.detectChanges();
     expect(toggle.disabled).toBe(true);
     fixture.destroy();
@@ -280,5 +321,4 @@ describe('Command Center delegation and status integration', () => {
     ).toBe(false);
     fixture.destroy();
   });
-
 });

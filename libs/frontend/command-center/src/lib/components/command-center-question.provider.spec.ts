@@ -156,7 +156,8 @@ describe('CommandCenterQuestionProvider', () => {
     TestBed.tick();
     expect(store.pendingInput()).toMatchObject({
       id: 'pi-bash',
-      needsFullText: true,
+      requiresChatReview: true,
     });
+    expect(store.pendingInput()).not.toHaveProperty('needsFullText');
   });
 });

@@ -14,7 +14,10 @@ import {
   type VoiceReleaseReason,
 } from '@ptah-extension/chat-state';
 import { ChatStore } from '@ptah-extension/chat';
-import { needsFullApprovalCard } from '@ptah-extension/chat-ui';
+import {
+  needsFullApprovalCard,
+  needsFullApprovalText,
+} from '@ptah-extension/chat-ui';
 import { buildStatusContext } from '../model/status-context';
 import {
   computeAgesMs,
@@ -556,7 +559,9 @@ export class CommandCenterVoiceService {
     if (pending?.kind === 'approval')
       return this.refuseDraft(
         'approval',
-        'Approve or deny the request on the page. Your draft is kept.',
+        'requiresChatReview' in pending && pending.requiresChatReview
+          ? 'Review the full tool inputs in chat to approve, or deny on the page. Your draft is kept.'
+          : 'Approve or deny the request on the page. Your draft is kept.',
       );
     const followUp = this.turnAbortable();
     let sent: boolean;
@@ -601,12 +606,15 @@ export class CommandCenterVoiceService {
     });
     return true;
   }
+  /** Click/keyboard responses from the pending card; voice drafts use submitDraft. */
   public answerPermission(id: string, answer: string): boolean {
     const request = this.permissionRequest();
     if (
       !request ||
       request.id !== id ||
-      (answer === 'Approve' && needsFullApprovalCard(request)) ||
+      (answer === 'Approve' &&
+        needsFullApprovalCard(request) &&
+        !needsFullApprovalText(request.toolName)) ||
       (answer !== 'Approve' && answer !== 'Deny')
     )
       return false;

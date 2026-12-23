@@ -123,6 +123,12 @@ import {
             Permission requires a click or keyboard activation. Voice cannot
             approve.
           </p>
+          @if (request.requiresChatReview) {
+            <p class="mt-2 text-sm" data-testid="pending-chat-review">
+              To approve, open this session in chat and review the full tool
+              inputs on the permission card. You can deny the request here.
+            </p>
+          }
           <div class="mt-3 flex gap-2">
             <button
               type="button"
@@ -137,18 +143,20 @@ import {
             >
               Deny
             </button>
-            <button
-              type="button"
-              class="btn btn-warning min-h-11 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
-              [disabled]="
-                timedOut() ||
-                respondedIds().has(request.id) ||
-                inFlightIds().has(request.id)
-              "
-              (click)="respond(request.id, 'Approve')"
-            >
-              Approve
-            </button>
+            @if (!request.requiresChatReview) {
+              <button
+                type="button"
+                class="btn btn-warning min-h-11 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+                [disabled]="
+                  timedOut() ||
+                  respondedIds().has(request.id) ||
+                  inFlightIds().has(request.id)
+                "
+                (click)="respond(request.id, 'Approve')"
+              >
+                Approve
+              </button>
+            }
           </div>
         }
         @if (rejectedId() === request.id) {
@@ -206,6 +214,7 @@ export class CommandPendingInputComponent {
     if (
       this.timedOut() ||
       this.pending()?.id !== id ||
+      (answer === 'Approve' && this.pending()?.requiresChatReview) ||
       this.respondedIds().has(id) ||
       this.inFlightIds().has(id)
     )

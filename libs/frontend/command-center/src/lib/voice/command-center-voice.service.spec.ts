@@ -117,16 +117,19 @@ describe('CommandCenterVoiceService', () => {
     'refuses voice Approve for %s while still accepting Deny',
     async (toolName, toolInput) => {
       const { h, service, tabId } = await prepare();
-      jest.spyOn(service, 'permissionRequest').mockReturnValue({
-        id: 'approval',
-        tabId,
-        toolName,
-        toolInput,
-        description: 'Review on full card',
-        timestamp: 1,
-        timeoutAt: 0,
-      });
-      expect(service.answerPermission('approval', 'Approve')).toBe(false);
+      h.chat.permissionRequests.set([
+        {
+          id: 'approval',
+          tabId,
+          toolName,
+          toolInput,
+          description: 'Review on full card',
+          timestamp: 1,
+          timeoutAt: 0,
+        },
+      ]);
+      TestBed.tick();
+      expect(await service.submitDraft('Approve', 'voice')).toBe('refused');
       expect(h.chat.handlePermissionResponse).not.toHaveBeenCalled();
       expect(service.answerPermission('approval', 'Deny')).toBe(true);
       expect(h.chat.handlePermissionResponse).toHaveBeenCalledWith({

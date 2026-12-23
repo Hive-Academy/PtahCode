@@ -1,7 +1,10 @@
 import { computed, effect } from '@angular/core';
 import { TabManagerService } from '@ptah-extension/chat-state';
 import { ChatStore } from '@ptah-extension/chat';
-import { needsFullApprovalCard } from '@ptah-extension/chat-ui';
+import {
+  needsFullApprovalCard,
+  needsFullApprovalText,
+} from '@ptah-extension/chat-ui';
 import { CommandCenterStore } from '../model/command-center.store';
 
 export function isIdleWithoutPendingRequest(
@@ -56,18 +59,25 @@ export class CommandCenterQuestionProvider {
   });
   public readonly shownInput = computed(() => {
     const permission = this.permissionRequest();
-    if (permission)
+    if (permission) {
+      const requiresChatReview =
+        needsFullApprovalCard(permission) &&
+        !needsFullApprovalText(permission.toolName);
       return {
         id: permission.id,
         kind: 'approval' as const,
         title: `${permission.toolName} permission`,
         description: permission.description,
-        prompt: `${permission.toolName} requests permission. Use the card to approve or deny.`,
-        ...(needsFullApprovalCard(permission) && {
+        prompt: requiresChatReview
+          ? `${permission.toolName} requests permission. Review the full tool inputs in chat to approve, or deny here.`
+          : `${permission.toolName} requests permission. Use the card to approve or deny.`,
+        requiresChatReview,
+        ...(needsFullApprovalText(permission.toolName) && {
           needsFullText: true,
           browserOrigin: permission.toolInput['origin'],
         }),
       };
+    }
     const request = this.ordinaryQuestion();
     const question = request?.questions[0];
     return request && question
@@ -95,6 +105,9 @@ export class CommandCenterQuestionProvider {
               kind: shown.kind,
               title: shown.title,
               description: shown.description,
+              ...('requiresChatReview' in shown && {
+                requiresChatReview: shown.requiresChatReview,
+              }),
               ...('needsFullText' in shown && {
                 needsFullText: shown.needsFullText,
                 browserOrigin: shown.browserOrigin,
