@@ -258,6 +258,7 @@ function makeCurator(): MemoryCuratorService {
     forgetSession: jest.fn(),
     rekeySession: jest.fn(),
     setCaptureHoldCheck: jest.fn(),
+    raisePriority: jest.fn(),
   } as unknown as MemoryCuratorService;
 }
 
@@ -2497,10 +2498,13 @@ describe('MemoryTriggerService — invokeCurate transcript composition + queue l
    * pin the branch.
    */
   describe('a stalled curation pass keeps its input (TASK_2026_306 F1)', () => {
-    function makeStalledCurator(): MemoryCuratorService {
+    function makeStalledCurator(
+      detail: { reason?: 'host-shutdown'; deferral?: 'host-shutdown' } = {},
+    ): MemoryCuratorService {
       return {
         curate: jest.fn().mockResolvedValue({
           outcome: 'stalled',
+          ...detail,
           extracted: 0,
           merged: 0,
           created: 0,
@@ -2545,6 +2549,32 @@ describe('MemoryTriggerService — invokeCurate transcript composition + queue l
       // drain still returns them, so the episodes outlive the cooldown.
       const redrained = queue.store.drainForSession('s1', 500);
       expect(redrained.map((r) => r.id)).toEqual(rows.map((r) => r.id));
+    });
+
+    it('a host-shutdown deferral leaves the drained rows unprocessed', async () => {
+      // The curator queue was cancelled while the pass waited or between its
+      // windows: the transcript was not curated, so the rows must survive.
+      const queue = makeObservationQueue();
+      const { service, stop } = buildService({
+        curator: makeStalledCurator({
+          reason: 'host-shutdown',
+          deferral: 'host-shutdown',
+        }),
+        workspace: makeWorkspace({
+          'memory.triggers.idleMs': 0,
+          'memory.triggers.turnThreshold': 1,
+        }),
+        observationQueue: queue,
+      });
+      service.start();
+      stop.fire(stopPayload({ lastAssistantMessage: 'work worth keeping' }));
+      for (let i = 0; i < 16; i++) await Promise.resolve();
+
+      expect(queue.store.drainForSession).toHaveBeenCalled();
+      expect(queue.markProcessed).not.toHaveBeenCalled();
+      const rows = queue.rowsBySession.get('s1') ?? [];
+      expect(rows.length).toBeGreaterThan(0);
+      expect(rows.every((r) => r.processedAt === null)).toBe(true);
     });
 
     it('a pass that RAN and found nothing still marks its rows processed', async () => {
@@ -3198,6 +3228,30 @@ describe('MemoryTriggerService — the network back-off spends no hourly slot (C
     expect(rateLimiter.snapshot('memory.curate')?.count ?? 0).toBe(0);
   });
 
+  it('leaves the priority key off the pass of every source but task-end', async () => {
+    const rateLimiter = new CuratorRateLimitService(makeLogger());
+    const curator = heldCurator({ value: 0 });
+    (curator.curate as jest.Mock).mockResolvedValue({
+      outcome: 'ran',
+      extracted: 1,
+      merged: 0,
+      created: 1,
+      skipped: 0,
+    });
+    const { service, userPromptSubmit } = buildService({
+      curator,
+      rateLimiter,
+    });
+    service.start();
+
+    userPromptSubmit.fire(userPromptPayload());
+    for (let i = 0; i < 16; i++) await Promise.resolve();
+
+    expect(curator.curate).toHaveBeenCalledTimes(1);
+    const [input] = (curator.curate as jest.Mock).mock.calls[0];
+    expect(input).not.toHaveProperty('priority');
+  });
+
   it('refunds the slot of a pass the curator provider cannot run', async () => {
     const rateLimiter = new CuratorRateLimitService(makeLogger());
     const curator = heldCurator({ value: 0 });
@@ -3226,9 +3280,16 @@ describe('MemoryTriggerService — the network back-off spends no hourly slot (C
     const rateLimiter = new CuratorRateLimitService(makeLogger());
     const curator = heldCurator({ value: 0 });
     (curator.curate as jest.Mock).mockResolvedValue({
-      outcome: 'ran', extracted: 1, merged: 0, created: 1, skipped: 0,
+      outcome: 'ran',
+      extracted: 1,
+      merged: 0,
+      created: 1,
+      skipped: 0,
     });
-    const { service, userPromptSubmit } = buildService({ curator, rateLimiter });
+    const { service, userPromptSubmit } = buildService({
+      curator,
+      rateLimiter,
+    });
     service.start();
 
     userPromptSubmit.fire(userPromptPayload());
@@ -3527,6 +3588,100 @@ describe('MemoryTriggerService — curateSessionForTaskEnd (task-end hook)', () 
     expect(h.inFlight()).toBe(false);
   });
 
+  it('raises the live pass to close-out when it finds the in-flight claim', async () => {
+    const h = harness();
+    let release: (value: unknown) => void = () => undefined;
+    h.curate.mockReturnValueOnce(
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+    );
+    const first = h.service.curateSessionForTaskEnd('s1', '/ws');
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+    const raise = h.curator.raisePriority as jest.Mock;
+    expect(raise).not.toHaveBeenCalled();
+
+    // The gate stays `in-flight`: the close-out step already maps it. Only the
+    // queue class of the background pass that holds the claim changes.
+    await expect(
+      h.service.curateSessionForTaskEnd('s1', '/ws'),
+    ).resolves.toEqual({ kind: 'gated', gate: 'in-flight' });
+    expect(raise).toHaveBeenCalledTimes(1);
+    expect(raise).toHaveBeenCalledWith('s1', 'close-out');
+
+    release(STATS);
+    await first;
+  });
+
+  describe('a pass still reading its transcript when the task-end step arrives', () => {
+    /** An episode pass that parks in the transcript read, as `h` sees it. */
+    async function startEpisodePassReadingTranscript(
+      h: ReturnType<typeof harness>,
+    ): Promise<() => void> {
+      let release: () => void = () => undefined;
+      (h.transcriptReader.read as jest.Mock).mockReturnValueOnce(
+        new Promise<string>((resolve) => {
+          release = () => resolve('');
+        }),
+      );
+      h.service.start();
+      h.stop.fire(stopPayload());
+      h.toolFailure.fire({
+        toolName: 'Bash',
+        toolInput: { command: 'npm test' },
+        error: 'TypeError: x is undefined',
+        isInterrupt: false,
+        sessionId: 's1',
+        workspaceRoot: '/ws',
+        timestamp: 10,
+      });
+      h.postToolUse.fire(
+        postToolUsePayload({
+          toolInput: { command: 'npm test' },
+          exitCode: 0,
+          success: true,
+        }),
+      );
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+      expect(h.transcriptReader.read).toHaveBeenCalledTimes(1);
+      expect(h.curate).not.toHaveBeenCalled();
+      expect(h.inFlight()).toBe(true);
+      return release;
+    }
+
+    const EPISODE_CONFIG = {
+      'memory.triggers.idleMs': 0,
+      'memory.triggers.turnThreshold': 0,
+    };
+
+    it('submits the pass in the close-out class once the read ends', async () => {
+      const h = harness(EPISODE_CONFIG);
+      const release = await startEpisodePassReadingTranscript(h);
+
+      await expect(
+        h.service.curateSessionForTaskEnd('s1', '/ws'),
+      ).resolves.toEqual({ kind: 'gated', gate: 'in-flight' });
+      release();
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+
+      expect(h.curate).toHaveBeenCalledTimes(1);
+      expect(h.curate).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionId: 's1', priority: 'close-out' }),
+      );
+    });
+
+    it('leaves the priority out when no task-end step arrived', async () => {
+      const h = harness(EPISODE_CONFIG);
+      const release = await startEpisodePassReadingTranscript(h);
+
+      release();
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+
+      expect(h.curate).toHaveBeenCalledTimes(1);
+      expect(h.curate.mock.calls[0][0]).not.toHaveProperty('priority');
+    });
+  });
+
   it('holds on the network back-off before the hourly slot: stalled, transcript not read', async () => {
     const h = harness();
     (h.curator.networkDeferralMs as jest.Mock).mockReturnValue(30_000);
@@ -3566,6 +3721,7 @@ describe('MemoryTriggerService — curateSessionForTaskEnd (task-end hook)', () 
     ['network-backoff', 'network-backoff', true],
     ['provider-unsupported', undefined, true],
     ['provider-unreachable', undefined, false],
+    ['host-shutdown', 'host-shutdown', false],
   ] as const)(
     'stalled/%s keeps the rows (refund: %s / %s)',
     async (reason, deferral, refunded) => {
@@ -3587,6 +3743,54 @@ describe('MemoryTriggerService — curateSessionForTaskEnd (task-end hook)', () 
       expect(h.inFlight()).toBe(false);
     },
   );
+
+  it('queues the pass as close-out (TASK_2026_2584)', async () => {
+    const h = harness();
+    h.enqueueRow();
+    h.curate.mockResolvedValueOnce(STATS);
+
+    await h.service.curateSessionForTaskEnd('s1', '/ws');
+
+    expect(h.curate).toHaveBeenCalledTimes(1);
+    expect(h.curate).toHaveBeenCalledWith(
+      expect.objectContaining({ priority: 'close-out' }),
+    );
+  });
+
+  it('a queue-full deferral returns the hourly slot, so a second attempt is allowed', async () => {
+    const h = harness({ 'memory.triggers.maxCuratesPerHour': 1 });
+    h.enqueueRow();
+    h.curate.mockResolvedValueOnce({
+      ...STATS,
+      outcome: 'stalled',
+      reason: 'curator-queue-wait-timeout',
+      deferral: 'curator-queue-wait-timeout',
+      refundSlot: true,
+    });
+
+    await expect(
+      h.service.curateSessionForTaskEnd('s1', '/ws'),
+    ).resolves.toMatchObject({ kind: 'stalled' });
+
+    expect(h.rateLimiter.snapshot('memory.curate')?.count ?? 0).toBe(0);
+    expect(h.rateLimiter.tryAcquire('memory.curate', 1).allowed).toBe(true);
+  });
+
+  it('a queue wait-timeout after a wait still charges the hourly slot', async () => {
+    const h = harness({ 'memory.triggers.maxCuratesPerHour': 1 });
+    h.enqueueRow();
+    h.curate.mockResolvedValueOnce({
+      ...STATS,
+      outcome: 'stalled',
+      reason: 'curator-queue-wait-timeout',
+      deferral: 'curator-queue-wait-timeout',
+    });
+
+    await h.service.curateSessionForTaskEnd('s1', '/ws');
+
+    expect(h.rateLimiter.snapshot('memory.curate')?.count).toBe(1);
+    expect(h.rateLimiter.tryAcquire('memory.curate', 1).allowed).toBe(false);
+  });
 
   it('a stalled pass without a reason gives reason null', async () => {
     const h = harness();
@@ -4610,7 +4814,9 @@ describe('MemoryTriggerService — bot capture ownership (bots phase 2a, B5c)', 
 
     /** A typed refusal of `tab-1` → `s1` whose durable marker did not land. */
     function typedRefusal(provenance: (id: string) => boolean) {
-      const h = harness({ resolver: resolverReturning(() => ({ kind: 'none' })) });
+      const h = harness({
+        resolver: resolverReturning(() => ({ kind: 'none' })),
+      });
       const store = h.queue.store as unknown as StoreMocks;
       store.hasBotProvenance.mockImplementation(provenance);
       store.backfillSessionId.mockImplementation(() => {
@@ -4806,7 +5012,11 @@ describe('MemoryTriggerService — backlog recovery (TASK_2026_2561, finding B)'
     // Nothing but `listDeferredSessions` — a pure read of durable state — and
     // `this.sessions` (empty on a fresh process) decides eligibility, so a
     // fresh service instance over the same queue finds the same backlog.
-    const fresh = buildService({ observationQueue: h.queue, rateLimiter: h.rateLimiter, workspace: h.workspace });
+    const fresh = buildService({
+      observationQueue: h.queue,
+      rateLimiter: h.rateLimiter,
+      workspace: h.workspace,
+    });
     jest
       .spyOn(BootScanRunner.prototype, 'run')
       .mockResolvedValue(EMPTY_BOOT_RESULT);
@@ -4869,7 +5079,9 @@ describe('MemoryTriggerService — backlog recovery (TASK_2026_2561, finding B)'
     // resolve on the very next boot, so this must not end at the first try.
     const queue = makeObservationQueue();
     const rateLimiter = new CuratorRateLimitService(makeLogger());
-    const workspace = makeWorkspace({ 'memory.triggers.maxCuratesPerHour': 100 });
+    const workspace = makeWorkspace({
+      'memory.triggers.maxCuratesPerHour': 100,
+    });
     queue.store.enqueue({
       sessionId: 'ended-1',
       workspaceRoot: '/ws',
@@ -4921,7 +5133,9 @@ describe('MemoryTriggerService — backlog recovery (TASK_2026_2561, finding B)'
     // itself — curate is never even reached.
     const queue = makeObservationQueue();
     const rateLimiter = new CuratorRateLimitService(makeLogger());
-    const workspace = makeWorkspace({ 'memory.triggers.maxCuratesPerHour': 100 });
+    const workspace = makeWorkspace({
+      'memory.triggers.maxCuratesPerHour': 100,
+    });
     queue.store.enqueue({
       sessionId: 'ended-1',
       workspaceRoot: '/ws',
@@ -5061,7 +5275,9 @@ describe('MemoryTriggerService — backlog recovery (TASK_2026_2561, finding B)'
     // everything".
     const queue = makeObservationQueue();
     const rateLimiter = new CuratorRateLimitService(makeLogger());
-    const workspace = makeWorkspace({ 'memory.triggers.maxCuratesPerHour': 100 });
+    const workspace = makeWorkspace({
+      'memory.triggers.maxCuratesPerHour': 100,
+    });
     queue.store.enqueue({
       sessionId: 'ended-1',
       workspaceRoot: '/ws',
@@ -5464,7 +5680,11 @@ describe('MemoryTriggerService — backlog recovery (TASK_2026_2561, finding B)'
       'memory.triggers.idleMs': 0,
       'memory.triggers.turnThreshold': 1,
     });
-    const built = buildService({ observationQueue: queue, rateLimiter, workspace });
+    const built = buildService({
+      observationQueue: queue,
+      rateLimiter,
+      workspace,
+    });
     jest
       .spyOn(BootScanRunner.prototype, 'run')
       .mockResolvedValue(EMPTY_BOOT_RESULT);
@@ -5631,7 +5851,13 @@ describe('MemoryTriggerService — backlog recovery (TASK_2026_2561, finding B)'
     expect(h.curate).toHaveBeenCalledTimes(1);
     expect(h.queue.markProcessed).not.toHaveBeenCalled();
 
-    releaseLive({ outcome: 'ran', extracted: 1, merged: 0, created: 1, skipped: 0 });
+    releaseLive({
+      outcome: 'ran',
+      extracted: 1,
+      merged: 0,
+      created: 1,
+      skipped: 0,
+    });
     await livePromise;
 
     // The live pass marks only what it actually drained — not the row that
@@ -5651,7 +5877,8 @@ describe('MemoryTriggerService — backlog recovery (TASK_2026_2561, finding B)'
       kind: 'tool-use',
       toolName: 'Read',
     });
-    let releaseRecovery: (stats: Record<string, unknown>) => void = () => undefined;
+    let releaseRecovery: (stats: Record<string, unknown>) => void = () =>
+      undefined;
     const recoveryGate = new Promise((resolve) => {
       releaseRecovery = resolve as typeof releaseRecovery;
     });
@@ -5671,13 +5898,22 @@ describe('MemoryTriggerService — backlog recovery (TASK_2026_2561, finding B)'
 
     // A live trigger for the SAME session while recovery holds the slot:
     // it must defer, not join recovery's pending promise.
-    const taskEndResult = await h.service.curateSessionForTaskEnd('rec-1', '/ws');
+    const taskEndResult = await h.service.curateSessionForTaskEnd(
+      'rec-1',
+      '/ws',
+    );
     expect(taskEndResult).toEqual(
       expect.objectContaining({ kind: 'gated', gate: 'in-flight' }),
     );
     expect(h.curate).toHaveBeenCalledTimes(1);
 
-    releaseRecovery({ outcome: 'ran', extracted: 1, merged: 0, created: 1, skipped: 0 });
+    releaseRecovery({
+      outcome: 'ran',
+      extracted: 1,
+      merged: 0,
+      created: 1,
+      skipped: 0,
+    });
     await bootPromise;
 
     const rows = h.queue.rowsBySession.get('rec-1') ?? [];

@@ -50,6 +50,10 @@ export const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, don
   var _keys = Object.keys;
   var _String = String;
   var _Error = Error;
+  var _toString = Object.prototype.toString;
+  var _tag = Symbol.toStringTag;
+  var _create = Object.create;
+  var _isErrorBrand = typeof Error.isError === 'function' ? Error.isError : undefined;
   var shape = _parse(shapeJson);
 
   function inContext(cb) { return function () { cb(); }; }
@@ -112,20 +116,85 @@ export const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, don
     });
   }
 
+  // An Error has no own enumerable fields, so JSON would turn it into {}.
+  // It becomes a plain object with its name and message instead. The check
+  // uses the internal class of the value. A value that has a toStringTag
+  // property can fake that class, so it never counts as an Error.
+  function isError(value) {
+    try {
+      if (_isErrorBrand) return _isErrorBrand(value) === true;
+      if (value === null || typeof value !== 'object') return false;
+      if (_tag in value) return false;
+      return _toString.call(value) === '[object Error]';
+    } catch (e) { return false; }
+  }
+  function errorData(value) {
+    var name, message;
+    try { name = value.name; } catch (e) {}
+    try { message = value.message; } catch (e) {}
+    return {
+      name: typeof name === 'string' ? name : 'Error',
+      message: typeof message === 'string' ? message : '',
+    };
+  }
+  function replacer(key, value) {
+    if (isError(value)) return errorData(value);
+    return value;
+  }
+  function unsendable(path, index) {
+    return new _Error(
+      'Argument ' + index + ' of ptah.' + path + ' cannot be sent: it could not be converted to JSON ' +
+      '(for example a function, a symbol, a BigInt, a circular reference or a conversion method that failed)'
+    );
+  }
+  // A function, a symbol or a BigInt cannot be sent.
+  function argReplacer(key, value) {
+    var type = typeof value;
+    if (type === 'function' || type === 'symbol' || type === 'bigint') {
+      throw new _Error('a ' + type + ' value cannot be sent');
+    }
+    return replacer(key, value);
+  }
+  function encodeArgs(path, args) {
+    var holes = [];
+    var parts = [];
+    for (var i = 0; i < args.length; i++) {
+      var arg = args[i];
+      if (arg === undefined) {
+        holes.push(i);
+        parts.push('null');
+        continue;
+      }
+      // Each argument is serialized alone, under its own position as key, so
+      // toJSON gets the true key and runs once. The holder has no prototype.
+      var holder = _create(null);
+      holder[i] = arg;
+      var text;
+      try { text = _stringify(holder, argReplacer); } catch (e) { text = undefined; }
+      var prefix = '{"' + i + '":';
+      // The text is just {} when the value has no JSON form (a toJSON that
+      // gives nothing). It would arrive as null and hide a default parameter.
+      if (typeof text !== 'string' || text.length <= prefix.length + 1 ||
+          text.slice(0, prefix.length) !== prefix) {
+        throw unsendable(path, i);
+      }
+      parts.push(text.slice(prefix.length, text.length - 1));
+    }
+    // The count and the positions of undefined values are fields of the
+    // envelope. The values of the code can never write these fields.
+    return '{"n":' + args.length + ',"u":' + _stringify(holes) + ',"a":[' + _join.call(parts, ',') + ']}';
+  }
+
   function makeMethod(path) {
     return async function () {
-      var argsJson;
-      try { argsJson = _stringify(_slice.call(arguments)); }
-      catch (e) { argsJson = undefined; }
-      if (typeof argsJson !== 'string') {
-        throw new _Error('The call arguments cannot be converted to JSON');
-      }
+      var argsJson = encodeArgs(path, _slice.call(arguments));
       var envelope = _parse(await bridge(path, argsJson));
       if (!envelope.ok) {
         var error = new _Error(envelope.error);
         if (typeof envelope.code === 'string') error.code = envelope.code;
         throw error;
       }
+      if (envelope.undef === true) return undefined;
       return envelope.value;
     };
   }
@@ -134,9 +203,16 @@ export const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, don
     try {
       if (value === undefined) return _stringify({ k: 'u' });
       if (typeof value === 'string') return _stringify({ k: 's', v: value });
+      if (typeof value === 'bigint') return _stringify({ k: 't', v: _String(value) });
       var json;
-      try { json = _stringify(value); } catch (e) { json = undefined; }
+      try { json = _stringify(value, replacer); } catch (e) { json = undefined; }
       if (typeof json === 'string') return _stringify({ k: 'j', v: json });
+      if (value !== null && typeof value === 'object') {
+        return _stringify({
+          k: 'e',
+          m: 'The result cannot be converted to JSON (for example a BigInt, a circular reference or a conversion method that failed)',
+        });
+      }
       var text;
       try { text = _String(value); } catch (e) { text = undefined; }
       return _stringify({ k: 't', v: typeof text === 'string' ? text : '[unprintable value]' });

@@ -9,6 +9,7 @@
     "@ptah-extension/worker-host"
   ],
   "targets": {
+    "typecheck-spec": {},
     "build-main": {
       "executor": "@nx/esbuild:esbuild",
       "inputs": ["production", "^production", "rootPackageFiles"],

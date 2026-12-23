@@ -81,10 +81,12 @@ export class ProviderSessionFollowUpQueue {
   }
 
   hasHeld(session: Session): boolean {
-    return (
-      (this.queues.get(session)?.length ?? 0) > 0 ||
-      (this.pendingSteers.get(session)?.size ?? 0) > 0
-    );
+    return this.heldCount(session) > 0 || this.pendingSteers.has(session);
+  }
+
+  /** Every held turn of the FIFO, follow-ups and peer messages alike. */
+  heldCount(session: Session): number {
+    return this.queues.get(session)?.length ?? 0;
   }
 
   isQueued(session: Session, clientMessageId: string): boolean {

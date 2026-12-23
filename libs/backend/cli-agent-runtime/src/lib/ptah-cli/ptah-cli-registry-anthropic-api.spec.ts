@@ -37,7 +37,9 @@ function harness() {
   };
   const secrets = {
     getCredential: jest.fn(async () => sharedKey),
-    getProviderKey: jest.fn(async (): Promise<string | undefined> => undefined),
+    getProviderKey: jest.fn(
+      async (_slot: string): Promise<string | undefined> => undefined,
+    ),
     hasProviderKey: jest.fn(async () => false),
     setProviderKey: jest.fn(async () => undefined),
     deleteProviderKey: jest.fn(async () => undefined),
@@ -47,6 +49,7 @@ function harness() {
     loadConfigs: jest.fn(() => configs),
     saveConfigs: jest.fn(async () => undefined),
   };
+  const settings: Record<string, unknown> = {};
   const query = jest.fn(
     (_input: { options: { env?: Record<string, string | undefined> } }) =>
       emptyStream(),
@@ -86,13 +89,14 @@ function harness() {
       })),
     } as never,
     null as never,
-    { get: jest.fn(() => undefined) } as never,
+    { get: jest.fn((key: string) => settings[key]) } as never,
     createFakeSdkProcessSpawner(),
   );
   return {
     models,
     registry,
     configs,
+    settings,
     secrets,
     persistence,
     logger,
@@ -319,6 +323,52 @@ describe('Ptah CLI and provider-session entries', () => {
       h.registry.createAgent('Agy', 'antigravity-cli'),
     ).rejects.toThrow('cannot run as a Ptah CLI agent');
     expect(h.configs).toEqual([]);
+  });
+});
+
+describe('Ptah CLI Ollama Cloud endpoint', () => {
+  async function laneEnv(slots: Record<string, string>, cloudUrl?: string) {
+    const h = harness();
+    h.settings['provider.ollama-cloud.baseUrl'] = cloudUrl;
+    h.secrets.getProviderKey.mockImplementation(async (slot) => slots[slot]);
+    const created = await h.registry.createAgent('llama code', 'ollama-cloud');
+    await h.registry.spawnAgent(created.id, 'hello', {
+      model: 'kimi-k2.7-code:cloud',
+    });
+    const env = h.query.mock.calls.at(-1)?.[0].options.env;
+    expect(
+      (await h.registry.getProfile(created.id))?.authEnv.ANTHROPIC_BASE_URL,
+    ).toBe(env?.ANTHROPIC_BASE_URL);
+    expect(
+      JSON.stringify(Object.values(h.logger).map((fn) => fn.mock.calls)),
+    ).not.toContain('main-cloud-key');
+    return env;
+  }
+
+  it('runs a lane with no key of its own directly on ollama.com with the main key', async () => {
+    expect(await laneEnv({ 'ollama-cloud': 'main-cloud-key' })).toMatchObject({
+      ANTHROPIC_BASE_URL: 'https://ollama.com',
+      ANTHROPIC_AUTH_TOKEN: 'main-cloud-key',
+    });
+  });
+
+  it('sends a lane with no key of its own to the custom URL, without the main key', async () => {
+    const env = await laneEnv(
+      { 'ollama-cloud': 'main-cloud-key' },
+      ' https://gateway.example ',
+    );
+    expect(env).toMatchObject({
+      ANTHROPIC_BASE_URL: 'https://gateway.example',
+      ANTHROPIC_AUTH_TOKEN: 'ollama',
+    });
+    expect(JSON.stringify(env)).not.toContain('main-cloud-key');
+  });
+
+  it('keeps the local daemon for a sign-in setup with no key at all', async () => {
+    expect(await laneEnv({})).toMatchObject({
+      ANTHROPIC_BASE_URL: 'http://127.0.0.1:11434',
+      ANTHROPIC_AUTH_TOKEN: 'ollama',
+    });
   });
 });
 

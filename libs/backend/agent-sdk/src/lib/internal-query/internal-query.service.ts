@@ -165,7 +165,9 @@ export class InternalQueryService {
       GOVERNED_BACKGROUND_LANES.has(lane) &&
       backgroundInFlight >= backgroundLimit(limit);
     const governorHolds =
-      this.gate.isGoverned(lane) && this.governor?.isClear() === false;
+      config.governorAdmitted !== true &&
+      this.gate.isGoverned(lane) &&
+      this.governor?.isClear() === false;
     if (
       this.gate.inFlight >= limit ||
       laneInFlight >= perLaneLimit ||
@@ -204,6 +206,7 @@ export class InternalQueryService {
       lane,
       signal: config.abortController?.signal,
       queueTimeoutMs,
+      governorAdmitted: config.governorAdmitted,
     });
   }
 

@@ -10,7 +10,8 @@
  * the queue first and meet the background-work governor only inside its first
  * LLM call, so while a chat turn generated it sat at the head of the queue for
  * up to the governor's 10-minute ceiling — and `memory:runNow` for any session
- * waited behind it, often ending as `CuratorQueueWaitTimeoutError` (180 s).
+ * waited behind it, often ending as `CuratorQueueWaitTimeoutError` (180 s, the
+ * ceiling of the user class).
  *
  * The fix is ORDER: a background pass waits for `whenClear()` first and claims
  * its queue position after. A waiting background pass therefore holds nothing
@@ -21,9 +22,18 @@
  * background pass still waiting for clearance. `curate()` coalesces the two
  * calls onto one promise, so the user would inherit the wait. {@link promote}
  * ends that wait and marks the pass user-initiated, so it runs on the
- * ungoverned `user-action` lane. A pass already past clearance cannot be
- * promoted: its queries are dispatched on the lane it started with (logged by
- * the service).
+ * ungoverned `user-action` lane. A pass already past clearance is promoted by
+ * the service in the job queue and by its shared pass state: the windows it
+ * has not started yet and the resolve call use the user lane (TASK_2026_2584).
+ *
+ * The governor is also asked before EACH model call of a governed pass
+ * (TASK_2026_2584). The pass asks it itself, outside the slot
+ * (`parkForGovernor`, through {@link awaitClear}), and the call carries
+ * `governorAdmitted`, so the internal-query gate does not hold it a second
+ * time inside the slot. Without that, one governed call could hold the single
+ * queue slot for the governor's 600 s ceiling, and a pass makes up to nine
+ * calls. That wait is owned by the pass, not registered here: a user join ends
+ * it through the shared pass state, and a stop through the queue's `cancelAll`.
  *
  * ## 2. Network back-off
  *
@@ -64,8 +74,11 @@ const CURATOR_GOVERNED_LANE = 'memory-curator';
  * `promoted` — a user-initiated call for the same session ended the wait; the
  * pass must run as user-initiated. `cancelled` — the governor was disposed
  * (host shutdown) while the pass waited; it must defer without dispatching.
+ * `ceiling` — the governor was still busy when its own ceiling ended the wait;
+ * the pass goes on, and its first checkpoint must not wait for a second
+ * ceiling.
  */
-export type CuratorClearance = 'proceed' | 'promoted' | 'cancelled';
+export type CuratorClearance = 'proceed' | 'ceiling' | 'promoted' | 'cancelled';
 
 interface PendingClearance {
   readonly controller: AbortController;
@@ -74,6 +87,8 @@ interface PendingClearance {
 
 export class CuratorPassAdmission {
   private readonly pending = new Map<string, PendingClearance>();
+  /** Numbers the synthetic keys of passes that have no coalescing key. */
+  private unkeyedCounter = 0;
   private readonly backoff: NetworkBackoff;
 
   constructor(
@@ -110,7 +125,12 @@ export class CuratorPassAdmission {
     const onCallerAbort = (): void => entry.controller.abort();
     signal?.addEventListener('abort', onCallerAbort, { once: true });
     if (signal?.aborted) entry.controller.abort();
-    if (key !== null) this.pending.set(key, entry);
+    // A pass without a coalescing key (blank session id) still has to be
+    // visible to `cancelPending`, or a host stop would leave its wait parked.
+    // `promote` rejects a null key before the lookup, so only a shutdown
+    // reaches these entries.
+    const pendingKey = key ?? `unkeyed:${this.unkeyedCounter++}`;
+    this.pending.set(pendingKey, entry);
 
     return this.governor
       .whenClear({
@@ -118,7 +138,12 @@ export class CuratorPassAdmission {
         lane: CURATOR_GOVERNED_LANE,
       })
       .then(
-        (): CuratorClearance => (entry.promoted ? 'promoted' : 'proceed'),
+        (result): CuratorClearance =>
+          entry.promoted
+            ? 'promoted'
+            : result === 'timeout'
+              ? 'ceiling'
+              : 'proceed',
         (error: unknown): CuratorClearance => {
           if (entry.promoted) return 'promoted';
           // The caller withdrew: let the pass reach dispatch, where
@@ -135,10 +160,38 @@ export class CuratorPassAdmission {
       )
       .finally(() => {
         signal?.removeEventListener('abort', onCallerAbort);
-        if (key !== null && this.pending.get(key) === entry) {
-          this.pending.delete(key);
+        if (this.pending.get(pendingKey) === entry) {
+          this.pending.delete(pendingKey);
         }
       });
+  }
+
+  /** True when no governor is wired, or the governor reports a clear host. */
+  isClear(): boolean {
+    return !this.governor || this.governor.isClear();
+  }
+
+  /**
+   * One governor wait for a pass that holds no queue slot. It is not
+   * registered in `pending`: the caller owns `signal` and ends the wait by
+   * aborting it.
+   *
+   * Resolves `'clear'` when the governor answers, whether it cleared or hit its
+   * own ceiling (the pass cannot tell the two apart and does not need to), and
+   * when the governor is broken (a broken governor admits, as in
+   * {@link clearance}) or absent. Resolves `'aborted'` when the wait ended on
+   * `AbortError`: the signal fired or the governor was disposed. Never rejects.
+   */
+  async awaitClear(signal: AbortSignal): Promise<'clear' | 'aborted'> {
+    if (!this.governor) return 'clear';
+    try {
+      await this.governor.whenClear({ signal, lane: CURATOR_GOVERNED_LANE });
+      return 'clear';
+    } catch (error: unknown) {
+      return error instanceof Error && error.name === 'AbortError'
+        ? 'aborted'
+        : 'clear';
+    }
   }
 
   /**
@@ -154,6 +207,23 @@ export class CuratorPassAdmission {
     this.pending.delete(key);
     entry.controller.abort();
     return true;
+  }
+
+  /**
+   * End every pending governor wait as `cancelled`, for a host that stops the
+   * curator while passes still wait for clearance. The governor is not
+   * disposed then (memory is only switched off), so without this the waits
+   * would stay parked until the governor clears. Returns the keys of the
+   * ended waits. The entries leave `pending` through their own `finally`, so
+   * nothing is cleared here; the service clears its own coalescing maps.
+   */
+  cancelPending(): readonly string[] {
+    const keys: string[] = [];
+    for (const [key, entry] of this.pending) {
+      keys.push(key);
+      entry.controller.abort();
+    }
+    return keys;
   }
 
   /**

@@ -115,7 +115,7 @@ describe('runInSandbox', () => {
 
   it('answers a call of a method in scope and ends the process after the result', async () => {
     const { child, invoke, result } = setup();
-    child.send('C\t1\tfiles.read\t["a.ts",{"n":1}]');
+    child.send('C\t1\tfiles.read\t{"n":2,"u":[],"a":["a.ts",{"n":1}]}');
     await until(() => child.frames().some((f) => f.startsWith('R\t1\t')));
     expect(invoke).toHaveBeenCalledWith('files.read', ['a.ts', { n: 1 }]);
     expect(child.frames()).toContain('R\t1\t{"ok":true,"value":"v"}');
@@ -139,7 +139,7 @@ describe('runInSandbox', () => {
     'answers a call of %p with a refusal and does not run it',
     async (path) => {
       const { child, invoke, result } = setup();
-      child.send(`C\t1\t${path}\t[]`);
+      child.send(`C\t1\t${path}\t{"n":0,"u":[],"a":[]}`);
       await until(() => child.frames().some((f) => f.startsWith('R\t1\t')));
       expect(invoke).not.toHaveBeenCalled();
       const reply = child.frames().find((f) => f.startsWith('R\t1\t')) ?? '';
@@ -152,7 +152,7 @@ describe('runInSandbox', () => {
     },
   );
 
-  it('refuses arguments that are not a JSON array', async () => {
+  it('refuses arguments that are not an argument envelope', async () => {
     const { child, invoke, result } = setup();
     child.send('C\t1\tfiles.read\t{"a":1}', 'C\t2\tfiles.read\t{not json');
     await until(() => child.frames().some((f) => f.startsWith('R\t2\t')));
@@ -162,9 +162,52 @@ describe('runInSandbox', () => {
     await result;
   });
 
+  it('restores top-level undefined arguments and keeps count and order', async () => {
+    const { child, invoke, result } = setup();
+    child.send('C\t1\tfiles.read\t{"n":3,"u":[1],"a":["a",null,{"o":1}]}');
+    await until(() => invoke.mock.calls.length > 0);
+    const [[, args]] = invoke.mock.calls as Array<[string, unknown[]]>;
+    expect(args).toHaveLength(3);
+    expect(args[1]).toBeUndefined();
+    expect(1 in args).toBe(true);
+    expect(args).toEqual(['a', undefined, { o: 1 }]);
+    child.send('D\t{"k":"u"}');
+    await result;
+  });
+
+  it('keeps null different from undefined and ignores a marker spelled in a value', async () => {
+    const { child, invoke, result } = setup();
+    child.send(
+      'C\t1\tfiles.read\t{"n":2,"u":[],"a":[null,{"undef":true,"u":[0],"n":9}]}',
+    );
+    await until(() => invoke.mock.calls.length > 0);
+    const [[, args]] = invoke.mock.calls as Array<[string, unknown[]]>;
+    expect(args[0]).toBeNull();
+    expect(args[1]).toEqual({ undef: true, u: [0], n: 9 });
+    child.send('D\t{"k":"u"}');
+    await result;
+  });
+
+  it.each([
+    ['a count that does not match', '{"n":2,"u":[],"a":[1]}'],
+    ['a position out of range', '{"n":1,"u":[1],"a":[null]}'],
+    ['a repeated position', '{"n":2,"u":[0,0],"a":[null,null]}'],
+    ['a position that is not an integer', '{"n":1,"u":[0.5],"a":[null]}'],
+    ['an array instead of the envelope', '[1]'],
+  ])('refuses %s in the arguments', async (_name, text) => {
+    const { child, invoke, result } = setup();
+    child.send(`C\t1\tfiles.read\t${text}`);
+    await until(() => child.frames().some((f) => f.startsWith('R\t1\t')));
+    expect(invoke).not.toHaveBeenCalled();
+    child.send('D\t{"k":"u"}');
+    await result;
+  });
+
   it('drops a __proto__ key from the arguments', async () => {
     const { child, invoke, result } = setup();
-    child.send('C\t1\tfiles.read\t[{"__proto__":{"x":1},"y":2}]');
+    child.send(
+      'C\t1\tfiles.read\t{"n":1,"u":[],"a":[{"__proto__":{"x":1},"y":2}]}',
+    );
     await until(() => invoke.mock.calls.length > 0);
     const [[, args]] = invoke.mock.calls as Array<[string, unknown[]]>;
     expect(args).toEqual([{ y: 2 }]);
@@ -178,7 +221,7 @@ describe('runInSandbox', () => {
     const { child, result } = setup({
       invoke: async () => huge,
     });
-    child.send('C\t1\tfiles.read\t[]');
+    child.send('C\t1\tfiles.read\t{"n":0,"u":[],"a":[]}');
     await until(() => child.frames().some((f) => f.startsWith('R\t1\t')));
     const reply = child.frames().find((f) => f.startsWith('R\t1\t')) ?? '';
     expect(reply.length).toBeLessThan(200);
@@ -206,7 +249,10 @@ describe('runInSandbox', () => {
 
   it('ends the run when a call id does not grow', async () => {
     const { child, result } = setup();
-    child.send('C\t2\tfiles.read\t[]', 'C\t2\tfiles.read\t[]');
+    child.send(
+      'C\t2\tfiles.read\t{"n":0,"u":[],"a":[]}',
+      'C\t2\tfiles.read\t{"n":0,"u":[],"a":[]}',
+    );
     await expect(result).rejects.toThrow(/call id out of order/);
     expect(child.signals).toContain('SIGKILL');
   });
@@ -244,11 +290,11 @@ describe('runInSandbox', () => {
         }),
     });
     child.send(
-      'C\t1\tfiles.read\t[]',
-      'C\t2\tfiles.read\t[]',
-      'C\t3\tfiles.read\t[]',
-      'C\t4\tfiles.read\t[]',
-      'C\t5\tfiles.read\t[]',
+      'C\t1\tfiles.read\t{"n":0,"u":[],"a":[]}',
+      'C\t2\tfiles.read\t{"n":0,"u":[],"a":[]}',
+      'C\t3\tfiles.read\t{"n":0,"u":[],"a":[]}',
+      'C\t4\tfiles.read\t{"n":0,"u":[],"a":[]}',
+      'C\t5\tfiles.read\t{"n":0,"u":[],"a":[]}',
     );
     await until(() => gates.length === 2);
     expect(peak).toBe(2);
@@ -256,9 +302,9 @@ describe('runInSandbox', () => {
     await until(() => gates.length === 2);
     expect(peak).toBe(2);
     child.send(
-      'C\t6\tfiles.read\t[]',
-      'C\t7\tfiles.read\t[]',
-      'C\t8\tfiles.read\t[]',
+      'C\t6\tfiles.read\t{"n":0,"u":[],"a":[]}',
+      'C\t7\tfiles.read\t{"n":0,"u":[],"a":[]}',
+      'C\t8\tfiles.read\t{"n":0,"u":[],"a":[]}',
     );
     await expect(result).rejects.toThrow(/too many pending calls/);
     expect(child.signals).toContain('SIGKILL');
@@ -266,13 +312,15 @@ describe('runInSandbox', () => {
 
   it('bounds the bytes of waiting calls', async () => {
     const { child, result } = setup({
-      limits: { maxActiveCalls: 1, maxQueuedBytes: 50 },
+      limits: { maxActiveCalls: 1, maxQueuedBytes: 80 },
       invoke: () => new Promise<string>(() => undefined),
     });
-    child.send('C\t1\tfiles.read\t[]');
+    child.send('C\t1\tfiles.read\t{"n":0,"u":[],"a":[]}');
     await tick();
-    child.send(`C\t2\tfiles.read\t["${'a'.repeat(30)}"]`);
-    child.send(`C\t3\tfiles.read\t["${'a'.repeat(30)}"]`);
+    child.send(`C\t2\tfiles.read\t{"n":1,"u":[],"a":["${'a'.repeat(30)}"]}`);
+    await tick();
+    expect(child.signals).not.toContain('SIGKILL');
+    child.send(`C\t3\tfiles.read\t{"n":1,"u":[],"a":["${'a'.repeat(30)}"]}`);
     await expect(result).rejects.toThrow(/too many pending calls/);
   });
 
@@ -282,7 +330,7 @@ describe('runInSandbox', () => {
         throw new Error('host broke');
       },
     });
-    child.send('C\t1\tfiles.read\t[]');
+    child.send('C\t1\tfiles.read\t{"n":0,"u":[],"a":[]}');
     await until(() => child.frames().some((f) => f.startsWith('R\t1\t')));
     expect(
       JSON.parse(
@@ -308,9 +356,66 @@ describe('runInSandbox', () => {
 
   it('ignores everything after the result', async () => {
     const { child, invoke, result } = setup();
-    child.send('D\t{"k":"s","v":"first"}', 'C\t1\tfiles.read\t[]', 'Z\tjunk');
+    child.send(
+      'D\t{"k":"s","v":"first"}',
+      'C\t1\tfiles.read\t{"n":0,"u":[],"a":[]}',
+      'Z\tjunk',
+    );
     await expect(result).resolves.toEqual({ k: 's', v: 'first' });
     expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('tries the kill again when the kill call returns false', async () => {
+    const { child, result } = setup();
+    const kill = child.kill.bind(child);
+    let failed = false;
+    child.kill = (signal?: NodeJS.Signals): boolean => {
+      if (!failed) {
+        failed = true;
+        child.signals.push(signal ?? 'SIGTERM');
+        return false;
+      }
+      return kill(signal);
+    };
+    child.send('D\t{"k":"u"}');
+    await result;
+    await until(
+      () => child.signals.filter((s) => s === 'SIGKILL').length === 2,
+      'second kill',
+    );
+  });
+
+  it('does not try the kill again after the process ended', async () => {
+    const { child, result } = setup();
+    child.kill = (signal?: NodeJS.Signals): boolean => {
+      child.signals.push(signal ?? 'SIGTERM');
+      child.end(null, 'SIGKILL');
+      return false;
+    };
+    child.send('D\t{"k":"u"}');
+    await result;
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(child.signals.filter((s) => s === 'SIGKILL')).toHaveLength(1);
+  });
+
+  it('tries the kill again when the first kill call fails', async () => {
+    const { child, result } = setup();
+    const kill = child.kill.bind(child);
+    let failed = false;
+    child.kill = (signal?: NodeJS.Signals): boolean => {
+      if (!failed) {
+        failed = true;
+        child.signals.push(signal ?? 'SIGTERM');
+        throw new Error('signal failed');
+      }
+      return kill(signal);
+    };
+    child.send('D\t{"k":"u"}');
+    await result;
+    await until(
+      () => child.signals.filter((s) => s === 'SIGKILL').length === 2,
+      'second kill',
+    );
   });
 
   it('kills the process and rejects at the timeout', async () => {

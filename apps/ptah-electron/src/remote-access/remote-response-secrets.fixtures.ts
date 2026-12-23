@@ -321,7 +321,7 @@ const cli = {
   id,
   name: 'Test agent',
   providerId,
-  credentialSource: 'dedicated',
+  credentialSource: 'instance',
 };
 const cliRegistry = {
   listAgents: async () => [cli],

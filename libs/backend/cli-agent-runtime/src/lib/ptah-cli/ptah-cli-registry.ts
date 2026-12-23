@@ -92,6 +92,7 @@ import {
 import type { AgentProcessManager } from '../cli-agents/agent-process-manager.service';
 import { createPromptMailbox } from './helpers/ptah-cli-prompt-mailbox';
 import { parsePtahCliCredentialSource } from './helpers/ptah-cli-credential-source';
+import { readPtahCliLaneKey } from './helpers/ptah-cli-lane-key';
 
 import { AgentSpawnEnvironment } from '../cli-agents/agent-spawn-environment.service';
 import { withLanePlanModeInstruction } from '../cli-agents/lane-reporting-contract';
@@ -275,38 +276,35 @@ export class PtahCliRegistry {
 
   /**
    * Resolve the credential for a run: truly-local → placeholder key;
-   * optional-key (ollama-cloud) → saved key when present else placeholder
-   * (signin still works); key-required → saved key. Undefined when nothing
-   * can serve the run.
+   * optional-key (ollama-cloud) → the lane's key, else the main Ollama Cloud
+   * key unless a custom URL is set, else placeholder (daemon signin still
+   * works); key-required → saved key. Undefined when nothing can serve the run.
    */
   private async resolveAgentCredential(
-    id: string,
     provider: AnthropicProvider | undefined,
-    config?: PtahCliConfig,
+    config: PtahCliConfig,
   ): Promise<AgentCredential | undefined> {
-    if (
-      config &&
-      parsePtahCliCredentialSource(
-        config.providerId,
-        config.credentialSource,
-      ) === 'shared-connection'
-    ) {
-      const key = await this.authSecrets.getCredential('apiKey');
-      return key?.trim() ? { kind: 'instance-key', key } : undefined;
-    }
     if (this.isTrulyLocal(provider)) {
       return { kind: 'instance-key', key: OLLAMA_AUTH_TOKEN_PLACEHOLDER };
     }
-    const saved = await this.authSecrets.getProviderKey(
-      `${PTAH_CLI_KEY_PREFIX}.${id}`,
+    const key = await readPtahCliLaneKey(
+      this.authSecrets,
+      config,
+      this.ollamaCloudUrlOverride(),
     );
-    if (saved && saved.trim().length > 0) {
-      return { kind: 'instance-key', key: saved };
-    }
+    if (key !== null) return { kind: 'instance-key', key };
     if (provider?.supportsOptionalApiKey === true) {
       return { kind: 'instance-key', key: OLLAMA_AUTH_TOKEN_PLACEHOLDER };
     }
     return undefined;
+  }
+
+  /** The user's custom Ollama Cloud endpoint, or undefined when none is set. */
+  private ollamaCloudUrlOverride(): string | undefined {
+    const url = this.configManager.get<unknown>(
+      'provider.ollama-cloud.baseUrl',
+    );
+    return typeof url === 'string' && url.trim() ? url.trim() : undefined;
   }
 
   /**
@@ -661,11 +659,7 @@ export class PtahCliRegistry {
       return undefined;
     }
 
-    const credential = await this.resolveAgentCredential(
-      id,
-      provider,
-      agentConfig,
-    );
+    const credential = await this.resolveAgentCredential(provider, agentConfig);
     if (!credential) {
       this.logger.warn(`[PtahCliRegistry] getProfile: no API key for: ${id}`);
       return undefined;
@@ -726,7 +720,6 @@ export class PtahCliRegistry {
         };
       }
       const credential = await this.resolveAgentCredential(
-        id,
         testProvider,
         agentConfig,
       );
@@ -985,11 +978,7 @@ export class PtahCliRegistry {
     }
     const provider = resolveLaneProvider(agentConfig.providerId);
     if (pi) AgentSpawnEnvironment.consumePiInstruction(pi);
-    const credential = await this.resolveAgentCredential(
-      id,
-      provider,
-      agentConfig,
-    );
+    const credential = await this.resolveAgentCredential(provider, agentConfig);
     if (!credential) {
       this.logger.warn(
         `[PtahCliRegistry] spawnAgent: no API key for agent: ${id}`,
@@ -1763,11 +1752,14 @@ export class PtahCliRegistry {
 
     // Ollama Cloud with a real stored key goes straight to ollama.com's
     // Anthropic-compatible endpoint — no dependency on a local daemon owning
-    // port 11434. Placeholder key (signin-only setup) keeps the daemon path.
+    // port 11434. The placeholder goes to the user's custom URL, else to the
+    // daemon (signin-only setup), as `ProviderEnvResolver` does for the chat.
     authEnv.ANTHROPIC_BASE_URL =
-      provider.id === 'ollama-cloud' && apiKey !== OLLAMA_AUTH_TOKEN_PLACEHOLDER
-        ? OLLAMA_CLOUD_DIRECT_BASE_URL
-        : provider.baseUrl;
+      provider.id !== 'ollama-cloud'
+        ? provider.baseUrl
+        : apiKey !== OLLAMA_AUTH_TOKEN_PLACEHOLDER
+          ? OLLAMA_CLOUD_DIRECT_BASE_URL
+          : (this.ollamaCloudUrlOverride() ?? provider.baseUrl);
     const authEnvVar =
       provider.id === 'anthropic-api'
         ? 'ANTHROPIC_API_KEY'

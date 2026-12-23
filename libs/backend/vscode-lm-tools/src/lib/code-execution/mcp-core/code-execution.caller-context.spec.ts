@@ -81,7 +81,7 @@ describe('execute_code scope, context and signals per run', () => {
         20000,
         { ptahAPI: api, logger: logger() },
       );
-      expect(result).toMatch(/cannot be converted to JSON/);
+      expect(result).toMatch(/Argument 0 of ptah\.files\.read cannot be sent/);
       expect(
         (api as unknown as { files: { read: jest.Mock } }).files.read,
       ).not.toHaveBeenCalled();
