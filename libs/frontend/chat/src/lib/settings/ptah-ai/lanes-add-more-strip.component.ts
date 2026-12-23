@@ -181,11 +181,13 @@ let nextStripId = 0;
               <div class="flex flex-wrap items-start gap-[var(--ptah-gap-inline)]">
                 @if (installer(row.cli); as id) {
                   @if (installStore.isRefused(id)) {
-                    <p class="text-sm" role="status">Ptah cannot install {{ entry(id).displayName }} on this system. Use a command below.</p>
+                    <p class="text-sm" role="status">Ptah cannot install {{ entry(id).displayName }} on this system. To install it yourself, choose Guide.</p>
                   } @else {
                     <ptah-cli-setup-action
                       [providerId]="id"
                       phase="missing"
+                      [primary]="false"
+                      manualLabel="Guide"
                       [checking]="busy()"
                       (recheck)="autoRecheck(id, row.id)"
                       (manualRecheck)="manualRecheck(id, row.id)"
@@ -223,9 +225,14 @@ let nextStripId = 0;
                   @if (openId() === row.id) {
                     <div content>
                       @if (installer(row.cli); as id) {
-                        <button ptahButton type="button" size="sm" (click)="close(row.id)" [attr.aria-label]="'Close guide for ' + row.name">Close</button>
-                        <ptah-cli-setup-guide [providerId]="id" mode="manual" phase="missing" />
-                        <button ptahButton type="button" size="sm" [disabled]="busy()" (click)="redetect.emit(row.id)">Check again</button>
+                        <div class="grid gap-2">
+                          <div class="flex items-center justify-between gap-2">
+                            <span class="min-w-0 truncate text-sm font-semibold" [title]="row.name">{{ row.name }}</span>
+                            <button ptahButton type="button" size="sm" (click)="close(row.id)" [attr.aria-label]="'Close guide for ' + row.name">Close</button>
+                          </div>
+                          <ptah-cli-setup-guide [providerId]="id" mode="manual" phase="missing" [besideAction]="!installStore.isRefused(id)" />
+                          <button ptahButton type="button" size="sm" class="justify-self-start" [disabled]="busy()" (click)="redetect.emit(row.id)">Check again</button>
+                        </div>
                       } @else {
                         @if (row.cli === 'opencode') {
                           <a href="https://opencode.ai/docs/" target="_blank" rel="noopener noreferrer">OpenCode install guide</a>

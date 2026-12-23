@@ -282,4 +282,33 @@ describe('LanesAddMoreStripComponent', () => {
     expect(details.querySelector('[data-testid="cli-capability-detail"]')?.textContent).toContain('Messaging');
     expect(details.querySelector('input, select')).toBeNull();
   });
+
+  it('shows no primary install action on the cards, before or after a failure', () => {
+    mount([notInstalled('codex', 'Codex'), notInstalled('kimi', 'Kimi')]);
+    expect(element().querySelectorAll('button[aria-label^="Install "]')).toHaveLength(2);
+    expect(element().querySelector('.btn-primary')).toBeNull();
+    run.set({ providerId: 'openai-codex', runId: 'failed-test', startedAt: 1, status: 'failed', exitCode: 1, lines: [{ stream: 'stderr', text: 'no network' }] });
+    fixture.detectChanges();
+    expect(element().querySelector('button[aria-label^="Retry installing"]')).not.toBeNull();
+    expect(element().querySelector('.btn-primary')).toBeNull();
+    expect(element().textContent).toContain('choose Guide.');
+  });
+
+  it('heads the open guide with the lane name and Close, and shows the log only on the card', () => {
+    mount([notInstalled('codex', 'Codex')]);
+    run.set({ providerId: 'openai-codex', runId: 'log-test', startedAt: 1, status: 'failed', exitCode: 1, lines: [{ stream: 'stderr', text: 'no network' }] });
+    q('[data-testid="lanes-strip-install-codex"]')?.click();
+    fixture.detectChanges();
+    const close = overlay().querySelector<HTMLButtonElement>('[aria-label="Close guide for Codex"]');
+    expect(close?.previousElementSibling?.textContent).toBe('Codex');
+    expect(overlay().querySelector('ptah-cli-setup-guide h3')).not.toBeNull();
+    expect(overlay().querySelector('ptah-cli-setup-guide [role="log"]')).toBeNull();
+    expect(element().querySelectorAll('[role="log"]')).toHaveLength(1);
+    TestBed.inject(CliInstallStateStore).markRefused('openai-codex');
+    fixture.detectChanges();
+    expect(overlay().querySelector('ptah-cli-setup-guide [role="log"]')).not.toBeNull();
+    close?.click();
+    fixture.detectChanges();
+    expect(overlay().querySelector('ptah-cli-setup-guide')).toBeNull();
+  });
 });

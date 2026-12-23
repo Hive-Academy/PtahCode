@@ -280,4 +280,64 @@ describe('ProviderPanelComponent', () => {
       expect(details(fixture)?.textContent).not.toContain('Not known');
     });
   });
+
+  it('shows one installer log and an h2 manual view after a failed install', () => {
+    const run = signal<CliInstallState | null>({
+      providerId: 'claude-cli',
+      runId: 'failed-run',
+      status: 'failed',
+      exitCode: 1,
+      startedAt: 1,
+      lines: [{ stream: 'stderr', text: 'no network' }],
+    });
+    const fixture = create(missing('claude-cli'), 'main', undefined, run);
+    fixture.componentRef.setInput('manual', true);
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelectorAll('[role="log"]')).toHaveLength(1);
+    expect(
+      root.querySelector('ptah-cli-setup-guide h2')?.textContent?.trim(),
+    ).toBe('Do it myself');
+    expect(root.querySelector('h3')).toBeNull();
+    expect(root.textContent).toContain('choose Do it myself.');
+    expect(root.textContent).not.toContain('Windows CMD');
+  });
+
+  it('names the place of the manual commands when an install does not start', async () => {
+    const fixture = create(missing('claude-cli'));
+    const root = fixture.nativeElement as HTMLElement;
+    Array.from(root.querySelectorAll('button'))
+      .find((button) => button.textContent?.trim() === 'Install')
+      ?.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const status = () =>
+      root.querySelector('ptah-cli-setup-action [role="status"]')?.textContent;
+    expect(status()).toBe(
+      'Ptah could not start the install. To install it yourself, choose Do it myself in Details.',
+    );
+    toggle(fixture);
+    expect(status()).toContain('choose Do it myself.');
+  });
+
+  it('keeps the state, the action and Details as separate items after the name', () => {
+    const fixture = create(missing('claude-cli'));
+    const header = (fixture.nativeElement as HTMLElement).querySelector(
+      '[data-testid="ready-panel-header"]',
+    );
+    const order = Array.from(header?.children ?? [], (item) =>
+      item.classList.contains('panel-name')
+        ? 'name'
+        : item.classList.contains('panel-state')
+          ? 'state'
+          : item.localName,
+    );
+    expect(order).toEqual([
+      'ptah-provider-mark',
+      'name',
+      'state',
+      'ptah-cli-setup-action',
+      'button',
+    ]);
+  });
 });

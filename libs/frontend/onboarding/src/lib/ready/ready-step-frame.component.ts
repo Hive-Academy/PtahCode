@@ -25,7 +25,11 @@ import {
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: [
     `
-      main {
+      :host {
+        display: block;
+        container: ready-step-frame / inline-size;
+      }
+      .pane {
         width: min(50rem, calc(100% - 1rem));
         padding: 16px;
       }
@@ -34,14 +38,24 @@ import {
         bottom: 8px;
         z-index: 5;
       }
-      @media (max-width: 720px) {
-        main {
+      @container ready-step-frame (max-width: 720px) {
+        .pane {
           padding: 12px;
+        }
+      }
+      @container ready-step-frame (max-width: 560px) {
+        footer {
+          flex-wrap: wrap;
+        }
+        .reason {
+          order: -1;
+          flex-basis: 100%;
+          text-align: left;
         }
       }
     `,
   ],
-  template: ` <main data-glass-surface="bar" class="mx-auto mb-2 min-w-0">
+  template: ` <div data-glass-surface="bar" class="pane mx-auto mb-2 min-w-0">
     <ptah-setup-strip
       [current]="step()"
       [connectionName]="connectionName()"
@@ -58,7 +72,10 @@ import {
           aria-hidden="true"
       /></span>
       <div class="min-w-0 flex-1 [overflow-wrap:anywhere]">
-        <h1 class="text-xl font-semibold leading-7" tabindex="-1">
+        <h1
+          class="mb-1 w-fit max-w-full rounded text-xl font-semibold leading-7 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-base-content"
+          tabindex="-1"
+        >
           {{ heading() }}
         </h1>
         <p class="text-xs leading-4 text-base-content-muted">{{ lead() }}</p>
@@ -68,7 +85,7 @@ import {
     <div class="mt-3 grid min-w-0 gap-2"><ng-content /></div>
     <footer
       data-glass-surface="overlay"
-      class="sticky bottom-2 z-10 mt-3 flex items-center justify-end gap-2 p-2 max-[560px]:flex-wrap"
+      class="sticky bottom-2 z-10 mt-3 flex items-center justify-end gap-2 p-2"
     >
       @if (back(); as previous) {
         <button
@@ -86,7 +103,7 @@ import {
         </button>
       }
       <span
-        class="min-w-0 flex-1 text-right text-xs leading-4 text-base-content-muted max-[560px]:order-first max-[560px]:basis-full max-[560px]:text-left"
+        class="reason min-w-0 flex-1 text-right text-xs leading-4 text-base-content-muted"
         >{{ canContinue() ? '' : reason() }}</span
       >
       <button
@@ -112,7 +129,7 @@ import {
         </button>
       }
     </footer>
-  </main>`,
+  </div>`,
 })
 export class ReadyStepFrameComponent {
   public readonly step = input.required<OnboardingReadyStep>();

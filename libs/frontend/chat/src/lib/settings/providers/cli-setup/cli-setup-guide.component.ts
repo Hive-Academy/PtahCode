@@ -61,7 +61,15 @@ let nextGuideId = 0;
           [attr.aria-labelledby]="headingId"
         >
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <h3 [id]="headingId" class="text-sm font-semibold">Do it myself</h3>
+            @if (headingLevel() === 2) {
+              <h2 [id]="headingId" class="text-sm font-semibold">
+                Do it myself
+              </h2>
+            } @else {
+              <h3 [id]="headingId" class="text-sm font-semibold">
+                Do it myself
+              </h3>
+            }
             <div
               role="group"
               [attr.aria-label]="'Install method for ' + entry().displayName"
@@ -104,9 +112,31 @@ let nextGuideId = 0;
               />
             </button>
           </div>
-          <p role="status" aria-live="polite" class="text-sm empty:hidden">
-            {{ copyResult() }}
-          </p>
+          <p
+            role="status"
+            aria-live="polite"
+            class="text-sm empty:sr-only"
+            [textContent]="copyResult()"
+          ></p>
+          @for (method of alternatives(); track method.id) {
+            <details class="text-xs">
+              <summary class="link cursor-pointer leading-6">
+                {{ method.label }}
+              </summary>
+              <div
+                class="flex items-center gap-2 rounded border border-base-300 bg-base-200 p-2"
+              >
+                <code
+                  class="min-w-0 flex-1 break-all select-all font-mono text-xs"
+                  >{{ method.command }}</code
+                >
+                <ptah-copy-text-button
+                  [text]="method.command"
+                  [label]="'Copy ' + method.label + ' command'"
+                />
+              </div>
+            </details>
+          }
           <p>
             Then run
             <code class="font-mono text-xs">{{
@@ -118,7 +148,7 @@ let nextGuideId = 0;
           </p>
           <div class="flex flex-wrap gap-2 text-xs">
             <a
-              class="link link-primary inline-flex items-center gap-1"
+              class="link link-primary inline-flex min-h-6 items-center gap-1"
               [href]="entry().docsUrl"
               target="_blank"
               rel="noopener noreferrer"
@@ -130,7 +160,7 @@ let nextGuideId = 0;
               />Install guide</a
             >
             <details>
-              <summary class="link link-primary cursor-pointer">
+              <summary class="link link-primary cursor-pointer leading-6">
                 <lucide-angular
                   [img]="wrenchIcon"
                   class="inline-block size-3.5"
@@ -147,9 +177,9 @@ let nextGuideId = 0;
               </ul>
             </details>
           </div>
-          @if (service.available && lines().length) {
+          @if (service.available && lines().length && !logInAction()) {
             <details class="text-xs">
-              <summary class="link link-primary cursor-pointer">
+              <summary class="link link-primary cursor-pointer leading-6">
                 Show details
               </summary>
               <div
@@ -217,7 +247,7 @@ let nextGuideId = 0;
 
         @if (phase() !== 'ready') {
           <a
-            class="link link-primary self-start"
+            class="link link-primary inline-flex min-h-6 items-center self-start"
             [href]="entry().docsUrl"
             target="_blank"
             rel="noopener noreferrer"
@@ -228,7 +258,7 @@ let nextGuideId = 0;
             class="rounded border border-base-300 p-[var(--ptah-gap-controls)]"
             data-testid="cli-setup-troubleshooting"
           >
-            <summary class="cursor-pointer">Troubleshooting</summary>
+            <summary class="cursor-pointer leading-6">Troubleshooting</summary>
             <ul
               class="mt-[var(--ptah-gap-label)] list-disc space-y-[var(--ptah-gap-label)] pl-[var(--ptah-space-6)]"
             >
@@ -255,8 +285,19 @@ export class CliSetupGuideComponent {
   readonly recheck = output<void>();
 
   readonly mode = input<'full' | 'manual'>('full');
-  protected readonly lines = computed(
-    () => this.service.installState(this.providerId())()?.lines ?? [],
+  /** Manual view: the level that follows the heading above it in the host. */
+  readonly headingLevel = input<2 | 3>(3);
+  /** Manual view: the host shows the install action of the same provider next to it. */
+  readonly besideAction = input(false);
+  private readonly run = computed(() =>
+    this.service.installState(this.providerId())(),
+  );
+  protected readonly lines = computed(() => this.run()?.lines ?? []);
+  /** The action has its own log for these runs; one log is enough. */
+  protected readonly logInAction = computed(
+    () =>
+      this.besideAction() &&
+      ['running', 'failed', 'timeout'].includes(this.run()?.status ?? ''),
   );
   protected readonly headingId = 'cli-manual-heading-' + nextGuideId++;
   protected readonly copyIcon = Copy;
@@ -276,6 +317,13 @@ export class CliSetupGuideComponent {
     ),
   );
   protected readonly selected = linkedSignal(() => this.methods()[0]);
+  /** Other commands of the chosen method, such as Windows CMD next to PowerShell. */
+  protected readonly alternatives = computed(() =>
+    this.entry().manualCommands.filter(
+      (method) =>
+        method.tab === this.selected().tab && method.id !== this.selected().id,
+    ),
+  );
   protected readonly copyResult = signal('');
   protected copy(): void {
     let copied = false;

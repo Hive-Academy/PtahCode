@@ -346,4 +346,49 @@ describe('CliSetupGuideComponent', () => {
     await fixture.whenStable();
     expect(service.cancel).toHaveBeenCalledTimes(2);
   });
+
+  it('shows the installer log once when the action beside it has the log', () => {
+    installState.set({ ...running, status: 'failed' });
+    render('claude-cli', 'missing', 'linux', 'manual');
+    const log = () => element.querySelector('[role="log"]');
+    expect(log()?.textContent).toContain('line 1');
+    fixture.componentRef.setInput('besideAction', true);
+    fixture.detectChanges();
+    expect(log()).toBeNull();
+    // The action has no log for a cancelled run, so this view keeps it.
+    installState.set({ ...running, status: 'cancelled' });
+    fixture.detectChanges();
+    expect(log()).not.toBeNull();
+  });
+
+  it('takes its heading level from the host and keeps the label', () => {
+    render('claude-cli', 'missing', 'linux', 'manual');
+    expect(element.querySelector('h2')).toBeNull();
+    expect(element.querySelector('h3')?.textContent?.trim()).toBe(
+      'Do it myself',
+    );
+    fixture.componentRef.setInput('headingLevel', 2);
+    fixture.detectChanges();
+    expect(element.querySelector('h3')).toBeNull();
+    const heading = element.querySelector('h2');
+    expect(heading?.textContent?.trim()).toBe('Do it myself');
+    expect(
+      element.querySelector(`section[aria-labelledby="${heading?.id}"]`),
+    ).not.toBeNull();
+  });
+
+  it('shows the Windows CMD command only in the Windows method', () => {
+    render('claude-cli', 'missing', 'linux', 'manual');
+    const cmd = () =>
+      element.querySelector(
+        '[aria-label="Copy Windows CMD (prompt has no PS) command"]',
+      );
+    expect(cmd()).toBeNull();
+    expect(element.textContent).not.toContain('Windows CMD');
+    Array.from(element.querySelectorAll('button'))
+      .find((button) => button.textContent.trim() === 'Windows')
+      ?.click();
+    fixture.detectChanges();
+    expect(cmd()?.closest('details')?.textContent).toContain('install.cmd');
+  });
 });

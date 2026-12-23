@@ -296,4 +296,43 @@ describe('CliSetupActionComponent', () => {
     expect(root.textContent).not.toContain('not available right now');
     expect(button('Install')).toBeDefined();
   });
+
+  it('leaves the status line empty without a status, so it takes no row', () => {
+    const { fixture, root } = render();
+    const status = root.querySelector('p[role="status"]');
+    expect(status?.childNodes).toHaveLength(0);
+    // `display: none` would remove the live region until its first text.
+    expect(status?.classList).toContain('empty:sr-only');
+    expect(status?.classList).not.toContain('empty:hidden');
+    state.set(running);
+    fixture.detectChanges();
+    expect(status?.textContent).toBe(
+      'Installing. This can take a few minutes.',
+    );
+  });
+
+  it('names the control that opens the manual commands after a failure', () => {
+    state.set({ ...running, status: 'failed', exitCode: 1 });
+    const { fixture, root } = render();
+    const status = () => root.querySelector('[role="status"]')?.textContent;
+    expect(status()).toContain('Try again, or choose Do it myself.');
+    fixture.componentRef.setInput('manualLabel', 'Guide');
+    fixture.detectChanges();
+    expect(status()).toContain('Try again, or choose Guide.');
+    fixture.componentRef.setInput('legacy', true);
+    fixture.detectChanges();
+    expect(status()).toContain('Try again, or use a command below.');
+  });
+
+  it('aligns Sign in with its row and to the start only in the full guide', () => {
+    const { fixture, root } = render();
+    fixture.componentRef.setInput('phase', 'signed-out');
+    fixture.detectChanges();
+    const signIn = () =>
+      root.querySelector('[data-testid="cli-setup-sign-in"]')?.classList;
+    expect(signIn()?.contains('self-start')).toBe(false);
+    fixture.componentRef.setInput('legacy', true);
+    fixture.detectChanges();
+    expect(signIn()?.contains('self-start')).toBe(true);
+  });
 });

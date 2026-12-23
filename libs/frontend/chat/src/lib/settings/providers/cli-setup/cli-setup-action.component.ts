@@ -115,9 +115,12 @@ export class CliInstallStateStore {
             {{ control }}
           </button>
         }
-        <p role="status" aria-live="polite" class="text-sm empty:hidden">
-          {{ rowStatus() }}
-        </p>
+        <p
+          role="status"
+          aria-live="polite"
+          class="text-sm empty:sr-only"
+          [textContent]="rowStatus()"
+        ></p>
         @if (installing() && !uncertain()) {
           <progress
             class="progress progress-primary w-full motion-reduce:animate-none"
@@ -243,7 +246,6 @@ export class CliInstallStateStore {
           ptahButton
           variant="primary"
           type="button"
-          class="self-start"
           data-testid="cli-setup-sign-in"
           [attr.aria-label]="'Sign in to ' + entry().displayName"
           (click)="inAppSignIn.emit()"
@@ -274,7 +276,7 @@ export class CliInstallStateStore {
             ptahButton
             variant="primary"
             type="button"
-            class="self-start"
+            [class.self-start]="legacy()"
             data-testid="cli-setup-sign-in"
             [busy]="signInPending()"
             [disabled]="signInPending()"
@@ -333,6 +335,8 @@ export class CliSetupActionComponent implements OnInit {
 
   readonly legacy = input(false);
   readonly primary = input(true);
+  /** The control of this host that opens the manual commands. */
+  readonly manualLabel = input('Do it myself');
   readonly inAppSignIn = output<void>();
   readonly refused = output<void>();
   protected readonly detailsId = 'cli-install-details-' + nextActionId++;
@@ -464,12 +468,16 @@ export class CliSetupActionComponent implements OnInit {
     return this.logExpanded() ? lines : lines.slice(-COLLAPSED_LINES);
   });
 
+  /** The full guide shows the commands under this action; other hosts open them with a control. */
+  private readonly manualHint = computed(() =>
+    this.legacy() ? 'use a command below' : `choose ${this.manualLabel()}`,
+  );
   protected readonly installStatusText = computed<string | null>(() => {
     const name = this.entry().displayName;
     const failure = this.startFailure();
-    if (failure) return START_FAILURE_COPY[failure](name);
+    if (failure) return START_FAILURE_COPY[failure](name, this.manualHint());
     if (!this.legacy() && this.store.isRefused(this.providerId())) {
-      return START_FAILURE_COPY['no-installer'](name);
+      return START_FAILURE_COPY['no-installer'](name, this.manualHint());
     }
     const state = this.state();
     if (!state) return null;
@@ -481,10 +489,10 @@ export class CliSetupActionComponent implements OnInit {
       case 'cancelled':
         return 'Install cancelled.';
       case 'timeout':
-        return 'The installer took longer than 10 minutes, so Ptah stopped it. Try again, or use a command below.';
+        return `The installer took longer than 10 minutes, so Ptah stopped it. Try again, or ${this.manualHint()}.`;
       case 'failed':
         if (state.errorCode === 'spawn-failed') {
-          return 'Ptah could not start the installer. Use a command below instead.';
+          return `Ptah could not start the installer. To install it yourself, ${this.manualHint()}.`;
         }
         if (state.errorCode === 'kill-failed') {
           return 'Ptah could not stop the installer. It may still be running. Close it in Task Manager, Activity Monitor or your system monitor, then check again.';
@@ -496,8 +504,8 @@ export class CliSetupActionComponent implements OnInit {
           return `The installer finished, but Ptah cannot find ${this.entry().startCommand} yet. Restart Ptah, then check again.`;
         }
         return typeof state.exitCode === 'number'
-          ? `The installer stopped with an error (exit code ${state.exitCode}). Try again, or use a command below.`
-          : 'The installer stopped with an error. Try again, or use a command below.';
+          ? `The installer stopped with an error (exit code ${state.exitCode}). Try again, or ${this.manualHint()}.`
+          : `The installer stopped with an error. Try again, or ${this.manualHint()}.`;
     }
   });
 
@@ -709,12 +717,12 @@ export class CliSetupActionComponent implements OnInit {
 
 const START_FAILURE_COPY: Record<
   CliInstallStartFailure,
-  (name: string) => string
+  (name: string, manualHint: string) => string
 > = {
-  'no-installer': (name) =>
-    `Ptah cannot install ${name} on this system. Use a command below.`,
+  'no-installer': (name, manualHint) =>
+    `Ptah cannot install ${name} on this system. To install it yourself, ${manualHint}.`,
   'already-running': () => 'An install is already running.',
   'already-installed': (name) => `${name} is already installed.`,
-  unavailable: () =>
-    'Install for me is not available right now. Use a command below.',
+  unavailable: (_name, manualHint) =>
+    `Ptah could not start the install. To install it yourself, ${manualHint}.`,
 };

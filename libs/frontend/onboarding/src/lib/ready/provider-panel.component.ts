@@ -27,7 +27,7 @@ import {
   type CliSetupGuidePhase,
   CliInstallStateStore,
 } from '@ptah-extension/chat/settings-embed';
-import { cliSetupEntry, isCliSetupPlatform } from '@ptah-extension/shared';
+import { isCliSetupPlatform } from '@ptah-extension/shared';
 import { ProviderMarkComponent, PtahButtonDirective } from '@ptah-extension/ui';
 import {
   Check,
@@ -60,6 +60,27 @@ let nextPanelId = 0;
   host: { class: 'block min-w-0' },
   styles: [
     `
+      :host {
+        container: provider-panel / inline-size;
+      }
+      .panel-name {
+        flex: 1 1 10rem;
+      }
+      .panel-state {
+        flex: none;
+      }
+      /* Under the name, before the widest state, action and Details stop fitting beside it. */
+      @container provider-panel (max-width: 36rem) {
+        .panel-name {
+          flex-basis: calc(100% - 3.5rem);
+        }
+      }
+      /* The state takes a line that only Details fits on, so Details stays beside an action. */
+      @container provider-panel (max-width: 23.5rem) {
+        .panel-state {
+          flex: 1 0 calc(100% - 3.75rem);
+        }
+      }
       .secondary-action {
         --ptah-btn-primary-bg: var(--ptah-btn-secondary-bg);
         --ptah-btn-primary-bg-hover: var(--ptah-btn-secondary-bg-hover);
@@ -85,7 +106,7 @@ let nextPanelId = 0;
           fallback="Terminal"
           data-testid="connection-option-mark"
         />
-        <div class="min-w-0 flex-1">
+        <div class="panel-name min-w-0 [overflow-wrap:anywhere]">
           <label
             [attr.for]="'connect-radio-' + option().id"
             class="cursor-pointer text-sm font-semibold leading-5"
@@ -105,18 +126,20 @@ let nextPanelId = 0;
             {{ option().description }}
           </p>
         </div>
-        <span
-          class="inline-flex items-center gap-1 rounded-full border border-base-300 px-2 text-xs leading-4"
-          [class.text-state-done]="chip() === 'Ready'"
-          [class.text-state-need]="needsCheck() || phase() === 'signed-out'"
-          [class.text-state-err]="failedInstall()"
-          data-testid="ready-panel-status"
-        >
-          <lucide-angular
-            [img]="chipIcon()"
-            class="size-3"
-            aria-hidden="true"
-          />{{ chip() }}
+        <span class="panel-state">
+          <span
+            class="inline-flex items-center gap-1 rounded-full border border-base-300 bg-[var(--glass-scrim-text)] px-2 text-xs leading-4"
+            [class.text-state-done]="chip() === 'Ready'"
+            [class.text-state-need]="needsCheck() || phase() === 'signed-out'"
+            [class.text-state-err]="failedInstall()"
+            data-testid="ready-panel-status"
+          >
+            <lucide-angular
+              [img]="chipIcon()"
+              class="size-3"
+              aria-hidden="true"
+            />{{ chip() }}
+          </span>
         </span>
         @if (codexRunning() && !watching()) {
           <button
@@ -130,6 +153,7 @@ let nextPanelId = 0;
           </button>
         } @else if (phase(); as actionPhase) {
           <ptah-cli-setup-action
+            [manualLabel]="manualLabel()"
             class="contents [&>p]:order-1 [&>p]:basis-full [&>progress]:order-2 [&>[role=log]]:order-3 [&>button[aria-controls]]:order-2"
             [class.secondary-action]="!primary()"
             [providerId]="option().id"
@@ -193,7 +217,7 @@ let nextPanelId = 0;
         <div class="mt-2 text-sm">
           <button
             type="button"
-            class="link"
+            class="link inline-flex min-h-6 items-center"
             [disabled]="openingTerminal()"
             (click)="openCodexTerminal()"
           >
@@ -277,7 +301,7 @@ let nextPanelId = 0;
             @if (!failedInstall()) {
               <button
                 type="button"
-                class="link"
+                class="link inline-flex min-h-6 items-center"
                 [attr.aria-expanded]="manual()"
                 [attr.aria-controls]="manualId"
                 (click)="toggleManual.emit()"
@@ -288,7 +312,7 @@ let nextPanelId = 0;
             @if (!needsCheck() && !watching()) {
               <button
                 type="button"
-                class="link"
+                class="link inline-flex min-h-6 items-center"
                 [attr.aria-disabled]="rechecking()"
                 (click)="onRecheckProvider()"
               >
@@ -297,7 +321,7 @@ let nextPanelId = 0;
             }
             @if (view().provider === 'claude-cli') {
               <a
-                class="link"
+                class="link inline-flex min-h-6 items-center"
                 [routerLink]="accountsLink.commands"
                 [queryParams]="accountsLink.queryParams"
                 data-testid="ready-named-account-link"
@@ -310,7 +334,7 @@ let nextPanelId = 0;
       @if (failedInstall()) {
         <button
           type="button"
-          class="link text-xs"
+          class="link inline-flex min-h-6 items-center text-xs"
           [attr.aria-expanded]="manual()"
           [attr.aria-controls]="manualId"
           (click)="toggleManual.emit()"
@@ -323,19 +347,12 @@ let nextPanelId = 0;
           class="mt-2 block"
           [id]="manualId"
           mode="manual"
+          [headingLevel]="2"
+          [besideAction]="phase() === 'missing' && !codexRunning()"
           [phase]="phase() ?? 'ready'"
           [providerId]="option().id"
           [platform]="setupPlatform()"
         />
-        @for (method of extraMethods(); track method.id) {
-          <details class="mt-2 text-xs">
-            <summary class="link cursor-pointer">{{ method.label }}</summary>
-            <ptah-command-copy-row
-              [command]="method.command"
-              [copyLabel]="'Copy ' + method.label + ' command'"
-            />
-          </details>
-        }
       }
     </section>
   `,
@@ -359,13 +376,6 @@ export class ProviderPanelComponent {
   private readonly destroyRef = inject(DestroyRef);
   protected readonly openingTerminal = signal(false);
   protected readonly terminalFailed = signal(false);
-  protected readonly extraMethods = computed(() => {
-    const methods = cliSetupEntry(this.option().id).manualCommands;
-    return methods.filter(
-      (method, index) =>
-        methods.findIndex((row) => row.tab === method.tab) !== index,
-    );
-  });
   protected async openCodexTerminal(): Promise<void> {
     if (this.openingTerminal()) return;
     this.openingTerminal.set(true);
@@ -451,6 +461,12 @@ export class ProviderPanelComponent {
   );
   protected readonly unknownFacts = computed(
     () => this.needsCheck() || this.uncertainStop(),
+  );
+  /** The control that opens the commands is in Details until an install fails. */
+  protected readonly manualLabel = computed(() =>
+    this.failedInstall() || this.expanded()
+      ? 'Do it myself'
+      : 'Do it myself in Details',
   );
   protected readonly failedInstall = computed(
     () =>

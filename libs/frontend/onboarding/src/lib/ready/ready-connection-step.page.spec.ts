@@ -139,7 +139,8 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
         return {
           selection: selected,
           provider: kind,
-          name: connectionOption(kind).name,
+          // The host name differs from the name on the row.
+          name: connectionOption(kind).name + ' (subscription)',
           readiness: views[kind](),
         };
       }
@@ -1085,5 +1086,15 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
       el.querySelector('input[value="copilot-cli"]'),
     );
     el.remove();
+  });
+
+  it('names the chosen connection in the strip and the bar as its row does', () => {
+    const el = render('missing', 'ready', { kind: 'claude-cli' });
+    const word = el.querySelector('[aria-current="step"] [title]');
+    expect(word?.getAttribute('title')).toBe('Claude Code: Needs install');
+    expect(el.querySelector('footer')?.textContent).toContain(
+      'Claude Code is not ready yet.',
+    );
+    expect(el.textContent).not.toContain('(subscription)');
   });
 });

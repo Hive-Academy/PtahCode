@@ -23,6 +23,7 @@ import { OnboardingAnnouncerService } from '../shell/onboarding-announcer.servic
 import { ConnectionChoiceComponent } from './connection-choice.component';
 import {
   CONNECTION_OPTION_LIST,
+  connectionOption,
   connectionRole,
   type ConnectionOption,
 } from './connection-options';
@@ -55,7 +56,7 @@ import { PtahButtonDirective } from '@ptah-extension/ui';
       step="connect"
       heading="Connect your AI"
       lead="Pick one main connection for chat and agents."
-      [connectionName]="store.chosen().name"
+      [connectionName]="connectionName()"
       [connectionState]="liveState()"
       [canContinue]="chosenReady()"
       [reason]="reason()"
@@ -114,6 +115,11 @@ export class ReadyConnectionStepPage {
   protected toggleManual(id: ProviderKind): void {
     this.manual.update((open) => ({ ...open, [id]: !open[id] }));
   }
+  /** The name on the option's row, so the strip and the bar name it alike. */
+  protected readonly connectionName = computed(() => {
+    const { provider, name } = this.store.chosen();
+    return provider ? connectionOption(provider).name : name;
+  });
   protected readonly liveState = computed<ConnectionLiveState>(() => {
     const { provider, readiness, selection } = this.store.chosen();
     if (!provider || !readiness) {
@@ -174,7 +180,7 @@ export class ReadyConnectionStepPage {
   protected readonly reason = computed(() => {
     if (this.choice.changed()) return 'Confirm or cancel your choice.';
     const chosen = this.store.chosen();
-    if (chosen.provider) return chosen.name + ' is not ready yet.';
+    if (chosen.provider) return this.connectionName() + ' is not ready yet.';
     if (chosen.selection.kind === 'other') {
       return `You can manage ${chosen.name} in Providers.`;
     }

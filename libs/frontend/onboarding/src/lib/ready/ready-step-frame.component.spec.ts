@@ -68,4 +68,10 @@ describe('ReadyStepFrameComponent', () => {
       outcome: 'done',
     });
   });
+
+  it('renders no main landmark, because the app shell already has one', () => {
+    const { host } = render('connect', false);
+    expect(host.querySelector('main')).toBeNull();
+    expect(host.querySelectorAll('h1')).toHaveLength(1);
+  });
 });

@@ -106,7 +106,9 @@ function stepStatus(
                   [class.motion-safe:animate-spin]="item.busy"
                   class="size-3 shrink-0"
                   aria-hidden="true"
-                /><span class="truncate">{{ item.word }}</span></span
+                /><span class="word truncate" [title]="item.word">{{
+                  item.word
+                }}</span></span
               >
             </span>
           </ng-template>
@@ -131,6 +133,10 @@ function stepStatus(
   </nav>`,
   styles: [
     `
+      :host {
+        display: block;
+        container: setup-strip / inline-size;
+      }
       li {
         display: flex;
         align-items: center;
@@ -191,7 +197,8 @@ function stepStatus(
       .skipped .dot {
         border-style: dashed;
       }
-      @media (max-width: 720px) {
+      /* The strip in a 720px column, without the pane padding. */
+      @container setup-strip (max-width: 42rem) {
         .compact-label {
           position: absolute;
           width: 1px;
@@ -204,6 +211,14 @@ function stepStatus(
         }
         li:not(:last-child)::after {
           margin: 0 4px;
+        }
+        /* The live state is at the end of the word, so it wraps instead of being cut off. */
+        .current .word {
+          display: -webkit-box;
+          -webkit-box-orient: vertical;
+          -webkit-line-clamp: 2;
+          white-space: normal;
+          overflow-wrap: anywhere;
         }
       }
     `,

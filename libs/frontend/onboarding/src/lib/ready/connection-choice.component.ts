@@ -75,13 +75,14 @@ import {
         >
           @for (option of options(); track option.id) {
             <div
-              class="flex min-w-0 items-start gap-[var(--ptah-gap-heading)] rounded-[14px] border bg-base-200 px-[var(--ptah-surface-pad)] py-3 "
+              class="flex min-w-0 items-start gap-[var(--ptah-gap-heading)] rounded-[14px] border border-base-300 bg-base-200 px-[var(--ptah-surface-pad)] py-3"
               data-glass-surface="tile"
-              [style.background-color]="
-                selected() === option.id ? 'var(--glass-sel)' : null
+              [style.background]="
+                selected() === option.id ? selectedFill : null
               "
-              [class.border-primary]="selected() === option.id"
-              [class.border-base-300]="selected() !== option.id"
+              [style.border-color]="
+                selected() === option.id ? 'oklch(var(--p))' : null
+              "
               [attr.data-option]="option.id"
               data-testid="connection-choice-card"
             >
@@ -247,6 +248,12 @@ import {
   `,
 })
 export class ConnectionChoiceComponent {
+  /**
+   * The selection tint needs the text scrim under it to keep state text
+   * readable. Inline, because the glass tile rule outranks utility classes.
+   */
+  protected readonly selectedFill =
+    'linear-gradient(var(--glass-sel), var(--glass-sel)), var(--glass-scrim-text)';
   public readonly store = inject(ConnectionChoiceStore);
   /**
    * The body of each option card, from an `<ng-template #card let-option>`

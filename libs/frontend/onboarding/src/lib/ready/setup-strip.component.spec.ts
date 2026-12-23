@@ -70,4 +70,11 @@ describe('SetupStripComponent', () => {
     expect(current?.classList.contains('need')).toBe(false);
     expect(current?.classList.contains('done')).toBe(false);
   });
+
+  it('gives the full word in a title, because the visible word can be cut off', () => {
+    const { host } = render('connect');
+    expect(
+      host.querySelector('[aria-current="step"] [title]')?.getAttribute('title'),
+    ).toBe('Claude Code: Ready');
+  });
 });
