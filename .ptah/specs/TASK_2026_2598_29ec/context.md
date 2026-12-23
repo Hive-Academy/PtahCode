@@ -42,6 +42,22 @@ The third review covered only the changes after the second review.
 - The read that follows a failed write no longer replaces the message of that write.
 - A link that points nowhere is now in the skipped links report.
 
+## Fourth review
+
+A fresh reviewer (Codex, new session, no earlier findings) mapped every send of
+text or audio to a speech provider, then reviewed the last commit. A second
+fresh reviewer (Claude subagent) mapped the sends only. The two maps agree on
+the main result. Open points are in `voice-consent-flow-analysis.md`.
+
+Fixed in this pull request (not part of the voice consent flow):
+
+- A save that replaced the file by rename while it opened was read as a link
+  and the file was dropped. The open now starts again, three times at most.
+- A folder that became a link after the open was not detected. The real path is
+  checked again after the open.
+- Two sites of the degradation audit in `fs-source-reader.ts` and
+  `knowledge-state.service.ts` (CI job `checks`) are fixed.
+
 ## Evidence
 
 Tests that exercise new behavior were run on the old code and failed: the

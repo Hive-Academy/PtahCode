@@ -890,6 +890,9 @@ export class KnowledgeStateService implements MessageHandler {
       this.bindingWriteApplied += 1;
       this.applyBinding(baseId, result);
     } catch (error: unknown) {
+      // degradation-audit: reported - the error reaches the user through
+      // `_error`; the bare `return` only drops a failure of a write that a
+      // newer write or a project switch has replaced.
       if (this.workspaceRoot() !== root || write !== this.bindingWriteStarted) {
         return;
       }

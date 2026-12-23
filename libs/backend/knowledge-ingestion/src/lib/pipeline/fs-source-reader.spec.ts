@@ -1,4 +1,5 @@
 import * as fs from 'node:fs/promises';
+import fsModule from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { KnowledgeSourceRow } from '../store/knowledge.store';
@@ -192,6 +193,67 @@ describe('FsKnowledgeSourceReader', () => {
 
       expect(await found.read()).toBeNull();
       expect(reader.report('source-1').skippedSymlinks).toContain('doc.md');
+    });
+
+    it('reads the new file when a save replaced the name while the file opened', async () => {
+      const file = path.join(root, 'doc.md');
+      await fs.writeFile(file, '# old');
+      const [found] = await reader.walk(sourceAt(root, 'markdown-folder'));
+
+      // An editor saves by writing a new file and renaming it over the name,
+      // between the open of the old file and the check of the name.
+      const original = fsModule.lstat.bind(fsModule);
+      let saved = false;
+      const spy = jest.spyOn(fsModule, 'lstat').mockImplementation(((
+        ...args: Parameters<typeof original>
+      ) => {
+        if (!saved) {
+          saved = true;
+          return fs
+            .writeFile(file + '.tmp', '# new')
+            .then(() => fs.rename(file + '.tmp', file))
+            .then(() => original(...args));
+        }
+        return original(...args);
+      }) as typeof fsModule.lstat);
+      try {
+        expect(Buffer.from((await found.read()) ?? []).toString()).toBe(
+          '# new',
+        );
+      } finally {
+        spy.mockRestore();
+      }
+      expect(reader.report('source-1').skippedSymlinks).toEqual([]);
+    });
+
+    it('does not read a file through a folder that became a link after the open', async () => {
+      await fs.mkdir(path.join(root, 'sub'));
+      await fs.writeFile(path.join(root, 'sub', 'doc.md'), '# in source');
+      await fs.mkdir(path.join(outside, 'sub'));
+      await fs.writeFile(path.join(outside, 'sub', 'doc.md'), '# elsewhere');
+      const [found] = await reader.walk(sourceAt(root, 'markdown-folder'));
+
+      // The folder is swapped for a link after the open and the first checks.
+      const original = fsModule.lstat.bind(fsModule);
+      let swapped = false;
+      const spy = jest.spyOn(fsModule, 'lstat').mockImplementation(((
+        ...args: Parameters<typeof original>
+      ) => {
+        const result = original(...args);
+        if (swapped) return result;
+        swapped = true;
+        return result.then(async (stat) => {
+          await fs.rename(path.join(root, 'sub'), path.join(root, 'old'));
+          await fs.symlink(path.join(outside, 'sub'), path.join(root, 'sub'));
+          return stat;
+        });
+      }) as typeof fsModule.lstat);
+      try {
+        expect(await found.read()).toBeNull();
+      } finally {
+        spy.mockRestore();
+      }
+      expect(reader.report('source-1').skippedSymlinks).toContain('sub/doc.md');
     });
 
     it('still reads a file when the source root itself is a link', async () => {
