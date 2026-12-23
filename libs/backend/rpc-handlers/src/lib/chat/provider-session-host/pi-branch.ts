@@ -71,14 +71,15 @@ export function piJournalRemoval(
   metadata: SessionMetadata,
   id: string,
   port: PiBranches | undefined,
-): (() => void) | undefined {
+): ((checkOnly?: boolean) => void) | undefined {
   const nativeId = metadata.providerSessionThread?.nativeSessionId;
   // A chat without a native ID never got a journal.
   if (!isPiChat(metadata) || !nativeId) return undefined;
   if (!port || metadata.sessionId !== id)
     throw new Error('Pi session binding unavailable.');
   const workspacePath = metadata.workspaceId;
-  return () => port.remove({ session: id, nativeId, workspacePath });
+  return (checkOnly) =>
+    port.remove({ session: id, nativeId, workspacePath }, checkOnly);
 }
 
 export function piBranchActions(

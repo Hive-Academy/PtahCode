@@ -140,6 +140,32 @@ describe('SessionMetadataStore.updateProviderSessionExecution', () => {
     ).rejects.toThrow();
   });
 
+  it('refuses a Pi thread saved as null and keeps the row', async () => {
+    const storage = createMockStateStorage();
+    const unit = new SessionMetadataStore(
+      storage,
+      createMockLogger() as unknown as Logger,
+    );
+    const identity = () =>
+      execution({ providerId: 'ptah-pi', providerSession: { profile: 'pi' } });
+    const thread = { nativeSessionId: 'native-1', processGeneration: 1 };
+    await unit.updateProviderSessionExecution(SESSION, identity, () => thread);
+    let damaged = 0;
+    for (const name of storage.keys()) {
+      const text = JSON.stringify(storage.get(name));
+      const next = text.replace(JSON.stringify(thread), 'null');
+      if (next === text) continue;
+      damaged++;
+      await storage.update(name, JSON.parse(next));
+    }
+    expect(damaged).toBeGreaterThan(0);
+    const updater = jest.fn(() => thread);
+    await expect(
+      unit.updateProviderSessionExecution(SESSION, identity, updater),
+    ).rejects.toMatchObject({ code: 'invalid-identity' });
+    expect(updater).not.toHaveBeenCalled();
+  });
+
   it('skips the write when the thread updater returns the current record', async () => {
     const unit = store();
     await unit.updateProviderSessionExecution(

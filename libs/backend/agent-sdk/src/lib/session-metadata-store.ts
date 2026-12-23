@@ -2099,7 +2099,7 @@ export class SessionMetadataStore {
       );
       if (
         stored?.providerSession.profile === 'pi' &&
-        existing?.providerSessionThread &&
+        existing?.providerSessionThread !== undefined &&
         !currentThread
       )
         throw new ProviderSessionMetadataError(

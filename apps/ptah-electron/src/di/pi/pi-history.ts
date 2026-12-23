@@ -1665,7 +1665,7 @@ export class PiHistory implements RuntimeJournal {
    * The owner index is a hard link to the journal, so it proves which chat the
    * file belongs to. Damaged content and a missing folder do not matter here.
    */
-  delete(binding: PiHistoryBinding | Owner) {
+  delete(binding: PiHistoryBinding | Owner, checkOnly?: boolean) {
     boundary(() => {
       checkPrivateDirectory(this.directory);
       const file = this.filename(binding.nativeId);
@@ -1680,6 +1680,7 @@ export class PiHistory implements RuntimeJournal {
       const lock = this.lock(binding.nativeId);
       try {
         if (entry) this.proveOwner(binding);
+        if (checkOnly) return;
         deletePiCheckpoints(this.checkpoints(binding.nativeId));
         if (entry) unlinkSync(file);
         unlinkSync(index);

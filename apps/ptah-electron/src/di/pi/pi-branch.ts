@@ -137,16 +137,16 @@ export function createPiBranches(
       const { journal, owner } = access(source, 'branch');
       return journal.rewind(owner, anchor, dryRun);
     },
-    remove(source) {
+    remove(source, checkOnly) {
       const { ports, journal, owner } = access(source, 'remove');
       try {
-        journal.delete(owner);
+        journal.delete(owner, checkOnly);
       } catch (error) {
         if (!(error instanceof PiHistoryError && error.reason === 'missing'))
           throw error;
         // An active session may already have deleted its journal.
       }
-      ports.forget(owner.nativeId);
+      if (!checkOnly) ports.forget(owner.nativeId);
     },
   };
 }

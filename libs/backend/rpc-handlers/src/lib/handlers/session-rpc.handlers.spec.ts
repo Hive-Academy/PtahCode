@@ -4203,7 +4203,47 @@ describe('SessionRpcHandlers', () => {
       expect(await call(h, 'session:delete', { sessionId })).toMatchObject({
         success: true,
       });
-      expect(branches.remove).toHaveBeenCalledTimes(2);
+      expect(branches.remove.mock.calls.map((c) => c[1])).toEqual([
+        true,
+        true,
+        undefined,
+      ]);
+      expect(h.metadataStore.delete).toHaveBeenCalledWith(sessionId);
+    });
+
+    it('keeps the Pi journal when the metadata delete fails', async () => {
+      const { h, branches, sessionId } = piHarness();
+      h.metadataStore.delete.mockRejectedValueOnce(new Error('store busy'));
+      expect(await call(h, 'session:delete', { sessionId })).toMatchObject({
+        success: false,
+      });
+      expect(branches.remove.mock.calls.map((c) => c[1])).toEqual([true]);
+    });
+
+    it('removes the journal when the store fails after the row is gone', async () => {
+      const { h, branches, sessionId } = piHarness();
+      h.metadataStore.delete.mockImplementationOnce(async () => {
+        h.metadataStore.get.mockResolvedValue(null as never);
+        throw new Error('blob cleanup failed');
+      });
+      expect(await call(h, 'session:delete', { sessionId })).toMatchObject({
+        success: true,
+      });
+      expect(branches.remove.mock.calls.map((c) => c[1])).toEqual([
+        true,
+        undefined,
+      ]);
+    });
+
+    it('reports a journal that stays after the metadata delete', async () => {
+      const { h, branches, sessionId } = piHarness();
+      branches.remove.mockImplementation((_source, checkOnly) => {
+        if (!checkOnly) throw new Error('journal busy');
+      });
+      expect(await call(h, 'session:delete', { sessionId })).toMatchObject({
+        success: true,
+        transcriptCleanup: 'incomplete',
+      });
       expect(h.metadataStore.delete).toHaveBeenCalledWith(sessionId);
     });
 

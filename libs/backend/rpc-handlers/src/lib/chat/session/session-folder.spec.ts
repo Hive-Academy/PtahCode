@@ -47,7 +47,7 @@ function resolve(
     workspaceId: string;
     workingDirectory?: string;
     providerSessionExecution?: { providerSession: { profile: string } };
-    providerSessionThread?: { piCwd?: unknown };
+    providerSessionThread?: { piCwd?: unknown } | null;
   } | null,
   folders = [project],
 ) {
@@ -75,6 +75,11 @@ describe('resolveSessionFolder', () => {
     await expect(
       resolve({ ...record('copilot'), workingDirectory: child }),
     ).resolves.toBe(child);
+  });
+  it('refuses a Pi thread saved as null instead of the workspace', async () => {
+    await expect(
+      resolve({ ...record(), providerSessionThread: null }),
+    ).rejects.toMatchObject({ errorCode: 'SESSION_FOLDER_UNAVAILABLE' });
   });
   it.each([null, '../child', 42])(
     'refuses a damaged Pi cwd (%p)',

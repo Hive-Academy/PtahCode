@@ -1467,6 +1467,12 @@ it('removes a bound journal after its workspace disappears, including a retry', 
   // Another chat cannot delete it, also when it names the same folder.
   refused(() => branches.remove({ ...owner, session: 'other' }), 'foreign');
   expect(statSync(path).isFile()).toBe(true);
+  refused(
+    () => branches.remove({ ...owner, session: 'other' }, true),
+    'foreign',
+  );
+  branches.remove(owner, true);
+  expect(statSync(path).isFile()).toBe(true);
   branches.remove(owner);
   expect(() => statSync(path)).toThrow(
     expect.objectContaining({ code: 'ENOENT' }),

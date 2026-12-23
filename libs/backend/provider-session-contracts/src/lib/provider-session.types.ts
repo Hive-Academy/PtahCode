@@ -36,7 +36,10 @@ export function piWorkingDirectory(
   workspace: string,
   thread: { readonly piCwd?: string } | undefined,
 ): string {
-  if (!thread || !('piCwd' in thread)) return workspace;
+  // Only an absent record is a chat from before the saved directory.
+  if (thread === undefined) return workspace;
+  if (thread === null) throw new Error('Invalid saved Pi thread.');
+  if (!('piCwd' in thread)) return workspace;
   if (!isPiWorkingDirectory(thread.piCwd))
     throw new Error('Invalid saved Pi working directory.');
   return thread.piCwd;
@@ -205,7 +208,8 @@ export interface PiBranchPort {
     anchor: PiBranchAnchor,
     dryRun: boolean,
   ): SessionRewindResult;
-  remove(source: PiBranchSource): void;
+  /** With `checkOnly`, refuses like a removal but keeps the chat. */
+  remove(source: PiBranchSource, checkOnly?: boolean): void;
 }
 
 /** Host-owned selection, including stored chat bindings. No credential material crosses this port. */

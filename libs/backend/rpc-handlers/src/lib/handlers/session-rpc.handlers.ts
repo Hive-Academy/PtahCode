@@ -1198,7 +1198,7 @@ export class SessionRpcHandlers {
     sessionId: string,
     workspacePath: string | undefined,
     workingDirectory: string | undefined,
-    removePiJournal?: () => void,
+    removePiJournal?: (checkOnly?: boolean) => void,
   ): Promise<'incomplete' | undefined> {
     let staged: StagedSessionTranscripts | null = null;
     if (workspacePath) {
@@ -1214,14 +1214,38 @@ export class SessionRpcHandlers {
       );
     }
     try {
-      removePiJournal?.();
+      // Refuse here. The journal goes only after its chat left the list.
+      removePiJournal?.(true);
       await this.metadataStore.delete(sessionId);
     } catch (error: unknown) {
-      await this.undoStagedSessionFiles(sessionId, staged);
-      await this.purge.abortDelete(sessionId);
-      throw error;
+      // The store can fail after the row is gone. Then a Pi journal must not
+      // stay, because no retry can find the chat.
+      const kept =
+        !removePiJournal ||
+        (await this.metadataStore.get(sessionId).catch(() => error));
+      if (kept) {
+        await this.undoStagedSessionFiles(sessionId, staged);
+        await this.purge.abortDelete(sessionId);
+        throw error;
+      }
+      this.logger.error(
+        'RPC: session:delete - cleanup failed after the metadata delete',
+        error instanceof Error ? error : new Error(String(error)),
+      );
     }
-    return this.finalizeSessionFiles(sessionId, staged);
+    let journalKept = false;
+    try {
+      removePiJournal?.();
+    } catch (error: unknown) {
+      // degradation-audit: reported - the result says the cleanup is incomplete.
+      journalKept = true;
+      this.logger.error(
+        'RPC: session:delete - Pi journal not removed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+    }
+    const files = await this.finalizeSessionFiles(sessionId, staged);
+    return journalKept ? 'incomplete' : files;
   }
 
   /**

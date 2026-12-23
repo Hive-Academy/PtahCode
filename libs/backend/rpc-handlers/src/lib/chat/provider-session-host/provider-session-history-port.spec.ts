@@ -141,6 +141,7 @@ describe('provider-session history port', () => {
     piJournalRemoval(metadata, id, port)?.();
     expect(port.remove).toHaveBeenCalledWith(
       expect.objectContaining({ session: id, nativeId: 'native-1' }),
+      undefined,
     );
     expect(() => piJournalRemoval(metadata, id, undefined)).toThrow('binding');
     // Without a native ID there is no journal, and the chat can still go.
