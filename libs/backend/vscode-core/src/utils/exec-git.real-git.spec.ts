@@ -35,6 +35,7 @@ const REPOSITORY_KEYS = [
   'GIT_CONFIG',
   'GIT_OBJECT_DIRECTORY',
   'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_TEMPLATE_DIR',
 ] as const;
 const CLEAN_ENV = Object.fromEntries(
   Object.entries(process.env).filter(
