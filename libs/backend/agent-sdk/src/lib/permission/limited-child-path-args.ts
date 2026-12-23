@@ -71,8 +71,11 @@ function resolveThroughLinks(base: string, value: string): string {
 function isDanglingLink(candidate: string): boolean {
   try {
     return fs.lstatSync(candidate).isSymbolicLink();
-  } catch {
-    return false;
+  } catch (error: unknown) {
+    // A missing entry is no link. Any other read error counts as unsafe, so
+    // the caller asks for approval instead of trusting the path.
+    const code = (error as NodeJS.ErrnoException).code;
+    return code !== 'ENOENT' && code !== 'ENOTDIR';
   }
 }
 
