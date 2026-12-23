@@ -676,11 +676,13 @@ jobs:
           # closed without merging does not, so a re-run opens a new one.
           # Only a PR from this repository counts. The pulls API filters on
           # "owner:branch", so a fork PR with the same branch name is never
-          # listed and no list limit can hide the repository PR.
-          PR_COUNT="$(gh api -X GET "repos/${GITHUB_REPOSITORY}/pulls" \
+          # listed. --paginate reads every page, so no list limit can hide the
+          # repository PR. gh prints one count per page; awk adds them up.
+          PR_PAGES="$(gh api --paginate -X GET "repos/${GITHUB_REPOSITORY}/pulls" \
             -f head="${GITHUB_REPOSITORY%%/*}:${BRANCH}" -f base=main -f state=all \
             -f per_page=100 \
             --jq '[.[] | select(.state == "open" or .merged_at != null)] | length')"
+          PR_COUNT="$(printf '%s\n' "$PR_PAGES" | awk '{ n += $1 } END { print n + 0 }')"
           if [ "$PR_COUNT" != "0" ]; then
             echo "::notice::An open or merged PR for ${BRANCH} already exists; skipping PR creation."
           else
