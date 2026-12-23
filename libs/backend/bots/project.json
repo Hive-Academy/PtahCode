@@ -5,6 +5,7 @@
   "sourceRoot": "libs/backend/bots/src",
   "tags": ["scope:extension", "type:data-access"],
   "targets": {
+    "typecheck-spec": {},
     "build": {
       "executor": "@nx/esbuild:esbuild",
       "outputs": ["{options.outputPath}"],

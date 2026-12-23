@@ -310,4 +310,35 @@ describe('ProviderSessionChatAdapter queuedInputCount', () => {
     expect(h.adapter.queuedInputCount(h.id)).toBe(0);
     await h.adapter.dispose();
   });
+
+  it('counts every held peer message', async () => {
+    const h = await startRunning();
+    const peers = ['one', 'two'].map((text) =>
+      h.adapter.sendMessageToSession(h.id, text, {
+        origin: { kind: 'peer', from: 'other-session', name: 'Peer' },
+      }),
+    );
+    // The adapter rejects the held peers when it closes; the test ends there.
+    for (const peer of peers) peer.catch(() => undefined);
+    await flush();
+    expect(h.adapter.listQueuedFollowUps(h.id)).toEqual([]);
+    expect(h.adapter.queuedInputCount(h.id)).toBe(2);
+    await h.adapter.dispose();
+  });
+
+  it('counts follow-ups and peer messages in one queue', async () => {
+    const h = await startRunning();
+    await h.adapter.sendMessageToSession(h.id, 'follow-up', {
+      clientMessageId: 'follow-up',
+      queueIntent: 'next-turn',
+    });
+    const peer = h.adapter.sendMessageToSession(h.id, 'report', {
+      origin: { kind: 'peer', from: 'other-session', name: 'Peer' },
+    });
+    peer.catch(() => undefined);
+    await flush();
+    expect(h.adapter.listQueuedFollowUps(h.id)).toHaveLength(1);
+    expect(h.adapter.queuedInputCount(h.id)).toBe(2);
+    await h.adapter.dispose();
+  });
 });

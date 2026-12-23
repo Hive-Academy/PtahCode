@@ -16,7 +16,7 @@
 //                                          already holds the lock
 //
 // Every run takes a slot of the machine-wide lock in scripts/verify-lock.mjs
-// first. There are PTAH_VERIFY_SLOTS slots (default 3). A second concurrent
+// first. There are PTAH_VERIFY_SLOTS slots (default 2). A second concurrent
 // run starts only while PTAH_VERIFY_MIN_FREE_GB of memory is free (default 5).
 // Lint/typecheck run with 2 Nx tasks by default (PTAH_VERIFY_LINT_PARALLEL);
 // tests run with 1 Nx task and 2 Jest workers (jest.preset.js). Mixed runs
@@ -41,6 +41,7 @@ import {
   recordChild,
   slotCount,
 } from './verify-lock.mjs';
+import jestCache from './jest-cache.cjs';
 import { planPhases } from './verify-args.mjs';
 import { isLinkedWorktree, nxChildEnv } from './verify-nx-env.mjs';
 import { observeExit, stopWithFallback } from './lib/kill-tree.mjs';
@@ -206,9 +207,14 @@ async function main() {
       // whole tree anyway for kill/SIGTERM, then release after it exits.
       const result = stopWithFallback(child, signal);
       if (!result.ok)
-        log(`the tree stop failed for PID ${child.pid}. Descendants can still run after the lock release. Examine them with "node scripts/verify.mjs --status" and "npm run clean:stale-nx".`);
+        log(
+          `the tree stop failed for PID ${child.pid}. Descendants can still run after the lock release. Examine them with "node scripts/verify.mjs --status" and "npm run clean:stale-nx".`,
+        );
       if (!result.ok && settleInterruptedPhase && !interruptionTimer) {
-        interruptionTimer = setTimeout(() => settleInterruptedPhase?.(1), 5_000);
+        interruptionTimer = setTimeout(
+          () => settleInterruptedPhase?.(1),
+          5_000,
+        );
         interruptionTimer.unref();
       }
     } else {
@@ -228,8 +234,7 @@ async function main() {
     const waited = Math.round((Date.now() - waitStart) / 1000);
     log(`lock slot ${lock.slot} acquired after ${waited}s: ${task}`);
   }
-  if (daemonDisabled)
-    log('linked worktree: running Nx with NX_DAEMON=false');
+  if (daemonDisabled) log('linked worktree: running Nx with NX_DAEMON=false');
 
   const runStart = Date.now();
   // Every phase runs even when an earlier one failed, so one verify reports
@@ -263,7 +268,8 @@ async function main() {
         process.kill(-child.pid, 0);
         process.kill(-child.pid, 'SIGTERM');
       } catch (error) {
-        if (error?.code !== 'ESRCH') log(`process group cleanup failed: ${error}`);
+        if (error?.code !== 'ESRCH')
+          log(`process group cleanup failed: ${error}`);
       }
     }
     child = null;
@@ -271,6 +277,7 @@ async function main() {
     if (interrupted) break;
   }
   lock.release();
+  if (!lock.reentrant && !interrupted) jestCache.schedulePrune();
   const seconds = ((Date.now() - runStart) / 1000).toFixed(1);
   log(
     `${lock.reentrant ? 'done' : 'lock released'} after ${seconds}s, exit code ${code}`,

@@ -65,7 +65,8 @@ describe('unofficial model pool thresholds', () => {
     });
 
   it.each([
-    [89.9, 'not-confirmed'],
+    [50, 'ok'],
+    [89.9, 'near-limit'],
     [90, 'near-limit'],
     [99.9, 'near-limit'],
     [100, 'limit-reached'],
@@ -323,6 +324,31 @@ describe('classifyWindow — first-match order (Decision 1)', () => {
         ctx(),
       ),
     ).toBe('not-confirmed');
+  });
+
+  it('confirms a fresh unofficial reading that reports only its next reset', () => {
+    const weekly = win({
+      lastResetAt: undefined,
+      usedSource: 'provider-unofficial',
+      resetSource: 'provider-unofficial',
+      used: { kind: 'percent', percent: 50 },
+    });
+    expect(classifyWindow(weekly, ctx())).toBe('ok');
+    expect(classifyWindow({ ...weekly, resetSource: 'estimated' }, ctx())).toBe('not-confirmed');
+    expect(classifyWindow({ ...weekly, resetsAt: undefined }, ctx())).toBe('not-confirmed');
+    expect(classifyWindow(weekly, ctx({ status: 'stale' }))).toBe('aged');
+  });
+
+  it('confirms a fresh unofficial reading of 0% with no reset (window not started)', () => {
+    const idle = win({
+      lastResetAt: undefined,
+      resetsAt: undefined,
+      resetSource: undefined,
+      usedSource: 'provider-unofficial',
+      used: { kind: 'percent', percent: 0 },
+    });
+    expect(classifyWindow(idle, ctx())).toBe('ok');
+    expect(classifyWindow({ ...idle, used: { kind: 'percent', percent: 10 } }, ctx())).toBe('not-confirmed');
   });
 
   it('confirms a fresh provider API reading of 0% with no reset (window not started)', () => {

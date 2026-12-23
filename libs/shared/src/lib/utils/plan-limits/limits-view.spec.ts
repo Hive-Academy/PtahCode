@@ -597,8 +597,8 @@ describe('review fixes — rows', () => {
       { providerId: 'antigravity' },
     );
     expect(result.map((pool) => pool.rows.map((row) => [row.label, row.state]))).toEqual([
-      [['5 hours', 'not-confirmed'], ['Weekly', 'placeholder']],
-      [['5 hours', 'not-confirmed'], ['Weekly', 'placeholder']],
+      [['5 hours', 'ok'], ['Weekly', 'placeholder']],
+      [['5 hours', 'ok'], ['Weekly', 'placeholder']],
     ]);
     expect(result.every((pool) => !pool.missing)).toBe(true);
   });
@@ -680,17 +680,6 @@ describe('pickPrimaryRow / buildLimitPrimary', () => {
   ): PlanLimitWindow =>
     win({ key: kind, kind, used: { kind: 'percent', percent }, ...extra });
 
-  // An Antigravity pool window the engine can confirm: without `lastResetAt`
-  // an unofficial reading classifies as `not-confirmed` and is never picked.
-  const agyPrimaryWindow = (
-    group: string,
-    kind: 'five_hour' | 'weekly',
-    percent: number,
-  ): PlanLimitWindow => ({
-    ...agyWindow(group, kind, percent),
-    lastResetAt: NOW - HOUR,
-  });
-
   const NO_READING = {
     value: '—',
     caption: 'No reading',
@@ -717,8 +706,8 @@ describe('pickPrimaryRow / buildLimitPrimary', () => {
   it('reads the pool in use, not the worst pool of the card', () => {
     const result = pools(
       [
-        agyPrimaryWindow('Claude and GPT models', 'weekly', 100),
-        agyPrimaryWindow('Gemini Models', 'weekly', 36),
+        agyWindow('Claude and GPT models', 'weekly', 100),
+        agyWindow('Gemini Models', 'weekly', 36),
       ],
       { providerId: 'antigravity', activePoolKey: 'antigravity/gemini' },
     );
@@ -729,8 +718,8 @@ describe('pickPrimaryRow / buildLimitPrimary', () => {
     // names that pool in the badge.
     const none = pools(
       [
-        agyPrimaryWindow('Claude and GPT models', 'weekly', 100),
-        agyPrimaryWindow('Gemini Models', 'weekly', 36),
+        agyWindow('Claude and GPT models', 'weekly', 100),
+        agyWindow('Gemini Models', 'weekly', 36),
       ],
       { providerId: 'antigravity' },
     );
@@ -740,10 +729,13 @@ describe('pickPrimaryRow / buildLimitPrimary', () => {
   it('falls back to every pool when the pool in use reads nothing', () => {
     const result = pools(
       [
-        agyPrimaryWindow('Claude and GPT models', 'weekly', 100),
-        // No `lastResetAt`: an unofficial reading the engine cannot confirm,
-        // which the metric never repeats.
-        agyWindow('Gemini Models', 'weekly', 36),
+        agyWindow('Claude and GPT models', 'weekly', 100),
+        // An estimated reset and no last reset: a reading the engine cannot
+        // confirm, which the metric never repeats.
+        {
+          ...agyWindow('Gemini Models', 'weekly', 36),
+          resetSource: 'estimated',
+        },
       ],
       { providerId: 'antigravity', activePoolKey: 'antigravity/gemini' },
     );
@@ -758,12 +750,12 @@ describe('pickPrimaryRow / buildLimitPrimary', () => {
   // not hide a measured percentage that another pool reports.
   it('prefers a measured percent of another pool over an exhausted active window', () => {
     const exhausted: PlanLimitWindow = {
-      ...agyPrimaryWindow('Claude and GPT models', 'weekly', 100),
+      ...agyWindow('Claude and GPT models', 'weekly', 100),
       used: undefined,
       exhaustion: { observedAt: NOW - MIN, source: 'stream-event', resetsAt: NOW + HOUR },
     };
     const result = pools(
-      [exhausted, agyPrimaryWindow('Gemini Models', 'weekly', 36)],
+      [exhausted, agyWindow('Gemini Models', 'weekly', 36)],
       { providerId: 'antigravity', activePoolKey: 'antigravity/claude-gpt' },
     );
     expect(result.find((pool) => pool.active)?.heading).toBe('Claude and GPT models');
@@ -784,7 +776,7 @@ describe('pickPrimaryRow / buildLimitPrimary', () => {
 
   it('leaves the pool out when every pool holds the same state', () => {
     const atLimit = (group: string): PlanLimitWindow => ({
-      ...agyPrimaryWindow(group, 'weekly', 100),
+      ...agyWindow(group, 'weekly', 100),
       exhaustion: { observedAt: NOW - MIN, source: 'stream-event', resetsAt: NOW + HOUR },
     });
     const result = pools(
@@ -798,7 +790,7 @@ describe('pickPrimaryRow / buildLimitPrimary', () => {
     const result = pools(
       [
         {
-          ...agyPrimaryWindow('Claude and GPT models', 'weekly', 100),
+          ...agyWindow('Claude and GPT models', 'weekly', 100),
           exhaustion: { observedAt: NOW - MIN, source: 'stream-event', resetsAt: NOW + HOUR },
         },
       ],
@@ -813,7 +805,7 @@ describe('pickPrimaryRow / buildLimitPrimary', () => {
 
   it('names the pool of an exhausted window when nothing is measured', () => {
     const exhaustedOnly = (group: string): PlanLimitWindow => ({
-      ...agyPrimaryWindow(group, 'weekly', 100),
+      ...agyWindow(group, 'weekly', 100),
       used: undefined,
       exhaustion: { observedAt: NOW - MIN, source: 'stream-event', resetsAt: NOW + HOUR },
     });
@@ -844,7 +836,7 @@ describe('pickPrimaryRow / buildLimitPrimary', () => {
       ['reset-usage-unknown', { resetsAt: NOW - MIN, observedAt: NOW - 5 * MIN }],
       [
         'not-confirmed',
-        { usedSource: 'provider-unofficial', resetSource: 'provider-unofficial' },
+        { usedSource: 'provider-unofficial', resetSource: 'estimated' },
       ],
     ];
 
@@ -944,8 +936,8 @@ describe('pickPrimaryRow / buildLimitPrimary', () => {
 
     const twoPools = pools(
       [
-        agyPrimaryWindow('Gemini Models', 'weekly', 70),
-        agyPrimaryWindow('Claude and GPT models', 'weekly', 70),
+        agyWindow('Gemini Models', 'weekly', 70),
+        agyWindow('Claude and GPT models', 'weekly', 70),
       ],
       { providerId: 'antigravity' },
     );
@@ -962,8 +954,8 @@ describe('pickPrimaryRow / buildLimitPrimary', () => {
 
     const twoPools = pools(
       [
-        agyPrimaryWindow('Gemini Models', 'five_hour', 32),
-        agyPrimaryWindow('Claude and GPT models', 'five_hour', 88),
+        agyWindow('Gemini Models', 'five_hour', 32),
+        agyWindow('Claude and GPT models', 'five_hour', 88),
       ],
       { providerId: 'antigravity' },
     );

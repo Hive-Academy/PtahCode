@@ -1080,7 +1080,7 @@ describe('execute_code', () => {
   });
 
   it('cancels the prompt when the run ends by its timeout', async () => {
-    const t = await scripted(`ptah.browser.click({ selector: 'a' })`, MAIN, 50);
+    const t = await scripted(`ptah.browser.click({ selector: 'a' })`, MAIN, 1500);
     let answer: (outcome: BrowserApprovalOutcome) => void = () => undefined;
     let signal: AbortSignal | undefined;
     t.person.mockImplementation((request) => {
