@@ -36,6 +36,7 @@ import { AgentMonitorStore } from '@ptah-extension/chat-streaming';
 import { ClockService } from '@ptah-extension/core';
 import { CanvasStore, RETAINED_WORKSPACE_CAP } from './canvas.store';
 import { CanvasLayoutPersistenceService } from './canvas-layout-persistence.service';
+import { CanvasRunningCapService } from './canvas-running-cap.service';
 import { DEFAULT_BOARD_STATE } from './canvas-board-mode';
 import type { CanvasLayoutLoadResult } from './canvas-layout-persistence.service';
 import type { TileIntent } from './canvas-layout-intent';
@@ -76,6 +77,7 @@ describe('CanvasStore', () => {
   let activeWorkspacePath: ReturnType<typeof signal<string | null>>;
   let clockNow: ReturnType<typeof signal<number>>;
   let clockHolders: number;
+  let runningLimit: ReturnType<typeof signal<number>>;
 
   beforeEach(() => {
     getWorkspaceTabs = jest.fn(() => []);
@@ -85,6 +87,7 @@ describe('CanvasStore', () => {
     subagents = signal(new Map());
     clockNow = signal(1_000);
     clockHolders = 0;
+    runningLimit = signal(15);
     persistence = {
       load: jest.fn((_path: string) => ({
         tiles: null,
@@ -111,6 +114,10 @@ describe('CanvasStore', () => {
               };
             },
           },
+        },
+        {
+          provide: CanvasRunningCapService,
+          useValue: { limit: runningLimit, refresh: jest.fn() },
         },
         { provide: AgentMonitorStore, useValue: { agents, subagents } },
         { provide: CanvasLayoutPersistenceService, useValue: persistence },
@@ -164,6 +171,7 @@ describe('CanvasStore', () => {
   });
 
   it('counts only active tile sessions and reopens a slot when one finishes', () => {
+    runningLimit.set(9);
     const ids = Array.from({ length: 10 }, (_, i) => `tab-${i}`);
     hydrate('/ws/a', ids);
     tabs.set(
@@ -203,6 +211,7 @@ describe('CanvasStore', () => {
   });
 
   it('counts running tiles across all workspaces, reading hidden tabs from the partition', () => {
+    runningLimit.set(9);
     const streaming = (ids: readonly string[]) =>
       ids.map((id) => ({
         id,
@@ -236,6 +245,7 @@ describe('CanvasStore', () => {
   });
 
   it('rechecks hidden tab status at the cap and stops polling when a slot opens', async () => {
+    runningLimit.set(9);
     const first = Array.from({ length: 5 }, (_, i) => `a-${i}`);
     const second = Array.from({ length: 4 }, (_, i) => `b-${i}`);
     const streaming = (ids: readonly string[]) =>
@@ -552,5 +562,48 @@ describe('CanvasStore', () => {
     expect(store.tilesFor('/ws/a')()).toEqual([]);
     store.removeWorkspaceTileState('/ws/a');
     expect(persistence.remove).toHaveBeenCalledWith('/ws/a');
+  });
+  describe('running session limit', () => {
+    const streamTabs = (running: number, total: number) => {
+      const ids = Array.from({ length: total }, (_, i) => `tab-${i}`);
+      hydrate('/ws/a', ids);
+      tabs.set(
+        ids.map((id, i) => ({
+          id,
+          name: id,
+          claudeSessionId: `session-${i}`,
+          status: i < running ? 'streaming' : 'loaded',
+        })),
+      );
+    };
+
+    it('defaults to 15: 14 running sessions leave a slot, 15 fill it', () => {
+      expect(store.runningLimit()).toBe(15);
+      streamTabs(14, 16);
+      expect(store.canStartRunningSession()).toBe(true);
+      streamTabs(15, 16);
+      expect(store.canStartRunningSession()).toBe(false);
+      expect(store.startBlockReason('tab-15')).toBe(
+        '15 sessions are running. Wait for one to finish to start another.',
+      );
+    });
+
+    it('uses a custom limit in the check and in the message', () => {
+      runningLimit.set(4);
+      streamTabs(4, 6);
+      expect(store.canStartRunningSession()).toBe(false);
+      expect(store.runningCapMessage()).toBe(
+        '4 sessions are running. Wait for one to finish to start another.',
+      );
+      expect(store.startBlockReason('tab-5')).toBe(store.runningCapMessage());
+    });
+
+    it('0 means no limit', () => {
+      runningLimit.set(0);
+      streamTabs(16, 16);
+      expect(store.runningSessionCount()).toBe(16);
+      expect(store.canStartRunningSession()).toBe(true);
+      expect(store.startBlockReason('tab-0')).toBeNull();
+    });
   });
 });

@@ -33,7 +33,6 @@ import { CanvasLayoutService } from './canvas-layout.service';
 import { CanvasRenderMetricsService } from './canvas-render-metrics.service';
 import { CanvasLayoutPersistenceService } from './canvas-layout-persistence.service';
 import { MAX_CANVAS_TILES } from './canvas-layout-intent';
-import { RUNNING_CAP_MESSAGE } from './canvas-running-cap';
 import { CanvasDetailService } from './canvas-detail/canvas-detail.service';
 import {
   CanvasRailBoardComponent,
@@ -267,7 +266,6 @@ export class OrchestraCanvasComponent implements OnDestroy {
     return notice?.key === this.dismissedNoticeKey() ? null : notice;
   });
   protected readonly sessionNameInput = signal('');
-  protected readonly runningCapMessage = RUNNING_CAP_MESSAGE;
   protected readonly headerMessage = signal<string | null>(null);
   private readonly sessionNameInputRef = viewChild<
     ElementRef<HTMLInputElement>
@@ -276,6 +274,13 @@ export class OrchestraCanvasComponent implements OnDestroy {
     viewChild<ElementRef<HTMLElement>>('sessionViewport');
 
   constructor() {
+    // Read the running limit again each time the canvas comes into view, so a
+    // change made in Settings applies when the user returns here.
+    effect(() => {
+      if (this.surfaceActive()) {
+        untracked(() => void this.canvasStore.refreshRunningLimit());
+      }
+    });
     let priorSource = '';
     effect(() => {
       const source = [
@@ -374,7 +379,7 @@ export class OrchestraCanvasComponent implements OnDestroy {
           if (!this.canvasStore.addTile(name))
             this.headerMessage.set(TILE_BOUND_MESSAGE);
         } else {
-          this.headerMessage.set(this.runningCapMessage);
+          this.headerMessage.set(this.canvasStore.runningCapMessage());
         }
         this.appState.clearNewCanvasSessionRequest();
       }
@@ -631,7 +636,7 @@ export class OrchestraCanvasComponent implements OnDestroy {
 
   private createBlockReason(): string | null {
     if (!this.canvasStore.canStartRunningSession())
-      return this.runningCapMessage;
+      return this.canvasStore.runningCapMessage();
     if (!this.canvasStore.canAddTile()) return TILE_BOUND_MESSAGE;
     return null;
   }

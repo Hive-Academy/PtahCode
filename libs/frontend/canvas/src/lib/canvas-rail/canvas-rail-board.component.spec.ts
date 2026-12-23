@@ -61,7 +61,9 @@ import { CanvasLayoutService } from '../canvas-layout.service';
 import { CanvasLayoutPersistenceService } from '../canvas-layout-persistence.service';
 import { CanvasRenderMetricsService } from '../canvas-render-metrics.service';
 import { CanvasDetailService } from '../canvas-detail/canvas-detail.service';
-import { RUNNING_CAP_MESSAGE } from '../canvas-running-cap';
+import { runningCapMessage } from '../canvas-running-cap';
+
+const RUNNING_CAP_MESSAGE = runningCapMessage(15);
 import { CanvasInspectorDockComponent } from './canvas-inspector-dock.component';
 import { CanvasRailBoardComponent } from './canvas-rail-board.component';
 import { CanvasRailCardComponent } from './canvas-rail-card.component';
@@ -401,6 +403,8 @@ describe('CanvasRailBoardComponent actions', () => {
     Object.assign(instance, {
       store: {
         canStartRunningSession: () => true,
+        runningLimit: () => 15,
+        runningCapMessage: () => RUNNING_CAP_MESSAGE,
         canAddTile: () => true,
         addTile,
         focusTile: (id: string) => {
@@ -466,6 +470,8 @@ describe('CanvasRailBoardComponent actions', () => {
       Object.assign(instance, {
         store: {
           canStartRunningSession: () => canStart,
+          runningLimit: () => 15,
+          runningCapMessage: () => RUNNING_CAP_MESSAGE,
           canAddTile: () => canAdd,
           addTile,
         },
@@ -579,6 +585,8 @@ describe('CanvasRailBoardComponent rendering', () => {
       boardFor: () => board(),
       runningSessionCount: () => 0,
       canStartRunningSession: () => canStart(),
+      runningLimit: () => 15,
+      runningCapMessage: () => RUNNING_CAP_MESSAGE,
       canAddTile: () => true,
       revealRequest: signal<RailRevealRequest | null>(null),
       focusTile: jest.fn((id: string, _options?: { reveal?: boolean }) => focused.set(id)),

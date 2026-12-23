@@ -231,6 +231,9 @@ describe('OrchestraCanvasComponent workspace effects', () => {
       tileCount: signal(0),
       canAddTile,
       canStartRunningSession,
+      runningCapMessage: () =>
+        '15 sessions are running. Wait for one to finish to start another.',
+      refreshRunningLimit: jest.fn().mockResolvedValue(undefined),
       workspacePaths: signal<string[]>([]),
       activeWorkspacePath: signal<string | null>(null),
       switchWorkspaceTiles: switchWorkspaceTilesMock,
@@ -328,7 +331,7 @@ describe('OrchestraCanvasComponent workspace effects', () => {
           headerMessage: () => string | null;
         }
       ).headerMessage(),
-    ).toBe('9 sessions are running. Wait for one to finish to start another.');
+    ).toBe('15 sessions are running. Wait for one to finish to start another.');
     canStartRunningSession.set(true);
     flush();
     fixture.detectChanges();
@@ -356,7 +359,7 @@ describe('OrchestraCanvasComponent workspace effects', () => {
           headerMessage: () => string | null;
         }
       ).headerMessage(),
-    ).toBe('9 sessions are running. Wait for one to finish to start another.');
+    ).toBe('15 sessions are running. Wait for one to finish to start another.');
   });
 
   it('does not move focus when the tile bound is reached with the popover closed', () => {

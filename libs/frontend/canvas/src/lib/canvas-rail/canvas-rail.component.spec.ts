@@ -10,7 +10,9 @@ import type { CanvasTile } from '../canvas.store';
 import type { ChildTabCloseSkipReason } from '@ptah-extension/shared';
 import { railWidthPx } from '../canvas-board-mode';
 import { DEFAULT_TILE_WIDTH } from '../canvas-layout-intent';
-import { RUNNING_CAP_MESSAGE } from '../canvas-running-cap';
+import { runningCapMessage } from '../canvas-running-cap';
+
+const RUNNING_CAP_MESSAGE = runningCapMessage(15);
 import {
   CanvasRailCardComponent,
   SPLIT_ALREADY_FOCUSED_REASON,

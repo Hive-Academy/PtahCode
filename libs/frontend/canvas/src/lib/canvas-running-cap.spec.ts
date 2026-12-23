@@ -1,4 +1,11 @@
-import { countRunningSessions } from './canvas-running-cap';
+import {
+  DEFAULT_MAX_RUNNING_SESSIONS,
+  countRunningSessions,
+  isRunningLimitReached,
+  normalizeRunningLimit,
+  runningCapMessage,
+  runningCountLabel,
+} from './canvas-running-cap';
 import type {
   MonitoredAgent,
   SubagentRecord,
@@ -110,5 +117,39 @@ describe('countRunningSessions for canvas tile sessions only', () => {
         [],
       ),
     ).toBe(2);
+  });
+});
+
+describe('running limit setting', () => {
+  it('defaults to 15', () => {
+    expect(DEFAULT_MAX_RUNNING_SESSIONS).toBe(15);
+    expect(normalizeRunningLimit(undefined)).toBe(15);
+  });
+  it.each([1, 9, 15, 50])('keeps the custom value %d', (value) => {
+    expect(normalizeRunningLimit(value)).toBe(value);
+  });
+  it('keeps 0, which means no limit', () => {
+    expect(normalizeRunningLimit(0)).toBe(0);
+  });
+  it.each([-1, 51, 1.5, Number.NaN, Infinity, '9', null, true, {}])(
+    'falls back to 15 for the invalid value %p',
+    (value) => {
+      expect(normalizeRunningLimit(value)).toBe(15);
+    },
+  );
+  it('reaches the limit only for a positive limit', () => {
+    expect(isRunningLimitReached(14, 15)).toBe(false);
+    expect(isRunningLimitReached(15, 15)).toBe(true);
+    expect(isRunningLimitReached(99, 0)).toBe(false);
+  });
+  it('writes the real limit in the message', () => {
+    expect(runningCapMessage(15)).toBe(
+      '15 sessions are running. Wait for one to finish to start another.',
+    );
+    expect(runningCapMessage(3)).toContain('3 sessions are running.');
+  });
+  it('omits "/ 0" from the footer label when there is no limit', () => {
+    expect(runningCountLabel(3, 15)).toBe('3 / 15 running');
+    expect(runningCountLabel(3, 0)).toBe('3 running');
   });
 });

@@ -37,7 +37,6 @@ import {
 } from '@ptah-extension/chat-ui';
 import { CanvasStore } from '../canvas.store';
 import { railWidthBand, railWidthPx } from '../canvas-board-mode';
-import { RUNNING_CAP_MESSAGE } from '../canvas-running-cap';
 import { CanvasLayoutService } from '../canvas-layout.service';
 import { CanvasLayoutPersistenceService } from '../canvas-layout-persistence.service';
 import { CanvasRenderMetricsService } from '../canvas-render-metrics.service';
@@ -169,7 +168,7 @@ interface RailCloseRequest {
           [focusedTabId]="focusedId()" [density]="board().railDensity" [sort]="board().railSort"
           [revealRequest]="store.revealRequest()" [repairHold]="closeRepairHold()"
           [collapsed]="effectiveCollapsed()" [autoCollapsed]="autoCollapsed()"
-          [band]="band()" [runningCount]="store.runningSessionCount()"
+          [band]="band()" [runningCount]="store.runningSessionCount()" [runningLimit]="store.runningLimit()"
           [canStart]="store.canStartRunningSession()" [canAdd]="store.canAddTile()"
           [holdTabId]="holdTabId()" [surfaceActive]="surfaceActive()"
           [previousSessionsOpen]="previousSessions.isOpen()"
@@ -478,7 +477,7 @@ export class CanvasRailBoardComponent {
   readonly dockAvailableWidth = this.inspectorState.dockAvailableWidth;
   readonly band = computed(() => railWidthBand(this.layout.containerWidth()));
   readonly newSessionBlockReason = computed(() =>
-    this.store.canStartRunningSession() ? null : RUNNING_CAP_MESSAGE,
+    this.store.canStartRunningSession() ? null : this.store.runningCapMessage(),
   );
   /** The board width forces the 56 px Rail, whatever the persisted preference. */
   readonly autoCollapsed = computed(

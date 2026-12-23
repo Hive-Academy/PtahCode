@@ -15,9 +15,10 @@ import { AgentMonitorStore } from '@ptah-extension/chat-streaming';
 import type { TabState } from '@ptah-extension/chat-types';
 import {
   runningSessionKeys,
-  MAX_RUNNING_SESSIONS,
-  RUNNING_CAP_MESSAGE,
+  isRunningLimitReached,
+  runningCapMessage,
 } from './canvas-running-cap';
+import { CanvasRunningCapService } from './canvas-running-cap.service';
 import {
   DEFAULT_TILE_WIDTH,
   MAX_CANVAS_TILES,
@@ -92,6 +93,7 @@ export class CanvasStore {
   private readonly agentMonitor = inject(AgentMonitorStore);
   private readonly destroyRef = inject(DestroyRef);
   private readonly clock = inject(ClockService);
+  private readonly runningCap = inject(CanvasRunningCapService);
   private hiddenStatusRelease: (() => void) | null = null;
   private hiddenStatusAcquirePending = false;
   private destroyed = false;
@@ -107,7 +109,7 @@ export class CanvasStore {
    * Maximum number of tiles the orchestra canvas allows simultaneously.
    *
    * The tile bound is MAX_CANVAS_TILES (20) for persistence and the Rail board.
-   * The separate running limit is MAX_RUNNING_SESSIONS in canvas-running-cap.ts.
+   * The separate running limit is the `canvas.maxRunningSessions` setting (CanvasRunningCapService).
    */
   static readonly MAX_TILES = MAX_CANVAS_TILES;
 
@@ -212,7 +214,10 @@ export class CanvasStore {
     // The decision stays in this computed: callers can create the store inside
     // a reactive context, and the shared clock only wakes this snapshot while
     // hidden running tabs fill the cap.
-    if (keys.size >= MAX_RUNNING_SESSIONS && hiddenRunning) {
+    if (
+      isRunningLimitReached(keys.size, this.runningCap.limit()) &&
+      hiddenRunning
+    ) {
       this.startHiddenStatusPolling();
     } else {
       this.stopHiddenStatusPolling();
@@ -220,9 +225,19 @@ export class CanvasStore {
     return { count: keys.size, keys, canvasTabs };
   });
   readonly runningSessionCount = computed(() => this.runningSnapshot().count);
+  /** The running-session limit; 0 means no limit. */
+  readonly runningLimit = this.runningCap.limit;
   readonly canStartRunningSession = computed(
-    () => this.runningSessionCount() < MAX_RUNNING_SESSIONS,
+    () => !isRunningLimitReached(this.runningSessionCount(), this.runningLimit()),
   );
+  /** The message that explains a refused start, with the real limit. */
+  readonly runningCapMessage = computed(() =>
+    runningCapMessage(this.runningLimit()),
+  );
+  /** Re-read the limit from the setting. */
+  refreshRunningLimit(): Promise<void> {
+    return this.runningCap.refresh();
+  }
 
   /** Whether this tile's session already occupies a running slot. */
   isSessionRunning(tabId: string): boolean {
@@ -233,7 +248,7 @@ export class CanvasStore {
 
   startBlockReason(tabId: string): string | null {
     return !this.canStartRunningSession() && !this.isSessionRunning(tabId)
-      ? RUNNING_CAP_MESSAGE
+      ? this.runningCapMessage()
       : null;
   }
 
