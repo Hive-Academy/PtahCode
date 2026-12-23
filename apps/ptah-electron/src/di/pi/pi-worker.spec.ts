@@ -166,6 +166,9 @@ function launch(factoryEnv?: NodeJS.ProcessEnv) {
       USERPROFILE: home,
       TMPDIR: factoryEnv?.['TMPDIR'] ?? scratch,
       PTAH_PI_OWNER: factoryEnv?.['PTAH_PI_OWNER'] ?? 'worker-spec-owner',
+      ...(factoryEnv?.['PTAH_PI_SHELL_LEDGER']
+        ? { PTAH_PI_SHELL_LEDGER: factoryEnv['PTAH_PI_SHELL_LEDGER'] }
+        : {}),
       ANTHROPIC_API_KEY: 'synthetic-worker-poison',
       // On Windows, Git Bash must find HOME from the profile.
       ...(process.platform === 'win32'
@@ -362,6 +365,7 @@ function harness(
     send({ type: 'close' });
     await next('closed');
     expect(await exited).toBe(0);
+    if (worker) await worker.exited;
     expect(
       readdirSync(scratch).filter((name) => name.startsWith('pi-session-')),
     ).toEqual([]);
@@ -731,7 +735,30 @@ describe('pinned Pi worker', () => {
       });
       const loaded = await h.next('inference');
       expect(JSON.stringify(loaded.body['tools'])).toContain(deferred.name);
+      // Mid-turn catalog update (e.g. from m4 retry) preserves tools activated by tool_search
+      const extra = {
+        ...lookupTool,
+        name: 'ptah_extra_after_retry',
+        deferred: false,
+      };
+      h.send({
+        type: 'catalog',
+        catalog: [approval, admitted, deferred, extra],
+      });
       h.send({ type: 'refused', turnId, requestId: loaded.requestId });
+      await h.next('settled');
+
+      const nextTurn = await h.admit('prompt');
+      const afterCatalog = await h.next('inference');
+      expect(JSON.stringify(afterCatalog.body['tools'])).toContain(
+        deferred.name,
+      );
+      expect(JSON.stringify(afterCatalog.body['tools'])).toContain(extra.name);
+      h.send({
+        type: 'refused',
+        turnId: nextTurn,
+        requestId: afterCatalog.requestId,
+      });
       await h.next('settled');
       await h.close();
     } finally {
@@ -1816,4 +1843,110 @@ describe('pinned Pi worker', () => {
       await h.dispose();
     }
   });
+  (process.platform === 'linux' ? it : it.skip).each([
+    ['completed background job', 'close', true],
+    ['completed background job', 'crash', true],
+    ['setsid detached daemon with lost parent', 'close', false],
+    ['setsid detached daemon with lost parent', 'crash', false],
+  ] as const)(
+    '%s after %s (expectKilled=%s)',
+    async (kind, ending, expectKilled) => {
+      const h = harness(undefined, undefined, {}, true);
+      let jobPid: number | undefined;
+      try {
+        await h.ready();
+        const turnId = await h.admit('prompt');
+        const pidFile = join(h.project, 'job.pid');
+        const sleepJs = join(h.project, 'sleep.js');
+        const detachedJs = join(h.project, 'detached.js');
+        writeFileSync(
+          sleepJs,
+          `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+setTimeout(() => {}, 30000);
+`,
+        );
+        writeFileSync(
+          detachedJs,
+          `require('node:child_process').spawn(process.execPath, [${JSON.stringify(sleepJs)}], {
+  detached: true,
+  stdio: 'ignore',
+  windowsHide: true,
+}).unref();
+`,
+        );
+        const quote = (v: string) => `'${v.replaceAll("'", "'\\''")}'`;
+        const node = quote(process.execPath);
+        const command =
+          kind === 'completed background job'
+            ? `(${node} ${quote(sleepJs)} </dev/null >/dev/null 2>&1 &)`
+            : `${node} ${quote(detachedJs)}`;
+        await h.stream(
+          await h.next('inference'),
+          completion('', [{ name: 'bash', args: { command } }]),
+        );
+        const { requestId } = await h.next('invoke');
+        h.send({
+          type: 'toolResult',
+          turnId,
+          requestId,
+          result: JSON.stringify({ cwd: h.project, timeout: 30 }),
+        });
+        const done = await h.next('toolDone');
+        expect(done.isError).toBe(false);
+        h.send({
+          type: 'toolResult',
+          turnId,
+          requestId: done.requestId,
+          result: done.output,
+        });
+        await h.stream(await h.next('inference'), completion('Started.'));
+        expect(await h.next('settled')).toMatchObject({ status: 'completed' });
+
+        const deadline = Date.now() + 5_000;
+        while (Date.now() < deadline) {
+          if (existsSync(pidFile)) {
+            const parsed = Number(readFileSync(pidFile, 'utf8').trim());
+            if (Number.isSafeInteger(parsed) && parsed > 1) {
+              jobPid = parsed;
+              break;
+            }
+          }
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        if (jobPid === undefined) throw new Error('Missing spawned job PID');
+        const spawnedPid = jobPid;
+        expect(() => process.kill(spawnedPid, 0)).not.toThrow();
+
+        if (ending === 'crash') await h.crash();
+        else await h.close();
+
+        if (expectKilled) {
+          const reapDeadline = Date.now() + 2_000;
+          let alive = true;
+          while (Date.now() < reapDeadline) {
+            try {
+              process.kill(jobPid, 0);
+              await new Promise((resolve) => setTimeout(resolve, 20));
+            } catch {
+              alive = false;
+              break;
+            }
+          }
+          expect(alive).toBe(false);
+          jobPid = undefined;
+        } else {
+          expect(() => process.kill(spawnedPid, 0)).not.toThrow();
+        }
+      } finally {
+        if (jobPid !== undefined) {
+          try {
+            process.kill(jobPid, 'SIGKILL');
+          } catch {
+            // degradation-audit: cleanup — test child already exited.
+          }
+        }
+        await h.dispose();
+      }
+    },
+  );
 });

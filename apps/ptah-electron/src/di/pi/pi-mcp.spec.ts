@@ -29,6 +29,7 @@ import {
 } from './pi-gate';
 import {
   loadPiMcpTools,
+  reconcilePiMcpToolSet,
   type PiMcpGatewayPort,
   type PiMcpToolResult,
 } from './pi-mcp';
@@ -1021,23 +1022,34 @@ describe('pi-mcp', () => {
         logger,
       });
       await jest.advanceTimersByTimeAsync(2_300);
-      expect((await hungPromise).entries).toEqual([]);
+      const hungResult = await hungPromise;
+      expect(hungResult.status).toBe('timed-out');
+      expect(hungResult.entries).toEqual([]);
       expect(warn).toHaveBeenCalledWith('PI_MCP_LIST_TIMED_OUT');
 
       const failing = makeMockGateway([]);
       failing.listTools.mockRejectedValue(new Error(`boom ${SECRET_BEARER}`));
-      expect(
-        (
-          await loadPiMcpTools({
-            redact,
-            gateway: failing,
-            workspaceRoot: root,
-            toolProfile: 'coding',
-            logger,
-          })
-        ).entries,
-      ).toEqual([]);
+      const failedResult = await loadPiMcpTools({
+        redact,
+        gateway: failing,
+        workspaceRoot: root,
+        toolProfile: 'coding',
+        logger,
+      });
+      expect(failedResult.status).toBe('failed');
+      expect(failedResult.entries).toEqual([]);
       expect(JSON.stringify(warn.mock.calls)).not.toContain(SECRET_BEARER);
+
+      const empty = makeMockGateway([]);
+      const emptyResult = await loadPiMcpTools({
+        redact,
+        gateway: empty,
+        workspaceRoot: root,
+        toolProfile: 'coding',
+        logger,
+      });
+      expect(emptyResult.status).toBe('ok');
+      expect(emptyResult.entries).toEqual([]);
 
       const openAbort = new AbortController();
       const cancelled = loadPiMcpTools({
@@ -1049,6 +1061,48 @@ describe('pi-mcp', () => {
       });
       openAbort.abort(new Error('open cancelled'));
       await expect(cancelled).rejects.toThrow('open cancelled');
+    });
+
+    it('reconciles a retained MCP tool set against fresh names and schema budget', async () => {
+      const root = workspace();
+      const gateway = makeMockGateway([
+        {
+          name: 'alpha__run',
+          description: '[Alpha via Ptah] Run.',
+          inputSchema: {
+            type: 'object',
+            properties: { x: { type: 'string' } },
+          },
+        },
+        {
+          name: 'beta__read',
+          description: '[Beta via Ptah] Read.',
+          inputSchema: {
+            type: 'object',
+            properties: { y: { type: 'string' } },
+          },
+        },
+      ]);
+      const original = await loadPiMcpTools({
+        redact,
+        gateway,
+        workspaceRoot: root,
+        toolProfile: 'coding',
+      });
+      expect(original.status).toBe('ok');
+      expect(original.entries.map((e) => e.name)).toEqual([
+        'alpha__run',
+        'beta__read',
+      ]);
+
+      const reconciled = reconcilePiMcpToolSet(
+        original,
+        new Set(['alpha__run']),
+      );
+      expect(reconciled.status).toBe('ok');
+      expect(reconciled.entries.map((e) => e.name)).toEqual(['beta__read']);
+      expect(reconciled.resolve('alpha__run')).toBeUndefined();
+      expect(reconciled.resolve('beta__read')).toBeDefined();
     });
   });
 });

@@ -32,6 +32,7 @@ const port = process.parentPort;
 if (!port) throw new Error('Pi worker requires an Electron parent port');
 preparePiBootstrap(process.env);
 const shellOwner = process.env['PTAH_PI_OWNER'] ?? randomUUID();
+const shellLedger = process.env['PTAH_PI_SHELL_LEDGER'];
 const root = mkdtempSync(join(tmpdir(), 'pi-session-'));
 const env = piEnvironment(root);
 const shellEnv = piShellEnvironment(env, process.env);
@@ -324,10 +325,15 @@ function nativeTool(sdk: Sdk, name: string, cwd: string): ToolDefinition {
             sdk.createLocalBashOperations(),
             shellOwner,
             root,
+            shellLedger,
           ),
         }),
         // The SDK session itself runs in the scratch folder.
-        spawnHook: (spawn) => ({ ...spawn, cwd, env: { ...shellEnv } }),
+        spawnHook: (spawn) => ({
+          ...spawn,
+          cwd,
+          env: { ...shellEnv, PTAH_PI_OWNER: shellOwner },
+        }),
       }),
   };
   const make = define[name];
@@ -880,8 +886,14 @@ async function handle(message: PiHostMessage) {
   }
   if (message.type === 'catalog') {
     if (!session || !catalogRuntime) throw refused();
+    if (
+      JSON.stringify(catalogRuntime.open.catalog) ===
+      JSON.stringify(message.catalog)
+    )
+      return;
     const next = { ...catalogRuntime.open, catalog: message.catalog };
     const tools = proxyTools(catalogRuntime.sdk, catalogRuntime.mcp, next);
+    const previouslyActive = new Set(session.getActiveToolNames());
     // The pinned Pi SDK exposes activation but no public catalog replacement.
     // Refresh its registry in place so the running turn and journal stay intact.
     const registry = session as unknown as {
@@ -896,10 +908,15 @@ async function handle(message: PiHostMessage) {
     registry._allowlistFiltersMcp = true;
     registry._refreshToolRegistry();
     session.setActiveToolsByName([
-      ...tools
-        .filter((tool) => tool.exposure !== 'deferred')
-        .map((tool) => tool.name),
-      ...(next.toolProfile === 'disabled' ? [] : ['tool_search']),
+      ...new Set([
+        ...tools
+          .filter(
+            (tool) =>
+              tool.exposure !== 'deferred' || previouslyActive.has(tool.name),
+          )
+          .map((tool) => tool.name),
+        ...(next.toolProfile === 'disabled' ? [] : ['tool_search']),
+      ]),
     ]);
     catalogRuntime.open = next;
     return;

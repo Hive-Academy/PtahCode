@@ -1,5 +1,6 @@
-import { createHash } from 'node:crypto';
-import { realpathSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import type { BrowserWindow, dialog, utilityProcess } from 'electron';
 import type { DependencyContainer } from 'tsyringe';
@@ -19,9 +20,12 @@ import {
   type SessionSpawnerService,
 } from '@ptah-extension/cli-agent-runtime';
 import {
+  defaultOrphanCleanupDependencies,
   PLATFORM_TOKENS,
+  scheduleWindowsOrphanCleanup,
   type IMcpGateway,
   type IWorkspaceProvider,
+  type OrphanCleanupDependencies,
   type PtahFileSettingsManager,
   type ISecretStorage,
 } from '@ptah-extension/platform-core';
@@ -74,7 +78,12 @@ import {
   type PiHookRegistries,
   type PiHooks,
 } from './pi-hooks';
-import { piProcessFactory, turnText } from './pi-isolation';
+import {
+  piProcessFactory,
+  turnText,
+  type PiPreservedWindowsWorker,
+} from './pi-isolation';
+import { safeShellErrorTag, stopWorkerShellsAsync } from './pi-worker-shells';
 import { PI_NATIVE_TOOLS } from './pi-protocol';
 import {
   buildPiPrompt,
@@ -98,6 +107,7 @@ import { createPiPlanAsk, piPlanRequest } from './pi-plan';
 import { piAgentTool } from './pi-subagent';
 import {
   loadPiMcpTools,
+  reconcilePiMcpToolSet,
   type PiMcpGatewayPort,
   type PiMcpToolResult,
   type PiMcpToolSet,
@@ -132,9 +142,16 @@ type Services = Pick<
 };
 type Context = Parameters<PiRuntimePorts['describe']>[1];
 type Chat = {
+  readonly id: string;
   mode: Mode;
   revision: number;
   owner: Owner;
+  readonly shellOwner: string;
+  readonly shellLedgerDir: string;
+  readonly shellLedgerPath: string;
+  readonly preservedWindowsWorkers: PiPreservedWindowsWorker[];
+  activeWorkers: number;
+  sweepPromise?: Promise<void>;
   warned?: boolean;
   failure?: string;
   stopped: Set<string>;
@@ -145,6 +162,8 @@ type Live = Context & {
   root: string;
   controller: AbortController;
   modeController: AbortController;
+  refreshController?: AbortController;
+  refreshGeneration?: number;
   skills: NativeToolSession['skills'];
   toolProfile: Request['toolProfile'];
   bridge?: NativeToolBridge;
@@ -156,9 +175,26 @@ type Live = Context & {
   commandFits?: (text: string, images?: number) => boolean;
   acceptsImages: boolean;
   mcp?: PiMcpToolSet;
+  lastGoodMcp?: PiMcpToolSet;
   gate?: PiGate;
   turnId?: string;
 };
+const MCP_RETRY_DELAYS_MS = [1_000, 2_000] as const;
+
+function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
 export interface PiComposition extends PiChatRuntimePort {
   settingsConnection(): ReturnType<typeof createPiConnection> | undefined;
   readHistory(
@@ -175,6 +211,8 @@ export interface PiComposition extends PiChatRuntimePort {
   ): ProviderSessionChatHostPorts;
   revoke(id: string): void;
   permissionChanged(id: string, mode: Mode): void;
+  /** Close a chat outside ports.release (for example when deleted while idle-released). */
+  closeChat?(id: string): Promise<void>;
   /** The app closes now. Chats that end from here on end with it. */
   quit(): void;
 }
@@ -261,6 +299,8 @@ export function createPiComposition(options: {
   const owners = new Map<string, Owner>();
   const opening = new Set<string>();
   const protectedValues = new Set<string>();
+  const pendingSweeps = new Set<Promise<void>>();
+  const ledgerDirs = new Set<string>();
   let disposed = false;
   let quitting = false;
   let services: Services;
@@ -287,6 +327,115 @@ export function createPiComposition(options: {
     });
     run(hooks, { sessionId: id, workspaceRoot });
   }
+  function removeLedgerDir(dir: string) {
+    ledgerDirs.delete(dir);
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // degradation-audit: optional-capability — scratch ledger dir cleanup cannot fail close or dispose.
+    }
+  }
+  let inflightProcessQuery:
+    | {
+        readonly batch: symbol;
+        readonly at: number;
+        readonly promise: ReturnType<OrphanCleanupDependencies['query']>;
+      }
+    | undefined;
+  function sharedProcessQuery(
+    batch: symbol,
+    minAt: number,
+  ): OrphanCleanupDependencies['query'] {
+    return () => {
+      if (
+        inflightProcessQuery &&
+        (inflightProcessQuery.batch === batch ||
+          inflightProcessQuery.at >= minAt)
+      ) {
+        return inflightProcessQuery.promise;
+      }
+      const at = Date.now();
+      const entry = {
+        batch,
+        at,
+        promise: defaultOrphanCleanupDependencies.query().finally(() => {
+          if (inflightProcessQuery === entry) inflightProcessQuery = undefined;
+        }),
+      };
+      inflightProcessQuery = entry;
+      return entry.promise;
+    };
+  }
+  function sweepPreservedWindowsWorkers(chat: Chat): Promise<void> | undefined {
+    const workers = chat.preservedWindowsWorkers.splice(0);
+    if (!workers.length) return undefined;
+    const batch = Symbol('preserved-windows-sweep');
+    const maxExitedAt = workers.reduce(
+      (max, worker) => Math.max(max, worker.exitedAt),
+      0,
+    );
+    const query = sharedProcessQuery(batch, maxExitedAt);
+    const reportError = (error: unknown) => {
+      services.logger.warn(
+        `PI_SHELL_CLEANUP_FAILED ${safeShellErrorTag(error)}`,
+      );
+    };
+    const sweep = Promise.all(
+      workers.map((worker) =>
+        scheduleWindowsOrphanCleanup(
+          worker.pid,
+          worker.startedAt,
+          false,
+          reportError,
+          {
+            ...defaultOrphanCleanupDependencies,
+            query,
+            now: () => worker.exitedAt,
+          },
+        ),
+      ),
+    )
+      .then(() => undefined)
+      .catch((error: unknown) => {
+        services.logger.warn(
+          `PI_SHELL_CLEANUP_FAILED ${safeShellErrorTag(error)}`,
+        );
+      })
+      .finally(() => {
+        pendingSweeps.delete(sweep);
+      });
+    chat.sweepPromise = sweep;
+    pendingSweeps.add(sweep);
+    return sweep;
+  }
+  function scheduleChatSweep(chat: Chat) {
+    if (chat.activeWorkers > 0) return;
+    if (process.platform === 'win32') {
+      removeLedgerDir(chat.shellLedgerDir);
+      sweepPreservedWindowsWorkers(chat);
+      return;
+    }
+    if (!existsSync(chat.shellLedgerPath)) {
+      removeLedgerDir(chat.shellLedgerDir);
+      return;
+    }
+    const sweep = stopWorkerShellsAsync(chat.shellOwner, {
+      ledgerPath: chat.shellLedgerPath,
+      warn: (message) => services.logger.warn(message),
+    })
+      .catch((error: unknown) => {
+        // degradation-audit: reported — log background cleanup failure for an already idle-released chat.
+        services.logger.warn(
+          `PI_SHELL_CLEANUP_FAILED ${safeShellErrorTag(error)}`,
+        );
+      })
+      .finally(() => {
+        pendingSweeps.delete(sweep);
+        removeLedgerDir(chat.shellLedgerDir);
+      });
+    chat.sweepPromise = sweep;
+    pendingSweeps.add(sweep);
+  }
   function close(id: string, reason = quitting ? 'disposed' : undefined) {
     notify(id, (h, session) => h.sessionEnded({ ...session, reason }));
     started.delete(id);
@@ -296,6 +445,7 @@ export function createPiComposition(options: {
     owners.get(id)?.dispose?.();
     owners.delete(id);
     connection?.close(id);
+    if (chat) scheduleChatSweep(chat);
   }
   async function waitForStop(signal?: AbortSignal) {
     signal?.throwIfAborted();
@@ -310,7 +460,15 @@ export function createPiComposition(options: {
       limit.addEventListener('abort', abort, { once: true });
     });
     try {
-      await Promise.race([stopping, expired]);
+      const waitAll = async () => {
+        while (!limit.aborted) {
+          const activeStopping = stopping;
+          const sweeps = [...pendingSweeps];
+          await Promise.allSettled([activeStopping, ...sweeps]);
+          if (stopping === activeStopping && pendingSweeps.size === 0) break;
+        }
+      };
+      await Promise.race([waitAll(), expired]);
     } finally {
       clearTimeout(timer);
       limit.removeEventListener('abort', abort);
@@ -426,14 +584,13 @@ export function createPiComposition(options: {
         : undefined,
     );
   }
-  async function refreshCatalog(
+  async function loadModeCatalog(
     chat: Chat,
     live: Live,
+    source: NativeToolBridge,
+    refreshGeneration: number,
     signal: AbortSignal,
-    publish: boolean,
   ) {
-    const source = live.bridge;
-    if (!source) return;
     const catalog = buildPiCatalog(await source.list(), live.catalog.profile);
     catalog.entries.push(piAgentTool);
     const mcp = await loadPiMcpTools({
@@ -445,7 +602,21 @@ export function createPiComposition(options: {
       logger: services.logger,
       signal,
     });
-    if (!current(chat, live) || live.bridge !== source) return;
+    if (
+      !current(chat, live) ||
+      signal.aborted ||
+      live.bridge !== source ||
+      live.refreshGeneration !== refreshGeneration
+    )
+      return undefined;
+    return { catalog, mcp };
+  }
+  function applyCatalog(
+    live: Live,
+    catalog: ReturnType<typeof buildPiCatalog>,
+    mcp: PiMcpToolSet,
+    publish: boolean,
+  ) {
     catalog.entries.push(...mcp.entries);
     if (catalog.skipped.length)
       services.logger.warn(
@@ -454,9 +625,113 @@ export function createPiComposition(options: {
           '): ' +
           catalog.skipped.join(', '),
       );
+    const unchanged =
+      JSON.stringify(live.catalog.entries) === JSON.stringify(catalog.entries);
     live.catalog = catalog;
     live.mcp = mcp;
-    if (publish) live.updateCatalog?.(catalog.entries);
+    if (publish && !unchanged) live.updateCatalog?.(catalog.entries);
+  }
+  async function retryMcpCatalog(
+    chat: Chat,
+    live: Live,
+    source: NativeToolBridge,
+    refreshGeneration: number,
+    signal: AbortSignal,
+  ) {
+    for (const delay of MCP_RETRY_DELAYS_MS) {
+      await abortableDelay(delay, signal);
+      const loaded = await loadModeCatalog(
+        chat,
+        live,
+        source,
+        refreshGeneration,
+        signal,
+      );
+      if (!loaded) return;
+      if (loaded.mcp.status === 'ok' || loaded.mcp.status === 'disabled') {
+        live.lastGoodMcp = loaded.mcp.status === 'ok' ? loaded.mcp : undefined;
+        applyCatalog(live, loaded.catalog, loaded.mcp, true);
+        return;
+      }
+    }
+    if (
+      current(chat, live) &&
+      !signal.aborted &&
+      live.bridge === source &&
+      live.refreshGeneration === refreshGeneration
+    )
+      services.logger.warn('PI_MCP_LIST_RETRY_EXHAUSTED');
+  }
+  async function refreshCatalog(
+    chat: Chat,
+    live: Live,
+    signal: AbortSignal,
+    publish: boolean,
+  ) {
+    const source = live.bridge;
+    if (!source) {
+      live.refreshController?.abort();
+      live.refreshGeneration = (live.refreshGeneration ?? 0) + 1;
+      live.mcp = undefined;
+      live.lastGoodMcp = undefined;
+      return;
+    }
+    live.refreshController?.abort();
+    const refreshController = new AbortController();
+    live.refreshController = refreshController;
+    const myGeneration = (live.refreshGeneration =
+      (live.refreshGeneration ?? 0) + 1);
+    const refreshSignal = AbortSignal.any([
+      signal,
+      live.controller.signal,
+      refreshController.signal,
+    ]);
+    try {
+      const loaded = await loadModeCatalog(
+        chat,
+        live,
+        source,
+        myGeneration,
+        refreshSignal,
+      );
+      if (!loaded) return;
+      const { catalog, mcp } = loaded;
+      if (mcp.status === 'ok' || mcp.status === 'disabled') {
+        live.lastGoodMcp = mcp.status === 'ok' ? mcp : undefined;
+        applyCatalog(live, catalog, mcp, publish);
+        return;
+      }
+      const existingNames = new Set(catalog.entries.map((entry) => entry.name));
+      const kept = live.lastGoodMcp
+        ? reconcilePiMcpToolSet(live.lastGoodMcp, existingNames)
+        : mcp;
+      if (live.lastGoodMcp)
+        services.logger.warn('PI_MCP_LIST_RETAINED_PREVIOUS');
+      applyCatalog(live, catalog, kept, publish);
+      const retrySignal = AbortSignal.any([
+        live.controller.signal,
+        refreshController.signal,
+      ]);
+      void retryMcpCatalog(chat, live, source, myGeneration, retrySignal).catch(
+        () => {
+          if (
+            current(chat, live) &&
+            !retrySignal.aborted &&
+            live.bridge === source &&
+            live.refreshGeneration === myGeneration
+          )
+            services.logger.warn('PI_MCP_LIST_RETRY_FAILED');
+        },
+      );
+    } catch (error) {
+      if (
+        refreshController.signal.aborted &&
+        !signal.aborted &&
+        !live.controller.signal.aborted
+      )
+        return;
+      throw error;
+    }
   }
   async function catalogReady(live: Live) {
     let pending;
@@ -678,12 +953,23 @@ export function createPiComposition(options: {
         !(await source.authorize(request, signal, owner.savedOnly))
       )
         throw new Error(reason);
-      const chat: Chat = previous ?? {
-        mode: request.policy.permission,
-        revision: 1,
-        stopped: new Set<string>(),
-        owner,
+      const createChat = (): Chat => {
+        const shellLedgerDir = mkdtempSync(join(tmpdir(), 'ptah-pi-shells-'));
+        ledgerDirs.add(shellLedgerDir);
+        return {
+          id,
+          mode: request.policy.permission,
+          revision: 1,
+          stopped: new Set<string>(),
+          owner,
+          shellOwner: randomUUID(),
+          shellLedgerDir,
+          shellLedgerPath: join(shellLedgerDir, 'ledger'),
+          preservedWindowsWorkers: [],
+          activeWorkers: 0,
+        };
       };
+      const chat: Chat = previous ?? createChat();
       chats.set(id, chat);
       permissionChanged(id, request.policy.permission);
       reason = 'Pi workspace or history is unavailable.';
@@ -816,6 +1102,8 @@ export function createPiComposition(options: {
           catalog: live.catalog.entries,
           toolProfile,
           promptProfile,
+          shellOwner: state.shellOwner,
+          shellLedgerPath: state.shellLedgerPath,
           model: {
             id: b.model,
             api: b.protocol,
@@ -874,6 +1162,7 @@ export function createPiComposition(options: {
       runtime ??= new PiChatRuntime({
         generation,
         selection: source.selection,
+        isChatOpen: (runId) => !quitting && !disposed && chats.has(runId),
         journal,
         gate,
         redact: redactText,
@@ -895,7 +1184,48 @@ export function createPiComposition(options: {
             ),
         },
         compacted: source.retryChange,
-        spawn: services.spawn,
+        spawn: (spawnOpts) => {
+          const ownerChat = [...chats.values()].find(
+            (entry) => entry.shellOwner === spawnOpts?.shellOwner,
+          );
+          const proc = services.spawn(
+            spawnOpts
+              ? {
+                  ...spawnOpts,
+                  warn: spawnOpts.warn ?? ((msg) => services.logger.warn(msg)),
+                  ...(ownerChat
+                    ? {
+                        onPreserveWindowsWorker: (worker) =>
+                          ownerChat.preservedWindowsWorkers.push(worker),
+                      }
+                    : {}),
+                }
+              : { warn: (msg) => services.logger.warn(msg) },
+          );
+          if (ownerChat) {
+            ownerChat.activeWorkers++;
+            void proc.exited
+              .catch((error: unknown) => {
+                services.logger.warn(
+                  `PI_WORKER_EXIT_FAILED ${safeShellErrorTag(error)}`,
+                );
+              })
+              .finally(() => {
+                ownerChat.activeWorkers = Math.max(
+                  0,
+                  ownerChat.activeWorkers - 1,
+                );
+                if (
+                  ownerChat.activeWorkers === 0 &&
+                  chats.get(ownerChat.id) !== ownerChat
+                ) {
+                  removeLedgerDir(ownerChat.shellLedgerDir);
+                  sweepPreservedWindowsWorkers(ownerChat);
+                }
+              });
+          }
+          return proc;
+        },
         discoverAgents: services.discoverAgents,
         async expandCommand(request, input) {
           const chat = chats.get(request.runId);
@@ -1097,13 +1427,25 @@ export function createPiComposition(options: {
           throw error;
         }
       },
-      release(id, reason) {
+      async release(id, reason) {
+        const chat = chats.get(id);
         if (owners.has(id)) close(id, reason);
-        return ports.release(id, reason);
+        try {
+          return await ports.release(id, reason);
+        } finally {
+          if (chat?.sweepPromise) await chat.sweepPromise;
+        }
       },
-      releaseAll() {
+      async releaseAll() {
+        const closing = [...chats.values()];
         for (const id of owners.keys()) close(id, 'disposed');
-        return ports.releaseAll();
+        try {
+          return await ports.releaseAll();
+        } finally {
+          await Promise.allSettled(
+            closing.map((chat) => chat.sweepPromise ?? Promise.resolve()),
+          );
+        }
       },
     };
   }
@@ -1148,6 +1490,11 @@ export function createPiComposition(options: {
     bind,
     permissionChanged,
     revoke,
+    async closeChat(id: string) {
+      const chat = chats.get(id);
+      if (owners.has(id)) close(id);
+      if (chat?.sweepPromise) await chat.sweepPromise;
+    },
     quit() {
       quitting = true;
     },
@@ -1159,6 +1506,7 @@ export function createPiComposition(options: {
       await waitForStop().catch(() =>
         services.logger.warn('Pi shutdown timed out.'),
       );
+      for (const dir of [...ledgerDirs]) removeLedgerDir(dir);
     },
   };
 }

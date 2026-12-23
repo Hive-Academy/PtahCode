@@ -246,12 +246,20 @@ export class ProviderSessionPool {
       // the live entry rather than leaving the tab with nothing.
       const runtime = this.runtimeOf(request, 'acquire');
       if (live) {
-        // A model switch reopens the same Pi chat with the original owner.
+        // Model switches and warm options changes on the same Pi chat keep its
+        // background jobs alive, whereas switching to another native session or
+        // another provider closes the prior entry without idle preservation.
+        const samePi = request.profile === 'pi' && live.profile === 'pi';
         const resumePi =
-          request.profile === 'pi' &&
-          live.profile === 'pi' &&
-          request.nativeSessionId === live.session.nativeSessionId;
-        await this.closeEntry(live, resumePi ? 'idle' : 'options-changed');
+          samePi && request.nativeSessionId === live.session.nativeSessionId;
+        const closeReason: CloseReason = resumePi
+          ? 'idle'
+          : samePi && request.nativeSessionId === undefined
+            ? 'options-changed'
+            : live.profile === 'pi'
+              ? 'session-ended'
+              : 'options-changed';
+        await this.closeEntry(live, closeReason);
       }
       const attach: ProviderSessionAttach | undefined = request.nativeSessionId
         ? {
@@ -690,7 +698,10 @@ export class ProviderSessionPool {
       reason,
     });
     const idle =
-      entry.profile === 'pi' && (reason === 'idle' || reason === 'evicted');
+      entry.profile === 'pi' &&
+      (reason === 'idle' ||
+        reason === 'evicted' ||
+        reason === 'options-changed');
     const confirmed = await this.closeSession(
       entry.credentialSubject,
       entry.session,

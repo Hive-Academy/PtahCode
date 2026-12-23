@@ -35,7 +35,9 @@ export interface PiMcpToolResult {
   readonly output: string;
   readonly images?: readonly PiToolImage[];
 }
+export type PiMcpLoadStatus = 'ok' | 'disabled' | 'timed-out' | 'failed';
 export interface PiMcpToolSet {
+  readonly status: PiMcpLoadStatus;
   readonly entries: readonly (Omit<
     PiOpenMessage['catalog'][number],
     'deferred'
@@ -145,12 +147,19 @@ async function formatResult(
   return images.length ? { output, images } : { output };
 }
 
+type ListToolsOutcome =
+  | {
+      readonly status: 'ok';
+      readonly tools: Awaited<ReturnType<PiMcpGatewayPort['listTools']>>;
+    }
+  | { readonly status: 'timed-out' | 'failed'; readonly tools: readonly [] };
+
 async function listTools(
   gateway: PiMcpGatewayPort,
   scope: McpGatewayScope,
   logger?: Logger,
   signal?: AbortSignal,
-) {
+): Promise<ListToolsOutcome> {
   signal?.throwIfAborted();
   const budget = new AbortController();
   let t1: ReturnType<typeof setTimeout> | undefined;
@@ -172,17 +181,51 @@ async function listTools(
     const raced = Promise.race([pending, timeout]);
     const listed = await (signal ? raceAbort(raced, signal) : raced);
     signal?.throwIfAborted();
-    if (listed) return listed;
+    if (Array.isArray(listed)) return { status: 'ok', tools: listed };
+    if (listed !== undefined) {
+      logger?.warn('PI_MCP_LIST_FAILED');
+      return { status: 'failed', tools: [] };
+    }
     logger?.warn('PI_MCP_LIST_TIMED_OUT');
+    return { status: 'timed-out', tools: [] };
   } catch {
     if (signal?.aborted) signal.throwIfAborted();
+    if (budget.signal.aborted) {
+      logger?.warn('PI_MCP_LIST_TIMED_OUT');
+      return { status: 'timed-out', tools: [] };
+    }
     // A broken gateway must not block chat open.
     logger?.warn('PI_MCP_LIST_FAILED');
+    return { status: 'failed', tools: [] };
   } finally {
     clearTimeout(t1);
     clearTimeout(t2);
   }
-  return [];
+}
+
+/** Reconcile a retained MCP tool set against a fresh catalog's names and schema budget. */
+export function reconcilePiMcpToolSet(
+  previous: PiMcpToolSet,
+  existingNames: ReadonlySet<string>,
+): PiMcpToolSet {
+  if (previous.status !== 'ok')
+    return { status: previous.status, entries: [], resolve: () => undefined };
+  const entries: PiMcpToolSet['entries'][number][] = [];
+  const allowed = new Set<string>();
+  let bytes = 0;
+  for (const entry of previous.entries) {
+    if (existingNames.has(entry.name) || allowed.has(entry.name)) continue;
+    const size = Buffer.byteLength(JSON.stringify(entry.parameters));
+    if (bytes + size > CATALOG_BYTES) continue;
+    bytes += size;
+    allowed.add(entry.name);
+    entries.push(entry);
+  }
+  return {
+    status: 'ok',
+    entries,
+    resolve: (name) => (allowed.has(name) ? previous.resolve(name) : undefined),
+  };
 }
 
 /** List workspace-enabled MCP gateway tools as deferred Pi catalog entries and host operations. */
@@ -199,9 +242,12 @@ export async function loadPiMcpTools(options: {
   const root = options.workspaceRoot.trim();
   const { gateway, logger } = options;
   if (options.toolProfile === 'disabled' || !gateway || !root)
-    return { entries: [], resolve: () => undefined };
+    return { status: 'disabled', entries: [], resolve: () => undefined };
   const scope = sessionGatewayScope(root);
-  const listed = await listTools(gateway, scope, logger, options.signal);
+  const outcome = await listTools(gateway, scope, logger, options.signal);
+  if (outcome.status !== 'ok')
+    return { status: outcome.status, entries: [], resolve: () => undefined };
+  const listed = outcome.tools;
   // Ajv keeps each schema that it compiles, so it must go away with the chat.
   const ajv = new Ajv({
     strict: false,
@@ -305,5 +351,5 @@ export async function loadPiMcpTools(options: {
     logger?.warn('Skipped invalid Pi MCP tool declarations', {
       tools: skipped,
     });
-  return { entries, resolve: (name) => ops.get(name) };
+  return { status: 'ok', entries, resolve: (name) => ops.get(name) };
 }

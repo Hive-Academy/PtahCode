@@ -11,7 +11,10 @@ import {
   createMockWorkspaceProvider,
 } from '@ptah-extension/platform-core/testing';
 import { createMockLogger } from '@ptah-extension/shared/testing';
-import { PtahFileSettingsManager } from '@ptah-extension/platform-core';
+import {
+  defaultOrphanCleanupDependencies,
+  PtahFileSettingsManager,
+} from '@ptah-extension/platform-core';
 import type { Logger } from '@ptah-extension/vscode-core';
 import {
   mkdtempSync,
@@ -27,7 +30,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import {
   CustomProviderStore,
   ReactiveSettingsStore,
@@ -46,6 +49,7 @@ import {
   PI_CHILD_SAVED_ONLY,
 } from '@ptah-extension/cli-agent-runtime';
 import * as connections from './pi-connection';
+import { piProcessFactory, type PiSpawnOptions } from './pi-isolation';
 import { PiLiveSession, PiChatRuntime } from './pi-runtime';
 import {
   createPiComposition,
@@ -1869,6 +1873,1239 @@ describe('Pi Electron host', () => {
       error: expect.stringMatching(/permission mode changed.*repeat/i),
     });
     expect(existsSync(join(f.root, 'out'))).toBe(false);
+  });
+  it('keeps the last good MCP tools on failed mode-change listing, enforces the new permission gate, and reconciles bridge collisions', async () => {
+    const g = await fixture(undefined, 'plan');
+    const gateway = g.services().mcpGateway;
+    if (!gateway) throw new Error('Expected mock MCP gateway');
+    const mcpTool = {
+      name: 'tracker__get_ticket',
+      description: '[Tracker via Ptah] Read one ticket.',
+      inputSchema: {
+        type: 'object',
+        properties: { id: { type: 'number' } },
+        required: ['id'],
+      },
+    };
+    const collidingTool = {
+      name: 'ptah_agent_spawn',
+      description: '[Colliding via Ptah] Collides in ask mode.',
+      inputSchema: {
+        type: 'object',
+        properties: { task: { type: 'string' } },
+      },
+    };
+    const isGatewayTool = jest
+      .spyOn(gateway, 'isGatewayTool')
+      .mockImplementation(
+        (name) => name === 'tracker__get_ticket' || name === 'ptah_agent_spawn',
+      );
+    const listTools = jest
+      .spyOn(gateway, 'listTools')
+      .mockResolvedValueOnce([mcpTool, collidingTool]);
+    try {
+      const a = await g.open();
+      const openMsg = a.child.messages[0];
+      if (openMsg.type !== 'open') throw new Error('Expected open message');
+      expect(openMsg.catalog.map((e) => e.name)).toEqual(
+        expect.arrayContaining(['tracker__get_ticket', 'ptah_agent_spawn']),
+      );
+      expect(
+        openMsg.catalog.filter((e) => e.name === 'ptah_agent_spawn'),
+      ).toHaveLength(1);
+
+      // Next listing fails after mode change -> keep tracker__get_ticket, drop colliding MCP entry in favor of bridge's ptah_agent_spawn
+      listTools.mockRejectedValue(new Error('gateway down'));
+      await a.session.setPermission('ask');
+      const catalogFrames = a.child.messages.filter(
+        (
+          m,
+        ): m is Extract<
+          (typeof a.child.messages)[number],
+          { type: 'catalog' }
+        > => m.type === 'catalog',
+      );
+      expect(catalogFrames.length).toBeGreaterThanOrEqual(1);
+      const published = catalogFrames[0].catalog;
+      const names = published.map((e) => e.name);
+      expect(names).toContain('tracker__get_ticket');
+      expect(names).toContain('ptah_agent_spawn');
+      expect(names.filter((n) => n === 'ptah_agent_spawn')).toHaveLength(1);
+      expect(g.logger.warn).toHaveBeenCalledWith('PI_MCP_LIST_FAILED');
+      expect(g.logger.warn).toHaveBeenCalledWith(
+        'PI_MCP_LIST_RETAINED_PREVIOUS',
+      );
+
+      // Kept MCP tool now uses the NEW mode ('ask' -> prompts and allows, whereas 'plan' denies)
+      a.request.mockResolvedValueOnce('accept');
+      expect(await a.invoke('tracker__get_ticket', { id: 7 })).toContain(
+        'ticket 7 is open',
+      );
+      expect(a.request).toHaveBeenCalledTimes(1);
+
+      // Successful empty [] listing DOES drop MCP tools (distinguished from failure)
+      listTools.mockResolvedValueOnce([]);
+      await a.session.setPermission('plan');
+      const planCatalog = a.child.messages
+        .filter(
+          (
+            m,
+          ): m is Extract<
+            (typeof a.child.messages)[number],
+            { type: 'catalog' }
+          > => m.type === 'catalog',
+        )
+        .at(-1)?.catalog;
+      expect(planCatalog?.map((e) => e.name)).not.toContain(
+        'tracker__get_ticket',
+      );
+      expect(planCatalog?.map((e) => e.name)).not.toContain('ptah_agent_spawn');
+
+      // When retained into 'plan' mode, kept MCP tool is denied by the plan permission gate
+      listTools.mockResolvedValueOnce([mcpTool]);
+      await a.session.setPermission('ask');
+      listTools.mockRejectedValue(new Error('gateway down again'));
+      await a.session.setPermission('plan');
+      expect(await a.invoke('tracker__get_ticket', { id: 7 })).toEqual({
+        error: expect.stringMatching(/not allowed in plan mode/i),
+      });
+    } finally {
+      listTools.mockRestore();
+      isGatewayTool.mockRestore();
+      await g.dispose();
+    }
+  });
+  it('retries failed MCP listing with bounded backoff, cancels on chat close, and never overwrites a newer refresh', async () => {
+    jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'setImmediate'] });
+    const g = await fixture(undefined, 'plan');
+    const gateway = g.services().mcpGateway;
+    if (!gateway) throw new Error('Expected mock MCP gateway');
+    const mcpTool = {
+      name: 'tracker__get_ticket',
+      description: '[Tracker via Ptah] Read one ticket.',
+      inputSchema: {
+        type: 'object',
+        properties: { id: { type: 'number' } },
+        required: ['id'],
+      },
+    };
+    const recoveredTool = {
+      name: 'tracker__list_tickets',
+      description: '[Tracker via Ptah] List tickets.',
+      inputSchema: {
+        type: 'object',
+        properties: {},
+      },
+    };
+    const isGatewayTool = jest
+      .spyOn(gateway, 'isGatewayTool')
+      .mockImplementation(
+        (name) =>
+          name === 'tracker__get_ticket' || name === 'tracker__list_tickets',
+      );
+    const listTools = jest
+      .spyOn(gateway, 'listTools')
+      .mockResolvedValueOnce([mcpTool]);
+    try {
+      const a = await g.open('retry-chat');
+
+      // 1) Failed mode-change refresh recovers on retry
+      listTools
+        .mockRejectedValueOnce(new Error('transient'))
+        .mockResolvedValueOnce([mcpTool, recoveredTool]);
+      await a.session.setPermission('ask');
+      await jest.advanceTimersByTimeAsync(1_050);
+      await until(() =>
+        a.child.messages.some(
+          (m) =>
+            m.type === 'catalog' &&
+            m.catalog.some((e) => e.name === 'tracker__list_tickets'),
+        ),
+      );
+
+      // 2) Newer mode change supersedes pending retry so old retry never overwrites
+      let resolveStaleRetry!: (
+        v: Array<typeof mcpTool | typeof recoveredTool>,
+      ) => void;
+      listTools
+        .mockRejectedValueOnce(new Error('slow fail'))
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveStaleRetry = resolve;
+            }),
+        )
+        .mockResolvedValueOnce([]);
+      await a.session.setPermission('yolo');
+      await jest.advanceTimersByTimeAsync(1_050);
+      // Now switch mode while stale retry is still awaiting gateway
+      await a.session.setPermission('plan');
+      resolveStaleRetry([recoveredTool]);
+      await Promise.resolve();
+      await Promise.resolve();
+      const latestCatalog = a.child.messages
+        .filter(
+          (
+            m,
+          ): m is Extract<
+            (typeof a.child.messages)[number],
+            { type: 'catalog' }
+          > => m.type === 'catalog',
+        )
+        .at(-1)?.catalog;
+      expect(latestCatalog?.map((e) => e.name)).not.toContain(
+        'tracker__list_tickets',
+      );
+
+      // 3) Bounded retries exhaust and log PI_MCP_LIST_RETRY_EXHAUSTED
+      listTools.mockRejectedValue(new Error('still down'));
+      await a.session.setPermission('ask');
+      const callsBefore = listTools.mock.calls.length;
+      await jest.advanceTimersByTimeAsync(3_500);
+      expect(listTools.mock.calls.length - callsBefore).toBe(2);
+      expect(g.logger.warn).toHaveBeenCalledWith('PI_MCP_LIST_RETRY_EXHAUSTED');
+
+      // 4) Successful retry that matches the already-retained catalog skips republishing
+      listTools.mockResolvedValueOnce([mcpTool]);
+      await a.session.setPermission('plan');
+      const catalogsBefore = a.child.messages.filter(
+        (m) => m.type === 'catalog',
+      ).length;
+      listTools
+        .mockRejectedValueOnce(new Error('transient-same'))
+        .mockResolvedValueOnce([mcpTool]);
+      await a.session.setPermission('ask');
+      const catalogsAfterModeChange = a.child.messages.filter(
+        (m) => m.type === 'catalog',
+      ).length;
+      await jest.advanceTimersByTimeAsync(1_050);
+      expect(a.child.messages.filter((m) => m.type === 'catalog').length).toBe(
+        catalogsAfterModeChange,
+      );
+      expect(catalogsAfterModeChange).toBeGreaterThan(catalogsBefore);
+
+      // 5) Chat close cancels pending retry without running it
+      await a.session.setPermission('yolo');
+      const callsOnClose = listTools.mock.calls.length;
+      g.host.revoke('retry-chat');
+      await jest.advanceTimersByTimeAsync(3_500);
+      expect(listTools.mock.calls.length).toBe(callsOnClose);
+    } finally {
+      listTools.mockRestore();
+      isGatewayTool.mockRestore();
+      jest.useRealTimers();
+      await g.dispose();
+    }
+  });
+
+  (process.platform === 'linux' ? it : it.skip)(
+    'keeps one shellOwner across idle release and sweeps background jobs only on real close, worker crash, or quit',
+    async () => {
+      const g = await fixture(undefined, 'ask');
+      const spawnedOptions: Array<
+        Parameters<ReturnType<typeof piProcessFactory>>[0]
+      > = [];
+      const childPids: number[] = [];
+      const osChildren: import('node:child_process').ChildProcess[] = [];
+      const { spawn } =
+        jest.requireActual<typeof import('node:child_process')>(
+          'node:child_process',
+        );
+      const bundle = mkdtempSync(join(tmpdir(), 'pi-comp-shell-'));
+      writeFileSync(join(bundle, 'pi-worker.mjs'), '');
+      const realFactory = piProcessFactory(bundle, {
+        fork: (_file, _args, opts) => {
+          const fakeWorkerScript = `
+            process.on('message', (msg) => {
+              if (msg && msg.type === 'exit-clean') process.exit(0);
+            });
+            setInterval(() => {}, 10000);
+          `;
+          const child: import('node:child_process').ChildProcess = spawn(
+            process.execPath,
+            ['-e', fakeWorkerScript],
+            {
+              stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+              env: opts?.env as NodeJS.ProcessEnv | undefined,
+              windowsHide: true,
+            },
+          );
+          if (child.pid) childPids.push(child.pid);
+          osChildren.push(child);
+          return Object.assign(child, {
+            postMessage: (frame: unknown) => child.send(frame as object),
+          }) as unknown as import('electron').UtilityProcess;
+        },
+      });
+      let spawnedBgPid: number | undefined;
+      let crashBgPid: number | undefined;
+      let liveBgPid: number | undefined;
+      let idleDaemonPid: number | undefined;
+      let liveDaemonPid: number | undefined;
+      try {
+        const baseServices = g.services();
+        const pidFile = join(g.root, 'idle-bg.pid');
+        const crashPidFile = join(g.root, 'crash-bg.pid');
+        const spawnWithRealProcess = (opts?: PiSpawnOptions): PiProcess => {
+          spawnedOptions.push(opts);
+          const proc = realFactory(opts);
+          const osChild = osChildren[osChildren.length - 1];
+          let listener: ((frame: unknown) => void) | undefined;
+          let workerChannel: PiChannel<'worker'> | undefined;
+          return {
+            get pid() {
+              return proc.pid;
+            },
+            get hasExited() {
+              return proc.hasExited;
+            },
+            exited: proc.exited,
+            listen(receive: (frame: unknown) => void) {
+              listener = receive;
+              return proc.listen(() => undefined);
+            },
+            post(frame: unknown) {
+              queueMicrotask(() => {
+                if (!workerChannel) {
+                  workerChannel = new PiChannel(
+                    'worker',
+                    piAddressFromOpen(frame),
+                    (raw) => {
+                      queueMicrotask(() => listener?.(raw));
+                    },
+                  );
+                }
+                const msg = workerChannel.receive(frame);
+                if (!msg) return;
+                if (msg.type === 'open')
+                  workerChannel.send({
+                    type: 'ready',
+                    nativeId: msg.nativeId,
+                  });
+                else if (msg.type === 'ping')
+                  workerChannel.send({
+                    type: 'pong',
+                    requestId: msg.requestId,
+                  });
+                else if (msg.type === 'close' && osChild?.connected)
+                  osChild.send({ type: 'exit-clean' }, () => undefined);
+              });
+            },
+            kill(killOpts?: { readonly keepBackground?: boolean }) {
+              proc.kill(killOpts);
+            },
+          };
+        };
+        g.services.mockImplementation(() => ({
+          ...baseServices,
+          spawn: spawnWithRealProcess as unknown as typeof baseServices.spawn,
+        }));
+
+        const sleepJs = join(g.root, 'bg-sleep.js');
+        writeFileSync(
+          sleepJs,
+          `require('node:fs').writeFileSync(process.argv[2], String(process.pid));
+setTimeout(() => {}, 30000);
+`,
+        );
+
+        const openReal = async (
+          sessionId: string,
+          nativeSessionId?: string,
+        ) => {
+          const typedId = sessionId as NonNullable<
+            Parameters<typeof g.ports.prepare>[1]
+          >;
+          const prepared = await g.ports.prepare({} as never, typedId);
+          return g.ports.acquire(
+            {
+              ...prepared,
+              sessionId: typedId,
+              approvals: { request: jest.fn(async () => 'accept' as const) },
+              resume: nativeSessionId
+                ? { nativeSessionId, onFailure: 'error' as const }
+                : undefined,
+            },
+            new AbortController().signal,
+          );
+        };
+
+        const a = await openReal('idle-bg-chat');
+        const owner1 = required(spawnedOptions[0]?.shellOwner);
+        const ledger1 = required(spawnedOptions[0]?.shellLedgerPath);
+
+        // Start a real detached background job using the chat's PTAH_PI_OWNER & PTAH_PI_SHELL_LEDGER
+        const q = (v: string) => `'${v.replaceAll("'", "'\\''")}'`;
+        const startBg = (
+          owner: string,
+          ledger: string,
+          targetPidFile: string,
+        ) =>
+          spawn(
+            '/bin/sh',
+            [
+              '-c',
+              `if _ids=$(LC_ALL=C /bin/ps -p $$ -o pgid=,sess= 2>/dev/null); then printf '%s\\n' "$_ids" >> ${q(ledger)}; fi; (${q(process.execPath)} ${q(sleepJs)} ${q(targetPidFile)} </dev/null >/dev/null 2>&1 &)`,
+            ],
+            {
+              detached: true,
+              stdio: 'ignore',
+              env: { ...process.env, PTAH_PI_OWNER: `${owner}/call-1` },
+              windowsHide: true,
+            },
+          );
+
+        const startDetached = (owner: string, targetPidFile: string) => {
+          const proc = spawn(process.execPath, [sleepJs, targetPidFile], {
+            detached: true,
+            stdio: 'ignore',
+            env: { ...process.env, PTAH_PI_OWNER: `${owner}/detached` },
+            windowsHide: true,
+          });
+          proc.unref();
+        };
+
+        const bgProc = startBg(owner1, ledger1, pidFile);
+        await new Promise<void>((resolve) =>
+          bgProc.once('close', () => resolve()),
+        );
+        await until(() => existsSync(pidFile));
+        const bgPid1 = Number(readFileSync(pidFile, 'utf8').trim());
+        spawnedBgPid = bgPid1;
+        expect(() => process.kill(bgPid1, 0)).not.toThrow();
+
+        const idleDaemonPidFile = join(g.root, 'idle-daemon.pid');
+        startDetached(owner1, idleDaemonPidFile);
+        await until(() => existsSync(idleDaemonPidFile));
+        const daemon1 = Number(readFileSync(idleDaemonPidFile, 'utf8').trim());
+        idleDaemonPid = daemon1;
+        expect(() => process.kill(daemon1, 0)).not.toThrow();
+
+        // 1) Pool eviction (idle: true) keeps the job alive!
+        await openReal('evictor-1');
+        await openReal('evictor-2');
+        await openReal('evictor-3');
+        expect(() => process.kill(bgPid1, 0)).not.toThrow();
+
+        // 2) Reopening the evicted chat reuses the exact same shellOwner and ledgerPath
+        await openReal('idle-bg-chat', a.nativeSessionId);
+        expect(spawnedOptions[4]?.shellOwner).toBe(owner1);
+        expect(spawnedOptions[4]?.shellLedgerPath).toBe(ledger1);
+        // Evict idle-bg-chat again so it is truly idle-released in the pool
+        await openReal('evictor-4');
+        await openReal('evictor-5');
+        await openReal('evictor-6');
+        expect(() => process.kill(bgPid1, 0)).not.toThrow();
+
+        // 3) Real close of the ALREADY idle-released chat sweeps the background job
+        // and warns once with pid + count only for the surviving session-detached daemon
+        g.logger.warn.mockClear();
+        await g.ports.release('idle-bg-chat' as never, 'tab-closed');
+        await until(() => {
+          try {
+            process.kill(bgPid1, 0);
+            return false;
+          } catch {
+            return true;
+          }
+        });
+        spawnedBgPid = undefined;
+        expect(() => process.kill(daemon1, 0)).not.toThrow();
+        const idleDaemonWarn = `PI_SHELL_DETACHED_TAGGED_SURVIVED count=1 pids=${daemon1}`;
+        expect(g.logger.warn).toHaveBeenCalledWith(idleDaemonWarn);
+        for (const call of g.logger.warn.mock.calls) {
+          const line = call.map(String).join(' ');
+          expect(line).not.toContain('sleep.js');
+          expect(line).not.toContain('PTAH_PI_OWNER');
+          expect(line).not.toContain(owner1);
+        }
+
+        // 4) Worker crash on a chat sweeps its background job
+        const c = await openReal('crash-bg-chat');
+        const crashIdx = spawnedOptions.length - 1;
+        const owner2 = required(spawnedOptions[crashIdx]?.shellOwner);
+        const ledger2 = required(spawnedOptions[crashIdx]?.shellLedgerPath);
+        const crashBgProc = startBg(owner2, ledger2, crashPidFile);
+        await new Promise<void>((resolve) =>
+          crashBgProc.once('close', () => resolve()),
+        );
+        await until(() => existsSync(crashPidFile));
+        const bgPid2 = Number(readFileSync(crashPidFile, 'utf8').trim());
+        crashBgPid = bgPid2;
+        expect(() => process.kill(bgPid2, 0)).not.toThrow();
+        osChildren[osChildren.length - 1]?.kill('SIGKILL');
+        await until(() => {
+          try {
+            process.kill(bgPid2, 0);
+            return false;
+          } catch {
+            return true;
+          }
+        });
+        crashBgPid = undefined;
+        await c.close().catch(() => undefined);
+
+        // 5) Real close while worker is live also sweeps its background job
+        const livePidFile = join(g.root, 'live-bg.pid');
+        await openReal('live-bg-chat');
+        const liveIdx = spawnedOptions.length - 1;
+        const liveOwner = required(spawnedOptions[liveIdx]?.shellOwner);
+        const liveLedger = required(spawnedOptions[liveIdx]?.shellLedgerPath);
+        const liveBgProc = startBg(liveOwner, liveLedger, livePidFile);
+        await new Promise<void>((resolve) =>
+          liveBgProc.once('close', () => resolve()),
+        );
+        await until(() => existsSync(livePidFile));
+        const bgPid3 = Number(readFileSync(livePidFile, 'utf8').trim());
+        liveBgPid = bgPid3;
+        expect(() => process.kill(bgPid3, 0)).not.toThrow();
+        const liveDaemonPidFile = join(g.root, 'live-daemon.pid');
+        startDetached(liveOwner, liveDaemonPidFile);
+        await until(() => existsSync(liveDaemonPidFile));
+        const daemon2 = Number(readFileSync(liveDaemonPidFile, 'utf8').trim());
+        liveDaemonPid = daemon2;
+        expect(() => process.kill(daemon2, 0)).not.toThrow();
+        g.logger.warn.mockClear();
+        await g.ports.release('live-bg-chat' as never, 'tab-closed');
+        await until(() => {
+          try {
+            process.kill(bgPid3, 0);
+            return false;
+          } catch {
+            return true;
+          }
+        });
+        liveBgPid = undefined;
+        expect(() => process.kill(daemon2, 0)).not.toThrow();
+        expect(g.logger.warn).toHaveBeenCalledWith(
+          `PI_SHELL_DETACHED_TAGGED_SURVIVED count=1 pids=${daemon2}`,
+        );
+        for (const call of g.logger.warn.mock.calls) {
+          const line = call.map(String).join(' ');
+          expect(line).not.toContain('sleep.js');
+          expect(line).not.toContain('PTAH_PI_OWNER');
+          expect(line).not.toContain(liveOwner);
+        }
+      } finally {
+        for (const pid of [
+          spawnedBgPid,
+          crashBgPid,
+          liveBgPid,
+          idleDaemonPid,
+          liveDaemonPid,
+          ...childPids,
+        ]) {
+          if (pid !== undefined) {
+            try {
+              process.kill(pid, 'SIGKILL');
+            } catch {
+              // degradation-audit: cleanup — test process already exited.
+            }
+          }
+        }
+        rmSync(bundle, { recursive: true, force: true });
+        await g.dispose();
+      }
+    },
+  );
+
+  (process.platform === 'linux' ? it : it.skip)(
+    'keeps background jobs across options-changed Pi pool reopen and sweeps on later close',
+    async () => {
+      const g = await fixture(undefined, 'ask');
+      const spawnedOptions: Array<
+        Parameters<ReturnType<typeof piProcessFactory>>[0]
+      > = [];
+      const childPids: number[] = [];
+      const osChildren: import('node:child_process').ChildProcess[] = [];
+      const { spawn } =
+        jest.requireActual<typeof import('node:child_process')>(
+          'node:child_process',
+        );
+      const bundle = mkdtempSync(join(tmpdir(), 'pi-comp-opts-'));
+      writeFileSync(join(bundle, 'pi-worker.mjs'), '');
+      const realFactory = piProcessFactory(bundle, {
+        fork: (_file, _args, opts) => {
+          const fakeWorkerScript = `
+            process.on('message', (msg) => {
+              if (msg && msg.type === 'exit-clean') process.exit(0);
+            });
+            setInterval(() => {}, 10000);
+          `;
+          const child = spawn(process.execPath, ['-e', fakeWorkerScript], {
+            stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+            env: opts?.env as NodeJS.ProcessEnv | undefined,
+            windowsHide: true,
+          });
+          if (child.pid) childPids.push(child.pid);
+          osChildren.push(child);
+          return Object.assign(child, {
+            postMessage: (frame: unknown) => child.send(frame as object),
+          }) as unknown as import('electron').UtilityProcess;
+        },
+      });
+      let bgPid: number | undefined;
+      try {
+        const baseServices = g.services();
+        g.services.mockImplementation(() => ({
+          ...baseServices,
+          spawn: ((opts?: PiSpawnOptions): PiProcess => {
+            spawnedOptions.push(opts);
+            const proc = realFactory(opts);
+            const osChild = osChildren[osChildren.length - 1];
+            let listener: ((frame: unknown) => void) | undefined;
+            let workerChannel: PiChannel<'worker'> | undefined;
+            return {
+              get pid() {
+                return proc.pid;
+              },
+              get hasExited() {
+                return proc.hasExited;
+              },
+              exited: proc.exited,
+              listen(receive: (frame: unknown) => void) {
+                listener = receive;
+                return proc.listen(() => undefined);
+              },
+              post(frame: unknown) {
+                queueMicrotask(() => {
+                  if (!workerChannel) {
+                    workerChannel = new PiChannel(
+                      'worker',
+                      piAddressFromOpen(frame),
+                      (raw) => {
+                        queueMicrotask(() => listener?.(raw));
+                      },
+                    );
+                  }
+                  const msg = workerChannel.receive(frame);
+                  if (!msg) return;
+                  if (msg.type === 'open')
+                    workerChannel.send({
+                      type: 'ready',
+                      nativeId: msg.nativeId,
+                    });
+                  else if (msg.type === 'close' && osChild?.connected)
+                    osChild.send({ type: 'exit-clean' }, () => undefined);
+                });
+              },
+              kill(killOpts?: { readonly keepBackground?: boolean }) {
+                proc.kill(killOpts);
+              },
+            };
+          }) as unknown as typeof baseServices.spawn,
+        }));
+
+        const sleepJs = join(g.root, 'opts-sleep.js');
+        const pidFile = join(g.root, 'opts-bg.pid');
+        writeFileSync(
+          sleepJs,
+          `require('node:fs').writeFileSync(process.argv[2], String(process.pid));
+setTimeout(() => {}, 30000);
+`,
+        );
+        const q = (v: string) => `'${v.replaceAll("'", "'\\''")}'`;
+
+        const prepared1 = await g.ports.prepare(
+          {} as never,
+          'opts-chat' as never,
+        );
+        const firstSession = await g.ports.acquire(
+          {
+            ...prepared1,
+            sessionId: 'opts-chat' as never,
+            approvals: { request: jest.fn(async () => 'accept' as const) },
+            resume: undefined,
+          },
+          new AbortController().signal,
+        );
+        const owner1 = required(spawnedOptions[0]?.shellOwner);
+        const ledger1 = required(spawnedOptions[0]?.shellLedgerPath);
+        const proc = spawn(
+          '/bin/sh',
+          [
+            '-c',
+            `if _ids=$(LC_ALL=C /bin/ps -p $$ -o pgid=,sess= 2>/dev/null); then printf '%s\\n' "$_ids" >> ${q(ledger1)}; fi; (${q(process.execPath)} ${q(sleepJs)} ${q(pidFile)} </dev/null >/dev/null 2>&1 &)`,
+          ],
+          {
+            detached: true,
+            stdio: 'ignore',
+            env: { ...process.env, PTAH_PI_OWNER: `${owner1}/call-1` },
+            windowsHide: true,
+          },
+        );
+        await new Promise<void>((resolve) =>
+          proc.once('close', () => resolve()),
+        );
+        await until(() => existsSync(pidFile));
+        const spawnedPid = Number(readFileSync(pidFile, 'utf8').trim());
+        bgPid = spawnedPid;
+        expect(() => process.kill(spawnedPid, 0)).not.toThrow();
+
+        // Trigger pool options-changed reopen on the same chat with changed openOptionsKey
+        const selection = required(
+          g.host.selection({
+            runId: 'opts-chat',
+            workspacePath: g.workspacePath,
+          }),
+        );
+        await g.pool.acquire(
+          'opts-chat',
+          {
+            profile: 'pi',
+            providerId: 'ptah-pi',
+            workspaceRoot: g.workspacePath,
+            nativeSessionId: firstSession.nativeSessionId,
+            openOptionsKey: 'updated-options-v2',
+            assertCurrent: () => undefined,
+            build: ({ attach }) => ({
+              ...selection,
+              instructions: 'updated-instructions',
+              runId: 'opts-chat',
+              approvals: { request: jest.fn(async () => 'accept' as const) },
+              attach,
+              profile: 'pi',
+              consumer: 'chat',
+              toolProfile: 'coding',
+              policy: { cwd: g.workspacePath, permission: 'ask' },
+            }),
+          },
+          new AbortController().signal,
+        );
+        expect(spawnedOptions[1]?.shellOwner).toBe(owner1);
+        expect(() => process.kill(spawnedPid, 0)).not.toThrow();
+
+        await g.ports.release('opts-chat' as never, 'tab-closed');
+        await until(() => {
+          try {
+            process.kill(spawnedPid, 0);
+            return false;
+          } catch {
+            return true;
+          }
+        });
+        bgPid = undefined;
+      } finally {
+        for (const pid of [bgPid, ...childPids]) {
+          if (pid !== undefined) {
+            try {
+              process.kill(pid, 'SIGKILL');
+            } catch {
+              // degradation-audit: cleanup — test child already exited.
+            }
+          }
+        }
+        rmSync(bundle, { recursive: true, force: true });
+        await g.dispose();
+      }
+    },
+  );
+
+  it('tracks preserved Windows workers across idle release/reopen and sweeps with PID-reuse guard on close and quit', async () => {
+    const platformDescriptor = Object.getOwnPropertyDescriptor(
+      process,
+      'platform',
+    );
+    if (!platformDescriptor) throw new Error('Missing platform descriptor');
+    const g = await fixture(undefined, 'ask');
+    const bundle = mkdtempSync(join(tmpdir(), 'pi-win-comp-'));
+    const envMock = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      SystemRoot: bundle,
+    });
+    Object.defineProperty(process, 'platform', {
+      ...platformDescriptor,
+      value: 'win32',
+    });
+    writeFileSync(join(bundle, 'pi-worker.mjs'), '');
+    let nextPid = 300;
+    const workerRecords: Array<{ pid: number; child: EventEmitter }> = [];
+    const realFactory = piProcessFactory(bundle, {
+      fork: () => {
+        const pid = ++nextPid;
+        const child = Object.assign(new EventEmitter(), {
+          pid,
+          kill: jest.fn(),
+          stdout: { resume: jest.fn() },
+          stderr: { resume: jest.fn() },
+          postMessage: jest.fn(),
+        });
+        workerRecords.push({ pid, child });
+        return child as unknown as import('electron').UtilityProcess;
+      },
+    });
+    const killedPids: number[] = [];
+    let rows: Array<{
+      ProcessId: number;
+      ParentProcessId: number;
+      CreationDate: string | null;
+    }> = [];
+    const querySpy = jest
+      .spyOn(defaultOrphanCleanupDependencies, 'query')
+      .mockImplementation(async () => rows);
+    const killSpy = jest
+      .spyOn(defaultOrphanCleanupDependencies, 'kill')
+      .mockImplementation(async (pid) => {
+        killedPids.push(pid);
+      });
+    try {
+      const baseServices = g.services();
+      g.services.mockImplementation(() => ({
+        ...baseServices,
+        spawn: ((opts?: PiSpawnOptions): PiProcess => {
+          const proc = realFactory(opts);
+          const rec = workerRecords[workerRecords.length - 1];
+          let listener: ((frame: unknown) => void) | undefined;
+          let workerChannel: PiChannel<'worker'> | undefined;
+          return {
+            get pid() {
+              return proc.pid;
+            },
+            get hasExited() {
+              return proc.hasExited;
+            },
+            exited: proc.exited,
+            listen(receive: (frame: unknown) => void) {
+              listener = receive;
+              return proc.listen(() => undefined);
+            },
+            post(frame: unknown) {
+              queueMicrotask(() => {
+                if (!workerChannel) {
+                  workerChannel = new PiChannel(
+                    'worker',
+                    piAddressFromOpen(frame),
+                    (raw) => {
+                      queueMicrotask(() => listener?.(raw));
+                    },
+                  );
+                }
+                const msg = workerChannel.receive(frame);
+                if (!msg) return;
+                if (msg.type === 'open')
+                  workerChannel.send({
+                    type: 'ready',
+                    nativeId: msg.nativeId,
+                  });
+                else if (msg.type === 'close') rec?.child.emit('exit', 0);
+              });
+            },
+            kill(killOpts?: { readonly keepBackground?: boolean }) {
+              proc.kill(killOpts);
+              rec?.child.emit('exit', 0);
+            },
+          };
+        }) as unknown as typeof baseServices.spawn,
+      }));
+
+      const openWin = async (sessionId: string, nativeSessionId?: string) => {
+        const typedId = sessionId as NonNullable<
+          Parameters<typeof g.ports.prepare>[1]
+        >;
+        const prepared = await g.ports.prepare({} as never, typedId);
+        return g.ports.acquire(
+          {
+            ...prepared,
+            sessionId: typedId,
+            approvals: { request: jest.fn(async () => 'accept' as const) },
+            resume: nativeSessionId
+              ? { nativeSessionId, onFailure: 'error' as const }
+              : undefined,
+          },
+          new AbortController().signal,
+        );
+      };
+
+      // 1) Open win-idle chat (worker pid 301), then evict via 3 new chats
+      const w1Start = Date.now();
+      const s1 = await openWin('win-idle');
+      await openWin('ev-1');
+      await openWin('ev-2');
+      await openWin('ev-3');
+      const w1Exit = Date.now();
+      expect(querySpy).not.toHaveBeenCalled();
+
+      // Reopen win-idle (worker pid 305) then close while live: must sweep both 305 AND preserved 301!
+      await openWin('win-idle', s1.nativeSessionId);
+      const liveStart = Date.now();
+      rows = [
+        // Proven child of preserved worker 301 within [w1Start - 1000, w1Exit]
+        {
+          ProcessId: 4001,
+          ParentProcessId: 301,
+          CreationDate: new Date(w1Start).toISOString(),
+        },
+        // PID reuse: ParentProcessId 301 created AFTER w1Exit -> must NOT be killed!
+        {
+          ProcessId: 4002,
+          ParentProcessId: 301,
+          CreationDate: new Date(w1Exit + 5_000).toISOString(),
+        },
+        // Unlinked orphan grandchild (parent 999 gone) -> must NOT be killed!
+        {
+          ProcessId: 4003,
+          ParentProcessId: 999,
+          CreationDate: new Date(w1Start).toISOString(),
+        },
+        // Missing CreationDate -> must NOT be killed!
+        {
+          ProcessId: 4004,
+          ParentProcessId: 301,
+          CreationDate: null,
+        },
+        // Proven child of worker 305
+        {
+          ProcessId: 4005,
+          ParentProcessId: 305,
+          CreationDate: new Date(liveStart).toISOString(),
+        },
+      ];
+      await g.ports.release('win-idle' as never, 'tab-closed');
+      expect(killedPids).toContain(4001);
+      expect(killedPids).toContain(4005);
+      expect(killedPids).not.toContain(4002);
+      expect(killedPids).not.toContain(4003);
+      expect(killedPids).not.toContain(4004);
+
+      // 2) Preserved chat swept on quit (releaseAll / dispose)
+      killedPids.length = 0;
+      const wQuitStart = Date.now();
+      await openWin('win-quit');
+      await openWin('ev-4');
+      await openWin('ev-5');
+      await openWin('ev-6');
+      rows = [
+        {
+          ProcessId: 5001,
+          ParentProcessId: workerRecords[workerRecords.length - 4]?.pid ?? 0,
+          CreationDate: new Date(wQuitStart).toISOString(),
+        },
+      ];
+      await g.ports.releaseAll();
+      expect(killedPids).toEqual([5001]);
+    } finally {
+      killSpy.mockRestore();
+      querySpy.mockRestore();
+      Object.defineProperty(process, 'platform', platformDescriptor);
+      envMock.restore();
+      rmSync(bundle, { recursive: true, force: true });
+      await g.dispose();
+    }
+  });
+
+  function setupWin32PreservedWorkerHarness(
+    g: Awaited<ReturnType<typeof fixture>>,
+    options?: {
+      queryImpl?: (
+        rows: Array<{
+          ProcessId: number;
+          ParentProcessId: number;
+          CreationDate: string | null;
+        }>,
+      ) => Promise<
+        Array<{
+          ProcessId: number;
+          ParentProcessId: number;
+          CreationDate: string | null;
+        }>
+      >;
+      onCloseEmitExit?: (emitExit: () => void) => void;
+      onWorkerExited?: (pid: number) => void;
+    },
+  ) {
+    const platformDescriptor = Object.getOwnPropertyDescriptor(
+      process,
+      'platform',
+    );
+    if (!platformDescriptor) throw new Error('Missing platform descriptor');
+    const bundle = mkdtempSync(join(tmpdir(), 'pi-win-comp-'));
+    const envMock = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      SystemRoot: bundle,
+    });
+    Object.defineProperty(process, 'platform', {
+      ...platformDescriptor,
+      value: 'win32',
+    });
+    writeFileSync(join(bundle, 'pi-worker.mjs'), '');
+    let nextPid = 300;
+    const workerRecords: Array<{
+      pid: number;
+      child: EventEmitter;
+      exited: boolean;
+    }> = [];
+    const realFactory = piProcessFactory(bundle, {
+      fork: () => {
+        const pid = ++nextPid;
+        const child = Object.assign(new EventEmitter(), {
+          pid,
+          kill: jest.fn(),
+          stdout: { resume: jest.fn() },
+          stderr: { resume: jest.fn() },
+          postMessage: jest.fn(),
+        });
+        workerRecords.push({ pid, child, exited: false });
+        return child as unknown as import('electron').UtilityProcess;
+      },
+    });
+    const killedPids: number[] = [];
+    let rows: Array<{
+      ProcessId: number;
+      ParentProcessId: number;
+      CreationDate: string | null;
+    }> = [];
+    const querySpy = jest
+      .spyOn(defaultOrphanCleanupDependencies, 'query')
+      .mockImplementation(async () =>
+        options?.queryImpl ? options.queryImpl(rows) : rows,
+      );
+    const killSpy = jest
+      .spyOn(defaultOrphanCleanupDependencies, 'kill')
+      .mockImplementation(async (pid) => {
+        killedPids.push(pid);
+      });
+    const baseServices = g.services();
+    g.services.mockImplementation(() => ({
+      ...baseServices,
+      spawn: ((opts?: PiSpawnOptions): PiProcess => {
+        const proc = realFactory(opts);
+        const rec = workerRecords[workerRecords.length - 1];
+        if (rec) {
+          void proc.exited.finally(() => {
+            options?.onWorkerExited?.(rec.pid);
+          });
+        }
+        let listener: ((frame: unknown) => void) | undefined;
+        let workerChannel: PiChannel<'worker'> | undefined;
+        const emitExit = () => {
+          if (!rec || rec.exited) return;
+          rec.exited = true;
+          rec.child.emit('exit', 0);
+        };
+        return {
+          get pid() {
+            return proc.pid;
+          },
+          get hasExited() {
+            return proc.hasExited;
+          },
+          exited: proc.exited,
+          listen(receive: (frame: unknown) => void) {
+            listener = receive;
+            return proc.listen(() => undefined);
+          },
+          post(frame: unknown) {
+            queueMicrotask(() => {
+              if (!workerChannel) {
+                workerChannel = new PiChannel(
+                  'worker',
+                  piAddressFromOpen(frame),
+                  (raw) => {
+                    queueMicrotask(() => listener?.(raw));
+                  },
+                );
+              }
+              const msg = workerChannel.receive(frame);
+              if (!msg) return;
+              if (msg.type === 'open')
+                workerChannel.send({
+                  type: 'ready',
+                  nativeId: msg.nativeId,
+                });
+              else if (msg.type === 'close') {
+                if (options?.onCloseEmitExit) options.onCloseEmitExit(emitExit);
+                else emitExit();
+              }
+            });
+          },
+          kill(killOpts?: { readonly keepBackground?: boolean }) {
+            proc.kill(killOpts);
+            if (options?.onCloseEmitExit) options.onCloseEmitExit(emitExit);
+            else emitExit();
+          },
+        };
+      }) as unknown as typeof baseServices.spawn,
+    }));
+    const openWin = async (sessionId: string, nativeSessionId?: string) => {
+      const typedId = sessionId as NonNullable<
+        Parameters<typeof g.ports.prepare>[1]
+      >;
+      const prepared = await g.ports.prepare({} as never, typedId);
+      return g.ports.acquire(
+        {
+          ...prepared,
+          sessionId: typedId,
+          approvals: { request: jest.fn(async () => 'accept' as const) },
+          resume: nativeSessionId
+            ? { nativeSessionId, onFailure: 'error' as const }
+            : undefined,
+        },
+        new AbortController().signal,
+      );
+    };
+    return {
+      workerRecords,
+      killedPids,
+      querySpy,
+      setRows(next: typeof rows) {
+        rows = next;
+      },
+      openWin,
+      async cleanup() {
+        killSpy.mockRestore();
+        querySpy.mockRestore();
+        Object.defineProperty(process, 'platform', platformDescriptor);
+        envMock.restore();
+        rmSync(bundle, { recursive: true, force: true });
+        await g.dispose();
+      },
+    };
+  }
+
+  it('shares one in-flight process query across many preserved Windows workers while keeping a separate confirmation query and per-worker windows', async () => {
+    const g = await fixture(undefined, 'ask');
+    let activeQueries = 0;
+    let maxConcurrentQueries = 0;
+    const h = setupWin32PreservedWorkerHarness(g, {
+      queryImpl: async (currentRows) => {
+        activeQueries++;
+        maxConcurrentQueries = Math.max(maxConcurrentQueries, activeQueries);
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          return currentRows;
+        } finally {
+          activeQueries--;
+        }
+      },
+    });
+    let nowMs = 1_700_000_000_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => nowMs);
+    try {
+      const windows: Array<{ pid: number; childTime: number }> = [];
+      let nativeId: string | undefined;
+      for (let i = 0; i < 6; i++) {
+        const start = nowMs;
+        const session = await h.openWin('many-win', nativeId);
+        nativeId ??= session.nativeSessionId;
+        const workerPid = h.workerRecords[h.workerRecords.length - 1]?.pid ?? 0;
+        nowMs += 5_000;
+        for (let k = 0; k < 3; k++) {
+          await h.openWin(`ev-${i}-${k}`);
+        }
+        windows.push({ pid: workerPid, childTime: start + 2_500 });
+        nowMs += 10_000;
+      }
+      expect(h.querySpy).not.toHaveBeenCalled();
+
+      const first = windows[0];
+      const last = windows[windows.length - 1];
+      if (!first || !last) throw new Error('Expected preserved windows');
+
+      h.setRows([
+        // Proven child of first preserved worker within its [startedAt, exitedAt]
+        {
+          ProcessId: 6001,
+          ParentProcessId: first.pid,
+          CreationDate: new Date(first.childTime).toISOString(),
+        },
+        // PID reuse of first worker after its exitedAt (even though inside last worker's window)
+        {
+          ProcessId: 6002,
+          ParentProcessId: first.pid,
+          CreationDate: new Date(last.childTime).toISOString(),
+        },
+        // Proven child of last preserved worker within its [startedAt, exitedAt]
+        {
+          ProcessId: 6003,
+          ParentProcessId: last.pid,
+          CreationDate: new Date(last.childTime).toISOString(),
+        },
+        // Created before last worker startedAt - 1000ms (even though inside first worker's window)
+        {
+          ProcessId: 6004,
+          ParentProcessId: last.pid,
+          CreationDate: new Date(first.childTime).toISOString(),
+        },
+      ]);
+
+      await g.ports.release('many-win' as never, 'tab-closed');
+
+      // 1 shared initial query + 1 separate confirmation query for all 6 preserved workers
+      expect(h.querySpy).toHaveBeenCalledTimes(2);
+      expect(maxConcurrentQueries).toBe(1);
+      expect(h.killedPids).toContain(6001);
+      expect(h.killedPids).toContain(6003);
+      expect(h.killedPids).not.toContain(6002);
+      expect(h.killedPids).not.toContain(6004);
+    } finally {
+      nowSpy.mockRestore();
+      await h.cleanup();
+    }
+  });
+
+  it('awaits sweeps scheduled from proc.exited.finally during dispose() when a live worker has preserved workers', async () => {
+    const g = await fixture(undefined, 'ask');
+    let delayExit = false;
+    let liveWorkerPid = 0;
+    let liveWorkerExited = false;
+    let preservedSweepStarted = false;
+    let releasePreservedSweep!: () => void;
+    const preservedSweepGate = new Promise<void>((resolve) => {
+      releasePreservedSweep = resolve;
+    });
+    const h = setupWin32PreservedWorkerHarness(g, {
+      onCloseEmitExit: (emitExit) => {
+        if (delayExit) setTimeout(emitExit, 15);
+        else emitExit();
+      },
+      onWorkerExited: (pid) => {
+        if (delayExit && pid === liveWorkerPid) liveWorkerExited = true;
+      },
+      queryImpl: async (currentRows) => {
+        if (liveWorkerExited && !preservedSweepStarted) {
+          preservedSweepStarted = true;
+          await preservedSweepGate;
+        }
+        return currentRows;
+      },
+    });
+    try {
+      const start1 = Date.now();
+      const s1 = await h.openWin('disp-chat');
+      const preservedPid = h.workerRecords[0]?.pid ?? 0;
+      await h.openWin('ev-d1');
+      await h.openWin('ev-d2');
+      await h.openWin('ev-d3');
+
+      // Reopen so disp-chat has both a live worker and a preserved worker
+      await h.openWin('disp-chat', s1.nativeSessionId);
+      liveWorkerPid = h.workerRecords[h.workerRecords.length - 1]?.pid ?? 0;
+      h.setRows([
+        {
+          ProcessId: 7001,
+          ParentProcessId: preservedPid,
+          CreationDate: new Date(start1).toISOString(),
+        },
+      ]);
+
+      delayExit = true;
+      let disposeSettled = false;
+      const disposing = g.host.dispose().then(() => {
+        disposeSettled = true;
+      });
+      await until(() => preservedSweepStarted);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(disposeSettled).toBe(false);
+      expect(h.killedPids).toEqual([]);
+
+      releasePreservedSweep();
+      await disposing;
+      expect(h.killedPids).toContain(7001);
+      expect(g.logger.warn).not.toHaveBeenCalledWith('Pi shutdown timed out.');
+    } finally {
+      releasePreservedSweep();
+      await h.cleanup();
+    }
   });
 });
 

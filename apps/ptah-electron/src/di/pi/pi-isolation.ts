@@ -5,7 +5,12 @@ import type {
 } from './pi-inference';
 
 import { piBillingBasis, piUsageCounts } from './pi-billing';
-import { stopWorkerShells, WorkerShellSurvivorError } from './pi-worker-shells';
+import {
+  safeShellErrorTag,
+  stopWorkerShells,
+  stopWorkerShellsAsync,
+  WorkerShellSurvivorError,
+} from './pi-worker-shells';
 import { randomUUID } from 'node:crypto';
 import type {
   ProviderSessionEvent,
@@ -36,6 +41,20 @@ import {
 import type { UtilityProcess } from 'electron';
 import { hostEnvAllowlist } from '@ptah-extension/agent-sdk';
 
+export interface PiPreservedWindowsWorker {
+  readonly pid: number;
+  readonly startedAt: number;
+  readonly exitedAt: number;
+}
+
+export interface PiSpawnOptions {
+  readonly shellOwner?: string;
+  readonly shellLedgerPath?: string;
+  readonly preserveOnCleanExit?: () => boolean;
+  readonly warn?: (message: string) => void;
+  readonly onPreserveWindowsWorker?: (worker: PiPreservedWindowsWorker) => void;
+}
+
 export interface PiProcess {
   readonly pid: number | undefined;
   readonly exited: Promise<void>;
@@ -43,7 +62,7 @@ export interface PiProcess {
   readonly hasExited?: boolean;
   post(frame: unknown): void;
   listen(receive: (frame: unknown) => void): () => void;
-  kill(): void;
+  kill(options?: { readonly keepBackground?: boolean }): void;
 }
 
 export { piEnvironment } from './pi-protocol';
@@ -123,13 +142,14 @@ export function piUserEnvironment(
 export function piProcessFactory(
   bundleDir: string,
   utility: Pick<typeof import('electron').utilityProcess, 'fork'>,
-): () => PiProcess {
+): (spawnOptions?: PiSpawnOptions) => PiProcess {
   const file = join(bundleDir, 'pi-worker.mjs');
-  return () => {
+  return (spawnOptions) => {
     if (!isAbsolute(file) || !existsSync(file))
       throw new Error('Pi worker bundle unavailable');
     const root = mkdtempSync(join(tmpdir(), 'ptah-pi-'));
-    const shellOwner = randomUUID();
+    const shellOwner = spawnOptions?.shellOwner ?? randomUUID();
+    const ledgerPath = spawnOptions?.shellLedgerPath ?? join(root, 'shells');
     const clean = () => {
       try {
         rmSync(root, { recursive: true, force: true });
@@ -147,6 +167,9 @@ export function piProcessFactory(
         env: {
           ...piEnvironment(root),
           PTAH_PI_OWNER: shellOwner,
+          ...(process.platform !== 'win32'
+            ? { PTAH_PI_SHELL_LEDGER: ledgerPath }
+            : {}),
           ...Object.fromEntries(
             Object.entries(piUserEnvironment()).map(([name, value]) => [
               PI_SHELL_PREFIX + name,
@@ -165,21 +188,47 @@ export function piProcessFactory(
     child.stdout?.resume();
     child.stderr?.resume();
     let pid = child.pid;
+    let hasExited = false;
+    let killedWithKeepBackground = false;
     child.once('spawn', () => {
       pid = child.pid;
     });
-    let hasExited = false;
     const exited = new Promise<void>((resolve, reject) => {
       const cleanupFailed = (error: unknown) => {
-        console.warn('PI_SHELL_CLEANUP_FAILED', error);
+        const line = `PI_SHELL_CLEANUP_FAILED ${safeShellErrorTag(error)}`;
+        if (spawnOptions?.warn) spawnOptions.warn(line);
+        else console.warn(line);
         if (
           error instanceof WorkerShellSurvivorError ||
           error instanceof WindowsOrphanSurvivorError
         )
           reject(error);
       };
-      child.once('exit', () => {
+      child.once('exit', ((
+        code?: number | null,
+        signal?: NodeJS.Signals | null,
+      ) => {
         hasExited = true;
+        const cleanExit =
+          killedWithKeepBackground ||
+          ((code === 0 || code === undefined || code === null) && !signal);
+        if (cleanExit && spawnOptions?.preserveOnCleanExit?.()) {
+          if (
+            process.platform === 'win32' &&
+            typeof pid === 'number' &&
+            Number.isSafeInteger(pid) &&
+            pid > 0
+          ) {
+            spawnOptions.onPreserveWindowsWorker?.({
+              pid,
+              startedAt,
+              exitedAt: Date.now(),
+            });
+          }
+          clean();
+          resolve();
+          return;
+        }
         const windowsCleanup =
           process.platform === 'win32'
             ? scheduleWindowsOrphanCleanup(
@@ -190,25 +239,37 @@ export function piProcessFactory(
                 defaultOrphanCleanupDependencies,
               )
             : undefined;
-        clean();
-        // Removing scratch revokes startup for a shell still inside spawn().
-        try {
-          if (windowsCleanup)
-            void windowsCleanup.then(resolve, (error) => {
+        if (windowsCleanup) {
+          void windowsCleanup.then(
+            () => {
+              clean();
+              resolve();
+            },
+            (error) => {
               // An unavailable cleanup query must not break an exited worker's chat.
+              clean();
               cleanupFailed(error);
               resolve();
-            });
-          else {
-            stopWorkerShells(shellOwner);
-            resolve();
-          }
-        } catch (error) {
-          // degradation-audit: reported — only a confirmed survivor changes the close outcome.
-          cleanupFailed(error);
-          resolve();
+            },
+          );
+          return;
         }
-      });
+        void stopWorkerShellsAsync(shellOwner, {
+          ledgerPath,
+          ...(spawnOptions?.warn ? { warn: spawnOptions.warn } : {}),
+        }).then(
+          () => {
+            clean();
+            resolve();
+          },
+          (error) => {
+            // Only a confirmed survivor changes the close outcome.
+            clean();
+            cleanupFailed(error);
+            resolve();
+          },
+        );
+      }) as (code: number) => void);
     });
     return {
       get hasExited() {
@@ -225,21 +286,24 @@ export function piProcessFactory(
           child.off('message', receive);
         };
       },
-      kill() {
+      kill(killOptions) {
         // Electron's graceful POSIX signal stays pending on a stopped worker.
         const pid = child.pid;
         if (hasExited) return;
+        if (killOptions?.keepBackground) killedWithKeepBackground = true;
         if (process.platform === 'win32' || pid === undefined) {
           child.kill();
           return;
         }
         if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid)
           return;
-        try {
-          stopWorkerShells(pid);
-        } catch (error) {
-          // degradation-audit: reported — stop the worker even when descendant enumeration fails.
-          console.warn('PI_SHELL_CLEANUP_FAILED', error);
+        if (!killOptions?.keepBackground) {
+          try {
+            stopWorkerShells(pid, { ledgerPath });
+          } catch (error) {
+            // degradation-audit: reported — stop the worker even when descendant enumeration fails.
+            console.warn(`PI_SHELL_CLEANUP_FAILED ${safeShellErrorTag(error)}`);
+          }
         }
         try {
           process.kill(pid, 'SIGKILL');

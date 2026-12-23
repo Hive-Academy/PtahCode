@@ -1077,6 +1077,30 @@ describe('Pi pool admission', () => {
     expect(first.close).toHaveBeenCalledWith({ idle: true });
     await h.pool.dispose();
   });
+  it('retains the Pi owner on warm options-changed while keeping non-Pi options-changed behavior unchanged', async () => {
+    const h = fixture();
+    const first = await h.pool.acquire('id', request());
+    const updated = await h.pool.acquire('id', {
+      ...request(),
+      openOptionsKey: 'updated-options',
+    });
+    expect(updated).not.toBe(first);
+    expect(first.close).toHaveBeenCalledWith({ idle: true });
+    await h.pool.dispose();
+
+    const nonPi = harness();
+    const nonPiFirst = await nonPi.pool.acquire('k1', {
+      ...nonPi.request('native-k1'),
+      openOptionsKey: 'initial-options',
+    });
+    await nonPi.pool.acquire('k1', {
+      ...nonPi.request('native-k1'),
+      openOptionsKey: 'updated-options',
+    });
+    expect(nonPiFirst.close).toHaveBeenCalledWith();
+    await nonPi.pool.dispose();
+  });
+
   it('does not reuse a warm Pi entry for another native session', async () => {
     const h = fixture();
     const first = await h.pool.acquire('id', request());

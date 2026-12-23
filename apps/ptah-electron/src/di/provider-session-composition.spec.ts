@@ -1488,6 +1488,7 @@ it('adds Pi only while the injected chat runtime is enabled and disposes it once
       .mockResolvedValue({ nativeSessionId: 'pi-test', close: jest.fn() }),
     permissionChanged: jest.fn(),
     revoke: jest.fn(),
+    closeChat: jest.fn(async () => undefined),
     dispose: jest.fn(),
   };
   const external = jest.fn(() => {
@@ -1516,6 +1517,7 @@ it('adds Pi only while the injected chat runtime is enabled and disposes it once
     throw Error('read failed');
   });
   h.scope.registerInstance(SDK_TOKENS.PROVIDER_SESSION_CHAT_ADAPTER, {
+    owns: () => false,
     getSessionToken: () => 'live',
     setSessionPermissionLevel: jest
       .fn()
@@ -1569,6 +1571,11 @@ it('adds Pi only while the injected chat runtime is enabled and disposes it once
     ...ELECTRON_PROVIDER_SESSION_PROFILES,
     'pi',
   ]);
+  const deleter = h.scope.resolve<ProviderSessionDeleteRelease>(
+    SESSION_DELETE_TOKENS.PROVIDER_SESSION_RELEASE,
+  );
+  await deleter.release(SESSION);
+  expect(piRuntime.closeChat).toHaveBeenCalledWith(SESSION);
   generation = undefined;
   expect(binding.profiles).toEqual(ELECTRON_PROVIDER_SESSION_PROFILES);
   await Promise.all([binding.dispose(), binding.dispose()]);

@@ -51,12 +51,12 @@ describe('Pi worker launch', () => {
         .spyOn(console, 'warn')
         .mockImplementation(() => undefined);
       const stopped = jest
-        .spyOn(shells, 'stopWorkerShells')
-        .mockImplementation(() => {
-          throw failure === 'survivor'
+        .spyOn(shells, 'stopWorkerShellsAsync')
+        .mockRejectedValue(
+          failure === 'survivor'
             ? new shells.WorkerShellSurvivorError(321)
-            : Error('ps unavailable');
-        });
+            : Error('ps unavailable'),
+        );
       const rows = [
         {
           ProcessId: 322,
@@ -87,10 +87,7 @@ describe('Pi worker launch', () => {
           : expect(worker.exited).resolves.toBeUndefined();
         child.emit('exit');
         await result;
-        expect(warn).toHaveBeenCalledWith(
-          'PI_SHELL_CLEANUP_FAILED',
-          expect.any(Error),
-        );
+        expect(warn).toHaveBeenCalledWith('PI_SHELL_CLEANUP_FAILED Error');
       } finally {
         kill.mockRestore();
         query.mockRestore();
@@ -424,6 +421,235 @@ describe('Pi worker launch', () => {
       await process.exited;
       expect(existsSync(root)).toBe(false);
     } finally {
+      rmSync(bundle, { recursive: true, force: true });
+    }
+  });
+
+  it('uses Windows snapshot cleanup safely without job assignment, skipping unlinked orphan grandchildren and missing CreationDate', async () => {
+    const bundle = mkdtempSync(join(tmpdir(), 'pi-win-safe-'));
+    const platformDescriptor = Object.getOwnPropertyDescriptor(
+      process,
+      'platform',
+    );
+    if (!platformDescriptor) throw new Error('Missing platform descriptor');
+    const envMock = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      SystemRoot: bundle,
+    });
+    Object.defineProperty(process, 'platform', {
+      ...platformDescriptor,
+      value: 'win32',
+    });
+    const now = Date.now();
+    const rows = [
+      // Verified direct child -> selected and killed
+      {
+        ProcessId: 401,
+        ParentProcessId: 321,
+        CreationDate: new Date(now).toISOString(),
+      },
+      // Unlinked orphan grandchild whose intermediate parent (999) exited -> skipped safely
+      {
+        ProcessId: 402,
+        ParentProcessId: 999,
+        CreationDate: new Date(now).toISOString(),
+      },
+      // Row with missing CreationDate -> skipped safely (cannot guard PID reuse)
+      { ProcessId: 403, ParentProcessId: 321, CreationDate: null },
+    ];
+    const query = jest
+      .spyOn(defaultOrphanCleanupDependencies, 'query')
+      .mockResolvedValue(rows);
+    const kill = jest
+      .spyOn(defaultOrphanCleanupDependencies, 'kill')
+      .mockResolvedValue(undefined);
+    const child = Object.assign(new EventEmitter(), {
+      pid: 321,
+      kill: jest.fn(),
+      stdout: { resume: jest.fn() },
+      stderr: { resume: jest.fn() },
+    });
+    try {
+      writeFileSync(join(bundle, 'pi-worker.mjs'), '');
+      const worker = piProcessFactory(bundle, {
+        fork: () => child as unknown as UtilityProcess,
+      })();
+      child.emit('exit', 0);
+      await worker.exited;
+      expect(kill).toHaveBeenCalledTimes(1);
+      expect(kill).toHaveBeenCalledWith(401);
+      expect(kill).not.toHaveBeenCalledWith(402);
+      expect(kill).not.toHaveBeenCalledWith(403);
+    } finally {
+      kill.mockRestore();
+      query.mockRestore();
+      Object.defineProperty(process, 'platform', platformDescriptor);
+      envMock.restore();
+      rmSync(bundle, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['linux', 'win32'] as const)(
+    'skips %s shell cleanup on clean idle-release exit and sweeps on crash exit',
+    async (platform) => {
+      const bundle = mkdtempSync(join(tmpdir(), 'pi-idle-preserve-'));
+      const platformDescriptor = Object.getOwnPropertyDescriptor(
+        process,
+        'platform',
+      );
+      if (!platformDescriptor) throw new Error('Missing platform descriptor');
+      const envMock = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        SystemRoot: bundle,
+      });
+      Object.defineProperty(process, 'platform', {
+        ...platformDescriptor,
+        value: platform,
+      });
+      const posixSweep = jest
+        .spyOn(shells, 'stopWorkerShellsAsync')
+        .mockResolvedValue(undefined);
+      const posixSyncSweep = jest
+        .spyOn(shells, 'stopWorkerShells')
+        .mockImplementation(() => undefined);
+      const winQuery = jest
+        .spyOn(defaultOrphanCleanupDependencies, 'query')
+        .mockResolvedValue([]);
+      const killSpy = jest.spyOn(global.process, 'kill').mockReturnValue(true);
+      const child1 = Object.assign(new EventEmitter(), {
+        pid: 321,
+        kill: jest.fn(),
+        stdout: { resume: jest.fn() },
+        stderr: { resume: jest.fn() },
+      });
+      const child2 = Object.assign(new EventEmitter(), {
+        pid: 322,
+        kill: jest.fn(),
+        stdout: { resume: jest.fn() },
+        stderr: { resume: jest.fn() },
+      });
+      const children = [child1, child2];
+      try {
+        writeFileSync(join(bundle, 'pi-worker.mjs'), '');
+        const spawnWorker = piProcessFactory(bundle, {
+          fork: () => children.shift() as unknown as UtilityProcess,
+        });
+        const preserved: Array<{
+          pid: number;
+          startedAt: number;
+          exitedAt: number;
+        }> = [];
+        // 1) Clean exit with preserveOnCleanExit -> true does NOT sweep and records preserved win32 worker
+        const idleWorker = spawnWorker({
+          shellOwner: 'chat-owner-1',
+          preserveOnCleanExit: () => true,
+          onPreserveWindowsWorker: (w) => preserved.push(w),
+        });
+        idleWorker.kill({ keepBackground: true });
+        expect(posixSyncSweep).not.toHaveBeenCalled();
+        child1.emit('exit', 0);
+        await idleWorker.exited;
+        expect(posixSweep).not.toHaveBeenCalled();
+        expect(winQuery).not.toHaveBeenCalled();
+        if (platform === 'win32') {
+          expect(preserved).toEqual([
+            {
+              pid: 321,
+              startedAt: expect.any(Number),
+              exitedAt: expect.any(Number),
+            },
+          ]);
+        } else {
+          expect(preserved).toEqual([]);
+        }
+
+        // 2) Crash exit (non-zero code) sweeps even if preserveOnCleanExit -> true
+        const crashedWorker = spawnWorker({
+          shellOwner: 'chat-owner-1',
+          preserveOnCleanExit: () => true,
+        });
+        child2.emit('exit', 1);
+        await crashedWorker.exited;
+        if (platform === 'linux') expect(posixSweep).toHaveBeenCalledTimes(1);
+        else expect(winQuery).toHaveBeenCalledTimes(1);
+      } finally {
+        killSpy.mockRestore();
+        winQuery.mockRestore();
+        posixSyncSweep.mockRestore();
+        posixSweep.mockRestore();
+        Object.defineProperty(process, 'platform', platformDescriptor);
+        envMock.restore();
+        rmSync(bundle, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('logs only error code/name when shell cleanup fails, never stdout secrets or Error objects', async () => {
+    const bundle = mkdtempSync(join(tmpdir(), 'pi-secret-log-'));
+    const warnCalls: unknown[][] = [];
+    const consoleWarn = jest
+      .spyOn(console, 'warn')
+      .mockImplementation((...args) => {
+        warnCalls.push(args);
+      });
+    const fakeError = Object.assign(
+      new Error('Command failed EXAMPLE_VALUE=do-not-log-msg'),
+      {
+        code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+        stdout: 'EXAMPLE_VALUE=do-not-log-stdout\n',
+        stderr: 'EXAMPLE_VALUE=do-not-log-stderr\n',
+      },
+    );
+    const syncSweep = jest
+      .spyOn(shells, 'stopWorkerShells')
+      .mockImplementation(() => {
+        throw fakeError;
+      });
+    const asyncSweep = jest
+      .spyOn(shells, 'stopWorkerShellsAsync')
+      .mockRejectedValue(fakeError);
+    const killSpy = jest.spyOn(global.process, 'kill').mockReturnValue(true);
+    const child = Object.assign(new EventEmitter(), {
+      pid: 321,
+      kill: jest.fn(),
+      stdout: { resume: jest.fn() },
+      stderr: { resume: jest.fn() },
+    });
+    const platformDescriptor = Object.getOwnPropertyDescriptor(
+      process,
+      'platform',
+    );
+    try {
+      if (platformDescriptor) {
+        Object.defineProperty(process, 'platform', {
+          ...platformDescriptor,
+          value: 'linux',
+        });
+      }
+      writeFileSync(join(bundle, 'pi-worker.mjs'), '');
+      const spawnedWarnings: string[] = [];
+      const worker = piProcessFactory(bundle, {
+        fork: () => child as unknown as UtilityProcess,
+      })({ warn: (msg) => spawnedWarnings.push(msg) });
+      worker.kill();
+      child.emit('exit', 1);
+      await worker.exited;
+      expect(warnCalls).toEqual([
+        ['PI_SHELL_CLEANUP_FAILED ERR_CHILD_PROCESS_STDIO_MAXBUFFER'],
+      ]);
+      expect(spawnedWarnings).toEqual([
+        'PI_SHELL_CLEANUP_FAILED ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+      ]);
+      expect(JSON.stringify(warnCalls)).not.toContain('do-not-log');
+      expect(JSON.stringify(spawnedWarnings)).not.toContain('do-not-log');
+    } finally {
+      if (platformDescriptor) {
+        Object.defineProperty(process, 'platform', platformDescriptor);
+      }
+      killSpy.mockRestore();
+      asyncSweep.mockRestore();
+      syncSweep.mockRestore();
+      consoleWarn.mockRestore();
       rmSync(bundle, { recursive: true, force: true });
     }
   });

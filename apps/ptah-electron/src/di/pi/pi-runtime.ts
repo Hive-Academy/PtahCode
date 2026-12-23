@@ -43,6 +43,7 @@ import {
   type PiToolResult as BaseToolResult,
   PiEventSubscription,
   type PiProcess,
+  type PiSpawnOptions,
 } from './pi-isolation';
 import {
   PiChannel,
@@ -130,8 +131,12 @@ export interface PiRuntimePorts {
     Pick<
       PiOpenMessage,
       'model' | 'catalog' | 'instructions' | 'toolProfile' | 'promptProfile'
-    >
+    > & {
+      readonly shellOwner?: string;
+      readonly shellLedgerPath?: string;
+    }
   >;
+  isChatOpen?(runId: string): boolean;
   lifecycle?(event: {
     type: 'opened' | 'turn-started' | 'turn-ended' | 'turn-stopped' | 'closed';
     runId: string;
@@ -140,7 +145,7 @@ export interface PiRuntimePorts {
     turnId?: string;
     idle?: true;
   }): void;
-  spawn(): PiProcess;
+  spawn(options?: PiSpawnOptions): PiProcess;
   gate(
     op: PiOperation,
     name: string,
@@ -350,7 +355,12 @@ export class PiLiveSession implements ProviderSession {
       if (!request.attach && !this.delegate)
         fresh = journal.create(request, nativeId);
       acquired = true;
-      this.child = this.ports.spawn();
+      this.child = this.ports.spawn({
+        shellOwner: descriptor.shellOwner,
+        shellLedgerPath: descriptor.shellLedgerPath,
+        preserveOnCleanExit: () =>
+          this.idleRelease && (this.ports.isChatOpen?.(request.runId) ?? true),
+      });
       return await this.start(
         this.child,
         {
@@ -1269,7 +1279,11 @@ export class PiLiveSession implements ProviderSession {
     };
     this.killer = setTimeout(() => {
       try {
-        this.child?.kill();
+        this.child?.kill({
+          keepBackground:
+            this.idleRelease &&
+            (this.ports.isChatOpen?.(this.request.runId) ?? true),
+        });
       } catch {
         // degradation-audit: reported — unconfirmed() rejects the session close promise on kill failure.
         unconfirmed();

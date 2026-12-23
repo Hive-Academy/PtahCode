@@ -215,7 +215,9 @@ function findBackgroundBinary(profile: AdmittedProfile): string | null {
 export interface ElectronProviderSessionBindingInput {
   readonly piRuntime?: PiChatRuntimePort & {
     settingsConnection?(): ReturnType<typeof createPiConnection> | undefined;
-  } & Partial<Pick<PiComposition, 'bind' | 'readHistory' | 'quit'>> &
+  } & Partial<
+      Pick<PiComposition, 'bind' | 'readHistory' | 'quit' | 'closeChat'>
+    > &
     (
       | Pick<PiComposition, 'permissionChanged' | 'revoke'>
       | { permissionChanged?: never; revoke?: never }
@@ -940,10 +942,12 @@ export function bindElectronProviderSessionChat(
     async release(sessionId) {
       // The adapter's own close also gives the session back to the pool and
       // clears the host routing; the pool release covers an entry only a
-      // history read opened (no adapter record).
+      // history read opened (no adapter record), and closeChat sweeps any
+      // already idle-released Pi chat's background jobs.
       const owner = adapter();
       if (owner?.owns(sessionId)) await owner.closeSession(sessionId);
       await pool.release(sessionId, 'deleted');
+      await piRuntime?.closeChat?.(sessionId);
     },
     branches: piRuntime?.branches,
   };
