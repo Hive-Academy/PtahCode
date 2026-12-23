@@ -141,6 +141,7 @@ describe('OrchestraCanvasComponent workspace effects', () => {
   let switchSessionMock: jest.Mock;
   let canvasStoreMock: CanvasStore;
   let canStartRunningSession: ReturnType<typeof signal<boolean>>;
+  let runningCapMessage: ReturnType<typeof signal<string>>;
   let canAddTile: ReturnType<typeof signal<boolean>>;
   let writeFailed: ReturnType<typeof signal<boolean>>;
   let writeFailureCount: ReturnType<typeof signal<number>>;
@@ -193,6 +194,9 @@ describe('OrchestraCanvasComponent workspace effects', () => {
     });
     onTabClosedMock = jest.fn(() => jest.fn());
     canStartRunningSession = signal(true);
+    runningCapMessage = signal(
+      '15 sessions are running. Wait for one to finish to start another.',
+    );
     canAddTile = signal(true);
     writeFailed = signal(false);
     writeFailureCount = signal(0);
@@ -231,8 +235,7 @@ describe('OrchestraCanvasComponent workspace effects', () => {
       tileCount: signal(0),
       canAddTile,
       canStartRunningSession,
-      runningCapMessage: () =>
-        '15 sessions are running. Wait for one to finish to start another.',
+      runningCapMessage,
       refreshRunningLimit: jest.fn().mockResolvedValue(undefined),
       workspacePaths: signal<string[]>([]),
       activeWorkspacePath: signal<string | null>(null),
@@ -342,6 +345,29 @@ describe('OrchestraCanvasComponent workspace effects', () => {
         }
       ).headerMessage(),
     ).toBeNull();
+  });
+
+  it('updates a shown running-cap notice when the limit changes', () => {
+    const fixture = mount();
+    canStartRunningSession.set(false);
+    (
+      fixture.componentInstance as unknown as {
+        handleCreateSession: () => void;
+      }
+    ).handleCreateSession();
+    const header = () =>
+      (
+        fixture.componentInstance as unknown as {
+          headerMessage: () => string | null;
+        }
+      ).headerMessage();
+    expect(header()).toContain('15 sessions are running');
+    runningCapMessage.set(
+      '10 sessions are running. Wait for one to finish to start another.',
+    );
+    flush();
+    fixture.detectChanges();
+    expect(header()).toContain('10 sessions are running');
   });
 
   it('refuses popover creation at the running cap', () => {

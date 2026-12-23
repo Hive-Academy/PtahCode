@@ -281,6 +281,16 @@ export class OrchestraCanvasComponent implements OnDestroy {
         untracked(() => void this.canvasStore.refreshRunningLimit());
       }
     });
+    // A notice that shows the running-limit message follows a changed limit.
+    let priorCapMessage: string | null = null;
+    effect(() => {
+      const next = this.canvasStore.runningCapMessage();
+      const prior = priorCapMessage;
+      priorCapMessage = next;
+      if (prior !== null && prior !== next && untracked(this.headerMessage) === prior) {
+        this.headerMessage.set(next);
+      }
+    });
     let priorSource = '';
     effect(() => {
       const source = [
