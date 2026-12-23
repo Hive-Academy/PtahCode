@@ -131,7 +131,12 @@ function writeProbe(dir: string, marker: string): string {
  * Hooks under `.git/ptah-hooks` that run git inside `bare` and write the
  * answer to `out`.
  */
-function installBareHooks(repo: string, bare: string, out: string): void {
+function installBareHooks(
+  repo: string,
+  bare: string,
+  out: string,
+  names: readonly string[] = ['pre-commit', 'post-checkout'],
+): void {
   const hooks = path.join(repo, '.git', 'ptah-hooks');
   fs.mkdirSync(hooks);
   const script = [
@@ -141,7 +146,7 @@ function installBareHooks(repo: string, bare: string, out: string): void {
     `git rev-parse --is-bare-repository >> ${shellQuote(posix(out))}`,
     '',
   ].join('\n');
-  for (const name of ['pre-commit', 'post-checkout']) {
+  for (const name of names) {
     fs.writeFileSync(path.join(hooks, name), script, { mode: 0o755 });
   }
   plainGit(repo, 'config', '--local', 'core.hooksPath', posix(hooks));
@@ -358,6 +363,45 @@ describe('a direct git call with the host options: repository with hooks', () =>
       hostGit(repo, 'checkout', '-q', '-b', 'other');
 
       expect(fs.readFileSync(out, 'utf8').trim()).toBe('true');
+    },
+  );
+
+  itBareOption(
+    'a status that refreshes the index still runs the post-index-change hook',
+    () => {
+      const repo = makeRepo('index-hooks');
+      const bare = makeBareRepo();
+      const out = path.join(tempDir('hook-out3'), 'result.txt');
+      installBareHooks(repo, bare, out, ['post-index-change']);
+      const touch = (): void => {
+        // A newer time stamp makes the next status refresh the index.
+        const later = new Date(Date.now() + 5_000);
+        fs.utimesSync(path.join(repo, 'a.txt'), later, later);
+      };
+
+      // The fixture environment turns optional locks off. This test needs
+      // them on, as for a caller that does not set GIT_OPTIONAL_LOCKS.
+      const { GIT_OPTIONAL_LOCKS: _off, ...locksOn } = GIT_ENV;
+      const run = (args: string[]): void => {
+        execFileSync('git', args, { cwd: repo, env: locksOn });
+      };
+
+      // Control: a plain status writes the index and starts the hook.
+      touch();
+      run(['status', '--porcelain']);
+      expect(fs.readFileSync(out, 'utf8').trim()).toBe('true');
+      fs.rmSync(out);
+
+      // With optional locks on, the host gives the base options only.
+      touch();
+      run(withGitHostOptions(['status', '--porcelain']));
+      expect(fs.readFileSync(out, 'utf8').trim()).toBe('true');
+      fs.rmSync(out);
+
+      // With optional locks off, the index stays as it is: no hook starts.
+      touch();
+      run(withGitHostOptions(['--no-optional-locks', 'status', '--porcelain']));
+      expect(fs.existsSync(out)).toBe(false);
     },
   );
 

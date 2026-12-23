@@ -34,7 +34,7 @@ describe('parseGitCommand', () => {
     [['--no-pager', '-c', 'x=y', '-C', '.', 'branch'], 'branch', []],
     [['--exec-path=/x', 'version'], 'version', []],
   ])('splits %j at %s', (args, subcommand, rest) => {
-    expect(parseGitCommand(args)).toEqual({ subcommand, rest });
+    expect(parseGitCommand(args)).toMatchObject({ subcommand, rest });
   });
 
   it.each([[[]], [['--version']], [['--unknown-option', 'status']], [['-c']]])(
@@ -50,10 +50,6 @@ describe('gitHostOptionArgs', () => {
     'blame',
     'cat-file',
     'check-ignore',
-    'describe',
-    'diff',
-    'diff-files',
-    'diff-index',
     'diff-tree',
     'for-each-ref',
     'grep',
@@ -66,9 +62,39 @@ describe('gitHostOptionArgs', () => {
     'rev-parse',
     'show',
     'show-ref',
-    'status',
   ])('gives the full options to the read subcommand %s', (verb) => {
     expect(gitHostOptionArgs([verb, '-q'])).toBe(FULL);
+  });
+
+  describe.each(['describe', 'diff', 'diff-files', 'diff-index', 'status'])(
+    'the index refresh subcommand %s',
+    (verb) => {
+      it('gives only the file monitor option while optional locks are on', () => {
+        expect(gitHostOptionArgs([verb])).toBe(BASE);
+        expect(gitHostOptionArgs(['-C', '/r', verb, '-q'])).toBe(BASE);
+      });
+
+      it('gives the full options with --no-optional-locks in the list', () => {
+        expect(gitHostOptionArgs(['--no-optional-locks', verb])).toBe(FULL);
+        expect(
+          gitHostOptionArgs(['-C', '/r', '--no-optional-locks', verb]),
+        ).toBe(FULL);
+      });
+
+      it('gives the full options when the child has GIT_OPTIONAL_LOCKS=0', () => {
+        expect(gitHostOptionArgs([verb], true)).toBe(FULL);
+        expect(gitHostOptionArgs([verb], false)).toBe(BASE);
+      });
+    },
+  );
+
+  it('reports a leading --no-optional-locks, and not a later one', () => {
+    expect(parseGitCommand(['--no-optional-locks', 'status'])).toMatchObject({
+      optionalLocksOff: true,
+    });
+    expect(parseGitCommand(['status', '--no-optional-locks'])).toMatchObject({
+      optionalLocksOff: false,
+    });
   });
 
   it.each([
@@ -102,7 +128,7 @@ describe('gitHostOptionArgs', () => {
   });
 
   it('decides from the subcommand, not from the first argument', () => {
-    expect(gitHostOptionArgs(['-c', 'a.b=c', 'status'])).toBe(FULL);
+    expect(gitHostOptionArgs(['-c', 'a.b=c', 'log'])).toBe(FULL);
     expect(gitHostOptionArgs(['-C', 'C:\\a b\\c', 'rev-parse', 'HEAD'])).toBe(
       FULL,
     );
@@ -334,14 +360,19 @@ describe('gitHostOptionArgs', () => {
 
 describe('withGitHostOptions', () => {
   it('puts the options before the arguments and keeps the caller order', () => {
-    expect(withGitHostOptions(['status', '--short'])).toEqual([
+    expect(withGitHostOptions(['log', '--short'])).toEqual([
       ...FULL,
-      'status',
+      'log',
       '--short',
     ]);
-    expect(withGitHostOptions(['-c', 'core.fsmonitor=true', 'status'])).toEqual(
-      [...FULL, '-c', 'core.fsmonitor=true', 'status'],
-    );
+    expect(withGitHostOptions(['-c', 'core.fsmonitor=true', 'log'])).toEqual([
+      ...FULL,
+      '-c',
+      'core.fsmonitor=true',
+      'log',
+    ]);
+    expect(withGitHostOptions(['status'])).toEqual([...BASE, 'status']);
+    expect(withGitHostOptions(['status'], true)).toEqual([...FULL, 'status']);
     expect(withGitHostOptions(['commit', '-m', 'x'])).toEqual([
       ...BASE,
       'commit',

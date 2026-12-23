@@ -327,7 +327,7 @@ describe('ReviewCommandRunner', () => {
   });
 
   it('puts the host git options before the arguments of a git command', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'ptah-review-host-options-'));
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'ptah-review-host-options-')));
     const spawn = jest.mocked(childProcess.spawn);
     try {
       // A path with a space, as on a Windows profile directory.

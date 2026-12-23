@@ -705,10 +705,11 @@ function spawnGitChild(
   env: NodeJS.ProcessEnv,
   spawner: IProcessSpawner | undefined,
 ): GitChildHandle {
+  const locksOff = env['GIT_OPTIONAL_LOCKS'] === '0';
   if (spawner) {
     const handle = spawner.spawnProcess({
       command: gitCommand(),
-      args: [...gitHostOptionArgs(args), ...args],
+      args: [...gitHostOptionArgs(args, locksOff), ...args],
       cwd,
       env,
     });
@@ -733,7 +734,7 @@ function spawnGitChild(
     };
   }
 
-  const child = crossSpawn(gitCommand(), [...gitHostOptionArgs(args), ...args], {
+  const child = crossSpawn(gitCommand(), [...gitHostOptionArgs(args, locksOff), ...args], {
     cwd,
     stdio: ['pipe', 'pipe', 'pipe'],
     env,

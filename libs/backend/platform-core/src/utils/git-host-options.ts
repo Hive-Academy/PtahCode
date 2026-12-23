@@ -18,9 +18,11 @@
  * starts also receives the option, and its own git call in a bare repository
  * is refused. A bare repository used as a workspace root, with `cwd` set to
  * it, is refused for the read subcommands unless the caller passes
- * `--git-dir` or `GIT_DIR`. A `status` that has to write the index can start
- * a `post-index-change` hook, unless the caller disables optional locks with
- * `--no-optional-locks` or `GIT_OPTIONAL_LOCKS=0`.
+ * `--git-dir` or `GIT_DIR`. A read that can refresh the index (`status`,
+ * `diff`, `diff-files`, `diff-index`, `describe`) can start a
+ * `post-index-change` hook, so it gets the bare option only when optional
+ * locks are off: `--no-optional-locks` in the list, or `GIT_OPTIONAL_LOCKS=0`
+ * in the environment of the child.
  *
  * A read form is decided from a list of options that only read, never from a
  * list of options that write: git accepts a prefix of a long option and a
@@ -51,6 +53,8 @@ export interface ParsedGitCommand {
   readonly subcommand: string | undefined;
   /** The arguments after the subcommand. */
   readonly rest: readonly string[];
+  /** True when a leading `--no-optional-locks` is present. */
+  readonly optionalLocksOff: boolean;
 }
 
 /** Global options that take the next argument as their value. */
@@ -100,6 +104,7 @@ const GLOBAL_OPTION_PREFIXES_WITH_VALUE: readonly string[] = [
  */
 export function parseGitCommand(args: readonly string[]): ParsedGitCommand {
   let index = 0;
+  let optionalLocksOff = false;
   while (index < args.length) {
     const arg = args[index];
     if (GLOBAL_OPTIONS_WITH_VALUE.has(arg)) {
@@ -108,28 +113,26 @@ export function parseGitCommand(args: readonly string[]): ParsedGitCommand {
       GLOBAL_OPTIONS_WITHOUT_VALUE.has(arg) ||
       GLOBAL_OPTION_PREFIXES_WITH_VALUE.some((prefix) => arg.startsWith(prefix))
     ) {
+      if (arg === '--no-optional-locks') optionalLocksOff = true;
       index += 1;
     } else if (arg.startsWith('-')) {
-      return { subcommand: undefined, rest: [] };
+      return { subcommand: undefined, rest: [], optionalLocksOff };
     } else {
-      return { subcommand: arg, rest: args.slice(index + 1) };
+      return {
+        subcommand: arg,
+        rest: args.slice(index + 1),
+        optionalLocksOff,
+      };
     }
   }
-  return { subcommand: undefined, rest: [] };
+  return { subcommand: undefined, rest: [], optionalLocksOff };
 }
 
-/**
- * Subcommands that only read, and start no hook. `status` is one of them
- * when optional locks are off (see the comment on the options above).
- */
+/** Subcommands that only read, and start no hook. */
 const GIT_READ_SUBCOMMANDS: ReadonlySet<string> = new Set([
   'blame',
   'cat-file',
   'check-ignore',
-  'describe',
-  'diff',
-  'diff-files',
-  'diff-index',
   'diff-tree',
   'for-each-ref',
   'grep',
@@ -142,6 +145,19 @@ const GIT_READ_SUBCOMMANDS: ReadonlySet<string> = new Set([
   'rev-parse',
   'show',
   'show-ref',
+]);
+
+/**
+ * Subcommands that only read, but can refresh and write the index. That write
+ * can start a `post-index-change` hook, which would receive the bare option.
+ * They get the bare option only when optional locks are off, because the index
+ * is then not written.
+ */
+const GIT_INDEX_REFRESH_SUBCOMMANDS: ReadonlySet<string> = new Set([
+  'describe',
+  'diff',
+  'diff-files',
+  'diff-index',
   'status',
 ]);
 
@@ -386,14 +402,24 @@ const GIT_CONDITIONAL_READ_SUBCOMMANDS: Readonly<
 
 /**
  * The host options for one git argument list. `GIT_HOST_OPTION_ARGS` when the
- * parsed subcommand only reads, else `GIT_HOST_BASE_OPTION_ARGS`. A list with
- * no subcommand that can be read, and a subcommand that is not known, get the
- * base options.
+ * parsed subcommand only reads, else `GIT_HOST_BASE_OPTION_ARGS`. A read that
+ * can refresh the index counts only when optional locks are off: the list has
+ * `--no-optional-locks`, or the caller sets `optionalLocksOff` because the
+ * child gets `GIT_OPTIONAL_LOCKS=0`. A list with no subcommand that can be
+ * read, and a subcommand that is not known, get the base options.
  */
-export function gitHostOptionArgs(args: readonly string[]): readonly string[] {
-  const { subcommand, rest } = parseGitCommand(args);
+export function gitHostOptionArgs(
+  args: readonly string[],
+  optionalLocksOff = false,
+): readonly string[] {
+  const { subcommand, rest, optionalLocksOff: flagged } = parseGitCommand(args);
   if (subcommand === undefined) return GIT_HOST_BASE_OPTION_ARGS;
   if (GIT_READ_SUBCOMMANDS.has(subcommand)) return GIT_HOST_OPTION_ARGS;
+  if (GIT_INDEX_REFRESH_SUBCOMMANDS.has(subcommand)) {
+    return optionalLocksOff || flagged
+      ? GIT_HOST_OPTION_ARGS
+      : GIT_HOST_BASE_OPTION_ARGS;
+  }
   const reads = Object.prototype.hasOwnProperty.call(
     GIT_CONDITIONAL_READ_SUBCOMMANDS,
     subcommand,
@@ -406,6 +432,9 @@ export function gitHostOptionArgs(args: readonly string[]): readonly string[] {
 }
 
 /** The argument list for a git child: the host options, then `args`. */
-export function withGitHostOptions(args: readonly string[]): string[] {
-  return [...gitHostOptionArgs(args), ...args];
+export function withGitHostOptions(
+  args: readonly string[],
+  optionalLocksOff = false,
+): string[] {
+  return [...gitHostOptionArgs(args, optionalLocksOff), ...args];
 }

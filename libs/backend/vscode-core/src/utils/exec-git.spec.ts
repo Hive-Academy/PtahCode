@@ -443,16 +443,26 @@ describe('host git options', () => {
   });
 
   it.each([
-    'status',
     'rev-parse',
     'log',
-    'diff',
     'show',
     'for-each-ref',
     'ls-files',
   ])('gives the bare repository option to the read subcommand %s', (verb) => {
     expect(gitHostOptionArgs([verb, '-q'])).toBe(GIT_HOST_OPTION_ARGS);
   });
+
+  it.each(['status', 'diff'])(
+    'gives the bare repository option to %s through execGit, which turns optional locks off',
+    async (verb) => {
+      await execGit([verb], WS);
+
+      expect(mockSpawn.mock.calls[0][1]).toEqual([
+        ...GIT_HOST_OPTION_ARGS,
+        verb,
+      ]);
+    },
+  );
 
   it.each(['commit', 'merge', 'checkout', 'rebase', 'push', 'worktree'])(
     'keeps the bare repository option off the hook-capable subcommand %s',
@@ -493,6 +503,15 @@ describe('host git options', () => {
       ...GIT_HOST_OPTION_ARGS,
       '-c',
       'core.fsmonitor=true',
+      'status',
+    ]);
+  });
+
+  it('gives only the file monitor option to status when a caller turns optional locks on', async () => {
+    await execGit(['status'], WS, { env: { GIT_OPTIONAL_LOCKS: '1' } });
+
+    expect(mockSpawn.mock.calls[0][1]).toEqual([
+      ...GIT_HOST_BASE_OPTION_ARGS,
       'status',
     ]);
   });
