@@ -359,6 +359,13 @@ function seal(target, names) {
   // Second layer: the agent code has no route to a host object, but the host
   // objects that exist in this thread must not offer a loader, a native
   // binding, a network client or host data, if a route is ever found.
+  // A warning builds an error object and sets its name; after the freeze that
+  // set would throw inside Node. The worker has no use for warnings.
+  try {
+    Object.defineProperty(process, 'emitWarning', { value: function () {}, writable: false, configurable: false });
+  } catch (e) {}
+  var warningDescriptor = Object.getOwnPropertyDescriptor(process, 'emitWarning');
+  if (!warningDescriptor || warningDescriptor.writable || warningDescriptor.configurable) lockFailures.push('process.emitWarning');
   seal(process, [
     'getBuiltinModule', 'binding', '_linkedBinding', 'dlopen', 'mainModule',
     '_rawDebug',
@@ -390,10 +397,61 @@ function seal(target, names) {
 `;
 
 /**
+ * Runs BEFORE the lock. The lock replaces some properties (for example the
+ * `constructor` of a function prototype), so the built-in objects that have no
+ * global name are collected first and frozen later by
+ * {@link WORKER_FREEZE_SOURCE}. An object that cannot be collected is a
+ * failure, not a silent skip.
+ */
+export const WORKER_COLLECT_SOURCE = String.raw`
+var collectFailures = [];
+var hiddenIntrinsics = (function () {
+  var list = [];
+  function take(label, get) {
+    try {
+      var value = get();
+      if (value === undefined || value === null) throw new Error('missing');
+      list.push([label, value]);
+    } catch (e) { collectFailures.push('collect:' + label); }
+  }
+  var proto = Object.getPrototypeOf;
+  var arrayIterator = proto([][Symbol.iterator]());
+  take('TypedArray', function () { return proto(Int8Array); });
+  take('AsyncFunction', function () { return proto(async function () {}).constructor; });
+  take('GeneratorFunction', function () { return proto(function* () {}).constructor; });
+  take('AsyncGeneratorFunction', function () { return proto(async function* () {}).constructor; });
+  take('GeneratorPrototype', function () { return proto(function* () {}).prototype; });
+  take('AsyncGeneratorPrototype', function () { return proto(async function* () {}).prototype; });
+  take('IteratorPrototype', function () { return proto(arrayIterator); });
+  take('ArrayIterator', function () { return arrayIterator; });
+  take('MapIterator', function () { return proto(new Map()[Symbol.iterator]()); });
+  take('SetIterator', function () { return proto(new Set()[Symbol.iterator]()); });
+  take('StringIterator', function () { return proto(''[Symbol.iterator]()); });
+  take('RegExpStringIterator', function () { return proto(/x/[Symbol.matchAll]('x')); });
+  take('AsyncIteratorPrototype', function () { return proto(proto(async function* () {}.prototype)); });
+  ['caller', 'arguments'].forEach(function (name) {
+    var d = Object.getOwnPropertyDescriptor(Function.prototype, name);
+    take('Function.' + name + '.get', function () { return d.get; });
+    take('Function.' + name + '.set', function () { return d.set; });
+  });
+  if (typeof Iterator === 'function') {
+    take('IteratorHelper', function () { return proto([].values().map(function (x) { return x; })); });
+    take('WrapForValidIterator', function () { return proto(Iterator.from({ next: function () { return { done: true }; } })); });
+  }
+  if (typeof Intl === 'object' && typeof Intl.Segmenter === 'function') {
+    take('SegmentIterator', function () { return proto(new Intl.Segmenter().segment('a')[Symbol.iterator]()); });
+  }
+  return list;
+})();
+`;
+
+/**
  * Freezes the built-in objects of the worker realm: every standard global of a
- * fresh context, with its prototype, and the built-in objects that have no
- * global name. An object of this realm that reaches the code can then change
- * nothing that is shared. A name that does not freeze goes to `lockFailures`.
+ * fresh context, with its prototype and the members of a namespace object, and
+ * the objects collected by {@link WORKER_COLLECT_SOURCE}. An object of this
+ * realm that reaches the code can then change nothing that is shared. A name
+ * that does not freeze goes to `lockFailures`. Needs the collect and the lock
+ * text before it: use {@link WORKER_PRELUDE_SOURCE}.
  */
 export const WORKER_FREEZE_SOURCE = String.raw`
 (function freezeRealm() {
@@ -405,6 +463,7 @@ export const WORKER_FREEZE_SOURCE = String.raw`
     if (!Object.isFrozen(o)) lockFailures.push('freeze:' + label);
     if (typeof o === 'function') freezeOne(o.prototype, label + '.prototype');
   }
+  collectFailures.forEach(function (name) { lockFailures.push(name); });
   var names = [];
   try {
     require('node:vm').runInNewContext('Object.getOwnPropertyNames(globalThis)').forEach(function (n) {
@@ -413,20 +472,22 @@ export const WORKER_FREEZE_SOURCE = String.raw`
   } catch (e) {}
   if (names.indexOf('Object') < 0 || names.indexOf('Map') < 0) lockFailures.push('freeze:list');
   names.forEach(function (n) {
-    freezeOne(globalThis[n], n);
-    if (n === 'Intl' || n === 'WebAssembly') {
-      Object.getOwnPropertyNames(globalThis[n]).forEach(function (m) { freezeOne(globalThis[n][m], n + '.' + m); });
+    var value = globalThis[n];
+    freezeOne(value, n);
+    // The members of a namespace object (Intl, Temporal, WebAssembly, Math...).
+    if (value !== null && typeof value === 'object') {
+      Object.getOwnPropertyNames(value).forEach(function (m) {
+        try { freezeOne(value[m], n + '.' + m); } catch (e) {}
+      });
     }
   });
-  var fn = Object.getPrototypeOf, it = fn([][Symbol.iterator]());
-  [fn(Int8Array), fn(async function () {}).constructor, fn(function* () {}).constructor,
-   fn(async function* () {}).constructor, fn(function* () {}).prototype, fn(async function* () {}).prototype,
-   fn(it), it, fn(new Map()[Symbol.iterator]()), fn(new Set()[Symbol.iterator]()), fn(''[Symbol.iterator]()),
-   fn(/x/[Symbol.matchAll]('x')), fn(fn(async function* () {}.prototype)),
-   Object.getOwnPropertyDescriptor(Function.prototype, 'caller').get
-  ].forEach(function (o, i) { freezeOne(o, 'hidden' + i); });
+  hiddenIntrinsics.forEach(function (entry) { freezeOne(entry[1], entry[0]); });
 })();
 `;
+
+/** The text that the worker runs first, in this exact order. Specs use it too. */
+export const WORKER_PRELUDE_SOURCE =
+  WORKER_COLLECT_SOURCE + WORKER_LOCK_SOURCE + WORKER_FREEZE_SOURCE;
 
 /** Runs on the worker thread: builds the context and the host functions. */
 const WORKER_BODY = String.raw`
@@ -434,7 +495,7 @@ var wt = require('node:worker_threads');
 var vm = require('node:vm');
 var parentPort = wt.parentPort;
 var data = wt.workerData;
-${WORKER_LOCK_SOURCE}${WORKER_FREEZE_SOURCE}var stringify = JSON.stringify;
+${WORKER_PRELUDE_SOURCE}var stringify = JSON.stringify;
 if (lockFailures.length > 0) {
   // A limit is not in force: the code does not run.
   parentPort.postMessage('D\t' + stringify({ k: 'e', m: 'execute_code is unavailable: a limit of the execution process could not be set' }));

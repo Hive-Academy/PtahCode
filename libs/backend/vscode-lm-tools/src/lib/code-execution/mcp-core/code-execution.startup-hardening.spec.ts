@@ -167,8 +167,9 @@ describe('execute_code: no host object reaches the code', () => {
     'keeps an error free of host objects when %s meets a full stack',
     async (name, call, rounds) => {
       // An error that import() throws at a full stack can belong to the worker
-      // realm (the realm is frozen, see the rows below); no other call may
-      // hand out such an error.
+      // realm. This is accepted for import() only because the objects of that
+      // realm are frozen (see the rows below). No other call may hand out such
+      // an error.
       const strict = name !== 'import()';
       const result = await run(`${REACH}
     function reachMore(e) {

@@ -23,7 +23,7 @@ import {
 } from './code-execution.engine';
 import { handleMCPRequest } from './protocol-dispatcher';
 import { buildSandboxEnv, buildSandboxFlags } from './sandbox-process';
-import { WORKER_LOCK_SOURCE } from './sandbox-child-source';
+import { WORKER_PRELUDE_SOURCE } from './sandbox-child-source';
 import type { MCPRequest } from './types/mcp-protocol.types';
 import type { PtahAPI } from '../types';
 
@@ -190,7 +190,7 @@ describe('execute_code execution context', () => {
     it('lists each limit that could not be set', async () => {
       const script = `var wt = require('node:worker_threads');
 Object.defineProperty(require('node:os'), 'homedir', { value: function () {}, writable: false, configurable: false });
-${WORKER_LOCK_SOURCE}
+${WORKER_PRELUDE_SOURCE}
 process.stdout.write(JSON.stringify(lockFailures));`;
       expect(JSON.parse(await runLikeExecutionProcess(script))).toEqual([
         'homedir',
@@ -215,7 +215,7 @@ process.stdout.write(JSON.stringify(lockFailures));`;
       async (name, pre) => {
         const script = `var wt = require('node:worker_threads');
 ${pre}
-${WORKER_LOCK_SOURCE}
+${WORKER_PRELUDE_SOURCE}
 process.stdout.write(JSON.stringify(lockFailures));`;
         expect(JSON.parse(await runLikeExecutionProcess(script))).toContain(
           name,
@@ -225,14 +225,14 @@ process.stdout.write(JSON.stringify(lockFailures));`;
 
     it('lists no failure when every limit is set', async () => {
       const script = `var wt = require('node:worker_threads');
-${WORKER_LOCK_SOURCE}
+${WORKER_PRELUDE_SOURCE}
 process.stdout.write(JSON.stringify(lockFailures));`;
       expect(JSON.parse(await runLikeExecutionProcess(script))).toEqual([]);
     });
 
     it('has no environment, no file, no program, no signal and no network', async () => {
       const script = `var wt = require('node:worker_threads');
-${WORKER_LOCK_SOURCE}
+${WORKER_PRELUDE_SOURCE}
 var out = {};
 function t(name, f) { try { var r = f(); out[name] = 'allowed' + (r === undefined ? '' : ':' + String(r)); } catch (e) { out[name] = 'denied'; } }
 (async function () {
