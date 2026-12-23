@@ -1,4 +1,8 @@
 import { ClaudeRpcService } from '@ptah-extension/core';
+import {
+  VOICE_PROVIDER_CHANGED,
+  type VoiceSynthesizeParams,
+} from '@ptah-extension/shared';
 import type {
   VoiceMicMode,
   VoiceMicState,
@@ -147,6 +151,20 @@ function slotKey(id: ClipSlotId): string {
 /** Local speech files are missing; the message says how to repair it. */
 class SpeechFilesMissingError extends Error {}
 
+/** The surface did not approve sending this text to the speech provider. */
+class SpeechNotApprovedError extends Error {
+  public constructor(public readonly reason: 'declined' | 'unknown') {
+    super('The text was not sent for speech.');
+  }
+}
+
+type SpeechProviderId = NonNullable<
+  VoiceSynthesizeParams['expectedProviderId']
+>;
+
+/** A provider that keeps changing must not hold a sentence forever. */
+const MAX_SYNTHESIS_ATTEMPTS = 3;
+
 /** Voice transport for the marked Command Center session across page visits. */
 export class VoiceSessionLoop {
   private readonly vad = new EnergyVad();
@@ -286,20 +304,50 @@ export class VoiceSessionLoop {
     text: string,
     _sentence: SpeechSentence,
   ): Promise<Blob> {
-    const result = await this.rpc.call(
-      'voice:synthesize',
-      { text },
-      { timeout: 30_000 },
-    );
-    if (result.data?.ok === false && result.data.remediation)
-      throw new SpeechFilesMissingError(result.data.remediation);
-    if (!result.success || !result.data?.ok)
-      throw new Error('Speech unavailable');
-    const { audioBase64, mimeType } = result.data;
-    const binary = atob(audioBase64);
-    if (!binary.length) throw new Error('Empty speech audio');
-    const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
-    return new Blob([bytes], { type: mimeType });
+    const { beforeSynthesis } = this.port;
+    for (let attempt = 1; ; attempt++) {
+      let expectedProviderId: SpeechProviderId | undefined;
+      if (beforeSynthesis) {
+        const consent = await beforeSynthesis();
+        if (typeof consent === 'string')
+          throw new SpeechNotApprovedError(consent);
+        expectedProviderId = consent.providerId;
+      }
+      const result = await this.rpc.call(
+        'voice:synthesize',
+        { text, ...(expectedProviderId ? { expectedProviderId } : {}) },
+        { timeout: 30_000 },
+      );
+      // The host refused the text: another provider is active now, so ask again.
+      if (
+        result.data?.ok === false &&
+        result.data.code === VOICE_PROVIDER_CHANGED &&
+        attempt < MAX_SYNTHESIS_ATTEMPTS
+      )
+        continue;
+      if (result.data?.ok === false && result.data.remediation)
+        throw new SpeechFilesMissingError(result.data.remediation);
+      if (!result.success || !result.data?.ok)
+        throw new Error('Speech unavailable');
+      const { audioBase64, mimeType } = result.data;
+      const binary = atob(audioBase64);
+      if (!binary.length) throw new Error('Empty speech audio');
+      const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+      return new Blob([bytes], { type: mimeType });
+    }
+  }
+
+  /**
+   * No text goes to the cloud after a refusal. The output turns off, which drops
+   * what is queued, and the text stays on screen. Turning it on asks again.
+   */
+  private onSpeechNotApproved(reason: 'declined' | 'unknown'): void {
+    if (!this.outputMuted) this.toggleOutputMute();
+    const message =
+      reason === 'declined'
+        ? 'Replies are not spoken, because sending them to the speech provider was declined. The text stays on screen. Turn the sound on to be asked again.'
+        : 'Could not read the voice settings, so replies are not spoken. The text stays on screen.';
+    this.port.state.setToast({ message, tone: 'error' });
   }
 
   private onSpeechFailure(
@@ -340,6 +388,11 @@ export class VoiceSessionLoop {
         )
           this.replies.delete(otherAttempt);
       }
+    }
+    if (error instanceof SpeechNotApprovedError) {
+      if (this.active && !this.outputMuted)
+        this.onSpeechNotApproved(error.reason);
+      return;
     }
     if (!this.active || this.outputMuted) return;
     // A non-reply failure (e.g. a pending-prompt status message) has nothing

@@ -635,4 +635,50 @@ describe('ChatVoiceRegistry', () => {
       expect(session.store.voiceActive()).toBe(true);
     });
   });
+
+  describe('with cloud text-to-speech', () => {
+    it('asks before the first microphone, and claims nothing after a refusal', async () => {
+      const { registry, confirm, devices, owner, rpc } = setup();
+      rpc.state.tts = 'elevenlabs';
+      confirm.mockResolvedValueOnce(false);
+      expect(await registry.turnOn('a', () => '')).toBe('cancelled');
+      expect(confirm).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'Send spoken replies to the cloud?',
+          message: expect.stringContaining(
+            'will be sent to ElevenLabs to be spoken',
+          ),
+        }),
+      );
+      expect(owner.owner()).toBeNull();
+      expect(devices.start).not.toHaveBeenCalled();
+    });
+
+    it('sends no reply text when the provider became cloud and the user refuses', async () => {
+      const { registry, tabs, spoken, confirm, rpc } = setup();
+      await registry.turnOn('a', () => '');
+      expect(confirm).not.toHaveBeenCalled();
+      rpc.state.tts = 'elevenlabs';
+      confirm.mockResolvedValueOnce(false);
+      tabs.finishTurn('a', 'A private reply.');
+      await flush();
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(spoken()).toEqual([]);
+      expect(registry.activeFor('a')?.store.muted()).toBe(true);
+    });
+
+    it('sends the reply to the provider that the user approved', async () => {
+      const { registry, tabs, rpc, confirm } = setup();
+      await registry.turnOn('a', () => '');
+      rpc.state.tts = 'elevenlabs';
+      confirm.mockResolvedValue(true);
+      tabs.finishTurn('a', 'A reply.');
+      await flush();
+      const sent = rpc.call.mock.calls.filter(
+        ([method]) => method === 'voice:synthesize',
+      );
+      expect(sent).toHaveLength(1);
+      expect(sent[0][1]).toMatchObject({ expectedProviderId: 'elevenlabs' });
+    });
+  });
 });

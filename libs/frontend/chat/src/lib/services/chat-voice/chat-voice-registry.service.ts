@@ -335,6 +335,8 @@ export class ChatVoiceRegistry {
           this.claim(session),
         // It can also change while the microphone is open or a clip waits for Retry.
         beforeSendClip: () => this.consent.check(),
+        // And before any reply or status text goes to a cloud speech provider.
+        beforeSynthesis: () => this.consent.checkSpeech(),
         isStillOwner: () => this.owns(session),
         onStartAbandoned: () => this.abandonClaim(session),
         onCaptureOpened: (justActivated) => {

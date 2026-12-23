@@ -137,4 +137,43 @@ describe('CloudSpeechConsentService', () => {
     call.mockRejectedValueOnce(new Error('offline'));
     expect(await consent.check()).toBe('unknown');
   });
+
+  describe('checkSpeech()', () => {
+    it('asks nothing when text-to-speech is local', async () => {
+      const { config, confirm, consent } = setup();
+      config.ttsProvider = 'local';
+      expect(await consent.checkSpeech()).toEqual({ providerId: 'local' });
+      expect(confirm).not.toHaveBeenCalled();
+    });
+
+    it('asks for a cloud provider, once for the same setup', async () => {
+      const { config, confirm, consent } = setup();
+      config.sttProvider = 'local';
+      config.ttsProvider = 'elevenlabs';
+      expect(await consent.checkSpeech()).toEqual({
+        providerId: 'elevenlabs',
+      });
+      expect(await consent.checkSpeech()).toEqual({
+        providerId: 'elevenlabs',
+      });
+      expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it('reads the setup again, so a provider that changed is asked about', async () => {
+      const { config, confirm, consent } = setup();
+      config.sttProvider = 'local';
+      expect(await consent.checkSpeech()).toEqual({ providerId: 'local' });
+      expect(confirm).not.toHaveBeenCalled();
+      config.ttsProvider = 'elevenlabs';
+      confirm.mockResolvedValueOnce(false);
+      expect(await consent.checkSpeech()).toBe('declined');
+      expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it('reports a setup that it cannot read', async () => {
+      const { call, consent } = setup();
+      call.mockRejectedValueOnce(new Error('offline'));
+      expect(await consent.checkSpeech()).toBe('unknown');
+    });
+  });
 });

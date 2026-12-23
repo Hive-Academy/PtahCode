@@ -13,7 +13,7 @@ import {
   type TerminalTurnPulse,
   type VoiceReleaseReason,
 } from '@ptah-extension/chat-state';
-import { ChatStore } from '@ptah-extension/chat';
+import { ChatStore, CloudSpeechConsentService } from '@ptah-extension/chat';
 import { buildStatusContext } from '../model/status-context';
 import {
   computeAgesMs,
@@ -59,6 +59,8 @@ export class CommandCenterVoiceService {
   private readonly appState = inject(AppStateManager, { optional: true });
   private readonly destroyRef = inject(DestroyRef);
   private readonly chat = inject(ChatStore);
+  /** The question and the answers that live voice in chat uses. */
+  private readonly consent = inject(CloudSpeechConsentService);
   private readonly voiceOwner = inject(VoiceOwnerService);
   /** Set from the claim until this service gives the voice up or loses it. */
   private ownerToken: string | null = null;
@@ -158,7 +160,14 @@ export class CommandCenterVoiceService {
         this.publishPresence();
       },
       onTurnsAbandoned: () => this.clearArmedTurns(),
-      beforeOpenCapture: () => this.claimVoice(),
+      // Before every microphone opening, so a provider that changed to a cloud
+      // one is asked about, and a refusal opens nothing.
+      beforeOpenCapture: async () =>
+        (await this.consent.allows(this.store.provider())) && this.claimVoice(),
+      // A clip and a sentence of speech are each checked against the provider
+      // that is active when they leave, so a change mid-session asks again.
+      beforeSendClip: () => this.consent.check(),
+      beforeSynthesis: () => this.consent.checkSpeech(),
       isStillOwner: () => this.ownsVoice(),
       onStartAbandoned: () => this.abandonClaim(),
     }),

@@ -81,10 +81,13 @@ export interface VoiceLoopOptions {
  * The provider that the speech may go to, or why it may not go.
  * `unknown`: the voice settings could not be read, so nothing was asked.
  */
-export type ClipConsent =
+export type SpeechConsent =
   | { readonly providerId: VoiceProviderDirection['providerId'] }
   | 'declined'
   | 'unknown';
+
+/** The same answer, for a clip that leaves the renderer. */
+export type ClipConsent = SpeechConsent;
 
 /** What a surface (Command Center, a chat session) gives the voice loop that runs for it. */
 export interface VoiceSurfacePort extends VoiceLoopOptions {
@@ -103,6 +106,14 @@ export interface VoiceSurfacePort extends VoiceLoopOptions {
    * clip is sent.
    */
   readonly beforeSendClip?: () => Promise<ClipConsent>;
+  /**
+   * Runs before each sentence is sent to text-to-speech, and again if the host
+   * has another provider by then. Replies and status messages both pass here.
+   * `declined` and `unknown` send nothing, turn the output off and keep the
+   * text on screen; turning the output on asks again. Absent: every sentence
+   * is sent.
+   */
+  readonly beforeSynthesis?: () => Promise<SpeechConsent>;
   /** False once another surface took the voice; checked after every await of a capture start. */
   readonly isStillOwner: () => boolean;
   /** A start failed or was cancelled while voice is not on: give up the claim, if any. */

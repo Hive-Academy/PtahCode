@@ -1,5 +1,8 @@
 import { TestBed } from '@angular/core/testing';
-import { createHarness } from './integration-harness.testing';
+import {
+  createHarness,
+  LOCAL_PROVIDER_CONFIG_ANSWER,
+} from './integration-harness.testing';
 
 type Rpc = ReturnType<typeof createHarness>['rpc'];
 
@@ -13,13 +16,16 @@ function answerTranscription(
   rpc: Rpc,
   outcome: { transcript: string } | 'fail',
 ) {
-  rpc.call.mockImplementation((async (method: string) => ({
-    success: method === 'voice:transcribe' && outcome !== 'fail',
-    data:
-      method === 'voice:transcribe' && outcome !== 'fail'
-        ? { ok: true, transcript: outcome.transcript }
-        : null,
-  })) as never);
+  rpc.call.mockImplementation((async (method: string) => {
+    // The consent check reads the provider setup before a clip leaves.
+    if (method === 'voice:getProviderConfig')
+      return LOCAL_PROVIDER_CONFIG_ANSWER;
+    const transcribed = method === 'voice:transcribe' && outcome !== 'fail';
+    return {
+      success: transcribed,
+      data: transcribed ? { ok: true, transcript: outcome.transcript } : null,
+    };
+  }) as never);
 }
 
 /** Voice RPC calls as `[method, request]` pairs. */
@@ -78,7 +84,11 @@ describe('Command Center failure and fallback integration', () => {
     await page.open();
     page.coordinator.chooseCurrentTab();
     page.voice['active'] = true;
-    rpc.call.mockRejectedValueOnce(new Error('sk-test-123 stt backend down'));
+    rpc.call.mockImplementation((async (method: string) => {
+      if (method === 'voice:getProviderConfig')
+        return LOCAL_PROVIDER_CONFIG_ANSWER;
+      throw new Error('sk-test-123 stt backend down');
+    }) as never);
     await page.voice['onClip'](clip);
     fixture.detectChanges();
     expect(sender.send).not.toHaveBeenCalled();
@@ -107,6 +117,8 @@ describe('Command Center failure and fallback integration', () => {
     const synthesisCalls = () =>
       callsOf(rpc).filter(([method]) => method === 'voice:synthesize').length;
     rpc.call.mockImplementation((async (method: string) => {
+      if (method === 'voice:getProviderConfig')
+        return LOCAL_PROVIDER_CONFIG_ANSWER;
       if (method === 'voice:synthesize')
         throw new Error('sk-test-123 synthesis backend down');
       return { success: false, data: null };

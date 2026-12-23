@@ -7,6 +7,7 @@ import type { ChatVoiceSession } from '../chat-voice-session';
 export function voiceProviderConfig(
   ready = true,
   stt: 'local' | 'elevenlabs' = 'local',
+  tts: 'local' | 'elevenlabs' = 'local',
 ) {
   return {
     success: true,
@@ -14,9 +15,11 @@ export function voiceProviderConfig(
       ok: true,
       config: {
         sttProvider: stt,
-        ttsProvider: 'local',
+        ttsProvider: tts,
         local: { sttDownloaded: ready, ttsDownloaded: ready },
-        elevenlabs: { apiKeyConfigured: stt === 'elevenlabs' },
+        elevenlabs: {
+          apiKeyConfigured: stt === 'elevenlabs' || tts === 'elevenlabs',
+        },
       },
     },
   };
@@ -28,6 +31,7 @@ export function voiceRpc() {
   const state = {
     ready: true,
     stt: 'local' as 'local' | 'elevenlabs',
+    tts: 'local' as 'local' | 'elevenlabs',
     beforeUpload: undefined as (() => void) | undefined,
   };
   const call = jest.fn(
@@ -46,7 +50,7 @@ export function voiceRpc() {
           data: { ok: false, code: 'VOICE_PROVIDER_CHANGED', error: 'changed' },
         };
       if (method === 'voice:getProviderConfig')
-        return voiceProviderConfig(state.ready, state.stt);
+        return voiceProviderConfig(state.ready, state.stt, state.tts);
       if (method === 'voice:transcribe')
         return new Promise((resolve) =>
           transcriptions.push((transcript) =>
@@ -57,6 +61,15 @@ export function voiceRpc() {
             ),
           ),
         );
+      if (
+        method === 'voice:synthesize' &&
+        params?.expectedProviderId &&
+        params.expectedProviderId !== state.tts
+      )
+        return {
+          success: true,
+          data: { ok: false, code: 'VOICE_PROVIDER_CHANGED', error: 'changed' },
+        };
       if (method === 'voice:synthesize')
         return {
           success: true,

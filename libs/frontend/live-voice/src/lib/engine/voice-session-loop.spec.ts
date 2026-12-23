@@ -5,7 +5,7 @@ import {
   type VoiceLoopOptions,
   type VoiceSurfacePort,
 } from './voice-session-loop';
-import type { ClipConsent } from './voice-surface.port';
+import type { ClipConsent, SpeechConsent } from './voice-surface.port';
 import { PcmCapture, type PcmClip } from './pcm-capture';
 import { SubmitWindow } from './submit-window';
 import type { PlaybackHandle } from './tts-playback-queue';
@@ -74,7 +74,10 @@ function createHarness(
   ownership: Partial<
     Pick<
       VoiceSurfacePort,
-      'beforeOpenCapture' | 'beforeSendClip' | 'isStillOwner'
+      | 'beforeOpenCapture'
+      | 'beforeSendClip'
+      | 'beforeSynthesis'
+      | 'isStillOwner'
     >
   > = {},
 ): Harness {
@@ -1722,6 +1725,108 @@ describe('VoiceSessionLoop', () => {
         expect.objectContaining({ expectedProviderId: 'elevenlabs' }),
       ]);
       expect(h.store.draft().text).toContain('hello');
+    });
+
+    describe('text sent to a speech provider', () => {
+      const synthesized = (h: Harness) =>
+        h.rpc.call.mock.calls.filter(
+          ([method]) => method === 'voice:synthesize',
+        );
+
+      it('sends a reply only to the provider that the surface approved', async () => {
+        const beforeSynthesis = jest.fn(async (): Promise<SpeechConsent> => ({
+          providerId: 'elevenlabs',
+        }));
+        const h = createHarness('hands-free', {}, { beforeSynthesis });
+        await h.loop.start();
+        await speakReply(h, 'The build passed.');
+        expect(synthesized(h).map(([, params]) => params)).toEqual([
+          { text: expect.any(String), expectedProviderId: 'elevenlabs' },
+        ]);
+      });
+
+      it('sends no reply text after a refusal, turns the output off and keeps the text', async () => {
+        const beforeSynthesis = jest.fn(
+          async (): Promise<SpeechConsent> => 'declined',
+        );
+        const h = createHarness('hands-free', {}, { beforeSynthesis });
+        await h.loop.start();
+        await speakReply(h, 'The build passed.');
+        expect(synthesized(h)).toHaveLength(0);
+        expect(h.store.voiceOutputState()).toBe('muted');
+        expect(h.store.toast()?.message).toContain('declined');
+        // Turning the sound on again asks again.
+        h.loop.toggleOutputMute();
+        await speakReply(h, 'The tests passed.');
+        expect(beforeSynthesis).toHaveBeenCalledTimes(2);
+      });
+
+      it('sends no status text after a refusal', async () => {
+        const beforeSynthesis = jest.fn(
+          async (): Promise<SpeechConsent> => 'declined',
+        );
+        const h = createHarness('hands-free', {}, { beforeSynthesis });
+        await h.loop.start();
+        h.loop.onPendingPrompt('Approve the plan?');
+        await flush();
+        await flush();
+        expect(synthesized(h)).toHaveLength(0);
+        expect(h.store.voiceOutputState()).toBe('muted');
+      });
+
+      it('sends nothing when the voice settings cannot be read', async () => {
+        const beforeSynthesis = jest.fn(
+          async (): Promise<SpeechConsent> => 'unknown',
+        );
+        const h = createHarness('hands-free', {}, { beforeSynthesis });
+        await h.loop.start();
+        await speakReply(h, 'The build passed.');
+        expect(synthesized(h)).toHaveLength(0);
+        expect(h.store.toast()?.message).toContain('voice settings');
+      });
+
+      it('asks again when the host has another provider by then', async () => {
+        const beforeSynthesis = jest
+          .fn<Promise<SpeechConsent>, []>()
+          .mockResolvedValueOnce({ providerId: 'local' })
+          .mockResolvedValueOnce({ providerId: 'elevenlabs' });
+        const h = createHarness('hands-free', {}, { beforeSynthesis });
+        await h.loop.start();
+        h.rpc.call.mockResolvedValueOnce({
+          success: true,
+          data: { ok: false, code: 'VOICE_PROVIDER_CHANGED', error: 'changed' },
+        });
+        await speakReply(h, 'The build passed.');
+        expect(synthesized(h).map(([, params]) => params)).toEqual([
+          expect.objectContaining({ expectedProviderId: 'local' }),
+          expect.objectContaining({ expectedProviderId: 'elevenlabs' }),
+        ]);
+        expect(h.audio.play).toHaveBeenCalled();
+      });
+
+      it('does not loop for ever when the provider keeps changing', async () => {
+        const beforeSynthesis = jest.fn(async (): Promise<SpeechConsent> => ({
+          providerId: 'local',
+        }));
+        const h = createHarness('hands-free', {}, { beforeSynthesis });
+        await h.loop.start();
+        h.rpc.call.mockResolvedValue({
+          success: true,
+          data: { ok: false, code: 'VOICE_PROVIDER_CHANGED', error: 'changed' },
+        });
+        await speakReply(h, 'The build passed.');
+        expect(beforeSynthesis).toHaveBeenCalledTimes(3);
+        expect(h.store.voiceError()?.kind).toBe('tts');
+      });
+
+      it('sends text without a provider check when the surface has none', async () => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        await speakReply(h, 'The build passed.');
+        expect(synthesized(h).map(([, params]) => params)).toEqual([
+          { text: expect.any(String) },
+        ]);
+      });
     });
 
     it('does not ask again for a clip that the user removed during the upload', async () => {

@@ -3,6 +3,7 @@ import { ConfirmationDialogService } from '@ptah-extension/chat-state';
 import { AppStateManager, ClaudeRpcService } from '@ptah-extension/core';
 import {
   type ClipConsent,
+  type SpeechConsent,
   summarizeVoiceProviders,
   voicePrivacyOf,
   type VoiceProviderReadiness,
@@ -57,25 +58,44 @@ export class CloudSpeechConsentService {
 
   /** For a caller that does not know the provider. `unknown`: the setup could not be read. */
   public async check(): Promise<ClipConsent> {
+    const provider = await this.readProvider();
+    if (!provider?.stt) return 'unknown';
+    // A clip goes to speech-to-text only. With a local one nothing leaves the
+    // machine, and a cloud text-to-speech provider is asked about when live
+    // voice turns on, and before each reply is sent for speech.
+    if (provider.stt.providerId === 'local') return { providerId: 'local' };
+    return (await this.allows(provider))
+      ? { providerId: provider.stt.providerId }
+      : 'declined';
+  }
+
+  /**
+   * Before text goes to text-to-speech. The setup is read again each time, so a
+   * provider that changed during a session is asked about before it receives
+   * text. A local provider needs no question. A cloud provider shares the
+   * answer of the live voice question for the same provider set.
+   */
+  public async checkSpeech(): Promise<SpeechConsent> {
+    const provider = await this.readProvider();
+    if (!provider?.tts) return 'unknown';
+    if (provider.tts.providerId === 'local') return { providerId: 'local' };
+    return (await this.allows(provider))
+      ? { providerId: provider.tts.providerId }
+      : 'declined';
+  }
+
+  private async readProvider(): Promise<VoiceProviderReadiness | null> {
     try {
       const response = await this.rpc.call(
         'voice:getProviderConfig',
         {},
         { timeout: 10_000 },
       );
-      if (!response.success || !response.data?.ok) return 'unknown';
-      const provider = summarizeVoiceProviders(response.data.config);
-      if (!provider.stt) return 'unknown';
-      // A clip goes to speech-to-text only. With a local one nothing leaves the
-      // machine, and a cloud text-to-speech provider is asked about when live
-      // voice turns on, which is the only time that Ptah speaks.
-      if (provider.stt.providerId === 'local') return { providerId: 'local' };
-      return (await this.allows(provider))
-        ? { providerId: provider.stt.providerId }
-        : 'declined';
+      if (!response.success || !response.data?.ok) return null;
+      return summarizeVoiceProviders(response.data.config);
     } catch {
-      // degradation-audit: reported — the caller says that dictation could not start
-      return 'unknown';
+      // degradation-audit: reported — the caller says that speech could not start
+      return null;
     }
   }
 }
