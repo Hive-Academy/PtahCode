@@ -26,6 +26,11 @@
  *   `AbortSignal` ends only that caller's wait. The read itself is cancelled
  *   once every caller that could cancel it has, and no caller without a
  *   signal is waiting.
+ * - A `background` caller (lane routing) waits only briefly. An `available`
+ *   reading up to `FRESHNESS_MS` old answers it at once while one read
+ *   refreshes the entry, and a read it started finishes after it leaves. A
+ *   provider command slower than the caller's wait therefore still fills the
+ *   cache, instead of being killed and started again on every route.
  *
  * ## Stale rule (Req 2.9)
  *
@@ -45,6 +50,7 @@ import { inject, injectable } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
 import {
+  FRESHNESS_MS,
   isClaudeConnectionProviderId,
   normalizeModelPoolWindow,
   type PlanLimitOwnerSnapshot,
@@ -179,6 +185,12 @@ export interface PlanUsageRequestOptions {
   readonly allowCliFallback?: boolean;
   /** Ends this caller's wait with an `AbortError`. */
   readonly signal?: AbortSignal;
+  /**
+   * Accept an `available` reading up to `FRESHNESS_MS` old while a read
+   * refreshes it, and let the read outlive this caller's wait. Ignored with
+   * `refresh`.
+   */
+  readonly background?: boolean;
 }
 
 interface CachedReading {
@@ -197,7 +209,7 @@ interface Flight {
   readonly controller: AbortController;
   /** Callers with a signal still waiting. */
   cancellable: number;
-  /** A caller without a signal joined, so the read is never cancelled. */
+  /** A caller without a signal, or a `background` one, joined: never cancelled. */
   pinned: boolean;
   replacement?: Flight;
   readonly redirect: (replacement: Flight) => void;
@@ -363,8 +375,9 @@ export class PlanUsageService {
       cached &&
       !(isClaudeConnectionProviderId(target.providerId) && cached.reading.source === 'provider-cli') &&
       !(options.allowCliFallback && cached.reading.status !== 'available') &&
-      this.now() - cached.readAt < PLAN_USAGE_CACHE_TTL_MS
+      (this.now() - cached.readAt < PLAN_USAGE_CACHE_TTL_MS || this.servesWhileRefreshing(cached, options))
     ) {
+      if (this.now() - cached.readAt >= PLAN_USAGE_CACHE_TTL_MS) this.refreshInBackground(target, options);
       this.cacheHits += 1;
       this.logger.debug('[PlanUsage] owner snapshot request', {
         outcome: 'cache-hit', providerId: target.providerId,
@@ -396,7 +409,26 @@ export class PlanUsageService {
     const flight =
       active ?? this.startFlight(target, options.refresh === true, options.allowCliFallback === true,
         antigravity && options.refresh ? refreshKey : keyForFlight);
+    if (options.background) flight.pinned = true;
     return this.join(flight, signal);
+  }
+
+  private servesWhileRefreshing(cached: CachedReading, options: PlanUsageRequestOptions): boolean {
+    return options.background === true && cached.reading.status === 'available' &&
+      this.now() - cached.readAt <= FRESHNESS_MS;
+  }
+
+  /** One pinned read for the entry a `background` caller was just served. */
+  private refreshInBackground(target: PlanOwnerTarget, options: PlanUsageRequestOptions): void {
+    const key = flightKey(target) + (options.allowCliFallback ? ':cli' : '');
+    const flight = this.flights.get(key) ??
+      this.startFlight(target, false, options.allowCliFallback === true, key);
+    flight.pinned = true;
+    void flight.promise.catch((error: unknown) => {
+      this.logger.debug('[PlanUsage] background read failed', {
+        providerId: target.providerId, reason: errorKind(error),
+      });
+    });
   }
 
   /** Cancel pending reads and release all retained owner data. */

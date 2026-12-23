@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import { runFallbackUsage, type FallbackProcess } from './readers/fallback-usage.runner';
+import { FRESHNESS_MS } from '@ptah-extension/shared';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { IStateStorage } from '@ptah-extension/platform-core';
@@ -1634,6 +1635,59 @@ describe('PlanUsageService', () => {
       expect(h.getAccountUsage).toHaveBeenCalledTimes(2);
       await expect(next).resolves.toMatchObject({ status: 'available' });
       expect((await next).staleSince).toBeUndefined();
+    });
+
+    it('lets a read started by a background caller finish after its wait ends', async () => {
+      const h = harness();
+      const gate = deferred<CodexAccountUsageResult>();
+      h.getAccountUsage.mockReturnValueOnce(gate.promise);
+      const controller = new AbortController();
+      const pending = h.service.getOwnerSnapshot(codexTarget(), {
+        signal: controller.signal, background: true,
+      });
+      controller.abort();
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      expect(h.getAccountUsage.mock.calls[0][0]?.signal?.aborted).toBe(false);
+
+      gate.resolve(codexAvailable(h.time()));
+      await expect(h.service.getOwnerSnapshot(codexTarget(), { background: true }))
+        .resolves.toMatchObject({ status: 'available' });
+      expect(h.getAccountUsage).toHaveBeenCalledTimes(1);
+    });
+
+    it('serves a background caller the saved reading at once and refreshes it with one read', async () => {
+      const h = harness();
+      await h.service.getOwnerSnapshot(codexTarget());
+      h.advance(FRESHNESS_MS);
+      const gate = deferred<CodexAccountUsageResult>();
+      h.getAccountUsage.mockReturnValueOnce(gate.promise);
+
+      for (let call = 0; call < 2; call += 1) {
+        await expect(h.service.getOwnerSnapshot(codexTarget(), { background: true }))
+          .resolves.toMatchObject({ status: 'available' });
+      }
+      expect(h.getAccountUsage).toHaveBeenCalledTimes(2);
+      gate.resolve(codexAvailable(h.time()));
+      await expect(h.service.getOwnerSnapshot(codexTarget())).resolves.toMatchObject({ status: 'available' });
+      expect(h.getAccountUsage).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      ['an older reading', FRESHNESS_MS + 1, { background: true }],
+      ['a caller that did not ask for it', PLAN_USAGE_CACHE_TTL_MS + 1, {}],
+      ['a refresh', PLAN_USAGE_CACHE_TTL_MS + 1, { background: true, refresh: true }],
+    ])('waits for a new read for %s', async (_case, age, options) => {
+      const h = harness();
+      await h.service.getOwnerSnapshot(codexTarget());
+      h.advance(age);
+      const gate = deferred<CodexAccountUsageResult>();
+      h.getAccountUsage.mockReturnValueOnce(gate.promise);
+      let settled = false;
+      const pending = h.service.getOwnerSnapshot(codexTarget(), options).then((value) => { settled = true; return value; });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(settled).toBe(false);
+      gate.resolve(codexAvailable(h.time()));
+      await expect(pending).resolves.toMatchObject({ status: 'available' });
     });
 
     it('rejects at once for an already-aborted signal without reading', async () => {
