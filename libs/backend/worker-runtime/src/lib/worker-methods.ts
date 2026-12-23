@@ -204,6 +204,9 @@ export class HistoryChannel {
   detach(session: Session): void {
     this.subscriptions.get(this.key(session))?.detach();
   }
+  has(session: Session): boolean {
+    return this.subscriptions.has(this.key(session));
+  }
   private key(session: Session) {
     return JSON.stringify([session.workspaceId, session.sessionId]);
   }
@@ -213,6 +216,7 @@ export class HistoryChannel {
     valid: () => Promise<boolean>,
     project: (frame: EventFrame) => Promise<EventFrame> = async (frame) =>
       frame,
+    validSync: () => boolean = () => true,
   ): HistorySubscription {
     const key = this.key(session);
     for (const existing of this.subscriptions.values()) {
@@ -241,6 +245,10 @@ export class HistoryChannel {
         if (this.subscriptions.get(key) === subscription)
           this.subscriptions.delete(key);
       },
+      () =>
+        !subscription.signal.aborted &&
+        this.subscriptions.get(key) === subscription &&
+        validSync(),
     );
     this.subscriptions.set(key, subscription);
     return subscription;
@@ -263,10 +271,14 @@ export class HistorySubscription {
     private readonly project: (frame: EventFrame) => Promise<EventFrame>,
     private readonly acquire: (task: () => Promise<void>) => Promise<void>,
     private readonly remove: () => void,
+    private readonly validSync: () => boolean = () => true,
   ) {}
   private readonly lifetime = new AbortController();
   get signal(): AbortSignal {
     return this.lifetime.signal;
+  }
+  private canEmit(): boolean {
+    return !this.failed && this.validSync();
   }
   detach(): void {
     this.failed = true;
@@ -298,7 +310,8 @@ export class HistorySubscription {
           if (
             frame.sessionId === this.session.sessionId &&
             frame.epoch === this.epoch &&
-            frame.seq === this.lastSeq + 1
+            frame.seq === this.lastSeq + 1 &&
+            this.canEmit()
           ) {
             this.emit(
               HistoryErrorSchema.parse({
@@ -340,7 +353,8 @@ export class HistorySubscription {
       )
         throw new ProfileFailure('HISTORY_FAILED');
       const projected = await this.project(EventFrame2Schema.parse(frame));
-      if (!(await this.valid())) throw new ProfileFailure('HISTORY_FAILED');
+      if (!(await this.valid()) || !this.canEmit())
+        throw new ProfileFailure('HISTORY_FAILED');
       this.emit(EventFrame2Schema.parse(projected));
       this.lastSeq = frame.seq;
     });
@@ -399,7 +413,11 @@ export class HistorySubscription {
           }
           const deadline = Date.now() + HistoryLimits.timeoutMs;
           for (const page of pages) {
-            if (!(await this.valid()) || Date.now() >= deadline)
+            if (
+              !(await this.valid()) ||
+              !this.canEmit() ||
+              Date.now() >= deadline
+            )
               throw new ProfileFailure('HISTORY_FAILED');
             this.emit(page);
           }
@@ -408,7 +426,7 @@ export class HistorySubscription {
       } catch (error) {
         const large =
           error instanceof ProfileFailure && error.code === 'HISTORY_TOO_LARGE';
-        if (head.source === 'baseline' && (await this.valid())) {
+        if (head.source === 'baseline' && (await this.valid()) && this.canEmit()) {
           this.emit(
             HistoryErrorSchema.parse({
               v: 1,

@@ -177,7 +177,19 @@ export class ProfileDispatch {
               params.controllerId === this.controller),
         );
       }
-      const check = async () => allowed(await access.permits(method, params));
+      const ownedDetach =
+        method === 'session.detach' &&
+        'sessionId' in params &&
+        this.channel.has({
+          workspaceId: params.workspaceId,
+          sessionId: params.sessionId,
+        });
+      const check = async () =>
+        allowed(
+          ownedDetach
+            ? access.current()
+            : await access.permits(method, params),
+        );
       await check();
       if (method === 'session.attach' && 'sessionId' in params) {
         const session = {
@@ -189,6 +201,7 @@ export class ProfileDispatch {
           id,
           () => access.session(session),
           (frame) => this.projectEvent(access, session, frame),
+          () => access.allows(session.workspaceId),
         );
       }
       const context: ProfileContext = {
@@ -212,9 +225,18 @@ export class ProfileDispatch {
         access,
       );
       const response = reply2Schema(method).safeParse(reply(id, projected));
-      if (!response.success) throw new ProfileFailure('INVALID_PARAMS');
+      if (!response.success || !response.data.ok)
+        throw new ProfileFailure('INVALID_PARAMS');
       await check();
-      this.socket.send(response.data);
+      this.socket.send(
+        this.finalizeResponse(
+          access,
+          method,
+          params,
+          response.data,
+          ownedDetach,
+        ),
+      );
     } catch (error) {
       // degradation-audit: reported - sends a profileError response frame to
       // the caller and forwards unexpected errors to socket.onError.
@@ -235,6 +257,45 @@ export class ProfileDispatch {
         this.socket.onError?.(error);
       }
     }
+  }
+  private finalizeResponse(
+    access: ProfileAccess,
+    method: Name,
+    params: Params,
+    frame: {
+      v: 1;
+      kind: 'res';
+      id: string;
+      ok: true;
+      result: unknown;
+      meta: { now: number };
+    },
+    ownedDetach: boolean,
+  ) {
+    allowed(access.current());
+    if (method === 'capacity.set') allowed(access.hasLiveWorkspace());
+    else if (method === 'session.detach' && ownedDetach)
+      allowed(access.current());
+    else if ('target' in params) allowed(access.allows(params.target.workspaceId));
+    else if ('workspaceId' in params && params.workspaceId !== null)
+      allowed(access.allows(params.workspaceId));
+    if (
+      method === 'work.list' ||
+      method === 'admin.work.list' ||
+      method === 'work.watch'
+    ) {
+      const page = frame.result as WorkPage;
+      if (page.items.some((item) => !access.allows(item.workspaceId))) {
+        return {
+          ...frame,
+          result: {
+            ...page,
+            items: page.items.filter((item) => access.allows(item.workspaceId)),
+          },
+        };
+      }
+    }
+    return frame;
   }
   private async projectEvent(
     access: ProfileAccess,
@@ -332,7 +393,7 @@ export class ProfileDispatch {
       // primitives here to check the grant after acquiring that same lock.
       'capacity.set': async (p) =>
         registry.journal.withLock(async (tx) => {
-          allowed(access.current());
+          allowed(access.hasLiveWorkspace());
           const command = {
             controllerId: p.controllerId,
             operationId: p.operationId,
@@ -355,7 +416,7 @@ export class ProfileDispatch {
             });
           }
           await tx.claim(command, fingerprint, null);
-          allowed(access.current());
+          allowed(access.hasLiveWorkspace());
           const result = await registry.capacity.setLimit(limit);
           return tx.recordApplied(command, {
             operationId: p.operationId,
@@ -375,25 +436,28 @@ export class ProfileDispatch {
     if (cursor) {
       if (this.page?.cursor !== cursor || this.page.revision !== revision)
         throw new ProfileFailure('STALE');
-      items = this.page.items;
-      for (const work of items)
-        allowed(
+      const permitted: Work[] = [];
+      for (const work of this.page.items) {
+        if (
           await access.permits('work.get', {
             workspaceId: work.workspaceId,
             workId: work.workId,
             generation: work.generation,
-          }),
-        );
+          })
+        )
+          permitted.push(work);
+      }
+      items = permitted;
     } else {
       const visible = this.options.registry
         .listWorks()
         .filter((work) => access.allows(work.workspaceId));
       items = (
         await Promise.all(visible.map((work) => access.work(work)))
-      ).filter(
-        (work): work is Work => !!work && access.allows(work.workspaceId),
-      );
+      ).filter((work): work is Work => !!work);
     }
+    allowed(access.current());
+    items = items.filter((work) => access.allows(work.workspaceId));
     if (revision !== this.revision) throw new ProfileFailure('STALE');
     const page: WorkPage = {
       epoch: this.epoch,

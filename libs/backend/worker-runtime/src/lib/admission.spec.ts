@@ -7,6 +7,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import {
   IdSchema,
   type Card,
+  type Id,
   type Live,
   type Ref,
   type Turn,
@@ -15,10 +16,12 @@ import {
 import {
   EngineAdmission,
   type Admission,
+  type Answer,
   type Emit,
   type EngineHandle,
   type RecoveryOwner,
 } from './engine-admission';
+import { ProfileFailure } from './worker-methods';
 import {
   workerDirectoryLockPath,
   workerPaths,
@@ -99,6 +102,7 @@ let emit: Emit;
 let ready: ReturnType<typeof gate<Live>>;
 let stopped: Ref[];
 let recovered: RecoveryOwner[];
+let answered: Array<{ ref: Ref; requestId: Id; value: Answer }>;
 let submitGate: ReturnType<typeof gate<void>> | undefined;
 let submitEntered: ReturnType<typeof gate<void>> | undefined;
 const unavailable = async (): Promise<never> => {
@@ -164,22 +168,37 @@ async function boot(limit = 1) {
             };
           },
           async answer(requestId, value, by) {
+            answered.push({ ref: input.ref, requestId, value });
             const entry = runtime.registry
               .getWorkEntry(input.ref)
               ?.cards.get(requestId);
-            if (!entry || !('decision' in value))
-              throw new Error('Missing card');
+            if (!entry) throw new Error('Missing card');
             expect(entry.answerDelivery).toBe('claimed');
-            return {
-              ...entry.card,
-              outcome: {
-                kind: 'permission',
-                source: 'client',
-                value,
-                by: { mine: false, displayName: by.displayName },
-                operationId: by.operationId,
-              },
-            };
+            if ('decision' in value && entry.card.kind === 'permission') {
+              return {
+                ...entry.card,
+                outcome: {
+                  kind: 'permission',
+                  source: 'client',
+                  value,
+                  by: { mine: false, displayName: by.displayName },
+                  operationId: by.operationId,
+                },
+              };
+            }
+            if ('answers' in value && entry.card.kind === 'question') {
+              return {
+                ...entry.card,
+                outcome: {
+                  kind: 'question',
+                  source: 'client',
+                  answers: value.answers,
+                  by: { mine: false, displayName: by.displayName },
+                  operationId: by.operationId,
+                },
+              };
+            }
+            throw new Error('Mismatched card answer kind');
           },
           async setQuestionWait() {
             return;
@@ -217,6 +236,7 @@ beforeEach(async () => {
   prepared = [];
   stopped = [];
   recovered = [];
+  answered = [];
   ready = gate<Live>();
   submitGate = undefined;
   submitEntered = undefined;
@@ -751,4 +771,123 @@ it('blocks a second start against a live composition without modifying journal b
   }
 
   await boot();
+});
+
+it('aborts before engine submit if workspace access is removed between session.start and submit', async () => {
+  const liveWorkspaces = new Set<string>([workspaceId]);
+  const livePeer: ProfileContext = {
+    ...peer,
+    check: async () => {
+      if (!liveWorkspaces.has(workspaceId))
+        throw new ProfileFailure('NOT_PERMITTED');
+    },
+  };
+  const receipt = await runtime.admit(turn('mid-remove'), livePeer);
+  expect(receipt).toMatchObject({ state: 'accepted' });
+  if (receipt.state !== 'accepted') throw new Error('Expected accepted receipt');
+  const ref = receipt.work;
+  await emit({ kind: 'ownership', form: 'systemd' });
+
+  const done = gate<void>();
+  const off = runtime.registry.onPublish(() => {
+    const state = work(ref).state;
+    if (state === 'interrupted' || state === 'running') done.resolve();
+  });
+
+  liveWorkspaces.delete(workspaceId);
+  ready.resolve(live(ref));
+  await done.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  off();
+
+  expect(submitted).toEqual([]);
+  expect(stopped).toEqual([ref]);
+  expect(used()).toBe(0);
+});
+
+it('blocks permission and question delivery when workspace access is removed between claim and delivery', async () => {
+  const ref = await start('claim-gap');
+  await emit({ kind: 'ownership', form: 'systemd' });
+  await emit({ kind: 'session', sessionId });
+  await submit(ref);
+  await emit(permission(ref));
+  await emit({
+    ...ref,
+    kind: 'question',
+    requestId: id('question'),
+    questions: [
+      {
+        question: 'Proceed?',
+        header: 'Confirm',
+        multiSelect: false,
+        options: [{ label: 'Yes', description: 'Continue' }],
+      },
+    ],
+    answerable: true,
+    deadline: null,
+    cause: null,
+    outcome: null,
+  });
+
+  const liveWorkspaces = new Set<string>([workspaceId]);
+  const livePeer: ProfileContext = {
+    ...peer,
+    check: async () => {
+      if (!liveWorkspaces.has(workspaceId))
+        throw new ProfileFailure('NOT_PERMITTED');
+    },
+  };
+
+  const origWithLock = runtime.registry.journal.withLock.bind(
+    runtime.registry.journal,
+  );
+  jest
+    .spyOn(runtime.registry.journal, 'withLock')
+    .mockImplementationOnce(async (fn) => {
+      const result = await origWithLock(fn);
+      liveWorkspaces.delete(workspaceId);
+      return result;
+    });
+
+  await expect(
+    handlers()['permission.respond'](
+      {
+        ...command('op-perm-gap'),
+        ...ref,
+        requestId: id('permission'),
+        value: { decision: 'allow' },
+      },
+      livePeer,
+    ),
+  ).rejects.toMatchObject({ code: 'NOT_PERMITTED' });
+  expect(answered).toEqual([]);
+  expect(
+    runtime.registry.getWorkEntry(ref)?.cards.get(id('permission'))?.card
+      .outcome,
+  ).toBeNull();
+
+  liveWorkspaces.add(workspaceId);
+  jest
+    .spyOn(runtime.registry.journal, 'withLock')
+    .mockImplementationOnce(async (fn) => {
+      const result = await origWithLock(fn);
+      liveWorkspaces.delete(workspaceId);
+      return result;
+    });
+
+  await expect(
+    handlers()['question.respond'](
+      {
+        ...command('op-quest-gap'),
+        ...ref,
+        requestId: id('question'),
+        answers: { 'Proceed?': 'Yes' },
+      },
+      livePeer,
+    ),
+  ).rejects.toMatchObject({ code: 'NOT_PERMITTED' });
+  expect(answered).toEqual([]);
+  expect(
+    runtime.registry.getWorkEntry(ref)?.cards.get(id('question'))?.card.outcome,
+  ).toBeNull();
 });

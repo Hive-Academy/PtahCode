@@ -91,12 +91,28 @@ describe('ProfileAccess', () => {
         (w) => live.has(w),
       );
       expect(access.allows(workspaceId)).toBe(true);
+      expect(access.hasLiveWorkspace()).toBe(true);
+      expect(
+        await access.permits('capacity.set', {
+          controllerId: id('c'),
+          operationId: id('op-cap'),
+          limit: 2,
+        }),
+      ).toBe(true);
       expect(await access.session({ workspaceId, sessionId })).toBe(true);
       expect(await access.permits('work.get', ref)).toBe(true);
       expect(await access.work(ref)).toBeDefined();
 
       live.delete(workspaceId);
       expect(access.allows(workspaceId)).toBe(false);
+      expect(access.hasLiveWorkspace()).toBe(false);
+      expect(
+        await access.permits('capacity.set', {
+          controllerId: id('c'),
+          operationId: id('op-cap-2'),
+          limit: 2,
+        }),
+      ).toBe(false);
       expect(await access.session({ workspaceId, sessionId })).toBe(false);
       expect(await access.permits('work.get', ref)).toBe(false);
       expect(await access.work(ref)).toBeUndefined();
@@ -121,6 +137,7 @@ describe('ProfileAccess', () => {
         (w) => live.has(w),
       );
       expect(admin.allows(workspaceId)).toBe(true);
+      expect(admin.hasLiveWorkspace()).toBe(true);
       expect(
         await admin.permits('admin.work.stop', {
           ...ref,

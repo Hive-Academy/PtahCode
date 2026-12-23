@@ -91,6 +91,12 @@ export class ProfileAccess {
           this.grant.workspaceIds.includes(workspaceId)))
     );
   }
+  hasLiveWorkspace(): boolean {
+    return (
+      this.current() &&
+      (!this.grant || this.grant.workspaceIds.some((id) => this.allows(id)))
+    );
+  }
   async session(session: Session): Promise<boolean> {
     if (!this.allows(session.workspaceId)) return false;
     if (this.grant) {
@@ -105,6 +111,7 @@ export class ProfileAccess {
   }
   async permits(method: string, input: Input): Promise<boolean> {
     if (!this.current()) return false;
+    if (method === 'capacity.set' && !this.hasLiveWorkspace()) return false;
     const target = 'target' in input ? input.target : input;
     if (!('workspaceId' in target) || target.workspaceId === null) return true;
     if (!this.allows(target.workspaceId)) return false;
