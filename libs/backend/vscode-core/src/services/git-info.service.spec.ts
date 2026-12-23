@@ -80,14 +80,16 @@ const mockSpawn = jest.fn();
 // The fakes below classify a call by its subcommand, so the host options that
 // exec-git puts first (covered in exec-git.spec.ts) are removed at the boundary.
 const mockWithoutHostOptions = (args: readonly string[]): string[] => {
-  const { GIT_HOST_OPTION_ARGS } = jest.requireActual<
+  const { GIT_HOST_BASE_OPTION_ARGS, GIT_HOST_OPTION_ARGS } = jest.requireActual<
     typeof import('../utils/exec-git')
   >('../utils/exec-git');
-  const prefix = args.slice(0, GIT_HOST_OPTION_ARGS.length);
-  if (JSON.stringify(prefix) !== JSON.stringify(GIT_HOST_OPTION_ARGS)) {
-    throw new Error(`git call without the host options: ${args.join(' ')}`);
+  // The full prefix goes to read subcommands, the short one to the rest.
+  for (const host of [GIT_HOST_OPTION_ARGS, GIT_HOST_BASE_OPTION_ARGS]) {
+    if (JSON.stringify(args.slice(0, host.length)) === JSON.stringify(host)) {
+      return args.slice(host.length);
+    }
   }
-  return args.slice(GIT_HOST_OPTION_ARGS.length);
+  throw new Error(`git call without the host options: ${args.join(' ')}`);
 };
 jest.mock('cross-spawn', () => ({
   __esModule: true,

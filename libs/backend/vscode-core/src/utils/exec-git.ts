@@ -564,24 +564,77 @@ const GIT_DETERMINISTIC_ENV: Readonly<Record<string, string>> = {
  * Options placed before the subcommand of every git child this module starts.
  *
  * - `core.fsmonitor=false` never starts a file monitor program named in the
- *   repository configuration.
+ *   repository configuration. Every subcommand gets it. On a git through
+ *   2.35.1 the value names a hook program that does not exist, so git does a
+ *   full scan.
  * - `safe.bareRepository=explicit` stops git from using a directory that has
  *   no `.git` entry as a repository, unless `--git-dir` or `GIT_DIR` names it.
  *   Linked worktrees and submodules have a `.git` file, so they are not
- *   affected. A git older than 2.38 ignores the unknown key.
+ *   affected. A git older than 2.38 ignores the unknown key. Only the
+ *   subcommands in `GIT_HOOK_FREE_VERBS` get it (see below).
+ *
+ * Git hands `-c` options to every program it starts, hooks included. A hook
+ * that runs git in a bare repository would be refused. So the bare option is
+ * kept off the subcommands that can start a hook. A filter, a text conversion
+ * program or an external diff program that a read subcommand starts also
+ * receives the option, and its own git call in a bare repository is refused.
+ * A bare repository used as a workspace root, with `cwd` set to it, is
+ * refused for the read subcommands unless the caller passes `--git-dir` or
+ * `GIT_DIR`.
  *
  * A `-c` option in the caller's own arguments comes later, so it still wins.
- * User hooks and filters are not changed. A bare repository used as a
- * workspace root, with `cwd` set to it, is refused unless the caller passes
- * `--git-dir` or `GIT_DIR`. Git also hands these options to the programs it
- * starts, so a hook that runs git in a directory without `.git` is refused too.
+ * User hooks and filters are not changed.
  */
-export const GIT_HOST_OPTION_ARGS: readonly string[] = [
+export const GIT_HOST_BASE_OPTION_ARGS: readonly string[] = [
   '-c',
   'core.fsmonitor=false',
+];
+
+export const GIT_HOST_OPTION_ARGS: readonly string[] = [
+  ...GIT_HOST_BASE_OPTION_ARGS,
   '-c',
   'safe.bareRepository=explicit',
 ];
+
+/**
+ * Read subcommands that start no hook. `execGit` runs them with
+ * `GIT_OPTIONAL_LOCKS=0`, so a status read does not write the index either.
+ * Any other subcommand, or an argument list that starts with another option,
+ * gets only `GIT_HOST_BASE_OPTION_ARGS`.
+ */
+const GIT_HOOK_FREE_VERBS: ReadonlySet<string> = new Set([
+  'blame',
+  'cat-file',
+  'check-ignore',
+  'diff',
+  'diff-files',
+  'diff-index',
+  'diff-tree',
+  'for-each-ref',
+  'log',
+  'ls-files',
+  'ls-tree',
+  'merge-base',
+  'rev-list',
+  'rev-parse',
+  'show',
+  'show-ref',
+  'status',
+]);
+
+/** Leading global flags that take no value and do not change the subcommand. */
+const GIT_VALUELESS_GLOBAL_FLAGS: ReadonlySet<string> = new Set([
+  '--no-optional-locks',
+  '--no-pager',
+]);
+
+/** The host options for one argument list. */
+export function gitHostOptionArgs(args: readonly string[]): readonly string[] {
+  const verb = args.find((arg) => !GIT_VALUELESS_GLOBAL_FLAGS.has(arg));
+  return verb !== undefined && GIT_HOOK_FREE_VERBS.has(verb)
+    ? GIT_HOST_OPTION_ARGS
+    : GIT_HOST_BASE_OPTION_ARGS;
+}
 
 export interface ExecGitOptions {
   /** Persist a managed mutation fence before a Git child may be started. */
@@ -719,7 +772,7 @@ function spawnGitChild(
   if (spawner) {
     const handle = spawner.spawnProcess({
       command: gitCommand(),
-      args: [...GIT_HOST_OPTION_ARGS, ...args],
+      args: [...gitHostOptionArgs(args), ...args],
       cwd,
       env,
     });
@@ -744,7 +797,7 @@ function spawnGitChild(
     };
   }
 
-  const child = crossSpawn(gitCommand(), [...GIT_HOST_OPTION_ARGS, ...args], {
+  const child = crossSpawn(gitCommand(), [...gitHostOptionArgs(args), ...args], {
     cwd,
     stdio: ['pipe', 'pipe', 'pipe'],
     env,

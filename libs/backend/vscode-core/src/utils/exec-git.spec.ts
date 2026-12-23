@@ -90,7 +90,9 @@ import {
   GitOutputLimitError,
   GitProcessGate,
   GitQueueDeadlineError,
+  GIT_HOST_BASE_OPTION_ARGS,
   GIT_HOST_OPTION_ARGS,
+  gitHostOptionArgs,
   GitTimeoutError,
   isIndexLockFailure,
   resetGitProcessGateForTests,
@@ -431,12 +433,53 @@ describe('host git options', () => {
   });
 
   it('names the file monitor and bare repository options', () => {
+    expect(GIT_HOST_BASE_OPTION_ARGS).toEqual(['-c', 'core.fsmonitor=false']);
     expect(GIT_HOST_OPTION_ARGS).toEqual([
       '-c',
       'core.fsmonitor=false',
       '-c',
       'safe.bareRepository=explicit',
     ]);
+  });
+
+  it.each([
+    'status',
+    'rev-parse',
+    'log',
+    'diff',
+    'show',
+    'for-each-ref',
+    'ls-files',
+  ])('gives the bare repository option to the read subcommand %s', (verb) => {
+    expect(gitHostOptionArgs([verb, '-q'])).toBe(GIT_HOST_OPTION_ARGS);
+  });
+
+  it.each(['commit', 'merge', 'checkout', 'rebase', 'push', 'worktree'])(
+    'keeps the bare repository option off the hook-capable subcommand %s',
+    async (verb) => {
+      await execGit([verb], WS);
+
+      expect(mockSpawn.mock.calls[0][1]).toEqual([
+        ...GIT_HOST_BASE_OPTION_ARGS,
+        verb,
+      ]);
+    },
+  );
+
+  it('gives only the file monitor option when the arguments start with an option', () => {
+    expect(gitHostOptionArgs([])).toBe(GIT_HOST_BASE_OPTION_ARGS);
+    expect(gitHostOptionArgs(['-c', 'a=b', 'status'])).toBe(
+      GIT_HOST_BASE_OPTION_ARGS,
+    );
+  });
+
+  it('skips leading flags without a value when it finds the subcommand', () => {
+    expect(gitHostOptionArgs(['--no-optional-locks', 'diff', '--stat'])).toBe(
+      GIT_HOST_OPTION_ARGS,
+    );
+    expect(gitHostOptionArgs(['--no-optional-locks', 'commit'])).toBe(
+      GIT_HOST_BASE_OPTION_ARGS,
+    );
   });
 
   it('puts the options before the subcommand for execGit', async () => {
@@ -463,7 +506,7 @@ describe('host git options', () => {
     await execGit(['-c', 'core.fsmonitor=true', 'status'], WS);
 
     expect(mockSpawn.mock.calls[0][1]).toEqual([
-      ...GIT_HOST_OPTION_ARGS,
+      ...GIT_HOST_BASE_OPTION_ARGS,
       '-c',
       'core.fsmonitor=true',
       'status',
