@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2589_2d61
-status: in_progress
+status: in_review
 type: FEATURE
 title: Start and use remote machine sessions from the normal chat window
 depends_on: []
