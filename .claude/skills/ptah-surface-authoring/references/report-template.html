@@ -163,10 +163,15 @@ const CHANNEL_VARS = new Set(['--b1', '--b2', '--b3', '--bc', '--bcm']);
 const BARE_OKLCH = /^(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none)\s+(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none)\s+(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:deg|rad|grad|turn)?|none)(?:\s*\/\s*(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none))?$/i;
 let nonce = null;
 let pendingUrl = null;
+const contentHeight = () => {
+  const body = document.body;
+  const style = getComputedStyle(body);
+  const margins = (parseFloat(style.marginTop) || 0) + (parseFloat(style.marginBottom) || 0);
+  return Math.ceil(Math.max(body.getBoundingClientRect().height, body.scrollHeight) + margins);
+};
 const sendHeight = () => {
   if (!nonce) return;
-  const px = Math.max(160, Math.min(1600,
-    Math.ceil(document.body.getBoundingClientRect().height)));
+  const px = Math.max(160, Math.min(1600, contentHeight()));
   parent.postMessage({ type: 'height', px, nonce }, '*');
 };
 addEventListener('message', (event) => {
@@ -192,12 +197,16 @@ addEventListener('message', (event) => {
   }
 });
 new ResizeObserver(sendHeight).observe(document.body);
+new MutationObserver(sendHeight).observe(document.body, {
+  subtree: true, childList: true, characterData: true, attributes: true,
+});
 addEventListener('click', (event) => {
   if (parent === window) return;
   const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
   if (!link) return;
   const url = new URL(link.href, location.href);
   if (!['http:', 'https:'].includes(url.protocol)) return;
+  if (url.href.split('#')[0] === location.href.split('#')[0]) return;
   event.preventDefault();
   if (nonce) {
     parent.postMessage({ type: 'open-link', url: url.href, nonce }, '*');
