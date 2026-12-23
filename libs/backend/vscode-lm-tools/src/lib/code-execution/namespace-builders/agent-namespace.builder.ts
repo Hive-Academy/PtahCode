@@ -718,12 +718,16 @@ export function buildAgentNamespace(
     const resolutionStartedAt = performance.now();
     try {
       AgentSpawnEnvironment.rejectPiAuthorityFields(rawRequest, force);
-      if (AgentSpawnEnvironment.piCall)
+      if (AgentSpawnEnvironment.piCall) {
         AgentSpawnEnvironment.checkPiRegistryTarget(
           rawRequest.cli,
           rawRequest.ptahCliId,
           !rawRequest.resumeSessionId,
         );
+        if (rawRequest.ptahCliId) {
+          AgentSpawnEnvironment.checkPiConfiguredOptions(rawRequest);
+        }
+      }
       if (rawRequest.phase) parsePhaseDispatch(rawRequest.phase);
       assertNativeConnection(rawRequest);
       assertEffort(rawRequest.effort);
@@ -859,6 +863,9 @@ export function buildAgentNamespace(
           request.ptahCliId,
           !request.resumeSessionId,
         );
+        if (request.ptahCliId) {
+          AgentSpawnEnvironment.checkPiConfiguredOptions(request);
+        }
         if (
           !card ||
           (!request.cli && !request.ptahCliId) ||
@@ -1486,6 +1493,20 @@ export function buildAgentNamespace(
     control: async (agentId, messageId, action, confirmDuplicateRisk) => {
       if (!AgentId.validate(agentId))
         throw new AgentMessageError('not_found', 'Agent not found.');
+      if (AgentSpawnEnvironment.piCall) {
+        // Pi messages have no envelope, so the coordinator does not know them.
+        // getStatus refuses a lane of another chat.
+        agentProcessManager.getStatus(agentId);
+        if (
+          action !== 'cancel' ||
+          !agentProcessManager.cancelPendingAgentMessage(agentId, messageId)
+        )
+          throw new AgentMessageError(
+            'not_found',
+            'The message is not pending, so it cannot be cancelled.',
+          );
+        return agentProcessManager.getAgentMessageStatus(agentId, messageId);
+      }
       const coordinator = deps.getMessageCoordinator?.();
       if (!coordinator) {
         throw new Error(

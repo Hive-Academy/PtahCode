@@ -921,6 +921,106 @@ describe('buildAgentNamespace — spawn (ptahCliId)', () => {
     expect(processManager.spawnFromSdkHandle).toHaveBeenCalledTimes(1);
   });
 
+  it('refuses effort and files on a configured Pi spawn and forwards all supported options', async () => {
+    const folder = AgentSpawnEnvironment.piFolder(process.cwd());
+    const { deps, mocks } = makeDeps({
+      getWorkspaceRoot: () => folder,
+      resolveAgentRole: jest.fn(async (_root, name) => ({
+        ...ROLE_DEFINITION,
+        name,
+      })),
+    });
+    const registry = mocks.registry;
+    if (!registry) throw new Error('Expected a fake registry');
+    registry.spawnAgent.mockResolvedValue({
+      handle: { id: 'h' } as unknown as SdkHandle,
+      agentName: 'MyAgent',
+      setAgentId: jest.fn(),
+    });
+    mocks.processManager.spawnFromSdkHandle.mockResolvedValue({
+      agentId: 'spawned-1',
+    } as SpawnAgentResult);
+    const configuredAgent = {
+      name: 'MyAgent',
+      providerId: 'anthropic',
+      model: 'claude-sonnet',
+      modelTier: 'haiku' as const,
+      credentialSource: 'instance' as const,
+      updatedAt: 1,
+    };
+    const runWithCard = (
+      extra: Record<string, unknown>,
+      cardOptions: Record<string, unknown>,
+    ) =>
+      AgentSpawnEnvironment.withPiCall(
+        {
+          ownerId: 'owner',
+          chatMode: 'ask',
+          check: jest.fn(),
+          card: {
+            action: 'spawn',
+            target: 'ptah-cli',
+            targetId: 'agent-a',
+            folder,
+            instruction: 'review',
+            effectiveMode: 'ask',
+            proposedMode: 'ask',
+            network: true,
+            separateLaneSpending: true,
+            configuredAgent,
+            options: cardOptions,
+          },
+        },
+        () =>
+          buildAgentNamespace(deps).spawn({
+            task: 'review',
+            ptahCliId: 'agent-a',
+            permission: 'ask',
+            ...extra,
+          } as SpawnAgentRequest),
+      );
+
+    await expect(
+      runWithCard({ effort: 'low' }, { effort: 'low' }),
+    ).rejects.toThrow(/saved agent/i);
+    await expect(
+      runWithCard({ files: ['src/app.ts'] }, { files: ['src/app.ts'] }),
+    ).rejects.toThrow(/task text/i);
+    expect(registry.spawnAgent).not.toHaveBeenCalled();
+
+    const supported = {
+      model: 'claude-sonnet',
+      modelTier: 'haiku' as const,
+      role: 'reviewer',
+      deliverables: ['report.md'],
+      taskFolder: '.ptah/specs/demo',
+      timeout: 45_000,
+    };
+    await expect(runWithCard(supported, supported)).resolves.toMatchObject({
+      agentId: 'spawned-1',
+    });
+    expect(registry.spawnAgent).toHaveBeenCalledWith(
+      'agent-a',
+      'review',
+      expect.objectContaining({
+        model: 'claude-sonnet',
+        modelTier: 'haiku',
+        role: expect.objectContaining({ name: 'reviewer' }),
+        deliverables: ['report.md'],
+      }),
+    );
+    expect(mocks.processManager.spawnFromSdkHandle).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        model: 'claude-sonnet',
+        taskFolder: '.ptah/specs/demo',
+        deliverables: ['report.md'],
+        timeout: 45_000,
+        roleStamp: expect.objectContaining({ role: 'reviewer' }),
+      }),
+    );
+  });
+
   it('routes through registry.spawnAgent and wires agentId back onto the SDK handle', async () => {
     const setAgentId = jest.fn();
     const { deps, mocks } = makeDeps();

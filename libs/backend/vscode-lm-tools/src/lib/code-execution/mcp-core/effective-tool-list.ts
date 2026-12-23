@@ -370,7 +370,8 @@ export function nativeToolDefinition(
         ...tool.inputSchema,
         properties: Object.fromEntries(
           Object.entries(tool.inputSchema.properties ?? {}).filter(
-            ([key]) => key !== 'delivery',
+            // Pi messages have no envelope that could match a repeated key.
+            ([key]) => key !== 'delivery' && key !== 'idempotencyKey',
           ),
         ),
         additionalProperties: false,

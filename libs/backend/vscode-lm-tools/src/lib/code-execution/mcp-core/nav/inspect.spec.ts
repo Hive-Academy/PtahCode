@@ -718,6 +718,56 @@ describe('handleInspect', () => {
     },
   );
 
+  it('does not fetch a missing object with a program that the repository names', async () => {
+    const git = (...args: string[]) =>
+      execFileSync('git', args, { cwd: root, stdio: 'pipe' });
+    git('init', '-q');
+    git('add', 'src');
+    git(
+      '-c',
+      'user.email=test@example.invalid',
+      '-c',
+      'user.name=Test',
+      'commit',
+      '-qm',
+      'initial',
+    );
+    const file = path.join('src', 'note.txt');
+    const id = git('rev-parse', 'HEAD:src/note.txt').toString().trim();
+    await rm(path.join(root, '.git', 'objects', id.slice(0, 2), id.slice(2)), {
+      force: true,
+    });
+    await writeFile(path.join(root, file), 'changed');
+    const marker = path.join(root, 'started').split(path.sep).join('/');
+    git('config', 'core.repositoryformatversion', '1');
+    git('config', 'extensions.partialClone', 'origin');
+    git('config', 'remote.origin.url', root);
+    git('config', 'remote.origin.promisor', 'true');
+    git(
+      'config',
+      'remote.origin.uploadpack',
+      `echo started > "${marker}"; false`,
+    );
+    const { runGit: _fake, ...real } = deps;
+    const reply = await handleInspect(
+      {
+        ops: [
+          { op: 'git', action: 'status' },
+          { op: 'git', action: 'diff_stat' },
+          { op: 'git', action: 'log' },
+        ],
+      },
+      real,
+    );
+    // Git ran: only the diff needs the missing object.
+    expect(JSON.stringify(reply)).toContain('ops=3 ok=2 failed=1');
+    expect(JSON.stringify(reply)).toContain('src/note.txt');
+    expect(fs.existsSync(marker)).toBe(false);
+    // The settings do start the program in a plain Git call.
+    expect(() => git('diff', '--stat')).toThrow();
+    expect(fs.existsSync(marker)).toBe(true);
+  });
+
   it('accepts a second registered workspace root', async () => {
     const secondRoot = await mkdtemp(
       path.join(os.tmpdir(), 'ptah-inspect-root-b-'),

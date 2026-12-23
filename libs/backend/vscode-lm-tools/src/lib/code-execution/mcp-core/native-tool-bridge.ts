@@ -742,6 +742,9 @@ export class NativeToolBridge {
     const targetId = spawn.resume_session_id;
     if (!targetId && !spawn.cli && !spawn.ptahCliId)
       throw new Error('Choose a cli or ptahCliId for Pi lane approval.');
+    if (spawn.ptahCliId) {
+      AgentSpawnEnvironment.checkPiConfiguredOptions(spawn);
+    }
     const folder =
       spawn.workingDirectory === undefined && targetId
         ? undefined

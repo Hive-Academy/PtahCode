@@ -19,6 +19,19 @@ export const SAFE_GIT: readonly string[] = [
   'safe.bareRepository=explicit',
 ];
 
+/**
+ * Environment for the same calls. Git can fetch an object that is missing, and
+ * the repository names the program for that. A read works with local data only.
+ * Older Git does not know the first variable, so the second one blocks fetches.
+ */
+export function safeGitEnv(): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    GIT_NO_LAZY_FETCH: '1',
+    GIT_ALLOW_PROTOCOL: 'none',
+  };
+}
+
 let version: Promise<string> | undefined;
 
 /** Older Git ignores `GIT_CONFIG_COUNT`, so its filters cannot be turned off. */
@@ -64,7 +77,12 @@ async function withoutRepositoryFilters(
       '^filter\\.',
     ];
     listed = (
-      await execFile('git', args, { cwd, timeout: 10_000, windowsHide: true })
+      await execFile('git', args, {
+        cwd,
+        env: safeGitEnv(),
+        timeout: 10_000,
+        windowsHide: true,
+      })
     ).stdout;
   } catch (error: unknown) {
     // Exit code 1 means that no filter is set.
@@ -76,7 +94,7 @@ async function withoutRepositoryFilters(
     if (fields[i] === 'global' || fields[i] === 'system') continue;
     filters.add(fields[i + 1].slice(0, fields[i + 1].lastIndexOf('.')));
   }
-  const env = { ...process.env };
+  const env = safeGitEnv();
   let count = Number(env['GIT_CONFIG_COUNT']) || 0;
   for (const filter of filters)
     for (const [key, value] of [
@@ -100,7 +118,7 @@ export async function runSafeGit(
   const compares = args.includes('status') || args.includes('diff');
   const result = await execFile('git', [...SAFE_GIT, ...args], {
     cwd,
-    ...(compares ? { env: await withoutRepositoryFilters(cwd) } : {}),
+    env: compares ? await withoutRepositoryFilters(cwd) : safeGitEnv(),
     timeout: 10_000,
     maxBuffer: 1_000_000,
     windowsHide: true,

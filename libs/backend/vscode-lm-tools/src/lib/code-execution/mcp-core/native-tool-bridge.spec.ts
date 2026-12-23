@@ -251,9 +251,17 @@ describe('native Ptah bridge', () => {
     const decide = jest
       .fn()
       .mockResolvedValue({ taskType: 'FEATURE', depth: 'Full' });
-    const cancel = jest.fn().mockResolvedValue({ state: 'cancelled' });
+    const cancel = jest.fn().mockReturnValueOnce(true).mockReturnValue(false);
+    const getStatus = jest.fn();
     const agent = buildAgentNamespace({
-      getMessageCoordinator: () => ({ cancel }),
+      agentProcessManager: {
+        getStatus,
+        cancelPendingAgentMessage: cancel,
+        getAgentMessageStatus: () => ({
+          status: 'failed',
+          reason: 'cancelled',
+        }),
+      },
       getWorkspaceRoot: () => root,
       logger: f.deps.logger,
     } as unknown as Parameters<typeof buildAgentNamespace>[0]);
@@ -271,10 +279,13 @@ describe('native Ptah bridge', () => {
       action: 'cancel',
     };
     await f.call('ptah_agent_message_control', control);
-    expect(cancel).toHaveBeenCalledWith(control.agentId, messageId, {
-      kind: 'parent',
-      sessionId: 'owner',
-    });
+    expect(getStatus).toHaveBeenCalledWith(control.agentId);
+    expect(cancel).toHaveBeenCalledWith(control.agentId, messageId);
+    // The message left the queue.
+    await expect(
+      f.call('ptah_agent_message_control', control),
+    ).rejects.toThrow();
+    cancel.mockClear();
     await expect(
       f.call('ptah_agent_message_control', { ...control, action: 'retry' }),
     ).rejects.toThrow();
@@ -284,7 +295,7 @@ describe('native Ptah bridge', () => {
     await expect(
       f.call('ptah_agent_message_ack', { messageId, state: 'read' }),
     ).rejects.toThrow();
-    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(cancel).not.toHaveBeenCalled();
     if (!f.session) throw new Error('Missing fixture');
     f.change({ ...f.session, capability: 'read-only', chatMode: 'plan' });
     await expect(f.call('ptah_route_decide', args)).rejects.toThrow();
@@ -292,7 +303,7 @@ describe('native Ptah bridge', () => {
       f.call('ptah_agent_message_control', control),
     ).rejects.toThrow();
     expect(decide).toHaveBeenCalledTimes(1);
-    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(cancel).not.toHaveBeenCalled();
   });
 
   it('keeps child preview behind the live tool catalog', async () => {
@@ -660,6 +671,14 @@ describe('native Ptah bridge', () => {
     );
     expect(tool).toBeDefined();
     expect(tool?.inputSchema.properties).not.toHaveProperty('delivery');
+    expect(tool?.inputSchema.properties).not.toHaveProperty('idempotencyKey');
+    await expect(
+      f.call('ptah_agent_message', {
+        agentId: 'owned',
+        message: 'text',
+        idempotencyKey: 'again',
+      }),
+    ).rejects.toThrow();
     for (const delivery of ['now', 'steer', 'queue'])
       await expect(
         f.call('ptah_agent_message', {
@@ -789,6 +808,32 @@ describe('native Ptah bridge', () => {
         folder: root,
       }),
     );
+    manager.previewPiLane.mockClear();
+    await expect(
+      f.bridge.previewLane(
+        'turn',
+        'ptah_agent_spawn',
+        {
+          task: 'inspect',
+          ptahCliId: 'configured',
+          effort: 'low',
+        },
+        manager,
+      ),
+    ).rejects.toThrow(/saved agent/i);
+    await expect(
+      f.bridge.previewLane(
+        'turn',
+        'ptah_agent_spawn',
+        {
+          task: 'inspect',
+          ptahCliId: 'configured',
+          files: ['a.ts'],
+        },
+        manager,
+      ),
+    ).rejects.toThrow(/task text/i);
+    expect(manager.previewPiLane).not.toHaveBeenCalled();
   });
   it('binds enforce verification to the approved configured agent and options', async () => {
     const f = fixture();
