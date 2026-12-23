@@ -466,22 +466,6 @@ describe('host git options', () => {
     },
   );
 
-  it('gives only the file monitor option when the arguments start with an option', () => {
-    expect(gitHostOptionArgs([])).toBe(GIT_HOST_BASE_OPTION_ARGS);
-    expect(gitHostOptionArgs(['-c', 'a=b', 'status'])).toBe(
-      GIT_HOST_BASE_OPTION_ARGS,
-    );
-  });
-
-  it('skips leading flags without a value when it finds the subcommand', () => {
-    expect(gitHostOptionArgs(['--no-optional-locks', 'diff', '--stat'])).toBe(
-      GIT_HOST_OPTION_ARGS,
-    );
-    expect(gitHostOptionArgs(['--no-optional-locks', 'commit'])).toBe(
-      GIT_HOST_BASE_OPTION_ARGS,
-    );
-  });
-
   it('puts the options before the subcommand for execGit', async () => {
     await execGit(['status', '--porcelain=v2'], WS);
 
@@ -506,7 +490,7 @@ describe('host git options', () => {
     await execGit(['-c', 'core.fsmonitor=true', 'status'], WS);
 
     expect(mockSpawn.mock.calls[0][1]).toEqual([
-      ...GIT_HOST_BASE_OPTION_ARGS,
+      ...GIT_HOST_OPTION_ARGS,
       '-c',
       'core.fsmonitor=true',
       'status',

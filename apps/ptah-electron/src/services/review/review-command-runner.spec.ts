@@ -1,8 +1,13 @@
 import * as childProcess from 'node:child_process';
 import { PassThrough } from 'node:stream';
-import { mkdtemp, mkdir, rm, symlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import {
+  GIT_HOST_BASE_OPTION_ARGS,
+  GIT_HOST_OPTION_ARGS,
+  parseGitCommand,
+} from '@ptah-extension/platform-core';
 import { ReviewCommandRunner, ReviewCommandScopeError } from './review-command-runner';
 
 jest.mock('node:child_process', () => {
@@ -314,12 +319,35 @@ describe('ReviewCommandRunner', () => {
   });
   beforeEach(() => {
     jest.mocked(childProcess.spawn).mockImplementation((_command, args) =>
-      mockChild(args?.[0] === '-e' || args?.[0] === 'ls-files'));
+      mockChild(args?.[0] === '-e' || parseGitCommand(args ?? []).subcommand === 'ls-files'));
   });
 
   afterEach(() => {
     jest.mocked(childProcess.spawn).mockReset();
   });
+
+  it('puts the host git options before the arguments of a git command', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ptah-review-host-options-'));
+    const spawn = jest.mocked(childProcess.spawn);
+    try {
+      // A path with a space, as on a Windows profile directory.
+      const checkout = join(root, 'repo with space');
+      const attempts = join(root, 'attempts');
+      await Promise.all([mkdir(checkout), mkdir(attempts)]);
+      const runner = new ReviewCommandRunner(async () => ({ repoRoot: checkout, attemptsRoot: attempts }), logger, undefined, emptyQuery);
+
+      await runner.run(repoA, 'git', ['worktree', 'list', '--porcelain'], checkout, 1_000);
+      await runner.run(repoA, 'git', ['fetch', '--no-tags', 'origin', '+refs/pull/123/head'], checkout, 1_000);
+
+      const [list, fetch] = spawn.mock.calls;
+      expect(list[1]).toEqual([...GIT_HOST_OPTION_ARGS, 'worktree', 'list', '--porcelain']);
+      expect(fetch[1]).toEqual([...GIT_HOST_BASE_OPTION_ARGS, 'fetch', '--no-tags', 'origin', '+refs/pull/123/head']);
+      expect(list[2]).toMatchObject({ cwd: await realpath(checkout), shell: false });
+    } finally {
+      spawn.mockClear();
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 30_000);
 
   it('permits only the exact repository-root maintenance commands', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ptah-review-root-commands-'));

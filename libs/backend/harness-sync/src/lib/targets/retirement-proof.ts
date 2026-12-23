@@ -11,6 +11,7 @@
  */
 
 import { execFile } from 'child_process';
+import { withGitHostOptions } from '@ptah-extension/platform-core';
 import type { Stats } from 'fs';
 import { lstat } from 'fs/promises';
 import { basename, isAbsolute, join, resolve } from 'path';
@@ -144,7 +145,7 @@ const execGit: GitRunner = (args, cwd) =>
     for (const name of GIT_LOCATION_ENV) delete env[name];
     execFile(
       'git',
-      [...args],
+      withGitHostOptions(args),
       {
         cwd,
         env,

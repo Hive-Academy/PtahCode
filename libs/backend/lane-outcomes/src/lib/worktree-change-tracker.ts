@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { lstat, readFile, readlink, realpath } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
+import { withGitHostOptions } from '@ptah-extension/platform-core';
 
 const sha = /^[0-9a-f]{40}$/;
 const maxBytes = 32 * 1024 * 1024;
@@ -27,7 +28,7 @@ function toleranceFor(mtimeMs: number): number {
 // spec exercising an unrelated module that merely imports this file
 // transitively) must not crash on require() before any test even runs.
 async function git(cwd: string, args: string[]): Promise<string> {
-  const { stdout } = await promisify(execFile)('git', ['--no-optional-locks', ...args], {
+  const { stdout } = await promisify(execFile)('git', withGitHostOptions(['--no-optional-locks', ...args]), {
     cwd, windowsHide: true, timeout: 10000, maxBuffer: maxBytes, encoding: 'buffer',
   });
   return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(stdout);
