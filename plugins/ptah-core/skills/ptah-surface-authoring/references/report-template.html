@@ -152,11 +152,14 @@ footer.wrap { padding: 16px 16px 28px; font-size: 12px; }
 <footer class="wrap muted">Sample data - replace before publishing</footer>
 <script>
 document.querySelectorAll('[data-w]').forEach((el) => { el.style.width = el.dataset.w + '%'; });
+const CHANNEL_VARS = new Set(['--b1', '--b2', '--b3', '--bc', '--bcm']);
+const COLOR_PREFIXES = ['#', 'oklch(', 'rgb', 'hsl', 'color(', 'var('];
 let nonce = null;
+let pendingUrl = null;
 const sendHeight = () => {
   if (!nonce) return;
   const px = Math.max(160, Math.min(1600,
-    Math.ceil(document.documentElement.scrollHeight)));
+    Math.ceil(document.body.getBoundingClientRect().height)));
   parent.postMessage({ type: 'height', px, nonce }, '*');
 };
 addEventListener('message', (event) => {
@@ -168,18 +171,34 @@ addEventListener('message', (event) => {
   nonce = data.nonce;
   document.documentElement.dataset.theme = data.mode;
   for (const [name, value] of Object.entries(data.vars)) {
-    if (typeof value === 'string') document.documentElement.style.setProperty(name, value);
+    if (typeof value !== 'string') continue;
+    const trimmed = value.trim();
+    const lower = trimmed.toLowerCase();
+    const resolved = CHANNEL_VARS.has(name) &&
+      !COLOR_PREFIXES.some((prefix) => lower.startsWith(prefix))
+      ? `oklch(${trimmed})`
+      : value;
+    document.documentElement.style.setProperty(name, resolved);
   }
   sendHeight();
+  if (pendingUrl) {
+    parent.postMessage({ type: 'open-link', url: pendingUrl, nonce }, '*');
+    pendingUrl = null;
+  }
 });
-new ResizeObserver(sendHeight).observe(document.documentElement);
+new ResizeObserver(sendHeight).observe(document.body);
 addEventListener('click', (event) => {
+  if (parent === window) return;
   const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
   if (!link) return;
   const url = new URL(link.href, location.href);
   if (!['http:', 'https:'].includes(url.protocol)) return;
   event.preventDefault();
-  if (nonce) parent.postMessage({ type: 'open-link', url: url.href, nonce }, '*');
+  if (nonce) {
+    parent.postMessage({ type: 'open-link', url: url.href, nonce }, '*');
+  } else {
+    pendingUrl = url.href;
+  }
 });
 </script>
 </body>
