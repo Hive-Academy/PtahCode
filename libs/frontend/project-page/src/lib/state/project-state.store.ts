@@ -146,6 +146,7 @@ export class ProjectStateStore {
 
   private async pull(rootKey: string, workspaceRoot: string): Promise<void> {
     const pushesBefore = this.pushCount.get(rootKey) ?? 0;
+    const rejectionBefore = this.entry(rootKey)().rejection;
     try {
       const response = await this.rpc.call('harness:get-project-state', {
         workspaceRoot,
@@ -162,9 +163,12 @@ export class ProjectStateStore {
         this.patch(rootKey, { loading: false, error: data.error });
         return;
       }
-      if ((this.pushCount.get(rootKey) ?? 0) !== pushesBefore) {
-        // A push arrived while the read was in flight. It is newer, so the
-        // reply must not replace it (even a missing or other-project reply).
+      if (
+        (this.pushCount.get(rootKey) ?? 0) !== pushesBefore ||
+        this.entry(rootKey)().rejection !== rejectionBefore
+      ) {
+        // A state or rejection push arrived while the read was in flight.
+        // Keep it, including a rejection during the initial load.
         this.patch(rootKey, { loading: false, error: null });
         return;
       }

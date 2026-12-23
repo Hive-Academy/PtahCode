@@ -93,10 +93,10 @@ footer.wrap { padding: 16px 16px 28px; font-size: 12px; }
         <p class="val">12 tasks</p>
         <p class="muted">Sample: finished since the last report.</p>
       </article>
-      <article class="card" aria-labelledby="c-progress">
+      <article class="card" aria-labelledby="c-progress" data-progress="60">
         <h3 id="c-progress">Progress</h3>
-        <p class="val key">60%</p>
-        <div class="bar" role="progressbar" aria-labelledby="c-progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="60"><i data-w="60"></i></div>
+        <p class="val key" data-progress-label></p>
+        <div class="bar" role="progressbar" aria-labelledby="c-progress" aria-valuemin="0" aria-valuemax="100"><i></i></div>
         <p class="muted">Sample: 12 of 20 tasks.</p>
       </article>
       <article class="card need" aria-labelledby="c-need">
@@ -151,7 +151,13 @@ footer.wrap { padding: 16px 16px 28px; font-size: 12px; }
 </main>
 <footer class="wrap muted">Sample data - replace before publishing</footer>
 <script>
-document.querySelectorAll('[data-w]').forEach((el) => { el.style.width = el.dataset.w + '%'; });
+document.querySelectorAll('[data-progress]').forEach((card) => {
+  const progress = Math.max(0, Math.min(100, Number(card.dataset.progress) || 0));
+  card.querySelector('[data-progress-label]').textContent = progress + '%';
+  const bar = card.querySelector('[role="progressbar"]');
+  bar.setAttribute('aria-valuenow', String(progress));
+  bar.querySelector('i').style.width = progress + '%';
+});
 const CHANNEL_VARS = new Set(['--b1', '--b2', '--b3', '--bc', '--bcm']);
 const BARE_OKLCH = /^(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none)\s+(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none)\s+(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:deg|rad|grad|turn)?|none)(?:\s*\/\s*(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none))?$/i;
 let nonce = null;

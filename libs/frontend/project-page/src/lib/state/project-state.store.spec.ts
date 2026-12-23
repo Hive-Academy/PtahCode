@@ -224,6 +224,42 @@ describe('ProjectStateStore', () => {
       });
     });
 
+    describe.each([false, true])('rejection during a pull with prior state: %s', (hasState) => {
+      it.each(['ok', 'missing', 'invalid'] as const)(
+        'keeps the rejection and last good state when the older read returns %s',
+        async (kind) => {
+          const held = hasState ? makeState({ revision: 2 }) : null;
+          if (held) store.applyPull(ROOT, { kind: 'ok', state: held });
+          let release: (value: unknown) => void = () => undefined;
+          call.mockReturnValueOnce(new Promise((resolve) => (release = resolve)));
+          const pending = store.refresh(ROOT);
+          const rejection = {
+            issues: [{ path: 'decisions[0].answer', message: 'not an option' }],
+            at: '2026-01-01T00:00:01.000Z',
+          };
+          store.applyPush(ROOT, { kind: 'rejected', ...rejection });
+          const result = kind === 'ok'
+            ? { kind, state: makeState({ revision: 3 }) }
+            : kind === 'invalid'
+              ? { kind, issues: [] }
+              : { kind };
+          release(ok({ success: true, result }));
+          await pending;
+          expect(store.entry(ROOT)().rejection).toEqual(rejection);
+          expect(store.entry(ROOT)().state).toBe(held);
+          expect(store.entry(ROOT)().loading).toBe(false);
+
+          call.mockResolvedValueOnce(ok({
+            success: true,
+            result: { kind: 'ok', state: makeState({ revision: 4 }) },
+          }));
+          await store.refresh(ROOT);
+          expect(store.entry(ROOT)().rejection).toBeNull();
+          expect(store.entry(ROOT)().state?.revision).toBe(4);
+        },
+      );
+    });
+
     it('still applies a pull that started after the push', async () => {
       store.applyPush(ROOT, { kind: 'ok', state: makeState({ revision: 2 }) });
       call.mockResolvedValue(ok({ success: true, result: { kind: 'missing' } }));
