@@ -316,6 +316,15 @@ export function resolveCliLanePolicy(
     ) {
       throw new Error('Resolved lane differs from Pi instruction approval');
     }
+    if (
+      input.piCall.chatMode === 'yolo' &&
+      card.effectiveMode === PROMPTING_PERMISSION_MODE
+    ) {
+      refusePromptingUnderFullAuto(input.cli, {
+        permission: card.effectiveMode,
+        network,
+      });
+    }
     return validateResolvedPolicy(input.cli, input.manifest, {
       permission: card.effectiveMode,
       network,

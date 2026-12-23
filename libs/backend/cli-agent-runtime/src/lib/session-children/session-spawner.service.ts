@@ -3516,6 +3516,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       key,
       ended: payload,
       eligible:
+        !('piInstruction' in child) &&
         !!firstInput &&
         !!host &&
         !runtime.observedTurnResult &&
@@ -5167,6 +5168,12 @@ export class SessionSpawnerService implements ISessionSpawner {
         ok: false,
         refusal: 'succession-in-progress',
         detail: 'succession is already running',
+      };
+    if ('piInstruction' in child)
+      return {
+        ok: false,
+        refusal: 'session-start-failed',
+        detail: 'Starting a successor for a Pi child requires new approval.',
       };
     if ((child.successionCount ?? 0) >= runtime.settings.maxSuccessions)
       return {

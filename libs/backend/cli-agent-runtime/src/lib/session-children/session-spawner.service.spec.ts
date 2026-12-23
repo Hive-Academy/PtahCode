@@ -5047,6 +5047,91 @@ describe('SessionSpawnerService.stop - hard stop verification (D13)', () => {
   });
 });
 describe('SessionSpawnerService — child session end grace', () => {
+  async function startApprovedChild() {
+    const h = makeHarness({ config: { 'agentSessions.maxSuccessions': 1 } });
+    const route = {
+      target: 'copilot',
+      model: 'resolved',
+      network: 'allow',
+      permission: 'yolo',
+    };
+    const launch = jest.fn(
+      async (_input: unknown, check: (actual: typeof route) => void) => {
+        check(route);
+        return { started: true, uiAnnounced: true };
+      },
+    );
+    Object.assign(h.host, {
+      prepareChild: async () => route,
+      piChildRoute: () => route,
+      startApprovedChild: launch,
+    });
+    const card = await h.spawner.previewPiChild(h.request());
+    const child = await AgentSpawnEnvironment.withPiCall(
+      { ownerId: PARENT, chatMode: 'yolo', check: jest.fn(), card },
+      () => h.startChild(),
+    );
+    expect(launch).toHaveBeenCalledTimes(1);
+    return { h, id: child.childSessionId, route, launch };
+  }
+
+  it('requires new approval before succeeding an active Pi child after provider drift', async () => {
+    const { h, id, route, launch } = await startApprovedChild();
+    try {
+      h.markRan(id);
+      h.phases.set(id, 'generating');
+      route.target = 'claude-cli';
+      h.active.delete(id);
+      h.sessionEnd.notifyAll({
+        sessionId: id,
+        workspaceRoot: WORKTREE,
+        cause: 'unknown',
+      });
+      jest.advanceTimersByTime(SESSION_CHILD_GRACE_MS);
+      await flush();
+      expect(h.host.startChildSession).not.toHaveBeenCalled();
+      expect(launch).toHaveBeenCalledTimes(1);
+      expect(h.registry.get(id)).toMatchObject({
+        terminalStatus: 'ended',
+        endReason: expect.stringContaining('requires new approval'),
+      });
+      expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+    } finally {
+      h.spawner.dispose();
+    }
+  });
+
+  it.each([true, false])(
+    'refuses watchdog replay for a Pi child with SDK id bound = %s',
+    async (bound) => {
+      const { h, id, launch } = await startApprovedChild();
+      try {
+        const sdkId = randomUUID();
+        if (bound)
+          h.idResolved.notifyAll({
+            tabId: id,
+            realSessionId: sdkId,
+            timestamp: 1,
+          });
+        h.active.delete(id);
+        h.sessionEnd.notifyAll({
+          sessionId: bound ? sdkId : id,
+          workspaceRoot: WORKTREE,
+          cause: 'provider-no-response',
+          zeroOutwardEvents: true,
+        });
+        jest.advanceTimersByTime(SESSION_CHILD_GRACE_MS);
+        await flush();
+        expect(h.host.recoverAfterWatchdogStop).not.toHaveBeenCalled();
+        expect(h.host.startChildSession).not.toHaveBeenCalled();
+        expect(launch).toHaveBeenCalledTimes(1);
+        expect(h.registry.get(id)?.terminalStatus).toBe('failed');
+      } finally {
+        h.spawner.dispose();
+      }
+    },
+  );
+
   it.each(['user-stop', 'stream-exit', 'no-activity-timeout'] as const)(
     'signals one failed completion when a generating child ends with %s',
     async (cause) => {
