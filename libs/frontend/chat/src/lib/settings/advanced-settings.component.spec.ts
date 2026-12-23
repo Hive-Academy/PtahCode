@@ -202,6 +202,26 @@ describe('AdvancedSettingsComponent', () => {
     ).toBe('ptah-claude-builtins-config');
   });
 
+  it('E1695: mounts the Privacy error-reporting group on Electron only', async () => {
+    await render(true);
+    const privacy = element.querySelector<HTMLElement>(
+      '[data-testid="privacy-section"]',
+    );
+    expect(privacy?.getAttribute('data-glass-surface')).toBe('content');
+    expect(privacy?.querySelector('#advanced-privacy')?.textContent).toContain(
+      'Privacy',
+    );
+    const group = privacy?.querySelector('[data-testid="group-privacy"]');
+    expect(group).not.toBeNull();
+    expect(group?.getAttribute('data-row-layout')).toBe('aligned');
+
+    fixture.destroy();
+    TestBed.resetTestingModule();
+    await render(false);
+    expect(element.querySelector('[data-testid="privacy-section"]')).toBeNull();
+    expect(element.querySelector('[data-testid="group-privacy"]')).toBeNull();
+  });
+
   it('ends with a Fine-tuning section of closed rows whose deferred groups render the upkeep groups (TASK_2026_658)', async () => {
     await render(false);
     const details = element.querySelector<HTMLElement>(

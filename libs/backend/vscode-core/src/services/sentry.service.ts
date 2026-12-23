@@ -130,9 +130,12 @@ export class SentryService {
   async shutdown(timeoutMs = 2000): Promise<void> {
     if (!this.initialized) return;
 
+    // Cleared before the close settles: a re-enable while the flush is in
+    // flight must be able to initialize a new client, and the late close of
+    // the old one must not clear the new client's state.
+    this.initialized = false;
     const Sentry = require('@sentry/node') as typeof import('@sentry/node');
     await Sentry.close(timeoutMs);
-    this.initialized = false;
   }
 
   isInitialized(): boolean {
