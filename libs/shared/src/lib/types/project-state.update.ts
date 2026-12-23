@@ -520,13 +520,15 @@ function guardAnsweredOptions(
     const stillAnswered =
       next.status === 'decided' || next.answer !== undefined;
     if (
-      wasAnswered &&
+      (wasAnswered || isCostlyDecision(previous) || isCostlyDecision(next)) &&
       stillAnswered &&
       !sameOptions(previous.options, next.options)
     ) {
       issues.push({
         path: `upsert.decisions[${index}].options`,
-        message: `decision "${patch.id}" is already answered; its options cannot be changed unless it is reopened`,
+        message: wasAnswered
+          ? `decision "${patch.id}" is already answered; its options cannot be changed unless it is reopened`
+          : `decision "${patch.id}" is costly; its options cannot be changed in the patch that answers it`,
       });
     }
   });

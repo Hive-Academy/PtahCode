@@ -668,6 +668,20 @@ describe('project-state-io', () => {
       expect(fs.writeFileExclusive).not.toHaveBeenCalled();
     });
 
+    it('aborts before rename if the directory becomes a link after temp creation', async () => {
+      const write = fs.writeFileExclusive.getMockImplementation();
+      fs.writeFileExclusive.mockImplementationOnce(async (...args) => {
+        await write?.(...args);
+        plantLinks(fs, [`${ROOT}/.ptah`]);
+      });
+
+      const result = await seedProjectStateFile(fs, ROOT, seed(), options);
+
+      expect(result).toMatchObject({ kind: 'io-error', message: expect.stringContaining('EUNSAFE_PATH') });
+      expect(fs.rename).not.toHaveBeenCalled();
+      expect(fs.delete).not.toHaveBeenCalled();
+    });
+
     it('writes a missing state file normally when nothing is a link', async () => {
       const result = await updateProjectState(
         fs,
@@ -708,7 +722,7 @@ describe('project-state-io', () => {
 
     it('moves an existing file to project-state.previous.json', async () => {
       const earlier = seed();
-      store(fs, JSON.stringify(earlier));
+      await fs.writeFile(FILE, JSON.stringify(earlier));
       const next = seed();
       const result = await seedProjectStateFile(fs, ROOT, next, options);
       expect(result).toEqual({ kind: 'ok', archivedPrevious: true });

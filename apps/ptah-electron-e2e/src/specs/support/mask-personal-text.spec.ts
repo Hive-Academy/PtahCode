@@ -41,16 +41,16 @@ test('does not let a dot match another character', () => {
 });
 
 test('masks text without regard to case, every occurrence', () => {
-  const doc = maskIn('<p>Abdo and ABDO and abdo</p>', 'abdo');
+  const doc = maskIn('<p>Alex and ALEX and alex</p>', 'alex');
   expect(doc.body.textContent).toBe('user and user and user');
 });
 
 test('masks input values, textarea values and the named attributes', () => {
   const doc = maskIn(
-    `<input id="i" value="/home/abdo/app" placeholder="abdo's folder">
-     <textarea id="t">abdo</textarea>
-     <button id="b" title="Open /Users/abdo" aria-label="abdo menu">x</button>`,
-    'abdo',
+    `<input id="i" value="/home/alex/app" placeholder="alex's folder">
+     <textarea id="t">alex</textarea>
+     <button id="b" title="Open /Users/alex" aria-label="alex menu">x</button>`,
+    'alex',
   );
   const input = doc.getElementById('i') as HTMLInputElement;
   expect(input.value).toBe('/home/user/app');
@@ -62,9 +62,9 @@ test('masks input values, textarea values and the named attributes', () => {
 });
 
 test('masks a value set after load, which has no attribute', () => {
-  const doc = maskIn('<input id="i">', 'abdo', (page) => {
+  const doc = maskIn('<input id="i">', 'alex', (page) => {
     (page.getElementById('i') as HTMLInputElement).value =
-      'C:\\Users\\abdo\\code';
+      'C:\\Users\\alex\\code';
   });
   expect((doc.getElementById('i') as HTMLInputElement).value).toBe(
     'C:\\Users\\user\\code',
@@ -72,6 +72,6 @@ test('masks a value set after load, which has no attribute', () => {
 });
 
 test('leaves the page alone for an empty name', () => {
-  const doc = maskIn('<p>abdo</p>', '');
-  expect(doc.body.textContent).toBe('abdo');
+  const doc = maskIn('<p>alex</p>', '');
+  expect(doc.body.textContent).toBe('alex');
 });
