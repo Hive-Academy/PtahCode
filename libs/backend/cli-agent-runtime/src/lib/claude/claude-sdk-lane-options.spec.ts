@@ -517,6 +517,12 @@ describe('limited child lane: own policy under its own key', () => {
     },
   );
 
+  it('a localhost provider keeps no user tier for a limited lane', () => {
+    const input = laneInput(assemblyFor(verifiedPolicy()), { ANTHROPIC_BASE_URL: 'http://127.0.0.1:4000' } as AuthEnv);
+    const { options } = build('ask', { parentSessionId: REAL_SESSION_ID }, { authEnv: input.authEnv });
+    expect(options.settingSources).toEqual([]);
+  });
+
   it('refuses to start when no policy can be registered', () => {
     expect(() => build('ask', { parentSessionId: REAL_SESSION_ID }, { registerUnattended: undefined })).toThrow(
       /own permission policy/,

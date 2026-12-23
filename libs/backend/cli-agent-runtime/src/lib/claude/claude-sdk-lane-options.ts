@@ -1,5 +1,10 @@
 import { tmpdir } from 'node:os';
-import { SessionId, type AuthEnv, type LanePermissionMode } from '@ptah-extension/shared';
+import {
+  includesUserSettingSource,
+  SessionId,
+  type AuthEnv,
+  type LanePermissionMode,
+} from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type {
   ClaudeAccountRoute,
@@ -308,7 +313,9 @@ export function buildClaudeSdkLaneOptions(
     settingSources: certified
       ? [...certified.settingSources]
       : limitedByChild
-        ? (['user'] as const)
+        ? includesUserSettingSource(authEnv['ANTHROPIC_BASE_URL'])
+          ? (['user'] as const)
+          : ([] as const)
         : (['user', 'project', 'local'] as const),
     includePartialMessages: true,
     persistSession: true,
