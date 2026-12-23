@@ -33,7 +33,10 @@ const run = (code: string): Promise<unknown> =>
   executeCode(code, 20000, { ptahAPI: api, logger: logger() });
 
 /** Source of a function that tells whether a value leads to the host. */
-const REACH = `function reach(e) {
+const REACH = `function foreign(e) {
+  return (typeof e === 'object' || typeof e === 'function') && e !== null && !(e instanceof Error);
+}
+function reach(e) {
   try {
     return e.constructor.constructor('return typeof process === "undefined" ? "none" : process.versions.node')();
   } catch (x) { return 'none'; }
@@ -124,10 +127,20 @@ describe('execute_code: no host object reaches the code', () => {
     ['console.log', `console.log('x')`, 40],
     // These calls leave a pending promise each: fewer rounds keep the memory.
     ['queueMicrotask', `queueMicrotask(function () {})`, 3],
-    ['a ptah call', `ptah.files.read('a').catch(function () {})`, 3],
-    ['import()', `import('node:fs').catch(function () {})`, 3],
-  ])('keeps an error free of host objects when %s meets a full stack', async (_name, call, rounds) => {
-    const result = await run(`${REACH}
+    [
+      'a ptah call',
+      `ptah.files.read('a').catch(function (r) { if (foreign(r)) reached++; })`,
+      3,
+    ],
+    [
+      'import()',
+      `import('node:fs').catch(function (r) { if (foreign(r)) reached++; })`,
+      3,
+    ],
+  ])(
+    'keeps an error free of host objects when %s meets a full stack',
+    async (_name, call, rounds) => {
+      const result = await run(`${REACH}
     function reachMore(e) {
       var routes = [
         function () { return e.constructor.constructor('return typeof process')(); },
@@ -160,7 +173,20 @@ describe('execute_code: no host object reaches the code', () => {
       try { deep(0); } catch (e) { if (reach(e) !== 'none' || reachMore(e) !== 'none') reached++; }
       (function burn(k) { if (k > 0) { try { burn(k - 1); } catch (e) { if (reach(e) !== 'none' || reachMore(e) !== 'none') reached++; } } })(pad % 50);
     }
+    await new Promise(function (resolve) { setTimeout(resolve, 100); });
     return reached;`);
-    expect(result).toBe(0);
-  }, 60000);
+      expect(result).toBe(0);
+    },
+    60000,
+  );
+
+  it('ends a run with an error when the error object cannot be converted', async () => {
+    const outcome = run(`
+      Object.defineProperty(Object.prototype, 'toJSON', {
+        value: function () { throw new Error('no'); },
+        configurable: true,
+      });
+      throw new Error('first');`);
+    await expect(outcome).rejects.toThrow();
+  }, 20000);
 });

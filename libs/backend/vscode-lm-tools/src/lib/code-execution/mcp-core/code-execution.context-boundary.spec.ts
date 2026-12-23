@@ -187,6 +187,23 @@ describe('execute_code execution context', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     });
 
+    it('lists each limit that could not be set', async () => {
+      const script = `var wt = require('node:worker_threads');
+Object.defineProperty(require('node:os'), 'homedir', { value: function () {}, writable: false, configurable: false });
+${WORKER_LOCK_SOURCE}
+process.stdout.write(JSON.stringify(lockFailures));`;
+      expect(JSON.parse(await runLikeExecutionProcess(script))).toEqual([
+        'homedir',
+      ]);
+    });
+
+    it('lists no failure when every limit is set', async () => {
+      const script = `var wt = require('node:worker_threads');
+${WORKER_LOCK_SOURCE}
+process.stdout.write(JSON.stringify(lockFailures));`;
+      expect(JSON.parse(await runLikeExecutionProcess(script))).toEqual([]);
+    });
+
     it('has no environment, no file, no program, no signal and no network', async () => {
       const script = `var wt = require('node:worker_threads');
 ${WORKER_LOCK_SOURCE}

@@ -23,7 +23,7 @@
     "test": {
       "executor": "nx:run-commands",
       "cache": true,
-      "inputs": ["default", "{workspaceRoot}/jest.preset.js"],
+      "inputs": ["default", "jestRuntime"],
       "outputs": ["{workspaceRoot}/coverage/tools/process-sampler"],
       "options": {
         "cwd": "tools/process-sampler",

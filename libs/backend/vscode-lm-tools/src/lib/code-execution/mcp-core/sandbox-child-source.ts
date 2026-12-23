@@ -227,6 +227,8 @@ export const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, don
     };
   }
 
+  var FALLBACK_OUTCOME = _stringify({ k: 'e', m: 'The result could not be sent' });
+
   function pack(value) {
     try {
       if (value === undefined) return _stringify({ k: 'u' });
@@ -283,9 +285,11 @@ export const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, don
         );
         outcome = pack(value);
       } catch (thrown) {
-        outcome = packError(thrown);
+        try { outcome = packError(thrown); } catch (e) { outcome = FALLBACK_OUTCOME; }
       }
-      done(outcome);
+      // A run always ends with a result or an error: when the host call
+      // fails, the fixed error is sent instead.
+      try { done(outcome); } catch (e) { try { done(FALLBACK_OUTCOME); } catch (e2) {} }
     })();
   };
 })`;
@@ -297,13 +301,18 @@ export const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, don
  * `worker_threads` module) in scope.
  */
 export const WORKER_LOCK_SOURCE = String.raw`
+// Names of the limits that could not be set. The worker refuses to run the
+// code when the list is not empty.
+var lockFailures = [];
 function disarm(p) {
   ['kill', '_kill', '_debugProcess', '_debugEnd'].forEach(function (k) {
     try { p[k] = undefined; } catch (e) {}
+    if (p[k] !== undefined) lockFailures.push('process.' + k);
   });
 }
 disarm(process);
 try { Object.defineProperty(process, 'ppid', { value: 0, configurable: false }); } catch (e) {}
+if (process.ppid !== 0) lockFailures.push('process.ppid');
 process.on('unhandledRejection', function () {});
 process.on('uncaughtException', function () {});
 function unavailable() {
@@ -314,6 +323,8 @@ function seal(target, names) {
     try {
       Object.defineProperty(target, name, { value: unavailable, writable: false, configurable: false });
     } catch (e) {}
+    var d = Object.getOwnPropertyDescriptor(target, name);
+    if (!d || d.value !== unavailable || d.writable || d.configurable) lockFailures.push(name);
   });
 }
 (function lockHost() {
@@ -365,10 +376,13 @@ function seal(target, names) {
     try {
       Object.defineProperty(Error, name, { value: name === 'prepareStackTrace' ? undefined : unavailable, writable: false, configurable: false });
     } catch (e) {}
+    var d = Object.getOwnPropertyDescriptor(Error, name);
+    if (!d || d.writable || d.configurable) lockFailures.push('Error.' + name);
   });
   // A delete does not run the lazy getter that loads the client library.
   ['fetch', 'WebSocket', 'EventSource'].forEach(function (name) {
     try { delete globalThis[name]; } catch (e) {}
+    if (name in globalThis) lockFailures.push(name);
   });
 })();
 `;
@@ -380,6 +394,11 @@ var vm = require('node:vm');
 var parentPort = wt.parentPort;
 var data = wt.workerData;
 ${WORKER_LOCK_SOURCE}var stringify = JSON.stringify;
+if (lockFailures.length > 0) {
+  // A limit is not in force: the code does not run.
+  parentPort.postMessage('D\t' + stringify({ k: 'e', m: 'execute_code is unavailable: a limit of the execution process could not be set' }));
+  process.exit(0);
+}
 var nextId = 1;
 var pending = new Map();
 var logged = 0;
@@ -460,8 +479,13 @@ var hostTimers = {
  hostTimers.setInterval, hostTimers.clearInterval, hostTimers.queueMicrotask]
   .forEach(function (f) { Object.setPrototypeOf(f, null); });
 Object.setPrototypeOf(hostTimers, null);
+var importCallbackRef = { fn: null };
+function importModuleDynamically() {
+  return importCallbackRef.fn.apply(undefined, arguments);
+}
 var context = vm.createContext(Object.create(null), {
   codeGeneration: { strings: true, wasm: false },
+  importModuleDynamically: importModuleDynamically,
 });
 // A dynamic import() that the code starts has no loader. Without a callback
 // Node rejects it with an error of the HOST realm, and that error leads to the
@@ -472,9 +496,9 @@ var makeImportError = vm.runInContext(
   context,
   { filename: 'ptah-sandbox-import.js' }
 );
-function importModuleDynamically() {
+importCallbackRef.fn = function () {
   throw makeImportError('Dynamic import is not available in the Ptah sandbox');
-}
+};
 var makeRunner = vm.runInContext(BOOTSTRAP, context, {
   filename: 'ptah-sandbox-bootstrap.js',
   importModuleDynamically: importModuleDynamically,
