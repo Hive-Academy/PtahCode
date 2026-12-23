@@ -37,12 +37,12 @@ Keep `ptah-ui` as the default for short host-verified summaries. When the user a
 
 Use semantic HTML and keyboard-operable controls. Make the layout responsive from 360 px and respond to the host's light/dark theme message. Keep CSS and JavaScript inline. CSP blocks network requests, CDNs, remote fonts and remote images; use data: images and prefer inline SVG or canvas charts with your own small chart code instead of a library. After publishing, describe the artifact in one sentence without pasting its HTML. Visually check it only when a browser tool can load the page; otherwise say no visual check ran. Never claim a screenshot you did not take.
 
-The host sends `{ type: 'theme', mode: 'light' | 'dark', vars, nonce }` after frame load and on theme changes. Only these CSS variables are sent: `--b1`, `--b2`, `--b3`, `--bc`, `--bcm`, `--ptah-gold`, `--ptah-accent-ink`, `--ptah-link`, `--state-ink-err`, `--state-ink-done`, `--surface-highlight`. `--b1`, `--b2`, `--b3`, `--bc`, and `--bcm` arrive as bare OKLCH channels (for example `100% 0 0`), so wrap them in `oklch(...)` unless the string already starts with a color function, `#`, or `var(`. Echo the current nonce in each page-to-host message. The host checks the frame source, schema and nonce; height must be an integer from 160 to 1600 px, and links must be HTTP(S). This minimal bridge belongs in the page's inline script:
+The host sends `{ type: 'theme', mode: 'light' | 'dark', vars, nonce }` after frame load and on theme changes. Only these CSS variables are sent: `--b1`, `--b2`, `--b3`, `--bc`, `--bcm`, `--ptah-gold`, `--ptah-accent-ink`, `--ptah-link`, `--state-ink-err`, `--state-ink-done`, `--surface-highlight`. `--b1`, `--b2`, `--b3`, `--bc`, and `--bcm` arrive as bare OKLCH channels (for example `100% 0 0` or `0.62 0.2 250 / 0.5`), so wrap a value in `oklch(...)` only when it matches a bare channel triple (three number/percent/`none` tokens with optional `/ alpha`), preserving named colours, color functions, `#` hex, and `var(...)`. Echo the current nonce in each page-to-host message. The host checks the frame source, schema and nonce; height must be an integer from 160 to 1600 px, and links must be HTTP(S). This minimal bridge belongs in the page's inline script:
 
 ```html
 <script>
 const CHANNEL_VARS = new Set(['--b1', '--b2', '--b3', '--bc', '--bcm']);
-const COLOR_PREFIXES = ['#', 'oklch(', 'rgb', 'hsl', 'color(', 'var('];
+const BARE_OKLCH = /^(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none)\s+(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none)\s+(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:deg|rad|grad|turn)?|none)(?:\s*\/\s*(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none))?$/i;
 let nonce = null;
 let pendingUrl = null;
 const sendHeight = () => {
@@ -55,16 +55,14 @@ addEventListener('message', (event) => {
   if (event.source !== parent) return;
   const data = event.data;
   if (data?.type !== 'theme' || !['light', 'dark'].includes(data.mode) ||
-      typeof data.nonce !== 'string' || !data.vars ||
+      typeof data.nonce !== 'string' || !data.nonce || !data.vars ||
       typeof data.vars !== 'object') return;
   nonce = data.nonce;
   document.documentElement.dataset.theme = data.mode;
   for (const [name, value] of Object.entries(data.vars)) {
     if (typeof value !== 'string') continue;
     const trimmed = value.trim();
-    const lower = trimmed.toLowerCase();
-    const resolved = CHANNEL_VARS.has(name) &&
-      !COLOR_PREFIXES.some((prefix) => lower.startsWith(prefix))
+    const resolved = CHANNEL_VARS.has(name) && BARE_OKLCH.test(trimmed)
       ? `oklch(${trimmed})`
       : value;
     document.documentElement.style.setProperty(name, resolved);

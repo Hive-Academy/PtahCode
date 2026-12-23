@@ -153,7 +153,7 @@ footer.wrap { padding: 16px 16px 28px; font-size: 12px; }
 <script>
 document.querySelectorAll('[data-w]').forEach((el) => { el.style.width = el.dataset.w + '%'; });
 const CHANNEL_VARS = new Set(['--b1', '--b2', '--b3', '--bc', '--bcm']);
-const COLOR_PREFIXES = ['#', 'oklch(', 'rgb', 'hsl', 'color(', 'var('];
+const BARE_OKLCH = /^(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none)\s+(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none)\s+(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:deg|rad|grad|turn)?|none)(?:\s*\/\s*(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none))?$/i;
 let nonce = null;
 let pendingUrl = null;
 const sendHeight = () => {
@@ -166,16 +166,14 @@ addEventListener('message', (event) => {
   if (event.source !== parent) return;
   const data = event.data;
   if (data?.type !== 'theme' || !['light', 'dark'].includes(data.mode) ||
-      typeof data.nonce !== 'string' || !data.vars ||
+      typeof data.nonce !== 'string' || !data.nonce || !data.vars ||
       typeof data.vars !== 'object') return;
   nonce = data.nonce;
   document.documentElement.dataset.theme = data.mode;
   for (const [name, value] of Object.entries(data.vars)) {
     if (typeof value !== 'string') continue;
     const trimmed = value.trim();
-    const lower = trimmed.toLowerCase();
-    const resolved = CHANNEL_VARS.has(name) &&
-      !COLOR_PREFIXES.some((prefix) => lower.startsWith(prefix))
+    const resolved = CHANNEL_VARS.has(name) && BARE_OKLCH.test(trimmed)
       ? `oklch(${trimmed})`
       : value;
     document.documentElement.style.setProperty(name, resolved);
