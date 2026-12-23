@@ -3372,6 +3372,24 @@ describe('SessionMetadataStore', () => {
       );
     });
 
+    it('create writes the limit in the first write of a new record', async () => {
+      await store.create('fresh', WORKSPACE, 'child', 'created', undefined,
+        undefined, undefined, undefined, limit);
+      const record = await store.get('fresh');
+      expect(record?.childLimit).toEqual(limit);
+      expect(record?.isChildSession).toBe(true);
+    });
+
+    it('create adds a given limit to a record that has none, and keeps an existing one', async () => {
+      await store.create('plain', WORKSPACE, 'chat');
+      await store.create('plain', WORKSPACE, 'chat', 'created', undefined,
+        undefined, undefined, undefined, limit);
+      expect((await store.get('plain'))?.childLimit).toEqual(limit);
+      await store.create('plain', WORKSPACE, 'chat', 'created', undefined,
+        undefined, undefined, undefined, { ...limit, level: 'plan' });
+      expect((await store.get('plain'))?.childLimit).toEqual(limit);
+    });
+
     it('keeps the first limit when create is given and a record has one', async () => {
       await store.setChildLimit('c', limit, {
         workspaceId: WORKSPACE,

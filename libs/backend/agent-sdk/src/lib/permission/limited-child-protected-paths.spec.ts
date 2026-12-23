@@ -32,6 +32,9 @@ describe('isProtectedSettingsPath', () => {
     'x/.git::$INDEX_ALLOCATION/config',
     '.git:stream',
     'src/a.ts:hidden',
+    '.mcp.json/',
+    '.npmrc\\',
+    '.git/',
   ])('protects %s', (relative) => {
     expect(isProtectedSettingsPath(relative)).toBe(true);
   });

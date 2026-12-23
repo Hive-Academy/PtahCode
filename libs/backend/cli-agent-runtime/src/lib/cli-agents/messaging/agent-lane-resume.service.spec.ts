@@ -164,7 +164,7 @@ describe('AgentLaneResumeService', () => {
 
   it.each([
     ['yolo', 'plan'],
-    ['auto-edit', 'auto-edit'],
+    ['auto-edit', 'plan'],
   ] as const)('does not let a caller policy of %s lift a marked lane (resumes at %s)', async (level, expected) => {
     const spawn = jest.fn().mockResolvedValue({ agentId: AgentId.create() });
     const previous = { ...info, limitedByChild: true } as AgentProcessInfo;

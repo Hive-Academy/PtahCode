@@ -20,7 +20,7 @@ afterAll(() => rmSync(ROOT, { recursive: true, force: true }));
 function harness(refusal?: ProviderAccountPortRefusal) {
   const registry = new SessionChildRegistry();
   const releasePolicy = jest.fn();
-  const policies = { register: jest.fn().mockReturnValue(releasePolicy) };
+  const policies = { register: jest.fn().mockReturnValue(releasePolicy), get: jest.fn() };
   const provisioner = {
     create: jest.fn().mockResolvedValue({ ok: true, worktree: {
       root: ROOT, branch: 'feat/child', worktreePath: resolve(ROOT, '.worktrees/child'), baseSha: 'a'.repeat(40),

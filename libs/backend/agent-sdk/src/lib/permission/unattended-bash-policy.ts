@@ -54,6 +54,9 @@ function writesNamedFile(token: string): boolean {
   return word === '--output' || word.startsWith('--output=');
 }
 
+/** A git brace form with no list and no range inside. */
+const GIT_BRACE_FORM = /[@^]\{(?:(?!\.\.)[^{},])+\}/g;
+
 /**
  * A word that the shell expands in a way this matcher cannot follow: a
  * variable, a brace list or range, or a glob. A glob can match a file that
@@ -61,7 +64,10 @@ function writesNamedFile(token: string): boolean {
  * words such as `HEAD@{1}` have no list and no range, so they stay free.
  */
 function hasUnresolvedExpansion(token: string, afterPathMark: boolean): boolean {
-  if (/[$]/.test(token) || /\{[^{}]*(,|\.\.)[^{}]*\}/.test(token)) return true;
+  if (/[$]/.test(token)) return true;
+  // Braces expand in lists and ranges at any depth. Only the git forms
+  // `@{upstream}`, `HEAD@{1}` and `rev^{commit}` stay free.
+  if (/[{}]/.test(token.replace(GIT_BRACE_FORM, ''))) return true;
   return !afterPathMark && /[*?[]/.test(token);
 }
 

@@ -56,6 +56,8 @@ export function readChildLimit(raw: unknown): ChildLimitRead {
     !Array.isArray(record['bashAllowlist']) ||
     !record['bashAllowlist'].every((entry) => typeof entry === 'string') ||
     typeof record['denyWindowMs'] !== 'number' ||
+    !Number.isFinite(record['denyWindowMs']) ||
+    record['denyWindowMs'] < 0 ||
     (record['parentRoutingId'] !== undefined &&
       typeof record['parentRoutingId'] !== 'string')
   ) {

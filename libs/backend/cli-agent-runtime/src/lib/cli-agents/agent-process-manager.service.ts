@@ -1046,6 +1046,12 @@ export class AgentProcessManager {
         ? await this.spawnEnvironment.mcpPort()
         : undefined;
     timing.mark('mcpPortMs');
+    // A gate that turns the resume into a fresh handoff drops the session id, so
+    // the mark of the previous lane is read first and travels with the request.
+    const previousLimited = request.resumeSessionId
+      ? previousResumeRecord(this.agents.values(), cli, request.resumeSessionId)
+          ?.limitedByChild === true
+      : false;
     const gated = request.resumeSessionId
       ? await this.gateResume(request.task, request.resumeSessionId, cli)
       : undefined;
@@ -1069,6 +1075,7 @@ export class AgentProcessManager {
         ...request,
         ...(nativeConnectionId && { nativeConnectionId }),
         ...(gated ? { resumeSessionId: gated.resumeSessionId } : {}),
+        ...(previousLimited ? { limitedByChild: true as const } : {}),
         permission: effectivePolicy.requested?.permission,
         network: effectivePolicy.requested?.network,
       },

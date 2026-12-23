@@ -662,14 +662,20 @@ export class SessionSpawnerService implements ISessionSpawner {
   isChildSession(callerSessionId: string | undefined): boolean {
     const id = callerSessionId?.trim();
     if (!id) return false;
-    if (this.registry.isChild(id) || this.registry.isChild(this.sdkIdOf(id))) {
+    const sdkId = this.sdkIdOf(id);
+    const tabId = this.lifecycle.find(id)?.tabId;
+    if (
+      this.registry.isChild(id) ||
+      this.registry.isChild(sdkId) ||
+      this.registry.isChild(tabId)
+    ) {
       return true;
     }
     // After an app restart the registry is empty. A resumed limited child
-    // still has its stored policy under its tab id, so it counts as a child.
-    return (
-      this.policies.get(id)?.limitedByChild === true ||
-      this.policies.get(this.sdkIdOf(id))?.limitedByChild === true
+    // still has its stored policy under its tab id, so it counts as a child
+    // whichever of its ids the caller passes.
+    return [id, sdkId, tabId].some(
+      (key) => key !== undefined && this.policies.get(key)?.limitedByChild === true,
     );
   }
 
@@ -747,7 +753,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       };
     }
     const callerSdkId = this.sdkIdOf(caller);
-    if (this.registry.isChild(caller) || this.registry.isChild(callerSdkId)) {
+    if (this.isChildSession(caller)) {
       return {
         ok: false,
         code: 'depth-exceeded',

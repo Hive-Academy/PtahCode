@@ -177,6 +177,11 @@ describe('claudeLaneBashAllowlist', () => {
   it('keeps only focused checks for an empty child allowlist', () => {
     expect(claudeLaneBashAllowlist([])).toEqual(['npx jest', 'npx tsc', 'npx eslint']);
   });
+
+  it('adds nothing to the allowlist of a limited child lane', () => {
+    expect(claudeLaneBashAllowlist([], true)).toEqual([]);
+    expect(claudeLaneBashAllowlist(['git status', 'git push'], true)).toEqual(['git status']);
+  });
 });
 
 describe('ClaudeCliAdapter constructibility', () => {

@@ -404,7 +404,10 @@ describe('SessionForkService', () => {
 
         await h.service.forkSession({ sessionId: 'src' as SessionId });
 
-        expect(h.metadataStore.setChildLimit).toHaveBeenCalledWith('fork-lim', limit);
+        // One write creates the record with the limit: no window without it.
+        expect(h.metadataStore.create).toHaveBeenCalledTimes(1);
+        expect(h.metadataStore.create.mock.calls[0][8]).toEqual(limit);
+        expect(h.metadataStore.setChildLimit).not.toHaveBeenCalled();
       });
 
       it('refuses the fork of a child with a damaged limit record', async () => {
@@ -444,18 +447,20 @@ describe('SessionForkService', () => {
         expect(h.metadataStore.setChildLimit).not.toHaveBeenCalled();
       });
 
-      it('refuses the fork when the limit cannot be copied', async () => {
+      it('leaves no fork record without the limit when the create fails', async () => {
         const h = makeService();
         h.metadataStore.get.mockResolvedValueOnce({
           sessionId: 'src', workspaceId: SOURCE_PROJECT, name: 'Source',
           childLimit: limit,
         } as never);
-        h.metadataStore.setChildLimit.mockResolvedValueOnce('missing');
+        h.metadataStore.create.mockRejectedValueOnce(new Error('disk full'));
         getMockedForkSession().mockResolvedValueOnce({ sessionId: 'fork-miss' });
 
         await expect(
           h.service.forkSession({ sessionId: 'src' as SessionId }),
-        ).rejects.toThrow(SdkError);
+        ).rejects.toThrow();
+        // No second write exists that could leave an unlimited record.
+        expect(h.metadataStore.setChildLimit).not.toHaveBeenCalled();
         expect(h.recorder.recordLineage).not.toHaveBeenCalled();
       });
     });

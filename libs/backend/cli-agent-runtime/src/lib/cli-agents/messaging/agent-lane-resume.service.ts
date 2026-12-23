@@ -198,7 +198,7 @@ export class AgentLaneResumeService {
     const storedPolicy = previous?.effectivePolicy?.permission
       && previous.effectivePolicy.permission !== 'yolo' ? previous.effectivePolicy : undefined;
     const limitedPolicy = limited
-      ? requested ?? storedPolicy ?? { permission: 'plan' as const }
+      ? strictestPolicy(requested, storedPolicy)
       : undefined;
     return this.manager.spawn({ ...forwarded,
       ...(limitedPolicy ? {
@@ -262,4 +262,21 @@ export class AgentLaneResumeService {
       workspaceRoot,
     );
   }
+}
+
+const LIMITED_RANK: Record<string, number> = { plan: 0, ask: 1, 'auto-edit': 2 };
+
+/**
+ * A caller level never raises a limited lane above its stored level. With no
+ * stored level (or a yolo one) the lane is capped at plan.
+ */
+function strictestPolicy(
+  requested: SpawnAgentRequest['resumePolicy'],
+  stored: SpawnAgentRequest['resumePolicy'],
+): NonNullable<SpawnAgentRequest['resumePolicy']> {
+  if (!stored) return { permission: 'plan' };
+  if (!requested) return stored;
+  const rank = (p: NonNullable<SpawnAgentRequest['resumePolicy']>) =>
+    LIMITED_RANK[p.permission as string] ?? 0;
+  return rank(requested) < rank(stored) ? requested : stored;
 }

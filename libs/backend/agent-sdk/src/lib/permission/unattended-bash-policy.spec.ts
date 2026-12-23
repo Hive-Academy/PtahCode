@@ -142,6 +142,19 @@ describe('evaluateUnattendedBash', () => {
   });
 
   it.each([
+    'git diff {--output=/tmp/pwn,{x}}',
+    'git diff {--output=/tmp/{a}b,x}',
+    'git diff {{--output=/tmp/pwn,y},x}',
+    'git diff {--output=/tmp/pwn,x}',
+    'git diff {a..b}',
+    'git diff @{1..3}',
+    'git diff HEAD@{1}{',
+    'git diff {x}',
+  ])('refuses a brace word at any depth: %s', (command) => {
+    expect(evaluateUnattendedBash(command, ['git diff']).allowed).toBe(false);
+  });
+
+  it.each([
     'git show HEAD@{1}',
     'git diff @{u}',
     'git show HEAD^{tree}',

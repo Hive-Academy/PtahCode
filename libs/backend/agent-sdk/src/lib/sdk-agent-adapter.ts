@@ -65,9 +65,11 @@ import {
 import type { SentryService } from '@ptah-extension/vscode-core';
 import { SDK_TOKENS } from './di/tokens';
 import {
+  CHILD_LIMIT_RECORD_VERSION,
   levelOfChildLimit,
   policyFromChildLimit,
   readChildLimit,
+  type SessionChildLimit,
 } from './permission/child-limit-record';
 import type { UnattendedSessionPolicyRegistry } from './permission/unattended-session-policy.registry';
 import {
@@ -2146,19 +2148,41 @@ export class SdkAgentAdapter implements IAgentAdapter {
         workingDirectory === workspaceId ? undefined : workingDirectory,
         blankToUndefined(providerId),
       ] as const;
-      if (phase) {
-        await this.metadataStore.create(
-          ...metadataArgs,
-          pluginConfigAncestorRoots,
-          phase,
+      // A limited child's limit goes into the first write of its record, so
+      // a crash or a failed second write cannot leave it unlimited on disk.
+      const childLimit = this.childLimitOf(tabId);
+      try {
+        if (childLimit) {
+          await this.metadataStore.create(
+            ...metadataArgs,
+            pluginConfigAncestorRoots,
+            phase,
+            childLimit,
+          );
+        } else if (phase) {
+          await this.metadataStore.create(
+            ...metadataArgs,
+            pluginConfigAncestorRoots,
+            phase,
+          );
+        } else if (pluginConfigAncestorRoots !== undefined) {
+          await this.metadataStore.create(
+            ...metadataArgs,
+            pluginConfigAncestorRoots,
+          );
+        } else {
+          await this.metadataStore.create(...metadataArgs);
+        }
+      } catch (error: unknown) {
+        if (!childLimit || !tabId) throw error;
+        // Fail closed: a limited child with no saved limit would read as an
+        // unlimited session after a restart, so it stops here.
+        this.logger.error(
+          '[SdkAgentAdapter] Could not save the limit of a limited child; stopping it',
+          error instanceof Error ? error : new Error(String(error)),
         );
-      } else if (pluginConfigAncestorRoots !== undefined) {
-        await this.metadataStore.create(
-          ...metadataArgs,
-          pluginConfigAncestorRoots,
-        );
-      } else {
-        await this.metadataStore.create(...metadataArgs);
+        this.endSession(tabId as SessionId, 'internal-abort');
+        return;
       }
 
       if (tabId) {
@@ -2181,6 +2205,42 @@ export class SdkAgentAdapter implements IAgentAdapter {
         isNewSession: true,
         timestamp: Date.now(),
       });
+    };
+  }
+
+  /**
+   * The level of a limited child on a relaunch: the level the user set in its
+   * tab, else the stored one, else `ask`. Never the global level.
+   */
+  private limitedSlashLevel(
+    live: PermissionLevel | undefined,
+    stored: PermissionLevel | undefined,
+  ): PermissionLevel {
+    return live ?? stored ?? 'ask';
+  }
+
+  /**
+   * The limit of the limited child that runs under this tab, built from its
+   * registered policy and its level. `undefined` for a session that is not a
+   * limited child (also a yolo child, which keeps its plain record).
+   */
+  private childLimitOf(tabId: string | undefined): SessionChildLimit | undefined {
+    if (!tabId) return undefined;
+    const policy = this.unattendedPolicies?.get(tabId);
+    if (policy?.limitedByChild !== true) return undefined;
+    const live = this.sessionLifecycle.find(tabId)?.permissionLevel;
+    // An unknown level is limited at `ask`, as a damaged record is.
+    const level = live === 'plan' || live === 'auto-edit' ? live : 'ask';
+    return {
+      version: CHILD_LIMIT_RECORD_VERSION,
+      level,
+      writableRoot: policy.writableRoot,
+      ...(policy.parentRoutingId
+        ? { parentRoutingId: policy.parentRoutingId }
+        : {}),
+      childLabel: policy.childLabel,
+      bashAllowlist: policy.bashAllowlist,
+      denyWindowMs: policy.denyWindowMs,
     };
   }
 
@@ -2473,7 +2533,11 @@ export class SdkAgentAdapter implements IAgentAdapter {
     // restore candidate is read AFTER the previous query has ended (what that
     // process left on disk) and before the new one starts.
     const prepared: { run: RunPreparation | null } = { run: null };
-    const slashMetadata = await this.metadataStore.get(sessionId);
+    // The record is keyed by the SDK id; a caller may pass the tab id.
+    const slashCanonicalId =
+      this.sessionLifecycle.find(sessionId as string)?.realSessionId ??
+      (sessionId as string);
+    const slashMetadata = await this.metadataStore.get(slashCanonicalId);
     const storedSlashPhase = slashMetadata?.phase;
     const slashPhase =
       storedSlashPhase === undefined
@@ -2534,10 +2598,19 @@ export class SdkAgentAdapter implements IAgentAdapter {
     }
     const slashRoutingId = (config.tabId ?? sessionId) as string;
     const slashRestoredLevel = this.restoreChildLimit(
-      sessionId as string,
+      slashCanonicalId,
       slashRoutingId,
       slashMetadata,
     );
+    // A registered limit policy (for the routing id or the tab id) means a
+    // limited child, whatever the stored record says: it never takes the
+    // global level on a relaunch.
+    const slashLive = this.sessionLifecycle.find(sessionId as string);
+    const slashLimited =
+      this.unattendedPolicies?.get(slashRoutingId)?.limitedByChild === true ||
+      (slashLive?.tabId !== undefined &&
+        this.unattendedPolicies?.get(slashLive.tabId)?.limitedByChild ===
+          true);
     const relaunchPhase = slashPhase?.success
       ? slashPhase.data
       : this.phaseBySession.get(sessionId as string);
@@ -2558,11 +2631,12 @@ export class SdkAgentAdapter implements IAgentAdapter {
       {
         phase: relaunchPhase,
         // A limited child keeps its level; it never takes the global one.
-        ...(slashRestoredLevel
+        ...(slashRestoredLevel || slashLimited
           ? {
-              permissionLevel:
-                this.sessionLifecycle.find(sessionId as string)
-                  ?.permissionLevel ?? slashRestoredLevel,
+              permissionLevel: this.limitedSlashLevel(
+                slashLive?.permissionLevel,
+                slashRestoredLevel,
+              ),
             }
           : {}),
         // A phase (child) relaunch never redelivers, whatever the caller asked.

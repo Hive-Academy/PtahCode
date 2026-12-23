@@ -3379,6 +3379,7 @@ export class SessionMetadataStore {
     providerId?: string,
     pluginConfigAncestorRoots?: readonly string[],
     phase?: PhaseDispatchV1,
+    childLimit?: SessionChildLimit,
   ): Promise<SessionMetadata> {
     // Same invariant SessionRegistry.bindRealSessionId enforces on the same
     // value three lines away in SdkAgentAdapter. A record keyed by '' is not a
@@ -3398,6 +3399,10 @@ export class SessionMetadataStore {
       const knownProviderId = blankToUndefined(providerId);
       const updated = {
         ...existing,
+        // A limit given with the create is kept only when none is stored.
+        ...(childLimit !== undefined && existing.childLimit === undefined
+          ? { childLimit, isChildSession: true }
+          : {}),
         ...(phase ? { phase } : {}),
         phaseState: phase || existing.phase ? 'present' as const : existing.phaseState ?? 'none' as const,
         lastActiveAt: Date.now(),
@@ -3436,6 +3441,10 @@ export class SessionMetadataStore {
       phaseState: phase ? 'present' : 'none',
       ...(blankToUndefined(providerId)
         ? { providerId: blankToUndefined(providerId) }
+        : {}),
+      // The limit goes into the first write, so no record exists without it.
+      ...(childLimit !== undefined
+        ? { childLimit, isChildSession: true }
         : {}),
     };
 

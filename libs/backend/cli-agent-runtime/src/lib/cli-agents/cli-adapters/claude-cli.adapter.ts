@@ -64,8 +64,13 @@ export const CLAUDE_NATIVE_LANE_TURN_INPUT: LaneTurnInputCapabilities = {
 };
 
 
-export function claudeLaneBashAllowlist(childAllowlist: readonly string[]): readonly string[] {
+export function claudeLaneBashAllowlist(
+  childAllowlist: readonly string[],
+  limitedByChild = false,
+): readonly string[] {
   const entries = childAllowlist.filter((entry) => !/^git\s+(?:add|commit|push)/i.test(entry));
+  // A lane of a limited child gets no command its child could not run itself.
+  if (limitedByChild) return [...new Set(entries)];
   return [...new Set([...entries, 'npx jest', 'npx tsc', 'npx eslint'])];
 }
 
@@ -317,7 +322,7 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
         registerUnattended: unattended && ((writableRoot) => {
           const { registry, bashAllowlist, permissionDenyWindowMs } = unattended();
           releasePolicy = registry.register(routingId, {
-            bashAllowlist: claudeLaneBashAllowlist(bashAllowlist),
+            bashAllowlist: claudeLaneBashAllowlist(bashAllowlist, input.limitedByChild === true),
             writableRoot,
             denyWindowMs: permissionDenyWindowMs,
             ownerLabel: 'the Claude CLI lane spawner',

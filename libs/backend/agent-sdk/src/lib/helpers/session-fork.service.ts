@@ -149,7 +149,11 @@ export class SessionForkService {
           : 'Forked session');
 
       const workspaceId = forkWorkspacePath;
-      await this.metadataStore.create(
+      // A branch of a child keeps the limit of the child. The limit goes into
+      // the same write that creates the record, so no copy of a limited child
+      // exists on disk without it, even after a crash or a failed write. A
+      // damaged record never reaches here: it is refused above.
+      const forkArgs = [
         result.sessionId,
         workspaceId,
         forkName,
@@ -158,20 +162,11 @@ export class SessionForkService {
         undefined,
         undefined,
         sourceMetadata?.phase,
-      );
-      // A branch of a child keeps the limit of the child. A damaged record is
-      // copied as it is: it reads as limited. If the copy fails, the fork is
-      // refused, so no unlimited copy of a limited child exists.
+      ] as const;
       if (sourceMetadata?.childLimit !== undefined) {
-        const copied = await this.metadataStore.setChildLimit(
-          result.sessionId,
-          sourceMetadata.childLimit,
-        );
-        if (copied === 'missing') {
-          throw new SdkError(
-            `Cannot keep the child limit on fork ${result.sessionId}`,
-          );
-        }
+        await this.metadataStore.create(...forkArgs, sourceMetadata.childLimit);
+      } else {
+        await this.metadataStore.create(...forkArgs);
       }
       // Both ids are SDK session UUIDs: the SDK-issued fork id and the source
       // id the SDK just forked from. The port never throws.

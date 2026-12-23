@@ -396,6 +396,25 @@ describe('buildAgentNamespace — spawn (non-ptahCli)', () => {
     expect(sent.limitedByChild).toBe(marked ? true : undefined);
   });
 
+  it('fails closed at plan for a recognized child caller with an unknown parent level', async () => {
+    const { deps, mocks } = makeDeps();
+    deps.getParentLevel = () => undefined;
+    deps.isChildCaller = () => true;
+    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
+    await expect(
+      runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
+        buildAgentNamespace(deps).spawn({ task: 't', cli: 'codex', pinReason: 'test pin' } as never),
+      ),
+    ).rejects.toThrow('limited child session');
+    expect(mocks.processManager.spawn).not.toHaveBeenCalled();
+    await runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
+      buildAgentNamespace(deps).spawn({ workingDirectory: '/work/tree', task: 't', cli: 'claude', pinReason: 'test pin' } as never),
+    );
+    const sent = mocks.processManager.spawn.mock.calls[0][0];
+    expect(sent.limitedByChild).toBe(true);
+    expect(sent.parentLevel).toBe('plan');
+  });
+
   it.each([
     ['ptahCliId', { ptahCliId: 'agent-a' }],
     ['pi', { cli: 'pi' }],

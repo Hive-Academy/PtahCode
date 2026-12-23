@@ -140,6 +140,46 @@ describe('restart round trip of a limited lane', () => {
     });
   });
 
+  it.each([
+    ['plan', 'auto-edit', 'plan'],
+    ['ask', 'auto-edit', 'ask'],
+    ['auto-edit', 'plan', 'plan'],
+    ['ask', 'ask', 'ask'],
+  ] as const)(
+    'stored %s with a caller level %s resumes at %s',
+    async (stored, asked, expected) => {
+      const restored = restore(savedRef({ effectivePolicy: { permission: stored } }));
+      const { service, spawn } = freshService(restored);
+      await service.resumeRequest({
+        cli: 'claude',
+        task: 'next',
+        resumeSessionId: 'cli-session',
+        resumedFromAgentId: AGENT_ID,
+        resumePolicy: { permission: asked },
+      });
+      expect(spawn.mock.calls[0][0]).toMatchObject({
+        limitedByChild: true,
+        permission: expected,
+        resumePolicy: { permission: expected },
+      });
+    },
+  );
+
+  it('a caller level never raises a limited lane without a stored level', async () => {
+    const restored = restore(savedRef());
+    const { service, spawn } = freshService(restored);
+    await service.resumeRequest({
+      cli: 'claude',
+      task: 'next',
+      resumeSessionId: 'cli-session',
+      resumePolicy: { permission: 'auto-edit' },
+    });
+    expect(spawn.mock.calls[0][0]).toMatchObject({
+      limitedByChild: true,
+      permission: 'plan',
+    });
+  });
+
   it('an unmarked saved lane stays unlimited', async () => {
     const restored = restore(
       savedRef({ limitedByChild: undefined, effectivePolicy: { permission: 'yolo' } }),

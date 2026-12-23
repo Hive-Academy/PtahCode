@@ -1744,6 +1744,78 @@ describe('SdkAgentAdapter', () => {
       expect(resolved).not.toHaveBeenCalled();
     });
 
+    it('creates the record of a limited child with its limit in the same write', async () => {
+      const registry = new UnattendedSessionPolicyRegistry();
+      registry.register('tab_1', {
+        bashAllowlist: ['git status'],
+        writableRoot: '/work/tree',
+        denyWindowMs: 0,
+        ownerLabel: 'owner',
+        parentRoutingId: 'tab-parent',
+        childLabel: 'child one',
+        limitedByChild: true,
+      });
+      const h = makeAdapter({ unattendedPolicies: registry });
+      await h.adapter.initialize();
+      h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
+        sdkQuery: createFakeQuery(),
+        initialModel: 'claude',
+        abortController: new AbortController(),
+      } as ExecuteQueryResult);
+      await h.adapter.startChatSession(makeSessionConfig());
+      h.sessionLifecycle.find.mockReturnValue({
+        tabId: 'tab_1',
+        realSessionId: null,
+        permissionLevel: 'plan',
+      } as never);
+      const callback =
+        h.streamTransformer.transform.mock.calls[0][0].onSessionIdResolved;
+      if (!callback) throw new Error('Expected session ID callback');
+      await callback('tab_1', 'resolved-session-id');
+      expect(h.metadataStore.create).toHaveBeenCalledTimes(1);
+      expect(h.metadataStore.create.mock.calls[0][8]).toEqual({
+        version: 1,
+        level: 'plan',
+        writableRoot: '/work/tree',
+        parentRoutingId: 'tab-parent',
+        childLabel: 'child one',
+        bashAllowlist: ['git status'],
+        denyWindowMs: 0,
+      });
+    });
+
+    it('stops a limited child whose record with the limit cannot be written', async () => {
+      const registry = new UnattendedSessionPolicyRegistry();
+      registry.register('tab_1', {
+        bashAllowlist: [],
+        writableRoot: '/work/tree',
+        denyWindowMs: 0,
+        ownerLabel: 'owner',
+        childLabel: 'child one',
+        limitedByChild: true,
+      });
+      const h = makeAdapter({ unattendedPolicies: registry });
+      await h.adapter.initialize();
+      h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
+        sdkQuery: createFakeQuery(),
+        initialModel: 'claude',
+        abortController: new AbortController(),
+      } as ExecuteQueryResult);
+      await h.adapter.startChatSession(makeSessionConfig());
+      h.metadataStore.create.mockRejectedValueOnce(new Error('disk full'));
+      const resolved = jest.fn();
+      h.adapter.setSessionIdResolvedCallback(resolved);
+      const callback =
+        h.streamTransformer.transform.mock.calls[0][0].onSessionIdResolved;
+      if (!callback) throw new Error('Expected session ID callback');
+      await callback('tab_1', 'resolved-session-id');
+      expect(h.sessionLifecycle.endSession).toHaveBeenCalledWith(
+        'tab_1',
+        'internal-abort',
+      );
+      expect(resolved).not.toHaveBeenCalled();
+    });
+
     it('omits a blank provider ID when creating metadata', async () => {
       const h = makeAdapter();
       await h.adapter.initialize();
@@ -3550,7 +3622,8 @@ describe('SdkAgentAdapter', () => {
       });
 
       it.each([
-        ['an unlimited record', record()],
+        ['an unlimited record', record({ ...limitRecord('ask'), level: 'unlimited' })],
+        ['an absent record', record()],
         ['no record', null],
       ])('registers nothing and passes no level for %s', async (_name, stored) => {
         const registry = new UnattendedSessionPolicyRegistry();
@@ -3558,6 +3631,45 @@ describe('SdkAgentAdapter', () => {
         const h = await relaunch(stored, registry);
         expect(register).not.toHaveBeenCalled();
         expect('permissionLevel' in slashConfig(h)).toBe(false);
+      });
+
+      it('never falls back to the global level when a policy exists but no record is stored yet', async () => {
+        const registry = new UnattendedSessionPolicyRegistry();
+        registry.register('tab-c', {
+          bashAllowlist: [],
+          writableRoot: '/work/tree',
+          denyWindowMs: 0,
+          ownerLabel: 'owner',
+          childLabel: 'child',
+          limitedByChild: true,
+        });
+        const h = await relaunch(null, registry, undefined, 'tab-c');
+        expect(slashConfig(h).permissionLevel).toBe('ask');
+      });
+
+      it('reads the record by the SDK id when it is given the tab id', async () => {
+        const registry = new UnattendedSessionPolicyRegistry();
+        const h = makeAdapter({ unattendedPolicies: registry });
+        h.metadataStore.get.mockResolvedValue(
+          record(limitRecord('plan')) as never,
+        );
+        h.sessionLifecycle.find.mockReturnValue({
+          tabId: 'tab-c',
+          realSessionId: 'sess-c',
+        } as never);
+        h.sessionLifecycle.executeSlashCommandQuery.mockResolvedValueOnce({
+          sdkQuery: createFakeQuery(),
+          initialModel: 'claude',
+          abortController: new AbortController(),
+        } as ExecuteQueryResult);
+        await h.adapter.initialize();
+        await h.adapter.executeSlashCommand(
+          'tab-c' as SessionId,
+          '/compact',
+          { tabId: 'tab-c' } as never,
+        );
+        expect(h.metadataStore.get).toHaveBeenCalledWith('sess-c');
+        expect(slashConfig(h).permissionLevel).toBe('plan');
       });
 
       it('throws SdkError for a limited record with no registry', async () => {

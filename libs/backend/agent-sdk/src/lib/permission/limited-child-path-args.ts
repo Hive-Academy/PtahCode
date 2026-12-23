@@ -3,8 +3,9 @@
  *
  * A limited child may call a few free tools that take a directory argument.
  * When the directory is outside the child's writable root, the call needs
- * approval. An omitted argument defaults to the child's own worktree, so it
- * needs no approval.
+ * approval. An omitted argument is not trusted to default to the child's
+ * worktree: the tools default to the main workspace checkout, so an omitted
+ * argument needs approval too.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -44,6 +45,18 @@ function resolveThroughLinks(base: string, value: string): string {
     }
     if (segment === '..') {
       current = path.dirname(current);
+      if (missing) {
+        // The parent may exist, and may be or hold a link. Resolve it again.
+        try {
+          current = fs.realpathSync(current);
+          missing = false;
+        } catch (error: unknown) {
+          const code = (error as NodeJS.ErrnoException | undefined)?.code;
+          if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+            throw error;
+          }
+        }
+      }
       continue;
     }
     const next = path.join(current, segment);
@@ -59,7 +72,7 @@ function resolveThroughLinks(base: string, value: string): string {
         throw error;
       }
       if (isDanglingLink(next)) {
-        throw new Error('a symbolic link in the path has no target');
+        throw new Error('a symbolic link in the path has no target', { cause: error });
       }
       missing = true;
       current = next;
@@ -120,7 +133,12 @@ export function checkLimitedChildPathArgs(
   for (const argName of argNames) {
     const raw = input?.[argName];
     if (raw === undefined || raw === null) {
-      continue;
+      // The host defaults an omitted lane directory or task worktree to the
+      // main workspace checkout. A `taskFolder` is optional.
+      if (argName === 'taskFolder') {
+        continue;
+      }
+      return outside(argName, 'is missing; give an absolute path inside the child worktree');
     }
     const value = typeof raw === 'string' ? raw.trim() : '';
     if (value.length === 0) {
@@ -205,7 +223,7 @@ function aliasesProtectedName(segment: string): boolean {
  * (`GIT~1`). Both separators are accepted.
  */
 export function isProtectedSettingsPath(relative: string): boolean {
-  const raw = relative.split(/[\\/]+/);
+  const raw = relative.split(/[\\/]+/).filter((part) => part.length > 0);
   const segments = raw.map((part) => {
     const lower = part.toLowerCase();
     return lower === '.' || lower === '..' ? lower : lower.replace(/[. ]+$/, '');

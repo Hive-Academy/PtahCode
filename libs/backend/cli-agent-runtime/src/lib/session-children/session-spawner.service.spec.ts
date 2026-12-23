@@ -1474,6 +1474,38 @@ describe('SessionSpawnerService.start — guards in order', () => {
     });
     expect(h.spawner.isChildSession('other-tab')).toBe(false);
   });
+  it('finds a resumed limited child by its SDK id and keeps depth 1 after a restart', () => {
+    const h = makeHarness();
+    const RESTORED_TAB = '77777777-7777-4777-8777-777777777777';
+    const RESTORED_SDK = '66666666-6666-4666-8666-666666666666';
+    h.lifecycleIds.set(RESTORED_TAB, RESTORED_SDK);
+    h.active.add(RESTORED_TAB);
+    h.active.add(RESTORED_SDK);
+    const original = h.lifecycle.find.getMockImplementation();
+    h.lifecycle.find.mockImplementation((id: string) => {
+      if (id === RESTORED_TAB || id === RESTORED_SDK)
+        return { tabId: RESTORED_TAB, realSessionId: RESTORED_SDK } as never;
+      return original?.(id);
+    });
+    h.policies.register(RESTORED_TAB, {
+      bashAllowlist: [],
+      writableRoot: '/work',
+      denyWindowMs: 0,
+      ownerLabel: 'child',
+      childLabel: 'child session',
+      limitedByChild: true,
+    });
+    expect(h.spawner.isChildSession(RESTORED_TAB)).toBe(true);
+    expect(h.spawner.isChildSession(RESTORED_SDK)).toBe(true);
+    expect(h.spawner.canStart(RESTORED_TAB)).toMatchObject({
+      ok: false,
+      code: 'depth-exceeded',
+    });
+    expect(h.spawner.canStart(RESTORED_SDK)).toMatchObject({
+      ok: false,
+      code: 'depth-exceeded',
+    });
+  });
   it('refuses a child calling start as depth-exceeded', async () => {
     const h = makeHarness();
     const child = await h.startChild();

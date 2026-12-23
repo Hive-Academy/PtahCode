@@ -3193,6 +3193,36 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       ).toBeUndefined();
     });
 
+    it('keeps limitedByChild when the gate turns a resume of a limited lane into a fresh handoff', async () => {
+      manager.restoreAgents(
+        [
+          {
+            cliSessionId: SESSION,
+            cli: 'claude',
+            agentId: 'limited-previous' as CliSessionReference['agentId'],
+            task: 'Implement the parser',
+            startedAt: '2026-10-04T08:00:00.000Z',
+            completedAt: '2026-10-04T08:01:00.000Z',
+            status: 'stopped',
+            limitedByChild: true,
+            effectivePolicy: { permission: 'plan' },
+          },
+        ],
+        '/workspace/root',
+      );
+      resumeGate.evaluate.mockResolvedValueOnce({
+        decision: 'fresh', reason: 'lifetime budget expired', contextTokens: null, source: 'estimate', idleMs: 0,
+      });
+      const result = await manager.spawn({
+        task: 'Continue', cli: 'claude', workingDirectory: '/workspace/root',
+        resumeSessionId: SESSION, permission: 'plan',
+      });
+      expect(result.resumeDecision?.decision).toBe('fresh');
+      const call = (sdkAdapter.runSdk as jest.Mock).mock.calls[0][0];
+      expect(call.resumeSessionId).toBeUndefined();
+      expect(call.limitedByChild).toBe(true);
+    });
+
     it('links a fresh handoff of a restored lane to the record it resumes (F2)', async () => {
       manager.restoreAgents(
         [

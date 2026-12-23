@@ -676,7 +676,7 @@ export function buildAgentNamespace(
     const callerLaneLimited =
       callerLane?.limitedByChild === true ||
       (callerAgentId !== undefined && lookup !== undefined && callerLane === undefined);
-    const parentLevel = rawSessionId
+    const reportedLevel = rawSessionId
       ? getParentLevel?.(rawSessionId)
       : callerLaneLimited
         ? callerLane?.effectivePolicy?.permission &&
@@ -684,8 +684,15 @@ export function buildAgentNamespace(
           ? callerLane.effectivePolicy.permission
           : 'plan'
         : undefined;
+    // A recognized child caller with an unknown level fails closed at plan.
+    const unknownChildLevel =
+      rawSessionId !== undefined &&
+      reportedLevel === undefined &&
+      isChildCaller?.(rawSessionId) === true;
+    const parentLevel = unknownChildLevel ? ('plan' as const) : reportedLevel;
     const limitedByChild =
       callerLaneLimited ||
+      unknownChildLevel ||
       (rawSessionId !== undefined &&
         parentLevel !== undefined &&
         parentLevel !== 'yolo' &&

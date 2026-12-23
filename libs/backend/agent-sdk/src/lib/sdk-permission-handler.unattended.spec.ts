@@ -207,10 +207,10 @@ describe('SdkPermissionHandler — unattended session policy', () => {
     describe.each(['ask', 'auto-edit'] as const)('%s', (level) => {
       it('allows every free tool without a prompt', async () => {
         const h = makeHarness();
-        h.registry.register(CHILD_TAB, childPolicy(0));
+        h.registry.register(CHILD_TAB, { ...childPolicy(0), writableRoot: os.tmpdir() });
         const callback = h.callbackFor(CHILD_TAB, level);
         for (const tool of LIMITED_CHILD_FREE_PTAH_TOOLS) {
-          expect((await invoke(callback, tool, {})).behavior).toBe('allow');
+          expect((await invoke(callback, tool, { workingDirectory: os.tmpdir(), worktreePath: os.tmpdir() })).behavior).toBe('allow');
         }
         expect(h.webviewManager.sendMessage).not.toHaveBeenCalled();
       });
@@ -300,7 +300,6 @@ describe('SdkPermissionHandler — unattended session policy', () => {
       });
 
       const insideCalls: Array<[string, Record<string, unknown>]> = [
-        ['ptah_agent_spawn', {}],
         ['ptah_agent_spawn', { workingDirectory: '$ROOT' }],
         ['ptah_agent_spawn', { workingDirectory: '$ROOT/sub/dir', taskFolder: 'specs/x' }],
         ['ptah_task_create', { worktreePath: '$ROOT' }],
@@ -309,6 +308,13 @@ describe('SdkPermissionHandler — unattended session policy', () => {
         ['ptah_agent_spawn', { workingDirectory: '$ROOT/a/../b' }],
       ];
       const outsideCalls: Array<[string, Record<string, unknown>]> = [
+        // An omitted path defaults to the main checkout, so it needs approval.
+        ['ptah_agent_spawn', {}],
+        ['ptah_task_create', { title: 'T' }],
+        ['ptah_task_update', { taskId: 'T' }],
+        ['ptah_task_update', { taskId: 'T', worktreePath: null }],
+        ['ptah_task_create', { worktreePath: '$ROOT/missing/../link/x' }],
+        ['ptah_agent_spawn', { workingDirectory: '$ROOT/missing/../link' }],
         ['ptah_agent_spawn', { workingDirectory: '$OUT' }],
         ['ptah_agent_spawn', { workingDirectory: '../main' }],
         ['ptah_agent_spawn', { workingDirectory: 'link' }],
@@ -390,17 +396,17 @@ describe('SdkPermissionHandler — unattended session policy', () => {
 
       it.each(['ask', 'auto-edit'] as const)('follows the child table at %s', async (level) => {
         const h = makeHarness();
-        h.registry.register(CHILD_TAB, lanePolicy());
+        h.registry.register(CHILD_TAB, { ...lanePolicy(), writableRoot: os.tmpdir() });
         const callback = h.callbackFor(CHILD_TAB, level);
         for (const tool of LIMITED_CHILD_FREE_PTAH_TOOLS) {
-          expect((await invoke(callback, tool, {})).behavior).toBe('allow');
+          expect((await invoke(callback, tool, { workingDirectory: os.tmpdir(), worktreePath: os.tmpdir() })).behavior).toBe('allow');
         }
         for (const tool of promptTools) {
           const message = denyMessage(await invoke(callback, tool, {}));
           expect(message).toContain(tool);
           expect(message).toContain(`this lane runs for a child session at level ${level}`);
         }
-        const outside = await invoke(callback, 'mcp__ptah__ptah_agent_spawn', { workingDirectory: path.resolve(WRITABLE_ROOT, '..') });
+        const outside = await invoke(callback, 'mcp__ptah__ptah_agent_spawn', { workingDirectory: path.resolve(os.tmpdir(), '..') });
         expect(outside.behavior).toBe('deny');
         expect(h.webviewManager.sendMessage).not.toHaveBeenCalled();
       });

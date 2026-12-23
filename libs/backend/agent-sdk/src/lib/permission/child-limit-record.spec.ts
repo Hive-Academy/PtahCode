@@ -56,6 +56,9 @@ describe('child limit record', () => {
     ['no writable root', { ...valid(), writableRoot: '' }],
     ['bad allowlist', { ...valid(), bashAllowlist: [1] }],
     ['no deny window', { ...valid(), denyWindowMs: undefined }],
+    ['NaN deny window', { ...valid(), denyWindowMs: NaN }],
+    ['infinite deny window', { ...valid(), denyWindowMs: Infinity }],
+    ['negative deny window', { ...valid(), denyWindowMs: -1 }],
     ['bad parent id', { ...valid(), parentRoutingId: 5 }],
   ])('treats a damaged record (%s) as limited at ask', (_name, raw) => {
     const read = readChildLimit(raw);
