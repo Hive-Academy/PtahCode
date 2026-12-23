@@ -145,6 +145,42 @@ describe('execute_code value fidelity', () => {
       ).toEqual({ useful: 42 });
     });
 
+    it('rejects an argument whose toJSON returns undefined', async () => {
+      const mock = jest.fn(async () => 'ok');
+      const result = await run(
+        `try { await ptah.files.read('a', { toJSON() { return undefined; } }); return 'called'; }
+         catch (e) { return e.message; }`,
+        apiWith(mock),
+      );
+      expect(result).toMatch(/Argument 1 of ptah\.files\.read cannot be sent/);
+      expect(mock).not.toHaveBeenCalled();
+    });
+
+    it('names the argument whose toJSON throws', async () => {
+      const mock = jest.fn(async () => 'ok');
+      const result = await run(
+        `try { await ptah.files.read(0, 1, { toJSON() { throw new Error('custom'); } }); return 'called'; }
+         catch (e) { return e.message; }`,
+        apiWith(mock),
+      );
+      expect(result).toMatch(/Argument 2 of ptah\.files\.read cannot be sent/);
+      expect(mock).not.toHaveBeenCalled();
+    });
+
+    it('keeps the message of a real Error that has a toStringTag', async () => {
+      if (typeof (Error as { isError?: unknown }).isError !== 'function') {
+        return;
+      }
+      const mock = jest.fn(async () => 'ok');
+      await run(
+        `await ptah.files.read(Object.assign(new Error('msg'), { [Symbol.toStringTag]: 'Error' }));`,
+        apiWith(mock),
+      );
+      expect(mock.mock.calls[0]).toStrictEqual([
+        { name: 'Error', message: 'msg' },
+      ]);
+    });
+
     it('keeps the name and message of an Error argument', async () => {
       const mock = jest.fn(async () => 'ok');
       await run(

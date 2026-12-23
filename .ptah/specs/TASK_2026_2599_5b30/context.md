@@ -25,3 +25,10 @@ Keep values clear across the process boundary of execute_code (follow-up of TASK
 - Fixed: a value with a `Symbol.toStringTag` of "Error" is no longer treated as an Error.
 - Fixed: arguments are encoded in one pass, so `toJSON` gets the true key of each argument.
 - Fixed: Error names and messages are no longer cut in the child. The frame size limits still apply.
+
+## Review of the fix for head 079fbd2501 (different vendor)
+- Fixed: an argument whose `toJSON` returns undefined is rejected (it would arrive as null).
+- Fixed: the rejection names the right argument when `toJSON` throws.
+- Fixed: a real Error that has a `toStringTag` keeps its message where `Error.isError` exists. Older runtimes use the class check, where a tagged Error is sent as a plain object.
+- Fixed: a throwing `name` getter no longer hides the message.
+- Recorded: an Error with a message over the frame limit fails with a size error that comes from the frame parser. A result over 64 MiB can end with a "line too long" error. This existed before this change.
