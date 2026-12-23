@@ -21,7 +21,16 @@ A fresh reading that the provider reports, by a documented source or not, is cur
 future reset, or when it is 0% with no reset. Estimated resets, nonzero use with no reset, stale and
 aged readings keep their earlier states.
 
+## Second defect: an Ollama Cloud lane needed a local daemon
+
+Added on the user's request (2026-12-23). `llama code` had no delivered result in 197 runs. Its
+transcripts show ECONNREFUSED. Commit 5f6f0cca48 (2026-07-13) made the main chat and lanes with
+their own key connect to ollama.com. A lane with no key of its own still got the daemon placeholder
+and `127.0.0.1:11434`. The usage meter already read the main `ollama-cloud` key for such a lane, so
+the lane showed confirmed room while it could not run.
+
+`readPtahCliLaneKey` is now the one key rule for the run, the connection test and both model lists.
+
 ## Not in this task
 
-- `llama code` (Ollama Cloud) lane failures: the lane has no key of its own and no local daemon runs.
 - Codex pins, subagent routing and the review-family rule.

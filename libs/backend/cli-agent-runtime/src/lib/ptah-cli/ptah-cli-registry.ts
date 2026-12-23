@@ -87,6 +87,7 @@ import {
 import type { AgentProcessManager } from '../cli-agents/agent-process-manager.service';
 import { createPromptMailbox } from './helpers/ptah-cli-prompt-mailbox';
 import { parsePtahCliCredentialSource } from './helpers/ptah-cli-credential-source';
+import { readPtahCliLaneKey } from './helpers/ptah-cli-lane-key';
 
 import { AgentSpawnEnvironment } from '../cli-agents/agent-spawn-environment.service';
 import { withLanePlanModeInstruction } from '../cli-agents/lane-reporting-contract';
@@ -263,28 +264,19 @@ export class PtahCliRegistry {
 
   /**
    * Resolve the credential for a run: truly-local → placeholder key;
-   * optional-key (ollama-cloud) → saved key when present else placeholder
-   * (signin still works); key-required → saved key. Undefined when nothing
-   * can serve the run.
+   * optional-key (ollama-cloud) → the lane's key, else the main Ollama Cloud
+   * key, else placeholder (daemon signin still works); key-required → saved
+   * key. Undefined when nothing can serve the run.
    */
   private async resolveAgentCredential(
-    id: string,
     provider: AnthropicProvider | undefined,
-    config?: PtahCliConfig,
+    config: PtahCliConfig,
   ): Promise<AgentCredential | undefined> {
-    if (config && parsePtahCliCredentialSource(config.providerId, config.credentialSource) === 'shared-connection') {
-      const key = await this.authSecrets.getCredential('apiKey');
-      return key?.trim() ? { kind: 'instance-key', key } : undefined;
-    }
     if (this.isTrulyLocal(provider)) {
       return { kind: 'instance-key', key: OLLAMA_AUTH_TOKEN_PLACEHOLDER };
     }
-    const saved = await this.authSecrets.getProviderKey(
-      `${PTAH_CLI_KEY_PREFIX}.${id}`,
-    );
-    if (saved && saved.trim().length > 0) {
-      return { kind: 'instance-key', key: saved };
-    }
+    const key = await readPtahCliLaneKey(this.authSecrets, config);
+    if (key !== null) return { kind: 'instance-key', key };
     if (provider?.supportsOptionalApiKey === true) {
       return { kind: 'instance-key', key: OLLAMA_AUTH_TOKEN_PLACEHOLDER };
     }
@@ -596,7 +588,7 @@ export class PtahCliRegistry {
       return undefined;
     }
 
-    const credential = await this.resolveAgentCredential(id, provider, agentConfig);
+    const credential = await this.resolveAgentCredential(provider, agentConfig);
     if (!credential) {
       this.logger.warn(`[PtahCliRegistry] getProfile: no API key for: ${id}`);
       return undefined;
@@ -656,7 +648,7 @@ export class PtahCliRegistry {
           error: `Unknown provider: ${agentConfig.providerId}`,
         };
       }
-      const credential = await this.resolveAgentCredential(id, testProvider, agentConfig);
+      const credential = await this.resolveAgentCredential(testProvider, agentConfig);
       if (!credential) {
         return {
           success: false,
@@ -859,7 +851,7 @@ export class PtahCliRegistry {
       };
     }
     const provider = resolveLaneProvider(agentConfig.providerId);
-    const credential = await this.resolveAgentCredential(id, provider, agentConfig);
+    const credential = await this.resolveAgentCredential(provider, agentConfig);
     if (!credential) {
       this.logger.warn(
         `[PtahCliRegistry] spawnAgent: no API key for agent: ${id}`,

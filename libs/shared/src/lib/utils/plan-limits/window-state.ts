@@ -8,6 +8,7 @@
  */
 import type {
   OwnerLimitEvidence,
+  PlanLimitSource,
   PlanLimitUsed,
   PlanLimitWindow,
 } from '../../types/plan-limit.types';
@@ -227,9 +228,22 @@ export function resetPassage(
   return undefined;
 }
 
-/** The provider itself reported the value, by a documented source or not. */
-function isProviderReported(source: PlanLimitWindow['usedSource']): boolean {
-  return source === 'provider-api' || source === 'provider-unofficial';
+/**
+ * Whether a source is the provider's own report of its current window, by a
+ * documented source or not. The table is exhaustive on purpose: a new
+ * `PlanLimitSource` does not compile until it states its answer, so a new
+ * lane's reader cannot silently leave every reading "not confirmed".
+ */
+const PROVIDER_REPORTED: Readonly<Record<PlanLimitSource, boolean>> = {
+  'provider-api': true,
+  'provider-unofficial': true,
+  'stream-event': false,
+  'error-derived': false,
+  estimated: false,
+};
+
+function isProviderReported(source: PlanLimitSource | undefined): boolean {
+  return source !== undefined && PROVIDER_REPORTED[source];
 }
 
 /**
