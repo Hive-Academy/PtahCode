@@ -27,7 +27,11 @@ const { assertUnsignedStatuses, inspectSignatures } =
     assertUnsignedStatuses: (
       records: Array<{ Path: string; Status: string }>,
       paths: string[],
-      options?: { unpackedRoot: string; sourceNodeModules: string },
+      options?: {
+        unpackedRoot: string;
+        sourceNodeModules?: string;
+        sourceRuntime?: string;
+      },
     ) => void;
     inspectSignatures: (
       paths: string[],
@@ -218,6 +222,100 @@ describe('local-production packaging guard', () => {
           unpackedRoot,
           sourceNodeModules,
         }),
+      ).toThrow('Expected unsigned');
+    });
+  });
+
+  describe('the bundled script runtime', () => {
+    let root: string;
+    let unpackedRoot: string;
+    let packed: string;
+    let source: string;
+    beforeEach(() => {
+      root = mkdtempSync(join(tmpdir(), 'ptah-runtime-fixture-'));
+      unpackedRoot = join(root, 'win-unpacked');
+      mkdirSync(join(unpackedRoot, 'resources', 'sandbox-runtime'), {
+        recursive: true,
+      });
+      mkdirSync(join(root, 'source'));
+      packed = join(unpackedRoot, 'resources', 'sandbox-runtime', 'node.exe');
+      source = join(root, 'source', 'node.exe');
+      writeFileSync(packed, 'runtime binary');
+      writeFileSync(source, 'runtime binary');
+    });
+    afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+    const valid = (Path: string) => [{ Path, Status: 'Valid' }];
+    const check = (
+      path: string,
+      options: { sourceRuntime?: string; status?: string } = {},
+    ) =>
+      assertUnsignedStatuses(
+        [{ Path: path, Status: options.status ?? 'Valid' }],
+        [path],
+        {
+          unpackedRoot,
+          sourceRuntime:
+            'sourceRuntime' in options ? options.sourceRuntime : source,
+        },
+      );
+
+    it('accepts a valid signature at the exact path with an equal hash', () => {
+      expect(() => check(packed)).not.toThrow();
+      expect(() =>
+        assertUnsignedStatuses(valid(packed), [packed], {
+          unpackedRoot,
+          sourceRuntime: source,
+        }),
+      ).not.toThrow();
+    });
+
+    it('rejects a different hash', () => {
+      writeFileSync(packed, 'changed binary');
+      expect(() => check(packed)).toThrow('Expected unsigned');
+    });
+
+    it('rejects a missing source file and a missing option', () => {
+      rmSync(source);
+      expect(() => check(packed)).toThrow('Expected unsigned');
+      writeFileSync(source, 'runtime binary');
+      expect(() => check(packed, { sourceRuntime: undefined })).toThrow(
+        'Expected unsigned',
+      );
+    });
+
+    it('rejects another path, even with an equal hash', () => {
+      const others = [
+        join(unpackedRoot, 'resources', 'sandbox-runtime', 'other.exe'),
+        join(unpackedRoot, 'resources', 'node.exe'),
+        join(unpackedRoot, 'node.exe'),
+        join(unpackedRoot, 'resources', 'sandbox-runtime', 'sub', 'node.exe'),
+      ];
+      for (const other of others) {
+        mkdirSync(join(other, '..'), { recursive: true });
+        writeFileSync(other, 'runtime binary');
+        expect(() => check(other)).toThrow('Expected unsigned');
+      }
+    });
+
+    it('rejects a status that is not valid', () => {
+      for (const status of ['HashMismatch', 'NotTrusted', 'UnknownError']) {
+        expect(() => check(packed, { status })).toThrow('Expected unsigned');
+      }
+    });
+
+    it('rejects another signed file next to the runtime', () => {
+      const other = join(unpackedRoot, 'resources', 'sandbox-runtime', 'x.exe');
+      writeFileSync(other, 'runtime binary');
+      expect(() =>
+        assertUnsignedStatuses(
+          [
+            { Path: packed, Status: 'Valid' },
+            { Path: other, Status: 'Valid' },
+          ],
+          [packed, other],
+          { unpackedRoot, sourceRuntime: source },
+        ),
       ).toThrow('Expected unsigned');
     });
   });

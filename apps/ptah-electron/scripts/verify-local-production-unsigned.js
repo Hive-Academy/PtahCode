@@ -64,10 +64,38 @@ function isUnmodifiedDependency(executable, unpackedRoot, sourceNodeModules) {
   return hash(executable) === hash(source);
 }
 
+function isRegularFileNoLink(file) {
+  try {
+    return fs.lstatSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+// The bundled script runtime keeps the signature of its vendor. It is accepted
+// only at its exact packed path, and only when it is byte-identical to the
+// fetched source file (the fetch step checks the pinned hash of the archive).
+function isBundledScriptRuntime(executable, unpackedRoot, sourceRuntime) {
+  if (!unpackedRoot || !sourceRuntime) return false;
+  const expected = path.resolve(
+    unpackedRoot,
+    'resources',
+    'sandbox-runtime',
+    'node.exe',
+  );
+  if (path.resolve(executable).toLowerCase() !== expected.toLowerCase())
+    return false;
+  if (!isRegularFileNoLink(expected) || !isRegularFileNoLink(sourceRuntime))
+    return false;
+  const hash = (file) =>
+    crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  return hash(expected) === hash(sourceRuntime);
+}
+
 function assertUnsignedStatuses(
   records,
   expectedPaths,
-  { unpackedRoot, sourceNodeModules } = {},
+  { unpackedRoot, sourceNodeModules, sourceRuntime } = {},
 ) {
   const byPath = new Map(
     records.map((record) => [path.resolve(record.Path), record.Status]),
@@ -80,6 +108,11 @@ function assertUnsignedStatuses(
     if (
       status === 'Valid' &&
       isUnmodifiedDependency(executable, unpackedRoot, sourceNodeModules)
+    )
+      continue;
+    if (
+      status === 'Valid' &&
+      isBundledScriptRuntime(executable, unpackedRoot, sourceRuntime)
     )
       continue;
     throw new Error(
@@ -174,6 +207,15 @@ function main(args = process.argv.slice(2)) {
   assertUnsignedStatuses(records, executables, {
     unpackedRoot: unpacked,
     sourceNodeModules: path.join(ROOT, 'node_modules'),
+    sourceRuntime: path.join(
+      ROOT,
+      'apps',
+      'ptah-electron',
+      'resources',
+      'sandbox-runtime',
+      'win-x64',
+      'node.exe',
+    ),
   });
 
   const packageJson = JSON.parse(
