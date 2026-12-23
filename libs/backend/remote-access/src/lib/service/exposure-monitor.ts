@@ -134,6 +134,9 @@ export class ExposureController {
   readonly manualMapping: ManualMapping;
   private recheckReport?: ExposureReport;
   private dnsName: string | null = null;
+  /** Set when Tailscale refused the last add. Status reads succeed without the
+   * permission to change Serve, so a later check cannot see this cause again. */
+  private addDenied = false;
   tailnet: string | null = null;
   constructor(private readonly ctx: ExposureContext) {
     this.mapping = new ServeMapping(
@@ -229,7 +232,13 @@ export class ExposureController {
     const { state, version, consentUrl, dnsName } = snapshot;
     if (startup || report.decision === 'verified') this.manualHeld = false;
     this.dnsName = dnsName;
-    this.ctx.view.tailscale = { state, version, consentUrl };
+    if (startup || !['free', 'unknown'].includes(report.configured.kind))
+      this.addDenied = false;
+    this.ctx.view.tailscale = {
+      state: state === 'ready' && this.addDenied ? 'permission-denied' : state,
+      version,
+      consentUrl,
+    };
     this.ctx.view.manual.discovered = report.discovered;
     const {
       lastVerifiedAuthority: history,
@@ -414,6 +423,9 @@ export class ExposureController {
       await this.ctx.funnelStop();
       return 'not-exclusive';
     }
+    // A sign-out during the add changes the generation, not the cause.
+    if (this.bound && sameListener(listener, this.listener))
+      this.addDenied = result.diagnostic?.state === 'permission-denied';
     if (!isCurrent()) return 'revocation-pending';
     if (result.diagnostic && result.diagnostic.state !== 'ready')
       Object.assign(this.ctx.view.tailscale, result.diagnostic);
@@ -458,9 +470,10 @@ export class ExposureController {
   }
   private removal(result: RemovalResult) {
     this.ctx.view.removal = result.removal;
-    this.ctx.log.event(result.removal?.kind ?? 'mapping-removed', {
-      reason: result.removal?.reason,
-    });
+    if (result.removal || result.kind === 'removed')
+      this.ctx.log.event(result.removal?.kind ?? 'mapping-removed', {
+        reason: result.removal?.reason,
+      });
     if (result.kind === 'exposure-unresolved') this.unresolved();
     else this.ctx.view.exposure = null;
   }

@@ -223,6 +223,51 @@ it('cannot remove a changed, duplicate, Funnel, incomplete or unreadable mapping
     expect(events).toEqual(['version', 'serve-status']);
   }
 });
+it('reports a refused add as permission-denied, not as an unresolved exposure', async () => {
+  const { mapping, request, cli, events, responses, current } = setup(
+    null,
+    free,
+    free,
+  );
+  responses.add = async () => ({
+    exitCode: 1,
+    stdout: '',
+    stderr: 'sending serve config: Access denied: serve config denied',
+  });
+  expect(await mapping.apply(cli, request)).toMatchObject({
+    kind: 'local-only',
+    cleanup: { kind: 'nothing', removal: null },
+    diagnostic: { state: 'permission-denied' },
+  });
+  expect(current.ownership).toBeNull();
+  expect(events).not.toContain('serve-off');
+});
+it('keeps the record when an add fails for a reason other than permission', async () => {
+  const { mapping, request, cli, responses, current } = setup(
+    null,
+    free,
+    free,
+    free,
+  );
+  responses.add = async () => ({
+    exitCode: 1,
+    stdout: '',
+    stderr: 'unexpected failure',
+  });
+  expect((await mapping.apply(cli, request)).kind).toBe('exposure-unresolved');
+  expect(current.ownership?.state).toBe('applying');
+});
+it('keeps the record when a killed add leaves the port free, because it can still complete', async () => {
+  const { mapping, request, cli, responses, current } = setup(
+    null,
+    free,
+    free,
+    free,
+  );
+  responses.add = async () => timeout;
+  expect((await mapping.apply(cli, request)).kind).toBe('exposure-unresolved');
+  expect(current.ownership?.state).toBe('applying');
+});
 it('keeps the record after command failure, remaining handler or unreadable verification', async () => {
   for (const reason of ['command-failed', 'handler-remains', null]) {
     const { mapping, cli, responses, current } = setup(
