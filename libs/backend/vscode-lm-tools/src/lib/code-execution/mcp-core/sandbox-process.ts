@@ -339,6 +339,8 @@ export function runInSandbox(
     try {
       child = launcher();
     } catch (error) {
+      // degradation-audit: reported - the run rejects with a clear
+      // "unavailable" error; the code never runs in the host process.
       reject(
         error instanceof SandboxUnavailableError
           ? error
@@ -446,6 +448,8 @@ export function runInSandbox(
       try {
         args = parseJsonText(frame.argsJson);
       } catch {
+        // degradation-audit: reported - the code receives an error answer
+        // for this call.
         reply(frame.id, failureEnvelope('The call arguments are not valid JSON'));
         return;
       }
