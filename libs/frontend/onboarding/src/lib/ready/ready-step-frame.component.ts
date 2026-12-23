@@ -1,0 +1,154 @@
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  effect,
+  inject,
+  input,
+} from '@angular/core';
+import type { OnboardingReadyStep } from '@ptah-extension/core';
+import { PtahButtonDirective } from '@ptah-extension/ui';
+import { ArrowLeft, ArrowRight, LucideAngularModule } from 'lucide-angular';
+import { OnboardingAnnouncerService } from '../shell/onboarding-announcer.service';
+import { READY_STEP_ORDER } from './ready-steps';
+import { SetupProgressStore } from './setup-progress.store';
+import {
+  SetupStripComponent,
+  STEP_INFO,
+  type ConnectionLiveState,
+} from './setup-strip.component';
+
+@Component({
+  selector: 'ptah-ready-step-frame',
+  standalone: true,
+  imports: [SetupStripComponent, LucideAngularModule, PtahButtonDirective],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  styles: [
+    `
+      main {
+        width: min(50rem, calc(100% - 1rem));
+        padding: 16px;
+      }
+      footer[data-glass-surface] {
+        position: sticky;
+        bottom: 8px;
+        z-index: 5;
+      }
+      @media (max-width: 720px) {
+        main {
+          padding: 12px;
+        }
+      }
+    `,
+  ],
+  template: ` <main data-glass-surface="bar" class="mx-auto mb-2 min-w-0">
+    <ptah-setup-strip
+      [current]="step()"
+      [connectionName]="connectionName()"
+      [connectionState]="connectionState()"
+      [folder]="folder()"
+    />
+    <header class="mt-4 flex items-center gap-3">
+      <span
+        class="grid size-9 shrink-0 place-items-center text-primary"
+        data-glass-surface="tile"
+        ><lucide-angular
+          [img]="info[step()].icon"
+          class="size-5"
+          aria-hidden="true"
+      /></span>
+      <div class="min-w-0 flex-1 [overflow-wrap:anywhere]">
+        <h1 class="text-xl font-semibold leading-7" tabindex="-1">
+          {{ heading() }}
+        </h1>
+        <p class="text-xs leading-4 text-base-content-muted">{{ lead() }}</p>
+      </div>
+      <ng-content select="[headingAction]" />
+    </header>
+    <div class="mt-3 grid min-w-0 gap-2"><ng-content /></div>
+    <footer
+      data-glass-surface="overlay"
+      class="sticky bottom-2 z-10 mt-3 flex items-center justify-end gap-2 p-2 max-[560px]:flex-wrap"
+    >
+      @if (back(); as previous) {
+        <button
+          type="button"
+          ptahButton
+          variant="ghost"
+          class="mr-auto"
+          (click)="progress.goToStep(previous)"
+        >
+          <lucide-angular
+            [img]="left"
+            class="size-3.5"
+            aria-hidden="true"
+          />Back
+        </button>
+      }
+      <span
+        class="min-w-0 flex-1 text-right text-xs leading-4 text-base-content-muted max-[560px]:order-first max-[560px]:basis-full max-[560px]:text-left"
+        >{{ canContinue() ? '' : reason() }}</span
+      >
+      <button
+        type="button"
+        ptahButton
+        variant="ghost"
+        (click)="advance('skipped')"
+      >
+        Skip
+      </button>
+      @if (canContinue()) {
+        <button
+          type="button"
+          ptahButton
+          variant="primary"
+          (click)="advance('done')"
+        >
+          Continue<lucide-angular
+            [img]="right"
+            class="size-3.5"
+            aria-hidden="true"
+          />
+        </button>
+      }
+    </footer>
+  </main>`,
+})
+export class ReadyStepFrameComponent {
+  public readonly step = input.required<OnboardingReadyStep>();
+  public readonly heading = input.required<string>();
+  public readonly lead = input.required<string>();
+  public readonly connectionName = input.required<string>();
+  public readonly connectionState = input.required<ConnectionLiveState>();
+  public readonly folder = input<string | null>(null);
+  public readonly reason = input('');
+  public readonly canContinue = input(false);
+  protected readonly progress = inject(SetupProgressStore);
+  protected readonly info = STEP_INFO;
+  protected readonly left = ArrowLeft;
+  protected readonly right = ArrowRight;
+  protected readonly back = computed(
+    () => READY_STEP_ORDER[READY_STEP_ORDER.indexOf(this.step()) - 1],
+  );
+
+  public constructor() {
+    const announcer = inject(OnboardingAnnouncerService);
+    effect(() => {
+      const step = this.step();
+      const index = READY_STEP_ORDER.indexOf(step);
+      if (index >= 0)
+        announcer.announce(
+          `Step ${index + 1} of ${READY_STEP_ORDER.length + 1}: ${STEP_INFO[step].label}`,
+        );
+    });
+  }
+
+  protected advance(outcome: 'done' | 'skipped'): void {
+    const index = READY_STEP_ORDER.indexOf(this.step());
+    if (index < 0) return;
+    void this.progress.goToStep(READY_STEP_ORDER[index + 1] ?? 'home', {
+      step: this.step(),
+      outcome,
+    });
+  }
+}

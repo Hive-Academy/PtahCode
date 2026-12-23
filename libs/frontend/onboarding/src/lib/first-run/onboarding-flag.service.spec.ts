@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { TestBed } from '@angular/core/testing';
 import { LoggingService } from '@ptah-extension/core';
 import {
@@ -29,6 +30,75 @@ describe('OnboardingFlagService', () => {
     localStorage.clear();
     TestBed.resetTestingModule();
     jest.restoreAllMocks();
+  });
+
+  it('round-trips new progress through the prior reader and writer', () => {
+    const stamp = z.iso.datetime().optional();
+    const oldReady = z.object({
+      claudeAt: stamp,
+      connectionAt: stamp,
+      settingsAt: stamp,
+      skippedAt: stamp,
+    });
+    const oldRecord = z.strictObject({
+      shownAt: stamp,
+      dismissedAt: stamp,
+      completedAt: stamp,
+      ready: z.unknown().optional(),
+    });
+    const legacy = {
+      shownAt: SHOWN,
+      dismissedAt: SHOWN,
+      completedAt: SHOWN,
+      ready: {
+        claudeAt: SHOWN,
+        connectionAt: SHOWN,
+        settingsAt: SHOWN,
+        skippedAt: SHOWN,
+      },
+    };
+    localStorage.setItem(ONBOARDING_FLAG_KEY, JSON.stringify(legacy));
+    const service = createService();
+    service.markStep('project', 'skipped');
+    const parsed = oldRecord.parse(stored());
+    localStorage.setItem(
+      ONBOARDING_FLAG_KEY,
+      JSON.stringify({ ...parsed, ready: oldReady.parse(parsed.ready) }),
+    );
+    expect(stored()).toEqual(legacy);
+    TestBed.resetTestingModule();
+    expect(createService().flag()).toEqual(legacy);
+  });
+
+  it.each([
+    ['invalid', undefined],
+    [
+      { connect: 42, project: { doneAt: SHOWN } },
+      { project: { doneAt: SHOWN } },
+    ],
+  ])('isolates malformed step data %j', (steps, expected) => {
+    const record = { shownAt: SHOWN, ready: { connectionAt: SHOWN, steps } };
+    localStorage.setItem(ONBOARDING_FLAG_KEY, JSON.stringify(record));
+    const service = createService();
+    expect(service.flag().ready?.steps).toEqual(expected);
+    expect(service.flag().ready?.connectionAt).toBe(SHOWN);
+    expect(service.isFirstRunEligible()).toBe(false);
+    expect(stored()).toEqual(record);
+  });
+
+  it('retains session progress across a write failure and mirrors only completions', () => {
+    const service = createService();
+    jest.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+      throw new Error('quota');
+    });
+    service.markStep('project', 'skipped');
+    service.markStep('connect', 'done');
+    service.markStep('cli', 'done');
+    const ready = service.flag().ready;
+    expect(ready?.steps?.project?.skippedAt).toBeDefined();
+    expect(ready?.connectionAt).toBe(ready?.steps?.connect?.doneAt);
+    expect(ready?.settingsAt).toBe(ready?.steps?.cli?.doneAt);
+    expect(ready?.skippedAt).toBeUndefined();
   });
 
   describe('eligibility', () => {

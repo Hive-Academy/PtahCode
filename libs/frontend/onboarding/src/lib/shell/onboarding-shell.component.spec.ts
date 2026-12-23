@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { Router, provideRouter } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import { AppStateManager } from '@ptah-extension/core';
 import type { ModelPair, SkillJudgeStageRecord } from '@ptah-extension/shared';
@@ -53,7 +53,9 @@ describe('OnboardingShellComponent', () => {
     selector: string,
   ): T[] {
     return Array.from(
-      (harness.fixture.nativeElement as HTMLElement).querySelectorAll<T>(selector),
+      (harness.fixture.nativeElement as HTMLElement).querySelectorAll<T>(
+        selector,
+      ),
     );
   }
 
@@ -102,7 +104,16 @@ describe('OnboardingShellComponent', () => {
         ]),
         { provide: OnboardingFlagService, useValue: { markDismissed } },
         { provide: AppStateManager, useValue: { setCurrentView } },
-        { provide: OnboardingWorkspaceStore, useValue: { isElectron: false, active: signal(null), activePath: signal('/workspace'), folders: signal([]), activeIndex: signal(-1) } },
+        {
+          provide: OnboardingWorkspaceStore,
+          useValue: {
+            isElectron: false,
+            active: signal(null),
+            activePath: signal('/workspace'),
+            folders: signal([]),
+            activeIndex: signal(-1),
+          },
+        },
       ],
     });
   });
@@ -156,7 +167,7 @@ describe('OnboardingShellComponent', () => {
   });
 
   it.each(['/onboarding/ready', '/onboarding/ready/settings'])(
-    'renders the route crumb as the second crumb on %s ("Onboarding / Get ready")',
+    'renders the route crumb as the second crumb on %s ("Home / Get ready")',
     async (url) => {
       const harness = await open(url);
       expect(
@@ -164,7 +175,7 @@ describe('OnboardingShellComponent', () => {
           harness,
           '[data-testid="onboarding-crumb-home"]',
         )?.textContent?.trim(),
-      ).toBe('Onboarding');
+      ).toBe('Home');
       const page = query<HTMLElement>(
         harness,
         '[data-testid="onboarding-crumb-page"]',
@@ -173,6 +184,30 @@ describe('OnboardingShellComponent', () => {
       expect(page?.getAttribute('aria-current')).toBe('page');
     },
   );
+
+  it('retries a cancelled Home breadcrumb without dismissing setup', async () => {
+    const harness = await open('/onboarding/ready');
+    const router = TestBed.inject(Router);
+    const navigate = jest
+      .spyOn(router, 'navigateByUrl')
+      .mockResolvedValueOnce(false);
+    query<HTMLAnchorElement>(
+      harness,
+      '[data-testid="onboarding-crumb-home"]',
+    )?.click();
+    await harness.fixture.whenStable();
+    harness.detectChanges();
+    const retry = query<HTMLButtonElement>(harness, '[role="alert"] button');
+    expect(retry?.textContent?.trim()).toBe('Retry');
+    expect(query(harness, '[role="alert"]')?.textContent).toContain(
+      "Couldn't open this step.",
+    );
+    retry?.click();
+    await harness.fixture.whenStable();
+    expect(navigate).toHaveBeenCalledTimes(2);
+    expect(router.url).toBe('/onboarding');
+    expect(markDismissed).not.toHaveBeenCalled();
+  });
 
   it('shows no second crumb for a page without one and renders the shell workspace header', async () => {
     const harness = await open('/onboarding/analyze');
@@ -383,9 +418,14 @@ describe('OnboardingShellComponent', () => {
     // A plain label replaces recorded badges; clear hides everything.
     pill.show('Claude · sonnet');
     harness.detectChanges();
-    expect(queryAll(harness, '[data-testid="onboarding-run-pill-badge"]')).toHaveLength(0);
     expect(
-      query(harness, '[data-testid="onboarding-run-pill"]')?.textContent?.trim(),
+      queryAll(harness, '[data-testid="onboarding-run-pill-badge"]'),
+    ).toHaveLength(0);
+    expect(
+      query(
+        harness,
+        '[data-testid="onboarding-run-pill"]',
+      )?.textContent?.trim(),
     ).toBe('Claude · sonnet');
 
     pill.clear();

@@ -15,13 +15,15 @@ import { ConnectionChoiceStore } from './connection-choice.store';
 import { ConnectionOptionHeadingComponent } from './connection-option-heading.component';
 import {
   CONNECTION_OPTION_LIST,
-  connectionColumns,
   connectionRole,
   isConnectionOptionId,
   type ConnectionOption,
   type ConnectionRole,
 } from './connection-options';
-import { PtahButtonDirective, PtahStatePanelComponent } from '@ptah-extension/ui';
+import {
+  PtahButtonDirective,
+  PtahStatePanelComponent,
+} from '@ptah-extension/ui';
 
 @Component({
   selector: 'ptah-connection-choice',
@@ -46,18 +48,14 @@ import { PtahButtonDirective, PtahStatePanelComponent } from '@ptah-extension/ui
         Main connection
       </legend>
       @if (store.saved().kind === 'other') {
-        <p
-          id="connection-choice-help"
-          class="text-sm text-base-content-muted"
-        >
+        <p id="connection-choice-help" class="text-sm text-base-content-muted">
           Your main connection is {{ store.name() }}. The options below are for
           information. Choose one to switch.
         </p>
       }
       @if (store.saved().kind === 'loading' && !card()) {
         <div
-          class="mt-3 gap-[var(--ptah-gap-heading)] grid grid-cols-1 lg:grid-cols-[repeat(var(--connection-cols),minmax(0,1fr))]"
-          [style.--connection-cols]="columns()"
+          class="mt-3 gap-[var(--ptah-gap-heading)] grid grid-cols-1"
           role="status"
         >
           <span class="sr-only">Loading your saved connection</span>
@@ -72,18 +70,16 @@ import { PtahButtonDirective, PtahStatePanelComponent } from '@ptah-extension/ui
           [attr.aria-describedby]="
             store.saved().kind === 'other' ? 'connection-choice-help' : null
           "
-          class="mt-3 gap-[var(--ptah-gap-heading)] grid grid-cols-1 lg:grid-cols-[repeat(var(--connection-cols),minmax(0,1fr))]"
-          [style.--connection-cols]="columns()"
+          class="mt-3 gap-[var(--ptah-gap-heading)] grid grid-cols-1"
           data-testid="connection-choice-cards"
         >
-          <!--
-            Rows stretch, so the compact cards of a row share one height. A
-            card whose details are open ([data-expanded], set by the card
-            body) takes a full row, so its neighbours do not stretch with it.
-          -->
           @for (option of options(); track option.id) {
             <div
-              class="flex min-w-0 items-start gap-[var(--ptah-gap-heading)] rounded-[14px] border bg-base-200 px-[var(--ptah-surface-pad)] py-3 has-[[data-expanded=true]]:col-span-full"
+              class="flex min-w-0 items-start gap-[var(--ptah-gap-heading)] rounded-[14px] border bg-base-200 px-[var(--ptah-surface-pad)] py-3 "
+              data-glass-surface="tile"
+              [style.background-color]="
+                selected() === option.id ? 'var(--glass-sel)' : null
+              "
               [class.border-primary]="selected() === option.id"
               [class.border-base-300]="selected() !== option.id"
               [attr.data-option]="option.id"
@@ -100,6 +96,8 @@ import { PtahButtonDirective, PtahStatePanelComponent } from '@ptah-extension/ui
                     type="radio"
                     class="radio radio-primary mt-2"
                     name="main-connection"
+                    [id]="'connect-radio-' + option.id"
+                    [attr.aria-label]="card() ? option.name : null"
                     [value]="option.id"
                     [checked]="selected() === option.id"
                     [disabled]="store.phase() === 'saving'"
@@ -124,78 +122,75 @@ import { PtahButtonDirective, PtahStatePanelComponent } from '@ptah-extension/ui
                 </div>
               }
             </div>
+            @if (store.changed() && store.pending() === option.id) {
+              <div
+                role="group"
+                aria-label="Confirm main connection change"
+                class="mt-3 rounded-xl border border-primary bg-base-100 p-[var(--ptah-surface-pad)] text-sm"
+              >
+                <p class="font-semibold">
+                  Use {{ store.nameForPending() }} as your main connection?
+                </p>
+                <p>
+                  This ends running chat sessions
+                  {{
+                    store.target() === 'workspace'
+                      ? 'in this workspace'
+                      : 'in every workspace'
+                  }}.
+                </p>
+                <p class="text-base-content-muted">
+                  Saved to:
+                  {{
+                    store.target() === 'workspace'
+                      ? 'This workspace'
+                      : 'Every workspace'
+                  }}.
+                </p>
+                @if (!store.canConfirm()) {
+                  <p role="status">
+                    Where to save is not loaded yet. You cannot change the
+                    connection until it loads.
+                  </p>
+                }
+                @if (store.phase() === 'saving') {
+                  <p role="status">Saving your main connection...</p>
+                }
+                <div class="mt-3 flex gap-[var(--ptah-gap-controls)]">
+                  <button
+                    ptahButton
+                    variant="primary"
+                    type="button"
+                    [busy]="!store.canConfirm() || store.phase() === 'saving'"
+                    (click)="save()"
+                  >
+                    {{
+                      store.phase() === 'saving'
+                        ? 'Saving...'
+                        : 'Use ' + store.nameForPending()
+                    }}
+                  </button>
+                  <button
+                    ptahButton
+                    variant="ghost"
+                    type="button"
+                    (click)="cancel()"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            }
           }
         </div>
       }
     </fieldset>
-    @if (store.changed()) {
-      <div
-        role="group"
-        aria-label="Confirm main connection change"
-        class="mt-3 rounded-xl border border-primary bg-base-100 p-[var(--ptah-surface-pad)] text-sm"
-      >
-        <p class="font-semibold">
-          Use {{ store.nameForPending() }} as your main connection?
-        </p>
-        <p>
-          This ends running chat sessions
-          {{
-            store.target() === 'workspace'
-              ? 'in this workspace'
-              : 'in every workspace'
-          }}.
-        </p>
-        <p class="text-base-content-muted">
-          Saved to:
-          {{
-            store.target() === 'workspace'
-              ? 'This workspace'
-              : 'Every workspace'
-          }}.
-        </p>
-        @if (!store.canConfirm()) {
-          <p role="status">
-            Where to save is not loaded yet. You cannot change the connection
-            until it loads.
-          </p>
-        }
-        @if (store.phase() === 'saving') {
-          <p role="status">Saving your main connection...</p>
-        }
-        <div class="mt-3 flex gap-[var(--ptah-gap-controls)]">
-          <button
-            ptahButton
-            variant="primary"
-            type="button"
-            [busy]="!store.canConfirm() || store.phase() === 'saving'"
-            (click)="save()"
-          >
-            {{
-              store.phase() === 'saving'
-                ? 'Saving...'
-                : 'Use ' + store.nameForPending()
-            }}
-          </button>
-          <button ptahButton variant="ghost" type="button" (click)="cancel()">
-            Cancel
-          </button>
-        </div>
-      </div>
-    }
     @if (store.notice(); as notice) {
       <div
         #noticeElement
         class="mt-3 rounded-xl border border-base-300 px-3.5 py-2.5 text-sm"
-        [attr.role]="
-          notice === 9 || notice === 10 || notice === 11 || notice === 12
-            ? 'alert'
-            : null
-        "
-        [attr.aria-live]="
-          notice === 9 || notice === 10 || notice === 11 || notice === 12
-            ? null
-            : 'polite'
-        "
+        [attr.role]="notice >= 9 && notice <= 12 ? 'alert' : null"
+        [attr.aria-live]="notice >= 9 && notice <= 12 ? null : 'polite'"
         tabindex="-1"
         data-testid="connection-choice-notice"
       >
@@ -205,7 +200,7 @@ import { PtahButtonDirective, PtahStatePanelComponent } from '@ptah-extension/ui
           }
           @case (7) {
             Saved. {{ store.name() }} is your main connection. Some settings
-            could not be refreshed. Press Re-check to read them again.
+            could not be refreshed. Press Check all to read them again.
           }
           @case (8) {
             Another save is in progress. Try again in a moment.
@@ -252,23 +247,18 @@ import { PtahButtonDirective, PtahStatePanelComponent } from '@ptah-extension/ui
   `,
 })
 export class ConnectionChoiceComponent {
-  readonly store = inject(ConnectionChoiceStore);
+  public readonly store = inject(ConnectionChoiceStore);
   /**
    * The body of each option card, from an `<ng-template #card let-option>`
    * child. With it, a card is the radio plus that body, and the body names the
    * option; the cards stay visible while the saved connection loads, without
    * radios. Without it, a card is the radio and the option heading.
    */
-  protected readonly card = contentChild<
-    TemplateRef<{ $implicit: ConnectionOption }>
-  >('card');
+  protected readonly card =
+    contentChild<TemplateRef<{ $implicit: ConnectionOption }>>('card');
   private readonly injector = inject(Injector);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   protected readonly options = inject(CONNECTION_OPTION_LIST);
-  /** One grid column per option, up to three. */
-  protected readonly columns = computed(() =>
-    connectionColumns(this.options().length),
-  );
   /** The provider of the saved main connection, when it is one of the options. */
   private readonly savedProvider = computed(() => {
     const kind = this.store.saved().kind;
@@ -281,7 +271,10 @@ export class ConnectionChoiceComponent {
   protected readonly roles = computed(() => {
     const saved = this.savedProvider();
     return Object.fromEntries(
-      this.options().map((option) => [option.id, connectionRole(saved, option.id)]),
+      this.options().map((option) => [
+        option.id,
+        connectionRole(saved, option.id),
+      ]),
     ) as Readonly<Record<string, ConnectionRole>>;
   });
   protected async save(): Promise<void> {
