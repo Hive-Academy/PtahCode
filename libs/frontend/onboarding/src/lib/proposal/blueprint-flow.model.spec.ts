@@ -81,10 +81,11 @@ describe('blueprint flow model', () => {
     const input = intake.blueprintInput;
     expect(input?.name).toBe('Pebble Club');
     expect(input?.groups).toEqual(['Members', 'Creators', 'Platform staff']);
-    expect(input?.featureChoices?.[firstOptional]).toBe(true);
-    expect(
-      Object.values(input?.featureChoices ?? {}).filter(Boolean),
-    ).toHaveLength(1);
+    expect(input?.featureChoices).toEqual(
+      Object.fromEntries(
+        optionalFeatures(blueprint).map(({ id }) => [id, id === firstOptional]),
+      ),
+    );
     expect(input?.gapAnswers).toEqual({ countries: 'Germany' });
     expect(input?.deadlineWeeks).toBeUndefined();
     expect(isNewProjectIntakeValid(intake)).toBe(true);

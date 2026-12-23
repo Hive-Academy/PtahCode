@@ -67,6 +67,7 @@ const SOURCE_BADGES = {
       class="mx-auto max-w-[760px] space-y-[var(--np-space-section)] p-[var(--ptah-page-gutter)]"
       aria-labelledby="blueprint-gaps-title"
       data-testid="blueprint-gaps"
+      [attr.aria-busy]="starting()"
       novalidate
       (ngSubmit)="submit()"
     >
@@ -105,6 +106,7 @@ const SOURCE_BADGES = {
             name="project-name"
             data-testid="gap-name"
             [attr.maxlength]="nameMax"
+            [readOnly]="starting()"
             [ngModel]="draft().name"
             (ngModelChange)="setName($event)"
           />
@@ -151,6 +153,7 @@ const SOURCE_BADGES = {
                       [attr.aria-label]="gap.label + ' ' + (index + 1)"
                       [attr.maxlength]="itemMax"
                       [ngModelOptions]="{ standalone: true }"
+                      [readOnly]="starting()"
                       [ngModel]="item.text"
                       (ngModelChange)="setItem(gap.id, item.id, $event)"
                     />
@@ -168,6 +171,7 @@ const SOURCE_BADGES = {
                         'Remove ' +
                         (item.text.trim() || gap.label + ' ' + (index + 1))
                       "
+                      [disabled]="starting()"
                       (click)="removeItem(gap.id, item.id)"
                     >
                       <lucide-angular
@@ -184,7 +188,7 @@ const SOURCE_BADGES = {
                 size="sm"
                 type="button"
                 class="mt-2"
-                [disabled]="listOf(gap.id).length >= listMax"
+                [disabled]="starting() || listOf(gap.id).length >= listMax"
                 [attr.data-testid]="'add-' + gap.id"
                 (click)="addItem(gap.id)"
               >
@@ -210,6 +214,7 @@ const SOURCE_BADGES = {
                 [attr.data-testid]="'gap-' + gap.id"
                 [attr.maxlength]="answerMax"
                 [ngModelOptions]="{ standalone: true }"
+                [readOnly]="starting()"
                 [ngModel]="draft().texts[gap.id] ?? ''"
                 (ngModelChange)="setText(gap.id, $event)"
               />
@@ -246,6 +251,7 @@ const SOURCE_BADGES = {
                   inputmode="numeric"
                   maxlength="3"
                   data-testid="deadline-weeks"
+                  [readOnly]="starting()"
                   [ngModel]="draft().deadlineWeeks"
                   (ngModelChange)="setWeeks($event)"
                 />
@@ -253,6 +259,7 @@ const SOURCE_BADGES = {
               <label class="flex min-h-[24px] items-center gap-2 np-body">
                 <input
                   #deadlineUnknown
+                  [disabled]="starting()"
                   type="checkbox"
                   ptahToggle
                   data-testid="deadline-unknown"
@@ -284,6 +291,7 @@ const SOURCE_BADGES = {
             <label class="flex cursor-pointer items-start gap-3 np-body">
               <input
                 #featureToggle
+                [disabled]="starting()"
                 type="checkbox"
                 ptahToggle
                 [attr.data-testid]="'gap-feature-' + feature.id"

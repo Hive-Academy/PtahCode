@@ -2869,6 +2869,32 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
       expect(state.deadline).toMatchObject({ weeks: 8, source: 'user' });
     });
 
+    it('returns the recovery prompt when writing a valid blueprint seed fails', async () => {
+      const suite = buildSuite();
+      const write = suite.fileSystem.writeFileExclusive.getMockImplementation();
+      suite.fileSystem.writeFileExclusive.mockImplementation(async (path, content) => {
+        if (path.includes('project-state')) throw new Error('disk full');
+        return write?.(path, content);
+      });
+
+      const result = await start(suite, {
+        intake: { ...INTAKE, blueprint: BLUEPRINT, blueprintInput: BLUEPRINT_INPUT },
+      });
+
+      expect(
+        suite.fileSystem.writeFileExclusive.mock.calls.some(([path]) =>
+          path.includes('project-state'),
+        ),
+      ).toBe(true);
+      expect(result).toMatchObject({
+        success: true,
+        stateSeeded: false,
+        blueprintSeeded: false,
+      });
+      expect(result.success && result.seedPrompt).toContain('`baseRevision: 0`');
+      expect(result.success && result.seedPrompt).not.toMatch(/from (the |a )?blueprint/i);
+    });
+
     it('records the deadline once, with the label the seed writes', async () => {
       const suite = buildSuite();
       await start(suite, {
@@ -2901,10 +2927,7 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
 
     it('keeps the old file as project-state.previous.json', async () => {
       const suite = buildSuite();
-      suite.fileSystem.__state.files.set(
-        '/ws/.ptah/project-state.json',
-        new TextEncoder().encode('{"old":true}'),
-      );
+      await suite.fileSystem.writeFile(STATE_PATH, '{"old":true}');
       await start(suite, {
         intake: {
           ...INTAKE,

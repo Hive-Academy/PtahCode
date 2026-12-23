@@ -94,7 +94,7 @@ describe('BlueprintFlowPage', () => {
     expect(document.activeElement?.textContent).toContain('Fill in the gaps');
   });
 
-  it('starts the project with the blueprint reference, the user inputs and the workspace folder', async () => {
+  it('starts the project with the blueprint reference, the user inputs and no explicit workspace root', async () => {
     const { el, flush, click } = setup();
     await flush();
     await click('[data-testid="feature-courses"]');
@@ -120,6 +120,10 @@ describe('BlueprintFlowPage', () => {
       'Platform staff',
     ]);
     expect(intake.blueprintInput?.featureChoices?.['courses']).toBe(true);
+    expect(launchNewProject.mock.calls[0]).toHaveLength(3);
+    for (const argument of launchNewProject.mock.calls[0]) {
+      expect(argument).not.toHaveProperty('workspaceRoot');
+    }
     expect(options?.signal).toBeDefined();
   });
 
@@ -162,6 +166,11 @@ describe('BlueprintFlowPage', () => {
           ) as HTMLButtonElement
         ).disabled,
       ).toBe(true);
+      const form = ctx.el.querySelector('form') as HTMLFormElement;
+      expect(form.getAttribute('aria-busy')).toBe('true');
+      for (const control of Array.from(form.querySelectorAll('input, button'))) {
+        expect(control.matches(':disabled, [readonly]')).toBe(true);
+      }
       finish({ tabId: 'tab-1' });
       await ctx.flush();
       expect(launchNewProject).toHaveBeenCalledTimes(1);
@@ -188,6 +197,8 @@ describe('BlueprintFlowPage', () => {
           ) as HTMLButtonElement
         ).disabled,
       ).toBe(false);
+      expect(ctx.el.querySelector('form')?.getAttribute('aria-busy')).toBe('false');
+      expect(ctx.el.querySelector<HTMLInputElement>('[data-testid="gap-name"]')?.readOnly).toBe(false);
       expect(stored().name).toBe('Pebble Club');
       submit(ctx.el);
       await ctx.flush();
@@ -260,6 +271,7 @@ describe('BlueprintFlowPage', () => {
       );
       submit(ctx.el);
       await ctx.flush();
+      expect(launchNewProject).toHaveBeenCalledTimes(2);
       expect(TestBed.inject(BlueprintDraftStore).startText()).toBe(
         'A club for pebbles',
       );

@@ -109,7 +109,10 @@ function labelFor(
  * Render the intake as the user's own words for display as the first
  * transcript bubble while the full seed prompt stays in `firstMessagePreamble`.
  */
-export function formatIntakeSummary(intake: NewProjectIntake): string {
+export function formatIntakeSummary(
+  intake: NewProjectIntake,
+  blueprintSeeded = false,
+): string {
   const lines = [intake.what.trim()];
 
   // A value the user did not give is left out, never shown as a default.
@@ -137,14 +140,27 @@ export function formatIntakeSummary(intake: NewProjectIntake): string {
     lines.push(`Must-haves: ${constraints}`);
   }
 
-  if (intake.blueprint) {
+  const input = intake.blueprintInput;
+  if (intake.blueprint && blueprintSeeded) {
     lines.push(
       '',
       `Started from the blueprint ${intake.blueprint.id}, version ${intake.blueprint.version}${intake.blueprint.status === 'draft' ? ' (draft)' : ''}.`,
     );
+  } else if (input) {
+    lines.push('', `Project name: ${input.name}`);
+    if (input.groups) {
+      lines.push(`Groups: ${input.groups.join(', ') || 'None'}`);
+    }
+    for (const [id, enabled] of Object.entries(input.featureChoices ?? {})) {
+      lines.push(`Optional feature ${id.replace(/[-_]/g, ' ')}: ${enabled ? 'on' : 'off'}`);
+    }
+    for (const [id, answer] of Object.entries(input.gapAnswers ?? {})) {
+      const value = Array.isArray(answer) ? answer.join(', ') : answer;
+      lines.push(`${id.replace(/[-_]/g, ' ')}: ${value}`);
+    }
   }
-  if (intake.blueprintInput?.deadlineWeeks !== undefined) {
-    lines.push(`Deadline: ${intake.blueprintInput.deadlineWeeks} weeks`);
+  if (input?.deadlineWeeks !== undefined) {
+    lines.push(`Deadline: ${input.deadlineWeeks} weeks`);
   }
 
   return lines.join('\n');

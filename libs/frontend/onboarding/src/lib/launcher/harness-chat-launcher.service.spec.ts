@@ -231,7 +231,11 @@ describe('HarnessChatLauncherService', () => {
       ]);
     });
 
-    it('sends the blueprint reference and the blueprint input with the workspace folder', async () => {
+    it.each([
+      { stateSeeded: true, blueprintSeeded: true },
+      { stateSeeded: true, blueprintSeeded: false },
+      { stateSeeded: false, blueprintSeeded: false },
+    ])('sends the blueprint intake and summarizes the actual seed ($stateSeeded, $blueprintSeeded)', async (flags) => {
       const intake: NewProjectIntake = {
         what: 'Pebble Club: Paid community or membership platform',
         blueprint: {
@@ -243,8 +247,8 @@ describe('HarnessChatLauncherService', () => {
         blueprintInput: {
           name: 'Pebble Club',
           groups: ['Members'],
-          featureChoices: { courses: false },
-          gapAnswers: { countries: 'Germany' },
+          featureChoices: { courses: false, events: true },
+          gapAnswers: { countries: ['Germany', 'Italy'], pricing: 'monthly' },
           deadlineWeeks: 12,
         },
       };
@@ -252,6 +256,7 @@ describe('HarnessChatLauncherService', () => {
         rpcSuccess({
           success: true,
           seedPrompt: 'SEED',
+          ...flags,
           intake,
           plugins: {
             enabledBundled: [],
@@ -267,10 +272,22 @@ describe('HarnessChatLauncherService', () => {
         intake,
         workspaceRoot: '/ws',
       });
-      const summary = formatIntakeSummary(intake);
-      expect(summary).toContain(
-        'blueprint paid-community, version 1.0.0 (draft)',
-      );
+      const [summary] = chatStore.sendOrQueueMessage.mock.calls[0];
+      const answers = [
+        'Project name: Pebble Club',
+        'Groups: Members',
+        'courses: off',
+        'events: on',
+        'countries: Germany, Italy',
+        'pricing: monthly',
+      ];
+      if (flags.blueprintSeeded) {
+        expect(summary).toContain('Started from the blueprint paid-community, version 1.0.0 (draft)');
+        for (const answer of answers) expect(summary).not.toContain(answer);
+      } else {
+        expect(summary).not.toMatch(/from (the |a )?blueprint/i);
+        for (const answer of answers) expect(summary).toContain(answer);
+      }
       expect(summary).toContain('Deadline: 12 weeks');
     });
 
