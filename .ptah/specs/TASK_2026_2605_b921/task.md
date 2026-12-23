@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2605_b921
-status: in_progress
+status: in_review
 type: FEATURE
 title: Make canvas running-session cap a user setting
 depends_on: []
 created: '2026-12-23T20:37:42.108Z'
-updated: '2026-12-23T20:53:00.274Z'
+updated: '2026-12-23T21:07:02.626Z'
 description: 'Canvas running-session cap becomes a setting (default 15, 0 = no limit)'
 estimate: S
 ---
