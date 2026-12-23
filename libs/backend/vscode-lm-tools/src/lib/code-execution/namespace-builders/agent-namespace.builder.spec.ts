@@ -426,6 +426,43 @@ describe('buildAgentNamespace — spawn (non-ptahCli)', () => {
     expect(mocks.processManager.spawn).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the limit and caps the level for a lane of a limited child that starts a lane', async () => {
+    const { deps, mocks } = makeDeps();
+    (mocks.processManager as unknown as { findAgentInfo: jest.Mock }).findAgentInfo = jest.fn(() => ({
+      limitedByChild: true,
+      effectivePolicy: { permission: 'auto-edit' },
+    }));
+    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
+    await runWithMcpRequestContext({ callerAgentId: 'lane-1' }, () =>
+      buildAgentNamespace(deps).spawn({ task: 't', cli: 'claude', pinReason: 'test pin' } as never),
+    );
+    expect(mocks.processManager.spawn).toHaveBeenCalledWith(
+      expect.objectContaining({ limitedByChild: true, parentLevel: 'auto-edit' }),
+    );
+  });
+
+  it('refuses a Ptah CLI lane started by a lane of a limited child', async () => {
+    const { deps, mocks } = makeDeps();
+    (mocks.processManager as unknown as { findAgentInfo: jest.Mock }).findAgentInfo = jest.fn(() => ({ limitedByChild: true }));
+    await expect(
+      runWithMcpRequestContext({ callerAgentId: 'lane-1' }, () =>
+        buildAgentNamespace(deps).spawn({ task: 't', ptahCliId: 'agent-a', pinReason: 'test pin' } as never),
+      ),
+    ).rejects.toThrow('limited child session');
+  });
+
+  it('does not limit a lane that a lane of an unlimited parent starts', async () => {
+    const { deps, mocks } = makeDeps();
+    (mocks.processManager as unknown as { findAgentInfo: jest.Mock }).findAgentInfo = jest.fn(() => ({ effectivePolicy: { permission: 'yolo' } }));
+    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
+    await runWithMcpRequestContext({ callerAgentId: 'lane-1' }, () =>
+      buildAgentNamespace(deps).spawn({ task: 't', cli: 'claude', pinReason: 'test pin' } as never),
+    );
+    const sent = mocks.processManager.spawn.mock.calls[0][0];
+    expect(sent.limitedByChild).toBeUndefined();
+    expect(sent.parentLevel).toBeUndefined();
+  });
+
   it('ignores a caller-supplied limitedByChild marker', async () => {
     const { deps, mocks } = makeDeps();
     deps.getParentLevel = () => 'ask';

@@ -695,14 +695,24 @@ export function buildAgentNamespace(
         const activeSessionId = rawSessionId
           ? resolveCallerParentId(rawSessionId)
           : undefined;
+        // A lane of a limited child that starts a lane itself: the new lane
+        // keeps the limit and never gets a wider level than the calling lane.
+        const callerLane =
+          isMcpRequestInFlight() && !rawSessionId && getCallerAgentId()
+            ? agentProcessManager.findAgentInfo?.(getCallerAgentId() as string)
+            : undefined;
+        const callerLaneLimited = callerLane?.limitedByChild === true;
         const parentLevel = rawSessionId
           ? getParentLevel?.(rawSessionId)
-          : undefined;
+          : callerLaneLimited
+            ? (callerLane?.effectivePolicy?.permission ?? 'plan')
+            : undefined;
         const limitedByChild =
-          rawSessionId !== undefined &&
-          parentLevel !== undefined &&
-          parentLevel !== 'yolo' &&
-          isChildCaller?.(rawSessionId) === true;
+          callerLaneLimited ||
+          (rawSessionId !== undefined &&
+            parentLevel !== undefined &&
+            parentLevel !== 'yolo' &&
+            isChildCaller?.(rawSessionId) === true);
         // A child at yolo: the host records that the lane has no limit.
         const unrestrictedByChild =
           rawSessionId !== undefined &&
