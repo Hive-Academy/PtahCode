@@ -130,6 +130,16 @@ export class KnowledgeStateService implements MessageHandler {
   private baseLoadSeq = 0;
   /** True once a failed poll has shown its error, until a read succeeds. */
   private pollErrorShown = false;
+  /** Numbers each binding read; only the newest one may write its result. */
+  private bindingReadSeq = 0;
+  /** Numbers each binding write when it starts; only the newest may apply. */
+  private bindingWriteStarted = 0;
+  /**
+   * Counts the binding writes whose result was applied. A read that began
+   * before one of them may hold the setting from before it, so it drops its
+   * result when this count moved.
+   */
+  private bindingWriteApplied = 0;
 
   private readonly _progress = signal<KnowledgeProgressPayload | null>(null);
   private readonly _busySourceId = signal<string | null>(null);
@@ -739,19 +749,27 @@ export class KnowledgeStateService implements MessageHandler {
   public async refreshBinding(): Promise<void> {
     this.bindingRequested = true;
     const root = this.workspaceRoot();
+    const seq = ++this.bindingReadSeq;
+    const applied = this.bindingWriteApplied;
+    // A response is old when the project changed, when a newer read began, or
+    // when a write was applied after this read began. In each case it would
+    // overwrite a newer setting with an older one.
+    const isStale = (): boolean =>
+      this.workspaceRoot() !== root ||
+      seq !== this.bindingReadSeq ||
+      applied !== this.bindingWriteApplied;
     try {
       const binding = await this.rpc.getBinding({ workspaceRoot: root });
-      // A slower earlier response must not land under a newer project.
-      if (this.workspaceRoot() !== root) return;
+      if (isStale()) return;
       this._boundBaseId.set(binding.baseId);
       this._bindingEnabled.set(binding.enabled);
       this._disclosureAckAt.set(binding.disclosureAckAt);
       this._decisionBranch.set(binding.decisionBranch);
     } catch (error: unknown) {
       // degradation-audit: reported - the error reaches the user through
-      // `_error`; the bare `return` above only drops a response for a project
-      // they have already navigated away from.
-      if (this.workspaceRoot() !== root) return;
+      // `_error`; the bare `return` above only drops a response that a newer
+      // read, a newer write or a project switch has replaced.
+      if (isStale()) return;
       this._error.set(
         messageOf(error, 'The project setting could not be read.'),
       );
@@ -771,6 +789,7 @@ export class KnowledgeStateService implements MessageHandler {
     disclosureAcknowledged = false,
   ): Promise<void> {
     const root = this.workspaceRoot();
+    const write = ++this.bindingWriteStarted;
     try {
       const result = await this.rpc.setBinding({
         baseId,
@@ -778,7 +797,10 @@ export class KnowledgeStateService implements MessageHandler {
         enabled,
         ...(enabled ? { disclosureAcknowledged } : {}),
       });
-      if (this.workspaceRoot() !== root) return;
+      if (this.workspaceRoot() !== root || write !== this.bindingWriteStarted) {
+        return;
+      }
+      this.bindingWriteApplied += 1;
       this.applyBinding(baseId, result);
     } catch (error: unknown) {
       this._error.set(messageOf(error, 'The project setting was not changed.'));
@@ -803,6 +825,7 @@ export class KnowledgeStateService implements MessageHandler {
     const target = this._boundBaseId() ?? baseId;
     const enabled = this._bindingEnabled() && this._boundBaseId() === target;
     const root = this.workspaceRoot();
+    const write = ++this.bindingWriteStarted;
     try {
       const result = await this.rpc.setBinding({
         baseId: target,
@@ -813,7 +836,10 @@ export class KnowledgeStateService implements MessageHandler {
         ...(enabled ? { disclosureAcknowledged: true } : {}),
         decisionBranch,
       });
-      if (this.workspaceRoot() !== root) return;
+      if (this.workspaceRoot() !== root || write !== this.bindingWriteStarted) {
+        return;
+      }
+      this.bindingWriteApplied += 1;
       this.applyBinding(target, result);
     } catch (error: unknown) {
       this._error.set(messageOf(error, 'The decision state was not saved.'));
