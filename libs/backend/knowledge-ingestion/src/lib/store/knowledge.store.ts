@@ -414,6 +414,31 @@ export class KnowledgeStore {
     );
   }
 
+  /**
+   * How many of a source's documents the next commit leaves out.
+   *
+   * The same rule as `KnowledgePipeline.keptDocuments`, in one query so a
+   * library listing does not load every document's text: the user's verdict
+   * wins (a document's own, else the source-wide one), and without a verdict a
+   * rejected document stays out.
+   */
+  countExcludedDocuments(sourceId: string): number {
+    return count(
+      this.db,
+      `SELECT COUNT(*) AS n FROM (
+         SELECT d.quality_status AS quality,
+                COALESCE(
+                  (SELECT r.decision FROM knowledge_review_decision r
+                    WHERE r.source_id = d.source_id AND r.document_id = d.id),
+                  (SELECT w.decision FROM knowledge_review_decision w
+                    WHERE w.source_id = d.source_id AND w.document_id IS NULL)
+                ) AS decision
+           FROM knowledge_document d WHERE d.source_id = ?
+       ) WHERE decision = 'exclude' OR (decision IS NULL AND quality = 'rejected')`,
+      sourceId,
+    );
+  }
+
   deleteChunksOfDocument(documentId: string): number {
     return this.db
       .prepare(`DELETE FROM knowledge_chunk WHERE document_id = ?`)
