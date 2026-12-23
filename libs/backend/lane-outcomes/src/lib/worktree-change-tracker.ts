@@ -134,6 +134,14 @@ async function fileState(root: string, path: string, lines?: number | null): Pro
   return { hash, lines: count, lineHashes: lineHashes(bytes), mtimeMs: stat.mtimeMs };
 }
 
+// A path that Git listed can be gone by the time it is read: another writer
+// in the same worktree (a temporary file that is renamed, an editor swap file)
+// removed it in between. That is a fact about the worktree, not a failed
+// capture; any other read error still is one.
+function isGone(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException | null)?.code === 'ENOENT';
+}
+
 // A deleted path has no mtime of its own: its containing directory's mtime
 // is the closest available signal for when the deletion happened.
 async function deletionMtime(root: string, path: string): Promise<number | null> {
@@ -217,13 +225,23 @@ export class WorktreeChangeTracker {
           path,
           deleted.has(path)
             ? { hash: null, lines, mtimeMs: await deletionMtime(root, path) }
-            : await fileState(root, path, lines),
+            : await fileState(root, path, lines).catch(async (error: unknown) => {
+              // Listed as changed, then removed: it is a deletion now.
+              if (!isGone(error)) throw error;
+              return { hash: null, lines, mtimeMs: await deletionMtime(root, path) };
+            }),
         );
         expected--;
       }
       if (expected !== 0) return null;
       for (const path of untracked) {
-        files.set(safePath(path), await fileState(root, path));
+        safePath(path);
+        try {
+          files.set(path, await fileState(root, path));
+        } catch (error: unknown) {
+          // Listed, then removed before it was read: it left no change behind.
+          if (!isGone(error)) throw error;
+        }
       }
       return { root, baseSha, files };
     } catch {
