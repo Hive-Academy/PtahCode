@@ -28,11 +28,7 @@ describe('parseGitCommand', () => {
     [['-c', 'a.b=c', 'log', '-1'], 'log', ['-1']],
     [['-C', '/tmp/my repo', 'rev-parse', 'HEAD'], 'rev-parse', ['HEAD']],
     // A Windows path with a drive letter, spaces and backslashes is one value.
-    [
-      ['-C', 'C:\\Users\\Some One\\my repo', 'status'],
-      'status',
-      [],
-    ],
+    [['-C', 'C:\\Users\\Some One\\my repo', 'status'], 'status', []],
     [['--git-dir=C:\\repo\\.git', 'show', 'HEAD'], 'show', ['HEAD']],
     [['--git-dir', '/r/.git', '--work-tree', '/r', 'status'], 'status', []],
     [['--no-pager', '-c', 'x=y', '-C', '.', 'branch'], 'branch', []],
@@ -159,6 +155,12 @@ describe('gitHostOptionArgs', () => {
         ['branch', '--unset-upstream'],
         ['branch', '-f', 'topic', 'main'],
         ['branch', '--list', '--delete', 'topic'],
+        // Git accepts a prefix of a long option and an attached value.
+        ['branch', '-uorigin/main'],
+        ['branch', '--del', 'topic'],
+        ['branch', '--set-upstream', 'origin/main'],
+        ['branch', '--mov', 'old', 'new'],
+        ['branch', '--list', '--unset-up'],
       ],
     ],
     [
@@ -184,6 +186,9 @@ describe('gitHostOptionArgs', () => {
         ['config', '-e'],
         ['config', '--remove-section', 'a'],
         ['config', 'a.b'],
+        ['config', '--unset-al', 'a.b'],
+        ['config', '--get', '--unset', 'a.b'],
+        ['config', 'get', '--unset', 'a.b'],
       ],
     ],
     [
@@ -200,6 +205,9 @@ describe('gitHostOptionArgs', () => {
         ['symbolic-ref', '--delete', 'HEAD'],
         ['symbolic-ref', '-m', 'reason', 'HEAD', 'refs/heads/main'],
         ['symbolic-ref'],
+        ['symbolic-ref', '--del', 'refs/remotes/origin/HEAD'],
+        ['symbolic-ref', '--delet', 'HEAD'],
+        ['symbolic-ref', '-dq', 'HEAD'],
       ],
     ],
     [
@@ -209,6 +217,7 @@ describe('gitHostOptionArgs', () => {
         ['remote', '-v'],
         ['remote', '--verbose'],
         ['remote', 'get-url', 'origin'],
+        ['remote', '-v', 'get-url', 'origin'],
       ],
       [
         ['remote', 'add', 'origin', 'https://example.invalid/r.git'],
@@ -217,6 +226,10 @@ describe('gitHostOptionArgs', () => {
         ['remote', 'update'],
         ['remote', 'show', 'origin'],
         ['remote', 'prune', 'origin'],
+        // A leading verbose flag comes before the operation.
+        ['remote', '-v', 'update'],
+        ['remote', '--verbose', 'prune', 'origin'],
+        ['remote', '-v', 'add', 'x', 'y'],
       ],
     ],
     [
@@ -236,7 +249,10 @@ describe('gitHostOptionArgs', () => {
     ],
     [
       'stash',
-      [['stash', 'list'], ['stash', 'show', '-p']],
+      [
+        ['stash', 'list'],
+        ['stash', 'show', '-p'],
+      ],
       [
         ['stash'],
         ['stash', 'push', '-m', 'x'],
@@ -262,6 +278,9 @@ describe('gitHostOptionArgs', () => {
         ['tag', '-a', 'v1', '-m', 'x'],
         ['tag', '-s', 'v1'],
         ['tag', '-f', 'v1'],
+        ['tag', '--del', 'v1'],
+        ['tag', '--list', '--delete', 'v1'],
+        ['tag', '-lv1'],
       ],
     ],
   ] as const)('%s', (_name, reads, writes) => {

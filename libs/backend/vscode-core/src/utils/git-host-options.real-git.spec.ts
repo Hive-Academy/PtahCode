@@ -217,14 +217,29 @@ describe('a direct git call with the host options: paths', () => {
     expect(fs.realpathSync(top)).toBe(repo);
   });
 
-  it('reads a path with a dollar sign and an apostrophe', () => {
+  it('reads a path with a dollar sign and an apostrophe, and a probe in it', () => {
     const base = tempDir('odd-name');
     const repo = path.join(base, "it's $HOME");
     fs.mkdirSync(repo);
     plainGit(repo, 'init', '-q', '-b', 'main');
     fs.writeFileSync(path.join(repo, 'c.txt'), 'x\n');
+    // The probe program lives in the odd directory, so its path goes through
+    // the shell quoting of the configuration value.
+    const marker = path.join(tempDir('odd-marker'), 'marker.txt');
+    plainGit(
+      repo,
+      'config',
+      '--local',
+      'core.fsmonitor',
+      writeProbe(repo, marker),
+    );
+
+    plainGit(repo, 'status', '--porcelain');
+    expect(fs.existsSync(marker)).toBe(true);
+    fs.rmSync(marker);
 
     expect(hostGit(repo, 'status', '--porcelain')).toContain('?? c.txt');
+    expect(fs.existsSync(marker)).toBe(false);
   });
 });
 

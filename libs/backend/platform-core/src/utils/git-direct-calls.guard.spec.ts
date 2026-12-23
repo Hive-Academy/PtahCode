@@ -3,7 +3,10 @@
  * host options (`withGitHostOptions` or `gitHostOptionArgs`).
  *
  * A new direct call to git that skips them fails this spec. A file that must
- * not use them is listed in EXEMPT with the reason. The spec fails too when
+ * not use them is listed in EXEMPT with the reason. The check is per file: it
+ * finds a launch that no part of the file prepares, not a single launch that
+ * misses the options in a file that has several. The specs of the callers
+ * check the argument list of each launch. The spec fails too when
  * an EXEMPT entry no longer starts git, so the list cannot go stale.
  */
 import * as fs from 'fs';

@@ -22,6 +22,12 @@
  * a `post-index-change` hook, unless the caller disables optional locks with
  * `--no-optional-locks` or `GIT_OPTIONAL_LOCKS=0`.
  *
+ * A read form is decided from a list of options that only read, never from a
+ * list of options that write: git accepts a prefix of a long option and a
+ * value attached to a short option. A read subcommand can still write a file
+ * that the caller names (`diff --output=<file>`), but it changes no ref and no
+ * index.
+ *
  * A `-c` option in the caller's own arguments comes later, so it still wins.
  * User hooks and filters are not changed.
  *
@@ -139,26 +145,159 @@ const GIT_READ_SUBCOMMANDS: ReadonlySet<string> = new Set([
   'status',
 ]);
 
+/**
+ * Git accepts an unambiguous prefix of a long option (`--del` for
+ * `--delete`) and a value attached to a short option (`-uorigin/main`). So a
+ * list of the options that write cannot be complete. A read form is decided
+ * the other way round: every option of the form must be on a list of options
+ * that only read or only change the output, and the form must show that it
+ * reads. Anything else gets only the file monitor option.
+ */
+interface ReadForm {
+  /** Long options (`--name` or `--name=value`) that only read. */
+  readonly long: readonly string[];
+  /** Letters of the short options that only read. */
+  readonly short: string;
+  /** Options that show that the form lists or reads. */
+  readonly listing: readonly string[];
+  /** Letters of the short options that show that the form lists or reads. */
+  readonly listingShort: string;
+  /** True when no positional argument is allowed unless a listing option is present. */
+  readonly bareIsListing: boolean;
+}
+
+const isLongOption = (arg: string): boolean => arg.startsWith('--');
+
+const matchesLong = (arg: string, names: readonly string[]): boolean =>
+  names.some((name) => arg === name || arg.startsWith(`${name}=`));
+
+/** `-vv`, `-av`: a cluster of letters, each of them in `letters`. */
+const isShortCluster = (arg: string, letters: string): boolean =>
+  /^-[A-Za-z]+$/.test(arg) &&
+  [...arg.slice(1)].every((letter) => letters.includes(letter));
+
+/** True when every option of `rest` is on the lists of `form`. */
+function onlyReadOptions(rest: readonly string[], form: ReadForm): boolean {
+  return rest.every((arg) => {
+    if (arg === '--' || !arg.startsWith('-') || arg === '-') return true;
+    if (isLongOption(arg)) {
+      return matchesLong(arg, form.long) || matchesLong(arg, form.listing);
+    }
+    return isShortCluster(arg, form.short + form.listingShort);
+  });
+}
+
+function showsListing(rest: readonly string[], form: ReadForm): boolean {
+  return rest.some((arg) =>
+    isLongOption(arg)
+      ? matchesLong(arg, form.listing)
+      : isShortCluster(arg, form.listingShort),
+  );
+}
+
 /** The arguments that are not options. */
 const positionals = (rest: readonly string[]): string[] =>
   rest.filter((arg) => !arg.startsWith('-'));
 
-/** True when a short-option cluster such as `-vv` or `-dr` has one of `letters`. */
-function hasShortFlag(rest: readonly string[], letters: string): boolean {
-  return rest.some(
-    (arg) =>
-      /^-[A-Za-z]+$/.test(arg) &&
-      [...arg.slice(1)].some((letter) => letters.includes(letter)),
+function isReadForm(rest: readonly string[], form: ReadForm): boolean {
+  if (!onlyReadOptions(rest, form)) return false;
+  return (
+    showsListing(rest, form) ||
+    (form.bareIsListing && positionals(rest).length === 0)
   );
 }
 
-const hasLongFlag = (
-  rest: readonly string[],
-  names: readonly string[],
-): boolean =>
-  rest.some((arg) =>
-    names.some((name) => arg === name || arg.startsWith(`${name}=`)),
-  );
+const BRANCH_READ: ReadForm = {
+  long: [
+    '--verbose',
+    '--abbrev',
+    '--no-abbrev',
+    '--color',
+    '--no-color',
+    '--column',
+    '--no-column',
+    '--sort',
+    '--format',
+    '--ignore-case',
+    '--omit-empty',
+  ],
+  short: 'vi',
+  listing: [
+    '--list',
+    '--show-current',
+    '--all',
+    '--remotes',
+    '--contains',
+    '--no-contains',
+    '--merged',
+    '--no-merged',
+    '--points-at',
+  ],
+  listingShort: 'lar',
+  bareIsListing: true,
+};
+
+const CONFIG_READ: ReadForm = {
+  long: [
+    '--local',
+    '--global',
+    '--system',
+    '--worktree',
+    '--file',
+    '--blob',
+    '--show-origin',
+    '--show-scope',
+    '--null',
+    '--name-only',
+    '--type',
+    '--bool',
+    '--int',
+    '--bool-or-int',
+    '--bool-or-str',
+    '--path',
+    '--expiry-date',
+    '--default',
+    '--includes',
+    '--no-includes',
+    '--fixed-value',
+  ],
+  short: 'zf',
+  listing: ['--get', '--get-all', '--get-regexp', '--get-urlmatch', '--list'],
+  listingShort: 'l',
+  bareIsListing: false,
+};
+
+const SYMBOLIC_REF_READ: ReadForm = {
+  long: ['--quiet', '--short', '--no-short', '--recurse', '--no-recurse'],
+  short: 'q',
+  listing: [],
+  listingShort: '',
+  bareIsListing: false,
+};
+
+const TAG_READ: ReadForm = {
+  long: [
+    '--sort',
+    '--format',
+    '--color',
+    '--no-color',
+    '--column',
+    '--no-column',
+    '--ignore-case',
+    '--omit-empty',
+  ],
+  short: 'i',
+  listing: [
+    '--list',
+    '--contains',
+    '--no-contains',
+    '--points-at',
+    '--merged',
+    '--no-merged',
+  ],
+  listingShort: 'l',
+  bareIsListing: true,
+};
 
 /**
  * Subcommands that read in some forms and write in others. Each function
@@ -168,110 +307,36 @@ const GIT_CONDITIONAL_READ_SUBCOMMANDS: Readonly<
   Record<string, (rest: readonly string[]) => boolean>
 > = {
   // `git branch`, `git branch --list [<pattern>]`, `--show-current`, ...
-  branch: (rest) => {
-    const writes =
-      hasShortFlag(rest, 'dDmMcCuftT') ||
-      hasLongFlag(rest, [
-        '--delete',
-        '--move',
-        '--copy',
-        '--set-upstream-to',
-        '--unset-upstream',
-        '--edit-description',
-        '--force',
-        '--track',
-        '--no-track',
-        '--recurse-submodules',
-      ]);
-    if (writes) return false;
-    const lists =
-      hasShortFlag(rest, 'lar') ||
-      hasLongFlag(rest, [
-        '--list',
-        '--show-current',
-        '--contains',
-        '--no-contains',
-        '--merged',
-        '--no-merged',
-        '--points-at',
-        '--all',
-        '--remotes',
-      ]);
-    return lists || positionals(rest).length === 0;
-  },
+  branch: (rest) => isReadForm(rest, BRANCH_READ),
   // `git config --get <key>`, `--list`, `get <key>`, `list`.
-  config: (rest) => {
-    if (
-      hasLongFlag(rest, [
-        '--add',
-        '--unset',
-        '--unset-all',
-        '--replace-all',
-        '--rename-section',
-        '--remove-section',
-        '--edit',
-      ]) ||
-      hasShortFlag(rest, 'e')
-    ) {
-      return false;
-    }
-    return (
-      hasLongFlag(rest, [
-        '--get',
-        '--get-all',
-        '--get-regexp',
-        '--get-urlmatch',
-        '--list',
-      ]) ||
-      hasShortFlag(rest, 'l') ||
-      rest[0] === 'get' ||
-      rest[0] === 'list'
-    );
-  },
+  config: (rest) =>
+    isReadForm(rest, CONFIG_READ) ||
+    ((rest[0] === 'get' || rest[0] === 'list') &&
+      onlyReadOptions(rest.slice(1), CONFIG_READ)),
   // `git symbolic-ref [-q] [--short] HEAD`, without a target.
   'symbolic-ref': (rest) =>
-    !hasLongFlag(rest, ['--delete']) &&
-    !hasShortFlag(rest, 'dm') &&
-    positionals(rest).length === 1,
-  // `git remote`, `git remote -v`, `git remote get-url <name>`.
-  remote: (rest) =>
-    rest.length === 0 ||
-    rest[0] === 'get-url' ||
-    rest[0] === '-v' ||
-    rest[0] === '--verbose',
+    onlyReadOptions(rest, SYMBOLIC_REF_READ) && positionals(rest).length === 1,
+  // `git remote`, `git remote -v`, `git remote get-url <name>`. A leading
+  // `-v` or `--verbose` comes before the operation, so it is removed first.
+  remote: (rest) => {
+    const operation = rest.filter((arg) => arg !== '-v' && arg !== '--verbose');
+    return (
+      operation.length === 0 ||
+      (operation[0] === 'get-url' &&
+        operation
+          .slice(1)
+          .every(
+            (arg) =>
+              !arg.startsWith('-') || arg === '--push' || arg === '--all',
+          ))
+    );
+  },
   // `git worktree list`.
   worktree: (rest) => rest[0] === 'list',
   // `git stash list`, `git stash show`.
   stash: (rest) => rest[0] === 'list' || rest[0] === 'show',
   // `git tag`, `git tag --list`, `git tag --contains <commit>`.
-  tag: (rest) => {
-    if (
-      hasShortFlag(rest, 'dasfmuFeG') ||
-      hasLongFlag(rest, [
-        '--delete',
-        '--annotate',
-        '--sign',
-        '--local-user',
-        '--force',
-        '--message',
-        '--file',
-      ])
-    ) {
-      return false;
-    }
-    return (
-      hasShortFlag(rest, 'l') ||
-      hasLongFlag(rest, [
-        '--list',
-        '--contains',
-        '--no-contains',
-        '--points-at',
-        '--merged',
-        '--no-merged',
-      ]) ||
-      positionals(rest).length === 0
-    );
-  },
+  tag: (rest) => isReadForm(rest, TAG_READ),
 };
 
 /**
