@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2603_340f
-status: in_progress
+status: in_review
 type: BUGFIX
 title: Show the Tailscale permission step after a failed serve add
 depends_on: []
