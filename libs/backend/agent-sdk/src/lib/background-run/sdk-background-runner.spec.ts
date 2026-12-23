@@ -127,6 +127,28 @@ describe('SdkBackgroundRunner', () => {
     expect(ambient).toStrictEqual({ ...expected, mcpServerRunning: false, auth: undefined });
   });
 
+  it('forwards governorAdmitted to the internal query only when it is true', async () => {
+    const { run, execute } = harness();
+    await run(request({ lane: 'memory-curator', governorAdmitted: true }));
+    await run(request({ lane: 'memory-curator', governorAdmitted: false }));
+    await run(request({ lane: 'memory-curator' }));
+
+    const [admitted, explicitFalse, unset] = execute.mock.calls.map(([config]) => config);
+    expect(admitted.governorAdmitted).toBe(true);
+    expect(explicitFalse).not.toHaveProperty('governorAdmitted');
+    expect(unset).not.toHaveProperty('governorAdmitted');
+  });
+
+  it('does not forward governorAdmitted for a role other than the memory curator', async () => {
+    const { run, execute } = harness();
+    await run(
+      request({ role: 'enhancement', maxTurns: 1, governorAdmitted: true }),
+    );
+
+    const [config] = execute.mock.calls.map(([call]) => call);
+    expect(config).not.toHaveProperty('governorAdmitted');
+  });
+
   it('honors an explicit Ptah MCP opt-out even when the server is running', async () => {
     const { run, runOneShot } = harness();
     await run(request({ ptahMcp: 'off' }));

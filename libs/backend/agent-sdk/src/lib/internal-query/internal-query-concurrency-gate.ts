@@ -150,6 +150,11 @@ interface Waiter {
   settled: boolean;
   readonly lane: string;
   /** A background lane on a gate that has a governor. */
+  readonly governedLane: boolean;
+  /**
+   * The governor holds this waiter: a governed lane, and the caller did not
+   * ask the governor itself (`governorAdmitted`).
+   */
   readonly gated: boolean;
   /** The deferral ceiling passed: the governor no longer holds this waiter. */
   deferExpired: boolean;
@@ -189,6 +194,12 @@ export interface AcquireRequest {
   readonly lane: string;
   readonly signal?: AbortSignal;
   readonly queueTimeoutMs?: number;
+  /**
+   * The caller already asked the governor outside any slot it holds. The call
+   * is then admitted on slot terms alone: no governor term, no deferral timer.
+   * The shutdown rule and every other ceiling still apply.
+   */
+  readonly governorAdmitted?: boolean;
 }
 
 /**
@@ -248,6 +259,12 @@ export interface AcquireRequest {
  * A `'disposed'` notification is host shutdown: every governed waiter is
  * rejected with an `AbortError` and a later governed `acquire` rejects at once,
  * so no background query starts during quit. `default` is unaffected.
+ *
+ * A caller that already waited for the governor itself, outside a slot it
+ * holds, passes `governorAdmitted`: the waiter is then not gated. It is
+ * admitted on slot terms alone, its queue clock runs at once and no deferral
+ * timer is set, so it never holds a slot a second time for the governor.
+ * The shutdown rule above still rejects it.
  */
 export class InternalQueryConcurrencyGate {
   private active = 0;
@@ -331,10 +348,11 @@ export class InternalQueryConcurrencyGate {
 
     if (signal?.aborted) return Promise.reject(abortError());
 
-    const gated = this.isGoverned(lane);
-    if (gated && this.governorDisposed) {
+    const governedLane = this.isGoverned(lane);
+    if (governedLane && this.governorDisposed) {
       return Promise.reject(abortError(SHUTDOWN_MESSAGE));
     }
+    const gated = governedLane && request.governorAdmitted !== true;
     if (this.admissible(lane) && (!gated || this.governorClear())) {
       this.take(lane);
       return Promise.resolve(this.makeRelease(lane));
@@ -350,7 +368,8 @@ export class InternalQueryConcurrencyGate {
       const waiter: Waiter = {
         settled: false,
         lane,
-        gated,
+        governedLane,
+      gated,
         deferExpired: false,
         resolve,
         reject,
@@ -453,7 +472,7 @@ export class InternalQueryConcurrencyGate {
   private handleGovernorDisposed(): void {
     this.governorDisposed = true;
     for (const waiter of [...this.waiters]) {
-      if (waiter.gated) waiter.cancel(abortError(SHUTDOWN_MESSAGE));
+      if (waiter.governedLane) waiter.cancel(abortError(SHUTDOWN_MESSAGE));
     }
   }
 
