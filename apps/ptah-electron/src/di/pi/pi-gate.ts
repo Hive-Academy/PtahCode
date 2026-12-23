@@ -79,6 +79,15 @@ export class PiGateRefusal extends Error {
     super(message);
   }
 }
+export class PiModeChanged extends PiGateRefusal {
+  constructor() {
+    super(
+      'failed',
+      'The permission mode changed. You can repeat this tool call under the new mode.',
+    );
+  }
+}
+
 function denied(): never {
   throw new Error('Pi tool call denied');
 }

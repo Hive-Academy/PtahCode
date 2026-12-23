@@ -155,7 +155,10 @@ const sample =
   "const password = 'token'; const key = 'data:image/png;base64," +
   'A'.repeat(2048) +
   "';";
-async function fixture(instructions?: string) {
+async function fixture(
+  instructions?: string,
+  permission: 'plan' | 'ask' = 'ask',
+) {
   const temp = realpathSync(mkdtempSync(join(tmpdir(), 'pi-host-')));
   const root = join(temp, 'root'),
     workspacePath = join(temp, 'link'),
@@ -281,6 +284,7 @@ async function fixture(instructions?: string) {
     },
     secrets: {
       getValueProtection: () => 'unknown' as const,
+      getValueRevision: () => 'fixture-key-revision',
       onDidChange: () => ({ dispose: jest.fn() }),
     },
     roots: () => folders,
@@ -385,7 +389,7 @@ async function fixture(instructions?: string) {
               profile: 'pi',
               consumer: 'chat',
               toolProfile: 'coding',
-              policy: { cwd: workspacePath, permission: 'ask' },
+              policy: { cwd: workspacePath, permission },
             }),
           },
           signal,
@@ -866,6 +870,51 @@ describe('Pi Electron host', () => {
     expect(services.setChatMode).toHaveBeenCalledWith(id, 'ask');
     expect(live.session.getPermission?.()).toBe('ask');
   });
+  it('rebuilds the plan catalog and decodes a newly available lane call in the same turn', async () => {
+    const g = await fixture(undefined, 'plan');
+    // Exercise the describe-context boundary with a worker catalog sink.
+    const updateCatalog = jest.fn();
+    const openSession = PiChatRuntime.prototype.open;
+    const runtime = jest
+      .spyOn(PiChatRuntime.prototype, 'open')
+      .mockImplementationOnce(function (this: PiChatRuntime, request, signal) {
+        const ports = this['ports'];
+        const describe = ports.describe;
+        ports.describe = (r, context, abort) =>
+          describe(r, Object.assign({}, context, { updateCatalog }), abort);
+        return openSession.call(this, request, signal);
+      });
+    try {
+      const services = g.services();
+      g.services.mockReturnValue(services);
+      const live = await g.open(SessionId.create());
+      const open = live.child.messages[0];
+      if (open.type !== 'open') throw Error('Expected the open catalog');
+      expect(open.catalog.map((entry) => entry.name)).not.toContain(
+        'ptah_agent_spawn',
+      );
+      services.setChatMode.mockImplementation(async (_id, mode) => {
+        await live.session.setPermission(mode);
+      });
+      services.askPlan.mockResolvedValueOnce({ behavior: 'allow' });
+      expect(
+        JSON.stringify(
+          await live.invoke('ExitPlanMode', { plan: 'Delegate the task' }),
+        ),
+      ).toContain('Plan approved');
+      expect(updateCatalog).toHaveBeenCalledWith(
+        expect.arrayContaining([
+          expect.objectContaining({ name: 'ptah_agent_spawn', deferred: true }),
+        ]),
+      );
+      await live.invoke('ptah_agent_spawn', spawn);
+      expect(live.request).toHaveBeenCalledTimes(1);
+      expect(g.contexts).toHaveLength(1);
+    } finally {
+      runtime.mockRestore();
+      await g.dispose();
+    }
+  });
   it('ignores a plan card that was open while the user changed the mode', async () => {
     const services = f.services();
     f.services.mockReturnValue(services);
@@ -1204,7 +1253,7 @@ describe('Pi Electron host', () => {
     lease();
     await session.setPermission('plan');
     expect(await invoke('ptah_agent_spawn', spawn)).toMatchObject({
-      error: expect.stringContaining('plan'),
+      error: expect.stringContaining('not available in this chat'),
     });
     await session.setPermission('ask');
     expect(() => lease()).toThrow('mode changed');

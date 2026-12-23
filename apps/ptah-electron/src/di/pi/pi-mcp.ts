@@ -11,7 +11,7 @@ import {
   applyOutputBudget,
   reduceOutput,
 } from '@ptah-extension/tool-output-reducers';
-import { PiGateRefusal, type PiHostOperation } from './pi-gate';
+import { PiGateRefusal, PiModeChanged, type PiHostOperation } from './pi-gate';
 import {
   PI_RECORD_BYTES,
   validPiCatalogEntry,
@@ -227,7 +227,6 @@ export async function loadPiMcpTools(options: {
       const size = Buffer.byteLength(JSON.stringify(parameters));
       if (parameters['$async'] || bytes + size > CATALOG_BYTES)
         throw new Error();
-      bytes += size;
       const validate = ajv.compile(parameters);
       const desc = typeof raw.description === 'string' ? raw.description : '';
       const { server, tool } = serverAndTool(name, desc);
@@ -259,29 +258,44 @@ export async function loadPiMcpTools(options: {
                   signal,
                 );
               } catch (error: unknown) {
+                if (signal.aborted && signal.reason instanceof PiModeChanged)
+                  fail(
+                    'The permission mode changed after dispatch. Check the remote state before retrying.',
+                  );
                 if (signal.aborted) signal.throwIfAborted();
                 if (error instanceof PiGateRefusal) throw error;
                 // Log only server and tool name; never leak secrets.
                 logger?.warn('PI_MCP_TOOL_CALL_FAILED', { server, tool });
                 fail('The MCP tool call failed.');
               }
-              signal.throwIfAborted();
-              recheck();
               const formatted = await formatResult(
                 result,
                 name,
                 root,
                 options.redact,
               );
-              signal.throwIfAborted();
-              recheck();
+              if (!(signal.reason instanceof PiModeChanged)) {
+                signal.throwIfAborted();
+                recheck();
+              }
               if (result.isError === true)
                 fail(formatted.output || 'The MCP tool returned an error.');
+              if (signal.reason instanceof PiModeChanged)
+                return {
+                  ...formatted,
+                  output: [
+                    formatted.output,
+                    'The MCP tool completed. The permission mode changed after dispatch.',
+                  ]
+                    .filter(Boolean)
+                    .join('\n'),
+                };
               return formatted;
             },
           };
         },
       });
+      bytes += size;
     } catch {
       // degradation-audit: reported — log only skipped tool names without schema or server details.
       skipped.push(line(raw?.name).slice(0, 128) || '<unnamed>');

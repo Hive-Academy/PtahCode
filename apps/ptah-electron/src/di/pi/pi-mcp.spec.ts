@@ -21,7 +21,12 @@ import type {
   ProviderSessionPermission,
 } from '@ptah-extension/provider-session-contracts';
 import type { EffectiveCapabilitySet } from '@ptah-extension/shared';
-import { PiGate, PiGateRefusal, type PiGateAuthority } from './pi-gate';
+import {
+  PiGate,
+  PiGateRefusal,
+  PiModeChanged,
+  type PiGateAuthority,
+} from './pi-gate';
 import {
   loadPiMcpTools,
   type PiMcpGatewayPort,
@@ -130,6 +135,42 @@ describe('pi-mcp', () => {
       const dir = tempDirs.pop();
       if (dir) rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('charges the catalog only for schemas accepted by Ajv', async () => {
+    const tool = (
+      name: string,
+      size: number,
+      pattern: string,
+    ): McpGatewayTool => ({
+      name,
+      description: name,
+      inputSchema: {
+        type: 'object',
+        description: 'x'.repeat(size),
+        properties: { value: { type: 'string', pattern } },
+      },
+    });
+    const { logger, warn } = makeLogger();
+    const set = await loadPiMcpTools({
+      redact,
+      workspaceRoot: workspace(),
+      toolProfile: 'coding',
+      logger,
+      gateway: makeMockGateway([
+        tool('demo__first', 3 * 1024 * 1024, 'a'),
+        tool('demo__invalid', 800 * 1024, '['),
+        tool('demo__last', 300 * 1024, 'b'),
+      ]),
+    });
+    expect(set.entries.map((entry) => entry.name)).toEqual([
+      'demo__first',
+      'demo__last',
+    ]);
+    expect(warn).toHaveBeenCalledWith(
+      'Skipped invalid Pi MCP tool declarations',
+      { tools: ['demo__invalid'] },
+    );
   });
 
   it('integrates with real McpGateway and PiGate: short list wait, policy, updates, and secret isolation', async () => {
@@ -833,6 +874,43 @@ describe('pi-mcp', () => {
       inputSchema: { type: 'object', properties: {} },
     };
 
+    it('preserves the successful gateway result when the mode changes during formatting', async () => {
+      const f = makeGate('yolo');
+      const gateway = makeMockGateway([slowTool], {
+        content: [
+          {
+            type: 'text',
+            text: 'Created issue 42\n' + 'issue details\n'.repeat(3000),
+          },
+        ],
+      });
+      const set = await loadPiMcpTools({
+        gateway,
+        workspaceRoot: workspace(),
+        toolProfile: 'coding',
+        redact: (text) => {
+          queueMicrotask(() => {
+            f.authority.mode = 'plan';
+            f.authority.revision++;
+            f.modeController.abort(new PiModeChanged());
+          });
+          return redact(text);
+        },
+      });
+      const result = await f.gate.call(
+        'create',
+        slowTool.name,
+        {},
+        f.lifetime.signal,
+        set.resolve,
+        undefined,
+        f.modeController.signal,
+      );
+      expect(result.output).toContain('Created issue 42');
+      expect(result.output).toContain('permission mode changed');
+      expect(gateway.callTool).toHaveBeenCalledTimes(1);
+    });
+
     it('aborts promptly on stop, chat close, and permission mode change', async () => {
       const root = workspace();
       const gateway = makeMockGateway([slowTool]);
@@ -919,10 +997,11 @@ describe('pi-mcp', () => {
       await Promise.resolve();
       fModeRun.authority.mode = 'plan';
       fModeRun.authority.revision++;
-      fModeRun.modeController.abort(
-        new PiGateRefusal('failed', 'The permission mode changed.'),
+      expect(gateway.callTool).toHaveBeenCalledTimes(1);
+      fModeRun.modeController.abort(new PiModeChanged());
+      await expect(pModeRun).rejects.toThrow(
+        'Check the remote state before retrying',
       );
-      await expect(pModeRun).rejects.toThrow('permission mode changed');
     });
 
     it('opens cleanly on hung or failing listTools and aborts on caller signal', async () => {

@@ -61,7 +61,12 @@ import { expandPiCommand, type PiDiscoverCommands } from './pi-command';
 import { acceptsImages } from './pi-capabilities';
 import { fitToolImages } from './pi-images';
 import { createPiConnection, isPiChoice } from './pi-connection';
-import { PiGate, PiGateRefusal, type PiLaneLeaseState } from './pi-gate';
+import {
+  PiGate,
+  PiGateRefusal,
+  PiModeChanged,
+  type PiLaneLeaseState,
+} from './pi-gate';
 import { PiHistory } from './pi-history';
 import {
   createPiHooks,
@@ -144,6 +149,10 @@ type Live = Context & {
   toolProfile: Request['toolProfile'];
   bridge?: NativeToolBridge;
   catalog: ReturnType<typeof buildPiCatalog>;
+  refresh?: Promise<void>;
+  updateCatalog?: (
+    entries: ReturnType<typeof buildPiCatalog>['entries'],
+  ) => void;
   commandFits?: (text: string, images?: number) => boolean;
   acceptsImages: boolean;
   mcp?: PiMcpToolSet;
@@ -417,6 +426,45 @@ export function createPiComposition(options: {
         : undefined,
     );
   }
+  async function refreshCatalog(
+    chat: Chat,
+    live: Live,
+    signal: AbortSignal,
+    publish: boolean,
+  ) {
+    const source = live.bridge;
+    if (!source) return;
+    const catalog = buildPiCatalog(await source.list(), live.catalog.profile);
+    catalog.entries.push(piAgentTool);
+    const mcp = await loadPiMcpTools({
+      gateway: services.mcpGateway,
+      workspaceRoot: live.root,
+      redact: redactText,
+      toolProfile: live.toolProfile,
+      existingNames: new Set(catalog.entries.map((entry) => entry.name)),
+      logger: services.logger,
+      signal,
+    });
+    if (!current(chat, live) || live.bridge !== source) return;
+    catalog.entries.push(...mcp.entries);
+    if (catalog.skipped.length)
+      services.logger.warn(
+        'Skipped invalid Pi tool declarations (' +
+          catalog.skipped.length +
+          '): ' +
+          catalog.skipped.join(', '),
+      );
+    live.catalog = catalog;
+    live.mcp = mcp;
+    if (publish) live.updateCatalog?.(catalog.entries);
+  }
+  async function catalogReady(live: Live) {
+    let pending;
+    do {
+      pending = live.refresh;
+      await pending;
+    } while (live.refresh !== pending);
+  }
   function permissionChanged(id: string, mode: Mode) {
     const chat = chats.get(id);
     if (!chat || mode === chat.mode) return;
@@ -424,16 +472,23 @@ export function createPiComposition(options: {
     chat.mode = mode;
     const live = chat.live;
     if (!live) return;
-    live.modeController.abort(
-      new PiGateRefusal(
-        'failed',
-        'The permission mode changed. You can repeat this tool call under the new mode.',
-      ),
-    );
+    live.modeController.abort(new PiModeChanged());
     live.modeController = new AbortController();
 
     try {
       live.bridge = bridge(chat, live);
+      const source = live.bridge;
+      live.refresh = refreshCatalog(
+        chat,
+        live,
+        live.controller.signal,
+        true,
+      ).catch(() => {
+        if (current(chat, live) && live.bridge === source) {
+          revoke(id);
+          services.logger.warn('PI_PERMISSION_BRIDGE_FAILED');
+        }
+      });
     } catch {
       // The mode is effective already. No old bridge may keep acting for it.
       revoke(id);
@@ -457,6 +512,8 @@ export function createPiComposition(options: {
   const gate: PiRuntimePorts['gate'] = async (op, name, args, agent) => {
     try {
       const { chat, live } = active(op);
+      await catalogReady(live);
+      active(op);
       if (!live.bridge)
         throw new PiGateRefusal('failed', 'Tools are disabled in this chat.');
       const id = op.request.runId;
@@ -520,6 +577,7 @@ export function createPiComposition(options: {
           async setMode(mode) {
             modeSignal.throwIfAborted();
             await services.setChatMode(SessionId.from(id), mode);
+            await catalogReady(live);
           },
         },
         async askQuestion(input, signal) {
@@ -705,30 +763,8 @@ export function createPiComposition(options: {
         };
         state.live = live;
         live.bridge = bridge(state, live);
-        if (live.bridge) {
-          live.catalog = buildPiCatalog(
-            await live.bridge.list(),
-            promptProfile,
-          );
-          live.catalog.entries.push(piAgentTool);
-          live.mcp = await loadPiMcpTools({
-            gateway: services.mcpGateway,
-            workspaceRoot: cwd,
-            redact: redactText,
-            toolProfile,
-            existingNames: new Set(live.catalog.entries.map((t) => t.name)),
-            logger: services.logger,
-            signal: abort,
-          });
-          live.catalog.entries.push(...live.mcp.entries);
-        }
-        if (live.catalog.skipped.length)
-          services.logger.warn(
-            'Skipped invalid Pi tool declarations (' +
-              live.catalog.skipped.length +
-              '): ' +
-              live.catalog.skipped.join(', '),
-          );
+        live.refresh = refreshCatalog(state, live, abort, false);
+        await catalogReady(live);
         abort.throwIfAborted();
         state.failure =
           'Pi cannot fit the chat instructions. Check the model window and prompt profile.';
@@ -962,7 +998,9 @@ export function createPiComposition(options: {
       session.setPermission = async (mode) => {
         if (chats.get(id) !== chat || chat.live?.port !== session)
           throw new Error('Pi chat closed.');
+        const live = chat.live;
         permissionChanged(id, mode);
+        await catalogReady(live);
         return { timing: 'effectiveNow', revision: chat.revision };
       };
       // A worker that starts again after an idle time is the same chat.
