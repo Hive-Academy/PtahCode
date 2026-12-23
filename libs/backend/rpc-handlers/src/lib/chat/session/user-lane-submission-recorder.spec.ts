@@ -37,7 +37,8 @@ function makeGatedRecorder() {
     onResolved?.({
       tabId: 'tab',
       realSessionId: sessionId,
-      previousSessionId,
+      ...(previousSessionId === undefined ? {} : { previousSessionId }),
+      isNewSession: true,
       timestamp: 0,
     });
   service.begin('tab', 'child');

@@ -329,11 +329,7 @@ export class DelegateFirstService implements LaneTerminalPort {
         tabRecord.sessionId = realSessionId;
         tabRecord.at = Date.now();
         this.bySessionId.set(realSessionId, tabRecord);
-        if (
-          oldSessionId !== undefined &&
-          oldSessionId === previousSessionId &&
-          event.isNewSession !== true
-        ) {
+        if (oldSessionId !== undefined && oldSessionId === previousSessionId) {
           this.rememberSessionAlias(oldSessionId, realSessionId);
         }
         this.touch(tabRecord);

@@ -152,17 +152,28 @@ function makeLaneChanges(
 }
 
 describe('DelegateFirstService', () => {
-  it.each([false, true])(
-    'routes a lane completion from the previous id only after a rebind (new session: %s)',
-    (isNewSession) => {
+  it.each([
+    {
+      scenario: 'the session id moves',
+      previousSession: { previousSessionId: 'old' },
+      expectedOpenReason: { kind: 'lane-no-result' },
+    },
+    {
+      scenario: 'a new conversation starts in the same tab',
+      previousSession: {},
+      expectedOpenReason: null,
+    },
+  ])(
+    'handles a failed lane from the old id when $scenario',
+    ({ previousSession, expectedOpenReason }) => {
       const { service, emitResolved } = createHarness();
       service.begin('tab', 'child');
-      emitResolved({ tabId: 'tab', realSessionId: 'old' });
+      emitResolved({ tabId: 'tab', realSessionId: 'old', isNewSession: true });
       emitResolved({
         tabId: 'tab',
         realSessionId: 'new',
-        previousSessionId: 'old',
-        isNewSession: isNewSession || undefined,
+        ...previousSession,
+        isNewSession: true,
       });
 
       service.noteLaneEnded(
@@ -174,7 +185,7 @@ describe('DelegateFirstService', () => {
         }),
       );
       expect(service.openReason({ sessionId: 'new' })).toEqual(
-        isNewSession ? null : { kind: 'lane-no-result' },
+        expectedOpenReason,
       );
     },
   );
@@ -182,7 +193,7 @@ describe('DelegateFirstService', () => {
   it('resets the captured record after the old id is claimed by another tab', () => {
     const { service, emitResolved } = createHarness();
     service.begin('tab', 'child');
-    emitResolved({ tabId: 'tab', realSessionId: 'old' });
+    emitResolved({ tabId: 'tab', realSessionId: 'old', isNewSession: true });
     const edit = (sessionId: string, file: string) =>
       service.request({ sessionId }, file, { files: [file], lines: 1 }).allow;
     expect(edit('old', 'first.ts')).toBe(true);
@@ -195,6 +206,7 @@ describe('DelegateFirstService', () => {
       tabId: 'tab',
       realSessionId: 'new',
       previousSessionId: 'old',
+      isNewSession: true,
     });
     service.begin('another-tab', 'child');
     emitResolved({
