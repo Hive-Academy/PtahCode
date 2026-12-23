@@ -177,6 +177,9 @@ describe('enqueueLaneCompletionOutcome', () => {
 
   it('persists run evidence separately and marks concurrent writers on both rows', async () => {
     const root = mkdtempSync(join(tmpdir(), 'lane-evidence-'));
+    // The evidence store stays outside the observed worktree, as in the app:
+    // inside it, each run's evidence file shows up in the other run's capture.
+    const storage = mkdtempSync(join(tmpdir(), 'lane-evidence-store-'));
     const logger = Object.create(Logger.prototype) as Logger;
     jest.spyOn(logger, 'warn').mockImplementation();
     const store = new InMemoryLaneOutcomeStore();
@@ -186,7 +189,7 @@ describe('enqueueLaneCompletionOutcome', () => {
     const events = new EventEmitter();
     host.registerInstance(LANE_OUTCOME_TOKENS.RECORDER, recorder);
     host.registerInstance(LANE_OUTCOME_PIPELINE, pipeline);
-    host.registerInstance(PLATFORM_TOKENS.PLATFORM_INFO, { extensionPath: root, globalStoragePath: root });
+    host.registerInstance(PLATFORM_TOKENS.PLATFORM_INFO, { extensionPath: root, globalStoragePath: storage });
     host.registerInstance(TOKENS.AGENT_PROCESS_MANAGER, { events, findAgentInfo: () => info });
     const dispose = startLaneOutcomes(host, logger);
     try {
@@ -221,12 +224,13 @@ describe('enqueueLaneCompletionOutcome', () => {
       for (const { agentId } of agents) {
         expect(await store.get(agentId)).toMatchObject({ hostVersion: '1.2.3', headSha, baseCommit, overlapped: true });
         const key = createHash('sha256').update(agentId).digest('hex');
-        expect(JSON.parse(readFileSync(join(root, 'lane-run-changes', key + '.json'), 'utf8')))
+        expect(JSON.parse(readFileSync(join(storage, 'lane-run-changes', key + '.json'), 'utf8')))
           .toMatchObject({ runId: agentId, source: 'git', paths: expect.any(Array) });
       }
     } finally {
       if (events.listenerCount('agent:lane-run-started')) await dispose();
       rmSync(root, { recursive: true, force: true });
+      rmSync(storage, { recursive: true, force: true });
     }
     expect(events.eventNames()).toEqual([]);
   });
