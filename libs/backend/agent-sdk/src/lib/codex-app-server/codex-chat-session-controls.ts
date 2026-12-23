@@ -21,6 +21,8 @@ export type TrackedSession = Session & {
   settings: Pick<CodexExecutionProfile, 'model' | 'effort' | 'permissionLevel'>;
   /** Chat tab that opened the session; the Ptah MCP URL routes by it. */
   tabId?: string;
+  /** Releases the page-questions hold acquired for this session, if any. */
+  releasePageQuestions?: () => void;
 };
 
 interface SessionControlsDependencies {
@@ -113,6 +115,16 @@ export class CodexChatSessionControls {
     if (this.deps.sessions.get(session.id) === session) {
       this.deps.sessions.delete(session.id);
       this.deps.ports.sessions?.closed(session.id);
+    }
+    const releasePageQuestions = (session as TrackedSession)
+      .releasePageQuestions;
+    if (releasePageQuestions) {
+      (session as TrackedSession).releasePageQuestions = undefined;
+      try {
+        releasePageQuestions();
+      } catch (error) {
+        this.deps.failure(error, 'page question cleanup');
+      }
     }
     session.busy = false;
     session.blocked = false;

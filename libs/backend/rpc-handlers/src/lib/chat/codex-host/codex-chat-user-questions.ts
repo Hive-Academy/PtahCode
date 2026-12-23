@@ -38,7 +38,9 @@ export function createCodexChatUserQuestions(
       });
       return {};
     }
-    const tabId = TabId.safeParse(deps.tabId(sessionId)) ?? undefined;
+    const rawTabId = deps.tabId(sessionId);
+    const tabId = TabId.safeParse(rawTabId) ?? undefined;
+    const routingHint = rawTabId.trim() !== '' ? rawTabId : undefined;
     const used = new Set<string>();
     const mapping = parsed.data.questions.map((question) => {
       let text = question.question;
@@ -55,7 +57,13 @@ export function createCodexChatUserQuestions(
       };
       return { id: question.id, text, item };
     });
-    const ask = deps.permissionHandler.createCallback(sessionId, undefined, tabId);
+    const ask = deps.permissionHandler.createCallback(
+      sessionId,
+      undefined,
+      tabId,
+      undefined,
+      routingHint,
+    );
     const result = await ask(
       'AskUserQuestion',
       { questions: mapping.map(({ item }) => item) },

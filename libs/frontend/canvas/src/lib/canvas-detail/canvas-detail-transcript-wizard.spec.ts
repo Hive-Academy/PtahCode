@@ -84,5 +84,8 @@ describe('CanvasDetailTranscriptComponent project page host', () => {
   it('keeps the status notice region in both layouts', () => {
     const wizard = render({ workflow: 'harness-new-project' });
     expect(wizard.querySelector(':scope > [role="status"]')).not.toBeNull();
+    TestBed.resetTestingModule();
+    const chatOnly = render({});
+    expect(chatOnly.querySelector(':scope > [role="status"]')).not.toBeNull();
   });
 });

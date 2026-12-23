@@ -124,6 +124,66 @@ describe('Codex runtime composition', () => {
     expect(persistUsage).toHaveBeenCalledWith(sessionId, {});
   });
 
+  it('wires holdPageQuestions from the permission handler into the Codex adapter', () => {
+    const scope = container.createChildContainer();
+    const release = jest.fn();
+    const holdPageQuestions = jest.fn(() => release);
+    const unused = (): never => {
+      throw new Error('Unexpected call to an unused Codex adapter port');
+    };
+    scope.registerInstance(TOKENS.LOGGER, mockLogger());
+    scope.registerInstance(SDK_TOKENS.SDK_PERMISSION_HANDLER, {
+      holdPageQuestions,
+    });
+    scope.registerInstance(
+      SDK_TOKENS.SDK_SESSION_TURN_STATE_REGISTRY,
+      new SessionTurnStateRegistry(),
+    );
+    scope.registerInstance(SDK_TOKENS.SESSION_RUNTIME_IDENTITY_LOOKUP, {
+      updateCodexExecution: jest.fn(async () => undefined),
+      incrementCodexMessageCount: jest.fn(async () => undefined),
+    });
+    scope.registerInstance(SDK_TOKENS.CODEX_CHAT_ADAPTER_PORTS, {
+      driver: { admit: jest.fn(async () => ({ release: jest.fn() })) },
+      logger: mockLogger(),
+      info: {
+        id: 'ptah-cli',
+        name: 'Codex',
+        vendor: 'OpenAI',
+        version: '1',
+        description: 'Native chat',
+        capabilities: {
+          streaming: true,
+          fileAttachments: true,
+          contextManagement: true,
+          sessionPersistence: true,
+          multiTurn: true,
+          codeGeneration: true,
+          imageAnalysis: true,
+          functionCalling: true,
+        },
+      },
+      checkOptions: unused,
+      profile: unused,
+      createScope: unused,
+      metadata: { save: jest.fn(async () => undefined) },
+      approvals: { register: unused, respond: unused, cancelPrompt: unused },
+      presentation: { present: unused, dismiss: unused, cancelPrompt: unused },
+      replacement: { validateReplacement: unused, failed: unused },
+      callbacks: unused,
+      publish: unused,
+    } satisfies CodexChatAdapterPorts);
+    registerCodexChatServices(scope);
+    const adapter = scope.resolve<CodexChatAdapter>(
+      SDK_TOKENS.CODEX_CHAT_ADAPTER,
+    );
+    const registeredPorts = Reflect.get(adapter, 'ports') as CodexChatAdapterPorts;
+    const unhold = registeredPorts.holdPageQuestions?.('wizard-tab');
+    expect(holdPageQuestions).toHaveBeenCalledWith('wizard-tab');
+    unhold?.();
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
   it('persists the native adapter title through the initialized lookup', async () => {
     const store = new SessionMetadataStore(
       createMockStateStorage(),

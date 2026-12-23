@@ -3880,3 +3880,51 @@ it('does not start an answer turn when Stop arrives before stream admission', as
   expect(context.startTurn).toHaveBeenCalledTimes(1);
   await adapter.closeSession(id);
 });
+
+it('holds page questions for the lifetime of a questionCards: "page" session and releases on close', async () => {
+  const release = jest.fn();
+  const holdPageQuestions = jest.fn(() => release);
+  const { adapter, ports } = setup();
+  Object.assign(ports, { holdPageQuestions });
+
+  const stream = await adapter.startChatSession({
+    tabId,
+    questionCards: 'page',
+    prompt: 'hello',
+  });
+  for await (const event of stream) void event;
+
+  expect(holdPageQuestions).toHaveBeenCalledTimes(1);
+  expect(holdPageQuestions).toHaveBeenCalledWith(tabId);
+  expect(release).not.toHaveBeenCalled();
+
+  await adapter.closeSession(id);
+  expect(release).toHaveBeenCalledTimes(1);
+});
+
+it('releases the page-question hold when opening a session fails', async () => {
+  const release = jest.fn();
+  const holdPageQuestions = jest.fn(() => release);
+  const { adapter, ports, open } = setup();
+  Object.assign(ports, { holdPageQuestions });
+  open.mockRejectedValueOnce(new Error('open failed'));
+
+  await expect(
+    adapter.startChatSession({ tabId, questionCards: 'page', prompt: 'hello' }),
+  ).rejects.toThrow();
+
+  expect(holdPageQuestions).toHaveBeenCalledWith(tabId);
+  expect(release).toHaveBeenCalledTimes(1);
+});
+
+it('does not hold page questions when questionCards is absent', async () => {
+  const holdPageQuestions = jest.fn(() => jest.fn());
+  const { adapter, ports } = setup();
+  Object.assign(ports, { holdPageQuestions });
+
+  const stream = await adapter.startChatSession({ tabId, prompt: 'hello' });
+  for await (const event of stream) void event;
+
+  expect(holdPageQuestions).not.toHaveBeenCalled();
+  await adapter.closeSession(id);
+});

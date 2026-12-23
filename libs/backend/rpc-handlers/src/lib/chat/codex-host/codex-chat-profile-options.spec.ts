@@ -37,11 +37,22 @@ describe('classifyCodexChatOptions', () => {
     expect(classifyCodexChatOptions(config).supported).not.toBe(config);
   });
 
-  it('strips questionCards instead of rejecting the start', () => {
+  it('preserves questionCards: "page" as a supported option', () => {
     expect(classifyCodexChatOptions({ tabId: 'tab', questionCards: 'page' })).toEqual({
-      supported: { tabId: 'tab' }, stripped: ['questionCards'], rejected: [],
+      supported: { tabId: 'tab', questionCards: 'page' }, stripped: [], rejected: [],
     });
   });
+
+  it.each(['sidebar', 'default', '', null, false, 0] as const)(
+    'rejects the unreviewed questionCards value %s',
+    (questionCards) => {
+      expect(classifyCodexChatOptions({ tabId: 'tab', questionCards })).toEqual({
+        supported: { tabId: 'tab' },
+        stripped: [],
+        rejected: ['questionCards'],
+      });
+    },
+  );
 
   it('accepts the coding tool profile for the UI hint gate', () => {
     const mcpToolProfile = 'coding';

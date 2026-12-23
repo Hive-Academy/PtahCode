@@ -25,8 +25,6 @@ const supportedKeys = [
 const supported = new Set<string>(supportedKeys);
 const stripped = new Set([
   'sessionRole',
-  // AskUserQuestion is a Claude tool; other runtimes have no tool to remove.
-  'questionCards',
   'workflowsDisabled',
   'includePartialMessages',
   'thinking',
@@ -34,7 +32,13 @@ const stripped = new Set([
 ]);
 
 type SupportedOptions<T> = T extends object
-  ? Pick<T, Extract<keyof T, (typeof supportedKeys)[number] | 'mcpToolProfile'>>
+  ? Pick<
+      T,
+      Extract<
+        keyof T,
+        (typeof supportedKeys)[number] | 'mcpToolProfile' | 'questionCards'
+      >
+    >
   : never;
 
 export class CodexChatOptionError extends Error {
@@ -53,7 +57,12 @@ export function classifyCodexChatOptions<T extends object>(config: T) {
   const rejected: string[] = [];
   for (const [key, value] of Object.entries(config)) {
     if (value === undefined) continue;
-    if (supported.has(key) || (key === 'mcpToolProfile' && value === 'coding')) {
+    // `questionCards: 'page'` holds native Codex user-input cards on the session's tab.
+    if (
+      supported.has(key) ||
+      (key === 'mcpToolProfile' && value === 'coding') ||
+      (key === 'questionCards' && value === 'page')
+    ) {
       entries.push([key, value]);
     } else if (stripped.has(key)) {
       strippedKeys.push(key);

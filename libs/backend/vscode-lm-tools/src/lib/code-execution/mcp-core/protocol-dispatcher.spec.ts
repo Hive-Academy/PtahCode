@@ -651,12 +651,31 @@ describe('project state dispatch scope', () => {
       projectStateFileSystem: projectFs,
       getSessionWorkspace: () => '/trusted/workspace',
     });
+    // Seed a real state file so an ignored `path` argument (a plain read) would succeed.
+    const seed = await handleMCPRequest(
+      stateRequest({
+        baseRevision: 0,
+        set: {
+          stage: { index: 1, total: 4, label: 'Start' },
+          status: 'working',
+        },
+      }),
+      deps,
+    );
+    expect(seed.result).not.toMatchObject({ isError: true });
+    projectFs.readFile.mockClear();
+    projectFs.writeFile.mockClear();
+    projectFs.writeFileExclusive.mockClear();
+
     const response = await handleMCPRequest(
       stateRequest({ path: '/etc/passwd' }),
       deps,
     );
     expect(response.result).toMatchObject({ isError: true });
+    expect(JSON.stringify(response.result)).toContain('path');
+    expect(projectFs.readFile).not.toHaveBeenCalled();
     expect(projectFs.writeFile).not.toHaveBeenCalled();
+    expect(projectFs.writeFileExclusive).not.toHaveBeenCalled();
   });
 
   it('denies a read-only caller before the handler runs', async () => {

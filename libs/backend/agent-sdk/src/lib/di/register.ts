@@ -1376,9 +1376,23 @@ export function registerCodexChatServices(
           SDK_TOKENS.SESSION_RUNTIME_IDENTITY_LOOKUP,
         );
       if (!identities) return null;
+      const permissionHandler = c.isRegistered(
+        SDK_TOKENS.SDK_PERMISSION_HANDLER,
+        true,
+      )
+        ? c.resolve<SdkPermissionHandler>(SDK_TOKENS.SDK_PERMISSION_HANDLER)
+        : undefined;
       return new CodexChatAdapter(
         {
           ...ports,
+          ...(ports.holdPageQuestions
+            ? {}
+            : typeof permissionHandler?.holdPageQuestions === 'function'
+              ? {
+                  holdPageQuestions: (tabId: string) =>
+                    permissionHandler.holdPageQuestions(tabId),
+                }
+              : {}),
           logger: c.resolve<Logger>(TOKENS.LOGGER),
           approvals: c.resolve<SessionApprovalRouter>(
             SDK_TOKENS.SESSION_APPROVAL_ROUTER,

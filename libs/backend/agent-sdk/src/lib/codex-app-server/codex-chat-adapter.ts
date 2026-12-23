@@ -189,6 +189,8 @@ export interface CodexChatAdapterPorts {
    * staging call neither hook; a losing open does not close a published winner's state.
    */
   readonly sessions?: CodexChatSessionLifecycle;
+  /** Holds `AskUserQuestion` / `requestUserInput` cards for page-question tabs. */
+  readonly holdPageQuestions?: (tabId: string) => () => void;
   readonly driver: CodexChatDriverGate;
   /** Drain follow-up streams into the same chat channel as the initial stream. */
   publish(
@@ -382,6 +384,13 @@ export class CodexChatAdapter implements NativeChatAdapter {
     if (this.sessions.has(id)) {
       this.ports.checkOptions(config);
       const session = this.session(id);
+      if (!session.releasePageQuestions && config.questionCards === 'page') {
+        const pageQuestionsTab = config.tabId?.trim() || session.tabId;
+        if (pageQuestionsTab) {
+          session.releasePageQuestions =
+            this.ports.holdPageQuestions?.(pageQuestionsTab);
+        }
+      }
       const keys = (['model', 'effort', 'permissionLevel'] as const).filter(
         (key) =>
           config[key] !== undefined && config[key] !== session.settings[key],
@@ -446,6 +455,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
     let stagedId: SessionId | undefined;
     let lease: CodexChatDriverLease | undefined;
     let prepared: Awaited<ReturnType<CodexChatAdapterPorts['profile']>> | undefined;
+    let releasePageQuestions: (() => void) | undefined;
     let admissionRejected = false;
     try {
       const consumer = config.consumer ?? 'chat';
@@ -469,6 +479,14 @@ export class CodexChatAdapter implements NativeChatAdapter {
           }
         : resolved;
       this.checkOpening(opening, generation);
+      const pageQuestionsTab =
+        config.questionCards === 'page' && config.tabId?.trim()
+          ? config.tabId
+          : undefined;
+      if (pageQuestionsTab) {
+        releasePageQuestions =
+          this.ports.holdPageQuestions?.(pageQuestionsTab);
+      }
       if (resumeId) {
         try {
           lease = await this.ports.driver.admit(resumeId, {
@@ -606,6 +624,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
         config.tabId,
       );
       session = published;
+      session.releasePageQuestions = releasePageQuestions;
       context.setUserInputAnswerHandler?.((answer) =>
         this.deliverUserInputAnswerWithNotice(published, answer.text),
       );
@@ -627,13 +646,21 @@ export class CodexChatAdapter implements NativeChatAdapter {
       );
     } catch (error) {
       const failure = admissionRejected ? error : this.failure(error, 'open');
-      if (session) this.sessions.delete(session.id);
+      if (session) {
+        session.releasePageQuestions = undefined;
+        this.sessions.delete(session.id);
+      }
       if (stagedId && !this.sessions.has(stagedId)) {
         try {
           this.ports.sessions?.closed(stagedId);
         } catch (cleanupError) {
           this.failure(cleanupError, 'lifecycle cleanup');
         }
+      }
+      try {
+        releasePageQuestions?.();
+      } catch (cleanupError) {
+        this.failure(cleanupError, 'page question cleanup');
       }
       try {
         prepared?.releasePtahCredential?.();
