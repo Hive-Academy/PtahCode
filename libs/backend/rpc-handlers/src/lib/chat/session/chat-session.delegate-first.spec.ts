@@ -65,6 +65,7 @@ function makeHarness(opts: { busy?: boolean } = {}) {
     settings,
   );
   const begin = jest.spyOn(delegateFirst, 'begin');
+  const resetUserMessage = jest.fn();
   const held: QueuedFollowUpSnapshot[] = [];
   let onFollowUp: ((change: QueuedFollowUpStateChange) => void) | undefined;
   const adapter = {
@@ -107,6 +108,24 @@ function makeHarness(opts: { busy?: boolean } = {}) {
     holdPendingAdmission: jest.fn(),
     releasePendingAdmission: jest.fn(),
   };
+  const submissions = new UserLaneSubmissionRecorder(
+    undefined,
+    undefined,
+    undefined,
+    {
+      noteUserMessage: (ref) => {
+        resetUserMessage();
+        delegateFirst.noteUserMessage(ref);
+      },
+      captureUserMessage: (ref) => {
+        const reset = delegateFirst.captureUserMessage(ref);
+        return () => {
+          resetUserMessage();
+          reset();
+        };
+      },
+    },
+  );
   const service = new ChatSessionService(
     logger as never,
     { broadcastMessage: jest.fn().mockResolvedValue(undefined) } as never,
@@ -190,18 +209,16 @@ function makeHarness(opts: { busy?: boolean } = {}) {
       } as never,
       adapter as never,
       lifecycle as never,
+      undefined,
+      undefined,
+      submissions,
     ),
     undefined,
     undefined,
     lifecycle as never,
     undefined,
     undefined,
-    new UserLaneSubmissionRecorder(
-      undefined,
-      undefined,
-      undefined,
-      delegateFirst,
-    ),
+    submissions,
     delegateFirst,
   );
 
@@ -220,7 +237,9 @@ function makeHarness(opts: { busy?: boolean } = {}) {
     adapter,
     delegateFirst,
     begin,
+    resetUserMessage,
     editsNewFile,
+    emitFollowUp: (change: QueuedFollowUpStateChange) => onFollowUp?.(change),
     resolve: (tabId: string, realSessionId: string) =>
       resolvedListeners.forEach((listener) =>
         listener({ tabId, realSessionId } as Parameters<ResolvedListener>[0]),
@@ -357,10 +376,90 @@ describe('ChatSessionService and delegate-first', () => {
       expect(h.adapter.interruptSession).not.toHaveBeenCalled();
       expect(h.adapter.resumeSession).not.toHaveBeenCalled();
       expect(h.adapter.startChatSession).toHaveBeenCalledTimes(1);
+      if (busy) {
+        expect(h.editsNewFile()).toBe(false);
+        h.emitFollowUp({
+          sessionId: SESSION,
+          clientMessageId: MESSAGE,
+          state: 'delivered',
+        });
+      }
       expect(h.editsNewFile()).toBe(true);
       expect(h.editsNewFile()).toBe(false);
+      expect(h.resetUserMessage).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('keeps the small edit used when the adapter rejects a direct send', async () => {
+    const h = await gatedChild();
+    h.adapter.sendMessageToSession.mockRejectedValueOnce(
+      new Error('send refused'),
+    );
+    const result = await h.service.continueSession({
+      tabId: TAB,
+      sessionId: SESSION,
+      prompt: 'try again',
+      clientMessageId: MESSAGE,
+    });
+
+    expect(result.success).toBe(false);
+    expect(h.editsNewFile()).toBe(false);
+    expect(h.resetUserMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['steered', true],
+    ['withdrawn', false],
+    ['failed', false],
+  ] as const)(
+    'resets a queued follow-up only when claimed (%s)',
+    async (state, resets) => {
+      const h = await gatedChild({ busy: true });
+      const result = await h.service.continueSession({
+        tabId: TAB,
+        sessionId: SESSION,
+        prompt: 'also fix the test',
+        clientMessageId: MESSAGE,
+        queueIntent: 'next-turn',
+      });
+      expect(result).toMatchObject({ success: true, queueState: 'queued' });
+      expect(h.editsNewFile()).toBe(false);
+
+      h.emitFollowUp({ sessionId: SESSION, clientMessageId: MESSAGE, state });
+      // A repeated or late delivery must not reset a finished receipt.
+      expect(h.editsNewFile()).toBe(resets);
+      h.emitFollowUp({
+        sessionId: SESSION,
+        clientMessageId: MESSAGE,
+        state: 'delivered',
+      });
+      expect(h.editsNewFile()).toBe(false);
+      expect(h.resetUserMessage).toHaveBeenCalledTimes(resets ? 1 : 0);
+    },
+  );
+
+  it('resets an idle follow-up once when the adapter delivers before resolving', async () => {
+    const h = await gatedChild();
+    h.adapter.sendMessageToSession.mockImplementationOnce(async () => {
+      expect(h.editsNewFile()).toBe(false);
+      h.emitFollowUp({
+        sessionId: SESSION,
+        clientMessageId: MESSAGE,
+        state: 'delivered',
+      });
+      expect(h.editsNewFile()).toBe(true);
+    });
+    const result = await h.service.continueSession({
+      tabId: TAB,
+      sessionId: SESSION,
+      prompt: 'also fix the test',
+      clientMessageId: MESSAGE,
+      queueIntent: 'next-turn',
+    });
+    expect(result).toMatchObject({ success: true, queueState: 'admitted' });
+    expect(h.editsNewFile()).toBe(false);
+    expect(h.resetUserMessage).toHaveBeenCalledTimes(1);
+  });
 
   it('keeps the small edit used after a generated message', async () => {
     const h = await gatedChild();

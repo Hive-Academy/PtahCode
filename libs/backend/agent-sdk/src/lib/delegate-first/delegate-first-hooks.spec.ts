@@ -299,6 +299,7 @@ describe('delegate-first hooks', () => {
 
     it('allows with a notice in OPEN, once per user message', async () => {
       const t = setup();
+      await t.pre('ptah_agent_spawn', {});
       t.service.noteSpawnFailure(TAB, 'at-limit');
       const reason = { kind: 'spawn-failed', cause: 'at-limit' } as const;
 
@@ -479,6 +480,7 @@ describe('delegate-first hooks', () => {
   describe('edit results', () => {
     it('sends edit-done for a write in OPEN, with the time', async () => {
       const t = setup();
+      await t.pre('ptah_agent_spawn', {});
       t.service.noteSpawnFailure(TAB, 'at-limit');
       jest.spyOn(Date, 'now').mockReturnValue(5_000);
       await t.run('Write', write('a.ts', 600), { id: 'w1' });
@@ -490,6 +492,7 @@ describe('delegate-first hooks', () => {
 
     it('sends no edit-done for .ptah, outside files, reads or refused writes', async () => {
       const t = setup();
+      await t.pre('ptah_agent_spawn', {});
       t.service.noteSpawnFailure(TAB, 'at-limit');
       for (const target of [
         path.join(repo, '.ptah/specs/T/plan.md'),
@@ -517,6 +520,7 @@ describe('delegate-first hooks', () => {
       const nested = path.join(outside, '.ptah', 'worktrees', 'w');
       await fs.mkdir(path.join(nested, '.git'), { recursive: true });
       const t = setup({ root: nested });
+      await t.pre('ptah_agent_spawn', {});
       t.service.noteSpawnFailure(TAB, 'at-limit');
       const input = { file_path: path.join(nested, 'a.ts'), content: 'a' };
       await t.run('Write', input);
@@ -663,6 +667,59 @@ describe('delegate-first hooks', () => {
     await t.stop(o);
     expect(t.source.read).not.toHaveBeenCalled();
     expect(t.events()).toEqual([]);
+  });
+
+  it.each(['available', 'none'] as const)(
+    'allows a large write when the gate turns off during a refresh returning %s',
+    async (status) => {
+      const t = setup();
+      t.source.read.mockReturnValue({ status: 'available', checkedAt: null });
+      t.source.whenFresh.mockImplementation(async () => {
+        t.setting.active = false;
+        return { status, checkedAt: Date.now() };
+      });
+
+      expect(await t.pre('Write', write('a.ts', 600))).toEqual({});
+      expect(t.source.whenFresh).toHaveBeenCalledTimes(1);
+      expect(t.request).not.toHaveBeenCalled();
+      expect(t.service.takeNotice({ tabId: TAB })).toBe(true);
+    },
+  );
+
+  it('ignores spawn failures from a subagent sharing the session', async () => {
+    const t = setup();
+    await t.pre('mcp__ptah__ptah_agent_spawn', {}, { agentId: 'sub' });
+    t.service.noteSpawnFailure(TAB, 'at-limit');
+
+    expect(t.service.openReason({ tabId: TAB })).toBeNull();
+    expect(t.logger.debug).toHaveBeenCalled();
+  });
+
+  it.each(['post', 'fail', 'stop'] as const)(
+    'forgets the pending main-thread spawn after %s',
+    async (end) => {
+      const t = setup();
+      const spawn = 'mcp__ptah__ptah_agent_spawn';
+      const call = { id: 'spawn' };
+      await t.pre(spawn, {}, call);
+      if (end === 'stop') await t.stop();
+      else await t[end](spawn, {}, call);
+      t.service.noteSpawnFailure(TAB, 'at-limit');
+
+      expect(t.service.openReason({ tabId: TAB })).toBeNull();
+    },
+  );
+
+  it('opens the gate for a failure while a main-thread spawn is pending', async () => {
+    const t = setup();
+    await t.pre('ptah_agent_spawn', {}, { id: 'pending' });
+    await t.post('ptah_agent_spawn', {}, { id: 'different' });
+    t.service.noteSpawnFailure(TAB, 'at-limit');
+
+    expect(t.service.openReason({ tabId: TAB })).toEqual({
+      kind: 'spawn-failed',
+      cause: 'at-limit',
+    });
   });
 
   it('allows the next large write after a lane started and then failed', async () => {

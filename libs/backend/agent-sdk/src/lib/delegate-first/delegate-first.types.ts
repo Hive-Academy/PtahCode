@@ -47,6 +47,7 @@ export interface LaneChangesEvent extends LaneRunFacts {
 }
 
 export interface LaneTerminalPort {
+  isGated(parentId: string): boolean;
   noteLaneEnded(event: LaneEndedEvent): void;
   noteLaneChanges(event: LaneChangesEvent): void;
 }

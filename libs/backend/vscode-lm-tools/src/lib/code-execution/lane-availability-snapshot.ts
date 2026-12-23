@@ -38,8 +38,10 @@ interface LimitReadings {
  * gate. The gate reads it on each edit, so a read does no I/O.
  */
 export class LaneAvailabilitySnapshotStore implements LaneAvailabilitySource {
-  private value: { status: 'available' | 'none'; checkedAt: number } | null =
-    null;
+  private value: {
+    status: LaneAvailabilitySnapshot['status'];
+    checkedAt: number;
+  } | null = null;
   private readings: LimitReadings | null = null;
   /** Set by {@link refresh}: an event made the limit readings doubtful. */
   private limitsDue = true;
@@ -108,6 +110,7 @@ export class LaneAvailabilitySnapshotStore implements LaneAvailabilitySource {
       if (signal.aborted) return;
       if (!limits) {
         this.logFailure('no-limits');
+        this.value = { status: 'unknown', checkedAt: this.now() };
         return;
       }
       const now = this.now();

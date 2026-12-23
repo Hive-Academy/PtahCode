@@ -2,6 +2,7 @@ import { inject, injectable } from 'tsyringe';
 import {
   SDK_TOKENS,
   type DelegateFirstService,
+  type SessionRef,
 } from '@ptah-extension/agent-sdk';
 import {
   LANE_ROUTING_TOKENS,
@@ -21,9 +22,17 @@ interface TabSubmissions {
   readonly messageIds: Set<string>;
 }
 
+const MAX_PENDING_FOLLOW_UPS = 256;
+
+export interface UserLaneSubmission {
+  accept?(): void;
+  undo(): void;
+}
+
 @injectable()
 export class UserLaneSubmissionRecorder {
   private readonly tabs = new Map<string, TabSubmissions>();
+  private readonly pendingFollowUps = new Map<string, () => void>();
 
   constructor(
     @inject(LANE_ROUTING_TOKENS.USER_LANE_PIN_REGISTRY, { isOptional: true })
@@ -36,7 +45,8 @@ export class UserLaneSubmissionRecorder {
     private readonly delegateFirst?: Pick<
       DelegateFirstService,
       'noteUserMessage'
-    >,
+    > &
+      Partial<Pick<DelegateFirstService, 'captureUserMessage'>>,
   ) {}
 
   noteChat(
@@ -49,50 +59,130 @@ export class UserLaneSubmissionRecorder {
       clientMessageId?: string;
     },
     fallbackText = params.prompt ?? '',
-  ): { undo(): void } | undefined {
+    deferToQueue = false,
+  ): UserLaneSubmission | undefined {
     if (params.origin === 'generated') return;
-    return this.note({
-      tabId: params.tabId,
-      sessionId: params.sessionId,
-      clientMessageId: params.clientMessageId,
-      text: params.authoredText ?? fallbackText,
-    });
+    return this.note(
+      {
+        tabId: params.tabId,
+        sessionId: params.sessionId,
+        clientMessageId: params.clientMessageId,
+        text: params.authoredText ?? fallbackText,
+      },
+      deferToQueue,
+    );
   }
 
   note(
     message: UserLaneMessage & { readonly clientMessageId?: string },
-  ): { undo(): void } | undefined {
+    deferToQueue = false,
+  ): UserLaneSubmission | undefined {
     if ((!this.registry && !this.delegateFirst) || !message.tabId) return;
+    const { clientMessageId, tabId, sessionId } = message;
+    const pendingKey =
+      deferToQueue && sessionId && clientMessageId
+        ? followUpKey(sessionId, clientMessageId)
+        : undefined;
+    if (pendingKey !== undefined && this.pendingFollowUps.has(pendingKey))
+      return;
+    let tab = this.tabs.get(tabId);
+    if (
+      tab &&
+      sessionId &&
+      tab.sessionId &&
+      sessionId !== tab.sessionId &&
+      sessionId !== tab.nativeSessionId
+    ) {
+      this.clear(tabId);
+      tab = undefined;
+    }
+    if (!tab) {
+      tab = { sessionId, messageIds: new Set() };
+      this.tabs.set(tabId, tab);
+    }
+    tab.sessionId ??= sessionId;
+    const { messageIds } = tab;
+    if (clientMessageId && messageIds.has(clientMessageId)) return;
+
+    const pin = this.recordPin(message, tab);
+    if (!pin && !this.delegateFirst) {
+      this.tabs.delete(tabId);
+      return;
+    }
+    if (clientMessageId) messageIds.add(clientMessageId);
+    const ref = { tabId, sessionId };
+    const reset =
+      pendingKey !== undefined ? this.captureUserMessage(ref) : undefined;
+    let open = true;
+    const accept = () => {
+      if (!open) return;
+      open = false;
+      try {
+        if (reset) reset();
+        else this.delegateFirst?.noteUserMessage(ref);
+      } catch (error: unknown) {
+        // degradation-audit: reported - a reset failure must not change the send or queue result.
+        this.reportResetFailure(error);
+      }
+    };
+    if (pendingKey !== undefined) {
+      this.pendingFollowUps.set(pendingKey, accept);
+      if (this.pendingFollowUps.size > MAX_PENDING_FOLLOW_UPS) {
+        const oldest = this.pendingFollowUps.keys().next().value;
+        if (oldest !== undefined) this.pendingFollowUps.delete(oldest);
+      }
+    }
+
+    return {
+      accept: () => {
+        if (pendingKey === undefined) accept();
+      },
+      undo: () => {
+        if (!open) return;
+        open = false;
+        if (
+          pendingKey !== undefined &&
+          this.pendingFollowUps.get(pendingKey) === accept
+        )
+          this.pendingFollowUps.delete(pendingKey);
+        if (clientMessageId) messageIds.delete(clientMessageId);
+        try {
+          pin?.undo();
+        } catch (error: unknown) {
+          // degradation-audit: reported - an undo failure must not change the send result.
+          this.logger?.warn(
+            '[chat] user-named lane record could not be undone',
+            {
+              errorName: error instanceof Error ? error.name : typeof error,
+            },
+          );
+        }
+      },
+    };
+  }
+
+  settleFollowUp(
+    sessionId: string,
+    clientMessageId: string,
+    accepted: boolean,
+  ): void {
+    // The adapter reports the session id that was on the item when it was queued.
+    const key = followUpKey(sessionId, clientMessageId);
+    const accept = this.pendingFollowUps.get(key);
+    this.pendingFollowUps.delete(key);
+    if (accepted) accept?.();
+  }
+
+  private recordPin(
+    message: UserLaneMessage,
+    tab: TabSubmissions,
+  ): { undo(): void } | undefined {
+    if (!this.registry) return;
     try {
-      const { clientMessageId, tabId, sessionId } = message;
-      let tab = this.tabs.get(tabId);
-      if (
-        tab &&
-        sessionId &&
-        tab.sessionId &&
-        sessionId !== tab.sessionId &&
-        sessionId !== tab.nativeSessionId
-      ) {
-        this.clear(tabId);
-        tab = undefined;
-      }
-      if (!tab) {
-        tab = { sessionId, messageIds: new Set() };
-        this.tabs.set(tabId, tab);
-      }
-      tab.sessionId ??= sessionId;
-      const ids = tab.messageIds;
-      if (clientMessageId && ids.has(clientMessageId)) return;
-      this.noteDelegateFirst(tabId, sessionId);
-      if (!this.registry) {
-        if (!clientMessageId) return;
-        ids.add(clientMessageId);
-        return { undo: () => void ids.delete(clientMessageId) };
-      }
       const configured = this.workspace?.getConfiguration<
         Parameters<typeof userLaneInventory>[0]
       >('ptah', 'ptahCliAgents', []);
-      const handle = this.registry.noteUserMessage(
+      return this.registry.noteUserMessage(
         {
           ...message,
           sessionId: tab.sessionId,
@@ -100,21 +190,10 @@ export class UserLaneSubmissionRecorder {
         },
         userLaneInventory(configured ?? []),
       );
-      if (clientMessageId) ids.add(clientMessageId);
-      return {
-        undo: () => {
-          if (clientMessageId) ids.delete(clientMessageId);
-          try {
-            handle.undo();
-          } catch {
-            // A recording failure must never change the chat result.
-          }
-        },
-      };
     } catch (error: unknown) {
       // degradation-audit: reported - the warning states the error name only. The
       // previous turn loses its lanes, so a failed record cannot authorize a pin.
-      this.clear(message.tabId);
+      this.clearPins(message.tabId);
       this.logger?.warn('[chat] user-named lanes could not be recorded', {
         errorName: error instanceof Error ? error.name : typeof error,
       });
@@ -122,20 +201,20 @@ export class UserLaneSubmissionRecorder {
     }
   }
 
-  /**
-   * Opens the small edit of a delegate-first session again. `sessionId` is the
-   * one of the message: a reused tab can still hold the id of its old session.
-   */
-  private noteDelegateFirst(tabId: string, sessionId?: string): void {
+  private captureUserMessage(ref: SessionRef): (() => void) | undefined {
     try {
-      this.delegateFirst?.noteUserMessage({ tabId, sessionId });
+      return this.delegateFirst?.captureUserMessage?.(ref);
     } catch (error: unknown) {
-      // degradation-audit: reported - the warning states the error name only. The
-      // small edit stays as it was; the user's message must still be sent.
-      this.logger?.warn('[chat] delegate-first could not note a user message', {
-        errorName: error instanceof Error ? error.name : typeof error,
-      });
+      // degradation-audit: reported - fall back to resolving the message at acceptance.
+      this.reportResetFailure(error);
+      return undefined;
     }
+  }
+
+  private reportResetFailure(error: unknown): void {
+    this.logger?.warn('[chat] delegate-first could not note a user message', {
+      errorName: error instanceof Error ? error.name : typeof error,
+    });
   }
 
   bind(
@@ -144,7 +223,7 @@ export class UserLaneSubmissionRecorder {
     nativeSessionId?: string,
     resume = false,
   ): void {
-    if (!this.registry) return;
+    if (!this.registry && !this.delegateFirst) return;
     let tab = this.tabs.get(tabId);
     if (
       resume &&
@@ -169,20 +248,36 @@ export class UserLaneSubmissionRecorder {
     tab.nativeSessionId = nativeSessionId ?? tab.nativeSessionId;
     try {
       this.registry?.setHostRouteSession(tabId, sessionId, tab.nativeSessionId);
-    } catch {
-      this.clear(tabId);
+    } catch (error: unknown) {
+      // degradation-audit: reported - a failed pin binding cannot authorize a pin.
+      this.clearPins(tabId);
+      this.logger?.warn('[chat] user-named lane record could not be bound', {
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
+      if (!this.delegateFirst) this.tabs.delete(tabId);
     }
   }
 
   clear(id: string): void {
-    try {
-      this.registry?.clearSession(id);
-    } catch {
-      // Closing a tab is independent of recording.
-    }
+    this.clearPins(id);
     for (const [tabId, tab] of this.tabs) {
       if (id === tabId || id === tab.sessionId || id === tab.nativeSessionId)
         this.tabs.delete(tabId);
     }
   }
+
+  private clearPins(id: string): void {
+    try {
+      this.registry?.clearSession(id);
+    } catch (error: unknown) {
+      // degradation-audit: reported - a pin cleanup failure must not prevent session cleanup.
+      this.logger?.warn('[chat] user-named lane records could not be cleared', {
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
+    }
+  }
+}
+
+function followUpKey(sessionId: string, clientMessageId: string): string {
+  return JSON.stringify([sessionId, clientMessageId]);
 }

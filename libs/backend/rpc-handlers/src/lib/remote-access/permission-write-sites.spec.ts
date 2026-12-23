@@ -735,7 +735,7 @@ const reviewed: Record<string, Review> = {
   'chat/session/surface-submit-turn.service.ts › SurfaceSubmitTurnService.dispatch › set:dynamic':
     { count: 1, nonRpcCaller: 'SurfaceSubmitTurnService.dispatch' },
   'chat/session/user-lane-submission-recorder.ts › UserLaneSubmissionRecorder.note › set:dynamic':
-    { count: 1, nonRpcCaller: 'UserLaneSubmissionRecorder.note' },
+    { count: 2, nonRpcCaller: 'UserLaneSubmissionRecorder.note' },
   'chat/session/user-lane-submission-recorder.ts › UserLaneSubmissionRecorder.bind › set:dynamic':
     { count: 1, nonRpcCaller: 'UserLaneSubmissionRecorder.bind' },
   'chat/streaming/chat-stream-broadcaster.service.ts › ChatStreamBroadcaster.streamEventsToWebview › set:dynamic':

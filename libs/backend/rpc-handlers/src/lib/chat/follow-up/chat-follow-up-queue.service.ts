@@ -42,6 +42,7 @@ import type {
 } from '@ptah-extension/shared';
 
 import type { WebviewManager } from '../streaming/chat-stream-broadcaster.service';
+import { UserLaneSubmissionRecorder } from '../session/user-lane-submission-recorder';
 import { CHAT_TOKENS } from '../tokens';
 
 /** How `chat:continue` reports an accepted queued send. */
@@ -101,6 +102,11 @@ export class ChatFollowUpQueueService {
     private readonly codexOwner: ((sessionId: string) => string | undefined) | null = null,
     @inject(SDK_TOKENS.SDK_SESSION_ID_RESOLVED_CALLBACK_REGISTRY, { isOptional: true })
     sessionIdResolved: Pick<SessionIdResolvedCallbackRegistry, 'register'> | null = null,
+    @inject(UserLaneSubmissionRecorder, { isOptional: true })
+    private readonly userLaneSubmissions?: Pick<
+      UserLaneSubmissionRecorder,
+      'settleFollowUp'
+    >,
   ) {
     this.unsubscribeResolved =
       sessionIdResolved?.register(({ tabId, realSessionId, previousSessionId }) => {
@@ -382,7 +388,12 @@ export class ChatFollowUpQueueService {
     const states = this.states.get(sessionId) ?? new Map<string, QueuedFollowUpStateChange['state']>();
     if (!states.has(clientMessageId)) states.set(clientMessageId, 'delivered');
     this.states.set(sessionId, states);
-    this.unbind(sessionId, clientMessageId);
+    const state = states.get(clientMessageId);
+    this.unbind(
+      sessionId,
+      clientMessageId,
+      state === 'delivered' || state === 'steered',
+    );
     this.markTerminal(sessionId, clientMessageId);
   }
 
@@ -391,6 +402,7 @@ export class ChatFollowUpQueueService {
     if (this.committed.get(sessionId)?.size === 0) this.committed.delete(sessionId);
     const receipt = this.receipt(sessionId, tabId, clientMessageId);
     if (receipt === 'delivered' || receipt === 'steered' || receipt === 'queued') return;
+    this.userLaneSubmissions?.settleFollowUp(sessionId, clientMessageId, false);
     const owners = this.receiptOwners.get(sessionId) ?? new Map<string, string>();
     owners.set(clientMessageId, tabId);
     this.receiptOwners.set(sessionId, owners);
@@ -434,7 +446,8 @@ export class ChatFollowUpQueueService {
   }
 
   /** Drop a binding whose send failed or whose item left the queue. */
-  unbind(sessionId: string, clientMessageId: string): void {
+  unbind(sessionId: string, clientMessageId: string, claimed = false): void {
+    this.userLaneSubmissions?.settleFollowUp(sessionId, clientMessageId, claimed);
     const items = this.bindings.get(sessionId);
     if (!items) return;
     items.delete(clientMessageId);
@@ -452,9 +465,9 @@ export class ChatFollowUpQueueService {
     );
     if (held) return 'queued';
     const state = this.states.get(sessionId)?.get(clientMessageId);
+    this.unbind(sessionId, clientMessageId);
     if (state !== 'delivered' && state !== 'steered')
       throw new RpcUserError('Follow-up has no queued entry or delivered turn.', 'FOLLOW_UP_ID_CONFLICT');
-    this.unbind(sessionId, clientMessageId);
     return 'admitted';
   }
 
@@ -549,8 +562,14 @@ export class ChatFollowUpQueueService {
       if (!owners.has(change.clientMessageId)) owners.set(change.clientMessageId, tabId);
       this.receiptOwners.set(sessionId, owners);
     }
-    if (change.state !== 'queued') this.unbind(sessionId, change.clientMessageId);
-    if (change.state !== 'queued') this.markTerminal(sessionId, change.clientMessageId);
+    if (change.state !== 'queued') {
+      this.unbind(
+        sessionId,
+        change.clientMessageId,
+        change.state === 'delivered' || change.state === 'steered',
+      );
+      this.markTerminal(sessionId, change.clientMessageId);
+    }
     // An unbound change still reaches the tab that owns the live session,
     // but that tab never becomes the receipt owner: ownership follows the
     // submitter.

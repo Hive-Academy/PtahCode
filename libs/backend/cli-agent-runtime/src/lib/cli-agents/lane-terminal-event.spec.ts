@@ -66,6 +66,7 @@ function createHarness(
     handoffs?: SessionHandoffAckStore;
     durable?: boolean;
     exists?: () => Promise<boolean>;
+    stat?: IFileSystemProvider['stat'];
   } = {},
 ) {
   const logger = {
@@ -77,6 +78,7 @@ function createHarness(
   const ended: LaneEndedEvent[] = [];
   const changes: LaneChangesEvent[] = [];
   const port: LaneTerminalPort = {
+    isGated: () => true,
     noteLaneEnded: (event) => void ended.push(event),
     noteLaneChanges: (event) => void changes.push(event),
     ...options.port,
@@ -91,12 +93,14 @@ function createHarness(
   } as unknown as IAgentAdapter;
   const fileSystem = {
     exists: options.exists ?? (async () => true),
-    stat: async () => ({
-      type: FileType.File,
-      ctime: Date.parse(STARTED_AT),
-      mtime: Date.parse(COMPLETED_AT),
-      size: 10,
-    }),
+    stat:
+      options.stat ??
+      (async () => ({
+        type: FileType.File,
+        ctime: Date.parse(STARTED_AT),
+        mtime: Date.parse(COMPLETED_AT),
+        size: 10,
+      })),
   } as unknown as IFileSystemProvider;
   const recordLaneCompletion = jest.fn<
     void,
@@ -135,6 +139,7 @@ function createHarness(
     send,
     recordLaneCompletion,
     reportChanges,
+    drainer,
   };
 }
 
@@ -320,10 +325,11 @@ describe('LaneCompletionNotifier terminal port', () => {
         reportsDelivered: 0,
         toolCalls: 4,
       });
+      await new Promise<void>((resolve) => setImmediate(resolve));
 
       expect(result).toEqual({ delivered: false, reason: 'already-signalled' });
       expect(h.send).not.toHaveBeenCalled();
-      expect(h.recordLaneCompletion).not.toHaveBeenCalled();
+      expect(h.recordLaneCompletion).toHaveBeenCalledTimes(1);
       expect(h.ended).toEqual([
         expect.objectContaining({
           runKey: runKeyOf(info),
@@ -344,6 +350,97 @@ describe('LaneCompletionNotifier terminal port', () => {
     await h.notifier.signal(info);
 
     expect(h.ended).toHaveLength(1);
+  });
+
+  it.each(['before', 'during'] as const)(
+    'forwards zero changed files when the parent acknowledges %s signal construction',
+    async (when) => {
+      const info = createInfo({ taskKind: 'implement' });
+      const h = createHarness({ durable: true });
+      if (when === 'before') await acknowledgeTerminalRead(info, PARENT);
+
+      const completion = h.notifier.signal(info, {
+        reportsDelivered: 0,
+        toolCalls: 4,
+      });
+      if (when === 'during') await acknowledgeTerminalRead(info, PARENT);
+      await completion;
+      await h.notifier.signal(info);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      h.reportChanges(0);
+
+      expect(h.ended).toHaveLength(1);
+      expect(h.recordLaneCompletion).toHaveBeenCalledTimes(1);
+      expect(h.changes).toEqual([
+        expect.objectContaining({
+          runKey: runKeyOf(info),
+          filesChanged: 0,
+          verdict: 'unverified',
+        }),
+      ]);
+    },
+  );
+
+  it('settles a previously acknowledged completion while stat is pending', async () => {
+    const info = createInfo({ deliverables: ['report.md'] });
+    const exists = jest.fn(async () => true);
+    const stat = jest.fn(() => new Promise<never>(() => undefined));
+    const h = createHarness({ durable: true, exists, stat });
+    if (!h.drainer) throw new Error('Expected a durable notifier');
+    const consume = jest.spyOn(h.drainer, 'consumeCompletion');
+    await acknowledgeTerminalRead(info, PARENT);
+
+    const completion = h.notifier.signal(info);
+    const repeated = h.notifier.signal(info);
+    const result = await Promise.race([
+      Promise.all([completion, repeated]),
+      new Promise<string>((resolve) => setImmediate(() => resolve('pending'))),
+    ]);
+
+    expect(stat).toHaveBeenCalledTimes(1);
+    expect(consume).toHaveBeenCalledWith(PARENT, runKeyOf(info));
+    expect(result).toEqual([
+      { delivered: false, reason: 'already-signalled' },
+      { delivered: false, reason: 'already-signalled' },
+    ]);
+  });
+
+  it.each(['before', 'during'] as const)(
+    'records no outcome for an ungated parent acknowledging %s signal construction',
+    async (when) => {
+      const info = createInfo({ deliverables: ['report.md'] });
+      const exists = jest.fn(async () => true);
+      const isGated = jest.fn(() => false);
+      const h = createHarness({ exists, port: { isGated } });
+      if (when === 'before') await acknowledgeTerminalRead(info, PARENT);
+
+      const completion = h.notifier.signal(info);
+      if (when === 'during') await acknowledgeTerminalRead(info, PARENT);
+      await completion;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      expect(isGated).toHaveBeenCalledWith(PARENT);
+      expect(exists).toHaveBeenCalledTimes(when === 'before' ? 0 : 1);
+      expect(h.recordLaneCompletion).not.toHaveBeenCalled();
+    },
+  );
+
+  it('skips the acknowledged outcome if the gate turns off during a deliverable check', async () => {
+    const info = createInfo({ deliverables: ['report.md'] });
+    const isGated = jest.fn(() => true);
+    const exists = jest.fn(async () => {
+      isGated.mockReturnValue(false);
+      return true;
+    });
+    const h = createHarness({ exists, port: { isGated } });
+    await acknowledgeTerminalRead(info, PARENT);
+
+    await h.notifier.signal(info);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    expect(exists).toHaveBeenCalledTimes(1);
+    expect(h.ended).toEqual([]);
+    expect(h.recordLaneCompletion).not.toHaveBeenCalled();
   });
 
   it('checks no deliverable for a lane read before the signal without a port', async () => {

@@ -120,6 +120,10 @@ class DelegateFirstHookSession {
       this.conflictFiles.clear();
       return {};
     }
+    if (isSpawnTool(input.tool_name)) {
+      service.noteSpawnStarted(ref, input.tool_use_id);
+      return {};
+    }
     const snapshot = service.availability();
 
     const call = this.callOf(input);
@@ -135,10 +139,13 @@ class DelegateFirstHookSession {
     if (counted.length === 0) return {};
 
     const openReason = service.openReason(ref);
-    if (openReason !== null) return this.notice(ref, openReason);
+    if (openReason !== null) {
+      return service.isActive(ref) ? this.notice(ref, openReason) : {};
+    }
 
     const lines = await sumWriteLines(counted);
     const { status } = await this.freshSnapshot(snapshot);
+    if (!service.isActive(ref)) return {};
     if (status === 'none') return this.notice(ref, null);
     if (status === 'unknown') {
       this.deps.logger.debug(
@@ -154,6 +161,10 @@ class DelegateFirstHookSession {
     const remembered = this.takePendingWrite(input.tool_use_id);
     const { service } = this.deps;
     const ref = this.refOf(input);
+    if (isSpawnTool(input.tool_name)) {
+      service.noteSpawnSettled(ref, input.tool_use_id);
+      return {};
+    }
     if (!service.isActive(ref)) return {};
 
     const call = this.callOf(input);
@@ -181,6 +192,10 @@ class DelegateFirstHookSession {
     this.pendingWrites.delete(input.tool_use_id);
     const { service } = this.deps;
     const ref = this.refOf(input);
+    if (isSpawnTool(input.tool_name)) {
+      service.noteSpawnSettled(ref, input.tool_use_id);
+      return {};
+    }
     if (!service.isActive(ref)) return {};
 
     const call = this.callOf(input);
@@ -202,6 +217,7 @@ class DelegateFirstHookSession {
     if (!isStopHook(input) || input.agent_id) return {};
     this.pendingWrites.clear();
     const ref = this.refOf(input);
+    this.deps.service.clearPendingSpawns(ref);
     if (this.deps.service.isActive(ref)) {
       this.deps.service.apply(ref, { type: 'turn-ended' });
     }

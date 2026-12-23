@@ -75,11 +75,13 @@ describe('SurfaceSubmitTurnService', () => {
   let service: SurfaceSubmitTurnService;
 
   const undo = jest.fn();
-  const note = jest.fn(() => ({ undo }));
+  const accept = jest.fn();
+  const note = jest.fn(() => ({ accept, undo }));
 
   beforeEach(() => {
     note.mockClear();
     undo.mockClear();
+    accept.mockClear();
     record = {
       tabId: TAB,
       realSessionId: REAL,
@@ -126,6 +128,7 @@ describe('SurfaceSubmitTurnService', () => {
       const outcome = await service.dispatch(TAB, CONTENT);
 
       expect(outcome).toEqual({ status: 'applied' });
+      expect(accept).toHaveBeenCalledTimes(1);
       expect(note).toHaveBeenCalledWith({ tabId: TAB, sessionId: REAL, text: '' });
       expect(note.mock.invocationCallOrder[0]).toBeLessThan(sendMessageToSession.mock.invocationCallOrder[0]);
       expect(sendMessageToSession).toHaveBeenCalledTimes(1);
@@ -297,6 +300,7 @@ describe('SurfaceSubmitTurnService', () => {
 
       expect(outcome).toMatchObject({ status: 'rejected', reason: 'busy' });
       expect(undo).toHaveBeenCalledTimes(1);
+      expect(accept).not.toHaveBeenCalled();
       expect(sendMessageToSession).toHaveBeenCalledTimes(1);
     });
 
@@ -335,6 +339,7 @@ describe('SurfaceSubmitTurnService', () => {
         detail: SURFACE_SUBMIT_INDETERMINATE_DETAIL,
       });
       expect(undo).not.toHaveBeenCalled();
+      expect(accept).toHaveBeenCalledTimes(1);
       expect(sendMessageToSession).toHaveBeenCalledTimes(1);
     });
 

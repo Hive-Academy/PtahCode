@@ -152,6 +152,64 @@ function makeLaneChanges(
 }
 
 describe('DelegateFirstService', () => {
+  it.each([false, true])(
+    'routes a lane completion from the previous id only after a rebind (new session: %s)',
+    (isNewSession) => {
+      const { service, emitResolved } = createHarness();
+      service.begin('tab', 'child');
+      emitResolved({ tabId: 'tab', realSessionId: 'old' });
+      emitResolved({
+        tabId: 'tab',
+        realSessionId: 'new',
+        previousSessionId: 'old',
+        isNewSession: isNewSession || undefined,
+      });
+
+      service.noteLaneEnded(
+        makeLaneEnded({
+          parentId: 'old',
+          verdict: 'failed',
+          failureClass: 'infrastructure',
+          toolCalls: 0,
+        }),
+      );
+      expect(service.openReason({ sessionId: 'new' })).toEqual(
+        isNewSession ? null : { kind: 'lane-no-result' },
+      );
+    },
+  );
+
+  it('resets the captured record after the old id is claimed by another tab', () => {
+    const { service, emitResolved } = createHarness();
+    service.begin('tab', 'child');
+    emitResolved({ tabId: 'tab', realSessionId: 'old' });
+    const edit = (sessionId: string, file: string) =>
+      service.request({ sessionId }, file, { files: [file], lines: 1 }).allow;
+    expect(edit('old', 'first.ts')).toBe(true);
+    const reset = service.captureUserMessage({
+      tabId: 'tab',
+      sessionId: 'old',
+    });
+
+    emitResolved({
+      tabId: 'tab',
+      realSessionId: 'new',
+      previousSessionId: 'old',
+    });
+    service.begin('another-tab', 'child');
+    emitResolved({
+      tabId: 'another-tab',
+      realSessionId: 'old',
+      isNewSession: true,
+    });
+    expect(edit('old', 'other.ts')).toBe(true);
+
+    reset();
+
+    expect(edit('new', 'renewed.ts')).toBe(true);
+    expect(edit('old', 'blocked.ts')).toBe(false);
+  });
+
   describe('DI resolution', () => {
     it('registers token under SDK_DELEGATE_FIRST_SERVICE and resolves via tsyringe', () => {
       const child = container.createChildContainer();
@@ -448,6 +506,7 @@ describe('DelegateFirstService', () => {
           at: 100,
         },
       );
+      h1.service.noteSpawnStarted({ sessionId: 'sdk-1' }, 'spawn');
       h1.service.noteSpawnFailure('sdk-1', 'at-limit');
       expect(h1.service.openReason({ sessionId: 'sdk-1' })).toEqual({
         kind: 'spawn-failed',
@@ -497,6 +556,7 @@ describe('DelegateFirstService', () => {
       );
       service.noteLaneEnded(makeLaneEnded({ parentId: 'sdk-1' }));
       service.noteLaneChanges(makeLaneChanges({ parentId: 'sdk-1' }));
+      service.noteSpawnStarted({ sessionId: 'sdk-1' }, 'spawn');
       service.noteSpawnFailure('sdk-1', 'no-ranked-lane');
       service.takeNotice({ sessionId: 'sdk-1' });
       expect(storage.updateMock).toHaveBeenCalledTimes(1);
@@ -736,6 +796,7 @@ describe('DelegateFirstService', () => {
       expect(service.isActive({ sessionId: 'child-forced-off' })).toBe(false);
 
       // Mutate counters / open state on source, then inherit to fork target
+      service.noteSpawnStarted({ sessionId: 'chat-forced-on' }, 'spawn');
       service.noteSpawnFailure('chat-forced-on', 'at-limit');
       service.takeNotice({ sessionId: 'chat-forced-on' });
       expect(service.openReason({ sessionId: 'chat-forced-on' })).toEqual({
@@ -818,6 +879,34 @@ describe('DelegateFirstService', () => {
       expect(refresh).not.toHaveBeenCalled();
     });
 
+    it('keeps a pending spawn when a user message arrives during the call', () => {
+      const { service } = createHarness();
+      service.begin('tab-1', 'child');
+      service.noteSpawnStarted({ tabId: 'tab-1' }, 'spawn');
+      service.noteUserMessage({ tabId: 'tab-1' });
+      service.noteSpawnFailure('tab-1', 'at-limit');
+      expect(service.openReason({ tabId: 'tab-1' })).toEqual({
+        kind: 'spawn-failed',
+        cause: 'at-limit',
+      });
+    });
+
+    it('checks the current gate mode by tab ID or session ID', () => {
+      const { service, emitResolved } = createHarness();
+      service.begin('tab-child', 'child');
+      service.begin('tab-chat', 'chat');
+      emitResolved({
+        tabId: 'tab-child',
+        realSessionId: 'sdk-child',
+        isNewSession: true,
+      });
+
+      expect(service.isGated('tab-child')).toBe(true);
+      expect(service.isGated('sdk-child')).toBe(true);
+      expect(service.isGated('tab-chat')).toBe(false);
+      expect(service.isGated('missing')).toBe(false);
+    });
+
     it('ignores a repeated runKey in noteLaneEnded and allows both tabId and sessionId as parentId/callerId', () => {
       const { service, emitResolved } = createHarness();
       const refresh = jest.fn();
@@ -868,6 +957,7 @@ describe('DelegateFirstService', () => {
       ).toEqual({ allow: false, refusal: 'repair-used' });
 
       // Spawn failure refreshes availability and opens gate by tabId
+      service.noteSpawnStarted({ sessionId: 'sdk-1' }, 'spawn');
       service.noteSpawnFailure('tab-1', 'process-start');
       expect(refresh).toHaveBeenCalledTimes(3);
       expect(service.openReason({ sessionId: 'sdk-1' })).toEqual({
@@ -879,6 +969,7 @@ describe('DelegateFirstService', () => {
     it('routes noteLaneChanges with startedAt and closes OPEN only when no direct edit settled after start', () => {
       const { service } = createHarness();
       service.begin('tab-1', 'child');
+      service.noteSpawnStarted({ tabId: 'tab-1' }, 'spawn');
       service.noteSpawnFailure('tab-1', 'at-limit');
       expect(service.openReason({ tabId: 'tab-1' })).not.toBeNull();
 
@@ -1010,6 +1101,7 @@ describe('DelegateFirstService', () => {
         service.begin(`tab-${i}`, 'child');
       }
 
+      service.noteSpawnStarted({ sessionId: 'z' }, 'spawn');
       service.noteSpawnFailure('z', 'at-limit');
       expect(service.openReason({ sessionId: 'z' })).toEqual({
         kind: 'spawn-failed',

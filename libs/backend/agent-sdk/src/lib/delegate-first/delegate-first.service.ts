@@ -40,7 +40,9 @@ export const DELEGATE_FIRST_STORAGE_KEY = 'ptah.delegateFirst.sessions';
 const LOG_TAG = '[DelegateFirstService]';
 const CONFIG_SECTION = 'ptah';
 const MAX_RECORDS = 300;
+const MAX_SESSION_ALIASES = 300;
 const MAX_SEEN_RUN_KEYS = 500;
+const MAX_PENDING_SPAWNS = 500;
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 const ALLOW_UNTRACKED_DECISION: EditDecision = {
   allow: true,
@@ -57,6 +59,7 @@ interface SessionRecord {
   tabId?: string;
   sessionId?: string;
   gate: GateState;
+  readonly pendingSpawns: Set<string>;
   noticeTaken: boolean;
   at: number;
 }
@@ -80,6 +83,7 @@ interface PersistedSessionsStore {
 export class DelegateFirstService implements LaneTerminalPort {
   private readonly byTabId = new Map<string, SessionRecord>();
   private readonly bySessionId = new Map<string, SessionRecord>();
+  private readonly sessionAliases = new Map<string, string>();
   private readonly records = new Set<SessionRecord>();
   private readonly seenRunKeys = new Set<string>();
   private readonly unsubscribe: () => void;
@@ -127,6 +131,7 @@ export class DelegateFirstService implements LaneTerminalPort {
     );
     if (targetTabId !== undefined) this.byTabId.set(targetTabId, record);
     if (targetSessionId !== undefined) {
+      this.sessionAliases.delete(targetSessionId);
       this.bySessionId.set(targetSessionId, record);
       this.persistIfChanged(targetSessionId, record);
     }
@@ -140,12 +145,24 @@ export class DelegateFirstService implements LaneTerminalPort {
     return this.isRecordActive(record);
   }
 
+  isGated(parentId: string): boolean {
+    const record = this.resolveByAnyId(parentId);
+    return record !== undefined && this.isRecordActive(record);
+  }
+
   noteUserMessage(ref: SessionRef): void {
+    this.apply(ref, { type: 'user-message' });
+  }
+
+  captureUserMessage(ref: SessionRef): () => void {
     const record = this.resolveRecord(ref);
-    if (!record) return;
-    record.gate = reduceGate(record.gate, { type: 'user-message' });
-    record.noticeTaken = false;
-    this.touch(record);
+    return () => {
+      if (record !== undefined && this.records.has(record)) {
+        this.applyToRecord(record, { type: 'user-message' });
+      } else {
+        this.noteUserMessage(ref);
+      }
+    };
   }
 
   noteLaneEnded(event: LaneEndedEvent): void {
@@ -173,9 +190,37 @@ export class DelegateFirstService implements LaneTerminalPort {
     this.touch(record);
   }
 
+  noteSpawnStarted(ref: SessionRef, toolUseId: string): void {
+    const pending = this.resolveRecord(ref)?.pendingSpawns;
+    if (!pending) return;
+    pending.add(toolUseId);
+    if (pending.size > MAX_PENDING_SPAWNS) {
+      const oldest = pending.values().next().value;
+      if (oldest !== undefined) pending.delete(oldest);
+    }
+  }
+
+  noteSpawnSettled(ref: SessionRef, toolUseId: string): void {
+    this.resolveRecord(ref)?.pendingSpawns.delete(toolUseId);
+  }
+
+  clearPendingSpawns(ref: SessionRef): void {
+    this.resolveRecord(ref)?.pendingSpawns.clear();
+  }
+
   noteSpawnFailure(callerId: string, cause: SpawnFailureCause): void {
     const record = this.resolveByAnyId(callerId);
-    if (!record) return;
+    // A subagent failure still counts while a main-thread spawn is pending because they share an MCP caller ID.
+    if (
+      !record ||
+      record.pendingSpawns.size === 0 ||
+      !this.isRecordActive(record)
+    ) {
+      this.logger.debug(
+        `${LOG_TAG} Ignored spawn failure without a gated pending spawn`,
+      );
+      return;
+    }
     this.refreshAvailabilityFor(record);
     record.gate = reduceGate(record.gate, { type: 'spawn-failed', cause });
     this.touch(record);
@@ -213,7 +258,10 @@ export class DelegateFirstService implements LaneTerminalPort {
 
   apply(ref: SessionRef, event: GateEvent): void {
     const record = this.resolveRecord(ref);
-    if (!record) return;
+    if (record) this.applyToRecord(record, event);
+  }
+
+  private applyToRecord(record: SessionRecord, event: GateEvent): void {
     record.gate = reduceGate(record.gate, event);
     if (event.type === 'user-message') record.noticeTaken = false;
     this.touch(record);
@@ -252,6 +300,7 @@ export class DelegateFirstService implements LaneTerminalPort {
     const tabId = normalizeId(event.tabId);
     const realSessionId = normalizeId(event.realSessionId);
     if (tabId === undefined || realSessionId === undefined) return;
+    this.sessionAliases.delete(realSessionId);
     const previousSessionId = normalizeId(event.previousSessionId);
     const tabRecord = this.byTabId.get(tabId);
 
@@ -280,6 +329,13 @@ export class DelegateFirstService implements LaneTerminalPort {
         tabRecord.sessionId = realSessionId;
         tabRecord.at = Date.now();
         this.bySessionId.set(realSessionId, tabRecord);
+        if (
+          oldSessionId !== undefined &&
+          oldSessionId === previousSessionId &&
+          event.isNewSession !== true
+        ) {
+          this.rememberSessionAlias(oldSessionId, realSessionId);
+        }
         this.touch(tabRecord);
         this.persistIfChanged(realSessionId, tabRecord);
         return;
@@ -334,8 +390,29 @@ export class DelegateFirstService implements LaneTerminalPort {
   }
 
   private resolveBySessionIdOnly(sessionId: string): SessionRecord | undefined {
-    const inMemory = this.bySessionId.get(sessionId);
-    if (inMemory !== undefined) return inMemory;
+    const seen = new Set<string>();
+    let currentId = sessionId;
+    while (!seen.has(currentId)) {
+      const inMemory = this.bySessionId.get(currentId);
+      if (inMemory !== undefined) return inMemory;
+      const next = this.sessionAliases.get(currentId);
+      if (next === undefined) return this.restoreSession(currentId);
+      seen.add(currentId);
+      currentId = next;
+    }
+    return undefined;
+  }
+
+  private rememberSessionAlias(previousId: string, currentId: string): void {
+    this.sessionAliases.delete(previousId);
+    this.sessionAliases.set(previousId, currentId);
+    if (this.sessionAliases.size > MAX_SESSION_ALIASES) {
+      const oldest = this.sessionAliases.keys().next().value;
+      if (oldest !== undefined) this.sessionAliases.delete(oldest);
+    }
+  }
+
+  private restoreSession(sessionId: string): SessionRecord | undefined {
     const persisted = this.ensurePersistedLoaded().get(sessionId);
     if (persisted === undefined) return undefined;
     const restored = this.createRecord(
@@ -363,6 +440,7 @@ export class DelegateFirstService implements LaneTerminalPort {
       tabId,
       sessionId,
       gate: initialGateState(),
+      pendingSpawns: new Set(),
       noticeTaken: false,
       at,
     };

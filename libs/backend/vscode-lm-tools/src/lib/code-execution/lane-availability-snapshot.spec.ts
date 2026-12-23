@@ -203,6 +203,32 @@ describe('LaneAvailabilitySnapshotStore', () => {
     expect((await store.whenFresh(2_000)).status).toBe('unknown');
   });
 
+  it('caches missing limits as a fresh unknown until a later refresh', async () => {
+    const goodLimits = [unknownLimit(CODEX)];
+    const { store, list, readLimits } = setup([CODEX], goodLimits);
+    expect((await store.whenFresh(2_000)).status).toBe('available');
+
+    jest.setSystemTime(START + 1_000);
+    readLimits.mockResolvedValueOnce(undefined);
+    store.refresh();
+    await flush();
+    expect(store.read()).toEqual({
+      status: 'unknown',
+      checkedAt: START + 1_000,
+    });
+
+    jest.setSystemTime(START + SNAPSHOT_REFRESH_MS);
+    expect((await store.whenFresh(2_000)).status).toBe('unknown');
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(readLimits).toHaveBeenCalledTimes(2);
+
+    jest.setSystemTime(START + 2_000 + SNAPSHOT_REFRESH_MS);
+    expect(store.read().status).toBe('unknown');
+    await flush();
+    expect(store.read().status).toBe('available');
+    expect(readLimits).toHaveBeenCalledTimes(3);
+  });
+
   it('answers a read at once and starts at most one refresh', async () => {
     const { store, list } = setup([CODEX], [limitOf(CODEX, 10)]);
     expect(store.read()).toEqual({ status: 'unknown', checkedAt: null });
