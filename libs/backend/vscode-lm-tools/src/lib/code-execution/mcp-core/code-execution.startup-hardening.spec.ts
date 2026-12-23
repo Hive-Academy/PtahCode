@@ -189,4 +189,74 @@ describe('execute_code: no host object reaches the code', () => {
       throw new Error('first');`);
     await expect(outcome).rejects.toThrow();
   }, 20000);
+
+  // An error that Node itself throws for import() at a full stack can belong
+  // to the realm of the worker. The code then holds an object it must not
+  // change. The test keeps each such error, goes back to a shallow stack and
+  // tries to add a property at the top of its prototype chain.
+  it.each([
+    ['import()', `import('node:fs').catch(function () {})`],
+    ['setTimeout', `clearTimeout(setTimeout(function () {}, 1))`],
+    ['console.log', `console.log('x')`],
+    ['queueMicrotask', `queueMicrotask(function () {})`],
+    ['a ptah call', `ptah.files.read('a').catch(function () {})`],
+  ])(
+    'leaves the worker realm unchangeable after %s meets a full stack',
+    async (_name, call) => {
+      const result = await run(`
+      var held = [];
+      function isOwn(e) { return e instanceof Error; }
+      function deep(n) {
+        try { ${call}; deep(n + 1); }
+        catch (e) { if (!isOwn(e)) held.push(e); throw e; }
+      }
+      for (var pad = 0; pad < 3; pad++) {
+        try { deep(0); } catch (e) { if (!isOwn(e)) held.push(e); }
+      }
+      var changed = 0;
+      for (var i = 0; i < held.length; i++) {
+        try {
+          var top = Object.getPrototypeOf(held[i]);
+          while (top && Object.getPrototypeOf(top)) top = Object.getPrototypeOf(top);
+          top.ptahProbe = 1;
+          if (top.ptahProbe === 1) changed++;
+        } catch (x) {}
+      }
+      return changed;`);
+      expect(result).toBe(0);
+    },
+    60000,
+  );
+
+  // The worker code itself runs after the freeze. A property set on an
+  // instance that shadows a frozen inherited one must not break results,
+  // error text, error codes or the values that cross the boundary.
+  it('keeps results and errors intact after the freeze', async () => {
+    const result = await run(`
+      class Custom extends Error { constructor(m) { super(m); this.name = 'Custom'; this.code = 'E_CUSTOM'; } }
+      var plain = { a: 1 }; plain.toString = function () { return 'own'; }; plain.valueOf = function () { return 7; };
+      var err = new Error('first'); err.message = 'changed'; err.name = 'Named';
+      var caught;
+      try { throw new Custom('boom'); } catch (e) { caught = e; }
+      await new Promise(function (r) { setTimeout(r, 5); });
+      var viaFile = await ptah.files.read('a');
+      var items = []; for (var x of [1, 2, 3]) items.push(x);
+      return { s: String(plain), n: +plain, e: err.name + ':' + err.message, c: caught.name + ':' + caught.code + ':' + caught.message, f: viaFile, i: items, d: new Date(0).toISOString(), m: Array.from(new Map([[1, 2]])) };`);
+    expect(result).toEqual({
+      s: 'own',
+      n: 7,
+      e: 'Named:changed',
+      c: 'Custom:E_CUSTOM:boom',
+      f: 'x',
+      i: [1, 2, 3],
+      d: '1970-01-01T00:00:00.000Z',
+      m: [[1, 2]],
+    });
+  }, 30000);
+
+  it('reports a thrown custom error with its text and code', async () => {
+    await expect(
+      run(`var e = new Error('bad input'); e.code = 'E_BAD'; throw e;`),
+    ).rejects.toThrow('bad input');
+  }, 30000);
 });

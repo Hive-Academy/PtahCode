@@ -387,13 +387,52 @@ function seal(target, names) {
 })();
 `;
 
+/**
+ * Freezes the built-in objects of the worker realm: every standard global of a
+ * fresh context, with its prototype, and the built-in objects that have no
+ * global name. An object of this realm that reaches the code can then change
+ * nothing that is shared. A name that does not freeze goes to `lockFailures`.
+ */
+export const WORKER_FREEZE_SOURCE = String.raw`
+(function freezeRealm() {
+  var seen = new Set();
+  function freezeOne(o, label) {
+    if (o === null || (typeof o !== 'object' && typeof o !== 'function') || seen.has(o)) return;
+    seen.add(o);
+    try { Object.freeze(o); } catch (e) {}
+    if (!Object.isFrozen(o)) lockFailures.push('freeze:' + label);
+    if (typeof o === 'function') freezeOne(o.prototype, label + '.prototype');
+  }
+  var names = [];
+  try {
+    require('node:vm').runInNewContext('Object.getOwnPropertyNames(globalThis)').forEach(function (n) {
+      if (n !== 'globalThis' && n !== 'console') names.push(n);
+    });
+  } catch (e) {}
+  if (names.indexOf('Object') < 0 || names.indexOf('Map') < 0) lockFailures.push('freeze:list');
+  names.forEach(function (n) {
+    freezeOne(globalThis[n], n);
+    if (n === 'Intl' || n === 'WebAssembly') {
+      Object.getOwnPropertyNames(globalThis[n]).forEach(function (m) { freezeOne(globalThis[n][m], n + '.' + m); });
+    }
+  });
+  var fn = Object.getPrototypeOf, it = fn([][Symbol.iterator]());
+  [fn(Int8Array), fn(async function () {}).constructor, fn(function* () {}).constructor,
+   fn(async function* () {}).constructor, fn(function* () {}).prototype, fn(async function* () {}).prototype,
+   fn(it), it, fn(new Map()[Symbol.iterator]()), fn(new Set()[Symbol.iterator]()), fn(''[Symbol.iterator]()),
+   fn(/x/[Symbol.matchAll]('x')), fn(fn(async function* () {}.prototype)),
+   Object.getOwnPropertyDescriptor(Function.prototype, 'caller').get
+  ].forEach(function (o, i) { freezeOne(o, 'hidden' + i); });
+})();
+`;
+
 /** Runs on the worker thread: builds the context and the host functions. */
 const WORKER_BODY = String.raw`
 var wt = require('node:worker_threads');
 var vm = require('node:vm');
 var parentPort = wt.parentPort;
 var data = wt.workerData;
-${WORKER_LOCK_SOURCE}var stringify = JSON.stringify;
+${WORKER_LOCK_SOURCE}${WORKER_FREEZE_SOURCE}var stringify = JSON.stringify;
 if (lockFailures.length > 0) {
   // A limit is not in force: the code does not run.
   parentPort.postMessage('D\t' + stringify({ k: 'e', m: 'execute_code is unavailable: a limit of the execution process could not be set' }));

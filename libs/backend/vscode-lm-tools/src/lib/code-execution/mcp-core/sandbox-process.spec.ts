@@ -577,8 +577,10 @@ describe('execution process environment and flags', () => {
     expect(nodeSupportsPermissionFlag(version)).toBe(expected);
   });
 
+  // The limit of a Windows command line is 32767 characters; the flags, the
+  // path of the program and the escaped quotes (26 in the source) need under 1000.
   it('keeps the process source small enough for a Windows command line', () => {
-    expect(buildSandboxMainSource().length).toBeLessThan(24_000);
+    expect(buildSandboxMainSource().length).toBeLessThan(28_000);
   });
 });
 
