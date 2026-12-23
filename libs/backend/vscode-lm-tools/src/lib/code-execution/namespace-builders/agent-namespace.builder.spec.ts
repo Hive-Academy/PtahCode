@@ -398,6 +398,9 @@ describe('buildAgentNamespace — spawn (non-ptahCli)', () => {
   it.each([
     ['ptahCliId', { ptahCliId: 'agent-a' }],
     ['pi', { cli: 'pi' }],
+    ['codex', { cli: 'codex' }],
+    ['kimi at plan', { cli: 'kimi', permission: 'plan' }],
+    ['cursor at ask', { cli: 'cursor', permission: 'ask' }],
   ] as const)('refuses a %s lane for a limited child before any spawn', async (_name, lane) => {
     const { deps, mocks } = makeDeps();
     deps.getParentLevel = () => 'auto-edit';
@@ -422,6 +425,28 @@ describe('buildAgentNamespace — spawn (non-ptahCli)', () => {
     mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
     await runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
       buildAgentNamespace(deps).spawn({ task: 't', cli: 'pi', pinReason: 'test pin' } as never),
+    );
+    expect(mocks.processManager.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['ask', 'auto-edit', 'plan'] as const)('allows a Claude lane for a limited child at %s', async (level) => {
+    const { deps, mocks } = makeDeps();
+    deps.getParentLevel = () => level;
+    deps.isChildCaller = () => true;
+    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
+    await runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
+      buildAgentNamespace(deps).spawn({ task: 't', cli: 'claude', pinReason: 'test pin' } as never),
+    );
+    expect(mocks.processManager.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['codex', 'kimi', 'cursor'] as const)('does not refuse a %s lane for a parent with no limit', async (cli) => {
+    const { deps, mocks } = makeDeps();
+    deps.getParentLevel = () => 'yolo';
+    deps.isChildCaller = () => true;
+    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
+    await runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
+      buildAgentNamespace(deps).spawn({ task: 't', cli, pinReason: 'test pin' } as never),
     );
     expect(mocks.processManager.spawn).toHaveBeenCalledTimes(1);
   });

@@ -1700,7 +1700,6 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     it.each([
       [undefined, 'privileged', undefined],
       ['plan', 'lane-report', undefined],
-      ['auto-edit', 'lane-report', true],
     ] as const)('issues a phase-scoped Kimi MCP binding for permission %s with capability %s (limitedByChild %s)', async (permission, capability, limitedByChild) => {
       const port = 51821;
       const workingDirectory = '/workspace/root';
@@ -2500,17 +2499,38 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       },
     );
 
-    it('refuses a Pi lane of a limited child before the adapter runs', async () => {
+    it.each(
+      (['pi', 'codex', 'kimi', 'cursor', 'grok'] as const).flatMap((cli) =>
+        (['ask', 'auto-edit', 'plan', undefined] as const).map((level) => [cli, level] as const),
+      ),
+    )('refuses a %s lane at %s for a limited child before the adapter runs', async (cli, permission) => {
       await expect(
         manager.spawn({
           task: 'Task',
-          cli: 'pi',
+          cli,
           workingDirectory: '/workspace/root',
           limitedByChild: true,
+          ...(permission ? { permission } : {}),
         }),
-      ).rejects.toThrow('limited child session');
+      ).rejects.toThrow('[limited-child-lane-refused]');
       expect(sdkAdapter.runSdk as jest.Mock).not.toHaveBeenCalled();
     });
+
+    it.each(['pi', 'codex', 'kimi'] as const)(
+      'does not refuse a %s lane of a caller with no limit, at any level',
+      async (cli) => {
+        for (const permission of ['plan', 'ask', 'auto-edit', 'yolo', undefined] as const) {
+          await manager.spawn({
+            task: 'Task',
+            cli,
+            workingDirectory: '/workspace/root',
+            ...(permission ? { permission } : {}),
+          }).catch((error: unknown) => {
+            expect(String(error)).not.toContain('limited-child-lane-refused');
+          });
+        }
+      },
+    );
 
     it('does not mark or refuse a Pi lane of a top-level caller', async () => {
       const runSdkCall = await spawnPi();

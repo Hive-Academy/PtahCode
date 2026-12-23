@@ -39,25 +39,66 @@ export function laneMcpUsesSdkAssembly(cli: CliType): boolean {
 }
 
 /**
- * Lane types that cannot enforce the permission level of a limited child:
- * Pi has no permission gate, and a Ptah CLI lane has no table for the
- * Ptah tools of a child. A limited child never starts one, and never
- * resumes one, so no lane gets more rights than its child.
+ * What each lane type can enforce for a limited child session (ask or
+ * auto-edit). An entry exists for every lane type, so a new lane type cannot
+ * pass by omission: the type of this record fails to compile until the entry
+ * is written.
+ *
+ * - `childBashRules`: the lane applies the Bash and path rules of the child.
+ *   Only the Claude lane does: its tool gate is the same gate as the child.
+ * - `readOnlyNoNetwork`: the lane has a plan mode that a test proves to deny
+ *   file writes and network. No lane type has this proof yet, so a limited
+ *   child starts no lane of another type, not even a plan lane.
  */
-const LANE_TYPE_NAMES: Partial<Record<CliType, string>> = {
-  pi: 'Pi',
-  'ptah-cli': 'Ptah CLI',
+interface LimitedChildLaneCapability {
+  readonly name: string;
+  readonly childBashRules: boolean;
+  readonly readOnlyNoNetwork: boolean;
+}
+
+const refused = (name: string): LimitedChildLaneCapability => ({
+  name,
+  childBashRules: false,
+  readOnlyNoNetwork: false,
+});
+
+const LIMITED_CHILD_LANE_CAPABILITY: Record<CliType, LimitedChildLaneCapability> = {
+  claude: { name: 'Claude', childBashRules: true, readOnlyNoNetwork: true },
+  codex: refused('Codex'),
+  'codex-api': refused('Codex API'),
+  copilot: refused('Copilot'),
+  cursor: refused('Cursor'),
+  antigravity: refused('Antigravity'),
+  opencode: refused('OpenCode'),
+  pi: refused('Pi'),
+  grok: refused('Grok'),
+  kimi: refused('Kimi'),
+  'ptah-cli': refused('Ptah CLI'),
 };
 
+export const LIMITED_CHILD_LANE_REFUSED_CODE = 'limited-child-lane-refused';
+
+/**
+ * A limited child never starts or resumes a lane that cannot enforce its
+ * limits. Returns the refusal text, or undefined when the lane is allowed.
+ * `permission` is the requested level of the lane: a plan lane passes only on
+ * a lane type with a proved read-only mode without network. An unknown lane
+ * type is refused. A parent without limits passes always.
+ */
 export function limitedChildLaneRefusal(
   cli: CliType | undefined,
   limitedByChild: boolean | undefined,
+  permission?: LanePermissionMode,
 ): string | undefined {
-  const name = cli ? LANE_TYPE_NAMES[cli] : undefined;
-  if (limitedByChild !== true || !name) return undefined;
+  if (limitedByChild !== true || cli === undefined) return undefined;
+  const capability = LIMITED_CHILD_LANE_CAPABILITY[cli] as
+    | LimitedChildLaneCapability
+    | undefined;
+  if (capability?.childBashRules) return undefined;
+  if (capability?.readOnlyNoNetwork && permission === 'plan') return undefined;
   return (
-    `A limited child session cannot start or resume a ${name} lane, because this lane type ` +
-    'cannot enforce the permission level of the child. Use a Claude lane or another system ' +
-    'CLI lane, or run the parent session in yolo.'
+    `[${LIMITED_CHILD_LANE_REFUSED_CODE}] A limited child session cannot start or resume a ` +
+    `${capability?.name ?? String(cli)} lane, because this lane type cannot enforce the ` +
+    'permission level of the child. Use a Claude lane, or run the parent session in yolo.'
   );
 }

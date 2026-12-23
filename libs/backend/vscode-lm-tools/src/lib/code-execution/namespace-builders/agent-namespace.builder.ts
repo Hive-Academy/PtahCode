@@ -897,6 +897,7 @@ export function buildAgentNamespace(
         const limitedLaneRefusal = limitedChildLaneRefusal(
           request.ptahCliId ? 'ptah-cli' : request.cli,
           limitedByChild,
+          request.permission,
         );
         if (limitedLaneRefusal) throw new Error(limitedLaneRefusal);
         let routeFacts: TrustedSpawnRouteFacts | undefined;

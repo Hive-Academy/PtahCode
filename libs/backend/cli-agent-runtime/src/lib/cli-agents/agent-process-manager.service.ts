@@ -983,6 +983,7 @@ export class AgentProcessManager {
       request.limitedByChild === true ||
         previousResumeRecord(this.agents.values(), cli, request.resumeSessionId)
           ?.limitedByChild === true,
+      request.permission,
     );
     if (limitedLaneRefusal) throw new Error(limitedLaneRefusal);
     // Images reach a resumed first turn only where the adapter declares it;

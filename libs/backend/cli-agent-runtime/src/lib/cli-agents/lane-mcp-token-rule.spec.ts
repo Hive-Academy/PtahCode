@@ -1,4 +1,4 @@
-import { SYSTEM_CLI_TYPES } from '@ptah-extension/shared';
+import { SYSTEM_CLI_TYPES, type CliType } from '@ptah-extension/shared';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import type { Logger } from '@ptah-extension/vscode-core';
 import { CodexAppServerLaneAdapter } from './cli-adapters/codex/codex-app-server-lane.adapter';
@@ -78,19 +78,38 @@ describe('lane MCP token rule', () => {
     expect(laneMcpTokenCapability(cli, 'ask', true)).toBeNull();
   });
 
-  it.each(['pi', 'ptah-cli'] as const)('refuses a %s lane of a limited child with a reason and a remedy', (cli) => {
-    const message = limitedChildLaneRefusal(cli, true);
-    expect(message).toContain('limited child session');
-    expect(message).toContain('permission level of the child');
-    expect(message).toContain('run the parent session in yolo');
+  const ALL_LANES: readonly CliType[] = [...SYSTEM_CLI_TYPES, 'ptah-cli'];
+  const OTHER_LANES = ALL_LANES.filter((cli) => cli !== 'claude');
+  const LIMITED_LEVELS = ['ask', 'auto-edit', 'plan'] as const;
+
+  it.each(OTHER_LANES.flatMap((cli) => LIMITED_LEVELS.map((level) => [cli, level] as const)))(
+    'refuses a %s lane at %s for a limited child, with a code and a remedy',
+    (cli, level) => {
+      const message = limitedChildLaneRefusal(cli, true, level);
+      expect(message).toContain('[limited-child-lane-refused]');
+      expect(message).toContain('permission level of the child');
+      expect(message).toContain('run the parent session in yolo');
+    },
+  );
+
+  it.each(OTHER_LANES)('refuses a %s lane of a limited child with no level named', (cli) => {
+    expect(limitedChildLaneRefusal(cli, true)).toContain('[limited-child-lane-refused]');
   });
 
-  it.each(['pi', 'ptah-cli'] as const)('does not refuse a %s lane of a top-level or unrestricted caller', (cli) => {
-    expect(limitedChildLaneRefusal(cli, undefined)).toBeUndefined();
-    expect(limitedChildLaneRefusal(cli, false)).toBeUndefined();
+  it.each(LIMITED_LEVELS)('allows a Claude lane at %s for a limited child', (level) => {
+    expect(limitedChildLaneRefusal('claude', true, level)).toBeUndefined();
   });
 
-  it.each(['claude', 'codex', 'kimi', undefined] as const)('does not refuse a %s lane of a limited child', (cli) => {
-    expect(limitedChildLaneRefusal(cli, true)).toBeUndefined();
+  it.each(ALL_LANES.flatMap((cli) => ([undefined, false] as const).map((flag) => [cli, flag] as const)))(
+    'does not change a %s lane when the caller has no limit (%s)',
+    (cli, flag) => {
+      for (const level of [undefined, 'plan', 'ask', 'auto-edit', 'yolo'] as const) {
+        expect(limitedChildLaneRefusal(cli, flag, level)).toBeUndefined();
+      }
+    },
+  );
+
+  it('refuses a lane type that is not in the table', () => {
+    expect(limitedChildLaneRefusal('new-lane' as CliType, true, 'plan')).toContain('new-lane');
   });
 });
