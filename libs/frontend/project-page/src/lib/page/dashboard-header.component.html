@@ -3,8 +3,8 @@
   aria-label="Project overview"
   data-testid="dashboard-header"
 >
-  <article class="cell cell-building" aria-labelledby="dh-building">
-    <h2 id="dh-building" class="cell-label np-meta">Building</h2>
+  <article class="cell cell-building" [attr.aria-labelledby]="buildingId">
+    <h2 [id]="buildingId" class="cell-label np-meta">Building</h2>
     <p
       class="np-body"
       [class.clamp]="summaryLong() && !summaryOpen()"
@@ -35,8 +35,8 @@
     }
   </article>
 
-  <article class="cell" aria-labelledby="dh-far">
-    <h2 id="dh-far" class="cell-label np-meta">How far</h2>
+  <article class="cell" [attr.aria-labelledby]="farId">
+    <h2 [id]="farId" class="cell-label np-meta">How far</h2>
     <p class="np-number" data-testid="dh-stage">
       {{ state().stage.index }}
       <span class="of np-body">of {{ state().stage.total }}</span>
@@ -49,8 +49,8 @@
     <p class="muted np-meta">{{ state().stage.label }}</p>
   </article>
 
-  <article class="cell" aria-labelledby="dh-needs">
-    <h2 id="dh-needs" class="cell-label np-meta">Needs you</h2>
+  <article class="cell" [attr.aria-labelledby]="needsId">
+    <h2 [id]="needsId" class="cell-label np-meta">Needs you</h2>
     <p class="np-item-title" data-testid="dh-waiting">
       @if (waiting() > 0) {
         {{ waitingText() }}
@@ -79,8 +79,8 @@
     }
   </article>
 
-  <article class="cell" aria-labelledby="dh-risks">
-    <h2 id="dh-risks" class="cell-label np-meta">Risks (Ptah's estimate)</h2>
+  <article class="cell" [attr.aria-labelledby]="risksId">
+    <h2 [id]="risksId" class="cell-label np-meta">Risks (Ptah's estimate)</h2>
     <ul class="gauges">
       @for (gauge of gauges(); track gauge.title) {
         <li class="gauge" [attr.data-level]="gauge.level">

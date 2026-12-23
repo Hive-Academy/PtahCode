@@ -76,7 +76,7 @@ export class TermButtonComponent {
   public readonly label = input<string | null>(null);
 
   protected readonly open = signal(false);
-  /** Horizontal shift in px that keeps the note inside the window. */
+  /** Horizontal shift in px that keeps the note inside the pane and window. */
   protected readonly shift = signal(0);
   /** The note opens above the word when there is no room below. */
   protected readonly above = signal(false);
@@ -97,21 +97,55 @@ export class TermButtonComponent {
     afterNextRender(() => this.keepInView(), { injector: this.injector });
   }
 
-  /** Measure the note once it is drawn; nudge it into the window or flip it above the word. */
+  /** Measure the note once it is drawn; nudge it into the clipping pane/window or flip it above the word. */
   private keepInView(): void {
     const box = this.panel()?.nativeElement.getBoundingClientRect();
     if (!box) return;
     const margin = 8;
+    const bounds = this.clippingBounds();
+    let dx = 0;
+    if (box.right > bounds.right - margin) dx = bounds.right - margin - box.right;
+    if (box.left + dx < bounds.left + margin) dx = bounds.left + margin - box.left;
+    this.shift.set(Math.round(dx));
+    if (box.bottom > bounds.bottom - margin) {
+      const word = this.trigger().nativeElement.getBoundingClientRect();
+      if (word.top - box.height - margin >= bounds.top + margin) this.above.set(true);
+    }
+  }
+
+  /** Visible bounds formed by the window and the nearest clipping ancestors. */
+  private clippingBounds(): {
+    left: number;
+    right: number;
+    top: number;
+    bottom: number;
+  } {
     const width = document.documentElement.clientWidth || window.innerWidth;
     const height = document.documentElement.clientHeight || window.innerHeight;
-    let dx = 0;
-    if (box.right > width - margin) dx = width - margin - box.right;
-    if (box.left + dx < margin) dx = margin - box.left;
-    this.shift.set(Math.round(dx));
-    if (box.bottom > height - margin) {
-      const word = this.trigger().nativeElement.getBoundingClientRect();
-      if (word.top - box.height - margin >= margin) this.above.set(true);
+    let left = 0;
+    let right = width;
+    let top = 0;
+    let bottom = height;
+    const clip = new Set(['hidden', 'clip', 'scroll', 'auto']);
+    let cur = this.host.nativeElement.parentElement;
+    while (cur && cur !== document.documentElement) {
+      const style = getComputedStyle(cur);
+      const clipX = clip.has(style.overflowX || style.overflow);
+      const clipY = clip.has(style.overflowY || style.overflow);
+      if (clipX || clipY) {
+        const r = cur.getBoundingClientRect();
+        if (clipX && r.width > 0) {
+          left = Math.max(left, r.left);
+          right = Math.min(right, r.right);
+        }
+        if (clipY && r.height > 0) {
+          top = Math.max(top, r.top);
+          bottom = Math.min(bottom, r.bottom);
+        }
+      }
+      cur = cur.parentElement;
     }
+    return { left, right, top, bottom };
   }
 
   protected closeAndRefocus(event?: Event): void {

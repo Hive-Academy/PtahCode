@@ -118,6 +118,7 @@ export class ProjectPageComponent {
   protected readonly depth = inject(ViewDepthService).depth;
 
   private readonly map = viewChild(SystemMapComponent);
+  private readonly settled = viewChild(SettledFactsComponent);
   private readonly decisionRegion =
     viewChild<ElementRef<HTMLElement>>('decisionRegion');
 
@@ -444,13 +445,32 @@ export class ProjectPageComponent {
           this.showPart(selection.id);
         }
         return;
-      case 'question':
-        this.scrollTo('decisions');
+      case 'question': {
+        const answered =
+          this.view()?.questions.find((q) => q.question.id === selection.id)
+            ?.question.answer !== null;
+        if (answered) {
+          this.showSettled(`question-${selection.id}`);
+        } else {
+          this.scrollTo('decisions');
+        }
         return;
+      }
       case 'term':
         this.scrollTo('words');
         return;
     }
+  }
+
+  private showSettled(rowKey: string): void {
+    if (this.decisionId() !== null) {
+      this.decisionId.set(null);
+      afterNextRender(() => this.settled()?.openSection(rowKey), {
+        injector: this.injector,
+      });
+      return;
+    }
+    this.settled()?.openSection(rowKey);
   }
 
   private reveal(key: PageSectionKey): void {

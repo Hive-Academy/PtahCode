@@ -11,10 +11,17 @@ const LEARN: ProjectLearnMore = {
   sources: [{ title: 'Sign-in guide', url: 'https://example.com/guide' }],
 };
 
-function render(learn: ProjectLearnMore, tabId: string | null = 'tab-1') {
+function render(
+  learn: ProjectLearnMore,
+  tabId: string | null = 'tab-1',
+  pending: string | null = null,
+) {
   const restore = jest.fn();
+  const pendingFor = jest.fn(() => pending);
   TestBed.configureTestingModule({
-    providers: [{ provide: ComposerRestoreService, useValue: { restore } }],
+    providers: [
+      { provide: ComposerRestoreService, useValue: { restore, pendingFor } },
+    ],
   });
   const fixture = TestBed.createComponent(LearnMoreComponent);
   fixture.componentRef.setInput('learn', learn);
@@ -26,7 +33,7 @@ function render(learn: ProjectLearnMore, tabId: string | null = 'tab-1') {
   const ask = root.querySelector(
     '[data-testid="learn-ask"]',
   ) as HTMLButtonElement;
-  return { fixture, root, restore, ask, filled };
+  return { fixture, root, restore, pendingFor, ask, filled };
 }
 
 describe('LearnMoreComponent', () => {
@@ -73,5 +80,53 @@ describe('LearnMoreComponent', () => {
     expect(ask.disabled).toBe(true);
     ask.click();
     expect(restore).not.toHaveBeenCalled();
+  });
+
+  it('does not append the same question twice and announces the status change', () => {
+    const { fixture, root, restore, ask, filled } = render(LEARN);
+    const status = () => root.querySelector('[role="status"]');
+    expect(status()?.getAttribute('aria-live')).toBe('polite');
+    ask.click();
+    fixture.detectChanges();
+    const firstStatus = status()?.textContent?.trim();
+    expect(firstStatus).toContain('Your question is in the chat box.');
+
+    ask.click();
+    fixture.detectChanges();
+    expect(restore).toHaveBeenCalledTimes(1);
+    expect(filled).toHaveBeenCalledTimes(2);
+    expect(status()?.textContent?.trim()).not.toBe(firstStatus);
+    expect(status()?.textContent?.trim()).toContain('already in the chat box');
+  });
+
+  it('does not re-append when the question is already pending in the composer', () => {
+    const { restore, ask } = render(LEARN, 'tab-1', LEARN.ask);
+    ask.click();
+    expect(restore).not.toHaveBeenCalled();
+  });
+
+  it('resets asked and status when learn or tabId changes', () => {
+    const { fixture, root, restore, ask } = render(LEARN);
+    ask.click();
+    fixture.detectChanges();
+    expect(root.textContent).toContain('Press Send when you are ready');
+
+    fixture.componentRef.setInput('learn', {
+      explain: 'Different topic.',
+      ask: 'Ask about topic B.',
+    });
+    fixture.detectChanges();
+    expect(root.textContent).not.toContain('Press Send when you are ready');
+    expect(root.querySelector('[role="status"]')?.textContent?.trim()).toBe('');
+
+    ask.click();
+    fixture.detectChanges();
+    expect(restore).toHaveBeenCalledTimes(2);
+    expect(root.textContent).toContain('Press Send when you are ready');
+
+    fixture.componentRef.setInput('tabId', 'tab-2');
+    fixture.detectChanges();
+    expect(root.textContent).not.toContain('Press Send when you are ready');
+    expect(root.querySelector('[role="status"]')?.textContent?.trim()).toBe('');
   });
 });

@@ -2,11 +2,19 @@ import {
   ChangeDetectionStrategy,
   Component,
   computed,
+  ElementRef,
   input,
   output,
   signal,
+  viewChild,
 } from '@angular/core';
-import type { ProjectState } from '@ptah-extension/shared';
+import { optionalPartIds } from '../sections/section-labels';
+import type {
+  DecisionStanding,
+  DecisionView,
+  ProjectView,
+  QuestionView,
+} from '../state/apply-outbox';
 
 export type ProjectSearchKind = 'part' | 'decision' | 'question' | 'term';
 
@@ -27,11 +35,36 @@ interface SearchGroup {
   hits: SearchHit[];
 }
 
-const DECISION_NOTE = {
+let nextSearchId = 0;
+
+const DECISION_STANDING_NOTE: Record<DecisionStanding, string> = {
   open: 'Waiting for you',
-  deferred: 'Kept open',
+  deferred: 'On hold',
+  drafted: 'Answer saved on the page',
+  'in-composer': 'In your chat box',
+  'sent-seen': 'Sent, waiting for Ptah to record it',
   decided: 'Decided',
-} as const;
+};
+
+function decisionNote(view: DecisionView): string {
+  if (view.needsConfirmation) {
+    return 'Recorded by Ptah, not answered on the page';
+  }
+  return DECISION_STANDING_NOTE[view.standing];
+}
+
+function questionNote(view: QuestionView): string {
+  if (view.question.answer !== null) return 'Answered';
+  if (!view.entry) return 'Waiting for you';
+  switch (view.entry.phase) {
+    case 'drafted':
+      return 'On the page, not sent yet';
+    case 'in-composer':
+      return 'In your chat box';
+    case 'sent-seen':
+      return 'Sent, waiting for Ptah to record it';
+  }
+}
 
 function matches(
   query: string,
@@ -50,22 +83,29 @@ function matches(
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <div role="search" class="relative w-full">
-      <label for="ptah-project-search-field" class="sr-only">
+    <div
+      #searchRoot
+      role="search"
+      class="relative w-full"
+      (keydown.escape)="onEscape($event)"
+      (focusin)="onFocusIn()"
+      (focusout)="onFocusOut($event)"
+    >
+      <label [attr.for]="fieldId" class="sr-only">
         Search parts, decisions, questions and words
       </label>
       <input
-        id="ptah-project-search-field"
+        #field
+        [id]="fieldId"
         type="search"
         autocomplete="off"
         placeholder="Search this page"
         class="np-body h-8 w-full rounded-full border border-base-content/30 bg-base-100 px-4 text-base-content placeholder:text-base-content-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
         [value]="query()"
         (input)="onInput($event)"
-        (keydown.escape)="clear()"
       />
       <p class="sr-only" role="status" data-testid="search-status">{{ status() }}</p>
-      @if (term().length > 0) {
+      @if (open() && term().length > 0) {
         <div
           class="absolute left-0 right-0 top-full z-20 mt-2 max-h-80 overflow-auto rounded-xl border border-base-content/20 bg-base-200 p-2 text-base-content shadow-lg"
           data-testid="search-results"
@@ -105,54 +145,70 @@ function matches(
   `,
 })
 export class ProjectSearchComponent {
-  public readonly state = input.required<ProjectState>();
+  public readonly view = input.required<ProjectView>();
 
   /** The user picked a result. */
   public readonly selected = output<ProjectSearchSelection>();
 
+  protected readonly fieldId = `ptah-project-search-field-${++nextSearchId}`;
   protected readonly query = signal('');
+  protected readonly open = signal(false);
   protected readonly term = computed(() => this.query().trim());
+
+  private readonly searchRoot =
+    viewChild.required<ElementRef<HTMLElement>>('searchRoot');
+  private readonly field =
+    viewChild.required<ElementRef<HTMLInputElement>>('field');
 
   protected readonly groups = computed((): SearchGroup[] => {
     const q = this.term().toLowerCase();
     if (q.length === 0) return [];
-    const state = this.state();
+    const view = this.view();
+    const state = view.state;
+    const optional = optionalPartIds(state);
     const found: SearchGroup[] = [
       {
         kind: 'part',
         heading: 'Parts',
-        hits: state.parts
-          .filter((p) => matches(q, p.name, p.role, p.simple?.what))
-          .map((p) => ({
-            id: p.id,
-            title: p.name,
-            note: p.simple?.what ?? p.role,
+        hits: view.parts
+          .filter(({ part }) => part.included || optional.has(part.id))
+          .filter(({ part }) =>
+            matches(q, part.name, part.role, part.simple?.what),
+          )
+          .map(({ part, removalEntry }) => ({
+            id: part.id,
+            title: part.name,
+            note: removalEntry
+              ? 'Removal not sent yet'
+              : (part.simple?.what ?? part.role),
           })),
       },
       {
         kind: 'decision',
         heading: 'Decisions',
-        hits: state.decisions
+        hits: view.decisions
           .filter(
-            (d) =>
+            ({ decision: d }) =>
               matches(q, d.title, d.explain, d.simple?.what) ||
               d.options.some((o) => matches(q, o.label)),
           )
-          .map((d) => ({
-            id: d.id,
-            title: d.title,
-            note: DECISION_NOTE[d.status],
+          .map((item) => ({
+            id: item.decision.id,
+            title: item.decision.title,
+            note: decisionNote(item),
           })),
       },
       {
         kind: 'question',
         heading: 'Questions',
-        hits: state.questions
-          .filter((x) => matches(q, x.label, x.why, x.answer, x.simple?.what))
-          .map((x) => ({
-            id: x.id,
-            title: x.label,
-            note: x.answer ? 'Answered' : 'Waiting for you',
+        hits: view.questions
+          .filter(({ question: x }) =>
+            matches(q, x.label, x.why, x.answer, x.simple?.what),
+          )
+          .map((item) => ({
+            id: item.question.id,
+            title: item.question.label,
+            note: questionNote(item),
           })),
       },
       {
@@ -167,7 +223,7 @@ export class ProjectSearchComponent {
   });
 
   protected readonly status = computed(() => {
-    if (this.term().length === 0) return '';
+    if (!this.open() || this.term().length === 0) return '';
     const total = this.groups().reduce((sum, g) => sum + g.hits.length, 0);
     return total === 0
       ? 'No match'
@@ -175,15 +231,34 @@ export class ProjectSearchComponent {
   });
 
   protected onInput(event: Event): void {
-    this.query.set((event.target as HTMLInputElement).value);
+    const value = (event.target as HTMLInputElement).value;
+    this.query.set(value);
+    this.open.set(value.trim().length > 0);
   }
 
-  protected clear(): void {
+  protected onFocusIn(): void {
+    if (this.term().length > 0) this.open.set(true);
+  }
+
+  protected onFocusOut(event: FocusEvent): void {
+    const next = event.relatedTarget;
+    if (next instanceof Node && this.searchRoot().nativeElement.contains(next)) {
+      return;
+    }
+    this.open.set(false);
+  }
+
+  protected onEscape(event: Event): void {
+    if (!this.open() && this.query().length === 0) return;
+    event.stopPropagation();
+    this.open.set(false);
     this.query.set('');
+    this.field().nativeElement.focus();
   }
 
   protected choose(kind: ProjectSearchKind, id: string): void {
     this.selected.emit({ kind, id });
+    this.open.set(false);
     this.query.set('');
   }
 }

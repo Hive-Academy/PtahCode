@@ -1,5 +1,5 @@
-<section class="gate" aria-labelledby="ptah-gate-heading" [attr.data-state]="created() ? 'created' : ready() ? 'ready' : 'blocked'">
-  <h2 id="ptah-gate-heading" class="gate-title np-item-title">Create project</h2>
+<section class="gate" [attr.aria-labelledby]="headingId" [attr.data-state]="created() ? 'created' : ready() ? 'ready' : 'blocked'">
+  <h2 [id]="headingId" class="gate-title np-item-title">Create project</h2>
 
   @if (created()) {
     <p class="gate-created" role="status" data-testid="gate-created">
@@ -37,7 +37,7 @@
         are recorded as open, not as decided.
       </p>
     }
-    <p id="ptah-gate-why" class="gate-why" data-testid="gate-why">{{ why() }}</p>
+    <p [id]="whyId" class="gate-why" data-testid="gate-why">{{ why() }}</p>
     <div class="gate-actions">
       <button
         ptahButton
@@ -45,7 +45,7 @@
         type="button"
         class="gate-button"
         data-testid="gate-create"
-        aria-describedby="ptah-gate-why"
+        [attr.aria-describedby]="whyId"
         [attr.aria-disabled]="ready() ? 'false' : 'true'"
         [class.opacity-60]="!ready()"
         (click)="press()"

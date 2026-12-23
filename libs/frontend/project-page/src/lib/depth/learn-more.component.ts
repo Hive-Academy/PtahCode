@@ -3,8 +3,8 @@ import {
   Component,
   inject,
   input,
+  linkedSignal,
   output,
-  signal,
 } from '@angular/core';
 import { ComposerRestoreService } from '@ptah-extension/chat';
 import type { ProjectLearnMore } from '@ptah-extension/shared';
@@ -86,7 +86,7 @@ import { PtahButtonDirective } from '@ptah-extension/ui';
           >
         }
       </div>
-      <p class="sr-only" role="status">{{ status() }}</p>
+      <p class="sr-only" role="status" aria-live="polite">{{ status() }}</p>
       @if (asked()) {
         <p class="np-meta m-0 text-base-content-muted">
           Your question is in the chat box. Press Send when you are ready.
@@ -105,15 +105,34 @@ export class LearnMoreComponent {
   public readonly composerFilled = output<void>();
 
   private readonly composer = inject(ComposerRestoreService);
-  protected readonly asked = signal(false);
-  protected readonly status = signal('');
+  private readonly resetKey = (): string =>
+    `${this.tabId() ?? ''}\0${JSON.stringify(this.learn())}`;
+  protected readonly asked = linkedSignal<string, boolean>({
+    source: this.resetKey,
+    computation: () => false,
+  });
+  protected readonly status = linkedSignal<string, string>({
+    source: this.resetKey,
+    computation: () => '',
+  });
 
   protected ask(): void {
     const tabId = this.tabId();
     if (tabId === null) return;
-    this.composer.restore(tabId, [this.learn().ask]);
+    const question = this.learn().ask;
+    const pending =
+      typeof this.composer.pendingFor === 'function'
+        ? (this.composer.pendingFor(tabId) ?? '')
+        : '';
+    if (!this.asked() && !pending.includes(question)) {
+      this.composer.restore(tabId, [question]);
+    }
+    this.status.set(
+      this.asked()
+        ? 'Your question is already in the chat box. Nothing was sent.'
+        : 'Your question is in the chat box. Nothing was sent.',
+    );
     this.asked.set(true);
-    this.status.set('Your question is in the chat box. Nothing was sent.');
     this.composerFilled.emit();
   }
 }

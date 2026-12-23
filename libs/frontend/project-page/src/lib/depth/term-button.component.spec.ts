@@ -150,5 +150,33 @@ describe('TermButtonComponent', () => {
       );
       expect((panel() as HTMLElement).className).toContain('bottom-full');
     });
+
+    it('shifts the note inside a clipping pane even when it fits the window', () => {
+      const pane = document.createElement('div');
+      pane.style.overflowX = 'hidden';
+      document.body.appendChild(pane);
+      jest
+        .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+        .mockImplementation(function (this: HTMLElement) {
+          if (this === pane) return rect(0, 0, 600, 800);
+          if (this.dataset['testid'] === 'term-panel') return rect(548, 100);
+          return rect(548, 80, 40, 16);
+        });
+      const fixture = TestBed.createComponent(TermButtonComponent);
+      fixture.componentRef.setInput('term', TERM);
+      fixture.detectChanges();
+      pane.appendChild(fixture.nativeElement);
+      const trigger = fixture.nativeElement.querySelector(
+        'button',
+      ) as HTMLButtonElement;
+      trigger.click();
+      fixture.detectChanges();
+      fixture.detectChanges();
+      const panel = fixture.nativeElement.querySelector(
+        '[data-testid="term-panel"]',
+      ) as HTMLElement;
+      // Pane ends at 600; 256px note at 548 ends at 804, which fits window (1024) but not pane.
+      expect(panel.style.transform).toBe('translateX(-212px)');
+    });
   });
 });

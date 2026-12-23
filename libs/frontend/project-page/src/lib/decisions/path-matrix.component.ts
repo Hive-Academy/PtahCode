@@ -2,6 +2,7 @@ import {
   ChangeDetectionStrategy,
   Component,
   computed,
+  inject,
   input,
 } from '@angular/core';
 import {
@@ -19,6 +20,8 @@ import type {
   ProjectPathCoverage,
   ProjectPathMapEntry,
 } from '@ptah-extension/shared';
+import { ViewDepthService } from '../depth/view-depth.service';
+import { optionTitle } from './decision-text';
 
 interface Coverage {
   word: string;
@@ -71,7 +74,7 @@ interface Cell {
           </th>
           @for (option of options(); track option.id) {
             <th scope="col" role="columnheader" class="np-item-title text-left">
-              {{ option.label }}
+              {{ titleOf(option) }}
             </th>
           }
         </tr>
@@ -117,7 +120,7 @@ interface Cell {
               Extra work added to the plan (estimate)
             </th>
             @for (option of options(); track option.id) {
-              <td role="cell" [attr.data-label]="option.label">
+              <td role="cell" [attr.data-label]="titleOf(option)">
                 @for (item of workFor(option.id); track item.label) {
                   <span class="block font-semibold">{{ item.label }}</span>
                   <small class="np-meta block text-base-content-muted">{{
@@ -146,8 +149,12 @@ export class PathMatrixComponent {
     {},
   );
 
-  protected readonly rows = computed(() =>
-    this.parts()
+  private readonly depth = inject(ViewDepthService).depth;
+  private readonly isSimple = computed(() => this.depth() === 'simple');
+
+  protected readonly rows = computed(() => {
+    const simple = this.isSimple();
+    return this.parts()
       .filter((part) => part.pathMap !== undefined)
       .map((part) => ({
         part,
@@ -156,17 +163,21 @@ export class PathMatrixComponent {
             part.pathMap?.[option.id as ProjectBuildPath];
           return {
             optionId: option.id,
-            optionLabel: option.label,
+            optionLabel: optionTitle(option, simple),
             how: entry?.how ?? null,
             coverage: entry ? COVERAGE[entry.how] : null,
             note: entry?.note ?? null,
           };
         }),
-      })),
-  );
+      }));
+  });
   protected readonly hasWork = computed(() =>
     Object.values(this.work()).some((items) => items.length > 0),
   );
+
+  protected titleOf(option: ProjectDecisionOption): string {
+    return optionTitle(option, this.isSimple());
+  }
 
   protected workFor(optionId: string): readonly PathWork[] {
     return this.work()[optionId] ?? [];

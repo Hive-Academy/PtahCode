@@ -503,5 +503,36 @@ describe('ProjectPageComponent', () => {
       button?.click();
       expect(target.scrollIntoView).toHaveBeenCalled();
     });
+
+    it('opens the settled section when search picks an answered question, and scrolls to decisions for an open one', async () => {
+      const { fixture, root } = await setup({
+        kind: 'state',
+        state: stateOf({
+          questions: [
+            { id: 'q-done', label: 'Who pays?', answer: 'Members', source: 'agent' },
+            { id: 'q-open', label: 'When launch?', answer: null, source: 'agent' },
+          ],
+        }),
+      });
+      const field = root.querySelector('ptah-project-search input') as HTMLInputElement;
+      field.value = 'who pays';
+      field.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+
+      const settledButton = root.querySelector('ptah-settled-facts button') as HTMLButtonElement;
+      expect(settledButton.getAttribute('aria-expanded')).toBe('false');
+      (root.querySelector('ptah-project-search button[data-id="q-done"]') as HTMLButtonElement).click();
+      await flush(fixture);
+      expect(settledButton.getAttribute('aria-expanded')).toBe('true');
+
+      const decisionsSection = root.querySelector('[data-section="decisions"]') as HTMLElement;
+      decisionsSection.scrollIntoView = jest.fn();
+      field.value = 'when launch';
+      field.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      (root.querySelector('ptah-project-search button[data-id="q-open"]') as HTMLButtonElement).click();
+      await flush(fixture);
+      expect(decisionsSection.scrollIntoView).toHaveBeenCalled();
+    });
   });
 });
