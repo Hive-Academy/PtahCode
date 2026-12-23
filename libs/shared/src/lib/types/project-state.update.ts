@@ -536,6 +536,21 @@ function canonicalJson(value: unknown): string {
   );
 }
 
+// The id identifies the decision, status and answer track its lifecycle, and
+// source records provenance. Compare only the chosen option from options.
+// ProjectState owns the timestamp, so it never enters this comparison.
+const decisionMetadata = new Set(['id', 'status', 'answer', 'source', 'options']);
+
+export function choiceFingerprint(
+  decision: ProjectDecision,
+  option: ProjectDecisionOption,
+): string {
+  const content = Object.entries(decision).filter(([key]) => !decisionMetadata.has(key));
+  // The caller matches the option by id. Recommendation is a marker on that choice.
+  const terms = Object.entries(option).filter(([key]) => key !== 'id' && key !== 'recommended');
+  return canonicalJson([Object.fromEntries(content), Object.fromEntries(terms)]);
+}
+
 /** Same option ids and the same content per id; the order may differ. */
 function sameOptions(
   a: readonly ProjectDecisionOption[],
@@ -567,25 +582,21 @@ function guardAnsweredOptions(
       next.status === 'decided' || next.answer !== undefined;
     const costly = isCostlyDecision(previous) || isCostlyDecision(next);
     if (costly && previous.status !== 'decided' && stillAnswered) {
-      for (const field of ['title', 'explain', 'simple'] as const) {
-        if (canonicalJson(previous[field]) !== canonicalJson(next[field])) {
-          issues.push({
-            path: `upsert.decisions[${index}].${field}`,
-            message: `decision "${patch.id}" is costly; its ${field} cannot be changed in the patch that answers it`,
-          });
-        }
+      const chosen = next.options.find((option) => option.id === next.answer);
+      const original = previous.options.find((option) => option.id === next.answer);
+      if (chosen && (
+        !original || choiceFingerprint(previous, original) !== choiceFingerprint(next, chosen)
+      )) {
+        issues.push({
+          path: `upsert.decisions[${index}]`,
+          message: `decision "${patch.id}" is costly; its content or chosen option cannot be changed in the patch that answers it`,
+        });
       }
     }
-    if (
-      (wasAnswered || costly) &&
-      stillAnswered &&
-      !sameOptions(previous.options, next.options)
-    ) {
+    if (wasAnswered && stillAnswered && !sameOptions(previous.options, next.options)) {
       issues.push({
         path: `upsert.decisions[${index}].options`,
-        message: wasAnswered
-          ? `decision "${patch.id}" is already answered; its options cannot be changed unless it is reopened`
-          : `decision "${patch.id}" is costly; its options cannot be changed in the patch that answers it`,
+        message: `decision "${patch.id}" is already answered; its options cannot be changed unless it is reopened`,
       });
     }
   });

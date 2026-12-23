@@ -100,6 +100,14 @@ function record(over: Partial<OutboxRecord> = {}): OutboxRecord {
   return { ...emptyOutboxRecord(STATE_ID), ...over };
 }
 
+function confirmation(choice = decision()): Partial<OutboxRecord> {
+  const option = choice.options[0];
+  return {
+    confirmations: { [choice.id]: option.id },
+    confirmationFingerprints: { [choice.id]: choiceFingerprint(choice, option) },
+  };
+}
+
 function reload(saved: OutboxRecord): OutboxRecord {
   const parsed = parseOutboxRecord(JSON.stringify(saved));
   if (!parsed) throw new Error('Could not read the saved outbox');
@@ -337,7 +345,7 @@ describe('applyOutbox', () => {
   it('confirms when the user said the same option', () => {
     const view = applyOutbox(
       decided('sso'),
-      record({ confirmations: { auth: 'sso' } }),
+      record(confirmation()),
     );
     const row = view.decisions[0];
     expect(row.confirmed).toBe(true);
@@ -348,11 +356,14 @@ describe('applyOutbox', () => {
 
   it.each([
     ['selected label', { label: 'Paid' }],
+    ['cost later', { costLater: '$500/month' }],
+    ['cost now', { costNow: '$500 upfront' }],
+    ['profile cost', { profile: { cost: 'Subscription' } }],
     ['selected description', { description: 'Costs extra.' }],
     ['plain wording', { simple: { label: 'Paid', meaning: 'A subscription.' } }],
   ])('keeps Create blocked when the open decision changes its %s before being answered', (_, change) => {
     const open = decision();
-    const free = { ...open.options[0], label: 'Free' };
+    const free = { ...open.options[0], label: 'Free', costLater: 'No charge', profile: { cost: 'Free' } };
     open.options = [free, open.options[1]];
     const fingerprint = choiceFingerprint(open, free);
     const sent = record({
@@ -373,27 +384,47 @@ describe('applyOutbox', () => {
     }
   });
 
-  it.each([true, false])('keeps a stored confirmation after an option reorder (legacy: %s)', (legacy) => {
+  it.each(['why', 'example'] as const)('requires confirmation again when only simple.%s changes', (field) => {
+    const simple = { what: 'Sign in', meaning: 'Account access', why: 'Privacy', example: 'Staff' };
+    const open = decision({ simple });
+    const saved = reload(record(confirmation(open)));
+    const changed = { ...open, simple: { ...simple, [field]: 'Different context' } };
+    const pending = reconcileOutbox(saved, makeState({ decisions: [changed] }));
+    const file = makeState({ decisions: [{ ...changed, status: 'decided', answer: 'sso' }] });
+    for (const local of [saved, pending]) {
+      expect(applyOutbox(file, local).canCreate).toBe(false);
+      expect(applyOutbox(file, local).decisions[0].needsConfirmation).toBe(true);
+    }
+  });
+
+  it.each([false, true])('keeps confirmation after reordering options (other choice edited=%s)', (editOther) => {
     const open = decision();
-    const fingerprint = choiceFingerprint(open, open.options[0]);
-    const saved = record({
-      entries: [entry({ phase: 'sent-seen', ...(legacy ? {} : { fingerprint }) })],
-      confirmations: { auth: 'sso' },
-      ...(legacy ? {} : { confirmationFingerprints: { auth: fingerprint } }),
-    });
+    const saved = reload(record(confirmation(open)));
+    const other = open.options[1];
     const file = makeState({ decisions: [{
-      ...open, options: [...open.options].reverse(), status: 'decided', answer: 'sso',
+      ...open, options: [editOther ? { ...other, costLater: 'Extra' } : other, open.options[0]],
+      status: 'decided', answer: 'sso',
     }] });
-    const settled = reconcileOutbox(reload(saved), file);
-    const view = applyOutbox(file, settled);
+    const view = applyOutbox(file, reconcileOutbox(saved, file));
     expect(view.decisions[0].confirmed).toBe(true);
-    expect(view.createBlockers).toEqual([]);
+    expect(view.canCreate).toBe(true);
+  });
+
+  it.each([true, false])('restores a fingerprintless confirmation according to cost (expensive=%s)', (expensive) => {
+    const file = makeState({ decisions: [decision({ expensive, status: 'decided', answer: 'sso' })] });
+    const saved = reload(record({ confirmations: { auth: 'sso' } }));
+    for (const local of [saved, reconcileOutbox(saved, file)]) {
+      const view = applyOutbox(file, local);
+      expect(view.decisions[0].confirmedOptionId).toBe(expensive ? null : 'sso');
+      expect(view.decisions[0].needsConfirmation).toBe(expensive);
+      expect(view.canCreate).toBe(!expensive);
+    }
   });
 
   it('drops the match when the file holds another answer', () => {
     const view = applyOutbox(
       decided('pw'),
-      record({ confirmations: { auth: 'sso' } }),
+      record(confirmation()),
     );
     expect(view.decisions[0].confirmed).toBe(false);
     expect(view.decisions[0].confirmedOptionId).toBe('sso');
@@ -442,7 +473,7 @@ describe('applyOutbox', () => {
 
     const confirmed = applyOutbox(
       costlyAfter('decided'),
-      record({ confirmations: { payout: 'sso' } }),
+      record(confirmation(costlyAfter('open').decisions[0])),
     );
     expect(confirmed.decisions[0].confirmed).toBe(true);
     expect(confirmed.canCreate).toBe(true);
@@ -533,7 +564,7 @@ describe('applyOutbox', () => {
   });
 
   it('blocks Create until the brief is confirmed, and after it was created', () => {
-    const settled = record({ confirmations: { auth: 'sso' } });
+    const settled = record(confirmation());
     const base = decided('sso');
     expect(
       applyOutbox(
