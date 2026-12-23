@@ -912,21 +912,9 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         };
       }
 
-      if (
-        toolName === 'AskUserQuestion' &&
-        this.pageQuestions.has(routingHint ?? tabId)
-      ) {
-        this.logger.debug(
-          '[SdkPermissionHandler] Denied AskUserQuestion: this session asks on the project page',
-        );
-        return {
-          behavior: 'deny' as const,
-          message: PAGE_QUESTION_DENY_MESSAGE,
-          interrupt: false,
-        };
-      }
-
       if (toolName === 'AskUserQuestion') {
+        const denial = this.pageQuestionDenial(routingHint ?? tabId);
+        if (denial) return denial;
         this.logger.debug(
           `[SdkPermissionHandler] Handling AskUserQuestion tool request (bypasses all auto-approval)`,
         );
@@ -1189,6 +1177,8 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     if (toolName === 'AskUserQuestion') {
       const parentTabId = this.liveParentTabId(policy);
       if (parentTabId) {
+        const denial = this.pageQuestionDenial(parentTabId);
+        if (denial) return denial;
         this.logger.debug(
           `[SdkPermissionHandler] Routing child AskUserQuestion to its live parent tab`,
           { parentRoutingId: policy.parentRoutingId },
@@ -1307,6 +1297,20 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     return {
       behavior: 'deny' as const,
       message: `${policyDenyMessage}\n\nPrompt outcome: ${result.message}`,
+      interrupt: false,
+    };
+  }
+
+  private pageQuestionDenial(
+    tabId: string | undefined,
+  ): PermissionResult | undefined {
+    if (!this.pageQuestions.has(tabId)) return undefined;
+    this.logger.debug(
+      '[SdkPermissionHandler] Denied AskUserQuestion: this session asks on the project page',
+    );
+    return {
+      behavior: 'deny',
+      message: PAGE_QUESTION_DENY_MESSAGE,
       interrupt: false,
     };
   }

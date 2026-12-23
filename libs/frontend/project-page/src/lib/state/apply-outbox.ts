@@ -37,6 +37,8 @@ export interface OutboxEntry {
   createdAt: number;
   /** Epoch ms the text was put in the chat box. Earlier user messages never count as sent. */
   composedAt?: number;
+  /** Tab whose composer received the text. Absent from older records. */
+  tabId?: string;
 }
 
 /** What `localStorage` holds for one workspace. Option ids and user-typed text only. */
@@ -80,7 +82,7 @@ function isRecordObject(value: unknown): value is Record<string, unknown> {
 function parseEntry(value: unknown): OutboxEntry | null {
   if (!isRecordObject(value)) return null;
   const { id, kind, targetId, value: entryValue, text, phase } = value;
-  const { createdAt, composedAt } = value;
+  const { createdAt, composedAt, tabId } = value;
   if (
     typeof id !== 'string' ||
     typeof targetId !== 'string' ||
@@ -104,6 +106,7 @@ function parseEntry(value: unknown): OutboxEntry | null {
     createdAt,
   };
   if (typeof composedAt === 'number') entry.composedAt = composedAt;
+  if (typeof tabId === 'string') entry.tabId = tabId;
   return entry;
 }
 

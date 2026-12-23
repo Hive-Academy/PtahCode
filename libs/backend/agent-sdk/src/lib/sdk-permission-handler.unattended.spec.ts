@@ -23,6 +23,7 @@ import {
   UnattendedSessionPolicyRegistry,
   type UnattendedSessionPolicy,
 } from './permission/unattended-session-policy.registry';
+import { PAGE_QUESTION_DENY_MESSAGE } from './permission/page-question-policy';
 import { SDK_TOKENS } from './di/tokens';
 import type {
   CanUseTool,
@@ -599,6 +600,29 @@ describe('SdkPermissionHandler — unattended session policy', () => {
       await expect(pending).resolves.toMatchObject({
         behavior: 'allow',
         updatedInput: { answers: { 'Continue?': 'Yes' } },
+      });
+    });
+
+    it('denies the child question before broadcasting to a page-mode parent', async () => {
+      jest.useFakeTimers();
+      const h = makeHarness({ liveSessions: new Set([PARENT_TAB]) });
+      h.handler.holdPageQuestions(PARENT_TAB);
+      h.registry.register(
+        CHILD_TAB,
+        makePolicy({ parentRoutingId: PARENT_TAB }),
+      );
+
+      const pending = invoke(h.callbackFor(CHILD_TAB), 'AskUserQuestion', {
+        questions: [{ question: 'Continue?', options: [{ label: 'Yes' }] }],
+      });
+      await flushMicrotasks();
+      expect(h.sent.map((message) => message.type)).not.toContain(
+        MESSAGE_TYPES.ASK_USER_QUESTION_REQUEST,
+      );
+      await expect(pending).resolves.toEqual({
+        behavior: 'deny',
+        message: PAGE_QUESTION_DENY_MESSAGE,
+        interrupt: false,
       });
     });
 

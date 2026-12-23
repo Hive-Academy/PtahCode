@@ -595,6 +595,27 @@ describe('ProjectOutboxService', () => {
       );
     });
 
+    it('removes a contradicted answer from its originating tab after another tab opens the root', () => {
+      outbox.draftDecision(ROOT, auth(), 'sso');
+      outbox.composeDrafted(ROOT, 'tab-1');
+      const text = record().entries[0].text;
+      outbox.bindTab(ROOT, 'tab-2');
+      fakeComposer.restore('tab-2', [text]);
+
+      store.applyPush(ROOT, {
+        kind: 'ok',
+        state: makeState({
+          revision: 2,
+          decisions: [auth({ status: 'decided', answer: 'pw' })],
+        }),
+      });
+      TestBed.tick();
+
+      expect(record().entries).toEqual([]);
+      expect(queue.has('tab-1')).toBe(false);
+      expect(queue.get('tab-2')).toBe(text);
+    });
+
     it('takes the queued text out of the composer when the file is a new project', () => {
       outbox.draftDecision(ROOT, auth(), 'sso');
       outbox.composeDrafted(ROOT, 'tab-1');
@@ -641,7 +662,7 @@ describe('ProjectOutboxService', () => {
   });
 
   describe('storage', () => {
-    it('restores a record saved earlier', () => {
+    it.each([undefined, 'tab-1'])('restores a record with originating tab %s', (tabId) => {
       const saved: OutboxRecord = {
         stateId: A,
         entries: [
@@ -654,6 +675,7 @@ describe('ProjectOutboxService', () => {
             phase: 'in-composer',
             createdAt: 1,
             composedAt: 2,
+            ...(tabId && { tabId }),
           },
         ],
         confirmations: {},
@@ -664,6 +686,8 @@ describe('ProjectOutboxService', () => {
       expect(record()).toEqual(saved);
       TestBed.tick();
       expect(record()).toEqual(saved);
+      outbox.bindTab(ROOT, 'tab-2');
+      expect(record().entries[0].tabId).toBe(tabId ?? 'tab-2');
     });
 
     it('discards a record of another project when the file is read', () => {

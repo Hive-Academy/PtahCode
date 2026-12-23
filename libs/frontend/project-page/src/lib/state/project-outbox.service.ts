@@ -93,10 +93,6 @@ export class ProjectOutboxService {
   private readonly records = signal<ReadonlyMap<string, OutboxRecord>>(
     new Map(),
   );
-  /** Root key to the tab whose chat box holds this root's `in-composer` text. */
-  private readonly composerTabs = signal<ReadonlyMap<string, string>>(
-    new Map(),
-  );
   private readonly loaded = new Set<string>();
   private readonly views = new Map<string, Signal<ProjectView | null>>();
   private readonly _storageNotice = signal<string | null>(null);
@@ -115,7 +111,7 @@ export class ProjectOutboxService {
         const next = reconcileOutbox(record, state);
         if (next !== record) {
           untracked(() => {
-            this.dropQueuedText(rootKey, record, next);
+            this.dropQueuedText(record, next);
             this.write(rootKey, next);
           });
         }
@@ -172,14 +168,18 @@ export class ProjectOutboxService {
     return view;
   }
 
-  /**
-   * Tells the outbox which tab's chat box holds this workspace's text, so
-   * it can watch that tab for the sent message. Call it when the page opens:
-   * it also covers `in-composer` entries restored from storage.
-   */
+  /** Associate older stored entries that lack an originating tab with the page opening them. */
   public bindTab(rootKey: string, tabId: string): void {
-    if (this.composerTabs().get(rootKey) === tabId) return;
-    this.composerTabs.update((map) => new Map(map).set(rootKey, tabId));
+    this.ensureLoaded(rootKey);
+    const record = this.records().get(rootKey);
+    const needsTab = (entry: OutboxEntry) =>
+      entry.phase === 'in-composer' && entry.tabId === undefined;
+    if (record?.entries.some(needsTab)) {
+      this.write(rootKey, {
+        ...record,
+        entries: record.entries.map((e) => (needsTab(e) ? { ...e, tabId } : e)),
+      });
+    }
   }
 
   public draftDecision(
@@ -239,7 +239,7 @@ export class ProjectOutboxService {
         e.kind === kind &&
         e.targetId === targetId &&
         e.phase === 'in-composer' &&
-        !this.composerQueueHolds(rootKey, e.text),
+        !this.composerQueueHolds(e),
     );
     return stuck ? COMPOSER_TEXT_MESSAGE : null;
   }
@@ -268,7 +268,7 @@ export class ProjectOutboxService {
     const entry = record?.entries.find((e) => e.id === entryId);
     if (!record || !entry || entry.phase === 'sent-seen') return false;
     if (entry.phase === 'in-composer') {
-      this.takeFromComposerQueue(rootKey, entry.text);
+      this.takeFromComposerQueue(entry);
     }
     this.write(rootKey, {
       ...record,
@@ -293,7 +293,7 @@ export class ProjectOutboxService {
       ?.entries.find((e) => e.id === entryId);
     const left =
       entry?.phase === 'in-composer' &&
-      !this.composerQueueHolds(rootKey, entry.text);
+      !this.composerQueueHolds(entry);
     const cleared = this.withdraw(rootKey, entryId);
     return {
       cleared,
@@ -307,12 +307,11 @@ export class ProjectOutboxService {
    * sends. A second press finds nothing to add.
    */
   public composeDrafted(rootKey: string, tabId: string): number {
-    this.ensureLoaded(rootKey);
+    this.bindTab(rootKey, tabId);
     const record = this.records().get(rootKey);
     const drafted = record?.entries.filter((e) => e.phase === 'drafted') ?? [];
     if (!record || drafted.length === 0) return 0;
     const now = Date.now();
-    this.bindTab(rootKey, tabId);
     this.composer.restore(
       tabId,
       drafted.map((e) => e.text),
@@ -321,7 +320,7 @@ export class ProjectOutboxService {
       ...record,
       entries: record.entries.map((e) =>
         e.phase === 'drafted'
-          ? { ...e, phase: 'in-composer', composedAt: now }
+          ? { ...e, phase: 'in-composer', composedAt: now, tabId }
           : e,
       ),
     });
@@ -335,19 +334,18 @@ export class ProjectOutboxService {
    * so with `PUT_BACK_MESSAGE`).
    */
   public putBack(rootKey: string, tabId: string, entryId: string): boolean {
-    this.ensureLoaded(rootKey);
+    this.bindTab(rootKey, tabId);
     const record = this.records().get(rootKey);
     const entry = record?.entries.find((e) => e.id === entryId);
     if (!record || !entry || entry.phase !== 'in-composer') return false;
-    this.bindTab(rootKey, tabId);
     // Still waiting for the chat box: a second copy would be sent twice.
-    if (this.composerQueueHolds(rootKey, entry.text)) return false;
+    if (this.composerQueueHolds(entry)) return false;
     const now = Date.now();
     this.composer.restore(tabId, [entry.text]);
     this.write(rootKey, {
       ...record,
       entries: record.entries.map((e) =>
-        e.id === entryId ? { ...e, composedAt: now } : e,
+        e.id === entryId ? { ...e, composedAt: now, tabId } : e,
       ),
     });
     return true;
@@ -426,7 +424,7 @@ export class ProjectOutboxService {
     if (state && !reconcileOutbox(next, state).entries.includes(entry)) {
       return false;
     }
-    for (const old of replaced) this.takeFromComposerQueue(rootKey, old.text);
+    for (const old of replaced) this.takeFromComposerQueue(old);
     this.write(rootKey, next);
     return true;
   }
@@ -436,22 +434,17 @@ export class ProjectOutboxService {
    * of the composer queue too, so an obsolete answer is not sent later. Text
    * the user already has in the editable chat box is not ours to change.
    */
-  private dropQueuedText(
-    rootKey: string,
-    before: OutboxRecord,
-    after: OutboxRecord,
-  ): void {
+  private dropQueuedText(before: OutboxRecord, after: OutboxRecord): void {
     const kept = new Set(after.entries.map((e) => e.id));
     for (const entry of before.entries) {
       if (entry.phase === 'in-composer' && !kept.has(entry.id)) {
-        this.takeFromComposerQueue(rootKey, entry.text);
+        this.takeFromComposerQueue(entry);
       }
     }
   }
 
-  /** Whether `text` still waits in the composer queue of the workspace's tab. */
-  private composerQueueHolds(rootKey: string, text: string): boolean {
-    const tabId = this.composerTabs().get(rootKey);
+  /** Whether `text` still waits in the composer queue of the originating tab. */
+  private composerQueueHolds({ tabId, text }: OutboxEntry): boolean {
     if (tabId === undefined) return false;
     const pending = this.composer.pendingFor(tabId);
     return pending !== null && findWholeLines(pending, text.trim()) >= 0;
@@ -461,8 +454,7 @@ export class ProjectOutboxService {
    * Remove `text` from the composer queue, keeping the other waiting texts.
    * Returns false when it is not there (it already reached the chat box).
    */
-  private takeFromComposerQueue(rootKey: string, text: string): boolean {
-    const tabId = this.composerTabs().get(rootKey);
+  private takeFromComposerQueue({ tabId, text }: OutboxEntry): boolean {
     if (tabId === undefined) return false;
     const pending = this.composer.pendingFor(tabId);
     const target = text.trim();
@@ -485,17 +477,22 @@ export class ProjectOutboxService {
     tabId: string;
     entries: OutboxEntry[];
   }[] {
-    const tabIds = this.composerTabs();
     const waiting: {
       rootKey: string;
       tabId: string;
       entries: OutboxEntry[];
     }[] = [];
     for (const [rootKey, record] of this.records()) {
-      const tabId = tabIds.get(rootKey);
-      const entries = record.entries.filter((e) => e.phase === 'in-composer');
-      if (tabId && entries.length > 0)
+      const byTab = new Map<string, OutboxEntry[]>();
+      for (const entry of record.entries) {
+        if (entry.phase !== 'in-composer' || !entry.tabId) continue;
+        const entries = byTab.get(entry.tabId);
+        if (entries) entries.push(entry);
+        else byTab.set(entry.tabId, [entry]);
+      }
+      for (const [tabId, entries] of byTab) {
         waiting.push({ rootKey, tabId, entries });
+      }
     }
     return waiting;
   }
