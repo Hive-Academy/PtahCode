@@ -1,4 +1,7 @@
-import type { CommandVoiceState } from '../model/command-center.store';
+import type {
+  CommandVoiceState,
+  CommandWorkState,
+} from '../model/command-center.store';
 import {
   type SceneLayout,
   type SceneNode,
@@ -12,6 +15,7 @@ import {
 } from './command-scene-status';
 import {
   drawHalo,
+  FAILED_ATTENTION_MS,
   motionOf,
   nodePhase,
   NODE_THEMES,
@@ -37,6 +41,9 @@ export interface SceneLabel {
 
 export interface SceneRenderSnapshot {
   readonly layout: SceneLayout;
+  /** Includes failed nodes temporarily excluded by placement or the admission cap. */
+  readonly projectedFailedIds?: ReadonlySet<string>;
+  readonly contextRevision?: number;
   readonly sceneRect?: SceneRect;
   readonly sprites: readonly SceneSprite[];
   readonly labels: readonly SceneLabel[];
@@ -74,6 +81,12 @@ const LIVE_VOICE_STATES: ReadonlySet<CommandVoiceState> = new Set([
   'speaking',
 ]);
 
+const ACTIVE_NODE_STATES: ReadonlySet<CommandWorkState> = new Set([
+  'starting',
+  'running',
+  'awaiting input',
+]);
+
 /** Graphic ink for child rings, orbits and ownership tethers. */
 export const CHILD_SILVER_INK = {
   dark: '#898ba5',
@@ -91,6 +104,11 @@ export class CommandSceneRenderer {
   private hidden = false;
   private disposed = false;
   private active = false;
+  // A null timestamp means the current failure has yet to be painted.
+  private readonly failedSince = new Map<string, number | null>();
+  private ambientTime = 0;
+  private ambientClockRunning = false;
+  private loopRunning = false;
   private needsPaint = true;
   private lastPaintTime = Number.NEGATIVE_INFINITY;
   private anchor: HTMLElement | null = null;
@@ -166,8 +184,17 @@ export class CommandSceneRenderer {
     for (const sprite of snapshot.sprites)
       this.spriteById.set(sprite.id, sprite);
     for (const label of snapshot.labels) this.labelById.set(label.id, label);
-    for (const node of snapshot.layout.nodes)
+    for (const node of snapshot.layout.nodes) {
       this.nodeById.set(node.node.id, node);
+      if (node.node.state === 'failed' && !this.failedSince.has(node.node.id))
+        this.failedSince.set(node.node.id, null);
+    }
+    for (const id of this.failedSince.keys())
+      if (
+        this.nodeById.get(id)?.node.state !== 'failed' &&
+        !snapshot.projectedFailedIds?.has(id)
+      )
+        this.failedSince.delete(id);
     this.prepareLinks(snapshot);
     this.hoveredId = snapshot.hoveredId;
     this.delegates = snapshot.layout.nodes
@@ -238,6 +265,8 @@ export class CommandSceneRenderer {
   public setHidden(hidden: boolean): void {
     this.hidden = hidden;
     if (hidden) {
+      this.loopRunning = false;
+      this.ambientClockRunning = false;
       this.pulses.clear();
       if (this.snapshot) this.pulses.observe(this.snapshot.layout, true);
     }
@@ -269,7 +298,8 @@ export class CommandSceneRenderer {
       const { node, scale } = this.delegates[i];
       if (!STATE_LOOK[node.node.state].badge) continue;
       const offset = (node.radius + 8) * Math.SQRT1_2 * scale;
-      if (Math.hypot(x - node.x - offset, y - node.y + offset) <= 11 * scale) return node.node.id;
+      if (Math.hypot(x - node.x - offset, y - node.y + offset) <= 11 * scale)
+        return node.node.id;
     }
     return null;
   }
@@ -294,19 +324,34 @@ export class CommandSceneRenderer {
     this.delegates = [];
     this.hoverMix.clear();
     this.snapshot = null;
+    this.failedSince.clear();
   }
 
-  private recomputeActive(): void {
+  private recomputeActive(paintTime?: number): void {
     const snapshot = this.snapshot;
+    let failureNeedsAttention = false;
+    for (const {
+      node: { id, state },
+    } of snapshot?.layout.nodes ?? []) {
+      if (state !== 'failed') continue;
+      const since = this.failedSince.get(id) ?? null;
+      if (since === null && paintTime !== undefined)
+        this.failedSince.set(id, paintTime);
+      if (
+        since === null ||
+        (paintTime ?? this.lastPaintTime) - since < FAILED_ATTENTION_MS
+      )
+        failureNeedsAttention = true;
+    }
     this.active =
       !!snapshot &&
       !snapshot.reducedMotion &&
-      (snapshot.layout.nodes.length > 1 ||
+      (failureNeedsAttention ||
         LIVE_VOICE_STATES.has(this.voice.voiceState) ||
-        snapshot.layout.nodes.some(
-          (node) =>
-            node.node.state === 'running' || node.node.state === 'starting',
+        snapshot.layout.nodes.some(({ node }) =>
+          ACTIVE_NODE_STATES.has(node.state),
         ));
+    if (!this.active) this.ambientClockRunning = false;
   }
 
   private prepareBackdrop(snapshot: SceneRenderSnapshot): void {
@@ -323,7 +368,7 @@ export class CommandSceneRenderer {
       height,
     };
     const orbitCount = snapshot.layout.orbitCount;
-    const signature = `${width}|${height}|${dpr}|${snapshot.theme}|${sceneRect.x},${sceneRect.y},${sceneRect.width},${sceneRect.height}|${orbitCount > 8 ? 2 : orbitCount > 0 ? 1 : 0}`;
+    const signature = `${snapshot.contextRevision ?? 0}|${width}|${height}|${dpr}|${snapshot.theme}|${sceneRect.x},${sceneRect.y},${sceneRect.width},${sceneRect.height}|${orbitCount > 8 ? 2 : orbitCount > 0 ? 1 : 0}`;
     if (signature === this.backdropSignature) return;
     if (this.backdrop) {
       this.backdrop.width = 0;
@@ -425,7 +470,6 @@ export class CommandSceneRenderer {
   private drawInteraction(
     node: SceneNode,
     snapshot: SceneRenderSnapshot,
-    time: number,
   ): void {
     const id = node.node.id;
     const mix = this.hoverMix.get(id) ?? 0;
@@ -452,7 +496,8 @@ export class CommandSceneRenderer {
     }
     if (selected || pinned) {
       ctx.setLineDash(pinned ? [] : [2, 6]);
-      ctx.lineDashOffset = snapshot.reducedMotion || pinned ? 0 : -time * 0.004;
+      ctx.lineDashOffset =
+        snapshot.reducedMotion || pinned ? 0 : -this.ambientTime * 0.004;
       ring(root ? 26 : 17, 1.6, theme.gold);
       ctx.setLineDash([]);
       ctx.lineDashOffset = 0;
@@ -485,6 +530,7 @@ export class CommandSceneRenderer {
       return;
     }
     this.needsPaint = false;
+    if (this.failedSince.size) this.recomputeActive(time);
     const dt = Number.isFinite(this.lastPaintTime)
       ? Math.min(100, time - this.lastPaintTime)
       : 16;
@@ -507,7 +553,9 @@ export class CommandSceneRenderer {
     context.strokeStyle = snapshot.theme === 'dark' ? '#6b6388' : '#aaa1b1';
     const tethers = snapshot.layout.tethers ?? [];
     const silver = CHILD_SILVER_INK[snapshot.theme];
-    const dashOffset = snapshot.reducedMotion ? 0 : -time * 0.012;
+    if (this.active && this.ambientClockRunning) this.ambientTime += dt;
+    this.ambientClockRunning = this.active;
+    const dashOffset = snapshot.reducedMotion ? 0 : -this.ambientTime * 0.012;
     context.setLineDash([3, 7]);
     context.lineDashOffset = dashOffset;
     for (const node of snapshot.layout.nodes) {
@@ -619,7 +667,7 @@ export class CommandSceneRenderer {
         particles++;
       }
     }
-    if (this.active) {
+    if (this.pulses.count || this.pulses.pendingCount) {
       this.pulses.update(time);
       this.pulses.draw(context, time, snapshot.inks);
     }
@@ -628,6 +676,7 @@ export class CommandSceneRenderer {
       if (node.node.state === 'running') runningCount++;
     const calm = breathingDepthFactor(runningCount);
     const hover = this.hoveredId ?? this.plateHoverId;
+    const hoverDt = this.loopRunning ? dt : 16;
     let easing = false;
     for (const node of snapshot.layout.nodes) {
       const { id } = node.node;
@@ -635,7 +684,7 @@ export class CommandSceneRenderer {
       const current = this.hoverMix.get(id) ?? 0;
       let mix = snapshot.reducedMotion
         ? target
-        : target + (current - target) * Math.exp(-dt / 70);
+        : target + (current - target) * Math.exp(-hoverDt / 70);
       if (Math.abs(target - mix) < 0.01) mix = target;
       else easing = true;
       this.hoverMix.set(id, mix);
@@ -646,7 +695,15 @@ export class CommandSceneRenderer {
       const { id, state } = node.node;
       const mix = this.hoverMix.get(id) ?? 0;
       const look = STATE_LOOK[state];
-      const motion = motionOf(look, time, nodePhase(id), reducedMotion, calm);
+      const failureAge = time - (this.failedSince.get(id) ?? time);
+      const motion = motionOf(
+        look,
+        time,
+        nodePhase(id),
+        reducedMotion,
+        calm,
+        failureAge,
+      );
       entry.scale = motion.sc * (1 + 0.04 * mix);
       const halo = this.spriteById.get(id)?.halo;
       const active = id === selectedId || id === this.pinnedId;
@@ -695,7 +752,7 @@ export class CommandSceneRenderer {
     }
 
     for (const node of snapshot.layout.nodes) {
-      this.drawInteraction(node, snapshot, time);
+      this.drawInteraction(node, snapshot);
       const label = this.labelById.get(node.node.id);
       if (label) {
         const display = node.labelRect ? '' : 'none';
@@ -723,14 +780,20 @@ export class CommandSceneRenderer {
         this.lastAnchorTransform = transform;
       }
     }
-    if (this.meter && time - this.lastMeterTime >= 500) {
+    const continuing =
+      this.active ||
+      easing ||
+      this.pulses.count > 0 ||
+      this.pulses.pendingCount > 0;
+    if (this.meter && (!continuing || time - this.lastMeterTime >= 500)) {
       this.meter.textContent =
-        this.active && this.lastFrameTime > 0
+        continuing && this.lastFrameTime > 0
           ? `${Math.round(1000 / Math.max(1, time - this.lastFrameTime))} FPS · ${Math.round((performance.now() - started) * 10) / 10} ms`
           : 'FPS idle';
       this.lastMeterTime = time;
     }
     this.lastFrameTime = time;
-    if (this.active || easing) this.frameId = this.requestFrame(this.draw);
+    this.loopRunning = continuing;
+    if (continuing) this.frameId = this.requestFrame(this.draw);
   };
 }

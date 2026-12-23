@@ -13,7 +13,9 @@
 1. The idle ring is static. Active voice states keep their animations.
 2. The scene canvas paints at about 30 fps in all animated states. User input (hover, focus, pin, resize, new snapshot) still paints on the next frame.
 3. Voice level updates do not bypass the cap while the loop runs.
-4. The user approved this for v2.1.5 on 23 December 2026.
+4. The scene stands still when nothing works. It moves while voice is live, or while a node starts, runs, waits for input or has just failed. The release session relayed this user decision ("Stand still when idle").
+5. A failed node flickers for 10 seconds, then holds a steady glow and no longer keeps the scene active (user decision, "Flicker, then hold").
+6. The user approved this for v2.1.5 on 23 December 2026.
 
 ## Out of scope
 
