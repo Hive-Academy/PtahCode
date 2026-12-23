@@ -2,7 +2,7 @@
 
 You did not write the first version. Another lane did. Take it over.
 
-Worktree (work only here): /home/abdo/projects/PtahCode/.claude-worktrees/feat-delegate-first-mode-e3481f1a999e
+Worktree (work only here): /home/<user>/projects/PtahCode/.claude-worktrees/feat-delegate-first-mode-e3481f1a999e
 Read in `.ptah/specs/TASK_2026_2604_e0c2/`: context.md, decisions.md (D5 to D22 are final and win over the
 plan and the review), plan-review.md (all findings), implementation-plan.md (the text to revise).
 WRITE SET: only implementation-plan.md. Rewrite it in place and shorter. No changelog.

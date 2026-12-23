@@ -1,6 +1,6 @@
 # Rules for each correction batch (PR 1 review round)
 
-- Worktree root (work only here): /home/abdo/projects/PtahCode/.claude-worktrees/feat-delegate-first-mode-e3481f1a999e
+- Worktree root (work only here): /home/<user>/projects/PtahCode/.claude-worktrees/feat-delegate-first-mode-e3481f1a999e
 - Edit only the files in your write set. Another writer edits other files at the same time. Never revert a change that you did not make.
 - Never run `git commit`, `git push`, `git stash`, `git restore`, `git checkout -- `, `git reset`, `git clean` or pull-request commands. The coordinator does Git.
 - Never run `nx`, `npm run verify`, `build`, `serve`, `dev` or `e2e`.
