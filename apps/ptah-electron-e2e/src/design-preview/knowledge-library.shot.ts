@@ -51,6 +51,7 @@ const KNOWLEDGE_MOCKS = {
         description: 'Everything the team wrote about the product.',
         sourceCount: 3,
         documentCount: 128,
+        excludedDocumentCount: 3,
         chunkCount: 1_420,
         conceptCount: 86,
         lastPreparedAt: 1_700_000_000_000,
@@ -85,6 +86,7 @@ const KNOWLEDGE_MOCKS = {
         lastError: null,
         lastSyncedAt: 1_700_000_000_000,
         documentCount: 96,
+        excludedDocumentCount: 2,
         chunkCount: 1_104,
       },
       {
@@ -101,6 +103,7 @@ const KNOWLEDGE_MOCKS = {
         lastError: null,
         lastSyncedAt: null,
         documentCount: 24,
+        excludedDocumentCount: 1,
         chunkCount: 268,
       },
       {

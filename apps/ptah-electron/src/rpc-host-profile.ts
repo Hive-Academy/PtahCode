@@ -17,7 +17,7 @@ import {
 } from '@ptah-extension/rpc-handlers';
 import { MachinesRpcHandlers } from '@ptah-extension/remote-machines';
 import { RemoteAccessRpcHandlers } from '@ptah-extension/remote-access';
-import { KNOWLEDGE_COMPOSITION_FAILED } from './di/knowledge-unavailable';
+import { KNOWLEDGE_COMPOSED } from './di/knowledge-composed';
 
 export function createElectronRpcHostProfile(
   container: DependencyContainer,
@@ -33,9 +33,10 @@ export function createElectronRpcHostProfile(
       // utilityProcess worker (`PERSISTENCE_TOKENS.EMBEDDER`), never by
       // `MEMORY_TOKENS.EMBEDDING_ROUTER`, which can be hosted (U8). When the
       // worker cannot load, preparation fails and injection withholds. It is
-      // off for the run only when composition itself threw (the handler could
-      // not resolve its services, and boot would abort).
-      knowledge: !container.isRegistered(KNOWLEDGE_COMPOSITION_FAILED, true),
+      // on only when composition bound the real services (`KNOWLEDGE_COMPOSED`).
+      // Without SQLite, or when composition threw, the handler could not
+      // resolve its services and boot would abort.
+      knowledge: container.isRegistered(KNOWLEDGE_COMPOSED, true),
       skillSynthesis: true,
       cron: true,
       review: true,

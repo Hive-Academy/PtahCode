@@ -23,6 +23,7 @@ import type { CurationPort } from '../ports/curation.port';
 import type { HarvestPort } from '../ports/harvest.port';
 import type { GitCleanupPort } from '../ports/git-cleanup.port';
 import type { SessionClosePort } from '../ports/session-close.port';
+import { sessionRef } from './memory-step-outcome';
 import {
   TaskCloseOutService,
   type TaskCloseOutRequest,
@@ -123,6 +124,16 @@ class Store implements ITaskCloseOutStore {
   }
   startCloseOutStep(_runId: string, step: CloseOutStep): void {
     this.change(step, 'running', null, true);
+  }
+  recordCloseOutStepProgress(
+    _runId: string,
+    step: CloseOutStep,
+    detail: string,
+  ): void {
+    const entry = this.record?.steps.find((item) => item.step === step);
+    if (entry?.state !== 'running')
+      throw new Error('close-out step unavailable');
+    this.change(step, 'running', entry.reason, false, detail);
   }
   finishCloseOutStep(
     _runId: string,
@@ -345,45 +356,76 @@ describe('TaskCloseOutService', () => {
   // held 12 grades in total. A harvest that records nothing is a skip with a
   // count, never a success.
   it.each([
-    ['nothing recorded', { outcome: 'harvested', reconciled: 0, graded: 0 },
-      { state: 'skipped', reason: 'no-grade-evidence', detail: 'graded=0 reconciled=0' }],
-    ['a port that reports no count', { outcome: 'harvested' },
-      { state: 'skipped', reason: 'no-grade-evidence', detail: 'graded=0 reconciled=0' }],
-    ['a grade written', { outcome: 'harvested', reconciled: 0, graded: 3 },
-      { state: 'ok', reason: null, detail: 'graded=3 reconciled=0' }],
-    ['only a reconcile', { outcome: 'harvested', reconciled: 5, graded: 0 },
-      { state: 'ok', reason: null, detail: 'graded=0 reconciled=5' }],
+    [
+      'nothing recorded',
+      { outcome: 'harvested', reconciled: 0, graded: 0 },
+      {
+        state: 'skipped',
+        reason: 'no-grade-evidence',
+        detail: 'graded=0 reconciled=0',
+      },
+    ],
+    [
+      'a port that reports no count',
+      { outcome: 'harvested' },
+      {
+        state: 'skipped',
+        reason: 'no-grade-evidence',
+        detail: 'graded=0 reconciled=0',
+      },
+    ],
+    [
+      'a grade written',
+      { outcome: 'harvested', reconciled: 0, graded: 3 },
+      { state: 'ok', reason: null, detail: 'graded=3 reconciled=0' },
+    ],
+    [
+      'only a reconcile',
+      { outcome: 'harvested', reconciled: 5, graded: 0 },
+      { state: 'ok', reason: null, detail: 'graded=0 reconciled=5' },
+    ],
     // An earlier pass already graded this spec, so the marker matches and this
     // call writes nothing. Its zero counts mean "not written here", never "no
     // evidence": reporting a skip would be a NEW false zero, and `skipped` is
     // terminal, so the wrong row would stay.
-    ['a spec an earlier pass already graded',
+    [
+      'a spec an earlier pass already graded',
       { outcome: 'already-harvested', reconciled: 0, graded: 0 },
-      { state: 'ok', reason: 'already-harvested', detail: 'graded=0 reconciled=0' }],
-  ])('reports the learning step counts for %s', async (_name, harvest, expected) => {
-    const store = new Store();
-    const service = new TaskCloseOutService(
-      store,
-      { curateEndedSession: jest.fn() },
-      { harvestTask: jest.fn().mockResolvedValue(harvest) },
       {
-        inspectTaskWorktree: jest.fn(),
-        removeWorktree: jest.fn(),
-        deleteBranch: jest.fn(),
+        state: 'ok',
+        reason: 'already-harvested',
+        detail: 'graded=0 reconciled=0',
       },
-      logger(),
-    );
+    ],
+  ])(
+    'reports the learning step counts for %s',
+    async (_name, harvest, expected) => {
+      const store = new Store();
+      const service = new TaskCloseOutService(
+        store,
+        { curateEndedSession: jest.fn() },
+        { harvestTask: jest.fn().mockResolvedValue(harvest) },
+        {
+          inspectTaskWorktree: jest.fn(),
+          removeWorktree: jest.fn(),
+          deleteBranch: jest.fn(),
+        },
+        logger(),
+      );
 
-    const run = await service.run(input);
+      const run = await service.run(input);
 
-    expect(run.steps.find((step) => step.step === 'learning')).toMatchObject(
-      expected,
-    );
-  });
+      expect(run.steps.find((step) => step.step === 'learning')).toMatchObject(
+        expected,
+      );
+    },
+  );
 
   it('skips worktree and branch as a clean no-op for an unlinked (evidence-only) run, never probing disk', async () => {
     const store = new Store();
-    const harvestTask = jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 });
+    const harvestTask = jest
+      .fn()
+      .mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 });
     const inspectTaskWorktree = jest.fn();
     const removeWorktree = jest.fn();
     const deleteBranch = jest.fn();
@@ -428,7 +470,9 @@ describe('TaskCloseOutService', () => {
     'bypasses the readiness backoff and respects cleanup opt-in %s',
     async (optedIn) => {
       const store = new Store();
-      const harvestTask = jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 });
+      const harvestTask = jest
+        .fn()
+        .mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 });
       const inspectTaskWorktree = jest
         .fn()
         .mockResolvedValue({ kind: 'already-removed' });
@@ -520,7 +564,11 @@ describe('TaskCloseOutService', () => {
     const harvestTask = jest
       .fn()
       .mockResolvedValueOnce({ outcome: 'harvest-failed' })
-      .mockResolvedValueOnce({ outcome: 'harvested', reconciled: 2, graded: 1 });
+      .mockResolvedValueOnce({
+        outcome: 'harvested',
+        reconciled: 2,
+        graded: 1,
+      });
     const inspectTaskWorktree = jest
       .fn()
       .mockResolvedValue({ kind: 'already-removed' });
@@ -638,7 +686,9 @@ describe('TaskCloseOutService', () => {
     const now = jest.spyOn(Date, 'now').mockReturnValue(0);
     try {
       const store = new Store();
-      const harvestTask = jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 });
+      const harvestTask = jest
+        .fn()
+        .mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 });
       const service = new TaskCloseOutService(
         store,
         { curateEndedSession: jest.fn() },
@@ -745,7 +795,9 @@ describe('TaskCloseOutService', () => {
     const store = new Store();
     store.getOrCreateCloseOut(input);
     const log = logger();
-    const harvestTask = jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 });
+    const harvestTask = jest
+      .fn()
+      .mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 });
     const service = new TaskCloseOutService(
       store,
       { curateEndedSession: jest.fn() },
@@ -789,7 +841,15 @@ describe('TaskCloseOutService', () => {
     const service = new TaskCloseOutService(
       store,
       { curateEndedSession: jest.fn() },
-      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }) },
+      {
+        harvestTask: jest
+          .fn()
+          .mockResolvedValue({
+            outcome: 'harvested',
+            reconciled: 2,
+            graded: 1,
+          }),
+      },
       {
         inspectTaskWorktree: jest.fn(),
         removeWorktree: jest.fn(),
@@ -874,7 +934,15 @@ describe('TaskCloseOutService', () => {
     const service = new TaskCloseOutService(
       store,
       { curateEndedSession: jest.fn() },
-      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }) },
+      {
+        harvestTask: jest
+          .fn()
+          .mockResolvedValue({
+            outcome: 'harvested',
+            reconciled: 2,
+            graded: 1,
+          }),
+      },
       cleanup,
       logger(),
     );
@@ -1067,7 +1135,15 @@ describe('TaskCloseOutService', () => {
     const service = new TaskCloseOutService(
       store,
       { curateEndedSession: jest.fn() },
-      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }) },
+      {
+        harvestTask: jest
+          .fn()
+          .mockResolvedValue({
+            outcome: 'harvested',
+            reconciled: 2,
+            graded: 1,
+          }),
+      },
       cleanup,
       logger(),
     );
@@ -1084,7 +1160,9 @@ describe('TaskCloseOutService', () => {
   it('journals a failed removal after unlink and deletes the branch only after a safe manual retry', async () => {
     const store = new Store();
     const harvest = {
-      harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }),
+      harvestTask: jest
+        .fn()
+        .mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }),
     };
     const reason = 'Dependency link removed, but Git worktree removal failed';
     const cleanup: GitCleanupPort = {
@@ -1149,7 +1227,15 @@ describe('TaskCloseOutService', () => {
     const service = new TaskCloseOutService(
       store,
       { curateEndedSession: jest.fn() },
-      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }) },
+      {
+        harvestTask: jest
+          .fn()
+          .mockResolvedValue({
+            outcome: 'harvested',
+            reconciled: 2,
+            graded: 1,
+          }),
+      },
       cleanup,
       logger(),
     );
@@ -1205,7 +1291,15 @@ describe('TaskCloseOutService', () => {
     const service = new TaskCloseOutService(
       store,
       curation,
-      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }) },
+      {
+        harvestTask: jest
+          .fn()
+          .mockResolvedValue({
+            outcome: 'harvested',
+            reconciled: 2,
+            graded: 1,
+          }),
+      },
       {
         inspectTaskWorktree: jest.fn(),
         removeWorktree: jest.fn(),
@@ -1226,7 +1320,15 @@ describe('TaskCloseOutService', () => {
     const service = new TaskCloseOutService(
       store,
       { curateEndedSession: jest.fn() },
-      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }) },
+      {
+        harvestTask: jest
+          .fn()
+          .mockResolvedValue({
+            outcome: 'harvested',
+            reconciled: 2,
+            graded: 1,
+          }),
+      },
       {
         inspectTaskWorktree: jest.fn(),
         removeWorktree: jest.fn(),
@@ -1257,7 +1359,15 @@ describe('TaskCloseOutService', () => {
     const service = new TaskCloseOutService(
       store,
       { curateEndedSession: jest.fn() },
-      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }) },
+      {
+        harvestTask: jest
+          .fn()
+          .mockResolvedValue({
+            outcome: 'harvested',
+            reconciled: 2,
+            graded: 1,
+          }),
+      },
       {
         inspectTaskWorktree: jest.fn(),
         removeWorktree: jest.fn(),
@@ -1322,7 +1432,15 @@ describe('TaskCloseOutService', () => {
     const service = new TaskCloseOutService(
       store,
       { curateEndedSession: jest.fn() },
-      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }) },
+      {
+        harvestTask: jest
+          .fn()
+          .mockResolvedValue({
+            outcome: 'harvested',
+            reconciled: 2,
+            graded: 1,
+          }),
+      },
       {
         inspectTaskWorktree: jest.fn(),
         removeWorktree: jest.fn(),
@@ -1348,7 +1466,15 @@ describe('TaskCloseOutService', () => {
     const service = new TaskCloseOutService(
       store,
       { curateEndedSession: jest.fn() },
-      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }) },
+      {
+        harvestTask: jest
+          .fn()
+          .mockResolvedValue({
+            outcome: 'harvested',
+            reconciled: 2,
+            graded: 1,
+          }),
+      },
       {
         inspectTaskWorktree: jest.fn(),
         removeWorktree: jest.fn(),
@@ -1389,7 +1515,15 @@ describe('TaskCloseOutService', () => {
       new TaskCloseOutService(
         store,
         { curateEndedSession: jest.fn() },
-        { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested', reconciled: 2, graded: 1 }) },
+        {
+          harvestTask: jest
+            .fn()
+            .mockResolvedValue({
+              outcome: 'harvested',
+              reconciled: 2,
+              graded: 1,
+            }),
+        },
         {
           inspectTaskWorktree: jest.fn(),
           removeWorktree: jest.fn(),
@@ -1429,5 +1563,536 @@ describe('TaskCloseOutService', () => {
       sessionIds: ['original-child'],
     });
     expect(retry.sessions?.closed).toEqual(['original-child']);
+  });
+
+  describe('memory step outcomes', () => {
+    const ran = {
+      kind: 'ran',
+      counts: { extracted: 1, merged: 0, created: 1 },
+      transcript: 'read',
+    };
+    const stalled = {
+      kind: 'stalled',
+      reason: 'curator-queue-wait-timeout',
+      transcript: 'not-read',
+    };
+
+    function memoryHost(curate: jest.Mock) {
+      const log = logger();
+      const store = new Store();
+      const service = new TaskCloseOutService(
+        store,
+        { curateEndedSession: curate } as CurationPort,
+        {
+          harvestTask: jest
+            .fn()
+            .mockResolvedValue({
+              outcome: 'harvested',
+              reconciled: 2,
+              graded: 1,
+            }),
+        },
+        {
+          inspectTaskWorktree: jest.fn(),
+          removeWorktree: jest.fn(),
+          deleteBranch: jest.fn(),
+        },
+        log,
+      );
+      return { log, store, service };
+    }
+    const memoryOf = (run: CloseOutRunRecord) =>
+      run.steps.find((step) => step.step === 'memory');
+
+    it('records counts and done sessions when every session succeeds', async () => {
+      const { log, service } = memoryHost(jest.fn().mockResolvedValue(ran));
+      const run = await service.run({ ...input, sessionIds: ['s1', 's2'] });
+      expect(memoryOf(run)).toMatchObject({ state: 'ok', reason: null });
+      expect(memoryOf(run)?.detail).toBe(
+        `total=2 ran=2 gated=0 stalled=0 failed=0 threw=0 carried=0 done=${sessionRef('s1')},${sessionRef('s2')}`,
+      );
+      expect(log.warn).not.toHaveBeenCalled();
+    });
+
+    it('marks the step partial, logs the failed session and still curates the rest', async () => {
+      const curate = jest
+        .fn()
+        .mockResolvedValueOnce(ran)
+        .mockResolvedValueOnce(stalled)
+        .mockResolvedValueOnce(ran);
+      const { log, service } = memoryHost(curate);
+      const run = await service.run({
+        ...input,
+        sessionIds: ['s1', 's2', 's3'],
+      });
+      expect(curate).toHaveBeenCalledTimes(3);
+      expect(memoryOf(run)).toMatchObject({
+        state: 'failed',
+        reason: 'curation-partial',
+      });
+      expect(memoryOf(run)?.detail).toBe(
+        `total=3 ran=2 gated=0 stalled=1 failed=0 threw=0 carried=0 done=${sessionRef('s1')},${sessionRef('s3')}` +
+          ` todo=${sessionRef('s2')}` +
+          ` | stalled:${sessionRef('s2')}:curator-queue-wait-timeout`,
+      );
+      expect(log.warn).toHaveBeenCalledTimes(1);
+      expect(log.warn).toHaveBeenCalledWith(
+        '[task-close-out] memory curation did not succeed',
+        {
+          runId: run.runId,
+          taskId: input.taskId,
+          sessionId: 's2',
+          sessionRef: sessionRef('s2'),
+          kind: 'stalled',
+          code: 'curator-queue-wait-timeout',
+          error: null,
+        },
+      );
+    });
+
+    it('reports curation-failed when no session succeeds, with a code per result kind', async () => {
+      const curate = jest
+        .fn()
+        .mockResolvedValueOnce({ ...stalled, reason: null })
+        .mockResolvedValueOnce({
+          kind: 'failed',
+          reason: null,
+          observations: 'kept',
+          transcript: 'read-failed',
+        })
+        .mockResolvedValueOnce({ kind: 'threw', stage: 'unexpected' });
+      const { log, service } = memoryHost(curate);
+      const run = await service.run({
+        ...input,
+        sessionIds: ['s1', 's2', 's3'],
+      });
+      expect(memoryOf(run)).toMatchObject({
+        state: 'failed',
+        reason: 'curation-failed',
+      });
+      expect(memoryOf(run)?.detail).toBe(
+        `total=3 ran=0 gated=0 stalled=1 failed=1 threw=1 carried=0 done=` +
+          ` todo=${sessionRef('s1')},${sessionRef('s2')},${sessionRef('s3')}` +
+          ` | stalled:${sessionRef('s1')}:no-reason` +
+          ` | failed:${sessionRef('s2')}:no-reason+kept+transcript-read-failed` +
+          ` | threw:${sessionRef('s3')}:unexpected`,
+      );
+      expect(log.warn).toHaveBeenCalledTimes(3);
+    });
+
+    it('turns an exception into a threw outcome without stopping the other sessions', async () => {
+      const text = [
+        'cannot read /home/someone/.ptah/db.sqlite for someone@example.com',
+        ['token', 'abc123def456'].join('='),
+        ['ghp', 'abcdefghijklmnopqrstuvwxyz0123'].join('_'),
+      ].join(' ');
+      const curate = jest
+        .fn()
+        .mockRejectedValueOnce(
+          Object.assign(new TypeError(text, { cause: new RangeError(text) }), {
+            code: 'ERR_SAMPLE',
+          }),
+        )
+        .mockResolvedValueOnce(ran);
+      const { log, service } = memoryHost(curate);
+      const run = await service.run({ ...input, sessionIds: ['s1', 's2'] });
+      expect(curate).toHaveBeenCalledTimes(2);
+      expect(memoryOf(run)).toMatchObject({
+        state: 'failed',
+        reason: 'curation-partial',
+      });
+      const detail = memoryOf(run)?.detail ?? '';
+      const [, issue] = detail.split(' | ');
+      expect(issue).toBe(
+        `threw:${sessionRef('s1')}:port-rejected:TypeError/ERR_SAMPLE<-RangeError`,
+      );
+      expect(
+        JSON.stringify([detail, jest.mocked(log.warn).mock.calls]),
+      ).not.toMatch(/someone|abc123|ghp_|\.ptah|cannot read/);
+      expect(log.warn).toHaveBeenCalledWith(
+        '[task-close-out] memory curation did not succeed',
+        expect.objectContaining({
+          sessionId: 's1',
+          kind: 'threw',
+          code: 'port-rejected',
+          error: 'TypeError/ERR_SAMPLE<-RangeError',
+        }),
+      );
+    });
+
+    it('treats a malformed port result as threw, never as success', async () => {
+      const { service } = memoryHost(jest.fn().mockResolvedValue(undefined));
+      const run = await service.run({ ...input, sessionIds: ['s1'] });
+      expect(memoryOf(run)).toMatchObject({
+        state: 'failed',
+        reason: 'curation-failed',
+      });
+      expect(memoryOf(run)?.detail).toContain(
+        `threw:${sessionRef('s1')}:invalid-result`,
+      );
+    });
+
+    it('skips the step when every session is gated and stays ok when a gated session sits beside a ran one', async () => {
+      const gated = { kind: 'gated', gate: 'hourly-limit' };
+      const all = memoryHost(jest.fn().mockResolvedValue(gated));
+      const skipped = await all.service.run({
+        ...input,
+        sessionIds: ['s1', 's2'],
+      });
+      expect(memoryOf(skipped)).toMatchObject({
+        state: 'skipped',
+        reason: 'all-sessions-gated',
+        detail:
+          'total=2 ran=0 gated=2 stalled=0 failed=0 threw=0 carried=0 done=',
+      });
+      expect(all.log.warn).not.toHaveBeenCalled();
+
+      const mixed = memoryHost(
+        jest.fn().mockResolvedValueOnce(gated).mockResolvedValueOnce(ran),
+      );
+      const ok = await mixed.service.run({
+        ...input,
+        sessionIds: ['s1', 's2'],
+      });
+      expect(memoryOf(ok)).toMatchObject({ state: 'ok', reason: null });
+      expect(memoryOf(ok)?.detail).toContain('ran=1 gated=1');
+    });
+
+    it('limits the listed issues but keeps the counts complete', async () => {
+      const ids = Array.from({ length: 9 }, (_, i) => `s${i}`);
+      const { service } = memoryHost(jest.fn().mockResolvedValue(stalled));
+      const run = await service.run({ ...input, sessionIds: ids });
+      const parts = (memoryOf(run)?.detail ?? '').split(' | ');
+      expect(parts[0]).toContain('total=9 ran=0 gated=0 stalled=9');
+      expect(parts).toHaveLength(1 + 6 + 1);
+      expect(parts.at(-1)).toBe('+3 more');
+    });
+
+    it('retries only the sessions that did not succeed', async () => {
+      const curate = jest
+        .fn()
+        .mockResolvedValueOnce(ran)
+        .mockResolvedValueOnce(stalled)
+        .mockResolvedValueOnce(ran);
+      const { service } = memoryHost(curate);
+      const first = await service.run({ ...input, sessionIds: ['s1', 's2'] });
+      expect(memoryOf(first)).toMatchObject({
+        state: 'failed',
+        attempts: 1,
+      });
+      const retry = await service.run({ ...input, sessionIds: ['s1', 's2'] });
+      expect(curate).toHaveBeenCalledTimes(3);
+      expect(curate.mock.calls.map(([id]) => id)).toEqual(['s1', 's2', 's2']);
+      expect(memoryOf(retry)).toMatchObject({
+        state: 'ok',
+        reason: null,
+        attempts: 2,
+      });
+      expect(memoryOf(retry)?.detail).toBe(
+        `total=2 ran=2 gated=0 stalled=0 failed=0 threw=0 carried=1 done=${sessionRef('s1')},${sessionRef('s2')}`,
+      );
+    });
+
+    it('keeps the sessions of an earlier attempt that a later attempt leaves out', async () => {
+      const curate = jest
+        .fn()
+        .mockResolvedValueOnce(ran)
+        .mockResolvedValueOnce(stalled)
+        .mockResolvedValueOnce(stalled)
+        .mockResolvedValueOnce(ran);
+      const { service } = memoryHost(curate);
+      await service.run({ ...input, sessionIds: ['s1', 's2'] });
+      await service.run({ ...input, sessionIds: ['s2'] });
+      const last = await service.run({ ...input, sessionIds: ['s1', 's2'] });
+      expect(curate.mock.calls.map(([id]) => id)).toEqual([
+        's1',
+        's2',
+        's2',
+        's2',
+      ]);
+      expect(memoryOf(last)).toMatchObject({ state: 'ok', reason: null });
+    });
+
+    it('keeps the outcomes when the warning log throws', async () => {
+      const curate = jest
+        .fn()
+        .mockResolvedValueOnce(ran)
+        .mockResolvedValueOnce(stalled)
+        .mockResolvedValueOnce(ran);
+      const { log, service } = memoryHost(curate);
+      jest.mocked(log.warn).mockImplementation(() => {
+        throw new Error('log sink failed');
+      });
+      const run = await service.run({
+        ...input,
+        sessionIds: ['s1', 's2', 's3'],
+      });
+      expect(curate).toHaveBeenCalledTimes(3);
+      expect(memoryOf(run)).toMatchObject({
+        state: 'failed',
+        reason: 'curation-partial',
+      });
+      expect(memoryOf(run)?.detail).toContain(
+        `done=${sessionRef('s1')},${sessionRef('s3')}`,
+      );
+    });
+
+    it('does not leave the step running when the error log throws', async () => {
+      const { log, store, service } = memoryHost(
+        jest.fn().mockResolvedValue(ran),
+      );
+      jest.mocked(log.error).mockImplementation(() => {
+        throw new Error('log sink failed');
+      });
+      const real = store.getCloseOut.bind(store);
+      let armed = true;
+      jest.spyOn(store, 'getCloseOut').mockImplementation(() => {
+        if (armed && new Error().stack?.includes('storedMemoryDetail')) {
+          armed = false;
+          throw new Error('store read failed');
+        }
+        return real();
+      });
+      const run = await service.run({ ...input, sessionIds: ['s1'] });
+      expect(memoryOf(run)).toMatchObject({
+        state: 'failed',
+        reason: 'dependency-failed',
+      });
+    });
+
+    it('keeps the saved done list when the step itself fails', async () => {
+      const curate = jest
+        .fn()
+        .mockResolvedValueOnce(ran)
+        .mockResolvedValueOnce(stalled)
+        .mockResolvedValueOnce(ran);
+      const { store, service } = memoryHost(curate);
+      const sessionIds = ['s1', 's2'];
+      await service.run({ ...input, sessionIds });
+      const real = store.getCloseOut.bind(store);
+      let armed = true;
+      jest.spyOn(store, 'getCloseOut').mockImplementation(() => {
+        if (armed && new Error().stack?.includes('curateMemory')) {
+          armed = false;
+          throw new Error('store read failed');
+        }
+        return real();
+      });
+      const broken = await service.run({ ...input, sessionIds });
+      expect(memoryOf(broken)).toMatchObject({
+        state: 'failed',
+        reason: 'dependency-failed',
+      });
+      expect(memoryOf(broken)?.detail).toContain(`done=${sessionRef('s1')}`);
+      const last = await service.run({ ...input, sessionIds });
+      expect(curate.mock.calls.map(([id]) => id)).toEqual(['s1', 's2', 's2']);
+      expect(memoryOf(last)?.state).toBe('ok');
+    });
+
+    it('saves progress after each session that succeeds or fails', async () => {
+      const curate = jest
+        .fn()
+        .mockResolvedValueOnce(ran)
+        .mockResolvedValueOnce(stalled)
+        .mockResolvedValueOnce(ran);
+      const { store, service } = memoryHost(curate);
+      const progress = jest.spyOn(store, 'recordCloseOutStepProgress');
+      await service.run({ ...input, sessionIds: ['s1', 's2', 's3'] });
+      const r = (id: string) => sessionRef(id);
+      expect(progress.mock.calls.map(([, , detail]) => detail)).toEqual([
+        `in-progress done= todo=${r('s1')}`,
+        `in-progress done=${r('s1')}`,
+        `in-progress done=${r('s1')} todo=${r('s2')}`,
+        `in-progress done=${r('s1')} todo=${r('s2')}`,
+        `in-progress done=${r('s1')} todo=${r('s2')},${r('s3')}`,
+        `in-progress done=${r('s1')},${r('s3')} todo=${r('s2')}`,
+      ]);
+    });
+
+    it('does not curate a saved session again after a crash in the loop', async () => {
+      const curate = jest.fn().mockResolvedValue(ran);
+      const { store, service } = memoryHost(curate);
+      const request = { ...input, sessionIds: ['s1', 's2'] };
+      const { record } = service.recordMerge(request);
+      // The first attempt saved s1 and then the process stopped: the step is
+      // still running and its detail is the progress line.
+      store.startCloseOutStep(record.runId, 'memory');
+      store.recordCloseOutStepProgress(
+        record.runId,
+        'memory',
+        `in-progress done=${sessionRef('s1')}`,
+      );
+      const run = await service.run(request);
+      expect(curate.mock.calls.map(([id]) => id)).toEqual(['s2']);
+      expect(memoryOf(run)).toMatchObject({ state: 'ok', reason: null });
+    });
+
+    it('leaves a failed step, its attempts and its done list alone when a retry has no linked sessions', async () => {
+      const curate = jest
+        .fn()
+        .mockResolvedValueOnce(ran)
+        .mockResolvedValueOnce(stalled)
+        .mockResolvedValueOnce(ran);
+      const { service } = memoryHost(curate);
+      const first = await service.run({ ...input, sessionIds: ['s1', 's2'] });
+      for (let scan = 0; scan < 6; scan++) {
+        const empty = await service.run({ ...input, sessionIds: [] });
+        expect(memoryOf(empty)).toMatchObject({
+          state: 'failed',
+          reason: 'curation-partial',
+          attempts: 1,
+          detail: memoryOf(first)?.detail,
+        });
+      }
+      // The links come back, and a manual retry reaches the failed session.
+      service.start({ ...input, sessionIds: ['s1', 's2'] }, true);
+      const last = await service.run({ ...input, sessionIds: ['s1', 's2'] });
+      expect(curate.mock.calls.map(([id]) => id)).toEqual(['s1', 's2', 's2']);
+      expect(memoryOf(last)).toMatchObject({ state: 'ok', reason: null });
+    });
+
+    it('keeps the step failed while a failed session has no link, and retries it when the link is back', async () => {
+      const curate = jest
+        .fn()
+        .mockResolvedValueOnce(ran)
+        .mockResolvedValueOnce(stalled)
+        .mockResolvedValueOnce(ran);
+      const { service } = memoryHost(curate);
+      await service.run({ ...input, sessionIds: ['s1', 's2'] });
+      // The link of the failed session s2 is gone for one attempt.
+      const partial = await service.run({ ...input, sessionIds: ['s1'] });
+      expect(memoryOf(partial)).toMatchObject({
+        state: 'failed',
+        reason: 'curation-partial',
+      });
+      expect(memoryOf(partial)?.detail).toContain(
+        `done=${sessionRef('s1')} todo=${sessionRef('s2')}`,
+      );
+      expect(curate).toHaveBeenCalledTimes(2);
+      // The link is back: only s2 is curated, and the step completes.
+      const last = await service.run({ ...input, sessionIds: ['s1', 's2'] });
+      expect(curate.mock.calls.map(([id]) => id)).toEqual(['s1', 's2', 's2']);
+      expect(memoryOf(last)).toMatchObject({ state: 'ok', reason: null });
+      expect(memoryOf(last)?.detail).not.toContain('todo=');
+    });
+
+    it('saves a failed session in the progress detail, also when it is not processed yet', async () => {
+      const curate = jest
+        .fn()
+        .mockResolvedValueOnce(ran)
+        .mockResolvedValueOnce(stalled)
+        .mockResolvedValueOnce(stalled)
+        .mockResolvedValueOnce(ran)
+        .mockResolvedValueOnce(ran);
+      const { store, service } = memoryHost(curate);
+      // Attempt 1 leaves s1 done, and s2 and s3 failed.
+      await service.run({ ...input, sessionIds: ['s1', 's2', 's3'] });
+      const progress = jest.spyOn(store, 'recordCloseOutStepProgress');
+      // Attempt 2 lists s2 before s3 and lets s3 succeed first: the progress
+      // detail must still hold the failed s2 that is not processed yet.
+      await service.run({ ...input, sessionIds: ['s3', 's2'] });
+      expect(progress.mock.calls[0][2]).toBe(
+        `in-progress done=${sessionRef('s1')},${sessionRef('s3')} todo=${sessionRef('s2')}`,
+      );
+    });
+
+    it('keeps a session that failed before on the list when a retry is gated', async () => {
+      const gated = { kind: 'gated', gate: 'hourly-limit' };
+      const curate = jest
+        .fn()
+        .mockResolvedValueOnce(ran)
+        .mockResolvedValueOnce(stalled)
+        .mockResolvedValueOnce(gated)
+        .mockResolvedValueOnce(ran);
+      const { service } = memoryHost(curate);
+      await service.run({ ...input, sessionIds: ['s1', 's2'] });
+      const gatedRetry = await service.run({
+        ...input,
+        sessionIds: ['s1', 's2'],
+      });
+      expect(memoryOf(gatedRetry)).toMatchObject({
+        state: 'failed',
+        reason: 'curation-partial',
+      });
+      expect(memoryOf(gatedRetry)?.detail).toContain(
+        `todo=${sessionRef('s2')}`,
+      );
+      const last = await service.run({ ...input, sessionIds: ['s1', 's2'] });
+      expect(memoryOf(last)).toMatchObject({ state: 'ok', reason: null });
+    });
+
+    it('saves the removal of a session that was only gated on its first attempt', async () => {
+      const gated = { kind: 'gated', gate: 'in-flight' };
+      const curate = jest.fn().mockResolvedValue(gated);
+      const { store, service } = memoryHost(curate);
+      const progress = jest.spyOn(store, 'recordCloseOutStepProgress');
+      const run = await service.run({ ...input, sessionIds: ['s1'] });
+      expect(progress.mock.calls.map(([, , detail]) => detail)).toEqual([
+        `in-progress done= todo=${sessionRef('s1')}`,
+        'in-progress done=',
+      ]);
+      expect(memoryOf(run)).toMatchObject({
+        state: 'skipped',
+        reason: 'all-sessions-gated',
+      });
+    });
+
+    it('keeps the step failed when the session that was running at a crash has no link', async () => {
+      const curate = jest.fn().mockResolvedValue(ran);
+      const { store, service } = memoryHost(curate);
+      const request = { ...input, sessionIds: ['s1'] };
+      const { record } = service.recordMerge(request);
+      // The process stopped while s2 was curated: s1 is done, s2 is on the list.
+      store.startCloseOutStep(record.runId, 'memory');
+      store.recordCloseOutStepProgress(
+        record.runId,
+        'memory',
+        `in-progress done=${sessionRef('s1')} todo=${sessionRef('s2')}`,
+      );
+      const run = await service.run(request);
+      expect(curate).not.toHaveBeenCalled();
+      expect(memoryOf(run)).toMatchObject({
+        state: 'failed',
+        reason: 'curation-partial',
+      });
+      expect(memoryOf(run)?.detail).toContain(`todo=${sessionRef('s2')}`);
+    });
+
+    it('still skips a first attempt with no linked sessions', async () => {
+      const { service } = memoryHost(jest.fn());
+      const run = await service.run({ ...input, sessionIds: [] });
+      expect(memoryOf(run)).toMatchObject({
+        state: 'skipped',
+        reason: 'no-linked-sessions',
+        detail: null,
+      });
+    });
+
+    it('keeps the earlier successes across repeated failures and a manual retry', async () => {
+      const curate = jest
+        .fn()
+        .mockResolvedValueOnce(ran)
+        .mockResolvedValueOnce(stalled)
+        .mockResolvedValueOnce(stalled)
+        .mockResolvedValueOnce(ran);
+      const { service } = memoryHost(curate);
+      const sessionIds = ['s1', 's2'];
+      await service.run({ ...input, sessionIds });
+      const second = await service.run({ ...input, sessionIds });
+      expect(memoryOf(second)).toMatchObject({
+        state: 'failed',
+        reason: 'curation-partial',
+      });
+      expect(memoryOf(second)?.detail).toContain(`done=${sessionRef('s1')} `);
+      service.start({ ...input, sessionIds }, true);
+      const third = await service.run({ ...input, sessionIds });
+      expect(curate.mock.calls.map(([id]) => id)).toEqual([
+        's1',
+        's2',
+        's2',
+        's2',
+      ]);
+      expect(memoryOf(third)?.state).toBe('ok');
+    });
   });
 });
