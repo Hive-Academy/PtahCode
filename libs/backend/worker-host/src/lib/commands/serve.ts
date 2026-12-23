@@ -26,6 +26,8 @@ export interface ServeChecks {
 }
 
 export interface ServeOptions {
+  /** Supplied only by a complete engine composition. */
+  remoteEngine?: import('./work-watch').HostEngine;
   port: number;
   maxActiveTurns: number;
   paths: WorkerPaths;
@@ -333,7 +335,32 @@ export async function serveCommand(options: ServeOptions): Promise<void> {
         };
         return sessions.handle(method, params, effective, peer);
       };
+      const watch = options.remoteEngine
+        ? await sessions.install({
+            ...options.remoteEngine,
+            paths: options.paths,
+            allowed: (tokenId, workspaceId) =>
+              registry.has(workspaceId) &&
+              tokens
+                .list()
+                .some(
+                  (token) =>
+                    token.tokenId === tokenId &&
+                    !token.revokedAt &&
+                    token.grant.workspaceIds.includes(workspaceId),
+                ),
+            revoke: async (tokenId) => {
+              const record = await tokens.revoke(tokenId);
+              if (record?.revokedAt)
+                service.closeTokenConnections(record.tokenId);
+              return Boolean(record?.revokedAt);
+            },
+          })
+        : undefined;
       const service = new runtime.WorkerService({
+        ...(watch
+          ? { admission: watch.admission, profile2: watch.profile2 }
+          : {}),
         paths: options.paths,
         registry,
         workspacePaths: [],

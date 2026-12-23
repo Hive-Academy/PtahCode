@@ -37,9 +37,12 @@ it('reads the package version adjacent to the worker bundle', async () => {
 });
 
 it('reports the main database state without a path', () => {
-  const container = (unavailable: { reason: string } | null, registered = true) => ({
+  const container = (
+    unavailable: { reason: string } | null,
+    registered = true,
+  ) => ({
     isRegistered: () => registered,
-    resolve: <T,>() => ({ unavailable }) as T,
+    resolve: <T>() => ({ unavailable }) as T,
   });
   expect(mainDatabaseState(container(null))).toEqual({
     open: true,
@@ -222,6 +225,6 @@ it.each(['SIGTERM', 'SIGINT'] as const)(
       await rm(home, { recursive: true, force: true });
     }
   },
-  // The first case loads the engine graph; under a shared verify lock it can exceed 5 s.
-  60_000,
+  // The first case compiles the host graph inside the test; a cold run takes over 45 s.
+  180_000,
 );

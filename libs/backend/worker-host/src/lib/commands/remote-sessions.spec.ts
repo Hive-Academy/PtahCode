@@ -1,3 +1,18 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type {
+  BaselineRecord,
+  EventFrame,
+  HistoryPage,
+} from '@ptah-extension/worker-protocol';
+import {
+  fitLegacy,
+  legacyFrame,
+  legacySnapshot,
+  replayCanonical,
+} from './work-watch';
 import type * as WorkerRuntime from '@ptah-extension/worker-runtime';
 import type {
   HistoryReader,
@@ -6,7 +21,10 @@ import type {
   WorkspaceRegistry,
 } from '@ptah-extension/worker-runtime';
 import type { ISessionDriverLock } from '@ptah-extension/platform-core';
-import type { ISdkPermissionHandler } from '@ptah-extension/shared';
+import type {
+  FlatStreamEventUnion,
+  ISdkPermissionHandler,
+} from '@ptah-extension/shared';
 import {
   createRemoteSessions,
   SESSION_NAME_MAX_LENGTH,
@@ -340,7 +358,11 @@ describe('remote permission expiry (decision 27)', () => {
     jest.advanceTimersByTime(runtime.REMOTE_PERMISSION_TIMEOUT_MS - 1);
     expect(fake.permissions.cancelRequest).not.toHaveBeenCalled();
     jest.advanceTimersByTime(1);
-    expect(fake.permissions.cancelRequest).toHaveBeenCalledWith('req-60', 'host-timeout', 'No answer from the controller within 60 s');
+    expect(fake.permissions.cancelRequest).toHaveBeenCalledWith(
+      'req-60',
+      'host-timeout',
+      'No answer from the controller within 60 s',
+    );
     expect(fake.writer.enqueue).toHaveBeenCalledWith(
       'worker:permission.answered',
       { requestId: 'req-60', decision: 'deny', by: 'Worker timeout' },
@@ -397,7 +419,11 @@ describe('remote permission expiry (decision 27)', () => {
     await outcome;
     expect(fake.permissions.cancelRequest).not.toHaveBeenCalled();
     await jest.advanceTimersByTimeAsync(1);
-    expect(fake.permissions.cancelRequest).toHaveBeenCalledWith('req-held', 'host-timeout', 'No answer from the controller within 60 s');
+    expect(fake.permissions.cancelRequest).toHaveBeenCalledWith(
+      'req-held',
+      'host-timeout',
+      'No answer from the controller within 60 s',
+    );
     expect(fake.permissions.cancelRequest).toHaveBeenCalledTimes(1);
   });
 
@@ -426,7 +452,11 @@ describe('remote permission expiry (decision 27)', () => {
     });
     await jest.advanceTimersByTimeAsync(0);
     expect(fake.permissions.cancelRequest).toHaveBeenCalledTimes(1);
-    expect(fake.permissions.cancelRequest).toHaveBeenCalledWith('req-100', 'host-delivery-failed', 'Too many remote permission requests are pending');
+    expect(fake.permissions.cancelRequest).toHaveBeenCalledWith(
+      'req-100',
+      'host-delivery-failed',
+      'Too many remote permission requests are pending',
+    );
     await jest.advanceTimersByTimeAsync(runtime.REMOTE_PERMISSION_TIMEOUT_MS);
     await outcome;
   });
@@ -751,4 +781,391 @@ describe('session titles (finding D)', () => {
     // 'a' + 127 emoji (255 units) + the ellipsis: no lone surrogate.
     expect(name).toBe('a' + '\u{1F600}'.repeat(127) + '…');
   });
+});
+
+const limit = 1024 * 1024;
+const byteLength = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+const release = join(
+  __dirname,
+  '../../../../../worker-protocol/src/lib/testing/v2.1.4',
+);
+function frozen(value: unknown): unknown {
+  return JSON.parse(
+    execFileSync(process.execPath, [join(release, 'reader.cjs')], {
+      input: JSON.stringify(value),
+      encoding: 'utf8',
+      maxBuffer: 8 * limit,
+    }),
+  );
+}
+function message(messageId: string, delta: string) {
+  const base = { messageId, timestamp: 3, source: 'history' as const };
+  return [
+    {
+      ...base,
+      eventType: 'message_start' as const,
+      id: messageId + '-start',
+      role: 'assistant' as const,
+    },
+    {
+      ...base,
+      eventType: 'text_delta' as const,
+      id: messageId + '-text',
+      blockIndex: 0,
+      delta,
+    },
+    { ...base, eventType: 'message_complete' as const, id: messageId + '-end' },
+  ];
+}
+function baseline(events: readonly FlatStreamEventUnion[]): EventFrame {
+  return {
+    v: 1,
+    kind: 'evt',
+    sessionId: 's1',
+    epoch: 'fixture-epoch',
+    seq: 1,
+    ts: 1,
+    type: 'worker:baseline',
+    payload: { events, historyMark: runtime.historyMark(events) },
+  };
+}
+const noticeEvents = [
+  expect.objectContaining({
+    eventType: 'message_start',
+    role: 'assistant',
+    source: 'history',
+  }),
+  expect.objectContaining({
+    eventType: 'text_delta',
+    delta: 'Older history is not shown.',
+    blockIndex: 0,
+  }),
+  expect.objectContaining({ eventType: 'message_complete' }),
+];
+it('preserves the exact 1 MiB baseline and fits one extra byte without moving the released cursor', () => {
+  const escaped = '語"\\\n'.repeat(5000);
+  const padding = limit - byteLength(baseline(message('old', escaped)));
+  const exact = baseline(message('old', escaped + 'x'.repeat(padding)));
+  expect(byteLength(exact)).toBe(limit);
+  expect(legacyFrame(exact)).toEqual(exact);
+  expect(frozen(exact)).toMatchObject({ ok: true });
+  const over = baseline(message('old', escaped + 'x'.repeat(padding + 1)));
+  expect(byteLength(over)).toBe(limit + 1);
+  const fitted = legacyFrame(over);
+  expect(fitted).toEqual({
+    ...over,
+    payload: { ...(over.payload as BaselineRecord), events: noticeEvents },
+  });
+  expect(byteLength(over)).toBe(limit + 1);
+  expect(
+    frozen([
+      { h: 1, sessionId: 's1', epoch: over.epoch },
+      { s: 1, t: over.type, ts: 1, p: fitted.payload },
+    ]),
+  ).toMatchObject({ ok: true, cursor: { epoch: over.epoch, afterSeq: 1 } });
+}, 20000);
+
+it('keeps a contiguous suffix and reserves a collision-free notice on snapshot, replay and live fan-out', () => {
+  const newest = message('history-notice-0', '最新');
+  const events = [...message('old', 'x'.repeat(limit)), ...newest];
+  const snapshot = legacySnapshot({ mode: 'snapshot', events, live: false });
+  expect(snapshot.events).toEqual([...noticeEvents, ...newest]);
+  expect(new Set(snapshot.events.map((e) => e.id)).size).toBe(6);
+  expect(snapshot.events[0].messageId).not.toBe(newest[0].messageId);
+  expect(
+    byteLength({
+      v: 1,
+      kind: 'res',
+      id: '\u0000'.repeat(64),
+      ok: true,
+      result: snapshot,
+    }),
+  ).toBeLessThanOrEqual(limit);
+  const frame = baseline(events);
+  const replay = legacyFrame(frame);
+  expect(replay.payload).toMatchObject({
+    events: snapshot.events,
+    historyMark: runtime.historyMark(events),
+  });
+  const send = jest.fn();
+  const fan = new runtime.SessionFanOut();
+  const live = fan.subscribe(send, 0, fitLegacy);
+  fan.publish(frame);
+  live.finishReplay();
+  fan.publish({ ...frame, seq: 2 });
+  expect(send.mock.calls).toEqual([[replay], [{ ...replay, seq: 2 }]]);
+});
+
+it('preserves standalone events without message_start or message_complete during legacy truncation', () => {
+  const recent = message('recent', 'kept');
+  const newer = message('newer', 'after');
+  const agentCompleted: FlatStreamEventUnion = {
+    id: 'history-task-t1',
+    eventType: 'agent_completed',
+    timestamp: 4,
+    sessionId: 's1',
+    source: 'history',
+    messageId: 'task_t1',
+    parentToolUseId: 'tool_1',
+    taskId: 't1',
+    status: 'completed',
+    summary: 'done',
+    outputFile: '/tmp/t1.out',
+  };
+
+  // Trailing standalone agent_completed must not discard the preceding message.
+  const trailingEvents: FlatStreamEventUnion[] = [
+    ...message('old', 'x'.repeat(limit)),
+    ...recent,
+    agentCompleted,
+  ];
+  const trailingSnapshot = legacySnapshot({
+    mode: 'snapshot',
+    events: trailingEvents,
+    live: false,
+  });
+  expect(trailingSnapshot.events).toEqual([
+    ...noticeEvents,
+    ...recent,
+    agentCompleted,
+  ]);
+  expect(
+    byteLength({
+      v: 1,
+      kind: 'res',
+      id: '\u0000'.repeat(64),
+      ok: true,
+      result: trailingSnapshot,
+    }),
+  ).toBeLessThanOrEqual(limit);
+  const trailingFrame = legacyFrame(baseline(trailingEvents));
+  expect((trailingFrame.payload as BaselineRecord).events).toEqual([
+    ...noticeEvents,
+    ...recent,
+    agentCompleted,
+  ]);
+
+  // Mid-history standalone event between two kept messages stays intact.
+  const middleEvents: FlatStreamEventUnion[] = [
+    ...message('old', 'x'.repeat(limit)),
+    ...recent,
+    agentCompleted,
+    ...newer,
+  ];
+  const middleSnapshot = legacySnapshot({
+    mode: 'snapshot',
+    events: middleEvents,
+    live: false,
+  });
+  expect(middleSnapshot.events).toEqual([
+    ...noticeEvents,
+    ...recent,
+    agentCompleted,
+    ...newer,
+  ]);
+});
+
+it('keeps trailing standalone events when no framed message fits the legacy budget without emitting broken partial prefixes', () => {
+  const agentCompleted: FlatStreamEventUnion = {
+    id: 'history-task-t2',
+    eventType: 'agent_completed',
+    timestamp: 5,
+    sessionId: 's1',
+    source: 'history',
+    messageId: 'task_t2',
+    parentToolUseId: 'tool_2',
+    taskId: 't2',
+    status: 'completed',
+    summary: 'finished',
+    outputFile: '/tmp/t2.out',
+  };
+  const backgroundCompleted: FlatStreamEventUnion = {
+    id: 'history-bg-t2',
+    eventType: 'background_agent_completed',
+    timestamp: 6,
+    sessionId: 's1',
+    source: 'history',
+    messageId: 'task_t2',
+    toolCallId: 'tool_2',
+    agentId: 'a2',
+    status: 'completed',
+    result: 'finished',
+  };
+
+  // No framed message fits the budget; trailing standalone events must still be kept.
+  const onlyTrailingStandalone: FlatStreamEventUnion[] = [
+    ...message('old', 'x'.repeat(limit)),
+    agentCompleted,
+    backgroundCompleted,
+  ];
+  const trailingSnapshot = legacySnapshot({
+    mode: 'snapshot',
+    events: onlyTrailingStandalone,
+    live: false,
+  });
+  expect(trailingSnapshot.events).toEqual([
+    ...noticeEvents,
+    agentCompleted,
+    backgroundCompleted,
+  ]);
+  expect(
+    byteLength({
+      v: 1,
+      kind: 'res',
+      id: '\u0000'.repeat(64),
+      ok: true,
+      result: trailingSnapshot,
+    }),
+  ).toBeLessThanOrEqual(limit);
+  const trailingFrame = legacyFrame(baseline(onlyTrailingStandalone));
+  expect((trailingFrame.payload as BaselineRecord).events).toEqual([
+    ...noticeEvents,
+    agentCompleted,
+    backgroundCompleted,
+  ]);
+
+  // An unframed partial text_delta before trailing standalone events must not be kept.
+  const unframedDelta: FlatStreamEventUnion = {
+    id: 'unframed-delta',
+    eventType: 'text_delta',
+    timestamp: 4,
+    sessionId: 's1',
+    source: 'history',
+    messageId: 'broken-partial',
+    blockIndex: 0,
+    delta: 'partial prefix',
+  };
+  const withBrokenPrefix: FlatStreamEventUnion[] = [
+    ...message('old', 'x'.repeat(limit)),
+    unframedDelta,
+    agentCompleted,
+  ];
+  expect(
+    legacySnapshot({
+      mode: 'snapshot',
+      events: withBrokenPrefix,
+      live: false,
+    }).events,
+  ).toEqual([...noticeEvents, agentCompleted]);
+
+  // A standalone event interleaved inside an oversized framed message must not
+  // expose an orphan message_complete suffix when the framed message does not fit.
+  const [oldStart, oldDelta, oldComplete] = message('old', 'x'.repeat(limit));
+  const interleavedInOversized: FlatStreamEventUnion[] = [
+    oldStart,
+    oldDelta,
+    agentCompleted,
+    oldComplete,
+  ];
+  expect(
+    legacySnapshot({
+      mode: 'snapshot',
+      events: interleavedInOversized,
+      live: false,
+    }).events,
+  ).toEqual(noticeEvents);
+});
+
+describe('canonical history subscription', () => {
+  let home: string;
+  let log: WorkerRuntime.SessionEventLog;
+  let writer: SessionLogWriter;
+  let channel: WorkerRuntime.HistoryChannel;
+  let subscription: WorkerRuntime.HistorySubscription;
+  const frames: unknown[] = [];
+  beforeEach(async () => {
+    frames.length = 0;
+    home = await mkdtemp(join(tmpdir(), 'host-history-'));
+    log = await runtime.SessionEventLog.open(runtime.workerPaths(home), 's1');
+    writer = new runtime.SessionLogWriter(log, new runtime.SessionFanOut(), {
+      onAppendFailed: jest.fn(),
+    });
+    channel = new runtime.HistoryChannel((frame) => frames.push(frame));
+    const { IdSchema } = await import('@ptah-extension/worker-protocol');
+    subscription = channel.attach(
+      { workspaceId: IdSchema.parse('ws_1'), sessionId: IdSchema.parse('s1') },
+      'attach',
+      async () => true,
+    );
+    subscription.bindLog(log.canonicalEpoch, 0);
+  });
+  afterEach(async () => {
+    channel.clear();
+    await log.close();
+    await rm(home, { recursive: true, force: true });
+  });
+  it.each(['replayed', 'live'])(
+    'sends one history-error for an oversized %s baseline and suppresses all later events',
+    async (phase) => {
+      const payload = baseline(message('too-big', 'x'.repeat(limit))).payload;
+      if (phase === 'live') await replayCanonical(writer, subscription, 0);
+      await writer.enqueue('worker:baseline', payload);
+      await writer.enqueue('worker:turn.begin', { turnId: 't' });
+      if (phase === 'replayed') await replayCanonical(writer, subscription, 0);
+      await settle();
+      await writer.enqueue('worker:turn.end', { turnId: 't' });
+      await settle();
+      expect(frames).toEqual([
+        {
+          v: 1,
+          kind: 'history-error',
+          requestId: 'attach',
+          sessionId: 's1',
+          watermark: { epoch: log.canonicalEpoch, afterSeq: 1 },
+          code: 'TOO_LARGE',
+        },
+      ]);
+      expect(subscription.signal.aborted).toBe(true);
+    },
+  );
+  it('pages complete events before the buffered live tail and stops on detach', async () => {
+    const events = [
+      ...message('a', 'a'.repeat(600000)),
+      ...message('b', '語'.repeat(200000)),
+    ];
+    await writer.enqueue('worker:baseline', baseline(events).payload);
+    const replay = replayCanonical(writer, subscription, 0);
+    const tail = await writer.enqueue('worker:turn.begin', { turnId: 't' });
+    await replay;
+    await settle();
+    const pages = frames.slice(0, 2) as HistoryPage[];
+    expect(pages.map((p) => p.index)).toEqual([0, 1]);
+    expect(pages.flatMap((p) => p.events)).toEqual(events);
+    expect(pages.every((p) => byteLength(p) <= limit)).toBe(true);
+    expect(frames[2]).toEqual({ ...tail, epoch: log.canonicalEpoch });
+    subscription.detach();
+    await writer.enqueue('worker:turn.end', { turnId: 't' });
+    await settle();
+    expect(frames).toHaveLength(3);
+  });
+  it('keeps the frozen corpus cursor unchanged across a canonical-only tail', async () => {
+    const rows = JSON.parse(
+      await readFile(join(release, 'log.json'), 'utf8'),
+    ) as { t: Parameters<SessionLogWriter['enqueue']>[0]; p: unknown }[];
+    for (const row of rows.slice(1)) await writer.enqueue(row.t, row.p);
+    await writer.enqueue2({
+      type: 'worker:settings.confirmed',
+      payload: {
+        generation: 1,
+        revision: 1,
+        confirmed: {
+          mode: 'ask',
+          model: 'm',
+          effort: null,
+          catalogRevision: 1,
+        },
+        planning: false,
+        changedBy: null,
+      },
+    });
+    expect(log.replay(15)).toEqual([]);
+    expect(log.replayCanonical(15)).toHaveLength(1);
+    const projected = log
+      .replay()
+      .map(legacyFrame)
+      .map((f) => ({ s: f.seq, t: f.type, ts: f.ts, p: f.payload }));
+    expect(
+      frozen([{ h: 1, epoch: log.epoch, sessionId: 's1' }, ...projected]),
+    ).toMatchObject({ ok: true, cursor: { epoch: log.epoch, afterSeq: 15 } });
+  }, 15000);
 });
