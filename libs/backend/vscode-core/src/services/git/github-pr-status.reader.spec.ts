@@ -72,8 +72,8 @@ class FakeProcessHandle extends EventEmitter implements SpawnedProcessHandle {
   readonly stdin = null;
   readonly stdout = new PassThrough();
   readonly stderr = new PassThrough();
-  readonly whenSpawned = Promise.resolve(4242);
-  readonly pid = 4242;
+  readonly whenSpawned: Promise<number | null> = Promise.resolve(4242);
+  readonly pid: number | undefined = 4242;
   killed = false;
   exitCode: number | null = null;
 
@@ -151,6 +151,130 @@ describe('GitHubPrStatusReader', () => {
     errorLogs.length = 0;
   });
 
+  describe('resolved gh', () => {
+    const marker = ['synthetic', 'private'].join('-');
+    const command = '/managed/bin/gh';
+    const launchGuard = {
+      fileIdentities: [{ path: command, realpath: command }],
+    };
+    const env = { PATH: '/managed/bin' };
+    const release = jest.fn();
+    const resolution = { command, launchGuard, env, release };
+    const deps = { spawner: fakeSpawner, logger: mockLogger };
+
+    it('launches the guarded executable with a private child environment', async () => {
+      const inherited = {
+        GH_TOKEN: marker,
+        GITHUB_TOKEN: marker,
+        GH_ENTERPRISE_TOKEN: marker,
+        GH_HOST: 'host.invalid',
+      };
+      const previous = process.env;
+      process.env = { ...previous, ...inherited, GH_DEBUG: marker };
+      try {
+        nextProcessOptions = { stderr: marker, exitCode: 1 };
+        const reader = new GitHubPrStatusReader(deps, async () => resolution);
+        const result = await reader.read(root, 'main');
+        expect(recordedRequests[0]).toMatchObject({
+          command,
+          launchGuard,
+          args: listArgs('main'),
+        });
+        expect(recordedRequests[0].env).toEqual({ ...env, ...inherited });
+        expect(resolution.env).toEqual({ PATH: '/managed/bin' });
+        expect(JSON.stringify([result, debugLogs])).not.toContain(marker);
+        expect(release).toHaveBeenCalledTimes(1);
+      } finally {
+        process.env = previous;
+      }
+    });
+
+    it('returns gh-missing without spawning for a null resolution', async () => {
+      const reader = new GitHubPrStatusReader(deps, async () => null);
+      expect(await reader.read(root, 'main')).toEqual({
+        status: 'unavailable',
+        reason: 'gh-missing',
+      });
+      expect(recordedRequests).toHaveLength(0);
+    });
+
+    it('releases a synchronous non-start before retrying a guard refusal once', async () => {
+      const resolveGh = jest.fn(async () => {
+        expect(release.mock.calls.length).toBe(resolveGh.mock.calls.length - 1);
+        return resolution;
+      });
+      const spawner = {
+        spawnProcess: () => {
+          throw Object.assign(new Error(marker), { code: 'ELAUNCHGUARD' });
+        },
+      };
+      const reader = new GitHubPrStatusReader({ ...deps, spawner }, resolveGh);
+      expect(await reader.read(root, 'main')).toEqual({
+        status: 'unavailable',
+        reason: 'failed',
+      });
+      expect(release).toHaveBeenCalledTimes(2);
+      expect(resolveGh).toHaveBeenCalledTimes(2);
+      expect(JSON.stringify(debugLogs)).not.toContain(marker);
+    });
+
+    it('releases on asynchronous proof of non-start even without close', async () => {
+      const handle = Object.assign(new FakeProcessHandle({ deferred: true }), {
+        whenSpawned: Promise.resolve(null),
+        pid: undefined,
+      });
+      const reader = new GitHubPrStatusReader(
+        {
+          ...deps,
+          spawner: { spawnProcess: () => handle },
+        },
+        async () => resolution,
+      );
+      const result = reader.read(root, 'main');
+      await Promise.resolve();
+      handle.emit('error', new Error(marker));
+      expect(await result).toEqual({ status: 'unavailable', reason: 'failed' });
+      expect(release).toHaveBeenCalledTimes(1);
+      handle.release();
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(debugLogs)).not.toContain(marker);
+    });
+
+    it('keeps an update waiting after timeout until the late close', async () => {
+      jest.useFakeTimers();
+      try {
+        nextProcessOptions = { deferred: true };
+        const update = jest.fn();
+        const leaseReleased = new Promise<void>((resolve) =>
+          release.mockImplementation(resolve),
+        );
+        const waitingUpdate = leaseReleased.then(update);
+        const reader = new GitHubPrStatusReader(
+          { ...deps, timeoutMs: 10 },
+          async () => resolution,
+        );
+        const result = reader.read(root, 'main');
+        await Promise.resolve();
+        jest.advanceTimersByTime(1010);
+        expect(await result).toEqual({
+          status: 'unavailable',
+          reason: 'timeout',
+        });
+        expect(spawned[0].killed).toBe(true);
+        spawned[0].emit('exit', 1);
+        spawned[0].emit('error', new Error(marker));
+        expect(release).not.toHaveBeenCalled();
+        expect(update).not.toHaveBeenCalled();
+        spawned[0].release();
+        await waitingUpdate;
+        expect(release).toHaveBeenCalledTimes(1);
+        expect(update).toHaveBeenCalledTimes(1);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+  });
+
   describe('argv and env shape', () => {
     it('runs gh pr list --head <branch> with expected fields and non-interactive env', async () => {
       const samplePrJson = prList('feat/my-branch', {
@@ -181,7 +305,7 @@ describe('GitHubPrStatusReader', () => {
       expect(req.args).toEqual(listArgs('feat/my-branch'));
 
       // Verify non-interactive env variables
-      expect(req.env).toMatchObject(GH_NON_INTERACTIVE_ENV);
+      expect(req.env).toEqual({ ...process.env, ...GH_NON_INTERACTIVE_ENV });
 
       expect(result).toEqual({
         status: 'ok',
