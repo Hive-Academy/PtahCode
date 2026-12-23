@@ -246,6 +246,16 @@
               >
                 Choose this option
               </button>
+              @if (refusedOptionId() === option.id) {
+                <p
+                  class="np-meta m-0 text-base-content-muted"
+                  role="status"
+                  data-testid="choice-changed"
+                >
+                  The choice changed on the page. Check the new text and choose
+                  again.
+                </p>
+              }
             </div>
           }
         </article>

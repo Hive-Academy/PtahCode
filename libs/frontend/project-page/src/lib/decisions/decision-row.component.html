@@ -111,9 +111,19 @@
             [decision]="decision()"
             [name]="'decision-options-' + decision().id"
             [selectedId]="view().pendingOptionId"
+            [selectionReset]="selectionReset()"
             [legend]="'Options for ' + decision().title"
             (picked)="choose.emit($event)"
           />
+        }
+        @if (choiceChanged()) {
+          <p
+            class="np-meta m-0 text-base-content-muted"
+            role="status"
+            data-testid="choice-changed"
+          >
+            The choice changed on the page. Check the new text and choose again.
+          </p>
         }
 
         @switch (view().standing) {

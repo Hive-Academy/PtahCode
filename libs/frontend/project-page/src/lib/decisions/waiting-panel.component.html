@@ -41,6 +41,15 @@
       @for (row of rows(); track row.decision.id; let i = $index) {
         <ptah-decision-row
           [view]="row"
+          [choiceChanged]="
+            activeRefusal()?.decisionId === row.decision.id &&
+            activeRefusal()?.changed === true
+          "
+          [selectionReset]="
+            activeRefusal()?.decisionId === row.decision.id
+              ? activeRefusal()!.reset
+              : null
+          "
           [first]="i === 0"
           [holdsStep]="holdsStep(row)"
           [expanded]="isExpanded(row.decision.id, i)"
