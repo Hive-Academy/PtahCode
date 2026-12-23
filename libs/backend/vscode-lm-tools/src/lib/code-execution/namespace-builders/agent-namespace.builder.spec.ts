@@ -476,6 +476,60 @@ describe('buildAgentNamespace — spawn (non-ptahCli)', () => {
     ).rejects.toThrow('limited child session');
   });
 
+  const LANE_ROWS = [
+    { cli: 'claude', installed: true, messagingMode: 'queue' },
+    { cli: 'codex', installed: true, messagingMode: 'steer' },
+    { cli: 'kimi', installed: true, messagingMode: 'interrupt' },
+  ];
+
+  it.each([
+    ['ask', true, ['claude']],
+    ['auto-edit', true, ['claude']],
+    ['plan', true, ['claude']],
+    ['yolo', true, ['claude', 'codex', 'kimi']],
+    ['ask', false, ['claude', 'codex', 'kimi']],
+  ] as const)('lists for a %s caller (child %s) the lanes %j', async (level, isChild, expected) => {
+    const { deps, mocks } = makeDeps();
+    deps.getParentLevel = () => level;
+    deps.isChildCaller = () => isChild;
+    mocks.detection.detectAll.mockResolvedValue(LANE_ROWS);
+    const rows = await runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
+      buildAgentNamespace(deps).list(),
+    );
+    expect(rows.map((row) => row.cli)).toEqual(expected);
+  });
+
+  it('lists every lane outside a request and for a lane of an unlimited parent', async () => {
+    const { deps, mocks } = makeDeps();
+    mocks.detection.detectAll.mockResolvedValue(LANE_ROWS);
+    expect((await buildAgentNamespace(deps).list()).map((row) => row.cli)).toEqual(['claude', 'codex', 'kimi']);
+    (mocks.processManager as unknown as { findAgentInfo: jest.Mock }).findAgentInfo = jest.fn(() => ({ effectivePolicy: { permission: 'yolo' } }));
+    const rows = await runWithMcpRequestContext({ callerAgentId: 'lane-1' }, () => buildAgentNamespace(deps).list());
+    expect(rows).toHaveLength(3);
+  });
+
+  it('treats a nested call with no lane record as limited, at plan', async () => {
+    const { deps, mocks } = makeDeps();
+    (mocks.processManager as unknown as { findAgentInfo: jest.Mock }).findAgentInfo = jest.fn(() => undefined);
+    mocks.detection.detectAll.mockResolvedValue(LANE_ROWS);
+    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
+    const namespace = buildAgentNamespace(deps);
+    await expect(
+      runWithMcpRequestContext({ callerAgentId: 'lane-gone' }, () =>
+        namespace.spawn({ task: 't', cli: 'codex', pinReason: 'test pin' } as never),
+      ),
+    ).rejects.toThrow('[limited-child-lane-refused]');
+    await runWithMcpRequestContext({ callerAgentId: 'lane-gone' }, () =>
+      namespace.spawn({ task: 't', cli: 'claude', pinReason: 'test pin' } as never),
+    );
+    expect(mocks.processManager.spawn).toHaveBeenCalledWith(
+      expect.objectContaining({ limitedByChild: true, parentLevel: 'plan' }),
+    );
+    expect(
+      (await runWithMcpRequestContext({ callerAgentId: 'lane-gone' }, () => namespace.list())).map((row) => row.cli),
+    ).toEqual(['claude']);
+  });
+
   it('does not limit a lane that a lane of an unlimited parent starts', async () => {
     const { deps, mocks } = makeDeps();
     (mocks.processManager as unknown as { findAgentInfo: jest.Mock }).findAgentInfo = jest.fn(() => ({ effectivePolicy: { permission: 'yolo' } }));

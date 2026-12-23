@@ -660,6 +660,44 @@ export function buildAgentNamespace(
     }
   };
 
+  /**
+   * The limit of the caller of this call. A lane of a limited child that
+   * starts a lane itself keeps the limit and never gets a wider level than the
+   * calling lane. A caller lane with no lane record counts as limited at plan:
+   * a live lane always has a record, so a missing one cannot be proved free.
+   */
+  const readCallerLimit = (rawSessionId: string | undefined) => {
+    const callerAgentId =
+      isMcpRequestInFlight() && !rawSessionId ? getCallerAgentId() : undefined;
+    const lookup = agentProcessManager.findAgentInfo;
+    const callerLane = callerAgentId
+      ? agentProcessManager.findAgentInfo?.(callerAgentId)
+      : undefined;
+    const callerLaneLimited =
+      callerLane?.limitedByChild === true ||
+      (callerAgentId !== undefined && lookup !== undefined && callerLane === undefined);
+    const parentLevel = rawSessionId
+      ? getParentLevel?.(rawSessionId)
+      : callerLaneLimited
+        ? callerLane?.effectivePolicy?.permission &&
+          callerLane.effectivePolicy.permission !== 'yolo'
+          ? callerLane.effectivePolicy.permission
+          : 'plan'
+        : undefined;
+    const limitedByChild =
+      callerLaneLimited ||
+      (rawSessionId !== undefined &&
+        parentLevel !== undefined &&
+        parentLevel !== 'yolo' &&
+        isChildCaller?.(rawSessionId) === true);
+    // A child at yolo: the host records that the lane has no limit.
+    const unrestrictedByChild =
+      rawSessionId !== undefined &&
+      parentLevel === 'yolo' &&
+      isChildCaller?.(rawSessionId) === true;
+    return { parentLevel, limitedByChild, unrestrictedByChild };
+  };
+
   const executeNamespaceSpawn = async (
     rawRequest: UntypedSpawnRequest,
     admission?: SpawnAdmission,
@@ -695,32 +733,7 @@ export function buildAgentNamespace(
         const activeSessionId = rawSessionId
           ? resolveCallerParentId(rawSessionId)
           : undefined;
-        // A lane of a limited child that starts a lane itself: the new lane
-        // keeps the limit and never gets a wider level than the calling lane.
-        const callerLane =
-          isMcpRequestInFlight() && !rawSessionId && getCallerAgentId()
-            ? agentProcessManager.findAgentInfo?.(getCallerAgentId() as string)
-            : undefined;
-        const callerLaneLimited = callerLane?.limitedByChild === true;
-        const parentLevel = rawSessionId
-          ? getParentLevel?.(rawSessionId)
-          : callerLaneLimited
-            ? callerLane?.effectivePolicy?.permission &&
-              callerLane.effectivePolicy.permission !== 'yolo'
-              ? callerLane.effectivePolicy.permission
-              : 'plan'
-            : undefined;
-        const limitedByChild =
-          callerLaneLimited ||
-          (rawSessionId !== undefined &&
-            parentLevel !== undefined &&
-            parentLevel !== 'yolo' &&
-            isChildCaller?.(rawSessionId) === true);
-        // A child at yolo: the host records that the lane has no limit.
-        const unrestrictedByChild =
-          rawSessionId !== undefined &&
-          parentLevel === 'yolo' &&
-          isChildCaller?.(rawSessionId) === true;
+        const { parentLevel, limitedByChild, unrestrictedByChild } = readCallerLimit(rawSessionId);
 
         const boundRoute = getBoundSpawnRoute(namespace);
         const bridgeCaller = codeModeRouteCaller.getStore();
@@ -771,8 +784,17 @@ export function buildAgentNamespace(
             },
           );
           if (resolution.refusal) {
-            auditSpawnRefusal(boundRoute, auditContext, resolution.audit, resolution.refusal, resolution.spawnArgs);
-            throw new SpawnRouteRefusal(resolution.refusal, resolution.audit);
+            // A limited child sees only the lanes that it may start, so name the reason.
+            const refusal = limitedByChild
+              ? {
+                  ...resolution.refusal,
+                  message:
+                    `[limited-child-lane-refused] No lane that a limited child may start is available. ` +
+                    `${resolution.refusal.message}`,
+                }
+              : resolution.refusal;
+            auditSpawnRefusal(boundRoute, auditContext, resolution.audit, refusal, resolution.spawnArgs);
+            throw new SpawnRouteRefusal(refusal, resolution.audit);
           }
           codeModeResolution = resolution;
           route = resolution.spawnArgs.route;
@@ -1533,5 +1555,15 @@ export function buildAgentNamespace(
   };
   commonSpawnMethods.add(namespace.spawn);
   commonSpawnMethods.add(namespace.executeSpawn);
+  // A limited child sees, and so ranks and routes, only the lanes that it may start.
+  const listAllLanes = namespace.list;
+  namespace.list = async () => {
+    const rows = await listAllLanes();
+    const rawSessionId = isMcpRequestInFlight()
+      ? getCallerSessionId()?.trim() || undefined
+      : undefined;
+    if (!readCallerLimit(rawSessionId).limitedByChild) return rows;
+    return rows.filter((row) => limitedChildLaneRefusal(row.cli, true) === undefined);
+  };
   return namespace;
 }
