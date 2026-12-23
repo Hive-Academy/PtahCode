@@ -327,6 +327,7 @@ describe('applyOutbox', () => {
   });
 
   it.each([
+    ['recommendation', { recommended: false }],
     ['selected label', { label: 'Paid' }],
     ['cost later', { costLater: '$500/month' }],
     ['cost now', { costNow: '$500 upfront' }],
@@ -374,7 +375,7 @@ describe('applyOutbox', () => {
     const saved = reload(record(confirmation(open)));
     const other = open.options[1];
     const file = makeState({ decisions: [{
-      ...open, options: [editOther ? { ...other, costLater: 'Extra' } : other, open.options[0]],
+      ...open, options: [editOther ? { ...other, recommended: true } : other, open.options[0]],
       status: 'decided', answer: 'sso',
     }] });
     const view = applyOutbox(file, reconcileOutbox(saved, file));

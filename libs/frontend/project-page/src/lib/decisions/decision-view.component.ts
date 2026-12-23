@@ -22,6 +22,7 @@ import {
 } from 'lucide-angular';
 import { PtahButtonDirective } from '@ptah-extension/ui';
 import type {
+  ProjectDecision,
   ProjectDecisionOption,
   ProjectPart,
 } from '@ptah-extension/shared';
@@ -315,8 +316,8 @@ export class DecisionViewComponent {
     );
   }
 
-  protected confirm(optionId: string): void {
-    this.outbox.confirmChoice(this.rootKey(), this.decisionId(), optionId);
+  protected confirm(decision: ProjectDecision, optionId: string): void {
+    this.outbox.confirmChoice(this.rootKey(), decision, optionId);
   }
 
   private stage(optionId: string): void {

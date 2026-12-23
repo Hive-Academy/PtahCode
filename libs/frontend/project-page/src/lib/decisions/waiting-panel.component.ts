@@ -168,7 +168,7 @@ export class WaitingPanelComponent {
   }
 
   private stage(
-    decision: Pick<ProjectDecision, 'id' | 'title' | 'options'>,
+    decision: ProjectDecision,
     optionId: string,
   ): void {
     const staged = stageAnswer(
@@ -189,7 +189,7 @@ export class WaitingPanelComponent {
     );
   }
 
-  protected confirm(decisionId: string, optionId: string): void {
-    this.outbox.confirmChoice(this.rootKey(), decisionId, optionId);
+  protected confirm(decision: ProjectDecision, optionId: string): void {
+    this.outbox.confirmChoice(this.rootKey(), decision, optionId);
   }
 }

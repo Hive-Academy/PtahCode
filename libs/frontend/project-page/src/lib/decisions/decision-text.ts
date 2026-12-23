@@ -150,7 +150,7 @@ export function stageAnswer(
   outbox: Pick<ProjectOutboxService, 'draftDecision' | 'composeDrafted'>,
   rootKey: string,
   tabId: string | null,
-  decision: Pick<ProjectDecision, 'id' | 'title' | 'options'>,
+  decision: ProjectDecision,
   optionId: string,
 ): boolean {
   const drafted = outbox.draftDecision(rootKey, decision, optionId);

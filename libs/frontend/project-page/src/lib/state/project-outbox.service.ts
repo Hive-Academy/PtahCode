@@ -192,18 +192,21 @@ export class ProjectOutboxService {
 
   public draftDecision(
     rootKey: string,
-    decision: Pick<ProjectDecision, 'id' | 'title' | 'options'>,
+    decision: ProjectDecision,
     optionId: string,
   ): boolean {
     const storedDecision = this.store.entry(rootKey)().state?.decisions.find((item) => item.id === decision.id);
     if (!storedDecision) return false;
     const option = decision.options.find((o) => o.id === optionId);
-    if (!option) return false;
+    const storedOption = storedDecision.options.find((o) => o.id === optionId);
+    if (!option || !storedOption) return false;
+    const fingerprint = choiceFingerprint(decision, option);
+    if (fingerprint !== choiceFingerprint(storedDecision, storedOption)) return false;
     return this.draft(rootKey, {
       kind: 'decision',
       targetId: decision.id,
       value: option.id,
-      fingerprint: choiceFingerprint({ ...storedDecision, ...decision }, option),
+      fingerprint,
       text: decisionAnswerText(decision, option.label),
     });
   }
@@ -365,21 +368,24 @@ export class ProjectOutboxService {
   /** "Yes, this is my choice": the user's own word for the option the file holds. */
   public confirmChoice(
     rootKey: string,
-    decisionId: string,
+    decision: ProjectDecision,
     optionId: string,
-  ): void {
+  ): boolean {
+    const current = this.store.entry(rootKey)().state?.decisions.find((item) => item.id === decision.id);
+    const option = decision.options.find((item) => item.id === optionId);
+    const currentOption = current?.options.find((item) => item.id === optionId);
+    if (!current || !option || !currentOption) return false;
+    const fingerprint = choiceFingerprint(decision, option);
+    if (fingerprint !== choiceFingerprint(current, currentOption)) return false;
     this.ensureLoaded(rootKey);
     const record = this.records().get(rootKey) ?? emptyOutboxRecord();
-    const decision = this.store.entry(rootKey)().state?.decisions.find((item) => item.id === decisionId);
-    const option = decision?.options.find((item) => item.id === optionId);
-    if (!decision || !option) return;
-    const fingerprint = choiceFingerprint(decision, option);
     this.write(rootKey, {
       ...record,
       stateId: record.stateId || this.currentStateId(rootKey),
-      confirmations: { ...record.confirmations, [decisionId]: optionId },
-      confirmationFingerprints: { ...record.confirmationFingerprints, [decisionId]: fingerprint },
+      confirmations: { ...record.confirmations, [decision.id]: optionId },
+      confirmationFingerprints: { ...record.confirmationFingerprints, [decision.id]: fingerprint },
     });
+    return true;
   }
 
   /** "Decide later". Never answers; it only moves the row down the list. */

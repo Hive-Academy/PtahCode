@@ -490,8 +490,8 @@ export function choiceFingerprint(
   option: ProjectDecisionOption,
 ): string {
   const content = Object.entries(decision).filter(([key]) => !decisionMetadata.has(key));
-  // The caller matches the option by id. Recommendation is a marker on that choice.
-  const terms = Object.entries(option).filter(([key]) => key !== 'id' && key !== 'recommended');
+  // The caller matches the option by id; all other chosen-option terms matter.
+  const terms = Object.entries(option).filter(([key]) => key !== 'id');
   return canonicalJson([Object.fromEntries(content), Object.fromEntries(terms)]);
 }
 

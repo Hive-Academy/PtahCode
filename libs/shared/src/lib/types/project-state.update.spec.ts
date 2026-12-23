@@ -961,6 +961,7 @@ describe('applyProjectStateUpdate costly decision removal and rewrite', () => {
   });
 
   it.each([
+    ['recommended', { recommended: true }],
     ['costNow', { costNow: 'Setup fee' }],
     ['costLater', { costLater: '$500/month' }],
     ['profile.cost', { profile: { cost: 'Subscription' } }],
