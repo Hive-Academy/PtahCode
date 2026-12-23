@@ -947,6 +947,91 @@ describe('KnowledgeStateService', () => {
     expect(service.error()).toBe('host busy');
   });
 
+  describe('base list reads that overlap', () => {
+    async function openReviewWithOneBase() {
+      rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
+      rpc.listSources.mockResolvedValue({ sources: [source('s1')] });
+      rpc.getReview.mockResolvedValue({
+        sourceId: 's1',
+        syncState: 'review',
+        documents: [reviewDoc('d1'), reviewDoc('d2')],
+        rejectedCount: 0,
+        flaggedCount: 0,
+        pendingChunkCount: 0,
+      });
+      await service.refreshBases();
+      await service.openReview('s1');
+    }
+
+    it('an older explicit read that ends first does not end the loading of a newer one', async () => {
+      const releases: ((value: { bases: unknown[] }) => void)[] = [];
+      rpc.listBases.mockImplementation(
+        () => new Promise((resolve) => releases.push(resolve)),
+      );
+      rpc.listSources.mockResolvedValue({ sources: [] });
+
+      const first = service.refreshBases();
+      const second = service.refreshBases();
+      releases[0]({ bases: [] });
+      await first;
+
+      expect(service.basesState()).toBe('loading');
+
+      releases[1]({ bases: [] });
+      await second;
+      expect(service.basesState()).toBe('ready');
+    });
+
+    it('a totals read that replaced an explicit read ends its loading state', async () => {
+      await openReviewWithOneBase();
+      // The explicit read never answers.
+      rpc.listBases.mockImplementationOnce(() => new Promise(() => undefined));
+      void service.refreshBases();
+      rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
+
+      await service.setDecision('d1', 'exclude');
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(service.basesState()).toBe('ready');
+    });
+
+    it('an older totals read that fails after a newer one succeeded stays silent', async () => {
+      await openReviewWithOneBase();
+      const settle: {
+        resolve: (value: { bases: unknown[] }) => void;
+        reject: (error: Error) => void;
+      }[] = [];
+      rpc.listBases.mockImplementation(
+        () =>
+          new Promise((resolve, reject) => settle.push({ resolve, reject })),
+      );
+
+      await service.setDecision('d1', 'exclude');
+      await service.setDecision('d2', 'exclude');
+      settle[1].resolve({ bases: [base('b1')] });
+      await Promise.resolve();
+      settle[0].reject(new Error('old totals failed'));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(service.error()).toBeNull();
+    });
+
+    it('a totals read that lacks the selected base drops the selection', async () => {
+      await openReviewWithOneBase();
+      expect(service.selectedBaseId()).toBe('b1');
+      rpc.listBases.mockResolvedValue({ bases: [] });
+
+      await service.setDecision('d1', 'exclude');
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(service.selectedBaseId()).toBeNull();
+      expect(service.sources()).toEqual([]);
+    });
+  });
+
   it('deleteSource() records the whole cascade as a receipt', async () => {
     rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
     rpc.listSources.mockResolvedValue({ sources: [source('s1')] });

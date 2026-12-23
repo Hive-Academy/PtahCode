@@ -122,6 +122,12 @@ export class KnowledgeStateService implements MessageHandler {
    * a base that was created since, or bring back older totals.
    */
   private baseReadSeq = 0;
+  /**
+   * Numbers only the explicit reads (`refreshBases`) and `createBase`. Only the
+   * newest of them may settle the `loading` state, so an older explicit read
+   * cannot end the loading state of a newer one.
+   */
+  private baseLoadSeq = 0;
   /** True once a failed poll has shown its error, until a read succeeds. */
   private pollErrorShown = false;
 
@@ -329,23 +335,15 @@ export class KnowledgeStateService implements MessageHandler {
   public async refreshBases(): Promise<void> {
     this._basesState.set('loading');
     const seq = ++this.baseReadSeq;
+    const load = ++this.baseLoadSeq;
     try {
       const { bases } = await this.rpc.listBases();
       // An older answer must not replace newer rows, and must not drop the
       // selection because it predates a base that was created since.
       const newest = seq === this.baseReadSeq;
-      if (newest) this._bases.set(bases);
-      this._basesState.set('ready');
-      const selected = this._selectedBaseId();
-      if (
-        newest &&
-        selected !== null &&
-        !bases.some((base) => base.id === selected)
-      ) {
-        this._selectedBaseId.set(null);
-        this._sources.set([]);
-        this._sourcesState.set('idle');
-      }
+      if (newest) this.installBases(bases);
+      // An older explicit read must not end the loading state of a newer one.
+      if (load === this.baseLoadSeq) this._basesState.set('ready');
       // Choose from the rows on screen, not from an answer that was not used.
       const shown = newest ? bases : this._bases();
       if (this._selectedBaseId() === null && shown.length > 0) {
@@ -362,9 +360,26 @@ export class KnowledgeStateService implements MessageHandler {
         this._error.set(
           messageOf(error, 'The knowledge bases could not be read.'),
         );
-      } else if (this._basesState() === 'loading') {
+      } else if (
+        load === this.baseLoadSeq &&
+        this._basesState() === 'loading'
+      ) {
         this._basesState.set('ready');
       }
+    }
+  }
+
+  /**
+   * Writes an accepted base list. A list that no longer holds the selected
+   * base drops the selection and its sources, whichever read brought it.
+   */
+  private installBases(bases: readonly KnowledgeBaseEntry[]): void {
+    this._bases.set(bases);
+    const selected = this._selectedBaseId();
+    if (selected !== null && !bases.some((base) => base.id === selected)) {
+      this._selectedBaseId.set(null);
+      this._sources.set([]);
+      this._sourcesState.set('idle');
     }
   }
 
@@ -381,6 +396,7 @@ export class KnowledgeStateService implements MessageHandler {
       );
       // A read that began before this change would hide the new base.
       this.baseReadSeq += 1;
+      this.baseLoadSeq += 1;
       this._bases.update((bases) => [...bases, base]);
       this._basesState.set('ready');
       await this.selectBase(base.id);
@@ -518,11 +534,17 @@ export class KnowledgeStateService implements MessageHandler {
     const seq = ++this.baseReadSeq;
     try {
       const { bases } = await this.rpc.listBases();
-      if (seq === this.baseReadSeq) this._bases.set(bases);
+      if (seq === this.baseReadSeq) {
+        this.installBases(bases);
+        // This read replaced an explicit read that has not answered yet: its
+        // list is the one on screen, so the loading state ends here.
+        if (this._basesState() === 'loading') this._basesState.set('ready');
+      }
     } catch (error: unknown) {
       // The header would keep old totals with nothing to say so: show it, but
-      // never replace a message that is already on screen.
-      if (this._error() === null) {
+      // never replace a message that is already on screen. An older read that
+      // fails after a newer one stays silent.
+      if (seq === this.baseReadSeq && this._error() === null) {
         this._error.set(
           messageOf(error, 'The knowledge base totals could not be refreshed.'),
         );
