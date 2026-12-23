@@ -4,6 +4,7 @@ import {
   computed,
   inject,
   input,
+  output,
   signal,
   type OnInit,
 } from '@angular/core';
@@ -55,6 +56,8 @@ const ASK_TIMEOUT_MS = 150_000;
           <p role="status">
             @if (loadingModels() && connection() !== 'anthropic') {
               Waiting for your answer in the dialog or for the local model list…
+            } @else if (saving()) {
+              Saving the Pi model…
             } @else if (busy()) {
               Loading Pi settings…
             }
@@ -192,33 +195,41 @@ const ASK_TIMEOUT_MS = 150_000;
                 Save Pi model
               </button>
             }
-            @if (s.choice; as saved) {
-              <div
-                class="flex flex-wrap items-center gap-[var(--ptah-gap-inline)]"
-              >
-                <span role="status"
-                  >Consent for {{ savedName() ?? 'the saved connection' }}:
-                  {{ s.consent ? 'Granted' : 'Required on first chat' }}</span
+            @for (item of s.sources; track item.connectionId) {
+              @let granted =
+                item.consent ??
+                (s.choice?.connectionId === item.connectionId
+                  ? s.consent
+                  : undefined);
+              @if (granted || (granted === false && !item.reason)) {
+                <div
+                  class="flex flex-wrap items-center gap-[var(--ptah-gap-inline)]"
                 >
-                @if (s.consent) {
-                  <button
-                    ptahButton
-                    type="button"
-                    [attr.aria-disabled]="busy()"
-                    (click)="
-                      change(
-                        {
-                          action: 'withdraw',
-                          connectionId: saved.connectionId,
-                        },
-                        source
-                      )
-                    "
+                  <span role="status"
+                    >Consent for {{ item.name }}:
+                    {{ granted ? 'Granted' : 'Required on first chat' }}</span
                   >
-                    Withdraw
-                  </button>
-                }
-              </div>
+                  @if (granted) {
+                    <button
+                      ptahButton
+                      type="button"
+                      [attr.aria-disabled]="busy()"
+                      [attr.aria-label]="'Withdraw consent for ' + item.name"
+                      (click)="
+                        change(
+                          {
+                            action: 'withdraw',
+                            connectionId: item.connectionId,
+                          },
+                          source
+                        )
+                      "
+                    >
+                      Withdraw
+                    </button>
+                  }
+                </div>
+              }
             }
             <p role="status">{{ statusText[s.status] }}</p>
           </fieldset>
@@ -229,6 +240,8 @@ const ASK_TIMEOUT_MS = 150_000;
 })
 export class PiSettingsComponent implements OnInit {
   private readonly rpc = inject(ClaudeRpcService);
+  readonly modelSaved = output<void>();
+  readonly saving = signal(false);
   readonly initiallyOpen = input(false);
   protected readonly notice = signal('');
   protected readonly state = signal<PiSettingsResult | undefined>(undefined);
@@ -281,6 +294,7 @@ export class PiSettingsComponent implements OnInit {
     const sequence = ++this.sequence;
     this.loadingModels.set(action.action === 'models');
     this.busy.set(true);
+    this.saving.set(action.action === 'save');
     this.error.set('');
     this.notice.set('');
     try {
@@ -312,7 +326,8 @@ export class PiSettingsComponent implements OnInit {
         return;
       }
       this.state.set(s);
-      if (action.action === 'withdraw' && !s.consent) fallback?.focus();
+      if (action.action === 'save') this.modelSaved.emit();
+      if (action.action === 'withdraw' && !s.reason) fallback?.focus();
       if (s.supported && s.reason) this.error.set(s.reason);
       if (action.action === 'models') {
         this.showModels(s, action.connectionId);
@@ -339,6 +354,7 @@ export class PiSettingsComponent implements OnInit {
     } finally {
       if (sequence === this.sequence) {
         this.busy.set(false);
+        this.saving.set(false);
         this.loadingModels.set(false);
       }
     }
@@ -361,8 +377,10 @@ export class PiSettingsComponent implements OnInit {
         saved.model === action.model &&
         saved.contextWindow === action.contextWindow &&
         saved.outputLimit === action.outputLimit
-      )
+      ) {
         this.error.set('');
+        this.modelSaved.emit();
+      }
     } catch {
       // degradation-audit: reported — the form shows the failed check and offers a reload.
       if (sequence !== this.sequence) return;

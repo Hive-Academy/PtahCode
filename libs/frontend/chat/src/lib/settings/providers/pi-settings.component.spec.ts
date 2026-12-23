@@ -42,6 +42,41 @@ async function setup(patch: Partial<PiSettingsResult> = {}, failure?: string) {
   return { root, rpc, state, settle };
 }
 describe('Pi settings', () => {
+  it('withdraws Anthropic while Studio remains the saved source', async () => {
+    const sources = [
+      {
+        sourceId: 'anthropic' as const,
+        connectionId: 'anthropic',
+        name: 'Anthropic',
+        consent: true,
+      },
+      {
+        sourceId: 'unsloth-local' as const,
+        connectionId: 'studio',
+        name: 'Studio',
+        consent: false,
+      },
+    ];
+    const { root, rpc, state, settle } = await setup({ sources });
+    const withdraw = root.querySelector<HTMLButtonElement>(
+      '[aria-label="Withdraw consent for Anthropic"]',
+    );
+    expect(withdraw).not.toBeNull();
+    rpc.call.mockResolvedValueOnce(
+      rpcSuccess({
+        ...state,
+        sources: sources.map((s) => ({ ...s, consent: false })),
+      }),
+    );
+    withdraw?.click();
+    await settle();
+    expect(rpc.call).toHaveBeenLastCalledWith('provider:piSettings', {
+      action: 'withdraw',
+      connectionId: 'anthropic',
+    });
+    expect(root.querySelector('select')?.value).toBe('studio');
+    expect(root.textContent).not.toContain('Withdraw');
+  });
   it('names the model source and keeps the exact subscription guidance', async () => {
     const { root } = await setup();
     expect(root.querySelector('summary')?.textContent).toContain(

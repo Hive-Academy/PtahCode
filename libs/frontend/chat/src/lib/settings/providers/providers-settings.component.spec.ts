@@ -34,6 +34,8 @@ import {
 } from '@ptah-extension/shared';
 import type {
   AuthVerifyDraftConnectionResult,
+  PiSettingsAction,
+  PiSettingsResult,
   CodexHomeSnapshot,
   CodexCommandResult,
   ConfigGetScopesResult,
@@ -101,6 +103,7 @@ const SHELL_LOADER = {
   template: '<p>Wizard draft stays mounted</p>',
 })
 class WizardStub {
+  readonly piModelSaved = output<void>();
   readonly piSettingsAvailable = input(false);
   readonly open = input(false);
   readonly deepLinkProviderId = input('');
@@ -3829,6 +3832,9 @@ describe('ProvidersSettingsComponent named Claude accounts (P5 F5, D41)', () => 
     isElectron: boolean,
     claude: ProvidersConnection = claudeCli,
     isRemoteClient = false,
+    piSettings?: (
+      action: PiSettingsAction,
+    ) => PiSettingsResult | Promise<PiSettingsResult>,
   ) {
     Object.defineProperty(Element.prototype, 'scrollIntoView', {
       writable: true,
@@ -3841,16 +3847,18 @@ describe('ProvidersSettingsComponent named Claude accounts (P5 F5, D41)', () => 
     state.route.set(ready(route));
     accounts = new AccountsFake();
     ambient = new AmbientFake();
-    await TestBed.configureTestingModule({
+    const module = TestBed.configureTestingModule({
       imports: [ProvidersSettingsComponent],
       providers: [
         { provide: ProvidersSettingsStateService, useValue: state },
         {
           provide: ClaudeRpcService,
           useValue: {
-            call: jest.fn(async (method: string) =>
+            call: jest.fn(async (method: string, action: PiSettingsAction) =>
               method === 'provider:piSettings'
-                ? piSettingsRead
+                ? piSettings
+                  ? new RpcResult(true, await piSettings(action))
+                  : piSettingsRead
                 : new RpcResult(true, { models: [] }),
             ),
           },
@@ -3861,12 +3869,13 @@ describe('ProvidersSettingsComponent named Claude accounts (P5 F5, D41)', () => 
         SHELL_LOADER,
         SettingsSaveFeedbackService,
       ],
-    })
-      .overrideComponent(ProvidersSettingsComponent, {
+    });
+    if (!piSettings)
+      module.overrideComponent(ProvidersSettingsComponent, {
         remove: { imports: [ProviderSetupWizardComponent] },
         add: { imports: [WizardStub] },
-      })
-      .compileComponents();
+      });
+    await module.compileComponents();
     fixture = TestBed.createComponent(ProvidersSettingsComponent);
     element = document.body;
     await render();
@@ -4114,9 +4123,156 @@ describe('ProvidersSettingsComponent named Claude accounts (P5 F5, D41)', () => 
         await render();
         expect(card(pi.id)).toBeNull();
         expect(
+          fixture.componentInstance['offeredProviderSessionIds'](),
+        ).not.toContain(pi.id);
+        expect(
           fixture.componentInstance['catalog']().map((entry) => entry.id),
         ).not.toContain(pi.id);
       }
+    },
+  );
+
+  it.each(['Close', 'Escape'])(
+    'refreshes the Pi card after a wizard save and closes with %s',
+    async (dismiss) => {
+      const pi = {
+        ...connection('ptah-pi'),
+        name: 'Pi',
+        authMode: 'cli' as const,
+        configured: false,
+      };
+      const state: PiSettingsResult = {
+        supported: true,
+        status: 'unconfigured',
+        consent: false,
+        sources: [
+          { name: 'Studio', connectionId: 'studio', sourceId: 'unsloth-local' },
+        ],
+      };
+      let finishSave!: () => void;
+      const saving = new Promise<void>((resolve) => (finishSave = resolve));
+      await setup(true, claudeCli, false, (action) => {
+        if (action.action === 'models')
+          return { ...state, models: [{ id: 'local', contextWindow: 8192 }] };
+        if (action.action === 'save') {
+          state.status = 'ready';
+          state.choice = {
+            ...action,
+            outputLimit: 4096,
+            sourceId: 'unsloth-local',
+            promptProfile: 'small',
+            toolProfile: 'coding',
+          };
+          return saving.then(() => state);
+        }
+        return state;
+      });
+      stateStub.connections.set(ready([pi]));
+      stateStub.route.set(
+        ready({
+          ...route,
+          providers: [{ id: pi.id, type: 'cli', status: 'not-installed' }],
+        }),
+      );
+      stateStub.refreshRoute.mockImplementation(async () => {
+        stateStub.route.set(
+          ready({
+            ...route,
+            providers: [{ id: pi.id, type: 'cli', status: 'connected' }],
+          }),
+        );
+        return undefined;
+      });
+      stateStub.refreshConnections.mockImplementation(async () => {
+        stateStub.connections.set(
+          ready([{ ...pi, configured: !!state.choice }]),
+        );
+        return undefined;
+      });
+      await render();
+      expect(card(pi.id)?.textContent).toContain(
+        PI_UNCONFIGURED_STATUS.signInHint,
+      );
+      element
+        .querySelector<HTMLButtonElement>('[data-testid="connect-provider"]')
+        ?.click();
+      await render();
+      element
+        .querySelector<HTMLInputElement>(
+          'input[name="wizard-provider"][value="ptah-pi"]',
+        )
+        ?.click();
+      await render();
+      element
+        .querySelector<HTMLButtonElement>('[data-testid="wizard-continue"]')
+        ?.click();
+      await render();
+      const form = element.querySelector('ptah-pi-settings');
+      if (!form) throw Error('Missing Pi settings');
+      const select = async (index: number, value: string) => {
+        const selects = form.getElementsByTagName('select');
+        for (let i = 0; i < 5 && !selects[index]; i++) await render();
+        const control = selects[index];
+        control.value = value;
+        control.dispatchEvent(new Event('change'));
+        await render();
+      };
+      const clickButton = async (label: string) => {
+        const find = () =>
+          Array.from(element.querySelectorAll('button')).find(
+            (b) => b.textContent?.trim() === label && !b.disabled,
+          );
+        for (let i = 0; i < 5 && !find(); i++) await render();
+        const button = find();
+        if (!button) throw Error('Missing ' + label);
+        button.click();
+      };
+      await select(0, 'studio');
+      await clickButton('Load models');
+      await render();
+      await select(1, 'local');
+      await clickButton('Save Pi model');
+      await render();
+      // The result of a running save must reach the form and the card.
+      const step = element.querySelector<HTMLButtonElement>(
+        '[data-testid="wizard-step-link"]',
+      );
+      expect(step?.disabled).toBe(true);
+      step?.removeAttribute('disabled');
+      step?.click();
+      form.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await render();
+      expect(element.querySelector('ptah-pi-settings')).toBe(form);
+      finishSave();
+      await render();
+      await render();
+      expect(step?.disabled).toBe(false);
+      expect(state.choice?.model).toBe('local');
+      expect(card(pi.id)).not.toBeNull();
+      expect(card(pi.id)?.textContent).not.toContain(
+        PI_UNCONFIGURED_STATUS.signInHint,
+      );
+      expect(stateStub.refreshRoute).toHaveBeenCalled();
+      if (dismiss === 'Close') await clickButton('Close');
+      else
+        form.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      await render();
+      expect(
+        element.querySelector('[data-testid="wizard-discard-heading"]'),
+      ).toBeNull();
+      expect(element.querySelector('ptah-pi-settings')).toBeNull();
     },
   );
 

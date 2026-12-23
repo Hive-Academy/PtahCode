@@ -884,6 +884,7 @@ function apiUsageRows(
             (providerChanged)="selectWizardProvider($event)"
             (reviewContextRequested)="reviewWizardContext()"
             [commitState]="wizardCommitState()"
+            (piModelSaved)="refreshPi()"
             (commitRequested)="commitWizard($event)"
             (closed)="closeWizard()"
             (externalActionRequested)="
@@ -981,7 +982,7 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
   );
   /** Provider-session connections the host reports (the state lists one only with its status row). */
   protected readonly offeredProviderSessionIds = computed(() =>
-    (this.state.connections().data ?? [])
+    this.visibleConnections()
       .map((connection) => connection.id)
       .filter((id) => isProviderSessionProviderId(id)),
   );
@@ -1922,7 +1923,7 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
     );
     if (node) this.drawerOpener = node;
   }
-  private async refreshPi(): Promise<void> {
+  protected async refreshPi(): Promise<void> {
     await this.state.refreshConnections();
     const isPi = ({ id }: { id: string }) => id === 'ptah-pi';
     // The route was read before the first model was saved.

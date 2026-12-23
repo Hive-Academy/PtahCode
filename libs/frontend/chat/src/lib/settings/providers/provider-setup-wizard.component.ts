@@ -328,6 +328,7 @@ function deriveAuthMode(entry: AnthropicProvider): WizardAuthMode {
 
 /** Auth-method line of a provider entry on the Provider step. */
 function authSummaryFor(entry: AnthropicProvider): string {
+  if (entry.id === 'ptah-pi') return 'Choose a model source';
   if (entry.nativeAuth || entry.providerSession)
     return 'CLI subscription login';
   if (entry.authType === 'oauth') return 'Sign-in with your provider account';
@@ -451,7 +452,7 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                     <button
                       type="button"
                       class="min-h-9 text-xs text-base-content hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
-                      [disabled]="probeChecking()"
+                      [disabled]="probeChecking() || piSaving()"
                       (click)="goToStep(step.id)"
                       data-testid="wizard-step-link"
                     >
@@ -532,7 +533,10 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
         }
         <div ptahMotionStage [motionIndex]="stepIndex()">
           @if (editingPi()) {
-            <ptah-pi-settings [initiallyOpen]="true" />
+            <ptah-pi-settings
+              [initiallyOpen]="true"
+              (modelSaved)="piModelSaved.emit()"
+            />
           } @else {
             @switch (step()) {
               @case ('provider') {
@@ -1961,7 +1965,12 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
         class="flex flex-wrap items-center justify-between gap-2 border-t border-base-300 bg-base-100 px-4 py-3"
       >
         @if (editingPi()) {
-          <button type="button" ptahButton (click)="requestWizardClose()">
+          <button
+            type="button"
+            ptahButton
+            [disabled]="piEditor()?.saving()"
+            (click)="requestWizardClose()"
+          >
             Close
           </button>
         } @else if (commitState() === 'saved' && step() === 'scope') {
@@ -2107,6 +2116,8 @@ export class ProviderSetupWizardComponent implements OnDestroy {
 
   /** Parent closes the drawer (and thereby the wizard). */
   readonly closed = output<void>();
+  readonly piModelSaved = output<void>();
+  protected readonly piEditor = viewChild(PiSettingsComponent);
 
   /** The draft is complete and verified; the host persists and connects. */
   readonly commitRequested = output<ProviderWizardCommit>();
@@ -2770,6 +2781,11 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     () => this.commitState() === 'saving',
   );
 
+  /** Leaving the Pi editor during a save would lose the result of the save. */
+  protected readonly piSaving = computed<boolean>(
+    () => this.piEditor()?.saving() ?? false,
+  );
+
   constructor() {
     // A settled external state newer than a waiter's request answers that waiter.
     effect(() => {
@@ -2820,6 +2836,12 @@ export class ProviderSetupWizardComponent implements OnDestroy {
         return;
       }
       const deepLink = this.deepLinkProviderId();
+      if (
+        deepLink === 'ptah-pi' &&
+        (!this.piSettingsAvailable() ||
+          !this.offeredProviderSessionIds().includes(deepLink))
+      )
+        return;
       if (deepLink && !this._selection()) {
         const entry = getAnthropicProvider(deepLink);
         if (entry || deepLink === 'anthropic') {
@@ -2901,7 +2923,7 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   };
 
   protected goToStep(target: WizardStepId): void {
-    if (this.probeChecking() || this.commitBusy()) return;
+    if (this.probeChecking() || this.commitBusy() || this.piSaving()) return;
     if (!this.canVisitStep(target)) return;
     if (target === 'scope') this.applyScopeDefaults();
     if (target !== this._step()) {
@@ -3342,7 +3364,11 @@ export class ProviderSetupWizardComponent implements OnDestroy {
 
   /** Drawer close, backdrop, Escape, and the Cancel button all land here. */
   protected requestWizardClose(signInProvider: string | null = null): void {
-    if (this.commitBusy()) return;
+    if (this.commitBusy() || this.piSaving()) return;
+    if (this.editingPi()) {
+      this.closed.emit();
+      return;
+    }
     if (this.probeChecking()) {
       // A close during the check cancels the probe first; the user stays on
       // Verify and can close again once the check is no longer in flight.

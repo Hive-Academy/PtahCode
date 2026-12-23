@@ -9,6 +9,7 @@ import {
   output,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import {
   AuthStateService,
@@ -139,7 +140,7 @@ const CREDENTIALS_COMPLETE: ReadonlySet<ConnectionKind> = new Set([
       [isOpen]="connection() !== null"
       widthClass="w-full max-w-lg"
       [ariaLabel]="heading() + ' connection details'"
-      (closed)="closed.emit()"
+      (closed)="requestClose()"
     >
       <!-- One projectable node per @if: a multi-node @if cannot project into the drawer's slots (NG8011). -->
       @if (connection()) {
@@ -348,7 +349,8 @@ const CREDENTIALS_COMPLETE: ReadonlySet<ConnectionKind> = new Set([
               type="button"
               ptahButton
               variant="ghost"
-              (click)="closed.emit()"
+              [disabled]="piEditor()?.saving()"
+              (click)="requestClose()"
               data-testid="connection-drawer-close"
             >
               Close
@@ -415,6 +417,13 @@ export class ConnectionDetailDrawerComponent {
   readonly verifyDraftConnection = input.required<VerifyDraftFn>();
   readonly cancelDraftVerification = input.required<CancelDraftFn>();
   readonly closed = output<void>();
+  protected readonly piEditor = viewChild(PiSettingsComponent);
+
+  /** A running save must finish first, so the page reads the new choice. */
+  protected requestClose(): void {
+    if (!this.piEditor()?.saving()) this.closed.emit();
+  }
+
   /** A verified Replace, as the `connectProvider` draft (`replaceKeyDraft`: credential only, connect-only). */
   readonly replaceKeyRequested = output<ProvidersConnectionDraft>();
   readonly deleteKeyRequested = output<void>();

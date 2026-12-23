@@ -16,14 +16,16 @@ Unsloth Studio speaks the Anthropic Messages protocol. Ptah sends requests direc
 
 1. Start Unsloth Studio and load a model.
 2. In Ptah, open **Settings → Providers**.
-3. Click **Connect provider**, then **Connect** next to **Unsloth**.
-4. Paste your API key.
+3. Select **Connect provider**, choose **Unsloth**, then select **Continue**.
+4. Paste your API key and select **Continue**. Select **Verify connection**.
+5. After verification succeeds, continue to **Models**, review the model choices, then continue to **Scope**.
+6. Choose where to save the connection. To keep your current main agent, select **Connect only**, then **Connect provider**. To switch to Unsloth, select **Use for main agent**, then **Connect and use for main agent**.
 
 Ptah stores the key in encrypted storage.
 
 ## Use it with Pi
 
-The Pi settings list **Unsloth** under **Runs on**. Pi uses the same key. Ptah asks for your permission before Pi uses it for the first time.
+On the supported Linux desktop app, open the Pi model settings. Choose your Unsloth connection under **Runs on**, select **Load models**, choose a model, then select **Save Pi model**. Pi uses the saved Unsloth key. Ptah asks for your permission before it sends the key to load the model list, and again before the first chat.
 
 ## Cost
 

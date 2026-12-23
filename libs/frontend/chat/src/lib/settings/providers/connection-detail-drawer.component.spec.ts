@@ -26,6 +26,7 @@ import {
 } from '@ptah-extension/ui';
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
 import { ConnectionDetailDrawerComponent } from './connection-detail-drawer.component';
+import { PiSettingsComponent } from './pi-settings.component';
 import { CredentialsTabComponent } from './connection-drawer/credentials-tab.component';
 import {
   connectionInitials,
@@ -1071,6 +1072,26 @@ describe('ConnectionDetailDrawerComponent', () => {
     expect(stage?.querySelectorAll(':scope > .ptah-motion-panel')).toHaveLength(
       1,
     );
+  });
+
+  it('stays open while a Pi model is being saved', () => {
+    render({
+      connection: connection({ id: 'ptah-pi', name: 'Pi' }),
+      piSettingsAvailable: true,
+    });
+    const closed = jest.fn();
+    fixture.componentInstance.closed.subscribe(closed);
+    const drawer = fixture.debugElement.query(
+      By.directive(NativeDrawerComponent),
+    );
+    const editor = fixture.debugElement.query(By.directive(PiSettingsComponent))
+      .componentInstance as PiSettingsComponent;
+    editor.saving.set(true);
+    drawer.triggerEventHandler('closed');
+    expect(closed).not.toHaveBeenCalled();
+    editor.saving.set(false);
+    drawer.triggerEventHandler('closed');
+    expect(closed).toHaveBeenCalledTimes(1);
   });
 
   it('shows no sign-in tabs for Pi when its settings are not available', () => {

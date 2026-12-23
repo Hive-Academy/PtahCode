@@ -579,6 +579,7 @@ export interface PiSettingsChoice {
   toolProfile: 'coding' | 'apps' | 'disabled';
 }
 export interface PiSettingsSource {
+  consent?: boolean;
   reason?: string;
   connectionId: string;
   name: string;
