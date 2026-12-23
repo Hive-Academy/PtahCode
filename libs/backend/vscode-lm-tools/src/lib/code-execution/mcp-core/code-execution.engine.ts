@@ -32,7 +32,10 @@ import {
   runInSandbox,
 } from './sandbox-process';
 import { isUnavailableNamespace } from '../unavailable-namespace';
-import { resolveSandboxExecutableWithin } from './sandbox-runtime';
+import {
+  invalidateSandboxRuntime,
+  resolveSandboxExecutableWithin,
+} from './sandbox-runtime';
 import {
   MAX_PATH_CHARS,
   MAX_SHAPE_CHARS,
@@ -367,12 +370,18 @@ export async function executeCode(
   const invoke = createBridge(ptahAPI, signal, ended.signal);
   // The first choice can take time. It runs before the slot is taken and
   // ends with the signal or the time limit of this run.
+  const startedAt = Date.now();
   const executable = await resolveSandboxExecutableWithin({
     signal,
     timeoutMs: timeout,
     cancelledMessage: EXECUTION_CANCELLED_MESSAGE,
     timeoutMessage: `Execution timeout (${timeout}ms)`,
   });
+  // One time limit covers the choice and the run: the run gets the time that is left.
+  const remainingMs = timeout - (Date.now() - startedAt);
+  if (remainingMs <= 0) {
+    throw new Error(`Execution timeout (${timeout}ms)`);
+  }
   const release = await acquireSandboxSlot(signal, EXECUTION_CANCELLED_MESSAGE);
 
   try {
@@ -381,7 +390,7 @@ export async function executeCode(
         source: wrappedCode,
         shapeJson: api.shapeJson,
         scope: api.scope,
-        timeoutMs: timeout,
+        timeoutMs: remainingMs,
         ...(signal ? { signal } : {}),
         timeoutMessage: `Execution timeout (${timeout}ms)`,
         cancelledMessage: EXECUTION_CANCELLED_MESSAGE,
@@ -399,7 +408,17 @@ export async function executeCode(
           );
         },
       },
-      () => launchSandboxProcess(executable),
+      () => {
+        try {
+          const child = launchSandboxProcess(executable);
+          // A process that cannot start makes the next run choose again.
+          child.on('error', () => invalidateSandboxRuntime());
+          return child;
+        } catch (error) {
+          invalidateSandboxRuntime();
+          throw error;
+        }
+      },
     );
     const result = outcomeToValue(outcome);
 

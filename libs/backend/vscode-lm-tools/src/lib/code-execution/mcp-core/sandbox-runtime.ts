@@ -89,6 +89,15 @@ export function configureSandboxRuntime(config: SandboxRuntimeConfig): void {
   state = { config, warned: false };
 }
 
+/**
+ * Forget the choice after the chosen runtime failed to start. The next run
+ * makes the choice again, so a removed or broken runtime does not stay in use.
+ */
+export function invalidateSandboxRuntime(): void {
+  state.selection = undefined;
+  state.retryAt = undefined;
+}
+
 /** For tests: replace the probe and clear the configuration. */
 export function resetSandboxRuntimeForTests(
   replacementProber?: SandboxRuntimeProber,

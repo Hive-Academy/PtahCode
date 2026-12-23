@@ -95,7 +95,11 @@ function findPackedSandboxBinaries(
   releaseDir = RELEASE_DIR,
   platform = process.platform,
 ) {
-  const dirs = listDirs(releaseDir);
+  // The local-production package target writes to a sub-folder of the release folder.
+  const dirs = [
+    ...listDirs(releaseDir),
+    ...listDirs(path.join(releaseDir, 'local-production')),
+  ];
   const appDirs = [];
   if (platform === 'win32') {
     appDirs.push(...dirs.filter((d) => path.basename(d) === 'win-unpacked'));

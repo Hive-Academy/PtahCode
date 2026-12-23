@@ -1,5 +1,6 @@
 import {
   configureSandboxRuntime,
+  invalidateSandboxRuntime,
   probeSandboxRuntime,
   resetSandboxRuntimeForTests,
   resolveSandboxExecutable,
@@ -115,6 +116,24 @@ describe('choice after a failed bundled start', () => {
     jest.setSystemTime(1_000_000 + 61_000);
     await expect(resolveSandboxExecutable()).resolves.toBe('/b/node');
     expect(warn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('invalidateSandboxRuntime', () => {
+  afterEach(() => resetSandboxRuntimeForTests());
+
+  it('makes the next run choose again after the chosen runtime failed to start', async () => {
+    const calls = useProbes({
+      '/b/node': { version: '26.15.1', netDenied: true },
+      [HOST]: { version: '26.0.0', netDenied: true },
+    });
+    configureSandboxRuntime({ bundledPath: '/b/node' });
+    await expect(resolveSandboxExecutable()).resolves.toBe('/b/node');
+    await resolveSandboxExecutable();
+    expect(calls).toEqual(['/b/node']);
+    invalidateSandboxRuntime();
+    await expect(resolveSandboxExecutable()).resolves.toBe('/b/node');
+    expect(calls).toEqual(['/b/node', '/b/node']);
   });
 });
 
