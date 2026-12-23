@@ -28,7 +28,7 @@ export function ghEnvironment(
   }
   const dirs = executableDirectories(env, platform);
   // A null device is never a directory. An empty component would search cwd.
-  result.PATH = dirs.length
+  result['PATH'] = dirs.length
     ? dirs.join(pathRules(platform).delimiter)
     : platform === 'win32'
       ? 'C:\\NUL'

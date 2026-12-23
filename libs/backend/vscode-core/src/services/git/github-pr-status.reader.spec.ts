@@ -189,15 +189,6 @@ describe('GitHubPrStatusReader', () => {
       }
     });
 
-    it('returns gh-missing without spawning for a null resolution', async () => {
-      const reader = new GitHubPrStatusReader(deps, async () => null);
-      expect(await reader.read(root, 'main')).toEqual({
-        status: 'unavailable',
-        reason: 'gh-missing',
-      });
-      expect(recordedRequests).toHaveLength(0);
-    });
-
     it('releases a synchronous non-start before retrying a guard refusal once', async () => {
       const resolveGh = jest.fn(async () => {
         expect(release.mock.calls.length).toBe(resolveGh.mock.calls.length - 1);
@@ -561,6 +552,23 @@ describe('GitHubPrStatusReader', () => {
       expect(result).toEqual({ status: 'unavailable', reason: 'gh-missing' });
       expect(warnLogs).toHaveLength(0);
       expect(errorLogs).toHaveLength(0);
+    });
+
+    it('runs plain gh from PATH when the resolver finds no executable', async () => {
+      const spawnProcess = jest.fn((_request: { command: string }) => {
+        throw Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' });
+      });
+      const reader = new GitHubPrStatusReader(
+        { spawner: { spawnProcess }, logger: mockLogger },
+        async () => null,
+      );
+      const result = await reader.read(root, 'feat/x');
+
+      expect(spawnProcess).toHaveBeenCalledTimes(1);
+      const request = spawnProcess.mock.calls[0][0];
+      expect(request.command).toBe('gh');
+      expect(request).not.toHaveProperty('launchGuard');
+      expect(result).toEqual({ status: 'unavailable', reason: 'gh-missing' });
     });
 
     it('maps synchronous ENOENT spawn failure to gh-missing', async () => {

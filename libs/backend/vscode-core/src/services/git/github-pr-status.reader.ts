@@ -710,7 +710,8 @@ export class GitHubPrStatusReader {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const resolved = await this.resolveGh();
-        if (!resolved) return { kind: 'unavailable', reason: 'gh-missing' };
+        // For example a script wrapper: the resolver refuses it, but plain `gh` works.
+        if (!resolved) return await this.runChild(cwd, args);
         return await this.runChild(cwd, args, resolved);
       } catch (error) {
         if (!isGuardRefusal(error)) break;

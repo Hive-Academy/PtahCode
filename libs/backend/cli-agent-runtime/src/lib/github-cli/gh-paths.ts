@@ -32,14 +32,17 @@ export function ghPaths(
   const path = pathRules(platform);
   let root: string;
   if (platform === 'win32') {
-    if (!env.LOCALAPPDATA || !fullyQualified(env.LOCALAPPDATA, platform)) {
+    if (
+      !env['LOCALAPPDATA'] ||
+      !fullyQualified(env['LOCALAPPDATA'], platform)
+    ) {
       throw new Error('Missing absolute LOCALAPPDATA');
     }
-    root = path.join(env.LOCALAPPDATA, 'Ptah', 'tools', 'gh');
+    root = path.join(env['LOCALAPPDATA'], 'Ptah', 'tools', 'gh');
   } else if (platform === 'darwin') {
     root = path.join(home, 'Library/Application Support/Ptah/tools/gh');
   } else {
-    const data = env.XDG_DATA_HOME;
+    const data = env['XDG_DATA_HOME'];
     root = path.join(
       data && posix.isAbsolute(data) ? data : path.join(home, '.local/share'),
       'ptah/tools/gh',
