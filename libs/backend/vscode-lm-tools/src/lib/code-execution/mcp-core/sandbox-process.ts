@@ -402,6 +402,8 @@ export function runInSandbox(
     );
     const onAbort = (): void => fail(new Error(options.cancelledMessage));
     options.signal?.addEventListener('abort', onAbort, { once: true });
+    // An abort that came before the listener existed would never fire.
+    if (options.signal?.aborted) onAbort();
 
     const reply = (id: number, envelope: string): void => {
       if (settled) return;

@@ -319,6 +319,14 @@ describe('runInSandbox', () => {
     expect(child.signals).toContain('SIGKILL');
   });
 
+  it('rejects at once when the caller had already stopped waiting', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const { child, result } = setup({ signal: controller.signal });
+    await expect(result).rejects.toThrow('cancelled!');
+    expect(child.signals).toContain('SIGKILL');
+  });
+
   it('kills the process and rejects when the caller stops waiting', async () => {
     const controller = new AbortController();
     const { child, result } = setup({ signal: controller.signal });
@@ -629,12 +637,14 @@ describe('real execution process', () => {
         timeoutMs: 600000,
       })}\n`,
     );
+    let timer: NodeJS.Timeout | undefined;
     const state = await Promise.race([
       exited,
-      new Promise<string>((resolve) =>
-        setTimeout(() => resolve('still running'), 15_000),
-      ),
+      new Promise<string>((resolve) => {
+        timer = setTimeout(() => resolve('still running'), 4000);
+      }),
     ]);
+    if (timer) clearTimeout(timer);
     if (state === 'still running') child.kill('SIGKILL');
     expect(state).toBe('ended');
   });
@@ -658,13 +668,91 @@ describe('real execution process', () => {
       (chunk: Buffer | string) => (out += chunk.toString()),
     );
     (child.stdout as unknown as Readable).resume();
+    let lateTimer: NodeJS.Timeout | undefined;
     await Promise.race([
       closed,
-      new Promise((resolve) => setTimeout(resolve, 10_000)),
+      new Promise((resolve) => {
+        lateTimer = setTimeout(resolve, 10_000);
+      }),
     ]);
+    if (lateTimer) clearTimeout(lateTimer);
     child.kill('SIGKILL');
     expect(out.startsWith('D\t{"k":"s"')).toBe(true);
     expect(out.length).toBeGreaterThan(3 * 1024 * 1024);
+  });
+
+  it('keeps a result that is queued when the memory passes the soft cap', async () => {
+    const { launchSandboxProcess } = await import('./sandbox-process');
+    const child = launchSandboxProcess();
+    let out = '';
+    (child.stdout as unknown as Readable).pause();
+    child.stdin?.write(
+      `X\t${JSON.stringify({
+        src: `setTimeout(function () { var big = new Uint8Array(720 * 1024 * 1024); big.fill(1); }, 300);
+         return 'x'.repeat(3 * 1024 * 1024);`,
+        shape: '{}',
+        timeoutMs: 30_000,
+      })}\n`,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 1800));
+    const closed = new Promise((resolve) => child.on('close', resolve));
+    child.stdout?.on(
+      'data',
+      (chunk: Buffer | string) => (out += chunk.toString()),
+    );
+    (child.stdout as unknown as Readable).resume();
+    let lateTimer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      closed,
+      new Promise((resolve) => {
+        lateTimer = setTimeout(resolve, 8000);
+      }),
+    ]);
+    if (lateTimer) clearTimeout(lateTimer);
+    child.kill('SIGKILL');
+    expect(out.startsWith('D\t{"k":"s"')).toBe(true);
+    expect(out.length).toBeGreaterThan(3 * 1024 * 1024);
+  }, 20_000);
+
+  it('ends a process that waits on a pipe nobody reads when its memory grows', async () => {
+    const { spawn } = await import('node:child_process');
+    const { buildSandboxEnv, buildSandboxFlags } =
+      await import('./sandbox-process');
+    // The output pipe blocks the writing thread, as on some systems.
+    const child = spawn(
+      process.execPath,
+      [
+        ...buildSandboxFlags(),
+        '-e',
+        'process.stdout._handle.setBlocking(true);' + buildSandboxMainSource(),
+      ],
+      { stdio: ['pipe', 'pipe', 'pipe'], env: buildSandboxEnv() },
+    );
+    (child.stdout as unknown as Readable).pause();
+    const exited = new Promise<string>((resolve) =>
+      child.on('exit', () => resolve('ended')),
+    );
+    child.stdin?.write(
+      `X\t${JSON.stringify({
+        src: `var keep = [];
+         for (var i = 0; i < 2000; i++) console.log('z'.repeat(8000));
+         function grow() { var b = new Uint8Array(64 * 1024 * 1024); b.fill(1); keep.push(b); setTimeout(grow, 0); }
+         setTimeout(grow, 300);
+         return 1;`,
+        shape: '{}',
+        timeoutMs: 600000,
+      })}\n`,
+    );
+    let timer: NodeJS.Timeout | undefined;
+    const state = await Promise.race([
+      exited,
+      new Promise<string>((resolve) => {
+        timer = setTimeout(() => resolve('still running'), 4000);
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+    if (state === 'still running') child.kill('SIGKILL');
+    expect(state).toBe('ended');
   });
 
   it('ends itself when its input closes, even while the code loops', async () => {
@@ -678,12 +766,14 @@ describe('real execution process', () => {
     );
     await new Promise((resolve) => setTimeout(resolve, 300));
     child.stdin?.end();
+    let inputTimer: NodeJS.Timeout | undefined;
     const code = await Promise.race([
       exited,
-      new Promise<string>((resolve) =>
-        setTimeout(() => resolve('still running'), 5000),
-      ),
+      new Promise<string>((resolve) => {
+        inputTimer = setTimeout(() => resolve('still running'), 5000);
+      }),
     ]);
+    if (inputTimer) clearTimeout(inputTimer);
     if (code === 'still running') child.kill('SIGKILL');
     expect(code).toBe('ended');
   });
