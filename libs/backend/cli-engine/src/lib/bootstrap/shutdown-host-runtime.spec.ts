@@ -276,6 +276,7 @@ describe('shutdownHostRuntime', () => {
       // Every step was attempted — one failure does not skip the next.
       expect((container.resolve as jest.Mock).mock.calls.map(([token]) => token)).toEqual([
         RepositoryIdentityBackfillService,
+        AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE,
         AGENT_PROCESS_MANAGER_TOKEN,
         PTAH_CLI_REGISTRY_TOKEN,
         LANE_OUTCOME_TOKENS.DISPOSER,
