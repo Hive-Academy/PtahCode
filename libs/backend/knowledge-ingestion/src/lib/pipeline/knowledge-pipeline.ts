@@ -48,12 +48,29 @@ import {
 import { chunkDocument, classifyPassage } from './chunker';
 import { redactPath, redactUrl } from './display-redaction';
 
-/** One file the walker found. */
+/**
+ * One file the walker found.
+ *
+ * It carries the path, not the content. A large repository holds more bytes
+ * than the main process can keep, so the pipeline reads one file at a time
+ * and lets each buffer go before it reads the next.
+ */
 export interface DiscoveredFile {
   /** Path relative to the source root, forward slashes. */
   readonly relativePath: string;
-  readonly bytes: Uint8Array;
+  /**
+   * Reads the content of this one file. The caller does not keep the result.
+   * `null`: the file is gone, or it grew above the size limit after the walk.
+   * The reader has reported the second case, and the pipeline skips the file.
+   * `FILE_UNSTABLE`: the file exists, but its name kept changing, so it could not
+   * be read now. The pipeline keeps what it indexed for it, and the next run
+   * reads it.
+   */
+  read(): Promise<Uint8Array | typeof FILE_UNSTABLE | null>;
 }
+
+/** The file exists, but it could not be read in a stable state. It is not a delete. */
+export const FILE_UNSTABLE = 'unstable' as const;
 
 /** Reads a source root. Injected so a spec needs no temporary directory. */
 export interface KnowledgeSourceReader {
@@ -367,10 +384,47 @@ export class KnowledgePipeline {
     });
 
     let done = 0;
+    // Files that were listed but are no longer readable: gone, or grown above
+    // the size limit since the walk. They count as handled, so the cursor can
+    // still finish, and they are not "seen", so an older copy is removed. An
+    // unstable file is the exception: it exists, so its older copy is kept.
+    let skipped = 0;
     const seen: string[] = [];
+    const advance = (file: DiscoveredFile): void => {
+      const handled = done + skipped;
+      this.deps.store.setStageCursor({
+        sourceId: source.id,
+        stage: 'extract',
+        cursor: file.relativePath,
+        completed: handled,
+        total: files.length,
+        state: handled === files.length ? 'done' : 'running',
+      });
+      this.publish({
+        runId,
+        sourceId: source.id,
+        baseId: source.baseId,
+        stage: 'extract',
+        done: handled,
+        total: files.length,
+        current: file.relativePath,
+        at: this.now(),
+      });
+    };
     for (const file of files) {
       if (cancelled()) break;
-      const extracted = this.extractOne(source, file);
+      const bytes = await file.read();
+      // A cancel that came during the read must not mark the last file done:
+      // a resume would then skip the clean-up of removed documents.
+      if (cancelled()) break;
+      if (bytes === null || bytes === FILE_UNSTABLE) {
+        // An unstable file still exists: its old copy and its review verdict stay.
+        if (bytes === FILE_UNSTABLE) seen.push(file.relativePath);
+        skipped += 1;
+        advance(file);
+        continue;
+      }
+      const extracted = this.extractOne(source, file, bytes);
       const secrets = scanSecrets(extracted.text);
       const verdict = judgeQuality(
         { ...extracted, text: secrets.text },
@@ -399,24 +453,7 @@ export class KnowledgePipeline {
       });
       seen.push(document.relativePath);
       done += 1;
-      this.deps.store.setStageCursor({
-        sourceId: source.id,
-        stage: 'extract',
-        cursor: file.relativePath,
-        completed: done,
-        total: files.length,
-        state: done === files.length ? 'done' : 'running',
-      });
-      this.publish({
-        runId,
-        sourceId: source.id,
-        baseId: source.baseId,
-        stage: 'extract',
-        done,
-        total: files.length,
-        current: file.relativePath,
-        at: this.now(),
-      });
+      advance(file);
     }
 
     if (!cancelled()) {
@@ -431,17 +468,18 @@ export class KnowledgePipeline {
   private extractOne(
     source: KnowledgeSourceRow,
     file: DiscoveredFile,
+    bytes: Uint8Array,
   ): ExtractedDocument {
     if (source.kind === 'local-repo') {
-      return extractRepositoryFile(file.bytes, file.relativePath);
+      return extractRepositoryFile(bytes, file.relativePath);
     }
     if (source.kind === 'html-folder' || HTML.test(file.relativePath)) {
-      return extractHtml(file.bytes, file.relativePath);
+      return extractHtml(bytes, file.relativePath);
     }
     if (MARKDOWN.test(file.relativePath)) {
-      return extractMarkdown(file.bytes, file.relativePath);
+      return extractMarkdown(bytes, file.relativePath);
     }
-    return extractRepositoryFile(file.bytes, file.relativePath);
+    return extractRepositoryFile(bytes, file.relativePath);
   }
 
   /** Flags duplicates. Never deletes: every duplicate keeps a valid citation. */

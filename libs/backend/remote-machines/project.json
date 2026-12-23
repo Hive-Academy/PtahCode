@@ -5,6 +5,7 @@
   "sourceRoot": "libs/backend/remote-machines/src",
   "tags": ["scope:extension", "type:feature"],
   "targets": {
+    "typecheck-spec": {},
     "test": {
       "options": {
         "passWithNoTests": true
