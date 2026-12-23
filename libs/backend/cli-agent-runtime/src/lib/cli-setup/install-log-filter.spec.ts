@@ -9,6 +9,19 @@ jest.mock('@ptah-extension/shared', () => {
 });
 
 describe('InstallLogFilter', () => {
+  it.each(['GH_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_TOKEN', 'GITHUB_ENTERPRISE_TOKEN'])(
+    'redacts %s values with either separator across chunks',
+    (key) => {
+      for (const separator of ['=', ': ']) {
+        const value = 'synthetic' + '-value';
+        const line = key + separator + value;
+        const filter = new InstallLogFilter();
+        expect(filter.write(line.slice(0, 5))).toEqual([]);
+        expect(filter.write(line.slice(5) + '\n')).toEqual([key + separator + '[removed]']);
+        expect(new InstallLogFilter().write(line + '\n')).toEqual([key + separator + '[removed]']);
+      }
+    },
+  );
   it('redacts credential forms after joining chunks and stripping ANSI', () => {
     const tokens = [
       'ghp_' + 'fixture',

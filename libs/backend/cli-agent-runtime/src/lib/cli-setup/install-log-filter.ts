@@ -14,11 +14,14 @@ function sanitize(line: string): string {
     )
   )
     return '';
-  const cleaned = plain
+  const cleaned = redactSecrets(plain)
     .replace(/(\b[a-z][a-z\d+.-]*:\/\/[^\s?#]*)\?[^\s]*/gi, '$1?' + REMOVED)
-    .replace(/\b(?:github_pat_|gh[a-z]*_|sk-)[a-z\d_-]+/gi, REMOVED)
+    .replace(
+      /\b(?!gh_(?:enterprise_)?token\b)(?:github_pat_|gh[a-z]*_|sk-)[a-z\d_-]+/gi,
+      REMOVED,
+    )
     .replace(/\b(bearer\s+)[^\s,;"']+/gi, '$1' + REMOVED);
-  return redactSecrets(cleaned).split(REDACTED).join(REMOVED).trimEnd();
+  return cleaned.split(REDACTED).join(REMOVED).trimEnd();
 }
 
 /** One instance per pipe. Only complete, sanitized lines leave the filter. */
