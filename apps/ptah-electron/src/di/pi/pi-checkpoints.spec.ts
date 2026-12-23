@@ -221,7 +221,8 @@ describe('Pi checkpoints', () => {
     recordPiCheckpoint(path, 'user', input, seen, 1000);
     expect(fs.statSync(path).size).toBeLessThan(700);
   });
-  it.each(['replaced', 'grown'])(
+  // Windows refuses to replace a file that the restore holds open.
+  it.each(process.platform === 'win32' ? ['grown'] : ['replaced', 'grown'])(
     'keeps a file that is %s while the restore runs',
     (how) => {
       changed(a);

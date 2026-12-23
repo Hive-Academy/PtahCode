@@ -80,6 +80,8 @@ let session: AgentSession | undefined;
 let unsubscribe: (() => void) | undefined;
 let opened = false;
 let closed = false;
+/** A failed send is fatal: from here only exitWorker ends the process. */
+let exiting = false;
 let turn: Turn | undefined;
 let lastSettledId: string | undefined;
 
@@ -116,6 +118,7 @@ function send(message: PiWorkerMessage) {
 }
 function transmit(message: PiWorkerMessage) {
   if (!channel) throw new Error('Missing Pi channel');
+  if (exiting) return;
   try {
     channel.send(message);
   } catch {
@@ -805,11 +808,18 @@ function subscribeToDeltas(created: AgentSession) {
     }
   });
 }
-function exitWorker(code: number): never {
+function exitWorker(code: number) {
+  if (exiting) return;
+  exiting = true;
+  closed = true;
+  const exit = () => process.exit(code);
   try {
     abort();
   } finally {
-    process.exit(code);
+    // Windows: taskkill finds the children of a command only while this process,
+    // and so the shell, is alive. It runs on its own, so give it time.
+    if (process.platform === 'win32') setTimeout(exit, 1000);
+    else exit();
   }
 }
 function abort() {
@@ -841,7 +851,9 @@ async function handle(message: PiHostMessage) {
     unsubscribe?.();
     session?.dispose();
     send({ type: 'closed' });
-    setImmediate(() => process.exit(0));
+    setImmediate(() => {
+      if (!exiting) process.exit(0);
+    });
     return;
   }
   if (message.type === 'prompt' || message.type === 'compact') {
@@ -962,9 +974,12 @@ function fault() {
   unsubscribe?.();
   session?.dispose();
   send({ type: 'fault' });
-  setImmediate(() => process.exit(1));
+  setImmediate(() => {
+    if (!exiting) process.exit(1);
+  });
 }
 port.on('message', ({ data }) => {
+  if (exiting) return;
   try {
     channel ??= new PiChannel('worker', piAddressFromOpen(data), (frame) =>
       port.postMessage(frame),

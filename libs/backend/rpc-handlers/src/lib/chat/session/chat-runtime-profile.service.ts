@@ -194,6 +194,7 @@ export class ChatRuntimeProfileService {
   async piWorkingDirectory(cwd: string): Promise<string> {
     this.authorize(cwd);
     const physical = piRealPath(cwd);
+    // degradation-audit: optional-capability — a folder that cannot be read is refused below.
     if (
       !physical ||
       !(await stat(physical).catch(() => undefined))?.isDirectory()
