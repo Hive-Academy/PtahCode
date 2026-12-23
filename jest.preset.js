@@ -1,8 +1,16 @@
 const path = require('path');
-const { prepareCache } = require('./scripts/jest-cache.cjs');
+const { prepareCache, schedulePrune } = require('./scripts/jest-cache.cjs');
 const nxPreset = require('@nx/jest/preset').default;
 
-const cacheDirectory = prepareCache();
+// Nx adapters can also load presets through Devkit outside a graph build.
+const fromDevkit = module.parent?.filename?.includes(
+  `${path.sep}@nx${path.sep}devkit${path.sep}`,
+);
+const cacheDirectory =
+  !global.NX_GRAPH_CREATION && !fromDevkit
+    ? prepareCache(undefined, { jestRun: true })
+    : undefined;
+if (cacheDirectory) schedulePrune(path.dirname(cacheDirectory));
 
 module.exports = {
   ...nxPreset,

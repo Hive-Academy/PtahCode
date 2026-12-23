@@ -42,7 +42,7 @@
         }
       },
       "cache": true,
-      "inputs": ["default", "^production", "{workspaceRoot}/jest.preset.js"],
+      "inputs": ["default", "^production", "jestRuntime"],
       "configurations": {
         "ci": {
           "ci": true,

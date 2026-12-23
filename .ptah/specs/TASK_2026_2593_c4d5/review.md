@@ -54,3 +54,20 @@ Scope: the complete diff against `main`, including the weekly cache directories 
 The re-review found no defect in the pruning changes (symlinked parent, links inside a generation, unreadable subdirectory). Windows junctions were not tested. It asked only for the reversal in item 3, which the coordinator checked against the first commit.
 
 Open notes, no change required: the CI Nx cache may give no hits between runs, and worktrees with the old lock script can still allow a third run until they update.
+
+## Cache size limit, round 1 (Claude, fresh context)
+
+Scope: the uncommitted generation cache (batch E). **CHANGES REQUIRED**, one blocking defect.
+
+- `@nx/jest/plugin` loads `jest.preset.js` during project graph calculation. The preset then pinned a generation and started maintenance although no Jest ran. A long-lived plugin worker could pin one more generation after each rollover. **FIXED:** the preset skips the cache when `global.NX_GRAPH_CREATION` is set or Devkit loads the config. Subprocess tests cover both paths and a normal load.
+
+The same change fixes two Minor findings of the pull-request review: `vscode-core:test-real-git` and `process-sampler:test` now use the `jestRuntime` input, so a change of `scripts/jest-cache.cjs` invalidates their Nx cache.
+
+## Cache size limit, round 2 (Claude, fresh context, complete final diff)
+
+**APPROVE.** No Critical or Major finding. The graph-load defect is closed on each load path, checked in the Nx source. No Nx graph was built.
+
+- Minor: the Devkit check threw when the parent module has no filename (Node REPL only). **FIXED** after the review with `filename?.includes`.
+- Minor: `week-<n>` directories from the earlier version of this branch are never removed. Accepted: only machines that ran the unmerged branch have them. Delete them by hand.
+- Minor: no automated test loads the preset through `jest-config`, and none covers a rollover between selection and pin. Accepted: a `--showConfig` probe resolved to `gen-1`.
+- Open risk: containers with separate PID namespaces that share one cache directory can see a live run as dead.

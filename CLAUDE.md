@@ -35,10 +35,12 @@ agent, every subagent and every CLI lane. Repeat them in any task prompt you han
 - Test, lint and typecheck results are cached in one Nx cache that the main checkout and every
   worktree share (`~/.nx/<workspace-id>/`). A check that main already passed is a cache hit.
   Do not set Nx’s `cacheDirectory` or `NX_CACHE_DIRECTORY`: that turns the sharing off.
-- Jest shares a disk cache across worktrees in `$XDG_CACHE_HOME/ptah-jest` (Linux, default
-  `~/.cache/ptah-jest`), `~/Library/Caches/ptah-jest` (macOS) or `%LOCALAPPDATA%\ptah-jest`
-  (Windows). Set `PTAH_JEST_CACHE_DIR` to a dedicated directory to override it. Jest uses one
-  directory per week. Verification deletes generations that are at least two weeks old.
+- Jest worktrees share a cache location, with separate entries per worktree. Defaults are
+  `$XDG_CACHE_HOME/ptah-jest` (Linux, usually `~/.cache/ptah-jest`), `~/Library/Caches/ptah-jest`
+  (macOS) and `%LOCALAPPDATA%\ptah-jest` (Windows). Override with `PTAH_JEST_CACHE_DIR`.
+  Maintenance rotates above 5 GB of allocated files or seven days. It keeps the two newest
+  generations and removes an older one once its successor is three hours old and its Jest runs have exited.
+  At 2.9 GB/hour, usage is estimated at 9–14 GB with no hard limit.
 - Never run workspace-wide checks, and never `nx run-many` across projects you did not change.
 - Never run `build`, `serve`, `dev`, `e2e` or `package` targets unless the user asks for it.
   Exception: agents must run mandatory visual checks for UI changes (see "Product focus: Electron
