@@ -32,10 +32,7 @@ import {
   runInSandbox,
 } from './sandbox-process';
 import { isUnavailableNamespace } from '../unavailable-namespace';
-import {
-  resolveSandboxRuntimeWithin,
-  takeSandboxRuntimeWarning,
-} from './sandbox-runtime';
+import { resolveSandboxRuntimeWithin } from './sandbox-runtime';
 import {
   MAX_PATH_CHARS,
   MAX_SHAPE_CHARS,
@@ -378,7 +375,7 @@ export async function executeCode(
     timeoutMessage: `Execution timeout (${timeout}ms)`,
   });
   // A host without a warning callback gets the warning through this logger.
-  const runtimeWarning = takeSandboxRuntimeWarning();
+  const runtimeWarning = runtime.takeWarning();
   if (runtimeWarning) {
     try {
       logger.warn(runtimeWarning, 'CodeExecutionMCP');

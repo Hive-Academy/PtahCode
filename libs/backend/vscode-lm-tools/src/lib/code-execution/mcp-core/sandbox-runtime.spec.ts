@@ -192,6 +192,50 @@ describe('a runtime choice', () => {
   });
 });
 
+describe('the warning of a choice', () => {
+  afterEach(() => resetSandboxRuntimeForTests());
+
+  const noDenial = { version: '26.0.0', netDenied: false };
+
+  it('is given once by the choice that made it', async () => {
+    resetSandboxRuntimeForTests(async () => noDenial);
+    configureSandboxRuntime({});
+    const choice = await resolveSandboxRuntime();
+    expect(choice.takeWarning()).toContain('has no network denial');
+    expect(choice.takeWarning()).toBeUndefined();
+    const again = await resolveSandboxRuntime();
+    expect(again.takeWarning()).toBeUndefined();
+  });
+
+  it('is not given when the host set a callback', async () => {
+    resetSandboxRuntimeForTests(async () => noDenial);
+    const warn = jest.fn();
+    configureSandboxRuntime({ warn });
+    const choice = await resolveSandboxRuntime();
+    expect(choice.takeWarning()).toBeUndefined();
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('is kept when a new configuration comes during the choice', async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    resetSandboxRuntimeForTests(async () => {
+      await gate;
+      return noDenial;
+    });
+    configureSandboxRuntime({});
+    const pending = resolveSandboxRuntime();
+    // A second configuration replaces the state while the probe runs.
+    configureSandboxRuntime({ warn: jest.fn() });
+    release();
+    const choice = await pending;
+    expect(choice.takeWarning()).toContain('has no network denial');
+    // The newer configuration keeps its own state: no warning from the old one.
+    const newer = await resolveSandboxRuntime();
+    expect(newer.takeWarning()).toBeUndefined();
+  });
+});
+
 describe('resolveSandboxRuntimeWithin', () => {
   afterEach(() => resetSandboxRuntimeForTests());
 

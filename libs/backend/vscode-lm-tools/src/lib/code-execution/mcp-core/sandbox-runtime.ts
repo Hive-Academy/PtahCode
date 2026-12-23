@@ -200,17 +200,6 @@ async function selectExecutable(current: RuntimeState): Promise<string> {
   );
 }
 
-/**
- * The warning of the current configuration when the host set no `warn`
- * callback. It is given once: a later call returns `undefined`. The caller
- * logs it through its own logger.
- */
-export function takeSandboxRuntimeWarning(): string | undefined {
-  const message = state.pendingWarning;
-  state.pendingWarning = undefined;
-  return message;
-}
-
 /** A runtime choice, and the way to forget exactly this choice. */
 export interface SandboxRuntimeChoice {
   readonly executable: string;
@@ -220,6 +209,12 @@ export interface SandboxRuntimeChoice {
    * so a late failure never removes the newer choice or its retry time.
    */
   readonly forget: () => void;
+  /**
+   * The warning of the configuration that made this choice, when its host
+   * set no `warn` callback. It is given once: a later call returns
+   * `undefined`. The caller logs it through its own logger.
+   */
+  readonly takeWarning: () => string | undefined;
 }
 
 /**
@@ -253,6 +248,11 @@ export async function resolveSandboxRuntime(): Promise<SandboxRuntimeChoice> {
   const executable = await selection;
   return {
     executable,
+    takeWarning: () => {
+      const message = current.pendingWarning;
+      current.pendingWarning = undefined;
+      return message;
+    },
     forget: () => {
       if (state === current && current.selection === selection) {
         current.selection = undefined;

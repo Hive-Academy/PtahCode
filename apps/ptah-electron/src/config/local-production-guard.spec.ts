@@ -31,6 +31,7 @@ const { assertUnsignedStatuses, inspectSignatures } =
         unpackedRoot: string;
         sourceNodeModules?: string;
         sourceRuntime?: string;
+        sourceRuntimeRoot?: string;
       },
     ) => void;
     inspectSignatures: (
@@ -229,26 +230,31 @@ describe('local-production packaging guard', () => {
   describe('the bundled script runtime', () => {
     let root: string;
     let unpackedRoot: string;
+    let sourceRoot: string;
     let packed: string;
     let source: string;
     beforeEach(() => {
       root = mkdtempSync(join(tmpdir(), 'ptah-runtime-fixture-'));
       unpackedRoot = join(root, 'win-unpacked');
+      sourceRoot = join(root, 'source');
       mkdirSync(join(unpackedRoot, 'resources', 'sandbox-runtime'), {
         recursive: true,
       });
-      mkdirSync(join(root, 'source'));
+      mkdirSync(join(sourceRoot, 'win-x64'), { recursive: true });
       packed = join(unpackedRoot, 'resources', 'sandbox-runtime', 'node.exe');
-      source = join(root, 'source', 'node.exe');
+      source = join(sourceRoot, 'win-x64', 'node.exe');
       writeFileSync(packed, 'runtime binary');
       writeFileSync(source, 'runtime binary');
     });
     afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-    const valid = (Path: string) => [{ Path, Status: 'Valid' }];
     const check = (
       path: string,
-      options: { sourceRuntime?: string; status?: string } = {},
+      options: {
+        sourceRuntime?: string;
+        sourceRuntimeRoot?: string;
+        status?: string;
+      } = {},
     ) =>
       assertUnsignedStatuses(
         [{ Path: path, Status: options.status ?? 'Valid' }],
@@ -257,17 +263,25 @@ describe('local-production packaging guard', () => {
           unpackedRoot,
           sourceRuntime:
             'sourceRuntime' in options ? options.sourceRuntime : source,
+          sourceRuntimeRoot:
+            'sourceRuntimeRoot' in options
+              ? options.sourceRuntimeRoot
+              : sourceRoot,
         },
       );
 
+    /** A link can need a right that the host does not give. */
+    const link = (target: string, path: string, type?: 'junction'): boolean => {
+      try {
+        symlinkSync(target, path, type);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
     it('accepts a valid signature at the exact path with an equal hash', () => {
       expect(() => check(packed)).not.toThrow();
-      expect(() =>
-        assertUnsignedStatuses(valid(packed), [packed], {
-          unpackedRoot,
-          sourceRuntime: source,
-        }),
-      ).not.toThrow();
     });
 
     it('rejects a different hash', () => {
@@ -280,6 +294,9 @@ describe('local-production packaging guard', () => {
       expect(() => check(packed)).toThrow('Expected unsigned');
       writeFileSync(source, 'runtime binary');
       expect(() => check(packed, { sourceRuntime: undefined })).toThrow(
+        'Expected unsigned',
+      );
+      expect(() => check(packed, { sourceRuntimeRoot: undefined })).toThrow(
         'Expected unsigned',
       );
     });
@@ -314,9 +331,59 @@ describe('local-production packaging guard', () => {
             { Path: other, Status: 'Valid' },
           ],
           [packed, other],
-          { unpackedRoot, sourceRuntime: source },
+          {
+            unpackedRoot,
+            sourceRuntime: source,
+            sourceRuntimeRoot: sourceRoot,
+          },
         ),
       ).toThrow('Expected unsigned');
+    });
+
+    it('checks the file itself, not a twin with another case', () => {
+      const twin = join(
+        unpackedRoot,
+        'resources',
+        'sandbox-runtime',
+        'NODE.EXE',
+      );
+      writeFileSync(twin, 'tampered binary');
+      // On a system that ignores case, the twin is the same file as `packed`.
+      if (readFileSync(packed, 'utf8') !== 'runtime binary') return;
+      expect(() => check(twin)).toThrow('Expected unsigned');
+    });
+
+    it('rejects a link in place of the runtime file', () => {
+      rmSync(packed);
+      if (!link(source, packed)) return;
+      expect(() => check(packed)).toThrow('Expected unsigned');
+    });
+
+    it('rejects a linked folder on the packed path', () => {
+      const outside = join(root, 'outside');
+      mkdirSync(outside);
+      writeFileSync(join(outside, 'node.exe'), 'runtime binary');
+      rmSync(join(unpackedRoot, 'resources', 'sandbox-runtime'), {
+        recursive: true,
+      });
+      if (
+        !link(
+          outside,
+          join(unpackedRoot, 'resources', 'sandbox-runtime'),
+          'junction',
+        )
+      )
+        return;
+      expect(() => check(packed)).toThrow('Expected unsigned');
+    });
+
+    it('rejects a linked folder on the source path', () => {
+      const outside = join(root, 'outside-source');
+      mkdirSync(outside);
+      writeFileSync(join(outside, 'node.exe'), 'runtime binary');
+      rmSync(join(sourceRoot, 'win-x64'), { recursive: true });
+      if (!link(outside, join(sourceRoot, 'win-x64'), 'junction')) return;
+      expect(() => check(packed)).toThrow('Expected unsigned');
     });
   });
 

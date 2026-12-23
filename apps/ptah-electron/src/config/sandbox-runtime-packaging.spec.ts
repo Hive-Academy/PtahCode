@@ -75,6 +75,7 @@ const fetcher = require('../../scripts/fetch-sandbox-runtime.js') as {
 const verifier = require('../../scripts/verify-packed-sandbox-runtime.js') as {
   PROBE_FLAGS: string[];
   PROBE_SCRIPT: string;
+  buildMinimalEnv: (platform?: NodeJS.Platform) => Record<string, string>;
   evaluateProbeOutcome: (
     out: Record<string, unknown>,
     expectedVersion: string,
@@ -326,11 +327,17 @@ describe('sandbox runtime packaging', () => {
       const result = spawnSync(
         process.execPath,
         [...flags, '-e', verifier.PROBE_SCRIPT],
-        { env: {}, encoding: 'utf8', timeout: 30_000, windowsHide: true },
+        {
+          env: verifier.buildMinimalEnv(),
+          encoding: 'utf8',
+          timeout: 30_000,
+          windowsHide: true,
+        },
       );
       const lastLine = (result.stdout || '').trim().split('\n').pop() ?? '';
       return {
         out: JSON.parse(lastLine) as {
+          worker?: unknown;
           workerChecks: { netListen: string; fsWrite: string };
         },
         ms: Date.now() - startedAt,
@@ -360,7 +367,10 @@ describe('sandbox runtime packaging', () => {
     (supportsPermission ? it : it.skip)(
       'ends at once when the worker answers, without the 5 s timer',
       () => {
-        const { ms } = run(verifier.PROBE_FLAGS);
+        const { out, ms } = run(verifier.PROBE_FLAGS);
+        // The worker started and answered; a fast end for another reason fails.
+        expect(out.worker).toBe(7);
+        expect(out.workerChecks.fsWrite).toBe('ERR_ACCESS_DENIED');
         expect(ms).toBeLessThan(4_000);
       },
       60_000,

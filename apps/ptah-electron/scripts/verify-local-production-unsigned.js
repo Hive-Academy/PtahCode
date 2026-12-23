@@ -64,38 +64,68 @@ function isUnmodifiedDependency(executable, unpackedRoot, sourceNodeModules) {
   return hash(executable) === hash(source);
 }
 
-function isRegularFileNoLink(file) {
+// True when `file` is a regular file (not a link) and its real path, from the
+// real path of `root`, is exactly `tail`. A link or a junction on the file or
+// on any folder between them gives another real path, so it fails.
+function isRealFileAt(file, root, tail) {
   try {
-    return fs.lstatSync(file).isFile();
+    if (!fs.lstatSync(file).isFile()) return false;
+    const relative = path.relative(
+      fs.realpathSync.native(root),
+      fs.realpathSync.native(file),
+    );
+    return fold(relative) === fold(tail);
   } catch {
     return false;
   }
 }
 
+// Windows paths ignore case. Other systems keep it, so `NODE.EXE` is another file.
+function fold(value) {
+  return process.platform === 'win32' ? value.toLowerCase() : value;
+}
+
 // The bundled script runtime keeps the signature of its vendor. It is accepted
-// only at its exact packed path, and only when it is byte-identical to the
-// fetched source file (the fetch step checks the pinned hash of the archive).
-function isBundledScriptRuntime(executable, unpackedRoot, sourceRuntime) {
-  if (!unpackedRoot || !sourceRuntime) return false;
+// only at its exact packed path, and only when the file that is checked is
+// byte-identical to the fetched source file (the fetch step checks the pinned
+// hash of the archive).
+function isBundledScriptRuntime(
+  executable,
+  unpackedRoot,
+  sourceRuntime,
+  sourceRuntimeRoot,
+) {
+  if (!unpackedRoot || !sourceRuntime || !sourceRuntimeRoot) return false;
+  const checked = path.resolve(executable);
   const expected = path.resolve(
     unpackedRoot,
     'resources',
     'sandbox-runtime',
     'node.exe',
   );
-  if (path.resolve(executable).toLowerCase() !== expected.toLowerCase())
-    return false;
-  if (!isRegularFileNoLink(expected) || !isRegularFileNoLink(sourceRuntime))
+  if (fold(checked) !== fold(expected)) return false;
+  if (
+    !isRealFileAt(
+      checked,
+      unpackedRoot,
+      path.join('resources', 'sandbox-runtime', 'node.exe'),
+    ) ||
+    !isRealFileAt(
+      sourceRuntime,
+      sourceRuntimeRoot,
+      path.join('win-x64', 'node.exe'),
+    )
+  )
     return false;
   const hash = (file) =>
     crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-  return hash(expected) === hash(sourceRuntime);
+  return hash(checked) === hash(sourceRuntime);
 }
 
 function assertUnsignedStatuses(
   records,
   expectedPaths,
-  { unpackedRoot, sourceNodeModules, sourceRuntime } = {},
+  { unpackedRoot, sourceNodeModules, sourceRuntime, sourceRuntimeRoot } = {},
 ) {
   const byPath = new Map(
     records.map((record) => [path.resolve(record.Path), record.Status]),
@@ -112,7 +142,12 @@ function assertUnsignedStatuses(
       continue;
     if (
       status === 'Valid' &&
-      isBundledScriptRuntime(executable, unpackedRoot, sourceRuntime)
+      isBundledScriptRuntime(
+        executable,
+        unpackedRoot,
+        sourceRuntime,
+        sourceRuntimeRoot,
+      )
     )
       continue;
     throw new Error(
@@ -207,6 +242,13 @@ function main(args = process.argv.slice(2)) {
   assertUnsignedStatuses(records, executables, {
     unpackedRoot: unpacked,
     sourceNodeModules: path.join(ROOT, 'node_modules'),
+    sourceRuntimeRoot: path.join(
+      ROOT,
+      'apps',
+      'ptah-electron',
+      'resources',
+      'sandbox-runtime',
+    ),
     sourceRuntime: path.join(
       ROOT,
       'apps',
