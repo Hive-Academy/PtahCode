@@ -1018,6 +1018,17 @@ describe('KnowledgeStateService', () => {
       expect(service.error()).toBeNull();
     });
 
+    it('createBase() does not list a base twice when a read already holds it', async () => {
+      rpc.listBases.mockResolvedValue({ bases: [base('b-new')] });
+      rpc.listSources.mockResolvedValue({ sources: [] });
+      rpc.createBase.mockResolvedValue({ base: base('b-new') });
+      await service.refreshBases();
+
+      await service.createBase('New');
+
+      expect(service.bases().map((b) => b.id)).toEqual(['b-new']);
+    });
+
     it('a totals read that lacks the selected base drops the selection', async () => {
       await openReviewWithOneBase();
       expect(service.selectedBaseId()).toBe('b1');

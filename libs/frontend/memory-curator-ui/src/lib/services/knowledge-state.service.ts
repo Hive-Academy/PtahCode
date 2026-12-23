@@ -380,6 +380,8 @@ export class KnowledgeStateService implements MessageHandler {
       this._selectedBaseId.set(null);
       this._sources.set([]);
       this._sourcesState.set('idle');
+      this.closeReview();
+      this._progress.set(null);
     }
   }
 
@@ -397,7 +399,10 @@ export class KnowledgeStateService implements MessageHandler {
       // A read that began before this change would hide the new base.
       this.baseReadSeq += 1;
       this.baseLoadSeq += 1;
-      this._bases.update((bases) => [...bases, base]);
+      // A read that answered after the host made the base may hold it already.
+      this._bases.update((bases) =>
+        bases.some((entry) => entry.id === base.id) ? bases : [...bases, base],
+      );
       this._basesState.set('ready');
       await this.selectBase(base.id);
     } catch (error: unknown) {
