@@ -64,7 +64,10 @@ import {
   isLimitedChildFreePtahTool,
   isPlanChildHandoffTool,
 } from './permission/limited-child-ptah-tools';
-import { checkLimitedChildPathArgs } from './permission/limited-child-path-args';
+import {
+  checkLimitedChildPathArgs,
+  checkPhysicalWriteTarget,
+} from './permission/limited-child-path-args';
 import {
   CRON_UNATTENDED_DENY_MESSAGE,
   isCronMutatingTool,
@@ -1375,8 +1378,9 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
   }
 
   /**
-   * Is the Write/Edit/NotebookEdit target inside `writableRoot`? Lexical
-   * containment only (no realpath). Any failure counts as "not inside".
+   * Is the Write/Edit/NotebookEdit target inside `writableRoot`? The lexical
+   * result and the result after symbolic links are followed must both be
+   * inside. Any failure counts as "not inside".
    */
   private checkUnattendedWriteTarget(
     writableRoot: string,
@@ -1399,12 +1403,13 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         relative !== '..' &&
         !relative.startsWith(`..${path.sep}`) &&
         !path.isAbsolute(relative);
-      return inside
-        ? { inside: true }
-        : {
-            inside: false,
-            reason: `the target ${target} is outside the writable root`,
-          };
+      if (!inside) {
+        return {
+          inside: false,
+          reason: `the target ${target} is outside the writable root`,
+        };
+      }
+      return checkPhysicalWriteTarget(writableRoot, path.resolve(root, target));
     } catch (error: unknown) {
       return {
         inside: false,

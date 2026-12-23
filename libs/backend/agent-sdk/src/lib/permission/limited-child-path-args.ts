@@ -162,3 +162,31 @@ export function checkLimitedChildPathArgs(
   }
   return { inside: true };
 }
+
+/**
+ * Check that a file target stays inside the writable root after symbolic
+ * links are followed. The root itself is not a file target. Any failure
+ * fails closed. The caller runs its own lexical check first.
+ */
+export function checkPhysicalWriteTarget(
+  writableRoot: string,
+  target: string,
+): PathArgCheck {
+  try {
+    const lexicalRoot = path.resolve(writableRoot);
+    // A root that does not exist has no links; resolve it like any path.
+    const root = resolveThroughLinks(path.parse(lexicalRoot).root, lexicalRoot);
+    const resolved = resolveThroughLinks(lexicalRoot, target);
+    const relative = path.relative(root, resolved);
+    return relative.length > 0 && isInside(root, resolved)
+      ? { inside: true }
+      : { inside: false, reason: `the target ${target} is outside the writable root` };
+  } catch (error: unknown) {
+    return {
+      inside: false,
+      reason: `the target could not be checked (${
+        error instanceof Error ? error.message : String(error)
+      })`,
+    };
+  }
+}

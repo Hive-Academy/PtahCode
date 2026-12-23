@@ -34,7 +34,8 @@ import type {
 
 const CHILD_TAB = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 const OTHER_TAB = '11111111-2222-4333-8444-555555555555';
-const WRITABLE_ROOT = path.resolve('/root/.claude-worktrees/child');
+// A directory that does not exist: nothing there can be a link.
+const WRITABLE_ROOT = path.join(os.tmpdir(), 'no-such-child-worktree', 'child');
 
 interface SentMessage {
   type: string;
@@ -480,6 +481,32 @@ describe('SdkPermissionHandler — unattended session policy', () => {
 
       expect(result).toEqual({ behavior: 'allow', updatedInput: input });
       expect(h.permissionRequests()).toHaveLength(0);
+    });
+  });
+
+  describe('write targets reached through a link', () => {
+    let base: string;
+    let root: string;
+    beforeAll(() => {
+      base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'unattended-link-')));
+      root = path.join(base, 'worktree');
+      fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+      fs.mkdirSync(path.join(base, 'elsewhere'));
+      fs.symlinkSync(path.join(base, 'elsewhere'), path.join(root, 'linked'));
+    });
+    afterAll(() => fs.rmSync(base, { recursive: true, force: true }));
+
+    it.each([
+      ['a real file in the worktree', ['src', 'a.ts'], 'allow'],
+      ['a file below a link that leaves the worktree', ['linked', 'a.ts'], 'deny'],
+    ] as const)('%s', async (_label, segments, behavior) => {
+      const h = makeHarness();
+      h.registry.register(CHILD_TAB, makePolicy({ writableRoot: root, denyWindowMs: 0 }));
+      const result = await invoke(h.callbackFor(CHILD_TAB), 'Write', {
+        file_path: path.join(root, ...segments),
+        content: 'x',
+      });
+      expect(result.behavior).toBe(behavior);
     });
   });
 
