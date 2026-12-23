@@ -88,9 +88,7 @@ describe('execute_code runs sharing the host', () => {
         deps,
       ),
     );
-    await expect(Promise.all(runs)).resolves.toEqual(
-      runs.map((_, i) => i),
-    );
+    await expect(Promise.all(runs)).resolves.toEqual(runs.map((_, i) => i));
     expect(peak).toBeLessThanOrEqual(MAX_PARALLEL_RUNS);
     expect(peak).toBeGreaterThan(1);
   }, 90000);
@@ -103,17 +101,19 @@ describe('execute_code runs sharing the host', () => {
         deps,
       ),
     );
-    await expect(Promise.all(runs)).resolves.toEqual(
-      runs.map((_, i) => i * 2),
-    );
+    await expect(Promise.all(runs)).resolves.toEqual(runs.map((_, i) => i * 2));
   }, 90000);
 
   it('stops a queued or running run when its caller aborts', async () => {
     const controller = new AbortController();
-    const pending = executeCode(`const held = await ptah.wait.hold(5000); return held;`, 20000, {
-      ...deps,
-      signal: controller.signal,
-    });
+    const pending = executeCode(
+      `const held = await ptah.wait.hold(5000); return held;`,
+      20000,
+      {
+        ...deps,
+        signal: controller.signal,
+      },
+    );
     await sleep(500);
     controller.abort();
     await expect(pending).rejects.toThrow();

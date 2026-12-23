@@ -164,7 +164,11 @@ describe('execute_code scope, context and signals per run', () => {
         runWithMcpRequestContext({ callerSessionId: id }, () =>
           executeCode(code, 30000, { ptahAPI: api, logger: logger() }),
         );
-      const [a, b, c] = await Promise.all([run('session-A'), run('session-B'), run('session-C')]);
+      const [a, b, c] = await Promise.all([
+        run('session-A'),
+        run('session-B'),
+        run('session-C'),
+      ]);
       expect(a).toEqual(Array(6).fill('session-A'));
       expect(b).toEqual(Array(6).fill('session-B'));
       expect(c).toEqual(Array(6).fill('session-C'));

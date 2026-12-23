@@ -110,7 +110,11 @@ function describeApi(api: unknown): ApiDescription {
     seen: WeakSet<object>,
   ): Record<string, unknown> => {
     const shape: Record<string, unknown> = {};
-    if (node === null || typeof node !== 'object' || depth >= MAX_API_SHAPE_DEPTH) {
+    if (
+      node === null ||
+      typeof node !== 'object' ||
+      depth >= MAX_API_SHAPE_DEPTH
+    ) {
       return shape;
     }
     if (seen.has(node)) return shape;
@@ -122,7 +126,9 @@ function describeApi(api: unknown): ApiDescription {
       if (!descriptor || !('value' in descriptor)) continue;
       const value: unknown = descriptor.value;
       if (++nodes > MAX_API_SHAPE_NODES) {
-        throw new Error('The ptah API description is too large to execute code');
+        throw new Error(
+          'The ptah API description is too large to execute code',
+        );
       }
       const path = prefix ? `${prefix}.${key}` : key;
       if (typeof value === 'function') {

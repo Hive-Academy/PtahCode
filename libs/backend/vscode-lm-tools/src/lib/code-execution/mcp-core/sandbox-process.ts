@@ -367,7 +367,12 @@ export function runInSandbox(
     let logLines = 0;
     let active = 0;
     let queuedBytes = 0;
-    const queue: Array<{ id: number; path: string; args: unknown[]; bytes: number }> = [];
+    const queue: Array<{
+      id: number;
+      path: string;
+      args: unknown[];
+      bytes: number;
+    }> = [];
     let stderrTail = '';
     const decoder = new StringDecoder('utf8');
 
@@ -450,7 +455,10 @@ export function runInSandbox(
       } catch {
         // degradation-audit: reported - the code receives an error answer
         // for this call.
-        reply(frame.id, failureEnvelope('The call arguments are not valid JSON'));
+        reply(
+          frame.id,
+          failureEnvelope('The call arguments are not valid JSON'),
+        );
         return;
       }
       if (!Array.isArray(args)) {
@@ -459,7 +467,8 @@ export function runInSandbox(
       }
       if (
         queue.length >= limits.maxQueuedCalls ||
-        queuedBytes + Buffer.byteLength(frame.argsJson, 'utf8') > limits.maxQueuedBytes
+        queuedBytes + Buffer.byteLength(frame.argsJson, 'utf8') >
+          limits.maxQueuedBytes
       ) {
         throw new SandboxProtocolError('too many pending calls');
       }
@@ -573,7 +582,11 @@ export function runInSandbox(
         }),
       );
     } catch {
-      fail(new SandboxUnavailableError('the execution process did not accept input'));
+      fail(
+        new SandboxUnavailableError(
+          'the execution process did not accept input',
+        ),
+      );
     }
   });
 }
