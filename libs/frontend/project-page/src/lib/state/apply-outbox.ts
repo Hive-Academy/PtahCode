@@ -1,6 +1,7 @@
 import {
   isCostlyDecision,
   type ProjectDecision,
+  type ProjectDecisionOption,
   type ProjectPart,
   type ProjectQuestion,
   type ProjectState,
@@ -31,6 +32,8 @@ export interface OutboxEntry {
   targetId: string;
   /** Option id (decision), answer text (question) or `remove` (part). */
   value: string;
+  /** Decision and option wording at selection. Absent on older entries. */
+  fingerprint?: string;
   /** The sentence the user sends. Plain text. */
   text: string;
   phase: OutboxPhase;
@@ -41,13 +44,14 @@ export interface OutboxEntry {
   tabId?: string;
 }
 
-/** What `localStorage` holds for one workspace. Option ids and user-typed text only. */
+/** What `localStorage` holds for one workspace. Includes the wording of choices the user confirmed. */
 export interface OutboxRecord {
   /** The `stateId` of the file these answers belong to; `''` before any file was seen. */
   stateId: string;
   entries: OutboxEntry[];
   /** Decision id to the option id the user said in chat. */
   confirmations: Record<string, string>;
+  confirmationFingerprints?: Record<string, string>;
   /** Decision ids the user chose to decide later. */
   deferred: string[];
 }
@@ -82,7 +86,7 @@ function isRecordObject(value: unknown): value is Record<string, unknown> {
 function parseEntry(value: unknown): OutboxEntry | null {
   if (!isRecordObject(value)) return null;
   const { id, kind, targetId, value: entryValue, text, phase } = value;
-  const { createdAt, composedAt, tabId } = value;
+  const { createdAt, composedAt, tabId, fingerprint } = value;
   if (
     typeof id !== 'string' ||
     typeof targetId !== 'string' ||
@@ -90,6 +94,7 @@ function parseEntry(value: unknown): OutboxEntry | null {
     typeof text !== 'string' ||
     text.length > MAX_TEXT ||
     entryValue.length > MAX_TEXT ||
+    (fingerprint !== undefined && typeof fingerprint !== 'string') ||
     typeof createdAt !== 'number' ||
     !KINDS.includes(kind as OutboxEntryKind) ||
     !PHASES.includes(phase as OutboxPhase)
@@ -105,6 +110,7 @@ function parseEntry(value: unknown): OutboxEntry | null {
     phase: phase as OutboxPhase,
     createdAt,
   };
+  if (typeof fingerprint === 'string') entry.fingerprint = fingerprint;
   if (typeof composedAt === 'number') entry.composedAt = composedAt;
   if (typeof tabId === 'string') entry.tabId = tabId;
   return entry;
@@ -155,6 +161,12 @@ export function parseOutboxRecordCounting(
   ) {
     return null;
   }
+  const { confirmationFingerprints: fingerprints } = data;
+  if (fingerprints !== undefined && (
+    !isRecordObject(fingerprints) ||
+    Object.entries(fingerprints).some(([id, value]) =>
+      !Object.hasOwn(confirmations, id) || typeof value !== 'string')
+  )) return null;
   if (deferred.some((id) => typeof id !== 'string')) return null;
   return {
     record: {
@@ -162,6 +174,7 @@ export function parseOutboxRecordCounting(
       entries: parsedEntries,
       // `fromEntries` defines own properties, so a `__proto__` key stays data.
       confirmations: Object.fromEntries(pairs) as Record<string, string>,
+      ...(fingerprints && { confirmationFingerprints: fingerprints as Record<string, string> }),
       deferred: deferred as string[],
     },
     dropped,
@@ -176,6 +189,37 @@ export function confirmedOption(
   return Object.hasOwn(record.confirmations, decisionId)
     ? record.confirmations[decisionId]
     : undefined;
+}
+
+/** Only the chosen option and question wording matter, in either reading depth. */
+export function choiceFingerprint(
+  decision: Pick<ProjectDecision, 'title' | 'explain' | 'simple'>,
+  option: ProjectDecisionOption,
+): string {
+  return JSON.stringify([
+    decision.title,
+    decision.explain,
+    decision.simple?.what,
+    decision.simple?.meaning,
+    option.label,
+    option.description,
+    option.simple?.label,
+    option.simple?.meaning,
+  ]);
+}
+
+function storedFingerprint(record: OutboxRecord, id: string): string | undefined {
+  const fingerprints = record.confirmationFingerprints;
+  return fingerprints && Object.hasOwn(fingerprints, id) ? fingerprints[id] : undefined;
+}
+
+export function matchesChoice(
+  decision: ProjectDecision,
+  optionId: string,
+  fingerprint?: string,
+): boolean {
+  const option = decision.options.find((item) => item.id === optionId);
+  return !!option && (fingerprint === undefined || choiceFingerprint(decision, option) === fingerprint);
 }
 
 function stripQuestionMark(label: string): string {
@@ -216,8 +260,16 @@ export function reconcileOutbox(
   record: OutboxRecord,
   state: ProjectState,
 ): OutboxRecord {
+  return reconcileOutboxResult(record, state).record;
+}
+
+export function reconcileOutboxResult(
+  record: OutboxRecord,
+  state: ProjectState,
+): { record: OutboxRecord; choiceChanged: boolean } {
+  let choiceChanged = false;
   if (record.stateId !== '' && record.stateId !== state.stateId) {
-    return emptyOutboxRecord(state.stateId);
+    return { record: emptyOutboxRecord(state.stateId), choiceChanged };
   }
   const decisions = new Map(state.decisions.map((d) => [d.id, d]));
   const questions = new Map(state.questions.map((q) => [q.id, q]));
@@ -226,6 +278,13 @@ export function reconcileOutbox(
   const entries = record.entries.filter((entry) => {
     if (entry.kind === 'decision') {
       const decision = decisions.get(entry.targetId);
+      if (
+        decision && entry.fingerprint !== undefined &&
+        !matchesChoice(decision, entry.value, entry.fingerprint)
+      ) {
+        choiceChanged = true;
+        return false;
+      }
       return !!decision && decision.status !== 'decided';
     }
     if (entry.kind === 'question') {
@@ -236,12 +295,19 @@ export function reconcileOutbox(
     return !!part && part.included;
   });
 
-  const confirmations: Record<string, string> = {};
+  const kept: [string, string][] = [];
+  const fingerprints: [string, string][] = [];
   for (const [decisionId, optionId] of Object.entries(record.confirmations)) {
     const decision = decisions.get(decisionId);
-    if (!decision || !decision.options.some((o) => o.id === optionId)) continue;
+    if (!decision) continue;
+    const fingerprint = storedFingerprint(record, decisionId);
+    if (!matchesChoice(decision, optionId, fingerprint)) {
+      if (fingerprint !== undefined) choiceChanged = true;
+      continue;
+    }
     if (decision.status === 'decided' && decision.answer !== optionId) continue;
-    confirmations[decisionId] = optionId;
+    kept.push([decisionId, optionId]);
+    if (fingerprint !== undefined) fingerprints.push([decisionId, fingerprint]);
   }
 
   const deferred = record.deferred.filter((id) => {
@@ -253,14 +319,15 @@ export function reconcileOutbox(
     record.stateId === state.stateId &&
     entries.length === record.entries.length &&
     deferred.length === record.deferred.length &&
-    Object.keys(confirmations).length ===
-      Object.keys(record.confirmations).length &&
-    Object.entries(confirmations).every(
-      ([id, option]) => record.confirmations[id] === option,
-    );
-  return unchanged
-    ? record
-    : { stateId: state.stateId, entries, confirmations, deferred };
+    kept.length === Object.keys(record.confirmations).length;
+  return {
+    record: unchanged ? record : {
+      stateId: state.stateId, entries, deferred,
+      confirmations: Object.fromEntries(kept),
+      ...(fingerprints.length > 0 && { confirmationFingerprints: Object.fromEntries(fingerprints) }),
+    },
+    choiceChanged,
+  };
 }
 
 /**
@@ -360,7 +427,7 @@ export function applyOutbox(
     const said = confirmedOption(scoped, decision.id);
     const decided = decision.status === 'decided';
     const confirmedOptionId =
-      said !== undefined && decision.options.some((o) => o.id === said)
+      said !== undefined && matchesChoice(decision, said, storedFingerprint(scoped, decision.id))
         ? said
         : null;
     const costly = isCostlyDecision(decision);

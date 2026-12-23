@@ -509,8 +509,19 @@ function guardAnsweredOptions(
       previous.status === 'decided' || previous.answer !== undefined;
     const stillAnswered =
       next.status === 'decided' || next.answer !== undefined;
+    const costly = isCostlyDecision(previous) || isCostlyDecision(next);
+    if (costly && previous.status !== 'decided' && stillAnswered) {
+      for (const field of ['title', 'explain', 'simple'] as const) {
+        if (canonicalJson(previous[field]) !== canonicalJson(next[field])) {
+          issues.push({
+            path: `upsert.decisions[${index}].${field}`,
+            message: `decision "${patch.id}" is costly; its ${field} cannot be changed in the patch that answers it`,
+          });
+        }
+      }
+    }
     if (
-      (wasAnswered || isCostlyDecision(previous) || isCostlyDecision(next)) &&
+      (wasAnswered || costly) &&
       stillAnswered &&
       !sameOptions(previous.options, next.options)
     ) {

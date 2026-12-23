@@ -1,6 +1,7 @@
 import type { ProjectDecision, ProjectState } from '@ptah-extension/shared';
 import {
   applyOutbox,
+  choiceFingerprint,
   confirmedOption,
   decisionAnswerText,
   emptyOutboxRecord,
@@ -97,6 +98,12 @@ function entry(over: Partial<OutboxEntry> = {}): OutboxEntry {
 
 function record(over: Partial<OutboxRecord> = {}): OutboxRecord {
   return { ...emptyOutboxRecord(STATE_ID), ...over };
+}
+
+function reload(saved: OutboxRecord): OutboxRecord {
+  const parsed = parseOutboxRecord(JSON.stringify(saved));
+  if (!parsed) throw new Error('Could not read the saved outbox');
+  return parsed;
 }
 
 describe('outbox text', () => {
@@ -309,6 +316,50 @@ describe('applyOutbox', () => {
     expect(row.waiting).toBe(false);
     expect(view.createBlockers).toEqual([]);
     expect(view.canCreate).toBe(true);
+  });
+
+  it.each([
+    ['selected label', { label: 'Paid' }],
+    ['selected description', { description: 'Costs extra.' }],
+    ['plain wording', { simple: { label: 'Paid', meaning: 'A subscription.' } }],
+  ])('keeps Create blocked when the open decision changes its %s before being answered', (_, change) => {
+    const open = decision();
+    const free = { ...open.options[0], label: 'Free' };
+    open.options = [free, open.options[1]];
+    const fingerprint = choiceFingerprint(open, free);
+    const sent = record({
+      entries: [entry({ phase: 'sent-seen', fingerprint })],
+      confirmations: { auth: free.id },
+      confirmationFingerprints: { auth: fingerprint },
+    });
+    const restored = reload(sent);
+    const changed = { ...open, options: [{ ...free, ...change }, open.options[1]] };
+    const pending = reconcileOutbox(restored, makeState({ decisions: [changed] }));
+    expect(pending.entries).toEqual([]);
+    expect(pending.confirmations).toEqual({});
+    const file = makeState({ decisions: [{ ...changed, status: 'decided', answer: free.id }] });
+    for (const local of [restored, reconcileOutbox(pending, file)]) {
+      const view = applyOutbox(file, local);
+      expect(view.decisions[0].confirmed).toBe(false);
+      expect(view.createBlockers).toEqual(['auth']);
+    }
+  });
+
+  it.each([true, false])('keeps a stored confirmation after an option reorder (legacy: %s)', (legacy) => {
+    const open = decision();
+    const fingerprint = choiceFingerprint(open, open.options[0]);
+    const saved = record({
+      entries: [entry({ phase: 'sent-seen', ...(legacy ? {} : { fingerprint }) })],
+      confirmations: { auth: 'sso' },
+      ...(legacy ? {} : { confirmationFingerprints: { auth: fingerprint } }),
+    });
+    const file = makeState({ decisions: [{
+      ...open, options: [...open.options].reverse(), status: 'decided', answer: 'sso',
+    }] });
+    const settled = reconcileOutbox(reload(saved), file);
+    const view = applyOutbox(file, settled);
+    expect(view.decisions[0].confirmed).toBe(true);
+    expect(view.createBlockers).toEqual([]);
   });
 
   it('drops the match when the file holds another answer', () => {
