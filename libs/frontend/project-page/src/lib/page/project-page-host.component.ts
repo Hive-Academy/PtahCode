@@ -286,7 +286,7 @@ export class ProjectPageHostComponent {
   }
 
   private focusComposer(): void {
-    this.element('ptah-session-embed textarea')?.focus();
+    this.element('ptah-session-embed ptah-chat-input textarea')?.focus();
   }
 
   private element(selector: string): HTMLElement | null {

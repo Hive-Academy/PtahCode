@@ -4,7 +4,6 @@ import {
   Component,
   computed,
   DestroyRef,
-  effect,
   ElementRef,
   inject,
   input,
@@ -160,14 +159,6 @@ export class LearnMoreComponent {
       this.detachHostListeners = null;
     });
     afterEveryRender(() => this.syncComposerState());
-    let wasInComposer = false;
-    effect(() => {
-      const present = this.inComposer();
-      if (wasInComposer && !present) {
-        this.status.set('');
-      }
-      wasInComposer = present;
-    });
   }
 
   protected ask(): void {
@@ -214,7 +205,7 @@ export class LearnMoreComponent {
 
   private currentDraftText(): string {
     const textarea = this.composerHost()?.querySelector<HTMLTextAreaElement>(
-      'ptah-session-embed textarea',
+      'ptah-session-embed ptah-chat-input textarea',
     );
     return textarea?.value ?? '';
   }
@@ -229,7 +220,7 @@ export class LearnMoreComponent {
         const onInput = (event: Event) => {
           if (
             event.target instanceof HTMLTextAreaElement &&
-            event.target.closest('ptah-session-embed') !== null
+            event.target.matches('ptah-session-embed ptah-chat-input textarea')
           ) {
             this.syncDraftText();
           }
@@ -249,6 +240,11 @@ export class LearnMoreComponent {
     const next = this.currentDraftText();
     if (next !== this.draftText()) {
       this.draftText.set(next);
+    }
+    // Pending text may have been consumed before this render wrote the textarea.
+    // Only clear the announcement after reading the rendered composer again.
+    if (!this.inComposer()) {
+      this.status.set('');
     }
   }
 }

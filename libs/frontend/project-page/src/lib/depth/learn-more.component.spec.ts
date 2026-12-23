@@ -1,4 +1,12 @@
-import { Component, CUSTOM_ELEMENTS_SCHEMA, signal } from '@angular/core';
+import {
+  Component,
+  CUSTOM_ELEMENTS_SCHEMA,
+  effect,
+  inject,
+  input,
+  signal,
+  untracked,
+} from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { ComposerRestoreService } from '@ptah-extension/chat';
 import type { ProjectLearnMore } from '@ptah-extension/shared';
@@ -18,8 +26,36 @@ const LEARN_B: ProjectLearnMore = {
 };
 
 @Component({
+  selector: 'ptah-chat-input',
   standalone: true,
-  imports: [LearnMoreComponent],
+  template: `
+    <textarea data-testid="composer-textarea" [value]="draft()"></textarea>
+  `,
+})
+class ComposerFake {
+  public readonly tabId = input<string | null>(null);
+  public readonly consumePending = input(false);
+  protected readonly draft = signal('');
+  private readonly composer = inject(ComposerRestoreService);
+
+  public constructor() {
+    effect(() => {
+      const tabId = this.tabId();
+      if (!this.consumePending() || tabId === null) return;
+      if (this.composer.pendingFor(tabId) === null) return;
+      untracked(() => {
+        const restored = this.composer.consume(tabId);
+        if (restored === null) return;
+        const current = this.draft();
+        this.draft.set(current.trim() ? `${restored}\n${current}` : restored);
+      });
+    });
+  }
+}
+
+@Component({
+  standalone: true,
+  imports: [LearnMoreComponent, ComposerFake],
   schemas: [CUSTOM_ELEMENTS_SCHEMA],
   template: `
     <ptah-project-page-host>
@@ -29,7 +65,8 @@ const LEARN_B: ProjectLearnMore = {
         (composerFilled)="filled()"
       />
       <ptah-session-embed>
-        <textarea data-testid="composer-textarea"></textarea>
+        <textarea data-testid="subagent-textarea"></textarea>
+        <ptah-chat-input [tabId]="tabId()" [consumePending]="consumePending()" />
       </ptah-session-embed>
     </ptah-project-page-host>
   `,
@@ -38,12 +75,14 @@ class HostComponent {
   public readonly learn = signal<ProjectLearnMore>(LEARN);
   public readonly tabId = signal<string | null>('tab-1');
   public readonly filled = jest.fn();
+  public readonly consumePending = signal(false);
 }
 
 function render(
   learn: ProjectLearnMore,
   tabId: string | null = 'tab-1',
   pending: string | null = null,
+  consumePending = false,
 ) {
   TestBed.configureTestingModule({
     imports: [HostComponent],
@@ -57,6 +96,7 @@ function render(
   const fixture = TestBed.createComponent(HostComponent);
   fixture.componentInstance.learn.set(learn);
   fixture.componentInstance.tabId.set(tabId);
+  fixture.componentInstance.consumePending.set(consumePending);
   fixture.detectChanges();
   const root = fixture.nativeElement as HTMLElement;
   const ask = root.querySelector(
@@ -64,6 +104,9 @@ function render(
   ) as HTMLButtonElement;
   const textarea = root.querySelector(
     '[data-testid="composer-textarea"]',
+  ) as HTMLTextAreaElement;
+  const subagentTextarea = root.querySelector(
+    '[data-testid="subagent-textarea"]',
   ) as HTMLTextAreaElement;
   const status = () => root.querySelector('[role="status"]');
   const filled = fixture.componentInstance.filled;
@@ -92,6 +135,7 @@ function render(
     restore,
     ask,
     textarea,
+    subagentTextarea,
     status,
     filled,
     setLearn,
@@ -136,6 +180,72 @@ describe('LearnMoreComponent', () => {
     expect(composer.pendingFor('tab-1')).toBe(LEARN.ask);
     expect(filled).toHaveBeenCalledTimes(1);
     expect(status()?.textContent).toContain('Nothing was sent');
+  });
+
+  it('keeps the live announcement when the composer consumes pending text in the same render', () => {
+    const { fixture, composer, ask, textarea, status } = render(
+      LEARN,
+      'tab-1',
+      null,
+      true,
+    );
+    ask.click();
+    fixture.detectChanges();
+    expect(composer.pendingFor('tab-1')).toBeNull();
+    expect(textarea.value).toBe(LEARN.ask);
+    expect(status()?.textContent?.trim()).toBe(
+      'Your question is in the chat box. Nothing was sent.',
+    );
+
+    fixture.detectChanges();
+    expect(status()?.textContent?.trim()).toBe(
+      'Your question is in the chat box. Nothing was sent.',
+    );
+  });
+
+  it('uses the composer for status, restore and duplicates when a subagent textarea comes first', () => {
+    const {
+      fixture,
+      root,
+      restore,
+      ask,
+      textarea,
+      subagentTextarea,
+      status,
+      consumeIntoComposer,
+    } = render(LEARN);
+    expect(root.querySelector('ptah-session-embed textarea')).toBe(
+      subagentTextarea,
+    );
+    subagentTextarea.value = LEARN.ask;
+    subagentTextarea.dispatchEvent(new Event('input', { bubbles: true }));
+    fixture.detectChanges();
+    expect(root.textContent).not.toContain('Press Send when you are ready');
+
+    ask.click();
+    fixture.detectChanges();
+    expect(restore).toHaveBeenCalledTimes(1);
+    expect(status()?.textContent).toContain('Your question is in the chat box.');
+    consumeIntoComposer();
+    subagentTextarea.value = '';
+    subagentTextarea.dispatchEvent(new Event('input', { bubbles: true }));
+    fixture.detectChanges();
+    expect(textarea.value).toBe(LEARN.ask);
+    expect(root.textContent).toContain('Press Send when you are ready');
+    expect(status()?.textContent).toContain('Your question is in the chat box.');
+
+    ask.click();
+    fixture.detectChanges();
+    expect(restore).toHaveBeenCalledTimes(1);
+    expect(status()?.textContent).toContain('already in the chat box');
+
+    textarea.value = '';
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    fixture.detectChanges();
+    expect(status()?.textContent?.trim()).toBe('');
+    ask.click();
+    fixture.detectChanges();
+    expect(restore).toHaveBeenCalledTimes(2);
   });
 
   it('turns the button off without a chat tab', () => {
