@@ -197,6 +197,32 @@ process.stdout.write(JSON.stringify(lockFailures));`;
       ]);
     });
 
+    it.each([
+      [
+        'Error.captureStackTrace',
+        `Object.defineProperty(Error, 'captureStackTrace', { value: Error.captureStackTrace, writable: false, configurable: false });`,
+      ],
+      [
+        'Error.prepareStackTrace',
+        `Object.defineProperty(Error, 'prepareStackTrace', { value: function () {}, writable: false, configurable: false });`,
+      ],
+      [
+        'process.ppid',
+        `Object.defineProperty(process, 'ppid', { value: 5, writable: false, configurable: false });`,
+      ],
+    ])(
+      'lists %s when it is already fixed to another value',
+      async (name, pre) => {
+        const script = `var wt = require('node:worker_threads');
+${pre}
+${WORKER_LOCK_SOURCE}
+process.stdout.write(JSON.stringify(lockFailures));`;
+        expect(JSON.parse(await runLikeExecutionProcess(script))).toContain(
+          name,
+        );
+      },
+    );
+
     it('lists no failure when every limit is set', async () => {
       const script = `var wt = require('node:worker_threads');
 ${WORKER_LOCK_SOURCE}

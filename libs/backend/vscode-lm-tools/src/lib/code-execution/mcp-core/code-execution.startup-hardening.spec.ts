@@ -72,6 +72,30 @@ describe('execute_code: no host object reaches the code', () => {
     });
   });
 
+  it.each([
+    [
+      'a timer',
+      `await new Promise(function (r) { setTimeout(function () { import('node:fs').catch(function (e) { r(e); }); }, 1); }).then(function (e) { seen = { host: reach(e), code: e.code, own: e instanceof TypeError }; });`,
+    ],
+    [
+      'a promise callback',
+      `await Promise.resolve().then(function () { return import('node:fs'); }).catch(function (e) { seen = { host: reach(e), code: e.code, own: e instanceof TypeError }; });`,
+    ],
+  ])(
+    'rejects import() started from %s with an error made in the context',
+    async (_name, body) => {
+      const result = await run(`${REACH}
+      var seen;
+      ${body}
+      return seen;`);
+      expect(result).toEqual({
+        host: 'none',
+        code: 'ERR_SANDBOX_IMPORT',
+        own: true,
+      });
+    },
+  );
+
   it('keeps the rejection of import() through a promise callback free of host objects', async () => {
     const result = await run(`${REACH}
       var seen;
@@ -124,6 +148,8 @@ describe('execute_code: no host object reaches the code', () => {
   it.each([
     ['setTimeout', `clearTimeout(setTimeout(function () {}, 1))`, 40],
     ['setInterval', `clearInterval(setInterval(function () {}, 1))`, 40],
+    ['clearTimeout', `clearTimeout(1)`, 40],
+    ['clearInterval', `clearInterval(1)`, 40],
     ['console.log', `console.log('x')`, 40],
     // These calls leave a pending promise each: fewer rounds keep the memory.
     ['queueMicrotask', `queueMicrotask(function () {})`, 3],
@@ -139,7 +165,11 @@ describe('execute_code: no host object reaches the code', () => {
     ],
   ])(
     'keeps an error free of host objects when %s meets a full stack',
-    async (_name, call, rounds) => {
+    async (name, call, rounds) => {
+      // An error that import() throws at a full stack can belong to the worker
+      // realm (the realm is frozen, see the rows below); no other call may
+      // hand out such an error.
+      const strict = name !== 'import()';
       const result = await run(`${REACH}
     function reachMore(e) {
       var routes = [
@@ -165,13 +195,15 @@ describe('execute_code: no host object reaches the code', () => {
       return 'none';
     }
     var reached = 0;
+    var strict = ${strict};
+    function bad(e) { return reach(e) !== 'none' || reachMore(e) !== 'none' || (strict && foreign(e)); }
     function deep(n) {
       try { ${call}; deep(n + 1); }
-      catch (e) { if (reach(e) !== 'none' || reachMore(e) !== 'none') reached++; throw e; }
+      catch (e) { if (bad(e)) reached++; throw e; }
     }
     for (var pad = 0; pad < ${rounds}; pad++) {
-      try { deep(0); } catch (e) { if (reach(e) !== 'none' || reachMore(e) !== 'none') reached++; }
-      (function burn(k) { if (k > 0) { try { burn(k - 1); } catch (e) { if (reach(e) !== 'none' || reachMore(e) !== 'none') reached++; } } })(pad % 50);
+      try { deep(0); } catch (e) { if (bad(e)) reached++; }
+      (function burn(k) { if (k > 0) { try { burn(k - 1); } catch (e) { if (bad(e)) reached++; } } })(pad % 50);
     }
     await new Promise(function (resolve) { setTimeout(resolve, 100); });
     return reached;`);
@@ -187,7 +219,17 @@ describe('execute_code: no host object reaches the code', () => {
         configurable: true,
       });
       throw new Error('first');`);
-    await expect(outcome).rejects.toThrow();
+    await expect(outcome).rejects.toThrow(/could not be sent/);
+  }, 20000);
+
+  it('ends a run that returns a value after a poisoned toJSON on Object.prototype', async () => {
+    const outcome = run(`
+      Object.defineProperty(Object.prototype, 'toJSON', {
+        value: function () { throw new Error('no'); },
+        configurable: true,
+      });
+      return 5;`);
+    await expect(outcome).rejects.toThrow(/could not be sent/);
   }, 20000);
 
   // An error that Node itself throws for import() at a full stack can belong

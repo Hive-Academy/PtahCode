@@ -247,7 +247,7 @@ export const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, don
       try { text = _String(value); } catch (e) { text = undefined; }
       return _stringify({ k: 't', v: typeof text === 'string' ? text : '[unprintable value]' });
     } catch (e) {
-      return _stringify({ k: 'e', m: 'The result could not be converted' });
+      return FALLBACK_OUTCOME;
     }
   }
 
@@ -312,7 +312,8 @@ function disarm(p) {
 }
 disarm(process);
 try { Object.defineProperty(process, 'ppid', { value: 0, configurable: false }); } catch (e) {}
-if (process.ppid !== 0) lockFailures.push('process.ppid');
+var ppidDescriptor = Object.getOwnPropertyDescriptor(process, 'ppid');
+if (!ppidDescriptor || ppidDescriptor.value !== 0 || ppidDescriptor.configurable) lockFailures.push('process.ppid');
 process.on('unhandledRejection', function () {});
 process.on('uncaughtException', function () {});
 function unavailable() {
@@ -377,7 +378,8 @@ function seal(target, names) {
       Object.defineProperty(Error, name, { value: name === 'prepareStackTrace' ? undefined : unavailable, writable: false, configurable: false });
     } catch (e) {}
     var d = Object.getOwnPropertyDescriptor(Error, name);
-    if (!d || d.writable || d.configurable) lockFailures.push('Error.' + name);
+    var expected = name === 'prepareStackTrace' ? undefined : unavailable;
+    if (!d || !('value' in d) || d.value !== expected || d.writable || d.configurable) lockFailures.push('Error.' + name);
   });
   // A delete does not run the lazy getter that loads the client library.
   ['fetch', 'WebSocket', 'EventSource'].forEach(function (name) {
@@ -518,9 +520,9 @@ var hostTimers = {
  hostTimers.setInterval, hostTimers.clearInterval, hostTimers.queueMicrotask]
   .forEach(function (f) { Object.setPrototypeOf(f, null); });
 Object.setPrototypeOf(hostTimers, null);
-var importCallbackRef = { fn: null };
+var makeImportError;
 function importModuleDynamically() {
-  return importCallbackRef.fn.apply(undefined, arguments);
+  throw makeImportError('Dynamic import is not available in the Ptah sandbox');
 }
 var context = vm.createContext(Object.create(null), {
   codeGeneration: { strings: true, wasm: false },
@@ -530,14 +532,11 @@ var context = vm.createContext(Object.create(null), {
 // Node rejects it with an error of the HOST realm, and that error leads to the
 // host process object. The callback throws an error that is made inside the
 // context, so the rejection holds no host object.
-var makeImportError = vm.runInContext(
-  '(function (message) { var e = new TypeError(message); e.code = "ERR_SANDBOX_IMPORT"; return e; })',
+makeImportError = vm.runInContext(
+  '(function () { var _TypeError = TypeError; return function (message) { var e = new _TypeError(message); e.code = "ERR_SANDBOX_IMPORT"; return e; }; })()',
   context,
   { filename: 'ptah-sandbox-import.js' }
 );
-importCallbackRef.fn = function () {
-  throw makeImportError('Dynamic import is not available in the Ptah sandbox');
-};
 var makeRunner = vm.runInContext(BOOTSTRAP, context, {
   filename: 'ptah-sandbox-bootstrap.js',
   importModuleDynamically: importModuleDynamically,
@@ -565,9 +564,11 @@ setInterval(function () {
 }, 20);`;
 
 /** Source of the process main thread (the `-e` argument). */
-export function buildSandboxMainSource(): string {
+export function buildSandboxMainSource(
+  maxLineBytes: number = 64 * 1024 * 1024 + 4096,
+): string {
   return (
-    `var MAX_LINE = ${64 * 1024 * 1024 + 4096};` +
+    `var MAX_LINE = ${maxLineBytes};` +
     `var HEAP_MB = ${WORKER_HEAP_MB};` +
     `var RSS_BYTES = ${PROCESS_RSS_MB * 1024 * 1024};` +
     `var HARD_RSS_BYTES = ${PROCESS_HARD_RSS_MB * 1024 * 1024};` +

@@ -1134,6 +1134,20 @@ describe('PtahAPIBuilder.build() — documented API against the callable surface
     expect(shapeJson).not.toContain('__deps');
   });
 
+  it('lists a namespace that failed to build with one method and no host detail', () => {
+    // The plugin loader is absent in this spec, so the harness builder throws.
+    const api = built();
+    expect(describeApi(api).scope.has('harness.unavailable')).toBe(true);
+    let message = '';
+    try {
+      (api.harness as unknown as { unavailable: () => void }).unavailable();
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toContain('ptah.harness is unavailable');
+    expect(message).not.toContain('SDK_PLUGIN_LOADER');
+  });
+
   it('holds only object literals: a class instance has no public surface', () => {
     const offenders: string[] = [];
     const seen = new Set<object>();
