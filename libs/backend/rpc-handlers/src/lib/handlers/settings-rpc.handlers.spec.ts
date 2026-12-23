@@ -1250,6 +1250,7 @@ describe('SettingsRpcHandlers', () => {
         '/tmp/provider-pins.json',
       ]);
       const config = {
+        'provider.ptah-pi.selection': {},
         'setup.provider': agreement.providers.codex,
         'setup.model': 'gpt-test',
         'memory.curatorProvider': 'kimi-code',
@@ -1270,6 +1271,7 @@ describe('SettingsRpcHandlers', () => {
       );
       expect(result.imported).toEqual(['config:model.selected']);
       expect(result.errors).toEqual([
+        expect.stringContaining('Choose the model in Pi settings'),
         expect.stringContaining('config:setup.provider:'),
         expect.stringContaining('config:setup.model:'),
         expect.stringContaining('unsupported-on-host'),

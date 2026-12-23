@@ -2043,7 +2043,7 @@ export class ChatSessionService {
       },
       workspaceId,
       model,
-      !input.model,
+      !input.model && !consent,
     );
     this.assertPreparationProvider(provider, execution, workspaceId, false);
     return this.childLaunchRoute(execution, permissionLevel, consent);
@@ -2399,7 +2399,7 @@ export class ChatSessionService {
             });
           // Read after the last await before prepare(), so the model and the
           // provider profile see the same provider.
-          const modelIsStored = !options?.model;
+          const modelIsStored = !options?.model && !input.piConsent;
           const currentModel =
             options?.model ||
             input.piConsent?.model ||

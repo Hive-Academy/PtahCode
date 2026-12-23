@@ -42,6 +42,8 @@ import {
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import {
   getAnthropicProvider,
+  setCustomProviderEntries,
+  clearCustomProviderEntries,
   getPtahCliLaneProvider,
   getDiscoveredContextWindow,
   type AuthEnv,
@@ -174,6 +176,37 @@ describe('Anthropic API lane catalog and tiers', () => {
     }
   });
 
+  it('preserves a custom loopback provider versioned models endpoint', async () => {
+    const id = 'custom-local';
+    const baseUrl = 'http://127.0.0.1:8000/v1';
+    const modelsEndpoint = baseUrl + '/models';
+    const get = jest
+      .spyOn(axios, 'get')
+      .mockResolvedValue({ data: { data: [{ id: 'local' }] } });
+    try {
+      setCustomProviderEntries([
+        {
+          id,
+          name: 'Custom Local',
+          lane: 'openai',
+          baseUrl,
+          modelsEndpoint,
+          authEnvVar: 'ANTHROPIC_AUTH_TOKEN',
+          keyPrefix: '',
+          helpUrl: '',
+        },
+      ]);
+      const { service } = makeService({
+        configValues: { [`provider.${id}.baseUrl`]: baseUrl },
+      });
+      await service.fetchModels(id, 'sk-test');
+      expect(get.mock.calls.map(([url]) => url)).toEqual([modelsEndpoint]);
+    } finally {
+      clearCustomProviderEntries();
+      get.mockRestore();
+    }
+  });
+
   it('keeps the list of the new Unsloth address when the old one answers late', async () => {
     let answerA!: (reply: object) => void;
     const get = jest
@@ -187,9 +220,17 @@ describe('Anthropic API lane catalog and tiers', () => {
         'provider.unsloth-studio.baseUrl',
         'http://127.0.0.1:9000',
       );
-      await service.fetchModels('unsloth-studio', 'sk-test');
+      await expect(
+        service.fetchModels('unsloth-studio', 'sk-test'),
+      ).resolves.toMatchObject({
+        source: 'live',
+        models: [{ id: 'server-b' }],
+      });
       answerA({ data: { data: [{ id: 'server-a' }] } });
-      await late;
+      await expect(late).resolves.toMatchObject({
+        source: 'unavailable',
+        models: [],
+      });
       expect(service.getCachedModelIds('unsloth-studio')).toEqual(['server-b']);
       expect(get).toHaveBeenCalledTimes(2);
     } finally {

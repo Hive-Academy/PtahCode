@@ -1,6 +1,7 @@
 import {
   mkdtempSync,
   readdirSync,
+  renameSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -13,6 +14,10 @@ import {
   CustomProviderStore,
   ReactiveSettingsStore,
 } from '@ptah-extension/settings-core';
+import {
+  updatePricingMap,
+  resetPricingMapForTesting,
+} from '@ptah-extension/shared';
 import { createPiConnection } from './pi-connection';
 
 const local = {
@@ -73,8 +78,10 @@ function fixture(userData: string) {
     flushSync: unused,
   });
   const present = new Set([localSlot, directSlot]);
+  const generations = new Map<string, number>();
   const changes = new Set<(event: { key: string }) => void>();
   const rotate = (slot = localSlot, bulk = false) => {
+    generations.set(slot, (generations.get(slot) ?? 0) + 1);
     const event = { key: slot, bulk };
     for (const cb of changes) cb(event);
   };
@@ -104,6 +111,8 @@ function fixture(userData: string) {
     connections: new CustomProviderStore(settings),
     keys,
     secrets: {
+      getValueRevision: (slot) =>
+        present.has(slot) ? String(generations.get(slot) ?? 0) : undefined,
       getValueProtection: (slot) => {
         expect(changes.size).toBe(1);
         return present.has(slot) ? 'unknown' : 'missing';
@@ -224,6 +233,33 @@ describe('Pi main connection', () => {
       expect(f.host.settingsSource(source)).toBeUndefined();
     },
   );
+  it('opens a saved direct model after runtime pricing overwrites its bare ID', async () => {
+    const model = 'claude-opus-4-5';
+    await f.settings.writeGlobal(selection, { ...paid, model });
+    try {
+      updatePricingMap({
+        [model]: { inputCostPerToken: 1, outputCostPerToken: 2, maxTokens: 32 },
+      });
+      expect((await f.open()).model).toBe(model);
+    } finally {
+      resetPricingMapForTesting();
+    }
+  });
+  it('aborts a built-in Unsloth grant even when the address changes back', async () => {
+    const id = 'unsloth-studio';
+    f.present.add('ptah.auth.provider.' + id);
+    await f.settings.writeGlobal(selection, { ...local, connectionId: id });
+    const req = await f.open();
+    const lease = f.host.grants.current(req.runId, req.model);
+    await f.settings.writeGlobal(
+      'provider.unsloth-studio.baseUrl',
+      'http://127.0.0.1:9000',
+    );
+    expect(lease?.signal.aborted).toBe(true);
+    await f.settings.writeGlobal('provider.unsloth-studio.baseUrl', undefined);
+    await f.open();
+    expect(f.showMessageBox).toHaveBeenCalledTimes(2);
+  });
   it('offers the built-in Unsloth provider with its default or saved address', async () => {
     const source = f.host
       .settingsSources()
@@ -641,6 +677,30 @@ describe('Pi main connection', () => {
       expect(f.showMessageBox).toHaveBeenCalledTimes(4);
     },
   );
+  it('rejects the old intact ledger after a failed rotation write and restart', async () => {
+    await enable();
+    const first = await f.open();
+    const state = join(dir, 'pi');
+    const backup = join(dir, 'prior');
+    renameSync(state, backup);
+    writeFileSync(state, 'blocked');
+    f.rotate();
+    expect(f.host.unsupportedReason()).toBe('consent-storage');
+    rmSync(state);
+    renameSync(backup, state);
+    f.restart();
+    const reopened = await f.open();
+    expect(reopened.source.keyRevision).not.toBe(first.source.keyRevision);
+    expect(f.showMessageBox).toHaveBeenCalledTimes(2);
+  });
+  it('requires fresh approval after restart without a durable secret revision', async () => {
+    delete f.ports.secrets.getValueRevision;
+    await enable();
+    await f.open();
+    f.restart();
+    await f.open();
+    expect(f.showMessageBox).toHaveBeenCalledTimes(2);
+  });
   it('stops when a rotation cannot be persisted and asks again after the model is saved again', async () => {
     await enable();
     const req = await f.open();

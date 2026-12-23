@@ -888,6 +888,19 @@ describe('chat launch preparation by provider', () => {
     },
   );
 
+  it('marks the generic model as stored on a main Pi start without a pin', async () => {
+    const h = launchHarness('ptah-pi');
+    h.storedModel.mockReturnValue('previous-model');
+    await expect(
+      h.service.startSession(continueParams('Hello')),
+    ).resolves.toMatchObject({ success: true });
+    expect(h.prepare).toHaveBeenCalledWith(
+      expect.objectContaining({ model: 'previous-model' }),
+      undefined,
+      true,
+    );
+  });
+
   it('gives an unpinned Pi child the model of its saved consent in preview and launch', async () => {
     const h = piChildHarness();
     h.storedModel.mockReturnValue('other-chat-model');
@@ -898,11 +911,21 @@ describe('chat launch preparation by provider', () => {
     expect(await h.service.prepareAgentChildSession(child)).toMatchObject({
       model: h.grant.model,
     });
-    expect(h.prepare.mock.calls[0][0]).toMatchObject({ model: h.grant.model });
+    expect(h.prepare).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ model: h.grant.model }),
+      undefined,
+      false,
+    );
     expect(await h.service.startAgentChildSession(child)).toMatchObject({
       success: true,
     });
-    expect(h.prepare.mock.calls[1][0]).toMatchObject({ model: h.grant.model });
+    expect(h.prepare).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ model: h.grant.model }),
+      undefined,
+      false,
+    );
     await expect(
       h.service.prepareAgentChildSession({ ...child, model: 'pinned' }),
     ).rejects.toThrow('Pi child model or saved consent changed.');

@@ -32,6 +32,7 @@ import type {
 } from '@ptah-extension/shared';
 import {
   CREDENTIAL_FAILURE_REASONS,
+  UNSLOTH_PROVIDER_ENTRY,
   closestLiveModel,
   getAnthropicProvider,
   getPtahCliLaneProvider,
@@ -746,7 +747,9 @@ export class ProviderModelsService {
             '[ProviderModelsService] Not caching a model list requested before its credential changed',
             { providerId },
           );
-          return shape(models, 'live');
+          return this.catalogCredentialFor(providerId, apiKey) === credential
+            ? shape(models, 'live')
+            : shape([], 'unavailable', { failureReason: 'no-live-source' });
         }
         this.modelCache.set(providerId, {
           models,
@@ -852,7 +855,7 @@ export class ProviderModelsService {
 
   /** The saved address of a provider on this computer, if not the default. */
   private movedLocalBase(provider: AnthropicProvider): string | undefined {
-    if (!isLocalServer(provider)) return undefined;
+    if (provider.id !== UNSLOTH_PROVIDER_ENTRY.id) return undefined;
     const saved = this.config.get<unknown>(`provider.${provider.id}.baseUrl`);
     if (typeof saved !== 'string' || !saved.trim()) return undefined;
     const base = saved.trim().replace(/\/+$/, '').replace(/\/v1$/, '');

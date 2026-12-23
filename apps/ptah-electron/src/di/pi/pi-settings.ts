@@ -4,8 +4,8 @@ import { z } from 'zod';
 import type { createStoredLoopbackCatalog } from '@ptah-extension/auth-providers';
 import type { ISettingsStore } from '@ptah-extension/settings-core';
 import {
-  getModelContextWindow,
   DEFAULT_MODEL_PRICING,
+  directAnthropicContextWindow,
   piDefaultOutputLimit,
   type PiSettingsChoice,
   type ProviderModelInfo,
@@ -196,7 +196,10 @@ export function createPiSettings(
     if (source.sourceId === 'anthropic') {
       models = Object.entries(DEFAULT_MODEL_PRICING)
         .filter(([, price]) => price.provider === 'anthropic')
-        .map(([id]) => ({ id, contextWindow: getModelContextWindow(id) }));
+        .map(([id]) => ({
+          id,
+          contextWindow: directAnthropicContextWindow(id),
+        }));
     } else {
       if (!target.present)
         return {
@@ -320,9 +323,7 @@ export async function piPickerModels(
     outputLimit > piDefaultOutputLimit(contextWindow) ||
     contextWindow <= outputLimit + 512 ||
     (sourceId === 'anthropic' &&
-      (!Object.hasOwn(DEFAULT_MODEL_PRICING, model) ||
-        DEFAULT_MODEL_PRICING[model].provider !== 'anthropic' ||
-        contextWindow > getModelContextWindow(model)))
+      contextWindow > directAnthropicContextWindow(model))
   )
     return [];
   return [

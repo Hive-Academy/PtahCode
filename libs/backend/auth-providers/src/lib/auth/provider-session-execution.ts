@@ -134,7 +134,9 @@ export function resolveProviderSessionExecution(
   const credentialKind = nativeSessionCredentialKind(providerId);
   const model =
     profile === 'pi'
-      ? requestedModel.trim() || undefined
+      ? !resume && input.requestedModelIsStored
+        ? undefined
+        : requestedModel.trim() || undefined
       : providerSessionModel(
           providerId,
           cachedModelIds,

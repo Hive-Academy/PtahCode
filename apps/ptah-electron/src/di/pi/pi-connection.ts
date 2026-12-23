@@ -25,8 +25,7 @@ import {
   type ISettingsStore,
 } from '@ptah-extension/settings-core';
 import {
-  findExactModelPricing,
-  getModelContextWindow,
+  directAnthropicContextWindow,
   CustomProviderEntrySchema,
   UNSLOTH_PROVIDER_ENTRY,
   type PiSettingsSource,
@@ -74,6 +73,7 @@ const slotSchema = z
   .strictObject({
     ...identity,
     present: z.boolean(),
+    storageRevision: z.string().optional(),
     keyRevision: positive,
   })
   .refine(validIdentity);
@@ -104,7 +104,10 @@ interface Ports {
   userData: string;
   settings: Pick<ISettingsStore, 'readGlobal' | 'watchGlobal'>;
   connections: Pick<CustomProviderStore, 'get'>;
-  secrets: Pick<ISecretStorage, 'onDidChange' | 'getValueProtection'>;
+  secrets: Pick<
+    ISecretStorage,
+    'onDidChange' | 'getValueProtection' | 'getValueRevision'
+  >;
   keys: PiSendHost['keys'];
   fetch: typeof fetch;
   dialog(input: Input): Owner | undefined;
@@ -340,6 +343,7 @@ export function createPiConnection(ports: Ports) {
     for (const state of slots.values()) {
       state.keyRevision = revision();
       state.present = present(state);
+      state.storageRevision = storageRevision(state);
     }
     return commit(approved);
   }
@@ -369,6 +373,15 @@ export function createPiConnection(ports: Ports) {
       return false;
     }
   }
+  function storageRevision(state: Identity) {
+    try {
+      return ports.secrets.getValueRevision?.(slot(state));
+    } catch {
+      // degradation-audit: reported — warn() logs the failure. Without a revision a new approval is necessary.
+      warn();
+      return undefined;
+    }
+  }
   function invalidate(states: Slot[]) {
     if (!states.length || failed || stopped) return;
     updating = true;
@@ -376,6 +389,7 @@ export function createPiConnection(ports: Ports) {
       for (const state of states) {
         state.keyRevision = revision();
         state.present = present(state);
+        state.storageRevision = storageRevision(state);
         revoke(state.connectionId);
       }
       commit(approved);
@@ -402,10 +416,12 @@ export function createPiConnection(ports: Ports) {
         connectionId,
         keyRevision: revision(),
         present: present(choice),
+        storageRevision: storageRevision(choice),
       };
       slots.set(connectionId, state);
     } else if (state.present !== present(state)) {
       state.present = present(state);
+      state.storageRevision = storageRevision(state);
       state.keyRevision = revision();
     }
     return !failed && state.present && state.sourceId === sourceId
@@ -479,8 +495,7 @@ export function createPiConnection(ports: Ports) {
     const record = PI_MODEL_SOURCES[sourceId];
     if (
       record.models === 'direct-catalog' &&
-      (findExactModelPricing(model)?.pricing.provider !== 'anthropic' ||
-        contextWindow > getModelContextWindow(model))
+      contextWindow > directAnthropicContextWindow(model)
     )
       return undefined;
     const target = destination(choice);
@@ -873,10 +888,20 @@ export function createPiConnection(ports: Ports) {
       generation();
     }),
     ports.settings.watchGlobal(CUSTOM_PROVIDER_ENTRIES_KEY, refresh),
+    ports.settings.watchGlobal(
+      `provider.${UNSLOTH_PROVIDER_ENTRY.id}.baseUrl`,
+      refresh,
+    ),
   ];
   load();
   invalidate(
-    [...slots.values()].filter((state) => state.present !== present(state)),
+    [...slots.values()].filter(
+      (state) =>
+        state.present !== present(state) ||
+        (state.present &&
+          (!state.storageRevision ||
+            state.storageRevision !== storageRevision(state))),
+    ),
   );
   refresh();
   return {

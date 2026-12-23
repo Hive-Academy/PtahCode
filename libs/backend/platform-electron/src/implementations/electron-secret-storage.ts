@@ -17,7 +17,7 @@
 import * as fs from 'fs';
 import * as fsPromises from 'fs/promises';
 import * as path from 'path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { ISecretStorage } from '@ptah-extension/platform-core';
 import type { IEvent, SecretChangeEvent } from '@ptah-extension/platform-core';
 import { createEvent } from '@ptah-extension/platform-core';
@@ -79,6 +79,18 @@ export class ElectronSecretStorage implements ISecretStorage {
       // degradation-audit: reported - The typed unknown backend blocks protected writes and strict credential use.
       return 'unknown';
     }
+  }
+
+  getValueRevision(key: string): string | undefined {
+    if (!Object.hasOwn(this.secrets, key)) return undefined;
+    const stored = this.secrets[key];
+    if (
+      !stored ||
+      typeof stored !== 'string' ||
+      stored.startsWith(PLAIN_MARKER)
+    )
+      return undefined;
+    return createHash('sha256').update(stored).digest('hex');
   }
 
   getValueProtection(

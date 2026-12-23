@@ -189,6 +189,14 @@ it('requires Pi host admission and bypasses ACP catalog lookup', () => {
     resolveProviderSessionExecution(request, target, catalog, active).seed
       .model,
   ).toBe(input.requestedModel);
+  expect(
+    resolveProviderSessionExecution(
+      { ...request, requestedModelIsStored: true },
+      target,
+      catalog,
+      active,
+    ).seed.model,
+  ).toBeUndefined();
   expect(catalog).not.toHaveBeenCalled();
 });
 

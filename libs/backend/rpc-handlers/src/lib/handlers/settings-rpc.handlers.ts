@@ -575,6 +575,12 @@ export class SettingsRpcHandlers {
               Object.keys(exportData.config).length > 0
             ) {
               for (const [key, value] of Object.entries(exportData.config)) {
+                if (key === 'provider.ptah-pi.selection') {
+                  importResult.errors.push(
+                    `config:${key}: Choose the model in Pi settings.`,
+                  );
+                  continue;
+                }
                 if (SETUP_PAIR_KEYS.has(key)) {
                   importResult.errors.push(
                     `config:${key}: Save the Setup provider and model together from their settings row.`,
