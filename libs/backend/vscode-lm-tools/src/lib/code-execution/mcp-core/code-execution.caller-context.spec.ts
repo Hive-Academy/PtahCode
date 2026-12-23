@@ -73,6 +73,20 @@ describe('execute_code scope, context and signals per run', () => {
       });
     });
 
+    it('refuses call arguments that cannot be sent instead of calling with none', async () => {
+      const api = small();
+      const result = await executeCode(
+        `var loop = {}; loop.self = loop;
+         try { await ptah.files.read(loop); return 'called'; } catch (e) { return e.message; }`,
+        20000,
+        { ptahAPI: api, logger: logger() },
+      );
+      expect(result).toMatch(/cannot be converted to JSON/);
+      expect(
+        (api as unknown as { files: { read: jest.Mock } }).files.read,
+      ).not.toHaveBeenCalled();
+    });
+
     it('does not run a getter of the API object', async () => {
       const api = small();
       const getter = jest.fn(() => async () => 'from getter');
