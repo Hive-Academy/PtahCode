@@ -180,6 +180,22 @@ describe('ProjectOutboxService', () => {
       expect(outbox.viewFor(ROOT)()?.decisions[0].standing).toBe('drafted');
     });
 
+    it('refuses a displayed decision superseded by a newer cost horizon', () => {
+      const displayed = auth();
+      store.applyPush(ROOT, {
+        kind: 'ok',
+        state: makeState({ revision: 2, decisions: [auth({ expensiveAfter: 'Launch' })] }),
+      });
+      expect(outbox.draftDecision(ROOT, displayed, 'sso')).toBe(false);
+      expect(outbox.confirmChoice(ROOT, displayed, 'sso')).toBe(false);
+      expect(stored()).toBeNull();
+      expect(record().entries).toEqual([]);
+      expect(record().confirmations).toEqual({});
+      const current = auth({ expensiveAfter: 'Launch' });
+      expect(outbox.draftDecision(ROOT, current, 'sso')).toBe(true);
+      expect(outbox.confirmChoice(ROOT, current, 'sso')).toBe(true);
+    });
+
     it('replaces an earlier answer for the same decision', () => {
       outbox.draftDecision(ROOT, auth(), 'sso');
       outbox.draftDecision(ROOT, auth(), 'pw');
@@ -540,7 +556,7 @@ describe('ProjectOutboxService', () => {
       });
       TestBed.tick();
       expect(outbox.viewFor(ROOT)()?.decisions[0].needsConfirmation).toBe(true);
-      outbox.confirmChoice(ROOT, 'auth', 'sso');
+      outbox.confirmChoice(ROOT, auth(), 'sso');
       expect(outbox.viewFor(ROOT)()?.decisions[0].confirmed).toBe(true);
       expect(outbox.viewFor(ROOT)()?.canCreate).toBe(true);
     });
@@ -668,7 +684,7 @@ describe('ProjectOutboxService', () => {
 
     it('discards the record when the file is a new project', () => {
       outbox.draftDecision(ROOT, auth(), 'sso');
-      outbox.confirmChoice(ROOT, 'auth', 'sso');
+      outbox.confirmChoice(ROOT, auth(), 'sso');
       store.applyPush(ROOT, {
         kind: 'ok',
         state: makeState({ stateId: B, revision: 1 }),
