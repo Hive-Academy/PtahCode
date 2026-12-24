@@ -51,6 +51,11 @@ const PROBE_SOURCE = `
 export interface SandboxRuntimeConfig {
   /** Absolute path of the bundled runtime. Omit when the host ships none. */
   readonly bundledPath?: string | undefined;
+  /**
+   * The host ships a bundled runtime, but the file is gone. The choice states
+   * this fact in its one warning, with the other facts of the choice.
+   */
+  readonly bundledMissing?: boolean | undefined;
   /** Receives one warning when a runtime without network denial is used. */
   readonly warn?: ((message: string) => void) | undefined;
 }
@@ -145,6 +150,7 @@ export function probeSandboxRuntime(
 
 async function selectExecutable(current: RuntimeState): Promise<string> {
   const { bundledPath, warn } = current.config;
+  const bundledMissing = current.config.bundledMissing === true && !bundledPath;
   const warnOnce = (message: string): void => {
     if (current.warned) return;
     current.warned = true;
@@ -167,6 +173,13 @@ async function selectExecutable(current: RuntimeState): Promise<string> {
 
   let fallback: { executable: string; version: string } | undefined;
   let bundledFailed = false;
+  // The part of the warning about a bundled runtime that failed or is gone.
+  const bundledNote = (): string =>
+    bundledFailed
+      ? 'The bundled script runtime did not start. '
+      : bundledMissing
+        ? 'The bundled script runtime is missing from this app. '
+        : '';
   for (const executable of candidates) {
     const probe = await prober(executable);
     if (!probe) {
@@ -175,23 +188,20 @@ async function selectExecutable(current: RuntimeState): Promise<string> {
     }
     if (!nodeSupportsPermissionFlag(probe.version)) continue;
     if (probe.netDenied) {
-      if (bundledFailed) {
-        current.retryAt = Date.now() + RETRY_AFTER_MS;
-        warnOnce(
-          'The bundled script runtime did not start. The host runtime is used for execute_code.',
-        );
+      if (bundledFailed) current.retryAt = Date.now() + RETRY_AFTER_MS;
+      if (bundledNote()) {
+        warnOnce(`${bundledNote()}The host runtime is used for execute_code.`);
       }
       return executable;
     }
+    // The first candidate stays: the bundled runtime comes before the host.
     fallback ??= { executable, version: probe.version };
   }
   if (fallback) {
     if (bundledFailed) current.retryAt = Date.now() + RETRY_AFTER_MS;
     // One message that states every fact of the choice.
     warnOnce(
-      `${
-        bundledFailed ? 'The bundled script runtime did not start. ' : ''
-      }The runtime for execute_code (Node ${fallback.version}) has no network denial. Use a runtime with Node 26 or newer.`,
+      `${bundledNote()}The runtime for execute_code (Node ${fallback.version}) has no network denial. Use a runtime with Node 26 or newer.`,
     );
     return fallback.executable;
   }

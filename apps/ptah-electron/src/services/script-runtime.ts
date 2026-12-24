@@ -48,14 +48,11 @@ function isPackagedRun(): boolean {
 /** Tell the code execution engine which runtime to try first. */
 export function configureScriptRuntime(logger: Logger): void {
   const bundledPath = resolveBundledScriptRuntime();
-  // A packaged app always ships the runtime: tell the user when it is gone.
-  if (!bundledPath && isPackagedRun()) {
-    logger.warn(
-      'The bundled script runtime is missing from this app. The host runtime is used for execute_code.',
-    );
-  }
   configureSandboxRuntime({
     bundledPath,
+    // A packaged app always ships the runtime. The choice warns once when it
+    // is gone, together with the other facts of the choice.
+    bundledMissing: !bundledPath && isPackagedRun(),
     warn: (message) => logger.warn(message),
   });
 }

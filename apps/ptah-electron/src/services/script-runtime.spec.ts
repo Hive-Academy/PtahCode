@@ -15,6 +15,15 @@ import {
 import { configureSandboxRuntime } from '@ptah-extension/vscode-lm-tools';
 import type { Logger } from '@ptah-extension/vscode-core';
 
+jest.mock('@ptah-extension/vscode-lm-tools', () => ({
+  ...jest.requireActual('@ptah-extension/vscode-lm-tools'),
+  configureSandboxRuntime: jest.fn(),
+}));
+
+const configured = configureSandboxRuntime as jest.MockedFunction<
+  typeof configureSandboxRuntime
+>;
+
 describe('resolveBundledScriptRuntime', () => {
   const root = join('/opt', 'app', 'resources');
 
@@ -81,25 +90,39 @@ describe('configureScriptRuntime', () => {
   };
   const before = { r: info.resourcesPath, d: info.defaultApp };
   afterEach(() => {
-    configureSandboxRuntime({});
+    configured.mockClear();
     info.resourcesPath = before.r;
     info.defaultApp = before.d;
   });
 
-  it('warns when a packaged app has no bundled runtime', () => {
+  it('marks a packaged app without a bundled runtime, and logs nothing itself', () => {
     info.resourcesPath = join('/nonexistent', 'resources');
     info.defaultApp = false;
     const warn = jest.fn();
     configureScriptRuntime({ warn } as unknown as Logger);
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0][0]).toContain('missing');
+    expect(warn).not.toHaveBeenCalled();
+    expect(configured).toHaveBeenCalledTimes(1);
+    expect(configured.mock.calls[0][0]).toMatchObject({
+      bundledPath: undefined,
+      bundledMissing: true,
+    });
   });
 
-  it('stays silent in a development run', () => {
+  it('does not mark a development run', () => {
     info.resourcesPath = join('/nonexistent', 'resources');
     info.defaultApp = true;
     const warn = jest.fn();
     configureScriptRuntime({ warn } as unknown as Logger);
     expect(warn).not.toHaveBeenCalled();
+    expect(configured.mock.calls[0][0]).toMatchObject({
+      bundledMissing: false,
+    });
+  });
+
+  it('gives the warning of the choice to the logger', () => {
+    const warn = jest.fn();
+    configureScriptRuntime({ warn } as unknown as Logger);
+    configured.mock.calls[0][0].warn?.('one warning');
+    expect(warn).toHaveBeenCalledWith('one warning');
   });
 });
