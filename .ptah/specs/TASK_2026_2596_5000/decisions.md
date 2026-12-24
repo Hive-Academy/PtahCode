@@ -443,3 +443,13 @@ The 8 lint errors "Static imports of lazy-loaded libraries" came from an old Nx 
 | AL5 | VF1 code review: REVISE (Claude subagent, weaker evidence). D1 (empty live regions left the accessibility tree), D2 (the failure text named a control in the closed Details) and D4 (the text named a button that Connect does not have) corrected by the coordinator, with tests. New texts: "Ptah could not start the install." and "choose Do it myself in Details". They go into the text list for the user (AH4) |
 | AL6 | VF1 D3 (Minor: the log can show twice when a new start fails after a cancelled run) is accepted and stays |
 | AL7 | Second visual check: APPROVED (Claude subagent, weaker evidence; images of the build before AL5). B16 owns the rest: item 5, `min-h-6` on the Details summary of a CLI card, side space for the heading ring, and new captures at 320 and 660 px and of `no-installer` |
+
+## User decisions in the tab (2026-12-24)
+
+| # | Ruling |
+| - | ------ |
+| AM1 | The user approved early integration: the remaining batches do not wait for PR 1985 or PR 1974. Edits in their files stay small and additive. This replaces C1, C10, AF1 and AL2 for this branch. The two pull requests stay untouched |
+| AM2 | The user approved a design change: Home shows only the current folder name and a "Change" link to the Project step. Home has no folder switcher, Open folder, New folder or Review project control. This replaces the folder row of design-spec.md for Home |
+| AM3 | No clean branch: the user approved a push of this branch as it is |
+| AM4 | The user wants no further review and no test work for this pull request. The coordinator runs only the type and template checks and the build that the dev instance needs. The push hook and CI stay active. The final security review of C8 does not run; the pull request says so |
+| AM5 | No separate task for the test that writes to the real settings folder |
