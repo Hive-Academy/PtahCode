@@ -28,7 +28,7 @@ interface SessionControlsDependencies {
   readonly opening: Map<string, { cancelled: boolean; abortController: AbortController }>;
   readonly ports: Pick<
     CodexChatAdapterPorts,
-    'sessions' | 'callbacks' | 'publish' | 'logger' | 'persistChildUserLevel'
+    'sessions' | 'callbacks' | 'publish' | 'logger' | 'persistChildUserLevel' | 'notifyLevelChange'
   >;
   session(id: SessionId): TrackedSession;
   unsupported(operation: string): never;
@@ -249,6 +249,7 @@ export class CodexChatSessionControls {
       }
     });
     session.settings = { ...session.settings, permissionLevel };
+    this.deps.ports.notifyLevelChange?.(session.id, permissionLevel, source);
     if (source !== 'user') return;
     try {
       await this.deps.ports.persistChildUserLevel?.(session.id, permissionLevel);

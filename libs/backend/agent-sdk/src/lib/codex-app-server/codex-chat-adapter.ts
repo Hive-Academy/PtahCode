@@ -33,6 +33,8 @@ import {
   type AgentSessionStartConfig,
   type AgentSessionResumeConfig,
   type FlatStreamEventUnion,
+  type PermissionChangeSource,
+  type PermissionLevel,
   type ProviderInfo,
   type QueuedFollowUpStateChange,
   type QueuedFollowUpSnapshot,
@@ -145,6 +147,12 @@ export interface CodexChatAdapterPorts {
     sessionId: SessionId,
     level: RestoredChildLimit['level'],
   ): Promise<void>;
+  /** Reports a live level change after it succeeded; it must not throw. */
+  notifyLevelChange?(
+    sessionId: SessionId,
+    level: PermissionLevel,
+    source: PermissionChangeSource,
+  ): void;
   /** Build a validated profile from this session (never focused provider state).
    * Load native resume identity, enforce immutable home/workspace/provider, and
    * reject unsupported caller options rather than dropping them. */

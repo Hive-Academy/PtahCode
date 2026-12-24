@@ -28,7 +28,7 @@ interface SessionControlsDependencies {
   readonly opening: Map<string, ProviderSessionOpening>;
   readonly ports: Pick<
     ProviderSessionChatPorts,
-    'release' | 'readSavedPermissionLevel' | 'setChildUserLevel'
+    'release' | 'readSavedPermissionLevel' | 'setChildUserLevel' | 'notifyLevelChange'
   >;
   readonly logger: Logger;
   session(id: SessionId): Session;
@@ -228,6 +228,7 @@ export class ProviderSessionSessionControls {
       );
       session.settings = { ...session.settings, permission };
     });
+    this.deps.ports.notifyLevelChange?.(session.id, permission, source);
     if (source !== 'user') return;
     try {
       await this.deps.ports.setChildUserLevel?.(session.id, permission);

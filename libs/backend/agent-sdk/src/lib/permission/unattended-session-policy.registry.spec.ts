@@ -1,4 +1,7 @@
 import 'reflect-metadata';
+import { container } from 'tsyringe';
+import { createMockLogger } from '@ptah-extension/shared/testing';
+import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import {
   UNATTENDED_DENY_WINDOW_MAX_MS,
   UnattendedSessionPolicyRegistry,
@@ -105,6 +108,63 @@ describe('UnattendedSessionPolicyRegistry', () => {
       expect(registry.parentLevelOf('other')).toBeUndefined();
       expect(registry.parentLevelOf('boom')).toBeUndefined();
       expect(registry.parentLevelOf(undefined)).toBeUndefined();
+    });
+  });
+
+  describe('level change listener', () => {
+    const sources = ['user', 'rollback', 'live-only', 'parent-follow'] as const;
+
+    it('does nothing with no listener', () => {
+      expect(() => registry.notifyLevelChange(TAB_ID, 'plan', 'user')).not.toThrow();
+    });
+
+    it.each(sources)('passes the id, the level and the source %s', (source) => {
+      const listener = jest.fn();
+      registry.setLevelChangeListener(listener);
+      registry.notifyLevelChange(TAB_ID, 'yolo', source);
+      expect(listener.mock.calls).toEqual([[TAB_ID, 'yolo', source]]);
+    });
+
+    it('keeps one listener and removes it with undefined', () => {
+      const first = jest.fn();
+      const second = jest.fn();
+      registry.setLevelChangeListener(first);
+      registry.setLevelChangeListener(second);
+      registry.notifyLevelChange(TAB_ID, 'ask', 'user');
+      registry.setLevelChangeListener(undefined);
+      registry.notifyLevelChange(TAB_ID, 'plan', 'user');
+      expect(first).not.toHaveBeenCalled();
+      expect(second).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['throws', () => { throw new Error('listener down'); }],
+      ['rejects', () => Promise.reject(new Error('listener down'))],
+      ['throws a plain value', () => { throw 'listener down'; }],
+    ] as const)('logs a listener that %s and does not throw', async (_case, listener) => {
+      const logger = createMockLogger();
+      const reporting = new UnattendedSessionPolicyRegistry(logger as unknown as Logger);
+      reporting.setLevelChangeListener(listener);
+      expect(() => reporting.notifyLevelChange(TAB_ID, 'plan', 'user')).not.toThrow();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(logger.error.mock.calls).toEqual([
+        [
+          expect.stringContaining('level change listener failed'),
+          expect.objectContaining({ message: 'listener down' }),
+        ],
+      ]);
+    });
+
+    it('takes the host logger from the container and also builds without one', () => {
+      const scope = container.createChildContainer();
+      scope.resolve(UnattendedSessionPolicyRegistry).notifyLevelChange(TAB_ID, 'plan', 'user');
+      const logger = createMockLogger();
+      scope.registerInstance(TOKENS.LOGGER, logger);
+      const resolved = scope.resolve(UnattendedSessionPolicyRegistry);
+      resolved.setLevelChangeListener(() => { throw new Error('listener down'); });
+      resolved.notifyLevelChange(TAB_ID, 'plan', 'user');
+      expect(logger.error).toHaveBeenCalledTimes(1);
     });
   });
 });

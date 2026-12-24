@@ -12,7 +12,7 @@ import {
   prewarmAntigravityCliUsage,
 } from '@ptah-extension/auth-providers';
 import {
-  BackgroundNativeRunnerRegistry, BackgroundRunOwner, SDK_TOKENS,
+  BackgroundNativeRunnerRegistry, BackgroundRunOwner, SDK_TOKENS, UnattendedSessionPolicyRegistry,
   type BackgroundRunRequest, type BackgroundRunTarget, type NativeSessionControls,
 } from '@ptah-extension/agent-sdk';
 import {
@@ -200,6 +200,25 @@ describe('Electron provider-session composition', () => {
         .resolve<NativeSessionControls>(SDK_TOKENS.PROVIDER_SESSION_CONTROLS)
         .setPermission(SESSION, 'plan', { applyTo: 'global' });
       expect(setChildUserLevel).toHaveBeenCalledWith(SESSION, 'plan');
+    } finally {
+      await binding.dispose();
+      await h.scope.dispose();
+    }
+  });
+
+  it('reports a level change to the policy registry', async () => {
+    const h = harness();
+    const listener = jest.fn();
+    const policies = new UnattendedSessionPolicyRegistry();
+    policies.setLevelChangeListener(listener);
+    h.scope.registerInstance(SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY, policies);
+    const binding = bindElectronProviderSessionChat(h.scope, { lookup } as never, input());
+    binding.register();
+    try {
+      h.scope
+        .resolve<ProviderSessionChatHostPorts>(SDK_TOKENS.PROVIDER_SESSION_CHAT_PORTS)
+        .notifyLevelChange?.(SESSION, 'plan', 'rollback');
+      expect(listener.mock.calls).toEqual([[SESSION, 'plan', 'rollback']]);
     } finally {
       await binding.dispose();
       await h.scope.dispose();

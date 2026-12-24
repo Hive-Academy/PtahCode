@@ -3065,11 +3065,10 @@ export class SdkAgentAdapter implements IAgentAdapter {
     source: PermissionChangeSource = 'user',
   ): Promise<void> {
     await this.sessionLifecycle.setSessionPermissionLevel(sessionId, level);
+    const applied = LEVEL_FROM_SDK_MODE[level] ?? 'ask';
+    this.unattendedPolicies?.notifyLevelChange(sessionId, applied, source);
     if (source !== 'user') return;
-    await this.recordUserPermissionLevel(
-      sessionId,
-      LEVEL_FROM_SDK_MODE[level] ?? 'ask',
-    );
+    await this.recordUserPermissionLevel(sessionId, applied);
   }
 
   /**

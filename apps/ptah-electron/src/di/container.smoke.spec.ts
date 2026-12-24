@@ -70,6 +70,7 @@ import {
   BackgroundEligibilityService,
   BackgroundModelRouter,
   SDK_TOKENS,
+  type UnattendedSessionPolicyRegistry,
   registerSdkServices,
   type IBackgroundNativeRunnerRegistry,
   type PostToolUseCallbackRegistry,
@@ -645,6 +646,26 @@ it('registers both native runners in the router registry and removes them throug
     expect(hasElectronCodexBindings()).toBe(true);
     expect(registry.get('codex-app-server')).toMatchObject({ kind: 'codex-app-server' });
     expect(registry.get('provider-session')).toMatchObject({ kind: 'provider-session' });
+    // A level change of either native runtime reaches the shared policy registry.
+    const notifyLevelChange = jest
+      .spyOn(
+        c.resolve<UnattendedSessionPolicyRegistry>(
+          SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
+        ),
+        'notifyLevelChange',
+      )
+      .mockImplementation(() => undefined);
+    for (const token of [
+      SDK_TOKENS.CODEX_CHAT_ADAPTER_PORTS,
+      SDK_TOKENS.PROVIDER_SESSION_CHAT_PORTS,
+    ]) {
+      c.resolve<Pick<UnattendedSessionPolicyRegistry, 'notifyLevelChange'>>(
+        token,
+      ).notifyLevelChange('session-1', 'plan', 'rollback');
+      expect(notifyLevelChange).toHaveBeenLastCalledWith('session-1', 'plan', 'rollback');
+    }
+    expect(notifyLevelChange).toHaveBeenCalledTimes(2);
+    notifyLevelChange.mockRestore();
 
     const shutdownAll = registry.shutdownAll.bind(registry);
     const lifecycle: string[] = [];

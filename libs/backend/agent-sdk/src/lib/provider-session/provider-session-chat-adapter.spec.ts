@@ -198,7 +198,7 @@ async function promptedTurn(
 function setup(
   extra: Pick<
     ProviderSessionChatAdapterDependencies,
-    'usageSink' | 'pricing' | 'readSavedPermissionLevel' | 'restoreChildLimit' | 'setChildUserLevel'
+    'usageSink' | 'pricing' | 'readSavedPermissionLevel' | 'restoreChildLimit' | 'setChildUserLevel' | 'notifyLevelChange'
   > = {},
 ) {
   const logger: Logger = Object.assign(
@@ -1998,6 +1998,35 @@ describe('provider child permission restoration', () => {
       expect(persist).not.toHaveBeenCalled();
     },
   );
+
+  it.each(['user', 'rollback', 'live-only', 'parent-follow'] as const)(
+    'reports a %s change once, after the provider change',
+    async (source) => {
+      const notify = jest.fn();
+      const h = setup({ notifyLevelChange: notify });
+      const id = SessionId.create();
+      await collect(await h.adapter.resumeSession(id, { tabId: 'child-tab' }));
+      expect(notify).not.toHaveBeenCalled();
+      await h.adapter.setSessionPermissionLevel(id, 'plan', source);
+      expect(notify.mock.calls).toEqual([[id, 'plan', source]]);
+      expect(
+        jest.mocked(h.lives[0].setPermission).mock.invocationCallOrder.at(-1),
+      ).toBeLessThan(notify.mock.invocationCallOrder[0]);
+    },
+  );
+
+  it('reports a user change by default and nothing for a failed or refused change', async () => {
+    const notify = jest.fn();
+    const h = setup({ notifyLevelChange: notify });
+    const id = SessionId.create();
+    await collect(await h.adapter.resumeSession(id, { tabId: 'child-tab' }));
+    jest.mocked(h.lives[0].setPermission).mockRejectedValueOnce(new Error('refused'));
+    await expect(h.adapter.setSessionPermissionLevel(id, 'yolo')).rejects.toThrow();
+    await expect(h.adapter.setSessionPermissionLevel(id, 'bypassPermissions')).rejects.toThrow();
+    expect(notify).not.toHaveBeenCalled();
+    await h.adapter.setSessionPermissionLevel(id, 'plan');
+    expect(notify.mock.calls).toEqual([[id, 'plan', 'user']]);
+  });
 
   it('refuses before prepare or acquire when restoration fails', async () => {
     const h = setup({ restoreChildLimit: async () => { throw new Error('store offline'); } });

@@ -22,6 +22,7 @@ import type {
   AgentSessionStartConfig,
   FlatStreamEventUnion,
   McpToolProfile,
+  PermissionChangeSource,
   PermissionLevel,
   PermissionPromptCancelledPayload,
   ProviderInfo,
@@ -184,6 +185,12 @@ export interface ProviderSessionChatPorts {
     sessionId: SessionId,
     level: RestoredChildLimit['level'],
   ): Promise<void>;
+  /** Reports a live level change after it succeeded; it must not throw. */
+  notifyLevelChange?(
+    sessionId: SessionId,
+    level: PermissionLevel,
+    source: PermissionChangeSource,
+  ): void;
   /** Read the workspace default when continuing a retained chat session. */
   readSavedPermissionLevel?(workspacePath: string): PermissionLevel;
   /**

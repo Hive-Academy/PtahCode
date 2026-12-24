@@ -1259,6 +1259,8 @@ export function registerCodexChatServices(
               c
                 .resolve<SdkAgentAdapter>(SDK_TOKENS.SDK_AGENT_ADAPTER)
                 .recordUserPermissionLevel(sessionId, level),
+            (sessionId, level, source) =>
+              policies?.notifyLevelChange(sessionId, level, source),
           )
         : null;
     }),

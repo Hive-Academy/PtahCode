@@ -1,6 +1,7 @@
 import type {
   AppliedSettings,
   EffortLevel,
+  PermissionChangeSource,
   PermissionLevel,
   SessionId,
   SessionRuntimeControls,
@@ -89,6 +90,12 @@ export class LegacySessionControls implements SessionRuntimeControls {
       sessionId: SessionId,
       level: PermissionLevel,
     ) => Promise<void>,
+    /** Told about each live level change, also the return after a failed save. */
+    private readonly notifyLevelChange?: (
+      sessionId: SessionId,
+      level: PermissionLevel,
+      source: PermissionChangeSource,
+    ) => void,
   ) {}
 
   setPermission(
@@ -96,8 +103,9 @@ export class LegacySessionControls implements SessionRuntimeControls {
     level: PermissionLevel,
     options?: SessionRuntimeControlOptions,
   ): Promise<AppliedSettings> {
+    const source = options?.source ?? 'user';
     const record = async () => {
-      if ((options?.source ?? 'user') === 'user')
+      if (source === 'user')
         await this.recordUserLevel?.(sessionId, level);
     };
     return this.serialize(sessionId, async () => {
@@ -108,7 +116,10 @@ export class LegacySessionControls implements SessionRuntimeControls {
       }
       const { session, query, state } = this.live(sessionId);
       const previous = session.permissionLevel;
-      const apply = async (value: PermissionLevel) => {
+      const apply = async (
+        value: PermissionLevel,
+        cause: PermissionChangeSource,
+      ) => {
         // YOLO keeps SDK callbacks active; the frontend level auto-approves tools.
         await query.setPermissionMode(
           resolveSdkPermissionMode(value, {
@@ -116,12 +127,13 @@ export class LegacySessionControls implements SessionRuntimeControls {
           }),
         );
         session.permissionLevel = value;
+        this.notifyLevelChange?.(sessionId, value, cause);
       };
       await this.commit(
         sessionId,
-        () => apply(level),
+        () => apply(level, source),
         () => options ? this.persistence.savePermission(sessionId, level, options) : this.persistence.savePermission(sessionId, level),
-        () => apply(previous),
+        () => apply(previous, 'rollback'),
       );
       await record();
       return { timing: 'effectiveNow', revision: ++state.revision };

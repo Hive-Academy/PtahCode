@@ -764,6 +764,16 @@ export function bindElectronProviderSessionChat(
       >(SDK_TOKENS.HOST_ATTENTION_COORDINATOR),
       ...createProviderSessionContextDeps(container),
     });
+  // Resolved on use, so the registration order does not matter here.
+  const unattendedPolicies = () =>
+    container.isRegistered(
+      SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
+      true,
+    )
+      ? container.resolve<UnattendedSessionPolicyRegistry>(
+          SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
+        )
+      : undefined;
   const ports: ProviderSessionChatHostPorts = {
     ...hostPorts,
     // After a restart the registry is empty. A resumed child takes its level
@@ -773,14 +783,7 @@ export function bindElectronProviderSessionChat(
     restoreChildLimit: (sessionId, _tab, callerLevel) =>
       restoreChildLimit({
         store: metadataStore,
-        registry: container.isRegistered(
-          SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
-          true,
-        )
-          ? container.resolve<UnattendedSessionPolicyRegistry>(
-              SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
-            )
-          : undefined,
+        registry: unattendedPolicies(),
         sessionId,
         routingId: sessionId,
         callerLevel,
@@ -788,6 +791,8 @@ export function bindElectronProviderSessionChat(
     setChildUserLevel: async (sessionId, level) => {
       await metadataStore.setChildUserLevel(sessionId, level);
     },
+    notifyLevelChange: (sessionId, level, source) =>
+      unattendedPolicies()?.notifyLevelChange(sessionId, level, source),
   };
   const historyPort: ProviderSessionHistoryPort =
     createProviderSessionHistoryPort({

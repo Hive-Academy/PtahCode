@@ -987,6 +987,16 @@ function createElectronCodexAdapterPorts(
   const { tabId, preparedTabs } = context.state;
   const { deps, broadcaster } = host;
   const { createScope } = scope;
+  // Resolved on use, so the registration order does not matter here.
+  const unattendedPolicies = () =>
+    container.isRegistered(
+      SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
+      true,
+    )
+      ? container.resolve<UnattendedSessionPolicyRegistry>(
+          SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
+        )
+      : undefined;
   const credentialReleases = new Map<string, () => void>();
   const releaseCredential = (release: (() => void) | undefined): void => {
     if (!release) return;
@@ -1125,14 +1135,7 @@ function createElectronCodexAdapterPorts(
     restoreChildLimit: (sessionId, tab, callerLevel) =>
       restoreChildLimit({
         store: metadataStore,
-        registry: container.isRegistered(
-          SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
-          true,
-        )
-          ? container.resolve<UnattendedSessionPolicyRegistry>(
-              SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
-            )
-          : undefined,
+        registry: unattendedPolicies(),
         sessionId,
         routingId: tab ?? sessionId,
         callerLevel,
@@ -1140,6 +1143,8 @@ function createElectronCodexAdapterPorts(
     persistChildUserLevel: async (sessionId, level) => {
       await metadataStore.setChildUserLevel(sessionId, level);
     },
+    notifyLevelChange: (sessionId, level, source) =>
+      unattendedPolicies()?.notifyLevelChange(sessionId, level, source),
     resolveRuntime: (scope, _consumer) => {
       return billingAuth.guardChatRuntime(
         scope.resolve<CodexRuntime>(CODEX_RUNTIME_TOKENS.Runtime),

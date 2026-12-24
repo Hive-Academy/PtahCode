@@ -1,4 +1,8 @@
-import type { PermissionLevel, SessionId } from '@ptah-extension/shared';
+import type {
+  PermissionChangeSource,
+  PermissionLevel,
+  SessionId,
+} from '@ptah-extension/shared';
 import {
   LegacySessionControls,
   type LegacySessionLookup,
@@ -23,6 +27,11 @@ export function createLegacySessionControls(
     sessionId: SessionId,
     level: PermissionLevel,
   ) => Promise<void>,
+  notifyLevelChange?: (
+    sessionId: SessionId,
+    level: PermissionLevel,
+    source: PermissionChangeSource,
+  ) => void,
 ): LegacySessionControls {
   return new LegacySessionControls(
     ports.sessions,
@@ -32,5 +41,6 @@ export function createLegacySessionControls(
     ports.slash,
     isLimitedSession,
     recordUserLevel,
+    notifyLevelChange,
   );
 }

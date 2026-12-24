@@ -4201,6 +4201,52 @@ describe('SdkAgentAdapter', () => {
     });
   });
 
+  describe('setSessionPermissionLevel() reports the level change', () => {
+    const setup = () => {
+      const registry = new UnattendedSessionPolicyRegistry();
+      const listener = jest.fn();
+      registry.setLevelChangeListener(listener);
+      return { h: makeAdapter({ unattendedPolicies: registry }), listener };
+    };
+
+    it.each(['user', 'rollback', 'live-only', 'parent-follow'] as const)(
+      'reports a %s change once, after the live change',
+      async (source) => {
+        const { h, listener } = setup();
+        h.sessionLifecycle.setSessionPermissionLevel.mockImplementation(async () => {
+          expect(listener).not.toHaveBeenCalled();
+        });
+        await h.adapter.setSessionPermissionLevel('sess-c' as SessionId, 'acceptEdits', source);
+        expect(listener.mock.calls).toEqual([['sess-c', 'auto-edit', source]]);
+      },
+    );
+
+    it('reports a user change by default, also when the level cannot be stored', async () => {
+      const { h, listener } = setup();
+      h.metadataStore.setChildUserLevel.mockRejectedValue(new Error('disk full'));
+      await h.adapter.setSessionPermissionLevel('sess-c' as SessionId, 'plan');
+      expect(listener.mock.calls).toEqual([['sess-c', 'plan', 'user']]);
+    });
+
+    it('reports nothing when the live change fails', async () => {
+      const { h, listener } = setup();
+      h.sessionLifecycle.setSessionPermissionLevel.mockRejectedValue(new Error('no session'));
+      await expect(
+        h.adapter.setSessionPermissionLevel('sess-c' as SessionId, 'yolo'),
+      ).rejects.toThrow('no session');
+      expect(listener).not.toHaveBeenCalled();
+    });
+
+    it('does not fail the change when the listener throws', async () => {
+      const { h, listener } = setup();
+      listener.mockImplementation(() => { throw new Error('listener down'); });
+      await expect(
+        h.adapter.setSessionPermissionLevel('sess-c' as SessionId, 'plan'),
+      ).resolves.toBeUndefined();
+      expect(h.metadataStore.setChildUserLevel).toHaveBeenCalledWith('sess-c', 'plan');
+    });
+  });
+
   describe('setSessionPermissionLevel() stores the user level of a child', () => {
     it.each([
       ['default', 'ask'],

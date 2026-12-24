@@ -790,6 +790,37 @@ describe('CodexChatAdapter', () => {
       },
     );
 
+    it.each(['user', 'rollback', 'live-only', 'parent-follow'] as const)(
+      'reports a %s change once, after the native change',
+      async (source) => {
+        const h = childHarness(childRow('ask'), { level: 'ask' });
+        const notify = jest.fn();
+        h.ports.notifyLevelChange = notify;
+        await h.adapter.resumeSession(id, { tabId });
+        expect(notify).not.toHaveBeenCalled();
+        await h.adapter.setSessionPermissionLevel(id, 'plan', source);
+        expect(notify.mock.calls).toEqual([[id, 'plan', source]]);
+        expect(h.context.updateNextTurn.mock.invocationCallOrder.at(-1)).toBeLessThan(
+          notify.mock.invocationCallOrder[0],
+        );
+        await h.adapter.closeSession(id);
+      },
+    );
+
+    it('reports a user change by default and nothing for a failed or refused change', async () => {
+      const h = childHarness(childRow('ask'), { level: 'ask' });
+      const notify = jest.fn();
+      h.ports.notifyLevelChange = notify;
+      await h.adapter.resumeSession(id, { tabId });
+      h.context.updateNextTurn.mockRejectedValueOnce(new Error('closed'));
+      await expect(h.adapter.setSessionPermissionLevel(id, 'yolo')).rejects.toThrow();
+      await expect(h.adapter.setSessionPermissionLevel(id, 'bypassPermissions')).rejects.toThrow();
+      expect(notify).not.toHaveBeenCalled();
+      await h.adapter.setSessionPermissionLevel(id, 'plan');
+      expect(notify.mock.calls).toEqual([[id, 'plan', 'user']]);
+      await h.adapter.closeSession(id);
+    });
+
     it('does not persist a user level when the native change fails', async () => {
       const h = childHarness(childRow('ask'), { level: 'ask' });
       await h.adapter.resumeSession(id, { tabId });
