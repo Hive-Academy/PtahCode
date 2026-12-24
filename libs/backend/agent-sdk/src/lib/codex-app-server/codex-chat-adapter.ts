@@ -58,6 +58,7 @@ import {
   type TrackedSession as ControlledSession,
 } from './codex-chat-session-controls';
 import { z } from 'zod';
+import type { RestoredChildLimit } from '../permission/restore-child-limit';
 import {
   publishUntilAdmitted,
   type CodexChatAdmission,
@@ -129,14 +130,15 @@ export interface CodexChatAdapterPorts {
   /** Throws the host's coded option error for unreviewed keys; strips ambient keys. */
   checkOptions(config: AgentSessionResumeConfig): void;
   /**
-   * Restores the stored limit of a child session on resume, before the resume
-   * is admitted. Returns the release of the registered limit, or `undefined`
-   * when the session has no limit. A rejection refuses the resume (fail closed).
+   * Restores the stored limit of a child session on resume, before the profile
+   * is built and the resume is admitted. Returns the stored level and the
+   * release of the registered limit, or `undefined` when the session has no
+   * limit. A rejection refuses the resume (fail closed).
    */
   restoreChildLimit?(
     sessionId: SessionId,
     tabId: string | undefined,
-  ): Promise<(() => void) | undefined>;
+  ): Promise<RestoredChildLimit | undefined>;
   /** Build a validated profile from this session (never focused provider state).
    * Load native resume identity, enforce immutable home/workspace/provider, and
    * reject unsupported caller options rather than dropping them. */
@@ -466,10 +468,22 @@ export class CodexChatAdapter implements NativeChatAdapter {
         .parse(
           'clientMessageId' in config ? config.clientMessageId : undefined,
         );
-      const profileConfig =
+      // Before the profile, so the resume runs at the stored level and not at
+      // the saved level of the user, and before the admission, so no turn and
+      // no lane can start without the limit.
+      const restoredLimit = resumeId
+        ? await this.restoreChildLimit(resumeId, config.tabId)
+        : undefined;
+      releaseChildLimit = restoredLimit?.release;
+      this.checkOpening(opening, generation);
+      const baseConfig =
         'clientMessageId' in config
           ? (({ clientMessageId: _clientMessageId, ...rest }) => rest)(config)
           : config;
+      const profileConfig =
+        restoredLimit && baseConfig.permissionLevel === undefined
+          ? { ...baseConfig, permissionLevel: restoredLimit.level }
+          : baseConfig;
       const resolved = await this.prepareProfile(profileConfig, resumeId);
       // Profile resolution may supply a catalog default even for an absent model.
       prepared = preserveTurnSettings
@@ -480,9 +494,6 @@ export class CodexChatAdapter implements NativeChatAdapter {
         : resolved;
       this.checkOpening(opening, generation);
       if (resumeId) {
-        // Before the admission, so no turn and no lane can start without it.
-        releaseChildLimit = await this.restoreChildLimit(resumeId, config.tabId);
-        this.checkOpening(opening, generation);
         try {
           lease = await this.ports.driver.admit(resumeId, {
             tabId: config.tabId,
@@ -686,7 +697,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
   private async restoreChildLimit(
     sessionId: SessionId,
     tabId: string | undefined,
-  ): Promise<(() => void) | undefined> {
+  ): Promise<RestoredChildLimit | undefined> {
     if (!this.ports.restoreChildLimit) return undefined;
     try {
       return await this.ports.restoreChildLimit(sessionId, tabId);

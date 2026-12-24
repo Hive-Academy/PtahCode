@@ -33,28 +33,40 @@ export interface RestoreChildLimitInput {
   readonly routingId: string;
 }
 
+/** The result for a limited child. */
+export interface RestoredChildLimit {
+  /** Set when this call registered the policy; `undefined` when the spawner owns it. */
+  readonly release: (() => void) | undefined;
+  /**
+   * The stored level. The resumed session runs at this level when the caller
+   * gives none, so a saved top-level level (for example `yolo`) cannot widen it.
+   */
+  readonly level: 'ask' | 'auto-edit' | 'plan';
+}
+
 /**
- * @returns A release function when a limit was registered, `undefined` when
- *   the session has no limit (an older session, an unlimited child, or a
- *   policy that the spawner registered and still owns).
+ * @returns The stored level and the release of the registered policy for a
+ *   limited child; `undefined` when the session has no limit (an older
+ *   session, or an unlimited child).
  * @throws When the record cannot be read or a limited child cannot be registered.
  */
 export async function restoreChildLimit(
   input: RestoreChildLimitInput,
-): Promise<(() => void) | undefined> {
+): Promise<RestoredChildLimit | undefined> {
   const stored = await input.store.get(input.sessionId);
   const read = readChildLimit(stored?.childLimit);
-  if (levelOfChildLimit(read) === undefined) return undefined;
+  const level = levelOfChildLimit(read);
+  if (level === undefined) return undefined;
   if (!input.registry) {
     throw new Error('the policy registry of this host is missing');
   }
   // A policy that the spawner registered in this run stays the spawner's.
   if (input.registry.get(input.routingId)?.limitedByChild === true) {
-    return undefined;
+    return { release: undefined, level };
   }
   // A damaged record gets the most restricted policy; its write root is the
   // child directory or none, never the parent workspace.
   const policy = policyFromChildLimit(read, stored?.workingDirectory ?? '');
   if (!policy) return undefined;
-  return input.registry.register(input.routingId, policy);
+  return { release: input.registry.register(input.routingId, policy), level };
 }

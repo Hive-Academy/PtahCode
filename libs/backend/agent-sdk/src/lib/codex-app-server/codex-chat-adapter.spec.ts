@@ -585,7 +585,7 @@ describe('CodexChatAdapter', () => {
       const release = jest.fn();
       h.ports.restoreChildLimit = jest.fn(async () => {
         order.push('restore');
-        return release;
+        return { release, level: 'ask' as const };
       });
       h.ports.driver.admit = jest.fn(async () => {
         order.push('admit');
@@ -622,7 +622,7 @@ describe('CodexChatAdapter', () => {
     it('keeps the limit until the session closes', async () => {
       const h = setup();
       const release = jest.fn();
-      h.ports.restoreChildLimit = jest.fn(async () => release);
+      h.ports.restoreChildLimit = jest.fn(async () => ({ release, level: 'ask' as const }));
       await h.adapter.resumeSession(id, { tabId });
       expect(release).not.toHaveBeenCalled();
       await h.adapter.closeSession(id);
@@ -632,12 +632,41 @@ describe('CodexChatAdapter', () => {
     it('gives the limit back when the open fails after the restore', async () => {
       const h = setup();
       const release = jest.fn();
-      h.ports.restoreChildLimit = jest.fn(async () => release);
+      h.ports.restoreChildLimit = jest.fn(async () => ({ release, level: 'ask' as const }));
       h.ports.driver.admit = jest.fn(async () => {
         throw new Error('locked');
       });
       await expect(h.adapter.resumeSession(id, { tabId })).rejects.toThrow('locked');
       expect(release).toHaveBeenCalledTimes(1);
+    });
+
+    it('restores the limit before the profile is built and runs the resume at the stored level', async () => {
+      const h = setup();
+      const profile = h.ports.profile as jest.Mock;
+      let profileCallsAtRestore = -1;
+      h.ports.restoreChildLimit = jest.fn(async () => {
+        profileCallsAtRestore = profile.mock.calls.length;
+        return { release: jest.fn(), level: 'plan' as const };
+      });
+      await h.adapter.resumeSession(id, { tabId });
+      expect(profileCallsAtRestore).toBe(0);
+      expect(profile.mock.calls[0]?.[0]).toEqual(
+        expect.objectContaining({ permissionLevel: 'plan' }),
+      );
+      await h.adapter.closeSession(id);
+    });
+
+    it('keeps a level that the caller gives for the resume', async () => {
+      const h = setup();
+      h.ports.restoreChildLimit = jest.fn(async () => ({
+        release: jest.fn(),
+        level: 'plan' as const,
+      }));
+      await h.adapter.resumeSession(id, { tabId, permissionLevel: 'ask' });
+      expect((h.ports.profile as jest.Mock).mock.calls[0]?.[0]).toEqual(
+        expect.objectContaining({ permissionLevel: 'ask' }),
+      );
+      await h.adapter.closeSession(id);
     });
 
     it('does not read a limit for a new session', async () => {

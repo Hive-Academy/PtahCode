@@ -212,6 +212,7 @@ export { restoreChildLimit } from './lib/permission/restore-child-limit';
 export type {
   ChildLimitMetadataReader,
   RestoreChildLimitInput,
+  RestoredChildLimit,
 } from './lib/permission/restore-child-limit';
 export {
   LIMITED_CHILD_FREE_PTAH_TOOLS,

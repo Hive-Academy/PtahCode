@@ -23,7 +23,7 @@ describe('restoreChildLimit (app restart)', () => {
       const registry = new UnattendedSessionPolicyRegistry();
       expect(registry.get('tab-c')).toBeUndefined(); // the registry is empty after a restart
 
-      const release = await restoreChildLimit({
+      const restored = await restoreChildLimit({
         store: storeOf({ childLimit: limit(level), workingDirectory: '/work/tree' }),
         registry,
         sessionId: 'sess-c',
@@ -38,7 +38,8 @@ describe('restoreChildLimit (app restart)', () => {
           bashAllowlist: ['git status'],
         }),
       );
-      release?.();
+      expect(restored?.level).toBe(level);
+      restored?.release?.();
       expect(registry.get('tab-c')).toBeUndefined();
     },
   );
@@ -55,12 +56,13 @@ describe('restoreChildLimit (app restart)', () => {
 
   it('gives a damaged record the most restricted policy, rooted in its own directory', async () => {
     const registry = new UnattendedSessionPolicyRegistry();
-    await restoreChildLimit({
+    const restored = await restoreChildLimit({
       store: storeOf({ childLimit: { version: 99 }, workingDirectory: '/work/tree' }),
       registry,
       sessionId: 's',
       routingId: 'tab-c',
     });
+    expect(restored?.level).toBe('ask');
     expect(registry.get('tab-c')).toEqual(
       expect.objectContaining({ limitedByChild: true, bashAllowlist: [], writableRoot: '/work/tree' }),
     );
@@ -76,13 +78,15 @@ describe('restoreChildLimit (app restart)', () => {
       childLabel: 'live',
       limitedByChild: true,
     });
-    const release = await restoreChildLimit({
-      store: storeOf({ childLimit: limit('ask') }),
+    const restored = await restoreChildLimit({
+      store: storeOf({ childLimit: limit('plan') }),
       registry,
       sessionId: 's',
       routingId: 'tab-c',
     });
-    expect(release).toBeUndefined();
+    // The spawner keeps the policy, but the stored level still applies.
+    expect(restored?.release).toBeUndefined();
+    expect(restored?.level).toBe('plan');
     expect(registry.get('tab-c')?.childLabel).toBe('live');
   });
 
