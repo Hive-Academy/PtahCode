@@ -2,9 +2,9 @@
 
 <!--
 Draft, not published. Checked against main c28b156795. These PRs were not merged:
-1985 (head a5b71f08c9), 2000 (eb1c42ab4e), 2015 (2c161b65cc), 1974 (0805f8b752).
-The blueprint pull request has no number yet (branch feat/new-project-flow-blueprints-nopi,
-head 52190352f7). Replace BLUEPRINT_PR with its number.
+1985 (head a5b71f08c9), 2000 (eb1c42ab4e), 1974 (0805f8b752). PR 2015 is now in main
+(78b1f539a3).
+The blueprint pull request is 2017 (head 52190352f7).
 Check their lines again after the merge. Remove the lines of a PR that does not ship.
 The release workflow writes the Windows notice and the generated PR list.
 Put the text below between the two. Start at "Ptah Desktop v2.1.5".
@@ -17,7 +17,7 @@ Ptah Desktop v2.1.5. These notes cover changes since v2.1.4.
 - Add your own documents or a local repository as knowledge that agents can search. (#1976)
 - Set up a project from a new **Project** step. Open a folder, clone a GitHub repository, or create one. (#2011)
 - Describe a new project in your own words and work on a living project page. (#1985)
-- Start a new project from a blueprint for a common kind of product. (#BLUEPRINT_PR)
+- Start a new project from a blueprint for a common kind of product. (#2017)
 - Chat through the Pi coding agent with a model that you connect. (#1974)
 - Talk to a chat session with live voice. (#1979)
 - See all plan limits on a full-width Analytics page. (#1947, #1941)
@@ -27,8 +27,8 @@ Ptah Desktop v2.1.5. These notes cover changes since v2.1.4.
 - **Knowledge library.** Add a folder of Markdown or HTML, or a local repository. You review the documents before Ptah stores them. (#1976)
 - **GitHub in the app.** The **Project** step can install GitHub CLI, sign you in and sign you out. It can clone or create a repository. (#2011)
 - **New Project.** Ptah shows what it understood as facts that you can edit. The project page shows a system map, plan, risks, journeys, data, features and progress. The classic form stays available. (#1973, #1985)
-- **Blueprints.** Start from a paid community, a B2B SaaS workspace or an online store. Look at the plan first, then fill the gaps. The content is a draft estimate. (#BLUEPRINT_PR)
-- **Build path.** You select Supabase, Convex or a custom application. Ptah does not mark an option as suggested. (#BLUEPRINT_PR)
+- **Blueprints.** Start from a paid community, a B2B SaaS workspace or an online store. Look at the plan first, then fill the gaps. The content is a draft estimate. (#2017)
+- **Build path.** You select Supabase, Convex or a custom application. Ptah does not mark an option as suggested. (#2017)
 - **Pi chat.** There is no switch to turn Pi on. It is ready after you save a model for it. The installer is larger. (#1974)
 - **Unsloth.** Unsloth Studio is a built-in provider with an API key. (#1974)
 - **Live voice.** A microphone button in the chat box turns voice on for one session. Ptah asks before it uses a cloud speech provider. (#1979, #1999)

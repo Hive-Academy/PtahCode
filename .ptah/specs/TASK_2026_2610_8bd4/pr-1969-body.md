@@ -2,7 +2,7 @@
 
 Publishes main at `<FINAL_MAIN_SHA>` as Electron v2.1.5. Merge with "Create a merge commit".
 
-The release includes #1985, #2000, #2015, #1974 and the New Project blueprints (#BLUEPRINT_PR).
+The release includes #1985, #2000, #2015, #1974 and the New Project blueprints (#2017).
 
 A push to `release/electron` starts a public publish:
 
