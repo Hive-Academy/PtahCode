@@ -209,7 +209,7 @@ async function selectExecutable(current: RuntimeState): Promise<string> {
     return fallback.executable;
   }
   throw new SandboxUnavailableError(
-    'no runtime with the permission flag is available (needs Node 23.5 or newer)',
+    `${bundledNote()}no runtime with the permission flag is available (needs Node 23.5 or newer)`,
   );
 }
 

@@ -80,6 +80,30 @@ describe('resolveSandboxExecutable', () => {
     expect(calls).toHaveLength(2);
   });
 
+  it('starts the error with the note when the bundled runtime does not start', async () => {
+    useProbes({});
+    configureSandboxRuntime({ bundledPath: '/b/node' });
+    await expect(resolveSandboxExecutable()).rejects.toThrow(
+      /^execute_code is unavailable: The bundled script runtime did not start\. no runtime with the permission flag/,
+    );
+  });
+
+  it('starts the error with the note when the bundled runtime is missing', async () => {
+    useProbes({});
+    configureSandboxRuntime({ bundledMissing: true });
+    await expect(resolveSandboxExecutable()).rejects.toThrow(
+      /^execute_code is unavailable: The bundled script runtime is missing from this app\. no runtime with the permission flag/,
+    );
+  });
+
+  it('keeps the error message when no bundled runtime is expected', async () => {
+    useProbes({});
+    configureSandboxRuntime({});
+    await expect(resolveSandboxExecutable()).rejects.toThrow(
+      /^execute_code is unavailable: no runtime with the permission flag is available \(needs Node 23\.5 or newer\)$/,
+    );
+  });
+
   it('probes once and keeps the answer', async () => {
     const calls = useProbes({ [HOST]: { version: '26.0.0', netDenied: true } });
     configureSandboxRuntime({});
