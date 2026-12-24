@@ -56,9 +56,36 @@ function clampDenyWindow(value: number): number {
   return Math.min(Math.floor(value), UNATTENDED_DENY_WINDOW_MAX_MS);
 }
 
+/** Reads the live permission level of a parent session by its routing id. */
+export type ParentLevelResolver = (
+  parentRoutingId: string,
+) => 'ask' | 'auto-edit' | 'yolo' | 'plan' | undefined;
+
 @injectable()
 export class UnattendedSessionPolicyRegistry {
   private readonly entries = new Map<string, RegistryEntry>();
+  private parentLevelResolver: ParentLevelResolver | undefined;
+
+  /**
+   * The host installs one resolver. A resumed child reads the current level
+   * of its parent through it, so every runtime applies the same rule.
+   */
+  setParentLevelResolver(resolver: ParentLevelResolver | undefined): void {
+    this.parentLevelResolver = resolver;
+  }
+
+  /** The live level of the parent, or `undefined` when it is not available. */
+  parentLevelOf(
+    parentRoutingId: string | undefined,
+  ): 'ask' | 'auto-edit' | 'yolo' | 'plan' | undefined {
+    if (!parentRoutingId || !this.parentLevelResolver) return undefined;
+    try {
+      return this.parentLevelResolver(parentRoutingId);
+    } catch {
+      // degradation-audit: reported - an unreadable parent level falls back to the stored level.
+      return undefined;
+    }
+  }
 
   /**
    * Register (or replace) the policy for a routing id. The returned disposer

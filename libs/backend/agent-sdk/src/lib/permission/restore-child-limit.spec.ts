@@ -44,9 +44,9 @@ describe('restoreChildLimit (app restart)', () => {
     },
   );
 
-  it('registers nothing for an older session, an unlimited child or a missing row', async () => {
+  it('registers nothing for an older session or a missing row', async () => {
     const registry = new UnattendedSessionPolicyRegistry();
-    for (const row of [{}, { childLimit: limit('unlimited') }, null, undefined]) {
+    for (const row of [{}, null, undefined]) {
       expect(
         await restoreChildLimit({ store: storeOf(row), registry, sessionId: 's', routingId: 'tab-c' }),
       ).toBeUndefined();
@@ -116,5 +116,86 @@ describe('restoreChildLimit (app restart)', () => {
     expect(
       await restoreChildLimit({ store: storeOf({}), registry: undefined, sessionId: 's', routingId: 'tab-c' }),
     ).toBeUndefined();
+  });
+
+  describe('level rule', () => {
+    const yoloRow = { childLimit: limit('unlimited'), workingDirectory: '/work/tree' };
+
+    it('resumes a yolo child at yolo with no policy', async () => {
+      const registry = new UnattendedSessionPolicyRegistry();
+      const restored = await restoreChildLimit({
+        store: storeOf(yoloRow),
+        registry,
+        sessionId: 's',
+        routingId: 'tab-c',
+      });
+      expect(restored).toEqual({ release: undefined, level: 'yolo' });
+      expect(registry.get('tab-c')).toBeUndefined();
+    });
+
+    it('follows a yolo parent: a limited child resumes at yolo with no policy', async () => {
+      const registry = new UnattendedSessionPolicyRegistry();
+      registry.setParentLevelResolver((id) => (id === 'tab-parent' ? 'yolo' : undefined));
+      const restored = await restoreChildLimit({
+        store: storeOf({ childLimit: limit('plan'), workingDirectory: '/work/tree' }),
+        registry,
+        sessionId: 's',
+        routingId: 'tab-c',
+      });
+      expect(restored).toEqual({ release: undefined, level: 'yolo' });
+      expect(registry.get('tab-c')).toBeUndefined();
+    });
+
+    it('limits a yolo child at the level of a parent that is limited now', async () => {
+      const registry = new UnattendedSessionPolicyRegistry();
+      registry.setParentLevelResolver(() => 'plan');
+      const restored = await restoreChildLimit({
+        store: storeOf(yoloRow),
+        registry,
+        sessionId: 's',
+        routingId: 'tab-c',
+      });
+      expect(restored?.level).toBe('plan');
+      expect(registry.get('tab-c')).toEqual(
+        expect.objectContaining({ limitedByChild: true, writableRoot: '/work/tree' }),
+      );
+      restored?.release?.();
+      expect(registry.get('tab-c')).toBeUndefined();
+    });
+
+    it('uses the stored level when the parent is not available', async () => {
+      const registry = new UnattendedSessionPolicyRegistry();
+      registry.setParentLevelResolver(() => undefined);
+      const restored = await restoreChildLimit({
+        store: storeOf({ childLimit: limit('auto-edit') }),
+        registry,
+        sessionId: 's',
+        routingId: 'tab-c',
+      });
+      expect(restored?.level).toBe('auto-edit');
+    });
+
+    it('keeps the level that the user set over the parent level', async () => {
+      const registry = new UnattendedSessionPolicyRegistry();
+      registry.setParentLevelResolver(() => 'yolo');
+      const restored = await restoreChildLimit({
+        store: storeOf({ childLimit: { ...limit('unlimited'), userLevel: 'plan' }, workingDirectory: '/work/tree' }),
+        registry,
+        sessionId: 's',
+        routingId: 'tab-c',
+      });
+      expect(restored?.level).toBe('plan');
+      expect(registry.get('tab-c')?.limitedByChild).toBe(true);
+    });
+
+    it('needs no registry for a yolo child', async () => {
+      const restored = await restoreChildLimit({
+        store: storeOf(yoloRow),
+        registry: undefined,
+        sessionId: 's',
+        routingId: 'tab-c',
+      });
+      expect(restored).toEqual({ release: undefined, level: 'yolo' });
+    });
   });
 });

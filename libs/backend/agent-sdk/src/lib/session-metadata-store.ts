@@ -2249,6 +2249,7 @@ export class SessionMetadataStore {
     metadata: SessionMetadata,
     providerOverride?: string,
     allowLineageUpgrade = false,
+    childUserLevel?: NonNullable<SessionChildLimit['userLevel']>,
   ): Promise<void> {
     metadata = validateAccountLinkage(metadata);
     const existing = await this.storedDetail(metadata.sessionId);
@@ -2377,8 +2378,16 @@ export class SessionMetadataStore {
       ...(existing?.isChildSession && !metadata.isChildSession
         ? { isChildSession: true }
         : {}),
+      // The limit is write-once. Only `setChildUserLevel` adds the level of the user.
       ...(existing?.childLimit !== undefined
-        ? { childLimit: existing.childLimit }
+        ? {
+            childLimit:
+              childUserLevel &&
+              typeof existing.childLimit === 'object' &&
+              existing.childLimit !== null
+                ? { ...existing.childLimit, userLevel: childUserLevel }
+                : existing.childLimit,
+          }
         : {}),
       ...(existing?.cliSessions && !metadata.cliSessions
         ? { cliSessions: existing.cliSessions }
@@ -3648,6 +3657,31 @@ export class SessionMetadataStore {
       const m = created as SessionMetadata;
       this.emitChange('created', m.sessionId, m.workspaceId);
     }
+    return outcome;
+  }
+
+  /**
+   * Store the level that the user set in the tab of a child session, next to
+   * its limit. The level stays over stop, resume, restart, succession and
+   * slash relaunch. Only a record that already holds a limit changes; the
+   * limit itself stays as it is.
+   */
+  async setChildUserLevel(
+    sessionId: string,
+    level: NonNullable<SessionChildLimit['userLevel']>,
+  ): Promise<'written' | 'not-a-child' | 'missing'> {
+    let outcome: 'written' | 'not-a-child' | 'missing' = 'missing';
+    await this.enqueueWrite(async () => {
+      const existing = await this.get(sessionId);
+      if (!existing) return;
+      const limit = existing.childLimit;
+      if (typeof limit !== 'object' || limit === null) {
+        outcome = 'not-a-child';
+        return;
+      }
+      await this._saveInternal(existing, undefined, false, level);
+      outcome = 'written';
+    });
     return outcome;
   }
 

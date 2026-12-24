@@ -19,6 +19,11 @@ export const CHILD_LIMIT_RECORD_VERSION = 1;
 
 export type ChildLimitLevel = 'unlimited' | 'ask' | 'auto-edit' | 'plan';
 
+/** A level of a session in a tab. `yolo` is the level without a limit. */
+export type ChildSessionLevel = 'ask' | 'auto-edit' | 'yolo' | 'plan';
+
+const SESSION_LEVELS: readonly string[] = ['ask', 'auto-edit', 'yolo', 'plan'];
+
 export interface SessionChildLimit {
   readonly version: typeof CHILD_LIMIT_RECORD_VERSION;
   readonly level: ChildLimitLevel;
@@ -29,6 +34,12 @@ export interface SessionChildLimit {
   readonly childLabel: string;
   readonly bashAllowlist: readonly string[];
   readonly denyWindowMs: number;
+  /**
+   * The level that the user set in the tab of the child. It wins over the
+   * level of the parent on every later start of the session: stop and resume,
+   * restart, succession and slash relaunch. Only the user sets it.
+   */
+  readonly userLevel?: ChildSessionLevel;
 }
 
 export type ChildLimitRead =
@@ -59,7 +70,10 @@ export function readChildLimit(raw: unknown): ChildLimitRead {
     !Number.isFinite(record['denyWindowMs']) ||
     record['denyWindowMs'] < 0 ||
     (record['parentRoutingId'] !== undefined &&
-      typeof record['parentRoutingId'] !== 'string')
+      typeof record['parentRoutingId'] !== 'string') ||
+    (record['userLevel'] !== undefined &&
+      (typeof record['userLevel'] !== 'string' ||
+        !SESSION_LEVELS.includes(record['userLevel'])))
   ) {
     return { status: 'damaged' };
   }
@@ -67,17 +81,20 @@ export function readChildLimit(raw: unknown): ChildLimitRead {
 }
 
 /**
- * The policy a resumed limited child registers under its tab id. A damaged
- * record gives the most restricted policy: no allowlisted command, no write
- * root outside the fallback directory, no waiting prompt.
+ * The policy a resumed child registers under its tab id, for the level it
+ * resumes at (the level of the record when none is given). `undefined` at
+ * `yolo`: a yolo child has no limit table. A damaged record gives the most
+ * restricted policy: no allowlisted command, no write root outside the
+ * fallback directory, no waiting prompt.
  */
 export function policyFromChildLimit(
   read: ChildLimitRead,
   fallbackRoot: string,
+  level?: ChildSessionLevel,
 ): UnattendedSessionPolicy | undefined {
   if (read.status === 'absent') return undefined;
+  if ((level ?? levelOfChildLimit(read)) === 'yolo') return undefined;
   if (read.status === 'valid') {
-    if (read.limit.level === 'unlimited') return undefined;
     return {
       bashAllowlist: read.limit.bashAllowlist,
       writableRoot: read.limit.writableRoot,
@@ -100,13 +117,19 @@ export function policyFromChildLimit(
   };
 }
 
-/** The level a resumed limited child starts at when the caller gives none. */
+/**
+ * The level that a resumed child runs at: the level the user set in its tab,
+ * else the current level of its parent, else the stored level. A damaged
+ * record is limited at `ask` and never follows the parent. `undefined` for a
+ * session with no record (an older session): its own mode stays.
+ */
 export function levelOfChildLimit(
   read: ChildLimitRead,
-): 'ask' | 'auto-edit' | 'plan' | undefined {
+  parentLevel?: ChildSessionLevel,
+): ChildSessionLevel | undefined {
+  if (read.status === 'absent') return undefined;
   if (read.status === 'damaged') return 'ask';
-  if (read.status === 'valid' && read.limit.level !== 'unlimited') {
-    return read.limit.level;
-  }
-  return undefined;
+  if (read.limit.userLevel) return read.limit.userLevel;
+  if (parentLevel) return parentLevel;
+  return read.limit.level === 'unlimited' ? 'yolo' : read.limit.level;
 }

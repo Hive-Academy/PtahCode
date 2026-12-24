@@ -3346,6 +3346,25 @@ describe('SessionMetadataStore', () => {
       expect((await store.get('c'))?.childLimit).toEqual(limit);
     });
 
+    describe('setChildUserLevel', () => {
+      it('stores the level of the user beside the limit and keeps the limit', async () => {
+        await store.createChild('c', WORKSPACE, 'child');
+        await store.setChildLimit('c', limit);
+
+        expect(await store.setChildUserLevel('c', 'yolo')).toBe('written');
+        expect((await store.get('c'))?.childLimit).toEqual({ ...limit, userLevel: 'yolo' });
+        expect(await store.setChildUserLevel('c', 'plan')).toBe('written');
+        expect((await store.get('c'))?.childLimit).toEqual({ ...limit, userLevel: 'plan' });
+      });
+
+      it('stores nothing for a session that is not a child or has no record', async () => {
+        await store.create('plain', WORKSPACE, 'plain');
+        expect(await store.setChildUserLevel('plain', 'plan')).toBe('not-a-child');
+        expect((await store.get('plain'))?.childLimit).toBeUndefined();
+        expect(await store.setChildUserLevel('none', 'plan')).toBe('missing');
+      });
+    });
+
     it('returns missing and creates nothing without a record', async () => {
       expect(await store.setChildLimit('none', limit)).toBe('missing');
       expect(await store.get('none')).toBeNull();

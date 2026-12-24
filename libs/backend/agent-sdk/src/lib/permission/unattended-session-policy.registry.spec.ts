@@ -92,4 +92,19 @@ describe('UnattendedSessionPolicyRegistry', () => {
   it.each(['', '   '])('refuses a blank routing id %p', (id) => {
     expect(() => registry.register(id, makePolicy())).toThrow(SdkError);
   });
+
+  describe('parent level resolver', () => {
+    it('answers undefined with no resolver, for an unknown id and for a throwing resolver', () => {
+      const registry = new UnattendedSessionPolicyRegistry();
+      expect(registry.parentLevelOf('tab-p')).toBeUndefined();
+      registry.setParentLevelResolver((id) => {
+        if (id === 'boom') throw new Error('x');
+        return id === 'tab-p' ? 'yolo' : undefined;
+      });
+      expect(registry.parentLevelOf('tab-p')).toBe('yolo');
+      expect(registry.parentLevelOf('other')).toBeUndefined();
+      expect(registry.parentLevelOf('boom')).toBeUndefined();
+      expect(registry.parentLevelOf(undefined)).toBeUndefined();
+    });
+  });
 });

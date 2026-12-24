@@ -206,6 +206,7 @@ export {
 export type {
   SessionChildLimit,
   ChildLimitLevel,
+  ChildSessionLevel,
   ChildLimitRead,
 } from './lib/permission/child-limit-record';
 export { restoreChildLimit } from './lib/permission/restore-child-limit';
