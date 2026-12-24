@@ -1474,6 +1474,29 @@ describe('SessionSpawnerService.start — guards in order', () => {
     });
     expect(h.spawner.isChildSession('other-tab')).toBe(false);
   });
+  it('tells a resumed limited child why it cannot hand off, and keeps the refusal code', async () => {
+    const h = makeHarness();
+    const RESTORED_TAB = '77777777-7777-4777-8777-777777777777';
+    h.policies.register(RESTORED_TAB, {
+      bashAllowlist: [],
+      writableRoot: '/work',
+      denyWindowMs: 0,
+      ownerLabel: 'child',
+      childLabel: 'child session',
+      limitedByChild: true,
+    });
+    const refused = await h.spawner.succeed({
+      callerSessionId: RESTORED_TAB,
+      handoffPath: '/work/HANDOFF.md',
+    } as never);
+    expect(refused).toMatchObject({ ok: false, refusal: 'not-a-live-child' });
+    expect((refused as { detail: string }).detail).toMatch(/resumed after an app restart/);
+    const unknown = await h.spawner.succeed({
+      callerSessionId: '88888888-8888-4888-8888-888888888888',
+      handoffPath: '/work/HANDOFF.md',
+    } as never);
+    expect(unknown).toMatchObject({ ok: false, detail: 'caller is not a live child' });
+  });
   it('finds a resumed limited child by its SDK id and keeps depth 1 after a restart', () => {
     const h = makeHarness();
     const RESTORED_TAB = '77777777-7777-4777-8777-777777777777';
@@ -5593,6 +5616,39 @@ describe('SessionSpawnerService — child limit record', () => {
     expect(metadataStore.setChildLimit).toHaveBeenCalledTimes(3);
     expect(interrupted(h, child.childSessionId)).toBe(true);
     expect(h.lines.join('\n')).toContain('was not saved: disk full');
+  });
+
+  it('stops a busy limited child at once when its limit cannot be saved', async () => {
+    const metadataStore = makeStore('missing');
+    const h = makeHarness({ metadataStore });
+    h.parentLevel.value = 'ask';
+    const child = await h.startChild();
+    // A child that is generating: an automatic stop would wait for it to be quiet.
+    const record = {
+      tabId: child.childSessionId,
+      realSessionId: REAL_ID,
+      token: 'busy-token',
+      turnInFlight: true,
+      retired: false,
+      abortController: new AbortController(),
+    };
+    h.lifecycle.find.mockReturnValue(record as never);
+
+    resolve(h, child.childSessionId);
+    await jest.advanceTimersByTimeAsync(250 * 25);
+    await flush();
+
+    expect(h.adapter.interruptSession).toHaveBeenCalledWith(
+      child.childSessionId,
+      'parent-stop',
+    );
+    expect(h.lifecycle.endSessionIfTokenMatches).not.toHaveBeenCalled();
+    const sent = await h.spawner.send({
+      callerSessionId: PARENT,
+      childSessionId: child.childSessionId,
+      message: 'continue',
+    } as never);
+    expect(sent.delivered).toBe(false);
   });
 
   it('retries a thrown error, then stops after one write', async () => {

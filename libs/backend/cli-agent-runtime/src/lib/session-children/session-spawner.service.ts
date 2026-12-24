@@ -3020,7 +3020,16 @@ export class SessionSpawnerService implements ISessionSpawner {
     this.log(`the limit of ${tabId} was not saved: ${failure}`);
     if (limit.level !== 'unlimited') {
       this.unsavedLimitIds.add(sessionId);
-      void this.interruptInBackground(tabId, 'child-limit-not-saved');
+      // No origin: an automatic stop waits for a quiet child or refuses a busy
+      // one, and a child with an unsaved limit would keep running. A restart
+      // would resume it without its limit, so it stops now.
+      void this.interruptInBackground(tabId).then((stopped) => {
+        if (!stopped) {
+          this.log(
+            `the child ${tabId} could not be stopped after its limit was not saved`,
+          );
+        }
+      });
     }
   }
 
@@ -4732,10 +4741,17 @@ export class SessionSpawnerService implements ISessionSpawner {
   ): Promise<SessionChildSuccessionResult> {
     const child = this.registry.get(request.callerSessionId);
     if (!child || child.terminalStatus) {
+      // After an app restart the registry is empty, but a resumed limited
+      // child still has its stored policy. It cannot hand off yet, and it must
+      // not open an unrestricted top-level session instead.
+      const restored =
+        !child && this.isChildSession(request.callerSessionId);
       return {
         ok: false,
         refusal: 'not-a-live-child',
-        detail: 'caller is not a live child',
+        detail: restored
+          ? 'this limited child session was resumed after an app restart, so it cannot hand off to a new session. Report your result to the parent session, which can start a new child session.'
+          : 'caller is not a live child',
       };
     }
     const result = await this.succeedChild(
