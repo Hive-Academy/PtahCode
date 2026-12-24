@@ -3,6 +3,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -1692,6 +1693,302 @@ describe('RepositoryOperationRunner', () => {
       state: 'unconfirmed',
       createCheck: 'unknown',
       failure: { code: 'create-unconfirmed' },
+    });
+  });
+
+  describe('work of a closed window', () => {
+    const createInput = (
+      dest: { destinationId: string; parentPath: string },
+      requestId: string,
+      retryId?: string,
+    ) => ({
+      requestId,
+      expectedLogin: 'octo',
+      accountGeneration: 1,
+      destinationId: dest.destinationId,
+      expectedChildPath: join(dest.parentPath, 'my-repo'),
+      kind: 'create' as const,
+      owner: 'octo',
+      ownerChoiceId: 'oc-1',
+      name: 'my-repo',
+      visibility: 'private' as const,
+      ...(retryId ? { retryId } : {}),
+    });
+
+    it('moves only the work of destroyed windows, and only to a window that exists', async () => {
+      const f = setupRunner();
+      const dest = await f.pickFor(1);
+      f.grantOwner(1);
+      const op = await f.runner.startOperation(1, createInput(dest, 'req-own'));
+      if (!op.ok) throw new Error('Expected start');
+      const { operationId } = op.value;
+      await settled(f.runner, operationId, 20);
+
+      expect(f.runner.adoptOwnerless(2)).toBe(false);
+      expect(f.runner.getOperations(2)).toEqual([]);
+      expect(f.runner.getOperations(1)).toHaveLength(1);
+
+      f.runner.handleWindowDestroyed(1);
+      f.runner.handleWindowDestroyed(3);
+      expect(f.runner.adoptOwnerless(3)).toBe(false);
+      expect(f.runner.adoptOwnerless(2)).toBe(true);
+      expect(f.runner.adoptOwnerless(2)).toBe(false);
+      expect(f.runner.getOperation(2, operationId)?.record).toMatchObject({
+        ownerWindowId: 2,
+        state: 'succeeded',
+      });
+      expect(f.runner.getOperation(1, operationId)).toBeNull();
+    });
+
+    it('never sends a create when its window closes during the preflight', async () => {
+      const identityEntered = deferred<void>();
+      const releaseIdentity = deferred<void>();
+      const f = setupRunner({
+        api: {
+          identity: jest.fn(async () => {
+            identityEntered.resolve();
+            await releaseIdentity.promise;
+            return {
+              kind: 'ok' as const,
+              value: { login: 'octo', nodeId: 'U_1' },
+            };
+          }),
+        },
+      });
+      const dest = await f.pickFor(1);
+      f.grantOwner(1);
+      const op = await f.runner.startOperation(1, createInput(dest, 'req-pre'));
+      if (!op.ok) throw new Error('Expected start');
+      await identityEntered.promise;
+      f.runner.handleWindowDestroyed(1);
+      expect(f.runner.adoptOwnerless(2)).toBe(true);
+      releaseIdentity.resolve();
+      await until(() => !f.runner.isBusy(), 10);
+
+      expect(f.api.createRepository).not.toHaveBeenCalled();
+      expect(
+        f.runner.getOperation(2, op.value.operationId)?.record,
+      ).toMatchObject({ state: 'cancelled', createAttempts: [] });
+      expect(readdirSync(parentDir)).toEqual([]);
+    });
+
+    it('stops a create that is not sent yet when its window closes, and frees the name', async () => {
+      const entered = deferred<void>();
+      const createRepository = jest
+        .fn<Promise<GhCreateOutcome>, [GhCreateInput, AbortSignal]>()
+        .mockImplementationOnce(async (_input, beforeDispatch) => {
+          entered.resolve();
+          await new Promise<void>((resolve) =>
+            beforeDispatch.addEventListener('abort', () => resolve(), {
+              once: true,
+            }),
+          );
+          return { kind: 'not-dispatched', reason: 'cancelled' };
+        })
+        .mockResolvedValueOnce({ kind: 'refused', code: 'name-taken' });
+      const f = setupRunner({ api: { createRepository } });
+      const dest = await f.pickFor(1);
+      f.grantOwner(1);
+      const op = await f.runner.startOperation(1, createInput(dest, 'req-1'));
+      if (!op.ok) throw new Error('Expected start');
+      await entered.promise;
+      f.runner.handleWindowDestroyed(1);
+      f.runner.adoptOwnerless(2);
+      await until(() => !f.runner.isBusy(), 10);
+      expect(f.runner.getOperation(2, op.value.operationId)?.record.state).toBe(
+        'cancelled',
+      );
+      expect(readdirSync(parentDir)).toEqual([]);
+
+      const dest2 = await f.pickFor(2);
+      f.grantOwner(2);
+      expect(
+        await f.runner.startOperation(2, createInput(dest2, 'req-2')),
+      ).toMatchObject({ ok: true });
+      await until(() => !f.runner.isBusy(), 10);
+    });
+
+    it('finishes the clone of a create that was sent before its window closed', async () => {
+      const entered = deferred<void>();
+      const release = deferred<void>();
+      const f = setupRunner({
+        api: {
+          createRepository: jest.fn(
+            async (input: GhCreateInput): Promise<GhCreateOutcome> => {
+              entered.resolve();
+              await release.promise;
+              return {
+                kind: 'created',
+                repository: {
+                  nodeId: 'R_1',
+                  ownerId: input.ownerId,
+                  owner: input.owner,
+                  name: input.name,
+                  visibility: input.visibility,
+                  url: `https://github.com/${input.owner}/${input.name}`,
+                },
+                verifiedActorId: input.actorId,
+              };
+            },
+          ),
+        },
+      });
+      const dest = await f.pickFor(1);
+      f.grantOwner(1);
+      const op = await f.runner.startOperation(1, createInput(dest, 'req-1'));
+      if (!op.ok) throw new Error('Expected start');
+      await entered.promise;
+      f.runner.handleWindowDestroyed(1);
+      f.runner.adoptOwnerless(2);
+      release.resolve();
+      await until(() => !f.runner.isBusy(), 10);
+      expect(
+        f.runner.getOperation(2, op.value.operationId)?.record,
+      ).toMatchObject({
+        state: 'succeeded',
+        remote: { createdByPtah: true },
+      });
+      expect(existsSync(join(parentDir, 'my-repo', 'README.md'))).toBe(true);
+    });
+
+    it.each(['before', 'during', 'after'] as const)(
+      'gives the retry of an unconfirmed create to the next window when the window closes %s the check',
+      async (moment) => {
+        const createRepository = jest
+          .fn<Promise<GhCreateOutcome>, [GhCreateInput, AbortSignal]>()
+          .mockResolvedValue({ kind: 'unconfirmed', contradiction: false });
+        const f = setupRunner({ api: { createRepository } });
+        const dest = await f.pickFor(1);
+        f.grantOwner(1);
+        const op = await f.runner.startOperation(1, createInput(dest, 'req-1'));
+        if (!op.ok) throw new Error('Expected start');
+        const { operationId } = op.value;
+        await settled(f.runner, operationId, 20);
+
+        const closeWindow = () => {
+          f.runner.handleWindowDestroyed(1);
+          expect(f.runner.adoptOwnerless(2)).toBe(true);
+        };
+        if (moment === 'before') {
+          closeWindow();
+          expect(await f.runner.checkCreated(1, operationId)).toEqual({
+            ok: false,
+            failure: { code: 'unexpected' },
+          });
+          await f.runner.checkCreated(2, operationId);
+        } else {
+          const check = f.runner.checkCreated(1, operationId);
+          if (moment === 'during') {
+            closeWindow();
+            // Window 2 joins the running check, so no older result can replace a newer one.
+            expect(await f.runner.checkCreated(2, operationId)).toBe(
+              await check,
+            );
+          }
+          await check;
+          if (moment === 'after') closeWindow();
+        }
+        const view = f.runner.getOperation(2, operationId);
+        expect(view?.record.createCheck).toBe('retry-allowed');
+        const retryId = view?.retryId;
+        if (!retryId) throw new Error('Expected retryId');
+
+        const dest2 = await f.pickFor(2);
+        f.grantOwner(2);
+        // The block now names the operation, because window 2 can see it.
+        expect(
+          await f.runner.startOperation(2, createInput(dest2, 'req-2')),
+        ).toMatchObject({
+          ok: false,
+          failure: { code: 'create-unconfirmed', operationId },
+        });
+        expect(createRepository).toHaveBeenCalledTimes(1);
+        expect(
+          await f.runner.startOperation(
+            2,
+            createInput(dest2, 'req-3', retryId),
+          ),
+        ).toMatchObject({ ok: true });
+        await until(() => !f.runner.isBusy(), 10);
+        expect(createRepository).toHaveBeenCalledTimes(2);
+      },
+    );
+
+    it('names the unconfirmed create after a window close cancels its retry', async () => {
+      const retryEntered = deferred<void>();
+      const createRepository = jest
+        .fn<Promise<GhCreateOutcome>, [GhCreateInput, AbortSignal]>()
+        .mockResolvedValueOnce({ kind: 'unconfirmed', contradiction: false })
+        .mockImplementationOnce(async (_input, beforeDispatch) => {
+          retryEntered.resolve();
+          await new Promise<void>((resolve) =>
+            beforeDispatch.addEventListener('abort', () => resolve(), {
+              once: true,
+            }),
+          );
+          return { kind: 'not-dispatched', reason: 'cancelled' };
+        });
+      const f = setupRunner({ api: { createRepository } });
+      const dest = await f.pickFor(1);
+      f.grantOwner(1);
+      const first = await f.runner.startOperation(
+        1,
+        createInput(dest, 'req-1'),
+      );
+      if (!first.ok) throw new Error('Expected start');
+      const { operationId } = first.value;
+      await settled(f.runner, operationId, 20);
+      await f.runner.checkCreated(1, operationId);
+      const retryId = f.runner.getOperation(1, operationId)?.retryId;
+      if (!retryId) throw new Error('Expected retryId');
+      f.grantOwner(1);
+      const retry = await f.runner.startOperation(
+        1,
+        createInput(dest, 'req-2', retryId),
+      );
+      if (!retry.ok) throw new Error('Expected retry');
+      await retryEntered.promise;
+
+      f.runner.handleWindowDestroyed(1);
+      f.runner.adoptOwnerless(2);
+      await until(() => !f.runner.isBusy(), 10);
+      f.runner.dismissOperation(2, operationId);
+
+      const dest2 = await f.pickFor(2);
+      f.grantOwner(2);
+      expect(
+        await f.runner.startOperation(2, createInput(dest2, 'req-3')),
+      ).toMatchObject({
+        ok: false,
+        failure: { code: 'create-unconfirmed', operationId },
+      });
+      expect(
+        f.runner.getOperations(2).map((v) => v.record.operationId),
+      ).toContain(operationId);
+    });
+
+    it('resets an access check that the closed window started, and keeps a finished one', async () => {
+      const f = setupRunner();
+      const dest = await f.pickFor(1);
+      f.grantOwner(1);
+      const op = await f.runner.startOperation(1, createInput(dest, 'req-1'));
+      if (!op.ok) throw new Error('Expected start');
+      const { operationId } = op.value;
+      await settled(f.runner, operationId, 20);
+      f.runner.updateAccess(1, operationId, 'checking', false);
+      f.runner.handleWindowDestroyed(1);
+      f.runner.adoptOwnerless(2);
+      expect(f.runner.getOperation(2, operationId)?.record.access).toBe(
+        'not-checked',
+      );
+
+      f.runner.updateAccess(2, operationId, 'needs-setup', true);
+      f.runner.handleWindowDestroyed(2);
+      f.runner.adoptOwnerless(3);
+      expect(f.runner.getOperation(3, operationId)?.record).toMatchObject({
+        access: 'needs-setup',
+        questionOpen: false,
+      });
     });
   });
 });
