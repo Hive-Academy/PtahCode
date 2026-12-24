@@ -130,6 +130,24 @@ const SETTINGS_SET_DENIED_KEYS: ReadonlySet<string> = new Set([
   ...SETUP_PAIR_KEYS,
 ]);
 
+const REMOTE_SETTING_READ_ERROR = 'Could not read setting';
+
+/**
+ * The `settings:get` answer for a remote caller: the value only when the key's
+ * descriptor accepts it (for `canvas.maxRunningSessions`, a whole number from
+ * 0 to 50), otherwise no value. A key without a descriptor is never answered.
+ */
+function remoteSettingAnswer(
+  key: string,
+  value: unknown,
+): { success: true; value?: unknown } | { success: false; error: string } {
+  const descriptor = findAdvancedSetting(key);
+  if (!descriptor) return { success: false, error: REMOTE_SETTING_READ_ERROR };
+  return validateAdvancedSettingValue(descriptor, value).ok
+    ? { success: true, value }
+    : { success: true };
+}
+
 @injectable()
 export class SettingsRpcHandlers {
   static readonly METHODS = [
@@ -240,6 +258,9 @@ export class SettingsRpcHandlers {
       if (!params) {
         return { success: false, error: 'key is required' };
       }
+      // A remote caller gets no raw error text (it can hold a local path) and
+      // only a value that its descriptor accepts. The host keeps the full answer.
+      const remote = currentRpcSource().kind === 'remote';
       try {
         const value = this.workspaceProvider.getConfiguration(
           'ptah',
@@ -248,7 +269,9 @@ export class SettingsRpcHandlers {
         if (params.key === BENCHMARK_SOURCES_KEY) {
           return validateBenchmarkSources(value);
         }
-        return { success: true, value };
+        return remote
+          ? remoteSettingAnswer(params.key, value)
+          : { success: true, value };
       } catch (error: unknown) {
         if (params.key === BENCHMARK_SOURCES_KEY) {
           return { success: false, error: 'Could not read benchmark sources' };
@@ -259,7 +282,11 @@ export class SettingsRpcHandlers {
         } as unknown as Error);
         return {
           success: false,
-          error: error instanceof Error ? error.message : String(error),
+          error: remote
+            ? REMOTE_SETTING_READ_ERROR
+            : error instanceof Error
+              ? error.message
+              : String(error),
         };
       }
     });

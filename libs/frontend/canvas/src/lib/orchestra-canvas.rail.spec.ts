@@ -52,7 +52,9 @@ import type { CompactRailState } from '@ptah-extension/chat-ui';
 import { CANVAS_RAIL_VIEW } from './canvas-rail/canvas-rail-view';
 import { CanvasRailCardComponent } from './canvas-rail/canvas-rail-card.component';
 import { CanvasRailComponent } from './canvas-rail/canvas-rail.component';
-import { RUNNING_CAP_MESSAGE } from './canvas-running-cap';
+import { runningCapMessage } from './canvas-running-cap';
+
+const RUNNING_CAP_MESSAGE = runningCapMessage(15);
 import type { CanvasBoardNotice } from './canvas-rail/canvas-rail-board.component';
 const { OrchestraCanvasComponent } =
   require('./orchestra-canvas.component') as {
@@ -196,6 +198,10 @@ describe('OrchestraCanvasComponent Rail integration', () => {
     boardFor: (workspace: string) => ({ mode: modes.get(workspace) ?? 'rail' }),
     canAddTile,
     canStartRunningSession: canStart,
+    showsStartBlock: () => !canStart(),
+    runningLimit: () => 15,
+    runningCapMessage: () => RUNNING_CAP_MESSAGE,
+    refreshRunningLimit: jest.fn().mockResolvedValue(undefined),
     addTile,
     focusTile,
     hydrateWorkspace: jest.fn(),

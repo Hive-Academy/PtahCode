@@ -80,12 +80,83 @@ describe('resolveSandboxExecutable', () => {
     expect(calls).toHaveLength(2);
   });
 
+  it('starts the error with the note when the bundled runtime does not start', async () => {
+    useProbes({});
+    configureSandboxRuntime({ bundledPath: '/b/node' });
+    await expect(resolveSandboxExecutable()).rejects.toThrow(
+      /^execute_code is unavailable: The bundled script runtime did not start\. no runtime with the permission flag/,
+    );
+  });
+
+  it('starts the error with the note when the bundled runtime is missing', async () => {
+    useProbes({});
+    configureSandboxRuntime({ bundledMissing: true });
+    await expect(resolveSandboxExecutable()).rejects.toThrow(
+      /^execute_code is unavailable: The bundled script runtime is missing from this app\. no runtime with the permission flag/,
+    );
+  });
+
+  it('keeps the error message when no bundled runtime is expected', async () => {
+    useProbes({});
+    configureSandboxRuntime({});
+    await expect(resolveSandboxExecutable()).rejects.toThrow(
+      /^execute_code is unavailable: no runtime with the permission flag is available \(needs Node 23\.5 or newer\)$/,
+    );
+  });
+
   it('probes once and keeps the answer', async () => {
     const calls = useProbes({ [HOST]: { version: '26.0.0', netDenied: true } });
     configureSandboxRuntime({});
     await resolveSandboxExecutable();
     await resolveSandboxExecutable();
     expect(calls).toHaveLength(1);
+  });
+
+  it('keeps the first candidate when no runtime denies the network, and warns once', async () => {
+    const calls = useProbes({
+      '/b/node': { version: '26.15.1', netDenied: false },
+      [HOST]: { version: '26.0.0', netDenied: false },
+    });
+    const warn = jest.fn();
+    configureSandboxRuntime({ bundledPath: '/b/node', warn });
+    await expect(resolveSandboxExecutable()).resolves.toBe('/b/node');
+    expect(calls).toEqual(['/b/node', HOST]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toContain('no network denial');
+    expect(warn.mock.calls[0][0]).toContain('Node 26.15.1');
+  });
+
+  it('states a missing bundled runtime and the lack of network denial in one warning', async () => {
+    useProbes({ [HOST]: { version: '24.1.0', netDenied: false } });
+    const warn = jest.fn();
+    configureSandboxRuntime({ bundledMissing: true, warn });
+    await expect(resolveSandboxExecutable()).resolves.toBe(HOST);
+    await expect(resolveSandboxExecutable()).resolves.toBe(HOST);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toContain('missing');
+    expect(warn.mock.calls[0][0]).toContain('no network denial');
+  });
+
+  it('keeps the notice of a missing bundled runtime when the host denies the network', async () => {
+    useProbes({ [HOST]: { version: '26.0.0', netDenied: true } });
+    const warn = jest.fn();
+    configureSandboxRuntime({ bundledMissing: true, warn });
+    await expect(resolveSandboxExecutable()).resolves.toBe(HOST);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toContain('missing');
+    expect(warn.mock.calls[0][0]).toContain('host runtime is used');
+  });
+
+  it('does not warn about a missing bundled runtime when a bundled path exists', async () => {
+    useProbes({ '/b/node': { version: '26.15.1', netDenied: true } });
+    const warn = jest.fn();
+    configureSandboxRuntime({
+      bundledPath: '/b/node',
+      bundledMissing: true,
+      warn,
+    });
+    await expect(resolveSandboxExecutable()).resolves.toBe('/b/node');
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it('states both facts in one warning when the bundled runtime fails and the host has no network denial', async () => {

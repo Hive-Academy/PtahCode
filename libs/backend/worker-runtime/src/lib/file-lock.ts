@@ -91,14 +91,36 @@ async function fileLockEndpoint(file: string): Promise<string> {
   throw new Error('Worker file locks need Linux or Windows');
 }
 
+export interface FileLockHandle {
+  readonly file: string;
+  release(): Promise<void>;
+}
+
+/**
+ * Acquires an exclusive cross-process lock for `file` and returns a handle
+ * that releases it. Uses the same kernel-managed endpoint as {@link withFileLock},
+ * so process exit or crash frees the lock automatically.
+ */
+export async function acquireFileLock(
+  file: string,
+  options: Pick<FileLockOptions, 'timeoutMs'> = {},
+): Promise<FileLockHandle> {
+  const endpoint = await fileLockEndpoint(file);
+  const deadline = Date.now() + (options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const server = await acquireBefore(file, endpoint, deadline);
+  let released: Promise<void> | undefined;
+  return {
+    file,
+    release: () => (released ??= closeServer(server)),
+  };
+}
+
 async function locked<T>(
   file: string,
   operation: () => Promise<T>,
   options: FileLockOptions,
 ): Promise<T> {
-  const endpoint = await fileLockEndpoint(file);
-  const deadline = Date.now() + (options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-  const server = await acquireBefore(file, endpoint, deadline);
+  const handle = await acquireFileLock(file, options);
   let outcome: { ok: true; value: T } | { ok: false; error: unknown };
   try {
     outcome = { ok: true, value: await operation() };
@@ -106,7 +128,7 @@ async function locked<T>(
     outcome = { ok: false, error };
   }
   try {
-    await closeServer(server);
+    await handle.release();
   } catch (error) {
     reportRelease(options, error);
   }
