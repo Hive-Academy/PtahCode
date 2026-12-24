@@ -205,6 +205,11 @@ export class PiSubagent {
     const refused = [...PI_NATIVE_TOOLS].filter((name) => !this.declared(name));
     this.descriptor = {
       ...descriptor,
+      // The end of this sub-agent must stop only its own shells. A stop of the
+      // chat owner still selects them by prefix.
+      ...(descriptor.shellOwner && {
+        shellOwner: `${descriptor.shellOwner}/${this.namespace}`,
+      }),
       instructions: [
         descriptor.instructions,
         instructions,

@@ -83,7 +83,9 @@ class Child implements PiProcess {
   messages: PiHostMessage[] = [];
   outbound: unknown[] = [];
   autoClose = true;
-  kill = jest.fn(() => this.exit());
+  kill: jest.Mock<void, Parameters<PiProcess['kill']>> = jest.fn(() =>
+    this.exit(),
+  );
   listen(listener: (frame: unknown) => void) {
     this.listener = listener;
     return () => {
@@ -2598,6 +2600,259 @@ setTimeout(() => {}, 30000);
         rmSync(bundle, { recursive: true, force: true });
         await g.dispose();
       }
+    },
+  );
+
+  (process.platform === 'linux' ? describe : describe.skip)(
+    'shells of a chat and its sub-agents (real processes)',
+    () => {
+      /** Runs a command like ownedBashOperations: own session, tag and ledger line. */
+      const workerScript = `
+        const { spawn } = require('node:child_process');
+        const { randomUUID } = require('node:crypto');
+        const q = (v) => "'" + v.replaceAll("'", "'\\\\''") + "'";
+        process.on('message', (msg) => {
+          if (msg.type === 'exit-clean') process.exit(0);
+          if (msg.type !== 'shell') return;
+          const tag = process.env.PTAH_PI_OWNER + '/' + randomUUID();
+          spawn('/bin/sh', ['-c', ': ptah-pi/' + tag + ';\\n' +
+            'export PTAH_PI_OWNER=' + q(tag) + '\\n' +
+            'LC_ALL=C /bin/ps -p $$ -o pgid=,sess= >> ' +
+            q(process.env.PTAH_PI_SHELL_LEDGER) + '\\n' +
+            'exec /bin/sh -c ' + q(msg.command)],
+            { detached: true, stdio: 'ignore' });
+        });
+        setInterval(() => {}, 10000);
+      `;
+      type OsProcess = import('node:child_process').ChildProcess;
+      class OsChild extends Child {
+        constructor(
+          private readonly proc: PiProcess,
+          readonly os: OsProcess,
+        ) {
+          super();
+          this.exited = proc.exited;
+          this.exit = () => {
+            if (os.connected) os.send({ type: 'exit-clean' }, () => undefined);
+          };
+          this.kill = jest.fn((options) => proc.kill(options));
+        }
+        get hasExited() {
+          return this.proc.hasExited ?? false;
+        }
+      }
+      /** Live processes with this owner tag. Zombies have no environment. */
+      const taggedPids = (owner: string) =>
+        readdirSync('/proc')
+          .filter((name) => /^\d+$/.test(name))
+          .filter((name) => {
+            try {
+              return readFileSync(`/proc/${name}/environ`, 'utf8')
+                .split('\0')
+                .some(
+                  (entry) =>
+                    entry === `PTAH_PI_OWNER=${owner}` ||
+                    entry.startsWith(`PTAH_PI_OWNER=${owner}/`),
+                );
+            } catch {
+              return false;
+            }
+          })
+          .map(Number);
+
+      let g: Awaited<ReturnType<typeof fixture>>;
+      let bundle: string;
+      let workers: { child: OsChild; owner: string }[];
+      beforeEach(async () => {
+        g = await fixture(undefined, 'ask');
+        workers = [];
+        bundle = mkdtempSync(join(tmpdir(), 'pi-comp-sub-'));
+        writeFileSync(join(bundle, 'pi-worker.mjs'), '');
+        writeFileSync(
+          join(bundle, 'sleep.js'),
+          `require('node:fs').writeFileSync(process.argv[2], String(process.pid));
+setTimeout(() => {}, 60000);
+`,
+        );
+        const { spawn } =
+          jest.requireActual<typeof import('node:child_process')>(
+            'node:child_process',
+          );
+        let os: OsProcess | undefined;
+        const factory = piProcessFactory(bundle, {
+          fork: (_file, _args, options) => {
+            const started: OsProcess = spawn(
+              process.execPath,
+              ['-e', workerScript],
+              {
+                stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+                env: options?.env as NodeJS.ProcessEnv | undefined,
+                windowsHide: true,
+              },
+            );
+            os = started;
+            return started as unknown as import('electron').UtilityProcess;
+          },
+        });
+        const base = g.services();
+        g.services.mockImplementation(() => ({
+          ...base,
+          spawn: (options?: PiSpawnOptions) => {
+            const proc = factory(options);
+            const child = new OsChild(proc, required(os));
+            workers.push({ child, owner: required(options?.shellOwner) });
+            g.children.push(child);
+            return child;
+          },
+        }));
+      });
+      afterEach(async () => {
+        // Each owner starts with a random ID of this test.
+        const stop = () => {
+          for (const { owner } of workers)
+            for (const pid of taggedPids(owner)) {
+              try {
+                process.kill(pid, 'SIGKILL');
+              } catch {
+                // degradation-audit: cleanup — test process already exited.
+              }
+            }
+        };
+        stop();
+        try {
+          await g.dispose();
+        } finally {
+          stop();
+          rmSync(bundle, { recursive: true, force: true });
+        }
+      });
+
+      let count = 0;
+      /** Start one foreground or background job in the shell of a worker. */
+      const job = async (child: OsChild, background = false) => {
+        const file = join(bundle, `job-${++count}.pid`);
+        const command = `'${process.execPath}' '${join(bundle, 'sleep.js')}' '${file}'`;
+        child.os.send({
+          type: 'shell',
+          command: background ? `${command} &` : `${command}; true`,
+        });
+        await until(() => existsSync(file) && !!readFileSync(file, 'utf8'));
+        return Number(readFileSync(file, 'utf8'));
+      };
+      const delegate = async (
+        parent: Awaited<ReturnType<typeof g.open>>,
+        requestId: string,
+      ) => {
+        const index = workers.length;
+        parent.child.send({
+          type: 'invoke',
+          ...parent.turn,
+          requestId,
+          name: 'Agent',
+          args: { description: 'fixture', prompt: 'work' },
+        });
+        await until(() =>
+          (workers[index]?.child.messages ?? []).some(
+            (m) => m.type === 'prompt',
+          ),
+        );
+        return workers[index].child;
+      };
+      const replied = (child: Child, requestId: string) =>
+        until(() =>
+          child.messages.some(
+            (m) =>
+              (m.type === 'toolResult' || m.type === 'refused') &&
+              m.requestId === requestId,
+          ),
+        );
+      const settle = (child: Child) =>
+        child.send({
+          type: 'settled',
+          turnId: required(child.messages.find((m) => m.type === 'prompt'))
+            .turnId,
+          status: 'completed',
+        });
+
+      it('stops only the processes of the sub-agent that finished or crashed', async () => {
+        const parent = await g.open('sub-chat');
+        const { child, owner } = workers[0];
+        const kept = [await job(child, true), await job(child)];
+        const finished = await delegate(parent, 'finished');
+        const crashed = await delegate(parent, 'crashed');
+        const sibling = await delegate(parent, 'sibling');
+        kept.push(await job(sibling, true), await job(sibling));
+        const finishedJobs = [await job(finished, true), await job(finished)];
+        const crashedJobs = [await job(crashed, true), await job(crashed)];
+        const alive = (pids: number[]) => {
+          const live = taggedPids(owner);
+          return pids.filter((pid) => live.includes(pid));
+        };
+        expect(alive([...kept, ...finishedJobs, ...crashedJobs])).toHaveLength(
+          8,
+        );
+
+        settle(finished);
+        await replied(parent.child, 'finished');
+        expect(alive(finishedJobs)).toEqual([]);
+        expect(alive([...kept, ...crashedJobs])).toEqual([
+          ...kept,
+          ...crashedJobs,
+        ]);
+
+        crashed.os.kill('SIGKILL');
+        await replied(parent.child, 'crashed');
+        expect(alive(crashedJobs)).toEqual([]);
+        expect(alive(kept)).toEqual(kept);
+        expect(parent.session.isTurnRunning()).toBe(true);
+      });
+
+      it.each(['release', 'parent crash', 'quit'] as const)(
+        'stops the processes of the chat and of each sub-agent on %s',
+        async (how) => {
+          const parent = await g.open('sub-chat');
+          const other = await g.open('other-chat');
+          const { child, owner } = workers[0];
+          const otherWorker = workers[1];
+          const otherJob = await job(otherWorker.child, true);
+          await job(child, true);
+          await job(child);
+          for (const id of ['one', 'two']) {
+            const sub = await delegate(parent, id);
+            await job(sub, true);
+            await job(sub);
+          }
+          expect(other.session.isTurnRunning()).toBe(true);
+          if (how === 'release')
+            await g.ports.release('sub-chat' as never, 'tab-closed');
+          else if (how === 'quit') await g.host.dispose();
+          else child.os.kill('SIGKILL');
+          await until(() => taggedPids(owner).length === 0);
+          expect(taggedPids(otherWorker.owner).includes(otherJob)).toBe(
+            how !== 'quit',
+          );
+        },
+      );
+
+      it('stops the kept background jobs when a sub-agent exits last after the chat closed', async () => {
+        const parent = await g.open('sub-chat');
+        const { child, owner } = workers[0];
+        const kept = await job(child, true);
+        const slow = await delegate(parent, 'slow');
+        // The worker ignores the close request, so only the forced stop ends it.
+        slow.autoClose = false;
+        await parent.session.interrupt(parent.turn.turnId);
+        await until(() => !parent.session.isTurnRunning());
+        await g.open('evictor-1');
+        await g.open('evictor-2');
+        const evicting = g.open('evictor-3');
+        await until(() => child.hasExited);
+        expect(taggedPids(owner)).toContain(kept);
+        expect(slow.hasExited).toBe(false);
+        await g.ports.release('sub-chat' as never, 'tab-closed');
+        await until(() => taggedPids(owner).length === 0);
+        await evicting;
+      });
     },
   );
 

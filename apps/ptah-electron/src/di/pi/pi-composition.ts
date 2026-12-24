@@ -83,7 +83,11 @@ import {
   turnText,
   type PiPreservedWindowsWorker,
 } from './pi-isolation';
-import { safeShellErrorTag, stopWorkerShellsAsync } from './pi-worker-shells';
+import {
+  ownerMatches,
+  safeShellErrorTag,
+  stopWorkerShellsAsync,
+} from './pi-worker-shells';
 import { PI_NATIVE_TOOLS } from './pi-protocol';
 import {
   buildPiPrompt,
@@ -1196,9 +1200,13 @@ export function createPiComposition(options: {
         },
         compacted: source.retryChange,
         spawn: (spawnOpts) => {
-          const ownerChat = [...chats.values()].find(
-            (entry) => entry.shellOwner === spawnOpts?.shellOwner,
-          );
+          const shellOwner = spawnOpts?.shellOwner;
+          const ownerChat =
+            shellOwner === undefined
+              ? undefined
+              : [...chats.values()].find((entry) =>
+                  ownerMatches(shellOwner, entry.shellOwner),
+                );
           const proc = services.spawn(
             spawnOpts
               ? {
@@ -1215,25 +1223,32 @@ export function createPiComposition(options: {
           );
           if (ownerChat) {
             ownerChat.activeWorkers++;
-            void proc.exited
-              .catch((error: unknown) => {
-                services.logger.warn(
-                  `PI_WORKER_EXIT_FAILED ${safeShellErrorTag(error)}`,
-                );
-              })
-              .finally(() => {
-                ownerChat.activeWorkers = Math.max(
-                  0,
-                  ownerChat.activeWorkers - 1,
-                );
-                if (
-                  ownerChat.activeWorkers === 0 &&
-                  chats.get(ownerChat.id) !== ownerChat
-                ) {
-                  removeLedgerDir(ownerChat.shellLedgerDir);
-                  sweepPreservedWindowsWorkers(ownerChat);
-                }
-              });
+            const workerExited = () => {
+              ownerChat.activeWorkers = Math.max(
+                0,
+                ownerChat.activeWorkers - 1,
+              );
+              if (
+                ownerChat.activeWorkers > 0 ||
+                chats.get(ownerChat.id) === ownerChat
+              )
+                return;
+              // A sub-agent worker stopped only its own shells on exit. The
+              // chat closed while it ran, so its other jobs still need a stop.
+              if (shellOwner !== ownerChat.shellOwner) {
+                scheduleChatSweep(ownerChat);
+                return;
+              }
+              removeLedgerDir(ownerChat.shellLedgerDir);
+              sweepPreservedWindowsWorkers(ownerChat);
+            };
+            // One handler: the sweep is registered before the runtime reports the exit.
+            void proc.exited.then(workerExited, (error: unknown) => {
+              services.logger.warn(
+                `PI_WORKER_EXIT_FAILED ${safeShellErrorTag(error)}`,
+              );
+              workerExited();
+            });
           }
           return proc;
         },

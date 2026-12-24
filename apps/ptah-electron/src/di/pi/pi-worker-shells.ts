@@ -147,7 +147,8 @@ interface TargetEvidence {
   readonly startTime?: string;
 }
 
-const ownerMatches = (value: string, owner: string) =>
+/** True for the owner itself and for each owner below it. */
+export const ownerMatches = (value: string, owner: string) =>
   value === owner || value.startsWith(owner + '/');
 
 function readProcEnvironDefault(pid: number): string | undefined {
