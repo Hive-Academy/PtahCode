@@ -6,6 +6,9 @@
  * later resume is not wider, then the policy, then the live level. A child that
  * cannot be lowered ends. A wider level is applied first and the policy goes
  * away afterwards, so a failure keeps the old limit. It is never stored.
+ *
+ * The user can set a level while a follow step runs. The step then ends at the
+ * level of the user, whatever the order in which the two changes landed.
  */
 import {
   narrowerChildLevel,
@@ -69,10 +72,16 @@ interface FollowState {
   queue: Promise<void>;
   /** A level the user set in this tab, known before it is stored. */
   tabLevel?: PermissionLevel;
-  tabLevelBefore?: PermissionLevel;
+  /** The latest live change, when the user made it and it can still roll back. */
+  userChange?: { readonly before: PermissionLevel | undefined };
+  /** A follow to yolo released the limit, so a lower user level needs it again. */
+  limitReleased?: boolean;
 }
 
-type FollowRule = 'follow' | 'narrow-only' | 'user-level';
+/** `narrow-only`: an unusable record, so the child can only get stricter. */
+type FollowRule =
+  | { readonly kind: 'follow' | 'narrow-only' }
+  | { readonly kind: 'user-level'; readonly level: PermissionLevel };
 
 const isNarrower = (a: PermissionLevel, b: PermissionLevel): boolean =>
   a !== b && narrowerChildLevel(a, b) === a;
@@ -186,20 +195,51 @@ export class ChildLevelFollower {
     level: PermissionLevel,
     source: PermissionChangeSource,
   ): void {
-    if (source !== 'user' && source !== 'rollback') return;
+    if (source === 'parent-follow') return;
     const child = this.ports.registry.get(changedId);
     const runtime = child && this.ports.runtimes.get(child.childSessionId);
     if (!child || !runtime) return;
     const state = this.stateOf(runtime);
     if (source === 'user') {
-      state.tabLevelBefore = state.tabLevel;
+      state.userChange = { before: state.tabLevel };
       state.tabLevel = level;
+      this.matchLimit(child.childSessionId, runtime, state, level);
       return;
     }
-    state.tabLevel = state.tabLevelBefore;
-    state.tabLevelBefore = undefined;
+    // A rollback undoes the change before it. Only a change by the user set the
+    // tab level; the rollback of a `live-only` change leaves it alone.
+    const undone = state.userChange;
+    state.userChange = undefined;
+    if (source === 'live-only') return;
+    if (undone) state.tabLevel = undone.before;
     // The parent can have moved while the change of the user was in force.
     if (!state.tabLevel) this.reconcile(child.childSessionId, 'resumed');
+  }
+
+  /**
+   * The user can choose a level while a follow to yolo runs, and the runtime can
+   * announce it after that follow released the limit. The limit comes back at
+   * once, and the level is set again because the runtime applied it without one.
+   */
+  private matchLimit(
+    childId: string,
+    runtime: FollowedChildRuntime,
+    state: FollowState,
+    level: PermissionLevel,
+  ): void {
+    if (!state.limitReleased) return;
+    if (level === 'yolo') {
+      this.release(childId, runtime, state);
+      return;
+    }
+    if (this.ports.policies.get(childId)?.limitedByChild) return;
+    this.limit(childId, runtime);
+    this.enqueue(childId, state, async () => {
+      if (state.tabLevel)
+        await this.keepUserLevel(childId, runtime, state, state.tabLevel, {
+          widest: state.tabLevel,
+        });
+    });
   }
 
   private schedule(
@@ -213,12 +253,20 @@ export class ChildLevelFollower {
     const current = () =>
       state.generation === generation &&
       this.ports.runtimes.get(childId) === runtime;
+    this.enqueue(childId, state, () =>
+      this.apply(childId, runtime, state, level, onlyWhenDifferent, current),
+    );
+  }
+
+  private enqueue(
+    childId: string,
+    state: FollowState,
+    step: () => Promise<void>,
+  ): void {
     state.queue = state.queue
-      .then(() =>
-        this.apply(childId, runtime, state, level, onlyWhenDifferent, current),
-      )
+      .then(step)
       .catch((error: unknown) => {
-        // degradation-audit: reported - logged; apply() handles each failed step itself.
+        // degradation-audit: reported - logged; the steps handle each failed level change themselves.
         this.ports.log(
           `${childId} could not follow the level of its parent: ${messageOf(error)}`,
         );
@@ -241,8 +289,8 @@ export class ChildLevelFollower {
       return;
     const child = this.ports.registry.get(childId);
     if (!child) return;
-    const rule = await this.ruleFor(child, runtime, state);
-    if (rule === 'user-level' || state.tabLevel || !current()) return;
+    const rule = await this.ruleFor(childId, runtime, state);
+    if (rule.kind === 'user-level' || !current()) return;
     // A child that is not live takes the level at its next resume.
     const activeId = this.ports.activeIdOf(child);
     if (!activeId || !this.ports.adapter) return;
@@ -253,56 +301,146 @@ export class ChildLevelFollower {
       isNarrower(level, known) || (!!live && isNarrower(level, live));
     if (
       !lowering &&
-      (rule === 'narrow-only' || this.ports.isLimitUnsaved(child))
+      (rule.kind === 'narrow-only' || this.ports.isLimitUnsaved(child))
     )
       return;
 
-    const hasRecord = !lowering || (await this.storeLower(childId, level));
-    // The user or a newer step can decide while the record is written.
-    if (state.tabLevel || !current()) return;
+    let hasRecord = true;
+    if (lowering) {
+      hasRecord = await this.storeLower(childId, level);
+      // The user or a newer step can decide while the record is written.
+      const latest = await this.ruleFor(childId, runtime, state);
+      if (latest.kind === 'user-level' || !current()) return;
+    }
+    // No wait from the last look at the user level to the call below.
     const policyBefore = this.ports.policies.get(childId);
-    try {
-      if (level !== 'yolo') this.limit(childId, runtime);
-      if (!onlyWhenDifferent || live !== level)
-        await answerInTime(
-          this.ports.adapter.setSessionPermissionLevel(
-            activeId,
-            level,
-            'parent-follow',
-          ),
-          CHILD_LEVEL_SET_TIMEOUT_MS,
-          'the runtime',
-        );
-    } catch (error: unknown) {
-      // degradation-audit: reported - logged, and a child that stays too wide ends with a notice.
-      const reason = messageOf(error);
-      this.ports.log(
-        `${childId} could not change to "${level}" with its parent: ${reason}`,
-      );
-      // A newer step or the user decides the level now.
-      if (!lowering || state.tabLevel || !current()) return;
+    const recordedBefore = runtime.permissionLevel;
+    if (level !== 'yolo') this.limit(childId, runtime);
+    const failure =
+      !onlyWhenDifferent || live !== level
+        ? await this.setLive(childId, activeId, level)
+        : undefined;
+    if (!failure) {
+      runtime.permissionLevel = level;
+      this.ports.log(`${childId} follows its parent at "${level}"`);
+      // The first record can be written, at the old level, while the child moves.
+      if (!hasRecord) await this.storeLower(childId, level);
+    }
+    // The user can decide while the level changes; the call can land last.
+    const after = await this.ruleFor(childId, runtime, state);
+    if (after.kind === 'user-level') {
+      runtime.permissionLevel = recordedBefore;
+      await this.keepUserLevel(childId, runtime, state, after.level, {
+        widest: level,
+        policyBefore,
+      });
+      return;
+    }
+    if (failure) {
+      // A newer step decides the level now.
+      if (!lowering || !current()) return;
       await this.ports.endChild(
         child,
-        `its permission level could not be lowered to "${level}" with its parent: ${reason}`,
+        `its permission level could not be lowered to "${level}" with its parent: ${failure}`,
       );
       return;
     }
-    runtime.permissionLevel = level;
-    this.ports.log(`${childId} follows its parent at "${level}"`);
-    // The first record can be written, at the old level, while the child moves.
-    if (!hasRecord) await this.storeLower(childId, level);
-    if (
-      level === 'yolo' &&
-      !state.tabLevel &&
-      !this.ports.isLimitUnsaved(child)
-    ) {
-      runtime.releasePolicy?.();
-      runtime.releasePolicy = undefined;
-      // The runtime registers the policy of a resume itself. One that a newer
-      // start registered since the raise began stays.
-      if (policyBefore?.limitedByChild)
-        this.ports.policies.releaseIfCurrent(childId, policyBefore);
+    // An unreadable user level keeps the limit.
+    if (level === 'yolo' && after.kind === 'follow')
+      this.release(childId, runtime, state, policyBefore);
+  }
+
+  /** Sets the live level, never as a user level. Returns why it failed. */
+  private async setLive(
+    childId: string,
+    activeId: SessionId,
+    level: PermissionLevel,
+  ): Promise<string | undefined> {
+    if (!this.ports.adapter) return 'no runtime is available';
+    try {
+      await answerInTime(
+        this.ports.adapter.setSessionPermissionLevel(
+          activeId,
+          level,
+          'parent-follow',
+        ),
+        CHILD_LEVEL_SET_TIMEOUT_MS,
+        'the runtime',
+      );
+      return undefined;
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged, and the caller ends a child that stays too wide.
+      const reason = messageOf(error);
+      this.ports.log(
+        `${childId} could not change to "${level}": ${reason}`,
+      );
+      return reason;
     }
+  }
+
+  /**
+   * Puts the level and the limit of the user back after a follow step that ran
+   * at the same time. `widest` is the widest level that can be live now: a
+   * child that cannot come down from it to the level of the user ends.
+   */
+  private async keepUserLevel(
+    childId: string,
+    runtime: FollowedChildRuntime,
+    state: FollowState,
+    userLevel: PermissionLevel,
+    since: {
+      readonly widest: PermissionLevel;
+      readonly policyBefore?: UnattendedSessionPolicy;
+    },
+  ): Promise<void> {
+    const child = this.ports.registry.get(childId);
+    if (!child || this.ports.runtimes.get(childId) !== runtime) return;
+    // A child that is not live takes the user level at its next resume.
+    const activeId = this.ports.activeIdOf(child);
+    if (!activeId) return;
+    if (userLevel !== 'yolo') this.limit(childId, runtime);
+    const failure = await this.setLive(childId, activeId, userLevel);
+    const latest = await this.ruleFor(childId, runtime, state);
+    if (latest.kind === 'user-level' && latest.level !== userLevel) {
+      const widest = isNarrower(since.widest, userLevel)
+        ? userLevel
+        : since.widest;
+      await this.keepUserLevel(childId, runtime, state, latest.level, {
+        ...since,
+        widest,
+      });
+      return;
+    }
+    if (failure) {
+      if (isNarrower(userLevel, since.widest))
+        await this.ports.endChild(
+          child,
+          `its permission level could not return to "${userLevel}", which the user set: ${failure}`,
+        );
+      return;
+    }
+    this.ports.log(`${childId} keeps the user level "${userLevel}"`);
+    if (userLevel === 'yolo' && latest.kind === 'user-level')
+      this.release(childId, runtime, state, since.policyBefore);
+  }
+
+  /** Removes the limit of a child at yolo, unless its record is not saved. */
+  private release(
+    childId: string,
+    runtime: FollowedChildRuntime,
+    state: FollowState,
+    policyBefore?: UnattendedSessionPolicy,
+  ): void {
+    const child = this.ports.registry.get(childId);
+    if (!child || this.ports.isLimitUnsaved(child)) return;
+    if (this.ports.policies.get(childId)?.limitedByChild)
+      state.limitReleased = true;
+    runtime.releasePolicy?.();
+    runtime.releasePolicy = undefined;
+    // The runtime registers the policy of a resume itself. One that a newer
+    // start registered since the raise began stays.
+    if (policyBefore?.limitedByChild)
+      this.ports.policies.releaseIfCurrent(childId, policyBefore);
   }
 
   /**
@@ -344,29 +482,48 @@ export class ChildLevelFollower {
     return limited === (level !== 'yolo');
   }
 
-  /** The level of the user wins. An unusable record can only get stricter. */
+  /**
+   * The level of the user wins. The tab level is the newest one and is checked
+   * after the read, so it also counts when the user sets it during the read.
+   */
   private async ruleFor(
-    child: SessionChildRecord,
+    childId: string,
     runtime: FollowedChildRuntime,
     state: FollowState,
   ): Promise<FollowRule> {
-    if (runtime.userLevel || state.tabLevel) return 'user-level';
-    if (runtime.narrowOnly) return 'narrow-only';
-    if (!this.ports.store || !child.sdkSessionId) return 'follow';
+    const stored = await this.storedRule(childId, runtime);
+    return state.tabLevel
+      ? { kind: 'user-level', level: state.tabLevel }
+      : stored;
+  }
+
+  /** An unusable record can only get stricter. */
+  private async storedRule(
+    childId: string,
+    runtime: FollowedChildRuntime,
+  ): Promise<FollowRule> {
+    const { userLevel } = runtime;
+    if (userLevel) return { kind: 'user-level', level: userLevel };
+    if (runtime.narrowOnly) return { kind: 'narrow-only' };
+    const sessionId = this.ports.registry.get(childId)?.sdkSessionId;
+    if (!this.ports.store || !sessionId) return { kind: 'follow' };
     try {
-      const read = readChildLimit(
-        (await this.ports.store.get(child.sdkSessionId))?.childLimit,
+      const stored = await answerInTime(
+        this.ports.store.get(sessionId),
+        CHILD_LEVEL_STORE_TIMEOUT_MS,
+        'the session store',
       );
-      if (read.status === 'damaged') return 'narrow-only';
+      const read = readChildLimit(stored?.childLimit);
+      if (read.status === 'damaged') return { kind: 'narrow-only' };
       return read.status === 'valid' && read.limit.userLevel
-        ? 'user-level'
-        : 'follow';
+        ? { kind: 'user-level', level: read.limit.userLevel }
+        : { kind: 'follow' };
     } catch (error: unknown) {
       // degradation-audit: reported - an unreadable record keeps the child from a wider level.
       this.ports.log(
-        `the limit of ${child.childSessionId} could not be read: ${messageOf(error)}`,
+        `the limit of ${childId} could not be read: ${messageOf(error)}`,
       );
-      return 'narrow-only';
+      return { kind: 'narrow-only' };
     }
   }
 

@@ -610,3 +610,228 @@ describe('a raise to yolo releases a policy that the runtime registered', () => 
     h.spawner.dispose();
   });
 });
+
+describe.each(['claude', 'codex', 'provider-session'] as const)(
+  'the user level of a %s child wins over a follow that runs',
+  (kind) => {
+    type Harness = ReturnType<typeof followHarness>;
+
+    /** The runtime applied a change in the tab of the child and stored it. */
+    function userSets(h: Harness, id: string, level: PermissionLevel) {
+      h.live.set(id, level);
+      h.policies.notifyLevelChange(id, level, 'user');
+      h.setUserLevel(CHILD_SDK, level);
+    }
+
+    /** Holds the next follow call; it applies its level when it is released. */
+    function holdNextCall(h: Harness) {
+      let land: () => void = () => undefined;
+      let fail: (error: Error) => void = () => undefined;
+      const apply = h.setLevel.getMockImplementation();
+      h.setLevel.mockImplementationOnce(async (...args) => {
+        await new Promise<void>((resolve, reject) => {
+          land = resolve;
+          fail = reject;
+        });
+        await apply?.(...args);
+      });
+      return { land: () => land(), fail: (error: Error) => fail(error) };
+    }
+
+    it.each(['plan', 'ask'] as const)(
+      'ends at %s with its limit when the user lowers during a raise',
+      async (userLevel) => {
+        const h = followHarness(kind, 'ask');
+        const id = await h.startBound();
+        const call = holdNextCall(h);
+        h.changeParent('yolo');
+        await flush();
+        expect(h.setLevel).toHaveBeenCalledTimes(1);
+
+        userSets(h, id, userLevel);
+        await flush();
+        call.land();
+        await flush();
+
+        expect(h.live.get(id)).toBe(userLevel);
+        expect(h.policies.get(id)?.limitedByChild).toBe(true);
+        expect(h.active.has(id)).toBe(true);
+        expect(h.setLevel.mock.calls.map((args) => args[2])).toEqual([
+          'parent-follow',
+          'parent-follow',
+        ]);
+        expect(h.metadataStore.setChildUserLevel).not.toHaveBeenCalled();
+        h.spawner.dispose();
+      },
+    );
+
+    it('finds a user level that is only in the store when the raise ends', async () => {
+      const h = followHarness(kind, 'ask');
+      const id = await h.startBound();
+      const call = holdNextCall(h);
+      h.changeParent('yolo');
+      await flush();
+      h.setUserLevel(CHILD_SDK, 'plan');
+      call.land();
+      await flush();
+      expect(h.live.get(id)).toBe('plan');
+      expect(h.policies.get(id)?.limitedByChild).toBe(true);
+      h.spawner.dispose();
+    });
+
+    it('does not raise when the user lowers before the check', async () => {
+      const h = followHarness(kind, 'ask');
+      const id = await h.startBound();
+      h.metadataStore.get.mockImplementationOnce(async (key: string) => {
+        const before = h.records.get(key) ?? null;
+        userSets(h, id, 'plan');
+        return before;
+      });
+      h.changeParent('yolo');
+      await flush();
+      expect(h.setLevel).not.toHaveBeenCalled();
+      expect(h.live.get(id)).toBe('plan');
+      expect(h.policies.get(id)?.limitedByChild).toBe(true);
+      h.spawner.dispose();
+    });
+
+    it('gets its limit back when the user level is announced after the raise', async () => {
+      const h = followHarness(kind, 'ask');
+      const id = await h.startBound();
+      h.changeParent('yolo');
+      await flush();
+      expect(h.policies.get(id)).toBeUndefined();
+
+      userSets(h, id, 'auto-edit');
+      expect(h.policies.get(id)?.limitedByChild).toBe(true);
+      await flush();
+      expect(h.live.get(id)).toBe('auto-edit');
+      expect(h.steps.at(-1)).toBe('set auto-edit with a policy');
+
+      userSets(h, id, 'yolo');
+      await flush();
+      expect(h.live.get(id)).toBe('yolo');
+      expect(h.policies.get(id)).toBeUndefined();
+      h.spawner.dispose();
+    });
+
+    it('ends at yolo when the user raises during a lower', async () => {
+      const h = followHarness(kind, 'yolo');
+      const id = await h.startBound();
+      const call = holdNextCall(h);
+      h.changeParent('plan');
+      await flush();
+      expect(h.policies.get(id)?.limitedByChild).toBe(true);
+
+      userSets(h, id, 'yolo');
+      await flush();
+      call.land();
+      await flush();
+
+      expect(h.live.get(id)).toBe('yolo');
+      expect(h.policies.get(id)).toBeUndefined();
+      expect(h.metadataStore.setChildUserLevel).not.toHaveBeenCalled();
+      h.spawner.dispose();
+    });
+
+    it('ends at the last level when the user changes again during the restore', async () => {
+      const h = followHarness(kind, 'ask');
+      const id = await h.startBound();
+      const raise = holdNextCall(h);
+      h.changeParent('yolo');
+      await flush();
+      userSets(h, id, 'auto-edit');
+      const restore = holdNextCall(h);
+      raise.land();
+      await flush();
+      userSets(h, id, 'plan');
+      restore.land();
+      await flush();
+      expect(h.live.get(id)).toBe('plan');
+      expect(h.policies.get(id)?.limitedByChild).toBe(true);
+      h.spawner.dispose();
+    });
+
+    it('ends the child when the lower user level cannot be restored', async () => {
+      const h = followHarness(kind, 'ask');
+      const id = await h.startBound();
+      const call = holdNextCall(h);
+      h.changeParent('yolo');
+      await flush();
+      userSets(h, id, 'plan');
+      h.setLevel.mockRejectedValueOnce(new Error('runtime offline'));
+      call.land();
+      await flush();
+      expect(h.active.has(id)).toBe(false);
+      expect(h.policies.get(id)?.limitedByChild).toBe(true);
+      h.spawner.dispose();
+    });
+
+    it('keeps the child, stricter, when the yolo of the user cannot be restored', async () => {
+      const h = followHarness(kind, 'yolo');
+      const id = await h.startBound();
+      const call = holdNextCall(h);
+      h.changeParent('plan');
+      await flush();
+      userSets(h, id, 'yolo');
+      h.setLevel.mockRejectedValueOnce(new Error('runtime offline'));
+      call.land();
+      await flush();
+      expect(h.active.has(id)).toBe(true);
+      expect(h.live.get(id)).toBe('plan');
+      expect(h.policies.get(id)?.limitedByChild).toBe(true);
+      h.spawner.dispose();
+    });
+
+    it('keeps the user level when the raise fails', async () => {
+      const h = followHarness(kind, 'ask');
+      const id = await h.startBound();
+      const call = holdNextCall(h);
+      h.changeParent('yolo');
+      await flush();
+      userSets(h, id, 'plan');
+      call.fail(new Error('runtime offline'));
+      await flush();
+      expect(h.live.get(id)).toBe('plan');
+      expect(h.policies.get(id)?.limitedByChild).toBe(true);
+      h.spawner.dispose();
+    });
+  },
+);
+
+describe('a rollback undoes only the change before it', () => {
+  it('keeps the user level when a live-only change is rolled back', async () => {
+    const h = followHarness('claude', 'ask');
+    // No SDK id yet: the user level is only in memory.
+    const id = (await h.startChild()).childSessionId;
+    h.live.set(id, 'plan');
+    h.policies.notifyLevelChange(id, 'plan', 'user');
+    h.live.set(id, 'auto-edit');
+    h.policies.notifyLevelChange(id, 'auto-edit', 'live-only');
+    h.live.set(id, 'plan');
+    h.policies.notifyLevelChange(id, 'plan', 'rollback');
+    h.changeParent('yolo');
+    await flush();
+    expect(h.setLevel).not.toHaveBeenCalled();
+    expect(h.live.get(id)).toBe('plan');
+    expect(h.policies.get(id)?.limitedByChild).toBe(true);
+    h.spawner.dispose();
+  });
+
+  it('returns to the earlier user level when a newer one is rolled back', async () => {
+    const h = followHarness('claude', 'ask');
+    const id = (await h.startChild()).childSessionId;
+    for (const [level, source] of [
+      ['plan', 'user'],
+      ['yolo', 'user'],
+      ['plan', 'rollback'],
+    ] as const) {
+      h.live.set(id, level);
+      h.policies.notifyLevelChange(id, level, source);
+    }
+    h.changeParent('yolo');
+    await flush();
+    expect(h.live.get(id)).toBe('plan');
+    h.spawner.dispose();
+  });
+});
