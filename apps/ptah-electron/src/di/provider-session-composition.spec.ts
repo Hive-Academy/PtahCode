@@ -24,8 +24,10 @@ import {
   BackgroundNativeRunnerRegistry,
   BackgroundRunOwner,
   SDK_TOKENS,
+  UnattendedSessionPolicyRegistry,
   type BackgroundRunRequest,
   type BackgroundRunTarget,
+  type NativeSessionControls,
 } from '@ptah-extension/agent-sdk';
 import {
   CHAT_TOKENS,
@@ -266,6 +268,71 @@ describe('Electron provider-session composition', () => {
     expect(hasElectronProviderSessionBindings()).toBe(false);
     expect(h.backgroundRegistry.get('provider-session')).toBeUndefined();
     await h.scope.dispose();
+  });
+
+  it('stores the level the user sets in a stopped session on its session record', async () => {
+    const h = harness();
+    const setChildUserLevel = jest.fn(async () => 'written');
+    h.scope.registerInstance(SDK_TOKENS.SDK_SESSION_METADATA_STORE, {
+      setChildUserLevel,
+    });
+    const identity = {
+      version: 1,
+      sessionId: SESSION,
+      runtime: 'provider-session',
+      providerId: 'kimi-cli',
+      workspaceId: '/workspace',
+    };
+    const binding = bindElectronProviderSessionChat(
+      h.scope,
+      {
+        lookup: {
+          lookup: () => ({ persisted: identity, workspacePath: '/workspace' }),
+        },
+      } as never,
+      input(),
+    );
+    binding.register();
+    h.scope.registerInstance(SDK_TOKENS.PROVIDER_SESSION_CHAT_ADAPTER, {
+      getSessionToken: () => null,
+    });
+    try {
+      await h.scope
+        .resolve<NativeSessionControls>(SDK_TOKENS.PROVIDER_SESSION_CONTROLS)
+        .setPermission(SESSION, 'plan', { applyTo: 'global' });
+      expect(setChildUserLevel).toHaveBeenCalledWith(SESSION, 'plan');
+    } finally {
+      await binding.dispose();
+      await h.scope.dispose();
+    }
+  });
+
+  it('reports a level change to the policy registry', async () => {
+    const h = harness();
+    const listener = jest.fn();
+    const policies = new UnattendedSessionPolicyRegistry();
+    policies.setLevelChangeListener(listener);
+    h.scope.registerInstance(
+      SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
+      policies,
+    );
+    const binding = bindElectronProviderSessionChat(
+      h.scope,
+      { lookup } as never,
+      input(),
+    );
+    binding.register();
+    try {
+      h.scope
+        .resolve<ProviderSessionChatHostPorts>(
+          SDK_TOKENS.PROVIDER_SESSION_CHAT_PORTS,
+        )
+        .notifyLevelChange?.(SESSION, 'plan', 'rollback');
+      expect(listener.mock.calls).toEqual([[SESSION, 'plan', 'rollback']]);
+    } finally {
+      await binding.dispose();
+      await h.scope.dispose();
+    }
   });
 
   it('spawns with the lane command preparer so a Windows .cmd shim resolves', async () => {
@@ -1513,9 +1580,8 @@ it('adds Pi only while the injected chat runtime is enabled and disposes it once
     { ...input(), piRuntime, baseEnv: external, prepareCommand: external },
   );
   binding.register();
-  const getPermissionLevel = jest.fn(() => {
-    throw Error('read failed');
-  });
+  // The level before the change: read for a rollback, never for the notification.
+  const getPermissionLevel = jest.fn(() => 'yolo');
   h.scope.registerInstance(SDK_TOKENS.PROVIDER_SESSION_CHAT_ADAPTER, {
     owns: () => false,
     getSessionToken: () => 'live',
@@ -1529,8 +1595,8 @@ it('adds Pi only while the injected chat runtime is enabled and disposes it once
     setPermission(id: string, level: string): Promise<unknown>;
   }>(SDK_TOKENS.PROVIDER_SESSION_CONTROLS);
   await controls.setPermission(SESSION, 'plan');
-  expect(getPermissionLevel).not.toHaveBeenCalled();
-  expect(piRuntime.permissionChanged).toHaveBeenCalledWith(SESSION, 'ask');
+  expect(getPermissionLevel).toHaveBeenCalledTimes(1);
+  expect(piRuntime.permissionChanged.mock.calls).toEqual([[SESSION, 'ask']]);
   piRuntime.permissionChanged.mockImplementationOnce(() => {
     throw Error();
   });

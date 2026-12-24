@@ -27,7 +27,10 @@ import type {
   SessionStatsEntry,
   SessionStatsPricingCoverage,
 } from './rpc/rpc-session.types';
-import type { PermissionLevel } from './model-autopilot.types';
+import type {
+  PermissionChangeSource,
+  PermissionLevel,
+} from './model-autopilot.types';
 import type { ProviderProfile } from './provider-profile.types';
 import type { ProviderAccountSelection } from './provider-account.types';
 import type { SessionBudgetState } from './session-budget.types';
@@ -452,10 +455,14 @@ export interface IAgentAdapter
     cause?: SessionEndCause,
   ): Promise<void>;
 
-  /** Change the permission level mid-session. */
+  /**
+   * Change the permission level mid-session. Only the source `user` (the
+   * default) stores the level as the choice of the user for a child session.
+   */
   setSessionPermissionLevel(
     sessionId: SessionId,
     level: AgentPermissionLevel,
+    source?: PermissionChangeSource,
   ): Promise<void>;
 
   /** Switch models mid-session. */

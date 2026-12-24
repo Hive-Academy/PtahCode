@@ -105,6 +105,9 @@ type MockSdkAdapter = jest.Mocked<
     | 'setSessionModel'
     | 'setSessionEffort'
     | 'setSessionPermissionLevel'
+    | 'recordUserPermissionLevel'
+    | 'readUserPermissionLevel'
+    | 'restoreUserPermissionLevel'
     | 'getActiveSessionIds'
     | 'getSupportedModels'
     | 'getApiModels'
@@ -116,6 +119,9 @@ function createMockSdkAdapter(): MockSdkAdapter {
     setSessionModel: jest.fn().mockResolvedValue(undefined),
     setSessionEffort: jest.fn().mockResolvedValue(undefined),
     setSessionPermissionLevel: jest.fn().mockResolvedValue(undefined),
+    recordUserPermissionLevel: jest.fn().mockResolvedValue(undefined),
+    readUserPermissionLevel: jest.fn().mockResolvedValue(undefined),
+    restoreUserPermissionLevel: jest.fn().mockResolvedValue(undefined),
     getActiveSessionIds: jest.fn().mockReturnValue([]),
     getSupportedModels: jest.fn().mockResolvedValue([]),
     getApiModels: jest.fn().mockResolvedValue([]),
@@ -742,6 +748,7 @@ describe('ConfigRpcHandlers', () => {
       expect(h.sdkAdapter.setSessionPermissionLevel).toHaveBeenCalledWith(
         'active-sess',
         'yolo',
+        'live-only',
       );
     });
 
@@ -765,6 +772,7 @@ describe('ConfigRpcHandlers', () => {
       expect(h.sdkAdapter.setSessionPermissionLevel).toHaveBeenCalledWith(
         'active-sess',
         'yolo',
+        'live-only',
       );
     });
 
@@ -2273,6 +2281,149 @@ describe('ConfigRpcHandlers', () => {
     );
   });
 
+  describe('the stored level of the user', () => {
+    const toggle = (h: Harness, sessionId?: string) =>
+      call(h, 'config:autopilot-toggle', {
+        enabled: true,
+        permissionLevel: 'yolo',
+        ...(sessionId ? { sessionId } : {}),
+      });
+
+    it.each(['plan', undefined] as const)(
+      'restores the earlier stored level %s after a failed save',
+      async (earlier) => {
+        const h = makeHarness();
+        h.handlers.register();
+        h.lifecycle.levels.set('live', 'ask');
+        h.sdkAdapter.readUserPermissionLevel.mockResolvedValue(earlier);
+        h.configManager.set.mockRejectedValueOnce(new Error('save failed'));
+        await expect(toggle(h, 'live')).rejects.toThrow('save failed');
+        expect(
+          h.sdkAdapter.readUserPermissionLevel.mock.invocationCallOrder[0],
+        ).toBeLessThan(
+          h.sdkAdapter.setSessionPermissionLevel.mock.invocationCallOrder[0],
+        );
+        expect(h.sdkAdapter.restoreUserPermissionLevel.mock.calls).toEqual([
+          ['live', earlier],
+        ]);
+      },
+    );
+
+    it.each(['known', 'unknown'])(
+      'restores the stored level when the previous live level is %s and its rollback fails',
+      async (previous) => {
+        const h = makeHarness();
+        h.handlers.register();
+        if (previous === 'known') h.lifecycle.levels.set('live', 'ask');
+        h.sdkAdapter.setSessionPermissionLevel
+          .mockResolvedValueOnce(undefined)
+          .mockRejectedValueOnce(new Error('live rollback'));
+        h.configManager.set.mockRejectedValueOnce(new Error('save failed'));
+        await expect(toggle(h, 'live')).rejects.toThrow('save failed');
+        expect(h.sdkAdapter.restoreUserPermissionLevel).toHaveBeenCalledTimes(
+          1,
+        );
+      },
+    );
+
+    it.each(['resolves', 'rejects'])(
+      'rolls the live level back only after a late restore %s',
+      async (outcome) => {
+        const h = makeHarness();
+        h.handlers.register();
+        h.lifecycle.levels.set('live', 'ask');
+        h.configManager.set.mockRejectedValueOnce(new Error('save failed'));
+        let settle: () => void = () => undefined;
+        h.sdkAdapter.restoreUserPermissionLevel.mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve, reject) => {
+              settle = () =>
+                outcome === 'resolves'
+                  ? resolve()
+                  : reject(new Error('restore offline'));
+            }),
+        );
+        const pending = expect(toggle(h, 'live')).rejects.toThrow(
+          'save failed',
+        );
+        for (let i = 0; i < 50; i++) await Promise.resolve();
+        expect(h.sdkAdapter.restoreUserPermissionLevel).toHaveBeenCalledTimes(
+          1,
+        );
+        expect(h.sdkAdapter.setSessionPermissionLevel.mock.calls).toEqual([
+          ['live', 'yolo'],
+        ]);
+
+        settle();
+        await pending;
+        expect(h.sdkAdapter.setSessionPermissionLevel.mock.calls).toEqual([
+          ['live', 'yolo'],
+          ['live', 'ask', 'rollback'],
+        ]);
+      },
+    );
+
+    it('does not store the level of a stopped session whose record cannot be read', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+      h.sdkAdapter.readUserPermissionLevel.mockRejectedValue(
+        new Error('offline'),
+      );
+      h.sdkAdapter.setSessionPermissionLevel.mockRejectedValueOnce(
+        new SessionUnavailableError('stopped'),
+      );
+      await toggle(h, 'stopped');
+      expect(h.sdkAdapter.recordUserPermissionLevel).not.toHaveBeenCalled();
+      expect(h.logger.warn).toHaveBeenCalledWith(
+        'The permission level of a stopped session was not stored: its record cannot be read',
+        { sessionId: 'stopped' },
+      );
+    });
+
+    it('applies without storing when the earlier level cannot be read', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+      h.sdkAdapter.readUserPermissionLevel.mockRejectedValue(
+        new Error('offline'),
+      );
+      await toggle(h, 'live');
+      expect(h.sdkAdapter.setSessionPermissionLevel.mock.calls).toEqual([
+        ['live', 'yolo', 'live-only'],
+      ]);
+      expect(h.logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('stored permission level'),
+        expect.objectContaining({ message: 'offline' }),
+      );
+    });
+
+    it('does not read, store or restore for the active-session fallback', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+      h.sdkAdapter.getActiveSessionIds.mockReturnValue([
+        'active-sess',
+      ] as unknown as ReturnType<SdkAgentAdapter['getActiveSessionIds']>);
+      h.sdkAdapter.setSessionPermissionLevel.mockRejectedValueOnce(
+        new SessionUnavailableError('stopped'),
+      );
+      await toggle(h);
+      expect(h.sdkAdapter.readUserPermissionLevel).not.toHaveBeenCalled();
+      expect(h.sdkAdapter.recordUserPermissionLevel).not.toHaveBeenCalled();
+      expect(h.sdkAdapter.restoreUserPermissionLevel).not.toHaveBeenCalled();
+    });
+
+    it('stores the level of a named session that has no live query', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+      h.sdkAdapter.setSessionPermissionLevel.mockRejectedValueOnce(
+        new SessionUnavailableError('stopped'),
+      );
+      await toggle(h, 'stopped');
+      expect(h.sdkAdapter.recordUserPermissionLevel.mock.calls).toEqual([
+        ['stopped', 'yolo'],
+      ]);
+    });
+  });
+
   it('keeps the original save error when permission restore fails and restores live permission', async () => {
     const h = makeHarness();
     h.handlers.register();
@@ -2294,7 +2445,7 @@ describe('ConfigRpcHandlers', () => {
     expect(h.configManager.set).toHaveBeenCalledTimes(3);
     expect(h.sdkAdapter.setSessionPermissionLevel.mock.calls).toEqual([
       ['live', 'yolo'],
-      ['live', 'plan'],
+      ['live', 'plan', 'rollback'],
     ]);
     expect(h.logger.error).toHaveBeenCalledWith(
       'Permission settings restore failed',

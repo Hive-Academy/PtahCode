@@ -51,6 +51,8 @@ import {
   type SessionApprovalRouter,
   type SessionMetadataStore,
   type NativeSessionControls,
+  restoreChildLimit,
+  type UnattendedSessionPolicyRegistry,
 } from '@ptah-extension/agent-sdk';
 import {
   AUTH_PROVIDERS_TOKENS,
@@ -838,7 +840,7 @@ export function bindElectronProviderSessionChat(
         )
         .streamEventsToWebview(...args),
   };
-  const basePorts: ProviderSessionChatHostPorts =
+  const hostPorts: ProviderSessionChatHostPorts =
     createProviderSessionChatHostPorts({
       bindNativeSession: (tabId, sessionId, nativeId) =>
         container
@@ -875,6 +877,36 @@ export function bindElectronProviderSessionChat(
       >(SDK_TOKENS.HOST_ATTENTION_COORDINATOR),
       ...createProviderSessionContextDeps(container),
     });
+  // Resolved on use, so the registration order does not matter here.
+  const unattendedPolicies = () =>
+    container.isRegistered(
+      SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
+      true,
+    )
+      ? container.resolve<UnattendedSessionPolicyRegistry>(
+          SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
+        )
+      : undefined;
+  const basePorts: ProviderSessionChatHostPorts = {
+    ...hostPorts,
+    // After a restart the registry is empty. A resumed child takes its level
+    // and limit again before the profile is built and the resume is admitted;
+    // a failure refuses the resume. The Ptah MCP of a provider session routes
+    // by the session id, so the limit is registered under it.
+    restoreChildLimit: (sessionId, _tab, callerLevel) =>
+      restoreChildLimit({
+        store: metadataStore,
+        registry: unattendedPolicies(),
+        sessionId,
+        routingId: sessionId,
+        callerLevel,
+      }),
+    setChildUserLevel: async (sessionId, level) => {
+      await metadataStore.setChildUserLevel(sessionId, level);
+    },
+    notifyLevelChange: (sessionId, level, source) =>
+      unattendedPolicies()?.notifyLevelChange(sessionId, level, source),
+  };
   const ports =
     piRuntime?.bind?.(basePorts, (id) => pool.retirePi(id)) ?? basePorts;
   const historyPort: ProviderSessionHistoryPort =
@@ -902,6 +934,7 @@ export function bindElectronProviderSessionChat(
     ),
     broadcaster,
     tabId: (id) => ports.tabId(id),
+    childLevels: { store: metadataStore, logger },
     adapter: {
       setSessionModel: (...args) => liveAdapter().setSessionModel(...args),
       setSessionEffort: (...args) => liveAdapter().setSessionEffort(...args),
@@ -930,6 +963,7 @@ export function bindElectronProviderSessionChat(
         }
         return applied;
       },
+      configuredPermissionLevel: (id) => liveAdapter().getPermissionLevel(id),
       // A provider session has one interrupt; the stop cause is not forwarded.
       interruptCurrentTurn: (id) => liveAdapter().interruptCurrentTurn(id),
       executeSlashCommand: (...args) =>

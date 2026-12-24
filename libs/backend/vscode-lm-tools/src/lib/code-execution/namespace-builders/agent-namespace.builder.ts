@@ -68,6 +68,7 @@ import {
 import {
   MAX_AGENT_WAIT_MS,
   AgentMessageError,
+  limitedChildLaneRefusal,
   PTAH_CLI_ROLE_DELIVERY,
   renderLaneCompletionContract,
   type AgentProcessManager,
@@ -314,6 +315,11 @@ export interface AgentNamespaceDependencies {
   getParentLevel?: (
     tabIdOrSessionId: string,
   ) => SpawnAgentRequest['parentLevel'];
+  /**
+   * True when the caller is a recorded child session. A lane that a child
+   * below yolo starts gets no more Ptah tools than that child.
+   */
+  isChildCaller?: (tabIdOrSessionId: string) => boolean;
   /**
    * Deliver a child agent's or child session's report to the session that
    * started it (TASK_2026_402, Component 7; the `childSessionId` form is
@@ -675,6 +681,7 @@ export function buildAgentNamespace(
     getPreferredAgentOrder,
     resolveSessionId,
     getParentLevel,
+    isChildCaller,
     deliverAgentReport,
     resolveAgentRole,
     listAgentRoles,
@@ -709,6 +716,53 @@ export function buildAgentNamespace(
         }),
       }));
     }
+  };
+
+  /**
+   * The limit of the caller of this call. A lane of a limited child that
+   * starts a lane itself keeps the limit and never gets a wider level than the
+   * calling lane. A caller lane with no lane record counts as limited at plan:
+   * a live lane always has a record, so a missing one cannot be proved free.
+   */
+  const readCallerLimit = (rawSessionId: string | undefined) => {
+    const callerAgentId =
+      isMcpRequestInFlight() && !rawSessionId ? getCallerAgentId() : undefined;
+    const lookup = agentProcessManager.findAgentInfo;
+    const callerLane = callerAgentId
+      ? agentProcessManager.findAgentInfo?.(callerAgentId)
+      : undefined;
+    const callerLaneLimited =
+      callerLane?.limitedByChild === true ||
+      (callerAgentId !== undefined &&
+        lookup !== undefined &&
+        callerLane === undefined);
+    const reportedLevel = rawSessionId
+      ? getParentLevel?.(rawSessionId)
+      : callerLaneLimited
+        ? callerLane?.effectivePolicy?.permission &&
+          callerLane.effectivePolicy.permission !== 'yolo'
+          ? callerLane.effectivePolicy.permission
+          : 'plan'
+        : undefined;
+    // A recognized child caller with an unknown level fails closed at plan.
+    const unknownChildLevel =
+      rawSessionId !== undefined &&
+      reportedLevel === undefined &&
+      isChildCaller?.(rawSessionId) === true;
+    const parentLevel = unknownChildLevel ? ('plan' as const) : reportedLevel;
+    const limitedByChild =
+      callerLaneLimited ||
+      unknownChildLevel ||
+      (rawSessionId !== undefined &&
+        parentLevel !== undefined &&
+        parentLevel !== 'yolo' &&
+        isChildCaller?.(rawSessionId) === true);
+    // A child at yolo: the host records that the lane has no limit.
+    const unrestrictedByChild =
+      rawSessionId !== undefined &&
+      parentLevel === 'yolo' &&
+      isChildCaller?.(rawSessionId) === true;
+    return { parentLevel, limitedByChild, unrestrictedByChild };
   };
 
   const executeNamespaceSpawn = async (
@@ -760,9 +814,8 @@ export function buildAgentNamespace(
       const activeSessionId = rawSessionId
         ? resolveCallerParentId(rawSessionId)
         : undefined;
-      const parentLevel = rawSessionId
-        ? getParentLevel?.(rawSessionId)
-        : undefined;
+      const { parentLevel, limitedByChild, unrestrictedByChild } =
+        readCallerLimit(rawSessionId);
 
       const boundRoute = getBoundSpawnRoute(namespace);
       const bridgeCaller = codeModeRouteCaller.getStore();
@@ -824,6 +877,7 @@ export function buildAgentNamespace(
             resumeRecord: namespace.resumeRecord,
             spawnLimitModel: namespace.spawnLimitModel,
             callerSessionId: routeOwner,
+            limitedByChild,
             transport: 'http',
             debug: (message) => logger.debug?.(message),
           },
@@ -968,7 +1022,14 @@ export function buildAgentNamespace(
             spawned.routingWarnings,
           );
         }
-        const warning = formatIgnoredPinWarning(spawned).trim();
+        const warning = [
+          formatIgnoredPinWarning(spawned).trim(),
+          limitedByChild
+            ? 'This lane loads only user settings, so project settings are not loaded. A Claude lane gets the project CLAUDE.md, when the lane directory has one, as plain text, cut at 20000 characters. Put any other rules that the work needs in the brief.'
+            : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
         if (!isMcpRequestInFlight() || activeSessionId) {
           return warning ? { ...spawned, notice: warning } : spawned;
         }
@@ -1008,6 +1069,19 @@ export function buildAgentNamespace(
       }
       if (timing && roleStartedAt !== null) {
         timing.roleMs = Math.round(performance.now() - roleStartedAt);
+      }
+      const limitedLaneRefusal = limitedChildLaneRefusal(
+        request.ptahCliId ? 'ptah-cli' : request.cli,
+        limitedByChild,
+        request.permission,
+      );
+      if (limitedLaneRefusal) throw new Error(limitedLaneRefusal);
+      if (limitedByChild && !request.workingDirectory) {
+        // The default directory is the workspace root of the process, not
+        // the worktree of the child. The lane would write there freely.
+        throw new Error(
+          '[limited-child-lane-refused] A limited child session must give "workingDirectory" (its own worktree) when it starts a lane.',
+        );
       }
       let routeFacts: TrustedSpawnRouteFacts | undefined;
       if (route) {
@@ -1193,6 +1267,7 @@ export function buildAgentNamespace(
               ? { originalTask: prepared.originalTask }
               : {}),
             agentId,
+            ...(unrestrictedByChild ? { unrestrictedByChild: true } : {}),
             ...(admission ? { admission } : {}),
             ...(request.phase ? { phase: request.phase } : {}),
             ...(roleDefinition
@@ -1263,6 +1338,8 @@ export function buildAgentNamespace(
         parentSessionId: _rawParentSessionId,
         externalOwner: _rawExternalOwner,
         parentLevel: _rawParentLevel,
+        limitedByChild: _rawLimitedByChild,
+        unrestrictedByChild: _rawUnrestrictedByChild,
         resumePolicy: _rawResumePolicy,
         roleDefinition: _callerRoleDefinition,
         systemPrompt: _callerSystemPrompt,
@@ -1291,6 +1368,8 @@ export function buildAgentNamespace(
           externalOwner: getAuthenticatedExternalOwner(),
         }),
         ...(parentLevel && { parentLevel }),
+        ...(limitedByChild && { limitedByChild: true }),
+        ...(unrestrictedByChild && { unrestrictedByChild: true }),
         ...(roleDefinition && { roleDefinition }),
         ...(projectGuidance && { projectGuidance }),
         ...(pluginPaths && pluginPaths.length > 0 && { pluginPaths }),
@@ -1330,6 +1409,12 @@ export function buildAgentNamespace(
 
   const namespace: AgentNamespace = {
     resolveCallerParentId,
+    isLimitedChildCaller: (sessionId?: string) => {
+      const rawSessionId = isMcpRequestInFlight()
+        ? getCallerSessionId()?.trim() || undefined
+        : sessionId?.trim() || undefined;
+      return readCallerLimit(rawSessionId).limitedByChild;
+    },
     hasConfiguredSpawnLane: async (ptahCliId, signal) => {
       const registry = getPtahCliRegistry?.();
       if (!registry || signal.aborted) return undefined;
@@ -1727,5 +1812,17 @@ export function buildAgentNamespace(
   };
   commonSpawnMethods.add(namespace.spawn);
   commonSpawnMethods.add(namespace.executeSpawn);
+  // A limited child sees, and so ranks and routes, only the lanes that it may start.
+  const listAllLanes = namespace.list;
+  namespace.list = async () => {
+    const rows = await listAllLanes();
+    const rawSessionId = isMcpRequestInFlight()
+      ? getCallerSessionId()?.trim() || undefined
+      : undefined;
+    if (!readCallerLimit(rawSessionId).limitedByChild) return rows;
+    return rows.filter(
+      (row) => limitedChildLaneRefusal(row.cli, true) === undefined,
+    );
+  };
   return namespace;
 }

@@ -34,6 +34,8 @@ import {
   type AgentSessionResumeConfig,
   type ChatQuestionCards,
   type FlatStreamEventUnion,
+  type PermissionChangeSource,
+  type PermissionLevel,
   type ProviderInfo,
   type QueuedFollowUpStateChange,
   type QueuedFollowUpSnapshot,
@@ -59,6 +61,7 @@ import {
   type TrackedSession as ControlledSession,
 } from './codex-chat-session-controls';
 import { z } from 'zod';
+import type { RestoredChildLimit } from '../permission/restore-child-limit';
 import {
   publishUntilAdmitted,
   startUntilAdmitted,
@@ -135,6 +138,28 @@ export interface CodexChatAdapterPorts {
   }>;
   /** Throws the host's coded option error for unreviewed keys; strips ambient keys. */
   checkOptions(config: AgentSessionResumeConfig): void;
+  /**
+   * Restores the stored limit of a child session on resume, before the profile
+   * is built and the resume is admitted. Returns the resolved level and the
+   * release of the registered limit, or `undefined` when the session has no
+   * limit. A rejection refuses the resume (fail closed).
+   */
+  restoreChildLimit?(
+    sessionId: SessionId,
+    tabId: string | undefined,
+    callerLevel?: RestoredChildLimit['level'],
+  ): Promise<RestoredChildLimit | undefined>;
+  /** Persist the user's child-tab choice under the native thread id. */
+  persistChildUserLevel?(
+    sessionId: SessionId,
+    level: RestoredChildLimit['level'],
+  ): Promise<void>;
+  /** Reports a live level change after it succeeded; it must not throw. */
+  notifyLevelChange?(
+    sessionId: SessionId,
+    level: PermissionLevel,
+    source: PermissionChangeSource,
+  ): void;
   /** Build a validated profile from this session (never focused provider state).
    * Load native resume identity, enforce immutable home/workspace/provider, and
    * reject unsupported caller options rather than dropping them. */
@@ -290,6 +315,15 @@ export class CodexChatAdapter implements NativeChatAdapter {
   ): 'ask' | 'auto-edit' | 'yolo' | 'plan' | undefined {
     return SessionId.validate(sessionId)
       ? this.sessions.get(sessionId)?.context.turnPermissionLevel
+      : undefined;
+  }
+
+  /** The latest level that was set, also when a running turn keeps an older one. */
+  configuredPermissionLevel(
+    sessionId: string,
+  ): 'ask' | 'auto-edit' | 'yolo' | 'plan' | undefined {
+    return SessionId.validate(sessionId)
+      ? this.sessions.get(sessionId)?.settings.permissionLevel
       : undefined;
   }
 
@@ -522,6 +556,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
       Awaited<ReturnType<CodexChatAdapterPorts['profile']>> | undefined;
     let releasePageQuestions: (() => void) | undefined;
     let admissionRejected = false;
+    let releaseChildLimit: (() => void) | undefined;
     try {
       const consumer = config.consumer ?? 'chat';
       const clientMessageId = z
@@ -532,12 +567,27 @@ export class CodexChatAdapter implements NativeChatAdapter {
           'clientMessageId' in config ? config.clientMessageId : undefined,
         );
       const { checkBeforeDispatch, ...hostConfig } = config;
-      const profileConfig =
+      // Before the profile, so the resume runs at the stored level and not at
+      // the saved level of the user, and before the admission, so no turn and
+      // no lane can start without the limit.
+      const restoredLimit = resumeId
+        ? await this.restoreChildLimit(
+            resumeId,
+            config.tabId,
+            config.permissionLevel,
+          )
+        : undefined;
+      releaseChildLimit = restoredLimit?.release;
+      this.checkOpening(opening, generation);
+      const baseConfig =
         'clientMessageId' in hostConfig
           ? (({ clientMessageId: _clientMessageId, ...rest }) => rest)(
               hostConfig,
             )
           : hostConfig;
+      const profileConfig = restoredLimit
+        ? { ...baseConfig, permissionLevel: restoredLimit.level }
+        : baseConfig;
       const resolved = await this.prepareProfile(profileConfig, resumeId);
       // Profile resolution may supply a catalog default even for an absent model.
       prepared = preserveTurnSettings
@@ -574,6 +624,20 @@ export class CodexChatAdapter implements NativeChatAdapter {
         } catch (error) {
           admissionRejected = true;
           throw error;
+        }
+        // The limit lasts as long as the session: it goes with the driver lease.
+        if (releaseChildLimit) {
+          const driverLease = lease;
+          const releaseLimit = releaseChildLimit;
+          lease = {
+            release: () => {
+              try {
+                driverLease.release();
+              } finally {
+                releaseLimit();
+              }
+            },
+          };
         }
         this.checkOpening(opening, generation);
       }
@@ -787,11 +851,35 @@ export class CodexChatAdapter implements NativeChatAdapter {
         await this.cleanupOpen(context, scope);
       } finally {
         lease?.release();
+        // A limit with no lease (the admission failed) goes here; a repeat is harmless.
+        releaseChildLimit?.();
       }
       throw failure;
     } finally {
       this.opening.delete(key);
       if (resumeId) this.opening.delete(resumeId);
+    }
+  }
+
+  /** Fail closed: a limit that cannot be restored refuses the resume. */
+  private async restoreChildLimit(
+    sessionId: SessionId,
+    tabId: string | undefined,
+    callerLevel?: RestoredChildLimit['level'],
+  ): Promise<RestoredChildLimit | undefined> {
+    if (!this.ports.restoreChildLimit) return undefined;
+    try {
+      return await this.ports.restoreChildLimit(sessionId, tabId, callerLevel);
+    } catch (error) {
+      throw Object.assign(
+        new CodexChatAdapterError('unavailable', 'child limit', {
+          cause: error,
+        }),
+        {
+          message:
+            'This limited child session was not restored, because its stored permission limit could not be read or registered. Start a new child session from the parent session.',
+        },
+      );
     }
   }
 
@@ -1822,9 +1910,9 @@ export class CodexChatAdapter implements NativeChatAdapter {
     return this.controls.executeSlashCommand(...args);
   }
   setSessionPermissionLevel(
-    ...[id, level]: Parameters<IAgentAdapter['setSessionPermissionLevel']>
+    ...args: Parameters<IAgentAdapter['setSessionPermissionLevel']>
   ): Promise<void> {
-    return this.controls.setSessionPermissionLevel(id, level);
+    return this.controls.setSessionPermissionLevel(...args);
   }
   setSessionModel(
     ...[id, model]: Parameters<IAgentAdapter['setSessionModel']>

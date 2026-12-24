@@ -2184,25 +2184,15 @@ export class ChatSessionService {
   }
 
   /**
-   * The level a child session starts at (TASK_2026_660): the parent's live
-   * level. A `yolo` child approves every call; any other level runs under the
-   * unattended policy, which stays in force regardless (`SdkPermissionHandler`).
-   *
-   * An unknown parent level (no lifecycle record, the record disappeared, or
-   * the host passed none) starts the child at `ask`. The saved global autopilot
-   * level is never used: it says nothing about the authority of this parent,
-   * and reading it could start a `yolo` child under a parent that never chose
-   * `yolo`.
-   *
-   * `plan` becomes `ask`: plan mode is unavailable to an unattended session —
-   * nobody is there to approve the plan and the policy denies `EnterPlanMode` —
-   * so the child gets the strictest non-plan level instead.
+   * Copy the parent's permission level at startup. Later parent changes do not
+   * reach the child. An unknown parent level defaults to `ask`.
+   * A `plan` child stays read-only. The unattended policy refuses writes
+   * immediately without waiting for plan approval.
    */
   private childPermissionLevel(
     parentLevel: PermissionLevel | undefined,
   ): PermissionLevel {
-    if (parentLevel === undefined || parentLevel === 'plan') return 'ask';
-    return parentLevel;
+    return parentLevel ?? 'ask';
   }
 
   /**

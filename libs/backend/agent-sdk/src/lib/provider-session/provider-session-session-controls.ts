@@ -36,7 +36,11 @@ interface SessionControlsDependencies {
   readonly opening: Map<string, ProviderSessionOpening>;
   readonly ports: Pick<
     ProviderSessionChatPorts,
-    'release' | 'readSavedPermissionLevel' | 'publishNotice'
+    | 'release'
+    | 'readSavedPermissionLevel'
+    | 'setChildUserLevel'
+    | 'notifyLevelChange'
+    | 'publishNotice'
   >;
   readonly logger: Logger;
   acquire(session: Session): Promise<ProviderSession>;
@@ -83,6 +87,11 @@ interface RequestedPermission {
   readonly lowers: boolean;
 }
 
+interface UnsavedUserLevel {
+  readonly level: ProviderSessionPermission;
+  refused: boolean;
+}
+
 function isProviderSessionPermission(
   level: string,
 ): level is ProviderSessionPermission {
@@ -101,6 +110,8 @@ export class ProviderSessionSessionControls {
     Session,
     RequestedPermission
   >();
+  /** The last level the user chose, until it is stored or refused. */
+  private readonly unsavedUserLevels = new WeakMap<Session, UnsavedUserLevel>();
   /** The last permission change, if the process refused it. */
   private readonly refusedPermissions = new WeakMap<
     Session,
@@ -179,6 +190,9 @@ export class ProviderSessionSessionControls {
     session.approvals.dispose();
     if (this.deps.sessions.get(session.id) === session)
       this.deps.sessions.delete(session.id);
+    const releaseLimit = session.releaseChildLimit;
+    session.releaseChildLimit = undefined;
+    releaseLimit?.();
     session.abort.abort();
     this.deps.rejectQueued(session);
     session.live = undefined;
@@ -354,7 +368,9 @@ export class ProviderSessionSessionControls {
   }
 
   async setSessionPermissionLevel(
-    ...[id, level]: Parameters<IAgentAdapter['setSessionPermissionLevel']>
+    ...[id, level, source = 'user']: Parameters<
+      IAgentAdapter['setSessionPermissionLevel']
+    >
   ): Promise<void> {
     // SDK aliases (default/acceptEdits/bypassPermissions) have no provider mode.
     if (!isProviderSessionPermission(level))
@@ -367,17 +383,11 @@ export class ProviderSessionSessionControls {
       );
     const permission = level;
     const session = this.deps.session(id);
-    const pending = this.requestedPermissions.get(session);
-    const current =
-      session.settings.permission ??
-      session.inheritedPermission ??
-      session.live?.getPermission?.();
-    const lowers =
-      isLower(permission, current) ||
-      (pending !== undefined &&
-        (pending.lowers || isLower(permission, pending.level)));
-    const requested: RequestedPermission = { level: permission, lowers };
-    this.requestedPermissions.set(session, requested);
+    const requested = this.notePermissionRequest(session, permission);
+    const { lowers } = requested;
+    const unsaved: UnsavedUserLevel | undefined =
+      source === 'user' ? { level: permission, refused: false } : undefined;
+    if (unsaved) this.unsavedUserLevels.set(session, unsaved);
     await this.changePermission(session, async () => {
       try {
         await this.apply(session, 'permission', (live) =>
@@ -386,6 +396,11 @@ export class ProviderSessionSessionControls {
         this.refusedPermissions.delete(session);
         session.settings = { ...session.settings, permission };
       } catch (error) {
+        if (unsaved) {
+          unsaved.refused = true;
+          if (this.unsavedUserLevels.get(session) === unsaved)
+            this.unsavedUserLevels.delete(session);
+        }
         const starting = session.busy && session.turnId === undefined;
         const told = this.deps.onPermissionRefused?.(session, error) === true;
         // The user already knows, and no other turn waits for this change.
@@ -401,6 +416,81 @@ export class ProviderSessionSessionControls {
         if (this.requestedPermissions.get(session) === requested)
           this.requestedPermissions.delete(session);
       }
+    });
+    this.deps.ports.notifyLevelChange?.(session.id, permission, source);
+    if (source !== 'user') return;
+    try {
+      await this.deps.ports.setChildUserLevel?.(session.id, permission);
+    } catch (error) {
+      // degradation-audit: reported - the live level applies; only its persistence failed.
+      this.deps.logger.warn(
+        'Could not store the child permission level of the user.',
+        {
+          sessionId: session.id,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
+    } finally {
+      if (this.unsavedUserLevels.get(session) === unsaved)
+        this.unsavedUserLevels.delete(session);
+    }
+  }
+
+  /** Record a requested level, and if it or one still pending lowers the level. */
+  private notePermissionRequest(
+    session: Session,
+    level: ProviderSessionPermission,
+  ): RequestedPermission {
+    const pending = this.requestedPermissions.get(session);
+    const current =
+      session.settings.permission ??
+      session.inheritedPermission ??
+      session.live?.getPermission?.();
+    const lowers =
+      isLower(level, current) ||
+      (pending !== undefined &&
+        (pending.lowers || isLower(level, pending.level)));
+    const requested: RequestedPermission = { level, lowers };
+    this.requestedPermissions.set(session, requested);
+    return requested;
+  }
+
+  /**
+   * Applies the level a resume restored to a retained session and its process.
+   * The stored record does not have a user level that is still being applied or
+   * stored, so a lower one wins over the restored level.
+   */
+  applyRestoredPermission(
+    session: Session,
+    restored: ProviderSessionPermission,
+  ): Promise<void> {
+    const unsaved = this.unsavedUserLevels.get(session);
+    const requested = this.notePermissionRequest(session, restored);
+    return this.changePermission(session, async () => {
+      const permission =
+        unsaved && !unsaved.refused && isLower(unsaved.level, restored)
+          ? unsaved.level
+          : restored;
+      session.settings = { ...session.settings, permission };
+      const live = this.deps.current(session);
+      if (!live) return;
+      try {
+        await live.setPermission(permission);
+      } catch (error) {
+        const failure = this.deps.failure(error, 'permission');
+        if (session.busy) {
+          // A running turn must not go on at the old level: drop the process.
+          await this.close(session, 'broken');
+          throw failure;
+        }
+        // A later attach must apply the restored level before it can reuse a process.
+        session.live = undefined;
+        session.approvals.cancelAll('superseded');
+        throw failure;
+      }
+    }).finally(() => {
+      if (this.requestedPermissions.get(session) === requested)
+        this.requestedPermissions.delete(session);
     });
   }
 

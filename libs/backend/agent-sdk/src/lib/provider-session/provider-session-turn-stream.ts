@@ -70,6 +70,8 @@ export interface ProviderSessionChatSession {
   pendingInterrupt: boolean;
   stopRequested: boolean;
   closing?: Promise<void>;
+  /** Gives back the child limit this session registered; called once on close. */
+  releaseChildLimit?: () => void;
   /** Session-lifetime usage; created at the first turn with usage. */
   usage?: ProviderSessionUsageLedger;
 }

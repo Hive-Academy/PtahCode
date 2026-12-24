@@ -117,7 +117,7 @@ import {
   type ResultUserMessageIdentity,
 } from './interrupted-result';
 import type { SessionStreamPump } from './session-stream-pump.service';
-import { PERMISSION_MODE_MAP } from './permission-mode-map';
+import { resolveSdkPermissionMode } from '../../permission/sdk-permission-mode';
 import type { SdkQueryRunner } from '../sdk-query-runner.service';
 import {
   NoActivityWatchdog,
@@ -1991,11 +1991,8 @@ export class SessionQueryExecutor {
       // callback always runs — it auto-approves every tool for yolo while still
       // routing AskUserQuestion/ExitPlanMode to the UI. The only SDK modes the
       // interactive path can produce are 'default' | 'acceptEdits' | 'plan'.
-      const initialPermissionMode =
-        currentLevel === 'ask'
-          ? 'default'
-          : (PERMISSION_MODE_MAP[currentLevel] as
-              'default' | 'acceptEdits' | 'plan');
+      const initialPermissionMode = resolveSdkPermissionMode(currentLevel) as
+        'default' | 'acceptEdits' | 'plan';
       const buildOptions = this.queryOptionsBuilder.build({
         phase,
         skills,

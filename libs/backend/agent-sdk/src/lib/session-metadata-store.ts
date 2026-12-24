@@ -54,6 +54,13 @@ import {
 
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import {
+  levelOfChildLimit,
+  narrowerChildLevel,
+  readChildLimit,
+  type ChildSessionLevel,
+  type SessionChildLimit,
+} from './permission/child-limit-record';
+import {
   PLATFORM_TOKENS,
   StateStorageCursorStaleError,
   StateStorageValueTooLargeError,
@@ -353,6 +360,25 @@ function restoreBinding(
     );
   }
   return { ...result, checkpoint };
+}
+
+/** The same limit with the level of the user set, or without one for `null`. */
+function withUserLevel(
+  limit: SessionChildLimit,
+  level: NonNullable<SessionChildLimit['userLevel']> | null,
+): SessionChildLimit {
+  const { userLevel: _replaced, ...rest } = limit;
+  return level ? { ...rest, userLevel: level } : rest;
+}
+
+function changedChildLimit(
+  limit: SessionChildLimit,
+  userLevel: SessionChildLimit['userLevel'] | null,
+  level: SessionChildLimit['level'] | undefined,
+): SessionChildLimit {
+  if (typeof limit !== 'object' || limit === null) return limit;
+  const next = level ? { ...limit, level } : limit;
+  return userLevel === undefined ? next : withUserLevel(next, userLevel);
 }
 
 function sessionView(row: SessionMetadata): SessionMetadata {
@@ -866,6 +892,15 @@ export interface SessionMetadata extends SessionEvidence {
   /** When true, this session is a child/subagent session (e.g., Ptah CLI agent spawned
    *  by a parent orchestrator). Child sessions are hidden from the sidebar session list. */
   readonly isChildSession?: boolean;
+
+  /**
+   * The limit of a child session, written once by the spawner when the real
+   * session id is known. Present for every new child, also an unlimited one.
+   * Absent on a session older than this field: it keeps the user's own mode.
+   * Read it with `readChildLimit`; a malformed value counts as limited.
+   * A later save never replaces a value that is already stored.
+   */
+  readonly childLimit?: SessionChildLimit;
 
   /**
    * `page` for a session that started with its questions on the project page
@@ -2493,6 +2528,10 @@ export class SessionMetadataStore {
     metadata: SessionMetadata,
     providerOverride?: string,
     allowLineageUpgrade = false,
+    /** `null` clears the stored level of the user; `undefined` keeps it. */
+    childUserLevel?: SessionChildLimit['userLevel'] | null,
+    /** Only `narrowChildLevel` gives it; the caller checked that it is narrower. */
+    childLevel?: SessionChildLimit['level'],
   ): Promise<void> {
     metadata = validateAccountLinkage(metadata);
     const existing = await this.storedDetail(metadata.sessionId);
@@ -2648,6 +2687,17 @@ export class SessionMetadataStore {
         : {}),
       ...(existing?.isChildSession && !metadata.isChildSession
         ? { isChildSession: true }
+        : {}),
+      // The limit is write-once. Only `setChildUserLevel` adds the level of the
+      // user, and only `narrowChildLevel` makes the level narrower.
+      ...(existing?.childLimit !== undefined
+        ? {
+            childLimit: changedChildLimit(
+              existing.childLimit,
+              childUserLevel,
+              childLevel,
+            ),
+          }
         : {}),
       ...(metadata.questionCards === undefined && sessionQuestionCards(existing)
         ? { questionCards: sessionQuestionCards(existing) }
@@ -3689,6 +3739,9 @@ export class SessionMetadataStore {
    * to its parent's workspace (TASK_2026_584). Omitted, it defaults to
    * `workspaceId`, so every existing caller's record is unchanged. It applies
    * to a NEW record only; an existing record keeps its own value.
+   *
+   * `childLimit` never sets `isChildSession`: a limited child, and a fork of
+   * one, stay in the default workspace list.
    */
   async create(
     sessionId: string,
@@ -3699,6 +3752,7 @@ export class SessionMetadataStore {
     providerId?: string,
     pluginConfigAncestorRoots?: readonly string[],
     phase?: PhaseDispatchV1,
+    childLimit?: SessionChildLimit,
     questionCards?: ChatQuestionCards,
   ): Promise<SessionMetadata> {
     // Same invariant SessionRegistry.bindRealSessionId enforces on the same
@@ -3711,69 +3765,90 @@ export class SessionMetadataStore {
         'Cannot create session metadata with an empty sessionId — the SDK session UUID from the system init message is the only valid key.',
       );
     }
-    const existing = await this.get(sessionId);
-    if (existing) {
-      this.logger.info(
-        `[SessionMetadataStore] Metadata already exists for ${sessionId}, preserving name "${existing.name}"`,
-      );
-      const knownProviderId = blankToUndefined(providerId);
-      const updated = {
-        ...existing,
+    // The read and the write run in one queued step, so a concurrent
+    // `setChildLimit` cannot land between them and be overwritten.
+    let result: SessionMetadata | undefined;
+    let emitted: { kind: SessionMetadataChangeKind } | undefined;
+    await this.enqueueWrite(async () => {
+      const existing = await this.get(sessionId);
+      if (existing) {
+        this.logger.info(
+          `[SessionMetadataStore] Metadata already exists for ${sessionId}, preserving name "${existing.name}"`,
+        );
+        const knownProviderId = blankToUndefined(providerId);
+        const updated = {
+          ...existing,
+          // A limit given with the create is kept only when none is stored.
+          ...(childLimit !== undefined && existing.childLimit === undefined
+            ? { childLimit }
+            : {}),
+          ...(questionCards === 'page'
+            ? { questionCards: 'page' as const }
+            : {}),
+          ...(phase ? { phase } : {}),
+          phaseState:
+            phase || existing.phase
+              ? ('present' as const)
+              : (existing.phaseState ?? ('none' as const)),
+          lastActiveAt: Date.now(),
+          ...(knownProviderId ? { providerId: knownProviderId } : {}),
+        };
+        await this._saveInternal(updated, knownProviderId);
+        result = updated;
+        emitted = { kind: 'updated' };
+        return;
+      }
+
+      if (
+        pluginConfigAncestorRoots !== undefined &&
+        !isSessionPluginConfigAncestorRoots(pluginConfigAncestorRoots)
+      ) {
+        throw new SdkError(
+          'Cannot create session metadata with malformed plugin configuration lineage',
+        );
+      }
+
+      const now = Date.now();
+      const metadata: SessionMetadata = {
+        sessionId,
+        name,
+        workspaceId,
+        workingDirectory: blankToUndefined(workingDirectory) ?? workspaceId,
+        createdAt: now,
+        lastActiveAt: now,
+        totalCost: 0,
+        totalTokens: { input: 0, output: 0 },
+        ...(pluginConfigAncestorRoots !== undefined
+          ? { pluginConfigAncestorRoots }
+          : {}),
         ...(phase ? { phase } : {}),
+        phaseState: phase ? 'present' : 'none',
+        ...(blankToUndefined(providerId)
+          ? { providerId: blankToUndefined(providerId) }
+          : {}),
+        // The limit goes into the first write, so no record exists without it.
+        ...(childLimit !== undefined ? { childLimit } : {}),
+        // Written with the record itself, so a crash cannot leave a page
+        // session without its mode.
         ...(questionCards === 'page' ? { questionCards: 'page' as const } : {}),
-        phaseState:
-          phase || existing.phase
-            ? ('present' as const)
-            : (existing.phaseState ?? ('none' as const)),
-        lastActiveAt: Date.now(),
-        ...(knownProviderId ? { providerId: knownProviderId } : {}),
       };
-      await this.enqueueWrite(() =>
-        this._saveInternal(updated, knownProviderId),
+      await this._saveInternal(metadata);
+      this.logger.info(
+        `[SessionMetadataStore] Created metadata for session ${sessionId}: "${name}"`,
       );
-      this.emitChange('updated', updated.sessionId, updated.workspaceId);
-      return updated;
+      result = metadata;
+      emitted = { kind };
+    });
+    const saved = result as SessionMetadata | undefined;
+    if (!saved || !emitted) {
+      throw new SdkError(`Session metadata write for ${sessionId} did not run`);
     }
-
-    if (
-      pluginConfigAncestorRoots !== undefined &&
-      !isSessionPluginConfigAncestorRoots(pluginConfigAncestorRoots)
-    ) {
-      throw new SdkError(
-        'Cannot create session metadata with malformed plugin configuration lineage',
-      );
-    }
-
-    const now = Date.now();
-    const metadata: SessionMetadata = {
-      sessionId,
-      name,
-      workspaceId,
-      workingDirectory: blankToUndefined(workingDirectory) ?? workspaceId,
-      createdAt: now,
-      lastActiveAt: now,
-      totalCost: 0,
-      totalTokens: { input: 0, output: 0 },
-      ...(pluginConfigAncestorRoots !== undefined
-        ? { pluginConfigAncestorRoots }
-        : {}),
-      ...(phase ? { phase } : {}),
-      // Written with the record itself, so a crash cannot leave a page
-      // session without its mode.
-      ...(questionCards === 'page' ? { questionCards: 'page' as const } : {}),
-      phaseState: phase ? 'present' : 'none',
-      ...(blankToUndefined(providerId)
-        ? { providerId: blankToUndefined(providerId) }
-        : {}),
-    };
-
-    await this.enqueueWrite(() => this._saveInternal(metadata));
-    this.logger.info(
-      `[SessionMetadataStore] Created metadata for session ${sessionId}: "${name}"`,
+    this.emitChange(
+      (emitted as { kind: SessionMetadataChangeKind }).kind,
+      saved.sessionId,
+      saved.workspaceId,
     );
-    this.emitChange(kind, sessionId, workspaceId);
-
-    return metadata;
+    return saved;
   }
 
   /** Upgrade only a legacy record; existing lineage, including corrupt data, is immutable. */
@@ -3895,6 +3970,144 @@ export class SessionMetadataStore {
     if (emitKind) {
       this.emitChange(emitKind, sessionId, workspaceId);
     }
+  }
+
+  /**
+   * Store the limit of a child session. Write once: a record that is already
+   * stored stays, so a child cannot change it with a later save. A missing
+   * record is created in the same serialized write when `create` is given
+   * (with the limit, and without `isChildSession`, so the session stays in the
+   * default list), so a crash right after the real session id resolves cannot
+   * leave a limited child with no record. Without `create`, a missing record
+   * returns `'missing'`.
+   */
+  async setChildLimit(
+    sessionId: string,
+    limit: SessionChildLimit,
+    create?: {
+      readonly workspaceId: string;
+      readonly name: string;
+      readonly workingDirectory?: string;
+    },
+  ): Promise<'written' | 'kept' | 'missing'> {
+    let outcome: 'written' | 'kept' | 'missing' = 'missing';
+    let created: SessionMetadata | null = null;
+    await this.enqueueWrite(async () => {
+      const existing = await this.get(sessionId);
+      if (existing?.childLimit !== undefined) {
+        outcome = 'kept';
+        return;
+      }
+      if (existing) {
+        await this._saveInternal({ ...existing, childLimit: limit });
+        outcome = 'written';
+        return;
+      }
+      if (!create) return;
+      const now = Date.now();
+      const metadata: SessionMetadata = {
+        sessionId,
+        name: create.name,
+        workspaceId: create.workspaceId,
+        createdAt: now,
+        lastActiveAt: now,
+        totalCost: 0,
+        totalTokens: { input: 0, output: 0 },
+        ...(blankToUndefined(create.workingDirectory)
+          ? { workingDirectory: create.workingDirectory }
+          : {}),
+        childLimit: limit,
+      };
+      await this._saveInternal(metadata);
+      created = metadata;
+      outcome = 'written';
+    });
+    await this.flushChildLevel(outcome);
+    if (created) {
+      const m = created as SessionMetadata;
+      this.emitChange('created', m.sessionId, m.workspaceId);
+    }
+    return outcome;
+  }
+
+  /**
+   * The level that the user set in the tab of a child session. A damaged
+   * record reads as `ask`, the level it resumes at, so that writing the result
+   * back never makes the child wider.
+   */
+  async getChildUserLevel(
+    sessionId: string,
+  ): Promise<SessionChildLimit['userLevel']> {
+    const read = readChildLimit((await this.get(sessionId))?.childLimit);
+    if (read.status === 'damaged') return 'ask';
+    return read.status === 'valid' ? read.limit.userLevel : undefined;
+  }
+
+  /**
+   * Store the level that the user set in the tab of a child session, next to
+   * its limit. The level stays over stop, resume, restart, succession and
+   * slash relaunch. Only a record that already holds a limit changes; the
+   * limit itself stays as it is. `undefined` clears the level.
+   */
+  async setChildUserLevel(
+    sessionId: string,
+    level: SessionChildLimit['userLevel'],
+  ): Promise<'written' | 'not-a-child' | 'missing'> {
+    let outcome: 'written' | 'not-a-child' | 'missing' = 'missing';
+    await this.enqueueWrite(async () => {
+      const existing = await this.get(sessionId);
+      if (!existing) return;
+      const limit = existing.childLimit;
+      if (typeof limit !== 'object' || limit === null) {
+        outcome = 'not-a-child';
+        return;
+      }
+      await this._saveInternal(existing, undefined, false, level ?? null);
+      outcome = 'written';
+    });
+    await this.flushChildLevel(outcome);
+    return outcome;
+  }
+
+  /**
+   * Lower the stored level of a child that was lowered with its parent, so a
+   * later resume without a live parent does not start it wider again. A level
+   * that is not narrower changes nothing (`'kept'`), and so does a damaged
+   * record, which has its own limit. The level of the user stays as it is.
+   */
+  async narrowChildLevel(
+    sessionId: string,
+    level: ChildSessionLevel,
+  ): Promise<'written' | 'kept' | 'not-a-child' | 'missing'> {
+    let outcome: 'written' | 'kept' | 'not-a-child' | 'missing' = 'missing';
+    await this.enqueueWrite(async () => {
+      const existing = await this.get(sessionId);
+      if (!existing) return;
+      const read = readChildLimit(existing.childLimit);
+      if (read.status !== 'valid') {
+        outcome = read.status === 'absent' ? 'not-a-child' : 'kept';
+        return;
+      }
+      const { userLevel: _user, ...start } = read.limit;
+      const stored = levelOfChildLimit({ status: 'valid', limit: start });
+      if (level === 'yolo' || narrowerChildLevel(stored, level) === stored) {
+        outcome = 'kept';
+        return;
+      }
+      await this._saveInternal(existing, undefined, false, undefined, level);
+      outcome = 'written';
+    });
+    await this.flushChildLevel(outcome);
+    return outcome;
+  }
+
+  /**
+   * Report a child level as written only when it reached storage. A write with
+   * another one queued behind it returns before the shared flush. Call this
+   * after the queued step, not inside it.
+   */
+  private async flushChildLevel(outcome: string): Promise<void> {
+    if (outcome === 'written') await this.flush();
   }
 
   /**

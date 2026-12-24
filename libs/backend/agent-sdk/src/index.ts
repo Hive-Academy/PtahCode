@@ -176,6 +176,13 @@ export {
   type UnattendedSessionPolicy,
 } from './lib/permission/unattended-session-policy.registry';
 export {
+  resolveSdkPermissionMode,
+  limitSdkPermissionMode,
+  isLimitedChildPolicy,
+  type SdkPermissionMode,
+  type SdkPermissionModeOptions,
+} from './lib/permission/sdk-permission-mode';
+export {
   SessionToolDispositionRegistry,
   type SessionToolDisposition,
   type SessionToolDispositionIds,
@@ -185,6 +192,43 @@ export {
   PLAN_LANE_PTAH_TOOLS,
   isPlanLaneAllowedPtahTool,
 } from './lib/permission/plan-lane-tool-policy';
+export { checkLimitedChildPathArgs } from './lib/permission/limited-child-path-args';
+export {
+  appendToSystemPrompt,
+  readLimitedChildInstructions,
+  LIMITED_CHILD_INSTRUCTIONS_MAX_CHARS,
+} from './lib/permission/limited-child-instructions';
+export {
+  CHILD_LIMIT_RECORD_VERSION,
+  readChildLimit,
+  policyFromChildLimit,
+  levelOfChildLimit,
+  narrowerChildLevel,
+} from './lib/permission/child-limit-record';
+export type {
+  SessionChildLimit,
+  ChildLimitLevel,
+  ChildSessionLevel,
+  ChildLimitRead,
+} from './lib/permission/child-limit-record';
+export {
+  restoreChildLimit,
+  resolveChildResume,
+} from './lib/permission/restore-child-limit';
+export type {
+  ChildLimitMetadataReader,
+  RestoreChildLimitInput,
+  RestoredChildLimit,
+  ResolveChildResumeInput,
+  ResolvedChildResume,
+} from './lib/permission/restore-child-limit';
+export {
+  LIMITED_CHILD_FREE_PTAH_TOOLS,
+  LIMITED_CHILD_PROMPTED_PTAH_TOOLS,
+  isLimitedChildFreePtahTool,
+  isPlanChildHandoffTool,
+  limitedChildPtahToolClass,
+} from './lib/permission/limited-child-ptah-tools';
 export {
   CRON_MUTATING_TOOL_BASE_NAMES,
   CRON_MUTATING_TOOL_NAMES,
