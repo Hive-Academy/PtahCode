@@ -37,12 +37,14 @@ describe('buildSeedProjectState', () => {
       { id: 'deadline', label: 'Deadline', why: 'Sets the plan length' },
       { id: 'what', label: 'Duplicate of a stated fact' },
     ],
+    blueprint: { id: 'paid-community', version: '1' },
   };
 
   it('moves facts and groups into the state', () => {
     const state = seeded(textIntake);
     expect(state.facts.slice(0, 2)).toEqual(textIntake.facts);
     expect(state.groups).toEqual(textIntake.groups);
+    expect(state.blueprint).toEqual({ id: 'paid-community', version: '1' });
   });
 
   it('keeps unknown facts null and never fills them in', () => {
@@ -79,6 +81,11 @@ describe('buildSeedProjectState', () => {
     const b = seeded(textIntake);
     expect(a.stateId).not.toBe(b.stateId);
     expect(a.stateId).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it('omits the blueprint when none was chosen', () => {
+    const state = seeded({ what: 'A thing', facts: [] });
+    expect('blueprint' in state).toBe(false);
   });
 
   describe('classic form intake', () => {

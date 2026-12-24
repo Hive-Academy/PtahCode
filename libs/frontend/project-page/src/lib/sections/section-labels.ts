@@ -85,6 +85,8 @@ export function sourceLabel(
   switch (source) {
     case 'text':
       return { label: 'From your text', tone: 'info' };
+    case 'blueprint':
+      return { label: 'From blueprint', tone: 'neutral' };
     case 'user':
       return item.editedFrom === undefined
         ? { label: 'You added', tone: 'ok' }

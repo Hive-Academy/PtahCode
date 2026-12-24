@@ -20,9 +20,15 @@ import { isWaitingOnUser } from './waiting-on-user';
 export const CREATE_GATE_SENTENCE =
   'I reviewed the project page and I am ready to create the project.';
 
-/** What stops "Create project". `decision` names the first costly decision still blocking. */
+/**
+ * What stops "Create project". `decision` names the first costly decision
+ * still blocking. `build-path` means the file has no build-path decision yet:
+ * there is nothing to open, the user waits for Ptah to write it.
+ */
 export type CreateGateBlocker =
-  { kind: 'brief' } | { kind: 'decision'; decisionId: string };
+  | { kind: 'brief' }
+  | { kind: 'build-path' }
+  | { kind: 'decision'; decisionId: string };
 
 let nextGateId = 0;
 
@@ -32,6 +38,8 @@ interface GateCheck {
   done: boolean;
   /** Short text next to an unfinished check. */
   note: string;
+  /** What the disabled button reports when this check is the first blocker. */
+  blocker: CreateGateBlocker;
 }
 
 /**
@@ -78,8 +86,18 @@ export class CreateGateComponent {
         label: 'Brief understood and confirmed',
         done: view.state.gate.briefConfirmed,
         note: 'Waiting for Ptah to confirm your brief',
+        blocker: { kind: 'brief' },
       },
     ];
+    if (view.buildPathMissing) {
+      checks.push({
+        key: 'build-path',
+        label: 'Way to build it chosen',
+        done: false,
+        note: 'Blocks create',
+        blocker: { kind: 'build-path' },
+      });
+    }
     for (const item of view.decisions) {
       if (!isCostlyDecision(item.decision)) continue;
       // Costly means `expensive` or costly after launch. Decided in the file is
@@ -97,6 +115,7 @@ export class CreateGateComponent {
           decided && !done
             ? 'Recorded by Ptah. Confirm it is your choice'
             : 'Blocks create',
+        blocker: { kind: 'decision', decisionId: item.decision.id },
       });
     }
     return checks;
@@ -159,10 +178,6 @@ export class CreateGateComponent {
     this.host.nativeElement
       .querySelector<HTMLElement>(`[data-check="${first.key}"]`)
       ?.focus();
-    this.blockerRequested.emit(
-      first.key === 'brief'
-        ? { kind: 'brief' }
-        : { kind: 'decision', decisionId: first.key.slice('decision-'.length) },
-    );
+    this.blockerRequested.emit(first.blocker);
   }
 }

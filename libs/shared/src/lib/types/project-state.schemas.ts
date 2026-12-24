@@ -26,7 +26,7 @@ const IdSchema = z
   .max(maxId);
 const LabelSchema = z.string().min(1).max(maxText);
 const TextSchema = z.string().max(maxText);
-const SourceSchema = z.enum(['text', 'user', 'agent', 'unknown']);
+const SourceSchema = z.enum(['text', 'blueprint', 'user', 'agent', 'unknown']);
 const IdListSchema = z.array(IdSchema).max(maxItems);
 const BuildPathSchema = z.enum(PROJECT_BUILD_PATHS);
 const WeekSchema = z.number().int().min(1).max(520);
@@ -88,6 +88,7 @@ export const ProjectRiskSchema = z.strictObject({
   level: z.enum(['low', 'medium', 'high']),
   why: LabelSchema,
   decisionId: IdSchema.optional(),
+  source: SourceSchema.optional(),
 });
 
 export const ProjectDeadlineSchema = z.strictObject({
@@ -241,6 +242,13 @@ export const ProjectStageSchema = z.strictObject({
   label: TextSchema,
 });
 
+export const ProjectBlueprintRefSchema = z.strictObject({
+  id: IdSchema,
+  version: z.string().min(1).max(32),
+  status: z.enum(['draft', 'reviewed']).optional(),
+  estimateNote: TextSchema.optional(),
+});
+
 export const ProjectCrossCuttingSchema = z.strictObject({
   id: IdSchema,
   concern: LabelSchema,
@@ -331,6 +339,7 @@ export const ProjectStateSchema = z
     summary: TextSchema.optional(),
     stage: ProjectStageSchema,
     status: ProjectStatusSchema,
+    blueprint: ProjectBlueprintRefSchema.optional(),
     facts: z.array(ProjectFactSchema).max(maxItems),
     groups: z.array(ProjectGroupSchema).max(maxItems),
     parts: z.array(ProjectPartSchema).max(maxItems),
@@ -580,7 +589,8 @@ const ProjectStateSetSchema = z.strictObject({
   summary: TextSchema.optional(),
   stage: ProjectStageSchema.optional(),
   status: ProjectStatusSchema.optional(),
-  // The agent cannot set `briefConfirmed`; strict mode rejects the key.
+  // The agent cannot set `blueprint` (only the host seed writes it) or
+  // `briefConfirmed`; strict mode rejects both keys.
   gate: z.strictObject({ created: z.boolean() }).optional(),
 });
 

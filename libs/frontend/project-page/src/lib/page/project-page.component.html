@@ -18,6 +18,16 @@
         >
           {{ status().word }}
         </span>
+        @if (state()?.blueprint?.status === 'draft') {
+          <span
+            ptahBadge
+            tone="warn"
+            appearance="outline"
+            data-testid="page-draft"
+          >
+            Draft estimate
+          </span>
+        }
         @if (updatedLabel(); as updated) {
           <span class="page-updated">Updated {{ updated }}</span>
         }
@@ -173,6 +183,11 @@
                 }
               </ul>
             </section>
+          }
+          @if (state()?.blueprint?.estimateNote; as note) {
+            <p class="page-footnote np-meta" data-testid="page-estimate-note">
+              {{ note }}
+            </p>
           }
         }
         <ptah-answers-outbox

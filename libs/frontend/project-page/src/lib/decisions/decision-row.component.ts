@@ -40,6 +40,7 @@ const STANDING: Record<DecisionStanding, StandingLabel> = {
 };
 
 const SOURCE_LABEL: Record<ProjectValueSource, string | null> = {
+  blueprint: 'From blueprint',
   text: 'Proposed from your text',
   agent: 'Proposed by Ptah',
   user: 'From you',

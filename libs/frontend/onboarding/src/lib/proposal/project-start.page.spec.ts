@@ -488,6 +488,95 @@ describe('ProjectStartPage', () => {
     expect(navigate).toHaveBeenCalledWith(['/onboarding/new-project/classic']);
   });
 
+  describe('blueprint entry', () => {
+    it('links to the blueprint list next to the text box', async () => {
+      const ctx = setup();
+      await ctx.flush();
+      (
+        ctx.el.querySelector(
+          '[data-testid="start-from-blueprint"]',
+        ) as HTMLButtonElement
+      ).click();
+      expect(navigate).toHaveBeenCalledWith([
+        '/onboarding/new-project/blueprints',
+      ]);
+    });
+
+    it('gives the typed text back when the page is opened again (the offer says it stays)', async () => {
+      const first = setup();
+      await first.flush();
+      first.page.setWhat('A paid community for chess coaches');
+      (
+        first.el.querySelector(
+          '[data-testid="start-from-blueprint"]',
+        ) as HTMLButtonElement
+      ).click();
+      // The route change destroys the page. The next one is a new instance.
+      first.fixture.destroy();
+      const second = setup();
+      await second.flush();
+      expect(second.page.what()).toBe('A paid community for chess coaches');
+      const box = second.el.querySelector('textarea') as HTMLTextAreaElement;
+      expect(box.value).toBe('A paid community for chess coaches');
+    });
+
+    it('starts empty again after Back and after a project started', async () => {
+      const first = setup();
+      await first.flush();
+      first.page.setWhat('Left with Back');
+      await first.page.back();
+      first.fixture.destroy();
+      const second = setup();
+      await second.flush();
+      expect(second.page.what()).toBe('');
+
+      second.page.setWhat('A paid community');
+      await toFacts(second);
+      await second.page.start();
+      second.fixture.destroy();
+      const third = setup();
+      await third.flush();
+      expect(third.page.what()).toBe('');
+    });
+
+    it('only offers a matching blueprint: nothing is opened, chosen or started', async () => {
+      const ctx = setup();
+      await ctx.flush();
+      expect(
+        ctx.el.querySelector('[data-testid="blueprint-offer"]'),
+      ).toBeNull();
+      ctx.page.setWhat(
+        'A paid community where members subscribe and creators run spaces.',
+      );
+      await ctx.flush();
+      const offer = ctx.el.querySelector('[data-testid="blueprint-offer"]');
+      expect(offer?.textContent).toContain('Paid community');
+      expect(offer?.textContent).toContain('only an offer');
+      expect(navigate).not.toHaveBeenCalled();
+      expect(launchNewProject).not.toHaveBeenCalled();
+      expect(ctx.page.screen()).toBe('start');
+      (
+        ctx.el.querySelector(
+          '[data-testid="offer-paid-community"]',
+        ) as HTMLButtonElement
+      ).click();
+      expect(navigate).toHaveBeenCalledWith([
+        '/onboarding/new-project/blueprints',
+        'paid-community',
+      ]);
+    });
+
+    it('offers nothing for text that shares fewer than two hint words', async () => {
+      const ctx = setup();
+      await ctx.flush();
+      ctx.page.setWhat('A tool for my team.');
+      await ctx.flush();
+      expect(
+        ctx.el.querySelector('[data-testid="blueprint-offer"]'),
+      ).toBeNull();
+    });
+  });
+
   describe('Advanced model list', () => {
     const select = (el: HTMLElement) =>
       el.querySelector('[data-testid="model-select"]') as HTMLSelectElement;

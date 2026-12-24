@@ -19,6 +19,7 @@ function validState(): ProjectState {
     title: 'Paid community',
     stage: { index: 2, total: 4, label: 'Choosing the shape' },
     status: 'waiting',
+    blueprint: { id: 'paid-community', version: '1' },
     facts: [
       { id: 'what', label: 'What', value: 'A paid community', source: 'text' },
       { id: 'deadline', label: 'Deadline', value: null, source: 'unknown' },
@@ -36,7 +37,7 @@ function validState(): ProjectState {
         color: 'c1',
         glyph: 'I',
         grid: { col: 1, row: 1 },
-        source: 'agent',
+        source: 'blueprint',
       },
       {
         id: 'community',
@@ -48,7 +49,7 @@ function validState(): ProjectState {
         included: true,
         color: 'c2',
         glyph: 'C',
-        source: 'agent',
+        source: 'blueprint',
       },
     ],
     decisions: [
@@ -76,7 +77,7 @@ function validState(): ProjectState {
           },
         ],
         status: 'open',
-        source: 'agent',
+        source: 'blueprint',
       },
     ],
     questions: [{ id: 'name', label: 'Name', answer: null, source: 'agent' }],
@@ -100,8 +101,11 @@ function issuesOf(value: unknown): string {
 }
 
 describe('ProjectStateSchema', () => {
-  it('accepts a valid state', () => {
-    expect(ProjectStateSchema.safeParse(validState()).success).toBe(true);
+  it('accepts a valid state, with and without a blueprint', () => {
+    const state = validState();
+    expect(ProjectStateSchema.safeParse(state).success).toBe(true);
+    delete state.blueprint;
+    expect(ProjectStateSchema.safeParse(state).success).toBe(true);
   });
 
   it('is assignable to the plain ProjectState type', () => {
@@ -110,7 +114,7 @@ describe('ProjectStateSchema', () => {
     expect(parse(validState()).revision).toBe(3);
   });
 
-  it.each(['text', 'user', 'agent', 'unknown'] as const)(
+  it.each(['text', 'blueprint', 'user', 'agent', 'unknown'] as const)(
     'accepts source %s',
     (source) => {
       const state = validState();

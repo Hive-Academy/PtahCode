@@ -3,8 +3,9 @@
  * `styles.css`). The project page and the proposal screens may set a font
  * size only through that scale: no raw `font-size` value, no Tailwind text
  * size class, no inline font-size. A violation is listed as `file:line`.
- * Only the new proposal screens are scanned (start and understood facts);
- * older onboarding screens keep their own look.
+ * Only the new proposal screens are scanned (start, understood facts,
+ * blueprint registry, preview and gaps); older onboarding screens keep their
+ * own look.
  */
 import { readFileSync, readdirSync } from 'fs';
 import { join, relative } from 'path';
@@ -18,7 +19,7 @@ const SOURCE_FILE = /\.(ts|html|css)$/;
 const SKIPPED_FILE = /(\.spec\.ts|test-data\.ts)$/;
 const PROPOSAL_DIR = join('onboarding', 'src', 'lib', 'proposal');
 const NEW_PROPOSAL_FILE =
-  /^(project-start|understood-facts)[\w.-]*\.(ts|html|css)$/;
+  /^(project-start|understood-facts|blueprint-)[\w.-]*\.(ts|html|css)$/;
 
 interface Violation {
   file: string;

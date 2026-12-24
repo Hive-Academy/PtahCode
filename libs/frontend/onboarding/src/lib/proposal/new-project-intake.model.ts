@@ -79,7 +79,20 @@ export function isNewProjectIntakeValid(
       typeof value['constraints'] === 'string') &&
     (stack !== 'other' ||
       (typeof value['stackOther'] === 'string' &&
-        !!value['stackOther'].trim()))
+        !!value['stackOther'].trim())) &&
+    isBlueprintStartValid(value)
+  );
+}
+
+/** A blueprint's inputs make sense only with the blueprint reference, and they need a project name. */
+function isBlueprintStartValid(value: Record<string, unknown>): boolean {
+  const input = value['blueprintInput'];
+  if (input === undefined) return true;
+  return (
+    isRecord(value['blueprint']) &&
+    isRecord(input) &&
+    typeof input['name'] === 'string' &&
+    !!input['name'].trim()
   );
 }
 
@@ -96,7 +109,10 @@ function labelFor(
  * Render the intake as the user's own words for display as the first
  * transcript bubble while the full seed prompt stays in `firstMessagePreamble`.
  */
-export function formatIntakeSummary(intake: NewProjectIntake): string {
+export function formatIntakeSummary(
+  intake: NewProjectIntake,
+  seed?: { blueprintSeeded?: boolean; stateSeeded: boolean },
+): string {
   const lines = [intake.what.trim()];
 
   // A value the user did not give is left out, never shown as a default.
@@ -122,6 +138,38 @@ export function formatIntakeSummary(intake: NewProjectIntake): string {
   const constraints = intake.constraints?.trim();
   if (constraints) {
     lines.push(`Must-haves: ${constraints}`);
+  }
+
+  const input = intake.blueprintInput;
+  if (intake.blueprint && seed?.blueprintSeeded) {
+    lines.push(
+      '',
+      `Started from the blueprint ${intake.blueprint.id}, version ${intake.blueprint.version}${intake.blueprint.status === 'draft' ? ' (draft)' : ''}.`,
+    );
+  } else if (input) {
+    if (seed) {
+      lines.push(
+        '',
+        seed.stateSeeded
+          ? 'The project page holds only your text. Your blueprint answers are listed below so Ptah can add them.'
+          : 'The project page could not be saved. Ptah will write it from your answers below.',
+      );
+    }
+    lines.push('', `Project name: ${input.name}`);
+    if (input.groups) {
+      lines.push(`Groups: ${input.groups.join(', ') || 'None'}`);
+    }
+    for (const [id, enabled] of Object.entries(input.featureChoices ?? {})) {
+      lines.push(`Optional feature ${id.replace(/[-_]/g, ' ')}: ${enabled ? 'on' : 'off'}`);
+    }
+    for (const [id, answer] of Object.entries(input.gapAnswers ?? {})) {
+      if (id === 'deadline' && input.deadlineWeeks !== undefined) continue;
+      const value = Array.isArray(answer) ? answer.join(', ') : answer;
+      lines.push(`${id.replace(/[-_]/g, ' ')}: ${value}`);
+    }
+  }
+  if (input?.deadlineWeeks !== undefined) {
+    lines.push(`Deadline: ${input.deadlineWeeks} weeks`);
   }
 
   return lines.join('\n');

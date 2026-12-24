@@ -792,6 +792,71 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
     });
   });
 
+  describe('blueprint seed', () => {
+    const prompt = buildNewProjectSeedPrompt(BASE_INTAKE, {
+      stateSeeded: true,
+      blueprintSeeded: true,
+    });
+
+    it('says the page already holds the blueprint and that its values are drafts', () => {
+      expect(prompt).toContain('The page already holds the blueprint');
+      expect(prompt).toContain(
+        'the parts, the open decisions and the estimates',
+      );
+      expect(prompt).toContain('They are drafts');
+      expect(prompt).not.toContain('holds what I told you');
+    });
+
+    it.each([
+      [true, 'The file already exists and holds only my typed text.'],
+      [false, 'Create it with your first call: send a complete valid state with `baseRevision: 0`.'],
+    ] as const)('recovers the listed answers when stateSeeded is %s', (stateSeeded, disclosure) => {
+      const intake = { ...BASE_INTAKE, blueprintInput: { name: 'Club' } };
+      const fallback = buildNewProjectSeedPrompt(intake, { stateSeeded, blueprintSeeded: false });
+      expect(fallback).toContain(disclosure);
+      expect(fallback).toContain('Use `ptah_project_state_update` to add the blueprint answers listed in my message to the page. Mark them as my own answers.');
+      expect(fallback).not.toContain('holds what I told you');
+      const seeded = buildNewProjectSeedPrompt(intake, { stateSeeded: true, blueprintSeeded: true });
+      expect(seeded).not.toContain('Mark them as my own answers.');
+    });
+
+    it('refines with the state tool after reading first', () => {
+      expect(prompt).toContain('Read it first with an empty patch');
+      expect(prompt).toContain('refine it with `ptah_project_state_update`');
+      expect(prompt).toContain('Refine, do not rebuild');
+    });
+
+    it('never answers a decision for the user and keeps costly ones open', () => {
+      expect(prompt).toContain('Every decision in the file is open');
+      expect(prompt).toContain('Never answer one for me');
+      expect(prompt).toContain(
+        'A costly decision stays open until I say it in chat',
+      );
+    });
+
+    it('keeps the blueprint source on blueprint values', () => {
+      expect(prompt).toContain('Keep `source: "blueprint"`');
+      expect(prompt).toContain('"From blueprint"');
+      expect(prompt).toContain('draft estimates');
+    });
+
+    it('still forbids AskUserQuestion in page mode', () => {
+      expect(prompt).toContain('Never use AskUserQuestion here');
+    });
+
+    it('does not appear without the blueprint flag', () => {
+      for (const context of [
+        {},
+        { stateSeeded: true },
+        { stateSeeded: false, blueprintSeeded: true },
+      ]) {
+        expect(buildNewProjectSeedPrompt(BASE_INTAKE, context)).not.toContain(
+          'The page already holds the blueprint',
+        );
+      }
+    });
+  });
+
   describe('costly decisions', () => {
     it('defines costly as expensive or expensiveAfter', () => {
       const prompt = buildNewProjectSeedPrompt(BASE_INTAKE);
@@ -821,29 +886,11 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
       expect(text).toContain('"How do you want to build it?"');
     });
 
-    it('recommends only from at least 3 known signals and lists the facts in explain', () => {
+    it('leaves the choice to the user click', () => {
       const text = block(buildNewProjectSeedPrompt(BASE_INTAKE));
-      expect(text).toContain('only when at least 3 of these 8 signals');
-      expect(text).toContain('relational or reporting data');
-      expect(text).toContain('a team that writes only TypeScript');
-      expect(text).toContain('a self-hosting or data-location rule');
-      expect(text).toContain('Unknown is not no');
-      expect(text).toContain('list the facts that led to it in `explain`');
-    });
-
-    it('recommends nothing and says so when the facts are too few or no path leads', () => {
-      const text = block(buildNewProjectSeedPrompt(BASE_INTAKE));
-      expect(text).toContain('mark no option');
-      expect(text).toContain('Not enough facts yet to suggest a path');
-      expect(text).toContain('no clear leader');
-      expect(text).toContain('name the missing signals');
-    });
-
-    it('keeps the wording a suggestion and honours a platform I named', () => {
-      const text = block(buildNewProjectSeedPrompt(BASE_INTAKE));
-      expect(text).toContain('a suggestion, never an answer: I decide');
-      expect(text).toContain('If my text names a platform');
-      expect(text).not.toContain('Recommend one option from my facts');
+      expect(text).toContain('Never set `recommended`');
+      expect(text).toContain('Never claim that I named a platform');
+      expect(text).toContain('I pick a path by clicking its option');
     });
 
     it('describes both platforms and says custom code is not a fourth option', () => {
@@ -994,7 +1041,12 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
           id: 'what',
           label: 'What you are building',
           value: 'A paid community',
+          quote: 'A paid community for creators',
           source: 'text',
+        },
+        {
+          id: 'preferences', label: 'Platform preference', value: 'Convex',
+          quote: 'Avoid Convex', source: 'text',
         },
         {
           id: 'earning',
@@ -1015,7 +1067,9 @@ describe('buildNewProjectSeedPrompt — the workspace-tool decision', () => {
     });
     expect(prompt).not.toContain('**Who is it for?**');
     expect(prompt).not.toContain('**Tech stack preference:**');
-    expect(prompt).toContain('- What you are building: A paid community');
+    expect(prompt).toContain('- What you are building: A paid community for creators');
+    expect(prompt).toContain('- Platform preference: Avoid Convex');
+    expect(prompt).not.toContain('- Platform preference: Convex');
     expect(prompt).toContain('- Creators: Run spaces');
     expect(prompt).toContain('**Not said yet**');
     expect(prompt).toContain('- How it earns money');

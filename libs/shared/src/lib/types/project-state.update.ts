@@ -26,6 +26,7 @@ import {
   toProjectStateIssues,
 } from './project-state.schemas';
 import type { ProjectStateUpdate } from './project-state.schemas';
+import { refreshBuildPathSuggestionForState } from '../blueprints/build-path.refresh';
 import { isCostlyDecision } from './project-state.build-path';
 import {
   PROJECT_STATE_ARRAY_KEYS,
@@ -289,6 +290,16 @@ function referrersOf(
   return names;
 }
 
+// All fields count as authored content except item metadata and decision state.
+const BLUEPRINT_METADATA_FIELDS = new Set([
+  'id',
+  'source',
+  'status',
+  'createdAt',
+  'updatedAt',
+  'answeredAt',
+]);
+
 /** Upsert one list. A new id must arrive as a full item; a known id merges shallowly. */
 function upsertList<T extends { id: string; source?: ProjectValueSource }>(
   key: ListKey,
@@ -308,6 +319,15 @@ function upsertList<T extends { id: string; source?: ProjectValueSource }>(
       return;
     }
     const at = list.findIndex((item) => item.id === patch.id);
+    // The blueprint seed writes `blueprint`. A patch may repeat it on an item
+    // that already has it, never mark a new or another item with it.
+    if (patch.source === 'blueprint' && list[at]?.source !== 'blueprint') {
+      issues.push({
+        path: `${path}.source`,
+        message: 'source "blueprint" is set by the blueprint seed only',
+      });
+      return;
+    }
     if (at < 0) {
       const created = schema.safeParse(patch);
       if (!created.success) {
@@ -336,6 +356,36 @@ function upsertList<T extends { id: string; source?: ProjectValueSource }>(
       if (value !== undefined) {
         (merged as Record<string, unknown>)[field] = value;
       }
+    }
+    if (existing.source === 'blueprint' && merged.source === 'blueprint') {
+      const changed = Object.entries<unknown>(patch).some(([field, value]) => {
+        const previous = (existing as Record<string, unknown>)[field];
+        if (
+          field === 'options' &&
+          Array.isArray(previous) &&
+          Array.isArray(value)
+        ) {
+          return !sameOptions(previous, value);
+        }
+        if (
+          key === 'decisions' &&
+          field === 'affects' &&
+          Array.isArray(previous) &&
+          Array.isArray(value)
+        ) {
+          return !sameIds(previous, value);
+        }
+        if (key === 'decisions' && field === 'blocksStage') {
+          return (previous === true) !== (value === true);
+        }
+        return (
+          value !== undefined &&
+          !BLUEPRINT_METADATA_FIELDS.has(field) &&
+          !(key === 'decisions' && field === 'answer') &&
+          canonicalJson(previous) !== canonicalJson(value)
+        );
+      });
+      if (changed) merged.source = 'agent';
     }
     list[at] = merged;
   });
@@ -443,6 +493,12 @@ function guardCostlyDecisions(
         'source',
         'expensiveAfter',
       ] as const) {
+        // The host may reattribute an allowed edit, such as removing a part reference.
+        if (
+          field === 'source' &&
+          (patch.source ?? previous.source) === previous.source
+        )
+          continue;
         const unchanged =
           field === 'affects'
             ? sameIds(
@@ -784,10 +840,10 @@ export function applyProjectStateUpdate(
   if (set?.stage !== undefined) draft.stage = set.stage;
   if (set?.status !== undefined) draft.status = set.status;
   if (set?.deadline !== undefined) {
-    if (set.deadline.source === 'user') {
+    if (set.deadline.source === 'user' || set.deadline.source === 'blueprint') {
       issues.push({
         path: 'set.deadline.source',
-        message: 'source "user" is set by the host only',
+        message: `source "${set.deadline.source}" is set by the host only`,
       });
     } else if (base.deadline?.source === 'user') {
       issues.push({
@@ -962,9 +1018,10 @@ export function applyProjectStateUpdate(
   });
   if (issues.length > 0) return reject(issues);
 
-  draft.revision = recovered ? 1 : base.revision + 1;
-  draft.updatedAt = now;
-  const checked = ProjectStateSchema.safeParse(draft);
+  const refreshed = refreshBuildPathSuggestionForState(draft, base);
+  refreshed.revision = recovered ? 1 : base.revision + 1;
+  refreshed.updatedAt = now;
+  const checked = ProjectStateSchema.safeParse(refreshed);
   return checked.success
     ? { kind: 'written', state: checked.data }
     : reject(toProjectStateIssues(checked.error));

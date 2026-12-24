@@ -134,6 +134,12 @@ export interface NewProjectPromptContext {
    */
   readonly stateSeeded?: boolean;
   /**
+   * True when the host seeded the file from a blueprint. The prompt then says
+   * the page already holds the blueprint and how to refine it. Absent or false:
+   * the file holds only what the text said.
+   */
+  readonly blueprintSeeded?: boolean;
+  /**
    * True when the host already added the state-file rule to an existing
    * `.gitignore`. Absent or false: the agent adds it to the scaffold's own.
    */
@@ -204,7 +210,12 @@ function renderIntakeBlock(
   );
   if (stated.length > 0) {
     lines.push('', '**What I told you, as understood**');
-    for (const fact of stated) lines.push(`- ${fact.label}: ${fact.value}`);
+    for (const fact of stated) {
+      const evidence = fact.source === 'text' || fact.source === 'agent'
+        ? fact.quote ?? `Unconfirmed interpretation: ${fact.value}`
+        : fact.value;
+      lines.push(`- ${fact.label}: ${evidence}`);
+    }
   }
   const groups = intake.groups ?? [];
   if (groups.length > 0) {
@@ -239,7 +250,7 @@ function renderIntakeBlock(
  * for writing to it. The file already exists when the seed worked; the block
  * tells the agent how to recover when it did not.
  */
-function renderProjectStateBlock(context: NewProjectPromptContext): string[] {
+function renderProjectStateBlock(context: NewProjectPromptContext, intake: NewProjectIntake): string[] {
   const lines = [
     '## Project state file',
     '',
@@ -256,10 +267,40 @@ function renderProjectStateBlock(context: NewProjectPromptContext): string[] {
         'first call: send a complete valid state with `baseRevision: 0`.',
       '',
     );
-  } else {
+  } else if (context.blueprintSeeded === true) {
     lines.push(
-      'The file already exists and holds what I told you. Read it first with ' +
-        'an empty patch and `read: "digest"` before you ask me anything.',
+      'The file already exists and was filled from a blueprint that I chose. ' +
+        'The page already holds the blueprint: the parts, the open decisions ' +
+        'and the estimates. They are drafts, not facts about my project. ' +
+        `Read it first with an empty patch and \`read: "digest"\`, then refine ` +
+        `it with \`${PROJECT_STATE_TOOL_NAME}\` to fit what I told you.`,
+      '',
+      '- Refine, do not rebuild. Change a blueprint part, estimate or ' +
+        'decision only when what I told you needs it, and say why in `explain`.',
+      '- Every decision in the file is open. Never answer one for me, and a ' +
+        'blueprint recommendation is not my answer. A costly decision stays ' +
+        'open until I say it in chat.',
+      '- Keep `source: "blueprint"` on every value that came from the ' +
+        'blueprint, so the page shows "From blueprint". Do not change it when ' +
+        'you only repeat or confirm the value. Set another source only on a ' +
+        'value you changed.',
+      '- Cost and time figures from the blueprint stay marked as draft ' +
+        'estimates until I have said otherwise.',
+      '',
+    );
+  } else {
+    const savedText = intake.blueprintInput
+      ? 'The file already exists and holds only my typed text.'
+      : 'The file already exists and holds what I told you.';
+    lines.push(
+      savedText + ' Read it first with an empty patch and `read: "digest"` before you ask me anything.',
+      '',
+    );
+  }
+  if (intake.blueprintInput && (context.stateSeeded === false || !context.blueprintSeeded)) {
+    lines.push(
+      `Use \`${PROJECT_STATE_TOOL_NAME}\` to add the blueprint answers listed in my message ` +
+        'to the page. Mark them as my own answers.',
       '',
     );
   }
@@ -325,18 +366,8 @@ const BUILD_PATH_BLOCK = [
   'Early in discovery, add one decision with id `build-path` and ' +
     '`kind: "build-path"` and `expensive: true`. It has three options, with ' +
     'ids `supabase`, `convex` and `custom`. Ask it in plain words: "How do ' +
-    'you want to build it?" A recommendation is a suggestion, never an ' +
-    'answer: I decide. If my text names a platform, recommend it and say ' +
-    'that I named it. Otherwise recommend an option only when at least 3 of ' +
-    'these 8 signals are known from my facts: relational or reporting data, ' +
-    'live shared screens, a team that writes only TypeScript, a ' +
-    'self-hosting or data-location rule, special business rules, existing ' +
-    'systems to connect, expected scale, budget. Unknown is not no. Then ' +
-    'mark one option `recommended` and list the facts that led to it in ' +
-    '`explain`, in short plain sentences. Never mark an option because it is ' +
-    'popular. With fewer than 3 known signals, or no clear leader, mark no ' +
-    'option, write "Not enough facts yet to suggest a path" in `explain`, ' +
-    'and name the missing signals.',
+    'you want to build it?" Never set `recommended`. Never claim that I named a platform. ' +
+    'Leave the decision open. I pick a path by clicking its option.',
   '',
   '- Supabase is hosted Postgres with sign-in, file storage, realtime and ' +
     'row-level access rules. Convex is a hosted reactive backend: the data ' +
@@ -815,7 +846,7 @@ export function buildNewProjectSeedPrompt(
     '',
     NEW_PROJECT_IDENTITY,
     '',
-    ...renderProjectStateBlock(context),
+    ...renderProjectStateBlock(context, intake),
     '',
     ...BUILD_PATH_BLOCK,
     '',

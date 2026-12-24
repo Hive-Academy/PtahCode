@@ -231,6 +231,82 @@ describe('HarnessChatLauncherService', () => {
       ]);
     });
 
+    it.each([
+      { stateSeeded: true, blueprintSeeded: true },
+      { stateSeeded: true, blueprintSeeded: false },
+      { stateSeeded: false, blueprintSeeded: false },
+    ])('sends the blueprint intake and summarizes the actual seed ($stateSeeded, $blueprintSeeded)', async (flags) => {
+      const intake: NewProjectIntake = {
+        what: 'Pebble Club: Paid community or membership platform',
+        blueprint: {
+          id: 'paid-community',
+          version: '1.0.0',
+          status: 'draft',
+          estimateNote: 'Estimates, not quotes.',
+        },
+        blueprintInput: {
+          name: 'Pebble Club',
+          groups: ['Members'],
+          featureChoices: { courses: false, events: true },
+          gapAnswers: { countries: ['Germany', 'Italy'], pricing: 'monthly' },
+          deadlineWeeks: 12,
+        },
+      };
+      rpcCall.mockResolvedValueOnce(
+        rpcSuccess({
+          success: true,
+          seedPrompt: 'SEED',
+          ...flags,
+          intake,
+          plugins: {
+            enabledBundled: [],
+            missingExternal: [],
+            availableSkillIds: [],
+          },
+        }),
+      );
+
+      await service.launchNewProject(intake, makeSnapshot());
+
+      expect(rpcCall).toHaveBeenCalledWith('harness:start-new-project', {
+        intake,
+        workspaceRoot: '/ws',
+      });
+      const [summary] = chatStore.sendOrQueueMessage.mock.calls[0];
+      const answers = [
+        'Project name: Pebble Club',
+        'Groups: Members',
+        'courses: off',
+        'events: on',
+        'countries: Germany, Italy',
+        'pricing: monthly',
+      ];
+      const textFallback = 'The project page holds only your text. Your blueprint answers are listed below so Ptah can add them.';
+      const writeFailure = 'The project page could not be saved. Ptah will write it from your answers below.';
+      if (flags.blueprintSeeded) {
+        expect(summary).not.toContain(textFallback);
+        expect(summary).not.toContain(writeFailure);
+        expect(summary).toContain('Started from the blueprint paid-community, version 1.0.0 (draft)');
+        for (const answer of answers) expect(summary).not.toContain(answer);
+      } else {
+        expect(summary).not.toMatch(/from (the |a )?blueprint/i);
+        expect(summary).toContain(flags.stateSeeded ? textFallback : writeFailure);
+        expect(summary).not.toContain(flags.stateSeeded ? writeFailure : textFallback);
+        for (const answer of answers) expect(summary).toContain(answer);
+      }
+      expect(summary).toContain('Deadline: 12 weeks');
+    });
+
+    it('refuses blueprint input without the blueprint reference', async () => {
+      await expect(
+        service.launchNewProject(
+          { what: 'Club', blueprintInput: { name: 'Club' } },
+          makeSnapshot(),
+        ),
+      ).rejects.toThrow('Complete the project brief before starting.');
+      expect(rpcCall).not.toHaveBeenCalled();
+    });
+
     it('throws, creates no tab, and preserves attachments when preparation fails', async () => {
       rpcCall.mockResolvedValueOnce(
         rpcSuccess({

@@ -276,7 +276,7 @@ describe('HarnessStartNewProjectParamsSchema', () => {
     expect(parsed.intake.audience).toBe('b2b');
   });
 
-  it('accepts a new payload: facts, groups, unknown, pinned root', () => {
+  it('accepts a new payload: facts, groups, unknown, blueprint, pinned root', () => {
     const parsed = HarnessStartNewProjectParamsSchema.parse({
       workspaceRoot: ROOT,
       intake: {
@@ -291,12 +291,47 @@ describe('HarnessStartNewProjectParamsSchema', () => {
         ],
         groups: [{ id: 'creators', label: 'Creators', source: 'text' }],
         unknown: [{ id: 'deadline', label: 'When you need it' }],
+        blueprint: { id: 'paid-community', version: '1' },
       },
     });
     expect(parsed.intake.audience).toBeUndefined();
     expect(parsed.intake.stack).toBeUndefined();
     expect(parsed.intake.unknown).toHaveLength(1);
     expect(parsed.workspaceRoot).toBeDefined();
+  });
+
+  it('accepts a blueprint start input and refuses a malformed one', () => {
+    const intake = {
+      what: 'A paid community',
+      blueprint: { id: 'paid-community', version: '0.1.0' },
+    };
+    const parsed = HarnessStartNewProjectParamsSchema.parse({
+      intake: {
+        ...intake,
+        blueprintInput: {
+          name: ' Club ',
+          groups: ['Members'],
+          featureChoices: { courses: true },
+          gapAnswers: { price: '10', tools: ['a', 'b'] },
+          deadlineWeeks: 8,
+        },
+      },
+    });
+    expect(parsed.intake.blueprintInput?.name).toBe('Club');
+    for (const blueprintInput of [
+      { name: '' },
+      { name: 'x', extra: 1 },
+      { name: 'x', featureChoices: { courses: 'yes' } },
+      { name: 'x', gapAnswers: { price: 5 } },
+      { name: 'x', deadlineWeeks: 0 },
+      { name: 'x', deadlineWeeks: 1.5 },
+    ]) {
+      expect(() =>
+        HarnessStartNewProjectParamsSchema.parse({
+          intake: { ...intake, blueprintInput },
+        }),
+      ).toThrow();
+    }
   });
 
   it('refuses a relative or traversing workspaceRoot', () => {

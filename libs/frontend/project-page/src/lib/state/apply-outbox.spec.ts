@@ -314,6 +314,34 @@ describe('applyOutbox', () => {
     expect(view.canCreate).toBe(false);
   });
 
+  it('blocks create for a blueprint project that has no build-path decision', () => {
+    const base = decided('sso');
+    const withBlueprint = { ...base, blueprint: { id: 'shop', version: '1' } };
+    const confirmed = record({ confirmations: { auth: 'sso' } });
+    expect(applyOutbox(withBlueprint, confirmed)).toMatchObject({
+      buildPathMissing: true,
+      canCreate: false,
+    });
+    const withPath = {
+      ...withBlueprint,
+      decisions: [
+        ...withBlueprint.decisions,
+        decision({
+          id: 'path',
+          kind: 'build-path',
+          expensive: false,
+          status: 'decided',
+          answer: 'sso',
+        }),
+      ],
+    };
+    expect(applyOutbox(withPath, confirmed)).toMatchObject({
+      buildPathMissing: false,
+    });
+    // No blueprint: the file never promised a build-path decision.
+    expect(applyOutbox(base, confirmed).buildPathMissing).toBe(false);
+  });
+
   it('confirms when the user said the same option', () => {
     const view = applyOutbox(
       decided('sso'),

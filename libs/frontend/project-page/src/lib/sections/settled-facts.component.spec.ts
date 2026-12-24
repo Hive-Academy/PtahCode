@@ -27,7 +27,7 @@ describe('SettledFactsComponent', () => {
           { id: 'b', label: 'Deadline', value: '3 months', source: 'user', editedFrom: '2' },
           { id: 'c', label: 'Budget', value: 'a lot', source: 'user' },
           { id: 'd', label: 'Region', value: null, source: 'unknown' },
-          { id: 'e', label: 'Auth', value: 'email', source: 'text' },
+          { id: 'e', label: 'Auth', value: 'email', source: 'blueprint' },
         ],
         decisions: [],
       }),
@@ -35,7 +35,7 @@ describe('SettledFactsComponent', () => {
     expect(root.querySelector('[data-testid="settled-fact-a"]')?.textContent).toContain('From your text');
     expect(root.querySelector('[data-testid="settled-fact-b"]')?.textContent).toContain('You edited');
     expect(root.querySelector('[data-testid="settled-fact-c"]')?.textContent).toContain('You added');
-    expect(root.querySelector('[data-testid="settled-fact-e"]')?.textContent).toContain('From your text');
+    expect(root.querySelector('[data-testid="settled-fact-e"]')?.textContent).toContain('From blueprint');
     expect(root.querySelector('[data-testid="settled-fact-d"]')).toBeNull();
     expect(root.querySelector('button')?.textContent).toContain('Settled: not asked again (4)');
   });

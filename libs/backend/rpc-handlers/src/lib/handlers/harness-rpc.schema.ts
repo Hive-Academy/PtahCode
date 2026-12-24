@@ -18,6 +18,7 @@ import {
   PROJECT_STATE_LIMITS,
 } from '@ptah-extension/shared';
 import {
+  ProjectBlueprintRefSchema,
   ProjectFactSchema,
   ProjectGroupSchema,
 } from '@ptah-extension/shared/schemas';
@@ -27,6 +28,36 @@ const NewProjectUnknownFactSchema = z.strictObject({
   id: z.string().min(1).max(PROJECT_STATE_LIMITS.maxId),
   label: z.string().trim().min(1).max(PROJECT_STATE_LIMITS.maxText),
   why: z.string().max(PROJECT_STATE_LIMITS.maxText).optional(),
+});
+
+/** The user's inputs for a blueprint start: strict, bounded like the state file. */
+const NewProjectBlueprintInputSchema = z.strictObject({
+  name: z.string().trim().min(1).max(PROJECT_STATE_LIMITS.maxText),
+  groups: z
+    .array(z.string().max(PROJECT_STATE_LIMITS.maxText))
+    .max(PROJECT_STATE_LIMITS.maxItems)
+    .optional(),
+  featureChoices: z
+    .record(z.string().max(PROJECT_STATE_LIMITS.maxId), z.boolean())
+    .refine(
+      (choices) => Object.keys(choices).length <= PROJECT_STATE_LIMITS.maxItems,
+    )
+    .optional(),
+  gapAnswers: z
+    .record(
+      z.string().max(PROJECT_STATE_LIMITS.maxId),
+      z.union([
+        z.string().max(PROJECT_STATE_LIMITS.maxText),
+        z
+          .array(z.string().max(PROJECT_STATE_LIMITS.maxText))
+          .max(PROJECT_STATE_LIMITS.maxItems),
+      ]),
+    )
+    .refine(
+      (answers) => Object.keys(answers).length <= PROJECT_STATE_LIMITS.maxItems,
+    )
+    .optional(),
+  deadlineWeeks: z.number().int().min(1).max(520).optional(),
 });
 
 /**
@@ -70,6 +101,8 @@ export const NewProjectIntakeSchema = z
       .array(NewProjectUnknownFactSchema)
       .max(PROJECT_STATE_LIMITS.maxItems)
       .optional(),
+    blueprint: ProjectBlueprintRefSchema.optional(),
+    blueprintInput: NewProjectBlueprintInputSchema.optional(),
   })
   .transform((intake) =>
     intake.stack === 'other'

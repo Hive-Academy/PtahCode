@@ -8,7 +8,11 @@
 import type { FlatStreamEventUnion } from '../execution';
 import type { McpInstallTarget, McpServerConfig } from '../mcp-directory.types';
 import type { StackProfileId } from '../stack-profile.types';
-import type { ProjectFact, ProjectGroup } from '../project-state.types';
+import type {
+  ProjectBlueprintRef,
+  ProjectFact,
+  ProjectGroup,
+} from '../project-state.types';
 import type {
   ExternalPluginRef,
   ToolchainProbeResult,
@@ -523,6 +527,28 @@ export interface NewProjectIntake {
   groups?: ProjectGroup[];
   /** Things the text did not say. The seed records each as a fact with no value. */
   unknown?: NewProjectUnknownFact[];
+  /** The blueprint the project started from, when one was chosen. */
+  blueprint?: ProjectBlueprintRef;
+  /**
+   * What the user gave in the fill-in-the-gaps step of a blueprint start.
+   * Read only together with {@link blueprint}; the host seeds the state file
+   * from the blueprint and these inputs.
+   */
+  blueprintInput?: NewProjectBlueprintInput;
+}
+
+/** The user's inputs for a blueprint start. */
+export interface NewProjectBlueprintInput {
+  /** The project name: the answer of the blueprint's `name` gap. */
+  name: string;
+  /** Group labels after the user's edits; absent keeps the blueprint groups. */
+  groups?: string[];
+  /** Optional feature id to on or off. Absent means off. */
+  featureChoices?: Record<string, boolean>;
+  /** Gap id to the answer; a `list` gap may be an array. */
+  gapAnswers?: Record<string, string | string[]>;
+  /** Weeks the user can give to the project, when they said. */
+  deadlineWeeks?: number;
 }
 
 /** A fact the start screen could not fill from the text. */
@@ -555,6 +581,12 @@ export type HarnessStartNewProjectResult =
       toolchain?: ToolchainProbeResult;
       /** False when the seed state file could not be written; the prompt then says to create it. */
       stateSeeded: boolean;
+      /**
+       * True when the file holds the chosen blueprint. False when the start
+       * was not a blueprint start, or when it fell back to the text seed
+       * because the blueprint could not be used.
+       */
+      blueprintSeeded?: boolean;
     }
   | { success: false; error: string };
 
