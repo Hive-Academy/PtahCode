@@ -85,7 +85,7 @@ import {
   type SubagentBudgetSink,
 } from './session-lifecycle/session-query-executor.service';
 import type { ContextUsageReading, IContextUsagePort } from './compaction/context-usage.port';
-import { SessionControl } from './session-lifecycle/session-control.service';
+import { SessionControl, type EndSessionOutcome } from './session-lifecycle/session-control.service';
 import { isRootBusy } from './session-lifecycle/root-quiet';
 import { SessionBudgetService } from './session-budget/session-budget.service';
 import type { AgentNoticeCallbackRegistry } from './agent-notice-callback-registry';
@@ -885,8 +885,8 @@ export class SessionLifecycleManager {
   async endSession(
     sessionId: SessionId,
     cause: SessionEndCause = 'unknown',
-  ): Promise<void> {
-    await this._control.endSession(sessionId, cause);
+  ): Promise<EndSessionOutcome> {
+    return this._control.endSession(sessionId, cause);
   }
 
   /**

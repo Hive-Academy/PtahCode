@@ -256,7 +256,7 @@ function createMockSessionLifecycle(): jest.Mocked<
     onRecordRemoved: jest.fn().mockReturnValue(jest.fn()),
     findMatches: jest.fn().mockReturnValue([]),
     dispose: jest.fn(),
-    endSession: jest.fn().mockResolvedValue(undefined),
+    endSession: jest.fn().mockResolvedValue('ended'),
     find: jest.fn().mockReturnValue(undefined),
     // The adapter announces only on a SUCCESSFUL bind outcome, so the double
     // must report one. A test that needs a refusal overrides this.
@@ -2799,7 +2799,7 @@ describe('SdkAgentAdapter', () => {
         it('drops the policy when the session ends', async () => {
           const registry = new UnattendedSessionPolicyRegistry();
           const h = setup(recordFor('sess-c', limitRecord('ask')), registry);
-          h.sessionLifecycle.endSession.mockResolvedValue(undefined);
+          h.sessionLifecycle.endSession.mockResolvedValue('ended');
           await h.adapter.initialize();
           await resumeOn(h, 'sess-c', 'tab-t');
 
@@ -3075,7 +3075,7 @@ describe('SdkAgentAdapter', () => {
         it('keeps the policy of a start that races the end of the same session', async () => {
           const registry = new UnattendedSessionPolicyRegistry();
           const h = setup(recordFor('sess-c', limitRecord('ask')), registry);
-          const stopped = deferred();
+          const stopped = deferred<'ended'>();
           h.sessionLifecycle.endSession.mockReturnValue(stopped.promise);
           await h.adapter.initialize();
           await resumeOn(h, 'sess-c', 'tab-t');
@@ -3084,7 +3084,7 @@ describe('SdkAgentAdapter', () => {
           await tick();
           expect(registry.get('tab-t')).toBeDefined(); // not before the stop
           await resumeOn(h, 'sess-c', 'tab-t'); // the new start installs its lease
-          stopped.resolve();
+          stopped.resolve('ended');
           await tick();
 
           expect(registry.get('tab-t')?.limitedByChild).toBe(true);
@@ -3135,7 +3135,7 @@ describe('SdkAgentAdapter', () => {
         it('drops the policy only after the query stopped', async () => {
           const registry = new UnattendedSessionPolicyRegistry();
           const h = setup(recordFor('sess-c', limitRecord('ask')), registry);
-          const stopped = deferred();
+          const stopped = deferred<'ended'>();
           h.sessionLifecycle.endSession.mockReturnValue(stopped.promise);
           await h.adapter.initialize();
           await resumeOn(h, 'sess-c', 'tab-t');
@@ -3143,7 +3143,7 @@ describe('SdkAgentAdapter', () => {
           h.adapter.endSession('tab-t' as SessionId);
           await tick();
           expect(registry.get('tab-t')).toBeDefined();
-          stopped.resolve();
+          stopped.resolve('ended');
           await tick();
 
           expect(registry.get('tab-t')).toBeUndefined();
@@ -3152,7 +3152,7 @@ describe('SdkAgentAdapter', () => {
         it('drops the policy when the session is interrupted, after the stop', async () => {
           const registry = new UnattendedSessionPolicyRegistry();
           const h = setup(recordFor('sess-c', limitRecord('ask')), registry);
-          const stopped = deferred();
+          const stopped = deferred<'ended'>();
           h.sessionLifecycle.endSession.mockReturnValue(stopped.promise);
           await h.adapter.initialize();
           await resumeOn(h, 'sess-c', 'tab-t');
@@ -3160,7 +3160,7 @@ describe('SdkAgentAdapter', () => {
           const interrupted = h.adapter.interruptSession('tab-t' as SessionId);
           await tick();
           expect(registry.get('tab-t')).toBeDefined();
-          stopped.resolve();
+          stopped.resolve('ended');
           await interrupted;
 
           expect(registry.get('tab-t')).toBeUndefined();
@@ -3898,14 +3898,14 @@ describe('SdkAgentAdapter', () => {
       );
       const launched = h.streamTransformer.transform.mock.calls[0][0];
 
-      const interrupt = deferred<void>();
+      const interrupt = deferred<'ended'>();
       h.sessionLifecycle.endSession.mockReturnValueOnce(interrupt.promise);
       const closing = h.adapter.interruptSession('tab_early' as SessionId);
 
       await launched.onSessionIdResolved?.('tab_early', SESSION);
       expect(h.statsOwner.snapshot(SESSION)).not.toBeNull();
 
-      interrupt.resolve();
+      interrupt.resolve('ended');
       await closing;
 
       expect(h.statsOwner.snapshot(SESSION)).toBeNull();
@@ -3976,14 +3976,14 @@ describe('SdkAgentAdapter', () => {
       });
       const estimateRevision = live[0]?.sessionStats.revision ?? Infinity;
 
-      const interrupt = deferred<void>();
+      const interrupt = deferred<'ended'>();
       h.sessionLifecycle.endSession.mockReturnValueOnce(interrupt.promise);
       const stopping = h.adapter.interruptSession(SESSION as SessionId);
       await Promise.resolve();
       // The owner is released only after the teardown await.
       expect(live).toHaveLength(1);
 
-      interrupt.resolve();
+      interrupt.resolve('ended');
       await stopping;
 
       expect(live).toHaveLength(2);
@@ -5767,13 +5767,14 @@ describe('SdkAgentAdapter', () => {
       h.sessionLifecycle.endSession.mockImplementation(async (id) => {
         const rec = byTabId.get(id as string) ?? bySessionId.get(id as string);
         if (!rec) {
-          return;
+          return 'already-ended';
         }
         teardownIds.push(rec.realSessionId ?? rec.tabId);
         byTabId.delete(rec.tabId);
         if (rec.realSessionId) {
           bySessionId.delete(rec.realSessionId);
         }
+        return 'ended';
       });
 
       return {
