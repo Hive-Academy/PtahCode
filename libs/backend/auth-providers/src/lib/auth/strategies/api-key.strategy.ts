@@ -52,6 +52,7 @@ import {
   stripAnthropicApiVersionSuffix,
   ANTHROPIC_DIRECT_PROVIDER_ID,
   CLAUDE_CLI_PROVIDER_ID,
+  UNSLOTH_PROVIDER_ENTRY,
 } from '@ptah-extension/shared';
 import type { ITranslationProxy } from '../../translation';
 import {
@@ -624,14 +625,20 @@ export class ApiKeyStrategy implements IAuthStrategy {
       };
     }
 
-    if (!providerKey?.trim() && authEnvVar === 'ANTHROPIC_API_KEY') {
+    if (
+      !providerKey?.trim() &&
+      (authEnvVar === 'ANTHROPIC_API_KEY' ||
+        providerId === UNSLOTH_PROVIDER_ENTRY.id)
+    ) {
       // No env fallback for a provider whose key lives in ANTHROPIC_API_KEY.
       // That variable is the direct-Anthropic credential every
       // developer shell already carries, so a value found there cannot be
       // attributed to this provider, and taking it would send an Anthropic
       // key to a third-party host. Only a stored key configures it.
+      // Unsloth Studio issues its own key, so a shell ANTHROPIC_AUTH_TOKEN
+      // always belongs to another service and must not go to that server.
       this.logger.debug(
-        `[${this.name}] No provider key in SecretStorage for ${providerId}; environment fallback is disabled for providers keyed by ANTHROPIC_API_KEY`,
+        `[${this.name}] No provider key in SecretStorage for ${providerId}; environment fallback is disabled for this provider`,
       );
       return {
         configured: false,

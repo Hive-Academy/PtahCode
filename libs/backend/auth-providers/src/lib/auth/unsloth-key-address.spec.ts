@@ -1,10 +1,12 @@
 /**
  * Every route that takes the saved Unsloth key, with the real
  * `AuthSecretsService`: after the saved address changes, the key reaches no
- * env and no request.
+ * env and no request. Without a saved key, a token of the user's shell is
+ * never used for Unsloth.
  */
 import 'reflect-metadata';
 import axios from 'axios';
+import { AmbientEnvSeed, composeChildEnv } from '@ptah-extension/agent-sdk';
 import {
   AuthSecretsService,
   type ConfigManager,
@@ -217,5 +219,74 @@ describe('the saved Unsloth key after the address changed', () => {
     expect((await h.configure('z-ai')).providerEnv).toMatchObject(pair);
     expect((await h.oneShot('z-ai'))?.env).toMatchObject(pair);
     expect((await h.scoped('z-ai')).vars).toMatchObject(pair);
+  });
+});
+
+describe('a shell token without a saved Unsloth key', () => {
+  const AMBIENT = 'shell words of another service';
+  const shell = {
+    ANTHROPIC_AUTH_TOKEN: AMBIENT,
+    ANTHROPIC_API_KEY: AMBIENT,
+  };
+  const get = jest.spyOn(axios, 'get');
+  const original = { ...process.env };
+  beforeEach(() => {
+    get.mockReset();
+    get.mockResolvedValue({ data: { data: [{ id: 'local-model' }] } });
+    Object.assign(process.env, shell);
+  });
+  afterEach(() => {
+    process.env = { ...original };
+  });
+  afterAll(() => get.mockRestore());
+
+  it.each([HOME, OTHER])('does not configure chat for %s', async (url) => {
+    const h = setup({ [URL_KEY]: url }, {});
+    const refused = await h.configure(ID, shell);
+    expect(refused.configured).toBe(false);
+    expect(refused.providerEnv).toBeUndefined();
+    expect(refused.errorMessage).toContain('No API key configured');
+    expect(JSON.stringify(refused)).not.toContain(AMBIENT);
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('reaches no one-shot, lane or workspace env and no model list', async () => {
+    const h = setup({}, {});
+    await expect(h.oneShot()).rejects.toThrow(/not configured/);
+    await expect(h.scoped()).rejects.toThrow(/not configured/);
+    expect(await h.profile()).toMatchObject({ ok: false });
+    expect(await h.secrets.hasProviderKey(ID)).toBe(false);
+    expect(await h.list()).toMatchObject({
+      models: [],
+      failureReason: 'no-key',
+    });
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('stays out of the child env when a Studio key is saved', async () => {
+    const h = setup();
+    expect((await h.configure(ID, shell)).providerEnv).toMatchObject({
+      ANTHROPIC_AUTH_TOKEN: FAKE,
+    });
+    const child = composeChildEnv(
+      shell,
+      new AmbientEnvSeed(shell),
+      await h.scoped(),
+    );
+    expect(child).toMatchObject({
+      ANTHROPIC_BASE_URL: HOME,
+      ANTHROPIC_AUTH_TOKEN: FAKE,
+    });
+    expect(JSON.stringify(child)).not.toContain(AMBIENT);
+    expect(JSON.stringify((await h.oneShot())?.env)).not.toContain(AMBIENT);
+    expect(JSON.stringify(await h.profile())).not.toContain(AMBIENT);
+  });
+
+  it('still configures another provider with an env fallback', async () => {
+    const h = setup({}, {});
+    expect(await h.configure('z-ai', shell)).toMatchObject({
+      configured: true,
+      providerEnv: { ANTHROPIC_AUTH_TOKEN: AMBIENT },
+    });
   });
 });
