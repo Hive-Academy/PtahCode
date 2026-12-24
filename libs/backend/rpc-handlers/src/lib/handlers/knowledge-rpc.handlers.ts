@@ -349,6 +349,18 @@ export class KnowledgeRpcHandlers {
       'knowledge:commitSource',
       schemas.KnowledgeCommitSourceParamsSchema,
       async ({ sourceId }) => {
+        // Stores only what the user could see in the review. A stopped
+        // extraction leaves the source in review with files not yet read, and
+        // a resume would read and embed them with no second review. Refuse
+        // instead: a new preparation resumes the extraction and stops at the
+        // review again.
+        this.requireSource(sourceId);
+        if (this.store.getStageCursor(sourceId, 'extract')?.state !== 'done') {
+          throw new RpcUserError(
+            'Extraction did not finish, so some files are not in the review. Prepare the source again, review all documents, and then store them.',
+            'INVALID_PARAMS',
+          );
+        }
         // Resumes at the review stop instead of restarting: the local stages
         // are already committed, so storing only has to embed what was kept.
         const outcome = await this.start(sourceId, false, false).completion;

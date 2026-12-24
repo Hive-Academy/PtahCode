@@ -467,4 +467,58 @@ describe('KnowledgeRpcHandlers', () => {
     ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
     finish({ cancelled: false });
   });
+
+  describe('commit after a stopped extraction', () => {
+    function seedSource(): string {
+      return store.addSource({
+        baseId: seedBase(),
+        kind: 'markdown-folder',
+        title: 'Docs',
+        rootPath: PRIVATE_PATH,
+        capturedDate: '2026-01-01',
+      }).id;
+    }
+
+    it('refuses to store, and does not extract or embed the unseen files', async () => {
+      const sourceId = seedSource();
+      prepare.mockResolvedValue({ cancelled: true });
+      await call('knowledge:prepareSource', { sourceId });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(store.getSource(sourceId)?.syncState).toBe('review');
+      expect(prepare).toHaveBeenCalledTimes(1);
+
+      await expect(
+        call('knowledge:commitSource', { sourceId }),
+      ).rejects.toMatchObject({
+        errorCode: 'INVALID_PARAMS',
+        message: expect.stringContaining('Prepare the source again'),
+      });
+      expect(prepare).toHaveBeenCalledTimes(1);
+    });
+
+    it('stores the reviewed documents when the extraction finished', async () => {
+      const sourceId = seedSource();
+      store.setStageCursor({
+        sourceId,
+        stage: 'extract',
+        completed: 1,
+        total: 1,
+        state: 'done',
+        cursor: null,
+      });
+      prepare.mockResolvedValue({
+        cancelled: false,
+        keptDocumentCount: 1,
+        chunkCount: 2,
+        excludedDocumentCount: 0,
+      });
+      await expect(
+        call('knowledge:commitSource', { sourceId }),
+      ).resolves.toMatchObject({ storedDocumentCount: 1, storedChunkCount: 2 });
+      expect(prepare).toHaveBeenCalledWith(
+        sourceId,
+        expect.objectContaining({ stopAtReview: false }),
+      );
+    });
+  });
 });
