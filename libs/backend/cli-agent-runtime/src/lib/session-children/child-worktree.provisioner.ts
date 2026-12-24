@@ -4,8 +4,9 @@
  *
  * Every git call is an argument array through `execGit` (no shell), with the
  * worktree timeout and, in Electron, the off-thread process spawner. The
- * directory name comes from `resolveWorktreePath` (hashed, no traversal) and
- * the created path is checked by realpath containment in the root.
+ * directory name comes from `resolveWorktreePath` (hashed, no traversal). The
+ * target's nearest existing ancestor is checked by realpath containment in the
+ * root before the checkout, and the created path again after it.
  *
  * Rollback removes only what this call created and reports every step; it
  * never throws and never hides a failed step.
@@ -37,7 +38,7 @@ import {
   type ExecGitOptions,
   resolveWorktreePath,
 } from '@ptah-extension/vscode-core';
-import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import { SDK_TOKENS, insideNotesWorkspace } from '@ptah-extension/agent-sdk';
 import type {
   SessionChildRollbackStep,
   SessionSpawnRefusalCode,
@@ -161,6 +162,13 @@ export class ChildWorktreeProvisioner {
           }
 
           const worktreePath = resolveWorktreePath(root, branch);
+          // Git follows a linked parent, so check it before anything is written.
+          if (!insideNotesWorkspace(root, worktreePath)) {
+            return refuse(
+              'worktree-outside-workspace',
+              `the worktree ${worktreePath} resolves outside ${root}`,
+            );
+          }
           const journal = await readPendingWorktreeCheckout(
             commonDir,
             worktreePath,
