@@ -39,8 +39,74 @@ const REFUSED_SEQUENCES: readonly RefusedSequence[] = [
   { text: '>', label: '">"' },
 ];
 
-/** Other shells run code from a glob qualifier or a process substitution. */
-const SHELL_CODE_PATTERN = /[*?\])=]\(/;
+/** A git brace form with no list and no range inside. */
+const GIT_BRACE_FORM = /[@^]\{(?:(?!\.\.)[^{},])+\}/g;
+
+/** Plain word characters: no quote, backslash, `$`, `(`, `)`, `{`, `}`, `!`, `~` or `^`. */
+const PLAIN_WORD = /^[A-Za-z0-9_\-./:=@,+%#*?[\]]+(?:[~^]\d*)*$/;
+/** A control character, which can end or change a line for some shell. */
+// eslint-disable-next-line no-control-regex -- the point is to match control characters
+const CONTROL_CHARACTER = /[\x00-\x08\x0a-\x1f\x7f]/;
+/** What a double-quoted text must not hold: an expansion, an escape or a history mark. */
+// eslint-disable-next-line no-control-regex -- the point is to match control characters
+const DOUBLE_QUOTE_TRIGGER = /[$`\\!\x00-\x08\x0a-\x1f\x7f]/;
+
+/** One run of unquoted characters inside a word, between quotes or blanks. */
+function isPlainSegment(segment: string, atWordStart: boolean, atWordEnd: boolean): boolean {
+  // Only the git forms `@{upstream}`, `HEAD@{1}` and `rev^{commit}` may hold braces.
+  const word = segment.replace(GIT_BRACE_FORM, '');
+  if (word.length === 0) return true;
+  // `=word` expands to a path and `#` at a word start begins a comment.
+  if (atWordStart && /^[=#]/.test(word)) return false;
+  if (/[~^]/.test(word) && !atWordEnd) return false;
+  // A word start `~` is a home directory, `^` at a word start is a glob.
+  if (atWordStart && word.startsWith('~')) return /^~(?:\/[A-Za-z0-9_\-./:=@,+%*?[\]]*)?$/.test(word) || word === '~';
+  return PLAIN_WORD.test(word);
+}
+
+/**
+ * The strict accepted form. A command is trusted only when every word is made
+ * of plain characters and of quoted text with no expansion in it. A shell can
+ * run code or expand a word from many other characters (zsh glob qualifiers,
+ * bash extended globs, braces, `$`, backslash escapes, ANSI-C quotes), so
+ * this matcher names what it accepts and refuses all the rest.
+ *
+ * - Plain word characters: letters, digits and `_ - . / : = @ , + %` and `#` inside a word, plus the
+ *   glob characters `* ? [ ]` (git refuses those separately), a trailing `~N`
+ *   or `^N`, and the git brace forms `@{1}` and `^{tree}`.
+ * - Single quotes: any text without a control character.
+ * - Double quotes: text without `$`, a backtick, a backslash, `!` or a control character.
+ * - A quote that is not closed is not accepted.
+ */
+function isStrictForm(command: string): boolean {
+  const length = command.length;
+  let index = 0;
+  let atWordStart = true;
+  while (index < length) {
+    const char = command[index];
+    if (char === ' ' || char === '\t') {
+      atWordStart = true;
+      index += 1;
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      const close = command.indexOf(char, index + 1);
+      if (close < 0) return false;
+      const text = command.slice(index + 1, close);
+      if (char === "'" ? CONTROL_CHARACTER.test(text) : DOUBLE_QUOTE_TRIGGER.test(text)) return false;
+      index = close + 1;
+      atWordStart = false;
+      continue;
+    }
+    let end = index;
+    while (end < length && !/[\s'"]/.test(command[end])) end += 1;
+    const atWordEnd = end >= length || /\s/.test(command[end]);
+    if (!isPlainSegment(command.slice(index, end), atWordStart, atWordEnd)) return false;
+    index = end;
+    atWordStart = false;
+  }
+  return true;
+}
 
 /**
  * The git option that makes an otherwise read-only command write to a file the
@@ -53,9 +119,6 @@ function writesNamedFile(token: string): boolean {
   const word = token.replace(/['"\\]/g, '');
   return word === '--output' || word.startsWith('--output=');
 }
-
-/** A git brace form with no list and no range inside. */
-const GIT_BRACE_FORM = /[@^]\{(?:(?!\.\.)[^{},])+\}/g;
 
 /**
  * A word that the shell expands in a way this matcher cannot follow: a
@@ -111,10 +174,10 @@ export function evaluateUnattendedBash(
       }
     }
 
-    if (SHELL_CODE_PATTERN.test(command)) {
+    if (!isStrictForm(command)) {
       return {
         allowed: false,
-        reason: 'the command has a glob qualifier or substitution that can run code',
+        reason: 'the command has a character or expansion that the shell can use to run other code',
       };
     }
 

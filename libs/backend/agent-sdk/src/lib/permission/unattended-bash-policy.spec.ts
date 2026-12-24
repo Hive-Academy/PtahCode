@@ -190,4 +190,55 @@ describe('evaluateUnattendedBash', () => {
   it.each(['git diff --stat', 'git log --oneline -5', 'git show HEAD'])('still allows %s', (command) => {
     expect(evaluateUnattendedBash(command, ['git diff', 'git log', 'git show']).allowed).toBe(true);
   });
+
+  describe('strict accepted form', () => {
+    const LIST = ['git log', 'git diff', 'git commit', 'git add', 'git status', 'git push', 'npm run', 'npx nx', 'npx jest', 'ls', 'echo'];
+
+    it.each([
+      'ls *(.)',
+      "git log *(e:'touch x':)",
+      'git log @(--output=x)',
+      'ls +(a|b)',
+      'ls !(x)',
+      'ls ?(x)',
+      'git log *(x)',
+      'ls {a,b}',
+      'ls a{1..3}',
+      'ls $(x)',
+      'cat $\'x\'',
+      'echo a\\ b',
+      'echo "a$HOME"',
+      'echo "a!b"',
+      'echo "unclosed',
+      "echo 'unclosed",
+      'echo ~root',
+      'echo é',
+      'ls ^a',
+      'ls =ls',
+      'echo #x',
+    ])('refuses a character or form outside the accepted set: %s', (command) => {
+      expect(evaluateUnattendedBash(command, LIST).allowed).toBe(false);
+    });
+
+    it.each([
+      'git commit -m "feat(scope): msg"',
+      "git commit -m 'feat!: breaking'",
+      'git log -- src/*.ts',
+      'git diff HEAD -- src/*.ts',
+      'git diff HEAD~2 HEAD^',
+      'git status',
+      'git add -A',
+      'git push -u origin fix/branch-name',
+      'npm run test',
+      'npx nx test agent-sdk',
+      'npx nx run-many -t test -p a,b',
+      'npx jest path/to/file.spec.ts',
+      "npx jest -t 'should (do) x'",
+      'npx jest src/app/[id]/page.spec.ts',
+      'ls ~/projects',
+      'echo a#b',
+    ])('still allows %s', (command) => {
+      expect(evaluateUnattendedBash(command, LIST).allowed).toBe(true);
+    });
+  });
 });
