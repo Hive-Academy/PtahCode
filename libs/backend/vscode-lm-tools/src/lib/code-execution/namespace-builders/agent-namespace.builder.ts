@@ -882,7 +882,7 @@ export function buildAgentNamespace(
           const warning = [
             formatIgnoredPinWarning(spawned).trim(),
             limitedByChild
-              ? 'This lane loads only user settings. Project instructions and project settings are not loaded, so put the rules that the work needs in the brief.'
+              ? 'This lane loads only user settings, so project settings are not loaded. A Claude lane gets the project CLAUDE.md as plain text, cut at 20000 characters. Put any other rules that the work needs in the brief.'
               : '',
           ]
             .filter(Boolean)

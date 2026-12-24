@@ -535,7 +535,7 @@ describe('buildAgentNamespace — spawn (non-ptahCli)', () => {
     const result = await runWithMcpRequestContext({ callerAgentId: 'lane-1' }, () =>
       buildAgentNamespace(deps).spawn({ workingDirectory: '/work/tree', task: 't', cli: 'claude', pinReason: 'test pin' } as never),
     );
-    expect((result as { notice?: string }).notice).toContain('Project instructions and project settings are not loaded');
+    expect((result as { notice?: string }).notice).toContain('project settings are not loaded. A Claude lane gets the project CLAUDE.md as plain text');
     const { deps: freeDeps, mocks: freeMocks } = makeDeps();
     freeMocks.processManager.spawn.mockResolvedValue({ agentId: 'a2', status: 'running' });
     const free = await buildAgentNamespace(freeDeps).spawn({ task: 't', cli: 'claude', pinReason: 'test pin' } as never);
