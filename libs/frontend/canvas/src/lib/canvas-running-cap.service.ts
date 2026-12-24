@@ -140,7 +140,7 @@ export class CanvasRunningCapService {
                 : { kind: 'failed' },
             ),
           () => {
-            // degradation-audit: optional-capability - an unreadable setting keeps the last known limit and is tried again.
+            // An unreadable setting keeps the last known limit and is tried again.
             read.finish({ kind: 'failed' });
           },
         );
