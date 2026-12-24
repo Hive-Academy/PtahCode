@@ -22,7 +22,19 @@
 
 import { buildUnavailableNamespace } from '../unavailable-namespace';
 import 'reflect-metadata';
-import { LANE_ROUTING_TOKENS, UserLanePinRegistry, userLaneInventory } from '@ptah-extension/lane-routing';
+import {
+  DecisionGuard,
+  DecisionModelConfig,
+  LANE_ROUTING_TOKENS,
+  RouteDecideService,
+  UserLanePinRegistry,
+  userLaneInventory,
+} from '@ptah-extension/lane-routing';
+import {
+  createMockSecretStorage,
+  createMockStateStorage,
+  createMockWorkspaceProvider,
+} from '@ptah-extension/platform-core/testing';
 import { buildRouteNamespace } from '../namespace-builders/route-namespace.builder';
 
 import * as fs from 'fs';
@@ -5403,6 +5415,164 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
     const { text, isError } = agentToolResult(res);
     expect(isError).toBe(true);
     expect(text).toBe('Tool ptah_agent_spawn failed: no slot');
+  });
+});
+
+describe('protocol-handlers › ptah_agent_spawn limited child lane routing', () => {
+  function limitedHttpFixture() {
+    const routingLogger = { info: jest.fn(), debug: jest.fn(), warn: jest.fn(), error: jest.fn() };
+    const spawn = jest.fn().mockResolvedValue({
+      agentId: 'a-1',
+      cli: 'claude',
+      status: 'running',
+      startedAt: '2026-12-01T00:00:00Z',
+    });
+    const service = new RouteDecideService({
+      logger: routingLogger,
+      guard: new DecisionGuard(routingLogger, { fetch: () => Promise.reject(new Error('unexpected guard probe')) }),
+      config: new DecisionModelConfig(
+        createMockWorkspaceProvider(),
+        createMockSecretStorage(),
+        createMockStateStorage(),
+        routingLogger,
+      ),
+      rotationSetting: { isEnabled: () => false },
+      rotation: {
+        load: () => ({ state: { version: 1, entries: [] }, reason: null }),
+        save: async () => ({ persisted: true }),
+      },
+      matrix: {
+        load: async () => ({
+          outcomeFigures: () => null,
+          reasons: [],
+          resolve: (family, model, taskKind) => ({
+            family,
+            model,
+            profileModel: '*',
+            taskKind,
+            cell: { kind: 'unknown' as const },
+            score: 50,
+            noProfile: true,
+          }),
+        }),
+      },
+    });
+    const agent = buildAgentNamespace({
+      agentProcessManager: Object.assign(Object.create(AgentProcessManager.prototype) as AgentProcessManager, {
+        spawn,
+        beginSpawn: jest.fn(() => ({ agentId: 'a-1', startedAt: '2026-12-01T00:00:00Z' })),
+        executeSpawn: (_ticket: unknown, req: unknown) => spawn(req),
+        markSpawnReplied: jest.fn(() => true),
+        failSpawn: jest.fn(),
+        getStatus: jest.fn(() => []),
+        resumeRecord: jest.fn(),
+        findAgentInfo: jest.fn((id: string) =>
+          id === 'limited-lane' ? { limitedByChild: true, effectivePolicy: { permission: 'ask' } } : undefined,
+        ),
+      }),
+      cliDetectionService: Object.assign(Object.create(CliDetectionService.prototype) as CliDetectionService, {
+        detectAll: jest.fn().mockResolvedValue([
+          { cli: 'codex', installed: true, messagingMode: 'steer' },
+          { cli: 'claude', installed: true, messagingMode: 'queue' },
+        ]),
+      }),
+      getWorkspaceRoot: () => '/ws',
+      logger: buildDeps().logger,
+      getParentLevel: (id) => (id === 'child-ask' ? 'ask' : 'yolo'),
+      isChildCaller: (id) => id === 'child-ask' || id === 'child-yolo',
+    });
+    const route = buildRouteNamespace({
+      agent,
+      hasIDECapabilities: false,
+      readSpawnRoutingPolicy: () => 'enforce',
+      container: {
+        isRegistered: (token, recursive) =>
+          recursive === true && token === LANE_ROUTING_TOKENS.ROUTE_DECIDE_SERVICE,
+        resolve: <T>() => service as T,
+      },
+    });
+    const deps = buildDeps({ ptahAPI: buildPtahAPIStub({ agent, route }) });
+    return { deps, spawn };
+  }
+
+  it('prefixes [limited-child-lane-refused] on HTTP unknown-lane refusal when a limited child pins a non-Claude lane', async () => {
+    const { deps, spawn } = limitedHttpFixture();
+
+    const res = await handleMCPRequest(
+      makeRequest({
+        id: 'limited-http-pin',
+        _callerSessionId: 'child-ask',
+        method: 'tools/call',
+        params: {
+          name: 'ptah_agent_spawn',
+          arguments: { task: 'Review', cli: 'codex', pinReason: 'user requested codex' },
+        },
+      }),
+      deps,
+    );
+
+    expect(spawn).not.toHaveBeenCalled();
+    const { text, isError } = agentToolResult(res);
+    expect(isError).toBe(true);
+    expect(text).toBe('Error: [limited-child-lane-refused] unknown lane codex');
+  });
+
+  it('prefixes [limited-child-lane-refused] on HTTP refusal when a lane started by a limited child pins a non-Claude lane', async () => {
+    const { deps, spawn } = limitedHttpFixture();
+
+    const res = await handleMCPRequest(
+      makeRequest({
+        id: 'limited-lane-http-pin',
+        _callerAgentId: 'limited-lane',
+        method: 'tools/call',
+        params: {
+          name: 'ptah_agent_spawn',
+          arguments: { task: 'Review', cli: 'codex', pinReason: 'user requested codex' },
+        },
+      }),
+      deps,
+    );
+
+    expect(spawn).not.toHaveBeenCalled();
+    const { text, isError } = agentToolResult(res);
+    expect(isError).toBe(true);
+    expect(text).toBe('Error: [limited-child-lane-refused] unknown lane codex');
+  });
+
+  it('allows an unlimited caller to pin codex and keeps exact refusal message for an unknown lane', async () => {
+    const { deps, spawn } = limitedHttpFixture();
+
+    const allowed = await handleMCPRequest(
+      makeRequest({
+        id: 'unlimited-http-codex',
+        _callerSessionId: 'child-yolo',
+        method: 'tools/call',
+        params: {
+          name: 'ptah_agent_spawn',
+          arguments: { task: 'Review', cli: 'codex', pinReason: 'user requested codex' },
+        },
+      }),
+      deps,
+    );
+    expect(agentToolResult(allowed).isError).toBeFalsy();
+    expect(spawn).toHaveBeenCalledWith(expect.objectContaining({ cli: 'codex' }));
+
+    const unknown = await handleMCPRequest(
+      makeRequest({
+        id: 'unlimited-http-kimi',
+        _callerSessionId: 'child-yolo',
+        method: 'tools/call',
+        params: {
+          name: 'ptah_agent_spawn',
+          arguments: { task: 'Review', cli: 'kimi', pinReason: 'user requested kimi' },
+        },
+      }),
+      deps,
+    );
+    const { text, isError } = agentToolResult(unknown);
+    expect(isError).toBe(true);
+    expect(text).toBe('Error: unknown lane kimi');
+    expect(text).not.toContain('[limited-child-lane-refused]');
   });
 });
 

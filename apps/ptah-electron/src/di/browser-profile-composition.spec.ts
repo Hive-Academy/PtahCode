@@ -9,7 +9,10 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { container as root, type DependencyContainer } from 'tsyringe';
-import { SessionChildRegistry } from '@ptah-extension/cli-agent-runtime';
+import {
+  CLI_AGENT_RUNTIME_TOKENS,
+  SessionChildRegistry,
+} from '@ptah-extension/cli-agent-runtime';
 import {
   FILE_BASED_SETTINGS_DEFAULTS,
   PLATFORM_TOKENS,
@@ -116,6 +119,17 @@ describe('browser profile host', () => {
       } as unknown as SessionChildRegistry,
     });
     expect(kindOf('child')).toBe('child');
+    expect(kindOf('s1')).toBe('main');
+  });
+
+  it('counts a restored limited child as a child with an empty registry', () => {
+    container.register(SessionChildRegistry, {
+      useValue: { isChild: () => false } as unknown as SessionChildRegistry,
+    });
+    container.register(CLI_AGENT_RUNTIME_TOKENS.SESSION_SPAWNER, {
+      useValue: { isChildSession: (id: string) => id === 'restored' },
+    });
+    expect(kindOf('restored')).toBe('child');
     expect(kindOf('s1')).toBe('main');
   });
 

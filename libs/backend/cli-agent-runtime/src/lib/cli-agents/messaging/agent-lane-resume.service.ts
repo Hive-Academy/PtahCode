@@ -22,7 +22,7 @@ import type {
   PtahCliResumeParams,
 } from './lane-resumers/ptah-cli-lane-resumer';
 import { SystemCliLaneResumer } from './lane-resumers/system-cli-lane-resumer';
-import type { ParentLaneLevel } from './parent-lane-level';
+import type { LimitedParent, ParentLaneLevel } from './parent-lane-level';
 import { LANE_IMAGES_NEED_RUNNING_TEXT } from './agent-effective-capabilities';
 
 export class CodexProviderResumeError extends LaneResumeError {
@@ -99,13 +99,14 @@ export class AgentLaneResumeService {
     private readonly manager: Pick<
       AgentProcessManager,
       'spawn' | 'prepareSdkHandleSpawn' | 'releaseIdleForResume' | 'findAgentInfo'
-    > & Partial<Pick<AgentProcessManager, 'assertCodexResume'>>,
+    > & Partial<Pick<AgentProcessManager, 'assertCodexResume' | 'resumeRecord'>>,
     private readonly ptahCli: Pick<PtahCliLaneResumer, 'resume' | 'resumePtahCli'>,
     private readonly parentLevel?: ParentLaneLevel,
     private readonly lastModel?: LaneResumeModelLookup,
     private readonly fileExists: (path: string) => boolean = existsSync,
+    private readonly limitedParent?: LimitedParent,
   ) {
-    this.system = new SystemCliLaneResumer(manager, parentLevel);
+    this.system = new SystemCliLaneResumer(manager, parentLevel, limitedParent);
   }
 
   /**
@@ -157,7 +158,7 @@ export class AgentLaneResumeService {
       const bound = new SystemCliLaneResumer({
         releaseIdleForResume: (id) => this.manager.releaseIdleForResume(id),
         spawn: (request) => this.manager.spawn({ ...request, nativeConnectionId }),
-      }, this.parentLevel);
+      }, this.parentLevel, this.limitedParent);
       return bound.resume(resumed, task, files, images);
     }
     if (hasImages) return this.system.resume(resumed, task, files, images);
@@ -184,11 +185,32 @@ export class AgentLaneResumeService {
     }
     const model = request.model === undefined && previous && previous.cli === request.cli
       ? (await this.withResumeModel(previous)).model : undefined;
+    // A lane of a limited child resumes at the level it ran at, never at a default.
+    // Both the previous agent and the record of the CLI session can carry a mark.
+    const session = this.manager.resumeRecord?.(request.resumeSessionId, request.cli);
+    const marked = previous?.limitedByChild === true || session?.limitedByChild === true;
+    const unrestricted = !marked
+      && (previous?.unrestrictedByChild === true || session?.unrestrictedByChild === true);
+    const limited = marked || this.limitedParent?.(request.parentSessionId, unrestricted) === true;
+    // A level from the caller counts only when it is below yolo.
+    const requested = request.resumePolicy?.permission && request.resumePolicy.permission !== 'yolo'
+      ? request.resumePolicy : undefined;
+    const storedPolicy = previous?.effectivePolicy?.permission
+      && previous.effectivePolicy.permission !== 'yolo' ? previous.effectivePolicy : undefined;
+    const limitedPolicy = limited
+      ? strictestPolicy(requested, storedPolicy)
+      : undefined;
     return this.manager.spawn({ ...forwarded,
+      ...(limitedPolicy ? {
+        resumePolicy: limitedPolicy,
+        permission: limitedPolicy.permission,
+        ...(limitedPolicy.network ? { network: limitedPolicy.network } : {}),
+      } : {}),
       ...(nativeConnectionId && previous ? { nativeConnectionId } : {}),
       ...(model ? { model } : {}),
       ...(this.parentLevel && request.parentSessionId
         ? { parentLevel: this.parentLevel(request.parentSessionId) } : {}),
+      ...(limited ? { limitedByChild: true } : unrestricted ? { unrestrictedByChild: true } : {}),
     });
   }
 
@@ -229,6 +251,32 @@ export class AgentLaneResumeService {
     params: PtahCliResumeParams,
     workspaceRoot: string,
   ): Promise<SpawnAgentResult> {
-    return this.ptahCli.resumePtahCli(params, workspaceRoot);
+    // The stored record of the thread decides too, not only the caller fields.
+    const stored = this.manager.resumeRecord?.(params.cliSessionId, 'ptah-cli');
+    return this.ptahCli.resumePtahCli(
+      {
+        ...params,
+        ...(stored?.limitedByChild ? { limitedByChild: true } : {}),
+        ...(stored?.unrestrictedByChild ? { unrestrictedByChild: true } : {}),
+      },
+      workspaceRoot,
+    );
   }
+}
+
+const LIMITED_RANK: Record<string, number> = { plan: 0, ask: 1, 'auto-edit': 2 };
+
+/**
+ * A caller level never raises a limited lane above its stored level. With no
+ * stored level (or a yolo one) the lane is capped at plan.
+ */
+function strictestPolicy(
+  requested: SpawnAgentRequest['resumePolicy'],
+  stored: SpawnAgentRequest['resumePolicy'],
+): NonNullable<SpawnAgentRequest['resumePolicy']> {
+  if (!stored) return { permission: 'plan' };
+  if (!requested) return stored;
+  const rank = (p: NonNullable<SpawnAgentRequest['resumePolicy']>) =>
+    LIMITED_RANK[p.permission as string] ?? 0;
+  return rank(requested) < rank(stored) ? requested : stored;
 }

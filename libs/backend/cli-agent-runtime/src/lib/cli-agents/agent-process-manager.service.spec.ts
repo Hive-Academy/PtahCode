@@ -1697,7 +1697,10 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       );
     });
 
-    it('passes a privileged, phase-scoped Ptah MCP binding to the Kimi ACP peer', async () => {
+    it.each([
+      [undefined, 'privileged', undefined],
+      ['plan', 'lane-report', undefined],
+    ] as const)('issues a phase-scoped Kimi MCP binding for permission %s with capability %s (limitedByChild %s)', async (permission, capability, limitedByChild) => {
       const port = 51821;
       const workingDirectory = '/workspace/root';
       const token = 'a'.repeat(43);
@@ -1735,6 +1738,8 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         const { agentId } = await harness.manager.spawn({
           task: 'Use Ptah tools',
           cli: 'kimi',
+          permission,
+          ...(limitedByChild ? { limitedByChild } : {}),
           workingDirectory,
           phase: phaseDispatch(['ptah_task_create']),
         });
@@ -1744,7 +1749,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
             kind: 'agent',
             agentId,
             workspaceRoot: workingDirectory,
-            capability: 'privileged',
+            capability,
             phaseKind: 'implement',
             disallowedTools: ['ptah_task_create'],
           },
@@ -2494,6 +2499,44 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       },
     );
 
+    it.each(
+      (['pi', 'codex', 'kimi', 'cursor', 'grok'] as const).flatMap((cli) =>
+        (['ask', 'auto-edit', 'plan', undefined] as const).map((level) => [cli, level] as const),
+      ),
+    )('refuses a %s lane at %s for a limited child before the adapter runs', async (cli, permission) => {
+      await expect(
+        manager.spawn({
+          task: 'Task',
+          cli,
+          workingDirectory: '/workspace/root',
+          limitedByChild: true,
+          ...(permission ? { permission } : {}),
+        }),
+      ).rejects.toThrow('[limited-child-lane-refused]');
+      expect(sdkAdapter.runSdk as jest.Mock).not.toHaveBeenCalled();
+    });
+
+    it.each(['pi', 'codex', 'kimi'] as const)(
+      'does not refuse a %s lane of a caller with no limit, at any level',
+      async (cli) => {
+        for (const permission of ['plan', 'ask', 'auto-edit', 'yolo', undefined] as const) {
+          await manager.spawn({
+            task: 'Task',
+            cli,
+            workingDirectory: '/workspace/root',
+            ...(permission ? { permission } : {}),
+          }).catch((error: unknown) => {
+            expect(String(error)).not.toContain('limited-child-lane-refused');
+          });
+        }
+      },
+    );
+
+    it('does not mark or refuse a Pi lane of a top-level caller', async () => {
+      const runSdkCall = await spawnPi();
+      expect(runSdkCall).not.toHaveProperty('limitedByChild');
+    });
+
     it('is undefined for Pi when neither a setting nor a UI effort is set', async () => {
       setupVscodeConfig({ piReasoningEffort: '' });
 
@@ -3148,6 +3191,36 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       expect(
         (sdkAdapter.runSdk as jest.Mock).mock.calls[0][0].resumeSessionId,
       ).toBeUndefined();
+    });
+
+    it('keeps limitedByChild when the gate turns a resume of a limited lane into a fresh handoff', async () => {
+      manager.restoreAgents(
+        [
+          {
+            cliSessionId: SESSION,
+            cli: 'claude',
+            agentId: 'limited-previous' as CliSessionReference['agentId'],
+            task: 'Implement the parser',
+            startedAt: '2026-10-04T08:00:00.000Z',
+            completedAt: '2026-10-04T08:01:00.000Z',
+            status: 'stopped',
+            limitedByChild: true,
+            effectivePolicy: { permission: 'plan' },
+          },
+        ],
+        '/workspace/root',
+      );
+      resumeGate.evaluate.mockResolvedValueOnce({
+        decision: 'fresh', reason: 'lifetime budget expired', contextTokens: null, source: 'estimate', idleMs: 0,
+      });
+      const result = await manager.spawn({
+        task: 'Continue', cli: 'claude', workingDirectory: '/workspace/root',
+        resumeSessionId: SESSION, permission: 'plan',
+      });
+      expect(result.resumeDecision?.decision).toBe('fresh');
+      const call = (sdkAdapter.runSdk as jest.Mock).mock.calls[0][0];
+      expect(call.resumeSessionId).toBeUndefined();
+      expect(call.limitedByChild).toBe(true);
     });
 
     it('links a fresh handoff of a restored lane to the record it resumes (F2)', async () => {

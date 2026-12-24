@@ -3,7 +3,7 @@ import { container } from 'tsyringe';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BackgroundRunOwner, type BackgroundRunRequest, type BackgroundRunTarget } from '@ptah-extension/agent-sdk';
+import { BackgroundRunOwner, SDK_TOKENS, type BackgroundRunRequest, type BackgroundRunTarget } from '@ptah-extension/agent-sdk';
 import { CodexBackgroundRunner } from '@ptah-extension/cli-agent-runtime';
 import { AUTH_PROVIDERS_TOKENS, CodexAccountRefService, CodexHomeAuthService, NativeApiKeyAccess } from '@ptah-extension/auth-providers';
 import {
@@ -26,6 +26,10 @@ import {
   createElectronCodexScopeFactory,
   resolveElectronCodexUsageRef,
 } from './codex-runtime-composition';
+import {
+  createElectronCodexControls,
+  createElectronCodexSessionState,
+} from './codex-session-binding';
 
 jest.mock('@ptah-extension/codex-runtime', () => ({
   ...jest.requireActual('@ptah-extension/codex-runtime'),
@@ -88,6 +92,34 @@ describe('Electron Codex usage references', () => {
     } finally {
       await rm(home, { recursive: true, force: true });
     }
+  });
+});
+
+describe('Electron Codex session controls', () => {
+  it('store the level the user sets in a stopped session on its session record', async () => {
+    const id = SessionId.from('77777777-7777-4777-8777-777777777777');
+    const scope = container.createChildContainer();
+    scope.registerInstance(SDK_TOKENS.CODEX_CHAT_ADAPTER, {
+      getSessionToken: () => null,
+    });
+    const store = {
+      getChildUserLevel: jest.fn(async () => undefined),
+      setChildUserLevel: jest.fn(async () => 'written' as const),
+    };
+    const { controls } = createElectronCodexControls(
+      scope,
+      {
+        settingsStore: { readGlobal: jest.fn(), writeGlobal: jest.fn(async () => undefined) },
+      } as never,
+      createElectronCodexSessionState(scope),
+      { settings: () => ({ workspacePath: '/workspace' }) } as never,
+      {} as never,
+      { streamEventsToWebview: jest.fn() },
+      { store, logger: { warn: jest.fn() } },
+    );
+    await controls.setPermission(id, 'plan', { applyTo: 'global' });
+    expect(store.setChildUserLevel).toHaveBeenCalledWith(id, 'plan');
+    await scope.dispose();
   });
 });
 
