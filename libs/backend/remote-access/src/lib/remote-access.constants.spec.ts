@@ -2,7 +2,7 @@ import {
   MESSAGE_TYPES,
   REMOTE_ACCESS_RPC_METHOD_NAMES,
   REMOTE_ACCESS_RPC_PARAMS_SCHEMAS,
-  isRemoteAccessMessageType,
+  isDesktopOnlyMessageType,
 } from '@ptah-extension/shared';
 import { REMOTE_FIRE_AND_FORGET_TYPES } from './ports';
 import {
@@ -156,9 +156,9 @@ describe('remote access contracts', () => {
       MESSAGE_TYPES.REMOTE_ACCESS_PAIRING_CODE_ENDED,
       'remoteAccess:future',
     ]) {
-      expect(isRemoteAccessMessageType(type)).toBe(true);
+      expect(isDesktopOnlyMessageType(type)).toBe(true);
     }
-    expect(isRemoteAccessMessageType('other:remoteAccess:future')).toBe(false);
+    expect(isDesktopOnlyMessageType('other:remoteAccess:future')).toBe(false);
     expect(REMOTE_FIRE_AND_FORGET_TYPES).toEqual([
       MESSAGE_TYPES.SDK_PERMISSION_RESPONSE,
       MESSAGE_TYPES.SDK_PERMISSION_CLOSE,

@@ -89,6 +89,7 @@ export {
   LanePlanLimitsRpcHandlers,
   CliSetupRpcHandlers,
   BrowserProfileRpcHandlers,
+  GithubSetupRpcHandlers,
   BROWSER_PROFILE_ADMIN_TOKEN,
   type IBrowserProfileAdmin,
   asAuthCommandRunner,

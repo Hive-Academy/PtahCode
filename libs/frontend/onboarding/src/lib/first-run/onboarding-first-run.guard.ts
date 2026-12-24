@@ -4,17 +4,15 @@ import { VSCodeService } from '@ptah-extension/core';
 import { OnboardingFlagService } from './onboarding-flag.service';
 import { OnboardingFirstRunTracker } from './onboarding-first-run.tracker';
 
+import { firstRunTarget } from './onboarding-progress.derive';
+import { READY_STEP_ORDER, STEP_URL } from '../ready/ready-steps';
+
 /**
  * The chat route's first-run guard.
  *
- * On Electron, while the onboarding flag is eligible, it redirects to the
- * Get ready stage 1 (`/onboarding/ready`) until a pre-step was left by
- * Continue or skipped, otherwise to Home (`/onboarding`), and records the redirected navigation with the tracker, which
- * commits `shownAt` only when the redirect lands. Everywhere else it returns
- * `true`: the VS Code host, a written flag, unavailable storage or an
- * unreadable record. It sits on chat because every boot path that would show
- * chat (host default, restored `/chat`, the root redirect) ends there, while a
- * deep link to any other surface never reaches it.
+ * On eligible Electron boots, choose the first unsettled step in the active
+ * order, respecting the original landing rules for legacy records. The tracker
+ * commits shownAt only when this redirect lands.
  *
  * No readiness polling: the boot navigation already runs after the host is
  * connected.
@@ -30,8 +28,6 @@ export const onboardingFirstRunGuard: CanActivateFn = () => {
   const navigationId = router.currentNavigation()?.id;
   if (navigationId === undefined) return true;
   inject(OnboardingFirstRunTracker).recordRedirect(navigationId);
-  const ready = flags.flag().ready;
-  return ready?.claudeAt || ready?.connectionAt || ready?.skippedAt
-    ? router.createUrlTree(['/onboarding'])
-    : router.createUrlTree(['/onboarding', 'ready']);
+  const target = firstRunTarget(flags.flag().ready ?? {}, READY_STEP_ORDER);
+  return router.parseUrl(STEP_URL[target]);
 };

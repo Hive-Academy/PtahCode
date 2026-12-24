@@ -87,7 +87,10 @@ import {
   GitStagedPatchReader,
   type StagedPatchRead,
 } from './git/git-staged-patch.reader';
-import { GitHubPrStatusReader } from './git/github-pr-status.reader';
+import {
+  GitHubPrStatusReader,
+  type ResolveGh,
+} from './git/github-pr-status.reader';
 import { GitRemoteSync } from './git/git-remote-sync';
 import { AgentWorktreeAdmin } from './git/agent-worktree-admin';
 import { GitFolderProbe } from './git/git-folder-probe';
@@ -662,6 +665,7 @@ export class GitInfoService {
     private readonly logger: Logger,
     private readonly spawner?: IProcessSpawner,
     reviewReader?: GitReviewReaderService,
+    resolveGh?: ResolveGh,
   ) {
     this.infoCache = new GitInfoReadCache(logger);
     this.reviewReader =
@@ -701,11 +705,14 @@ export class GitInfoService {
       diffFlags: DIFF_FLAGS,
     });
     this.historyReader = new GitHistoryReader({ exec: deps.exec, logger });
-    this.prStatusReader = new GitHubPrStatusReader({
-      spawner,
-      logger,
-      exec: deps.exec,
-    });
+    this.prStatusReader = new GitHubPrStatusReader(
+      {
+        spawner,
+        logger,
+        exec: deps.exec,
+      },
+      resolveGh,
+    );
   }
 
   /**

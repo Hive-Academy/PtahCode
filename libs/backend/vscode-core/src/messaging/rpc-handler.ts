@@ -107,6 +107,7 @@ export const ALLOWED_METHOD_PREFIXES = [
   'diagnostics:', // Per-workspace `go vet` consent (go-vet-consent-get, go-vet-consent-set)
   'machines:', // Remote Ptah workers over SSH (list, pair, readiness, session.*) — TASK_2026_858
   'browserProfile:', // Real browser profile policy (desktop only)
+  'github:', // GitHub setup of the Project step (desktop main window only)
   REMOTE_ACCESS_RPC_PREFIX,
 ] as const;
 

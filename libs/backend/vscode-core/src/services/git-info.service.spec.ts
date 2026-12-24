@@ -67,6 +67,7 @@
  *   libs/backend/vscode-core/src/services/git-info.service.ts
  */
 
+import type { ProcessSpawnRequest } from '@ptah-extension/platform-core';
 import 'reflect-metadata';
 import { mkdirSync } from 'fs';
 import * as os from 'os';
@@ -2107,6 +2108,52 @@ describe('GitInfoService — IProcessSpawner threading', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+  });
+
+  it('passes resolveGh to PR status and excludes reader credentials from both git probes', async () => {
+    const requests: ProcessSpawnRequest[] =
+      [];
+    const command = '/managed/bin/gh';
+    const spawner = {
+      spawnProcess: (request: (typeof requests)[number]) => {
+        requests.push(request);
+        return makeHandle('[]');
+      },
+    };
+    const release = jest.fn();
+    const resolveGh = async () => ({ command, env: {}, release });
+    const service = new GitInfoService(
+      makeLogger() as never,
+      spawner as never,
+      undefined,
+      resolveGh,
+    );
+    const previous = process.env;
+    const inherited = {
+      GH_TOKEN: 'fake-one',
+      GITHUB_TOKEN: 'fake-two',
+      GH_ENTERPRISE_TOKEN: 'fake-three',
+      GH_HOST: 'host.invalid',
+    };
+    process.env = { ...previous, ...inherited };
+    try {
+      expect(await service.readPrStatus(WS, 'main')).toEqual({
+        status: 'unavailable',
+        reason: 'no-pr',
+      });
+      expect(
+        requests.filter((r) => r.command === command).map((r) => r.env),
+      ).toEqual([inherited]);
+      const probes = requests.filter((r) => r.command !== command);
+      expect(probes).toHaveLength(2);
+      for (const probe of probes) {
+        for (const key of Object.keys(inherited))
+          expect(probe.env[key]).toBeUndefined();
+      }
+      expect(release).toHaveBeenCalledTimes(1);
+    } finally {
+      process.env = previous;
+    }
   });
 
   it('routes a read through the spawner instead of cross-spawn', async () => {

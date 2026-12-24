@@ -1,5 +1,5 @@
 import { Injectable, inject, signal, type Signal } from '@angular/core';
-import { LoggingService } from '@ptah-extension/core';
+import { LoggingService, type OnboardingReadyStep } from '@ptah-extension/core';
 import { z } from 'zod';
 
 /** The one localStorage key onboarding owns. `v1`: shown once per version. */
@@ -31,8 +31,43 @@ const readySchema = z.object({
   skippedAt: z.iso.datetime().optional(),
 });
 
+const stepSchema = z
+  .object({
+    doneAt: z.iso.datetime().optional(),
+    skippedAt: z.iso.datetime().optional(),
+  })
+  .refine((step) => !!(step.doneAt || step.skippedAt))
+  .catch(() => ({}));
+
+export interface ReadyStepRecord {
+  readonly doneAt?: string;
+  readonly skippedAt?: string;
+}
+
+const stepsSchema = z.object({
+  connect: stepSchema.optional(),
+  project: stepSchema.optional(),
+  cli: stepSchema.optional(),
+});
+
+const nestedReadySchema = z.object({ steps: stepsSchema.optional() });
+
+function parseReady(value: unknown): OnboardingReadyFlag {
+  const legacy = readySchema.safeParse(value);
+  const nested = nestedReadySchema.safeParse(value);
+  const fields = legacy.success ? legacy.data : {};
+  if (!nested.success || !nested.data.steps) return fields;
+  const steps = Object.fromEntries(
+    Object.entries(nested.data.steps).filter(
+      ([, step]) => step.doneAt || step.skippedAt,
+    ),
+  );
+  return Object.keys(steps).length ? { ...fields, steps } : fields;
+}
+
 /** Get ready pre-step progress (spec 12.D1). */
 export interface OnboardingReadyFlag {
+  readonly steps?: Partial<Record<OnboardingReadyStep, ReadyStepRecord>>;
   /** Stage 1 was left by Continue while Claude Code was ready. */
   readonly claudeAt?: string;
   /** Stage 1 was left by Continue while the chosen connection was ready. */
@@ -80,15 +115,16 @@ export class OnboardingFlagService {
   private readonly _storageAvailable = signal(false);
   private readonly _flag = signal<OnboardingFlag>({});
   private readable = false;
+  private pending: ((flag: OnboardingFlag) => OnboardingFlag)[] = [];
   private suppressed = false;
 
   /** The stored record; `{}` when absent or unreadable. */
-  readonly flag: Signal<OnboardingFlag> = this._flag.asReadonly();
+  public readonly flag: Signal<OnboardingFlag> = this._flag.asReadonly();
   /** Whether the construction probe could write to localStorage. */
-  readonly storageAvailable: Signal<boolean> =
+  public readonly storageAvailable: Signal<boolean> =
     this._storageAvailable.asReadonly();
 
-  constructor() {
+  public constructor() {
     this._storageAvailable.set(this.probe());
     if (!this._storageAvailable()) return;
     const read = this.read();
@@ -101,7 +137,7 @@ export class OnboardingFlagService {
    * record is readable, no write failed this session, and onboarding was
    * never shown, dismissed or completed.
    */
-  isFirstRunEligible(): boolean {
+  public isFirstRunEligible(): boolean {
     const flag = this._flag();
     return (
       this._storageAvailable() &&
@@ -114,27 +150,43 @@ export class OnboardingFlagService {
   }
 
   /** Commit the first-run redirect. A failed write suppresses the redirect. */
-  markShown(): void {
+  public markShown(): void {
     if (!this.update('shownAt')) this.suppressed = true;
   }
 
-  markDismissed(): void {
+  public markDismissed(): void {
     this.update('dismissedAt');
   }
 
-  markCompleted(): void {
+  public markCompleted(): void {
     this.update('completedAt');
   }
 
   /**
-   * Stamp one Get ready pre-step field. A failed write is swallowed and does
-   * not suppress the redirect: `ready` never affects eligibility.
+   * Stamp one Get ready step. A failed write is swallowed and does not
+   * suppress the redirect: `ready` never affects eligibility.
    */
-  markReady(key: keyof OnboardingReadyFlag): void {
+  public markStep(
+    step: OnboardingReadyStep,
+    outcome: 'done' | 'skipped',
+  ): void {
     const now = new Date().toISOString();
+    const field = outcome === 'done' ? 'doneAt' : 'skippedAt';
     this.write(
-      (flag) => ({ ...flag, ready: { ...flag.ready, [key]: now } }),
-      key,
+      (flag) => ({
+        ...flag,
+        ready: {
+          ...flag.ready,
+          ...(outcome === 'done' &&
+            step === 'connect' && { connectionAt: now }),
+          ...(outcome === 'done' && step === 'cli' && { settingsAt: now }),
+          steps: {
+            ...flag.ready?.steps,
+            [step]: { ...flag.ready?.steps?.[step], [field]: now },
+          },
+        },
+      }),
+      step,
     );
   }
 
@@ -162,6 +214,7 @@ export class OnboardingFlagService {
     }
     const read = this.read();
     if (read.kind === 'unreadable') {
+      this.pending.push(change);
       this.readable = false;
       this._flag.update(change);
       this.logger.warn(
@@ -170,16 +223,20 @@ export class OnboardingFlagService {
       );
       return false;
     }
-    const next = change(read.flag);
+    const next = change(
+      this.pending.reduce((flag, apply) => apply(flag), read.flag),
+    );
     this._flag.set(next);
     try {
       globalThis.localStorage.setItem(
         ONBOARDING_FLAG_KEY,
         JSON.stringify(next),
       );
+      this.pending = [];
       return true;
     } catch (error: unknown) {
       // degradation-audit: reported — the storage failure is logged without exposing it to the UI.
+      this.pending.push(change);
       this.logger.warn(LOG_CONTEXT, 'Could not persist the onboarding record', {
         field,
         error: error instanceof Error ? error.message : String(error),
@@ -196,12 +253,11 @@ export class OnboardingFlagService {
       if (!parsed.success) return { kind: 'unreadable' };
       const { ready, ...topLevel } = parsed.data;
       if (ready === undefined) return { kind: 'ok', flag: topLevel };
-      const readyParsed = readySchema.safeParse(ready);
       return {
         kind: 'ok',
         flag: {
           ...topLevel,
-          ready: readyParsed.success ? readyParsed.data : {},
+          ready: parseReady(ready),
         },
       };
     } catch {
