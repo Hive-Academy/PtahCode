@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { open as openFile, type FileHandle } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { syncDirectory as defaultSyncDirectory } from './sync-directory';
 import { z } from 'zod';
 import {
   CardSchema,
@@ -722,30 +723,6 @@ async function writeLine(
     offset += bytesWritten;
   }
   return offset;
-}
-
-async function defaultSyncDirectory(dirPath: string): Promise<void> {
-  let dirHandle: FileHandle | undefined;
-  try {
-    dirHandle = await openFile(dirPath, 'r');
-    await dirHandle.sync();
-  } catch (error) {
-    const code =
-      typeof error === 'object' && error !== null && 'code' in error
-        ? error.code
-        : undefined;
-    if (
-      code === 'EINVAL' ||
-      code === 'EISDIR' ||
-      code === 'EBADF' ||
-      code === 'EPERM'
-    ) {
-      return;
-    }
-    throw error;
-  } finally {
-    await dirHandle?.close();
-  }
 }
 
 function fencedReceipt(

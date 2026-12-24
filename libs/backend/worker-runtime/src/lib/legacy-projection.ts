@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, open, type FileHandle } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { syncDirectory } from './sync-directory';
 import { isDeepStrictEqual, TextDecoder } from 'node:util';
 import { z } from 'zod';
 import {
@@ -101,15 +102,6 @@ function project(record: Row, seq: number, sessionId: string): Row | null {
       by: outcome.by.displayName.slice(0, 128) || 'Worker',
     },
   });
-}
-
-async function syncDirectory(path: string): Promise<void> {
-  const dir = await open(path, 'r');
-  try {
-    await dir.sync();
-  } finally {
-    await dir.close();
-  }
 }
 
 async function lines(handle: FileHandle): Promise<string[]> {

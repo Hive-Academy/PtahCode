@@ -90,6 +90,27 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 const reopen = () => SessionEventLog.open(workerPaths(home), 's1');
+
+it('opens when directory sync is unsupported', async () => {
+  const sync = jest
+    .spyOn(handles, 'sync')
+    .mockRejectedValue(
+      Object.assign(new Error('directory sync unsupported'), { code: 'EPERM' }),
+    );
+  const log = await reopen();
+  expect(sync).toHaveBeenCalledTimes(3);
+  await log.close();
+});
+
+it('fails to open on other directory sync errors', async () => {
+  const error = Object.assign(new Error('directory sync failed'), {
+    code: 'EIO',
+  });
+  const sync = jest.spyOn(handles, 'sync').mockRejectedValue(error);
+  await expect(reopen()).rejects.toBe(error);
+  expect(sync).toHaveBeenCalledTimes(1);
+});
+
 const json = async (path: string): Promise<unknown> =>
   JSON.parse(await readFile(path, 'utf8'));
 const rows = async (path: string): Promise<unknown[]> =>

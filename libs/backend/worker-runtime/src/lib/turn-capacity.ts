@@ -7,6 +7,7 @@ import {
   type FileHandle,
 } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { syncDirectory } from './sync-directory';
 import { z } from 'zod';
 import type { Capacity, Failure, Ref } from '@ptah-extension/worker-protocol';
 import {
@@ -110,31 +111,6 @@ function isMissing(error: unknown): boolean {
   );
 }
 
-async function defaultSyncDirectory(dirPath: string): Promise<void> {
-  let dirHandle: FileHandle | undefined;
-  try {
-    dirHandle = await openFile(dirPath, 'r');
-    await dirHandle.sync();
-  } catch (error) {
-    const code =
-      typeof error === 'object' && error !== null && 'code' in error
-        ? error.code
-        : undefined;
-    // Windows and some filesystems do not support fsync on a directory handle.
-    if (
-      code === 'EINVAL' ||
-      code === 'EISDIR' ||
-      code === 'EBADF' ||
-      code === 'EPERM'
-    ) {
-      return;
-    }
-    throw error;
-  } finally {
-    await dirHandle?.close();
-  }
-}
-
 async function writeDurableSnapshot(
   path: string,
   payload: SavedCapacityFile,
@@ -207,7 +183,7 @@ export class TurnCapacity {
     this.savedOverride = savedOverride;
     this.now = options.now ?? Date.now;
     this.syncFile = options.syncFile ?? ((handle) => handle.sync());
-    this.syncDirectory = options.syncDirectory ?? defaultSyncDirectory;
+    this.syncDirectory = options.syncDirectory ?? syncDirectory;
     this.onError = options.onError ?? (() => undefined);
   }
 
