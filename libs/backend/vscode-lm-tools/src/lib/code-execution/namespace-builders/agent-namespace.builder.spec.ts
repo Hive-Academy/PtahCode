@@ -94,6 +94,7 @@ interface ProcessManagerMock {
   spawn: jest.Mock;
   beginSpawn: jest.Mock;
   failSpawn: jest.Mock;
+  assertSpawnActive: jest.Mock;
   executeSpawn: jest.Mock;
   spawnFromSdkHandle: jest.Mock;
   prepareSdkHandleSpawn: jest.Mock;
@@ -124,6 +125,7 @@ function createProcessManager(): ProcessManagerMock {
     spawn: jest.fn(),
     beginSpawn: jest.fn(),
     failSpawn: jest.fn(),
+    assertSpawnActive: jest.fn(),
     executeSpawn: jest.fn(),
     spawnFromSdkHandle: jest.fn(),
     // Pass-through by default: no resume id, nothing to gate or refuse.
@@ -813,6 +815,51 @@ describe('buildAgentNamespace — spawn (ptahCliId)', () => {
       } as SpawnAgentRequest),
     ).rejects.toThrow(/Ptah CLI registry not available/);
   });
+
+  it.each([undefined, 'sess-1'])(
+    'does not send the query when the ticket stops during setup (resume: %s)',
+    async (resumeSessionId) => {
+      const { deps, mocks } = makeDeps();
+      const ticket = { agentId: 'a', startedAt: 'now' } as ReturnType<
+        AgentProcessManager['beginSpawn']
+      >;
+      const stopped = new Error('Spawn stopped before launch: a');
+      const query = jest.fn();
+      // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
+      mocks.registry!.spawnAgent.mockImplementation(
+        async (
+          _id: string,
+          _task: string,
+          options: { checkSpawnActive?: () => void },
+        ) => {
+          mocks.processManager.assertSpawnActive.mockImplementation(() => {
+            throw stopped;
+          });
+          options.checkSpawnActive?.();
+          query();
+          return { handle: {}, agentName: 'MyAgent', setAgentId: jest.fn() };
+        },
+      );
+
+      await expect(
+        buildAgentNamespace(deps).executeSpawn(ticket, {
+          task: 't',
+          ptahCliId: 'agent-a',
+          resumeSessionId,
+        }),
+      ).rejects.toThrow(stopped);
+
+      expect(query).not.toHaveBeenCalled();
+      expect(mocks.processManager.assertSpawnActive).toHaveBeenCalledWith(
+        ticket,
+      );
+      expect(mocks.processManager.failSpawn).toHaveBeenCalledWith(
+        ticket,
+        stopped,
+      );
+      expect(mocks.processManager.spawnFromSdkHandle).not.toHaveBeenCalled();
+    },
+  );
 
   it('fails the starting ticket if the Pi admission context has expired', async () => {
     const { deps, mocks } = makeDeps();

@@ -842,6 +842,8 @@ export class PtahCliRegistry {
       resumeSessionId?: string;
       /** Rejects a newly paused resume owner before starting the SDK. */
       checkResumeOwner?: () => void;
+      /** Throws when the spawn was stopped during setup. Called directly before the SDK query. */
+      checkSpawnActive?: () => void;
       /** Parent session ID for permission routing. Permissions from this agent
        *  will be scoped to this session for cleanup purposes. */
       parentSessionId?: string;
@@ -1157,30 +1159,28 @@ export class PtahCliRegistry {
       const { handle, setAgentId: attachAgentId } =
         AgentSpawnEnvironment.outsidePiCall(() =>
           new ClaudeSdkLaneRunner(this.logger, this.messageTransformer).run({
-            queryFn: pi
-              ? (input) => {
-                  checkInstruction(input.options?.cwd);
-                  const approvedModel = pi.card?.configuredAgent?.model;
-                  if (
-                    approvedModel !== 'agent default' &&
-                    input.options?.model !== approvedModel
-                  )
-                    throw new Error(
-                      'Configured model differs from Pi approval',
-                    );
-                  if (
-                    lanePolicy.cli !== 'ptah-cli' ||
-                    !lanePolicy.permissionMode ||
-                    input.options?.permissionMode !==
-                      lanePolicy.permissionMode ||
-                    !input.options.cwd
-                  )
-                    throw new Error(
-                      'Configured lane launch differs from Pi approval',
-                    );
-                  return queryFn(input);
-                }
-              : queryFn,
+            queryFn: (input) => {
+              if (pi) {
+                checkInstruction(input.options?.cwd);
+                const approvedModel = pi.card?.configuredAgent?.model;
+                if (
+                  approvedModel !== 'agent default' &&
+                  input.options?.model !== approvedModel
+                )
+                  throw new Error('Configured model differs from Pi approval');
+                if (
+                  lanePolicy.cli !== 'ptah-cli' ||
+                  !lanePolicy.permissionMode ||
+                  input.options?.permissionMode !== lanePolicy.permissionMode ||
+                  !input.options.cwd
+                )
+                  throw new Error(
+                    'Configured lane launch differs from Pi approval',
+                  );
+              }
+              options?.checkSpawnActive?.();
+              return queryFn(input);
+            },
             options: {
               ...effectiveOptions,
               abortController,

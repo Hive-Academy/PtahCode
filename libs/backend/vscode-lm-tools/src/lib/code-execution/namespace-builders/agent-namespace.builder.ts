@@ -219,6 +219,8 @@ interface PtahCliRegistryLike {
     options?: {
       workingDirectory?: string;
       resumeSessionId?: string;
+      /** Throws when the spawn was stopped during setup. */
+      checkSpawnActive?: () => void;
       parentSessionId?: string;
       modelTier?: 'opus' | 'sonnet' | 'haiku';
       model?: string;
@@ -1113,6 +1115,12 @@ export function buildAgentNamespace(
             resumeSessionId: prepared.resumeSessionId,
             ...(prepared.checkResumeOwner
               ? { checkResumeOwner: prepared.checkResumeOwner }
+              : {}),
+            ...(admission
+              ? {
+                  checkSpawnActive: () =>
+                    agentProcessManager.assertSpawnActive(admission),
+                }
               : {}),
             parentSessionId: activeSessionId,
             modelTier: request.modelTier,

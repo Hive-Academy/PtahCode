@@ -1118,6 +1118,19 @@ export class AgentProcessManager {
     return false;
   }
 
+  /** Throws once `ticket` no longer awaits its launch, e.g. after stop(). */
+  assertSpawnActive(ticket: SpawnAdmission): void {
+    const tracked = this.agents.get(ticket.agentId);
+    if (
+      tracked?.info.status === 'starting' &&
+      tracked.info.startedAt === ticket.startedAt
+    )
+      return;
+    // Setup can issue a lane token after stop() revoked the subject.
+    this.mcpCredentials?.revokeSubject(ticket.agentId);
+    throw new Error(`Spawn stopped before launch: ${ticket.agentId}`);
+  }
+
   async executeSpawn(
     ticket: SpawnAdmission,
     request: SpawnAgentRequest,

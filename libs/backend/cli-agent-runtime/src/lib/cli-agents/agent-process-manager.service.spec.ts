@@ -1289,6 +1289,24 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       expect(manager.findAgentInfo(ticket.agentId)).toBeUndefined();
     });
 
+    it.each([false, true])(
+      'refuses the launch of an admission stopped during setup (replied: %s)',
+      async (replied) => {
+        const ticket = manager.beginSpawn({ task: 'work', cli: 'ptah-cli' });
+        expect(() => manager.assertSpawnActive(ticket)).not.toThrow();
+        if (replied) manager.markSpawnReplied(ticket);
+        await manager.stop(ticket.agentId);
+        // Setup can issue a token after stop() revoked the subject.
+        mcpCredentials.revokeSubject.mockClear();
+        expect(() => manager.assertSpawnActive(ticket)).toThrow(
+          `Spawn stopped before launch: ${ticket.agentId}`,
+        );
+        expect(mcpCredentials.revokeSubject).toHaveBeenCalledWith(
+          ticket.agentId,
+        );
+      },
+    );
+
     it('marks a live starting admission', () => {
       const ticket = manager.beginSpawn({ task: 'work', cli: 'codex' });
       expect(manager.markSpawnReplied(ticket)).toBe(true);
