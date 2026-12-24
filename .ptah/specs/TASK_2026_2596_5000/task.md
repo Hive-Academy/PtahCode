@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2596_5000
-status: in_progress
+status: in_review
 type: FEATURE
 title: "Revamp onboarding with project step, GitHub and one-click install"
 depends_on: []

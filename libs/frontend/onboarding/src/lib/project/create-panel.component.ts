@@ -277,9 +277,9 @@ let nextCreateId = 0;
       }
       @if (reviewRepository() && reviewPath()) {
         <p class="text-sm leading-5 [overflow-wrap:anywhere]">
-          Creates <b>{{ draft().visibility }}</b>
-          <span class="font-mono">{{ reviewRepository() }}</span> on GitHub,
-          then clones it.
+          Creates <b>{{ draft().visibility }}</b
+          >&ngsp; <span class="font-mono">{{ reviewRepository() }}</span> on
+          GitHub, then clones it.
         </p>
       }
       @if (refusal()) {

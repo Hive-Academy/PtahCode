@@ -1,4 +1,10 @@
-import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
+import {
+  DestroyRef,
+  Injectable,
+  computed,
+  inject,
+  signal,
+} from '@angular/core';
 import { GithubSetupService, VSCodeService } from '@ptah-extension/core';
 import type {
   GithubDestination,
@@ -12,6 +18,7 @@ import type {
   GithubResult,
   GithubStartOperationParams,
 } from '@ptah-extension/shared';
+import { SetupProgressStore } from '../ready/setup-progress.store';
 import { OnboardingAnnouncerService } from '../shell/onboarding-announcer.service';
 import { OnboardingWorkspaceStore } from '../shell/onboarding-workspace.store';
 import type {
@@ -110,6 +117,7 @@ export class ProjectStepStore {
   public readonly github = inject(GithubSetupService);
   private readonly workspace = inject(OnboardingWorkspaceStore);
   private readonly announcer = inject(OnboardingAnnouncerService);
+  private readonly progress = inject(SetupProgressStore);
   private readonly platform = inject(VSCodeService).config().platform;
 
   public readonly view = signal<ProjectView>('choices');
@@ -362,7 +370,9 @@ export class ProjectStepStore {
   }
 
   public async openSignInPage(): Promise<void> {
-    this.browserFailed.set(!(await this.github.openPage({ target: 'sign-in' })));
+    this.browserFailed.set(
+      !(await this.github.openPage({ target: 'sign-in' })),
+    );
   }
 
   /** The host has new facts after an installation or a sign-in. */
@@ -532,9 +542,7 @@ export class ProjectStepStore {
       return false;
     }
     const target =
-      this.view() === 'create'
-        ? await this.createTarget()
-        : this.cloneTarget();
+      this.view() === 'create' ? await this.createTarget() : this.cloneTarget();
     if (!target) return false;
     // The values of a changed target are on the screen; this press accepts them.
     this.targetChanged.set(null);
@@ -759,9 +767,7 @@ export class ProjectStepStore {
   }
 
   public async viewOnGithub(operationId: string): Promise<void> {
-    if (
-      !(await this.github.openPage({ target: 'repository', operationId }))
-    )
+    if (!(await this.github.openPage({ target: 'repository', operationId })))
       this.operationRefusal.set("Couldn't open your browser.");
   }
 
@@ -799,14 +805,24 @@ export class ProjectStepStore {
     this.openFailedId.set(null);
     this.openingId.set(operationId);
     this.announcer.announce(`Opening ${childPath}`);
+    // The app shell builds the page again for the new folder. That page reads
+    // this value and goes on with the Git access check of the opened copy.
+    this.progress.reviewOperationId.set(operationId);
     const result = await this.workspace.activate(childPath);
     this.openingId.set(null);
+    // The answer can be "superseded" because the old page leaves after the open.
+    if (this.workspace.activePath() !== childPath) this.reviewed(operationId);
     if (result.kind === 'failed') this.openFailedId.set(operationId);
     if (result.kind !== 'active' || this.departed) return;
-    this.announcer.announce(
-      `${repository.name} is open. Checking Git access.`,
-    );
+    this.announcer.announce(`${repository.name} is open. Checking Git access.`);
     await this.checkAccess(operationId);
+    if (!this.departed) this.reviewed(operationId);
+  }
+
+  /** No new page has to show this result. */
+  private reviewed(operationId: string): void {
+    if (this.progress.reviewOperationId() === operationId)
+      this.progress.reviewOperationId.set(null);
   }
 
   public checkAccess(operationId: string): Promise<void> {
@@ -835,7 +851,7 @@ export class ProjectStepStore {
         return;
       }
       this.toClone(repository);
-            return;
+      return;
     }
     const target = {
       destinationId: destination.destinationId,
@@ -847,7 +863,11 @@ export class ProjectStepStore {
     };
     const started = await this.start(
       operation.remote?.createdByPtah
-        ? { kind: 'clone-created', operationId: operation.operationId, ...target }
+        ? {
+            kind: 'clone-created',
+            operationId: operation.operationId,
+            ...target,
+          }
         : {
             kind: 'clone',
             repository: `${repository.owner}/${repository.name}`,
@@ -891,9 +911,7 @@ export class ProjectStepStore {
   }
 
   public toClone(repository: GithubRepositoryRef | null): void {
-    this.search.set(
-      repository ? `${repository.owner}/${repository.name}` : '',
-    );
+    this.search.set(repository ? `${repository.owner}/${repository.name}` : '');
     this.showForm('clone');
     this.selectRepository(repository);
   }

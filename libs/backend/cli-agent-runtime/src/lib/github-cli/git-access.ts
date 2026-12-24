@@ -253,8 +253,11 @@ export class GitAccess {
     const bounded = AbortSignal.any([signal, AbortSignal.timeout(TOTAL_LIMIT)]);
     if (!checkoutMatches(context) || !validRemote(context.expectedRemote))
       return 'inconclusive';
+    // The record has the web address. Ptah clones from the same address with ".git".
+    const bare = (url: string) => url.replace(/\.git$/, '');
     const expected = (out: string, _err: string, code: number | null) =>
-      code === 0 && out.replace(/\r?\n$/, '') === context.expectedRemote;
+      code === 0 &&
+      bare(out.replace(/\r?\n$/, '')) === bare(context.expectedRemote);
     const [fetch, push] = await Promise.all([
       this.run(
         ['remote', 'get-url', '--all', 'origin'],

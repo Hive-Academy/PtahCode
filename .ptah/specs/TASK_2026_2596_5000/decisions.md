@@ -462,3 +462,5 @@ The 8 lint errors "Static imports of lazy-loaded libraries" came from an old Nx 
 | AN2 | The user asked for a centered card: the setup card is in the middle of the free height. A card that is higher than the window starts at the top |
 | AN3 | Coordinator decision that follows from AN1: the repository list has its own scroll area, so "Save in" stays near the footer |
 | AN4 | Defect from the trial: a folder never opened after a clone, because the window sent the activation key with two extra fields and the strict host schema refused it. The window now sends only the two key fields |
+| AN5 | The user asked the coordinator to test all flows with the GitHub account of the user and to open the pull request |
+| AN6 | Defects from that test, corrected: the page that the shell builds again after a folder change now continues the Git access check (hand-over through `reviewOperationId`). The access check compared the web address with the clone address that ends in `.git`, so it was always inconclusive |

@@ -8,7 +8,17 @@ import {
   inject,
   signal,
 } from '@angular/core';
-import { ActivatedRoute, RouterLink, RouterOutlet } from '@angular/router';
+import {
+  ActivatedRoute,
+  NavigationCancel,
+  NavigationEnd,
+  NavigationError,
+  NavigationSkipped,
+  Router,
+  RouterLink,
+  RouterOutlet,
+} from '@angular/router';
+import { filter, take } from 'rxjs/operators';
 import {
   FolderOpen,
   House,
@@ -235,6 +245,7 @@ import { WorkspaceHeaderComponent } from './workspace-header.component';
 })
 export class OnboardingShellComponent {
   private readonly route = inject(ActivatedRoute);
+  private readonly router = inject(Router);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly focus = inject(OnboardingFocusService);
   private readonly flag = inject(OnboardingFlagService);
@@ -296,7 +307,23 @@ export class OnboardingShellComponent {
   }
 
   protected backToChat(): void {
-    this.flag.markDismissed();
+    if (this.runningWork()) {
+      // The Project step can ask first. "Stay" must not record a dismissal.
+      this.router.events
+        .pipe(
+          filter(
+            (event) =>
+              event instanceof NavigationEnd ||
+              event instanceof NavigationCancel ||
+              event instanceof NavigationError ||
+              event instanceof NavigationSkipped,
+          ),
+          take(1),
+        )
+        .subscribe((event) => {
+          if (event instanceof NavigationEnd) this.flag.markDismissed();
+        });
+    } else this.flag.markDismissed();
     this.appState.setCurrentView('chat');
   }
 }
