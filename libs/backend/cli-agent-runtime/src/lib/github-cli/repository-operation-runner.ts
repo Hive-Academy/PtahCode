@@ -138,6 +138,12 @@ function blockKey(owner: string, name: string): string {
   return `${owner.toLowerCase()}/${name.toLowerCase()}`;
 }
 
+function isUnresolved(attempt: CreateAttempt): boolean {
+  return (
+    attempt.outcome === undefined || attempt.outcome.kind === 'unconfirmed'
+  );
+}
+
 function cloneRecord(record: OperationRecord): OperationRecord {
   return {
     ...record,
@@ -1254,7 +1260,11 @@ export class RepositoryOperationRunner {
     if (ownerAttempts.length === 0) {
       return { code: 'create-unconfirmed' };
     }
-    const latestAttempt = ownerAttempts[ownerAttempts.length - 1];
+    // A later retry can end without a request. Name the attempt that keeps the
+    // block, because Check Created accepts only that one.
+    const latestAttempt =
+      [...ownerAttempts].reverse().find(isUnresolved) ??
+      ownerAttempts[ownerAttempts.length - 1];
     const op = this.operations.get(latestAttempt.operationId);
     if (op && op.dismissed) {
       op.dismissed = false;
@@ -1270,9 +1280,7 @@ export class RepositoryOperationRunner {
   private releaseBlockIfClear(key: string): void {
     const block = this.blocks.get(key);
     if (!block) return;
-    const hasUnresolved = block.attempts.some(
-      (a) => a.outcome === undefined || a.outcome.kind === 'unconfirmed',
-    );
+    const hasUnresolved = block.attempts.some(isUnresolved);
     if (!hasUnresolved) {
       this.blocks.delete(key);
     }

@@ -42,6 +42,12 @@ The adoption depends on two facts of `electronGithubWindow`:
 - Independent logic review: approve, after one Major and one Minor finding were fixed.
 - Not done: no reproduction in a real Electron window on macOS. No rendered UI changes.
 
+## Pull request review (PR 2015)
+
+- CodeRabbit (Minor, fixed): when a window close cancelled the retry of an unconfirmed create, the
+  next refusal named the cancelled retry. It now names the unconfirmed attempt, so Check Created
+  works.
+
 ## Follow-ups
 
 - A sign-out that still runs when the window closes makes the next window busy until it ends.

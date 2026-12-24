@@ -1914,6 +1914,59 @@ describe('RepositoryOperationRunner', () => {
       },
     );
 
+    it('names the unconfirmed create after a window close cancels its retry', async () => {
+      const retryEntered = deferred<void>();
+      const createRepository = jest
+        .fn<Promise<GhCreateOutcome>, [GhCreateInput, AbortSignal]>()
+        .mockResolvedValueOnce({ kind: 'unconfirmed', contradiction: false })
+        .mockImplementationOnce(async (_input, beforeDispatch) => {
+          retryEntered.resolve();
+          await new Promise<void>((resolve) =>
+            beforeDispatch.addEventListener('abort', () => resolve(), {
+              once: true,
+            }),
+          );
+          return { kind: 'not-dispatched', reason: 'cancelled' };
+        });
+      const f = setupRunner({ api: { createRepository } });
+      const dest = await f.pickFor(1);
+      f.grantOwner(1);
+      const first = await f.runner.startOperation(
+        1,
+        createInput(dest, 'req-1'),
+      );
+      if (!first.ok) throw new Error('Expected start');
+      const { operationId } = first.value;
+      await settled(f.runner, operationId, 20);
+      await f.runner.checkCreated(1, operationId);
+      const retryId = f.runner.getOperation(1, operationId)?.retryId;
+      if (!retryId) throw new Error('Expected retryId');
+      f.grantOwner(1);
+      const retry = await f.runner.startOperation(
+        1,
+        createInput(dest, 'req-2', retryId),
+      );
+      if (!retry.ok) throw new Error('Expected retry');
+      await retryEntered.promise;
+
+      f.runner.handleWindowDestroyed(1);
+      f.runner.adoptOwnerless(2);
+      await until(() => !f.runner.isBusy(), 10);
+      f.runner.dismissOperation(2, operationId);
+
+      const dest2 = await f.pickFor(2);
+      f.grantOwner(2);
+      expect(
+        await f.runner.startOperation(2, createInput(dest2, 'req-3')),
+      ).toMatchObject({
+        ok: false,
+        failure: { code: 'create-unconfirmed', operationId },
+      });
+      expect(
+        f.runner.getOperations(2).map((v) => v.record.operationId),
+      ).toContain(operationId);
+    });
+
     it('resets an access check that the closed window started, and keeps a finished one', async () => {
       const f = setupRunner();
       const dest = await f.pickFor(1);
