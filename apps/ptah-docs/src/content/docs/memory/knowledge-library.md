@@ -8,10 +8,11 @@ The knowledge library lets agents search documents that you choose. It is on the
 ## Add a source
 
 1. Create or select a knowledge base.
-2. Under **Sources**, select **Markdown folder**, **HTML folder** or **Local repository**.
-3. Choose the folder, then click **Add source**.
+2. Under **Sources**, set **Kind** to **Markdown folder**, **HTML folder** or **Local repository**.
+3. Enter a **Name** and the **Full path to the folder**, then click **Add source**.
 4. Click **Prepare**. Ptah reads the folder and extracts the text.
-5. Click **Review**. Exclude the documents that you do not want, then store the rest.
+5. Click **Review**. Exclude the documents that you do not want.
+6. Store the documents that you keep.
 
 Version 1 reads English Markdown, HTML and local code. Ptah reads the folder and does not change it.
 

@@ -2,9 +2,9 @@
 
 <!--
 Draft, not published. Checked against main c28b156795. These PRs were not merged:
-1985 (head 94674e6e76), 2000 (6329e8541b), 2015 (e1ee35d3c0), 1974 (75fdc1b540).
+1985 (head a5b71f08c9), 2000 (eb1c42ab4e), 2015 (2c161b65cc), 1974 (0805f8b752).
 The blueprint pull request has no number yet (branch feat/new-project-flow-blueprints-nopi,
-head 36f11c289c). Replace BLUEPRINT_PR with its number.
+head 52190352f7). Replace BLUEPRINT_PR with its number.
 Check their lines again after the merge. Remove the lines of a PR that does not ship.
 The release workflow writes the Windows notice and the generated PR list.
 Put the text below between the two. Start at "Ptah Desktop v2.1.5".
@@ -55,7 +55,7 @@ Ptah Desktop v2.1.5. These notes cover changes since v2.1.4.
 - Reviews give every attempt a final state. (#1950, #1952, #1971)
 - Adding a remote machine that uses `sudo-rs` works. (#1988)
 - Documents with an empty source field no longer show `null` as their source. (#2009)
-- On macOS, a clone, a create or a GitHub CLI installation stays visible after you close the window. (#2015)
+- On macOS, if you close the window during a clone, a create or a GitHub CLI installation, the next window shows that work. (#2015)
 
 ## Please read
 
@@ -68,6 +68,16 @@ If you go back to 2.1.4, it may tell you to remove `~/.ptah/state`. **Do not do 
 ### Git and your GitHub sign-in
 
 If you select **Allow** for Git access, Ptah writes the location of its GitHub CLI into your global Git settings. Ptah does not undo this. To undo it, remove the `credential` entries for GitHub from your global Git settings.
+
+### Child sessions below Full Auto
+
+A child session now follows the limit of its parent. While a child is below Full Auto:
+
+- It can start and resume Claude lanes only.
+- It does not load project or local settings. Project skills, commands, agents, hooks and MCP servers are not available.
+- It cannot change `.claude`, `.mcp.json`, Git settings or the settings files of other providers.
+
+To remove the limit, change the permission mode in the tab of the child. (#2000)
 
 ### A damaged GitHub CLI installation
 

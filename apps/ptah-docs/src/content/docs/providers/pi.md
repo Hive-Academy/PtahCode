@@ -27,7 +27,7 @@ Pi follows the permission mode of the chat.
 | Manual and Auto-edit | It shows a permission card before actions that need your approval. |
 | Plan Mode | It refuses actions that change something. |
 
-In Auto-edit mode, a change in `.git`, `.husky`, `.vscode`, `.idea`, `.claude` or an MCP configuration still shows a card.
+In Auto-edit mode, a change in a configuration folder still shows a card, for example `.git`, `.vscode` or `.claude`. A change to an MCP configuration file also shows a card.
 
 ## Limits
 
