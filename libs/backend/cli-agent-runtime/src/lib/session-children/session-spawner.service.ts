@@ -2104,7 +2104,12 @@ export class SessionSpawnerService implements ISessionSpawner {
         throw new Error(
           'Pi child provider, network or permission cannot be confirmed',
         );
-      this.checkRecordedChildPolicy(owned.child, route, mode);
+      this.checkRecordedChildPolicy(
+        owned.child,
+        route,
+        mode,
+        await this.levelFollower.allowedLevelOf(owned.child.childSessionId),
+      );
       return {
         action: 'send',
         childGeneration: this.registry.childGeneration(
@@ -2236,18 +2241,26 @@ export class SessionSpawnerService implements ISessionSpawner {
       );
   }
 
+  /**
+   * `allowed` is the level that the shared rule gives the child now. The child
+   * may be narrower, never wider. The network of a route can depend on the
+   * level, so the start value counts only at the start level; the approval
+   * card always shows the current one.
+   */
   private checkRecordedChildPolicy(
     child: SessionChildRecord,
     route: PiChildRoute,
     mode: PermissionLevel,
+    allowed: PermissionLevel,
   ): void {
     const recorded = child.piInstruction;
     if (
       recorded &&
-      (recorded.target !== route.target ||
+      (narrowerChildLevel(mode, allowed) !== mode ||
+        recorded.target !== route.target ||
         recorded.folder !== child.worktreePath ||
-        recorded.network !== (route.network === 'allow') ||
-        recorded.effectiveMode !== mode ||
+        (recorded.effectiveMode === mode &&
+          recorded.network !== (route.network === 'allow')) ||
         recorded.model !== route.model)
     ) {
       throw new Error('Recorded Pi child policy differs from live policy');
@@ -2272,6 +2285,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     action: 'send',
     folder: string,
     instruction: string,
+    allowedLevel: PermissionLevel,
     model?: string,
     targetId?: SessionId,
   ) {
@@ -2299,7 +2313,12 @@ export class SessionSpawnerService implements ISessionSpawner {
         .childrenOf(this.ownerIds(owner))
         .find((row) => this.activeIdOf(row) === targetId);
       if (!child) throw new Error('Missing owned Pi child record');
-      this.checkRecordedChildPolicy(child, route, card.effectiveMode);
+      this.checkRecordedChildPolicy(
+        child,
+        route,
+        card.effectiveMode,
+        allowedLevel,
+      );
     }
   }
 
@@ -2351,6 +2370,10 @@ export class SessionSpawnerService implements ISessionSpawner {
     const adapter = this.adapter;
     if (pi) {
       const message = request.message;
+      // A later change of the level is refused by the live level in `check`.
+      const allowedLevel = await this.levelFollower.allowedLevelOf(
+        child.childSessionId,
+      );
       const check = () => {
         const live = this.registry.get(child.childSessionId);
         if (
@@ -2368,6 +2391,7 @@ export class SessionSpawnerService implements ISessionSpawner {
           'send',
           live.worktreePath,
           message,
+          allowedLevel,
           live.model,
           target,
         );

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import type { BrowserWindow, dialog, utilityProcess } from 'electron';
 import type { DependencyContainer } from 'tsyringe';
+import { z } from 'zod';
 import { createPiBranches } from './pi-branch';
 import { registerPiChildConsent } from './pi-child-consent-registration';
 import {
@@ -12,6 +13,9 @@ import {
   type PluginLoaderService,
   type ProviderSessionChatAdapter,
   type SdkPermissionHandler,
+  type SessionMetadataStore,
+  type UnattendedSessionPolicy,
+  type UnattendedSessionPolicyRegistry,
 } from '@ptah-extension/agent-sdk';
 import {
   CLI_AGENT_RUNTIME_TOKENS,
@@ -64,6 +68,7 @@ import {
 import { expandPiCommand, type PiDiscoverCommands } from './pi-command';
 import { acceptsImages } from './pi-capabilities';
 import { fitToolImages } from './pi-images';
+import { isPiHostTool, leavePiPlanMode, piCallLimit } from './pi-child-policy';
 import { createPiConnection, isPiChoice } from './pi-connection';
 import {
   PiGate,
@@ -138,6 +143,8 @@ type Services = Pick<
   discoverAgents?: PiRuntimePorts['discoverAgents'];
   askQuestion: SdkPermissionHandler['askPiQuestion'];
   askPlan: SdkPermissionHandler['askPiPlan'];
+  /** The limit of a child session, registered under one of these ids. */
+  childPolicy(ids: readonly string[]): UnattendedSessionPolicy | undefined;
   /** Change the mode of one chat and show it on that chat's mode chip. */
   setChatMode(sessionId: SessionId, mode: Mode): Promise<void>;
   skills(root: string): Promise<Skill[]>;
@@ -183,6 +190,7 @@ type Live = Context & {
   gate?: PiGate;
   turnId?: string;
 };
+const toolArguments = z.record(z.string(), z.unknown());
 const MCP_RETRY_DELAYS_MS = [1_000, 2_000] as const;
 
 function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
@@ -300,6 +308,13 @@ export function createPiComposition(options: {
   let releasePi: (id?: string) => Promise<void> = async () => undefined;
   let currentTab: ProviderSessionChatHostPorts['tabId'] | undefined;
   const chats = new Map<string, Chat>();
+  /** The spawner registers a child policy under the first tab of the chat. */
+  const routingTabs = new Map<string, Set<string>>();
+  function noteTab(id: string, tab: string | undefined) {
+    if (!tab) return;
+    const tabs = routingTabs.get(id) ?? new Set();
+    routingTabs.set(id, tabs.add(tab));
+  }
   const owners = new Map<string, Owner>();
   const opening = new Set<string>();
   const protectedValues = new Set<string>();
@@ -459,6 +474,7 @@ export function createPiComposition(options: {
     chat?.live?.controller.abort();
     owners.get(id)?.dispose?.();
     owners.delete(id);
+    routingTabs.delete(id);
     connection?.close(id);
     if (chat) scheduleChatSweep(chat);
   }
@@ -828,6 +844,26 @@ export function createPiComposition(options: {
           if (chat.stopped.has(approved.turnId)) return 'stopped';
           if (chat.revision !== approved.revision) return 'mode-changed';
           return generation() === undefined ? 'disabled' : 'valid';
+        },
+        (tool, input, card) => {
+          const sessionId = SessionId.safeParse(id);
+          if (sessionId) noteTab(id, currentTab?.(sessionId));
+          const policy = services.childPolicy([
+            id,
+            ...(routingTabs.get(id) ?? []),
+          ]);
+          if (!policy) return undefined;
+          const userMcp = !!live.mcp?.resolve(tool);
+          return piCallLimit(policy, chat.mode, {
+            tool,
+            userMcp,
+            card,
+            input: toolArguments.parse(
+              isPiHostTool(tool) && !userMcp
+                ? live.catalog.decode(tool, input)
+                : input,
+            ),
+          });
         },
       );
       const modeSignal = live.modeController.signal;
@@ -1427,6 +1463,7 @@ export function createPiComposition(options: {
         if (request.seed.profile !== 'pi')
           return ports.acquire(request, signal);
         const id = request.sessionId;
+        noteTab(id, request.tabId);
         if (!owners.has(id)) {
           const owner = request.open && windows.get(request.open)?.();
           if (!owner || owner.signal.aborted)
@@ -1618,6 +1655,16 @@ export function createElectronPiRuntime(
   >(PLATFORM_TOKENS.WORKSPACE_PROVIDER);
   const settings = piSettings(fileSettings);
   const logger = container.resolve<Logger>(TOKENS.LOGGER);
+  // Resolved on use, so the registration order does not matter here.
+  const childPolicies = () =>
+    container.isRegistered(
+      SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
+      true,
+    )
+      ? container.resolve<UnattendedSessionPolicyRegistry>(
+          SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
+        )
+      : undefined;
   const runtime = createPiComposition({
     userData: electron.userData,
     settings,
@@ -1708,13 +1755,27 @@ export function createElectronPiRuntime(
           container
             .resolve<SdkPermissionHandler>(SDK_TOKENS.SDK_PERMISSION_HANDLER)
             .askPiPlan(...args),
+        childPolicy: (ids) => {
+          const policies = childPolicies();
+          return ids.map((id) => policies?.get(id)).find((policy) => policy);
+        },
         async setChatMode(sessionId, mode) {
           const adapter = container.resolve<ProviderSessionChatAdapter | null>(
             SDK_TOKENS.PROVIDER_SESSION_CHAT_ADAPTER,
           );
           if (!adapter?.owns(sessionId))
             throw new Error('The Pi chat is not open.');
-          await adapter.setSessionPermissionLevel(sessionId, mode);
+          await leavePiPlanMode(
+            {
+              adapter,
+              store: container.resolve<SessionMetadataStore>(
+                SDK_TOKENS.SDK_SESSION_METADATA_STORE,
+              ),
+              registry: childPolicies(),
+            },
+            sessionId,
+            mode,
+          );
           await container
             .resolve<Pick<WebviewManager, 'broadcastMessage'>>(
               TOKENS.WEBVIEW_MANAGER,

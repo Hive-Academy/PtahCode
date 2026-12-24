@@ -16,6 +16,7 @@ import {
   SDK_TOKENS,
   SessionToolDispositionRegistry,
   SessionAdmissionRefusedError,
+  SessionMetadataStore,
   UnattendedSessionPolicyRegistry,
   SessionIdResolvedCallbackRegistry,
   SessionEndCallbackRegistry,
@@ -28,6 +29,7 @@ import {
   SessionSpawnerService,
 } from '@ptah-extension/cli-agent-runtime';
 import { resolveWorktreePath, type Logger } from '@ptah-extension/vscode-core';
+import { createMockStateStorage } from '@ptah-extension/platform-core/testing';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import {
   NativeToolBridge,
@@ -35,7 +37,10 @@ import {
   getCallerSessionId,
   type NativeToolSession,
 } from '@ptah-extension/vscode-lm-tools';
-import type { ProviderApprovalSink } from '@ptah-extension/provider-session-contracts';
+import type {
+  ProviderApprovalSink,
+  ProviderSessionPermission,
+} from '@ptah-extension/provider-session-contracts';
 import { PiGate, type PiGateAuthority } from './pi-gate';
 import { buildPiCatalog, createPiToolResolver } from './pi-tools';
 
@@ -95,13 +100,19 @@ async function fixture(mode: 'plan' | 'ask' | 'auto-edit' = 'ask') {
     permission: mode,
   };
   const turnState = new SessionTurnStateRegistry();
+  const policies = new UnattendedSessionPolicyRegistry();
+  /** The live level of each chat; a missing one runs at the start mode. */
+  const levels = new Map<string, ProviderSessionPermission>();
   const tabs = new Set<string>();
   const checkouts = new Set<string>();
   const messages: string[] = [];
   const provider = {
     busy: false,
     prepareChild: async () => ({ ...route }),
-    piChildRoute: () => route,
+    piChildRoute: (_owner: string, id?: string) => ({
+      ...route,
+      permission: (id && levels.get(id)) ?? route.permission,
+    }),
     isNamedAccountParent: async () => false,
     startApprovedChild: jest.fn(
       async (
@@ -115,7 +126,12 @@ async function fixture(mode: 'plan' | 'ask' | 'auto-edit' = 'ask') {
       },
     ),
     isSessionActive: (id: string) => id === sessionId || tabs.has(id),
-    getPermissionLevel: () => mode,
+    getPermissionLevel: (id: string) => levels.get(id) ?? mode,
+    setSessionPermissionLevel: jest.fn(
+      async (id: string, level: ProviderSessionPermission) => {
+        levels.set(id, level);
+      },
+    ),
     resolveLiveSessionId: (id: string) => (tabs.has(id) ? id : undefined),
     interruptCurrentTurn: async () => true,
     interruptSession: jest.fn(async (id: string) => {
@@ -193,7 +209,7 @@ async function fixture(mode: 'plan' | 'ask' | 'auto-edit' = 'ask') {
     {} as never,
     { scopedWorkspaceRoot: () => root } as never,
     { listTrackedAgents: () => [] } as never,
-    new UnattendedSessionPolicyRegistry(),
+    policies,
     new SdkAdapterEvents(logger),
     new SessionIdResolvedCallbackRegistry(logger),
     new SessionEndCallbackRegistry(logger),
@@ -212,6 +228,9 @@ async function fixture(mode: 'plan' | 'ask' | 'auto-edit' = 'ask') {
     logger,
     null,
     () => 2 ** 36,
+    null,
+    // A limited child starts only in a host that can save its limit.
+    new SessionMetadataStore(createMockStateStorage(), logger),
   );
   cleanup.push(spawner);
   const session = buildSessionNamespace({
@@ -221,7 +240,9 @@ async function fixture(mode: 'plan' | 'ask' | 'auto-edit' = 'ask') {
   });
   const current: NativeToolSession = {
     ...policy,
-    chatMode: mode,
+    get chatMode() {
+      return policy.mode;
+    },
     workspaceRoot: root,
     toolProfile: 'coding',
     port: {},
@@ -254,6 +275,18 @@ async function fixture(mode: 'plan' | 'ask' | 'auto-edit' = 'ask') {
   });
   const call = (action: string, args: object, id: string = randomUUID()) =>
     gate.call(id, 'ptah_session_' + action, args, turn.signal, resolve);
+  /** The user changes the level of the parent chat. */
+  const setParent = (level: ProviderSessionPermission) => {
+    policy.mode = level;
+    policy.revision++;
+    levels.set(sessionId, level);
+    policies.notifyLevelChange(sessionId, level, 'user');
+  };
+  const settled = async (check: () => boolean) => {
+    for (let i = 0; i < 200 && !check(); i++)
+      await new Promise((done) => setTimeout(done, 5));
+    expect(check()).toBe(true);
+  };
   const launch = async () => {
     const result = await call('start', { ...start });
     const [child] = tabs;
@@ -262,6 +295,10 @@ async function fixture(mode: 'plan' | 'ask' | 'auto-edit' = 'ask') {
   };
   return {
     call,
+    levels,
+    policies,
+    setParent,
+    settled,
     logger,
     fetchPage: (url: string) =>
       gate.call(randomUUID(), 'WebFetch', { url }, turn.signal, resolve),
@@ -466,6 +503,65 @@ describe('Pi child dispatch', () => {
       expect(h.provider.sendMessageToSession).not.toHaveBeenCalled();
     },
   );
+
+  it('starts with a limit and follows a lower parent while it runs', async () => {
+    const h = await fixture('auto-edit');
+    const child = await h.launch();
+    expect(h.policies.get(child)?.limitedByChild).toBe(true);
+    h.setParent('plan');
+    await h.settled(() => h.levels.get(child) === 'plan');
+    expect(h.provider.setSessionPermissionLevel).toHaveBeenCalledWith(
+      child,
+      'plan',
+      'parent-follow',
+    );
+    expect(h.policies.get(child)?.limitedByChild).toBe(true);
+  });
+
+  it.each([
+    ['ask', 'auto-edit'],
+    ['auto-edit', 'ask'],
+    ['ask', 'yolo'],
+  ] as const)(
+    'can send after the child followed its parent from %s to %s',
+    async (from, to) => {
+      const h = await fixture(from);
+      const child = await h.launch();
+      h.setParent(to);
+      await h.settled(() => h.levels.get(child) === to);
+      // The network of some routes depends on the level.
+      if (to === 'yolo') h.route.network = 'allow';
+      await h.call('send', { sessionId: child, message: 'Go on' });
+      expect(h.messages).toEqual(['Go on']);
+    },
+  );
+
+  it('keeps and accepts a lower user level when the parent raises', async () => {
+    const h = await fixture('ask');
+    const child = await h.launch();
+    h.levels.set(child, 'ask');
+    h.policies.notifyLevelChange(child, 'ask', 'user');
+    h.setParent('auto-edit');
+    await h.call('send', { sessionId: child, message: 'Go on' });
+    expect(h.levels.get(child)).toBe('ask');
+    expect(h.messages).toEqual(['Go on']);
+  });
+
+  it('refuses a send to a child that is wider than the rule allows', async () => {
+    const h = await fixture('ask');
+    const child = await h.launch();
+    const send = {
+      callerSessionId: h.sessionId,
+      childSessionId: child,
+      message: 'Go on',
+      mode: 'if-idle',
+    } as const;
+    await expect(h.spawner.previewPiChild(send)).resolves.toBeDefined();
+    h.levels.set(child, 'auto-edit');
+    await expect(h.spawner.previewPiChild(send)).rejects.toThrow(
+      'Recorded Pi child policy differs from live policy',
+    );
+  });
 
   it('rechecks the live model at send after an approved child reacquires its runtime', async () => {
     const h = await fixture();

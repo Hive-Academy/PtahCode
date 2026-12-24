@@ -66,6 +66,20 @@ export interface PiPreparedOperation<T> {
   dispose?(): Promise<void>;
 }
 
+/** A call that a limited child session cannot run without a human. */
+export interface PiCallLimit {
+  reason: string;
+  /** How long the prompt waits. `0` refuses the call without a prompt. */
+  windowMs: number;
+}
+
+/** Read live before the prompt and again before the effect. */
+export type PiCallLimiter = (
+  tool: string,
+  input: unknown,
+  card: Readonly<Record<string, unknown>>,
+) => PiCallLimit | undefined;
+
 export interface PiHostOperation<T> {
   kind: PiOperationKind;
   prepare(input: unknown, check: () => void): Promise<PiPreparedOperation<T>>;
@@ -224,6 +238,7 @@ export class PiGate {
     private readonly laneState: (
       approved: Readonly<PiGateAuthority>,
     ) => PiLaneLeaseState,
+    private readonly limit?: PiCallLimiter,
   ) {
     const initial = current() ?? denied();
     this.sessionId = initial.sessionId;
@@ -327,22 +342,41 @@ export class PiGate {
     const prepared = await operation.prepare(JSON.parse(snapshot), check);
     try {
       const presented = JSON.stringify(prepared.card);
+      const findLimit = () =>
+        this.limit?.(tool, JSON.parse(snapshot), prepared.card);
+      const limited = findLimit();
+      if (limited && (limited.windowMs <= 0 || !approvals))
+        throw new PiGateRefusal('failed', limited.reason);
+      let approvedByUser = false;
       const checkCommit = () => {
         check();
         if (JSON.stringify(prepared.card) !== presented) denied();
+        // A limit can start, or a path can change, after the first check.
+        const late = approvedByUser ? undefined : findLimit();
+        if (late) throw new PiGateRefusal('failed', late.reason);
       };
-      checkCommit();
+      check();
       const agent = checkInstruction(operation.kind, mode, prepared.card);
       const singleLine = (value: string) =>
         value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '').trim();
       const title = agent
         ? `${tool} — ${singleLine(agent.name)} (${singleLine(agent.providerId)}, ${agent.credentialSource === 'instance' ? "agent's own key" : 'shared connection'})`
         : tool;
-      if (decision === 'prompt' || (prepared.confirm && mode === 'auto-edit')) {
+      if (
+        limited ||
+        decision === 'prompt' ||
+        (prepared.confirm && mode === 'auto-edit')
+      ) {
         if (!approvals) denied();
         const controller = new AbortController();
         const pending = AbortSignal.any([policySignal, controller.signal]);
-        const timer = setTimeout(() => controller.abort(), 120_000);
+        const timer = setTimeout(
+          () =>
+            controller.abort(
+              limited && new PiGateRefusal('failed', limited.reason),
+            ),
+          Math.min(limited?.windowMs ?? 120_000, 120_000),
+        );
         let onAbort: () => void = () => undefined;
         try {
           const cancelled = new Promise<never>((_, reject) => {
@@ -375,6 +409,7 @@ export class PiGate {
             throw new PiGateRefusal('cancelled', 'Approval cancelled');
           if (reply !== 'accept' && reply !== 'acceptForSession')
             throw new PiGateRefusal('denied', 'Permission denied');
+          approvedByUser = true;
         } finally {
           clearTimeout(timer);
           pending.removeEventListener('abort', onAbort);

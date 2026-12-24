@@ -268,14 +268,12 @@ export class ChildLevelFollower {
     state: FollowState,
     step: () => Promise<void>,
   ): void {
-    state.queue = state.queue
-      .then(step)
-      .catch((error: unknown) => {
-        // degradation-audit: reported - logged; the steps handle each failed level change themselves.
-        this.ports.log(
-          `${childId} could not follow the level of its parent: ${messageOf(error)}`,
-        );
-      });
+    state.queue = state.queue.then(step).catch((error: unknown) => {
+      // degradation-audit: reported - logged; the steps handle each failed level change themselves.
+      this.ports.log(
+        `${childId} could not follow the level of its parent: ${messageOf(error)}`,
+      );
+    });
   }
 
   private async apply(
@@ -378,9 +376,7 @@ export class ChildLevelFollower {
     } catch (error: unknown) {
       // degradation-audit: reported - logged, and the caller ends a child that stays too wide.
       const reason = messageOf(error);
-      this.ports.log(
-        `${childId} could not change to "${level}": ${reason}`,
-      );
+      this.ports.log(`${childId} could not change to "${level}": ${reason}`);
       return reason;
     }
   }
@@ -502,14 +498,33 @@ export class ChildLevelFollower {
       : stored;
   }
 
+  /**
+   * The widest level that a child may have now: the level of the user, else
+   * the current level of the parent, else the last known level, else `ask`.
+   */
+  async allowedLevelOf(childId: string): Promise<PermissionLevel> {
+    const child = this.ports.registry.get(childId);
+    if (!child) return 'ask';
+    const runtime = this.ports.runtimes.get(childId);
+    const rule = runtime
+      ? await this.ruleFor(childId, runtime, this.stateOf(runtime))
+      : await this.storedRule(childId);
+    if (rule.kind === 'user-level') return rule.level;
+    const known = runtime?.permissionLevel ?? 'ask';
+    const parent = this.parentLevelOf(child.parentSessionId) ?? known;
+    return rule.kind === 'narrow-only' && isNarrower(known, parent)
+      ? known
+      : parent;
+  }
+
   /** An unusable record can only get stricter. */
   private async storedRule(
     childId: string,
-    runtime: FollowedChildRuntime,
+    runtime?: FollowedChildRuntime,
   ): Promise<FollowRule> {
-    const { userLevel } = runtime;
-    if (userLevel) return { kind: 'user-level', level: userLevel };
-    if (runtime.narrowOnly) return { kind: 'narrow-only' };
+    if (runtime?.userLevel)
+      return { kind: 'user-level', level: runtime.userLevel };
+    if (runtime?.narrowOnly) return { kind: 'narrow-only' };
     const sessionId = this.ports.registry.get(childId)?.sdkSessionId;
     if (!this.ports.store || !sessionId) return { kind: 'follow' };
     try {

@@ -3482,7 +3482,22 @@ describe('ProviderSessionChatAdapter Pi cancellation and queue regressions', () 
   });
 });
 
-describe('provider child permission restoration', () => {
+describe.each([
+  ['antigravity', seed],
+  [
+    'pi',
+    { ...seed, profile: 'pi', providerId: 'ptah-pi' } as ProviderSessionSeed,
+  ],
+])('provider child permission restoration (%s)', (_profile, childSeed) => {
+  const setupChild = (extra: Parameters<typeof setup>[0]) => {
+    const h = setup(extra);
+    jest.mocked(h.ports.prepare).mockImplementation(async (_config, id) => ({
+      seed: childSeed,
+      ...(id ? { resume: { nativeSessionId: 'native-stored' } } : {}),
+    }));
+    return h;
+  };
+
   it.each([
     ['parent raised', 'ask', undefined, 'yolo', undefined, 'yolo'],
     ['parent lowered', 'unlimited', undefined, 'plan', undefined, 'plan'],
@@ -3527,7 +3542,7 @@ describe('provider child permission restoration', () => {
             callerLevel,
           }),
       );
-      const h = setup({ restoreChildLimit: restore });
+      const h = setupChild({ restoreChildLimit: restore });
       const id = SessionId.create();
       await collect(
         await h.adapter.resumeSession(id, {
@@ -3562,7 +3577,7 @@ describe('provider child permission restoration', () => {
           saved = value;
         },
       );
-      const h = setup({
+      const h = setupChild({
         setChildUserLevel: persist,
         restoreChildLimit: async () => ({ level: saved, release: undefined }),
       });
@@ -3580,7 +3595,7 @@ describe('provider child permission restoration', () => {
     'applies a %s change and stores no user level',
     async (source) => {
       const persist = jest.fn().mockResolvedValue(undefined);
-      const h = setup({ setChildUserLevel: persist });
+      const h = setupChild({ setChildUserLevel: persist });
       const id = SessionId.create();
       await collect(await h.adapter.resumeSession(id, { tabId: 'child-tab' }));
       await h.adapter.setSessionPermissionLevel(id, 'plan', source);
@@ -3593,7 +3608,7 @@ describe('provider child permission restoration', () => {
     'reports a %s change once, after the provider change',
     async (source) => {
       const notify = jest.fn();
-      const h = setup({ notifyLevelChange: notify });
+      const h = setupChild({ notifyLevelChange: notify });
       const id = SessionId.create();
       await collect(await h.adapter.resumeSession(id, { tabId: 'child-tab' }));
       expect(notify).not.toHaveBeenCalled();
@@ -3607,7 +3622,7 @@ describe('provider child permission restoration', () => {
 
   it('reports a user change by default and nothing for a failed or refused change', async () => {
     const notify = jest.fn();
-    const h = setup({ notifyLevelChange: notify });
+    const h = setupChild({ notifyLevelChange: notify });
     const id = SessionId.create();
     await collect(await h.adapter.resumeSession(id, { tabId: 'child-tab' }));
     jest
@@ -3635,7 +3650,7 @@ describe('provider child permission restoration', () => {
       bashAllowlist: [],
       denyWindowMs: 0,
     };
-    const h = setup({
+    const h = setupChild({
       restoreChildLimit: (id, tabId) =>
         restoreChildLimit({
           store: { get: async () => ({ childLimit: record }) },
@@ -3662,7 +3677,7 @@ describe('provider child permission restoration', () => {
 
   it('applies the restored level before the next turn after the resume could not apply it', async () => {
     let level: ProviderSessionPermission = 'yolo';
-    const h = setup({
+    const h = setupChild({
       restoreChildLimit: async () => ({ level, release: undefined }),
     });
     const id = SessionId.create();
@@ -3709,7 +3724,7 @@ describe('provider child permission restoration', () => {
       const persist = jest.fn(() =>
         stage === 'stored' ? gate : Promise.resolve(),
       );
-      const h = setup({
+      const h = setupChild({
         restoreChildLimit: async () => ({ level: 'yolo', release: undefined }),
         setChildUserLevel: persist,
       });
@@ -3738,7 +3753,7 @@ describe('provider child permission restoration', () => {
   );
 
   it('reports a level that the resume could not apply as a permission failure', async () => {
-    const h = setup({
+    const h = setupChild({
       restoreChildLimit: async () => ({ level: 'plan', release: undefined }),
     });
     const id = SessionId.create();
@@ -3756,7 +3771,7 @@ describe('provider child permission restoration', () => {
   ] as const)(
     '%s when the resume could not apply the restored level',
     async (_name, busy) => {
-      const h = setup({
+      const h = setupChild({
         restoreChildLimit: async () => ({ level: 'plan', release: undefined }),
       });
       const id = SessionId.create();
@@ -3783,7 +3798,7 @@ describe('provider child permission restoration', () => {
   );
 
   it('refuses before prepare or acquire when restoration fails', async () => {
-    const h = setup({
+    const h = setupChild({
       restoreChildLimit: async () => {
         throw new Error('store offline');
       },
@@ -3797,7 +3812,7 @@ describe('provider child permission restoration', () => {
 
   it('fails closed for a damaged child record', async () => {
     const registry = new UnattendedSessionPolicyRegistry();
-    const h = setup({
+    const h = setupChild({
       restoreChildLimit: (id) =>
         restoreChildLimit({
           store: {

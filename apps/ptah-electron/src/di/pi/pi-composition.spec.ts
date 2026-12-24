@@ -1,6 +1,9 @@
 import type { PiDiscoverCommands } from './pi-command';
 import 'reflect-metadata';
-import { SessionMetadataStore } from '@ptah-extension/agent-sdk';
+import {
+  SessionMetadataStore,
+  type UnattendedSessionPolicy,
+} from '@ptah-extension/agent-sdk';
 import {
   SessionId,
   getCustomProviderEntries,
@@ -300,6 +303,10 @@ async function fixture(
     },
     askQuestion: jest.fn(),
     askPlan: jest.fn(),
+    childPolicy: jest.fn<
+      UnattendedSessionPolicy | undefined,
+      [readonly string[]]
+    >(),
     hooks: {
       sessionStart: { notifyAll: jest.fn() },
       userPromptSubmit: { notifyAll: jest.fn() },
@@ -429,6 +436,7 @@ async function fixture(
       {
         ...prepared,
         sessionId,
+        tabId: 'first-tab',
         approvals: { request },
         resume: nativeSessionId
           ? { nativeSessionId, onFailure: 'error' }
@@ -1139,6 +1147,106 @@ describe('Pi Electron host', () => {
       error,
     });
     expect(existsSync(join(f.root, 'out'))).toBe(false);
+  });
+  describe('limited child session', () => {
+    const policy = (
+      extra: Partial<UnattendedSessionPolicy> = {},
+    ): UnattendedSessionPolicy => ({
+      bashAllowlist: ['git status'],
+      writableRoot: f.root,
+      denyWindowMs: 0,
+      ownerLabel: 'child session test',
+      parentRoutingId: 'parent',
+      childLabel: 'test',
+      limitedByChild: true,
+      ...extra,
+    });
+    /** The policy is registered under the first tab of the chat only. */
+    const limited = (extra?: Partial<UnattendedSessionPolicy>) => {
+      const services = f.services();
+      f.services.mockReturnValue(services);
+      services.childPolicy.mockImplementation((ids) =>
+        ids.includes('first-tab') ? policy(extra) : undefined,
+      );
+      return services;
+    };
+
+    it('refuses bash and file writes outside the policy before any prompt', async () => {
+      const services = limited();
+      const a = await f.open();
+      for (const [name, args] of [
+        ['bash', { command: 'printf no' }],
+        ['bash', { command: 'git status; id' }],
+        ['write', { path: '.claude/settings.json', content: '{}' }],
+        ['WebFetch', { url: 'https://example.com' }],
+      ] as const)
+        expect(await a.invoke(name, args)).toMatchObject({
+          error: expect.stringContaining('child session test'),
+        });
+      expect(a.request).not.toHaveBeenCalled();
+      await a.invoke('read', { path: 'source.ts' });
+      await a.report('ok');
+      await a.invoke('bash', { command: 'git status' });
+      await a.report('ok');
+      expect(a.request).toHaveBeenCalledTimes(1);
+      // The limit is read live, so a raised child is free on the next call.
+      services.childPolicy.mockReturnValue(undefined);
+      await a.invoke('bash', { command: 'printf yes' });
+      expect(a.request).toHaveBeenCalledTimes(2);
+    });
+
+    it('refuses a write in the workspace but outside the writable root', async () => {
+      limited({ writableRoot: join(f.root, 'only') });
+      mkdirSync(join(f.root, 'only'));
+      const a = await f.open();
+      expect(
+        await a.invoke('write', { path: 'out', content: 'x' }),
+      ).toMatchObject({ error: expect.stringContaining('approval') });
+      expect(a.request).not.toHaveBeenCalled();
+      await a.invoke('write', { path: 'only/out', content: 'x' });
+      expect(a.request).toHaveBeenCalledTimes(1);
+    });
+
+    it('denies an unanswered prompt after the deny window', async () => {
+      limited({ denyWindowMs: 40 });
+      const a = await f.open();
+      a.request.mockImplementationOnce(() => new Promise(() => undefined));
+      expect(await a.invoke('bash', { command: 'printf no' })).toMatchObject({
+        error: expect.stringContaining('child session test'),
+      });
+      expect(a.request.mock.calls[0][1].aborted).toBe(true);
+    });
+
+    it('limits the tool calls of a sub-agent', async () => {
+      limited();
+      const a = await f.open();
+      a.child.send({
+        type: 'invoke',
+        ...a.turn,
+        requestId: 'delegate',
+        name: 'Agent',
+        args: { description: 'fixture', prompt: 'work' },
+      });
+      const prompt = () =>
+        f.children[1]?.messages.find((m) => m.type === 'prompt');
+      await until(() => !!prompt());
+      const helper = f.children[1];
+      const prompts = a.request.mock.calls.length;
+      helper.send({
+        type: 'invoke',
+        turnId: required(prompt()).turnId,
+        requestId: 'shell',
+        name: 'bash',
+        args: { command: 'printf no' },
+      });
+      const reply = () =>
+        helper.messages.find(
+          (m) => m.type === 'toolResult' || m.type === 'refused',
+        );
+      await until(() => !!reply());
+      expect(JSON.stringify(reply())).toContain('child session test');
+      expect(a.request).toHaveBeenCalledTimes(prompts);
+    });
   });
   it('interrupts pending approval and suppresses a late reply', async () => {
     const { request, session, turn, child } = await f.open();

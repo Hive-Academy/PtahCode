@@ -2398,8 +2398,9 @@ describe('SessionSpawnerService.start — success', () => {
         () => h.spawner.send(sendReq),
       );
       expect(refused).toMatchObject({ delivered: false });
-      // 2 timers cleared when resuming + 2 newly armed timers cleared when restoring the pause.
-      expect(clearTimeoutSpy).toHaveBeenCalledTimes(4);
+      // 2 timers cleared when resuming + 2 newly armed timers cleared when restoring the pause,
+      // and 1 read timeout of the stored child level.
+      expect(clearTimeoutSpy).toHaveBeenCalledTimes(5);
       clearTimeoutSpy.mockRestore();
       expect(h.spawner.status({ callerSessionId: PARENT })).toMatchObject({
         children: [{ childSessionId: child.childSessionId, status: 'paused' }],

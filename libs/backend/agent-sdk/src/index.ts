@@ -223,6 +223,11 @@ export type {
   ResolvedChildResume,
 } from './lib/permission/restore-child-limit';
 export {
+  decideLimitedToolCall,
+  isPlanChildAllowedTool,
+  type LimitedToolDecision,
+} from './lib/permission/limited-tool-decision';
+export {
   LIMITED_CHILD_FREE_PTAH_TOOLS,
   LIMITED_CHILD_PROMPTED_PTAH_TOOLS,
   isLimitedChildFreePtahTool,
