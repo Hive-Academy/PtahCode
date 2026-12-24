@@ -77,7 +77,6 @@ it.each([
   'file:open',
   'workspace:registerFolder',
   'workspace:removeFolder',
-  'settings:get',
   'settings:set',
   'browserProfile:getState',
   'browserProfile:save',
@@ -220,17 +219,21 @@ it('classifies every catalog method once and preserves the expected totals', () 
   const counts = { allowed: 0, HOST_ONLY: 0, REMOTE_FORBIDDEN: 0 };
   for (const method of RPC_METHOD_NAMES) {
     const params =
-      method === 'agent:permissionResponse' ? { requestId: 'a' } : {};
+      method === 'agent:permissionResponse'
+        ? { requestId: 'a' }
+        : method === 'settings:get'
+          ? { key: 'canvas.maxRunningSessions' }
+          : {};
     const verdict = checkRemoteRpc(method, params);
     if ('reason' in verdict) throw new Error(`Unclassified method ${method}`);
     expect(verdict.method).toBe(method);
     counts[verdict.allow ? 'allowed' : verdict.errorCode]++;
   }
   expect(counts).toEqual({
-    allowed: 382,
+    allowed: 383,
     // 165 before the knowledge library; its fourteen methods are all host-only,
     // because a base is built from the user's own documents and local paths.
-    HOST_ONLY: 181,
+    HOST_ONLY: 180,
     REMOTE_FORBIDDEN: REMOTE_ACCESS_RPC_METHOD_NAMES.length,
   });
 });
@@ -474,3 +477,40 @@ it.each([undefined, '', 1, 'bad id', 'x'.repeat(129)])(
     });
   },
 );
+
+describe('settings:get from a remote caller', () => {
+  it('allows the canvas running-limit key and passes only the key on', () => {
+    expect(
+      checkRemoteRpc('settings:get', {
+        key: 'canvas.maxRunningSessions',
+        extra: 'dropped',
+      }),
+    ).toEqual({
+      allow: true,
+      method: 'settings:get',
+      params: { key: 'canvas.maxRunningSessions' },
+    });
+  });
+
+  it.each([
+    { key: 'apiKey' },
+    { key: 'provider.openrouter.apiKey' },
+    { key: 'canvas.maxRunningSessions.x' },
+    { key: 7 },
+    { key: undefined },
+    {},
+    null,
+    'canvas.maxRunningSessions',
+  ])('refuses %p', (params) => {
+    expect(checkRemoteRpc('settings:get', params)).toEqual({
+      allow: false,
+      method: 'settings:get',
+      errorCode: 'REMOTE_FORBIDDEN',
+      error: 'This action is unavailable remotely.',
+    });
+  });
+
+  it('keeps settings:set on the desktop', () => {
+    expect(checkRemoteRpc('settings:set', {})).toEqual(hostOnly('settings:set'));
+  });
+});

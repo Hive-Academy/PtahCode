@@ -392,3 +392,32 @@ export function hasEventFields(eventType: EventType, raw: Raw): boolean {
     (eventType !== 'agent_status' || hasAgentStatusVariant(raw))
   );
 }
+
+/** Check wire data before reading its properties or retaining a buffered record. */
+export function isTranscriptData(value: unknown, depth = 0): boolean {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean')
+    return true;
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (typeof value !== 'object' || depth > 64) return false;
+
+  const array = Array.isArray(value);
+  const prototype: unknown = Object.getPrototypeOf(value);
+  if (
+    array
+      ? prototype !== Array.prototype
+      : prototype !== null && prototype !== Object.prototype
+  )
+    return false;
+  const keys = Object.getOwnPropertyNames(value);
+  if (array) {
+    if (keys.pop() !== 'length' || keys.length !== value.length) return false;
+  }
+  return keys.every((key) => {
+    const field = Object.getOwnPropertyDescriptor(value, key);
+    return (
+      field?.enumerable === true &&
+      'value' in field &&
+      isTranscriptData(field.value, depth + 1)
+    );
+  });
+}

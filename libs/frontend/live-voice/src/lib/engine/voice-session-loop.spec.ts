@@ -5,7 +5,11 @@ import {
   type VoiceLoopOptions,
   type VoiceSurfacePort,
 } from './voice-session-loop';
-import type { ClipConsent } from './voice-surface.port';
+import type {
+  ClipConsent,
+  SpeechConsent,
+  SpeechScope,
+} from './voice-surface.port';
 import { PcmCapture, type PcmClip } from './pcm-capture';
 import { SubmitWindow } from './submit-window';
 import type { PlaybackHandle } from './tts-playback-queue';
@@ -74,7 +78,11 @@ function createHarness(
   ownership: Partial<
     Pick<
       VoiceSurfacePort,
-      'beforeOpenCapture' | 'beforeSendClip' | 'isStillOwner'
+      | 'beforeOpenCapture'
+      | 'beforeSendClip'
+      | 'beforeSynthesis'
+      | 'isStillOwner'
+      | 'onStartAbandoned'
     >
   > = {},
 ): Harness {
@@ -115,6 +123,14 @@ function createHarness(
     {
       state: store,
       beforeOpenCapture: async () => true,
+      beforeSendClip: async (scope) => ({
+        providerId: 'local',
+        valid: () => scope.valid(),
+      }),
+      beforeSynthesis: async (scope) => ({
+        providerId: 'local',
+        valid: () => scope.valid(),
+      }),
       isStillOwner: () => true,
       holdSends: () => coordinator.startVoice(),
       releaseSends: () => coordinator.stopVoiceLocally(),
@@ -146,6 +162,7 @@ function createHarness(
     onVoiceSend,
     audio,
     async transcribe(name, transcript) {
+      await flush();
       const entry = pending.get(name);
       if (!entry) throw new Error(`no pending transcription for ${name}`);
       pending.delete(name);
@@ -306,6 +323,27 @@ describe('VoiceSessionLoop', () => {
       claim.resolve(true);
       await flush();
       expect(getUserMedia).toHaveBeenCalledTimes(1);
+    });
+
+    it('gives the capture scope to the surface before the surface owns the voice', async () => {
+      // The surface claims the voice inside this hook, so the scope must not wait for ownership.
+      let owner = false;
+      let scopeValidBeforeClaim: boolean | null = null;
+      const h = createHarness(
+        'tap',
+        {},
+        {
+          beforeOpenCapture: async (scope) => {
+            scopeValidBeforeClaim = scope.valid();
+            owner = true;
+            return true;
+          },
+          isStillOwner: () => owner,
+        },
+      );
+      expect(await h.loop.start()).toBe(true);
+      expect(scopeValidBeforeClaim).toBe(true);
+      expect(h.store.captureOpen()).toBe(true);
     });
 
     it.each<VoiceMicMode>(['tap', 'ptt', 'hands-free'])(
@@ -561,6 +599,7 @@ describe('VoiceSessionLoop', () => {
       void h.loop['onClip'](clip('a'));
       await h.transcribe('a', 'Keep this');
       void h.loop['onClip'](clip('late'));
+      await flush();
       h.loop.cancelDraft();
       expect(h.coordinator.stopVoiceLocally).toHaveBeenCalledTimes(1);
       expect(PcmCapture.prototype.stop).toHaveBeenCalledTimes(1);
@@ -591,6 +630,7 @@ describe('VoiceSessionLoop', () => {
       const h = createHarness();
       await h.loop.start();
       void h.loop['onClip'](clip('a'));
+      await flush();
       const finished = h.loop.finishDraft();
       h.loop.cancelDraft();
       await h.transcribe('a', 'Never sent');
@@ -1016,9 +1056,9 @@ describe('VoiceSessionLoop', () => {
       await h.transcribe('a', 'Run the tests and');
       await new Promise((resolve) => setTimeout(resolve, 100));
       h.advance(2400);
-      const spy = jest.spyOn(h.loop as never, 'scheduleAutoFinish');
+      const spy = jest.spyOn(h.loop, 'scheduleAutoFinish' as never);
       await new Promise((resolve) => setTimeout(resolve, 450));
-      expect(spy.mock.calls.every(([delay]) => (delay as number) <= 100)).toBe(
+      expect(spy.mock.calls.every((args) => (args[0] as number) <= 100)).toBe(
         true,
       );
     });
@@ -1670,7 +1710,10 @@ describe('VoiceSessionLoop', () => {
       expect(h.store.draft().failedClip).toBe(true);
       expect(h.store.voiceError()?.message).toContain('was not sent');
 
-      beforeSendClip.mockResolvedValue({ providerId: 'local' });
+      beforeSendClip.mockResolvedValue({
+        providerId: 'local',
+        valid: () => true,
+      });
       const retried = h.loop.retryClip(segment.id);
       await flush();
       await h.transcribe('a', 'hello');
@@ -1702,8 +1745,8 @@ describe('VoiceSessionLoop', () => {
     it('sends a clip to the approved provider only, and asks again when it changed', async () => {
       const beforeSendClip = jest
         .fn<Promise<ClipConsent>, []>()
-        .mockResolvedValueOnce({ providerId: 'local' })
-        .mockResolvedValueOnce({ providerId: 'elevenlabs' });
+        .mockResolvedValueOnce({ providerId: 'local', valid: () => true })
+        .mockResolvedValueOnce({ providerId: 'elevenlabs', valid: () => true });
       const h = createHarness('hands-free', {}, { beforeSendClip });
       await h.loop.start();
       h.rpc.call.mockResolvedValueOnce({
@@ -1724,9 +1767,154 @@ describe('VoiceSessionLoop', () => {
       expect(h.store.draft().text).toContain('hello');
     });
 
+    describe('text sent to a speech provider', () => {
+      const synthesized = (h: Harness) =>
+        h.rpc.call.mock.calls.filter(
+          ([method]) => method === 'voice:synthesize',
+        );
+
+      it('sends a reply only to the provider that the surface approved', async () => {
+        const beforeSynthesis = jest.fn(async (): Promise<SpeechConsent> => ({
+          providerId: 'elevenlabs',
+          valid: () => true,
+        }));
+        const h = createHarness('hands-free', {}, { beforeSynthesis });
+        await h.loop.start();
+        await speakReply(h, 'The build passed.');
+        expect(synthesized(h).map(([, params]) => params)).toEqual([
+          { text: expect.any(String), expectedProviderId: 'elevenlabs' },
+        ]);
+      });
+
+      it('sends no reply text after a refusal, turns the output off and keeps the text', async () => {
+        const beforeSynthesis = jest.fn(
+          async (): Promise<SpeechConsent> => 'declined',
+        );
+        const h = createHarness('hands-free', {}, { beforeSynthesis });
+        await h.loop.start();
+        await speakReply(h, 'The build passed.');
+        expect(synthesized(h)).toHaveLength(0);
+        expect(h.store.voiceOutputState()).toBe('muted');
+        expect(h.store.toast()?.message).toContain('declined');
+        // Turning the sound on again asks again.
+        h.loop.toggleOutputMute();
+        await speakReply(h, 'The tests passed.');
+        expect(beforeSynthesis).toHaveBeenCalledTimes(2);
+      });
+
+      it('sends no status text after a refusal', async () => {
+        const beforeSynthesis = jest.fn(
+          async (): Promise<SpeechConsent> => 'declined',
+        );
+        const h = createHarness('hands-free', {}, { beforeSynthesis });
+        await h.loop.start();
+        h.loop.onPendingPrompt('Approve the plan?');
+        await flush();
+        await flush();
+        expect(synthesized(h)).toHaveLength(0);
+        expect(h.store.voiceOutputState()).toBe('muted');
+      });
+
+      it('sends nothing when the voice settings cannot be read', async () => {
+        const beforeSynthesis = jest.fn(
+          async (): Promise<SpeechConsent> => 'unknown',
+        );
+        const h = createHarness('hands-free', {}, { beforeSynthesis });
+        await h.loop.start();
+        await speakReply(h, 'The build passed.');
+        expect(synthesized(h)).toHaveLength(0);
+        expect(h.store.toast()?.message).toContain('voice settings');
+      });
+
+      it('asks again when the host has another provider by then', async () => {
+        const beforeSynthesis = jest
+          .fn<Promise<SpeechConsent>, []>()
+          .mockResolvedValueOnce({ providerId: 'local', valid: () => true })
+          .mockResolvedValueOnce({
+            providerId: 'elevenlabs',
+            valid: () => true,
+          });
+        const h = createHarness('hands-free', {}, { beforeSynthesis });
+        await h.loop.start();
+        h.rpc.call.mockResolvedValueOnce({
+          success: true,
+          data: { ok: false, code: 'VOICE_PROVIDER_CHANGED', error: 'changed' },
+        });
+        await speakReply(h, 'The build passed.');
+        expect(synthesized(h).map(([, params]) => params)).toEqual([
+          expect.objectContaining({ expectedProviderId: 'local' }),
+          expect.objectContaining({ expectedProviderId: 'elevenlabs' }),
+        ]);
+        expect(h.audio.play).toHaveBeenCalled();
+      });
+
+      it('does not loop for ever when the provider keeps changing', async () => {
+        const beforeSynthesis = jest.fn(async (): Promise<SpeechConsent> => ({
+          providerId: 'local',
+          valid: () => true,
+        }));
+        const h = createHarness('hands-free', {}, { beforeSynthesis });
+        await h.loop.start();
+        h.rpc.call.mockResolvedValue({
+          success: true,
+          data: { ok: false, code: 'VOICE_PROVIDER_CHANGED', error: 'changed' },
+        });
+        await speakReply(h, 'The build passed.');
+        expect(beforeSynthesis).toHaveBeenCalledTimes(3);
+        expect(h.store.voiceError()?.kind).toBe('tts');
+      });
+
+      it('sends no text that the queue dropped while the consent check was open', async () => {
+        let resolveConsent: (consent: SpeechConsent) => void = () => undefined;
+        const beforeSynthesis = jest.fn(
+          () =>
+            new Promise<SpeechConsent>((resolve) => {
+              resolveConsent = resolve;
+            }),
+        );
+        const h = createHarness('hands-free', {}, { beforeSynthesis });
+        await h.loop.start();
+        await speakReply(h, 'A private reply.');
+        expect(beforeSynthesis).toHaveBeenCalledTimes(1);
+        // The user turns the sound off while the answer is still open.
+        h.loop.toggleOutputMute();
+        resolveConsent({ providerId: 'elevenlabs', valid: () => true });
+        await flush();
+        await flush();
+        expect(synthesized(h)).toHaveLength(0);
+      });
+
+      it('gives the surface the cancel check, so a dropped text raises no question', async () => {
+        let cancelledSeen = false;
+        const beforeSynthesis = jest.fn(
+          async (scope: SpeechScope): Promise<SpeechConsent> => {
+            // The text is dropped while the settings are read.
+            h.loop.toggleOutputMute();
+            cancelledSeen = !scope.valid();
+            return { providerId: 'elevenlabs', valid: () => true };
+          },
+        );
+        const h = createHarness('hands-free', {}, { beforeSynthesis });
+        await h.loop.start();
+        await speakReply(h, 'A private reply.');
+        expect(cancelledSeen).toBe(true);
+        expect(synthesized(h)).toHaveLength(0);
+      });
+
+      it('sends text without a provider check when the surface has none', async () => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        await speakReply(h, 'The build passed.');
+        expect(synthesized(h).map(([, params]) => params)).toEqual([
+          { text: expect.any(String), expectedProviderId: 'local' },
+        ]);
+      });
+    });
+
     it('does not ask again for a clip that the user removed during the upload', async () => {
       const beforeSendClip = jest.fn(async (): Promise<ClipConsent> => ({
         providerId: 'local',
+        valid: () => true,
       }));
       const h = createHarness('hands-free', {}, { beforeSendClip });
       await h.loop.start();
@@ -1747,6 +1935,7 @@ describe('VoiceSessionLoop', () => {
     it('keeps the clip as failed when the provider never settles', async () => {
       const beforeSendClip = jest.fn(async (): Promise<ClipConsent> => ({
         providerId: 'local',
+        valid: () => true,
       }));
       const h = createHarness('hands-free', {}, { beforeSendClip });
       await h.loop.start();
@@ -1813,7 +2002,7 @@ describe('VoiceSessionLoop', () => {
         if (segment?.kind !== 'clip') throw new Error('The clip is not kept.');
         if (action === 'cancel') h.loop.cancelDraft();
         else h.loop.removeClip(segment.id);
-        answer.resolve({ providerId: 'local' });
+        answer.resolve({ providerId: 'local', valid: () => true });
         await sent;
         expect(h.rpc.call).not.toHaveBeenCalledWith(
           'voice:transcribe',
@@ -1834,11 +2023,15 @@ describe('VoiceSessionLoop', () => {
       await h.loop.start();
       const sent = h.loop['onClip'](clip('a'));
       await h.loop.exit({ keepDraft: true });
-      answer.resolve({ providerId: 'local' });
-      await flush();
-      await h.transcribe('a', 'half a thought');
+      answer.resolve({ providerId: 'local', valid: () => true });
       await sent;
-      expect(h.store.draft().text).toBe('half a thought');
+      expect(h.rpc.call).not.toHaveBeenCalledWith(
+        'voice:transcribe',
+        expect.anything(),
+        expect.anything(),
+      );
+      expect(h.store.draft().text).toBe('');
+      expect(h.store.toast()?.message).toContain('recording was dropped');
     });
 
     it('reports nothing for a removed clip that the user then refuses', async () => {
@@ -1855,7 +2048,7 @@ describe('VoiceSessionLoop', () => {
       h.loop.removeClip(segment.id);
       answer.resolve('declined');
       await sent;
-      expect(h.store.captureOpen()).toBe(false);
+      expect(h.store.captureOpen()).toBe(true);
       expect(h.store.voiceError()).toBeNull();
       expect(h.store.toast()).toBeNull();
     });
@@ -1872,7 +2065,7 @@ describe('VoiceSessionLoop', () => {
       h.loop.cancelDraft();
       answer.resolve('declined');
       await sent;
-      expect(h.store.captureOpen()).toBe(false);
+      expect(h.store.captureOpen()).toBe(true);
       expect(h.store.voiceError()).toBeNull();
     });
 
@@ -2467,7 +2660,10 @@ describe('VoiceSessionLoop', () => {
       expect(synthesizeCalls.length).toBe(synthesizeCallsBefore + 1);
       // The retry resynthesizes A's own text, not a fallback or any of the
       // 6 unrelated replies that piled up behind it.
-      expect(synthesizeCalls.at(-1)?.[1]).toEqual({ text: 'Reply A.' });
+      expect(synthesizeCalls.at(-1)?.[1]).toEqual({
+        text: 'Reply A.',
+        expectedProviderId: 'local',
+      });
     });
 
     it('a muted Retry click does not consume the pin, so unmuting still resynthesizes the reply that failed (TASK_2026_2553_03d0 round 5b #2)', async () => {
@@ -2692,8 +2888,8 @@ describe('VoiceSessionLoop', () => {
       // again (synthesize receives per-sentence text, not the whole reply).
       expect(synthesizeCalls.length).toBe(synthesizeCallsBefore + 2);
       expect(synthesizeCalls.slice(-2).map(([, params]) => params)).toEqual([
-        { text: 'Reply A first.' },
-        { text: 'Reply A second.' },
+        { text: 'Reply A first.', expectedProviderId: 'local' },
+        { text: 'Reply A second.', expectedProviderId: 'local' },
       ]);
     });
 
@@ -3176,6 +3372,7 @@ describe('VoiceSessionLoop', () => {
       const h = createHarness();
       await h.loop.start();
       void h.loop['onClip'](clip('old'));
+      await flush();
       h.loop.cancelDraft();
       h.loop.editDraft('Typed request');
       expect(await waiting(h.loop.finishDraft())).toBe('sent');
@@ -3307,8 +3504,9 @@ describe('VoiceSessionLoop', () => {
       await h.loop.exit({ keepDraft: true });
       sending.resolve('sent');
       await finished;
-      await h.transcribe('parked', 'second');
-      expect(h.store.draft().text).toBe('second');
+      await flush();
+      expect(h.store.draft().text).toBe('');
+      expect(h.store.toast()?.message).toContain('recording was dropped');
       expect(h.submitDraft).toHaveBeenCalledTimes(1);
     });
 
@@ -3347,6 +3545,7 @@ describe('VoiceSessionLoop', () => {
       const h = createHarness('hands-free');
       await h.loop.start();
       void h.loop['onClip'](clip('slow'));
+      await flush();
       void h.loop['autoFinishCheck']();
       await h.loop.exit({ keepDraft: true });
       expect(await h.loop.start()).toBe(true);
@@ -3359,6 +3558,7 @@ describe('VoiceSessionLoop', () => {
       const h = createHarness('tap');
       await h.loop.start();
       void h.loop['onClip'](clip('slow'));
+      await flush();
       await h.loop.exit({ keepDraft: true });
       expect(await h.loop.start()).toBe(true);
       await h.transcribe('slow', 'Ship it. Done');
@@ -3375,6 +3575,7 @@ describe('VoiceSessionLoop', () => {
       h.frame('start');
       endUtteranceClip = clip('echo');
       h.frame('end');
+      await flush();
       await h.loop.exit({ keepDraft: true });
       await h.transcribe('echo', 'The build passed on every platform.');
       expect(h.store.draft().text).toBe('');
@@ -3858,6 +4059,114 @@ describe('VoiceSessionLoop', () => {
       h.loop.onTurnBoundary('Reply to C.', tokenC);
       await flush();
       expect(h.loop['playback'].hasPending).toBe(true);
+    });
+  });
+  describe('speech grants', () => {
+    it('drops unsent audio after voice ends while the question is open, keeping typed text', async () => {
+      const answer = deferred<ClipConsent>();
+      const h = createHarness(
+        'tap',
+        {},
+        { beforeSendClip: () => answer.promise },
+      );
+      await h.loop.start();
+      h.loop.editDraft('Keep these words');
+      const pending = h.loop['onClip'](clip('question'));
+      await flush();
+      await h.loop.exit({ keepDraft: true });
+      answer.resolve({ providerId: 'elevenlabs', valid: () => true });
+      await pending;
+      expect(h.rpc.call).not.toHaveBeenCalledWith(
+        'voice:transcribe',
+        expect.anything(),
+        expect.anything(),
+      );
+      expect(h.store.draft().text).toBe('Keep these words');
+      expect(h.store.draft().pendingClips).toBe(0);
+      expect(h.store.toast()?.message).toBe(
+        'Voice ended before the recording was sent. The recording was dropped.',
+      );
+    });
+
+    it('sends nothing when the question is declined', async () => {
+      const h = createHarness(
+        'tap',
+        {},
+        { beforeSendClip: async () => 'declined' },
+      );
+      await h.loop.start();
+      await h.loop['onClip'](clip('no'));
+      expect(h.rpc.call).not.toHaveBeenCalledWith(
+        'voice:transcribe',
+        expect.anything(),
+        expect.anything(),
+      );
+      expect(h.store.draft().failedClip).toBe(true);
+    });
+
+    it('release invalidates each pending PTT press independently', async () => {
+      const first = deferred<boolean>();
+      const second = deferred<boolean>();
+      const beforeOpenCapture = jest
+        .fn()
+        .mockImplementationOnce(() => first.promise)
+        .mockImplementationOnce(() => second.promise);
+      const h = createHarness('ptt', {}, { beforeOpenCapture });
+      const firstStart = h.loop.startPtt();
+      await flush();
+      await h.loop.releasePtt();
+      const secondStart = h.loop.startPtt();
+      await flush();
+      await h.loop.releasePtt();
+      first.resolve(true);
+      second.resolve(true);
+      expect(await firstStart).toBe(false);
+      expect(await secondStart).toBe(false);
+      expect(beforeOpenCapture).toHaveBeenCalledTimes(2);
+      expect(h.store.captureOpen()).toBe(false);
+      expect(h.rpc.call).not.toHaveBeenCalledWith(
+        'voice:transcribe',
+        expect.anything(),
+        expect.anything(),
+      );
+    });
+
+    it('keeps the question of a press open after its release, and ends it with the voice', async () => {
+      const question = deferred<boolean>();
+      let seen: Parameters<VoiceSurfacePort['beforeOpenCapture']>[0] | null =
+        null;
+      const beforeOpenCapture = jest.fn((scope) => {
+        seen = scope;
+        return question.promise;
+      });
+      const h = createHarness('ptt', {}, { beforeOpenCapture });
+      const start = h.loop.startPtt();
+      await flush();
+      await h.loop.releasePtt();
+      // The press is over, but the user can still answer the question.
+      expect(seen!.valid()).toBe(false);
+      expect(seen!.session.valid()).toBe(true);
+      question.resolve(true);
+      expect(await start).toBe(false);
+      expect(h.store.captureOpen()).toBe(false);
+      await h.loop.exit();
+      expect(seen!.session.valid()).toBe(false);
+    });
+
+    it('gives up the claim of a press that ended after the claim', async () => {
+      const claim = deferred<boolean>();
+      const onStartAbandoned = jest.fn();
+      const h = createHarness(
+        'ptt',
+        {},
+        { beforeOpenCapture: () => claim.promise, onStartAbandoned },
+      );
+      const start = h.loop.startPtt();
+      await flush();
+      await h.loop.releasePtt();
+      claim.resolve(true);
+      expect(await start).toBe(false);
+      expect(onStartAbandoned).toHaveBeenCalled();
     });
   });
 });

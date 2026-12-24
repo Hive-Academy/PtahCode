@@ -1,9 +1,10 @@
 import 'reflect-metadata';
-import type {
-  BriefCard,
-  CandidateTrace,
-  DecisionBrief,
-  SpawnDo,
+import {
+  ROUTE_DEADLINE_MS,
+  type BriefCard,
+  type CandidateTrace,
+  type DecisionBrief,
+  type SpawnDo,
 } from '@ptah-extension/lane-routing';
 import { referenceRouteBrief } from '@ptah-extension/lane-routing/testing';
 import { handleRouteToolCall } from './route-tool-handlers';
@@ -143,6 +144,8 @@ describe('trace mode ladder on card.trace rows (R1.4)', () => {
 });
 
 describe('trace mode deadline guard', () => {
+  /** Every case enters the handler at 100 ms. */
+  const DEADLINE_AT = 100 + ROUTE_DEADLINE_MS['gate-0.1'];
   const excluded: CandidateTrace = {
     candidate: 'claude', displayName: 'Claude', total: null, disposition: 'excluded', rule: 'at-limit',
   };
@@ -151,7 +154,7 @@ describe('trace mode deadline guard', () => {
     const result = traceWith({ ...row, explanation: 'No eligible candidate', candidates: [excluded] });
     let time = 100;
     const answer = await reply(result, () => time, async () => {
-      time = 9000;
+      time = DEADLINE_AT + 1;
       return result;
     });
 
@@ -184,8 +187,8 @@ describe('trace mode deadline guard', () => {
     const result = { ...padded, learn: Object.assign({ ...original.learn }, { toJSON: serializeLearn }) };
     const route: RouteNamespace = {
       decide: async (_args, context) => {
-        expect(context?.deadlineAtMs).toBe(8100);
-        time = 8100 - timeLeft;
+        expect(context?.deadlineAtMs).toBe(DEADLINE_AT);
+        time = DEADLINE_AT - timeLeft;
         return result;
       },
     };

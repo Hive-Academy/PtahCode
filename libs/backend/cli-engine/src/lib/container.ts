@@ -117,7 +117,10 @@ import {
   readCliManageGitignore,
   readCliPreflightTimeoutMs,
 } from './bootstrap/harness-boot';
-import { shutdownHostRuntime } from './bootstrap/shutdown-host-runtime.js';
+import {
+  shutdownHostRuntime,
+  trackPlanUsageForShutdown,
+} from './bootstrap/shutdown-host-runtime.js';
 import { CodexAccountRefService, registerAuthProvidersServices } from '@ptah-extension/auth-providers';
 import { registerUsageAnalytics, UsageReconciliationService, RepositoryIdentityBackfillService, USAGE_RECONCILIATION_TOKENS, REPOSITORY_IDENTITY_BACKFILL_TOKENS, type ReconciliationSources, type UsageRepositoryIdentityResolver } from '@ptah-extension/usage-analytics';
 import { ClaudeJsonlUsageCollector, ClaudeUsageSourceRegistry } from '@ptah-extension/agent-sdk';
@@ -762,6 +765,7 @@ export class CliDIContainer {
         container.resolve<IProcessSpawner>(SDK_TOKENS.SDK_PROCESS_SPAWNER),
     });
     registerAuthProvidersServices(container, logger);
+    trackPlanUsageForShutdown(container);
     registerUsageAnalytics(container);
     container.register(USAGE_RECONCILIATION_TOKENS.CLAUDE_COLLECTOR, {
       useFactory: (c) => new ClaudeJsonlUsageCollector(c.resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER)),

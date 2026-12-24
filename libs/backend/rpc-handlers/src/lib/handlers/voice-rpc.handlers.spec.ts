@@ -1031,6 +1031,39 @@ describe('VoiceRpcHandlers', () => {
       });
     });
 
+    it('sends no text when another provider is active than the one approved', async () => {
+      const { rpc, tts, selector } = buildSuite();
+      selector.activeProviderId.mockReturnValue('elevenlabs');
+
+      const response = await rpc.handleMessage({
+        method: 'voice:synthesize',
+        params: { text: 'a private reply', expectedProviderId: 'local' },
+        correlationId: 'tts-syn-changed',
+      });
+
+      expect(response.data).toMatchObject({
+        ok: false,
+        code: 'VOICE_PROVIDER_CHANGED',
+        providerId: 'elevenlabs',
+      });
+      expect(tts.synthesize).not.toHaveBeenCalled();
+    });
+
+    it('synthesizes when the active provider is the one approved', async () => {
+      const { rpc, tts, selector } = buildSuite();
+      selector.activeProviderId.mockReturnValue('elevenlabs');
+
+      const response = await rpc.handleMessage({
+        method: 'voice:synthesize',
+        params: { text: 'a reply', expectedProviderId: 'elevenlabs' },
+        correlationId: 'tts-syn-approved',
+      });
+
+      expect(response.data).toMatchObject({ ok: true });
+      expect(selector.activeProviderId).toHaveBeenCalledWith('tts');
+      expect(tts.synthesize).toHaveBeenCalledTimes(1);
+    });
+
     it('rejects empty text without synthesizing', async () => {
       const { rpc, tts } = buildSuite();
 

@@ -97,6 +97,7 @@ export const VoiceSynthesizeParamsSchema = z.object({
     .min(1, 'text must be a non-empty string')
     .max(5000, 'text exceeds the 5000 character limit'),
   voice: VOICE_ID.optional(),
+  expectedProviderId: PROVIDER_ID.optional(),
 });
 
 export type VoiceSynthesizeParamsParsed = z.infer<
