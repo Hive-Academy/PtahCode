@@ -27,6 +27,13 @@ jest.mock('./thoth-runtime.js', () => ({
     startWorkspaceIndexLifecycleMock(...args),
 }));
 
+const configureHostScriptRuntimeMock = jest.fn();
+
+jest.mock('./script-runtime.js', () => ({
+  configureHostScriptRuntime: (...args: unknown[]) =>
+    configureHostScriptRuntimeMock(...args),
+}));
+
 const runCursorApiKeyMigrationMock = jest.fn(async () => undefined);
 
 jest.mock('@ptah-extension/rpc-handlers', () => ({
@@ -180,6 +187,42 @@ const baseGlobals: WithEngineGlobals = { verbose: false };
 // ---------------------------------------------------------------------------
 
 describe('withEngine', () => {
+  describe('script runtime', () => {
+    it('configures the bundled script runtime before the bootstrap', async () => {
+      configureHostScriptRuntimeMock.mockClear();
+      const { bootstrap } = makeFakeBootstrap();
+      const order: string[] = [];
+      configureHostScriptRuntimeMock.mockImplementationOnce(() => {
+        order.push('configure');
+      });
+      await withEngine(
+        baseGlobals,
+        {
+          mode: 'minimal',
+          bootstrap: (options) => {
+            order.push('bootstrap');
+            return bootstrap(options);
+          },
+        },
+        async () => 'ok',
+      );
+      expect(order).toEqual(['configure', 'bootstrap']);
+      expect(configureHostScriptRuntimeMock).toHaveBeenCalledTimes(1);
+      const warn = configureHostScriptRuntimeMock.mock.calls[0][0] as (
+        message: string,
+      ) => void;
+      const write = jest
+        .spyOn(process.stderr, 'write')
+        .mockImplementation(() => true);
+      try {
+        warn('text');
+        expect(write).toHaveBeenCalledWith('[ptah] text\n');
+      } finally {
+        write.mockRestore();
+      }
+    });
+  });
+
   describe('bootstrap mode propagation', () => {
     it('forwards mode=minimal into CliBootstrapOptions', async () => {
       const { bootstrap, trace } = makeFakeBootstrap();
