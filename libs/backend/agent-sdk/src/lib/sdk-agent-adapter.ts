@@ -1489,7 +1489,6 @@ export class SdkAgentAdapter implements IAgentAdapter {
     this.sessionLifecycle
       .endSession(sessionId, cause)
       .then(() => {
-        this.releaseLeases(restoredLeases);
         for (const id of budgetKeys) this.statsOwner.requestFinalization(id);
         this.releaseStatsOwners(statsLeases);
         this.releaseBudget(budgetKeys);
@@ -1499,7 +1498,10 @@ export class SdkAgentAdapter implements IAgentAdapter {
           '[SdkAgentAdapter] Error ending session',
           err instanceof Error ? err : new Error(String(err)),
         );
-      });
+      })
+      // The teardown aborts and deregisters the record even when it rejects,
+      // so the lease goes in both cases.
+      .finally(() => this.releaseLeases(restoredLeases));
   }
 
   /**
@@ -2152,11 +2154,18 @@ export class SdkAgentAdapter implements IAgentAdapter {
     const budgetKeys = this.sessionKeys(sessionId);
     const statsLeases = this.captureStatsLeases(budgetKeys);
     const restoredLeases = this.leasesFor(budgetKeys);
-    const ended = await this.sessionLifecycle.endSessionIfTokenMatches(
-      sessionId,
-      token,
-      cause,
-    );
+    let ended: boolean;
+    try {
+      ended = await this.sessionLifecycle.endSessionIfTokenMatches(
+        sessionId,
+        token,
+        cause,
+      );
+    } catch (err) {
+      // A rejected teardown still aborts and deregisters the record.
+      this.releaseLeases(restoredLeases);
+      throw err;
+    }
     if (ended) {
       this.releaseLeases(restoredLeases);
       for (const id of budgetKeys) this.statsOwner.requestFinalization(id);
@@ -2507,6 +2516,11 @@ export class SdkAgentAdapter implements IAgentAdapter {
   ): RestoredLease | undefined {
     const existing = this.restoredLeases.get(routingId);
     const registry = this.unattendedPolicies;
+    // A start that passed its checks before `dispose()` must not install a
+    // lease that nothing releases. A refusal keeps the child limited.
+    if (plan.policy && !this.initialized) {
+      throw new Error('The adapter was disposed before the session started');
+    }
     if (!plan.policy || !registry) {
       if (existing) this.releaseLease(existing);
       return undefined;

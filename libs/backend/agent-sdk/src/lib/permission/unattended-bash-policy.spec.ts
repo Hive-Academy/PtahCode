@@ -32,6 +32,16 @@ describe('evaluateUnattendedBash', () => {
     expect(decision.reason).toMatch(/chain or redirect/);
   });
 
+  it.each([
+    ['form feed', 'git status\fx'],
+    ['trailing form feed', 'git status\f'],
+    ['vertical tab', 'git status\vx'],
+    ['no-break space', 'git status\u00a0x'],
+    ['line separator', 'git status\u2028x'],
+  ])('refuses a %s without looping', (_label, command) => {
+    expect(evaluateUnattendedBash(command, ALLOWLIST).allowed).toBe(false);
+  });
+
   it('matches on a token boundary: `git statusx` is refused', () => {
     expect(evaluateUnattendedBash('git statusx', ALLOWLIST).allowed).toBe(
       false,

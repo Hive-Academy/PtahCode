@@ -2809,6 +2809,55 @@ describe('SdkAgentAdapter', () => {
           expect(registry.get('tab-t')).toBeUndefined();
         });
 
+        it('drops the policy when the session end rejects', async () => {
+          const registry = new UnattendedSessionPolicyRegistry();
+          const h = setup(recordFor('sess-c', limitRecord('ask')), registry);
+          h.sessionLifecycle.endSession.mockRejectedValue(new Error('end'));
+          await h.adapter.initialize();
+          await resumeOn(h, 'sess-c', 'tab-t');
+
+          h.adapter.endSession('tab-t' as SessionId);
+          await new Promise((resolve) => setImmediate(resolve));
+
+          expect(registry.get('tab-t')).toBeUndefined();
+        });
+
+        it('drops the policy when a token-matched end rejects', async () => {
+          const registry = new UnattendedSessionPolicyRegistry();
+          const h = setup(recordFor('sess-c', limitRecord('ask')), registry);
+          h.sessionLifecycle.endSessionIfTokenMatches.mockRejectedValue(
+            new Error('end'),
+          );
+          await h.adapter.initialize();
+          await resumeOn(h, 'sess-c', 'tab-t');
+
+          await expect(
+            h.adapter.endSessionIfTokenMatches(
+              'tab-t' as SessionId,
+              'token',
+            ),
+          ).rejects.toThrow('end');
+
+          expect(registry.get('tab-t')).toBeUndefined();
+        });
+
+        it('refuses a limited start after dispose and registers nothing', async () => {
+          const registry = new UnattendedSessionPolicyRegistry();
+          const h = setup(recordFor('sess-c', limitRecord('ask')), registry);
+          h.sessionLifecycle.disposeAllSessions.mockResolvedValue(undefined);
+          await h.adapter.initialize();
+          const metadata = deferred<unknown>();
+          h.metadataStore.get.mockReturnValue(metadata.promise as never);
+
+          const resume = resumeOn(h, 'sess-c', 'tab-t');
+          const settled = resume.catch((err: unknown) => err);
+          await h.adapter.dispose();
+          metadata.resolve(recordFor('sess-c', limitRecord('ask')));
+
+          expect(await settled).toBeInstanceOf(Error);
+          expect(registry.get('tab-t')).toBeUndefined();
+        });
+
         // Controlled order: each promise below is settled by the test.
         const deferred = <T = void>() => {
           let resolve!: (value: T) => void;

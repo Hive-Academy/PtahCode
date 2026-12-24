@@ -100,6 +100,10 @@ function isStrictForm(command: string): boolean {
     }
     let end = index;
     while (end < length && !/[\s'"]/.test(command[end])) end += 1;
+    // A blank other than a space or a tab (form feed, vertical tab, a no-break
+    // space) ends the word scan with no word. The shell may split on it, and
+    // the loop would not advance, so the command is refused.
+    if (end === index) return false;
     const atWordEnd = end >= length || /\s/.test(command[end]);
     if (!isPlainSegment(command.slice(index, end), atWordStart, atWordEnd)) return false;
     index = end;
