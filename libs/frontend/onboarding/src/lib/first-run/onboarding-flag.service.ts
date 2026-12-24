@@ -163,17 +163,9 @@ export class OnboardingFlagService {
   }
 
   /**
-   * Stamp one Get ready pre-step field. A failed write is swallowed and does
-   * not suppress the redirect: `ready` never affects eligibility.
+   * Stamp one Get ready step. A failed write is swallowed and does not
+   * suppress the redirect: `ready` never affects eligibility.
    */
-  public markReady(key: Exclude<keyof OnboardingReadyFlag, 'steps'>): void {
-    const now = new Date().toISOString();
-    this.write(
-      (flag) => ({ ...flag, ready: { ...flag.ready, [key]: now } }),
-      key,
-    );
-  }
-
   public markStep(
     step: OnboardingReadyStep,
     outcome: 'done' | 'skipped',

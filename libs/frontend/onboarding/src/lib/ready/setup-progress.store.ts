@@ -2,7 +2,7 @@ import { Injectable, inject, signal } from '@angular/core';
 import { Router } from '@angular/router';
 import type { OnboardingReadyStep } from '@ptah-extension/core';
 import { OnboardingFlagService } from '../first-run/onboarding-flag.service';
-import { READY_STEP_ORDER, STEP_URL, type SetupStep } from './ready-steps';
+import { STEP_URL, type SetupStep } from './ready-steps';
 
 interface StepCredit {
   readonly step: OnboardingReadyStep;
@@ -20,11 +20,13 @@ export class SetupProgressStore {
     origin: string;
   } | null>(null);
 
+  /** The result that the Project page shows first, from a Review on Home. */
+  public readonly reviewOperationId = signal<string | null>(null);
+
   public async goToStep(
     target: SetupStep,
     credit?: StepCredit,
   ): Promise<boolean> {
-    if (target !== 'home' && !READY_STEP_ORDER.includes(target)) return false;
     const attempt = ++this.attempt;
     const origin = this.router.url;
     const url = STEP_URL[target];
@@ -44,6 +46,12 @@ export class SetupProgressStore {
     }
     if (credit) this.flags.markStep(credit.step, credit.outcome);
     return true;
+  }
+
+  /** The user decided to stay, so a refused navigation is not a failure. */
+  public abandon(): void {
+    this.attempt++;
+    this.failure.set(null);
   }
 
   public retry(): void {

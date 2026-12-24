@@ -78,7 +78,7 @@ describe('LanesAddMoreStripComponent', () => {
       imports: [LanesAddMoreStripComponent],
       providers: [
         { provide: CliSetupService, useValue: setup },
-        { provide: AppStateManager, useValue: { openSettingsTab } },
+        { provide: AppStateManager, useValue: { openSettingsTab, currentView: () => 'onboarding' } },
         { provide: VSCodeService, useValue: { config: signal({ platform: 'win32' }) } },
         { provide: ProvidersSettingsStateService, useValue: new StateStub() },
         SettingsSaveFeedbackService,
@@ -121,7 +121,10 @@ describe('LanesAddMoreStripComponent', () => {
     }
     expect(element().textContent).toContain('Also runs Codex (API)');
     Array.from(element().querySelectorAll('button')).find(b => b.textContent?.trim() === 'Check Claude account')?.click();
-    expect(openSettingsTab).toHaveBeenCalledWith('providers', 'claude-cli');
+    expect(openSettingsTab).toHaveBeenCalledWith('providers', 'claude-cli', {
+      step: 'cli',
+      focusKey: 'cli-claude-account',
+    });
     available.set(false);
     fixture.detectChanges();
     expect(q('button[aria-label^="Install "]')).toBeNull();

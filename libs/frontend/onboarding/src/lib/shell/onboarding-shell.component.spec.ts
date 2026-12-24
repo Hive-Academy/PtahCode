@@ -2,7 +2,7 @@ import { ChangeDetectionStrategy, Component } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
-import { AppStateManager } from '@ptah-extension/core';
+import { AppStateManager, GithubSetupService } from '@ptah-extension/core';
 import type { ModelPair, SkillJudgeStageRecord } from '@ptah-extension/shared';
 import { OnboardingFlagService } from '../first-run/onboarding-flag.service';
 import { OnboardingAnnouncerService } from './onboarding-announcer.service';
@@ -103,6 +103,7 @@ describe('OnboardingShellComponent', () => {
           },
         ]),
         { provide: OnboardingFlagService, useValue: { markDismissed } },
+        { provide: GithubSetupService, useValue: { state: signal(null) } },
         { provide: AppStateManager, useValue: { setCurrentView } },
         {
           provide: OnboardingWorkspaceStore,

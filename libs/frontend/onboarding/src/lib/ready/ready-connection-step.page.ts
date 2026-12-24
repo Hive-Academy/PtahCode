@@ -23,7 +23,6 @@ import { OnboardingAnnouncerService } from '../shell/onboarding-announcer.servic
 import { ConnectionChoiceComponent } from './connection-choice.component';
 import {
   CONNECTION_OPTION_LIST,
-  connectionOption,
   connectionRole,
   type ConnectionOption,
 } from './connection-options';
@@ -35,7 +34,7 @@ import type {
 } from './provider-readiness.derive';
 import { ProviderReadinessStore } from './provider-readiness.store';
 import { ReadyStepFrameComponent } from './ready-step-frame.component';
-import type { ConnectionLiveState } from './setup-strip.component';
+import { ConnectionLiveStore } from './connection-live.store';
 import { PtahButtonDirective } from '@ptah-extension/ui';
 
 @Component({
@@ -115,59 +114,9 @@ export class ReadyConnectionStepPage {
   protected toggleManual(id: ProviderKind): void {
     this.manual.update((open) => ({ ...open, [id]: !open[id] }));
   }
-  /** The name on the option's row, so the strip and the bar name it alike. */
-  protected readonly connectionName = computed(() => {
-    const { provider, name } = this.store.chosen();
-    return provider ? connectionOption(provider).name : name;
-  });
-  protected readonly liveState = computed<ConnectionLiveState>(() => {
-    const { provider, readiness, selection } = this.store.chosen();
-    if (!provider || !readiness) {
-      if (selection.kind === 'loading') return 'Checking';
-      if (selection.kind === 'other') return 'Set in Providers';
-      return 'Could not read';
-    }
-    const run = this.setup.installState(provider)();
-    if (run?.status === 'running') {
-      const stop = this.stops.stateOf(run.runId);
-      if (stop === 'unconfirmed') return 'Check install';
-      return stop === 'stopping' ? 'Stopping' : 'Installing';
-    }
-    const installedState =
-      readiness.state === 'ready' ||
-      readiness.state === 'signed-out' ||
-      readiness.state === 'unverified';
-    if (
-      run?.errorCode === 'kill-failed' &&
-      !installedState &&
-      !this.stops.isKillFailedChecked(run.runId)
-    ) {
-      return 'Check install';
-    }
-    if (
-      this.setup.signInWatch(provider)() === 'watching' ||
-      (provider === 'openai-codex' &&
-        ['starting', 'running', 'awaiting-user'].includes(
-          this.signIn.state()?.status ?? '',
-        ))
-    )
-      return 'Signing in';
-    switch (readiness.state) {
-      case 'ready':
-        return 'Ready';
-      case 'missing':
-        return 'Needs install';
-      case 'signed-out':
-        return 'Needs sign-in';
-      case 'error':
-        return 'Could not check';
-      case 'stale':
-      case 'unverified':
-        return 'Not verified';
-      default:
-        return 'Checking';
-    }
-  });
+  private readonly live = inject(ConnectionLiveStore);
+  protected readonly connectionName = this.live.name;
+  protected readonly liveState = this.live.state;
   protected readonly chosenReady = computed(() => {
     if (this.choice.changed()) return false;
     const state = this.liveState();

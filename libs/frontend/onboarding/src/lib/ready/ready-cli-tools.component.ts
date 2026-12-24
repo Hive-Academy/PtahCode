@@ -32,7 +32,7 @@ import { LucideAngularModule, RotateCw } from 'lucide-angular';
   template: `
     @defer (on immediate) {
       <ptah-cli-orchestration-matrix
-        (codexSettingsRequested)="openCodexSettings()"
+        (codexSettingsRequested)="openCodexSettings($event)"
       />
     } @placeholder {
       <!-- No aria-busy: it holds back the announcement of a live region. -->
@@ -76,15 +76,12 @@ export class ReadyCliToolsComponent {
     void inject(ProvidersSettingsStateService).open();
   }
 
-  protected openCodexSettings(): void {
+  protected openCodexSettings(focusKey: string): void {
     const request: PendingSettingsTab = {
       tab: 'providers',
-      providerId: 'openai-codex',
+      drawer: 'codex-credentials',
     };
-    this.appState.requestSettingsTab(request, {
-      step: 'cli',
-      focusKey: 'cli-tools',
-    });
+    this.appState.requestSettingsTab(request, { step: 'cli', focusKey });
     void this.router.navigate(['/settings']).then(
       (landed) => {
         if (!landed) this.appState.cancelSettingsTabRequest(request);

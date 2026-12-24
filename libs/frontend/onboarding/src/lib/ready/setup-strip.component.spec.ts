@@ -35,9 +35,12 @@ describe('SetupStripComponent', () => {
     );
     expect(
       Array.from(host.querySelectorAll('a'), (a) => a.textContent?.trim()),
-    ).toEqual([expect.stringContaining('CLI tools')]);
+    ).toEqual([
+      expect.stringContaining('Project'),
+      expect.stringContaining('CLI tools'),
+    ]);
     expect(host.querySelector('a')?.getAttribute('aria-label')).toBe(
-      'CLI tools, Next',
+      'Project, Next',
     );
   });
   it('shows no Next after Home and retains live words for a skipped connection', () => {
@@ -51,9 +54,10 @@ describe('SetupStripComponent', () => {
   });
   it('keeps the compact labels in the DOM and limits clipping to non-current items at 720px', () => {
     const { host } = render('cli');
-    expect(host.querySelectorAll('li:not(.current) .words')).toHaveLength(2);
+    expect(host.querySelectorAll('li:not(.current) .words')).toHaveLength(3);
     const words = Array.from(host.querySelectorAll('.words'));
     expect(words.map((el) => el.classList.contains('compact-label'))).toEqual([
+      true,
       true,
       false,
       true,

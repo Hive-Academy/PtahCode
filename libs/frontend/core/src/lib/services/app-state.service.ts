@@ -209,8 +209,11 @@ export interface SettingsReturn {
 
 export type RequestedDrawerSettled = 'opened' | 'unavailable';
 
+/** A connection drawer that Settings opens once on arrival. */
+export type PendingSettingsDrawer = OnboardingReadyOpen | 'codex-credentials';
+
 export interface PendingSettingsTab {
-  drawer?: OnboardingReadyOpen;
+  drawer?: PendingSettingsDrawer;
   tab: SettingsTabId;
   providerId?: string;
   section?:
@@ -693,6 +696,22 @@ export class AppStateManager implements MessageHandler {
         this.openViewInActiveSlice(surface);
       });
     });
+
+    // The way back to setup, and a drawer that never opened, belong to one
+    // visit of Settings: leaving by any route ends both.
+    let previousSurface: ViewType | null = null;
+    effect(() => {
+      const surface = this.surfaceRouter.currentSurface();
+      const leftSettings =
+        previousSurface === 'settings' && surface !== 'settings';
+      previousSurface = surface;
+      if (!leftSettings) return;
+      untracked(() => {
+        this.settingsReturn.set(null);
+        if (this._pendingSettingsTab()?.drawer)
+          this._pendingSettingsTab.set(null);
+      });
+    });
   }
 
   /**
@@ -713,7 +732,10 @@ export class AppStateManager implements MessageHandler {
   private requestSurface(
     surface: ViewType,
     subPath: readonly string[] = [],
-    extras: { readonly replaceUrl?: boolean } = {},
+    extras: {
+      readonly replaceUrl?: boolean;
+      readonly queryParams?: Readonly<Record<string, string>>;
+    } = {},
   ): Promise<SurfaceNavigationResult> {
     const generation = ++this._navigationGeneration;
     const workspacePath = this._activeWorkspacePath();
@@ -1697,10 +1719,44 @@ export class AppStateManager implements MessageHandler {
    * or loading cannot leave a pending tab request that fires later against
    * whatever surface the user reached next.
    */
-  openSettingsTab(tab: SettingsTabId, providerId?: string): void {
+  openSettingsTab(
+    tab: SettingsTabId,
+    providerId?: string,
+    returnTo: SettingsReturn | null = null,
+  ): void {
     if (!this.canSwitchViews()) return;
-    this.requestSettingsTab({ tab, providerId });
-    this.setCurrentView('settings');
+    const request: PendingSettingsTab = { tab, providerId };
+    this.requestSettingsTab(request, returnTo);
+    if (!returnTo) {
+      this.setCurrentView('settings');
+      return;
+    }
+    // A cancelled navigation must not leave a way back for a later visit.
+    void this.requestSurface('settings').then((result) => {
+      if (!surfaceNavigationLanded(result))
+        this.cancelSettingsTabRequest(request);
+    });
+  }
+
+  /**
+   * Go back to the setup step that opened Settings. Resolves with the used
+   * record, so the caller can restore focus, or `null` when nothing was left.
+   */
+  async returnToSetup(): Promise<SettingsReturn | null> {
+    const origin = this.settingsReturn();
+    if (!origin || !this.canSwitchViews()) return null;
+    const target =
+      origin.step === 'project'
+        ? { subPath: ['ready', 'project'], queryParams: {} }
+        : origin.step === 'cli'
+          ? onboardingReadyTarget('settings', 'cli')
+          : onboardingReadyTarget();
+    const result = await this.requestSurface('onboarding', target.subPath, {
+      queryParams: target.queryParams,
+    });
+    if (!surfaceNavigationLanded(result)) return null;
+    if (this.settingsReturn() === origin) this.settingsReturn.set(null);
+    return origin;
   }
 
   consumePendingSettingsTab(): PendingSettingsTab | null {

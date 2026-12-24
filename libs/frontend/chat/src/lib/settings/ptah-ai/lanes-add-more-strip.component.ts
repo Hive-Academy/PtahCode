@@ -196,7 +196,7 @@ let nextStripId = 0;
                   }
                 }
                 @if (row.cli === 'claude') {
-                  <button ptahButton type="button" size="sm" (click)="checkClaude()">Check Claude account</button>
+                  <button ptahButton type="button" size="sm" [attr.data-focus-key]="claudeFocusKey" (click)="checkClaude()">Check Claude account</button>
                 }
                 <ptah-native-popover
                   [restoreFocus]="false"
@@ -250,7 +250,7 @@ let nextStripId = 0;
                   }
                 </ptah-native-popover>
               </div>
-              <ptah-disclosure label="Details" size="sm" [attr.data-strip-details]="row.id">
+              <ptah-disclosure class="[&_button[aria-controls]]:min-h-6" label="Details" size="sm" [attr.data-strip-details]="row.id">
                 <dl class="lanes-strip-details">
                   <dt>Provider</dt>
                   <dd>{{ row.provider ?? 'CLI default' }}</dd>
@@ -273,8 +273,18 @@ export class LanesAddMoreStripComponent implements OnInit {
   protected readonly entry = cliSetupEntry;
   readonly installRecheck = output<string>();
 
+  protected readonly claudeFocusKey = 'cli-claude-account';
+
+  /** The matrix is also on the setup page: from there Settings must offer the way back. */
   protected checkClaude(): void {
-    this.injector.get(AppStateManager).openSettingsTab('providers', 'claude-cli');
+    const appState = this.injector.get(AppStateManager);
+    appState.openSettingsTab(
+      'providers',
+      'claude-cli',
+      appState.currentView() === 'onboarding'
+        ? { step: 'cli', focusKey: this.claudeFocusKey }
+        : null,
+    );
   }
 
   protected readonly PackageIcon = PackagePlus;

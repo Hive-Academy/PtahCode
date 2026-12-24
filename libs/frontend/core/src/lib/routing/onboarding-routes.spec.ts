@@ -4,7 +4,6 @@ import {
   onboardingGenerationBinding,
   onboardingHarnessTarget,
   onboardingReadyTarget,
-  parseOnboardingReadyArea,
   parseOnboardingReadyOpen,
   resolveReadyLink,
 } from './onboarding-routes';
@@ -170,21 +169,6 @@ describe('onboarding routes', () => {
         subPath: ['ready', 'settings'],
         queryParams: { open: 'claude-accounts' },
       });
-    });
-  });
-
-  describe('parseOnboardingReadyArea', () => {
-    it.each(['providers', 'cli'] as const)('reads %s', (area) => {
-      expect(parseOnboardingReadyArea(area)).toBe(area);
-    });
-
-    it.each([
-      ['an unknown area', 'billing'],
-      ['undefined', undefined],
-      ['an array', ['cli']],
-      ['a number', 1],
-    ])('reads %s as providers', (_label, value) => {
-      expect(parseOnboardingReadyArea(value)).toBe('providers');
     });
   });
 

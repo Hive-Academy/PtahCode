@@ -246,7 +246,7 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
     expect(el.textContent).toContain(
       'Pick one main connection for chat and agents.',
     );
-    expect(el.querySelector('a[href*="project"]')).toBeNull();
+    expect(el.querySelector('a[href*="project"]')).not.toBeNull();
   });
   it('row 23: each provider has a status chip', () => {
     const el = render('ready', 'missing');
@@ -267,7 +267,7 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
     button(el, 'Continue')?.click();
     await fixture.whenStable();
     expect(navigate).toHaveBeenCalledWith(
-      '/onboarding/ready/settings?area=cli',
+      '/onboarding/ready/project',
     );
     expect(markStep).not.toHaveBeenCalled();
     expect(button(el, 'Skip')).toBeDefined();

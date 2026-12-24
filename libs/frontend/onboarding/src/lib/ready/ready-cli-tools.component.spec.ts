@@ -24,12 +24,12 @@ import { READY_SETTINGS_PROVIDERS } from './ready-settings-step.page';
 @Component({
   selector: 'ptah-cli-orchestration-matrix',
   standalone: true,
-  template: `<button type="button" (click)="codexSettingsRequested.emit()">
+  template: `<button type="button" (click)="codexSettingsRequested.emit('cli-tools')">
     Codex settings
   </button>`,
 })
 class MatrixStub {
-  public readonly codexSettingsRequested = output<void>();
+  public readonly codexSettingsRequested = output<string>();
   public readonly feedback = inject(SettingsSaveFeedbackService);
   public readonly loader = inject(PROVIDER_MODELS_LOADER);
 }
@@ -136,7 +136,7 @@ describe('ReadyCliToolsComponent', () => {
     el.querySelector('button')?.click();
     await fixture.whenStable();
     expect(requestSettingsTab).toHaveBeenCalledWith(
-      { tab: 'providers', providerId: 'openai-codex' },
+      { tab: 'providers', drawer: 'codex-credentials' },
       { step: 'cli', focusKey: 'cli-tools' },
     );
     expect(navigate).toHaveBeenCalledWith(['/settings']);

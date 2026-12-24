@@ -45,7 +45,7 @@ import { CliLaneDefaultsStore } from './cli-lane-defaults.store';
 import { CliProviderGridComponent } from './cli-provider-grid.component';
 import { LaneModelEffortCellComponent } from './lane-model-effort-cell.component';
 import { LANE_NETWORK_LABELS, LANE_PERMISSION_LABELS } from './lane-option-labels';
-import type { LaneTableRow } from './lanes-table.component';
+import { laneFocusKey, type LaneTableRow } from './lanes-table.component';
 import { LanesAddMoreStripComponent } from './lanes-add-more-strip.component';
 import {
   savePreferredAgentOrder,
@@ -199,7 +199,7 @@ const SAVE_SCOPE = 'global';
             (signIn)="signInLane($event)"
             (retry)="retryLanes()"
             (redetect)="redetectFromGuide($event)"
-            (codexSettings)="codexSettingsRequested.emit()"
+            (codexSettings)="codexSettingsRequested.emit($event)"
             (tiers)="editTiers($event)"
             (defaultSelected)="selectTableDefault($event.row, $event.choice)"
             (defaultResetRequested)="resetTableDefault($event)"
@@ -307,7 +307,8 @@ const SAVE_SCOPE = 'global';
 export class CliOrchestrationMatrixComponent {
   private readonly providerGrid = viewChild(CliProviderGridComponent);
   private readonly addMoreStrip = viewChild(LanesAddMoreStripComponent);
-  readonly codexSettingsRequested = output<void>();
+  /** Carries the `data-focus-key` of the lane control, so a host page can restore focus. */
+  readonly codexSettingsRequested = output<string>();
   /** The host projects its own read states into `[read-states]`, so the matrix's loading line would repeat them. */
   readonly hostReadStates = input(false, { transform: booleanAttribute });
   protected readonly TerminalIcon = Terminal;
@@ -505,7 +506,7 @@ export class CliOrchestrationMatrixComponent {
   protected editLane(row: LaneTableRow): void {
     if (row.kind === 'instance') this.openEdit(row);
     else if (row.cli === 'codex' || row.cli === 'codex-api')
-      this.codexSettingsRequested.emit();
+      this.codexSettingsRequested.emit(laneFocusKey(row.id));
   }
   protected async deleteLane(row: LaneTableRow): Promise<void> {
     if (row.kind === 'instance') await this.remove(row);

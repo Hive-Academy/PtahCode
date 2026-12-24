@@ -3,6 +3,7 @@ import type { OnboardingReadyStep } from '@ptah-extension/core';
 export type SetupStep = OnboardingReadyStep | 'home';
 export const READY_STEP_ORDER: readonly OnboardingReadyStep[] = [
   'connect',
+  'project',
   'cli',
 ];
 

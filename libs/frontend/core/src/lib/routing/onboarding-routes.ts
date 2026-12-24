@@ -84,11 +84,6 @@ export function onboardingReadyTarget(
   return { subPath: ['ready', 'settings'], queryParams };
 }
 
-/** The `area` read from a URL; anything unknown reads as `providers`. */
-export function parseOnboardingReadyArea(value: unknown): OnboardingReadyArea {
-  return value === 'cli' ? 'cli' : 'providers';
-}
-
 /** The `open` read from a URL; anything unknown reads as `null`. */
 export function parseOnboardingReadyOpen(
   value: unknown,

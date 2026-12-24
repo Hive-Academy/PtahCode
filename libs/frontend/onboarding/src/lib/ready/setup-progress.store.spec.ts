@@ -49,8 +49,4 @@ describe('SetupProgressStore', () => {
     expect(await store.goToStep('home', credit)).toBe(false);
     expect(markStep).not.toHaveBeenCalled();
   });
-  it('never opens an unavailable step', async () => {
-    expect(await store.goToStep('project')).toBe(false);
-    expect(navigateByUrl).not.toHaveBeenCalled();
-  });
 });

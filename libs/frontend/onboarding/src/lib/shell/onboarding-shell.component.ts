@@ -17,9 +17,10 @@ import {
   RefreshCw,
 } from 'lucide-angular';
 import { PtahTooltipDirective } from '@ptah-extension/ui';
+import { isWorking } from '../project/project-step.store';
 import { SetupProgressStore } from '../ready/setup-progress.store';
 import { OnboardingWorkspaceStore } from './onboarding-workspace.store';
-import { AppStateManager } from '@ptah-extension/core';
+import { AppStateManager, GithubSetupService } from '@ptah-extension/core';
 import { OnboardingFlagService } from '../first-run/onboarding-flag.service';
 import { OnboardingAnnouncerService } from './onboarding-announcer.service';
 import { OnboardingFocusService } from './onboarding-focus.service';
@@ -146,6 +147,14 @@ import { WorkspaceHeaderComponent } from './workspace-header.component';
           }
         </div>
       }
+      @if (setupBar() && runningWork(); as label) {
+        <span
+          class="min-w-0 max-w-56 truncate text-xs max-[560px]:max-w-28"
+          [title]="label"
+          data-testid="onboarding-running-work"
+          >{{ label }}</span
+        >
+      }
       @if (onReady() && workspace.active(); as folder) {
         <span
           class="inline-flex min-w-0 max-w-56 items-center gap-1.5 text-xs max-[560px]:max-w-28"
@@ -227,6 +236,15 @@ export class OnboardingShellComponent {
   private readonly flag = inject(OnboardingFlagService);
   private readonly appState = inject(AppStateManager);
 
+  private readonly github = inject(GithubSetupService);
+
+  /** The clone or creation that runs now, on each setup page. */
+  protected readonly runningWork = computed(() => {
+    const work = this.github.state()?.operations.find(isWorking);
+    if (!work) return null;
+    const verb = work.stage === 'create' ? 'Creating' : 'Cloning';
+    return `${verb} ${work.repository.name}`;
+  });
   protected readonly workspace = inject(OnboardingWorkspaceStore);
   protected readonly progress = inject(SetupProgressStore);
   protected readonly icons = {

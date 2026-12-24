@@ -31,7 +31,6 @@ export {
   onboardingGenerationBinding,
   onboardingHarnessTarget,
   onboardingReadyTarget,
-  parseOnboardingReadyArea,
   parseOnboardingReadyOpen,
   resolveReadyLink,
   type ReadyLink,

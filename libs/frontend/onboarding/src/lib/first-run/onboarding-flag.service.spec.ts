@@ -261,9 +261,13 @@ describe('OnboardingFlagService', () => {
       );
       const service = createService();
       expect(service.flag().ready?.claudeAt).toBe(CLAUDE);
-      service.markReady('connectionAt');
+      service.markStep('connect', 'done');
       expect(stored()).toEqual({
-        ready: { claudeAt: CLAUDE, connectionAt: expect.any(String) },
+        ready: {
+          claudeAt: CLAUDE,
+          connectionAt: expect.any(String),
+          steps: { connect: { doneAt: expect.any(String) } },
+        },
       });
     });
 
@@ -291,18 +295,22 @@ describe('OnboardingFlagService', () => {
       expect(service.isFirstRunEligible()).toBe(false);
     });
 
-    it('markReady merges into the stored record', () => {
+    it('markStep merges into the stored record', () => {
       localStorage.setItem(
         ONBOARDING_FLAG_KEY,
         JSON.stringify({ shownAt: SHOWN, ready: { claudeAt: CLAUDE } }),
       );
       const service = createService();
 
-      service.markReady('settingsAt');
+      service.markStep('cli', 'done');
 
       expect(stored()).toEqual({
         shownAt: SHOWN,
-        ready: { claudeAt: CLAUDE, settingsAt: expect.any(String) },
+        ready: {
+          claudeAt: CLAUDE,
+          settingsAt: expect.any(String),
+          steps: { cli: { doneAt: expect.any(String) } },
+        },
       });
       expect(service.flag().ready?.settingsAt).toEqual(expect.any(String));
     });
@@ -322,15 +330,15 @@ describe('OnboardingFlagService', () => {
       });
     });
 
-    it('a failed markReady write does not suppress the redirect', () => {
+    it('a failed markStep write does not suppress the redirect', () => {
       const service = createService();
       jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
         throw new Error('QuotaExceededError');
       });
 
-      expect(() => service.markReady('skippedAt')).not.toThrow();
+      expect(() => service.markStep('cli', 'skipped')).not.toThrow();
 
-      expect(service.flag().ready?.skippedAt).toEqual(expect.any(String));
+      expect(service.flag().ready?.steps?.cli?.skippedAt).toEqual(expect.any(String));
       expect(service.isFirstRunEligible()).toBe(true);
     });
   });

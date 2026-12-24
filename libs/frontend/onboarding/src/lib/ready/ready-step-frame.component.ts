@@ -73,7 +73,7 @@ import {
       /></span>
       <div class="min-w-0 flex-1 [overflow-wrap:anywhere]">
         <h1
-          class="mb-1 w-fit max-w-full rounded text-xl font-semibold leading-7 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-base-content"
+          class="-mx-1 mb-1 w-fit max-w-full rounded px-1 text-xl font-semibold leading-7 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-base-content"
           tabindex="-1"
         >
           {{ heading() }}

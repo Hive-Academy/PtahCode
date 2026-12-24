@@ -71,6 +71,7 @@ const MAX_EDITOR_WIDTH_RATIO = 0.5;
  * Prevents rapid-fire RPC when user clicks through workspaces quickly.
  */
 const SWITCH_DEBOUNCE_MS = 100;
+const HOST_READ_RETRY_DELAYS_MS = [1_000, 3_000] as const;
 
 export type FolderActivation =
   | { kind: 'active'; path: string }
@@ -1062,6 +1063,12 @@ export class ElectronLayoutService implements MessageHandler {
     while (this.otherSwitches(own).length > 0) {
       await Promise.allSettled(this.otherSwitches(own));
       if (this._switchId !== switchId) return;
+    }
+    // Two failures in a row would leave the base folder on screen, so read again.
+    for (const delay of HOST_READ_RETRY_DELAYS_MS) {
+      if (await this.readActualWorkspace(own)) return;
+      await new Promise<void>((resume) => setTimeout(resume, delay));
+      if (this.disposed || this._switchId !== switchId) return;
     }
     await this.readActualWorkspace(own);
   }

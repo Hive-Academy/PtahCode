@@ -41,14 +41,14 @@ describe('ReadyStepFrameComponent', () => {
   }
   it('keeps Skip available, hides Continue and gives the reason on Connect', () => {
     const { host, goToStep, buttons, announce } = render('connect', false);
-    expect(announce).toHaveBeenCalledWith('Step 1 of 3: Connect');
+    expect(announce).toHaveBeenCalledWith('Step 1 of 4: Connect');
     expect(host.querySelector('h1')?.getAttribute('tabindex')).toBe('-1');
     expect(host.querySelector('footer')?.textContent).toContain(
       'Claude Code is not ready yet.',
     );
     expect(buttons.map((b) => b.textContent?.trim())).toEqual(['Skip']);
     buttons[0].click();
-    expect(goToStep).toHaveBeenCalledWith('cli', {
+    expect(goToStep).toHaveBeenCalledWith('project', {
       step: 'connect',
       outcome: 'skipped',
     });
@@ -61,7 +61,7 @@ describe('ReadyStepFrameComponent', () => {
       'Continue',
     ]);
     buttons[0].click();
-    expect(goToStep).toHaveBeenCalledWith('connect');
+    expect(goToStep).toHaveBeenCalledWith('project');
     buttons[2].click();
     expect(goToStep).toHaveBeenCalledWith('home', {
       step: 'cli',

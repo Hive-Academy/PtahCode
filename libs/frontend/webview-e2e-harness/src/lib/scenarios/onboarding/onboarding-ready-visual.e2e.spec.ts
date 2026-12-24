@@ -6,7 +6,7 @@
  * Captures, all on the Electron host config through the real app build:
  * - the 80-capture four-theme matrix (stage 1 in seven readiness states, six stage-2 views, five Home
  *   views, two 400px views; each × `ptah-glass`, `ptah-glass-light`, `anubis`, `anubis-light`);
- * - 2 reduced-transparency captures (stage 2 Providers `missing`, both glass themes, A7);
+ * - 2 reduced-transparency captures (stage 2 CLI tools `missing`, both glass themes, A7);
  * - the 30-run contrast sweep (3 views × 2 glass themes × scenes `ember`/`tide`/`horizon` with
  *   `gold` and accents `rose`/`moonstone` on `aurora`, axe `color-contrast` only, A6);
  * - 4 B1b captures: Settings → Providers → Claude (Subscription) drawer → Credentials.
@@ -58,6 +58,7 @@ const WIDE = { width: 1280, height: 800 } as const;
 const NARROW = { width: 464, height: 800 } as const;
 
 const STAGE_ONE = '[data-testid="ready-connection-step"]';
+const PROJECT_STEP = '[data-testid="ready-project-step"]';
 const STAGE_TWO = '[data-testid="ready-settings-step"]';
 const HOME = '[data-testid="onboarding-home"]';
 const BANNER = '[data-testid="connection-readiness-banner"]';
@@ -103,7 +104,7 @@ const DERIVED_STATE: Record<ReadinessFixtureId, string> = {
   'error-local': 'error',
 };
 
-/** Strip item 1 word per derived state (`ready-strip.component.ts`). */
+/** Strip item 1 word per derived state (`setup-strip.component.ts`). */
 const STRIP_WORD: Readonly<Record<string, string>> = {
   checking: 'Checking',
   ready: 'Ready',
@@ -149,15 +150,21 @@ async function boot(
   });
 }
 
-/** Strip item `step` (1-3) shows `word`. */
+/** Strip item `step` (1-4) names `word`. A short item keeps its words in the link name. */
 async function expectStripWord(
   page: Page,
-  step: 1 | 2 | 3,
+  step: 1 | 2 | 3 | 4,
   word: string,
 ): Promise<void> {
-  await expect(
-    page.locator(`[data-testid="ready-strip"] li[data-step="${step}"]`),
-  ).toContainText(word);
+  const item = page.locator('ptah-setup-strip li').nth(step - 1);
+  await expect
+    .poll(() =>
+      item.evaluate(
+        (node) =>
+          `${node.querySelector('[aria-label]')?.getAttribute('aria-label') ?? ''} ${node.textContent ?? ''}`,
+      ),
+    )
+    .toContain(word);
 }
 
 async function expectStageOne(page: Page, id: StageOneId): Promise<void> {
@@ -171,23 +178,14 @@ async function expectStageOne(page: Page, id: StageOneId): Promise<void> {
   if (line) await expect(page.locator(STAGE_ONE)).toContainText(line);
 }
 
-/** Stage 1 → stage 2 through the visible action for the state (Continue or Continue anyway). */
-async function enterStageTwo(
-  page: Page,
-  readiness: ReadinessFixtureId,
-): Promise<void> {
+/** Connect → Project → CLI tools through Skip, which each readiness state offers. */
+async function enterStageTwo(page: Page): Promise<void> {
+  const skip = page.getByRole('button', { name: 'Skip', exact: true });
   await expect(page.locator(STAGE_ONE)).toBeVisible();
-  await page
-    .locator(
-      readiness === 'ready'
-        ? 'button:has-text("Continue")'
-        : 'button:has-text("Continue anyway")',
-    )
-    .click();
+  await skip.click();
+  await expect(page.locator(PROJECT_STEP)).toBeVisible();
+  await skip.click();
   await expect(page.locator(STAGE_TWO)).toBeVisible();
-  await expect(
-    page.locator('[data-testid="ready-area-panel-providers"]'),
-  ).toBeVisible();
 }
 
 async function expectSettingsBanner(page: Page, state: string): Promise<void> {
@@ -314,25 +312,25 @@ for (const theme of ONBOARDING_CAPTURE_THEMES) {
       });
     }
 
-    test('stage 2 — Providers with banner (missing)', async ({
+    test('stage 2 — CLI tools with banner (missing)', async ({
       page,
       fixtureServer,
     }) => {
       await boot(page, fixtureServer.url, theme, 'missing');
-      await enterStageTwo(page, 'missing');
+      await enterStageTwo(page);
       await expectSettingsBanner(page, 'missing');
-      await shoot(page, { view: 'stage2-providers-missing', theme });
+      await shoot(page, { view: 'stage2-cli-missing', theme });
     });
 
-    test('stage 2 — Providers, no banner (ready)', async ({
+    test('stage 2 — CLI tools, no banner (ready)', async ({
       page,
       fixtureServer,
     }) => {
       await boot(page, fixtureServer.url, theme, 'ready');
-      await enterStageTwo(page, 'ready');
+      await enterStageTwo(page);
       await expectStripWord(page, 1, 'Ready');
       await expect(page.locator(BANNER)).toHaveCount(0);
-      await shoot(page, { view: 'stage2-providers-ready', theme });
+      await shoot(page, { view: 'stage2-cli-ready', theme });
     });
 
     test('stage 2 — CLI tools with banner (signed-out)', async ({
@@ -340,14 +338,7 @@ for (const theme of ONBOARDING_CAPTURE_THEMES) {
       fixtureServer,
     }) => {
       await boot(page, fixtureServer.url, theme, 'signed-out');
-      await enterStageTwo(page, 'signed-out');
-      await page
-        .locator('[data-testid="ready-area-tablist"]')
-        .getByRole('tab', { name: 'CLI tools', exact: true })
-        .click();
-      await expect(
-        page.locator('[data-testid="ready-area-panel-cli"]'),
-      ).toBeVisible();
+      await enterStageTwo(page);
       await expectSettingsBanner(page, 'signed-out');
       await shoot(page, { view: 'stage2-cli-signed-out', theme });
     });
@@ -359,7 +350,6 @@ for (const theme of ONBOARDING_CAPTURE_THEMES) {
       await boot(page, fixtureServer.url, theme, 'signed-out');
       await expectStageOne(page, 'signed-out');
       await page.locator('[data-testid="ready-named-account-link"]').click();
-      await expect(page.locator(STAGE_TWO)).toBeVisible();
       await waitForDrawerOpened(page);
       await expect(
         page
@@ -371,18 +361,18 @@ for (const theme of ONBOARDING_CAPTURE_THEMES) {
       await shoot(page, { view: 'stage2-claude-accounts-drawer', theme });
     });
 
-    test('stage 2 — Providers, checking: strip "Checking", no banner', async ({
+    test('stage 2 — CLI tools, checking: strip "Checking", no banner', async ({
       page,
       fixtureServer,
     }) => {
       await boot(page, fixtureServer.url, theme, 'checking-ambient');
-      await enterStageTwo(page, 'checking-ambient');
+      await enterStageTwo(page);
       await expectStripWord(page, 1, 'Checking');
       await expect(page.locator(BANNER)).toHaveCount(0);
-      await shoot(page, { view: 'stage2-providers-checking', theme });
+      await shoot(page, { view: 'stage2-cli-checking', theme });
     });
 
-    test('stage 2 — Providers, error banner (error-timeout)', async ({
+    test('stage 2 — CLI tools, error banner (error-timeout)', async ({
       page,
       fixtureServer,
     }) => {
@@ -390,12 +380,12 @@ for (const theme of ONBOARDING_CAPTURE_THEMES) {
       await boot(page, fixtureServer.url, theme, 'error-timeout');
       await expect(page.getByTestId('ready-claude-panel')).toHaveAttribute('data-state', 'slow');
       await page.clock.runFor(11_000);
-      await enterStageTwo(page, 'error-timeout');
+      await enterStageTwo(page);
       // Stage 2 re-reads readiness on entry (no cached mount read), so the
       // timeout runs its two 5 s follow-ups again before the error banner.
       await page.clock.runFor(11_000);
       await expectSettingsBanner(page, 'error');
-      await shoot(page, { view: 'stage2-providers-error', theme });
+      await shoot(page, { view: 'stage2-cli-error', theme });
     });
 
     // Home banner states, pre-steps skipped: 3 × 4 = 12.
@@ -409,7 +399,7 @@ for (const theme of ONBOARDING_CAPTURE_THEMES) {
           flag: FLAG_SKIPPED,
         });
         if (row.readiness === 'error-timeout') {
-          await expectStripWord(page, 1, 'Taking longer');
+          await expectStripWord(page, 1, 'Checking');
           await expect(page.locator(HOME_BANNER)).toHaveCount(0);
           await page.clock.runFor(11_000);
         }
@@ -420,7 +410,7 @@ for (const theme of ONBOARDING_CAPTURE_THEMES) {
         );
         await expect(page.locator(HOME_BANNER_ACTION)).toHaveText(row.action);
         await expectStripWord(page, 1, row.word);
-        await expectStripWord(page, 2, 'Skipped');
+        await expectStripWord(page, 3, 'Skipped');
         await shoot(page, { view: `home-${row.readiness}`, theme });
       });
     }
@@ -432,7 +422,7 @@ for (const theme of ONBOARDING_CAPTURE_THEMES) {
       await boot(page, fixtureServer.url, theme, 'ready', { flag: FLAG_DONE });
       await expect(page.locator(HOME)).toBeVisible();
       await expectStripWord(page, 1, 'Ready');
-      await expectStripWord(page, 2, 'Done');
+      await expectStripWord(page, 3, 'Done');
       await expect(page.locator(HOME_BANNER)).toHaveCount(0);
       await shoot(page, { view: 'home-ready', theme });
     });
@@ -456,16 +446,16 @@ for (const theme of ONBOARDING_CAPTURE_THEMES) {
       await shoot(page, { view: 'narrow-stage1-missing', theme });
     });
 
-    test('narrow 400px — stage 2 Providers (missing)', async ({
+    test('narrow 400px — stage 2 CLI tools (missing)', async ({
       page,
       fixtureServer,
     }) => {
       await boot(page, fixtureServer.url, theme, 'missing', {
         viewport: NARROW,
       });
-      await enterStageTwo(page, 'missing');
+      await enterStageTwo(page);
       await expectSettingsBanner(page, 'missing');
-      await shoot(page, { view: 'narrow-stage2-providers-missing', theme });
+      await shoot(page, { view: 'narrow-stage2-cli-missing', theme });
     });
 
     // B1b (context.md 2026-10-29): Settings → Providers → Claude (Subscription) → Credentials: 4.
@@ -508,7 +498,7 @@ for (const theme of ONBOARDING_CAPTURE_THEMES) {
 for (const theme of GLASS_THEMES.filter((theme) =>
   ONBOARDING_CAPTURE_THEMES.includes(theme),
 )) {
-  test(`reduced transparency — stage 2 Providers missing (${theme})`, async ({
+  test(`reduced transparency — stage 2 CLI tools missing (${theme})`, async ({
     page,
     fixtureServer,
   }) => {
@@ -522,10 +512,10 @@ for (const theme of GLASS_THEMES.filter((theme) =>
         () => matchMedia('(prefers-reduced-transparency: reduce)').matches,
       ),
     ).toBe(true);
-    await enterStageTwo(page, 'missing');
+    await enterStageTwo(page);
     await expectSettingsBanner(page, 'missing');
     await shoot(page, {
-      view: 'stage2-providers-missing-reduced-transparency',
+      view: 'stage2-cli-missing-reduced-transparency',
       theme,
     });
   });
@@ -549,9 +539,9 @@ const SWEEP_VIEWS: readonly {
 }[] = [
   { view: 'stage1-missing', reach: (page) => expectStageOne(page, 'missing') },
   {
-    view: 'stage2-providers-missing',
+    view: 'stage2-cli-missing',
     reach: async (page) => {
-      await enterStageTwo(page, 'missing');
+      await enterStageTwo(page);
       await expectSettingsBanner(page, 'missing');
     },
   },
