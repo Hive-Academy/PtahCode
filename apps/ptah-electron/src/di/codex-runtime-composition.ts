@@ -51,6 +51,8 @@ import {
   type SdkPermissionHandler,
   createCodexThreadIdentityStore,
   createCodexChatMetadataPort,
+  restoreChildLimit,
+  type UnattendedSessionPolicyRegistry,
   type SessionMetadataStore,
   type SessionMetadata,
   type NativeSessionHistoryPort,
@@ -1117,6 +1119,23 @@ function createElectronCodexAdapterPorts(
       await billingAuth.requirePayer(context.identity, billing.billingMode);
       return billing;
     },
+    // After a restart the registry is empty. A resumed limited child takes its
+    // stored limit again before any turn or lane can start; a failure refuses
+    // the resume.
+    restoreChildLimit: (sessionId, tab) =>
+      restoreChildLimit({
+        store: metadataStore,
+        registry: container.isRegistered(
+          SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
+          true,
+        )
+          ? container.resolve<UnattendedSessionPolicyRegistry>(
+              SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
+            )
+          : undefined,
+        sessionId,
+        routingId: tab ?? sessionId,
+      }),
     resolveRuntime: (scope, _consumer) => {
       return billingAuth.guardChatRuntime(
         scope.resolve<CodexRuntime>(CODEX_RUNTIME_TOKENS.Runtime),

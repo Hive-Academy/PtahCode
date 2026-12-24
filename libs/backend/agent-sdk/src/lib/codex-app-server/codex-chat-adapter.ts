@@ -128,6 +128,15 @@ export interface CodexChatAdapterPorts {
   }>;
   /** Throws the host's coded option error for unreviewed keys; strips ambient keys. */
   checkOptions(config: AgentSessionResumeConfig): void;
+  /**
+   * Restores the stored limit of a child session on resume, before the resume
+   * is admitted. Returns the release of the registered limit, or `undefined`
+   * when the session has no limit. A rejection refuses the resume (fail closed).
+   */
+  restoreChildLimit?(
+    sessionId: SessionId,
+    tabId: string | undefined,
+  ): Promise<(() => void) | undefined>;
   /** Build a validated profile from this session (never focused provider state).
    * Load native resume identity, enforce immutable home/workspace/provider, and
    * reject unsupported caller options rather than dropping them. */
@@ -447,6 +456,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
     let lease: CodexChatDriverLease | undefined;
     let prepared: Awaited<ReturnType<CodexChatAdapterPorts['profile']>> | undefined;
     let admissionRejected = false;
+    let releaseChildLimit: (() => void) | undefined;
     try {
       const consumer = config.consumer ?? 'chat';
       const clientMessageId = z
@@ -470,6 +480,9 @@ export class CodexChatAdapter implements NativeChatAdapter {
         : resolved;
       this.checkOpening(opening, generation);
       if (resumeId) {
+        // Before the admission, so no turn and no lane can start without it.
+        releaseChildLimit = await this.restoreChildLimit(resumeId, config.tabId);
+        this.checkOpening(opening, generation);
         try {
           lease = await this.ports.driver.admit(resumeId, {
             tabId: config.tabId,
@@ -479,6 +492,20 @@ export class CodexChatAdapter implements NativeChatAdapter {
         } catch (error) {
           admissionRejected = true;
           throw error;
+        }
+        // The limit lasts as long as the session: it goes with the driver lease.
+        if (releaseChildLimit) {
+          const driverLease = lease;
+          const releaseLimit = releaseChildLimit;
+          lease = {
+            release: () => {
+              try {
+                driverLease.release();
+              } finally {
+                releaseLimit();
+              }
+            },
+          };
         }
         this.checkOpening(opening, generation);
       }
@@ -645,11 +672,32 @@ export class CodexChatAdapter implements NativeChatAdapter {
         await this.cleanupOpen(context, scope);
       } finally {
         lease?.release();
+        // A limit with no lease (the admission failed) goes here; a repeat is harmless.
+        releaseChildLimit?.();
       }
       throw failure;
     } finally {
       this.opening.delete(key);
       if (resumeId) this.opening.delete(resumeId);
+    }
+  }
+
+  /** Fail closed: a limit that cannot be restored refuses the resume. */
+  private async restoreChildLimit(
+    sessionId: SessionId,
+    tabId: string | undefined,
+  ): Promise<(() => void) | undefined> {
+    if (!this.ports.restoreChildLimit) return undefined;
+    try {
+      return await this.ports.restoreChildLimit(sessionId, tabId);
+    } catch (error) {
+      throw Object.assign(
+        new CodexChatAdapterError('unavailable', 'child limit', { cause: error }),
+        {
+          message:
+            'This limited child session was not restored, because its stored permission limit could not be read or registered. Start a new child session from the parent session.',
+        },
+      );
     }
   }
 

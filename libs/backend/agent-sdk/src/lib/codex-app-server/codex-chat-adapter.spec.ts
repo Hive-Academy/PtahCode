@@ -578,6 +578,77 @@ describe('CodexChatAdapter', () => {
     await h.adapter.closeSession(id);
   });
 
+  describe('restored child limit', () => {
+    it('restores the stored limit before the resume is admitted and before a turn starts', async () => {
+      const h = setup();
+      const order: string[] = [];
+      const release = jest.fn();
+      h.ports.restoreChildLimit = jest.fn(async () => {
+        order.push('restore');
+        return release;
+      });
+      h.ports.driver.admit = jest.fn(async () => {
+        order.push('admit');
+        return { release: jest.fn() };
+      });
+      h.context.startTurn.mockImplementation(async (...args: unknown[]) => {
+        order.push('turn');
+        return undefined as never;
+      });
+      await h.adapter.resumeSession(id, { tabId });
+      expect(h.ports.restoreChildLimit).toHaveBeenCalledWith(id, tabId);
+      expect(order[0]).toBe('restore');
+      expect(order.indexOf('restore')).toBeLessThan(order.indexOf('admit'));
+      if (order.includes('turn')) {
+        expect(order.indexOf('restore')).toBeLessThan(order.indexOf('turn'));
+      }
+      await h.adapter.closeSession(id);
+    });
+
+    it('refuses the resume with a clear message when the limit cannot be restored', async () => {
+      const h = setup();
+      h.ports.restoreChildLimit = jest.fn(async () => {
+        throw new Error('store unavailable');
+      });
+      h.ports.driver.admit = jest.fn(async () => ({ release: jest.fn() }));
+      await expect(h.adapter.resumeSession(id, { tabId })).rejects.toThrow(
+        /limited child session.*not restored/i,
+      );
+      expect(h.ports.driver.admit).not.toHaveBeenCalled();
+      expect(h.open).not.toHaveBeenCalled();
+      expect(h.context.startTurn).not.toHaveBeenCalled();
+    });
+
+    it('keeps the limit until the session closes', async () => {
+      const h = setup();
+      const release = jest.fn();
+      h.ports.restoreChildLimit = jest.fn(async () => release);
+      await h.adapter.resumeSession(id, { tabId });
+      expect(release).not.toHaveBeenCalled();
+      await h.adapter.closeSession(id);
+      expect(release).toHaveBeenCalledTimes(1);
+    });
+
+    it('gives the limit back when the open fails after the restore', async () => {
+      const h = setup();
+      const release = jest.fn();
+      h.ports.restoreChildLimit = jest.fn(async () => release);
+      h.ports.driver.admit = jest.fn(async () => {
+        throw new Error('locked');
+      });
+      await expect(h.adapter.resumeSession(id, { tabId })).rejects.toThrow('locked');
+      expect(release).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not read a limit for a new session', async () => {
+      const h = setup();
+      h.ports.restoreChildLimit = jest.fn(async () => undefined);
+      await h.adapter.startChatSession({ tabId });
+      expect(h.ports.restoreChildLimit).not.toHaveBeenCalled();
+      await h.adapter.closeSession(id);
+    });
+  });
+
   it('releases the resume lease on stop while billing is still pending', async () => {
     const h = setup();
     const release = jest.fn();

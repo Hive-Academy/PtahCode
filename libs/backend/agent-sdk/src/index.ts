@@ -208,6 +208,11 @@ export type {
   ChildLimitLevel,
   ChildLimitRead,
 } from './lib/permission/child-limit-record';
+export { restoreChildLimit } from './lib/permission/restore-child-limit';
+export type {
+  ChildLimitMetadataReader,
+  RestoreChildLimitInput,
+} from './lib/permission/restore-child-limit';
 export {
   LIMITED_CHILD_FREE_PTAH_TOOLS,
   LIMITED_CHILD_PROMPTED_PTAH_TOOLS,
