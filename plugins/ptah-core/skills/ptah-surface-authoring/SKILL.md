@@ -47,25 +47,31 @@ let nonce = null;
 let pendingUrl = null;
 let lastSent = '';
 const textRange = document.createRange();
+const lowest = (nodes) => {
+  let max = 0;
+  for (const node of nodes) max = Math.max(max, bottomOf(node));
+  return max;
+};
+const halfLeading = (style) => Math.max(0, ((parseFloat(style.lineHeight) || 0) - (parseFloat(style.fontSize) || 0)) / 2);
 const bottomOf = (node) => {
   if (node.nodeType === Node.TEXT_NODE) {
     if (!node.nodeValue.trim()) return 0;
     textRange.selectNodeContents(node);
-    return textRange.getBoundingClientRect().bottom + scrollY;
+    return textRange.getBoundingClientRect().bottom + scrollY + halfLeading(getComputedStyle(node.parentElement));
   }
   if (node.nodeType !== Node.ELEMENT_NODE) return 0;
   const style = getComputedStyle(node);
   if (style.display === 'none' || style.position === 'fixed') return 0;
-  if (style.display === 'contents') {
-    return Math.max(0, ...Array.from(node.childNodes, bottomOf));
-  }
+  if (style.display === 'contents') return lowest(node.childNodes);
   const box = node.getBoundingClientRect();
-  return box.top + scrollY + Math.max(box.height, node.scrollHeight) + (parseFloat(style.marginBottom) || 0);
+  const end = box.top + scrollY + Math.max(box.height, node.scrollHeight);
+  if (style.display === 'inline') return end + halfLeading(style);
+  return end + (parseFloat(style.marginBottom) || 0);
 };
 const contentHeight = () => {
   const body = document.body;
   const own = getComputedStyle(body);
-  const bottom = Math.max(0, ...Array.from(body.childNodes, bottomOf));
+  const bottom = lowest(body.childNodes);
   const tail = ['paddingBottom', 'borderBottomWidth', 'marginBottom']
     .reduce((sum, key) => sum + (parseFloat(own[key]) || 0), 0);
   return Math.ceil(bottom + tail);
