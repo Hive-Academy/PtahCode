@@ -778,6 +778,18 @@ describe('CodexChatAdapter', () => {
       await h.adapter.closeSession(id);
     });
 
+    it.each(['rollback', 'parent-follow', 'live-only'] as const)(
+      'applies a %s change and persists no user level',
+      async (source) => {
+        const h = childHarness(childRow('ask'), { level: 'ask' });
+        await h.adapter.resumeSession(id, { tabId });
+        await h.adapter.setSessionPermissionLevel(id, 'plan', source);
+        expect(h.context.updateNextTurn).toHaveBeenCalledWith({ permissionLevel: 'plan' });
+        expect(h.ports.persistChildUserLevel).not.toHaveBeenCalled();
+        await h.adapter.closeSession(id);
+      },
+    );
+
     it('does not persist a user level when the native change fails', async () => {
       const h = childHarness(childRow('ask'), { level: 'ask' });
       await h.adapter.resumeSession(id, { tabId });

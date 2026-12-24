@@ -196,11 +196,12 @@ function createMockModelService(): jest.Mocked<
 function createMockMetadataStore(): jest.Mocked<
   Pick<
     SessionMetadataStore,
-    'create' | 'touch' | 'get' | 'updateProvider' | 'setChildUserLevel'
+    'create' | 'touch' | 'get' | 'updateProvider' | 'setChildUserLevel' | 'getChildUserLevel'
   >
 > {
   return {
     setChildUserLevel: jest.fn().mockResolvedValue('not-a-child'),
+    getChildUserLevel: jest.fn().mockResolvedValue(undefined),
     create: jest.fn().mockResolvedValue(undefined),
     touch: jest.fn().mockResolvedValue(undefined),
     get: jest.fn().mockResolvedValue(null),
@@ -4243,6 +4244,54 @@ describe('SdkAgentAdapter', () => {
         expect.stringContaining('Could not store the permission level'),
         { sessionId: 'sess-c', error: 'disk full' },
       );
+    });
+
+    it.each(['rollback', 'parent-follow', 'live-only'] as const)(
+      'applies a %s change and stores no user level',
+      async (source) => {
+        const h = makeAdapter();
+        await h.adapter.setSessionPermissionLevel('sess-c' as SessionId, 'yolo', source);
+        expect(h.sessionLifecycle.setSessionPermissionLevel).toHaveBeenCalledWith('sess-c', 'yolo');
+        expect(h.metadataStore.setChildUserLevel).not.toHaveBeenCalled();
+      },
+    );
+
+    it('reads and restores the stored level under the SDK id', async () => {
+      const h = makeAdapter();
+      h.sessionLifecycle.find.mockReturnValue({
+        tabId: 'tab-c',
+        realSessionId: 'sess-c',
+      } as unknown as ReturnType<typeof h.sessionLifecycle.find>);
+      h.metadataStore.getChildUserLevel.mockResolvedValue('plan');
+
+      expect(await h.adapter.readUserPermissionLevel('tab-c' as SessionId)).toBe('plan');
+      expect(h.metadataStore.getChildUserLevel).toHaveBeenCalledWith('sess-c');
+      await h.adapter.restoreUserPermissionLevel('tab-c' as SessionId, undefined);
+      expect(h.metadataStore.setChildUserLevel.mock.calls).toEqual([['sess-c', undefined]]);
+    });
+
+    it('reads and restores the pending level before the SDK id is known', async () => {
+      const h = makeAdapter();
+      h.sessionLifecycle.find.mockReturnValue({
+        tabId: 'tab-c',
+        realSessionId: null,
+      } as unknown as ReturnType<typeof h.sessionLifecycle.find>);
+      const id = 'tab-c' as SessionId;
+
+      expect(await h.adapter.readUserPermissionLevel(id)).toBeUndefined();
+      await h.adapter.recordUserPermissionLevel(id, 'yolo');
+      expect(await h.adapter.readUserPermissionLevel(id)).toBe('yolo');
+      await h.adapter.restoreUserPermissionLevel(id, undefined);
+      expect(await h.adapter.readUserPermissionLevel(id)).toBeUndefined();
+      expect(h.metadataStore.setChildUserLevel).not.toHaveBeenCalled();
+    });
+
+    it('rejects when the stored level cannot be restored', async () => {
+      const h = makeAdapter();
+      h.metadataStore.setChildUserLevel.mockRejectedValue(new Error('disk full'));
+      await expect(
+        h.adapter.restoreUserPermissionLevel('sess-c' as SessionId, 'plan'),
+      ).rejects.toThrow('disk full');
     });
 
     it('stores nothing when the live change fails', async () => {

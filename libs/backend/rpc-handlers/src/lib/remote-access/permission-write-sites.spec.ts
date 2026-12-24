@@ -599,8 +599,11 @@ const reviewed: Record<string, Review> = {
     { count: 1, nonRpcCaller: 'createNativeSessionControls.change' },
   'chat/codex-host/native-session-controls.ts › createNativeSessionControls.change › update:dynamic':
     { count: 1, nonRpcCaller: 'createNativeSessionControls.change' },
-  'chat/codex-host/native-session-controls.ts › createNativeSessionControls.setPermission › setSessionPermissionLevel':
-    { count: 1, nonRpcCaller: 'createNativeSessionControls.setPermission' },
+  'chat/codex-host/native-session-controls.ts › createNativeSessionControls.setPermission.apply › setSessionPermissionLevel':
+    {
+      count: 1,
+      nonRpcCaller: 'createNativeSessionControls.setPermission.apply',
+    },
   'chat/follow-up/chat-follow-up-queue.service.ts › ChatFollowUpQueueService.constructor › set:dynamic':
     { count: 1, nonRpcCaller: 'ChatFollowUpQueueService.constructor' },
   'chat/follow-up/chat-follow-up-queue.service.ts › ChatFollowUpQueueService.trackSubmission › set:dynamic':

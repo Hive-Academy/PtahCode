@@ -225,7 +225,9 @@ export class CodexChatSessionControls {
   }
 
   async setSessionPermissionLevel(
-    ...[id, level]: Parameters<IAgentAdapter['setSessionPermissionLevel']>
+    ...[id, level, source = 'user']: Parameters<
+      IAgentAdapter['setSessionPermissionLevel']
+    >
   ): Promise<void> {
     if (
       level === 'default' ||
@@ -247,6 +249,7 @@ export class CodexChatSessionControls {
       }
     });
     session.settings = { ...session.settings, permissionLevel };
+    if (source !== 'user') return;
     try {
       await this.deps.ports.persistChildUserLevel?.(session.id, permissionLevel);
     } catch (error) {

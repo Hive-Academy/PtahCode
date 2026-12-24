@@ -3363,6 +3363,42 @@ describe('SessionMetadataStore', () => {
         expect((await store.get('plain'))?.childLimit).toBeUndefined();
         expect(await store.setChildUserLevel('none', 'plan')).toBe('missing');
       });
+
+      it('clears the level of the user and keeps the limit', async () => {
+        await store.createChild('c', WORKSPACE, 'child');
+        await store.setChildLimit('c', limit);
+        await store.setChildUserLevel('c', 'yolo');
+
+        expect(await store.setChildUserLevel('c', undefined)).toBe('written');
+        const stored = (await store.get('c'))?.childLimit;
+        expect(stored).toEqual(limit);
+        expect(stored).not.toHaveProperty('userLevel');
+      });
+    });
+
+    describe('getChildUserLevel', () => {
+      it('reads the level of the user, and nothing for a child without one', async () => {
+        await store.createChild('c', WORKSPACE, 'child');
+        await store.setChildLimit('c', limit);
+        expect(await store.getChildUserLevel('c')).toBeUndefined();
+        await store.setChildUserLevel('c', 'plan');
+        expect(await store.getChildUserLevel('c')).toBe('plan');
+      });
+
+      it('reads nothing for an ordinary or unknown session', async () => {
+        await store.create('plain', WORKSPACE, 'plain');
+        expect(await store.getChildUserLevel('plain')).toBeUndefined();
+        expect(await store.getChildUserLevel('none')).toBeUndefined();
+      });
+
+      it('reads ask for a damaged record, the level it resumes at', async () => {
+        await store.createChild('c', WORKSPACE, 'child');
+        await store.setChildLimit('c', {
+          ...limit,
+          userLevel: 'other',
+        } as unknown as typeof limit);
+        expect(await store.getChildUserLevel('c')).toBe('ask');
+      });
     });
 
     it('returns missing and creates nothing without a record', async () => {

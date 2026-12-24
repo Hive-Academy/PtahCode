@@ -72,6 +72,7 @@ import {
   normalizeAuthMethod,
   isDirectAnthropic,
   type AuthEnv,
+  type PermissionChangeSource,
   type PermissionLevel,
   type SessionId,
   type SessionRuntimeControls,
@@ -454,6 +455,9 @@ export class ConfigRpcHandlers {
         tx.source.kind === 'remote'
           ? checkedTarget
           : this.autopilotTargetSession(params.sessionId);
+      // An unnamed target is not the choice of the user for that session, so
+      // the change applies to it live and is not stored as its level.
+      const source = params.sessionId ? undefined : ('live-only' as const);
       if (targetSessionId && this.runtimeControls) {
         await this.runtimeControls.setPermission(
           targetSessionId,
@@ -461,6 +465,7 @@ export class ConfigRpcHandlers {
           {
             applyTo: 'global',
             autopilot: { enabled, permissionLevel },
+            ...(source ? { source } : {}),
           },
         );
       } else {
@@ -475,12 +480,17 @@ export class ConfigRpcHandlers {
           'autopilot.permissionLevel',
           'ask',
         );
-        await this.saveFallback(
+        const stored =
+          targetSessionId && !source
+            ? await this.storedUserLevel(targetSessionId)
+            : { source };
+        const applied = await this.saveFallback(
           () =>
             targetSessionId
               ? configRuntimeControls(null, this.sdkAdapter).setPermission(
                   targetSessionId,
                   effectiveLevel,
+                  stored.source ? { source: stored.source } : undefined,
                 )
               : Promise.resolve(false),
           async () => {
@@ -542,14 +552,37 @@ export class ConfigRpcHandlers {
               throw error;
             }
           },
-          targetSessionId && previousLive !== undefined
-            ? () =>
-                this.sdkAdapter.setSessionPermissionLevel(
-                  targetSessionId,
-                  previousLive,
-                )
+          targetSessionId && (previousLive !== undefined || stored.restore)
+            ? async () => {
+                const results = await Promise.allSettled([
+                  previousLive === undefined
+                    ? Promise.reject(
+                        new Error('Previous live permission level unavailable'),
+                      )
+                    : this.sdkAdapter.setSessionPermissionLevel(
+                        targetSessionId,
+                        previousLive,
+                        'rollback',
+                      ),
+                  stored.restore?.(),
+                ]);
+                const failures = results.flatMap((result) =>
+                  result.status === 'rejected' ? [result.reason] : [],
+                );
+                if (failures.length)
+                  throw new AggregateError(
+                    failures,
+                    failures.map(String).join('; '),
+                  );
+              }
             : undefined,
         );
+        // A stopped session has no live level; its next start reads this one.
+        if (targetSessionId && !source && !applied)
+          await this.sdkAdapter.recordUserPermissionLevel(
+            targetSessionId,
+            effectiveLevel,
+          );
       }
       this.permissionHandler.setPermissionLevel(effectiveLevel);
 
@@ -570,6 +603,31 @@ export class ConfigRpcHandlers {
         { errorSource: 'ConfigRpcHandlers.registerAutopilotToggle' },
       );
       throw error;
+    }
+  }
+
+  /**
+   * Reads the stored user level of a session before a toggle replaces it, so a
+   * failed settings save can put it back. When it cannot be read, the toggle
+   * applies to the live session only and the stored level stays as it is.
+   */
+  private async storedUserLevel(sessionId: SessionId): Promise<{
+    source?: PermissionChangeSource;
+    restore?: () => Promise<void>;
+  }> {
+    try {
+      const earlier = await this.sdkAdapter.readUserPermissionLevel(sessionId);
+      return {
+        restore: () =>
+          this.sdkAdapter.restoreUserPermissionLevel(sessionId, earlier),
+      };
+    } catch (error) {
+      // degradation-audit: reported - the live change still applies; it is not stored.
+      this.logger.warn(
+        'Cannot read the stored permission level of the session; the change is not stored',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+      return { source: 'live-only' };
     }
   }
 
@@ -1009,11 +1067,12 @@ export class ConfigRpcHandlers {
   }
 
   /** Restore only authoritative live snapshots; persisted defaults may differ. */
+  /** Resolves to whether the change applied to a live session. */
   private async saveFallback(
     apply: () => Promise<unknown>,
     save: () => Promise<void>,
     rollback?: () => Promise<void>,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const applied = await apply();
     try {
       await save();
@@ -1038,6 +1097,7 @@ export class ConfigRpcHandlers {
       }
       throw error;
     }
+    return applied !== false;
   }
 
   private registerEffortSet(): void {

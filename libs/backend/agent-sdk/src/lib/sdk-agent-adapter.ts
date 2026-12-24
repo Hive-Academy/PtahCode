@@ -39,6 +39,7 @@ import {
   type McpHttpServerOverride,
   type ProviderProfile,
   type MessageAnchorHint,
+  type PermissionChangeSource,
   type PermissionLevel,
   type SessionBudgetState,
   type SessionStatsEntry,
@@ -3061,8 +3062,10 @@ export class SdkAgentAdapter implements IAgentAdapter {
       | 'default'
       | 'acceptEdits'
       | 'bypassPermissions',
+    source: PermissionChangeSource = 'user',
   ): Promise<void> {
     await this.sessionLifecycle.setSessionPermissionLevel(sessionId, level);
+    if (source !== 'user') return;
     await this.recordUserPermissionLevel(
       sessionId,
       LEVEL_FROM_SDK_MODE[level] ?? 'ask',
@@ -3079,25 +3082,61 @@ export class SdkAgentAdapter implements IAgentAdapter {
     sessionId: SessionId,
     level: PermissionLevel,
   ): Promise<void> {
-    const record = this.sessionLifecycle.find(sessionId as string);
-    if (record && !record.realSessionId) {
-      // No SDK id yet, so no stored record: the first write carries the level.
-      this.pendingUserLevels.set(record.tabId, level);
-      return;
-    }
-    const realSessionId = record?.realSessionId ?? (sessionId as string);
     try {
-      await this.metadataStore.setChildUserLevel(realSessionId, level);
+      await this.restoreUserPermissionLevel(sessionId, level);
     } catch (error: unknown) {
       // degradation-audit: reported - the live level applies; only its persistence failed.
       this.logger.warn(
         '[SdkAgentAdapter] Could not store the permission level the user set in a child session',
         {
-          sessionId: realSessionId,
+          sessionId: this.storedSessionId(sessionId),
           error: error instanceof Error ? error.message : String(error),
         },
       );
     }
+  }
+
+  /** The stored level that the user set in the tab of a child, if any. */
+  async readUserPermissionLevel(
+    sessionId: SessionId,
+  ): Promise<PermissionLevel | undefined> {
+    const pendingTab = this.tabWithoutSdkId(sessionId);
+    return pendingTab
+      ? this.pendingUserLevels.get(pendingTab)
+      : this.metadataStore.getChildUserLevel(this.storedSessionId(sessionId));
+  }
+
+  /**
+   * Puts back a level that `readUserPermissionLevel` returned; `undefined`
+   * clears it. Rejects when the store fails.
+   */
+  async restoreUserPermissionLevel(
+    sessionId: SessionId,
+    level: PermissionLevel | undefined,
+  ): Promise<void> {
+    const pendingTab = this.tabWithoutSdkId(sessionId);
+    if (!pendingTab) {
+      await this.metadataStore.setChildUserLevel(
+        this.storedSessionId(sessionId),
+        level,
+      );
+      return;
+    }
+    // No SDK id yet, so no stored record: the first write carries the level.
+    if (level) this.pendingUserLevels.set(pendingTab, level);
+    else this.pendingUserLevels.delete(pendingTab);
+  }
+
+  private tabWithoutSdkId(sessionId: SessionId): string | undefined {
+    const record = this.sessionLifecycle.find(sessionId as string);
+    return record && !record.realSessionId ? record.tabId : undefined;
+  }
+
+  private storedSessionId(sessionId: SessionId): string {
+    return (
+      this.sessionLifecycle.find(sessionId as string)?.realSessionId ??
+      (sessionId as string)
+    );
   }
 
   /**

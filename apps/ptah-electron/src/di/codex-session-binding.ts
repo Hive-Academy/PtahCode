@@ -63,6 +63,7 @@ export function createElectronCodexControls(
   record: ElectronCodexSettingsRecord,
   lookup: ElectronCodexIdentityLookup,
   broadcaster: CodexChatHostPortsDeps['broadcaster'],
+  childLevels: NativeSessionControlsDeps['childLevels'],
 ): ElectronCodexSessionControls {
   const { settingsStore, scopeResolver } = input;
   const { tabId, native, legacy, lifecycle } = state;
@@ -71,6 +72,7 @@ export function createElectronCodexControls(
     settings: (id) => record.settings(id),
     broadcaster,
     tabId,
+    childLevels,
     adapter: {
       setSessionModel: (...args) => native().setSessionModel(...args),
       setSessionEffort: (...args) => native().setSessionEffort(...args),

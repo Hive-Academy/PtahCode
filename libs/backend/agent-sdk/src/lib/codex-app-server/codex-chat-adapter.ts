@@ -1652,9 +1652,9 @@ export class CodexChatAdapter implements NativeChatAdapter {
     return this.controls.executeSlashCommand(...args);
   }
   setSessionPermissionLevel(
-    ...[id, level]: Parameters<IAgentAdapter['setSessionPermissionLevel']>
+    ...args: Parameters<IAgentAdapter['setSessionPermissionLevel']>
   ): Promise<void> {
-    return this.controls.setSessionPermissionLevel(id, level);
+    return this.controls.setSessionPermissionLevel(...args);
   }
   setSessionModel(
     ...[id, model]: Parameters<IAgentAdapter['setSessionModel']>

@@ -1986,6 +1986,19 @@ describe('provider child permission restoration', () => {
     expect(h.lives[0].setPermission).toHaveBeenLastCalledWith(level);
   });
 
+  it.each(['rollback', 'parent-follow', 'live-only'] as const)(
+    'applies a %s change and stores no user level',
+    async (source) => {
+      const persist = jest.fn().mockResolvedValue(undefined);
+      const h = setup({ setChildUserLevel: persist });
+      const id = SessionId.create();
+      await collect(await h.adapter.resumeSession(id, { tabId: 'child-tab' }));
+      await h.adapter.setSessionPermissionLevel(id, 'plan', source);
+      expect(h.lives[0].setPermission).toHaveBeenLastCalledWith('plan');
+      expect(persist).not.toHaveBeenCalled();
+    },
+  );
+
   it('refuses before prepare or acquire when restoration fails', async () => {
     const h = setup({ restoreChildLimit: async () => { throw new Error('store offline'); } });
     await expect(h.adapter.resumeSession(SessionId.create(), { tabId: 'child-tab' })).rejects.toThrow('restore child permission limit');

@@ -813,6 +813,7 @@ export function bindElectronProviderSessionChat(
     ),
     broadcaster,
     tabId: (id) => ports.tabId(id),
+    childLevels: { store: metadataStore, logger },
     adapter: {
       setSessionModel: (...args) => liveAdapter().setSessionModel(...args),
       setSessionEffort: (...args) => liveAdapter().setSessionEffort(...args),

@@ -51,7 +51,10 @@ import {
 } from '@ptah-extension/shared';
 
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
-import type { SessionChildLimit } from './permission/child-limit-record';
+import {
+  readChildLimit,
+  type SessionChildLimit,
+} from './permission/child-limit-record';
 import {
   PLATFORM_TOKENS,
   StateStorageCursorStaleError,
@@ -329,6 +332,15 @@ function restoreBinding(identity: SessionRuntimeIdentity, row?: SessionEvidence)
     );
   }
   return { ...result, checkpoint };
+}
+
+/** The same limit with the level of the user set, or without one for `null`. */
+function withUserLevel(
+  limit: SessionChildLimit,
+  level: NonNullable<SessionChildLimit['userLevel']> | null,
+): SessionChildLimit {
+  const { userLevel: _replaced, ...rest } = limit;
+  return level ? { ...rest, userLevel: level } : rest;
 }
 
 function sessionView(row: SessionMetadata): SessionMetadata {
@@ -2249,7 +2261,8 @@ export class SessionMetadataStore {
     metadata: SessionMetadata,
     providerOverride?: string,
     allowLineageUpgrade = false,
-    childUserLevel?: NonNullable<SessionChildLimit['userLevel']>,
+    /** `null` clears the stored level of the user; `undefined` keeps it. */
+    childUserLevel?: SessionChildLimit['userLevel'] | null,
   ): Promise<void> {
     metadata = validateAccountLinkage(metadata);
     const existing = await this.storedDetail(metadata.sessionId);
@@ -2382,10 +2395,10 @@ export class SessionMetadataStore {
       ...(existing?.childLimit !== undefined
         ? {
             childLimit:
-              childUserLevel &&
+              childUserLevel !== undefined &&
               typeof existing.childLimit === 'object' &&
               existing.childLimit !== null
-                ? { ...existing.childLimit, userLevel: childUserLevel }
+                ? withUserLevel(existing.childLimit, childUserLevel)
                 : existing.childLimit,
           }
         : {}),
@@ -3661,14 +3674,27 @@ export class SessionMetadataStore {
   }
 
   /**
+   * The level that the user set in the tab of a child session. A damaged
+   * record reads as `ask`, the level it resumes at, so that writing the result
+   * back never makes the child wider.
+   */
+  async getChildUserLevel(
+    sessionId: string,
+  ): Promise<SessionChildLimit['userLevel']> {
+    const read = readChildLimit((await this.get(sessionId))?.childLimit);
+    if (read.status === 'damaged') return 'ask';
+    return read.status === 'valid' ? read.limit.userLevel : undefined;
+  }
+
+  /**
    * Store the level that the user set in the tab of a child session, next to
    * its limit. The level stays over stop, resume, restart, succession and
    * slash relaunch. Only a record that already holds a limit changes; the
-   * limit itself stays as it is.
+   * limit itself stays as it is. `undefined` clears the level.
    */
   async setChildUserLevel(
     sessionId: string,
-    level: NonNullable<SessionChildLimit['userLevel']>,
+    level: SessionChildLimit['userLevel'],
   ): Promise<'written' | 'not-a-child' | 'missing'> {
     let outcome: 'written' | 'not-a-child' | 'missing' = 'missing';
     await this.enqueueWrite(async () => {
@@ -3679,7 +3705,7 @@ export class SessionMetadataStore {
         outcome = 'not-a-child';
         return;
       }
-      await this._saveInternal(existing, undefined, false, level);
+      await this._saveInternal(existing, undefined, false, level ?? null);
       outcome = 'written';
     });
     return outcome;

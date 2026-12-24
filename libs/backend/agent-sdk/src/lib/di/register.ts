@@ -1249,9 +1249,16 @@ export function registerCodexChatServices(
           )
         : undefined;
       return ports
-        ? createLegacySessionControls(ports, (sessionId, tabId) =>
-            isLimitedChildPolicy(policies?.get(sessionId)) ||
-            isLimitedChildPolicy(policies?.get(tabId)),
+        ? createLegacySessionControls(
+            ports,
+            (sessionId, tabId) =>
+              isLimitedChildPolicy(policies?.get(sessionId)) ||
+              isLimitedChildPolicy(policies?.get(tabId)),
+            // Resolved on use: these controls must not construct the adapter.
+            (sessionId, level) =>
+              c
+                .resolve<SdkAgentAdapter>(SDK_TOKENS.SDK_AGENT_ADAPTER)
+                .recordUserPermissionLevel(sessionId, level),
           )
         : null;
     }),

@@ -207,7 +207,9 @@ export class ProviderSessionSessionControls {
   }
 
   async setSessionPermissionLevel(
-    ...[id, level]: Parameters<IAgentAdapter['setSessionPermissionLevel']>
+    ...[id, level, source = 'user']: Parameters<
+      IAgentAdapter['setSessionPermissionLevel']
+    >
   ): Promise<void> {
     // SDK aliases (default/acceptEdits/bypassPermissions) have no provider mode.
     if (!isProviderSessionPermission(level))
@@ -226,6 +228,7 @@ export class ProviderSessionSessionControls {
       );
       session.settings = { ...session.settings, permission };
     });
+    if (source !== 'user') return;
     try {
       await this.deps.ports.setChildUserLevel?.(session.id, permission);
     } catch (error) {

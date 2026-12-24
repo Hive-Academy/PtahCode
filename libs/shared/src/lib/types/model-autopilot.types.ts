@@ -20,6 +20,22 @@
 export type PermissionLevel = 'ask' | 'auto-edit' | 'yolo' | 'plan';
 
 /**
+ * Why the live level of a session changes. Only `user` stores the level as the
+ * choice of the user for a child session.
+ *
+ * - `user`: the user set the level in the tab of this session (the default)
+ * - `parent-follow`: a child takes the new level of its parent
+ * - `rollback`: the earlier level returns after a failed settings save
+ * - `live-only`: a user change that cannot be stored safely, because the target
+ *   session was not named or its earlier stored level cannot be read
+ */
+export type PermissionChangeSource =
+  | 'user'
+  | 'parent-follow'
+  | 'rollback'
+  | 'live-only';
+
+/**
  * Permission level display names for UI rendering
  *
  * Maps internal PermissionLevel values to user-friendly display strings.

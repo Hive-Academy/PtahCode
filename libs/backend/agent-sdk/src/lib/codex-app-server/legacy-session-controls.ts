@@ -81,6 +81,14 @@ export class LegacySessionControls implements SessionRuntimeControls {
       sessionId: string,
       tabId: string | undefined,
     ) => boolean,
+    /**
+     * Stores the level the user set in the tab of a child session. Called only
+     * after the settings save succeeded; it reports its own store errors.
+     */
+    private readonly recordUserLevel?: (
+      sessionId: SessionId,
+      level: PermissionLevel,
+    ) => Promise<void>,
   ) {}
 
   setPermission(
@@ -88,9 +96,14 @@ export class LegacySessionControls implements SessionRuntimeControls {
     level: PermissionLevel,
     options?: SessionRuntimeControlOptions,
   ): Promise<AppliedSettings> {
+    const record = async () => {
+      if ((options?.source ?? 'user') === 'user')
+        await this.recordUserLevel?.(sessionId, level);
+    };
     return this.serialize(sessionId, async () => {
       if (options && !this.sessions.find(sessionId)?.query) {
         await this.persistence.savePermission(sessionId, level, options);
+        await record();
         return { timing: 'nextTurn', revision: 0 };
       }
       const { session, query, state } = this.live(sessionId);
@@ -110,6 +123,7 @@ export class LegacySessionControls implements SessionRuntimeControls {
         () => options ? this.persistence.savePermission(sessionId, level, options) : this.persistence.savePermission(sessionId, level),
         () => apply(previous),
       );
+      await record();
       return { timing: 'effectiveNow', revision: ++state.revision };
     });
   }

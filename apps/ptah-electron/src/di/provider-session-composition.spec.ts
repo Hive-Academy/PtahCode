@@ -13,7 +13,7 @@ import {
 } from '@ptah-extension/auth-providers';
 import {
   BackgroundNativeRunnerRegistry, BackgroundRunOwner, SDK_TOKENS,
-  type BackgroundRunRequest, type BackgroundRunTarget,
+  type BackgroundRunRequest, type BackgroundRunTarget, type NativeSessionControls,
 } from '@ptah-extension/agent-sdk';
 import {
   CHAT_TOKENS,
@@ -171,6 +171,39 @@ describe('Electron provider-session composition', () => {
     expect(hasElectronProviderSessionBindings()).toBe(false);
     expect(h.backgroundRegistry.get('provider-session')).toBeUndefined();
     await h.scope.dispose();
+  });
+
+  it('stores the level the user sets in a stopped session on its session record', async () => {
+    const h = harness();
+    const setChildUserLevel = jest.fn(async () => 'written');
+    h.scope.registerInstance(SDK_TOKENS.SDK_SESSION_METADATA_STORE, { setChildUserLevel });
+    const identity = {
+      version: 1,
+      sessionId: SESSION,
+      runtime: 'provider-session',
+      providerId: 'kimi-cli',
+      workspaceId: '/workspace',
+    };
+    const binding = bindElectronProviderSessionChat(
+      h.scope,
+      {
+        lookup: { lookup: () => ({ persisted: identity, workspacePath: '/workspace' }) },
+      } as never,
+      input(),
+    );
+    binding.register();
+    h.scope.registerInstance(SDK_TOKENS.PROVIDER_SESSION_CHAT_ADAPTER, {
+      getSessionToken: () => null,
+    });
+    try {
+      await h.scope
+        .resolve<NativeSessionControls>(SDK_TOKENS.PROVIDER_SESSION_CONTROLS)
+        .setPermission(SESSION, 'plan', { applyTo: 'global' });
+      expect(setChildUserLevel).toHaveBeenCalledWith(SESSION, 'plan');
+    } finally {
+      await binding.dispose();
+      await h.scope.dispose();
+    }
   });
 
   it('spawns with the lane command preparer so a Windows .cmd shim resolves', async () => {

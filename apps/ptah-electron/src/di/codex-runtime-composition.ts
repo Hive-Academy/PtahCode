@@ -1399,6 +1399,7 @@ export async function bindElectronCodexChat(
       record,
       lookup,
       host.broadcaster,
+      { store: metadataStore, logger },
     );
     const lifecycle = createElectronCodexSessionLifecycle(
       record,

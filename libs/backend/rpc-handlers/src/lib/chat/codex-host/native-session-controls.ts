@@ -2,6 +2,7 @@ import type {
   LegacySessionControlPorts,
   LegacySettingsPersistence,
   NativeSessionControls,
+  SessionMetadataStore,
 } from '@ptah-extension/agent-sdk';
 import { isCodexChatAdapterError } from '@ptah-extension/agent-sdk';
 import {
@@ -14,10 +15,12 @@ import type {
   AppliedSettings,
   EffortLevel,
   IAgentAdapter,
+  PermissionChangeSource,
   PermissionLevel,
   SessionId,
   SessionRuntimeControlOptions,
 } from '@ptah-extension/shared';
+import type { Logger } from '@ptah-extension/vscode-core';
 import type { ChatStreamBroadcaster } from '../streaming/chat-stream-broadcaster.service';
 
 export interface SessionControlSettings {
@@ -50,6 +53,67 @@ export interface NativeSessionControlsDeps extends SessionControlPersistenceDeps
   };
   broadcaster: Pick<ChatStreamBroadcaster, 'streamEventsToWebview'>;
   tabId(sessionId: SessionId): string;
+  /**
+   * Holds the level that the user set in the tab of a child session. Without
+   * it a permission change applies live and is never stored.
+   */
+  readonly childLevels?: {
+    readonly store: Pick<
+      SessionMetadataStore,
+      'getChildUserLevel' | 'setChildUserLevel'
+    >;
+    readonly logger: Pick<Logger, 'warn'>;
+  };
+}
+
+/**
+ * The stored user level of a child during one permission change. The adapter
+ * stores the level when a live change applies. This puts the earlier level
+ * back after a failed save, and stores the level of a stopped session, which
+ * no adapter call reaches.
+ */
+function userLevelChange(
+  levels: NativeSessionControlsDeps['childLevels'],
+  id: SessionId,
+  level: PermissionLevel,
+  requested: PermissionChangeSource,
+) {
+  const active = requested === 'user' ? levels : undefined;
+  let restore: (() => Promise<unknown>) | undefined;
+  const warn = (message: string, error: unknown) =>
+    active?.logger.warn(
+      message,
+      error instanceof Error ? error : new Error(String(error)),
+    );
+  return {
+    /** Run before the live change. Returns the source to apply it with. */
+    async begin(): Promise<PermissionChangeSource> {
+      if (!active) return requested === 'user' ? 'live-only' : requested;
+      try {
+        const earlier = await active.store.getChildUserLevel(id);
+        restore = () => active.store.setChildUserLevel(id, earlier);
+        return 'user';
+      } catch (error) {
+        // degradation-audit: reported - the live change still applies; it is not stored.
+        warn(
+          'Cannot read the stored permission level of the session; the change is not stored',
+          error,
+        );
+        return 'live-only';
+      }
+    },
+    async failed(): Promise<void> {
+      await restore?.();
+    },
+    async stopped(): Promise<void> {
+      try {
+        await active?.store.setChildUserLevel(id, level);
+      } catch (error) {
+        // degradation-audit: reported - the settings are saved; only the child level is not.
+        warn('Could not store the permission level of a stopped session', error);
+      }
+    },
+  };
 }
 
 /** Serialize shared scope writes as well as per-session live transactions. */
@@ -190,12 +254,19 @@ export function createNativeSessionControls(
     ) => SessionControlSettings,
     apply: (value: T) => Promise<void>,
     save: () => Promise<void>,
+    /** Extra steps of a setting that is also stored on the session record. */
+    stored?: {
+      rollback(value: T): Promise<void>;
+      failed(): Promise<void>;
+      stopped(): Promise<void>;
+    },
   ): Promise<AppliedSettings> =>
     serialize(async () => {
       const token = deps.adapter.getSessionToken(id);
       if (!token) {
         states.delete(id);
         await save();
+        await stored?.stopped();
         return { timing: 'nextTurn', revision: 0 };
       }
       let state = states.get(id);
@@ -215,11 +286,13 @@ export function createNativeSessionControls(
           throw error;
         states.delete(id);
         await save();
+        await stored?.stopped();
         return { timing: 'nextTurn', revision: 0 };
       }
       try {
         await save();
       } catch (saveError) {
+        const failures: unknown[] = [];
         try {
           if (deps.adapter.getSessionToken(id) !== token)
             throw new Error('Session changed during settings save', {
@@ -227,14 +300,21 @@ export function createNativeSessionControls(
             });
           if (old === undefined)
             throw new Error('Previous Codex setting is unavailable for rollback');
-          await apply(old);
+          await (stored?.rollback ?? apply)(old);
         } catch (rollbackError) {
-          throw new AggregateError(
-            [saveError, rollbackError],
-            'Native live settings rollback failed',
-            { cause: rollbackError },
-          );
+          failures.push(rollbackError);
         }
+        try {
+          await stored?.failed();
+        } catch (restoreError) {
+          failures.push(restoreError);
+        }
+        if (failures.length)
+          throw new AggregateError(
+            [saveError, ...failures],
+            'Native live settings rollback failed',
+            { cause: failures[0] },
+          );
         throw saveError;
       }
       state.settings = update(state.settings, value);
@@ -259,15 +339,33 @@ export function createNativeSessionControls(
         (value) => deps.adapter.setSessionEffort(id, value),
         () => saves.saveEffort(id, effort, options),
       ),
-    setPermission: (id, level, options) =>
-      change(
+    setPermission: (id, level, options) => {
+      const userLevel = userLevelChange(
+        deps.childLevels,
+        id,
+        level,
+        options?.source ?? 'user',
+      );
+      const apply = (value: PermissionLevel, source: PermissionChangeSource) =>
+        deps.adapter.setSessionPermissionLevel(
+          id,
+          value,
+          ...(source === 'user' ? [] : [source]),
+        );
+      return change(
         id,
         level,
         (s) => s.permissionLevel,
         (s, value) => ({ ...s, permissionLevel: value }),
-        (value) => deps.adapter.setSessionPermissionLevel(id, value),
+        async (value) => apply(value, await userLevel.begin()),
         () => saves.savePermission(id, level, options),
-      ),
+        {
+          rollback: (value) => apply(value, 'rollback'),
+          failed: userLevel.failed,
+          stopped: userLevel.stopped,
+        },
+      );
+    },
     canSendFollowUp: (id) => deps.adapter.canSendFollowUp(id),
     interrupt: (id) => deps.adapter.interruptCurrentTurn(id),
     async compact(id) {
