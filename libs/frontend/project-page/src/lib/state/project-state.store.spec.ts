@@ -224,6 +224,111 @@ describe('ProjectStateStore', () => {
       });
     });
 
+    it('keeps a refusal when the date of the file it reads cannot be read', async () => {
+      store.applyPull(ROOT, { kind: 'ok', state: makeState({ revision: 2 }) });
+      let release: (value: unknown) => void = () => undefined;
+      call.mockReturnValueOnce(new Promise((resolve) => (release = resolve)));
+      const pending = store.refresh(ROOT);
+      store.applyPush(ROOT, {
+        kind: 'rejected',
+        issues: [{ path: 'decisions[0].answer', message: 'not an option' }],
+        at: '2026-01-01T00:00:01.000Z',
+      });
+      release(
+        ok({
+          success: true,
+          result: {
+            kind: 'ok',
+            state: makeState({ revision: 3, updatedAt: 'not a date' }),
+          },
+        }),
+      );
+      await pending;
+      expect(store.entry(ROOT)().state?.revision).toBe(3);
+      expect(store.entry(ROOT)().rejection).not.toBeNull();
+    });
+
+    it('drops a refusal when the file it reads was written after that refusal', async () => {
+      store.applyPull(ROOT, { kind: 'ok', state: makeState({ revision: 2 }) });
+      let release: (value: unknown) => void = () => undefined;
+      call.mockReturnValueOnce(new Promise((resolve) => (release = resolve)));
+      const pending = store.refresh(ROOT);
+      store.applyPush(ROOT, {
+        kind: 'rejected',
+        issues: [{ path: 'decisions[0].answer', message: 'not an option' }],
+        at: '2026-01-01T00:00:01.000Z',
+      });
+      // A retry wrote revision 3 after the refusal, before the pull replied.
+      release(
+        ok({
+          success: true,
+          result: {
+            kind: 'ok',
+            state: makeState({
+              revision: 3,
+              updatedAt: '2026-01-01T00:00:02.000Z',
+            }),
+          },
+        }),
+      );
+      await pending;
+      expect(store.entry(ROOT)().state?.revision).toBe(3);
+      expect(store.entry(ROOT)().rejection).toBeNull();
+      // The push of the same revision arrives late and changes nothing.
+      store.applyPush(ROOT, {
+        kind: 'ok',
+        state: makeState({
+          revision: 3,
+          updatedAt: '2026-01-01T00:00:02.000Z',
+        }),
+      });
+      expect(store.entry(ROOT)().rejection).toBeNull();
+    });
+
+    describe.each([false, true])('rejection during a pull with prior state: %s', (hasState) => {
+      it.each(['ok', 'missing', 'invalid'] as const)(
+        'applies the read and keeps the rejection that arrived during it when it returns %s',
+        async (kind) => {
+          const held = hasState ? makeState({ revision: 2 }) : null;
+          if (held) store.applyPull(ROOT, { kind: 'ok', state: held });
+          let release: (value: unknown) => void = () => undefined;
+          call.mockReturnValueOnce(new Promise((resolve) => (release = resolve)));
+          const pending = store.refresh(ROOT);
+          const rejection = {
+            issues: [{ path: 'decisions[0].answer', message: 'not an option' }],
+            at: '2026-01-01T00:00:01.000Z',
+          };
+          store.applyPush(ROOT, { kind: 'rejected', ...rejection });
+          const result = kind === 'ok'
+            ? { kind, state: makeState({ revision: 3 }) }
+            : kind === 'invalid'
+              ? { kind, issues: [] }
+              : { kind };
+          release(ok({ success: true, result }));
+          await pending;
+          expect(store.entry(ROOT)().rejection).toEqual(rejection);
+          const entry = store.entry(ROOT)();
+          // A refused patch writes nothing, so the reply is the file as it is.
+          if (kind === 'ok') expect(entry.state?.revision).toBe(3);
+          if (kind === 'missing') expect(entry.phase).toBe('missing');
+          if (kind === 'invalid') {
+            expect(entry.phase).toBe('invalid');
+            expect(entry.state).toBe(held);
+          }
+          expect(entry.loading).toBe(false);
+          expect(entry.error).toBeNull();
+
+          call.mockResolvedValueOnce(ok({
+            success: true,
+            result: { kind: 'ok', state: makeState({ revision: 4 }) },
+          }));
+          await store.refresh(ROOT);
+          expect(store.entry(ROOT)().rejection).toBeNull();
+          expect(store.entry(ROOT)().state?.revision).toBe(4);
+        },
+      );
+    });
+
     it('still applies a pull that started after the push', async () => {
       store.applyPush(ROOT, { kind: 'ok', state: makeState({ revision: 2 }) });
       call.mockResolvedValue(ok({ success: true, result: { kind: 'missing' } }));

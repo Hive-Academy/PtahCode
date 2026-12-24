@@ -7,7 +7,10 @@ import {
   untracked,
   type Signal,
 } from '@angular/core';
-import { ComposerRestoreService } from '@ptah-extension/chat';
+import {
+  ComposerRestoreService,
+  PromptDeliveryStore,
+} from '@ptah-extension/chat';
 import { TabManagerService } from '@ptah-extension/chat-state';
 import type {
   ProjectDecision,
@@ -57,6 +60,14 @@ export const PUT_BACK_MESSAGE =
   'Put back in your chat box. If the answer is still there too, delete one copy.';
 
 /**
+ * One line ending and no trailing space or tab on any line, so a sent text
+ * and a stored answer compare the same way on every line, not only the last.
+ */
+function normalizeSentLines(text: string): string {
+  return text.replace(/\r\n?/g, '\n').replace(/[ \t]+$/gm, '');
+}
+
+/**
  * Index of `target` in the queued `pending` text where it fills whole lines
  * (it starts the text or follows a line break, and it ends the text or is
  * followed by one), or -1. A text that only sits inside another line, such
@@ -81,8 +92,9 @@ let entrySequence = 0;
 /**
  * The answers a user has put on the page, kept locally. The page never
  * speaks as the user: an answer becomes text for the chat box, the user
- * presses Send, and the renderer sees that user message (`sent-seen`). The
- * file records a decision only when the agent writes it.
+ * presses Send, and the renderer sees that user message once the backend
+ * accepted it (`sent-seen`). The file records a decision only when the
+ * agent writes it.
  *
  * Call `recordFor` and `viewFor` from an injection context (a component
  * constructor or field initialiser), not from inside a `computed`: the first
@@ -93,6 +105,7 @@ export class ProjectOutboxService {
   private readonly store = inject(ProjectStateStore);
   private readonly tabs = inject(TabManagerService);
   private readonly composer = inject(ComposerRestoreService);
+  private readonly delivery = inject(PromptDeliveryStore);
 
   private readonly records = signal<ReadonlyMap<string, OutboxRecord>>(
     new Map(),
@@ -125,7 +138,9 @@ export class ProjectOutboxService {
       }
     });
 
-    // A user message that holds the text means the user pressed Send.
+    // The user's own message that holds the text means the user pressed Send.
+    // It counts once the backend accepted it: the bubble is written before the
+    // send, and a failed send leaves it there. A peer message is not the user.
     effect(() => {
       const waiting = this.waitingRoots();
       if (waiting.length === 0) return;
@@ -139,8 +154,13 @@ export class ProjectOutboxService {
           tab.messages.some(
             (message) =>
               message.role === 'user' &&
+              !message.inboundPeer &&
               message.timestamp >= (entry.composedAt ?? entry.createdAt) &&
-              (message.rawContent ?? '').includes(entry.text),
+              findWholeLines(
+                normalizeSentLines(message.rawContent ?? ''),
+                normalizeSentLines(entry.text).trim(),
+              ) >= 0 &&
+              this.delivery.isDelivered(message.id),
           ),
         );
         if (seen.length > 0) {

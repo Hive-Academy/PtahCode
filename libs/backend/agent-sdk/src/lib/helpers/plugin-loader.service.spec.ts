@@ -1579,6 +1579,33 @@ describe('PluginLoaderService — reads scoped to a workspace root', () => {
     ]);
   });
 
+  it("marks skill invocability from the disabled skills of the folder it is asked for, not the active one", () => {
+    const h = makeScopedHarness();
+    const pluginDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-scan-'));
+    created.push(pluginDir);
+    for (const skill of ['a-only-skill', 'b-only-skill']) {
+      const dir = path.join(pluginDir, 'skills', skill);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'SKILL.md'), `---\nname: ${skill}\n---\n`);
+    }
+    const invocability = (root?: string) =>
+      Object.fromEntries(
+        h.service
+          .discoverSkillsForPlugins([pluginDir], root)
+          .map((skill) => [skill.skillId, skill.invocability]),
+      );
+
+    expect(invocability(h.rootB)).toEqual({
+      'a-only-skill': 'invocable',
+      'b-only-skill': 'not-invocable',
+    });
+    // No folder: the active folder (A), as before.
+    expect(invocability()).toEqual({
+      'a-only-skill': 'not-invocable',
+      'b-only-skill': 'invocable',
+    });
+  });
+
   it('[346/4] a no-argument call still answers for the ACTIVE workspace, exactly as before', () => {
     const h = makeScopedHarness();
 

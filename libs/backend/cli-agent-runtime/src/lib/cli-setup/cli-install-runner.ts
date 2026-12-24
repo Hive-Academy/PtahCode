@@ -46,7 +46,7 @@ import {
   type CliSetupProviderId,
 } from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
-import { stripAnsiCodes } from '../cli-agents/cli-adapters/cli-adapter.utils';
+import { InstallLogFilter } from './install-log-filter';
 import { cliInstallDirectories } from './cli-install-dirs';
 import { installerEnvironment } from './cli-install-env';
 import {
@@ -95,7 +95,7 @@ interface ActiveRun {
   state: CliInstallState;
   readonly handle: SpawnedProcessHandle;
   readonly onState: CliInstallStateListener;
-  readonly partial: Record<CliInstallLine['stream'], string>;
+  readonly filters: Record<CliInstallLine['stream'], InstallLogFilter>;
   flushTimer: ReturnType<typeof setTimeout> | null;
   timeoutTimer: ReturnType<typeof setTimeout> | null;
   dirty: boolean;
@@ -388,7 +388,7 @@ export class CliInstallRunner {
       },
       handle,
       onState,
-      partial: { stdout: '', stderr: '' },
+      filters: { stdout: new InstallLogFilter(), stderr: new InstallLogFilter() },
       flushTimer: null,
       timeoutTimer: null,
       dirty: false,
@@ -402,15 +402,18 @@ export class CliInstallRunner {
     this.states.set(providerId, run.state);
 
     handle.stdin?.end();
-    handle.stdout?.on('data', (chunk: Buffer | string) =>
-      this.onOutput(run, 'stdout', chunk),
-    );
-    handle.stderr?.on('data', (chunk: Buffer | string) =>
-      this.onOutput(run, 'stderr', chunk),
-    );
+    for (const stream of ['stdout', 'stderr'] as const) {
+      handle[stream]?.on('data', (chunk: Buffer | string) =>
+        this.onOutput(run, stream, chunk),
+      );
+      handle[stream]?.on('end', () => {
+        if (!run.finished) this.appendLines(run, stream, run.filters[stream].end());
+      });
+    }
     handle.once('error', () => {
       // After close the exit code decides; a late error must not overwrite it.
       if (run.stopping || run.closed) return;
+      this.flushPartialLines(run);
       this.finish(providerId, run, 'failed', { errorCode: 'spawn-failed' });
     });
     handle.once('close', (code) => {
@@ -447,21 +450,18 @@ export class CliInstallRunner {
     chunk: Buffer | string,
   ): void {
     if (run.finished) return;
-    const text = run.partial[stream] + chunk.toString();
-    const parts = text.split(/\r\n|\r|\n/);
-    run.partial[stream] = (parts.pop() ?? '').slice(-CLI_INSTALL_MAX_LINE_CHARS * 4);
-    this.appendLines(run, stream, parts);
+    this.appendLines(run, stream, run.filters[stream].write(chunk));
   }
 
   private appendLines(
     run: ActiveRun,
     stream: CliInstallLine['stream'],
-    raw: readonly string[],
+    filtered: readonly string[],
   ): void {
-    const lines = raw
-      .map((line) => stripAnsiCodes(line).trimEnd())
-      .filter((line) => line.length > 0)
-      .map((line) => ({ stream, text: line.slice(0, CLI_INSTALL_MAX_LINE_CHARS) }));
+    const lines = filtered.map((line) => ({
+      stream,
+      text: line.slice(0, CLI_INSTALL_MAX_LINE_CHARS),
+    }));
     if (lines.length === 0) return;
     run.state = {
       ...run.state,
@@ -479,9 +479,7 @@ export class CliInstallRunner {
 
   private flushPartialLines(run: ActiveRun): void {
     for (const stream of ['stdout', 'stderr'] as const) {
-      const rest = run.partial[stream];
-      run.partial[stream] = '';
-      if (rest) this.appendLines(run, stream, [rest]);
+      this.appendLines(run, stream, run.filters[stream].end());
     }
   }
 

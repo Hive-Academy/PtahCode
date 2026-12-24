@@ -178,15 +178,20 @@ export function nodePhase(s: string): number {
   return ((h >>> 0) % 1000) / 1000;
 }
 
+export const FAILED_ATTENTION_MS = 10_000;
+const FAILED_BLEND_MS = 1_500;
+
 export function motionOf(
   look: NodeLook,
   time: number,
   phase: number,
   reducedMotion: boolean,
   calm: number,
+  failureAgeMs = 0,
 ) {
-  if (reducedMotion) return { f: look.reduced, sc: 1 };
   const m = look.motion;
+  if (reducedMotion || (m === 'flicker' && failureAgeMs >= FAILED_ATTENTION_MS))
+    return { f: look.reduced, sc: 1 };
   if (m === 'none' || m === 'orbit') return { f: 1, sc: 1 };
   const cycle = (period: number, offset = phase) =>
     2 * Math.PI * (time / period + offset);
@@ -199,7 +204,13 @@ export function motionOf(
       : 0.5 - 0.5 * Math.cos(cycle(m === 'breathe' ? 2400 : 1600));
   const depth = m === 'breathe' ? 0.4 : m === 'pulse' ? 0.45 : 0.26;
   const scale = m === 'breathe' ? 0.04 : m === 'pulse' ? 0.06 : 0;
-  return { f: 1 - depth * calm * (1 - u), sc: 1 + scale * calm * u };
+  const f = 1 - depth * calm * (1 - u);
+  if (m === 'flicker' && failureAgeMs > FAILED_ATTENTION_MS - FAILED_BLEND_MS) {
+    const remaining = (FAILED_ATTENTION_MS - failureAgeMs) / FAILED_BLEND_MS;
+    const weight = remaining * remaining * (3 - 2 * remaining);
+    return { f: look.reduced + (f - look.reduced) * weight, sc: 1 };
+  }
+  return { f, sc: 1 + scale * calm * u };
 }
 
 export const DARK_HALO_CAP = 0.45;

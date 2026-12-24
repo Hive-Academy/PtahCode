@@ -19,7 +19,15 @@ import type {
   FlatStreamEventUnion,
   MessageStartEvent,
 } from '@ptah-extension/shared';
-import type { TranscriptEvents } from '../services/transcript-events';
+import {
+  transcriptRowId,
+  type TranscriptEvents,
+} from '../services/transcript-events';
+import {
+  initialSessionEventState,
+  reduceTranscriptRecord,
+  type SessionEventState,
+} from '../services/session-event-reducer';
 import { remoteMarkdown } from './remote-markdown';
 
 /** File paths whose tool content the shared renderers show as markdown. */
@@ -188,4 +196,132 @@ function builderDeps(
       buildAgentNode(deps, agentStart, toolCallId, st, depth),
   };
   return deps;
+}
+
+type Owner = Readonly<{
+  ownerId: string;
+  revision: number;
+  target:
+    | { readonly kind: 'local' | 'choosing' | 'quarantined' }
+    | {
+        readonly kind: 'remote';
+        readonly location: {
+          readonly machineId: string;
+          readonly workspaceId: string;
+          readonly workerId: string;
+        };
+        readonly binding:
+          | { readonly phase: 'bound'; readonly sessionId: string }
+          | { readonly phase: 'draft' | 'starting' | 'unbound' };
+      };
+}>;
+
+type RenderRow = Readonly<{ eventId: string; kind: string; safeText: string }>;
+
+function ownerKey(owner: Owner): string | null {
+  const target = owner.target;
+  if (target.kind !== 'remote' || target.binding.phase !== 'bound') return null;
+  const { machineId, workspaceId, workerId } = target.location;
+  return JSON.stringify([
+    owner.ownerId,
+    owner.revision,
+    machineId,
+    workerId,
+    workspaceId,
+    target.binding.sessionId,
+  ]);
+}
+
+/** One closure per view lifetime. Discard it when the owner is released. */
+export function createRemoteTranscriptProject(
+  boundOwner: Owner,
+): (owner: Owner, event: unknown) => readonly RenderRow[] {
+  const key = ownerKey(boundOwner);
+  const target = boundOwner.target;
+  if (target.kind !== 'remote' || target.binding.phase !== 'bound')
+    return () => [];
+  const machineId = target.location.machineId;
+  let state: SessionEventState = {
+    ...initialSessionEventState(target.binding.sessionId),
+    mode: 'log',
+  };
+  let rows: readonly RenderRow[] = [];
+  return (owner, event) => {
+    if (ownerKey(owner) !== key) return [];
+    const next = reduceTranscriptRecord(state, machineId, event);
+    if (next.events !== state.events) rows = remoteTranscriptRows(next.events);
+    state = next;
+    return rows;
+  };
+}
+
+/** safeText is plain text for interpolation. A row grants no HTML, link or file capability. */
+export function remoteTranscriptRows(
+  events: TranscriptEvents,
+): readonly RenderRow[] {
+  const rows: RenderRow[] = [];
+  const roles = new Map<string, string>();
+  for (const event of events) {
+    let kind: string = event.eventType;
+    let safeText: string;
+    switch (event.eventType) {
+      case 'message_start':
+        roles.set(event.messageId, event.role);
+        safeText = event.role;
+        break;
+      case 'text_delta':
+        safeText =
+          roles.get(event.messageId) === 'assistant'
+            ? stripSpokenBlock(event.delta)
+            : event.delta.replace(HOST_REMINDER, '');
+        break;
+      case 'thinking_delta':
+      case 'tool_delta':
+        safeText = event.delta;
+        break;
+      case 'tool_start':
+        safeText = event.toolInput
+          ? event.toolName + '\n' + JSON.stringify(event.toolInput)
+          : event.toolName;
+        break;
+      case 'tool_result':
+        if (event.isError) kind = 'tool_error';
+        safeText =
+          typeof event.output === 'string'
+            ? event.output
+            : (JSON.stringify(event.output) ?? '');
+        break;
+      case 'agent_start':
+      case 'background_agent_started':
+        safeText = event.agentDescription ?? event.agentType;
+        break;
+      case 'agent_progress':
+        safeText = event.summary ?? event.description;
+        break;
+      case 'agent_status':
+        safeText = [event.status, event.description, event.errorMessage]
+          .filter(Boolean)
+          .join(' ');
+        break;
+      case 'agent_completed':
+        safeText = [event.status, event.summary].join(' ');
+        break;
+      case 'background_agent_completed':
+        safeText = event.result ?? event.status ?? event.agentId;
+        break;
+      case 'background_agent_stopped':
+        safeText = event.agentId;
+        break;
+      case 'message_complete':
+      case 'message_delta':
+        if (!event.tokenUsage) continue;
+        kind = 'usage';
+        safeText = `${event.tokenUsage.input} input tokens, ${event.tokenUsage.output} output tokens`;
+        break;
+      default:
+        continue;
+    }
+    rows.push({ eventId: transcriptRowId(event), kind, safeText });
+  }
+  return rows;
 }

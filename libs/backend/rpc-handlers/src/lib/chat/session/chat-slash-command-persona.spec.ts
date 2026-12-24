@@ -170,6 +170,12 @@ describe('slash command persona on chat:continue', () => {
       undefined,
     ],
     ['the mode the tab sends', undefined, 'page' as const, 'page'],
+    [
+      'an explicit cards over the stored page',
+      { questionCards: 'page' },
+      'cards' as const,
+      'cards',
+    ],
   ])('a slash command carries %s', async (_name, stored, sent, expected) => {
     const h = harness(false, stored);
     await h.service.continueSession({

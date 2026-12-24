@@ -9,14 +9,18 @@ import {
   untracked,
 } from '@angular/core';
 import { LucideAngularModule, Mic, Square } from 'lucide-angular';
-import { VoiceOwnerService } from '@ptah-extension/chat-state';
+import {
+  SESSION_CONTEXT,
+  SESSION_VISIBLE,
+} from '../../../tokens/session-context.token';
+import {
+  TabManagerService,
+  VoiceOwnerService,
+} from '@ptah-extension/chat-state';
 import { VSCodeService } from '@ptah-extension/core';
 import { COMPOSER_ICON_BUTTON_CLASS } from '@ptah-extension/chat-ui';
 import { CloudSpeechConsentService } from '../../../services/chat-voice/cloud-speech-consent.service';
-import {
-  type UploadApproval,
-  VoiceInputService,
-} from '../../../services/voice-input.service';
+import { VoiceInputService } from '../../../services/voice-input.service';
 
 const RECORDING_BUTTON_CLASS =
   'inline-flex items-center justify-center h-7 w-7 flex-shrink-0 rounded-md transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))] disabled:opacity-50 text-error bg-error/10 animate-pulse';
@@ -74,6 +78,17 @@ export class ComposerVoiceButtonComponent {
   private readonly voiceInput = inject(VoiceInputService);
   private readonly voiceOwner = inject(VoiceOwnerService);
   private readonly consent = inject(CloudSpeechConsentService);
+  private readonly context = inject(SESSION_CONTEXT, { optional: true });
+  private readonly tabs = this.context ? inject(TabManagerService) : null;
+  private readonly visible = inject(SESSION_VISIBLE, { optional: true });
+  private operation = 0;
+  private readonly activeComposer = computed(() => {
+    const tab = this.context?.();
+    return (
+      (this.visible?.() ?? true) &&
+      (!this.context || (!!tab && this.tabs?.activeTabId() === tab))
+    );
+  });
   private starting = false;
   private destroyed = false;
 
@@ -118,6 +133,18 @@ export class ComposerVoiceButtonComponent {
 
   constructor() {
     inject(DestroyRef).onDestroy(() => (this.destroyed = true));
+    effect(() => {
+      if (this.activeComposer()) return;
+      untracked(() => {
+        ++this.operation;
+        // A hidden composer shows no recording sign: the microphone must not stay open.
+        if (!this.isRecording()) return;
+        this.voiceInput.cancelRecording();
+        this.failed.emit(
+          'The recording was dropped because this composer is no longer in use.',
+        );
+      });
+    });
     // Live voice took the microphone: end this recording, and keep its words.
     effect(() => {
       if (this.voiceOwner.owner() === null || !this.isRecording()) return;
@@ -129,13 +156,19 @@ export class ComposerVoiceButtonComponent {
     if (this.isTranscribing()) return;
 
     if (this.isRecording()) {
+      const scope = this.composerScope();
       const result = await this.voiceInput.stopRecording(() =>
-        this.approveUpload(),
+        this.consent.check(scope),
       );
       if (!result || this.destroyed) return;
       const text = result.transcript?.trim() ?? '';
-      if (result.ok && text) {
+      if (result.ok && text && scope.valid()) {
         this.transcript.emit(text);
+      } else if (result.ok && text) {
+        // The words were transcribed, but this composer is not in use any more.
+        this.failed.emit(
+          'The recording was dropped because this composer is no longer in use.',
+        );
       } else if (!result.ok && result.error) {
         this.failed.emit(result.error);
       }
@@ -145,16 +178,26 @@ export class ComposerVoiceButtonComponent {
     if (this.liveVoiceOn() || this.starting) return;
     this.starting = true;
     try {
-      const consent = await this.consent.check();
+      const scope = this.composerScope(true);
+      if (!scope.valid()) return;
+      const consent = await this.consent.check(scope);
+      if (!scope.valid()) return;
       if (consent === 'unknown')
         this.failed.emit('Could not read the voice settings. Try again.');
       // Live voice or another recording can start while the question is open.
-      if (typeof consent === 'string' || this.destroyed) return;
+      if (typeof consent === 'string' || !consent.valid()) return;
       if (this.liveVoiceOn() || this.voiceInput.isBusy()) return;
       // The stop at the time limit asks for consent and keeps the words, like a click.
       await this.voiceInput.startRecording(() => void this.toggle());
       // No control is left to stop this recording.
-      if (this.destroyed) return this.voiceInput.cancelRecording();
+      if (!scope.valid() && this.isRecording()) {
+        this.voiceInput.cancelRecording();
+        if (!this.destroyed)
+          this.failed.emit(
+            'The recording was dropped because this composer is no longer in use.',
+          );
+        return;
+      }
     } finally {
       this.starting = false;
     }
@@ -162,17 +205,16 @@ export class ComposerVoiceButtonComponent {
     if (error) this.failed.emit(error);
   }
 
-  /** The provider can change to a cloud one while the recording runs. */
-  private async approveUpload(): Promise<UploadApproval> {
-    const consent = await this.consent.check();
-    if (consent === 'unknown')
-      return {
-        refused:
-          'Could not read the voice settings. The recording was not sent.',
-      };
-    // A closed composer has no place for the words, so the audio stays here.
-    if (consent === 'declined' || this.destroyed)
-      return { refused: 'The recording was not sent for transcription.' };
-    return consent;
+  private composerScope(starting = false) {
+    const operation = ++this.operation;
+    const tab = this.context?.();
+    return {
+      valid: () =>
+        !this.destroyed &&
+        this.operation === operation &&
+        this.activeComposer() &&
+        this.context?.() === tab &&
+        (!starting || this.voiceOwner.owner() === null),
+    };
   }
 }

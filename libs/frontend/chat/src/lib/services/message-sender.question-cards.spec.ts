@@ -169,10 +169,10 @@ describe('MessageSenderService question cards', () => {
   it.each([
     ['start', 'wizard-new', 'chat:start'],
     ['continue', 'wizard', 'chat:continue'],
-  ])('omits the key on %s when the page host is missing', async (_label, tabId, method) => {
+  ])('sends cards on %s when the page host is missing', async (_label, tabId, method) => {
     setup(false);
     await sender.send('Idea', { tabId });
-    expect(paramsOf(method)[0]).not.toHaveProperty('questionCards');
+    expect(paramsOf(method)[0]).toHaveProperty('questionCards', 'cards');
   });
 
   it('defaults the page host to the Electron host', async () => {
@@ -185,5 +185,17 @@ describe('MessageSenderService question cards', () => {
       providers: [{ provide: VSCodeService, useValue: { isElectron: true } }],
     });
     expect(TestBed.inject(PROJECT_PAGE_HOST_AVAILABLE)()).toBe(true);
+  });
+
+  it('has no page host on a paired remote client, which also reports isElectron', () => {
+    TestBed.configureTestingModule({
+      providers: [
+        {
+          provide: VSCodeService,
+          useValue: { isElectron: true, isRemoteClient: true },
+        },
+      ],
+    });
+    expect(TestBed.inject(PROJECT_PAGE_HOST_AVAILABLE)()).toBe(false);
   });
 });

@@ -34,8 +34,8 @@
       </p>
     </div>
     <div class="page-toolbar">
-      @if (state(); as s) {
-        <ptah-project-search [state]="s" (selected)="onSearch($event)" />
+      @if (view(); as v) {
+        <ptah-project-search [view]="v" (selected)="onSearch($event)" />
       }
       <ptah-depth-switch />
     </div>
@@ -156,7 +156,9 @@
               </div>
             }
           </div>
-          <ptah-settled-facts [view]="v" />
+          <div data-section="settled" tabindex="-1">
+            <ptah-settled-facts [view]="v" />
+          </div>
           <ptah-create-gate
             [view]="v"
             [tabId]="tabId()"

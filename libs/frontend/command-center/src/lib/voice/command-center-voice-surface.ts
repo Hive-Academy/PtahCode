@@ -12,7 +12,11 @@ export function commandCenterVoiceSurface(
   options: VoiceLoopOptions &
     Pick<
       VoiceSurfacePort,
-      'beforeOpenCapture' | 'isStillOwner' | 'onStartAbandoned'
+      | 'beforeOpenCapture'
+      | 'beforeSendClip'
+      | 'beforeSynthesis'
+      | 'isStillOwner'
+      | 'onStartAbandoned'
     >,
 ): VoiceSurfacePort {
   return {

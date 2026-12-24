@@ -3678,6 +3678,8 @@ END OF ANUBIS DESIGN SYSTEM
 
 :root[data-glass='on'] .progress { background-color: var(--glass-hover); }
 :root[data-glass='on'] .progress::-webkit-progress-bar { background-color: var(--glass-hover); border-radius: 9999px; }
+:root[data-glass='on'] .progress:indeterminate::-webkit-progress-bar { background-color: transparent; }
+:root[data-glass='on'][data-glass-mode='light'] .progress:indeterminate { background-color: oklch(var(--bc) / 0.2); }
 :root[data-glass='on'] .progress-primary { color: oklch(var(--p)); }
 :root[data-glass='on'] .progress-primary::-webkit-progress-value { background: linear-gradient(90deg, oklch(var(--p) / 0.75), oklch(var(--p))); }
 

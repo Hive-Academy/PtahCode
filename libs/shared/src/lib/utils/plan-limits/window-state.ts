@@ -8,6 +8,7 @@
  */
 import type {
   OwnerLimitEvidence,
+  PlanLimitSource,
   PlanLimitUsed,
   PlanLimitWindow,
 } from '../../types/plan-limit.types';
@@ -228,6 +229,24 @@ export function resetPassage(
 }
 
 /**
+ * Whether a source is the provider's own report of its current window, by a
+ * documented source or not. The table is exhaustive on purpose: a new
+ * `PlanLimitSource` does not compile until it states its answer, so a new
+ * lane's reader cannot silently leave every reading "not confirmed".
+ */
+const PROVIDER_REPORTED: Readonly<Record<PlanLimitSource, boolean>> = {
+  'provider-api': true,
+  'provider-unofficial': true,
+  'stream-event': false,
+  'error-derived': false,
+  estimated: false,
+};
+
+function isProviderReported(source: PlanLimitSource | undefined): boolean {
+  return source !== undefined && PROVIDER_REPORTED[source];
+}
+
+/**
  * Classify one window. First match wins (Decision 1, design §2.1):
  *
  * 1. `limit-reached` — active non-estimated exhaustion; beats stale and aged.
@@ -239,7 +258,8 @@ export function resetPassage(
  * 5. `aged` — observed longer ago than `freshnessMs`, or the provider status
  *    is `stale`.
  * 6. Fresh unofficial pool observations are near limit at 90%.
- * 7. `not-confirmed` — the last reset is unknown, so freshness cannot be
+ * 7. `not-confirmed` — the last reset is unknown and the provider reported
+ *    neither the next reset nor an unstarted window, so freshness cannot be
  *    established.
  * 8. `near-limit` — at or above `nearLimitPercent`; otherwise `ok`.
  */
@@ -259,17 +279,18 @@ export function classifyWindow(
   const age = ctx.now - windowObservedAt(window);
   if (ctx.status === 'stale' || !(age <= ctx.freshnessMs)) return 'aged';
   if (hasUnofficialPoolNearLimit(window, ctx)) return 'near-limit';
-  // A fresh authoritative response reports the usage for its current window.
-  // Some APIs (notably Claude's /usage response) expose only the *next*
-  // reset, so requiring a historical reset timestamp incorrectly makes every
-  // fresh provider reading "not confirmed". A fresh provider reading of 0%
-  // with no reset is a window that has not started (Claude's /usage reports
-  // `five_hour: {utilization: 0, resets_at: null}` after an idle spell).
+  // A fresh provider response reports the usage for its current window. Some
+  // sources (Claude's /usage response, the Antigravity CLI's `/usage`) expose
+  // only the *next* reset, so requiring a historical reset timestamp
+  // incorrectly makes every fresh provider reading "not confirmed". A fresh
+  // provider reading of 0% with no reset is a window that has not started
+  // (Claude's /usage reports `five_hour: {utilization: 0, resets_at: null}`
+  // after an idle spell; the Antigravity CLI reports an epoch reset).
   const providerCurrent =
-    (window.resetSource === 'provider-api' &&
+    (isProviderReported(window.resetSource) &&
       window.resetsAt !== undefined &&
       window.resetsAt > ctx.now) ||
-    (window.usedSource === 'provider-api' &&
+    (isProviderReported(window.usedSource) &&
       window.resetsAt === undefined &&
       percent === 0);
   if (window.lastResetAt === undefined && !providerCurrent) {

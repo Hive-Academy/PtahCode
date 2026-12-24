@@ -68,9 +68,17 @@ describe('redactLaneStderr', () => {
     ['many non-secret quoted pairs', '"model":"m" '.repeat(9_000), false],
     ['a long key that names a secret', `{"${'a'.repeat(50_000)}token${'a'.repeat(50_000)}": "x"}`, true],
   ])('handles a ~100 KB line with %s quickly', (_name, line, redacts) => {
-    const started = Date.now();
-    const result = redactLaneStderr(line);
-    expect(Date.now() - started).toBeLessThan(250);
+    // The best of three runs: a one-off stall of the host (305 ms was seen on
+    // CI for a run that takes 0-2 ms) does not fail the test, but a run that
+    // is slow on every try does.
+    let result = '';
+    let best = Infinity;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const started = Date.now();
+      result = redactLaneStderr(line);
+      best = Math.min(best, Date.now() - started);
+    }
+    expect(best).toBeLessThan(250);
     if (redacts) {
       expect(result).toContain('[REDACTED]');
     } else {

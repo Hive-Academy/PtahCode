@@ -30,6 +30,8 @@ export type CreateGateBlocker =
   | { kind: 'build-path' }
   | { kind: 'decision'; decisionId: string };
 
+let nextGateId = 0;
+
 interface GateCheck {
   key: string;
   label: string;
@@ -72,6 +74,9 @@ export class CreateGateComponent {
 
   protected readonly doneIcon = Check;
   protected readonly todoIcon = Circle;
+  private readonly ownId = ++nextGateId;
+  protected readonly headingId = `ptah-gate-heading-${this.ownId}`;
+  protected readonly whyId = `ptah-gate-why-${this.ownId}`;
 
   protected readonly checks = computed((): GateCheck[] => {
     const view = this.view();

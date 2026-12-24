@@ -56,6 +56,8 @@ const MAX_STAGE_BARS = 12;
 /** A summary up to this length shows whole; a longer one folds to two lines. */
 const SUMMARY_SHORT_CHARS = 110;
 
+let nextHeaderId = 0;
+
 function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
 }
@@ -84,6 +86,12 @@ export class DashboardHeaderComponent {
   public readonly navigate = output<PageSectionKey>();
   /** The user asked to open one decision in full. */
   public readonly openDecision = output<string>();
+
+  private readonly ownId = `ptah-dh-${++nextHeaderId}`;
+  protected readonly buildingId = `${this.ownId}-building`;
+  protected readonly farId = `${this.ownId}-far`;
+  protected readonly needsId = `${this.ownId}-needs`;
+  protected readonly risksId = `${this.ownId}-risks`;
 
   protected readonly state = computed(() => this.view().state);
   /** The summary is longer than two lines: the user can open the whole text. */

@@ -159,6 +159,13 @@ describe('UnderstoodFactsComponent', () => {
     host.blocked.set(true);
     await flush(fixture);
     expect(button('Looks right, start').disabled).toBe(true);
+    expect(button('Back to my text').disabled).toBe(false);
+
+    host.blocked.set(false);
+    host.starting.set(true);
+    await flush(fixture);
+    expect(button('Starting…').disabled).toBe(true);
+    expect(button('Back to my text').disabled).toBe(true);
   });
 
   it('shows the notice and the start error as text', async () => {

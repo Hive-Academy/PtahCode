@@ -143,12 +143,15 @@ describe('chat-rpc.schema', () => {
   );
 
   it.each([ChatStartParamsSchema, ChatContinueParamsSchema, ChatResumeParamsSchema])(
-    'accepts only page as questionCards',
+    'accepts only page and cards as questionCards',
     (schema) => {
       const base = { tabId: VALID_TAB_UUID, sessionId: VALID_SESSION_UUID };
       expect(schema.parse({ ...base, questionCards: 'page' }).questionCards).toBe('page');
       expect(schema.parse(base)).not.toHaveProperty('questionCards');
-      expect(schema.safeParse({ ...base, questionCards: 'cards' }).success).toBe(false);
+      expect(schema.parse({ ...base, questionCards: 'cards' }).questionCards).toBe('cards');
+      for (const questionCards of ['sidebar', '', 'PAGE', null, true]) {
+        expect(schema.safeParse({ ...base, questionCards }).success).toBe(false);
+      }
     },
   );
 

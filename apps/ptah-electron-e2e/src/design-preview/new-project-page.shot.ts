@@ -543,6 +543,30 @@ test('New Project: start screen, project page, narrow tabs, banners', async ({
       await kit.shot('19', 'term-popover');
       await page.keyboard.press('Escape');
     });
+    // (19b) the same popover in a narrow window: the note must stay inside it
+    await scenario('19b term popover narrow', async () => {
+      await kit.viewport(390);
+      try {
+        await apply(buildState('waiting'), waitingPanel);
+        const term = pageRoot.locator('ptah-term-button button').first();
+        await term.scrollIntoViewIfNeeded();
+        await term.click();
+        await page.waitForTimeout(400);
+        const box = await pageRoot
+          .getByTestId('term-panel')
+          .first()
+          .evaluate((el) => {
+            const r = el.getBoundingClientRect();
+            return { left: r.left, right: r.right, width: window.innerWidth };
+          });
+        expect(box.left).toBeGreaterThanOrEqual(0);
+        expect(box.right).toBeLessThanOrEqual(box.width);
+        await kit.shot('19', 'term-popover-narrow');
+        await page.keyboard.press('Escape');
+      } finally {
+        await kit.viewport(1280);
+      }
+    });
     await scenario('20 learn more', async () => {
       await apply(buildState('waiting'), waitingPanel);
       await scrollSectionIntoView('decisions');

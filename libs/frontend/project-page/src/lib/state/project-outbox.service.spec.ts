@@ -487,7 +487,7 @@ describe('ProjectOutboxService', () => {
         {
           ...tab,
           messages: [
-            userMessage('Okay. How do people sign in: Single sign-on.', 2_000),
+            userMessage('Okay.\nHow do people sign in: Single sign-on.', 2_000),
           ],
         },
       ]);
@@ -503,6 +503,52 @@ describe('ProjectOutboxService', () => {
       TestBed.tick();
       expect(record().confirmations).toEqual({});
       expect(outbox.storageNotice()).toContain('Please confirm it again');
+    });
+
+    it.each([
+      ['Hosting Plan: Free.', false],
+      ['Plan: Free. More text.', false],
+      ['Okay.\nPlan: Free.\nThanks.', true],
+      ['Okay.\r\nPlan: Free.\r\nThanks.', true],
+      ['Okay.\nPlan: Free.  \t\nThanks.', true],
+    ])('matches only whole answer lines in %j', (message, sent) => {
+      const decision = auth({
+        title: 'Plan',
+        options: [
+          { id: 'free', label: 'Free', description: 'x', costNow: 'x', costLater: 'y' },
+        ],
+      });
+      store.applyPull(ROOT, {
+        kind: 'ok',
+        state: makeState({ revision: 2, decisions: [decision] }),
+      });
+      outbox.draftDecision(ROOT, decision, 'free');
+      outbox.composeDrafted(ROOT, 'tab-1');
+      expect(record().entries[0].text).toBe('Plan: Free.');
+      tabList.set([{ id: 'tab-1', messages: [userMessage(message, 2_000)] }]);
+      TestBed.tick();
+      expect(record().entries[0].phase).toBe(sent ? 'sent-seen' : 'in-composer');
+      expect(record().confirmations).toEqual(sent ? { auth: 'free' } : {});
+      expect(stored()?.confirmations).toEqual(sent ? { auth: 'free' } : {});
+    });
+
+    it('counts a multi-line answer as sent when an inner line ends with a space', () => {
+      const state = makeState({
+        revision: 2,
+        openQuestions: [{ id: 'q1', label: 'Who pays?' }],
+      } as Partial<ProjectState>);
+      store.applyPull(ROOT, { kind: 'ok', state });
+      outbox.draftQuestion(
+        ROOT,
+        { id: 'q1', label: 'Who pays?' },
+        'The clinic \nand the patient',
+      );
+      outbox.composeDrafted(ROOT, 'tab-1');
+      const text = record().entries[0].text;
+      expect(text).toContain(' \n');
+      tabList.set([{ id: 'tab-1', messages: [userMessage(text, 2_000)] }]);
+      TestBed.tick();
+      expect(record().entries[0].phase).toBe('sent-seen');
     });
 
     it('does not count an older message, an assistant message, or other text', () => {
@@ -524,6 +570,26 @@ describe('ProjectOutboxService', () => {
       TestBed.tick();
       expect(record().entries[0].phase).toBe('in-composer');
       expect(record().confirmations).toEqual({});
+    });
+
+    it('does not count a message from another session that holds the exact text', () => {
+      outbox.draftDecision(ROOT, auth(), 'sso');
+      outbox.composeDrafted(ROOT, 'tab-1');
+      tabList.set([
+        {
+          id: 'tab-1',
+          messages: [
+            {
+              ...userMessage('How do people sign in: Single sign-on.', 2_000),
+              inboundPeer: { label: 'lane' },
+            },
+          ],
+        },
+      ]);
+      TestBed.tick();
+      expect(record().entries[0].phase).toBe('in-composer');
+      expect(record().confirmations).toEqual({});
+      expect(stored()?.confirmations).toEqual({});
     });
 
     it('finds the tab across workspaces when it is not in the active set', () => {

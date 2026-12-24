@@ -1,9 +1,11 @@
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
+import { PtahTooltipDirective } from '@ptah-extension/ui';
 import { LEDGER_SEGMENTS, type InspectorLimitProvider } from './inspector-limit-presentation';
 
 @Component({
   selector: 'ptah-inspector-limits-details',
   standalone: true,
+  imports: [PtahTooltipDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="limit-table" [attr.data-bars]="showBars() ? '' : null" [attr.data-one-source]="hideSource() ? '' : null">
@@ -51,7 +53,12 @@ import { LEDGER_SEGMENTS, type InspectorLimitProvider } from './inspector-limit-
           @if (row.group && (row.owner !== previous?.owner || row.group !== previous?.group)) {
             <p class="caption">{{ row.group }}</p>
           }
-          <div class="stat-row owner" data-testid="limit-detail-owner">
+          <!-- The row prints a short reset and the first source. The tooltip
+               shows the full text on hover and on keyboard focus, so a row with
+               that text takes focus; a row without it is plain text. -->
+          <div class="stat-row owner" data-testid="limit-detail-owner"
+            #tooltip="ptahTooltip" [ptahTooltip]="row.full ?? ''" [attr.tabindex]="row.full ? 0 : null"
+            (keydown.escape)="dismissTooltip($event, tooltip)">
             @if (row.full) {
               <span class="sr-only">{{ row.full }}</span>
             }
@@ -109,7 +116,10 @@ import { LEDGER_SEGMENTS, type InspectorLimitProvider } from './inspector-limit-
     .caption {
       font-weight: 600;
     }
-    .caption:not(:first-child), .stat-row + .stat-row {
+    /* An open tooltip puts its overlay host between two rows; the rule
+       reaches across it, so the separator of the next row stays. */
+    .caption:not(:first-child), .stat-row + .stat-row,
+    .stat-row + ::ng-deep .cdk-overlay-popover + .stat-row {
       border-top: 1px solid var(--surface-border);
     }
     .stat-row {
@@ -185,6 +195,16 @@ export class InspectorLimitsDetailsComponent {
   readonly showBars = input(false);
   /** The host names the one source of all rows, so no row repeats it. */
   readonly hideSource = input(false);
+
+  /**
+   * The first Escape on a row closes its tooltip only. A closed tooltip lets
+   * the key reach the panel, which the next press closes.
+   */
+  protected dismissTooltip(event: Event, tooltip: PtahTooltipDirective): void {
+    if (!tooltip.dismiss()) return;
+    event.stopPropagation();
+    event.preventDefault();
+  }
 
   protected readonly segments = Array.from({ length: LEDGER_SEGMENTS }, (_, i) => i + 1);
 

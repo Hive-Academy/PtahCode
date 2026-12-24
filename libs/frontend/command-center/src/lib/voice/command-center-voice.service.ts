@@ -13,7 +13,7 @@ import {
   type TerminalTurnPulse,
   type VoiceReleaseReason,
 } from '@ptah-extension/chat-state';
-import { ChatStore } from '@ptah-extension/chat';
+import { ChatStore, CloudSpeechConsentService } from '@ptah-extension/chat';
 import { buildStatusContext } from '../model/status-context';
 import {
   computeAgesMs,
@@ -33,6 +33,8 @@ import {
   type SubmitDraftResult,
   summarizeVoiceProviders,
   type VoiceReplySource,
+  type SpeechScope,
+  scopeAnd,
   voiceReplySource,
   VoiceSessionLoop,
 } from '@ptah-extension/live-voice';
@@ -59,6 +61,8 @@ export class CommandCenterVoiceService {
   private readonly appState = inject(AppStateManager, { optional: true });
   private readonly destroyRef = inject(DestroyRef);
   private readonly chat = inject(ChatStore);
+  /** The question and the answers that live voice in chat uses. */
+  private readonly consent = inject(CloudSpeechConsentService);
   private readonly voiceOwner = inject(VoiceOwnerService);
   /** Set from the claim until this service gives the voice up or loses it. */
   private ownerToken: string | null = null;
@@ -158,7 +162,22 @@ export class CommandCenterVoiceService {
         this.publishPresence();
       },
       onTurnsAbandoned: () => this.clearArmedTurns(),
-      beforeOpenCapture: () => this.claimVoice(),
+      // Before every microphone opening, so a provider that changed to a cloud
+      // one is asked about, and a refusal opens nothing.
+      beforeOpenCapture: async (scope) => {
+        // The question outlives a release of push-to-talk; the claim does not.
+        const question = this.generationScope(scope.session);
+        const capture = this.generationScope(scope);
+        return (
+          (await this.consent.allows(this.store.provider(), question)) &&
+          capture.valid() &&
+          this.claimVoice()
+        );
+      },
+      beforeSendClip: (scope) =>
+        this.consent.check(this.generationScope(scope)),
+      beforeSynthesis: (scope) =>
+        this.consent.checkSpeech(this.generationScope(scope)),
       isStillOwner: () => this.ownsVoice(),
       onStartAbandoned: () => this.abandonClaim(),
     }),
@@ -414,6 +433,11 @@ export class CommandCenterVoiceService {
         this.voice.abandonTurn(armed.token, 'timed-out');
       }, 12_000);
     });
+  }
+
+  private generationScope(scope: SpeechScope): SpeechScope {
+    const generation = this.voiceGeneration;
+    return scopeAnd(scope, () => generation === this.voiceGeneration);
   }
 
   private ownsVoice(): boolean {

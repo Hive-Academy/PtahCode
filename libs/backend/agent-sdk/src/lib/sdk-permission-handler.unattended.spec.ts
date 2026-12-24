@@ -938,5 +938,61 @@ describe('SdkPermissionHandler — unattended session policy', () => {
         child.resolve(SDK_TOKENS.SDK_PERMISSION_HANDLER),
       ).not.toThrow();
     });
+
+    it('keeps ordinary non-UUID pageQuestionHint isolated from unattended-policy lookup', async () => {
+      const NON_UUID_TAB = 'ordinary-non-uuid-tab';
+      const h = makeHarness();
+      h.registry.register(NON_UUID_TAB, makePolicy());
+
+      const ordinary = h.handler.createCallback(
+        OTHER_TAB as SessionIdParam,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        NON_UUID_TAB,
+      );
+      const ac = new AbortController();
+      const pendingCard = invoke(
+        ordinary,
+        'AskUserQuestion',
+        { questions: [{ question: 'Proceed?', options: [{ label: 'Yes' }] }] },
+        ac.signal,
+      );
+      await flushMicrotasks();
+      expect(
+        h.sent.filter((m) => m.type === MESSAGE_TYPES.ASK_USER_QUESTION_REQUEST),
+      ).toHaveLength(1);
+      ac.abort();
+      await pendingCard;
+
+      const release = h.handler.holdPageQuestions(NON_UUID_TAB);
+      await expect(
+        invoke(ordinary, 'AskUserQuestion', {
+          questions: [{ question: 'Proceed?', options: [{ label: 'Yes' }] }],
+        }),
+      ).resolves.toEqual({
+        behavior: 'deny',
+        message: PAGE_QUESTION_DENY_MESSAGE,
+        interrupt: false,
+      });
+      release();
+
+      // Unattended routingHint still hits the registry as before.
+      const unattended = h.handler.createCallback(
+        OTHER_TAB as SessionIdParam,
+        undefined,
+        undefined,
+        undefined,
+        NON_UUID_TAB,
+      );
+      const unattendedResult = await invoke(unattended, 'AskUserQuestion', {
+        questions: [{ question: 'Proceed?', options: [{ label: 'Yes' }] }],
+      });
+      expect(denyMessage(unattendedResult)).toContain(
+        'nobody is watching this unattended agent session',
+      );
+    });
   });
 });

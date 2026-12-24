@@ -1,4 +1,10 @@
-import { Component, input, output, signal } from '@angular/core';
+import {
+  Component,
+  CUSTOM_ELEMENTS_SCHEMA,
+  input,
+  output,
+  signal,
+} from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { makeDecision, makeState, ROOT } from '../sections/section-test-data';
 import {
@@ -24,7 +30,11 @@ class PageStub {
 @Component({
   selector: 'ptah-session-embed',
   standalone: true,
-  template: '<textarea data-testid="chat-box"></textarea>',
+  schemas: [CUSTOM_ELEMENTS_SCHEMA],
+  template: `
+    <textarea data-testid="subagent-box"></textarea>
+    <ptah-chat-input><textarea data-testid="chat-box"></textarea></ptah-chat-input>
+  `,
 })
 class EmbedStub {}
 
@@ -176,6 +186,10 @@ describe('ProjectPageHostComponent', () => {
       const fixture = setup();
       widthIs(fixture, 600);
       const box = q(fixture, '[data-testid="chat-box"]') as HTMLTextAreaElement;
+      const subagentFocus = jest.spyOn(
+        q(fixture, '[data-testid="subagent-box"]') as HTMLTextAreaElement,
+        'focus',
+      );
       const seenHidden: boolean[] = [];
       jest.spyOn(box, 'focus').mockImplementation(() => {
         // A missing pane counts as hidden.
@@ -193,6 +207,7 @@ describe('ProjectPageHostComponent', () => {
         q(fixture, '[data-tab="chat"]')?.getAttribute('aria-selected'),
       ).toBe('true');
       expect(seenHidden).toEqual([false]);
+      expect(subagentFocus).not.toHaveBeenCalled();
     });
   });
 
@@ -201,11 +216,16 @@ describe('ProjectPageHostComponent', () => {
     widthIs(fixture, 1200);
     const box = q(fixture, '[data-testid="chat-box"]') as HTMLTextAreaElement;
     const focus = jest.spyOn(box, 'focus');
+    const subagentFocus = jest.spyOn(
+      q(fixture, '[data-testid="subagent-box"]') as HTMLTextAreaElement,
+      'focus',
+    );
     const stub = fixture.debugElement.query(
       (d) => d.componentInstance instanceof PageStub,
     );
     (stub.componentInstance as PageStub).focusComposer.emit();
     expect(focus).toHaveBeenCalledTimes(1);
+    expect(subagentFocus).not.toHaveBeenCalled();
   });
 
   it('renders no page and no tabs when the tab is not found, and keeps the chat', () => {

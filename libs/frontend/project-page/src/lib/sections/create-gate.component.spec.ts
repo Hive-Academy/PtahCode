@@ -344,4 +344,22 @@ describe('CreateGateComponent', () => {
       ),
     ).toBeNull();
   });
+
+  it('gives two instances distinct heading and description ids', () => {
+    const first = render(makeState());
+    const second = render(makeState());
+    const h1 = first.root.querySelector('h2') as HTMLElement;
+    const h2 = second.root.querySelector('h2') as HTMLElement;
+    expect(h1.id).toBeTruthy();
+    expect(h2.id).toBeTruthy();
+    expect(h1.id).not.toBe(h2.id);
+    expect(first.root.querySelector('section')?.getAttribute('aria-labelledby')).toBe(h1.id);
+    expect(second.root.querySelector('section')?.getAttribute('aria-labelledby')).toBe(h2.id);
+
+    const w1 = first.root.querySelector('[data-testid="gate-why"]') as HTMLElement;
+    const w2 = second.root.querySelector('[data-testid="gate-why"]') as HTMLElement;
+    expect(w1.id).not.toBe(w2.id);
+    expect(first.button?.getAttribute('aria-describedby')).toBe(w1.id);
+    expect(second.button?.getAttribute('aria-describedby')).toBe(w2.id);
+  });
 });

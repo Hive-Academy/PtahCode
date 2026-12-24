@@ -150,5 +150,107 @@ describe('TermButtonComponent', () => {
       );
       expect((panel() as HTMLElement).className).toContain('bottom-full');
     });
+
+    it('shifts the note inside a clipping pane even when it fits the window', () => {
+      const pane = document.createElement('div');
+      pane.style.overflowX = 'hidden';
+      document.body.appendChild(pane);
+      jest
+        .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+        .mockImplementation(function (this: HTMLElement) {
+          if (this === pane) return rect(0, 0, 600, 800);
+          if (this.dataset['testid'] === 'term-panel') return rect(548, 100);
+          return rect(548, 80, 40, 16);
+        });
+      const fixture = TestBed.createComponent(TermButtonComponent);
+      fixture.componentRef.setInput('term', TERM);
+      fixture.detectChanges();
+      pane.appendChild(fixture.nativeElement);
+      const trigger = fixture.nativeElement.querySelector(
+        'button',
+      ) as HTMLButtonElement;
+      trigger.click();
+      fixture.detectChanges();
+      fixture.detectChanges();
+      const panel = fixture.nativeElement.querySelector(
+        '[data-testid="term-panel"]',
+      ) as HTMLElement;
+      // Pane ends at 600; 256px note at 548 ends at 804, which fits window (1024) but not pane.
+      expect(panel.style.transform).toBe('translateX(-212px)');
+    });
+
+    it('caps a 256px note before measuring in a 240px pane so it stays inside both margins', () => {
+      const pane = document.createElement('div');
+      pane.style.overflowX = 'hidden';
+      document.body.appendChild(pane);
+      const measuredMaxWidths: string[] = [];
+      jest
+        .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+        .mockImplementation(function (this: HTMLElement) {
+          if (this === pane) return rect(0, 0, 240, 800);
+          if (this.dataset['testid'] === 'term-panel') {
+            measuredMaxWidths.push(this.style.maxWidth);
+            const cap = parseFloat(this.style.maxWidth);
+            const width = Number.isFinite(cap) ? Math.min(256, cap) : 256;
+            return rect(8, 100, width, 80);
+          }
+          return rect(8, 80, 40, 16);
+        });
+      const fixture = TestBed.createComponent(TermButtonComponent);
+      fixture.componentRef.setInput('term', TERM);
+      fixture.detectChanges();
+      pane.appendChild(fixture.nativeElement);
+      const trigger = fixture.nativeElement.querySelector(
+        'button',
+      ) as HTMLButtonElement;
+      trigger.click();
+      fixture.detectChanges();
+      fixture.detectChanges();
+      const panel = fixture.nativeElement.querySelector(
+        '[data-testid="term-panel"]',
+      ) as HTMLElement;
+      expect(measuredMaxWidths).toEqual(['224px']);
+      expect(panel.style.maxWidth).toBe('224px');
+      expect(panel.style.transform).toBe('');
+      const box = panel.getBoundingClientRect();
+      expect(box.left).toBeGreaterThanOrEqual(8);
+      expect(box.right).toBeLessThanOrEqual(240 - 8);
+    });
+
+    it('uses the pane usable inner width when borders or scrollbars reduce clientWidth', () => {
+      const pane = document.createElement('div');
+      pane.style.overflowX = 'auto';
+      Object.defineProperty(pane, 'clientLeft', { value: 1 });
+      Object.defineProperty(pane, 'clientWidth', { value: 224 });
+      document.body.appendChild(pane);
+      jest
+        .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+        .mockImplementation(function (this: HTMLElement) {
+          if (this === pane) return rect(0, 0, 240, 800);
+          if (this.dataset['testid'] === 'term-panel') {
+            const cap = parseFloat(this.style.maxWidth);
+            const width = Number.isFinite(cap) ? Math.min(256, cap) : 256;
+            return rect(180, 100, width, 80);
+          }
+          return rect(180, 80, 40, 16);
+        });
+      const fixture = TestBed.createComponent(TermButtonComponent);
+      fixture.componentRef.setInput('term', TERM);
+      fixture.detectChanges();
+      pane.appendChild(fixture.nativeElement);
+      const trigger = fixture.nativeElement.querySelector(
+        'button',
+      ) as HTMLButtonElement;
+      trigger.click();
+      fixture.detectChanges();
+      fixture.detectChanges();
+      const panel = fixture.nativeElement.querySelector(
+        '[data-testid="term-panel"]',
+      ) as HTMLElement;
+      // Usable inner span is [1, 225]; minus 8px margin on both sides gives 208px.
+      expect(panel.style.maxWidth).toBe('208px');
+      // Left 180 + width 208 = 388; right limit is 225 - 8 = 217 => shift = -171.
+      expect(panel.style.transform).toBe('translateX(-171px)');
+    });
   });
 });

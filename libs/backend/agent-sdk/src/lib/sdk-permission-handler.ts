@@ -709,6 +709,11 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
      * prompt. Omitted by callers with no record; those behave as before.
      */
     sessionIdResolver?: () => string | undefined,
+    /**
+     * Raw tab id scoped exclusively to page-question hold checks when a
+     * non-UUID tab cannot pass `tabId` and must not feed `unattendedPolicies`.
+     */
+    pageQuestionHint?: string,
   ): CanUseTool {
     let prompted = false;
     const resolveSessionId = (): SessionId | undefined => {
@@ -913,7 +918,9 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       }
 
       if (toolName === 'AskUserQuestion') {
-        const denial = this.pageQuestionDenial(routingHint ?? tabId);
+        const denial = this.pageQuestionDenial(
+          pageQuestionHint ?? routingHint ?? tabId,
+        );
         if (denial) return denial;
         this.logger.debug(
           `[SdkPermissionHandler] Handling AskUserQuestion tool request (bypasses all auto-approval)`,

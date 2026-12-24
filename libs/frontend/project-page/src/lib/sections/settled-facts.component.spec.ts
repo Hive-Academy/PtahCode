@@ -40,16 +40,21 @@ describe('SettledFactsComponent', () => {
     expect(root.querySelector('button')?.textContent).toContain('Settled: not asked again (4)');
   });
 
-  it('shows groups and answered questions', () => {
+  it('shows groups and answered questions with a neutral label', () => {
     const root = render(
       makeState({
+        facts: [{ id: 'f', label: 'Stack', value: 'Node', source: 'agent' }],
         groups: [{ id: 'g', label: 'Creators', description: 'sell memberships', source: 'text' }],
-        questions: [{ id: 'q', label: 'Who pays?', answer: 'members', source: 'user' }],
+        questions: [{ id: 'q', label: 'Who pays?', answer: 'members', source: 'agent' }],
         decisions: [],
       }),
     );
+    expect(root.querySelector('[data-testid="settled-fact-f"]')?.textContent).toContain('Added by Ptah');
     expect(root.querySelector('[data-testid="settled-group-g"]')?.textContent).toContain('Creators: sell memberships');
-    expect(root.querySelector('[data-testid="settled-question-q"]')?.textContent).toContain('members');
+    const questionRow = root.querySelector('[data-testid="settled-question-q"]');
+    expect(questionRow?.textContent).toContain('members');
+    expect(questionRow?.textContent).toContain('Answered in chat');
+    expect(questionRow?.textContent).not.toContain('Added by Ptah');
   });
 
   it('says "Decided by you" only when the user confirmed the option', () => {
@@ -68,5 +73,17 @@ describe('SettledFactsComponent', () => {
     const root = render(makeState({ decisions: [] }));
     expect(root.querySelector('[data-testid="settled-empty"]')?.textContent).toContain('Nothing is settled yet');
     expect(root.querySelector('button')?.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('gives each instance a unique heading id matching aria-labelledby', () => {
+    const first = render(makeState({ decisions: [] }));
+    const second = render(makeState({ decisions: [] }));
+    const h1 = first.querySelector('h2') as HTMLElement;
+    const h2 = second.querySelector('h2') as HTMLElement;
+    expect(h1.id).toBeTruthy();
+    expect(h2.id).toBeTruthy();
+    expect(h1.id).not.toBe(h2.id);
+    expect(first.querySelector('section')?.getAttribute('aria-labelledby')).toBe(h1.id);
+    expect(second.querySelector('section')?.getAttribute('aria-labelledby')).toBe(h2.id);
   });
 });

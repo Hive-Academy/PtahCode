@@ -131,6 +131,20 @@ describe('DashboardHeaderComponent', () => {
     ).click();
     expect(go).toHaveBeenCalledWith('risks');
   });
+
+  it('gives two instances distinct heading ids matching each card', () => {
+    const first = render();
+    const second = render();
+    const cards1 = Array.from(first.root.querySelectorAll('article'));
+    const cards2 = Array.from(second.root.querySelectorAll('article'));
+    expect(cards1).toHaveLength(4);
+    expect(cards2).toHaveLength(4);
+    const ids1 = cards1.map((c) => c.querySelector('h2')?.id);
+    const ids2 = cards2.map((c) => c.querySelector('h2')?.id);
+    expect(new Set([...ids1, ...ids2]).size).toBe(8);
+    cards1.forEach((c, i) => expect(c.getAttribute('aria-labelledby')).toBe(ids1[i]));
+    cards2.forEach((c, i) => expect(c.getAttribute('aria-labelledby')).toBe(ids2[i]));
+  });
 });
 
 describe('DashboardHeaderComponent summary text', () => {

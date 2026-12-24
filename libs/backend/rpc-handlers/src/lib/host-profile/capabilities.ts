@@ -128,6 +128,11 @@ export const RPC_CAPABILITIES = [
    * it (`browserProfile:*`). Electron only.
    */
   'browserProfiles',
+  /**
+   * Host can install `gh`, sign in to GitHub, and create or copy a repository
+   * for the Project step (`github:*`). Electron only.
+   */
+  'githubSetup',
 ] as const;
 
 export type Capability = (typeof RPC_CAPABILITIES)[number];

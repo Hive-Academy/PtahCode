@@ -217,7 +217,7 @@ for (const theme of ONBOARDING_CAPTURE_THEMES) {
         // A wizard tab opens on its Page tab when the pane is narrow, so the
         // chat pane is hidden there: open the Chat tab, then the text must show.
         if (!(await sent.isVisible())) {
-          await page.getByRole('tab', { name: /^Chat/ }).click();
+          await page.locator('button[data-tab="chat"]').click();
         }
         await expect(sent).toBeVisible();
       });

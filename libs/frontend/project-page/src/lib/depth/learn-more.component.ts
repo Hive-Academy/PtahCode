@@ -1,14 +1,44 @@
 import {
+  afterEveryRender,
   ChangeDetectionStrategy,
   Component,
+  computed,
+  DestroyRef,
+  ElementRef,
   inject,
   input,
+  linkedSignal,
   output,
   signal,
 } from '@angular/core';
 import { ComposerRestoreService } from '@ptah-extension/chat';
 import type { ProjectLearnMore } from '@ptah-extension/shared';
 import { PtahButtonDirective } from '@ptah-extension/ui';
+
+function normalizeLines(value: string): string {
+  return value.replace(/\r\n?/g, '\n');
+}
+
+/**
+ * Whether `question` sits in `text` as its own line or multi-line block
+ * (bounded by start/newline before and newline/end after), matching how
+ * `ComposerRestoreService` and `ChatInputComponent` join restored texts.
+ */
+function hasQuestionBlock(text: string, question: string): boolean {
+  const target = normalizeLines(question).trim();
+  if (target.length === 0) return false;
+  const source = normalizeLines(text);
+  let from = 0;
+  for (;;) {
+    const at = source.indexOf(target, from);
+    if (at < 0) return false;
+    const end = at + target.length;
+    const startsLine = at === 0 || source[at - 1] === '\n';
+    const endsLine = end === source.length || source[end] === '\n';
+    if (startsLine && endsLine) return true;
+    from = at + 1;
+  }
+}
 
 /**
  * "Learn more" for a part or a decision: a short explanation, a comparison,
@@ -86,8 +116,8 @@ import { PtahButtonDirective } from '@ptah-extension/ui';
           >
         }
       </div>
-      <p class="sr-only" role="status">{{ status() }}</p>
-      @if (asked()) {
+      <p class="sr-only" role="status" aria-live="polite">{{ status() }}</p>
+      @if (inComposer()) {
         <p class="np-meta m-0 text-base-content-muted">
           Your question is in the chat box. Press Send when you are ready.
         </p>
@@ -105,15 +135,116 @@ export class LearnMoreComponent {
   public readonly composerFilled = output<void>();
 
   private readonly composer = inject(ComposerRestoreService);
-  protected readonly asked = signal(false);
-  protected readonly status = signal('');
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly draftText = signal('');
+  private attachedHost: Element | null = null;
+  private detachHostListeners: (() => void) | null = null;
+
+  private readonly resetKey = (): string =>
+    `${this.tabId() ?? ''}\0${JSON.stringify(this.learn())}`;
+  protected readonly status = linkedSignal<string, string>({
+    source: this.resetKey,
+    computation: () => '',
+  });
+  protected readonly inComposer = computed(() => {
+    const tabId = this.tabId();
+    if (tabId === null) return false;
+    return this.questionPresent(tabId, this.learn().ask, this.draftText());
+  });
+
+  public constructor() {
+    this.destroyRef.onDestroy(() => {
+      this.detachHostListeners?.();
+      this.detachHostListeners = null;
+    });
+    afterEveryRender(() => this.syncComposerState());
+  }
 
   protected ask(): void {
     const tabId = this.tabId();
     if (tabId === null) return;
-    this.composer.restore(tabId, [this.learn().ask]);
-    this.asked.set(true);
-    this.status.set('Your question is in the chat box. Nothing was sent.');
+    this.syncComposerState();
+    const question = this.learn().ask;
+    const alreadyPresent = this.questionPresent(
+      tabId,
+      question,
+      this.currentDraftText(),
+    );
+    if (!alreadyPresent) {
+      this.composer.restore(tabId, [question]);
+    }
+    this.status.set(
+      alreadyPresent
+        ? 'Your question is already in the chat box. Nothing was sent.'
+        : 'Your question is in the chat box. Nothing was sent.',
+    );
     this.composerFilled.emit();
+  }
+
+  private pendingText(tabId: string): string {
+    return typeof this.composer.pendingFor === 'function'
+      ? (this.composer.pendingFor(tabId) ?? '')
+      : '';
+  }
+
+  private questionPresent(
+    tabId: string,
+    question: string,
+    draft: string,
+  ): boolean {
+    return (
+      hasQuestionBlock(this.pendingText(tabId), question) ||
+      hasQuestionBlock(draft, question)
+    );
+  }
+
+  private composerHost(): Element | null {
+    return this.host.nativeElement.closest('ptah-project-page-host');
+  }
+
+  private currentDraftText(): string {
+    const textarea = this.composerHost()?.querySelector<HTMLTextAreaElement>(
+      'ptah-session-embed ptah-chat-input textarea',
+    );
+    return textarea?.value ?? '';
+  }
+
+  private syncComposerState(): void {
+    const host = this.composerHost();
+    if (host !== this.attachedHost) {
+      this.detachHostListeners?.();
+      this.detachHostListeners = null;
+      this.attachedHost = host;
+      if (host) {
+        const onInput = (event: Event) => {
+          if (
+            event.target instanceof HTMLTextAreaElement &&
+            event.target.matches('ptah-session-embed ptah-chat-input textarea')
+          ) {
+            this.syncDraftText();
+          }
+        };
+        host.addEventListener('input', onInput);
+        host.addEventListener('change', onInput);
+        this.detachHostListeners = () => {
+          host.removeEventListener('input', onInput);
+          host.removeEventListener('change', onInput);
+        };
+      }
+    }
+    this.syncDraftText();
+  }
+
+  private syncDraftText(): void {
+    const next = this.currentDraftText();
+    if (next !== this.draftText()) {
+      this.draftText.set(next);
+    }
+    // Pending text may have been consumed before this render wrote the textarea.
+    // Only clear the announcement after reading the rendered composer again.
+    if (!this.inComposer()) {
+      this.status.set('');
+    }
   }
 }

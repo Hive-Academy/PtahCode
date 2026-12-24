@@ -20,6 +20,7 @@
  *   libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-handlers/protocol-handlers.ts
  */
 
+import { buildUnavailableNamespace } from '../unavailable-namespace';
 import 'reflect-metadata';
 import { LANE_ROUTING_TOKENS, UserLanePinRegistry, userLaneInventory } from '@ptah-extension/lane-routing';
 import { buildRouteNamespace } from '../namespace-builders/route-namespace.builder';
@@ -651,12 +652,31 @@ describe('project state dispatch scope', () => {
       projectStateFileSystem: projectFs,
       getSessionWorkspace: () => '/trusted/workspace',
     });
+    // Seed a real state file so an ignored `path` argument (a plain read) would succeed.
+    const seed = await handleMCPRequest(
+      stateRequest({
+        baseRevision: 0,
+        set: {
+          stage: { index: 1, total: 4, label: 'Start' },
+          status: 'working',
+        },
+      }),
+      deps,
+    );
+    expect(seed.result).not.toMatchObject({ isError: true });
+    projectFs.readFile.mockClear();
+    projectFs.writeFile.mockClear();
+    projectFs.writeFileExclusive.mockClear();
+
     const response = await handleMCPRequest(
       stateRequest({ path: '/etc/passwd' }),
       deps,
     );
     expect(response.result).toMatchObject({ isError: true });
+    expect(JSON.stringify(response.result)).toContain('path');
+    expect(projectFs.readFile).not.toHaveBeenCalled();
     expect(projectFs.writeFile).not.toHaveBeenCalled();
+    expect(projectFs.writeFileExclusive).not.toHaveBeenCalled();
   });
 
   it('denies a read-only caller before the handler runs', async () => {
@@ -5870,6 +5890,49 @@ describe('protocol-handlers › tool-result budget (TASK_2026_559 2f.1)', () => 
     expectWithinDefaultBudget(text);
     expect(text).toContain('[reduced: ');
     expect(JSON.parse(onlySpoolFile())).toHaveLength(800);
+  });
+
+  it('keeps a failed route namespace as the unavailable stand-in in execute_code', async () => {
+    const deps = buildDeps({
+      ptahAPI: buildPtahAPIStub({
+        route: buildUnavailableNamespace('route') as unknown as PtahAPI['route'],
+      }),
+    });
+
+    const text = textOf(
+      await callTool(
+        'execute_code',
+        {
+          code: "var names = Object.keys(ptah.route).join(); try { await ptah.route.unavailable(); } catch (e) { return names + '|' + e.message; }",
+        },
+        deps,
+      ),
+    );
+
+    expect(text).toContain('unavailable|ptah.route is unavailable');
+    expect(text).not.toContain('decide');
+  });
+
+  it('reports the start failure for any member of a failed namespace in execute_code', async () => {
+    const deps = buildDeps({
+      ptahAPI: buildPtahAPIStub({
+        route: buildUnavailableNamespace('route') as unknown as PtahAPI['route'],
+      }),
+    });
+
+    const text = textOf(
+      await callTool(
+        'execute_code',
+        {
+          code: "try { await ptah.route.decide({}); } catch (e) { return e.message; }",
+        },
+        deps,
+      ),
+    );
+
+    expect(text).toContain('ptah.route is unavailable');
+    expect(text).toContain('could not start');
+    expect(text).not.toContain('is not available');
   });
 
   it('returns an under-budget result unchanged, spools nothing, and logs its telemetry at debug', async () => {

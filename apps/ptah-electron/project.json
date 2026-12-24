@@ -9,6 +9,7 @@
     "@ptah-extension/worker-host"
   ],
   "targets": {
+    "typecheck-spec": {},
     "build-main": {
       "executor": "@nx/esbuild:esbuild",
       "inputs": ["production", "^production", "rootPackageFiles"],
@@ -189,8 +190,18 @@
         "thirdParty": false,
         "skipTypeCheck": true,
         "deleteOutputPath": false,
-        "esbuildOptions": { "outExtension": { ".js": ".mjs" }, "banner": { "js": "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" } },
-        "external": ["better-sqlite3", "sqlite-vec", "reflect-metadata", "tsyringe"]
+        "esbuildOptions": {
+          "outExtension": { ".js": ".mjs" },
+          "banner": {
+            "js": "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);"
+          }
+        },
+        "external": [
+          "better-sqlite3",
+          "sqlite-vec",
+          "reflect-metadata",
+          "tsyringe"
+        ]
       }
     },
     "build-usage-import-worker": {
@@ -211,7 +222,9 @@
         "deleteOutputPath": false,
         "esbuildOptions": {
           "outExtension": { ".js": ".mjs" },
-          "banner": { "js": "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
+          "banner": {
+            "js": "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);"
+          },
           "alias": {
             "vscode": "./libs/backend/cli-engine/src/lib/shims/vscode-shim.ts"
           }
@@ -589,8 +602,10 @@
           "node scripts/copy-wasm.js dist/apps/ptah-electron",
           "node apps/ptah-electron/scripts/patch-transformers-onnx-dep.js",
           "node apps/ptah-electron/scripts/prune-dist-deps.js",
+          "node apps/ptah-electron/scripts/fetch-sandbox-runtime.js",
           "electron-builder --config electron-builder.yml --project dist/apps/ptah-electron",
           "node apps/ptah-electron/scripts/verify-packed-native.js",
+          "node apps/ptah-electron/scripts/verify-packed-sandbox-runtime.js --release-dir dist/release",
           "node apps/ptah-electron/scripts/verify-packed-wasm.js",
           "node apps/ptah-electron/scripts/verify-packed-onnx.js"
         ],
@@ -607,8 +622,10 @@
           "node scripts/copy-wasm.js dist/apps/ptah-electron",
           "node apps/ptah-electron/scripts/patch-transformers-onnx-dep.js",
           "node apps/ptah-electron/scripts/prune-dist-deps.js",
+          "node apps/ptah-electron/scripts/fetch-sandbox-runtime.js",
           "node apps/ptah-electron/scripts/package-local-production.js",
           "node apps/ptah-electron/scripts/verify-packed-native.js",
+          "node apps/ptah-electron/scripts/verify-packed-sandbox-runtime.js --release-dir dist/release/local-production",
           "node apps/ptah-electron/scripts/verify-packed-wasm.js",
           "node apps/ptah-electron/scripts/verify-packed-onnx.js"
         ],

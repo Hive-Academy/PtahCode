@@ -565,6 +565,35 @@ function sameOptions(
   });
 }
 
+/** A decision that holds the stage and waits for the user. */
+function holdsStage(decision: ProjectDecision): boolean {
+  return decision.blocksStage === true && decision.status !== 'decided';
+}
+
+/**
+ * Only the user's answer releases a decision that blocks the stage. A patch
+ * cannot clear `blocksStage` on it, so a later call cannot raise the stage
+ * either. A patch that records the answer (status `decided`) is not refused.
+ */
+function guardBlockingDecisions(
+  before: readonly ProjectDecision[],
+  after: readonly ProjectDecision[],
+  patches: readonly (Partial<ProjectDecision> & { id: string })[],
+  issues: ProjectStateIssue[],
+): void {
+  patches.forEach((patch, index) => {
+    const previous = before.find((item) => item.id === patch.id);
+    const next = after.find((item) => item.id === patch.id);
+    if (previous === undefined || next === undefined) return;
+    if (holdsStage(previous) && !holdsStage(next) && next.status !== 'decided') {
+      issues.push({
+        path: `upsert.decisions[${index}].blocksStage`,
+        message: `decision "${patch.id}" needs the user's answer; "blocksStage" cannot be cleared`,
+      });
+    }
+  });
+}
+
 /** A decision the user answered keeps the options the user saw, unless it is reopened. */
 function guardAnsweredOptions(
   before: readonly ProjectDecision[],
@@ -615,6 +644,11 @@ function guardDecisionRemovals(
       issues.push({
         path: `remove.decisions[${index}]`,
         message: `decision "${id}" is costly to change later and cannot be removed`,
+      });
+    } else if (holdsStage(previous)) {
+      issues.push({
+        path: `remove.decisions[${index}]`,
+        message: `decision "${id}" needs the user's answer and cannot be removed`,
       });
     } else if (previous.status === 'decided' || previous.answer !== undefined) {
       issues.push({
@@ -880,6 +914,12 @@ export function applyProjectStateUpdate(
       new Set(update.remove?.parts ?? []),
       issues,
     );
+    guardBlockingDecisions(
+      base.decisions,
+      draft.decisions,
+      upsert.decisions ?? [],
+      issues,
+    );
     guardAnsweredOptions(
       base.decisions,
       draft.decisions,
@@ -960,10 +1000,9 @@ export function applyProjectStateUpdate(
   }
 
   if (set?.stage !== undefined && set.stage.index > base.stage.index) {
-    const blocking = draft.decisions.find(
-      (decision) =>
-        decision.blocksStage === true && decision.status !== 'decided',
-    );
+    // Clearing the flag or removing a waiting decision is refused above, so
+    // the merged draft still holds every decision that blocks the stage.
+    const blocking = draft.decisions.find(holdsStage);
     if (blocking !== undefined) {
       issues.push({
         path: 'set.stage',

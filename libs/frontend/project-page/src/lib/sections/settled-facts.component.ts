@@ -1,8 +1,13 @@
 import {
+  afterNextRender,
   ChangeDetectionStrategy,
   Component,
   computed,
+  ElementRef,
+  inject,
+  Injector,
   input,
+  viewChild,
 } from '@angular/core';
 import {
   PtahBadgeDirective,
@@ -11,6 +16,8 @@ import {
 } from '@ptah-extension/ui';
 import type { ProjectView } from '../state/apply-outbox';
 import { plainTitle, sourceLabel } from './section-labels';
+
+let nextSettledId = 0;
 
 interface SettledRow {
   key: string;
@@ -32,8 +39,8 @@ interface SettledRow {
   imports: [PtahBadgeDirective, PtahDisclosureComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <section aria-labelledby="ptah-settled-heading">
-      <h2 id="ptah-settled-heading" class="sr-only">Settled facts</h2>
+    <section [attr.aria-labelledby]="headingId">
+      <h2 [id]="headingId" class="sr-only">Settled facts</h2>
       <ptah-disclosure [label]="label()">
         @if (rows().length === 0) {
           <p class="settled-empty np-body" data-testid="settled-empty">
@@ -94,6 +101,12 @@ interface SettledRow {
 export class SettledFactsComponent {
   public readonly view = input.required<ProjectView>();
 
+  protected readonly headingId = `ptah-settled-heading-${++nextSettledId}`;
+
+  private readonly disclosure = viewChild(PtahDisclosureComponent);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly injector = inject(Injector);
+
   protected readonly rows = computed((): SettledRow[] => {
     const view = this.view();
     const rows: SettledRow[] = [];
@@ -122,13 +135,12 @@ export class SettledFactsComponent {
     }
     for (const { question } of view.questions) {
       if (question.answer === null) continue;
-      const source = sourceLabel(question);
       rows.push({
         key: `question-${question.id}`,
         label: question.label,
         value: question.answer,
-        badge: source.label,
-        tone: source.tone,
+        badge: 'Answered in chat',
+        tone: 'info',
       });
     }
     for (const item of view.decisions) {
@@ -150,4 +162,28 @@ export class SettledFactsComponent {
   protected readonly label = computed(
     () => `Settled: not asked again (${this.rows().length})`,
   );
+
+  /** Expands the settled list and focuses the requested row when present. */
+  public openSection(rowKey?: string): void {
+    this.disclosure()?.open.set(true);
+    afterNextRender(
+      () => {
+        const row = rowKey
+          ? this.host.nativeElement.querySelector<HTMLElement>(
+              `[data-testid="settled-${rowKey}"]`,
+            )
+          : null;
+        const target =
+          row ??
+          this.host.nativeElement.closest<HTMLElement>('[data-section]') ??
+          this.host.nativeElement.querySelector<HTMLElement>('section');
+        if (row && !row.hasAttribute('tabindex')) {
+          row.setAttribute('tabindex', '-1');
+        }
+        target?.scrollIntoView?.({ block: 'start' });
+        target?.focus({ preventScroll: true });
+      },
+      { injector: this.injector },
+    );
+  }
 }

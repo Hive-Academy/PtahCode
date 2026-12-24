@@ -3,14 +3,16 @@ import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import {
+  GITHUB_SETUP_PREFIX,
   MESSAGE_TYPES,
   REMOTE_ACCESS_RPC_PREFIX,
-  isRemoteAccessMessageType,
+  isDesktopOnlyMessageType,
 } from '@ptah-extension/shared';
 
 export function isReplayExcludedRpc(method: string): boolean {
   return (
     method.startsWith(REMOTE_ACCESS_RPC_PREFIX) ||
+    method.startsWith(GITHUB_SETUP_PREFIX) ||
     method === 'agent:permissionResponse' ||
     method === 'embedder:key'
   );
@@ -20,7 +22,7 @@ export function isReplayExcludedRpc(method: string): boolean {
 export function filterReplayPush(message: unknown): unknown {
   if (!message || typeof message !== 'object' || !('type' in message))
     return message;
-  if (isRemoteAccessMessageType(message.type)) return null;
+  if (isDesktopOnlyMessageType(message.type)) return null;
   if (message.type !== MESSAGE_TYPES.BATCH || !('payload' in message))
     return message;
   const payload = message.payload;

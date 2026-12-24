@@ -48,6 +48,8 @@ import {
 import {
   FileType,
   PLATFORM_TOKENS,
+  PlatformType,
+  type IPlatformInfo,
   type IWorkspaceProvider,
   type IPlatformCommands,
   type IHarnessProposalStore,
@@ -319,6 +321,8 @@ export class HarnessRpcHandlers {
     private readonly newProjectFacts: NewProjectFactsService,
     @inject(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER)
     private readonly fileSystem: IFileSystemProvider,
+    @inject(PLATFORM_TOKENS.PLATFORM_INFO)
+    private readonly platformInfo: IPlatformInfo,
   ) {}
 
   /**
@@ -381,8 +385,12 @@ export class HarnessRpcHandlers {
    * warning without letting it fail the whole apply — the skill files ARE on
    * disk in the user layer either way, and the next activation heals the copy.
    */
-  private async reconcileHarness(reason: string): Promise<string | null> {
-    const workspaceRoot = this.workspaceProvider.getWorkspaceRoot();
+  private async reconcileHarness(
+    reason: string,
+    targetWorkspaceRoot?: string,
+  ): Promise<string | null> {
+    const workspaceRoot =
+      targetWorkspaceRoot ?? this.workspaceProvider.getWorkspaceRoot();
     if (workspaceRoot === undefined || workspaceRoot === null) return null;
     try {
       const health = await this.harnessPropagation.propagate(
@@ -551,17 +559,23 @@ export class HarnessRpcHandlers {
           throw new Error(
             'Pinned workspace root is not an open workspace folder.',
           );
-        const [workspaceContext, existingPresets] = await Promise.all([
-          this.workspaceContext.resolveWorkspaceContext(pinnedFolder),
-          this.configStore.loadPresetsFromDisk(),
-        ]);
-        const availableAgents = this.workspaceContext.getAvailableAgents();
-        const availableSkills = this.workspaceContext.discoverAvailableSkills();
+        // One capture of the folder: every read below uses it, so a change of
+        // the active folder during the call cannot mix two folders.
         // Return the resolved workspace root so the frontend can PIN it. Later
         // `harness:apply` calls echo this back, keeping file writes bound to the
         // workspace the build started in even after an Electron workspace switch.
         const workspaceRoot =
           pinnedFolder ?? this.workspaceProvider.getWorkspaceRoot() ?? null;
+        const [workspaceContext, existingPresets] = await Promise.all([
+          this.workspaceContext.resolveWorkspaceContext(
+            workspaceRoot ?? undefined,
+          ),
+          this.configStore.loadPresetsFromDisk(),
+        ]);
+        const availableAgents = this.workspaceContext.getAvailableAgents();
+        const availableSkills = this.workspaceContext.discoverAvailableSkills(
+          workspaceRoot ?? undefined,
+        );
         let workspaceEffectivelyEmpty = false;
         try {
           workspaceEffectivelyEmpty =
@@ -814,7 +828,10 @@ export class HarnessRpcHandlers {
         // left `{ws}/.claude/agents` mirrored into the user layer with nothing
         // fanning it out to Codex, Copilot or Cursor. The pass is idempotent —
         // an apply that changed nothing costs a directory walk.
-        const failure = await this.reconcileHarness('harness:apply');
+        const failure = await this.reconcileHarness(
+          'harness:apply',
+          workspaceRoot ?? undefined,
+        );
         if (failure !== null) {
           warnings.push(`Failed to sync harness skills: ${failure}`);
         }
@@ -1007,12 +1024,12 @@ export class HarnessRpcHandlers {
         await this.pluginLoader.getEffectivePluginConfig(normalizedRoot);
       const effectiveSkills = new Set(
         this.pluginLoader
-          .discoverSkillsForPlugins(effective.overlayPluginPaths)
+          .discoverSkillsForPlugins(effective.overlayPluginPaths, normalizedRoot)
           .map((skill) => skill.descriptorId),
       );
       const disabled = new Set(effective.config.disabledSkillIds);
       const discovered = this.workspaceContext
-        .discoverAvailableSkills()
+        .discoverAvailableSkills(normalizedRoot)
         .filter(
           (skill) =>
             skill.isActive &&
@@ -1140,7 +1157,7 @@ export class HarnessRpcHandlers {
         const workspaceRoot =
           pinnedFolder ?? this.workspaceProvider.getWorkspaceRoot();
         const config =
-          await this.pluginLoader.getWorkspacePluginConfigForWrite();
+          await this.pluginLoader.getWorkspacePluginConfigForWrite(workspaceRoot);
         const effectiveConfig =
           await this.pluginLoader.getEffectivePluginConfig(workspaceRoot);
         const disabledPlugins = new Set(
@@ -1162,10 +1179,13 @@ export class HarnessRpcHandlers {
           for (const id of newlyEnabled) {
             enabled.add(id);
           }
-          await this.pluginLoader.saveWorkspacePluginConfig({
-            enabledPluginIds: Array.from(enabled),
-            disabledSkillIds: config.disabledSkillIds,
-          });
+          await this.pluginLoader.saveWorkspacePluginConfig(
+            {
+              enabledPluginIds: Array.from(enabled),
+              disabledSkillIds: config.disabledSkillIds,
+            },
+            workspaceRoot,
+          );
           pluginConfigChanged = true;
           this.logger.info(
             '[harness:start-new-project] Enabled bundled plugins for workspace',
@@ -1184,6 +1204,7 @@ export class HarnessRpcHandlers {
         ) {
           const reconcileFailure = await this.reconcileHarness(
             'harness:start-new-project',
+            workspaceRoot,
           );
           reconcileSucceeded = reconcileFailure === null;
         }
@@ -1203,8 +1224,9 @@ export class HarnessRpcHandlers {
           stateSeeded: seeded.stateSeeded,
           blueprintSeeded: seeded.blueprintSeeded,
           gitignoreCovered: seeded.gitignoreCovered,
-          // The start screen exists only where the project page does.
-          pageMode: true,
+          // The project page exists only in the desktop host. Other hosts keep
+          // the question card.
+          pageMode: this.platformInfo.type === PlatformType.Electron,
         });
 
         try {

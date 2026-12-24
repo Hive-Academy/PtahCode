@@ -376,7 +376,7 @@
         >
           @for (option of d.options; track option.id) {
             <div class="min-w-0">
-              <h4 class="np-item-title m-0">{{ option.label }}</h4>
+              <h4 class="np-item-title m-0">{{ titleOf(option) }}</h4>
               <dl class="np-body m-0 mt-1 grid gap-2">
                 @for (line of profileLines; track line.key) {
                   @if (option.profile?.[line.key]; as text) {

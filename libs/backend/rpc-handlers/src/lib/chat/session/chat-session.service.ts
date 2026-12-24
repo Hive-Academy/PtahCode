@@ -567,6 +567,21 @@ export class ChatSessionService {
       this.handoffTurns?.get(sessionId)?.phase !== 'generating';
   }
 
+  /**
+   * True when a turn asks for its questions in another place than the live
+   * query was built for. The query keeps its tool list for life, so only a new
+   * query can add or remove `AskUserQuestion`. A turn that names no mode
+   * accepts the live one.
+   */
+  private needsOtherQuestionCards(
+    sessionId: SessionId,
+    requested: ChatContinueParams['questionCards'],
+  ): boolean {
+    const record = this.handoffLifecycle?.find(sessionId);
+    if (!requested || !record) return false;
+    return (requested === 'page') !== (record.config?.questionCards === 'page');
+  }
+
   private readonly pendingLineage = new Map<
     string,
     {
@@ -2732,6 +2747,9 @@ export class ChatSessionService {
             files,
             images,
             clientMessageId: params.clientMessageId,
+            ...(params.questionCards
+              ? { questionCards: params.questionCards }
+              : {}),
             ...(followUp ? { queueIntent: 'next-turn' as const } : {}),
             ...(requireIdle ? { admission: 'require-idle' as const } : {}),
           },
@@ -4123,8 +4141,8 @@ export class ChatSessionService {
     if (
       live &&
       (!options.deliversFollowUp ||
-        role === 'unsupported' ||
-        role === params.sessionRole ||
+        ((role === 'unsupported' || role === params.sessionRole) &&
+          !this.needsOtherQuestionCards(sessionId, params.questionCards)) ||
         !this.canRestartQuery(sessionId))
     ) {
       return { justResumed: false };
@@ -4147,7 +4165,7 @@ export class ChatSessionService {
     // the real teardown closes that window (judge round 2).
     if (this.sdkAdapter.isSessionActive(sessionId)) {
       this.logger.warn(
-        live ? '[RPC] Restarting idle query after session role change'
+        live ? '[RPC] Restarting idle query after session role or question mode change'
           : '[RPC] Session is registered but has no attached stream — ending the dead record before resume',
         { sessionId, tabId },
       );
@@ -4253,7 +4271,8 @@ export class ChatSessionService {
             });
           const metadata = await this.sessionMetadataStore.get(sessionId);
           // The stored mode survives recovery, rewind and restart, which
-          // re-send no questionCards (a wizard session never shows cards).
+          // re-send no questionCards. An explicit `cards` wins for this turn: a
+          // client without the project page must get the question cards.
           const questionCards =
             params.questionCards ?? sessionQuestionCards(metadata);
           const knownSessionChild =

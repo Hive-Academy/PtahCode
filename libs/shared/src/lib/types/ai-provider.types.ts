@@ -18,9 +18,12 @@ export type ChatSessionRole = 'command-center';
 /**
  * Where a session's questions to the user are asked. `page` means the project
  * page shows them, so the host removes the `AskUserQuestion` tool for the
- * session. Absent keeps the classic question cards.
+ * session. `cards` keeps the classic question cards for this turn even when the
+ * session stored `page` (a client without the project page, such as a paired
+ * remote client); it is never stored. Absent falls back to the stored mode, and
+ * to the classic question cards when there is none.
  */
-export type ChatQuestionCards = 'page';
+export type ChatQuestionCards = 'page' | 'cards';
 
 /** Causes passed through host-neutral adapter methods. */
 export type SessionEndCause =
@@ -174,6 +177,12 @@ export interface AIMessageOptions {
    */
   readonly queueIntent?: 'next-turn';
   /**
+   * Where the sender of this message can answer questions. A Codex thread
+   * applies it to the open session; the Claude adapter ignores it, because a
+   * query keeps the tool list it was built with (the chat host rebuilds it).
+   */
+  readonly questionCards?: ChatQuestionCards;
+  /**
    * In-process only. Returns the text to admit; the adapter calls it at its
    * admission boundary, after any asynchronous preparation, so a sender whose
    * text can still change while the send is prepared (a session child's
@@ -244,6 +253,7 @@ export interface AISessionConfig {
   /**
    * `page`: questions go to the project page, so `SdkQueryOptionsBuilder`
    * denies `AskUserQuestion` and the permission handler refuses a call.
+   * `cards`: the classic question cards, over a stored `page`.
    */
   readonly questionCards?: ChatQuestionCards;
   /** Whether the Electron chat client can render `ptah-ui` blocks. */

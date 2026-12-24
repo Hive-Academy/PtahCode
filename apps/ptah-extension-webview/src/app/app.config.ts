@@ -34,6 +34,7 @@ import {
   ProviderAccountsStateService,
   CodexSignInService,
   CliSetupService,
+  GithubSetupService,
   MemoryPlatformLocation,
   SESSION_DATA_PROVIDER,
   WORKSPACE_COORDINATOR,
@@ -514,6 +515,7 @@ export const appConfig: ApplicationConfig = {
     { provide: MESSAGE_HANDLERS, useExisting: CodexSignInService, multi: true },
     // Guided CLI install (TASK_2026_2421): `agent:cliInstallProgress` snapshots.
     { provide: MESSAGE_HANDLERS, useExisting: CliSetupService, multi: true },
+    { provide: MESSAGE_HANDLERS, useExisting: GithubSetupService, multi: true },
     provideMarkdownRendering({ extensions: 'full' }),
     // Installs the document-level file-link listener. It acts only inside a
     // container carrying `data-ptah-file-links`, so non-agent markdown (task

@@ -15,7 +15,10 @@ export const PROJECT_PAGE_HOST_AVAILABLE = new InjectionToken<() => boolean>(
     providedIn: 'root',
     factory: () => {
       const host = inject(VSCodeService);
-      return () => host.isElectron === true;
+      // A paired remote client also reports `isElectron`, but it cannot read
+      // the project file (`harness:get-project-state` is host-only), so it
+      // keeps the classic cards.
+      return () => host.isElectron === true && host.isRemoteClient !== true;
     },
   },
 );
@@ -35,12 +38,13 @@ export function usesProjectPage(
 
 /**
  * `questionCards` for a chat start or continue: `page` for a New Project
- * wizard tab when the page host is available, otherwise absent so the
- * classic question cards stay.
+ * wizard tab when the page host is available, `cards` for a wizard tab without
+ * it (the session may have stored `page` on the desktop), otherwise absent.
  */
 export function questionCardsFor(
   tab: Pick<TabState, 'workflow'> | null | undefined,
   pageHostAvailable: boolean,
 ): ChatQuestionCards | undefined {
-  return usesProjectPage(tab, pageHostAvailable) ? 'page' : undefined;
+  if (tab?.workflow !== 'harness-new-project') return undefined;
+  return usesProjectPage(tab, pageHostAvailable) ? 'page' : 'cards';
 }

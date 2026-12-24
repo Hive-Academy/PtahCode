@@ -21,6 +21,7 @@
  * - ast: tree-sitter based code analysis
  */
 
+import { buildUnavailableNamespace } from './unavailable-namespace';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -1091,15 +1092,21 @@ export class PtahAPIBuilder {
           getSkillsRoot: () => path.join(os.homedir(), '.ptah', 'skills'),
         }),
       ),
-      webSearch: this.buildNamespaceSafe(
-        'webSearch',
-        () =>
-          new WebSearchService({
-            secretStorage: this.secretStorage,
-            workspaceProvider: this.workspaceProvider,
-            logger: this.logger,
-          }),
-      ),
+      webSearch: this.buildNamespaceSafe('webSearch', () => {
+        const service = new WebSearchService({
+          secretStorage: this.secretStorage,
+          workspaceProvider: this.workspaceProvider,
+          logger: this.logger,
+        });
+        // An explicit surface: execute_code lists the methods named here
+        // and never the fields or private methods of the service.
+        return {
+          search: (
+            query: string,
+            options?: Parameters<WebSearchService['search']>[1],
+          ) => service.search(query, options),
+        };
+      }),
       memory: this.buildNamespaceSafe('memory', () =>
         buildMemoryNamespace({
           getMemorySearch: () => this.memorySearch,
@@ -1356,20 +1363,10 @@ export class PtahAPIBuilder {
         error instanceof Error ? error.message : String(error);
       this.logger.warn(
         `[PtahAPIBuilder] Failed to build '${name}' namespace: ${errorMessage}. ` +
-          `Methods on ptah.${name} will return errors.`,
+          `The namespace reports itself as unavailable.`,
         'PtahAPIBuilder',
       );
-      return new Proxy({} as T, {
-        get: (_target, prop) => {
-          if (typeof prop === 'symbol') return undefined;
-          return (..._args: unknown[]) => {
-            throw new Error(
-              `ptah.${name}.${String(prop)}() is unavailable: the '${name}' namespace ` +
-                `failed to initialize (${errorMessage}). Other ptah namespaces are still available.`,
-            );
-          };
-        },
-      });
+      return buildUnavailableNamespace(name) as unknown as T;
     }
   }
 

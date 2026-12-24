@@ -60,6 +60,7 @@ import {
   LanePlanLimitsRpcHandlers,
   CliSetupRpcHandlers,
   BrowserProfileRpcHandlers,
+  GithubSetupRpcHandlers,
   FilePickerRpcHandlers,
   FileSystemRpcHandlers,
   FileViewRpcHandlers,
@@ -651,6 +652,14 @@ export const RPC_HANDLER_MANIFEST = [
     methods: BrowserProfileRpcHandlers.METHODS,
     requires: ['browserProfiles'],
     handler: BrowserProfileRpcHandlers,
+  },
+  {
+    // GitHub setup of the Project step. Electron-only: it is the only host that
+    // binds the setup service and its main window.
+    key: 'githubSetup',
+    methods: GithubSetupRpcHandlers.METHODS,
+    requires: ['githubSetup'],
+    handler: GithubSetupRpcHandlers,
   },
 
   // --- host-owned (unification pending) -------------------------------------

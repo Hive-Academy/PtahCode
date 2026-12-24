@@ -206,6 +206,7 @@ export * from './rpc/rpc-decision-model-catalog.types';
 // RpcMethodRegistry through `extends`.
 export * from './rpc/rpc-machines.types';
 export * from './rpc/rpc-remote-access.types';
+export * from './rpc/rpc-github-setup.types';
 
 import type {
   AgentGetLanePlanLimitsParams,
@@ -213,6 +214,7 @@ import type {
 } from './rpc/rpc-lane-plan-limits.types';
 import type { ProviderAccountRpcMethodRegistry } from './rpc/rpc-provider-accounts.types';
 import type { BotsRpcMethods } from './rpc-bots.types';
+import type { GithubSetupRpcMethodRegistry } from './rpc/rpc-github-setup.types';
 import type { MachinesRpcMethodRegistry } from './rpc/rpc-machines.types';
 import type { RemoteAccessRpcMethodRegistry } from './rpc/rpc-remote-access.types';
 export type {
@@ -1244,6 +1246,7 @@ export interface RpcMethodRegistry
     ProviderAccountRpcMethodRegistry,
     MachinesRpcMethodRegistry,
     RemoteAccessRpcMethodRegistry,
+    GithubSetupRpcMethodRegistry,
     BotsRpcMethods,
     ReviewRpcMethodRegistry,
     ReviewP2RpcMethodRegistry,
@@ -3618,6 +3621,12 @@ export interface VoiceSynthesizeParams {
   text: string;
   /** Voice id override; defaults to the configured TTS voice. */
   voice?: string;
+  /**
+   * The provider that the user agreed to. If another one is active when the
+   * host is about to synthesize, the text is not sent and the result has the
+   * code `VOICE_PROVIDER_CHANGED`. Absent: the active provider is used.
+   */
+  expectedProviderId?: 'local' | 'elevenlabs';
 }
 
 export type VoiceSynthesizeResult =
@@ -4593,6 +4602,24 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'remoteAccess:setManualOrigin': true,
   'remoteAccess:recheckManualMapping': true,
   'remoteAccess:confirmManualMappingTarget': true,
+  'github:getState': true,
+  'github:getReadiness': true,
+  'github:installCli': true,
+  'github:cancelInstall': true,
+  'github:startSignIn': true,
+  'github:cancelSignIn': true,
+  'github:signOut': true,
+  'github:openPage': true,
+  'github:listRepositories': true,
+  'github:listOwners': true,
+  'github:chooseDestination': true,
+  'github:startOperation': true,
+  'github:cancelOperation': true,
+  'github:dismissOperation': true,
+  'github:checkCreated': true,
+  'github:checkGitAccess': true,
+  'github:answerGitAccess': true,
+  'github:showFolder': true,
 };
 
 /**

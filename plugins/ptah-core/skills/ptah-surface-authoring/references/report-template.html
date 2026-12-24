@@ -93,10 +93,10 @@ footer.wrap { padding: 16px 16px 28px; font-size: 12px; }
         <p class="val">12 tasks</p>
         <p class="muted">Sample: finished since the last report.</p>
       </article>
-      <article class="card" aria-labelledby="c-progress">
+      <article class="card" aria-labelledby="c-progress" data-progress="60">
         <h3 id="c-progress">Progress</h3>
-        <p class="val key">60%</p>
-        <div class="bar" role="progressbar" aria-labelledby="c-progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="60"><i data-w="60"></i></div>
+        <p class="val key" data-progress-label></p>
+        <div class="bar" role="progressbar" aria-labelledby="c-progress" aria-valuemin="0" aria-valuemax="100"><i></i></div>
         <p class="muted">Sample: 12 of 20 tasks.</p>
       </article>
       <article class="card need" aria-labelledby="c-need">
@@ -152,34 +152,99 @@ footer.wrap { padding: 16px 16px 28px; font-size: 12px; }
 <footer class="wrap muted">Sample data - replace before publishing</footer>
 <script>
 document.querySelectorAll('[data-w]').forEach((el) => { el.style.width = el.dataset.w + '%'; });
+document.querySelectorAll('[data-progress]').forEach((card) => {
+  const progress = Math.max(0, Math.min(100, Number(card.dataset.progress) || 0));
+  card.querySelector('[data-progress-label]').textContent = progress + '%';
+  const bar = card.querySelector('[role="progressbar"]');
+  bar.setAttribute('aria-valuenow', String(progress));
+  bar.querySelector('i').style.width = progress + '%';
+});
+const CHANNEL_VARS = new Set(['--b1', '--b2', '--b3', '--bc', '--bcm']);
+const BARE_OKLCH = /^(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none)\s+(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none)\s+(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:deg|rad|grad|turn)?|none)(?:\s*\/\s*(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none))?$/i;
 let nonce = null;
+let pendingUrl = null;
+let lastSent = '';
+const textRange = document.createRange();
+const lowest = (nodes) => {
+  let max = 0;
+  for (const node of nodes) max = Math.max(max, bottomOf(node));
+  return max;
+};
+const halfLeading = (style) => {
+  const lineHeight = parseFloat(style.lineHeight);
+  if (!lineHeight) return 1;
+  return Math.max(0, (lineHeight - (parseFloat(style.fontSize) || 0)) / 2);
+};
+const bottomOf = (node) => {
+  if (node.nodeType === Node.TEXT_NODE) {
+    if (!node.nodeValue.trim()) return 0;
+    textRange.selectNodeContents(node);
+    return textRange.getBoundingClientRect().bottom + scrollY + halfLeading(getComputedStyle(node.parentElement));
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) return 0;
+  const style = getComputedStyle(node);
+  if (style.display === 'none' || style.position === 'fixed') return 0;
+  if (style.display === 'contents') return lowest(node.childNodes);
+  const box = node.getBoundingClientRect();
+  const end = box.top + scrollY + Math.max(box.height, node.scrollHeight);
+  if (style.display === 'inline') return end + halfLeading(style);
+  return end + (parseFloat(style.marginBottom) || 0);
+};
+const contentHeight = () => {
+  const body = document.body;
+  const own = getComputedStyle(body);
+  const bottom = lowest(body.childNodes);
+  const tail = ['paddingBottom', 'borderBottomWidth', 'marginBottom']
+    .reduce((sum, key) => sum + (parseFloat(own[key]) || 0), 0);
+  return Math.ceil(bottom + tail);
+};
 const sendHeight = () => {
   if (!nonce) return;
-  const px = Math.max(160, Math.min(1600,
-    Math.ceil(document.documentElement.scrollHeight)));
+  const px = Math.max(160, Math.min(1600, contentHeight()));
+  const key = nonce + ':' + px;
+  if (key === lastSent) return;
+  lastSent = key;
   parent.postMessage({ type: 'height', px, nonce }, '*');
 };
 addEventListener('message', (event) => {
   if (event.source !== parent) return;
   const data = event.data;
   if (data?.type !== 'theme' || !['light', 'dark'].includes(data.mode) ||
-      typeof data.nonce !== 'string' || !data.vars ||
+      typeof data.nonce !== 'string' || !data.nonce || !data.vars ||
       typeof data.vars !== 'object') return;
   nonce = data.nonce;
   document.documentElement.dataset.theme = data.mode;
   for (const [name, value] of Object.entries(data.vars)) {
-    if (typeof value === 'string') document.documentElement.style.setProperty(name, value);
+    if (typeof value !== 'string') continue;
+    const trimmed = value.trim();
+    const resolved = CHANNEL_VARS.has(name) && BARE_OKLCH.test(trimmed)
+      ? `oklch(${trimmed})`
+      : value;
+    document.documentElement.style.setProperty(name, resolved);
   }
   sendHeight();
+  if (pendingUrl) {
+    parent.postMessage({ type: 'open-link', url: pendingUrl, nonce }, '*');
+    pendingUrl = null;
+  }
 });
-new ResizeObserver(sendHeight).observe(document.documentElement);
+new ResizeObserver(sendHeight).observe(document.body);
+new MutationObserver(sendHeight).observe(document.body, {
+  subtree: true, childList: true, characterData: true, attributes: true,
+});
 addEventListener('click', (event) => {
+  if (parent === window) return;
   const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
   if (!link) return;
   const url = new URL(link.href, location.href);
   if (!['http:', 'https:'].includes(url.protocol)) return;
+  if (url.href.split('#')[0] === location.href.split('#')[0]) return;
   event.preventDefault();
-  if (nonce) parent.postMessage({ type: 'open-link', url: url.href, nonce }, '*');
+  if (nonce) {
+    parent.postMessage({ type: 'open-link', url: url.href, nonce }, '*');
+  } else {
+    pendingUrl = url.href;
+  }
 });
 </script>
 </body>

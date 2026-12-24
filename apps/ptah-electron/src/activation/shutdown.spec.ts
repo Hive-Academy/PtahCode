@@ -25,6 +25,7 @@ import {
 import { createEmptyBootRefs } from './boot-coordinator';
 import type { BootRefs } from './boot-coordinator';
 import {
+  GITHUB_SETUP_STOP_BUDGET_MS,
   CHAT_SESSION_DISPOSE_BUDGET_MS,
   CODEX_SIGN_IN_STOP_BUDGET_MS,
   MCP_GATEWAY_DISPOSE_BUDGET_MS,
@@ -1257,5 +1258,68 @@ describe('will-quit — MCP gateway dispose (TASK_2026_979 B23)', () => {
       expect.stringContaining('MCP gateway dispose failed'),
       'stdio host gone',
     );
+  });
+});
+
+describe('GitHub setup quit', () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    kill.mockReset().mockResolvedValue(undefined);
+    pids.mockReset().mockReturnValue([]);
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+  it('starts GitHub stop beside other stops and waits for settlement', async () => {
+    const order: string[] = [];
+    const deps = quitDeps(minimalRefs(order));
+    let settle!: (outcome: 'unconfirmed') => void;
+    const stop = jest.fn(
+      () =>
+        new Promise<'unconfirmed'>((resolve) => {
+          settle = resolve;
+        }),
+    );
+    deps.refs.githubSetup = { terminateAll: stop };
+    expect(requiresDeferredDisposal(deps.refs)).toBe(true);
+    expect(handleWillQuit(deps)).toBe(false);
+    expect(stop).toHaveBeenCalledTimes(1);
+    await flushMicrotasks();
+    expect(deps.quit).not.toHaveBeenCalled();
+    expect(order).toContain('sqliteConnection');
+    settle('unconfirmed');
+    await flushMicrotasks();
+    expect(deps.quit).toHaveBeenCalledTimes(1);
+    expect(console.warn).toHaveBeenCalledWith(
+      '[Ptah Electron] GitHub shutdown remains unconfirmed',
+    );
+  });
+  it('bounds a hung GitHub stop without clearing its retained ref', async () => {
+    const deps = quitDeps(minimalRefs([]));
+    const service = {
+      terminateAll: jest.fn(() => new Promise<'confirmed'>(() => undefined)),
+    };
+    deps.refs.githubSetup = service;
+    expect(handleWillQuit(deps)).toBe(false);
+    await jest.advanceTimersByTimeAsync(GITHUB_SETUP_STOP_BUDGET_MS);
+    await flushMicrotasks();
+    expect(deps.quit).toHaveBeenCalledTimes(1);
+    expect(deps.refs.githubSetup).toBe(service);
+  });
+  it('continues after GitHub stop rejects or throws', async () => {
+    for (const terminateAll of [
+      () => Promise.reject(new Error('fixture')),
+      () => {
+        throw new Error('fixture');
+      },
+    ]) {
+      const deps = quitDeps(minimalRefs([]));
+      deps.refs.githubSetup = { terminateAll };
+      expect(handleWillQuit(deps)).toBe(false);
+      await flushMicrotasks();
+      expect(deps.quit).toHaveBeenCalledTimes(1);
+    }
   });
 });

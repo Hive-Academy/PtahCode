@@ -524,6 +524,67 @@ describe('DecisionViewComponent', () => {
       );
     });
 
+    it('uses the simple option title in the coverage table and profile headings in Simple view, and the technical label in Technical view', () => {
+      const simpleBuildPath = buildPath();
+      simpleBuildPath.options[0] = {
+        ...simpleBuildPath.options[0],
+        simple: {
+          label: 'Ready-made data platform',
+          meaning: 'Sign-in, data and files come ready.',
+        },
+      };
+      simpleBuildPath.options[1] = {
+        ...simpleBuildPath.options[1],
+        simple: {
+          label: 'Ready-made live-data platform',
+          meaning: 'Screens update live.',
+        },
+      };
+      setup([simpleBuildPath]);
+      const colHeaders = () =>
+        Array.from(el.querySelectorAll('table th[scope="col"]')).map((h) =>
+          h.textContent?.trim(),
+        );
+      const profileHeadings = () =>
+        Array.from(el.querySelectorAll('[data-testid="profile"] h4')).map((h) =>
+          h.textContent?.trim(),
+        );
+
+      expect(colHeaders()).toEqual([
+        'Part',
+        'Ready-made data platform',
+        'Ready-made live-data platform',
+        'Custom application',
+      ]);
+      expect(
+        el.querySelector('table tbody td')?.getAttribute('data-label'),
+      ).toBe('Ready-made data platform');
+      expect(profileHeadings()).toEqual([
+        'Ready-made data platform',
+        'Ready-made live-data platform',
+        'Custom application',
+      ]);
+
+      localStorage.setItem('ptah.projectView.v1', 'technical');
+      fixture.destroy();
+      TestBed.resetTestingModule();
+      setup([simpleBuildPath]);
+      expect(colHeaders()).toEqual([
+        'Part',
+        'Supabase',
+        'Convex',
+        'Custom application',
+      ]);
+      expect(
+        el.querySelector('table tbody td')?.getAttribute('data-label'),
+      ).toBe('Supabase');
+      expect(profileHeadings()).toEqual([
+        'Supabase',
+        'Convex',
+        'Custom application',
+      ]);
+    });
+
     it('shows the profile lines and "not confirmed" visibly by default', () => {
       setup([buildPath()]);
       const profile = el.querySelector(

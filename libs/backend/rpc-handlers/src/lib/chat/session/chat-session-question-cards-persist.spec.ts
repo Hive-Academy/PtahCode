@@ -148,6 +148,18 @@ describe('stored project-page question mode', () => {
     expect(resumeSession.mock.calls[0][1].questionCards).toBe('page');
   });
 
+  it('lets an explicit cards win over the stored page for that turn only', async () => {
+    const { subject, resumeSession } = service(WIZARD);
+    const turn = { sessionId, tabId, workspacePath };
+    await subject['autoResumeIfInactive'](sessionId, tabId, 'remote', {
+      ...turn,
+      questionCards: 'cards',
+    });
+    await subject['autoResumeIfInactive'](sessionId, tabId, 'desktop', turn);
+    expect(resumeSession.mock.calls[0][1].questionCards).toBe('cards');
+    expect(resumeSession.mock.calls[1][1].questionCards).toBe('page');
+  });
+
   it.each([
     ['a normal chat', NORMAL],
     ['a record with an unknown value', DAMAGED],

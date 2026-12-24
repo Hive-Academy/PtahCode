@@ -770,9 +770,10 @@ export interface SessionMetadata extends SessionEvidence {
    * `page` for a session that started with its questions on the project page
    * (the New Project wizard). Written only for such sessions, so a normal chat
    * never carries it. Optional: older records and older readers ignore it. Read
-   * it through {@link sessionQuestionCards}, which drops any other value.
+   * it through {@link sessionQuestionCards}, which drops any other value. The
+   * per-turn `cards` override is never stored.
    */
-  readonly questionCards?: ChatQuestionCards;
+  readonly questionCards?: 'page';
 }
 
 /**
@@ -782,7 +783,7 @@ export interface SessionMetadata extends SessionEvidence {
  */
 export function sessionQuestionCards(
   metadata: Pick<SessionMetadata, 'questionCards'> | null | undefined,
-): ChatQuestionCards | undefined {
+): 'page' | undefined {
   return metadata?.questionCards === 'page' ? 'page' : undefined;
 }
 
@@ -1752,12 +1753,15 @@ export class SessionMetadataStore {
    * A non-empty `title` (the caller's chat title, the way `create` receives the
    * Claude name) fills a missing name and replaces a name that is still the
    * session id; a stored name that differs from the session id always wins.
+   * `questionCards: 'page'` is stored in the same queued write as the identity,
+   * so a failed or concurrent write never leaves the mode out of the row.
    */
   async updateCodexExecution(
     sessionId: SessionId,
     updater: (current: CodexExecution | undefined) => CodexExecution,
     thread?: CodexThreadRecordUpdater,
     title?: string,
+    questionCards?: ChatQuestionCards,
   ): Promise<void> {
     const startLineage = this.codexStartLineage.getStore();
     let kind: SessionMetadataChangeKind = 'created';
@@ -1880,6 +1884,7 @@ export class SessionMetadataStore {
         workspaceId,
         providerId: existing?.providerId ?? stored?.providerId ?? execution.providerId,
         codexExecution: stored ?? execution,
+        ...(questionCards === 'page' ? { questionCards: 'page' as const } : {}),
         ...(!stored ? { credentialKind: nativeSessionCredentialKind(execution.providerId) } : {}),
         ...(existing?.codexUsageCheckpoint
           ? { codexUsageCheckpoint: existing.codexUsageCheckpoint }

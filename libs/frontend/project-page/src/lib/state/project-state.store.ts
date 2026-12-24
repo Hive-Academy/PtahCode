@@ -146,6 +146,7 @@ export class ProjectStateStore {
 
   private async pull(rootKey: string, workspaceRoot: string): Promise<void> {
     const pushesBefore = this.pushCount.get(rootKey) ?? 0;
+    const rejectionBefore = this.entry(rootKey)().rejection;
     try {
       const response = await this.rpc.call('harness:get-project-state', {
         workspaceRoot,
@@ -163,12 +164,25 @@ export class ProjectStateStore {
         return;
       }
       if ((this.pushCount.get(rootKey) ?? 0) !== pushesBefore) {
-        // A push arrived while the read was in flight. It is newer, so the
-        // reply must not replace it (even a missing or other-project reply).
+        // A newer state push arrived while the read was in flight. Keep it,
+        // even when the reply is missing or from another project.
         this.patch(rootKey, { loading: false, error: null });
         return;
       }
+      // A refused patch writes nothing, so the reply is still the file as it is.
+      // Apply it and keep a rejection that arrived while the read was in flight.
+      const rejectionNow = this.entry(rootKey)().rejection;
       this.applyPull(rootKey, data.result);
+      // A file written after the refusal is a retry that worked: the refusal
+      // is old, and the next push of that revision cannot clear it.
+      // A date that cannot be read counts as "not later": the refusal stays.
+      const retriedSince =
+        data.result.kind === 'ok' &&
+        rejectionNow !== null &&
+        Date.parse(data.result.state.updatedAt) > Date.parse(rejectionNow.at);
+      if (rejectionNow !== rejectionBefore && !retriedSince) {
+        this.patch(rootKey, { rejection: rejectionNow });
+      }
     } catch {
       // degradation-audit: reported - the page shows "Could not read the project file" with Retry.
       this.patch(rootKey, {

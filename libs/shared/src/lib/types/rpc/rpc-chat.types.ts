@@ -120,7 +120,8 @@ export interface ChatStartParams extends ChatPromptProvenance {
   sessionRole?: ChatSessionRole;
   /**
    * `page`: the project page shows this session's questions, so the host
-   * removes the `AskUserQuestion` tool. Absent keeps the question cards.
+   * removes the `AskUserQuestion` tool. `cards`: keep the question cards, even
+   * if the session stored `page`. Absent uses the stored mode, else the cards.
    */
   questionCards?: ChatQuestionCards;
   /** Whether the Electron chat client can render `ptah-ui` blocks. */
