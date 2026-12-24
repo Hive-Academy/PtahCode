@@ -26,7 +26,7 @@ import {
   MessageSquare,
   RefreshCw,
 } from 'lucide-angular';
-import { PtahTooltipDirective } from '@ptah-extension/ui';
+import { PtahTooltipDirective, PtahButtonDirective } from '@ptah-extension/ui';
 import { isWorking } from '../project/project-step.store';
 import { SetupProgressStore } from '../ready/setup-progress.store';
 import { OnboardingWorkspaceStore } from './onboarding-workspace.store';
@@ -54,6 +54,7 @@ import { WorkspaceHeaderComponent } from './workspace-header.component';
     RouterLink,
     WorkspaceHeaderComponent,
     LucideAngularModule,
+    PtahButtonDirective,
     PtahTooltipDirective,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -183,7 +184,9 @@ import { WorkspaceHeaderComponent } from './workspace-header.component';
       @if (setupBar()) {
         <button
           type="button"
-          class="btn btn-ghost btn-xs text-xs"
+          ptahButton
+          variant="ghost"
+          size="xs"
           data-testid="onboarding-back-to-chat"
           ptahTooltip="Back to chat"
           aria-label="Back to chat"
@@ -219,7 +222,9 @@ import { WorkspaceHeaderComponent } from './workspace-header.component';
           <button
             #retryButton
             type="button"
-            class="btn btn-xs"
+            ptahButton
+            variant="secondary"
+            size="xs"
             (click)="progress.retry()"
           >
             <lucide-angular

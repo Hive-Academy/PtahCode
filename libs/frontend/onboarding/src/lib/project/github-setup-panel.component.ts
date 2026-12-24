@@ -255,7 +255,7 @@ const NO_AUTO_INSTALL =
             @if (readiness()?.cli?.manualSignIn; as commands) {
               @if (commands.posix; as command) {
                 <div class="command">
-                  <span class="label">POSIX shell</span
+                  <span class="shell-name">POSIX shell</span
                   ><code>{{ command }}</code
                   ><button
                     ptahButton
@@ -271,7 +271,8 @@ const NO_AUTO_INSTALL =
               }
               @if (commands.powershell; as command) {
                 <div class="command">
-                  <span class="label">PowerShell</span><code>{{ command }}</code
+                  <span class="shell-name">PowerShell</span
+                  ><code>{{ command }}</code
                   ><button
                     ptahButton
                     type="button"
@@ -357,7 +358,7 @@ const NO_AUTO_INSTALL =
       flex: 1;
     }
     .status,
-    .label {
+    .shell-name {
       font-size: var(--ptah-text-label-size);
       line-height: var(--ptah-text-label-leading);
     }

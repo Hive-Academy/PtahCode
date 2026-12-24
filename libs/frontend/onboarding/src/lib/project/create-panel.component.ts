@@ -15,7 +15,11 @@ import type {
   GithubOwnerChoice,
   GithubStartOperationParams,
 } from '@ptah-extension/shared';
-import { PtahButtonDirective } from '@ptah-extension/ui';
+import {
+  PtahButtonDirective,
+  PtahInputDirective,
+  PtahSelectDirective,
+} from '@ptah-extension/ui';
 import {
   ChevronDown,
   ChevronRight,
@@ -45,6 +49,8 @@ let nextCreateId = 0;
   standalone: true,
   imports: [
     PtahButtonDirective,
+    PtahInputDirective,
+    PtahSelectDirective,
     DestinationFieldComponent,
     LucideAngularModule,
   ],
@@ -61,14 +67,16 @@ let nextCreateId = 0;
         <input
           [id]="id + '-name'"
           type="text"
-          class="input input-bordered w-full min-w-0 text-sm leading-5 aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
+          ptahInput
+          size="md"
+          class="w-full min-w-0 aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
           autocomplete="off"
           spellcheck="false"
           [value]="draft().name"
           [readOnly]="busy()"
           [attr.aria-disabled]="busy() ? 'true' : null"
           (input)="changeText('name', $event)"
-          [attr.aria-invalid]="errors().name ? 'true' : null"
+          [invalid]="!!errors().name"
           [attr.aria-describedby]="errors().name ? id + '-name-error' : null"
         />
       </label>
@@ -195,12 +203,14 @@ let nextCreateId = 0;
           >Owner
           <select
             [id]="id + '-owner'"
-            class="select select-bordered w-full min-w-0 text-sm leading-5 aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
+            ptahSelect
+            size="md"
+            class="w-full min-w-0 aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
             [attr.aria-disabled]="busy() ? 'true' : null"
             (mousedown)="blockWhileBusy($event)"
             (keydown)="blockWhileBusy($event)"
             (change)="changeOwner($event)"
-            [attr.aria-invalid]="errors().owner ? 'true' : null"
+            [invalid]="!!errors().owner"
             [attr.aria-describedby]="
               errors().owner ? id + '-owner-error' : null
             "
@@ -235,12 +245,14 @@ let nextCreateId = 0;
           <input
             [id]="id + '-description'"
             type="text"
-            class="input input-bordered w-full min-w-0 text-sm leading-5 aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
+            ptahInput
+            size="md"
+            class="w-full min-w-0 aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
             [value]="draft().description ?? ''"
             [readOnly]="busy()"
             [attr.aria-disabled]="busy() ? 'true' : null"
             (input)="changeText('description', $event)"
-            [attr.aria-invalid]="errors().description ? 'true' : null"
+            [invalid]="!!errors().description"
             [attr.aria-describedby]="
               errors().description ? id + '-description-error' : null
             "

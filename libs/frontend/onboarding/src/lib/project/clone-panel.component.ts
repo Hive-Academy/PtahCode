@@ -13,7 +13,7 @@ import type {
   GithubRepositoryRef,
   GithubRepositorySummary,
 } from '@ptah-extension/shared';
-import { PtahButtonDirective } from '@ptah-extension/ui';
+import { PtahButtonDirective, PtahInputDirective } from '@ptah-extension/ui';
 import { Globe, Lock, LucideAngularModule, RefreshCw } from 'lucide-angular';
 import { DestinationFieldComponent } from './destination-field.component';
 
@@ -32,6 +32,7 @@ function sameRepository(a: GithubRepositoryRef, b: GithubRepositoryRef) {
   standalone: true,
   imports: [
     PtahButtonDirective,
+    PtahInputDirective,
     DestinationFieldComponent,
     LucideAngularModule,
   ],
@@ -50,7 +51,9 @@ function sameRepository(a: GithubRepositoryRef, b: GithubRepositoryRef) {
       <input
         [id]="id + '-search'"
         type="text"
-        class="input input-bordered w-full min-w-0 text-sm leading-5 aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
+        ptahInput
+        size="md"
+        class="w-full min-w-0 aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
         placeholder="Search, or paste owner/name or a URL"
         autocomplete="off"
         spellcheck="false"
@@ -58,7 +61,7 @@ function sameRepository(a: GithubRepositoryRef, b: GithubRepositoryRef) {
         [readOnly]="busy()"
         [attr.aria-disabled]="busy() ? 'true' : null"
         (input)="changeSearch($event)"
-        [attr.aria-invalid]="searchError() ? 'true' : null"
+        [invalid]="!!searchError()"
         [attr.aria-describedby]="searchError() ? id + '-error' : null"
       />
       @if (searchError()) {

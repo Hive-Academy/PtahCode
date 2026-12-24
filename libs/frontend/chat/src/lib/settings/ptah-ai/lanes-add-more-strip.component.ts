@@ -225,8 +225,8 @@ let nextStripId = 0;
                   @if (openId() === row.id) {
                     <div content>
                       @if (installer(row.cli); as id) {
-                        <div class="grid gap-2">
-                          <div class="flex items-center justify-between gap-2">
+                        <div class="grid gap-[var(--ptah-space-2)]">
+                          <div class="flex items-center justify-between gap-[var(--ptah-space-2)]">
                             <span class="min-w-0 truncate text-sm font-semibold" [title]="row.name">{{ row.name }}</span>
                             <button ptahButton type="button" size="sm" (click)="close(row.id)" [attr.aria-label]="'Close guide for ' + row.name">Close</button>
                           </div>

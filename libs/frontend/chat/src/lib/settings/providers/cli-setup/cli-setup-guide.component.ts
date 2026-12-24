@@ -57,10 +57,10 @@ let nextGuideId = 0;
       @if (mode() === 'manual') {
         <section
           data-glass-surface="content"
-          class="grid gap-2 rounded border border-base-300 p-3"
+          class="grid gap-[var(--ptah-space-2)] rounded border border-base-300 p-[var(--ptah-space-3)]"
           [attr.aria-labelledby]="headingId"
         >
-          <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center justify-between gap-[var(--ptah-space-2)]">
             @if (headingLevel() === 2) {
               <h2 [id]="headingId" class="text-sm font-semibold">
                 Do it myself
@@ -73,7 +73,7 @@ let nextGuideId = 0;
             <div
               role="group"
               [attr.aria-label]="'Install method for ' + entry().displayName"
-              class="flex flex-wrap gap-1"
+              class="flex flex-wrap gap-[var(--ptah-space-1)]"
             >
               @for (method of methods(); track method.id) {
                 <button
@@ -91,7 +91,7 @@ let nextGuideId = 0;
             </div>
           </div>
           <div
-            class="flex items-center gap-2 rounded border border-base-300 bg-base-200 p-2"
+            class="flex items-center gap-[var(--ptah-space-2)] rounded border border-base-300 bg-base-200 p-[var(--ptah-space-2)]"
           >
             <code
               class="min-w-0 flex-1 break-all select-all font-mono text-xs"
@@ -124,7 +124,7 @@ let nextGuideId = 0;
                 {{ method.label }}
               </summary>
               <div
-                class="flex items-center gap-2 rounded border border-base-300 bg-base-200 p-2"
+                class="flex items-center gap-[var(--ptah-space-2)] rounded border border-base-300 bg-base-200 p-[var(--ptah-space-2)]"
               >
                 <code
                   class="min-w-0 flex-1 break-all select-all font-mono text-xs"
@@ -146,9 +146,9 @@ let nextGuideId = 0;
             }}</code>
             to sign in. Restart Ptah if it does not find the tool.
           </p>
-          <div class="flex flex-wrap gap-2 text-xs">
+          <div class="flex flex-wrap gap-[var(--ptah-space-2)] text-xs">
             <a
-              class="link link-primary inline-flex min-h-6 items-center gap-1"
+              class="link link-primary inline-flex min-h-6 items-center gap-[var(--ptah-space-1)]"
               [href]="entry().docsUrl"
               target="_blank"
               rel="noopener noreferrer"
@@ -170,7 +170,7 @@ let nextGuideId = 0;
               </summary>
               <p class="text-sm">{{ entry().accountRequirement }}</p>
               <p class="text-sm">{{ selected().label }}</p>
-              <ul class="list-disc pl-4 text-sm">
+              <ul class="list-disc pl-[var(--ptah-space-4)] text-sm">
                 @for (tip of tips(); track $index) {
                   <li>{{ tip }}</li>
                 }
