@@ -149,8 +149,6 @@ setTimeout(function () { console.log(JSON.stringify(out)); process.exit(0); }, 8
   }, 20000);
 
   it('starts with the collect, lock and freeze text', () => {
-    expect(SANDBOX_WORKER_SOURCE).toContain(
-      WORKER_PRELUDE_SOURCE.trim().slice(0, 40),
-    );
+    expect(SANDBOX_WORKER_SOURCE).toContain(WORKER_PRELUDE_SOURCE);
   });
 });

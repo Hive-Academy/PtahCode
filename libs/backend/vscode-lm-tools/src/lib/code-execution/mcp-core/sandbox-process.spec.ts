@@ -588,8 +588,9 @@ describe('execution process environment and flags', () => {
   });
 
   // The limit of a Windows command line is 32767 characters. Measured with the
-  // quoting rules of Windows: source 24803, flags 92; the whole line is 25254
-  // with a 260-character program path and 25044 with a typical path.
+  // quoting rules of Windows: the source is about 27900 characters and the flags
+  // 92, so the line stays below 32767 even with a 260-character program path.
+  // The cap below leaves a small margin: recalculate before you raise it.
   it('keeps the process source small enough for a Windows command line', () => {
     expect(buildSandboxMainSource().length).toBeLessThan(28_000);
   });
@@ -969,5 +970,145 @@ describe('real execution process', () => {
     expect(out).toContain('"k":"e"');
     expect(out).toContain('not in force');
     expect(out).not.toContain('"v":"7"');
+  });
+});
+
+describe('runInSandbox: failed start report', () => {
+  function watch(overrides: Partial<SandboxRunOptions> = {}) {
+    const onStartupFailure = jest.fn();
+    const run = setup({ onStartupFailure, ...overrides });
+    return { ...run, onStartupFailure };
+  }
+
+  it.each([
+    ['a kill signal', null, 'SIGKILL'],
+    ['an exit code 1', 1, null],
+  ])(
+    'does not report when the process ends with %s before the last data',
+    async (_name, code, signal) => {
+      const { child, result, onStartupFailure } = watch();
+      // The order that a fast run can have: exit, then data, then close.
+      child.emit('exit', code, signal);
+      child.send('D\t{"k":"u"}');
+      await expect(result).resolves.toEqual({ k: 'u' });
+      child.emit('close', code, signal);
+      await tick();
+      expect(onStartupFailure).not.toHaveBeenCalled();
+    },
+  );
+
+  /** Resolves when the host has stopped the process and `close` came. */
+  const closed = (child: FakeProcess): Promise<void> =>
+    new Promise((resolve) => child.once('close', () => resolve()));
+
+  it('does not report when the host stops the run after a valid frame', async () => {
+    const controller = new AbortController();
+    const run = watch({ signal: controller.signal });
+    const done = closed(run.child);
+    run.child.send('L\tlog\t"hello"');
+    await tick();
+    controller.abort();
+    await expect(run.result).rejects.toThrow('cancelled!');
+    await done;
+    await tick();
+    expect(run.onStartupFailure).not.toHaveBeenCalled();
+  });
+
+  it('does not report when an abort stops the run before the first frame', async () => {
+    const controller = new AbortController();
+    const run = watch({ signal: controller.signal });
+    const done = closed(run.child);
+    controller.abort();
+    await expect(run.result).rejects.toThrow('cancelled!');
+    await done;
+    await tick();
+    expect(run.onStartupFailure).not.toHaveBeenCalled();
+  });
+
+  it('does not report when the time limit stops the run before the first frame', async () => {
+    const run = watch({ timeoutMs: 20 });
+    const done = closed(run.child);
+    await expect(run.result).rejects.toThrow('timeout!');
+    await done;
+    await tick();
+    expect(run.onStartupFailure).not.toHaveBeenCalled();
+  });
+
+  it('reports once when the launch throws', async () => {
+    const onStartupFailure = jest.fn();
+    await expect(
+      runInSandbox(
+        {
+          source: 'return 1',
+          shapeJson: '{}',
+          scope: new Set(),
+          timeoutMs: 1000,
+          timeoutMessage: 't',
+          cancelledMessage: 'c',
+          invoke: async () => '',
+          onLog: () => undefined,
+          onStartupFailure,
+        },
+        () => {
+          throw new Error('spawn failed');
+        },
+      ),
+    ).rejects.toThrow('unavailable');
+    expect(onStartupFailure).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports an error event before the first frame', async () => {
+    const { child, result, onStartupFailure } = watch();
+    child.emit('error', new Error('ENOENT'));
+    await expect(result).rejects.toThrow('could not start');
+    expect(onStartupFailure).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not report an error event after a valid frame', async () => {
+    const { child, result, onStartupFailure } = watch();
+    child.send('L\tlog\t"hello"');
+    await tick();
+    child.emit('error', new Error('late'));
+    await expect(result).rejects.toThrow('could not start');
+    expect(onStartupFailure).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an exit with an error', 1, null],
+    ['a kill signal', null, 'SIGKILL'],
+    ['an exit code 0', 0, null],
+  ])('reports an end without any frame (%s)', async (_name, code, signal) => {
+    const { child, result, onStartupFailure } = watch();
+    child.end(code, signal);
+    await expect(result).rejects.toThrow('stopped unexpectedly');
+    expect(onStartupFailure).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports output that is not a frame, also when the process then exits', async () => {
+    const { child, result, onStartupFailure } = watch();
+    child.send('usage: node [options]');
+    await expect(result).rejects.toThrow();
+    child.end(1, null);
+    await tick();
+    expect(onStartupFailure).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not report an end after a valid frame', async () => {
+    const { child, result, onStartupFailure } = watch();
+    child.send('L\tlog\t"hello"');
+    await tick();
+    child.end(null, 'SIGKILL');
+    await expect(result).rejects.toThrow('stopped unexpectedly');
+    expect(onStartupFailure).not.toHaveBeenCalled();
+  });
+
+  it('ignores a callback that throws', async () => {
+    const { child, result } = watch({
+      onStartupFailure: () => {
+        throw new Error('callback failed');
+      },
+    });
+    child.end(1, null);
+    await expect(result).rejects.toThrow('stopped unexpectedly');
   });
 });
