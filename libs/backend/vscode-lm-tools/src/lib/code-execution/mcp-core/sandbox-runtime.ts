@@ -56,7 +56,10 @@ export interface SandboxRuntimeConfig {
    * this fact in its one warning, with the other facts of the choice.
    */
   readonly bundledMissing?: boolean | undefined;
-  /** Receives one warning when a runtime without network denial is used. */
+  /**
+   * Receives the one warning of a choice: a runtime without network denial is
+   * used, or the bundled runtime failed or is missing and the host runtime is used.
+   */
   readonly warn?: ((message: string) => void) | undefined;
 }
 
