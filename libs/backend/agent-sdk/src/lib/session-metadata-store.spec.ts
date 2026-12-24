@@ -3493,11 +3493,13 @@ describe('SessionMetadataStore', () => {
           sessionId: 'new-c',
           workspaceId: WORKSPACE,
           name: 'child',
-          isChildSession: true,
           workingDirectory: '/work/tree',
           childLimit: limit,
         }),
       );
+      expect(record?.isChildSession).toBeUndefined();
+      const listed = await store.getForWorkspace(WORKSPACE);
+      expect(listed.map((m) => m.sessionId)).toEqual(['new-c']);
     });
 
     it('create writes the limit in the first write of a new record', async () => {
@@ -3608,7 +3610,9 @@ describe('SessionMetadataStore', () => {
 
       const record = await store.get('c');
       expect(record?.childLimit).toEqual(limit);
-      expect(record?.isChildSession).toBe(true);
+      expect(record?.isChildSession).toBeUndefined();
+      const listed = await store.getForWorkspace(WORKSPACE);
+      expect(listed.map((m) => m.sessionId)).toEqual(['c']);
     });
 
     it('keeps the first limit and leaves the record unchanged', async () => {

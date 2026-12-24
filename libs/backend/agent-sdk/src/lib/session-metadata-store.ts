@@ -3636,9 +3636,10 @@ export class SessionMetadataStore {
    * Store the limit of a child session. Write once: a record that is already
    * stored stays, so a child cannot change it with a later save. A missing
    * record is created in the same serialized write when `create` is given
-   * (a child record with the limit), so a crash right after the real session
-   * id resolves cannot leave a limited child with no record. Without
-   * `create`, a missing record returns `'missing'`.
+   * (with the limit, and without `isChildSession`, so the session stays in the
+   * default list), so a crash right after the real session id resolves cannot
+   * leave a limited child with no record. Without `create`, a missing record
+   * returns `'missing'`.
    */
   async setChildLimit(
     sessionId: string,
@@ -3672,7 +3673,6 @@ export class SessionMetadataStore {
         lastActiveAt: now,
         totalCost: 0,
         totalTokens: { input: 0, output: 0 },
-        isChildSession: true,
         ...(blankToUndefined(create.workingDirectory)
           ? { workingDirectory: create.workingDirectory }
           : {}),
