@@ -1,6 +1,7 @@
 import {
   blockProfileDebugPort,
   classifyHost,
+  createCachedLookup,
   hostBlockedReason,
   resolveHostClass,
   urlBlockedReason,
@@ -214,5 +215,88 @@ describe('blockProfileDebugPort', () => {
     ).resolves.toBeUndefined();
     release();
     await expect(urlBlockedReason(urls[0], true)).resolves.toBeUndefined();
+  });
+});
+
+describe('createCachedLookup', () => {
+  const ALL = { all: true } as const;
+  let time: number;
+  const now = (): number => time;
+
+  beforeEach(() => {
+    time = 1_000;
+  });
+
+  it('shares a lookup in progress and keeps the answer until it expires', async () => {
+    const lookup = lookupOf('10.0.0.7');
+    const cached = createCachedLookup({ lookup, now, ttlMs: 30_000 });
+    const answers = await Promise.all(
+      Array.from({ length: 50 }, () => cached('cdn.example', ALL)),
+    );
+    expect(answers.every((a) => a[0].address === '10.0.0.7')).toBe(true);
+    expect(lookup).toHaveBeenCalledTimes(1);
+    time += 29_999;
+    await cached('cdn.example', ALL);
+    expect(lookup).toHaveBeenCalledTimes(1);
+    time += 1;
+    await cached('cdn.example', ALL);
+    expect(lookup).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a failure only for a short time', async () => {
+    const lookup = jest
+      .fn<ReturnType<HostLookup>, Parameters<HostLookup>>()
+      .mockRejectedValueOnce(Object.assign(new Error('x'), { code: 'EAI_AGAIN' }))
+      .mockResolvedValue([{ address: '93.184.216.34' }]);
+    const cached = createCachedLookup({ lookup, now, failureTtlMs: 2_000 });
+    await expect(cached('flaky.example', ALL)).rejects.toThrow('x');
+    await expect(cached('flaky.example', ALL)).rejects.toThrow('x');
+    expect(lookup).toHaveBeenCalledTimes(1);
+    time += 2_000;
+    await expect(cached('flaky.example', ALL)).resolves.toEqual([
+      { address: '93.184.216.34' },
+    ]);
+    expect(lookup).toHaveBeenCalledTimes(2);
+  });
+
+  it('starts a new lookup when a pending one runs past the lookup timeout', async () => {
+    const lookup = jest
+      .fn<ReturnType<HostLookup>, Parameters<HostLookup>>()
+      .mockReturnValueOnce(new Promise(() => undefined))
+      .mockResolvedValue([{ address: '93.184.216.34' }]);
+    const cached = createCachedLookup({ lookup, now });
+    void cached('slow.example', ALL);
+    await Promise.resolve();
+    time += 5_000;
+    await expect(cached('slow.example', ALL)).resolves.toHaveLength(1);
+    expect(lookup).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps at most maxEntries names and drops the oldest first', async () => {
+    const lookup = lookupOf('93.184.216.34');
+    const cached = createCachedLookup({ lookup, now, maxEntries: 2 });
+    await cached('a.example', ALL);
+    await cached('b.example', ALL);
+    await cached('c.example', ALL);
+    expect(lookup).toHaveBeenCalledTimes(3);
+    await cached('c.example', ALL);
+    await cached('b.example', ALL);
+    expect(lookup).toHaveBeenCalledTimes(3);
+    await cached('a.example', ALL);
+    expect(lookup).toHaveBeenCalledTimes(4);
+  });
+
+  it('applies a changed allowLocalhost value at once, with the cached answer', async () => {
+    const lookup = lookupOf('127.0.0.1');
+    const cached = createCachedLookup({ lookup, now });
+    const url = new URL('https://dev.example/app.js');
+    await expect(urlBlockedReason(url, false, cached)).resolves.toMatch(
+      /local or private network address/,
+    );
+    await expect(urlBlockedReason(url, true, cached)).resolves.toBeUndefined();
+    await expect(urlBlockedReason(url, false, cached)).resolves.toMatch(
+      /local or private network address/,
+    );
+    expect(lookup).toHaveBeenCalledTimes(1);
   });
 });

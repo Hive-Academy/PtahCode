@@ -98,6 +98,69 @@ export async function resolveHostClass(
   }
 }
 
+export interface CachedLookupOptions {
+  /** Lifetime of a successful answer. */
+  readonly ttlMs?: number;
+  /** Lifetime of a failed answer, so a burst of requests shares one failure. */
+  readonly failureTtlMs?: number;
+  /** Most names kept. The oldest entry goes first. */
+  readonly maxEntries?: number;
+  readonly lookup?: HostLookup;
+  readonly now?: () => number;
+}
+
+interface CachedAnswer {
+  readonly addresses: Promise<ReadonlyArray<{ address: string }>>;
+  expiresAt: number;
+}
+
+/**
+ * A {@link HostLookup} that keeps each answer for a short time and shares a
+ * lookup that is in progress. Callers that use it with {@link urlBlockedReason}
+ * still decide on the current allowLocalhost value, because only addresses are
+ * kept. A pending lookup is shared for at most the lookup timeout.
+ */
+export function createCachedLookup(
+  options: CachedLookupOptions = {},
+): HostLookup {
+  const {
+    ttlMs = 30_000,
+    failureTtlMs = 2_000,
+    maxEntries = 256,
+    lookup = systemLookup,
+    now = Date.now,
+  } = options;
+  const answers = new Map<string, CachedAnswer>();
+  return (hostname, lookupOptions) => {
+    const time = now();
+    const cached = answers.get(hostname);
+    if (cached !== undefined && cached.expiresAt > time) {
+      return cached.addresses;
+    }
+    answers.delete(hostname);
+    for (const oldest of answers.keys()) {
+      if (answers.size < maxEntries) {
+        break;
+      }
+      answers.delete(oldest);
+    }
+    const answer: CachedAnswer = {
+      addresses: Promise.resolve().then(() => lookup(hostname, lookupOptions)),
+      expiresAt: time + Math.min(ttlMs, DNS_LOOKUP_TIMEOUT_MS),
+    };
+    answers.set(hostname, answer);
+    answer.addresses.then(
+      () => {
+        answer.expiresAt = now() + ttlMs;
+      },
+      () => {
+        answer.expiresAt = now() + Math.min(ttlMs, failureTtlMs);
+      },
+    );
+    return answer.addresses;
+  };
+}
+
 const profileDebugPorts = new Set<number>();
 
 /**

@@ -3,8 +3,9 @@
  *
  * Decides about a request while Chrome holds it, so a refused one never goes
  * out. Both modes: file: documents come only from the workspace, and no
- * http(s) request goes to a private host. Profile mode: the host also decides
- * about each document.
+ * http(s) request goes to a private host. The host of each request is judged by
+ * the addresses that it resolves to. Profile mode: the host also decides about
+ * each document.
  *
  * Two connections carry the guard. The tab connection covers the agent's tab,
  * its frames and its workers. Chrome does not attach a window that a page opens
@@ -15,45 +16,24 @@
 
 import type { BrowserProfileLaunch } from '../namespace-builders/browser-namespace.builder';
 import { readContainedWorkspaceFile } from '../namespace-builders/browser-file-url';
-import { urlBlockedReason } from '../namespace-builders/private-network';
+import {
+  createCachedLookup,
+  type HostLookup,
+  urlBlockedReason,
+} from '../namespace-builders/private-network';
 
 interface InterceptionPattern {
   urlPattern: string;
   resourceType?: string;
   requestStage: string;
 }
-const FILE_PATTERN: InterceptionPattern = {
-  urlPattern: 'file:*',
-  requestStage: 'Request',
-};
-const DOCUMENT_PATTERN: InterceptionPattern = {
-  urlPattern: '*',
-  resourceType: 'Document',
-  requestStage: 'Request',
-};
 /**
- * Cheap prefilter for hosts that can be private, for every resource type. It
- * also pauses public hosts and query strings that look alike;
- * urlBlockedReason() makes the exact decision. Chrome writes each IPv4 form
- * (hex, octal, one number) as four decimal parts before it matches.
+ * Every request of every resource type pauses. An http(s) request is decided
+ * on the addresses that its host resolves to. Each redirect step pauses again.
  */
-const PRIVATE_HOST_PATTERNS: readonly InterceptionPattern[] = [
-  '0.*',
-  '10.*',
-  '100.*',
-  '127.*',
-  '169.254.*',
-  '172.*',
-  '192.168.*',
-  '[*',
-  'localhost*',
-  '*.localhost*',
-  'metadata.google.internal*',
-].map((host) => ({ urlPattern: `*://${host}`, requestStage: 'Request' }));
 const INTERCEPTION_PATTERNS: InterceptionPattern[] = [
-  FILE_PATTERN,
-  DOCUMENT_PATTERN,
-  ...PRIVATE_HOST_PATTERNS,
+  { urlPattern: 'file:*', requestStage: 'Request' },
+  { urlPattern: '*', requestStage: 'Request' },
 ];
 
 type ContinueRequest = (
@@ -215,6 +195,11 @@ export class BrowserRequestGuard {
   /** Fixed for the session: a session that closes must not turn lenient. */
   private readonly profileMode: boolean;
   private navigationWatch: NavigationWatch | undefined;
+  /**
+   * Addresses of recent hosts, so a page with many requests to one host needs
+   * one lookup. Only addresses are kept: allowLocalhost is read per request.
+   */
+  private readonly hostLookup: HostLookup = createCachedLookup();
 
   constructor(
     /** Connection to the agent's tab. */
@@ -354,6 +339,7 @@ export class BrowserRequestGuard {
       const hostReason = await urlBlockedReason(
         parsed,
         this.context.allowLocalhost(),
+        this.hostLookup,
       );
       if (hostReason !== undefined) {
         return hostReason;
