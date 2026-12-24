@@ -9,12 +9,13 @@ import {
   PtahButtonDirective,
   PtahSurfaceDirective,
 } from '@ptah-extension/ui';
+import { RouterLink } from '@angular/router';
 import { OnboardingWorkspaceStore } from './onboarding-workspace.store';
 
 @Component({
   selector: 'ptah-workspace-header',
   standalone: true,
-  imports: [SetupFieldDirective, PtahButtonDirective, PtahSurfaceDirective],
+  imports: [RouterLink, SetupFieldDirective, PtahButtonDirective, PtahSurfaceDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <section
@@ -77,7 +78,13 @@ import { OnboardingWorkspaceStore } from './onboarding-workspace.store';
           }
         } @else {
           <p class="mt-1 text-base-content-muted">
-            Return to Home to switch folder.
+            @if (store.hasProjectStep) {
+              <a class="link" routerLink="/onboarding/ready/project"
+                >Change folder</a
+              >
+            } @else {
+              Return to Home to switch folder.
+            }
           </p>
         }
       }

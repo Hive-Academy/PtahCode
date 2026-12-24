@@ -110,6 +110,13 @@ export const CLI_AGENT_RUNTIME_TOKENS = {
   CLI_INSTALL_RUNNER: Symbol.for('CliInstallRunner'),
   /** Opens a terminal running a provider's CLI (`CliSignInLauncher`). */
   CLI_SIGN_IN_LAUNCHER: Symbol.for('CliSignInLauncher'),
+
+  // GitHub setup of the Project step. See `github-cli/`. Bound by the Electron
+  // composition only; other hosts leave `githubSetup` off.
+  /** Installs `gh`, signs in, and creates or copies a repository (`GithubSetupService`). */
+  GITHUB_SETUP_SERVICE: Symbol.for('GithubSetupService'),
+  /** The window that owns each GitHub setup call (`MainWindowPort`). */
+  GITHUB_MAIN_WINDOW: Symbol.for('GithubMainWindow'),
 } as const;
 
 export type CliAgentRuntimeDIToken = keyof typeof CLI_AGENT_RUNTIME_TOKENS;

@@ -14,7 +14,7 @@ import type { LaneOrderMove, LaneOrderSettlement } from './lane-order-drag';
     (test)="test.emit($event)" (edit)="edit.emit($event)"
     (delete)="delete.emit($event)" (signIn)="signIn.emit($event)"
     (retry)="retry.emit()" (redetect)="redetect.emit($event)"
-    (codexSettings)="codexSettings.emit()" (tiers)="tiers.emit($event)"
+    (codexSettings)="codexSettings.emit($event)" (tiers)="tiers.emit($event)"
     (defaultSelected)="defaultSelected.emit($event)"
     (defaultResetRequested)="defaultResetRequested.emit($event)"
     (addRequested)="addRequested.emit($event)"
@@ -50,7 +50,7 @@ export class CliProviderGridComponent {
   readonly signIn = output<LaneTableRow>();
   readonly retry = output<void>();
   readonly redetect = output<string>();
-  readonly codexSettings = output<void>();
+  readonly codexSettings = output<string>();
   readonly tiers = output<LaneTableRow>();
   readonly defaultSelected = output<{ row: LaneTableRow; choice: NonNullable<CliLaneDefaults[CliType]> }>();
   readonly defaultResetRequested = output<LaneTableRow>();

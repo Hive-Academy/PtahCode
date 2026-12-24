@@ -575,6 +575,35 @@ describe('AppStateManager', () => {
       expect(service.consumePendingSettingsTab()).toBeNull();
     });
 
+    it('cancels only its own drawer request and return target', () => {
+      const service = createService();
+      const first = { tab: 'providers', drawer: 'claude-accounts' } as const;
+      const second = { ...first };
+      const origin = { step: 'connect', focusKey: 'accounts' } as const;
+      service.requestSettingsTab(first, origin);
+      service.requestSettingsTab(second, origin);
+      service.cancelSettingsTabRequest(first);
+      expect(service.pendingSettingsTab()).toBe(second);
+      expect(service.settingsReturn()).toEqual(origin);
+      service.cancelSettingsTabRequest(second);
+      expect(service.pendingSettingsTab()).toBeNull();
+      expect(service.settingsReturn()).toBeNull();
+    });
+
+    it('keeps an unavailable drawer for retry and consumes the opened request once', () => {
+      const service = createService();
+      const request = { tab: 'providers', drawer: 'claude-accounts' } as const;
+      const origin = { step: 'cli', focusKey: null } as const;
+      service.requestSettingsTab(request, origin);
+      service.settleRequestedDrawer(request, 'unavailable');
+      expect(service.pendingSettingsTab()).toBe(request);
+      service.settleRequestedDrawer(request, 'opened');
+      expect(service.consumePendingSettingsTab()).toBeNull();
+      expect(service.settingsReturn()).toEqual(origin);
+      service.requestSettingsTab({ tab: 'tools' });
+      expect(service.settingsReturn()).toBeNull();
+    });
+
     it('keeps an existing section deep link unchanged', () => {
       const service = createService();
 

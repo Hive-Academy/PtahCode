@@ -869,7 +869,7 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                       [signInCheck]="cliSignInCheck"
                       (recheck)="emitExternalAction('cli-check')"
                     />
-                    @if (guide.phase === 'signed-out' && !selectedEntry()?.providerSession && !cliSetupAvailable) {
+                    @if (guide.phase === 'signed-out' && !selectedEntry()?.providerSession && !cliSetupAvailable()) {
                       <button
                         type="button"
                         ptahButton class="mt-[var(--ptah-gap-controls)]"
@@ -1837,7 +1837,8 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   protected readonly cliInstalled = computed<boolean | null>(() => this.externalAuth().cliInstalled);
 
   /** Install and sign-in terminals run only where the host offers them (Electron). */
-  protected readonly cliSetupAvailable = inject(CliSetupService).available;
+  private readonly cliSetup = inject(CliSetupService);
+  protected readonly cliSetupAvailable = computed(() => this.cliSetup.available);
 
   /** The setup-guide catalog id of the selected provider; null when the catalog has none. */
   private readonly cliGuideProviderId = computed<CliSetupProviderId | null>(() => {

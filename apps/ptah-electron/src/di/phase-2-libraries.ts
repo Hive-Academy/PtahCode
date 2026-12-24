@@ -17,6 +17,7 @@ import { electronCodexUsageRoots, registerElectronCodexLaunchedHomes } from './c
 import { registerElectronCodexAccountProbe } from './codex-account-probe-composition';
 import { registerElectronCodexReadinessAndLogin } from './codex-login-composition';
 import { registerElectronCliSetup } from './cli-setup-composition';
+import { registerElectronGithubSetup } from './github-setup-composition';
 import { registerTaskEndHookComposition } from './task-end-hook-composition';
 import { composeKnowledgeForBoot } from './knowledge-composition';
 import { registerElectronDiagnosticsWorker } from './ts-diagnostics-worker-composition';
@@ -380,6 +381,7 @@ export function registerPhase2Libraries(
   registerElectronCodexReadinessAndLogin(container, logger);
   // Guided CLI install and sign-in (TASK_2026_2421), behind `cliSetup`.
   registerElectronCliSetup(container, logger);
+  registerElectronGithubSetup(container, logger);
   container.register(PLATFORM_TOKENS.EDITOR_LAUNCHER, {
     useValue: new ElectronEditorLauncher(
       container.resolve<IProcessSpawner>(SDK_TOKENS.SDK_PROCESS_SPAWNER),

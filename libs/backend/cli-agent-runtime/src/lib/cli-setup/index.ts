@@ -20,3 +20,29 @@ export {
   type CliSetupDetectionSource,
   type InstalledCli,
 } from './cli-setup-detection';
+
+export {
+  GhExecutableResolver,
+  GhProcess,
+  GhUseLock,
+  GithubSetupService,
+  ghEnvironment,
+  ghRelease,
+  gitExecutable,
+  type ExternalPagePort,
+  type FolderPickerPort,
+  type GhRequestPort,
+  type MainWindowPort,
+} from '../github-cli';
+// Types only: the native file tests of the host load these modules by path.
+export type {
+  buildGitClonePrefix,
+  executableGuard,
+  GH_VERSION,
+  GhInstaller,
+  GhProcessPort,
+  ghPaths,
+  preparePrivateStage,
+  publishStage,
+  readFolderIdentity,
+} from '../github-cli';

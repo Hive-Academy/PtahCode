@@ -78,6 +78,8 @@ import {
 } from './lane-order-drag';
 
 export { splitModelId } from './lane-model-effort-cell.component';
+/** `data-focus-key` of a lane's row actions; a page that opened Settings returns the focus there. */
+export const laneFocusKey = (rowId: string): string => `cli-lane-${rowId}`;
 export type LaneTableRow = CliMatrixRow & {
   /**
    * Position in the try order; uninstalled agents have no position.
@@ -273,7 +275,9 @@ export class LanesTableComponent {
   readonly signIn = output<LaneTableRow>();
   readonly retry = output<void>();
   readonly redetect = output<string>();
-  readonly codexSettings = output<void>();
+  /** Carries the focus key of the row that asked. */
+  readonly codexSettings = output<string>();
+  protected readonly laneFocusKey = laneFocusKey;
   readonly tiers = output<LaneTableRow>();
   readonly defaultSelected = output<{
     row: LaneTableRow;
