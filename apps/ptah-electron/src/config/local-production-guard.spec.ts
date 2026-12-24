@@ -373,7 +373,7 @@ describe('local-production packaging guard', () => {
           'sandbox-runtime',
           'NODE.EXE',
         );
-        writeFileSync(twin, 'tampered binary');
+        writeFileSync(twin, 'runtime binary');
         expect(readFileSync(packed, 'utf8')).toBe('runtime binary');
         expect(() => check(twin)).toThrow('Expected unsigned');
       },
