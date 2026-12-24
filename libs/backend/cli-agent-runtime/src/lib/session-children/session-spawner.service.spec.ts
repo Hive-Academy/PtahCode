@@ -5651,6 +5651,23 @@ describe('SessionSpawnerService — child limit record', () => {
     expect(sent.delivered).toBe(false);
   });
 
+  it('keeps the budget slot of a child whose stop failed after its limit was lost', async () => {
+    const metadataStore = makeStore('missing');
+    const h = makeHarness({ metadataStore });
+    h.parentLevel.value = 'ask';
+    const child = await h.startChild();
+    // The adapter session stays alive: the hard stop fails.
+    h.adapter.isSessionActive.mockReturnValue(true);
+
+    resolve(h, child.childSessionId);
+    await jest.advanceTimersByTimeAsync(250 * 25);
+    await flush();
+
+    expect(h.adapter.interruptSession).toHaveBeenCalled();
+    expect(h.lines.join('\n')).toContain('could not be stopped after its limit was not saved');
+    expect(h.sessionBudget.release).not.toHaveBeenCalled();
+  });
+
   it('retries a thrown error, then stops after one write', async () => {
     const metadataStore = makeStore();
     metadataStore.setChildLimit

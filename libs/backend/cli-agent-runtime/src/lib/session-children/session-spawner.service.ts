@@ -3023,7 +3023,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       // No origin: an automatic stop waits for a quiet child or refuses a busy
       // one, and a child with an unsaved limit would keep running. A restart
       // would resume it without its limit, so it stops now.
-      void this.interruptInBackground(tabId).then((stopped) => {
+      void this.interruptInBackground(tabId, undefined, true).then((stopped) => {
         if (!stopped) {
           this.log(
             `the child ${tabId} could not be stopped after its limit was not saved`,
@@ -4455,11 +4455,14 @@ export class SessionSpawnerService implements ISessionSpawner {
   /**
    * Interrupt an ended child without awaiting; its budget entry is released
    * once the interrupt settles, so a result the run emits meanwhile cannot
-   * bring the entry back.
+   * bring the entry back. A stop that fails releases the entry when it has no
+   * origin, unless `keepBudgetOnFailure` is set: a child that keeps running
+   * after a failed stop still holds its slot.
    */
   private interruptInBackground(
     childSessionId: string,
     origin?: string,
+    keepBudgetOnFailure = false,
   ): Promise<boolean> {
     const id = SessionId.safeParse(childSessionId);
     if (!this.adapter || !id) {
@@ -4477,7 +4480,8 @@ export class SessionSpawnerService implements ISessionSpawner {
             `interrupt of ${childSessionId} ended the child but its adapter session is still alive (hard end did not stop it)`,
           );
         }
-        if (result.stopped || !origin) this.releaseBudget(childSessionId);
+        if (result.stopped || (!origin && !keepBudgetOnFailure))
+          this.releaseBudget(childSessionId);
         return result.stopped;
       })
       .catch((error: unknown) => {
@@ -4485,7 +4489,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         this.log(
           `interrupt of ${childSessionId} failed: ${errorMessage(error)}`,
         );
-        if (!origin) this.releaseBudget(childSessionId);
+        if (!origin && !keepBudgetOnFailure) this.releaseBudget(childSessionId);
         return false;
       });
   }
