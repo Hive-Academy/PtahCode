@@ -1,5 +1,7 @@
 # Review — Phase 1 parts without an earlier report (TASK_2026_2549_3549)
 
+Later status: Finding 1 is fixed in 5d2268fb6b.
+
 ## Range reviewed
 
 - Scope A: `27f701a038..6e7c2deea3`, that is 44585b69ab, 652f289c8d, 2c06de0765 and 6e7c2deea3 (production code).

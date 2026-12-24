@@ -184,8 +184,8 @@ T/areas/*.review.md and *.security.md (12-22 area reviews) are checked in sectio
 | pi-switch High 2: failed consent write blocks recovery | CLOSED | E/pi-settings.ts:175, E/pi-connection.ts:338 recover() |
 | pi-switch High 3: malformed selection keeps grants | CLOSED | E/pi-connection.ts:301-311 (a choice that fails choiceSchema shuts Pi down), :882-889 (watcher); E/pi-composition.ts:546-554 |
 | unsloth Blocker 1: model list ignores address | CLOSED | T/review-lanes.md "Security M1 and m1 fixed"; T/review-third.md item 5 |
-| unsloth Blocker 2: saved key follows new address | OPEN | report's coordinator response: no change (by design); no fix |
-| unsloth Major: missing Studio key looks configured | OPEN | same: no change (shared fallback rule); no fix |
+| unsloth Blocker 2: saved key follows new address | CLOSED | 2857557f6d |
+| unsloth Major: missing Studio key looks configured | CLOSED | e06427f561 |
 | unsloth Major: context size of unloaded model | CLOSED | libs/backend/auth-providers/src/lib/models-api-parser.ts:71-77 (`loaded: false` gives no size); used by provider-models.service.ts:1029, :1789 |
 | unsloth Major: failing streaming spec | CLOSED | spec now requires the start to stay (streaming-handler.service.spec.ts, STREAMING_EVENT_CAP block); matches libs/frontend/chat-types/src/lib/chat-types.ts:238-249; spec not run |
 | r2-approval-cards High | CLOSED | same report, second round |
@@ -211,8 +211,8 @@ T/areas/*.review.md and *.security.md (12-22 area reviews) are checked in sectio
 | fourth High 1: failed delete destroys history | CLOSED | T/review-fifth.md "All three original cases are fixed" |
 | fourth High 2: steer sent after refused change | CLOSED | T/review-fifth.md, same line |
 | lanes Major 1: stop still checks out | CLOSED | T/review-third.md item 2 |
-| lanes Major 2: checkout outside folder | OPEN | Major today (pre-existing side effect). A linked `.claude-worktrees` that leaves the workspace: child-worktree.provisioner.ts:163, :231 check the path by name only; `git worktree add` writes outside; :512-521 refuses afterwards. Fix: realpath the managed parent after the lease and in `guard`; require it inside realpath(root) |
-| lanes Major 3: SDK query after stop/timeout | OPEN | Major. Stop or 120 s watchdog while a `ptahCliId` lane sets up: agent-namespace.builder.ts:1107-1110 and ptah-cli-registry.ts:836-1190 never read the ticket before the SDK query. Fix: pass a host check (ticket id, startedAt, `starting`) to spawnAgent and call it directly before the runner starts |
+| lanes Major 2: checkout outside folder | CLOSED | 54024b30ee |
+| lanes Major 3: SDK query after stop/timeout | CLOSED | a52767cf02, 2e0136a4f2 |
 | lanes Major 4: started handle leaks | CLOSED | T/review-third.md item 3 |
 | lanes Major 5: MCP list shows secrets | CLOSED | T/review-third.md item 4 |
 | cwd Major 1: mixed realpath | CLOSED | chat-runtime-profile.service.ts:132, provider-session-chat-host-ports.ts:156-165, session-folder.ts:89 use node:fs realpathSync; chat-session.service.ts:895 compares native with native; not run on Windows or macOS |
@@ -225,6 +225,7 @@ live-2d part B, effort, pi-text, packed-pi-2, three-fixes.
 Note, not one of the old findings and not counted: a direct send (nothing held) on an idle live Pi or ACP chat while a
 permission change is still unanswered does not wait (provider-session-chat-adapter.ts:522-525 returns the reused
 process). If the provider then refuses the change, that prompt ran in the old level. Minor to Moderate; code reading only.
+Fixed later in ded28256af.
 
 ### Area reviews (T/areas, Critical/Major only)
 
@@ -259,8 +260,9 @@ No Critical or High finding. Permissions review and security 2-5-8 have Minor fi
 - 078aa51a63: approved by approval-card-rereview.md (same patch as c151291061, now ported as 3fe677a745).
   T/review-fixes-2.md also found no Critical or Major defect in it.
 - 44585b69ab, 652f289c8d, 2c06de0765, 6e7c2deea3 and the merge d7d40e6903: covered by S/review-phase1-uncovered.
-  It found 1 Critical in 652f289c8d (a finished subagent stops the chat's shell processes). OPEN.
+  It found 1 Critical in 652f289c8d (a finished subagent stops the chat's shell processes). Fixed in 5d2268fb6b.
 
 ## D. Totals (section B findings)
 
-CLOSED 141, OPEN 6, NOT PROVEN 0, of which area reviews 24. The 6th open row is the Critical of section C. Overlapping findings from two reports count twice.
+CLOSED 146, OPEN 1, NOT PROVEN 0, of which area reviews 24. The count includes the Critical of section C. Overlapping findings from two reports count twice.
+The fixes after the review are summarized in review-fix-batches.md.
