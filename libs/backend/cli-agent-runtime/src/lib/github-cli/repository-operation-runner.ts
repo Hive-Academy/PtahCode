@@ -102,12 +102,18 @@ interface StopResolution {
 }
 
 interface InternalOperation {
-  readonly ownerWindowId: OwnerWindowId;
+  ownerWindowId: OwnerWindowId;
   readonly blockKey?: string;
   record: OperationRecord;
   readonly abortController: AbortController;
+  /**
+   * Aborts with `abortController`, and also when the owner window closes. It only stops a
+   * create that is not sent yet; the work after that continues without a window.
+   */
+  readonly dispatchGate: AbortController;
   activeStop?: () => Promise<StopResolution>;
   stopRetryPromise?: Promise<StopResolution>;
+  createdCheck?: Promise<RunnerResult<OperationRecord>>;
   pendingPromise?: Promise<void>;
   dismissed: boolean;
 }
@@ -115,6 +121,18 @@ interface InternalOperation {
 type DedupEntry =
   | { readonly kind: 'operation'; readonly operationId: string }
   | { readonly kind: 'failure'; readonly failure: OperationFailure };
+
+function operationControllers(): Pick<
+  InternalOperation,
+  'abortController' | 'dispatchGate'
+> {
+  const abortController = new AbortController();
+  const dispatchGate = new AbortController();
+  abortController.signal.addEventListener('abort', () => dispatchGate.abort(), {
+    once: true,
+  });
+  return { abortController, dispatchGate };
+}
 
 function blockKey(owner: string, name: string): string {
   return `${owner.toLowerCase()}/${name.toLowerCase()}`;
@@ -218,27 +236,40 @@ export class RepositoryOperationRunner {
         this.ownerChoices.delete(id);
       }
     }
-    for (const block of this.blocks.values()) {
-      if (block.retryGrant?.ownerWindowId === ownerWindowId) {
-        block.retryGrant = undefined;
-      }
-    }
+    // The change event can give the operations to the next window, so find the stops to
+    // retry before it.
+    const stopsToRetry: InternalOperation[] = [];
     for (const op of this.operations.values()) {
-      if (op.ownerWindowId === ownerWindowId) {
-        op.record.questionOpen = false;
-      }
+      if (op.ownerWindowId !== ownerWindowId) continue;
+      op.record.questionOpen = false;
+      // The aborted check never writes its result.
+      if (op.record.access === 'checking') op.record.access = 'not-checked';
+      op.dispatchGate.abort();
+      if (op.record.state === 'stop-failed') stopsToRetry.push(op);
     }
     this.emitChange();
+    if (this.shuttingDown) return;
+    for (const op of stopsToRetry) void this.retryOwnerlessStop(op);
+  }
+
+  /** Gives the work of all destroyed windows to `windowId`. The caller reports the change. */
+  adoptOwnerless(windowId: OwnerWindowId): boolean {
+    if (this.destroyedWindows.has(windowId)) return false;
+    let moved = false;
+    const adopt = (owned: { ownerWindowId: OwnerWindowId }): void => {
+      if (!this.destroyedWindows.has(owned.ownerWindowId)) return;
+      owned.ownerWindowId = windowId;
+      moved = true;
+    };
     for (const op of this.operations.values()) {
-      if (
-        op.ownerWindowId === ownerWindowId &&
-        op.record.state === 'stop-failed' &&
-        op.activeStop &&
-        !this.shuttingDown
-      ) {
-        void this.retryOwnerlessStop(op);
-      }
+      adopt(op);
+      adopt(op.record);
     }
+    for (const block of this.blocks.values()) {
+      block.attempts.forEach(adopt);
+      if (block.retryGrant) adopt(block.retryGrant);
+    }
+    return moved;
   }
 
   isBusy(): boolean {
@@ -459,6 +490,18 @@ export class RepositoryOperationRunner {
     if (!op || op.ownerWindowId !== ownerWindowId || op.dismissed) {
       return { ok: false, failure: { code: 'unexpected' } };
     }
+    // One check at a time: the next window can ask while the check of a closed
+    // window still runs, and the older result must not replace a newer one.
+    op.createdCheck ??= this.readCreated(op, operationId).finally(() => {
+      op.createdCheck = undefined;
+    });
+    return op.createdCheck;
+  }
+
+  private async readCreated(
+    op: InternalOperation,
+    operationId: string,
+  ): Promise<RunnerResult<OperationRecord>> {
     if (
       op.record.state === 'running' ||
       op.record.state === 'cancelling' ||
@@ -685,7 +728,8 @@ export class RepositoryOperationRunner {
       if (block) {
         block.retryGrant = {
           retryId: randomUUID(),
-          ownerWindowId,
+          // The next window can adopt the operation during the requests above.
+          ownerWindowId: op.ownerWindowId,
           actorId: lastAttempt.input.actorId,
           accountGeneration: session.accountGeneration,
           owner: lastAttempt.input.owner,
@@ -916,7 +960,7 @@ export class RepositoryOperationRunner {
     const op: InternalOperation = {
       ownerWindowId,
       record,
-      abortController: new AbortController(),
+      ...operationControllers(),
       dismissed: false,
     };
     this.operations.set(operationId, op);
@@ -1079,7 +1123,7 @@ export class RepositoryOperationRunner {
       ownerWindowId,
       blockKey: key,
       record,
-      abortController: new AbortController(),
+      ...operationControllers(),
       dismissed: false,
     };
     this.operations.set(operationId, op);
@@ -1183,7 +1227,7 @@ export class RepositoryOperationRunner {
     const op: InternalOperation = {
       ownerWindowId,
       record,
-      abortController: new AbortController(),
+      ...operationControllers(),
       dismissed: false,
     };
     this.operations.set(operationId, op);
@@ -1654,7 +1698,7 @@ export class RepositoryOperationRunner {
         failPreflight('identity-changed');
         return;
       }
-      if (op.abortController.signal.aborted) {
+      if (op.abortController.signal.aborted || op.dispatchGate.signal.aborted) {
         await cleanupStageIfCreated();
         cancelPreflight();
         return;
@@ -1685,10 +1729,10 @@ export class RepositoryOperationRunner {
       this.emitChange();
 
       dispatched = true;
-      // Pass operation cancel signal as beforeDispatch (W6).
+      // Pass the dispatch gate as beforeDispatch (W6).
       const outcome: GhCreateOutcome = await this.options.api.createRepository(
         createInput,
-        op.abortController.signal,
+        op.dispatchGate.signal,
       );
       attempt.outcome = outcome;
 
@@ -2034,8 +2078,10 @@ export class RepositoryOperationRunner {
       operationId: op.record.operationId,
     };
     op.activeStop = retryStop;
+    // Read before the change event, which can give the operation to the next window.
+    const ownerless = this.destroyedWindows.has(op.ownerWindowId);
     this.emitChange();
-    if (this.destroyedWindows.has(op.ownerWindowId) && !this.shuttingDown) {
+    if (ownerless && !this.shuttingDown) {
       void this.retryOwnerlessStop(op);
     }
   }

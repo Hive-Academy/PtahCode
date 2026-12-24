@@ -1390,26 +1390,30 @@ describe('GithubSetupService', () => {
     });
   });
 
-  it('enforces per-owner isolation across reload and destruction, keeps successor on busy only, and preserves owner/name blocks', async () => {
+  it('enforces per-owner isolation across reload and destruction, hands the work to the successor main window, and preserves owner/name blocks', async () => {
     const h = createTrackedHarness();
+    const createSent = deferred<void>();
     const createGate = deferred<void>();
     h.setProcessHandler((input) =>
       makeFakeRepoHandler({
         login: 'alice',
         nodeId: 'USR_A',
         notFoundRepos: ['locked-repo'],
-        onCreate: () => ({
-          stdout: asyncBytes(['']),
-          stderr: asyncBytes(['']),
-          end: createGate.promise.then(() => ({
-            kind: 'closed' as const,
-            code: 1,
-          })),
-          stop: async () => {
-            createGate.resolve();
-            return 'confirmed';
-          },
-        }),
+        onCreate: () => {
+          createSent.resolve();
+          return {
+            stdout: asyncBytes(['']),
+            stderr: asyncBytes(['']),
+            end: createGate.promise.then(() => ({
+              kind: 'closed' as const,
+              code: 1,
+            })),
+            stop: async () => {
+              createGate.resolve();
+              return 'confirmed';
+            },
+          };
+        },
       })(input),
     );
 
@@ -1485,32 +1489,40 @@ describe('GithubSetupService', () => {
       }),
     ).toEqual({ opened: false });
 
-    // Destroy window 1 while operation runs; switch main window to successor window 2.
+    // Destroy window 1 after the create is sent; switch main window to successor window 2.
+    await createSent.promise;
     h.pushes.length = 0;
     h.mainWindow.triggerDestroyed(1);
     h.mainWindow.setMainWindow(2);
 
-    // Successor sees busy: true and empty operations while w1's op finishes.
+    // Successor sees w1's op while it finishes, but not w1's readiness.
     expect(h.service.getState(2)).toEqual({
       busy: true,
       revision: expect.any(Number),
       readiness: null,
       install: null,
       signIn: null,
-      operations: [],
+      operations: [
+        expect.objectContaining({ operationId: op1.value.operationId }),
+      ],
     });
 
     createGate.resolve();
     await new Promise((r) => setTimeout(r, 30));
 
-    // Successor never inherits w1's result or readiness, and sees busy: false after settlement.
+    // Successor sees the result of w1's op, and busy: false after settlement.
     expect(h.service.getState(2)).toEqual({
       busy: false,
       revision: expect.any(Number),
       readiness: null,
       install: null,
       signIn: null,
-      operations: [],
+      operations: [
+        expect.objectContaining({
+          operationId: op1.value.operationId,
+          state: 'unconfirmed',
+        }),
+      ],
     });
     expect(h.service.getState(1).operations).toEqual([]);
     expect(h.pushes.every((p) => p.ownerWindowId !== 1)).toBe(true);
@@ -1538,7 +1550,11 @@ describe('GithubSetupService', () => {
     });
     expect(blockedAttempt).toEqual({
       ok: false,
-      failure: { code: 'create-unconfirmed' },
+      failure: {
+        code: 'create-unconfirmed',
+        repository: { owner: 'alice', name: 'locked-repo' },
+        operationId: op1.value.operationId,
+      },
     });
   });
 
@@ -2053,7 +2069,7 @@ describe('GithubSetupService', () => {
       },
     });
 
-    // M7 through facade: window 1 enters stop-failed on clone, then window 1 is destroyed -> host retries stop -> window 2 sees busy: false and no leaked ops.
+    // M7 through facade: window 1 enters stop-failed on clone, then window 1 is destroyed -> host retries stop -> window 2 sees busy: false and the cancelled op.
     const cloneStarted = deferred<void>();
     let stopConfirm!: (v: 'confirmed' | 'unconfirmed') => void;
     let closeChild!: (v: { kind: 'closed'; code: number | null }) => void;
@@ -2110,7 +2126,7 @@ describe('GithubSetupService', () => {
     await new Promise((res) => setTimeout(res, 20));
     expect(h.service.getState(2)).toMatchObject({
       busy: false,
-      operations: [],
+      operations: [{ operationId: op.value.operationId, state: 'cancelled' }],
     });
   });
 
@@ -2438,7 +2454,10 @@ describe('GithubSetupService', () => {
     h.mainWindow.triggerDestroyed(1);
     h.mainWindow.setMainWindow(2);
     await new Promise((r) => setTimeout(r, 25));
-    expect(h.service.getState(2)).toMatchObject({ busy: true, signIn: null });
+    expect(h.service.getState(2)).toMatchObject({
+      busy: true,
+      signIn: { attemptId: signIn.value.attemptId, state: 'stop-failed' },
+    });
     expect(signInStopCalls).toBeGreaterThanOrEqual(2);
 
     // While unconfirmed, new starts in window 2 return busy.
@@ -2821,7 +2840,10 @@ describe('GithubSetupService', () => {
     h.mainWindow.triggerDestroyed(1);
     h.mainWindow.setMainWindow(2);
     await destroyedRetry.promise;
-    expect(h.service.getState(2)).toMatchObject({ busy: true, install: null });
+    expect(h.service.getState(2)).toMatchObject({
+      busy: true,
+      install: { installId: install.value.installId, state: 'stop-failed' },
+    });
     expect(await h.service.installCli(2)).toEqual({
       ok: false,
       failure: { code: 'busy' },
@@ -2849,14 +2871,20 @@ describe('GithubSetupService', () => {
           {
             ownerWindowId: 2,
             push: expect.objectContaining({
-              state: expect.objectContaining({ busy: false, install: null }),
+              state: expect.objectContaining({
+                busy: false,
+                install: expect.objectContaining({
+                  installId: install.value.installId,
+                  state: 'cancelled',
+                }),
+              }),
             }),
           },
         ]),
       );
       expect(h.service.getState(2)).toMatchObject({
         busy: false,
-        install: null,
+        install: { installId: install.value.installId, state: 'cancelled' },
       });
       expect(h.pushes.every((entry) => entry.ownerWindowId === 2)).toBe(true);
     } finally {
@@ -3321,5 +3349,535 @@ describe('GithubSetupService', () => {
     });
     expect(await h.service.showFolder(1, provedId)).toEqual({ shown: true });
     expect(await h.service.showFolder(1, unprovedId)).toEqual({ shown: false });
+  });
+
+  describe('work of a closed window', () => {
+    type Handler = (input: StartInput) => OwnedProcess;
+    const closeAndReopen = (h: Harness) => {
+      h.mainWindow.triggerDestroyed(1);
+      h.mainWindow.setMainWindow(2);
+    };
+    const settle = (ms = 25) => new Promise((r) => setTimeout(r, ms));
+
+    async function startClone(h: Harness) {
+      const r = await h.service.getReadiness(1);
+      const dest = await h.service.chooseDestination(1);
+      if (!dest.ok || !dest.value) throw new Error('Expected dest');
+      const op = await h.service.startOperation(1, {
+        requestId: 'closed-window-clone',
+        expectedLogin: 'alice',
+        accountGeneration: r.accountGeneration,
+        destinationId: dest.value.destinationId,
+        expectedChildPath: join(dest.value.parentPath, 'demo'),
+        kind: 'clone',
+        repository: 'alice/demo',
+      });
+      if (!op.ok) throw new Error('Expected clone start');
+      return op.value.operationId;
+    }
+
+    async function startCreate(h: Harness) {
+      const r = await h.service.getReadiness(1);
+      const owners = await h.service.listOwners(1, {
+        accountGeneration: r.accountGeneration,
+      });
+      const dest = await h.service.chooseDestination(1);
+      if (!owners.ok || !dest.ok || !dest.value)
+        throw new Error('Expected grants');
+      return () =>
+        h.service
+          .startOperation(1, {
+            requestId: 'closed-window-create',
+            expectedLogin: 'alice',
+            accountGeneration: r.accountGeneration,
+            destinationId: dest.value?.destinationId ?? '',
+            expectedChildPath: join(dest.value?.parentPath ?? '', 'new-repo'),
+            kind: 'create',
+            owner: 'alice',
+            ownerChoiceId: owners.value.owners[0].ownerChoiceId,
+            name: 'new-repo',
+            visibility: 'private',
+          })
+          .then((op) => {
+            if (!op.ok) throw new Error('Expected create start');
+            return op.value.operationId;
+          });
+    }
+
+    const isCreate = (input: StartInput) =>
+      String(input.stdin ?? '').includes('createRepository');
+
+    /** A clone that runs until it is stopped. */
+    function hangingClone(
+      base: Handler,
+      stopResult: () => 'confirmed' | 'unconfirmed' = () => 'confirmed',
+    ) {
+      const started = deferred<void>();
+      const end = deferred<{ kind: 'closed'; code: number | null }>();
+      let stops = 0;
+      const handler: Handler = (input) => {
+        if (basename(input.path) !== 'git' || !input.args.includes('clone')) {
+          return base(input);
+        }
+        started.resolve();
+        return {
+          stdout: asyncBytes(['']),
+          stderr: asyncBytes(['']),
+          end: end.promise,
+          stop: async () => {
+            stops++;
+            const result = stopResult();
+            if (result === 'confirmed')
+              end.resolve({ kind: 'closed', code: null });
+            return result;
+          },
+        };
+      };
+      return { handler, started: started.promise, stops: () => stops };
+    }
+
+    /** A sign-in that waits for the user until it is stopped. */
+    function hangingSignIn(
+      stopResult: () => 'confirmed' | 'unconfirmed' = () => 'confirmed',
+    ) {
+      const end = deferred<{ kind: 'closed'; code: number | null }>();
+      let starts = 0;
+      const base = makeFakeRepoHandler({ login: 'alice', nodeId: 'USR_A' });
+      const handler: Handler = (input) => {
+        if (input.args[0] !== 'auth' || input.args[1] !== 'login') {
+          return base(input);
+        }
+        starts++;
+        return {
+          stdout: asyncBytes(['']),
+          stderr: asyncBytes([
+            `one-time code: ${SYNTHETIC_DEVICE_CODE}\n${SIGN_IN_DEVICE_ADDRESS}\n`,
+          ]),
+          end: end.promise,
+          stop: async () => {
+            const result = stopResult();
+            if (result === 'confirmed')
+              end.resolve({ kind: 'closed', code: null });
+            return result;
+          },
+        };
+      };
+      return { handler, starts: () => starts };
+    }
+
+    it('lets the next main window see and cancel a running clone', async () => {
+      const h = createTrackedHarness();
+      const clone = hangingClone(
+        makeFakeRepoHandler({ login: 'alice', nodeId: 'USR_A' }),
+      );
+      h.setProcessHandler(clone.handler);
+      const operationId = await startClone(h);
+      await clone.started;
+      const before = h.service.getState(1).revision;
+      closeAndReopen(h);
+
+      const state = h.service.getState(2);
+      expect(state).toMatchObject({
+        busy: true,
+        readiness: null,
+        operations: [{ operationId, state: 'running' }],
+      });
+      expect(state.revision).toBeGreaterThan(before);
+      expect(h.service.getState(2).revision).toBe(state.revision);
+      expect(clone.stops()).toBe(0);
+      expect(h.service.getState(1).operations).toEqual([]);
+
+      expect(await h.service.cancelOperation(2, operationId)).toMatchObject({
+        ok: true,
+        value: { state: 'cancelled' },
+      });
+      expect(h.service.getState(2).busy).toBe(false);
+    });
+
+    it('shows a clone that finished before the next window opened', async () => {
+      const h = createTrackedHarness();
+      h.setProcessHandler(
+        makeFakeRepoHandler({ login: 'alice', nodeId: 'USR_A' }),
+      );
+      const operationId = await startClone(h);
+      h.mainWindow.triggerDestroyed(1);
+      await settle(60);
+      h.mainWindow.setMainWindow(2);
+      expect(h.service.getState(2)).toMatchObject({
+        busy: false,
+        operations: [{ operationId, state: 'succeeded' }],
+      });
+    });
+
+    it('gives nothing to a window that is not the main window', async () => {
+      const h = createTrackedHarness();
+      const clone = hangingClone(
+        makeFakeRepoHandler({ login: 'alice', nodeId: 'USR_A' }),
+      );
+      h.setProcessHandler(clone.handler);
+      const operationId = await startClone(h);
+      await clone.started;
+      h.mainWindow.triggerDestroyed(1);
+      expect(h.service.getState(2).operations).toEqual([]);
+      h.mainWindow.setMainWindow(2);
+      expect(h.service.getState(3)).toMatchObject({
+        busy: true,
+        operations: [],
+      });
+      expect(await h.service.cancelOperation(3, operationId)).toEqual({
+        ok: false,
+        failure: { code: 'unexpected' },
+      });
+      expect(h.service.getState(2).operations).toHaveLength(1);
+      expect(h.service.getState(3).operations).toEqual([]);
+      await h.service.cancelOperation(2, operationId);
+    });
+
+    it('keeps the work of a live window when another window becomes the main window', async () => {
+      const h = createTrackedHarness();
+      const clone = hangingClone(
+        makeFakeRepoHandler({ login: 'alice', nodeId: 'USR_A' }),
+      );
+      h.setProcessHandler(clone.handler);
+      const operationId = await startClone(h);
+      await clone.started;
+      h.mainWindow.setMainWindow(2);
+      expect(h.service.getState(2).operations).toEqual([]);
+      expect(h.service.getState(1).operations).toHaveLength(1);
+      await h.service.cancelOperation(1, operationId);
+    });
+
+    it('does not send a create when the window closes before the request starts', async () => {
+      const h = createTrackedHarness();
+      const base = makeFakeRepoHandler({
+        login: 'alice',
+        nodeId: 'USR_A',
+        notFoundRepos: ['new-repo'],
+      });
+      h.setProcessHandler(base);
+      const start = await startCreate(h);
+      const reading = deferred<void>();
+      const gate = deferred<void>();
+      let repositoryReads = 0;
+      let creates = 0;
+      h.setProcessHandler((input) => {
+        if (isCreate(input)) creates++;
+        const reply = base(input);
+        if (
+          input.args[0] === 'api' &&
+          input.args.at(-1)?.startsWith('repos/') &&
+          ++repositoryReads === 2
+        ) {
+          // The second read belongs to the create request, after the preflight.
+          reading.resolve();
+          return {
+            ...reply,
+            end: gate.promise.then(() => reply.end),
+            stop: async () => {
+              gate.resolve();
+              return 'confirmed';
+            },
+          };
+        }
+        return reply;
+      });
+      const operationId = await start();
+      await reading.promise;
+      closeAndReopen(h);
+      gate.resolve();
+      await waitForOperationSettlement(h.service, 2, operationId);
+      expect(creates).toBe(0);
+      const [operation] = h.service.getState(2).operations;
+      expect(operation).toMatchObject({ operationId, state: 'cancelled' });
+      expect(operation.remote).toBeUndefined();
+      expect(fs.readdirSync(h.parentDir)).toEqual([]);
+    });
+
+    it('finishes a create that was sent before the window closed', async () => {
+      const h = createTrackedHarness();
+      const base = makeFakeRepoHandler({
+        login: 'alice',
+        nodeId: 'USR_A',
+        notFoundRepos: ['new-repo'],
+      });
+      h.setProcessHandler(base);
+      const start = await startCreate(h);
+      const sent = deferred<void>();
+      const gate = deferred<void>();
+      const stop = jest.fn(async () => 'confirmed' as const);
+      h.setProcessHandler((input) => {
+        const reply = base(input);
+        if (!isCreate(input)) return reply;
+        sent.resolve();
+        return { ...reply, end: gate.promise.then(() => reply.end), stop };
+      });
+      const operationId = await start();
+      await sent.promise;
+      closeAndReopen(h);
+      await settle(10);
+      expect(stop).not.toHaveBeenCalled();
+      gate.resolve();
+      await waitForOperationSettlement(h.service, 2, operationId);
+      expect(h.service.getState(2).operations).toMatchObject([
+        { operationId, state: 'succeeded', remote: { createdByPtah: true } },
+      ]);
+    });
+
+    it('lets the next window check an unconfirmed create and retry it', async () => {
+      const h = createTrackedHarness();
+      h.setProcessHandler(
+        makeFakeRepoHandler({
+          login: 'alice',
+          nodeId: 'USR_A',
+          notFoundRepos: ['new-repo'],
+          onCreate: () => ({
+            stdout: asyncBytes(['']),
+            stderr: asyncBytes(['']),
+            end: Promise.resolve({ kind: 'closed', code: 1 }),
+            stop: async () => 'confirmed',
+          }),
+        }),
+      );
+      const operationId = await (await startCreate(h))();
+      await waitForOperationSettlement(h.service, 1, operationId);
+      closeAndReopen(h);
+      expect(h.service.getState(2).operations).toMatchObject([
+        { operationId, state: 'unconfirmed' },
+      ]);
+      expect(await h.service.checkCreated(2, operationId)).toMatchObject({
+        ok: true,
+        value: { createCheck: 'retry-allowed', retryId: expect.any(String) },
+      });
+    });
+
+    it('keeps an install running for the next window, which can cancel it', async () => {
+      const h = createTrackedHarness();
+      jest.spyOn(catalog, 'ghRelease').mockReturnValue(TEST_ASSET);
+      jest.spyOn(pathChecks, 'executableGuard').mockReturnValue({});
+      const requested = deferred<AbortSignal>();
+      h.setRequestHandler(async (_url, signal) => {
+        requested.resolve(signal);
+        await new Promise<void>((resolve) =>
+          signal.addEventListener('abort', () => resolve(), { once: true }),
+        );
+        throw new Error('aborted');
+      });
+      const install = await h.service.installCli(1);
+      if (!install.ok) throw new Error('Expected install start');
+      const { installId } = install.value;
+      const signal = await requested.promise;
+      closeAndReopen(h);
+      expect(h.service.getState(2)).toMatchObject({
+        busy: true,
+        install: { installId, state: 'running' },
+      });
+      expect(signal.aborted).toBe(false);
+      expect(await h.service.cancelInstall(2, installId)).toMatchObject({
+        ok: true,
+        value: { installId, state: 'cancelled' },
+      });
+      expect(h.service.getState(2)).toMatchObject({
+        busy: false,
+        install: { installId, state: 'cancelled' },
+      });
+    });
+
+    it('shows the result of an install that ended while no window was open', async () => {
+      const h = createTrackedHarness();
+      jest.spyOn(catalog, 'ghRelease').mockReturnValue(TEST_ASSET);
+      jest.spyOn(pathChecks, 'executableGuard').mockReturnValue({});
+      const requested = deferred<void>();
+      const gate = deferred<void>();
+      h.setRequestHandler(async () => {
+        requested.resolve();
+        await gate.promise;
+        throw new Error('offline');
+      });
+      const install = await h.service.installCli(1);
+      if (!install.ok) throw new Error('Expected install start');
+      await requested.promise;
+      h.mainWindow.triggerDestroyed(1);
+      gate.resolve();
+      await settle();
+      h.mainWindow.setMainWindow(2);
+      const state = h.service.getState(2);
+      expect(state.busy).toBe(false);
+      expect(state.install?.installId).toBe(install.value.installId);
+      expect(['running', 'cancelling', 'cancelled']).not.toContain(
+        state.install?.state,
+      );
+      expect(state.install?.state).toBeDefined();
+    });
+
+    it('cancels a waiting sign-in and shows that to the next window without its code', async () => {
+      const h = createTrackedHarness();
+      const login = hangingSignIn();
+      h.setProcessHandler(login.handler);
+      h.mainWindow.setQueuedDelivery(true);
+      const signIn = await h.service.startSignIn(1);
+      if (!signIn.ok) throw new Error('Expected sign-in start');
+      const { attemptId } = signIn.value;
+      await settle(15);
+      expect(h.service.getState(1).signIn?.state).toBe('waiting');
+      closeAndReopen(h);
+      expect(h.service.getState(2).signIn).toEqual({
+        attemptId,
+        state: 'cancelling',
+      });
+      h.mainWindow.setQueuedDelivery(false);
+      h.mainWindow.flushQueuedDeliveries();
+      await settle();
+      expect(h.service.getState(2)).toMatchObject({
+        busy: false,
+        signIn: { attemptId, state: 'cancelled' },
+      });
+      expect(h.pushes.some((entry) => entry.push.prompt)).toBe(false);
+      expect(JSON.stringify(h.pushes)).not.toContain(SYNTHETIC_DEVICE_CODE);
+    });
+
+    it.each(['resolves', 'throws'] as const)(
+      'cancels a sign-in whose window closes before gh %s',
+      async (end) => {
+        const h = createTrackedHarness();
+        const login = hangingSignIn();
+        h.setProcessHandler(login.handler);
+        const resolving = deferred<void>();
+        const gate = deferred<void>();
+        const ready = await h.ghResolver.resolve({
+          signal: new AbortController().signal,
+        });
+        jest.mocked(h.ghResolver.resolve).mockImplementationOnce(async () => {
+          resolving.resolve();
+          await gate.promise;
+          if (end === 'throws') throw new Error('stopped');
+          return ready;
+        });
+        const pending = h.service.startSignIn(1);
+        await resolving.promise;
+        const attemptId = h.service.getState(1).signIn?.attemptId;
+        closeAndReopen(h);
+        expect(h.service.getState(2).signIn?.state).toBe('cancelling');
+        gate.resolve();
+        expect(await pending).toEqual({
+          ok: false,
+          failure: { code: 'unexpected' },
+        });
+        await settle(10);
+        expect(login.starts()).toBe(0);
+        expect(h.service.getState(2)).toMatchObject({
+          busy: false,
+          signIn: { attemptId, state: 'cancelled' },
+        });
+        expect(h.pushes.some((entry) => entry.push.prompt)).toBe(false);
+      },
+    );
+
+    it('shows a sign-in that did not stop, and its cancel retries the stop', async () => {
+      const h = createTrackedHarness();
+      let stopResult: 'confirmed' | 'unconfirmed' = 'unconfirmed';
+      h.setProcessHandler(hangingSignIn(() => stopResult).handler);
+      const signIn = await h.service.startSignIn(1);
+      if (!signIn.ok) throw new Error('Expected sign-in start');
+      const { attemptId } = signIn.value;
+      await settle(15);
+      closeAndReopen(h);
+      await settle();
+      expect(h.service.getState(2)).toMatchObject({
+        busy: true,
+        signIn: { attemptId, state: 'stop-failed' },
+      });
+      stopResult = 'confirmed';
+      expect(await h.service.cancelSignIn(2, attemptId)).toEqual({
+        ok: true,
+        value: { attemptId, state: 'cancelled' },
+      });
+      expect(h.service.getState(2).busy).toBe(false);
+    });
+
+    it('shows a clone that did not stop, and its cancel retries the stop', async () => {
+      const h = createTrackedHarness();
+      let stopResult: 'confirmed' | 'unconfirmed' = 'unconfirmed';
+      const clone = hangingClone(
+        makeFakeRepoHandler({ login: 'alice', nodeId: 'USR_A' }),
+        () => stopResult,
+      );
+      h.setProcessHandler(clone.handler);
+      const operationId = await startClone(h);
+      await clone.started;
+      expect(await h.service.cancelOperation(1, operationId)).toMatchObject({
+        value: { state: 'stop-failed' },
+      });
+      closeAndReopen(h);
+      await settle();
+      expect(h.service.getState(2)).toMatchObject({
+        busy: true,
+        operations: [{ operationId, state: 'stop-failed' }],
+      });
+      stopResult = 'confirmed';
+      expect(await h.service.cancelOperation(2, operationId)).toMatchObject({
+        ok: true,
+        value: { state: 'cancelled' },
+      });
+      expect(h.service.getState(2).busy).toBe(false);
+    });
+
+    it('retries the stop itself when the next window adopts the clone in the same turn', async () => {
+      const h = createTrackedHarness();
+      let stopResult: 'confirmed' | 'unconfirmed' = 'unconfirmed';
+      const clone = hangingClone(
+        makeFakeRepoHandler({ login: 'alice', nodeId: 'USR_A' }),
+        () => stopResult,
+      );
+      h.setProcessHandler(clone.handler);
+      const operationId = await startClone(h);
+      await clone.started;
+      await h.service.cancelOperation(1, operationId);
+      stopResult = 'confirmed';
+      h.mainWindow.setMainWindow(2);
+      h.mainWindow.triggerDestroyed(1);
+      await settle();
+      expect(h.service.getState(2)).toMatchObject({
+        busy: false,
+        operations: [{ operationId, state: 'cancelled' }],
+      });
+    });
+
+    it('resets a Git access check that the closed window did not finish', async () => {
+      const h = createTrackedHarness();
+      const base = makeFakeRepoHandler({ login: 'alice', nodeId: 'USR_A' });
+      h.setProcessHandler(base);
+      const operationId = await startClone(h);
+      await waitForOperationSettlement(h.service, 1, operationId);
+      h.setActiveWorkspacePath(join(h.parentDir, 'demo'));
+      const reading = deferred<void>();
+      const gate = deferred<void>();
+      h.setProcessHandler((input) => {
+        const reply = base(input);
+        if (basename(input.path) !== 'git' || !input.args.includes('ls-remote'))
+          return reply;
+        reading.resolve();
+        return {
+          ...reply,
+          end: gate.promise.then(() => reply.end),
+          stop: async () => {
+            gate.resolve();
+            return 'confirmed';
+          },
+        };
+      });
+      const check = h.service.checkGitAccess(1, operationId);
+      await reading.promise;
+      expect(h.service.getState(1).operations[0].access).toBe('checking');
+      closeAndReopen(h);
+      expect(h.service.getState(2).operations[0].access).toBe('not-checked');
+      expect(await check).toMatchObject({ ok: false });
+      expect(h.service.getState(2).operations[0].access).toBe('not-checked');
+
+      h.setProcessHandler(base);
+      expect(await h.service.checkGitAccess(2, operationId)).toMatchObject({
+        ok: true,
+        value: { access: 'verified' },
+      });
+    });
   });
 });
