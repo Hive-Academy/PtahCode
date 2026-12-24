@@ -71,18 +71,28 @@ class ControlledStorage implements IStateStorageReadiness {
   }
 }
 
+const WAIT_FOR_TIMEOUT_MS = 10_000;
+
+// Longer than the wait bound, so that a stalled wait fails with its label.
+jest.setTimeout(WAIT_FOR_TIMEOUT_MS + 5_000);
+
+// The bound is elapsed time: a number of event loop turns can end before real
+// file system work ends on a loaded machine.
 async function waitFor<T>(
   read: () => T | undefined,
   label: string,
 ): Promise<T> {
-  for (let i = 0; i < 200; i += 1) {
+  const deadline = performance.now() + WAIT_FOR_TIMEOUT_MS;
+  for (;;) {
     const value = read();
     if (value !== undefined) {
       return value;
     }
+    if (performance.now() >= deadline) {
+      throw new Error(`Timed out waiting for ${label}`);
+    }
     await new Promise<void>((resolve) => setImmediate(resolve));
   }
-  throw new Error(`Timed out waiting for ${label}`);
 }
 
 const tmpDirs: string[] = [];

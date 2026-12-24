@@ -244,12 +244,12 @@ export interface RetryGrant extends Pick<
   'actorId' | 'accountGeneration' | 'owner' | 'name' | 'visibility'
 > {
   readonly retryId: string;
-  readonly ownerWindowId: OwnerWindowId;
+  ownerWindowId: OwnerWindowId;
 }
 
 export interface CreateAttempt {
   readonly operationId: string;
-  readonly ownerWindowId: OwnerWindowId;
+  ownerWindowId: OwnerWindowId;
   readonly input: Readonly<GhCreateInput>;
   /** Pending until classified. Preserve trusted IDs, actor proof and contradictions together. */
   outcome?: GhCreateOutcome;
@@ -272,7 +272,7 @@ export interface CloneProgress {
 export interface OperationRecord {
   readonly operationId: string;
   readonly requestId: string;
-  readonly ownerWindowId: OwnerWindowId;
+  ownerWindowId: OwnerWindowId;
   readonly accountGeneration: AccountGeneration;
   readonly actorId: string;
   readonly login: string;

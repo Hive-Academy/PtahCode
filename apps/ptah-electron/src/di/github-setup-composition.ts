@@ -139,7 +139,11 @@ export function electronGithubWindow(
     { generation: number; release(): void }
   >();
   const current = () => {
-    const contents = getWindow()?.webContents;
+    const window = getWindow();
+    // A closed window stays referenced while the app runs without a window, and
+    // its `webContents` getter then throws into the work that reports a change.
+    if (!window || window.isDestroyed()) return null;
+    const contents = window.webContents;
     if (!contents || contents.isDestroyed()) return null;
     if (!observed.has(contents)) {
       const state = {
@@ -160,9 +164,12 @@ export function electronGithubWindow(
         state.generation++;
         for (const listener of reload) listener(contents.id);
       };
+      // Read now: destroyed contents are not a safe source of their ID, and the
+      // next window can adopt the work only when this ID reaches the listeners.
+      const id = contents.id;
       const onDestroyed = () => {
         state.release();
-        for (const listener of destroyed) listener(contents.id);
+        for (const listener of destroyed) listener(id);
       };
       observed.set(contents, state);
       contents.on('did-start-navigation', onNavigation);
