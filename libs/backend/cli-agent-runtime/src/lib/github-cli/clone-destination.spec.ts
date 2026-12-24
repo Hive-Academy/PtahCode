@@ -95,7 +95,8 @@ describe('CloneDestinationStore', () => {
     if (!pick.ok || !pick.value) throw new Error('Expected grant');
 
     // Substitute parent with a symlink to decoy.
-    rmSync(parent, { recursive: true });
+    // The old directory stays, so its inode number cannot come back.
+    renameSync(parent, join(root, 'old-parent'));
     symlinkSync(decoy, parent);
     expect(
       await store.verifyDestination({

@@ -353,7 +353,8 @@ describe('GitHub native filesystem and Git contracts', () => {
       ).toBe(false);
       expect(fs.lstatSync(childPath, { bigint: true }).ino).toBe(identity.ino);
       expect(fs.readFileSync(join(foreign, 'keep'), 'utf8')).toBe('foreign');
-      if (process.platform === 'win32') {
+      // A rename on Windows can replace a plain file, so only the check of publishStage protects it.
+      if (process.platform === 'win32' && kind !== 'file') {
         expect(() =>
           fs.renameSync(prepared.stage.staging.realPath, childPath),
         ).toThrow();

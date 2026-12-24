@@ -137,7 +137,7 @@ I replayed the prior failures in Playwright Chromium against the static prototyp
 
 | Item | Status | Evidence |
 | --- | --- | --- |
-| 2 | Resolved | Clone → Skip → Keep running → completion → Back showed octo-user/sample-app and /home/octo-user/projects/sample-app before Open it. The folder stayed closed until explicitly opened. D:171 retains a failed result. |
+| 2 | Resolved | Clone → Skip → Keep running → completion → Back showed octo-user/sample-app and /home/dev/projects/sample-app before Open it. The folder stayed closed until explicitly opened. D:171 retains a failed result. |
 | 3 | Resolved | Listed, pasted, created, clone-only retry, open-only retry and detached Open it all ran the check and focused the question. Continue was hidden during checking and while unanswered. In both states Skip, Back and Back to chat worked without answering. Skip → Back restored the question. Not now → Check again stayed declined. |
 | 8 | Resolved | Check GitHub → namesake → Clone it instead selected the candidate in Clone. Confirmed creation showed the full child path and Clone again started at stage 1 on that same path. D:278–279 requires a destination. |
 | 9 | Resolved | Alternating Copilot Guide and Do it myself toggled a single manual. Both expanded states agreed. No duplicate IDs or focus keys appeared. |

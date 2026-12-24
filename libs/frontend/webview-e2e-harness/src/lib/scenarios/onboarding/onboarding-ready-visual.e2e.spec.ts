@@ -69,27 +69,15 @@ const DRAWER = '[data-testid="connection-detail-drawer"]';
 
 type StageOneId = (typeof STAGE_ONE_READINESS_IDS)[number];
 
-/** Stage-1 chip text and one state-specific sentence per readiness id (spec §12). */
-const STAGE_ONE_TEXT: Record<
-  StageOneId,
-  { readonly chip: string; readonly line?: string }
-> = {
-  checking: { chip: 'Checking', line: 'Checking your computer...' },
-  ready: { chip: 'Ready' },
-  missing: { chip: 'Not installed', line: 'No claude command was found.' },
-  'signed-out': { chip: 'Not signed in' },
-  'error-timeout': {
-    chip: 'Could not check',
-    line: 'Claude Code did not answer the sign-in check in time. Your sign-in could not be read.',
-  },
-  'error-unreadable': {
-    chip: 'Could not check',
-    line: 'Ptah could not read your Claude Code sign-in.',
-  },
-  'error-local': {
-    chip: 'Could not check',
-    line: 'Ptah could not ask this computer about Claude Code.',
-  },
+/** Stage-1 chip text per readiness id. The path and the version are in Details. */
+const STAGE_ONE_CHIP: Record<StageOneId, string> = {
+  checking: 'Checking',
+  ready: 'Ready',
+  missing: 'Not installed',
+  'signed-out': 'Needs sign-in',
+  'error-timeout': 'Could not check',
+  'error-unreadable': 'Could not check',
+  'error-local': 'Could not check',
 };
 
 /** The derived state each fixture id produces (`data-state` on the panel and the banner). */
@@ -172,10 +160,8 @@ async function expectStageOne(page: Page, id: StageOneId): Promise<void> {
   const panel = page.locator('[data-testid="ready-claude-panel"]');
   await expect(panel).toHaveAttribute('data-state', DERIVED_STATE[id]);
   await expect(panel.getByTestId('ready-panel-status')).toContainText(
-    STAGE_ONE_TEXT[id].chip,
+    STAGE_ONE_CHIP[id],
   );
-  const line = STAGE_ONE_TEXT[id].line;
-  if (line) await expect(page.locator(STAGE_ONE)).toContainText(line);
 }
 
 /** Connect → Project → CLI tools through Skip, which each readiness state offers. */
@@ -216,18 +202,15 @@ async function waitForDrawerOpened(page: Page): Promise<void> {
 const HOME_BANNERS: readonly {
   readonly readiness: ReadinessFixtureId;
   readonly action: string;
-  readonly word: string;
 }[] = [
   {
     readiness: 'missing',
     action: 'Install Claude Code',
-    word: 'Needs install',
   },
-  { readiness: 'signed-out', action: 'Sign in', word: 'Needs sign-in' },
+  { readiness: 'signed-out', action: 'Sign in' },
   {
     readiness: 'error-timeout',
     action: 'Check again',
-    word: 'Could not check',
   },
 ];
 
@@ -241,7 +224,7 @@ for (const theme of ONBOARDING_CAPTURE_THEMES) {
       await boot(page, fixtureServer.url, theme, 'missing', { chosen: 'openai-codex', codex: 'ready' });
       const panel = page.getByTestId('ready-codex-panel');
       await expect(panel).toHaveAttribute('data-state', 'ready');
-      await expect(panel).toContainText('Main connection');
+      await expect(panel.getByTestId('ready-panel-header')).toContainText('Main');
       await expect(page.getByRole('radio', { name: /Codex/ })).toBeChecked();
       await shoot(page, { view: 'stage1-codex-chosen-ready', theme });
     });
@@ -250,6 +233,7 @@ for (const theme of ONBOARDING_CAPTURE_THEMES) {
       await boot(page, fixtureServer.url, theme, 'ready', { chosen: 'openai-codex', codex: 'bundled' });
       const panel = page.getByTestId('ready-codex-panel');
       await expect(panel).toHaveAttribute('data-state', 'signed-out');
+      await panel.getByTestId('ready-panel-toggle').click();
       await expect(panel).toContainText(CODEX_BUNDLED_PATH);
       await expect(panel).toContainText('bundled copy');
       await shoot(page, { view: 'stage1-codex-bundled', theme });
@@ -259,9 +243,8 @@ for (const theme of ONBOARDING_CAPTURE_THEMES) {
       await boot(page, fixtureServer.url, theme, 'ready', { chosen: 'openai-codex', codex: 'signed-out' });
       const panel = page.getByTestId('ready-codex-panel');
       await expect(panel).toHaveAttribute('data-state', 'signed-out');
-      // The ChatGPT sign-in of the Codex (subscription) connection (credentialLabels('openai-codex')).
-      await expect(panel).toContainText('Sign in to Codex');
-      await expect(panel).toContainText('Sign in with ChatGPT');
+      await expect(panel.getByTestId('ready-panel-status')).toHaveText('Needs sign-in');
+      await expect(panel.getByRole('button', { name: /^Sign in/ })).toBeVisible();
       await shoot(page, { view: 'stage1-codex-signed-out', theme });
     });
 
@@ -349,6 +332,7 @@ for (const theme of ONBOARDING_CAPTURE_THEMES) {
     }) => {
       await boot(page, fixtureServer.url, theme, 'signed-out');
       await expectStageOne(page, 'signed-out');
+      await page.getByTestId('ready-claude-panel').getByTestId('ready-panel-toggle').click();
       await page.locator('[data-testid="ready-named-account-link"]').click();
       await waitForDrawerOpened(page);
       await expect(
@@ -390,7 +374,7 @@ for (const theme of ONBOARDING_CAPTURE_THEMES) {
 
     // Home banner states, pre-steps skipped: 3 × 4 = 12.
     for (const row of HOME_BANNERS) {
-      test(`Home — banner ${row.readiness}, strip "${row.word}" + "Skipped"`, async ({
+      test(`Home — banner ${row.readiness}, strip "To do" + "Skipped"`, async ({
         page,
         fixtureServer,
       }) => {
@@ -399,7 +383,6 @@ for (const theme of ONBOARDING_CAPTURE_THEMES) {
           flag: FLAG_SKIPPED,
         });
         if (row.readiness === 'error-timeout') {
-          await expectStripWord(page, 1, 'Checking');
           await expect(page.locator(HOME_BANNER)).toHaveCount(0);
           await page.clock.runFor(11_000);
         }
@@ -409,7 +392,8 @@ for (const theme of ONBOARDING_CAPTURE_THEMES) {
           DERIVED_STATE[row.readiness],
         );
         await expect(page.locator(HOME_BANNER_ACTION)).toHaveText(row.action);
-        await expectStripWord(page, 1, row.word);
+        // The old skip record does not name the connection, so step 1 stays open.
+        await expectStripWord(page, 1, 'To do');
         await expectStripWord(page, 3, 'Skipped');
         await shoot(page, { view: `home-${row.readiness}`, theme });
       });

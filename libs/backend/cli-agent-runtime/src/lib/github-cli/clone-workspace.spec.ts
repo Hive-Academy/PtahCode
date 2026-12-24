@@ -8,6 +8,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -716,7 +717,8 @@ describe('cloneWorkspace', () => {
     const stage = await readFolderIdentity(stagePath);
 
     // Substitute stage with a directory having a new inode.
-    rmSync(stagePath, { recursive: true });
+    // The old directory stays, so its inode number cannot come back.
+    renameSync(stagePath, join(parentDir, 'old-stage'));
     mkdirSync(stagePath, { mode: 0o700 });
     writeFileSync(join(stagePath, 'foreign.txt'), 'keep');
 

@@ -126,7 +126,7 @@ async function worst({ png, rects }) {
   await click('dest'); await page.keyboard.press('Escape'); ok('1 picker dismissed returns to its button', (await f()) === 'dest' && !(await st()).dest, await f());
   await click('dest'); await page.click('#dlg [data-pick="/opt/read-only"]'); await click('create');
   ok('1 unwritable folder is refused', !(await st()).op && (await text()).includes('Choose a writable folder.'));
-  await click('dest'); await page.click('#dlg [data-pick="/home/octo-user/projects"]'); await key('create');
+  await click('dest'); await page.click('#dlg [data-pick="/home/dev/projects"]'); await key('create');
   ok('1 valid Enter starts one create', (await st()).op?.kind === 'create');
   await preset('k-list'); await page.fill('#q', 'org/..'); s = await text(); ok('1 org/.. is refused', s.includes('Use owner/name') && !s.includes('Choose folder'));
   await page.fill('#q', 'con/CON'); ok('1 reserved local name is refused', !(await text()).includes('Use con/CON'));
@@ -146,7 +146,7 @@ async function worst({ png, rects }) {
   await preset('p-background'); await page.click('#app [data-f="gh:clone"]', { force: true }); ok('2 no second operation while one runs', (await st()).pv === 'choices');
   await preset('k-selected'); await click('clone'); await wait(1500); await click('skip'); await dlg('cancel');
   ok('2 Cancel shows Stopping first', (await text('#dlg')).includes('Stopping') && (await st()).screen === 'project'); await wait(1100);
-  ok('2 Cancel names the kept files', (await text('#dlg')).includes('/home/octo-user/projects/sample-app')); await dlg('leave'); ok('2 Leave after cancel', (await st()).screen === 'cli' && !(await st()).folder);
+  ok('2 Cancel names the kept files', (await text('#dlg')).includes('/home/dev/projects/sample-app')); await dlg('leave'); ok('2 Leave after cancel', (await st()).screen === 'cli' && !(await st()).folder);
   await preset('n-form'); await click('create'); await click('stopwork'); await wait(1100); s = await st(); ok('2 cancelled create is unknown, not success', s.phase === 'unknown', s.phase);
   await preset('k-selected', { stopFails: true }); await click('clone'); await click('stopwork'); await wait(1100);
   ok('2 stop failure says work may still be running', (await text()).includes('Work may still be running') && (await st()).op?.ctl === 'stopfail');
@@ -155,7 +155,7 @@ async function worst({ png, rects }) {
 
   // 3 consent
   for (const [label, p, k] of [['listed clone', 'k-selected', 'clone'], ['pasted clone', 'k-paste', 'clone'], ['create', 'n-form', 'create']]) {
-    await preset(p, { dest: '/home/octo-user/projects' }); await page.evaluate(() => document.querySelector('#app [data-act="man:gh"]')); await click(k); await wait(5300); s = await st();
+    await preset(p, { dest: '/home/dev/projects' }); await page.evaluate(() => document.querySelector('#app [data-act="man:gh"]')); await click(k); await wait(5300); s = await st();
     ok(`3 ${label}: asks before a Git settings change, focus on the question`, s.acc === 'setup' && (await f()) === 'ask', [s.acc, await f()]);
   }
   await click('decline'); await click('accrecheck'); await wait(1000); ok('3 Check again after Not now allows nothing', (await st()).acc === 'declined');
@@ -181,7 +181,7 @@ async function worst({ png, rects }) {
   await preset('c-check-failed'); s = await text('#det-claude'); ok('6 unknown facts are Not known', (s.match(/Not known/g) || []).length === 3, s);
 
   // 7 opening
-  await preset('p-folder', {}); await click('openfolder'); await page.click('#dlg [data-pick$="notes-site"]'); s = await text(); ok('7 shows Opening, no Continue', s.includes('Opening /home/octo-user/projects/notes-site') && !s.includes('Continue') && (await st()).folder === 'sample-app');
+  await preset('p-folder', {}); await click('openfolder'); await page.click('#dlg [data-pick$="notes-site"]'); s = await text(); ok('7 shows Opening, no Continue', s.includes('Opening /home/dev/projects/notes-site') && !s.includes('Continue') && (await st()).folder === 'sample-app');
   await wait(1100); ok('7 opens, focus on Continue', (await st()).folder === 'notes-site' && (await f()) === 'continue', await f());
   await click('openfolder'); await page.click('#dlg [data-pick$="broken-app"]'); await wait(1100); ok('7 failure keeps the active folder, focus on Retry', (await st()).folder === 'notes-site' && (await f()) === 'reopen' && (await text()).includes('notes-site is still open'), await f());
 

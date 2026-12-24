@@ -221,7 +221,7 @@ const MK={"claude": "<svg class=\"mk\" viewBox=\"0 0 24 24\" aria-hidden=\"true\
 const ic=(n,c='')=>`<svg class="i ${c}" viewBox="0 0 24 24" aria-hidden="true">${I[n]}</svg>`;
 const mk=id=>MK[id]||ic('terminal');
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const HOME='/home/octo-user/projects',WORK='/home/octo-user/work',ROOT='/opt/read-only';
+const HOME='/home/dev/projects',WORK='/home/dev/work',ROOT='/opt/read-only';
 const PROVS=[['claude','Claude Code',"Anthropic's coding agent"],['codex','Codex',"OpenAI's coding agent"],['agy','Antigravity',"Google's coding agent"],['copilot','GitHub Copilot',"GitHub's coding agent"],['kimi','Kimi Code',"Moonshot AI's coding agent"]];
 const pname=id=>(PROVS.find(p=>p[0]===id)||[0,id==='other'?'OpenRouter':'Your connection'])[1];
 /* cli-setup-catalog.ts manualCommands */

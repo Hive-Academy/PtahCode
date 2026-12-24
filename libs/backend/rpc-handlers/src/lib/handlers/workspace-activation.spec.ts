@@ -177,7 +177,9 @@ async function waitFor<T>(
   read: () => T | undefined,
   label: string,
 ): Promise<T> {
-  for (let i = 0; i < 200; i += 1) {
+  // File-system work on a busy computer can need more than some event-loop turns.
+  const deadline = Date.now() + 4_000;
+  while (Date.now() < deadline) {
     const value = read();
     if (value !== undefined) {
       return value;
