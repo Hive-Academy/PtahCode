@@ -5,6 +5,7 @@
   "projectType": "library",
   "tags": ["scope:extension", "type:util"],
   "targets": {
+    "typecheck-spec": {},
     "build": {
       "executor": "@nx/esbuild:esbuild",
       "outputs": ["{options.outputPath}"],
@@ -41,7 +42,7 @@
         }
       },
       "cache": true,
-      "inputs": ["default", "^production", "{workspaceRoot}/jest.preset.js"],
+      "inputs": ["default", "^production", "jestRuntime"],
       "configurations": {
         "ci": {
           "ci": true,

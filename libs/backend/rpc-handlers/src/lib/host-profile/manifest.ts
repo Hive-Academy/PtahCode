@@ -52,12 +52,14 @@ import {
   ContextRpcHandlers,
   CorpusRpcHandlers,
   CronRpcHandlers,
+  KnowledgeRpcHandlers,
   ReviewRpcHandlers,
   EmbedderRpcHandlers,
   EditorRpcHandlers,
   EnhancedPromptsRpcHandlers,
   LanePlanLimitsRpcHandlers,
   CliSetupRpcHandlers,
+  BrowserProfileRpcHandlers,
   FilePickerRpcHandlers,
   FileSystemRpcHandlers,
   FileViewRpcHandlers,
@@ -503,6 +505,15 @@ export const RPC_HANDLER_MANIFEST = [
     handler: CorpusRpcHandlers,
   },
   {
+    key: 'knowledge',
+    methods: KnowledgeRpcHandlers.METHODS,
+    // Both: knowledge keeps its own tables and vector namespace registry (D15,
+    // D16-REVISED) but reuses the memory subsystem's embedder and vector stack,
+    // so a host serving `knowledge:*` without `memory` could not embed.
+    requires: ['memory', 'knowledge'],
+    handler: KnowledgeRpcHandlers,
+  },
+  {
     key: 'embedder',
     methods: EmbedderRpcHandlers.METHODS,
     requires: ['memory'],
@@ -632,6 +643,14 @@ export const RPC_HANDLER_MANIFEST = [
     methods: CliSetupRpcHandlers.METHODS,
     requires: ['cliSetup'],
     handler: CliSetupRpcHandlers,
+  },
+  {
+    // Policy of the real browser profiles. Electron-only: it is the only host
+    // that binds `BROWSER_PROFILE_ADMIN_TOKEN`.
+    key: 'browserProfiles',
+    methods: BrowserProfileRpcHandlers.METHODS,
+    requires: ['browserProfiles'],
+    handler: BrowserProfileRpcHandlers,
   },
 
   // --- host-owned (unification pending) -------------------------------------

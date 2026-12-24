@@ -1,0 +1,1464 @@
+{
+  "antigravity": {
+    "claude-opus-5-5-high": {
+      "plan": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "research": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "implement": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "tests": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "docs": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "review": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      }
+    },
+    "gemini-3-pro": {
+      "plan": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "research": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "implement": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "tests": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "docs": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "review": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      }
+    },
+    "gemini-4-hydrogen-high": {
+      "plan": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "research": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "implement": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "tests": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "docs": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "review": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      }
+    },
+    "gemini-4-hydrogen-low": {
+      "plan": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "research": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "implement": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "tests": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "docs": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "review": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      }
+    },
+    "gemini-4-neon": {
+      "plan": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "research": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "implement": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "tests": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "docs": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "review": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      }
+    },
+    "gemini-4-neon-high": {
+      "plan": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "research": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "implement": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "tests": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "docs": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "review": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      }
+    },
+    "gemini-4-neon-medium": {
+      "plan": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "research": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "implement": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "tests": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "docs": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "review": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      }
+    },
+    "gemini-4-neon-xhigh": {
+      "plan": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "research": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "implement": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "tests": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "docs": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "review": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      }
+    }
+  },
+  "claude": {
+    "*": {
+      "plan": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "research": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "implement": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "tests": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "docs": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "review": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      }
+    },
+    "claude-fable-5-2": {
+      "plan": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "research": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "implement": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "tests": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "docs": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "review": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      }
+    },
+    "default": {
+      "plan": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "research": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "implement": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "tests": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "docs": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "review": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      }
+    },
+    "haiku": {
+      "plan": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "research": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "implement": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "tests": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "docs": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "review": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      }
+    },
+    "opus": {
+      "plan": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "research": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "implement": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "tests": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "docs": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "review": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      }
+    },
+    "sonnet": {
+      "plan": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "research": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "implement": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "tests": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "docs": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "review": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      }
+    }
+  },
+  "codex": {
+    "gpt-5.6-luna": {
+      "plan": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "research": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "implement": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "tests": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "docs": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "review": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      }
+    },
+    "gpt-5.6-sol": {
+      "plan": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "research": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "implement": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "tests": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "docs": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "review": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      }
+    },
+    "gpt-5.6-terra": {
+      "plan": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "research": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "implement": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "tests": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "docs": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "review": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      }
+    },
+    "gpt-6-astra": {
+      "plan": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "research": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "implement": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "tests": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "docs": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "review": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      }
+    },
+    "gpt-6-luna": {
+      "plan": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "research": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "implement": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "tests": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "docs": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "review": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      }
+    },
+    "gpt-6-sol": {
+      "plan": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "research": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "implement": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "tests": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "docs": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "review": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      }
+    },
+    "gpt-6.1-sol": {
+      "plan": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "research": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "implement": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "tests": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "docs": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "review": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      }
+    },
+    "gpt-6.1-terra": {
+      "plan": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "research": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "implement": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "tests": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "docs": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "review": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      }
+    },
+    "gpt-6.2-astra": {
+      "plan": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "research": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "implement": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "tests": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "docs": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "review": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      }
+    },
+    "gpt-6.2-sol": {
+      "plan": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "research": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "implement": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "tests": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "docs": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "review": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      }
+    },
+    "gpt-6.3-astra": {
+      "plan": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "research": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "implement": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "tests": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "docs": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "review": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      }
+    }
+  },
+  "grok": {
+    "grok-4.7": {
+      "plan": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "research": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "implement": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "tests": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "docs": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "review": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      }
+    }
+  },
+  "ollama-cloud": {
+    "*": {
+      "plan": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "research": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "implement": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "tests": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "docs": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "review": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      }
+    }
+  },
+  "unsloth-local": {
+    "*": {
+      "plan": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "research": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "implement": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "tests": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "docs": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "review": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      }
+    },
+    "Qwen4-35B-A3B-UD-IQ1_S-lora-q8_0": {
+      "plan": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "research": {
+        "kind": "value",
+        "score": 80,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "implement": {
+        "kind": "value",
+        "score": 40,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "tests": {
+        "kind": "value",
+        "score": 60,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "docs": {
+        "kind": "value",
+        "score": 50,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      },
+      "review": {
+        "kind": "value",
+        "score": 70,
+        "source": "local",
+        "asOf": "2026-01-01T00:00:00.000Z",
+        "stale": false,
+        "sampleCount": 5
+      }
+    }
+  }
+}

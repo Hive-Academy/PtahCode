@@ -7,6 +7,11 @@ import {
   inject,
 } from '@angular/core';
 import { ClaudeRpcService, ClockService } from '@ptah-extension/core';
+import {
+  type SpeechConsent,
+  sendSpeech,
+  transcriptionRequest,
+} from '@ptah-extension/live-voice';
 
 export type VoiceInputState = 'idle' | 'recording' | 'transcribing';
 
@@ -82,7 +87,8 @@ export class VoiceInputService {
     inject(DestroyRef).onDestroy(() => this.teardownRecording());
   }
 
-  async startRecording(): Promise<void> {
+  /** `onLimit` runs at the time limit; it must stop the recording. */
+  async startRecording(onLimit: () => void): Promise<void> {
     if (this._state() !== 'idle') return;
 
     this._error.set(null);
@@ -130,22 +136,31 @@ export class VoiceInputService {
     this.recorder.start();
     this._state.set('recording');
     this.stoppedSeconds.set(0);
-    this.startTimers();
+    this.startTimers(onLimit);
   }
 
-  async stopRecording(): Promise<VoiceTranscriptionResult | null> {
+  /** `ask` runs before the audio leaves; a refusal from it stops the upload. */
+  async stopRecording(
+    ask: () => Promise<SpeechConsent>,
+  ): Promise<VoiceTranscriptionResult | null> {
+    // The first stop owns the audio; a second one must not discard it.
+    if (this._state() === 'transcribing') return null;
     if (this._state() !== 'recording' || !this.recorder) {
       this.teardownRecording();
       return null;
     }
 
     const recorder = this.recorder;
+    // The recorder delivers its last audio later, so the state changes first.
+    this._state.set('transcribing');
     const blob = await new Promise<Blob>((resolve) => {
       recorder.onstop = () => {
         resolve(new Blob(this.chunks, { type: this.mimeType }));
       };
       try {
-        recorder.stop();
+        // A disconnected microphone already ended the recorder: no event follows.
+        if (recorder.state === 'inactive') recorder.onstop(new Event('stop'));
+        else recorder.stop();
       } catch {
         resolve(new Blob(this.chunks, { type: this.mimeType }));
       }
@@ -162,9 +177,8 @@ export class VoiceInputService {
       return { ok: false, error: message };
     }
 
-    this._state.set('transcribing');
     try {
-      const result = await this.transcribe(blob);
+      const result = await this.transcribe(blob, ask);
       this._state.set('idle');
       if (!result.ok && result.error) {
         this._error.set(result.error);
@@ -186,17 +200,28 @@ export class VoiceInputService {
     this.recordingStartedAt.set(null);
   }
 
-  private async transcribe(blob: Blob): Promise<VoiceTranscriptionResult> {
+  private async transcribe(
+    blob: Blob,
+    ask: () => Promise<SpeechConsent>,
+  ): Promise<VoiceTranscriptionResult> {
     const audioBase64 = await this.blobToBase64(blob);
-    const result = await this.rpcService.call(
-      'voice:transcribe',
-      {
-        audioBase64,
-        mimeType: this.mimeType,
-      },
-      { timeout: TRANSCRIBE_TIMEOUT_MS },
+    const outcome = await sendSpeech(
+      this.rpcService,
+      transcriptionRequest({ audioBase64, mimeType: this.mimeType }),
+      ask,
+      TRANSCRIBE_TIMEOUT_MS,
     );
-
+    if (outcome.kind === 'not-sent') {
+      const messages = {
+        declined: 'The recording was not sent for transcription.',
+        unknown:
+          'Could not read the voice settings. The recording was not sent.',
+        cancelled:
+          'The recording was not sent, because this composer is no longer in use.',
+      };
+      return { ok: false, error: messages[outcome.reason] };
+    }
+    const result = outcome.result;
     if (!result.success || !result.data) {
       return {
         ok: false,
@@ -234,12 +259,10 @@ export class VoiceInputService {
     return '';
   }
 
-  private startTimers(): void {
+  private startTimers(onLimit: () => void): void {
     this.releaseClock = this.clock.acquire();
     this.recordingStartedAt.set(this.clock.now());
-    this.autoStopTimer = setTimeout(() => {
-      void this.stopRecording();
-    }, MAX_RECORDING_MS);
+    this.autoStopTimer = setTimeout(onLimit, MAX_RECORDING_MS);
   }
 
   private clearTimers(): void {

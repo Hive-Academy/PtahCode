@@ -21,6 +21,7 @@
  * - ast: tree-sitter based code analysis
  */
 
+import { buildUnavailableNamespace } from './unavailable-namespace';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -42,6 +43,12 @@ import {
   KNOWLEDGE_AGENT_TOKEN,
   MEMORY_CONTRACT_TOKENS,
 } from '@ptah-extension/memory-contracts';
+import {
+  KNOWLEDGE_CONTRACT_TOKENS,
+  type IKnowledgeDecisionResolver,
+  type IKnowledgeProjectBinding,
+  type IKnowledgeSearch,
+} from '@ptah-extension/knowledge-contracts';
 import type { CodeSymbolIndexer } from '@ptah-extension/workspace-intelligence';
 import { CODE_SYMBOL_INDEXER } from '@ptah-extension/workspace-intelligence';
 import {
@@ -95,7 +102,10 @@ import {
   buildJsonNamespace,
   buildBrowserNamespace,
   type IBrowserCapabilities,
+  BROWSER_PROFILE_HOST_TOKEN,
+  type BrowserProfileHost,
   buildSkillNamespace,
+  buildKnowledgeNamespace,
   buildMemoryNamespace,
   buildCorpusNamespace,
   buildCodeNamespace,
@@ -159,7 +169,10 @@ import type {
   ISessionSpawner,
   LaneLimitLookupService,
 } from '@ptah-extension/cli-agent-runtime';
-import { SpawnRoutingPolicySetting } from '@ptah-extension/lane-routing';
+import {
+  SpawnRoutingPolicySetting,
+  userLaneInventory,
+} from '@ptah-extension/lane-routing';
 import { buildSessionNamespace } from './namespace-builders/session-namespace.builder';
 import {
   buildRouteNamespace,
@@ -656,9 +669,25 @@ export class PtahAPIBuilder {
     },
     @inject(TASK_SPECS_TOKENS.TASK_DOCTOR, { isOptional: true })
     private readonly taskDoctor?: TaskDoctorService,
+    /**
+     * Ingested knowledge (TASK_2026_2577, U9 path 2). All three are optional
+     * and the namespace reports "not available" unless every one is bound: a
+     * search without the project binding would skip U9 limit 1, and one
+     * without the decision resolver would skip the release gate.
+     */
+    @inject(KNOWLEDGE_CONTRACT_TOKENS.KNOWLEDGE_SEARCH, { isOptional: true })
+    private readonly knowledgeSearch?: IKnowledgeSearch,
+    @inject(KNOWLEDGE_CONTRACT_TOKENS.KNOWLEDGE_PROJECT_BINDING, {
+      isOptional: true,
+    })
+    private readonly knowledgeBinding?: IKnowledgeProjectBinding,
+    @inject(KNOWLEDGE_CONTRACT_TOKENS.KNOWLEDGE_DECISION_RESOLVER, {
+      isOptional: true,
+    })
+    private readonly knowledgeDecisions?: IKnowledgeDecisionResolver,
   ) {
     diagnosticsCacheInvalidator.start();
-    this.logger.info('PtahAPIBuilder initialized with 23 namespaces');
+    this.logger.info('PtahAPIBuilder initialized with 24 namespaces');
   }
 
   /**
@@ -983,6 +1012,17 @@ export class PtahAPIBuilder {
         });
         return buildRouteNamespace({
           agent: builtAgent,
+          isUserPinRecordingActive: () =>
+            this.container?.isRegistered(
+              Symbol.for('LaneRoutingUserPinRecording'),
+              true,
+            ) === true,
+          readUserLaneInventory: () =>
+            userLaneInventory(
+              this.workspaceProvider.getConfiguration<
+                Parameters<typeof userLaneInventory>[0]
+              >('ptah', 'ptahCliAgents', []) ?? [],
+            ),
           readSpawnRoutingPolicy: () => policy.read(),
           childSession: {
             canStart: () =>
@@ -1037,6 +1077,14 @@ export class PtahAPIBuilder {
               false,
             ) ?? false,
           getWorkspaceRoots: () => this.getHostWorkspaceRoots(),
+          profileHost: this.container?.isRegistered(
+            BROWSER_PROFILE_HOST_TOKEN,
+            true,
+          )
+            ? this.container.resolve<BrowserProfileHost>(
+                BROWSER_PROFILE_HOST_TOKEN,
+              )
+            : undefined,
         }),
       ),
       skill: this.buildNamespaceSafe('skill', () =>
@@ -1044,15 +1092,21 @@ export class PtahAPIBuilder {
           getSkillsRoot: () => path.join(os.homedir(), '.ptah', 'skills'),
         }),
       ),
-      webSearch: this.buildNamespaceSafe(
-        'webSearch',
-        () =>
-          new WebSearchService({
-            secretStorage: this.secretStorage,
-            workspaceProvider: this.workspaceProvider,
-            logger: this.logger,
-          }),
-      ),
+      webSearch: this.buildNamespaceSafe('webSearch', () => {
+        const service = new WebSearchService({
+          secretStorage: this.secretStorage,
+          workspaceProvider: this.workspaceProvider,
+          logger: this.logger,
+        });
+        // An explicit surface: execute_code lists the methods named here
+        // and never the fields or private methods of the service.
+        return {
+          search: (
+            query: string,
+            options?: Parameters<WebSearchService['search']>[1],
+          ) => service.search(query, options),
+        };
+      }),
       memory: this.buildNamespaceSafe('memory', () =>
         buildMemoryNamespace({
           getMemorySearch: () => this.memorySearch,
@@ -1067,6 +1121,15 @@ export class PtahAPIBuilder {
         buildCorpusNamespace({
           getKnowledgeAgent: () => this.knowledgeAgent,
           getWorkspaceRoot: () => this.getWorkspaceRoot(),
+        }),
+      ),
+      knowledge: this.buildNamespaceSafe('knowledge', () =>
+        buildKnowledgeNamespace({
+          getKnowledgeSearch: () => this.knowledgeSearch,
+          getKnowledgeBinding: () => this.knowledgeBinding,
+          getKnowledgeDecisions: () => this.knowledgeDecisions,
+          getWorkspaceRoot: () => this.getWorkspaceRoot(),
+          logger: this.logger,
         }),
       ),
       code,
@@ -1300,20 +1363,10 @@ export class PtahAPIBuilder {
         error instanceof Error ? error.message : String(error);
       this.logger.warn(
         `[PtahAPIBuilder] Failed to build '${name}' namespace: ${errorMessage}. ` +
-          `Methods on ptah.${name} will return errors.`,
+          `The namespace reports itself as unavailable.`,
         'PtahAPIBuilder',
       );
-      return new Proxy({} as T, {
-        get: (_target, prop) => {
-          if (typeof prop === 'symbol') return undefined;
-          return (..._args: unknown[]) => {
-            throw new Error(
-              `ptah.${name}.${String(prop)}() is unavailable: the '${name}' namespace ` +
-                `failed to initialize (${errorMessage}). Other ptah namespaces are still available.`,
-            );
-          };
-        },
-      });
+      return buildUnavailableNamespace(name) as unknown as T;
     }
   }
 

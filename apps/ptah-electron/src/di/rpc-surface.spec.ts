@@ -40,10 +40,11 @@ import {
 } from '@ptah-extension/rpc-handlers';
 
 import { createElectronRpcHostProfile } from '../rpc-host-profile';
+import { KNOWLEDGE_COMPOSED } from './knowledge-composed';
 
 describe('Electron RPC surface', () => {
   const container = {
-    isRegistered: jest.fn(() => false),
+    isRegistered: jest.fn((token: unknown) => token === KNOWLEDGE_COMPOSED),
     resolve: jest.fn(),
   } as unknown as Parameters<typeof createElectronRpcHostProfile>[0];
   const logger = {
@@ -62,6 +63,18 @@ describe('Electron RPC surface', () => {
   ]).sort();
   it('excludes nothing', () => {
     expect(surface.excluded).toEqual([]);
+  });
+
+  it('turns knowledge off for the run when it was not composed', () => {
+    const failed = {
+      isRegistered: jest.fn(() => false),
+      resolve: jest.fn(),
+    } as unknown as Parameters<typeof createElectronRpcHostProfile>[0];
+    const failedSurface = deriveRpcSurface(
+      createElectronRpcHostProfile(failed, logger),
+    );
+    expect(failedSurface.registered.some((m) => m.startsWith('knowledge:'))).toBe(false);
+    expect(surface.registered.some((m) => m.startsWith('knowledge:'))).toBe(true);
   });
 
   it('serves the routing evidence RPC on Electron', () => {

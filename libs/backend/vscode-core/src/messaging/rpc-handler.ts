@@ -93,6 +93,7 @@ export const ALLOWED_METHOD_PREFIXES = [
   'memory:', // Memory curator (list, search, get, pin, unpin, forget, rebuildIndex, stats)
   'mem:', // Progressive disclosure memory search (searchIndex, timeline, getObservations)
   'corpus:', // Knowledge corpus (list, get, build, prime, query, reprime, rebuild, delete)
+  'knowledge:', // Ingested knowledge bases (bases, sources, prepare, review, binding, search)
   'skillSynthesis:', // Skills Library (listClones, getClone, saveCloneBody, invocationStats, scorecards, models, telemetry)
   'db:', // DB health + reset — maintenance commands
   'embedder:', // Embedder status + retry (lazy ONNX download recovery)
@@ -105,6 +106,7 @@ export const ALLOWED_METHOD_PREFIXES = [
   'surface:', // TASK_2026_538 surface state RPC
   'diagnostics:', // Per-workspace `go vet` consent (go-vet-consent-get, go-vet-consent-set)
   'machines:', // Remote Ptah workers over SSH (list, pair, readiness, session.*) — TASK_2026_858
+  'browserProfile:', // Real browser profile policy (desktop only)
   REMOTE_ACCESS_RPC_PREFIX,
 ] as const;
 

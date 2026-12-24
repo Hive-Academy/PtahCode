@@ -112,6 +112,9 @@ function chosen(
       overrides.reportedConfidence === undefined
         ? null
         : overrides.reportedConfidence,
+    ...(overrides.confidenceIsProbability !== undefined
+      ? { confidenceIsProbability: overrides.confidenceIsProbability }
+      : {}),
     fallbackCause:
       overrides.fallbackCause === undefined ? null : overrides.fallbackCause,
     inputRowIds: overrides.inputRowIds ?? ['grok', 'codex'],
@@ -204,10 +207,15 @@ function expectChosenFacts(input: ChosenReasonInput): void {
     if (input.reportedConfidence === null) {
       expect(reason).toContain(NO_CONFIDENCE_REPORTED);
       expect(reason).not.toContain('model probability');
+      expect(reason).not.toContain('model confidence');
     } else {
+      const [label, other] = input.confidenceIsProbability
+        ? ['model probability', 'model confidence']
+        : ['model confidence', 'model probability'];
       expect(reason).toContain(
-        `model probability ${JSON.stringify(input.reportedConfidence)}`,
+        `${label} ${JSON.stringify(input.reportedConfidence)}`,
       );
+      expect(reason).not.toContain(other);
       expect(reason).not.toContain(NO_CONFIDENCE_REPORTED);
     }
   } else {
@@ -460,8 +468,19 @@ describe('requirement 13.2 chosen facts', () => {
   });
 
   it('states the model probability for a model-sourced choice', () => {
-    expectChosenFacts(chosen({ source: 'model', reportedConfidence: 0.75 }));
+    expectChosenFacts(chosen({
+      source: 'model', reportedConfidence: 0.75, confidenceIsProbability: true,
+    }));
   });
+
+  it.each([undefined, false])(
+    'does not call a concentration a probability (flag %s)',
+    (confidenceIsProbability) => {
+      expectChosenFacts(chosen({
+        source: 'model', reportedConfidence: 0.75, confidenceIsProbability,
+      }));
+    },
+  );
 
   it('states no confidence reported when a model reports none', () => {
     expect(NO_CONFIDENCE_REPORTED).toBe('no confidence reported');
@@ -783,6 +802,7 @@ describe('requirement 13.3', () => {
           name: 'taskType',
           source: 'model',
           reportedConfidence: 0.8,
+          confidenceIsProbability: true,
           fallbackCause: null,
         },
         {
@@ -1045,7 +1065,7 @@ describe('requirement 13.4', () => {
       ],
       missingInputs: [],
     });
-    expect(reasons).toEqual(['depth source model; model probability 0.9; fallback cause none']);
+    expect(reasons).toEqual(['depth source model; model confidence 0.9; fallback cause none']);
   });
 
   it('refuses a local cell without a sample count', () => {

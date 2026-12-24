@@ -1774,9 +1774,11 @@ export class SessionQueryExecutor {
     );
     const activityWatchdog = new NoActivityWatchdog(
       watchdogWindowMs,
-      (cause) => {
+      (cause, measuredSilenceMs) => {
         if (abortController.signal.aborted) return;
-        const error = new ProviderTurnEndError(cause, watchdogWindowMs);
+        // The measured silence, not one window: the guard grants one grace
+        // window before it stops, so a stop is reported as the true total.
+        const error = new ProviderTurnEndError(cause, measuredSilenceMs);
         if (!this.registry.recordProviderTurnEnd(rec, error)) return;
         this.logger.error(
           `[SessionLifecycle] ${error.message}`,
@@ -1798,6 +1800,26 @@ export class SessionQueryExecutor {
         this.announceOverdue(rec, sessionId as string, operations);
       },
       () => this.announceOverdue(rec, sessionId as string, []),
+      (phase, detail) => {
+        // Counts and durations only: never prompt, message or tool content.
+        // The configured base URL stays out of these two logs. A grace starts on
+        // many turns that then recover, and `ANTHROPIC_BASE_URL` can carry a
+        // token in its path or query. Only the accepted stop above logs it.
+        const context = { sessionId, providerModel, ...detail };
+        if (phase === 'grace-started') {
+          this.logger.info(
+            '[SessionLifecycle] Provider silent for one window; granting the guard grace window before a stop',
+            context,
+          );
+          return;
+        }
+        this.logger.warn(
+          detail.graceUsed
+            ? '[SessionLifecycle] Provider stayed silent through the guard grace window; ending the turn'
+            : '[SessionLifecycle] Provider silence ran out the time an announced retry accounted for; ending the turn',
+          context,
+        );
+      },
     );
     abortController.signal.addEventListener('abort', () => activityWatchdog.stop(), {
       once: true,

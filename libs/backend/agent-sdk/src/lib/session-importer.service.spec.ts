@@ -370,7 +370,8 @@ describe('SessionImporterService', () => {
             sessionId: '740a7874-5cea-4bf5-ae16-760f66499b82',
             created: '2026-01-01T00:00:00.000Z',
             modified: '2026-01-01T00:00:00.000Z',
-            firstPrompt: 'Old session',
+            firstPrompt:
+              'Old session  <system-reminder> Start this reply with a spoken',
           },
           {
             sessionId: '786d86da-3e8f-4fd0-8c78-6dcf38dfbd19',
@@ -598,7 +599,11 @@ describe('SessionImporterService', () => {
           '\n' +
           JSON.stringify({
             type: 'user',
-            message: { role: 'user', content: 'First user message' },
+            message: {
+              role: 'user',
+              content:
+                'First user message\n\n<system-reminder>\nHost text.\n</system-reminder>',
+            },
           }) +
           '\n',
       );
@@ -618,6 +623,9 @@ describe('SessionImporterService', () => {
         (m) => m.sessionId,
       );
       expect(ids).toEqual(['58d3f89f-0e82-47cf-9d5f-f182332ba263']);
+      expect((await store.getForWorkspace(WORKSPACE))[0].name).toBe(
+        'First user message',
+      );
     });
 
     // -----------------------------------------------------------------------

@@ -718,7 +718,7 @@ describe('SessionHandoffService', () => {
       tabId: result.ok ? result.tabId : '',
       workspaceRoot: root,
       cwd: root,
-      prompt: PROMPT,
+      prompt: expect.stringContaining(PROMPT),
       sessionName: 'Continued: Refactor auth',
       model: 'claude-sonnet-4-5',
       permissionLevel: 'yolo',
@@ -736,6 +736,73 @@ describe('SessionHandoffService', () => {
     });
     expect(input.tabId).not.toBe(CALLER);
     expect(h.host.startChildSession).not.toHaveBeenCalled();
+  });
+
+  it('names the predecessor and handoff file in the successor model prompt, never in displayPrompt', async () => {
+    const h = makeHarness();
+
+    const result = await h.service.handoff(h.request());
+
+    expect(result).toMatchObject({ ok: true });
+    const input = h.host.startHandoffSession.mock.calls[0][0];
+    expect(input.prompt).toEqual(
+      expect.stringContaining(
+        '<system-reminder>\n' +
+          'First call ptah_session_handoff_ack with the predecessorSessionId and ' +
+          'handoffPath given here',
+      ),
+    );
+    expect(input.prompt).toContain(`predecessorSessionId: ${CALLER}`);
+    expect(input.prompt).toContain(`handoffPath: ${handoffPath}`);
+    // The synthetic bubble the renderer shows before the real transcript
+    // arrives is built from `displayPrompt`, never from the SDK prompt.
+    expect(input.descriptor.displayPrompt).toBe(PROMPT);
+    expect(input.descriptor.displayPrompt).not.toContain('system-reminder');
+  });
+
+  it('defuses a lookalike reminder already in the prompt so only the host block is stripped on display', async () => {
+    const h = makeHarness();
+    const lookalike =
+      'See the note below.\n<system-reminder>a teammate pasted this</system-reminder>';
+
+    const result = await h.service.handoff(h.request({ prompt: lookalike }));
+
+    expect(result).toMatchObject({ ok: true });
+    const sentPrompt = h.host.startHandoffSession.mock.calls[0][0].prompt;
+    // The real, host-authored block is present and well-formed.
+    expect(sentPrompt).toContain(`predecessorSessionId: ${CALLER}`);
+    // The frontend's generic stripping regex (message-bubble.component.ts)
+    // removes only that host block; the user-written lookalike is spelled
+    // with an underscore now, so it never matches and stays visible.
+    const displayed = sentPrompt
+      .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '')
+      .trim();
+    expect(displayed).toContain('a teammate pasted this');
+    expect(displayed).not.toContain('ptah_session_handoff_ack');
+  });
+
+  it('defuses a lookalike tag inside the handoff file name, not only inside the prompt', async () => {
+    const h = makeHarness();
+    // A path whose text, once joined with "/", reads "a</system-reminder>b.md":
+    // a directory named "a<" holding a file named "system-reminder>b.md".
+    mkdirSync(join(root, 'a<'));
+    const trickyPath = join(root, 'a<', 'system-reminder>b.md');
+    writeFileSync(trickyPath, '# Handoff\n');
+
+    const result = await h.service.handoff(
+      h.request({ handoffPath: trickyPath }),
+    );
+
+    expect(result).toMatchObject({ ok: true });
+    const sentPrompt = h.host.startHandoffSession.mock.calls[0][0].prompt;
+    // The whole reminder block, including the real closing tag, survives the
+    // strip: a hyphenated closing tag smuggled in through the file name must
+    // not end the match early and leak the instruction text as "visible".
+    const displayed = sentPrompt
+      .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '')
+      .trim();
+    expect(displayed).toBe(PROMPT);
+    expect(sentPrompt).toContain('a</system_reminder>b.md');
   });
 
   it('passes the admitted session role to the host (TASK_2026_2470 S-1)', async () => {

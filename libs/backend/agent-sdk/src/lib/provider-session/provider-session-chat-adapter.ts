@@ -627,6 +627,11 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
     const session = this.sessions.get(id);
     return session ? this.followUps.list(session) : [];
   }
+  /** Turns held for this session, from every origin (follow-ups and peer messages). */
+  queuedInputCount(id: SessionId): number {
+    const session = this.sessions.get(id);
+    return session ? this.followUps.heldCount(session) : 0;
+  }
   /** Steers into the running turn only when the provider can steer. */
   async steerQueuedFollowUp(
     id: SessionId,

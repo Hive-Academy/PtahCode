@@ -1,0 +1,164 @@
+import { inject, Injectable } from '@angular/core';
+import {
+  commandCenterPersonaFor,
+  TabManagerService,
+  VoiceOwnerService,
+} from '@ptah-extension/chat-state';
+
+/** Lines the model receives with a message; the chat never shows them. */
+export const CHAT_SPOKEN_FORMAT = {
+  full: `Start this reply with exactly one invisible spoken block, in the first text segment only, in this format: <!-- spoken: ... -->. Write 1-4 short, natural sentences a person can listen to. Match the language of the user's last message. Give the answer or outcome first, then say what is running, done or failed. Inside the block use no URLs, file paths, commit hashes, IDs, code, inline code, tables or Markdown, and never "--" or "-->". Put the full written reply after the block.`,
+  reminder:
+    'Keep starting each reply with the one invisible spoken block, in the first text segment only.',
+  stop: 'Live voice is off. Stop writing the spoken block.',
+} as const;
+
+type SpokenPhase = keyof typeof CHAT_SPOKEN_FORMAT;
+
+/** The narration part of one send. */
+export interface NarrationStamp {
+  /** The backend prompt. The bubble and the stored message keep the clean text. */
+  apply(prompt: string): string;
+  /** The backend took the message with this id. */
+  accepted(messageId: string): void;
+}
+
+/** The instruction the session of a tab got. */
+interface Instruction {
+  readonly messageId: string;
+  /** Null until the session of a first message has its id. */
+  sessionId: string | null;
+  /** The message that carried the stop line; it counts once it is in the tab. */
+  stopMessageId?: string;
+}
+
+const NO_STAMP: NarrationStamp = {
+  apply: (prompt) => prompt,
+  accepted: () => undefined,
+};
+/** Queued messages whose stamp is remembered for a repeated submission. */
+const MAX_QUEUED_STAMPS = 100;
+
+/**
+ * Asks the model of the chat session that owns live voice for a spoken block.
+ * No chat runtime takes a new system prompt inside a session, so the request
+ * travels with the message in a `<system-reminder>` block.
+ */
+@Injectable({ providedIn: 'root' })
+export class VoiceNarrationService {
+  private readonly owner = inject(VoiceOwnerService);
+  private readonly tabs = inject(TabManagerService);
+
+  private readonly instructed = new Map<string, Instruction>();
+  private readonly queued = new Map<string, NarrationStamp>();
+
+  stamp(
+    tabId: string,
+    content: string,
+    origin: 'generated' | undefined,
+  ): NarrationStamp {
+    const phase = this.phaseFor(tabId, content, origin);
+    if (!phase) return NO_STAMP;
+    return {
+      apply: (prompt) => defuse(prompt) + blockOf(CHAT_SPOKEN_FORMAT[phase]),
+      accepted: (messageId) => {
+        const record = this.instructed.get(tabId);
+        if (phase === 'full')
+          this.instructed.set(tabId, {
+            messageId,
+            sessionId: this.tabOf(tabId)?.claudeSessionId ?? null,
+          });
+        // A queued message can still be withdrawn, so the record stays.
+        else if (phase === 'stop' && record) record.stopMessageId = messageId;
+      },
+    };
+  }
+
+  /**
+   * The stamp of a message for the backend queue. The backend compares a
+   * repeated submission with the first one, so both must carry the same text.
+   */
+  stampQueued(
+    clientMessageId: string,
+    tabId: string,
+    content: string,
+    origin: 'generated' | undefined,
+  ): NarrationStamp {
+    const known = this.queued.get(clientMessageId);
+    if (known) return known;
+    const stamp = this.stamp(tabId, content, origin);
+    this.queued.set(clientMessageId, stamp);
+    if (this.queued.size > MAX_QUEUED_STAMPS) {
+      const [oldest] = this.queued.keys();
+      this.queued.delete(oldest);
+    }
+    return stamp;
+  }
+
+  private phaseFor(
+    tabId: string,
+    content: string,
+    origin: 'generated' | undefined,
+  ): SpokenPhase | null {
+    // The rest of a slash command is its arguments.
+    if (origin || content.trimStart().startsWith('/')) return null;
+    const tab = this.tabs.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    // The Command Center persona already asks for the block.
+    if (tab && commandCenterPersonaFor(tab)) return null;
+    const owner = this.owner.owner();
+    const has = (id: string | undefined) =>
+      id !== undefined && !!tab?.messages.some((message) => message.id === id);
+    const record = this.instructionOf(tabId, has);
+    if (owner?.surface !== 'chat' || owner.tabId !== tabId) {
+      if (!record) return null;
+      if (!has(record.stopMessageId)) return 'stop';
+      this.instructed.delete(tabId);
+      return null;
+    }
+    // Without presence the microphone still opens, and voice can start muted.
+    const presence = this.owner.presence();
+    if (!presence || presence.muted) return null;
+    // A rewind or a compaction removes the message that carried the instruction.
+    return record && !record.stopMessageId && has(record.messageId)
+      ? 'reminder'
+      : 'full';
+  }
+
+  /** Forgets the instruction when `/clear` or a loaded session replaced its session. */
+  private instructionOf(
+    tabId: string,
+    has: (messageId: string) => boolean,
+  ): Instruction | null {
+    const record = this.instructed.get(tabId);
+    if (!record) return null;
+    const sessionId = this.tabOf(tabId)?.claudeSessionId ?? null;
+    if (has(record.messageId)) record.sessionId ??= sessionId;
+    else if (record.sessionId === null || record.sessionId !== sessionId) {
+      this.instructed.delete(tabId);
+      return null;
+    }
+    return record;
+  }
+
+  private tabOf(tabId: string) {
+    return this.tabs.findTabByIdAcrossWorkspaces(tabId)?.tab;
+  }
+}
+
+function blockOf(line: string): string {
+  return `\n\n<system-reminder>\n${line}\n</system-reminder>`;
+}
+
+/** The text the user wrote, from a prompt the backend gives back. */
+export function withoutNarration(prompt: string): string {
+  for (const line of Object.values(CHAT_SPOKEN_FORMAT)) {
+    const block = blockOf(line);
+    if (prompt.endsWith(block)) return prompt.slice(0, -block.length);
+  }
+  return prompt;
+}
+
+/** A reminder tag the user typed stays visible text and cannot end the block. */
+function defuse(text: string): string {
+  return text.replace(/<(\/?)system-reminder>/gi, '<$1system_reminder>');
+}

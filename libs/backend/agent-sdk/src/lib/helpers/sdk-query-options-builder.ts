@@ -26,6 +26,7 @@ import {
 import {
   PLATFORM_TOKENS,
   INTERACTIVE_MCP_CREDENTIAL_MAX_AGE_MS,
+  isGatewayRoutingId,
   resolveWorkspaceSkillPath,
   type FirstCallSections,
   type HostKind,
@@ -41,6 +42,12 @@ import {
 import { MemoryPromptInjector } from './memory-prompt-injector';
 import { findDuplicateClaudeMdExcludes } from './claude-md-dedup';
 import { CodeSymbolPromptInjector } from './code-symbol-prompt-injector';
+import { createKnowledgeInjectionGate } from './knowledge-injection-gate';
+import type { KnowledgePromptInjector } from './knowledge-prompt-injector';
+import {
+  KNOWLEDGE_CONTRACT_TOKENS,
+  type IKnowledgeDecisionResolver,
+} from '@ptah-extension/knowledge-contracts';
 import { redactMcpUrl, redactMcpOverrideMap } from './redact-mcp-url';
 import {
   buildSessionName,
@@ -111,7 +118,10 @@ import {
 } from './worktree-hook-handler';
 import { PostToolUseHookHandler } from './post-tool-use-hook-handler';
 import { SessionStartHookHandler } from './session-start-hook-handler';
-import { COMMAND_CENTER_DISALLOWED_TOOLS, createCommandCenterHooks } from './command-center-tools';
+import {
+  COMMAND_CENTER_DISALLOWED_TOOLS,
+  createCommandCenterHooks,
+} from './command-center-tools';
 import { UserPromptSubmitHookHandler } from './user-prompt-submit-hook-handler';
 import { UserPromptExpansionHookHandler } from './user-prompt-expansion-hook-handler';
 import { StopHookHandler } from './stop-hook-handler';
@@ -178,7 +188,10 @@ import {
   OLLAMA_AUTH_TOKEN_PLACEHOLDER,
 } from '@ptah-extension/shared';
 import { PTAH_CORE_SYSTEM_PROMPT } from '../prompt-harness/ptah-core-prompt';
-import { emptySections, type SectionLengths } from './session-lifecycle/first-call-metrics';
+import {
+  emptySections,
+  type SectionLengths,
+} from './session-lifecycle/first-call-metrics';
 import { PTAH_UI_HINT } from '../prompt-harness';
 import { buildPtahInstructionBundle } from '../prompt-harness/ptah-instruction-bundle';
 import {
@@ -187,6 +200,12 @@ import {
 } from '../prompt-harness/ptah-full-prompt';
 import { PTAH_MCP_PORT, PTAH_DISABLE_SDK_AUTO_MEMORY } from '../constants';
 import { claudeSupportsMcpInitializeDelivery } from './mcp-servers-delivery';
+
+/**
+ * Claude Code ends an HTTP MCP call after 60 s without this value. A browser
+ * approval card waits 5 minutes for the person, so the call must wait longer.
+ */
+const PTAH_MCP_TOOL_TIMEOUT_MS = 330_000;
 
 /**
  * Placeholders `ModelResolver.resolve()` can hand back when a tier has no
@@ -327,7 +346,9 @@ export function hasApiCredential(authEnv: AuthEnv): boolean {
 export function authEnvProviderId(authEnv: AuthEnv): string {
   return (
     getActiveProviderId(authEnv) ??
-    (hasApiCredential(authEnv) ? ANTHROPIC_DIRECT_PROVIDER_ID : CLAUDE_CLI_PROVIDER_ID)
+    (hasApiCredential(authEnv)
+      ? ANTHROPIC_DIRECT_PROVIDER_ID
+      : CLAUDE_CLI_PROVIDER_ID)
   );
 }
 
@@ -429,7 +450,9 @@ export function assembleSystemPrompt(
     lengths.core_chars = corePrompt.length;
     lengths.user_system_chars = userSystemPrompt?.length ?? 0;
     lengths.style_chars = outputStyleBody?.trim() ? outputStyleBody.length : 0;
-    lengths.guidance_chars = enhancedPromptsContent?.trim() ? enhancedPromptsContent.length : 0;
+    lengths.guidance_chars = enhancedPromptsContent?.trim()
+      ? enhancedPromptsContent.length
+      : 0;
   }
   const appendParts: string[] = [];
   if (identityPrompt) {
@@ -514,10 +537,11 @@ const PTAH_DISABLE_SDK_AUTO_MEMORY_WITH_SKILL_CAP: Settings = Object.freeze({
   skillListingMaxDescChars: 200,
 });
 
-const PTAH_DISABLE_SDK_AUTO_MEMORY_WITH_BUNDLED_SKILLS_DISABLED: Settings = Object.freeze({
-  ...PTAH_DISABLE_SDK_AUTO_MEMORY_WITH_SKILL_CAP,
-  disableBundledSkills: true,
-});
+const PTAH_DISABLE_SDK_AUTO_MEMORY_WITH_BUNDLED_SKILLS_DISABLED: Settings =
+  Object.freeze({
+    ...PTAH_DISABLE_SDK_AUTO_MEMORY_WITH_SKILL_CAP,
+    disableBundledSkills: true,
+  });
 
 export function buildFlagSettings(
   sessionConfig?: OutputStyleActivationFields,
@@ -528,7 +552,9 @@ export function buildFlagSettings(
   disableBundledSkills = false,
 ): Settings {
   assertSingleOutputStylePath(sessionConfig);
-  const styleName = normalizeOutputStyleSelection(sessionConfig?.outputStyleName);
+  const styleName = normalizeOutputStyleSelection(
+    sessionConfig?.outputStyleName,
+  );
   const autoCompactKeys: AutoCompactSettings = {
     ...(autoCompact?.autoCompactEnabled === false
       ? { autoCompactEnabled: false }
@@ -570,15 +596,20 @@ async function* withInitialQueryContext(
 ): AsyncIterable<SDKUserMessage> {
   let pendingContext = true;
   for await (const turn of source) {
-    if (!pendingContext || turn.isSynthetic || turn.parent_tool_use_id !== null) {
+    if (
+      !pendingContext ||
+      turn.isSynthetic ||
+      turn.parent_tool_use_id !== null
+    ) {
       yield turn;
       continue;
     }
     pendingContext = false;
     const { message } = turn;
-    const content = typeof message.content === 'string'
-      ? [{ type: 'text' as const, text: message.content }]
-      : message.content;
+    const content =
+      typeof message.content === 'string'
+        ? [{ type: 'text' as const, text: message.content }]
+        : message.content;
     const firstText = content.find((block) => block.type === 'text');
     if (firstText?.text.trimStart().startsWith('/')) {
       // Preserve native slash-command dispatch, as for stop context in the stream pump.
@@ -594,7 +625,10 @@ async function* withInitialQueryContext(
     } else {
       yield {
         ...turn,
-        message: { ...message, content: [{ type: 'text', text: context }, ...content] },
+        message: {
+          ...message,
+          content: [{ type: 'text', text: context }, ...content],
+        },
       };
     }
   }
@@ -759,7 +793,8 @@ export function capabilityIsolationOptions(
   policy: EffectiveCapabilitySet,
   servedByGateway: boolean,
 ): Pick<Options, 'strictMcpConfig' | 'skills'> {
-  if (policy.status !== 'verified') return { strictMcpConfig: true, skills: [] };
+  if (policy.status !== 'verified')
+    return { strictMcpConfig: true, skills: [] };
   return servedByGateway ? { strictMcpConfig: true } : {};
 }
 
@@ -1237,15 +1272,14 @@ export function withPhaseDelivery(
   });
   if (lengths) {
     lengths.phase_chars = phase?.text?.length ?? 0;
-    lengths.skills_chars = skillBlocks.reduce((sum, block) => sum + (block?.length ?? 0), 0);
+    lengths.skills_chars = skillBlocks.reduce(
+      (sum, block) => sum + (block?.length ?? 0),
+      0,
+    );
   }
   return {
     ...systemPrompt,
-    append: [
-      systemPrompt.append,
-      phase?.text,
-      ...skillBlocks,
-    ]
+    append: [systemPrompt.append, phase?.text, ...skillBlocks]
       .filter(Boolean)
       .join('\n\n'),
   };
@@ -1430,6 +1464,18 @@ export class SdkQueryOptionsBuilder {
      */
     @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER, { isOptional: true })
     private readonly authEnvProvider?: IAuthEnvProvider,
+    /**
+     * Ingested knowledge at a decision step (TASK_2026_2577). BOTH are needed
+     * or neither hook is composed: an injector with no decision resolver could
+     * only inject against an `open` record, which releases nothing but neutral
+     * passages. Absent is the normal state on a host with knowledge off.
+     */
+    @inject(SDK_TOKENS.SDK_KNOWLEDGE_PROMPT_INJECTOR, { isOptional: true })
+    private readonly knowledgePromptInjector?: KnowledgePromptInjector,
+    @inject(KNOWLEDGE_CONTRACT_TOKENS.KNOWLEDGE_DECISION_RESOLVER, {
+      isOptional: true,
+    })
+    private readonly knowledgeDecisions?: IKnowledgeDecisionResolver,
   ) {}
 
   /**
@@ -1505,7 +1551,9 @@ export class SdkQueryOptionsBuilder {
         sessionId: String(sessionId),
         workspacePath: sessionConfig.projectPath,
         providerId: this.authEnvProvider
-          ? this.authEnvProvider.resolveActiveAuthForPath(sessionConfig.projectPath).providerId
+          ? this.authEnvProvider.resolveActiveAuthForPath(
+              sessionConfig.projectPath,
+            ).providerId
           : authEnvProviderId(authEnvOverride ?? {}),
       };
       assertSdkAuthProvider(chatScope.providerId);
@@ -1573,7 +1621,8 @@ export class SdkQueryOptionsBuilder {
       isFirstPartyAnthropicBaseUrl(effectiveAuthEnv.ANTHROPIC_BASE_URL);
     assertSingleOutputStylePath(sessionConfig);
     let fullPromptStyleBody = sessionConfig.outputStyleBody;
-    let flagStyleConfig: OutputStyleActivationFields | undefined = sessionConfig;
+    let flagStyleConfig: OutputStyleActivationFields | undefined =
+      sessionConfig;
     if (
       fullPrompt &&
       (named || (!fullPromptStyleBody && sessionConfig.outputStyleName))
@@ -1581,7 +1630,8 @@ export class SdkQueryOptionsBuilder {
       // Named runs can read style files only through their admitted resources.
       if (
         named &&
-        (!this.outputStyleActivation || input.accountResources?.route !== named.route)
+        (!this.outputStyleActivation ||
+          input.accountResources?.route !== named.route)
       ) {
         this.logger.warn(
           '[SdkQueryOptionsBuilder] Skipping named-account output style: activation or matching admitted resources are unavailable',
@@ -1596,7 +1646,9 @@ export class SdkQueryOptionsBuilder {
               injectIntoSystemPrompt: true,
               selectedStyleName: sessionConfig.outputStyleName,
               selectionWorkspacePath: sessionConfig.projectPath,
-              ...(!named ? { ambientConfigDir: resolve(cwd, claudeConfigDir) } : {}),
+              ...(!named
+                ? { ambientConfigDir: resolve(cwd, claudeConfigDir) }
+                : {}),
             },
             input.accountResources,
           );
@@ -1624,12 +1676,14 @@ export class SdkQueryOptionsBuilder {
       cwd,
       effectiveAuthEnv,
       model,
-      fullPrompt
-        ? { outputStyleBody: fullPromptStyleBody }
-        : undefined,
+      fullPrompt ? { outputStyleBody: fullPromptStyleBody } : undefined,
       lengths,
     );
-    const queryContext = await this.buildInitialQueryContext(initialUserQuery, cwd, lengths);
+    const queryContext = await this.buildInitialQueryContext(
+      initialUserQuery,
+      cwd,
+      lengths,
+    );
     const routingId = sessionConfig?.tabId ?? sessionId;
     const routingSessionId = SessionId.safeParse(routingId);
     const routingTabId = sessionConfig?.tabId
@@ -1794,21 +1848,47 @@ export class SdkQueryOptionsBuilder {
         return {};
       }
     };
-    const commandCenter = sessionConfig.sessionRole === 'command-center'
-      ? createCommandCenterHooks()
-      : undefined;
+    const commandCenter =
+      sessionConfig.sessionRole === 'command-center'
+        ? createCommandCenterHooks()
+        : undefined;
     if (commandCenter) {
       hooks.UserPromptSubmit = [
         { hooks: [commandCenter.reset] },
         ...(hooks.UserPromptSubmit ?? []),
       ];
     }
+    // Ingested knowledge at a decision step (TASK_2026_2577 B6b). It returns
+    // `additionalContext` and never a `permissionDecision`, so it is composed
+    // AFTER the permission gates: nothing it returns can reach their decision,
+    // and nothing they decide can drop its block.
+    const knowledgeGate =
+      this.knowledgePromptInjector && this.knowledgeDecisions
+        ? createKnowledgeInjectionGate(this.knowledgePromptInjector, {
+            sessionId: () => sessionIdResolver?.() ?? sessionId ?? null,
+            workspaceRoot: () => sessionConfig.projectPath ?? null,
+            decisions: this.knowledgeDecisions,
+            onError: (error, toolName) =>
+              // No degradation-audit marker here on purpose: this is the
+              // REPORTING half, not the catch. `createKnowledgeInjectionGate`
+              // owns the catch and carries the marker; a second one here
+              // attaches to nothing and the audit calls it orphaned.
+              this.logger.warn(
+                '[SdkQueryOptionsBuilder] Knowledge injection failed; continuing without it',
+                {
+                  toolName,
+                  error: error instanceof Error ? error.message : String(error),
+                },
+              ),
+          })
+        : undefined;
     hooks.PreToolUse = [
       ...(commandCenter ? [{ hooks: [commandCenter.gate] }] : []),
       { matcher: 'SendMessage', hooks: [budgetMessageGate] },
       { hooks: [pausedToolGate] },
       ...(gatewayGate ? [gatewayGate.hookMatcher] : []),
       cronApprovalGate.hookMatcher,
+      ...(knowledgeGate ? [knowledgeGate.hookMatcher] : []),
       ...(hooks.PreToolUse ?? []),
     ];
     const compactionConfig = this.compactionConfigProvider.getConfig();
@@ -2064,11 +2144,20 @@ export class SdkQueryOptionsBuilder {
       }),
     );
 
-    const delivered = withPhaseDelivery(systemPrompt, cwd, phase, skills, lengths);
-    if (normalizeOutputStyleSelection(flagStyleConfig?.outputStyleName)) lengths.style_chars = null;
+    const delivered = withPhaseDelivery(
+      systemPrompt,
+      cwd,
+      phase,
+      skills,
+      lengths,
+    );
+    if (normalizeOutputStyleSelection(flagStyleConfig?.outputStyleName))
+      lengths.style_chars = null;
     lengths.host_system_chars = Array.isArray(delivered)
       ? delivered.reduce((sum, block) => sum + block.length, 0)
-      : typeof delivered === 'object' && delivered?.type === 'preset' ? delivered.append?.length ?? 0 : 0;
+      : typeof delivered === 'object' && delivered?.type === 'preset'
+        ? (delivered.append?.length ?? 0)
+        : 0;
     return {
       firstCallSections: Object.freeze(lengths),
       prompt: queryContext
@@ -2076,8 +2165,9 @@ export class SdkQueryOptionsBuilder {
         : userMessageStream,
       // Builder evidence: the phase denials were merged into this options set.
       // This does not certify a later caller's mutations to Options before query().
-      ...(commandCenter || (phaseDisallowedTools?.length &&
-      phaseDisallowedTools.every((tool) => disallowedTools.includes(tool)))
+      ...(commandCenter ||
+      (phaseDisallowedTools?.length &&
+        phaseDisallowedTools.every((tool) => disallowedTools.includes(tool)))
         ? { toolProfileApplied: true as const }
         : {}),
       options: {
@@ -2655,10 +2745,11 @@ export class SdkQueryOptionsBuilder {
     lengths.named_corpus_chars = corpusPrimeBlock.length;
     if (fullPrompt) {
       const full = buildPtahFullPrompt();
-      const emitted = (block?: string) => block?.trim() ? block.length : 0;
+      const emitted = (block?: string) => (block?.trim() ? block.length : 0);
       lengths.sdk_preset_chars = 0;
       lengths.core_chars = PTAH_CORE_SYSTEM_PROMPT.length;
-      lengths.full_preamble_chars = full.length - PTAH_CORE_SYSTEM_PROMPT.length;
+      lengths.full_preamble_chars =
+        full.length - PTAH_CORE_SYSTEM_PROMPT.length;
       lengths.ui_chars = ptahUiHint ? PTAH_UI_HINT.length : 0;
       lengths.user_system_chars = emitted(sessionConfig?.systemPrompt);
       lengths.style_chars = emitted(fullPrompt.outputStyleBody);
@@ -2678,19 +2769,23 @@ export class SdkQueryOptionsBuilder {
       ].filter((block): block is string => !!block?.trim());
       return blocks;
     }
-    const result = assembleSystemPrompt({
-      providerId: activeProviderId,
-      resolvedModel,
-      userSystemPrompt: sessionConfig?.systemPrompt,
-      mcpServerRunning,
-      enhancedPromptsContent,
-      preset: sessionConfig?.preset,
-      outputStyleBody: sessionConfig?.outputStyleBody,
-      ptahUiHint,
-    }, lengths);
-    const append = [result.content, sessionStartBlock, corpusPrimeBlock]
-      .filter(Boolean)
-      .join('\n\n') || undefined;
+    const result = assembleSystemPrompt(
+      {
+        providerId: activeProviderId,
+        resolvedModel,
+        userSystemPrompt: sessionConfig?.systemPrompt,
+        mcpServerRunning,
+        enhancedPromptsContent,
+        preset: sessionConfig?.preset,
+        outputStyleBody: sessionConfig?.outputStyleBody,
+        ptahUiHint,
+      },
+      lengths,
+    );
+    const append =
+      [result.content, sessionStartBlock, corpusPrimeBlock]
+        .filter(Boolean)
+        .join('\n\n') || undefined;
 
     return {
       type: 'preset' as const,
@@ -2707,7 +2802,10 @@ export class SdkQueryOptionsBuilder {
     if (!query?.trim()) return undefined;
     if (query.trimStart().startsWith('/')) return undefined;
     const memoryBlock = await this.memoryPromptInjector.buildBlock(query, cwd);
-    const codeSymbolBlock = await this.codeSymbolPromptInjector?.buildBlock(query, cwd);
+    const codeSymbolBlock = await this.codeSymbolPromptInjector?.buildBlock(
+      query,
+      cwd,
+    );
     lengths.recall_chars = memoryBlock?.length ?? 0;
     lengths.symbols_chars = codeSymbolBlock?.length ?? 0;
     const context = [memoryBlock, codeSymbolBlock].filter(Boolean).join('\n\n');
@@ -2807,6 +2905,10 @@ export class SdkQueryOptionsBuilder {
         // of `SdkPermissionHandler` runs in `canUseTool` and, ahead of SDK
         // allow rules, in `PreToolUse` (permission/cron-approval-gate.ts).
         cronWriteApproval: true,
+        // A chat tab has a person who can answer the approval card that the
+        // MCP server shows for an action on a real browser profile.
+        // A sender in a messaging app is not that person.
+        browserApproval: !isGatewayRoutingId(routingSessionId),
         // A bound gateway means the gateway gate is installed (see above).
         ...(this.mcpGateway && {
           gatewayApproval: { mode: 'host-prompted' },
@@ -2822,6 +2924,7 @@ export class SdkQueryOptionsBuilder {
         type: 'http',
         url: toolProfile === 'apps' ? `${sessionUrl}/profile/apps` : sessionUrl,
         headers: { Authorization: `Bearer ${token}` },
+        timeout: PTAH_MCP_TOOL_TIMEOUT_MS,
       },
     };
     this.logger.info('[SdkQueryOptionsBuilder] MCP servers ENABLED', {

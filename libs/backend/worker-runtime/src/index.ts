@@ -25,3 +25,8 @@ export * from './lib/connection';
 export * from './lib/worker-server';
 export * from './lib/readiness';
 export * from './lib/worker-service';
+export * from './lib/work-journal';
+export * from './lib/turn-capacity';
+export * from './lib/work-registry';
+export * from './lib/profile-dispatch';
+export * from './lib/engine-admission';

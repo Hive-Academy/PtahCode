@@ -5,6 +5,8 @@ import type { AgentLimitWithEvidence } from '../agent-limit-evidence.types';
 import {
   gatePinAttestationKey,
   LANE_ROUTING_TOKENS,
+  UserLanePinRegistry,
+  userLaneInventory,
   type RouteCandidateSource,
   type RouteDecideArgs,
   type RouteDecideResult,
@@ -100,7 +102,9 @@ function sourceOf(decide: jest.Mock): RouteCandidateSource {
 
 function locator(options: {
   readonly registered: boolean;
-  readonly service?: Partial<Pick<RouteDecideService, 'decide' | 'spawnFacts' | 'rankForSpawn'>>;
+  readonly registry?: UserLanePinRegistry;
+  readonly service?: Partial<Pick<RouteDecideService,
+    'decide' | 'spawnFacts' | 'rankForSpawn' | 'fallbackAllowed' | 'markPrimaryDispatched'>>;
 }): {
   readonly container: RouteServiceLocator;
   readonly isRegistered: jest.Mock;
@@ -110,10 +114,14 @@ function locator(options: {
     return (
       options.registered &&
       recursive === true &&
-      token === LANE_ROUTING_TOKENS.ROUTE_DECIDE_SERVICE
+      (token === LANE_ROUTING_TOKENS.ROUTE_DECIDE_SERVICE ||
+        (options.registry !== undefined && token === LANE_ROUTING_TOKENS.USER_LANE_PIN_REGISTRY))
     );
   });
   const resolve = jest.fn(<T>(token: symbol): T => {
+    if (token === LANE_ROUTING_TOKENS.USER_LANE_PIN_REGISTRY && options.registry) {
+      return options.registry as T;
+    }
     if (token !== LANE_ROUTING_TOKENS.ROUTE_DECIDE_SERVICE) {
       throw new Error('unexpected token');
     }
@@ -281,6 +289,7 @@ describe('buildRouteNamespace', () => {
     );
     expect(rows.limits).toHaveBeenCalledWith([codex, glm, bare], {
       allowCliFallback: true,
+      background: true,
       includeLocalEvidence: true,
     });
   });
@@ -293,8 +302,8 @@ describe('buildRouteNamespace', () => {
     await source.limitEvidence?.([row], options);
     await source.limits([row], options);
     expect(limits.mock.calls).toEqual([
-      [[row], { ...options, allowCliFallback: true, includeLocalEvidence: true }],
-      [[row], { ...options, allowCliFallback: true, includeLocalEvidence: true }],
+      [[row], { ...options, allowCliFallback: true, background: true, includeLocalEvidence: true }],
+      [[row], { ...options, allowCliFallback: true, background: true, includeLocalEvidence: true }],
     ]);
   });
 
@@ -329,7 +338,7 @@ describe('buildRouteNamespace', () => {
       ['glm', { state: 'unknown', lookup: 'failed', status: null, readAt: null }],
     ]));
     expect(lookup).toHaveBeenCalledTimes(1);
-    expect(lookup).toHaveBeenCalledWith([codex, glm], { allowCliFallback: true, includeLocalEvidence: true });
+    expect(lookup).toHaveBeenCalledWith([codex, glm], { allowCliFallback: true, background: true, includeLocalEvidence: true });
   });
 
   it('forwards separate unofficial Antigravity pool summaries and lookup status', async () => {
@@ -724,7 +733,22 @@ describe('spawn routing namespace', () => {
     const source = sourceOf(rankForSpawn);
     await expect(source.rows()).resolves.toEqual(rows);
     await source.limits(rows);
-    expect(host.limits).toHaveBeenCalledWith(rows, { allowCliFallback: true, includeLocalEvidence: true });
+    expect(host.limits).toHaveBeenCalledWith(rows, { allowCliFallback: true, background: true, includeLocalEvidence: true });
+  });
+
+  it('passes owner, phase and exact selectors to the dispatch and fallback methods', () => {
+    const service = {
+      markPrimaryDispatched: jest.fn().mockReturnValue(true),
+      fallbackAllowed: jest.fn().mockReturnValue(false),
+    };
+    const namespace = buildRouteNamespace({
+      agent: agent(), hasIDECapabilities: false, container: locator({ registered: true, service }).container,
+    });
+    const fallback = { ptahCliId: 'local-id', model: 'local-model', effort: 'low' };
+    expect(namespace.markPrimaryDispatched?.('route', 'phase', 'owner', { cli: 'kimi' })).toBe(true);
+    expect(service.markPrimaryDispatched).toHaveBeenCalledWith('route', 'phase', 'owner', { cli: 'kimi' });
+    expect(namespace.fallbackAllowed?.('route', 'phase', 'owner', fallback)).toBe(false);
+    expect(service.fallbackAllowed).toHaveBeenCalledWith('route', 'phase', 'owner', fallback);
   });
 
   it('reads recorded facts without listing lanes', () => {
@@ -780,7 +804,7 @@ describe('route candidate recent usage-limit inputs (R21)', () => {
 
     const inputs = await source.recentLimitInputs?.([grok, glm], { windowMs: 21_600_000, deadlineMs: 500 });
     expect(limits).toHaveBeenCalledWith([grok, glm], {
-      deadlineMs: 500, allowCliFallback: true, includeLocalEvidence: true, recentWindowMs: 21_600_000,
+      deadlineMs: 500, allowCliFallback: true, background: true, includeLocalEvidence: true, recentWindowMs: 21_600_000,
     });
     expect(inputs?.get('grok')).toEqual({ outcomes: [outcome], stops: [blocking] });
     expect(inputs?.has('glm')).toBe(false);
@@ -804,21 +828,82 @@ describe('Code Mode RouteNamespace.decide gate-pin enforcement (PR4 A1)', () => 
     ],
   };
 
-  function setup(policy: 'off' | 'advise' | 'enforce' | undefined = undefined) {
+  const inventory = userLaneInventory([{ id: 'pc-local', name: 'Local Helper' }]);
+
+  function setup(policy?: 'off' | 'advise' | 'enforce', recording = false) {
+    const registry = new UserLanePinRegistry();
+    registry.noteUserMessage({ tabId: 'caller', text: 'Use Local Helper' }, inventory);
     const decide = jest.fn().mockResolvedValue({
       stage: 'gate-0.1', routeId: 'r-1', phases: [], unavailable: [], lanes: [],
       learn: 'none', expiresAt: '', refreshIf: [],
     });
     const readSpawnRoutingPolicy = policy === undefined ? undefined : jest.fn(() => policy);
-    const { container } = locator({ registered: true, service: { decide } });
+    const { container } = locator({ registered: true, service: { decide }, registry });
     const namespace = buildRouteNamespace({
       hasIDECapabilities: false,
       agent: agent(),
       container,
       ...(readSpawnRoutingPolicy ? { readSpawnRoutingPolicy } : {}),
+      isUserPinRecordingActive: () => recording,
+      readUserLaneInventory: () => inventory,
     });
     return { namespace, decide, readSpawnRoutingPolicy };
   }
+
+  it('omits verification on hosts that have a registry but do not record', () => {
+    expect(setup().namespace).not.toHaveProperty('verifyUserPin');
+  });
+
+  it('drops an unnamed lane and its model before requiring reasons, then warns on its card', async () => {
+    const { namespace, decide } = setup('enforce', true);
+    const card = { phase: 'build', warnings: [], do: { tool: 'ptah_agent_spawn', args: { cli: 'kimi' } } };
+    decide.mockResolvedValueOnce({ stage: 'gate-0.1', phases: [card] });
+    const result = await namespace.decide({
+      ...gateBase,
+      pins: [
+        { phaseId: 'build', executor: 'codex', model: 'ignored' },
+        { phaseId: 'review', executor: 'pc-local', pinReason: 'requested' },
+      ],
+    }, { sessionKey: 'caller' });
+    expect(decide.mock.calls[0][0].pins).toEqual([{ phaseId: 'review', executor: 'pc-local' }]);
+    expect(decide.mock.calls[0][2].validatedGatePins).toEqual(new Set([gatePinAttestationKey('review', 'pc-local')]));
+    expect(result).toMatchObject({ phases: [{ warnings: [
+      { code: 'pin-not-user-named', ignoredLane: 'codex', startedLane: 'kimi' },
+    ] }] });
+  });
+
+  it('refuses duplicate phases before filtering and requires reasons for named and non-lane pins', async () => {
+    const { namespace, decide } = setup('enforce', true);
+    await expect(namespace.decide({ ...gateBase, pins: [
+      { phaseId: 'build', executor: 'codex' }, { phaseId: 'build', executor: 'kimi' },
+    ] })).rejects.toThrow(/at most one pin/);
+    for (const executor of ['pc-local', 'subagent:review', 'child-session']) {
+      await expect(namespace.decide({ ...gateBase, pins: [{ phaseId: 'build', executor }] },
+        { sessionKey: 'caller' })).rejects.toThrow(/requires a pinReason/);
+    }
+    expect(decide).not.toHaveBeenCalled();
+  });
+
+  it('drops a reasoned pin when the trusted caller has no grant', async () => {
+    const { namespace, decide } = setup('enforce', true);
+    for (const sessionKey of [undefined, 'child']) {
+      await namespace.decide({ ...gateBase, pins: [
+        { phaseId: 'build', executor: 'pc-local', pinReason: 'agent claims user asked' },
+      ] }, { sessionKey });
+      const lastCall = decide.mock.calls.at(-1);
+      expect(lastCall?.[0].pins).toEqual([]);
+      expect(lastCall?.[2]).not.toHaveProperty('validatedGatePins');
+    }
+  });
+
+  it('binds a unique generic Ptah CLI pin to the named configured agent', async () => {
+    const { namespace, decide } = setup('enforce', true);
+    await namespace.decide({ ...gateBase, pins: [
+      { phaseId: 'build', executor: 'ptah-cli', pinReason: 'requested' },
+    ] }, { sessionKey: 'caller' });
+    expect(decide.mock.calls[0][0].pins).toEqual([{ phaseId: 'build', executor: 'pc-local' }]);
+    expect(decide.mock.calls[0][2].validatedGatePins).toEqual(new Set([gatePinAttestationKey('build', 'pc-local')]));
+  });
 
   it('rejects absent, blank, forged, and mixed-validity gate pins under default enforce before calling service', async () => {
     for (const badArgs of [
@@ -870,7 +955,7 @@ describe('Code Mode RouteNamespace.decide gate-pin enforcement (PR4 A1)', () => 
   });
 
   it.each(['off', 'advise'] as const)('allows unreasoned gate pins under %s without attesting them', async (policy) => {
-    const { namespace, decide } = setup(policy);
+    const { namespace, decide } = setup(policy, true);
     await namespace.decide({
       ...gateBase,
       pins: [{ phaseId: 'build', executor: 'codex' }],

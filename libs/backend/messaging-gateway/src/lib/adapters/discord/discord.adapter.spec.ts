@@ -201,7 +201,7 @@ function fakeInteraction(
     id: overrides.id ?? 'interaction-1',
     channelId: overrides.channelId ?? 'chan-1',
     guildId: overrides.guildId ?? 'guild-1',
-    user: overrides.user ?? { id: 'u1', username: 'alice' },
+    user: overrides.user ?? { id: 'u1', username: 'alice', bot: false },
     options: { getString: () => prompt },
     channel,
     deferReply: jest.fn().mockResolvedValue(undefined),
@@ -333,6 +333,7 @@ describe('DiscordAdapter — inbound thread lifecycle', () => {
         externalChatId: 'chan-1',
         externalMsgId: 'interaction-1',
         body: 'hello world',
+        userAuthoredText: 'hello world',
         conversationId: threadId,
         conversationMode: 'open',
         conversationKey: `discord:chan-1:${threadId}`,
@@ -341,6 +342,17 @@ describe('DiscordAdapter — inbound thread lifecycle', () => {
       }),
     );
   });
+
+  it.each([{ id: 'bot', bot: true }, { id: 'unknown' }])(
+    'forwards /ptah without attributing a prompt to an unverified user',
+    async (user) => {
+      const { client, inbound } = await startAdapter();
+      await client.emitInteraction(fakeInteraction({ user, prompt: 'hello' }));
+
+      expect(inbound[0].body).toBe('hello');
+      expect(inbound[0]).not.toHaveProperty('userAuthoredText');
+    },
+  );
 
   it('every /ptah in the same channel creates a fresh thread and conversationId', async () => {
     const { client, channel, inbound } = await startAdapter();
@@ -377,6 +389,7 @@ describe('DiscordAdapter — inbound thread lifecycle', () => {
         externalChatId: 'chan-1',
         externalMsgId: 'interaction-thread',
         body: 'follow up in thread',
+        userAuthoredText: 'follow up in thread',
         conversationId: 'thread-55',
         conversationMode: 'attach',
         conversationKey: 'discord:chan-1:thread-55',
@@ -426,6 +439,7 @@ describe('DiscordAdapter — inbound thread lifecycle', () => {
         externalChatId: 'chan-1',
         externalMsgId: 'in-1',
         body: 'build me a thing',
+        userAuthoredText: 'build me a thing',
         conversationId: threadId,
         conversationMode: 'open',
         conversationKey: `discord:chan-1:${threadId}`,
@@ -499,6 +513,7 @@ describe('DiscordAdapter — inbound thread lifecycle', () => {
         externalChatId: 'chan-9',
         externalMsgId: 'in-9',
         body: 'resumed after restart',
+        userAuthoredText: 'resumed after restart',
         conversationId: 'thread-resumed',
         conversationMode: 'attach',
         conversationKey: 'discord:chan-9:thread-resumed',

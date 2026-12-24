@@ -70,8 +70,10 @@ const PRUNE_LEDGER_BY_COUNT_SQL = `DELETE FROM observation_quarantine
 // bot-owned rows are outside retention (see DELETE_IDS_SQL) and their volume,
 // age and size are private to their bot (bots phase 2a). The fixed
 // `owner_bot_id IS NULL` filter reads the row, so the drain index seek is no
-// longer covering; the seek itself is unchanged.
-const PENDING_SUMMARY_SQL = `SELECT COUNT(*) AS n, MIN(captured_at) AS oldest
+// longer covering; the seek itself is unchanged. `sessions` (TASK_2026_2561,
+// finding 5) rides the same base-table lookup at no extra read cost.
+const PENDING_SUMMARY_SQL = `SELECT COUNT(*) AS n, MIN(captured_at) AS oldest,
+   COUNT(DISTINCT session_id) AS sessions
  FROM observation_queue INDEXED BY idx_obs_queue_drain
  WHERE processed_at IS NULL AND owner_bot_id IS NULL`;
 
@@ -212,6 +214,8 @@ export interface LiveStorageReading {
   readonly pendingRows: number | null;
   readonly pendingBytes: number | null;
   readonly oldestPendingAt: number | null;
+  /** Distinct sessions with at least one unprocessed row. */
+  readonly pendingSessions: number | null;
   readonly stuckEligibleRows: number | null;
   readonly quarantineLedgerRows: number | null;
   /** Boot-scan sessions whose failed pass is still being retried. */
@@ -438,6 +442,7 @@ export class ObservationRetentionStore {
         pendingRows: null,
         pendingBytes: null,
         oldestPendingAt: null,
+        pendingSessions: null,
         stuckEligibleRows: null,
         quarantineLedgerRows: null,
         bootScanFailuresPending: null,
@@ -463,10 +468,12 @@ export class ObservationRetentionStore {
 
     const pending = read('pending', () => {
       const row = this.statement(db, PENDING_SUMMARY_SQL).get() as
-        { n: number; oldest: number | null } | undefined;
+        | { n: number; oldest: number | null; sessions: number }
+        | undefined;
       return {
         rows: Number(row?.n ?? 0),
         oldest: toNumberOrNull(row?.oldest),
+        sessions: Number(row?.sessions ?? 0),
       };
     });
     let pendingBytes: number | null = null;
@@ -507,6 +514,7 @@ export class ObservationRetentionStore {
       pendingRows: pending?.rows ?? null,
       pendingBytes,
       oldestPendingAt: pending?.oldest ?? null,
+      pendingSessions: pending?.sessions ?? null,
       stuckEligibleRows,
       quarantineLedgerRows,
       bootScanFailuresPending: bootScanFailures?.pending ?? null,

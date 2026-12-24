@@ -20,6 +20,11 @@ export { RoutingEvidenceRpcHandlers } from './routing-evidence-rpc.handlers';
 export { DecisionModelCatalogRpcHandlers } from './decision-model-catalog-rpc.handlers';
 export { LanePlanLimitsRpcHandlers } from './lane-plan-limits-rpc.handlers';
 export { CliSetupRpcHandlers } from './cli-setup-rpc.handlers';
+export { BrowserProfileRpcHandlers } from './browser-profile-rpc.handlers';
+export {
+  BROWSER_PROFILE_ADMIN_TOKEN,
+  type IBrowserProfileAdmin,
+} from './browser-profile-admin.port';
 export { BootRpcHandlers } from './boot-rpc.handlers';
 export { PeerSessionRpcHandlers } from './peer-session-rpc.handlers';
 export { SurfaceRpcHandlers } from './surface-rpc.handlers';
@@ -68,6 +73,10 @@ export { UsageRpcHandlers } from './usage-rpc.handlers';
 export { MemoryRpcHandlers } from './memory-rpc.handlers';
 export { MemRpcHandlers } from './mem-rpc.handlers';
 export { CorpusRpcHandlers } from './corpus-rpc.handlers';
+export {
+  KnowledgeRpcHandlers,
+  toWireInjectedPayload,
+} from './knowledge-rpc.handlers';
 export { IndexingRpcHandlers } from './indexing-rpc.handlers';
 export { SkillsSynthesisRpcHandlers } from './skills-synthesis-rpc.handlers';
 export { CronRpcHandlers } from './cron-rpc.handlers';

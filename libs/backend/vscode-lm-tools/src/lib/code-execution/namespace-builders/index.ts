@@ -72,6 +72,16 @@ export {
   type PromotedSkillRecord,
 } from './skill-namespace.builder';
 export {
+  buildKnowledgeNamespace,
+  KNOWLEDGE_TOOL_BUDGET_MS,
+  KNOWLEDGE_TOOL_DEFAULT_LIMIT,
+  KNOWLEDGE_TOOL_MAX_LIMIT,
+  type KnowledgeNamespace,
+  type KnowledgeNamespaceDependencies,
+  type KnowledgeSearchToolOptions,
+  type KnowledgeSearchToolResult,
+} from './knowledge-namespace.builder';
+export {
   buildMemoryNamespace,
   type MemoryNamespaceDependencies,
   type MemoryNamespace,
@@ -136,3 +146,7 @@ export {
   type CronRunView,
   type CronRefusal,
 } from './cron-namespace.builder';
+export {
+  BROWSER_PROFILE_HOST_TOKEN,
+  type BrowserProfileHost,
+} from './browser-profile-gate';

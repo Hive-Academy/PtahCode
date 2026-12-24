@@ -112,6 +112,8 @@ class MessageBubbleStub {
   @Input() now = 0;
   @Input() needsYouCount = 0;
   @Input() agents: readonly unknown[] = [];
+  // Mirrors the "Knowledge used" strip input (TASK_2026_2577 B9, U9 limit 5).
+  @Input() knowledgeInjections: readonly unknown[] = [];
   @Output() branchRequested = new EventEmitter<string>();
   @Output() rewindRequested = new EventEmitter<string>();
   @Output() logToggled = new EventEmitter<unknown>();

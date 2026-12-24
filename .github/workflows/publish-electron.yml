@@ -471,6 +471,10 @@ jobs:
         if: runner.os != 'Windows'
         run: node apps/ptah-electron/scripts/verify-packed-native.js
 
+      - name: Verify packed run-as-node start (macOS/Linux)
+        if: runner.os != 'Windows'
+        run: node apps/ptah-electron/scripts/verify-packed-run-as-node.js
+
       - name: Verify packed tree-sitter WASM (macOS/Linux)
         if: runner.os != 'Windows'
         run: node apps/ptah-electron/scripts/verify-packed-wasm.js
@@ -523,6 +527,10 @@ jobs:
       - name: Verify packed native deps (better-sqlite3 ABI + @parcel/watcher, win-unpacked)
         if: runner.os == 'Windows'
         run: node apps/ptah-electron/scripts/verify-packed-native.js
+
+      - name: Verify packed run-as-node start (win-unpacked)
+        if: runner.os == 'Windows'
+        run: node apps/ptah-electron/scripts/verify-packed-run-as-node.js
 
       - name: Verify packed tree-sitter WASM (win-unpacked)
         if: runner.os == 'Windows'
@@ -664,9 +672,19 @@ jobs:
             git push origin "$BRANCH"
           fi
 
-          PR_COUNT="$(gh pr list --head "$BRANCH" --base main --state all --json number --jq 'length')"
+          # An open or merged PR means the bump is handled. A PR that someone
+          # closed without merging does not, so a re-run opens a new one.
+          # Only a PR from this repository counts. The pulls API filters on
+          # "owner:branch", so a fork PR with the same branch name is never
+          # listed. --paginate reads every page, so no list limit can hide the
+          # repository PR. gh prints one count per page; awk adds them up.
+          PR_PAGES="$(gh api --paginate -X GET "repos/${GITHUB_REPOSITORY}/pulls" \
+            -f head="${GITHUB_REPOSITORY%%/*}:${BRANCH}" -f base=main -f state=all \
+            -f per_page=100 \
+            --jq '[.[] | select(.state == "open" or .merged_at != null)] | length')"
+          PR_COUNT="$(printf '%s\n' "$PR_PAGES" | awk '{ n += $1 } END { print n + 0 }')"
           if [ "$PR_COUNT" != "0" ]; then
-            echo "::notice::A PR for ${BRANCH} already exists; skipping PR creation."
+            echo "::notice::An open or merged PR for ${BRANCH} already exists; skipping PR creation."
           else
             gh pr create \
               --base main \
@@ -713,10 +731,17 @@ jobs:
 
           # The list includes drafts, so a draft left by an earlier attempt is
           # found. An API error stops the step instead of creating a second draft.
-          EXISTING="$(gh release list --limit 100 --json tagName \
-            --jq "map(select(.tagName == \"${TAG}\")) | length")"
-          if [ "$EXISTING" != "0" ]; then
-            echo "::notice::Release ${TAG} already exists; completing it."
+          STATE="$(gh release list --limit 100 --json tagName,isDraft \
+            --jq "map(select(.tagName == \"${TAG}\")) | if length == 0 then \"none\" elif any(.[]; .isDraft | not) then \"published\" else \"draft\" end")"
+          # This job publishes a release only after every asset is uploaded. A
+          # public release is therefore complete, and --clobber would remove
+          # live download assets (and the updater feed) while it uploads again.
+          if [ "$STATE" = "published" ]; then
+            echo "::notice::Release ${TAG} is already public; leaving its assets unchanged."
+            exit 0
+          fi
+          if [ "$STATE" = "draft" ]; then
+            echo "::notice::Release ${TAG} already exists as a draft; completing it."
           else
             gh release create "$TAG" --verify-tag --draft \
               --title "PtahCode v${VERSION}" \

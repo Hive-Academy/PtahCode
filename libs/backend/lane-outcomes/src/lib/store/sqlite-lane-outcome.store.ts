@@ -22,7 +22,7 @@ function workspaceBindings(root?: string | null): readonly [string | null, strin
   const normalized = normalizeWorkspaceRoot(root);
   return [normalized, normalized, `${normalized.replace(/[!%_]/g, (value) => `!${value}`)}/%`];
 }
-import { LaneOutcomeRowSchema } from '../lane-outcome.schema';
+import { LaneOutcomeRecordSchema, LaneOutcomeRowSchema } from '../lane-outcome.schema';
 import type { LaneOutcomeLogger } from '../lane-outcome-logger';
 import { applyOutcomeEffect } from './lane-outcome.store';
 import type {
@@ -84,13 +84,63 @@ const columns = [
   ['calibrationProposalConfidence', 'calibration_proposal_confidence'],
   ['limitWindowKind', 'limit_window_kind'],
   ['limitResetAt', 'limit_reset_at'],
+  ['hostVersion', 'host_version'],
+  ['decisionSnapshotJson', 'decision_snapshot_json'],
+  ['phaseKindOrigin', 'phase_kind_origin'],
+  ['machineCapabilitiesJson', 'machine_capabilities_json'],
+  ['machineCapabilitiesOrigin', 'machine_capabilities_origin'],
+  ['plannedTokens', 'planned_tokens'],
+  ['plannedTokensOrigin', 'planned_tokens_origin'],
+  ['userVerifiedPin', 'user_verified_pin'],
+  ['overlapped', 'overlapped'],
+  ['baseCommit', 'base_commit'],
+  ['headSha', 'head_sha'],
+  ['skillsDeliveredJson', 'skills_delivered_json'],
+  ['skillDelivery', 'skill_delivery'],
+  ['prKey', 'pr_key'],
+  ['firstCiCommit', 'first_ci_commit'],
+  ['firstCiResult', 'first_ci_result'],
+  ['firstCiStartedAt', 'first_ci_started_at'],
+  ['firstCiCompletedAt', 'first_ci_completed_at'],
+  ['firstCiContradictedAt', 'first_ci_contradicted_at'],
+  ['unclaimedShare', 'unclaimed_share'],
+  ['filesChanged', 'files_changed'],
+  ['linesChanged', 'lines_changed'],
+  ['rework', 'rework'],
 ] as const;
 const names = columns.map(([, column]) => column);
 const INSERT = `INSERT OR IGNORE INTO lane_outcome_records (${names.join(', ')}, created_at, updated_at) VALUES (${names.map(() => '?').join(', ')}, ?, ?)`;
-const UPDATE = `UPDATE lane_outcome_records SET ${names
-  .slice(1)
-  .map((name) => `${name} = ?`)
+// Close-out owns first-CI facts. Even a stale full-row patch must leave them untouched.
+const updateColumns = columns.filter(([, name]) => name !== 'run_id' && !name.startsWith('first_ci_'));
+const UPDATE = `UPDATE lane_outcome_records SET ${updateColumns
+  .map(([, name]) => `${name} = ?`)
   .join(', ')}, updated_at = ? WHERE run_id = ?`;
+
+function decodeFlag(value: unknown): boolean | null {
+  return value === 1 ? true : value === 0 ? false : null;
+}
+
+// The exported SQL snapshot uses snake_case throughout. Arrays keep their order.
+function snapshotKeys(value: unknown, rename: (key: string) => string): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [rename(key), item]));
+}
+
+function parseJson(raw: string | null, snapshot = false): unknown {
+  if (raw === null) return null;
+  try {
+    return JSON.parse(raw, snapshot ? (_, value: unknown) =>
+      snapshotKeys(value, (key) => key.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase()))
+      : undefined);
+  } catch {
+    // degradation-audit: optional-capability — an unreadable optional fact is unknown. Keep the rest of the outcome.
+    return null;
+  }
+}
+
+function encodeFlag(value: boolean | null): number | null {
+  return value === null ? null : Number(value);
+}
 const SELECT = 'SELECT * FROM lane_outcome_records';
 const HeldSchema = z.object({
   report_id: z.string(),
@@ -134,12 +184,21 @@ export class SqliteLaneOutcomeStore implements LaneOutcomeStore {
     const values = z.record(z.string(), z.unknown()).parse(raw);
     const record: Record<string, unknown> = {};
     for (const [key, column] of columns) record[key] = values[column];
+    const row = LaneOutcomeRowSchema.parse({
+      ...record,
+      userVerifiedPin: decodeFlag(record['userVerifiedPin']),
+      overlapped: decodeFlag(record['overlapped']),
+      rework: decodeFlag(record['rework']),
+      telemetryJoin: 'not-applicable',
+      skillsLoaded: null,
+      sessionEvidenceClass: null,
+    });
     return {
-      ...LaneOutcomeRowSchema.parse({
-        ...record,
-        telemetryJoin: 'not-applicable',
-        skillsLoaded: null,
-        sessionEvidenceClass: null,
+      ...LaneOutcomeRecordSchema.parse({
+        ...row,
+        decisionSnapshot: parseJson(row.decisionSnapshotJson, true),
+        machineCapabilities: parseJson(row.machineCapabilitiesJson),
+        skillsDelivered: parseJson(row.skillsDeliveredJson),
       }),
       budgetStopped: values['budget_stopped'] === 1,
     };
@@ -166,14 +225,23 @@ export class SqliteLaneOutcomeStore implements LaneOutcomeStore {
     return result;
   }
 
-  private values(row: LaneOutcomeRecord): unknown[] {
-    const parsed = LaneOutcomeRowSchema.parse(row);
-    const values: Record<string, unknown> = { ...parsed };
-    return columns.map(([key]) => values[key] ?? null);
+  private values(row: z.output<typeof LaneOutcomeRecordSchema>, selected: readonly (typeof columns)[number][] = columns): unknown[] {
+    const values = {
+      ...row,
+      decisionSnapshotJson: row.decisionSnapshot === null ? null :
+        JSON.stringify(row.decisionSnapshot, (_, value: unknown) =>
+          snapshotKeys(value, (key) => key.replace(/[A-Z]/g, (letter) => '_' + letter.toLowerCase()))),
+      machineCapabilitiesJson: row.machineCapabilities === null ? null : JSON.stringify(row.machineCapabilities),
+      skillsDeliveredJson: row.skillsDelivered === null ? null : JSON.stringify(row.skillsDelivered),
+      userVerifiedPin: encodeFlag(row.userVerifiedPin),
+      overlapped: encodeFlag(row.overlapped),
+      rework: encodeFlag(row.rework),
+    };
+    return selected.map(([key]) => values[key] ?? null);
   }
 
   async insertIfAbsent(input: LaneOutcomeRecord & LaneOutcomeRouteIdentity): Promise<boolean> {
-    const row = LaneOutcomeRowSchema.parse(input);
+    const row = LaneOutcomeRecordSchema.parse(input);
     const now = Date.now();
     return (
       this.db.prepare(INSERT).run(...this.values(row), now, now).changes > 0
@@ -217,7 +285,7 @@ export class SqliteLaneOutcomeStore implements LaneOutcomeStore {
     if (report.kind === 'budget-stop') return 'invalid';
     const effect = resolve(current, report);
     if (effect === null || effect.kind !== report.kind) return 'invalid';
-    const updated = LaneOutcomeRowSchema.parse(
+    const updated = LaneOutcomeRecordSchema.parse(
       applyOutcomeEffect(current, effect),
     );
     if (effect.kind === 'review' && effect.verdict === 'revise')
@@ -229,7 +297,7 @@ export class SqliteLaneOutcomeStore implements LaneOutcomeStore {
     else
       this.db
         .prepare(UPDATE)
-        .run(...this.values(updated).slice(1), nowMs, report.runId);
+        .run(...this.values(updated, updateColumns), nowMs, report.runId);
     this.db
       .prepare(
         'INSERT INTO lane_outcome_report_receipts (report_id, run_id, kind, applied_at) VALUES (?, ?, ?, ?)',
@@ -249,7 +317,7 @@ export class SqliteLaneOutcomeStore implements LaneOutcomeStore {
     budgetStopped: boolean;
   }> {
     return this.db.transaction(() => {
-      const row = LaneOutcomeRowSchema.parse(input);
+      const row = LaneOutcomeRecordSchema.parse(input);
       const inserted =
         this.db.prepare(INSERT).run(...this.values(row), nowMs, nowMs).changes >
         0;
@@ -342,11 +410,11 @@ export class SqliteLaneOutcomeStore implements LaneOutcomeStore {
         this.db.prepare(`${SELECT} WHERE run_id = ?`).get(runId),
       );
       if (!current) return false;
-      const row = LaneOutcomeRowSchema.parse({ ...current, ...patch, runId });
+      const row = LaneOutcomeRecordSchema.parse({ ...current, ...patch, runId });
       return (
         this.db
           .prepare(UPDATE)
-          .run(...this.values(row).slice(1), Date.now(), runId).changes > 0
+          .run(...this.values(row, updateColumns), Date.now(), runId).changes > 0
       );
     })();
   }

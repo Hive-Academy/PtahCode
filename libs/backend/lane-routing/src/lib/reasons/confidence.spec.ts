@@ -189,7 +189,7 @@ describe('requirement 13.5', () => {
   it('prints the same digits in the reason and the table', () => {
     expect(formatConfidence(0.6)).toBe('0.6');
     expect(compileChosenReason(chosenModel(0.6))).toContain(
-      `model probability ${formatConfidence(0.6)}`,
+      `model confidence ${formatConfidence(0.6)}`,
     );
   });
 

@@ -1,10 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
-import type {
-  DriverHolder,
-  ISessionDriverLock,
-  IWorkspaceLifecycleProvider,
-} from '@ptah-extension/platform-core';
+import type { DriverHolder } from '@ptah-extension/platform-core';
 import type {
   ISdkPermissionHandler,
   PermissionRequest,
@@ -20,19 +16,25 @@ import type {
   WorkerMethodParams,
   WorkerMethodResult,
 } from '@ptah-extension/worker-protocol';
-import type * as WorkerRuntime from '@ptah-extension/worker-runtime';
 import type {
   CapturedEvent,
   HistoryReader,
   RpcHandlerPort,
   RpcSpec,
   SessionLogWriter,
-  SessionMetadataReader,
   WorkerHandlers,
   WorkerMethodHandler,
   WorkerPeer,
-  WorkspaceRegistry,
 } from '@ptah-extension/worker-runtime';
+import {
+  createWorkWatch,
+  fitLegacy,
+  legacyFrame,
+  legacySnapshot,
+  type HostOptions,
+  type WorkWatchDeps,
+} from './work-watch';
+export type { RemoteSessionLogs } from './work-watch';
 
 /** Routing key for an event of a worker tab whose session ID is not known yet. */
 const TAB_KEY = 'tab:';
@@ -65,41 +67,24 @@ export class RemoteMethodError extends Error {
   }
 }
 
-/** The session log store; `WorkerService` implements it once it exists. */
-export interface RemoteSessionLogs {
-  openSession(sessionId: string): Promise<SessionLogWriter>;
-  findWriter(sessionId: string): SessionLogWriter | undefined;
-}
-
-export interface RemoteSessionDeps {
-  runtime: typeof WorkerRuntime;
-  machineId: string;
-  maxActiveTurns: number;
-  registry: WorkspaceRegistry;
-  logs: RemoteSessionLogs;
+export interface RemoteSessionDeps extends WorkWatchDeps {
   rpc: RpcHandlerPort;
   history: HistoryReader;
-  metadata: SessionMetadataReader;
   permissions: ISdkPermissionHandler;
-  lock: ISessionDriverLock;
-  workspaces: Pick<IWorkspaceLifecycleProvider, 'addFolder'>;
-  providerReady: () => boolean;
   machineInfo: (grant: WorkerGrant) => WorkerMethodResult<'machine.info'>;
   /** `WORKER_CLOSE_CODES.REVOKED`, sent after `token.revokeSelf`. */
   revokedCloseCode: number;
-  clientName: (tokenId: string) => string | undefined;
   /**
    * Revokes the token and closes its other live connections; the caller's
    * own connection (`callerId`) closes after its reply.
    */
   revokeToken: (tokenId: string, callerId: string) => Promise<void>;
   requestRelease: (sessionId: string) => Promise<string>;
-  log: (message: string) => void;
-  /** Test seam; W6 default is 30 s. */
-  resolveTimeoutMs?: number;
 }
 
+type WorkWatch = Awaited<ReturnType<typeof createWorkWatch>>;
 export interface RemoteSessions {
+  install(options: HostOptions): Promise<WorkWatch>;
   /** The synchronous push tap (W7): classify, route and enqueue only. */
   tap(type: string, payload: unknown): void;
   handle(
@@ -312,6 +297,7 @@ export function createRemoteSessions(deps: RemoteSessionDeps): RemoteSessions {
   const sessionIndex = new runtime.WorkerSessionIndex(async (workspaceId) =>
     (await listSessions(workspaceId)).map((session) => session.id),
   );
+  let watch: WorkWatch | undefined;
   const authorizer = new runtime.WorkerAuthorizer(deps.machineId, sessionIndex);
   /** requestId → sessionId, so `permission:auto-resolved` reaches its log. */
   const permissionSessions = new Map<string, string>();
@@ -366,6 +352,7 @@ export function createRemoteSessions(deps: RemoteSessionDeps): RemoteSessions {
     sessionId: string,
     writer: SessionLogWriter,
     fromSeq: number,
+    authorized: () => boolean,
   ): void => {
     // After the attach result is sent: read the head, register with the
     // fan-out and replay up to it in one synchronous step (W7), so no live
@@ -384,12 +371,16 @@ export function createRemoteSessions(deps: RemoteSessionDeps): RemoteSessions {
       }
       const replayTo = writer.head;
       const subscription = writer.fanOut.subscribe(
-        (frame) => peer.send(frame),
+        (frame) => {
+          if (authorized()) peer.send(frame);
+          else unsubscribe(peer.id, sessionId);
+        },
         replayTo,
+        fitLegacy,
       );
       peerSubscriptions.set(sessionId, subscription.unsubscribe);
       for (const frame of writer.log.replay(fromSeq, replayTo))
-        peer.send(frame);
+        if (authorized()) peer.send(legacyFrame(frame));
       subscription.finishReplay();
     });
   };
@@ -467,7 +458,8 @@ export function createRemoteSessions(deps: RemoteSessionDeps): RemoteSessions {
       return Promise.all(
         sessions.map(async (session): Promise<RemoteSessionSummary> => {
           sessionIndex.remember(session.id, workspaceId);
-          const driving = driver.driving(session.id);
+          const driving =
+            !!watch?.current(session.id) || driver.driving(session.id);
           // The engine's idle record keeps this process's lock between
           // turns; that lock is not a running driver.
           const idleHere = !driving && (await idleEngineSession(session.id));
@@ -491,7 +483,18 @@ export function createRemoteSessions(deps: RemoteSessionDeps): RemoteSessions {
       );
     }),
     'session.attach': method<'session.attach'>(
-      async ({ sessionId, afterSeq, epoch }) => {
+      async ({ sessionId, afterSeq, epoch }, grant) => {
+        const workspaceId = await watch?.workspaceOf(sessionId);
+        const authorized = () =>
+          !watch ||
+          !!(
+            workspaceId &&
+            grant.workspaceIds.includes(workspaceId) &&
+            peer.tokenId &&
+            watch.allowed(peer.tokenId, workspaceId)
+          );
+        if (!authorized())
+          throw new RemoteMethodError('NOT_FOUND_OR_FORBIDDEN');
         const writer = deps.logs.findWriter(sessionId) ?? null;
         const log = writer?.log ?? null;
         // Another epoch is another log: answer as a fresh attach, whose
@@ -500,9 +503,17 @@ export function createRemoteSessions(deps: RemoteSessionDeps): RemoteSessions {
           epoch !== undefined && log && epoch !== log.epoch
             ? undefined
             : afterSeq;
-        const result = await driver.attach(sessionId, log, writer, from);
+        const result = watch?.current(sessionId)
+          ? await transcript.attach(sessionId, log, writer, from, true)
+          : await driver.attach(sessionId, log, writer, from);
+        if (!authorized())
+          throw new RemoteMethodError('NOT_FOUND_OR_FORBIDDEN');
+        if (result.mode === 'snapshot') {
+          peer.afterReply(() => unsubscribe(peer.id, sessionId));
+          return legacySnapshot(result);
+        }
         if (result.mode === 'log' && writer)
-          subscribe(peer, sessionId, writer, result.fromSeq);
+          subscribe(peer, sessionId, writer, result.fromSeq, authorized);
         return result;
       },
     ),
@@ -511,7 +522,8 @@ export function createRemoteSessions(deps: RemoteSessionDeps): RemoteSessions {
       return {};
     }),
     'session.start': method<'session.start'>(
-      async ({ workspaceId, prompt, name }) => {
+      async ({ workspaceId, prompt, name }, grant) => {
+        if (watch) return watch.turn(peer, grant, workspaceId, prompt);
         const workspace = workspaceById(workspaceId);
         if (!workspace) throw new RemoteMethodError('NOT_FOUND_OR_FORBIDDEN');
         deps.workspaces.addFolder(workspace.path);
@@ -551,6 +563,16 @@ export function createRemoteSessions(deps: RemoteSessionDeps): RemoteSessions {
         const workspace = workspaceId ? workspaceById(workspaceId) : undefined;
         if (!workspace) throw new RemoteMethodError('NOT_FOUND_OR_FORBIDDEN');
         deps.workspaces.addFolder(workspace.path);
+        if (watch && workspaceId) {
+          const { turnId } = await watch.turn(
+            peer,
+            grant,
+            workspaceId,
+            prompt,
+            sessionId,
+          );
+          return { turnId };
+        }
         await deps.logs.openSession(sessionId);
         const tabId = tabsBySession.get(sessionId) ?? randomUUID();
         tabsBySession.set(sessionId, tabId);
@@ -558,7 +580,8 @@ export function createRemoteSessions(deps: RemoteSessionDeps): RemoteSessions {
         return { turnId: turn.turnId };
       },
     ),
-    'session.stop': method<'session.stop'>(async ({ sessionId }) => {
+    'session.stop': method<'session.stop'>(async ({ sessionId }, grant) => {
+      if (watch) return watch.stop(peer, grant, sessionId);
       if (!driver.driving(sessionId)) return { stopped: false };
       // A refused chat:abort leaves the turn running: report it, keep the slot.
       if (!(await driver.abort(sessionId)))
@@ -566,7 +589,14 @@ export function createRemoteSessions(deps: RemoteSessionDeps): RemoteSessions {
       return { stopped: true };
     }),
     'permission.respond': method<'permission.respond'>(
-      async ({ sessionId, requestId, decision, reason }) => {
+      async ({ sessionId, requestId, decision, reason }, grant) => {
+        if (watch)
+          return watch.answer(peer, grant, {
+            sessionId,
+            requestId,
+            decision,
+            reason,
+          });
         const writer = deps.logs.findWriter(sessionId);
         if (!writer) throw new runtime.PermissionAnswerError();
         const by =
@@ -599,8 +629,14 @@ export function createRemoteSessions(deps: RemoteSessionDeps): RemoteSessions {
   });
 
   return {
+    async install(options) {
+      if (watch) throw new Error('Engine already installed');
+      watch = await createWorkWatch(deps, sessionIndex, transcript, options);
+      return watch;
+    },
     onAppendFailed: driver.onAppendFailed,
     tap(type, payload) {
+      if (watch) return watch.tap(type, payload);
       const record = isRecord(payload) ? payload : undefined;
       if (
         type === 'permission:request' &&
@@ -628,6 +664,7 @@ export function createRemoteSessions(deps: RemoteSessionDeps): RemoteSessions {
               'host-delivery-failed',
               'Too many remote permission requests are pending',
             );
+            return;
           }
         }
       } else if (type === 'permission:auto-resolved') {
@@ -712,7 +749,7 @@ export function createRemoteSessions(deps: RemoteSessionDeps): RemoteSessions {
       let kept = 0;
       let unattributed = 0;
       for (const sessionId of sessions) {
-        if (driver.running(sessionId)) kept += 1;
+        if (watch?.current(sessionId) || driver.running(sessionId)) kept += 1;
         else if (unresolved > 0 && !attributable(sessionId)) unattributed += 1;
         else await releaseLock(sessionId);
       }

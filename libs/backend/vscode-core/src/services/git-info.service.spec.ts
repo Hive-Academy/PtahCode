@@ -77,9 +77,24 @@ import { mkdtemp, realpath, rm, rmdir, writeFile } from 'fs/promises';
 // Mock cross-spawn so we control stdout/stderr/exitCode per test.
 // ---------------------------------------------------------------------------
 const mockSpawn = jest.fn();
+// The fakes below classify a call by its subcommand, so the host options that
+// exec-git puts first (covered in exec-git.spec.ts) are removed at the boundary.
+const mockWithoutHostOptions = (args: readonly string[]): string[] => {
+  const { GIT_HOST_BASE_OPTION_ARGS, GIT_HOST_OPTION_ARGS } = jest.requireActual<
+    typeof import('../utils/exec-git')
+  >('../utils/exec-git');
+  // The full prefix goes to read subcommands, the short one to the rest.
+  for (const host of [GIT_HOST_OPTION_ARGS, GIT_HOST_BASE_OPTION_ARGS]) {
+    if (JSON.stringify(args.slice(0, host.length)) === JSON.stringify(host)) {
+      return args.slice(host.length);
+    }
+  }
+  throw new Error(`git call without the host options: ${args.join(' ')}`);
+};
 jest.mock('cross-spawn', () => ({
   __esModule: true,
-  default: (...args: unknown[]) => mockSpawn(...args),
+  default: (command: string, args: readonly string[], ...rest: unknown[]) =>
+    mockSpawn(command, mockWithoutHostOptions(args), ...rest),
 }));
 
 // `os.setPriority` is mocked so the background-priority specs observe the call
@@ -2166,7 +2181,8 @@ describe('GitInfoService — single-flight read runs (TASK_2026_437)', () => {
     const state = { spawns: 0, live: 0, maxLive: 0 };
 
     const spawnProcess = jest.fn((opts: { args: string[] }) => {
-      const verb = opts.args[0];
+      const args = mockWithoutHostOptions(opts.args);
+      const verb = args[0];
       const held = verb === heldVerb;
       let stdout = '';
       if (verb === 'rev-parse') stdout = 'true\n';
@@ -2455,10 +2471,11 @@ describe('GitInfoService — status pipeline bounds (TASK_2026_437 C11)', () => 
   /** A spawner handle with a pid that answers per git verb, then closes. */
   function makeVerbSpawner(statusStdout: string) {
     return jest.fn((opts: { args: string[] }) => {
-      const verb = opts.args[0];
+      const args = mockWithoutHostOptions(opts.args);
+      const verb = args[0];
       const stdout =
         verb === 'rev-parse'
-          ? opts.args.includes('--git-path')
+          ? args.includes('--git-path')
             ? '.git/MERGE_HEAD\n.git/CHERRY_PICK_HEAD\n.git/rebase-merge\n.git/rebase-apply\n'
             : 'true\n'
           : verb === 'status'
@@ -2830,11 +2847,12 @@ describe('GitInfoService — status timeout budget and backoff (TASK_2026_616)',
   /** A spawner that answers a full status pipeline per git verb. */
   function makePipelineSpawner() {
     return jest.fn((opts: { args: string[] }) => {
-      const verb = opts.args[0];
+      const args = mockWithoutHostOptions(opts.args);
+      const verb = args[0];
       const stdout =
         verb === 'status'
           ? '# branch.head main\0'
-          : verb === 'rev-parse' && opts.args.includes('--git-path')
+          : verb === 'rev-parse' && args.includes('--git-path')
             ? '.git/MERGE_HEAD\n.git/CHERRY_PICK_HEAD\n.git/rebase-merge\n.git/rebase-apply\n'
             : '';
       return makeHandle({ stdout });
@@ -2954,7 +2972,7 @@ describe('GitInfoService — status timeout budget and backoff (TASK_2026_616)',
     // The status run itself refused the directory; no probe spawn ran first
     // and no numstat read ran after.
     expect(spawnProcess).toHaveBeenCalledTimes(1);
-    expect(spawnProcess.mock.calls[0][0].args[0]).toBe('status');
+    expect(mockWithoutHostOptions(spawnProcess.mock.calls[0][0].args)[0]).toBe('status');
   });
 
   it('backs off watcher refreshes for 30 s after a timeout; a user read runs and a success closes the window', async () => {
@@ -3066,7 +3084,7 @@ describe('GitInfoService — status timeout budget and backoff (TASK_2026_616)',
     const { spawnProcess, service } = makeBackedOffService();
     const forEachRefSpawns = () =>
       spawnProcess.mock.calls.filter(
-        (call) => call[0].args[0] === 'for-each-ref',
+        (call) => mockWithoutHostOptions(call[0].args)[0] === 'for-each-ref',
       );
 
     // A status read times out, so the backoff window opens.

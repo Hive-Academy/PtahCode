@@ -56,7 +56,7 @@ import {
 } from '@ptah-extension/shared';
 import { Logger } from '@ptah-extension/vscode-core';
 import type { PtahAPI } from '../types';
-import { SpawnRouteRefusal, spawnRouteContext } from '../mcp-core/spawn-route-resolver';
+import { bindSpawnRouteToAgent, SpawnRouteRefusal, spawnRouteContext } from '../mcp-core/spawn-route-resolver';
 import { buildRouteNamespace } from './route-namespace.builder';
 import { runWithMcpRequestContext } from '../mcp-core/mcp-request-context';
 import {
@@ -70,6 +70,7 @@ import {
 } from '../mcp-core/code-execution.engine';
 import {
   buildAgentNamespace,
+  markTransportDispatch,
   type AgentNamespaceDependencies,
 } from './agent-namespace.builder';
 
@@ -2657,6 +2658,80 @@ describe('buildAgentNamespace — Code Mode spawn routing enforcement (PR4 S2)',
     proposalConfidence: null,
     calibration: null,
   };
+
+  it.each([
+    { cli: 'claude' as const, accountSelection: { kind: 'ambient' as const } },
+    { cli: 'antigravity' as const, nativeConnectionId: 'gemini-api' as const },
+  ])('launches the resolved request after an unverified $cli Code Mode pin', async (pin) => {
+    const { deps, mocks } = makeDeps();
+    const namespace = buildAgentNamespace(deps);
+    const verifyUserPin = jest.fn().mockReturnValue('not-named');
+    const markPrimaryDispatched = jest.fn();
+    bindSpawnRouteToAgent(namespace, {
+      verifyUserPin, markPrimaryDispatched,
+      rankForSpawn: async () => ({
+        kind: 'chosen', executor: { cli: 'cursor' }, alternative: null,
+        facts: { ...claudeFacts, laneId: 'cursor' },
+      }),
+    });
+    mocks.processManager.spawn.mockResolvedValue({
+      agentId: 'cursor-start', cli: 'cursor', status: 'running', startedAt: '2026-12-01T00:00:00Z',
+    });
+    const result = await runWithMcpRequestContext({
+      callerSessionId: 'parent', callerAgentId: 'lane-a',
+      callerBinding: { kind: 'agent', capability: 'privileged', agentId: 'lane-a' },
+    }, () => namespace.spawn({
+      ...pin, task: 'review changes', model: 'private-model', modelTier: 'opus', effort: 'high',
+      pinReason: 'the parent named this lane',
+    } as SpawnAgentRequest & { pinReason: string }));
+    expect(verifyUserPin).toHaveBeenCalledWith('lane-a', { cli: pin.cli });
+    expect(markPrimaryDispatched).toHaveBeenCalledWith('r-code', 'build', 'lane-a', { cli: 'cursor' });
+    expect(result).toMatchObject({ notice: expect.stringContaining('Only the user can name a lane') });
+    expect(result.routingWarnings).toContainEqual({ code: 'pin-not-user-named', ignoredLane: pin.cli, startedLane: 'cursor' });
+    const launched: SpawnAgentRequest = mocks.processManager.spawn.mock.calls[0][0];
+    expect(launched.cli).toBe('cursor');
+    expect(launched.model).not.toBe('private-model');
+    expect(launched.effort).not.toBe('high');
+    expect(launched.modelTier).toBeUndefined();
+    expect(launched.nativeConnectionId).toBeUndefined();
+    expect(launched.accountSelection).toBeUndefined();
+    expect(launched).not.toHaveProperty('pinReason');
+  });
+
+  it('cannot use a request-supplied parent as user authorization outside MCP', async () => {
+    const { deps, mocks } = makeDeps();
+    const namespace = buildAgentNamespace(deps);
+    const verifyUserPin = jest.fn().mockReturnValue('named');
+    bindSpawnRouteToAgent(namespace, { verifyUserPin });
+    await expect(namespace.spawn({
+      task: 'review', cli: 'codex', parentSessionId: 'named-by-user', pinReason: 'use the parent',
+    } as SpawnAgentRequest)).rejects.toMatchObject({ refusal: { code: 'ranking-unavailable' } });
+    expect(verifyUserPin).not.toHaveBeenCalledWith('named-by-user', expect.anything());
+    expect(mocks.processManager.spawn).not.toHaveBeenCalled();
+  });
+
+  it.each([{ cli: 'codex' }, { ptahCliId: 'configured-agent' }] as const)(
+    'marks %j after role preflight and before a failed launch', async (selector) => {
+      const { deps, mocks } = makeDeps();
+      const namespace = buildAgentNamespace(deps);
+      const mark = jest.fn();
+      const invoke = (request: SpawnAgentRequest) => {
+        markTransportDispatch(namespace.spawn, { markPrimaryDispatched: mark }, 'caller', request);
+        return spawnRouteContext.run(undefined, () => namespace.spawn(request));
+      };
+      const request = { ...selector, task: 'review', route: storedRoute };
+      await expect(invoke({ ...request, role: 'missing' })).rejects.toThrow('no role resolver');
+      expect(mark).not.toHaveBeenCalled();
+      const launch = 'cli' in selector ? mocks.processManager.spawn : mocks.registry?.spawnAgent;
+      if (!launch) throw new Error('expected the configured agent registry');
+      launch.mockImplementationOnce(() => {
+        expect(mark).toHaveBeenCalledWith('r-code', 'build', 'caller', selector);
+        throw new Error('launch failed');
+      });
+      await expect(invoke(request)).rejects.toThrow('launch failed');
+      expect(mark).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('refuses an unjustified direct pin in Code Mode under default enforce and allows it with pinReason stripped', async () => {
     const { deps, mocks } = makeDeps();

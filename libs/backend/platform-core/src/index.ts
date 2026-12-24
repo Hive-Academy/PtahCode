@@ -168,7 +168,11 @@ export type {
   McpSessionWiring,
 } from './interfaces/mcp-server-status.interface';
 export { resolveMcpSessionWiring } from './interfaces/mcp-server-status.interface';
-export { INTERACTIVE_MCP_CREDENTIAL_MAX_AGE_MS } from './interfaces/mcp-caller-credentials.interface';
+export {
+  GATEWAY_ROUTING_ID_PREFIX,
+  INTERACTIVE_MCP_CREDENTIAL_MAX_AGE_MS,
+  isGatewayRoutingId,
+} from './interfaces/mcp-caller-credentials.interface';
 export type {
   IMcpCallerCredentials,
   McpCallerBinding,
@@ -247,12 +251,24 @@ export type {
   IModelDiscovery,
   IFileDialog,
 } from './interfaces/platform-abstractions.interface';
-export type { LiveChatSession, LiveChatSessionResolution, LiveChatSessionResolver } from './live-chat-session';
+export type {
+  LiveChatSession,
+  LiveChatSessionResolution,
+  LiveChatSessionResolver,
+} from './live-chat-session';
 export { PLATFORM_TOKENS } from './di';
 export { createEvent } from './utils/event-emitter';
 export { isUnsafeWorkspacePath } from './utils/workspace-path-guards';
 export type { WorkspacePathSafety } from './utils/workspace-path-guards';
 export { isPathWithinRoots } from './utils/path-containment';
+export {
+  GIT_HOST_BASE_OPTION_ARGS,
+  GIT_HOST_OPTION_ARGS,
+  gitHostOptionArgs,
+  parseGitCommand,
+  withGitHostOptions,
+} from './utils/git-host-options';
+export type { ParsedGitCommand } from './utils/git-host-options';
 export {
   JSON_PATH_WILDCARD,
   jsonUtf8Bytes,
@@ -415,9 +431,20 @@ export {
   type ProcessRunOptions,
   type ProcessRunResult,
 } from './utils/run-process-to-completion';
-export { WindowsOrphanDescendants, queryWindowsProcesses, type ProcessQuery } from './utils/windows-orphan-descendants';
-export { ProcessTerminationError, terminateProcessHandle } from './utils/terminate-process-handle';
-export { defaultOrphanCleanupDependencies, scheduleWindowsOrphanCleanup, type OrphanCleanupDependencies } from './utils/windows-orphan-cleanup';
+export {
+  WindowsOrphanDescendants,
+  queryWindowsProcesses,
+  type ProcessQuery,
+} from './utils/windows-orphan-descendants';
+export {
+  ProcessTerminationError,
+  terminateProcessHandle,
+} from './utils/terminate-process-handle';
+export {
+  defaultOrphanCleanupDependencies,
+  scheduleWindowsOrphanCleanup,
+  type OrphanCleanupDependencies,
+} from './utils/windows-orphan-cleanup';
 export {
   createExecutableEditorDefinitions,
   detectEditorTargets,
@@ -472,6 +499,21 @@ export {
   FILE_BASED_SETTINGS_DEFAULTS,
   isFileBasedSettingKey,
 } from './file-settings-keys';
+export {
+  BROWSER_AUDIT_RETENTION_DAYS_KEY,
+  BROWSER_CHROME_PATH_KEY,
+  BROWSER_GLOBAL_AND_KIND_SETTING_DEFAULTS,
+  BROWSER_PROFILE_SETTING_FIELDS,
+  BROWSER_PROFILE_SETTING_KEY_PATTERN,
+  BROWSER_PROFILES_KEY,
+  BROWSER_REAL_PROFILE_ENABLED_KEY,
+  BROWSER_SESSION_KINDS,
+  browserAccessKey,
+  browserApprovalKey,
+  browserProfileKey,
+  isBrowserPolicySettingKey,
+  type BrowserSessionKindKey,
+} from './browser-policy-settings-keys';
 export { ContentDownloadService } from './content-download.service';
 export type {
   ContentDownloadResult,
@@ -537,9 +579,16 @@ export type {
   ListedControlLock,
   ControlReleaseResult,
 } from './session-driver-lock/control-endpoint';
-export { resolveWorkspaceSkillPath, SkillPathRefusalError } from './lib/resolve-workspace-skill-path';
+export {
+  resolveWorkspaceSkillPath,
+  SkillPathRefusalError,
+} from './lib/resolve-workspace-skill-path';
 
-export { shouldUseWindowsJob, WINDOWS_JOB_SETTING_KEY, WINDOWS_JOB_ENV_KEY } from './utils/windows-job-gate';
+export {
+  shouldUseWindowsJob,
+  WINDOWS_JOB_SETTING_KEY,
+  WINDOWS_JOB_ENV_KEY,
+} from './utils/windows-job-gate';
 
 export type { LaneSpendReader } from './interfaces/lane-spend-reader.interface';
 export {

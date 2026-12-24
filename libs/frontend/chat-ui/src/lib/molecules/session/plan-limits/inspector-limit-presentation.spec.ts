@@ -5,6 +5,7 @@ import {
   inspectorLimitStateClass,
   inspectorLimitStateWords,
   inspectorWindowCount,
+  shortProviderLabel,
   shortWindowLabel,
   LEDGER_SEGMENTS,
 } from './inspector-limit-presentation';
@@ -204,6 +205,28 @@ describe('inspectorLimitProvider', () => {
     expect(cell?.shortLabel).toBe('5h');
   });
 
+  it('separates the family prefix from the reading without changing unrelated labels', () => {
+    const { cells } = inspectorLimitProvider(provider({
+      windows: [
+        windowTile('g', {
+          windowKey: 'weekly', group: 'Gemini Models', label: 'Gemini Models · Weekly',
+          usedText: '72% used', reset: { short: '2h', full: '12:00 UTC' },
+          sourceChips: ['Unofficial', 'Estimated'],
+        }),
+        windowTile('u', { windowKey: 'weekly', label: 'Weekly · Opus' }),
+        windowTile('m', { windowKey: 'weekly', group: 'Gemini', label: 'Gemini Pro · Weekly' }),
+      ],
+    }));
+    expect(cells[0]).toMatchObject({
+      groupLabel: 'Gemini Models', plainLabel: 'Weekly', usedText: '72% used',
+      resetShort: '2h', sourceShort: 'Unofficial',
+    });
+    expect(cells[1]).toMatchObject({
+      groupLabel: '', plainLabel: 'Weekly · Opus', resetShort: '', sourceShort: '',
+    });
+    expect(cells[2]?.plainLabel).toBe('Gemini Pro · Weekly');
+  });
+
   it('puts the family in the accessible name and groups the windows', () => {
     const model = inspectorLimitProvider(
       provider({
@@ -306,6 +329,7 @@ describe('inspectorLimitProvider', () => {
     const cell = model.cells[0];
     expect(cell?.windowKey).toBeNull();
     expect(cell?.label).toBe('No source');
+    expect(cell).toMatchObject({ usedText: '', resetShort: '', sourceShort: '', groupLabel: '', plainLabel: 'No source' });
     expect(cell?.state).toBe('muted');
     expect(cell?.ariaLabel).toBe(
       'Zed, no usage source, the count is unknown, not zero',
@@ -357,12 +381,12 @@ describe('inspectorLimitProvider', () => {
     const model = inspectorLimitProvider(
       provider({
         card: card('claude', 'Retry in 4 minutes'),
-        ownerDetails: ['2 accounts · Limits not tracked'],
+        ownerDetails: [{ owner: '2 accounts', note: 'Limits not tracked', group: '', label: '', value: '', reset: '', source: '' }],
         windows: [windowTile('plan:claude:weekly', { windowKey: 'weekly' })],
       }),
     );
     expect(model.reason).toBe('Retry in 4 minutes');
-    expect(model.ownerDetails).toEqual(['2 accounts · Limits not tracked']);
+    expect(model.ownerDetails).toEqual([{ owner: '2 accounts', note: 'Limits not tracked', group: '', label: '', value: '', reset: '', source: '' }]);
   });
 
   it('prefers the status tile reason over the card notice', () => {
@@ -512,7 +536,9 @@ describe('inspectorLimitProvider', () => {
         }),
       ).cells[0];
     expect(cellFor(0)?.filledSegments).toBe(0);
-    expect(cellFor(9)?.filledSegments).toBe(0);
+    // An active window never draws as empty: 1 to 9 percent lights one.
+    expect(cellFor(1)?.filledSegments).toBe(1);
+    expect(cellFor(9)?.filledSegments).toBe(1);
     expect(cellFor(10)?.filledSegments).toBe(1);
     expect(cellFor(41)?.filledSegments).toBe(4);
     // 95 must not draw the same full bar as a reached limit.
@@ -521,6 +547,20 @@ describe('inspectorLimitProvider', () => {
     // the bar; 140 is clamped the same way.
     expect(cellFor(100)?.filledSegments).toBe(9);
     expect(cellFor(140)?.filledSegments).toBe(9);
+  });
+
+  it.each<[number, PlanWindowState, number]>([
+    [72, 'not-confirmed', 7],
+    [30, 'ok', 3],
+  ])('keeps the floor fill for %i percent (%s)', (percent, state, expected) => {
+    const model = inspectorLimitProvider(
+      provider({
+        windows: [
+          windowTile('plan:claude:weekly', { windowKey: 'weekly', percent, state }),
+        ],
+      }),
+    );
+    expect(model.cells[0]?.filledSegments).toBe(expected);
   });
 
   it('never rounds a percent up to 100 unless the limit is reached', () => {
@@ -551,5 +591,19 @@ describe('inspectorWindowCount', () => {
       provider({ id: 'provider:zed', label: 'Zed', card: card('zed') }),
     );
     expect(inspectorWindowCount([withWindows, withoutWindows])).toBe(2);
+  });
+});
+
+describe('shortProviderLabel', () => {
+  const full = 'Codex (subscription)';
+
+  it('drops the subscription suffix and keeps every other name', () => {
+    const list = [{ label: full }, { label: 'Codex (API)' }];
+    expect(shortProviderLabel(full, list)).toBe('Codex');
+    expect(shortProviderLabel('Codex (API)', list)).toBe('Codex (API)');
+  });
+
+  it('keeps the suffix when another provider has the short name', () => {
+    expect(shortProviderLabel(full, [{ label: full }, { label: 'Codex' }])).toBe(full);
   });
 });

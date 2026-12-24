@@ -47,11 +47,16 @@ export class ReviewChecksService {
       try {
         const result = await this.commands.run(repo, 'node', invocation, src, check.timeoutMs, signal);
         if (signal?.aborted) throw new Error('Review checks aborted');
-        const status = result.timedOut || result.unavailable ? 'unavailable' : result.exitCode === 0 ? 'available' : 'failed';
+        // A capped process is stopped the same way a real timeout is (SIGTERM, unreliable exit code),
+        // so it is unavailable rather than a reported failure, with its own distinct reason.
+        const status = result.timedOut || result.outputLimitExceeded || result.unavailable ? 'unavailable'
+          : result.exitCode === 0 ? 'available' : 'failed';
         const snippet = diagnosticSnippet(`${result.stdout}\n${result.stderr}`.trim());
-        results.push({ name: check.name, status, reason: result.timedOut ? 'Timed out or output limit reached' : result.unavailable ?? (status === 'failed' ? `Exit ${result.exitCode}` : null),
+        results.push({ name: check.name, status,
+          reason: result.timedOut ? 'Timed out' : result.outputLimitExceeded ? 'Output limit reached' :
+            result.unavailable ?? (status === 'failed' ? `Exit ${result.exitCode}` : null),
           exitCode: result.exitCode, invocation, scope: check.scope, diagnostics: snippet.diagnostics,
-          truncated: snippet.truncated || result.timedOut });
+          truncated: snippet.truncated || result.timedOut || Boolean(result.outputLimitExceeded) });
       } catch (error: unknown) {
         if (signal?.aborted) throw error;
         results.push({ name: check.name, status: 'unavailable', reason: 'Check invocation failed', exitCode: null,

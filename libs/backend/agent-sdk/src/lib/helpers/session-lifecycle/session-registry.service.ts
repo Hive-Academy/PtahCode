@@ -65,6 +65,7 @@ export type SessionAccountBinding = Readonly<
 >;
 
 export interface QueuedUserTurn {
+  readonly renderAtDelivery?: () => string | undefined;
   readonly message: SDKUserMessage;
   readonly heldPeer?: import('@ptah-extension/shared').HeldPeerMessage;
   readonly clientMessageId?: string;

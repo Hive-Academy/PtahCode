@@ -273,6 +273,7 @@ export function buildSessionChildCompletionEnvelope(
   subject: SessionChildCompletionSubject,
   settle: SessionChildSettle,
   deliverables: readonly LaneDeliverableCheck[],
+  stopped?: ReturnType<NonNullable<SessionChildCompletionSubject['endState']>>,
 ): SessionChildCompletionEnvelope {
   const verdict = subject.neverStartedReason?.startsWith('cancelled before start')
     ? 'unverified' : sessionChildVerdictOf(settle.status, deliverables);
@@ -303,6 +304,12 @@ export function buildSessionChildCompletionEnvelope(
       ? rollbackResourceLine(subject.rollback, subject.worktreePath, subject.branch)
       : `Worktree: ${subject.worktreePath}`,
   ];
+  if (stopped) {
+    lines.unshift(
+      `This signal is from before the child session was stopped at ${stopped.endedAt}. Do not treat it as new work.`,
+      `Stop reason: ${stopped.reason}`,
+    );
+  }
   if (settle.status === 'handed-off' && subject.succeededBy) {
     lines.push(
       `Work continues in successor child session ${subject.succeededBy}.`,
@@ -1190,6 +1197,16 @@ export class LaneCompletionNotifier {
           name: `session · ${subject.label}`,
         },
         resolveContent: admitText,
+        renderAtDelivery: () => {
+          const stopped = subject.endState?.();
+          if (!stopped) return admitText();
+          return buildSessionChildCompletionEnvelope(
+            subject,
+            withLatestCause(settle),
+            checks,
+            stopped,
+          ).text;
+        },
       });
     } catch (error: unknown) {
       return this.refuseSessionChild('delivery-failed', envelope, {

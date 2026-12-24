@@ -10,21 +10,26 @@ import {
 
 describe('CommandCenterQuestionProvider', () => {
   const tabs = signal([{ id: 'root', status: 'loaded' }]);
-  const questionRequests = signal<{
-    id: string;
-    tabId: string;
-    questions: {
-      question: string;
-      header: string;
-      options: { label: string; description: string }[];
-    }[];
-  }[]>([]);
-  const permissionRequests = signal<{
-    id: string;
-    tabId: string;
-    toolName: string;
-    description: string;
-  }[]>([]);
+  const questionRequests = signal<
+    {
+      id: string;
+      tabId: string;
+      questions: {
+        question: string;
+        header: string;
+        options: { label: string; description: string }[];
+      }[];
+    }[]
+  >([]);
+  const permissionRequests = signal<
+    {
+      id: string;
+      tabId: string;
+      toolName: string;
+      toolInput?: Record<string, unknown>;
+      description: string;
+    }[]
+  >([]);
   let provider: CommandCenterQuestionProvider;
   let store: CommandCenterStore;
   let spoken: jest.Mock;
@@ -101,6 +106,24 @@ describe('CommandCenterQuestionProvider', () => {
     permissionRequests.set([]);
     TestBed.tick();
     expect(provider.shownInput()?.id).toBe('q1');
+  });
+
+  it('passes the site of a browser approval to its card', () => {
+    permissionRequests.set([
+      {
+        id: 'p1',
+        tabId: 'root',
+        toolName: 'ptah_browser_click',
+        toolInput: { origin: 'https://example.com' },
+        description: 'Click "Save"',
+      },
+    ]);
+    TestBed.tick();
+    expect(store.pendingInput()).toMatchObject({
+      needsFullText: true,
+      browserOrigin: 'https://example.com',
+      description: 'Click "Save"',
+    });
   });
 
   it('requires an idle tab with no pending root request', () => {

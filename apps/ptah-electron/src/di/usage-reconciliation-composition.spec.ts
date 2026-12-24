@@ -48,7 +48,10 @@ describe('Electron runs the usage import only in its worker (TASK_2026_2422)', (
 
   it('starts the import from the heavy boot', () => {
     const boot = read(join(ACTIVATION, 'boot-heavy-services.ts'));
-    expect(boot).toContain('startUsageImportAfterMigrations(container, signal)');
+    // Prettier decides where the arguments wrap.
+    expect(boot).toMatch(
+      /startUsageImportAfterMigrations\(\s*container,\s*signal,?\s*\)/,
+    );
   });
 
   it('disposes the import worker before SQLite close', () => {

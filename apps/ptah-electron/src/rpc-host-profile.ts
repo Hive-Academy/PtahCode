@@ -17,6 +17,7 @@ import {
 } from '@ptah-extension/rpc-handlers';
 import { MachinesRpcHandlers } from '@ptah-extension/remote-machines';
 import { RemoteAccessRpcHandlers } from '@ptah-extension/remote-access';
+import { KNOWLEDGE_COMPOSED } from './di/knowledge-composed';
 
 export function createElectronRpcHostProfile(
   container: DependencyContainer,
@@ -27,6 +28,15 @@ export function createElectronRpcHostProfile(
     host: 'electron',
     capabilities: capabilities({
       memory: true,
+      // Serves `knowledge:*` (TASK_2026_2577_b7a3), bound in
+      // `di/knowledge-composition.ts`. Text is embedded only by the local
+      // utilityProcess worker (`PERSISTENCE_TOKENS.EMBEDDER`), never by
+      // `MEMORY_TOKENS.EMBEDDING_ROUTER`, which can be hosted (U8). When the
+      // worker cannot load, preparation fails and injection withholds. It is
+      // on only when composition bound the real services (`KNOWLEDGE_COMPOSED`).
+      // Without SQLite, or when composition threw, the handler could not
+      // resolve its services and boot would abort.
+      knowledge: container.isRegistered(KNOWLEDGE_COMPOSED, true),
       skillSynthesis: true,
       cron: true,
       review: true,
@@ -60,6 +70,9 @@ export function createElectronRpcHostProfile(
       // Serves `agent:installCli` / `agent:openCliSignIn` (TASK_2026_2421);
       // the runner and launcher are bound in `cli-setup-composition.ts`.
       cliSetup: true,
+      // Serves `browserProfile:*`; its admin is bound in
+      // `di/browser-profile-composition.ts`.
+      browserProfiles: true,
     }),
     hostHandlers: {
       'host.fileOpen': ElectronFileOpenRpcHandlers,

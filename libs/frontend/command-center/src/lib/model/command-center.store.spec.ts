@@ -7,7 +7,7 @@ import {
   type CommandWorkEdge,
   type CommandWorkNode,
 } from './command-center.store';
-import { NarrationDraft } from './narration-draft';
+import { NarrationDraft } from '@ptah-extension/live-voice';
 
 describe('CommandCenterStore', () => {
   let store: CommandCenterStore;

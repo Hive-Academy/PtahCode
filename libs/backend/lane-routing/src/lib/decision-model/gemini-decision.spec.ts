@@ -38,6 +38,8 @@ const answer = {
   probabilities: { a: 0.2, b: 0.8 },
   confidence: 0.8,
 };
+/** Gemini's top probability, on the System One scale: (2 * 0.8 - 1) / (2 - 1). */
+const routed = { ...answer, confidence: expect.closeTo(0.6) };
 
 function response(body: unknown, status = 200) {
   return jest.fn<ReturnType<SystemOneFetch>, Parameters<SystemOneFetch>>(
@@ -210,7 +212,7 @@ describe('Gemini Decision', () => {
         ok: true,
         result: {
           model: target.model,
-          answers,
+          answers: { phase_a: routed },
           usage: { input_tokens: 12, output_tokens: 0 },
         },
       });
@@ -283,7 +285,7 @@ describe('Gemini Decision', () => {
       await new SystemOneClient(target, { fetch }).decide(payload),
     ).toEqual({
       ok: true,
-      result: { model: target.model, answers: { phase_a: answer } },
+      result: { model: target.model, answers: { phase_a: routed } },
     });
   });
 

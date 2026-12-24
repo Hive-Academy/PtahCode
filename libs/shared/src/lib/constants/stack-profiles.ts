@@ -60,6 +60,8 @@ const NODE_TS_PROFILE: StackProfile = {
     initializer: 'saas-workspace-initializer',
     architect: 'nx-workspace-architect',
     domain: 'ddd-architecture',
+    design: 'ui-ux-designer',
+    surface: 'ptah-surface-authoring',
   },
   requiredPlugins: ['ptah-nx-saas'],
   // THE intake vocabulary for this stack. `NEW_PROJECT_STACK_OPTIONS`
@@ -119,6 +121,8 @@ const DOTNET_PROFILE: StackProfile = {
     initializer: 'dotnet-solution-initializer',
     architect: 'dotnet-solution-architect',
     domain: 'ddd-architecture',
+    design: 'ui-ux-designer',
+    surface: 'ptah-surface-authoring',
   },
   // `ptah-dotnet` is Ptah's own glue plugin (Batch 3); `dotnet/skills` is
   // Microsoft's marketplace, installed through the external-marketplace path
@@ -183,6 +187,8 @@ const PYTHON_PROFILE: StackProfile = {
     initializer: 'python-workspace-initializer',
     architect: 'python-workspace-architect',
     domain: 'ddd-architecture',
+    design: 'ui-ux-designer',
+    surface: 'ptah-surface-authoring',
   },
   requiredPlugins: [],
   stackOptions: [

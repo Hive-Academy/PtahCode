@@ -10,7 +10,9 @@
  * Pattern: libs/backend/vscode-lm-tools/src/lib/code-execution/namespace-builders/orchestration-namespace.builder.ts
  */
 
+import { formatIgnoredPinWarning } from '../mcp-core/mcp-response-formatter';
 import type { AgentNamespace } from '../types';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { z } from 'zod';
@@ -35,7 +37,7 @@ import {
   type SpawnRouteReader,
   type SpawnRouteResolution,
 } from '../mcp-core/spawn-route-resolver';
-import { auditSpawnRefusal, auditSpawnStart } from '../mcp-core/spawn-bypass-audit';
+import { auditSpawnRefusal, auditSpawnStart, laneAttributionSession } from '../mcp-core/spawn-bypass-audit';
 import type { AgentSpawnEnvironment, TrustedSpawnRouteFacts } from '@ptah-extension/cli-agent-runtime';
 import { readProviderAccountSelectionField } from '@ptah-extension/shared/schemas';
 import { getExecutionAbortSignal } from '../mcp-core/code-execution.engine';
@@ -359,6 +361,44 @@ type UntypedSpawnRequest = Omit<SpawnAgentRequest, 'accountSelection'> & {
   readonly force?: unknown;
 };
 
+/** The HTTP bridge installs the same canonical route owner used by direct tools. */
+export const codeModeRouteCaller = new AsyncLocalStorage<{ sessionKey?: string }>();
+
+export function requestRouteOwner(resolveSession?: (id: string) => string | undefined): string | undefined {
+  const agentId = getCallerAgentId();
+  const binding = getCallerBinding();
+  if (agentId || binding?.kind === 'agent') return laneAttributionSession(agentId, binding);
+  const session = getCallerSessionId()?.trim();
+  return session ? resolveSession?.(session) ?? session : undefined;
+}
+
+type DispatchRequest = Pick<SpawnAgentRequest, 'route' | 'cli' | 'ptahCliId'>;
+type DispatchMarker = Pick<RouteRecordReader, 'markPrimaryDispatched'>;
+type SpawnMethod = AgentNamespace['spawn'] | AgentNamespace['executeSpawn'];
+const commonSpawnMethods = new WeakSet<SpawnMethod>();
+const pendingDispatchMarks = new WeakMap<DispatchRequest, () => void>();
+
+function markRouteDispatch(host: DispatchMarker | undefined, owner: string | undefined, request: DispatchRequest): void {
+  if (!request.route || !owner || !host?.markPrimaryDispatched) return;
+  const executor = request.ptahCliId ? { ptahCliId: request.ptahCliId } : request.cli ? { cli: request.cli } : undefined;
+  if (executor) host.markPrimaryDispatched(request.route.routeId, request.route.phaseId, owner, executor);
+}
+
+/** The common namespace still has preflight work. Other adapters dispatch here. */
+export function markTransportDispatch(
+  launch: SpawnMethod,
+  host: DispatchMarker | undefined,
+  owner: string | undefined,
+  request: DispatchRequest,
+): void {
+  if (!host?.markPrimaryDispatched || !owner || !request.route) return;
+  if (commonSpawnMethods.has(launch)) {
+    pendingDispatchMarks.set(request, () => markRouteDispatch(host, owner, request));
+  } else {
+    markRouteDispatch(host, owner, request);
+  }
+}
+
 function toCodeModeRouteInput(
   request: UntypedSpawnRequest,
   accountSelection: ProviderAccountSelection | undefined,
@@ -632,7 +672,7 @@ export function buildAgentNamespace(
           OUTCOME_ROUTING_SOURCES,
         );
         const initialRoute = AgentSpawnArgsSchema.shape.route.parse(rawRequest.route);
-        const accountSelection = assertAccountSelection(rawRequest);
+        let accountSelection = assertAccountSelection(rawRequest);
         if (rawRequest.systemPrompt !== undefined) {
           logger.warn(
             'ptah.agent.spawn: "systemPrompt" is not a spawn field and was dropped; ' +
@@ -653,6 +693,13 @@ export function buildAgentNamespace(
           : undefined;
 
         const boundRoute = getBoundSpawnRoute(namespace);
+        const bridgeCaller = codeModeRouteCaller.getStore();
+        // Internal calls on legacy hosts may still use their explicit parent for route lookup.
+        const routeOwner = bridgeCaller
+          ? bridgeCaller.sessionKey
+          : isMcpRequestInFlight() || boundRoute?.verifyUserPin
+            ? requestRouteOwner(resolveSessionId)
+            : activeSessionId;
         const shouldEnforceCodeModeRoute =
           !isSpawnRouteResolved() &&
           (isMcpRequestInFlight() || boundRoute !== undefined || deps.readSpawnRoutingPolicy !== undefined);
@@ -660,7 +707,7 @@ export function buildAgentNamespace(
         let request: UntypedSpawnRequest = rawRequest;
         let route = initialRoute;
         const auditContext = {
-          sessionId: activeSessionId,
+          sessionId: routeOwner,
           workspaceRoot: () => {
             const root = deps.getScopedWorkspaceRoot?.() ?? rawRequest.workingDirectory ?? getWorkspaceRoot();
             return root ? normalizeWorkspaceRoot(root) : undefined;
@@ -676,6 +723,7 @@ export function buildAgentNamespace(
                   spawnContext: reader.spawnContext.bind(reader),
                   ...(reader.sessionPhaseContext ? { sessionPhaseContext: reader.sessionPhaseContext.bind(reader) } : {}),
                   ...(reader.routeOwnership ? { routeOwnership: reader.routeOwnership.bind(reader) } : {}),
+                  ...(reader.fallbackAllowed ? { fallbackAllowed: reader.fallbackAllowed.bind(reader) } : {}),
                 }
               : {}),
             ...boundRoute,
@@ -687,7 +735,7 @@ export function buildAgentNamespace(
               route: routeDeps,
               resumeRecord: namespace.resumeRecord,
               spawnLimitModel: namespace.spawnLimitModel,
-              callerSessionId: activeSessionId,
+              callerSessionId: routeOwner,
               transport: 'http',
               debug: (message) => logger.debug?.(message),
             },
@@ -698,14 +746,20 @@ export function buildAgentNamespace(
           }
           codeModeResolution = resolution;
           route = resolution.spawnArgs.route;
+          accountSelection = resolution.spawnArgs.accountSelection;
           request = {
             ...rawRequest,
             cli: resolution.spawnArgs.cli,
             ptahCliId: resolution.spawnArgs.ptahCliId,
-            model: resolution.spawnArgs.model ?? rawRequest.model,
+            model: resolution.spawnArgs.model,
+            modelTier: resolution.spawnArgs.modelTier,
+            effort: resolution.spawnArgs.effort,
+            nativeConnectionId: resolution.spawnArgs.nativeConnectionId,
+            accountSelection,
+            pinReason: resolution.spawnArgs.pinReason,
             route: resolution.spawnArgs.route,
             routingSource: resolution.spawnArgs.routingSource,
-            resumeSessionId: resolution.spawnArgs.resume_session_id ?? rawRequest.resumeSessionId,
+            resumeSessionId: resolution.spawnArgs.resume_session_id,
           };
         }
 
@@ -771,9 +825,13 @@ export function buildAgentNamespace(
               codeModeResolution.audit,
               spawned.agentId,
               spawned.ptahCliId ?? spawned.cli,
+              spawned.routingWarnings,
             );
           }
-          if (!isMcpRequestInFlight() || activeSessionId) return spawned;
+          const warning = formatIgnoredPinWarning(spawned).trim();
+          if (!isMcpRequestInFlight() || activeSessionId) {
+            return warning ? { ...spawned, notice: warning } : spawned;
+          }
           logger.warn('[agent namespace] Lane spawned without parent session', {
             transport: 'http',
             agentId: spawned.agentId,
@@ -781,9 +839,9 @@ export function buildAgentNamespace(
           return {
             ...spawned,
             parentSessionId: undefined,
-            notice: getAuthenticatedExternalOwner()?.exclusive
+            notice: [getAuthenticatedExternalOwner()?.exclusive
               ? NO_PARENT_NOTICE
-              : 'No parent session or exclusive external owner: completion delivery is unavailable. Re-check with ptah_agent_status / ptah_agent_read at most 5 times, each at least 60 s apart.',
+              : 'No parent session or exclusive external owner: completion delivery is unavailable. Re-check with ptah_agent_status / ptah_agent_read at most 5 times, each at least 60 s apart.', warning].filter(Boolean).join('\n'),
           };
         };
         let roleDefinition: AgentRoleDefinition | undefined;
@@ -821,6 +879,11 @@ export function buildAgentNamespace(
             });
           }
         }
+        const markDispatch = pendingDispatchMarks.get(rawRequest) ?? (() => {
+          if (codeModeResolution && routeOwner && request.route) {
+            markRouteDispatch(boundRoute ?? getRouteRecordReader?.(), routeOwner, request);
+          }
+        });
         if (request.ptahCliId) {
           const model = resolveModel?.('ptah-cli', request.model, request.modelTier, routeFacts) ?? request.model;
           const registry = getPtahCliRegistry?.();
@@ -877,6 +940,8 @@ export function buildAgentNamespace(
               includeMessaging: !prepared.resumeSessionId,
             });
 
+          const laneToolGate = agentProcessManager.laneToolGateFor(agentId);
+          markDispatch();
           const result = await registry.spawnAgent(
             request.ptahCliId,
             ptahCliTask,
@@ -888,7 +953,7 @@ export function buildAgentNamespace(
               modelTier: request.modelTier,
               model,
               agentId,
-              laneToolGate: agentProcessManager.laneToolGateFor(agentId),
+              laneToolGate,
               role: roleDefinition,
               permission: request.permission,
               network: request.network,
@@ -1061,6 +1126,7 @@ export function buildAgentNamespace(
           timing.namespaceResolutionMs = Math.round(
             performance.now() - resolutionStartedAt,
           );
+        markDispatch();
         return {
           ...formatSpawnResult(await (admission
             ? (force === undefined
@@ -1424,5 +1490,7 @@ export function buildAgentNamespace(
     // same parse, match, lookup and render as the MCP tool.
     usage: (args) => runLaneUsage(args, namespace),
   };
+  commonSpawnMethods.add(namespace.spawn);
+  commonSpawnMethods.add(namespace.executeSpawn);
   return namespace;
 }

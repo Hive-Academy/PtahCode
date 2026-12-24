@@ -5,6 +5,7 @@ import {
   initialSessionEventState,
   isCaughtUp,
   reduceSessionEvent,
+  reduceTranscriptRecord,
   type SessionEventAction,
   type SessionEventState,
   type SessionEventStep,
@@ -256,8 +257,10 @@ describe('reduceSessionEvent', () => {
   });
 
   it('an answer by someone else is not a timeout', () => {
-    const answered = run(attachedLog(), events(referenceLog().slice(0, 8)))
-      .state;
+    const answered = run(
+      attachedLog(),
+      events(referenceLog().slice(0, 8)),
+    ).state;
     expect(answered.pendingPermissions).toEqual([]);
     expect(answered.timedOutPermissions).toEqual([]);
   });
@@ -315,14 +318,18 @@ describe('reduceSessionEvent: permission request boundary', () => {
 });
 
 describe('reduceSessionEvent: transcript display boundary (S6)', () => {
-  // eslint-disable-next-line no-control-regex -- the spec asserts these are gone.
-  const UNSAFE = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/;
+  const UNSAFE =
+    // eslint-disable-next-line no-control-regex -- the spec asserts these are gone.
+    /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/;
 
   it('removes bidi overrides from streamed text and keeps line breaks', () => {
     const { state } = run(attachedLog(), [
       ...events([
         chunk(1, messageStart('s', 'msg-9', 'stream')),
-        chunk(2, textDelta('t', 'msg-9', 'invoice\u202Etxt.exe\nnext\u2067', 'stream')),
+        chunk(
+          2,
+          textDelta('t', 'msg-9', 'invoice\u202Etxt.exe\nnext\u2067', 'stream'),
+        ),
       ]),
     ]);
     const text = state.events[1];
@@ -336,7 +343,12 @@ describe('reduceSessionEvent: transcript display boundary (S6)', () => {
       ...events([
         chunk(
           1,
-          textDelta('t', 'msg-9', '<img src=x onerror=alert(1)>\u200B', 'stream'),
+          textDelta(
+            't',
+            'msg-9',
+            '<img src=x onerror=alert(1)>\u200B',
+            'stream',
+          ),
         ),
       ]),
     ]);
@@ -384,5 +396,20 @@ describe('reduceSessionEvent: transcript display boundary (S6)', () => {
     for (const list of [fromBaseline, fromSnapshot]) {
       expect(list[0].eventType === 'text_delta' && list[0].delta).toBe('ab');
     }
+  });
+});
+
+describe('reduceTranscriptRecord', () => {
+  it('rejects malformed history atomically and accepts a corrected record at the same cursor', () => {
+    const state = attachedLog();
+    const valid = baseline(5, HISTORY_MESSAGE);
+    expect(
+      reduceTranscriptRecord(state, 'm1', {
+        ...valid,
+        payload: { events: [...HISTORY_MESSAGE, null] },
+      }),
+    ).toBe(state);
+    expect(reduceTranscriptRecord(state, 'm1', valid).last).toBe(5);
+    expect(state.events).toEqual([]);
   });
 });

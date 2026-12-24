@@ -211,7 +211,11 @@ export class FollowUpQueueService {
   >();
   private readonly uncertainRetries = new Map<
     string,
-    { sessionId: SessionId; content: string; clientMessageId: string }
+    Pick<SendMessageOptions, 'origin' | 'authoredText'> & {
+      sessionId: SessionId;
+      content: string;
+      clientMessageId: string;
+    }
   >();
   private readonly receiptChecks = new Map<string, ReceiptCheck>();
   private readonly store = inject(QueuedFollowUpStore);
@@ -600,6 +604,7 @@ export class FollowUpQueueService {
         sessionId: SessionId.from(sessionId),
         clientMessageId,
         content,
+        options: { origin: 'generated' },
       });
       const current = this.budgetAdvisories.get(sessionId);
       if (current !== entry) return;
@@ -872,6 +877,8 @@ export class FollowUpQueueService {
     }
     const sanitized = this.validator.sanitize(content);
     const sendOptions: SendMessageOptions = {
+      ...(options?.origin && { origin: options.origin }),
+      ...(options?.authoredText !== undefined && { authoredText: options.authoredText }),
       ...(options?.files?.length ? { files: options.files } : {}),
       ...(options?.images?.length ? { images: options.images } : {}),
       ...(options?.effort !== undefined ? { effort: options.effort } : {}),
@@ -884,7 +891,9 @@ export class FollowUpQueueService {
       clientMessageId:
         retry &&
         retry.sessionId === tab?.claudeSessionId &&
-        retry.content === sanitized
+        retry.content === sanitized &&
+        retry.origin === sendOptions.origin &&
+        retry.authoredText === sendOptions.authoredText
           ? retry.clientMessageId
           : uuidv4(),
       tabId,
@@ -1575,6 +1584,8 @@ export class FollowUpQueueService {
       clientMessageId,
     });
     this.uncertainRetries.set(tabId, {
+      origin: entry.options?.origin,
+      authoredText: entry.options?.authoredText,
       sessionId,
       content: entry.content,
       clientMessageId,

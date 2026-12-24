@@ -31,12 +31,18 @@ import {
   type CompactSummaryContext,
   type CompactSummaryMetrics,
   type CompactTodoState,
+  needsFullApprovalText,
 } from '@ptah-extension/chat-ui';
-import { injectWallClock, VSCodeService, UnavailableGitRootsStore } from '@ptah-extension/core';
+import {
+  injectWallClock,
+  VSCodeService,
+  UnavailableGitRootsStore,
+} from '@ptah-extension/core';
 import {
   ConversationRegistry,
   TabManagerService,
   TabSessionBinding,
+  VoiceOwnerService,
   workspaceLabelFromPath,
 } from '@ptah-extension/chat-state';
 import {
@@ -192,6 +198,7 @@ function sameLaneSummary(
         [state]="railStateValue()"
         [density]="density()"
         [focused]="focused()"
+        [voice]="voice()"
         [relation]="railRelation()"
         [nameId]="railNameId()"
         [childOf]="railRelation() ? null : relation().childOf"
@@ -342,7 +349,11 @@ export class CompactSessionCardComponent {
   protected readonly canvasHost =
     inject(RAIL_TRANSCRIPT_RETENTION, { optional: true }) === true;
 
+  private readonly voiceOwner = inject(VoiceOwnerService);
   readonly tab = input.required<TabState>();
+  protected readonly voice = computed(() =>
+    this.voiceOwner.sessionVoice(this.tab().id),
+  );
   readonly needsYouCount = input(0);
   readonly variant = input<'tile' | 'rail'>('tile');
   readonly density = input<CompactRailDensity>('comfortable');
@@ -478,6 +489,7 @@ export class CompactSessionCardComponent {
           source: 'session' as const,
           requestId: request.id,
           canAlwaysAllow: request.canAlwaysAllow,
+          needsFullCard: needsFullApprovalText(request.toolName),
           tabId: this.tabId(),
           text: request.description || request.toolName,
         },
@@ -710,12 +722,17 @@ export class CompactSessionCardComponent {
       this.sessionStatus() === 'resuming'
     )
       return 'running';
-    if (this.laneSummary().counts.running > 0 || this.hasRunningBackgroundTask())
+    if (
+      this.laneSummary().counts.running > 0 ||
+      this.hasRunningBackgroundTask()
+    )
       return 'background';
     return this.messages().length > 0 ||
-      (this.sessionStatus() === 'loaded' && this.tab().hasLiveSession &&
+      (this.sessionStatus() === 'loaded' &&
+        this.tab().hasLiveSession &&
         this.tab().streamingState === null)
-      ? 'done' : 'idle';
+      ? 'done'
+      : 'idle';
   });
 
   /**
@@ -726,7 +743,9 @@ export class CompactSessionCardComponent {
   private readonly hasRunningBackgroundTask = computed(() =>
     this.backgroundTasks
       .tasksForSession(this.tab().claudeSessionId ?? null)
-      .some((task) => task.status === 'running' && !isAgentTaskType(task.taskType)),
+      .some(
+        (task) => task.status === 'running' && !isAgentTaskType(task.taskType),
+      ),
   );
 
   private readonly relationFocus = inject(SessionRelationFocus);
@@ -780,7 +799,12 @@ export class CompactSessionCardComponent {
         this.ownParentId(),
         this.relationRows(),
       ),
-    { equal: (a, b) => a.childOf === b.childOf && a.childCount === b.childCount && a.childRunning === b.childRunning },
+    {
+      equal: (a, b) =>
+        a.childOf === b.childOf &&
+        a.childCount === b.childCount &&
+        a.childRunning === b.childRunning,
+    },
   );
   readonly relatedHighlight = computed(() => {
     const focus = this.relationFocus.focused();
@@ -819,11 +843,14 @@ export class CompactSessionCardComponent {
     effect(() => this.railState.emit(this.railStateValue()));
     let keyboardId: string | null = null;
     effect(() => {
-      const rowFocused = this.railTreeMode() ? this.railRowFocused() : undefined;
+      const rowFocused = this.railTreeMode()
+        ? this.railRowFocused()
+        : undefined;
       const id = rowFocused !== undefined ? this.tab().claudeSessionId : null;
       const parent = id && rowFocused ? this.tintParent() : null;
       untracked(() => {
-        if (keyboardId && keyboardId !== id) this.relationFocus.clearKeyboard(keyboardId);
+        if (keyboardId && keyboardId !== id)
+          this.relationFocus.clearKeyboard(keyboardId);
         if (id) {
           if (rowFocused) this.relationFocus.setKeyboard(id, parent);
           else this.relationFocus.clearKeyboard(id);
@@ -843,6 +870,13 @@ export class CompactSessionCardComponent {
   ): void {
     if (this.callout()?.requestId !== callout.requestId) {
       this.staleAction.emit();
+      return;
+    }
+    if (
+      callout.needsFullCard &&
+      (decision === 'allow' || decision === 'always_allow')
+    ) {
+      this.openRequest(callout);
       return;
     }
     if (callout.source === 'session') {
@@ -955,7 +989,10 @@ export class CompactSessionCardComponent {
       );
     }
     if (kind === 'permission' && 'tabId' in request && request.tabId) {
-      return this.tabManager.findTabByIdAcrossWorkspaces(request.tabId)?.tab.id === this.tabId();
+      return (
+        this.tabManager.findTabByIdAcrossWorkspaces(request.tabId)?.tab.id ===
+        this.tabId()
+      );
     }
     if (!request.sessionId) return false;
     return (

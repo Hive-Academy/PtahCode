@@ -61,6 +61,7 @@ import { SessionAdmissionRefusedError } from '@ptah-extension/agent-sdk';
 import { ChatFollowUpQueueService } from '../follow-up/chat-follow-up-queue.service';
 import { ChatSessionService } from './chat-session.service';
 import { SessionMcpStatusRegistry } from './session-mcp-status.registry';
+import { createPinFixture } from '../../../test-utils/user-lane-pin-fixture';
 
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'ptah-follow-up-queue-'));
 afterAll(() => rmSync(TEST_ROOT, { recursive: true, force: true }));
@@ -73,6 +74,7 @@ const ID_1 = '33333333-4444-4555-8666-777777777777';
 const ID_2 = '44444444-5555-4666-8777-888888888888';
 
 interface HarnessOptions {
+  pins?: ReturnType<typeof createPinFixture>;
   /** A turn runs: a queued send is held instead of admitted. */
   busy?: boolean;
   /** Tab of the live Claude registration of SESSION_ID, if any. */
@@ -262,6 +264,9 @@ function makeHarness(opts: HarnessOptions = {}) {
     undefined,
     undefined,
     opts.lifecycle as never,
+    undefined, // turn state registry
+    undefined, // live chat sessions
+    opts.pins?.recorder,
   );
   const bind = jest.spyOn(followUpQueue, 'bind');
   const withdrawAll = jest.spyOn(followUpQueue, 'withdrawAllForStop');
@@ -293,6 +298,28 @@ function queued(prompt: string, clientMessageId = ID_1): ChatContinueParams {
 }
 
 describe('ChatSessionService — backend-owned follow-up queue', () => {
+  it('records each authored admission once across generated sends, receipt retries and delivery', async () => {
+    const pins = createPinFixture();
+    const note = jest.spyOn(pins.registry, 'noteUserMessage');
+    const h = makeHarness({ pins, busy: true, registeredTab: TAB_ID });
+    const first = queued('use Gemini');
+    await expect(h.service.continueSession(first)).resolves.toMatchObject({ success: true, queueState: 'queued' });
+    expect(pins.verify(SESSION_ID, 'antigravity')).toBe('named');
+    await expect(h.service.continueSession({ ...queued('Resume Codex', ID_2), origin: 'generated' }))
+      .resolves.toMatchObject({ success: true, queueState: 'queued' });
+    expect(pins.verify(SESSION_ID, 'antigravity')).toBe('named');
+    expect(pins.verify(SESSION_ID, 'codex')).toBe('not-named');
+
+    await expect(h.service.continueSession(queued('use Codex', 'eb17e1b1-8999-421b-98a3-5dc26e985ba6')))
+      .resolves.toMatchObject({ success: true, queueState: 'queued' });
+    await expect(h.service.continueSession(first)).resolves.toMatchObject({ success: true });
+    h.emitState({ sessionId: SESSION_ID, clientMessageId: ID_1, state: 'delivered' });
+    expect(h.sendMessageToSession).toHaveBeenCalledTimes(3);
+    expect(note.mock.calls.map(([message]) => message.text)).toEqual(['use Gemini', 'use Codex']);
+    expect(pins.verify(SESSION_ID, 'antigravity')).toBe('not-named');
+    expect(pins.verify(SESSION_ID, 'codex')).toBe('named');
+  });
+
   it('records a successful Ptah CLI next-turn admission', async () => {
     const h = makeHarness({ ptahCli: true });
     await expect(h.service.continueSession(queued('next'))).resolves.toMatchObject({ success: true });
@@ -411,10 +438,13 @@ describe('ChatSessionService — backend-owned follow-up queue', () => {
     expect(h.followUpQueue.receipt(SESSION_ID, TAB_ID, ID_1)).toBe('delivered');
   });
   it('keeps a typed rejected receipt after refused admission ends', async () => {
-    const h = makeHarness({ busy: true, registeredTab: OTHER_TAB });
-    await expect(h.service.continueSession(queued('next'))).resolves.toMatchObject({
+    const pins = createPinFixture();
+    const note = jest.spyOn(pins.registry, 'noteUserMessage');
+    const h = makeHarness({ pins, busy: true, registeredTab: OTHER_TAB });
+    await expect(h.service.continueSession(queued('use Gemini'))).resolves.toMatchObject({
       success: false, errorCode: 'SESSION_NOT_FOUND',
     });
+    expect(note).not.toHaveBeenCalled();
     expect(h.followUpQueue.receipt(SESSION_ID, TAB_ID, ID_1)).toBe('rejected');
     expect(h.followUpQueue.receiptErrorCode(SESSION_ID, TAB_ID, ID_1)).toBe('SESSION_NOT_FOUND');
   });

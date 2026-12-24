@@ -18,6 +18,7 @@ import { registerElectronCodexAccountProbe } from './codex-account-probe-composi
 import { registerElectronCodexReadinessAndLogin } from './codex-login-composition';
 import { registerElectronCliSetup } from './cli-setup-composition';
 import { registerTaskEndHookComposition } from './task-end-hook-composition';
+import { composeKnowledgeForBoot } from './knowledge-composition';
 import { registerElectronDiagnosticsWorker } from './ts-diagnostics-worker-composition';
 import { registerElectronTreeSitterWorker } from './tree-sitter-worker-composition';
 
@@ -476,6 +477,9 @@ export function registerPhase2Libraries(
     },
   });
   registerLaneRoutingServices(container, logger);
+  if (container.isRegistered(LANE_ROUTING_TOKENS.USER_LANE_PIN_REGISTRY, true)) {
+    container.registerInstance(Symbol.for('LaneRoutingUserPinRecording'), true);
+  }
   registerLaneOutcomeServices(container, logger);
   container.register(LANE_ROUTING_TOKENS.LANE_OUTCOME_READER, {
     useToken: LANE_OUTCOME_TOKENS.READER,
@@ -796,6 +800,11 @@ export function registerPhase2Libraries(
       '[Electron DI] Memory ownership unavailable; owned memory access refuses',
     );
   }
+  // Knowledge bases (TASK_2026_2577_b7a3): after the SQLite block, which binds
+  // the connection and the local embedder, and after `registerSdkServices`,
+  // which binds the session-end registry.
+  // A failure leaves knowledge off for the run (see `KNOWLEDGE_COMPOSED`).
+  composeKnowledgeForBoot(container, logger);
   // Named Claude accounts (TASK_2026_719 B17): binds the certified adapter
   // over the null defaults only when the SQLite block above registered
   // SQLITE_CONNECTION; otherwise named runs keep refusing.

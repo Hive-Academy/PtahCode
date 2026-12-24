@@ -170,6 +170,16 @@
       <div class="mt-2 text-[11px] text-base-content-muted" data-testid="chat-turn-interrupted">{{ interruptedLabel() }}</div>
     }
 
+    <!-- U9 limit 5: what the host put into this turn from the user's own
+         knowledge, with its sources. On the turn's LAST message, so a
+         multi-message turn shows one strip, not one per message. -->
+    @if (isLastOfTurn() && knowledgeInjections().length > 0) {
+      <ptah-knowledge-used-strip
+        [injections]="knowledgeInjections()"
+        [panelId]="knowledgePanelId()"
+      />
+    }
+
     @if (showActions()) {
       <div class="mt-2 -ml-1.5 flex gap-0.5" data-testid="turn-action-row">
         <ptah-copy-button [message]="message()" [turnActionSize]="true" />

@@ -1,3 +1,4 @@
+import { assertWorkspaceIndexKind } from '@ptah-extension/persistence-sqlite';
 import type {
   IndexKind,
   SqliteDatabase,
@@ -29,6 +30,10 @@ export function* scanCoverage(
   kind: IndexKind,
   handle?: VectorIndexHandle,
 ): Generator<Gap[], number> {
+  // Fail closed before the binary branch below. Knowledge coverage is scanned
+  // by the knowledge pipeline against knowledge_chunk; falling through here
+  // would count a knowledge namespace as CODE coverage with no error.
+  assertWorkspaceIndexKind(kind, 'scanCoverage');
   let total = 0;
   if (kind === 'memory') {
     const page =

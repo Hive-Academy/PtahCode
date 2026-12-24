@@ -1,8 +1,13 @@
 import * as childProcess from 'node:child_process';
 import { PassThrough } from 'node:stream';
-import { mkdtemp, mkdir, rm, symlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import {
+  GIT_HOST_BASE_OPTION_ARGS,
+  GIT_HOST_OPTION_ARGS,
+  parseGitCommand,
+} from '@ptah-extension/platform-core';
 import { ReviewCommandRunner, ReviewCommandScopeError } from './review-command-runner';
 
 jest.mock('node:child_process', () => {
@@ -197,13 +202,14 @@ describe('ReviewCommandRunner', () => {
           controller.abort();
           controller.abort();
         } else {
+          // Hitting the output cap stops the process on its own: no abort needed to reach `close`.
           child.stdout.emit('data', Buffer.alloc(1_000_001, 'x'));
-          controller.abort();
         }
         child.emit('close', 0, null);
-        await expect(result).resolves.toMatchObject({
-          exitCode: 0, timedOut: true,
-        });
+        await expect(result).resolves.toMatchObject(
+          reason === 'output cap' ? { exitCode: 0, timedOut: false, outputLimitExceeded: true }
+            : { exitCode: 0, timedOut: true, outputLimitExceeded: false },
+        );
         expect(killTree).toHaveBeenCalledTimes(reason === 'exited' && process.platform === 'win32' ? 0 : 1);
         if (reason !== 'exited' || process.platform !== 'win32')
           expect(killTree).toHaveBeenCalledWith(43210, 'SIGTERM', expect.any(Function),
@@ -216,6 +222,39 @@ describe('ReviewCommandRunner', () => {
       }
     },
   );
+  it('keeps the output-limit reason when the deadline also fires before the stopped process closes', async () => {
+    jest.useFakeTimers();
+    const root = await mkdtemp(join(tmpdir(), 'ptah-review-cap-race-'));
+    const checkout = join(root, 'repo');
+    const source = join(root, 'attempts', 'claim', 'src');
+    await mkdir(checkout);
+    await mkdir(source, { recursive: true });
+    const child = Object.assign(new childProcess.ChildProcess(), {
+      stdout: new PassThrough(), stderr: new PassThrough(),
+    });
+    Object.defineProperty(child, 'pid', { value: 43220, configurable: true });
+    jest.spyOn(child, 'kill').mockReturnValue(true);
+    let spawned: () => void = () => undefined;
+    const spawnReady = new Promise<void>((resolve) => { spawned = resolve; });
+    jest.mocked(childProcess.spawn).mockImplementationOnce(() => { spawned(); return child; });
+    const runner = new ReviewCommandRunner(
+      async () => ({ repoRoot: checkout, attemptsRoot: join(root, 'attempts') }),
+      { error: jest.fn() }, jest.fn(async () => undefined), emptyQuery,
+    );
+    try {
+      const result = runner.run(repoA, 'node', ['--version'], source, 100);
+      await spawnReady;
+      // The cap fires first and stops the process, but it is slow to actually exit:
+      // the deadline timer still elapses before `close` arrives.
+      child.stdout.emit('data', Buffer.alloc(1_000_001, 'x'));
+      await jest.advanceTimersByTimeAsync(100);
+      child.emit('close', null, 'SIGTERM');
+      await expect(result).resolves.toMatchObject({ timedOut: false, outputLimitExceeded: true });
+    } finally {
+      jest.useRealTimers();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
   it('keeps the deadline after leader exit while a descendant holds the pipes', async () => {
     jest.useFakeTimers();
     const root = await mkdtemp(join(tmpdir(), 'ptah-review-inherited-pipe-'));
@@ -280,12 +319,35 @@ describe('ReviewCommandRunner', () => {
   });
   beforeEach(() => {
     jest.mocked(childProcess.spawn).mockImplementation((_command, args) =>
-      mockChild(args?.[0] === '-e' || args?.[0] === 'ls-files'));
+      mockChild(args?.[0] === '-e' || parseGitCommand(args ?? []).subcommand === 'ls-files'));
   });
 
   afterEach(() => {
     jest.mocked(childProcess.spawn).mockReset();
   });
+
+  it('puts the host git options before the arguments of a git command', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'ptah-review-host-options-')));
+    const spawn = jest.mocked(childProcess.spawn);
+    try {
+      // A path with a space, as on a Windows profile directory.
+      const checkout = join(root, 'repo with space');
+      const attempts = join(root, 'attempts');
+      await Promise.all([mkdir(checkout), mkdir(attempts)]);
+      const runner = new ReviewCommandRunner(async () => ({ repoRoot: checkout, attemptsRoot: attempts }), logger, undefined, emptyQuery);
+
+      await runner.run(repoA, 'git', ['worktree', 'list', '--porcelain'], checkout, 1_000);
+      await runner.run(repoA, 'git', ['fetch', '--no-tags', 'origin', '+refs/pull/123/head'], checkout, 1_000);
+
+      const [list, fetch] = spawn.mock.calls;
+      expect(list[1]).toEqual([...GIT_HOST_OPTION_ARGS, 'worktree', 'list', '--porcelain']);
+      expect(fetch[1]).toEqual([...GIT_HOST_BASE_OPTION_ARGS, 'fetch', '--no-tags', 'origin', '+refs/pull/123/head']);
+      expect(list[2]).toMatchObject({ cwd: await realpath(checkout), shell: false });
+    } finally {
+      spawn.mockClear();
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 30_000);
 
   it('permits only the exact repository-root maintenance commands', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ptah-review-root-commands-'));
@@ -371,9 +433,9 @@ describe('ReviewCommandRunner', () => {
       await expect(runner.run(repoA, 'node', ['--version'], source, 10_000))
         .resolves.toEqual(expect.objectContaining({ timedOut: false }));
       await expect(runner.run(repoA, 'node', ['-e', "process.stdout.write('x'.repeat(1_000_001))"], source, 5_000))
-        .resolves.toEqual(expect.objectContaining({ timedOut: true }));
+        .resolves.toEqual(expect.objectContaining({ timedOut: false, outputLimitExceeded: true }));
       await expect(runner.run(repoA, 'git', ['ls-files', '-s', '-z'], source, 5_000))
-        .resolves.toEqual(expect.objectContaining({ timedOut: false, stdout: expect.stringMatching(/^x+$/) }));
+        .resolves.toEqual(expect.objectContaining({ timedOut: false, outputLimitExceeded: false, stdout: 'x'.repeat(1_000_001) }));
       await expect(runner.run(repoA, 'git', ['worktree', 'add'], checkoutB, 1_000))
         .rejects.toMatchObject({ code: 'review-command-cwd-outside-roots' });
       await expect(runner.run(repoA, 'node', ['--version'], escape, 1_000))

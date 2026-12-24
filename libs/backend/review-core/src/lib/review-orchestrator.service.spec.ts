@@ -1,6 +1,7 @@
 import { GitHubReviewError, ReviewPublicationStaleHeadError } from '@ptah-extension/review-github';
 import { RepoIdentitySchema } from '@ptah-extension/review-contracts';
 import { Logger } from '@ptah-extension/vscode-core';
+import { MIGRATIONS, SqliteConnectionService, type SqliteDatabase } from '@ptah-extension/persistence-sqlite';
 import { CandidateFindingSchema, type IGitHubReviewPort } from '@ptah-extension/review-contracts';
 import { ReviewOrchestratorService, ReviewPollDisabledError } from './review-orchestrator.service';
 import { ReviewMentionScanner } from './review-mention-scanner.service';
@@ -8,6 +9,7 @@ import { ReviewQueueService, type ReviewQueueClaim } from './review-queue.servic
 import { ReviewPolicyService } from './review-policy.service';
 import type { IReviewRepository, ReviewStageRecord } from './persistence/review-repository.interface';
 import type { IReviewSettingsStore } from './persistence/review-settings.store';
+import { SqliteReviewRepository } from './persistence/sqlite-review.repository';
 import { DiscoveryStageRunner } from './stages/discovery-stage.runner';
 import { ContextStageRunner, type ContextStageResult } from './stages/context-stage.runner';
 import { TriageStageRunner } from './stages/triage-stage.runner';
@@ -33,7 +35,7 @@ const contextValue: ContextStageResult = { attemptRoot: '/attempt', coverage: []
 const settings = { repositories: [{ owner: 'Hive-Academy', name: 'PtahCode', enabled: true, dryRun: true, publicationPaused: false }],
   maintainerLogins: ['maintainer'], pollMinutes: 10, globalPublicationPaused: false, fallbackFamilies: [], laneCapPerPr: 6, confidenceFloor: 0.8, maxNewInline: 10 };
 
-function fixture(withStatuses = false) {
+function fixture(withStatuses = false, queueStore?: ConstructorParameters<typeof ReviewQueueService>[0]) {
   const stages = new Map<string, ReviewStageRecord>();
   const checkpoints = new Map<string, unknown>();
   const key = (id: string, name: string, ordinal: number) => id === claim.attemptId ? `${name}:${ordinal}` : `${id}:${name}:${ordinal}`;
@@ -58,12 +60,20 @@ function fixture(withStatuses = false) {
     getPendingStatusSync: jest.fn().mockResolvedValue([]), getMachineStatusSync: jest.fn().mockResolvedValue([]),
     syncFindingResolution: jest.fn().mockResolvedValue(false),
   };
-  const queue = Object.create(ReviewQueueService.prototype) as ReviewQueueService;
-  const claimMock = jest.spyOn(queue, 'claim').mockImplementation(async () => repository.claimNext('worker', '', ''));
-  const heartbeat = jest.spyOn(queue, 'heartbeat').mockResolvedValue(true);
-  const requeue = jest.spyOn(queue, 'requeue').mockResolvedValue('requeued');
-  const release = jest.spyOn(queue, 'release').mockResolvedValue(true);
-  jest.spyOn(queue, 'reconcileStartup').mockResolvedValue(0);
+  // With a queue store, the real queue and its lease guards run; the spies only observe the calls.
+  const queue = queueStore ? new ReviewQueueService(queueStore, { now: () => new Date() }, { info: jest.fn() })
+    : Object.create(ReviewQueueService.prototype) as ReviewQueueService;
+  const claimMock = jest.spyOn(queue, 'claim');
+  const heartbeat = jest.spyOn(queue, 'heartbeat');
+  const requeue = jest.spyOn(queue, 'requeue');
+  const release = jest.spyOn(queue, 'release');
+  if (!queueStore) {
+    claimMock.mockImplementation(async () => repository.claimNext('worker', '', ''));
+    heartbeat.mockResolvedValue(true);
+    requeue.mockResolvedValue('requeued');
+    release.mockResolvedValue(true);
+    jest.spyOn(queue, 'reconcileStartup').mockResolvedValue(0);
+  }
   const discovery = Object.create(DiscoveryStageRunner.prototype) as DiscoveryStageRunner;
   const discover = jest.spyOn(discovery, 'run').mockResolvedValue(1);
   const context = Object.create(ContextStageRunner.prototype) as ContextStageRunner;
@@ -72,6 +82,7 @@ function fixture(withStatuses = false) {
   const triageRun = jest.spyOn(triage, 'run').mockResolvedValue({ status: 'partial', reason: 'no-confirmed-room' });
   const lenses = Object.create(LensStageRunner.prototype) as LensStageRunner;
   const lensRun = jest.spyOn(lenses, 'run').mockResolvedValue([]);
+  const lensReadCheckpoints = jest.spyOn(lenses, 'readCheckpointedResults').mockResolvedValue([]);
   const verification = Object.create(VerificationStageRunner.prototype) as VerificationStageRunner;
   const verificationRun = jest.spyOn(verification, 'run').mockResolvedValue([]);
   const publication = Object.create(PublicationStageRunner.prototype) as PublicationStageRunner;
@@ -106,7 +117,7 @@ function fixture(withStatuses = false) {
     { resolve: async () => ({ repoRoot: '/repo', attemptsRoot: '/attempts' }), settings: async () => settings, baseConfig: async () => null }, logger,
     settingsStore, worktree, laneSelection, withStatuses ? statuses : undefined, mentionScanner);
   return { heartbeat, requeue, beginAttempt, laneAttempt, releaseSource, listAttemptSources, prune, settingsStore, coordinator, finished, stages, checkpoints, repository, logger, claimMock, release, discover, contextRun, triageRun, lensRun,
-    verificationRun, publicationRun, github, scan };
+    lensReadCheckpoints, verificationRun, publicationRun, github, scan, statuses };
 }
 
 describe('ReviewOrchestratorService', () => {
@@ -215,7 +226,8 @@ describe('ReviewOrchestratorService', () => {
 
       controller.abort();
       await jest.advanceTimersByTimeAsync(0);
-      expect(jest.getTimerCount()).toBe(timers - 1);
+      // The refill timer is cancelled; the attempt's abort grace timer starts in its place.
+      expect(jest.getTimerCount()).toBe(timers);
       expect(stopped).not.toHaveBeenCalled();
       finish();
       await run;
@@ -296,7 +308,126 @@ describe('ReviewOrchestratorService', () => {
       expect(f.contextRun.mock.calls[0][2]?.aborted).toBe(true);
       resolveContext?.();
       await run;
+      // The lease may still be held after failed writes; the owner-guarded release ends the attempt as partial.
+      expect(f.release).toHaveBeenCalledWith(claim.attemptId, claim.lease.owner, 'partial', { generation: claim.generation });
+    });
+  });
+
+  describe('final state', () => {
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
+    it('ends an attempt whose stage ignores its signal within the attempt deadline, as a labelled partial', async () => {
+      const f = fixture(true);
+      // A publication that never settles (e.g. a write stuck behind a GitHub deferral) and ignores its signal.
+      f.publicationRun.mockImplementation(() => new Promise(() => undefined));
+      let ended = false;
+      const run = f.coordinator.drain('worker', Date.now() + 10_000).then(() => { ended = true; });
+      await jest.advanceTimersByTimeAsync(90 * 60_000 + 60_000 + 1);
+      expect(ended).toBe(true);
+      expect(f.release).toHaveBeenCalledWith(claim.attemptId, claim.lease.owner, 'partial', { generation: claim.generation });
+      expect(f.finished).toHaveBeenCalledWith(claim, 'partial', [], expect.objectContaining({
+        published: false, interruption: { reason: 'deadline', stage: 'publication' } }));
+      await run;
+    });
+
+    it('writes a final status after consecutive heartbeat write failures while the lease is still held', async () => {
+      const f = fixture(true);
+      f.heartbeat.mockRejectedValueOnce(new Error('SQLITE_BUSY')).mockRejectedValueOnce(new Error('SQLITE_BUSY'));
+      let resolveContext: (() => void) | undefined;
+      f.contextRun.mockImplementation(() => new Promise((resolve) => { resolveContext = () => resolve(contextValue); }));
+      const run = f.coordinator.drain('worker', Date.now() + 10_000);
+      await jest.advanceTimersByTimeAsync(40_000);
+      expect(f.contextRun.mock.calls[0][2]?.aborted).toBe(true);
+      resolveContext?.();
+      await run;
+      expect(f.release).toHaveBeenCalledWith(claim.attemptId, claim.lease.owner, 'partial', { generation: claim.generation });
+      // A repeated write failure never confirmed the lease was gone, so it is reported distinctly
+      // from a server-confirmed loss even though both abort the same way.
+      expect(f.finished).toHaveBeenCalledWith(claim, 'partial', [], expect.objectContaining({
+        interruption: { reason: 'heartbeat-failed', stage: 'context' } }));
+    });
+
+    it('recovers checkpointed lens coverage when the attempt deadline passes while the lens stage is still resolving', async () => {
+      const f = fixture(true);
+      let resolveLenses: (() => void) | undefined;
+      f.lensRun.mockImplementation(() => new Promise((resolve) => { resolveLenses = () => resolve([]); }));
+      f.lensReadCheckpoints.mockResolvedValue([{ lens: 'correctness-lifecycle',
+        result: { status: 'completed', family: 'correctness', output: { findings: [] } } }] as never);
+      const run = f.coordinator.drain('worker', Date.now() + 10_000);
+      // The stage's own 60-minute budget expires while `run` is still pending; it then resolves with
+      // whatever lenses it finished, but the retry wrapper discards that value on the now-expired budget.
+      await jest.advanceTimersByTimeAsync(60 * 60_000 + 1);
+      resolveLenses?.();
+      await run;
+      expect(f.lensReadCheckpoints).toHaveBeenCalledWith(claim.attemptId);
+      expect(f.finished).toHaveBeenCalledWith(claim, 'partial', [],
+        expect.objectContaining({ completedLenses: 1, totalLenses: 1, published: false }));
+    });
+
+    it('releases an abandoned attempt on the real SQLite queue after its last lease renewal would have expired', async () => {
+      const Database = require('better-sqlite3') as new (path: string) => SqliteDatabase;
+      const db = new Database(':memory:');
+      db.pragma('foreign_keys = ON');
+      for (const version of [65, 66, 67, 68, 69, 74, 83, 102]) {
+        const migration = MIGRATIONS.find((entry) => entry.version === version);
+        if (!migration?.sql) throw new Error('Review migration missing: ' + version);
+        db.exec(migration.sql);
+      }
+      const sqliteLogger = Object.create(Logger.prototype) as Logger;
+      sqliteLogger.info = jest.fn();
+      const connection = new SqliteConnectionService(':memory:', sqliteLogger);
+      Object.defineProperty(connection, 'db', { value: db });
+      const store = new SqliteReviewRepository(connection, sqliteLogger);
+      const queued = await store.enqueueDiscovered({ repo: claim.repo, prNumber: claim.prNumber, headSha: sha }, new Date().toISOString());
+      const f = fixture(true, store);
+      // Beats at 20 s and 40 s fail, so the lease from the claim (0 s) ends at 60 s and the attempt aborts at 40 s.
+      f.heartbeat.mockRejectedValueOnce(new Error('SQLITE_BUSY')).mockRejectedValueOnce(new Error('SQLITE_BUSY'));
+      // The context stage ignores its signal, so only the grace period (60 s, ending at 100 s) ends the attempt.
+      f.contextRun.mockImplementation(() => new Promise(() => undefined));
+      let ended = false;
+      const run = f.coordinator.drain('worker', Date.now() + 10_000).then(() => { ended = true; });
+      await jest.advanceTimersByTimeAsync(100_000 + 1);
+      expect(ended).toBe(true);
+      await run;
+      expect(f.release).toHaveBeenCalledTimes(1);
+      await expect(f.release.mock.results[0].value).resolves.toBe(true);
+      expect(db.prepare('SELECT state, result_status AS resultStatus FROM review_attempts WHERE attempt_id = ?').get(queued.attemptId))
+        .toEqual({ state: 'completed', resultStatus: 'partial' });
+      expect(f.finished).toHaveBeenCalledWith(expect.objectContaining({ attemptId: queued.attemptId }), 'partial', [],
+        expect.objectContaining({ interruption: { reason: 'heartbeat-failed', stage: 'context' } }));
+    });
+
+    it('leaves the attempt to lease reconciliation when the grace-period renewal itself throws', async () => {
+      const f = fixture(true);
+      // Beats at 20 s and 40 s fail; the grace-period renewal (the third call) also throws.
+      f.heartbeat.mockRejectedValueOnce(new Error('SQLITE_BUSY')).mockRejectedValueOnce(new Error('SQLITE_BUSY'))
+        .mockRejectedValueOnce(new Error('SQLITE_BUSY'));
+      f.contextRun.mockImplementation(() => new Promise(() => undefined));
+      let ended = false;
+      const run = f.coordinator.drain('worker', Date.now() + 10_000).then(() => { ended = true; });
+      await jest.advanceTimersByTimeAsync(100_000 + 1);
+      expect(ended).toBe(true);
+      await run;
+      // A renewal that throws never extended the lease, so release/requeue must not be attempted
+      // against a lease already known to be unextended: reconcileExpiredLeases owns it from here.
       expect(f.release).not.toHaveBeenCalled();
+      expect(f.requeue).not.toHaveBeenCalled();
+      expect(f.finished).not.toHaveBeenCalled();
+    });
+
+    it('replaces the last progress status when a transient failure requeues the attempt', async () => {
+      const f = fixture(true);
+      const requeued = jest.spyOn(f.statuses, 'requeued').mockResolvedValue(undefined);
+      const failure = new GitHubReviewError('rate-limit', 'GitHub requests are deferred', new Date(Date.now() + 2 * 60 * 60_000), 403);
+      f.publicationRun.mockRejectedValue(failure);
+      const run = f.coordinator.drain('worker', Date.now() + 10_000);
+      await jest.advanceTimersByTimeAsync(5 * 60_000);
+      await run;
+      expect(f.requeue).toHaveBeenCalledWith(claim.attemptId, claim.lease.owner, expect.objectContaining({
+        failure: { stage: 'publication', code: 'github-rate-limit', message: 'GitHub requests are deferred' } }));
+      expect(f.finished).not.toHaveBeenCalled();
+      expect(requeued).toHaveBeenCalledWith(claim, { stage: 'publication', code: 'github-rate-limit', message: 'GitHub requests are deferred' });
     });
   });
 

@@ -550,6 +550,15 @@ describe('SessionStreamPump — require-idle admission (TASK_2026_538)', () => {
     expect(h.registry.find(TAB as string)?.turnInFlight).toBe(true);
   });
 
+  it('forwards a trailing reminder block unchanged', async () => {
+    const h = makeHarness();
+    const prompt = 'more\n\n<system-reminder>\nSpeak.\n</system-reminder>';
+    await h.pump.sendMessage(TAB, prompt);
+    expect(textOf((await h.iterator.next()).value as SDKUserMessage)).toBe(
+      prompt,
+    );
+  });
+
   it('refuses a missing session with reason session-ended', async () => {
     const h = makeHarness();
 
@@ -728,6 +737,51 @@ describe('SessionStreamPump — late-bound content (TASK_2026_2378 D18)', () => 
     expect(queue).toHaveLength(1);
     expect(textOf(queue[0].message)).toBe('Cause: max-turns.');
     expect(queue[0].heldPeer?.content).toBe('Cause: max-turns.');
+  });
+});
+
+describe('SessionStreamPump queued input', () => {
+  it('counts human, peer and task input until each is yielded', async () => {
+    const h = makeHarness();
+    const pump = h.pump as SessionStreamPump & {
+      queuedInputCount(sessionId: SessionId): number;
+    };
+    for (const origin of [
+      { kind: 'human' },
+      { kind: 'peer', from: 'ptah-session:child' },
+      { kind: 'task-notification' },
+    ] as const) {
+      await pump.sendMessage(TAB, origin.kind, undefined, undefined, { origin });
+    }
+    expect(pump.queuedInputCount(TAB)).toBe(3);
+    for (const remaining of [2, 1, 0]) {
+      await h.iterator.next();
+      expect(pump.queuedInputCount(TAB)).toBe(remaining);
+      h.registry.markTurnEnded(TAB);
+    }
+    h.abortController.abort();
+  });
+
+  it.each([
+    ['replacement', 'updated'],
+    ['throw', 'queued'],
+    ['undefined', 'queued'],
+  ] as const)('renders once at yield with %s', async (mode, expected) => {
+    const h = makeHarness();
+    const renderAtDelivery = jest.fn(() => {
+      if (mode === 'throw') throw new Error('renderer failed');
+      return mode === 'replacement' ? 'updated' : undefined;
+    });
+    const options = {
+      origin: { kind: 'peer', from: 'ptah-session:child' } as const,
+      renderAtDelivery,
+    };
+    await h.pump.sendMessage(TAB, 'queued', undefined, undefined, options);
+    expect(renderAtDelivery).not.toHaveBeenCalled();
+    const yielded = await h.iterator.next();
+    expect(renderAtDelivery).toHaveBeenCalledTimes(1);
+    expect(textOf(yielded.value as SDKUserMessage)).toBe(expected);
+    h.abortController.abort();
   });
 });
 

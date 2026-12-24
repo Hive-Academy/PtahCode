@@ -51,6 +51,14 @@ const EXPECTED_ABSENT_METHOD_NAMES: readonly string[] = [
   'agent:getCliInstallState',
   'agent:installCli',
   'agent:openCliSignIn',
+  // Real browser profiles — `browserProfiles` capability is Electron-only.
+  'browserProfile:getState',
+  'browserProfile:save',
+  'browserProfile:confirmPending',
+  'browserProfile:discardPending',
+  'browserProfile:revoke',
+  'browserProfile:signIn',
+  'browserProfile:erase',
   // Remote browser access (TASK_2026_2458) — `remoteAccess` capability is
   // Electron-only, see expected-absent.ts.
   'remoteAccess:cancelPairingCode',
@@ -76,6 +84,25 @@ const EXPECTED_ABSENT_METHOD_NAMES: readonly string[] = [
   // Secondary git watcher leases (TASK_2026_855) — `gitRootWatch` capability
   // is Electron-only, see expected-absent.ts.
   'git:watchRoots',
+  // Knowledge is a webview surface: preparing a source, reviewing what was
+  // kept and binding a base are all things a user does in the UI, and the CLI
+  // reaches knowledge through the `ptah_knowledge_search` tool instead.
+  'knowledge:addSource',
+  'knowledge:cancelPrepare',
+  'knowledge:commitSource',
+  'knowledge:coverage',
+  'knowledge:createBase',
+  'knowledge:deleteSource',
+  'knowledge:getBinding',
+  'knowledge:getReview',
+  'knowledge:listBases',
+  'knowledge:listSources',
+  'knowledge:prepareSource',
+  'knowledge:search',
+  'knowledge:setBinding',
+  'knowledge:listDecisionStates',
+  'knowledge:setDecisionState',
+  'knowledge:setReviewDecision',
   // Remote machines (TASK_2026_858) — `remoteMachines` capability is
   // Electron-only, see expected-absent.ts.
   'machines:add',

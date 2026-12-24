@@ -28,8 +28,10 @@ export class ReviewDependenciesService {
       if (signal?.aborted) throw new Error('Review dependencies aborted');
       const after = createHash('sha256').update(await this.files.read(path)).digest('hex');
       if (before !== after) return { status: 'failed', reason: 'Lockfile changed during install', source, lockfileSha256: after, scriptsDisabled: true, invocation };
-      const status = run.timedOut || run.unavailable ? 'unavailable' : run.exitCode === 0 ? 'available' : 'failed';
-      return { status, reason: run.timedOut ? 'Timed out' : run.unavailable ?? (status === 'failed' ? `Exit ${run.exitCode}` : null), source, lockfileSha256: after, scriptsDisabled: true, invocation };
+      // A capped install is stopped the same way a real timeout is (SIGTERM, unreliable exit code).
+      const status = run.timedOut || run.outputLimitExceeded || run.unavailable ? 'unavailable' : run.exitCode === 0 ? 'available' : 'failed';
+      return { status, reason: run.timedOut ? 'Timed out' : run.outputLimitExceeded ? 'Output limit reached' :
+        run.unavailable ?? (status === 'failed' ? `Exit ${run.exitCode}` : null), source, lockfileSha256: after, scriptsDisabled: true, invocation };
     } catch (error: unknown) {
       if (signal?.aborted) throw error;
       return { status: 'unavailable', reason: error instanceof Error ? error.message : String(error), source, lockfileSha256: before, scriptsDisabled: true, invocation };

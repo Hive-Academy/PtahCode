@@ -14,7 +14,13 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
-import { ArtifactStore, DisplayDockState, DisplayWindowSync, PanelResizeService, ResizeHandleComponent } from '@ptah-extension/chat';
+import {
+  ArtifactStore,
+  DisplayDockState,
+  DisplayWindowSync,
+  PanelResizeService,
+  ResizeHandleComponent,
+} from '@ptah-extension/chat';
 import { AppStateManager, VSCodeService } from '@ptah-extension/core';
 import {
   sessionContextCue,
@@ -26,13 +32,7 @@ import { CommandCenterVoiceService } from '../voice/command-center-voice.service
 import { CommandSceneComponent } from '../scene/command-scene.component';
 import { CommandOverlayComponent } from './command-overlay.component';
 import { CommandPendingInputComponent } from './command-pending-input.component';
-import {
-  CommandDockComponent,
-  isBackgroundSpace,
-  isMicOpen,
-  resolveDockKeydown,
-  type DockKeyAction,
-} from './command-dock.component';
+import { CommandDockComponent } from './command-dock.component';
 import { CommandCenterHeaderComponent } from './command-center-header.component';
 import { CommandWorkListComponent } from './command-work-list.component';
 import { CommandCenterPageController } from './command-center-page.controller';
@@ -60,7 +60,13 @@ import {
   PtahStatePanelComponent,
 } from '@ptah-extension/ui';
 import { ChartColumn } from 'lucide-angular';
-import { CommandCaptionStripComponent } from './command-caption-strip.component';
+import {
+  type DockKeyAction,
+  isBackgroundSpace,
+  isMicOpen,
+  resolveDockKeydown,
+  VoiceCaptionStripComponent,
+} from '@ptah-extension/live-voice';
 import {
   CommandRailTabsComponent,
   railPanelId,
@@ -95,7 +101,7 @@ import {
     '(keydown)': 'onKeydown($event)',
     '(keyup)': 'onKeyup($event)',
     '(focusout)': 'onFocusOut($event)',
-    '(window:blur)': 'abandonKeyHold()',
+    '(window:blur)': 'abandonTalkHold()',
     '(document:visibilitychange)': 'onVisibilityChange()',
   },
   imports: [
@@ -109,7 +115,7 @@ import {
     CommandRailHeaderComponent,
     CommandNodeStatsComponent,
     CommandSessionStatsComponent,
-    CommandCaptionStripComponent,
+    VoiceCaptionStripComponent,
     CommandRailTabsComponent,
     CommandLivePanelComponent,
     CommandRailDisplayComponent,
@@ -121,10 +127,7 @@ import {
     PtahSectionHeaderComponent,
     PtahStatePanelComponent,
   ],
-  providers: [
-    CommandCenterPageController,
-    PanelResizeService,
-  ],
+  providers: [CommandCenterPageController, PanelResizeService],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './command-center-page.component.html',
   styleUrl: './command-center-page.component.css',
@@ -134,22 +137,28 @@ export class CommandCenterPageComponent {
   private readonly displayFocusVersion = signal(0);
 
   public activateDisplaySource(): void {
-    this.displayFocusVersion.update(value => value + 1);
+    this.displayFocusVersion.update((value) => value + 1);
   }
   public readonly page = inject(CommandCenterPageController);
   private tabById(id: string | null) {
     this.page.tabs.backgroundTabsRevision();
-    return id ? this.page.tabs.findTabByIdAcrossWorkspaces(id)?.tab ?? null : null;
+    return id
+      ? (this.page.tabs.findTabByIdAcrossWorkspaces(id)?.tab ?? null)
+      : null;
   }
   protected readonly commandTab = computed(() =>
     this.tabById(this.page.store.markedTabId()),
   );
   protected readonly handsOnDisabled = computed(() => {
     const tab = this.commandTab();
-    return !tab || this.page.shownSessionStatus() === 'starting' ||
+    return (
+      !tab ||
+      this.page.shownSessionStatus() === 'starting' ||
       this.page.shownSessionStatus() === 'running' ||
-      tab.status === 'resuming' || tab.status === 'switching' ||
-      this.page.tabs.isTabStreaming(tab.id);
+      tab.status === 'resuming' ||
+      tab.status === 'switching' ||
+      this.page.tabs.isTabStreaming(tab.id)
+    );
   });
 
   protected setHandsOn(enabled: boolean): void {
@@ -160,7 +169,8 @@ export class CommandCenterPageComponent {
   }
 
   public readonly currentStats = computed(
-    () => this.tabById(this.page.coordinator.currentTabId())?.sessionStats ?? null,
+    () =>
+      this.tabById(this.page.coordinator.currentTabId())?.sessionStats ?? null,
   );
   public readonly rootStats = computed(
     () => this.commandTab()?.sessionStats ?? null,
@@ -333,7 +343,7 @@ export class CommandCenterPageComponent {
     return binding.kind !== 'tab' || this.selectedNode()?.kind === 'child';
   });
 
-    /**
+  /**
    * The Live embed stays content-visible under the Display tab: its
    * transcript is what feeds the dock that tab shows. The panel itself is
    * still hidden there.
@@ -449,6 +459,9 @@ export class CommandCenterPageComponent {
   private observedBand: HTMLElement | null = null;
   private readonly appState = inject(AppStateManager, { optional: true });
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private talkSource: 'key' | 'orb' | null = null;
+  /** Rises with each accepted press, so the end of an older start cannot clear a newer hold. */
+  private talkHold = 0;
   /** Key code that started a keyboard push-to-talk hold; its keyup sends. */
   private heldTalkKey: string | null = null;
   /** Delegated agents currently running (the Stop work confirm detail and the status line). */
@@ -463,14 +476,18 @@ export class CommandCenterPageComponent {
   );
   /** A supported ordinary question is pending: the draft answers it instead of sending. */
   public readonly answersQuestion = computed(
-    () => this.page.shownInput()?.kind === 'question' && !!this.page.ordinaryQuestion(),
+    () =>
+      this.page.shownInput()?.kind === 'question' &&
+      !!this.page.ordinaryQuestion(),
   );
   public readonly plateHoverId = signal<string | null>(null);
   public readonly plateFocusId = signal<string | null>(null);
   public readonly compactLabelIds = computed(
-    () => this.scene()?.layout().nodes
-      .filter((node) => node.compact && node.labelRect !== null)
-      .map((node) => node.node.id) ?? [],
+    () =>
+      this.scene()
+        ?.layout()
+        .nodes.filter((node) => node.compact && node.labelRect !== null)
+        .map((node) => node.node.id) ?? [],
   );
   public readonly visibleLabelIds = computed(
     () =>
@@ -481,7 +498,8 @@ export class CommandCenterPageComponent {
   );
   private readonly overlay = viewChild(CommandOverlayComponent);
   private readonly workList = viewChild(CommandWorkListComponent);
-  private readonly railScroll = viewChild<ElementRef<HTMLElement>>('railScroll');
+  private readonly railScroll =
+    viewChild<ElementRef<HTMLElement>>('railScroll');
   private readonly pendingCard = viewChild<string, ElementRef<HTMLElement>>(
     'pendingCard',
     { read: ElementRef },
@@ -516,15 +534,27 @@ export class CommandCenterPageComponent {
   }
 
   public cancelDraft(): void {
+    this.talkSource = null;
     this.heldTalkKey = null;
     this.page.voice.cancelDraft();
   }
 
-  public startTalk(): void {
-    void this.page.voice.startPtt();
+  public startTalk(source: 'key' | 'orb' = 'orb'): void {
+    if (this.talkSource !== null) return;
+    this.talkSource = source;
+    const hold = ++this.talkHold;
+    void this.page.voice.startPtt().then((started) => {
+      // A start that failed leaves no hold: the next press must be able to start.
+      // An older start must not clear a newer hold.
+      if (started || this.talkHold !== hold) return;
+      this.talkSource = null;
+      this.heldTalkKey = null;
+    });
   }
 
-  public releaseTalk(): void {
+  public releaseTalk(source: 'key' | 'orb' = 'orb'): void {
+    if (source !== this.talkSource) return;
+    this.talkSource = null;
     this.heldTalkKey = null;
     void this.page.voice.releasePtt();
   }
@@ -580,7 +610,8 @@ export class CommandCenterPageComponent {
       return;
     }
     event.preventDefault();
-    if (action === 'pttStart') this.heldTalkKey = event.code;
+    if (action === 'pttStart' && this.talkSource === null)
+      this.heldTalkKey = event.code;
     this.runKeyAction(action);
   }
 
@@ -588,40 +619,49 @@ export class CommandCenterPageComponent {
   public onKeyup(event: KeyboardEvent): void {
     if (this.heldTalkKey === null || event.code !== this.heldTalkKey) return;
     event.preventDefault();
-    this.releaseTalk();
+    this.releaseTalk('key');
   }
 
   /**
-   * A keyboard push-to-talk hold whose keyup can no longer reach the page host (window
-   * blur, hidden document, focus leaving the page) is cancelled without sending.
+   * Losing the page cancels either source’s hold without sending.
    */
-  public abandonKeyHold(): void {
-    if (this.heldTalkKey !== null) this.cancelDraft();
+  public abandonTalkHold(): void {
+    if (this.talkSource !== null) this.cancelDraft();
   }
 
   public onFocusOut(event: FocusEvent): void {
     const next = event.relatedTarget;
     if (next instanceof Node && this.host.nativeElement.contains(next)) return;
-    this.abandonKeyHold();
+    this.abandonTalkHold();
   }
 
   public onVisibilityChange(): void {
-    if (document.visibilityState === 'hidden') this.abandonKeyHold();
+    if (document.visibilityState === 'hidden') this.abandonTalkHold();
   }
 
   private runKeyAction(action: DockKeyAction): void {
     const voice = this.page.voice;
     switch (action) {
-      case 'cancelDraft': return this.cancelDraft();
-      case 'pttStart': return this.startTalk();
-      case 'pttEnd': return this.releaseTalk();
-      case 'togglePause': return voice.toggleOutputPause();
-      case 'skip': return voice.interruptSpeech();
-      case 'toggleMute': return voice.toggleOutputMute();
-      case 'openTyping': return this.dock()?.openTyping();
-      case 'requestStatus': void this.requestStatus(); return;
+      case 'cancelDraft':
+        return this.cancelDraft();
+      case 'pttStart':
+        return this.startTalk('key');
+      case 'pttEnd':
+        return this.releaseTalk('key');
+      case 'togglePause':
+        return voice.toggleOutputPause();
+      case 'skip':
+        return voice.interruptSpeech();
+      case 'toggleMute':
+        return voice.toggleOutputMute();
+      case 'openTyping':
+        return this.dock()?.openTyping();
+      case 'requestStatus':
+        void this.requestStatus();
+        return;
       // Orb tap actions: the dock emits them exactly as a tap would.
-      default: return this.dock()?.runOrbAction(action);
+      default:
+        return this.dock()?.runOrbAction(action);
     }
   }
 
@@ -650,13 +690,18 @@ export class CommandCenterPageComponent {
   }
 
   public constructor() {
-    const releaseAttachmentsProvider = this.page.coordinator.setAttachmentsProvider(
-      () =>
-        this.dock()?.attachmentsSnapshot() ?? {
-          options: {},
-          removeSent: () => undefined,
-        },
-    );
+    const releaseAttachmentsProvider =
+      this.page.coordinator.setAttachmentsProvider(
+        () =>
+          this.dock()?.attachmentsSnapshot() ?? {
+            options: {},
+            removeSent: () => undefined,
+          },
+      );
+    // The saved endpoint and send-wait settings are followed by
+    // CommandCenterVoiceService instead of here, since that service is
+    // root-scoped and survives navigation away from this page while voice
+    // mode stays active; this page is destroyed and re-created on every visit.
     const savedMode = this.appState?.commandCenterMicMode();
     if (
       !inject(CommandCenterVoiceService).active() &&
@@ -683,8 +728,8 @@ export class CommandCenterPageComponent {
       releaseAttachmentsProvider?.();
       this.bandObserver?.disconnect();
       this.overlay()?.closeCard();
-      this.abandonKeyHold();
-      if (this.page.store.micState() === 'ptt-held') this.page.voice.cancelDraft();
+      if (this.talkSource !== null || this.page.store.micState() === 'ptt-held')
+        this.cancelDraft();
       else void this.page.voice.releasePtt();
     });
     afterEveryRender(() => {
@@ -739,9 +784,7 @@ export class CommandCenterPageComponent {
       untracked(() => this.seenDisplays.sync(tabId, keys, viewing));
     });
     effect(() => {
-      const ids = new Set<string>(
-        this.page.tabs.tabs().map((tab) => tab.id),
-      );
+      const ids = new Set<string>(this.page.tabs.tabs().map((tab) => tab.id));
       const closed = [...this.knownTabIds].filter((id) => !ids.has(id));
       this.knownTabIds = ids;
       // tabs() lists only the active workspace; a tab open elsewhere keeps its state.
@@ -757,14 +800,21 @@ export class CommandCenterPageComponent {
 
   private observeStatsBand(): void {
     const band = this.statsBand()?.nativeElement ?? null;
-    if (band === this.observedBand || typeof ResizeObserver === 'undefined') return;
+    if (band === this.observedBand || typeof ResizeObserver === 'undefined')
+      return;
     if (!this.bandObserver) {
       this.bandObserver = new ResizeObserver((entries) => {
-        const entry = entries.find((candidate) => candidate.target === this.observedBand);
+        const entry = entries.find(
+          (candidate) => candidate.target === this.observedBand,
+        );
         if (!entry) return;
-        const height = entry.borderBoxSize?.[0]?.blockSize ??
-          (entry.target instanceof HTMLElement ? entry.target.getBoundingClientRect().height : 0);
-        if (height > 0 && Number.isFinite(height)) this.statsBandHeight.set(height);
+        const height =
+          entry.borderBoxSize?.[0]?.blockSize ??
+          (entry.target instanceof HTMLElement
+            ? entry.target.getBoundingClientRect().height
+            : 0);
+        if (height > 0 && Number.isFinite(height))
+          this.statsBandHeight.set(height);
       });
     }
     if (this.observedBand) this.bandObserver.unobserve(this.observedBand);

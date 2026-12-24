@@ -6,6 +6,7 @@ import type {
 import {
   FlatStreamEventSchema,
   type HistoryMark,
+  type Cursor,
   type WorkerMethodResult,
 } from '@ptah-extension/worker-protocol';
 import type { z } from 'zod';
@@ -134,6 +135,8 @@ export class Transcript {
     afterSeq?: number,
     driving = false,
     forceSnapshot = false,
+    // Omitted selects v1. Null requests a fresh canonical baseline.
+    canonicalCursor?: Cursor | null,
   ): Promise<AttachResult> {
     if (!log || !writer || !log.latestMark || forceSnapshot) {
       return {
@@ -146,19 +149,27 @@ export class Transcript {
       const snapshot = await this.refreshSerial(sessionId, log, writer);
       if (snapshot) return snapshot;
     }
-    const baseline = log
-      .replay()
-      .filter((frame) => frame.type === 'worker:baseline')
-      .at(-1);
+    const canonical = canonicalCursor !== undefined;
+    const epoch = canonical ? log.canonicalEpoch : log.epoch;
+    const headSeq = canonical ? log.canonicalHead : log.head;
+    const after = canonical
+      ? canonicalCursor?.epoch === epoch
+        ? canonicalCursor.afterSeq
+        : undefined
+      : afterSeq;
+    const baseline = log.latestBaselineSeq(canonical);
     if (!baseline) throw new TranscriptUnavailableError();
     return {
       mode: 'log',
-      epoch: log.epoch,
+      epoch,
       fromSeq:
-        afterSeq === undefined || afterSeq < baseline.seq
-          ? baseline.seq - 1
-          : afterSeq,
-      headSeq: log.head,
+        after === undefined ||
+        !Number.isSafeInteger(after) ||
+        after < baseline ||
+        after > headSeq
+          ? baseline - 1
+          : after,
+      headSeq,
     };
   }
 

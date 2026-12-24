@@ -59,7 +59,11 @@ import {
 import { SurfaceRouterService } from '../routing/surface-router.service';
 import {
   AppStateManager,
+  COMMAND_CENTER_ENDPOINT_MS_KEY,
   COMMAND_CENTER_MIC_MODE_KEY,
+  COMMAND_CENTER_SEND_WAIT_MS_KEY,
+  DEFAULT_COMMAND_ENDPOINT_MS,
+  DEFAULT_COMMAND_SEND_WAIT_MS,
   THOTH_FIRST_RUN_DISMISSED_KEY,
   type AppState,
   type CommandMicMode,
@@ -588,30 +592,55 @@ describe('AppStateManager', () => {
       const service = createService();
       const switchSpy = jest.spyOn(service, 'handleViewSwitch');
       const sessionId = '11111111-1111-4111-8111-111111111111';
-      service.handleMessage({ type: MESSAGE_TYPES.SWITCH_VIEW,
-        payload: { view: 'chat', sessionId, sessionName: 'Explore the project' } });
-      expect(service.sessionOpenRequest()).toEqual({ sessionId, name: 'Explore the project' });
+      service.handleMessage({
+        type: MESSAGE_TYPES.SWITCH_VIEW,
+        payload: {
+          view: 'chat',
+          sessionId,
+          sessionName: 'Explore the project',
+        },
+      });
+      expect(service.sessionOpenRequest()).toEqual({
+        sessionId,
+        name: 'Explore the project',
+      });
       expect(switchSpy).toHaveBeenCalledWith('chat');
     });
 
     it('drops a non-string session name while opening the session', () => {
       const service = createService();
       const sessionId = '11111111-1111-4111-8111-111111111111';
-      service.handleMessage({ type: MESSAGE_TYPES.SWITCH_VIEW,
-        payload: { view: 'chat', sessionId, sessionName: 42 } });
-      expect(service.sessionOpenRequest()).toEqual({ sessionId, name: undefined });
+      service.handleMessage({
+        type: MESSAGE_TYPES.SWITCH_VIEW,
+        payload: { view: 'chat', sessionId, sessionName: 42 },
+      });
+      expect(service.sessionOpenRequest()).toEqual({
+        sessionId,
+        name: undefined,
+      });
     });
 
-    it.each(['', 123, null])('ignores an empty or non-string session id (%s)', (sessionId) => {
-      const service = createService();
-      service.handleMessage({ type: MESSAGE_TYPES.SWITCH_VIEW, payload: { view: 'chat', sessionId } });
-      expect(service.sessionOpenRequest()).toBeNull();
-    });
+    it.each(['', 123, null])(
+      'ignores an empty or non-string session id (%s)',
+      (sessionId) => {
+        const service = createService();
+        service.handleMessage({
+          type: MESSAGE_TYPES.SWITCH_VIEW,
+          payload: { view: 'chat', sessionId },
+        });
+        expect(service.sessionOpenRequest()).toBeNull();
+      },
+    );
 
     it('ignores a session id on another view', () => {
       const service = createService();
-      service.handleMessage({ type: MESSAGE_TYPES.SWITCH_VIEW,
-        payload: { view: 'analytics', sessionId: '11111111-1111-4111-8111-111111111111' } });
+      service.handleMessage({
+        type: MESSAGE_TYPES.SWITCH_VIEW,
+        payload: {
+          view: 'analytics',
+          sessionId: '11111111-1111-4111-8111-111111111111',
+        },
+      });
       expect(service.sessionOpenRequest()).toBeNull();
     });
 
@@ -2312,14 +2341,15 @@ describe('AppStateManager', () => {
 
     it('falls back to tap when storage cannot be read', () => {
       const getItem = Storage.prototype.getItem;
-      jest
-        .spyOn(Storage.prototype, 'getItem')
-        .mockImplementation(function (this: Storage, key: string) {
-          if (key === COMMAND_CENTER_MIC_MODE_KEY) {
-            throw new Error('storage disabled');
-          }
-          return getItem.call(this, key);
-        });
+      jest.spyOn(Storage.prototype, 'getItem').mockImplementation(function (
+        this: Storage,
+        key: string,
+      ) {
+        if (key === COMMAND_CENTER_MIC_MODE_KEY) {
+          throw new Error('storage disabled');
+        }
+        return getItem.call(this, key);
+      });
       const service = createService();
       expect(service.commandCenterMicMode()).toBe('tap');
     });
@@ -2356,6 +2386,105 @@ describe('AppStateManager', () => {
       ).toBe(false);
       expect(service.commandCenterMicMode()).toBe('ptt');
       expect(localStorage.getItem(COMMAND_CENTER_MIC_MODE_KEY)).toBe('ptt');
+    });
+  });
+  describe('Command Center hands-free endpoint preference', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('defaults to 1.3 s on a fresh profile', () => {
+      expect(createService().commandCenterEndpointMs()).toBe(
+        DEFAULT_COMMAND_ENDPOINT_MS,
+      );
+      expect(DEFAULT_COMMAND_ENDPOINT_MS).toBe(1300);
+    });
+
+    it.each(['abc', '', 'NaN'])(
+      'falls back for an invalid stored value %j',
+      (value) => {
+        localStorage.setItem(COMMAND_CENTER_ENDPOINT_MS_KEY, value);
+        expect(createService().commandCenterEndpointMs()).toBe(1300);
+      },
+    );
+
+    it('clamps a stored value outside the allowed range', () => {
+      localStorage.setItem(COMMAND_CENTER_ENDPOINT_MS_KEY, '200');
+      expect(createService().commandCenterEndpointMs()).toBe(1000);
+      TestBed.resetTestingModule();
+      localStorage.setItem(COMMAND_CENTER_ENDPOINT_MS_KEY, '99999');
+      expect(createService().commandCenterEndpointMs()).toBe(2500);
+    });
+
+    it('restores a saved endpoint after a restart', () => {
+      const first = createService();
+      expect(first.setCommandCenterEndpointMs(1500)).toBe(true);
+      expect(localStorage.getItem(COMMAND_CENTER_ENDPOINT_MS_KEY)).toBe('1500');
+      TestBed.resetTestingModule();
+      expect(createService().commandCenterEndpointMs()).toBe(1500);
+    });
+
+    it('reports a storage write failure and keeps the value for this instance', () => {
+      const service = createService();
+      jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new Error('quota exceeded');
+      });
+      expect(service.setCommandCenterEndpointMs(1400)).toBe(false);
+      expect(service.commandCenterEndpointMs()).toBe(1400);
+    });
+  });
+
+  describe('Command Center hands-free send-wait preference', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('defaults to 4 s on a fresh profile', () => {
+      expect(createService().commandCenterSendWaitMs()).toBe(
+        DEFAULT_COMMAND_SEND_WAIT_MS,
+      );
+      expect(DEFAULT_COMMAND_SEND_WAIT_MS).toBe(4000);
+    });
+
+    it.each(['abc', '', 'NaN'])(
+      'falls back for an invalid stored value %j',
+      (value) => {
+        localStorage.setItem(COMMAND_CENTER_SEND_WAIT_MS_KEY, value);
+        expect(createService().commandCenterSendWaitMs()).toBe(4000);
+      },
+    );
+
+    it('clamps a stored value outside the allowed 2 s to 8 s range', () => {
+      localStorage.setItem(COMMAND_CENTER_SEND_WAIT_MS_KEY, '500');
+      expect(createService().commandCenterSendWaitMs()).toBe(2000);
+      TestBed.resetTestingModule();
+      localStorage.setItem(COMMAND_CENTER_SEND_WAIT_MS_KEY, '99999');
+      expect(createService().commandCenterSendWaitMs()).toBe(8000);
+    });
+
+    it('applies a new send wait immediately, without a restart', () => {
+      const service = createService();
+      expect(service.setCommandCenterSendWaitMs(6000)).toBe(true);
+      expect(service.commandCenterSendWaitMs()).toBe(6000);
+    });
+
+    it('restores a saved send wait after a restart', () => {
+      const first = createService();
+      expect(first.setCommandCenterSendWaitMs(6500)).toBe(true);
+      expect(localStorage.getItem(COMMAND_CENTER_SEND_WAIT_MS_KEY)).toBe(
+        '6500',
+      );
+      TestBed.resetTestingModule();
+      expect(createService().commandCenterSendWaitMs()).toBe(6500);
+    });
+
+    it('reports a storage write failure and keeps the value for this instance', () => {
+      const service = createService();
+      jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new Error('quota exceeded');
+      });
+      expect(service.setCommandCenterSendWaitMs(5000)).toBe(false);
+      expect(service.commandCenterSendWaitMs()).toBe(5000);
     });
   });
 });

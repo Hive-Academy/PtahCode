@@ -19,6 +19,18 @@ export const RPC_CAPABILITIES = [
   // --- backend subsystems (SQLite / native / worker backed) ---------------
   /** Letta-style memory: recall, listing, corpora, embedder, symbol indexing. */
   'memory',
+  /**
+   * Prepared knowledge bases from the user's documents and repositories
+   * (`knowledge:*`, TASK_2026_2577_b7a3).
+   *
+   * Separate from `memory` even though the `knowledge` manifest entry requires
+   * both: knowledge keeps its own tables and its own vector namespace registry
+   * (decisions D15 and D16-REVISED), and a host may legitimately serve session
+   * memory without taking on local document preparation, which needs a writable
+   * database, a local embedder and a file-system walk. `memory` is still
+   * required because knowledge reuses that embedder and the vector stack.
+   */
+  'knowledge',
   /** Trajectory extraction + skill synthesis. */
   'skillSynthesis',
   /** SQLite-backed cron scheduler. */
@@ -111,6 +123,11 @@ export const RPC_CAPABILITIES = [
    * Electron only; the runner and the launcher are bound by its composition.
    */
   'cliSetup',
+  /**
+   * Host can give agents a real Chrome profile and has the settings screen for
+   * it (`browserProfile:*`). Electron only.
+   */
+  'browserProfiles',
 ] as const;
 
 export type Capability = (typeof RPC_CAPABILITIES)[number];

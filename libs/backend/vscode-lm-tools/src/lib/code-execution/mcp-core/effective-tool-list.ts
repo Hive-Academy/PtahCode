@@ -62,6 +62,7 @@ import {
   buildGetDependenciesTool,
   buildCodeSearchSymbolsTool,
   buildCodeReindexTool,
+  buildKnowledgeSearchTool,
   buildMemorySearchTool,
   buildRelevanceRankFilesTool,
   buildProjectDetectMonorepoTool,
@@ -261,5 +262,8 @@ export function buildToolDefinitions(
           buildProjectDetectMonorepoTool(),
         ]
       : []),
+    // Its own namespace, not part of `code`: a user who turns the code tools
+    // off has said nothing about the documents they prepared themselves.
+    ...(!disabled.has('knowledge') ? [buildKnowledgeSearchTool()] : []),
   ];
 }

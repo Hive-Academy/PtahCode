@@ -7,7 +7,7 @@ import { parseDocument } from 'yaml';
 import { z } from 'zod';
 import { RepoIdentitySchema, RepoReviewConfigV1Schema, type RepoIdentity, type RepositorySettings } from '@ptah-extension/review-contracts';
 import { ReviewGitTimeoutError, ReviewRepositoryUnavailableError, type IReviewSettingsStore, type ReviewRoots, type ReviewStageEnvironment } from '@ptah-extension/review-core';
-import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
+import { withGitHostOptions, type IWorkspaceProvider } from '@ptah-extension/platform-core';
 import type { ISecretStorage } from '@ptah-extension/platform-core';
 import { REVIEW_GITHUB_TOKEN_KEY } from '@ptah-extension/review-github';
 import { ReviewCommandRunner } from './review-command-runner';
@@ -51,10 +51,10 @@ export class ElectronReviewEnvironment implements ReviewStageEnvironment {
   }
 
   private static async readBaseConfig(cwd: string, baseSha: string): Promise<string | null> {
-    const { stdout: names } = await execFileAsync('git', ['ls-tree', '--name-only', baseSha, '--', '.ptah-review.yaml'],
+    const { stdout: names } = await execFileAsync('git', withGitHostOptions(['ls-tree', '--name-only', baseSha, '--', '.ptah-review.yaml']),
       { cwd, timeout: 15_000, maxBuffer: 131_072, windowsHide: true, shell: false });
     if (names.trim() !== '.ptah-review.yaml') return null;
-    const { stdout } = await execFileAsync('git', ['show', `${baseSha}:.ptah-review.yaml`],
+    const { stdout } = await execFileAsync('git', withGitHostOptions(['show', `${baseSha}:.ptah-review.yaml`]),
       { cwd, timeout: 15_000, maxBuffer: 131_072, windowsHide: true, shell: false });
     return stdout;
   }

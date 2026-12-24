@@ -11,6 +11,7 @@ import {
 import { DOCUMENT } from '@angular/common';
 import {
   LucideAngularModule,
+  AppWindow,
   ArrowLeft,
   Plug,
   Layers,
@@ -47,6 +48,7 @@ import type { AgentsRoutingFocusTarget } from './providers/agents-routing-settin
 import { OrchestrationSettingsComponent } from './ptah-ai/orchestration-settings.component';
 import { DecisionMatrixPageComponent } from './ptah-ai/decision-matrix-page.component';
 import { AdvancedSettingsComponent } from './advanced-settings.component';
+import { BrowserProfilesPageComponent } from './advanced/browser-profiles/browser-profiles-page.component';
 import { SearchVoiceSettingsComponent } from './search-voice-settings.component';
 import {
   AppStateManager,
@@ -112,6 +114,7 @@ const isAgentsRoutingSection = (
  * - OrchestrationSettingsComponent: Context Management tab (tab id `orchestration`: subagent cache TTL, session
  *   budget, lane guards, context budgets, Codex agents, background queries)
  * - AdvancedSettingsComponent: Advanced tab (data portability, agent behaviour, MCP, VS Code LM)
+ * - BrowserProfilesPageComponent: child page of Advanced, only in the desktop window
  * - SearchVoiceSettingsComponent: Search & Voice tab (web search, voice, go vet consent)
  *
  * Deep links (`AppStateManager.requestSettingsTab`) are routed by section to the tab that owns
@@ -129,6 +132,7 @@ const isAgentsRoutingSection = (
     OrchestrationSettingsComponent,
     DecisionMatrixPageComponent,
     AdvancedSettingsComponent,
+    BrowserProfilesPageComponent,
     SearchVoiceSettingsComponent,
     SettingsToastComponent,
     LucideAngularModule,
@@ -190,6 +194,16 @@ export class SettingsComponent implements OnInit {
         label: 'Advanced',
         icon: SlidersHorizontal,
       },
+      ...(this.showsBrowserProfiles
+        ? ([
+            {
+              id: 'browser-profiles',
+              label: 'Browser profiles',
+              icon: AppWindow,
+              parent: 'pro-features',
+            },
+          ] as const)
+        : []),
       { id: 'tools', label: 'Search & Voice', icon: AudioLines },
     ] as const;
   });
@@ -205,6 +219,7 @@ export class SettingsComponent implements OnInit {
     | 'orchestration'
     | 'matrix'
     | 'pro-features'
+    | 'browser-profiles'
     | 'tools'
   >('claude-auth');
   readonly selectedSettingsTab = computed(() =>
@@ -226,15 +241,25 @@ export class SettingsComponent implements OnInit {
           'Choose which models and CLI agents do the work, and in which order lanes run.',
         orchestration:
           'Limits that keep chats and lanes inside your budget and plan limits.',
-        matrix: 'Routing suggestions, executor rotation and the ratings behind them.',
+        matrix:
+          'Routing suggestions, executor rotation and the ratings behind them.',
         'pro-features':
           'Import and export, agent behaviour, the MCP server, tools and setup.',
+        'browser-profiles':
+          'What agents may do in a Chrome profile where you are signed in.',
         tools: 'Web search providers, voice engines and workspace checks.',
       })[this.selectedSettingsTab()],
   );
   readonly contextRows = computed(() => [
     ...(this.workspaceName()
-      ? [{ key: 'workspace', term: 'Workspace', value: this.workspaceName(), title: this.workspacePath() }]
+      ? [
+          {
+            key: 'workspace',
+            term: 'Workspace',
+            value: this.workspaceName(),
+            title: this.workspacePath(),
+          },
+        ]
       : []),
     { key: 'app', term: 'App', value: this.appLabel, title: this.appLabel },
   ]);
@@ -268,6 +293,9 @@ export class SettingsComponent implements OnInit {
   }
 
   readonly isElectron = this.vscodeService.isElectron;
+  /** A remote client also reports Electron, but the host refuses the browser profile calls from it. */
+  readonly showsBrowserProfiles =
+    this.isElectron && !this.vscodeService.isRemoteClient;
   /** Header "App: …" label. */
   readonly appLabel = this.isElectron ? 'Desktop' : 'VS Code';
 
@@ -380,6 +408,7 @@ export class SettingsComponent implements OnInit {
       | 'orchestration'
       | 'matrix'
       | 'pro-features'
+      | 'browser-profiles'
       | 'tools',
   ): void {
     const next = tab === 'providers' ? 'claude-auth' : tab;

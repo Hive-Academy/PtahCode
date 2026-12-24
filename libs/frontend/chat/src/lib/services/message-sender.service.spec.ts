@@ -514,7 +514,7 @@ describe('MessageSenderService', () => {
       check.mockResolvedValueOnce(true);
       await service.sendBudgetAdvisory(content, 'tab-1', sessionId, check);
       const payload = rpcCall.mock.calls.find(([method]) => method === 'chat:continue')?.[1];
-      expect(payload).toEqual(expect.objectContaining({ prompt: content, sessionId, admission: 'require-idle' }));
+      expect(payload).toEqual(expect.objectContaining({ prompt: content, origin: 'generated', sessionId, admission: 'require-idle' }));
       expect(payload).not.toHaveProperty('queueIntent');
     });
 
@@ -903,6 +903,23 @@ describe('MessageSenderService', () => {
         expect.anything(),
       );
     });
+    it("starts a new background tab in ITS workspace, not the active one", async () => {
+      rpcCall.mockResolvedValue({ success: true });
+      backgroundTabsSignal.set([
+        makeTab({ id: 'tab-bg', claudeSessionId: null }),
+      ]);
+
+      await service.send('First words', { tabId: 'tab-bg' });
+
+      expect(rpcCall).toHaveBeenCalledWith(
+        'chat:start',
+        expect.objectContaining({
+          tabId: 'tab-bg',
+          workspacePath: 'D:/other-repo',
+        }),
+        expect.anything(),
+      );
+    });
     it('clears node maps, transitions to streaming, and calls chat:start with model/effort', async () => {
       rpcCall.mockResolvedValue({ success: true });
       await service.send('Refactor auth to use Zod', {
@@ -1192,6 +1209,8 @@ describe('MessageSenderService', () => {
       expect(payload['prompt']).toBe(
         'COUNCIL FRAMING\nObjective:\n\ncompare the two designs',
       );
+
+      expect(payload).toHaveProperty('authoredText', 'compare the two designs');
 
       // The visible bubble stays the user's plain text — no framing leak.
       const [, msgs] = tabManager.appendUserMessageAndResetStreaming.mock
@@ -1630,6 +1649,17 @@ describe('MessageSenderService', () => {
       tabId: 'tab-1',
       clientMessageId: 'message-1',
     });
+
+    it.each([{ origin: 'generated' }, { authoredText: 'add tests' }, { authoredText: '' }] as const)(
+      'sends queued provenance to chat:continue (%j)', async (options) => {
+        tabsSignal.set([makeTab({ id: 'tab-1', claudeSessionId: 'sess-X' })]);
+        rpcCall.mockResolvedValue({ success: true, data: { success: true } });
+        await service.submitQueuedFollowUp({ ...queuedInput(), options });
+        expect(rpcCall).toHaveBeenCalledWith('chat:continue', expect.objectContaining({
+          ...options, queueIntent: 'next-turn',
+        }));
+      },
+    );
 
     it('submits the captured session and tab directly to the backend queue without changing the renderer stream', async () => {
       tabsSignal.set([makeTab({ id: 'tab-1', claudeSessionId: 'sess-X', status: 'streaming' })]);

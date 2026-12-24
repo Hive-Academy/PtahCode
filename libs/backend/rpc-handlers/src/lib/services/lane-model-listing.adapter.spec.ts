@@ -5,7 +5,22 @@ jest.mock('@ptah-extension/cli-agent-runtime', () => ({
   CLI_AGENT_RUNTIME_TOKENS: {
     SDK_PTAH_CLI_CONFIG_PERSISTENCE: Symbol.for('SdkPtahCliConfigPersistence'),
   },
-  PTAH_CLI_KEY_PREFIX: 'ptahCli',
+  // The key rule has its own spec (`ptah-cli-lane-key.spec.ts`).
+  readPtahCliLaneKey: jest.fn(
+    async (
+      secrets: {
+        getCredential(id: string): Promise<string | undefined>;
+        getProviderKey(slot: string): Promise<string | undefined>;
+      },
+      lane: { id: string; credentialSource?: string },
+    ) => {
+      const key =
+        lane.credentialSource === 'shared-connection'
+          ? await secrets.getCredential('apiKey')
+          : await secrets.getProviderKey(`ptahCli.${lane.id}`);
+      return key?.trim() ? key : null;
+    },
+  ),
 }));
 
 jest.mock('@ptah-extension/auth-providers', () => ({
@@ -22,7 +37,10 @@ import type {
   EffortSupport,
   PtahCliConfig,
 } from '@ptah-extension/shared';
-import { AgentSpawnEnvironment } from '@ptah-extension/cli-agent-runtime';
+import {
+  AgentSpawnEnvironment,
+  readPtahCliLaneKey,
+} from '@ptah-extension/cli-agent-runtime';
 import type { Logger } from '@ptah-extension/vscode-core';
 import { CliModelListService } from './cli-model-list.service';
 import { LaneModelListingAdapter } from './lane-model-listing.adapter';
@@ -361,6 +379,20 @@ describe('LaneModelListingAdapter', () => {
       'sk-instance',
       false,
     );
+  });
+
+  it('lists with the key that the lane run uses', async () => {
+    jest.mocked(readPtahCliLaneKey).mockResolvedValueOnce('main-key');
+    const config = ptahConfig({ id: 'cli-1', providerId: 'ollama-cloud' });
+    const { adapter, fetchModels } = makeHarness({ configs: [config] });
+
+    await adapter.list(
+      cliRow('ptah-cli', { ptahCliId: 'cli-1', providerId: 'ollama-cloud' }),
+      new AbortController().signal,
+    );
+
+    expect(readPtahCliLaneKey).toHaveBeenLastCalledWith(expect.anything(), config);
+    expect(fetchModels).toHaveBeenCalledWith('ollama-cloud', 'main-key', false);
   });
 
   it('lists a shared-connection anthropic-api instance with the shared key', async () => {

@@ -997,12 +997,23 @@ export class HarnessRpcHandlers {
     }
   }
 
+  /**
+   * The slugs a new project's workspace is allowed to keep.
+   *
+   * `design` and `surface` are listed alongside the three Stage A slugs because
+   * the guided flow has a UI/UX stage and publishes each stage as a page. Both
+   * skills ship in `ptah-core`, which {@link registerStartNewProject} already
+   * auto-enables, so omitting them here was the only reason a fresh workspace
+   * could not reach them (TASK_2026_2576).
+   */
   private collectProfileSkillSlugs(profile: StackProfile | null): string[] {
     if (!profile) return [];
     return [
       profile.skills.initializer,
       profile.skills.architect,
       profile.skills.domain,
+      profile.skills.design,
+      profile.skills.surface,
     ].filter((slug): slug is string => Boolean(slug));
   }
 

@@ -177,6 +177,29 @@ describe('CuratorActivityLog.recordNoOutput and recordDeferral', () => {
     });
     expect(log.lastRunInfo().stats).toBeNull();
   });
+
+  it('copies refundSlot into the stats only when it is set', () => {
+    const { log } = setup();
+    const detail = {
+      reason: 'curator-queue-wait-timeout',
+      stage: 'extract',
+      completedWindows: 0,
+      windows: 0,
+      retriesSpent: 0,
+    } as const;
+
+    const refunded = log.recordDeferral('s1', { ...detail, refundSlot: true });
+    const plain = log.recordDeferral('s1', detail);
+    const explicitFalse = log.recordDeferral('s1', {
+      ...detail,
+      refundSlot: false,
+    });
+
+    expect(refunded.refundSlot).toBe(true);
+    expect(refunded.deferral).toBe('curator-queue-wait-timeout');
+    expect('refundSlot' in plain).toBe(false);
+    expect('refundSlot' in explicitFalse).toBe(false);
+  });
 });
 
 describe('CuratorActivityLog.recordError', () => {

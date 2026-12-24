@@ -29,6 +29,10 @@ import {
   gatePinAttestationKey,
   LANE_ROUTING_TOKENS,
   RouteDecideArgsSchema,
+  withIgnoredLanePins,
+  type UserLaneIdentity,
+  type UserLanePinRegistry,
+  type RouteLaneSelector,
   selectLimitWindow,
   type RouteLimitEvidence,
   type RouteCandidateSource,
@@ -71,6 +75,7 @@ export interface RouteServiceLocator {
 }
 
 export interface RouteNamespace extends Partial<SpawnRouteReader> {
+  markPrimaryDispatched?: RouteDecideService['markPrimaryDispatched'];
   recordBypass?(event: RoutingBypassEvent): void;
   /** Counts an audit event the dispatcher could not build (R2-8). */
   noteBypassDropped?(): void;
@@ -89,6 +94,8 @@ export interface RouteNamespaceDependencies {
     isNamedAccountParent?(): Promise<boolean>;
   };
   readonly hasIDECapabilities: boolean;
+  readonly isUserPinRecordingActive?: () => boolean;
+  readonly readUserLaneInventory?: () => readonly UserLaneIdentity[];
   readonly readSpawnRoutingPolicy?: SpawnRouteReader['readSpawnRoutingPolicy'];
   /** Read on every call. Absent or unregistered → F9, and no agent I/O. */
   readonly container: RouteServiceLocator | undefined;
@@ -188,6 +195,7 @@ export function buildRouteCandidateSource(
     const listed = await agent.limits?.(rows, {
       ...readOptions,
       allowCliFallback: true,
+      background: true,
       includeLocalEvidence: true,
     });
     if (listed === undefined) return null;
@@ -239,6 +247,7 @@ export function buildRouteCandidateSource(
     const listed = await agent.limits?.(rows, {
       ...options,
       allowCliFallback: true,
+      background: true,
       includeLocalEvidence: true,
       // Health reads its own lookback: ask for the longer of the two.
       recentWindowMs: Math.max(windowMs, DEFAULT_LANE_HEALTH_POLICY.lookbackMs),
@@ -327,7 +336,28 @@ export function buildRouteNamespace(
       ? null
       : { hasIDECapabilities: deps.hasIDECapabilities, disabledMcpNamespaces };
   }, deps.childSession);
+  const recordingActive = deps.isUserPinRecordingActive?.() === true;
+  const readInventory = () => deps.readUserLaneInventory?.() ?? [];
+  const verifyUserPin = (
+    callerSessionId: string | undefined,
+    selector: RouteLaneSelector,
+    inventory: readonly UserLaneIdentity[],
+  ): 'named' | 'not-named' => {
+    const token = LANE_ROUTING_TOKENS.USER_LANE_PIN_REGISTRY;
+    if (!callerSessionId || !deps.container?.isRegistered(token, true)) return 'not-named';
+    const id = 'cli' in selector ? selector.cli : selector.ptahCliId;
+    const matches = inventory.filter((lane) => lane.id === id);
+    const [lane] = matches;
+    if (matches.length !== 1 || !lane || lane.cli !== ('cli' in selector ? selector.cli : undefined)) {
+      return 'not-named';
+    }
+    return deps.container.resolve<UserLanePinRegistry>(token).verify([callerSessionId], lane, inventory);
+  };
   const routeNamespace: RouteNamespace = {
+    ...(recordingActive && {
+      verifyUserPin: (callerSessionId: string | undefined, selector: RouteLaneSelector) =>
+        verifyUserPin(callerSessionId, selector, readInventory()),
+    }),
     // Code Mode and the MCP tool share this boundary: validate strict args,
     // enforce gate pin policy once, strip pinReason before storage/model calls,
     // discard caller proof fields, and decode pre-flight proposals (R18.1, PR4 A1).
@@ -347,6 +377,7 @@ export function buildRouteNamespace(
         : undefined;
       let forwardedArgs: RouteDecideArgs = parsed.data;
       let validatedGatePins: Set<string> | undefined;
+      const ignoredPins = new Map<string, string>();
       if (parsed.data.stage === 'gate-0.1' && parsed.data.pins && parsed.data.pins.length > 0) {
         let policy: SpawnRoutingPolicy = DEFAULT_SPAWN_ROUTING_POLICY;
         try {
@@ -355,12 +386,27 @@ export function buildRouteNamespace(
         } catch {
           policy = DEFAULT_SPAWN_ROUTING_POLICY;
         }
-        const seenPinPhases = new Set<string>();
-        for (const pin of parsed.data.pins) {
-          if (seenPinPhases.has(pin.phaseId)) {
-            throw new Error(`Duplicate gate pin for phase "${pin.phaseId}".`);
+        // The schema has checked duplicate phases on the original pin list.
+        const inventory = policy === 'enforce' && recordingActive ? readInventory() : undefined;
+        const pins = parsed.data.pins.flatMap((pin) => {
+          if (!inventory) return [pin];
+          const { executor } = pin;
+          const exact = inventory.find((lane) => lane.id === executor);
+          if (!exact && (executor === 'child-session' || executor.startsWith('subagent:'))) return [pin];
+          // A generic Ptah CLI selector can identify a lane only when unique.
+          // Forward its verified ID so a later candidate read cannot change the target.
+          const candidates = !exact && executor === 'ptah-cli' ? inventory.filter((lane) => !lane.cli) : [];
+          const lane = exact ?? (candidates.length === 1 ? candidates[0] : undefined);
+          if (lane) {
+            const selector = lane.cli ? { cli: lane.cli } : { ptahCliId: lane.id };
+            if (verifyUserPin(safeContext?.sessionKey, selector, inventory) === 'named') {
+              return [{ ...pin, executor: lane.id }];
+            }
           }
-          seenPinPhases.add(pin.phaseId);
+          ignoredPins.set(pin.phaseId, lane?.id ?? executor);
+          return [];
+        });
+        for (const pin of pins) {
           if (policy === 'enforce' && pin.pinReason === undefined) {
             throw new GatePinPolicyRefusal(
               `Gate pin for phase "${pin.phaseId}" (${pin.executor}) requires a pinReason under enforce policy.`,
@@ -373,7 +419,7 @@ export function buildRouteNamespace(
         }
         forwardedArgs = {
           ...parsed.data,
-          pins: parsed.data.pins.map(({ pinReason: _reason, ...pin }) => pin),
+          pins: pins.map(({ pinReason: _reason, ...pin }) => pin),
         };
       }
       const result = await service().decide(
@@ -383,9 +429,18 @@ export function buildRouteNamespace(
           ? { ...safeContext, validatedGatePins }
           : safeContext,
       );
-      return result.stage === 'pre-flight' ? toPreflightWire(result) : result;
+      if (result.stage === 'pre-flight') return toPreflightWire(result);
+      return ignoredPins.size ? withIgnoredLanePins(result, ignoredPins) : result;
     },
     readSpawnRoutingPolicy: deps.readSpawnRoutingPolicy,
+    get fallbackAllowed(): RouteNamespace['fallbackAllowed'] {
+      const resolved = resolveRouteDecideService(deps.container);
+      return resolved?.fallbackAllowed?.bind(resolved);
+    },
+    get markPrimaryDispatched(): RouteNamespace['markPrimaryDispatched'] {
+      const resolved = resolveRouteDecideService(deps.container);
+      return resolved?.markPrimaryDispatched?.bind(resolved);
+    },
     get recordBypass(): RouteNamespace['recordBypass'] {
       const token = LANE_ROUTING_TOKENS.ROUTING_BYPASS_RECORDER;
       if (!deps.container?.isRegistered(token, true)) return undefined;

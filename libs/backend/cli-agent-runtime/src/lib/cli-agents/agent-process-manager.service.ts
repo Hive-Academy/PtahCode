@@ -838,6 +838,10 @@ export class AgentProcessManager {
     tracked.provisionalCli = !request.cli && !request.ptahCliId;
     tracked.externalOwner = request.externalOwner;
     this.agents.set(agentId, tracked);
+    this.events.emit('agent:lane-run-started', {
+      agentId, turnSeq: 1, workingDirectory: tracked.info.workingDirectory,
+      phaseKind: request.phase?.kind, taskKind: request.taskKind,
+    });
     armSpawnAdmissionWatchdog(tracked, () => {
       this.failSpawn({ agentId, startedAt }, new Error('Lane did not start within 120 s'));
     });

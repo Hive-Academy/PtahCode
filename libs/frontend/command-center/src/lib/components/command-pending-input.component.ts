@@ -7,6 +7,7 @@ import {
   output,
   signal,
 } from '@angular/core';
+import { BrowserApprovalDetailsComponent } from '@ptah-extension/chat-ui';
 import { PtahButtonDirective, PtahInputDirective } from '@ptah-extension/ui';
 import type { CommandPendingInput } from '../model/command-center.store';
 import {
@@ -18,7 +19,12 @@ import {
 @Component({
   selector: 'ptah-command-pending-input',
   standalone: true,
-  imports: [LucideAngularModule, PtahButtonDirective, PtahInputDirective],
+  imports: [
+    BrowserApprovalDetailsComponent,
+    LucideAngularModule,
+    PtahButtonDirective,
+    PtahInputDirective,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <p class="sr-only" aria-live="assertive" aria-atomic="true">
@@ -33,7 +39,9 @@ import {
       >
         <div class="flex items-center gap-2 text-state-need">
           <lucide-angular
-            [img]="request.kind === 'approval' ? ShieldAlert : MessageCircleQuestion"
+            [img]="
+              request.kind === 'approval' ? ShieldAlert : MessageCircleQuestion
+            "
             class="h-4 w-4 shrink-0"
             aria-hidden="true"
             data-test="pending-kind-icon"
@@ -46,104 +54,106 @@ import {
           {{ request.title }}
         </h2>
         <p class="mt-1 text-xs text-base-content-muted">For this session</p>
-        <p
-          class="mt-2 max-h-[96px] overflow-y-auto whitespace-pre-wrap text-sm text-base-content-muted"
-        >
-          {{ request.description }}
-        </p>
+        @if (request.needsFullText) {
+          <ptah-browser-approval-details
+            class="mt-2"
+            [origin]="request.browserOrigin"
+            [text]="request.description"
+          />
+        } @else {
+          <p
+            class="mt-2 max-h-[96px] overflow-y-auto whitespace-pre-wrap text-sm text-base-content-muted"
+          >
+            {{ request.description }}
+          </p>
+        }
         @if (request.kind === 'question') {
-            @if (choices().length) {
-              <div
-                class="mt-3 flex flex-wrap gap-2"
-                aria-label="Answer choices"
-              >
-                @for (choice of choices(); track choice) {
-                  <button
-                    type="button"
-                    ptahButton
-                    size="md"
-                    [disabled]="
-                      timedOut() ||
-                      respondedIds().has(request.id) ||
-                      inFlightIds().has(request.id)
-                    "
-                    (click)="respond(request.id, choice)"
-                  >
-                    {{ choice }}
-                  </button>
-                }
-              </div>
-            }
-            <label class="mt-3 block text-sm" for="pending-answer"
-              >Answer</label
-            >
-            <input
-              #answerInput
-              id="pending-answer"
-              ptahInput
-              size="md"
-              class="mt-1 min-h-11 w-full"
-              [placeholder]="
-                choices()[0] ? 'e.g. ' + choices()[0] : 'Type an answer'
-              "
-              [value]="answer()"
-              (input)="answer.set(answerInput.value)"
-              [disabled]="
-                timedOut() ||
-                respondedIds().has(request.id) ||
-                inFlightIds().has(request.id)
-              "
-            />
-            <button
-              type="button"
-              class="btn btn-warning mt-3 min-h-11 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
-              [disabled]="
-                !answer().trim() ||
-                timedOut() ||
-                respondedIds().has(request.id) ||
-                inFlightIds().has(request.id)
-              "
-              (click)="respond(request.id, answer().trim())"
-            >
-              Send answer
-            </button>
-          } @else {
-            <p class="mt-2 text-xs">
-              Permission requires a click or keyboard activation. Voice cannot
-              approve.
-            </p>
-            <div class="mt-3 flex gap-2">
-              <button
-                type="button"
-                ptahButton
-                size="md"
-                [disabled]="
-                  timedOut() ||
-                  respondedIds().has(request.id) ||
-                  inFlightIds().has(request.id)
-                "
-                (click)="respond(request.id, 'Deny')"
-              >
-                Deny
-              </button>
-              <button
-                type="button"
-                class="btn btn-warning min-h-11 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
-                [disabled]="
-                  timedOut() ||
-                  respondedIds().has(request.id) ||
-                  inFlightIds().has(request.id)
-                "
-                (click)="respond(request.id, 'Approve')"
-              >
-                Approve
-              </button>
+          @if (choices().length) {
+            <div class="mt-3 flex flex-wrap gap-2" aria-label="Answer choices">
+              @for (choice of choices(); track choice) {
+                <button
+                  type="button"
+                  ptahButton
+                  size="md"
+                  [disabled]="
+                    timedOut() ||
+                    respondedIds().has(request.id) ||
+                    inFlightIds().has(request.id)
+                  "
+                  (click)="respond(request.id, choice)"
+                >
+                  {{ choice }}
+                </button>
+              }
             </div>
           }
+          <label class="mt-3 block text-sm" for="pending-answer">Answer</label>
+          <input
+            #answerInput
+            id="pending-answer"
+            ptahInput
+            size="md"
+            class="mt-1 min-h-11 w-full"
+            [placeholder]="
+              choices()[0] ? 'e.g. ' + choices()[0] : 'Type an answer'
+            "
+            [value]="answer()"
+            (input)="answer.set(answerInput.value)"
+            [disabled]="
+              timedOut() ||
+              respondedIds().has(request.id) ||
+              inFlightIds().has(request.id)
+            "
+          />
+          <button
+            type="button"
+            class="btn btn-warning mt-3 min-h-11 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+            [disabled]="
+              !answer().trim() ||
+              timedOut() ||
+              respondedIds().has(request.id) ||
+              inFlightIds().has(request.id)
+            "
+            (click)="respond(request.id, answer().trim())"
+          >
+            Send answer
+          </button>
+        } @else {
+          <p class="mt-2 text-xs">
+            Permission requires a click or keyboard activation. Voice cannot
+            approve.
+          </p>
+          <div class="mt-3 flex gap-2">
+            <button
+              type="button"
+              ptahButton
+              size="md"
+              [disabled]="
+                timedOut() ||
+                respondedIds().has(request.id) ||
+                inFlightIds().has(request.id)
+              "
+              (click)="respond(request.id, 'Deny')"
+            >
+              Deny
+            </button>
+            <button
+              type="button"
+              class="btn btn-warning min-h-11 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+              [disabled]="
+                timedOut() ||
+                respondedIds().has(request.id) ||
+                inFlightIds().has(request.id)
+              "
+              (click)="respond(request.id, 'Approve')"
+            >
+              Approve
+            </button>
+          </div>
+        }
         @if (rejectedId() === request.id) {
           <p class="mt-3 text-sm text-error" role="status">
-            That answer is not accepted here. Try another
-            answer.
+            That answer is not accepted here. Try another answer.
           </p>
         }
         @if (timedOut()) {

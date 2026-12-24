@@ -1016,6 +1016,7 @@ export class SessionLifecycleManager {
       clientMessageId?: string;
       queueIntent?: AIMessageOptions['queueIntent'];
       resolveContent?: AIMessageOptions['resolveContent'];
+      renderAtDelivery?: AIMessageOptions['renderAtDelivery'];
     },
   ): Promise<void> {
     const record = this._registry.find(sessionId as string);
@@ -1027,6 +1028,10 @@ export class SessionLifecycleManager {
       images,
       options,
     );
+  }
+
+  queuedInputCount(sessionId: SessionId): number {
+    return this._streamPump.queuedInputCount(sessionId);
   }
 
   onQueuedFollowUpState(

@@ -457,7 +457,7 @@ describe('CanvasDetailTranscriptComponent visibility', () => {
             startBlockReason: jest
               .fn()
               .mockReturnValue(
-                '9 sessions are running. Wait for one to finish to start another.',
+                '15 sessions are running. Wait for one to finish to start another.',
               ),
           },
         },
@@ -480,7 +480,7 @@ describe('CanvasDetailTranscriptComponent visibility', () => {
     const guard =
       fixture.componentInstance.childInjector.get(SESSION_START_GUARD);
     expect(guard()).toBe(
-      '9 sessions are running. Wait for one to finish to start another.',
+      '15 sessions are running. Wait for one to finish to start another.',
     );
 
     fixture.destroy();

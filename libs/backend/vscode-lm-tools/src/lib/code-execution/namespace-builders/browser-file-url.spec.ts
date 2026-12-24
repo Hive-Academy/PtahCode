@@ -1,3 +1,4 @@
+import { promises as dns } from 'node:dns';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -25,21 +26,13 @@ function errorCode(error: unknown): string | undefined {
 describe('canonicalPathInsideRoot', () => {
   it('uses Windows case-insensitivity and rejects a string-prefix escape', () => {
     expect(
-      canonicalPathInsideRoot(
-        'C:\\Work\\a.html',
-        'c:\\work',
-        'win32',
-      ),
+      canonicalPathInsideRoot('C:\\Work\\a.html', 'c:\\work', 'win32'),
     ).toBe(true);
     expect(
       canonicalPathInsideRoot('C:\\Work\\a.html', 'C:\\Work', 'win32'),
     ).toBe(true);
     expect(
-      canonicalPathInsideRoot(
-        'C:\\Workspace\\a.html',
-        'C:\\Work',
-        'win32',
-      ),
+      canonicalPathInsideRoot('C:\\Workspace\\a.html', 'C:\\Work', 'win32'),
     ).toBe(false);
     expect(
       canonicalPathInsideRoot('D:\\Work\\a.html', 'C:\\Work', 'win32'),
@@ -47,12 +40,12 @@ describe('canonicalPathInsideRoot', () => {
   });
 
   it('keeps POSIX comparison case-sensitive', () => {
-    expect(
-      canonicalPathInsideRoot('/Work/a.html', '/Work', 'linux'),
-    ).toBe(true);
-    expect(
-      canonicalPathInsideRoot('/work/a.html', '/Work', 'linux'),
-    ).toBe(false);
+    expect(canonicalPathInsideRoot('/Work/a.html', '/Work', 'linux')).toBe(
+      true,
+    );
+    expect(canonicalPathInsideRoot('/work/a.html', '/Work', 'linux')).toBe(
+      false,
+    );
   });
 
   it('allows a child named ..preview.html and still rejects a .. segment', () => {
@@ -63,18 +56,10 @@ describe('canonicalPathInsideRoot', () => {
       canonicalPathInsideRoot('/Work/../secret.html', '/Work', 'linux'),
     ).toBe(false);
     expect(
-      canonicalPathInsideRoot(
-        'C:\\Work\\..preview.html',
-        'C:\\Work',
-        'win32',
-      ),
+      canonicalPathInsideRoot('C:\\Work\\..preview.html', 'C:\\Work', 'win32'),
     ).toBe(true);
     expect(
-      canonicalPathInsideRoot(
-        'C:\\Work\\..\\secret.html',
-        'C:\\Work',
-        'win32',
-      ),
+      canonicalPathInsideRoot('C:\\Work\\..\\secret.html', 'C:\\Work', 'win32'),
     ).toBe(false);
   });
 });
@@ -95,9 +80,7 @@ describe('fileUrlFailsClosedLexically', () => {
       true,
     );
     expect(fileUrlFailsClosedLexically('file:///C:/a/%ZZ')).toBe(true);
-    expect(fileUrlFailsClosedLexically('file:///C:relative/a.html')).toBe(
-      true,
-    );
+    expect(fileUrlFailsClosedLexically('file:///C:relative/a.html')).toBe(true);
     expect(fileUrlFailsClosedLexically('file:///C:/CON')).toBe(true);
     expect(fileUrlFailsClosedLexically('https://example.com')).toBe(false);
     expect(fileUrlFailsClosedLexically('file://?/C:/page.html')).toBe(true);
@@ -162,10 +145,14 @@ describe('evaluateFileUrl', () => {
   });
 
   it('rejects file URLs whose authority contains ? # @ or :', async () => {
-    await expect(evaluateFileUrl('file://?/C:/page.html', [root])).resolves.toEqual({
+    await expect(
+      evaluateFileUrl('file://?/C:/page.html', [root]),
+    ).resolves.toEqual({
       allowed: false,
     });
-    await expect(evaluateFileUrl('file://#/page.html', [root])).resolves.toEqual({
+    await expect(
+      evaluateFileUrl('file://#/page.html', [root]),
+    ).resolves.toEqual({
       allowed: false,
     });
     await expect(
@@ -194,10 +181,9 @@ describe('readContainedWorkspaceFile', () => {
   it('returns canonical bytes and fails when the body exceeds the cap', async () => {
     const page = path.join(root, 'page.html');
     await fs.writeFile(page, '<p>SAFE</p>');
-    const payload = await readContainedWorkspaceFile(
-      pathToFileURL(page).href,
-      [root],
-    );
+    const payload = await readContainedWorkspaceFile(pathToFileURL(page).href, [
+      root,
+    ]);
     expect(payload?.bodyBase64).toBe(
       Buffer.from('<p>SAFE</p>').toString('base64'),
     );
@@ -282,20 +268,44 @@ function fakeFs(
 }
 
 describe('toolMayReadPage', () => {
+  let dnsLookup: jest.SpyInstance;
+
+  beforeEach(() => {
+    dnsLookup = jest.spyOn(dns, 'lookup');
+    dnsLookup.mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
+  });
+
+  afterEach(() => {
+    dnsLookup.mockRestore();
+  });
+
+  it('refuses private hosts by address and by DNS name, and metadata always', async () => {
+    const lan = 'http://192.168.1.10/';
+    const metadata = 'http://169.254.169.254/';
+    await expect(toolMayReadPage(lan, [], false)).resolves.toBe(false);
+    await expect(toolMayReadPage(lan, [], true)).resolves.toBe(true);
+    await expect(toolMayReadPage(metadata, [], true)).resolves.toBe(false);
+
+    dnsLookup.mockResolvedValue([{ address: '10.0.0.5', family: 4 }]);
+    await expect(
+      toolMayReadPage('https://example.com/', [], false),
+    ).resolves.toBe(false);
+  });
+
   it('allows about:blank and https, and refuses data: and javascript:', async () => {
     await expect(toolMayReadPage('about:blank', [], false)).resolves.toBe(true);
     await expect(
       toolMayReadPage('https://example.com/path', [], false),
     ).resolves.toBe(true);
+    await expect(toolMayReadPage('data:text/html,hi', [], false)).resolves.toBe(
+      false,
+    );
     await expect(
-      toolMayReadPage('data:text/html,hi', [], false),
+      toolMayReadPage('javascript:alert(1)', [], false),
     ).resolves.toBe(false);
-    await expect(toolMayReadPage('javascript:alert(1)', [], false)).resolves.toBe(
-      false,
-    );
-    await expect(toolMayReadPage('blob:https://example.com/id', [], false)).resolves.toBe(
-      false,
-    );
+    await expect(
+      toolMayReadPage('blob:https://example.com/id', [], false),
+    ).resolves.toBe(false);
     await expect(
       toolMayReadPage('http://localhost:3000/', [], false),
     ).resolves.toBe(false);
