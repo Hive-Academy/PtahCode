@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2591_b3e4
-status: backlog
+status: in_review
 type: BUGFIX
 title: Child session follows parent permission level
 depends_on: []
