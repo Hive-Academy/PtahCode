@@ -1882,7 +1882,9 @@ export class RepositoryOperationRunner {
         preparedStage,
       );
     } catch {
-      await cleanupStageIfCreated().catch(() => undefined);
+      // degradation-audit: reported - each branch ends the operation as failed or
+      // unconfirmed, and the operation panel shows that state.
+      await cleanupStageIfCreated();
       if (!dispatched) {
         this.releaseBlockIfClear(key);
         this.finishFailed(op, 'unexpected');
@@ -2061,6 +2063,7 @@ export class RepositoryOperationRunner {
     } = {},
   ): () => Promise<StopResolution> {
     return async () => {
+      // degradation-audit: reported - the operation stays in stop-failed.
       const confirmed = this.options.retryCommandStop
         ? await this.options.retryCommandStop().catch(() => false)
         : false;

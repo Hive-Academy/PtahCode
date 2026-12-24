@@ -256,7 +256,8 @@ export class CliSetupService implements MessageHandler {
       if (firstProof) this.refreshRunningProviders(generation, id);
       return true;
     } catch {
-      // A later refresh or reconnect can prove the capability again.
+      // degradation-audit: reported - false tells the caller that the state is not
+      // confirmed. A later refresh or reconnect can prove the capability again.
       return false;
     }
   }

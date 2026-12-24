@@ -452,6 +452,8 @@ export class GhInstaller {
       if (this.active === run) this.finish(run);
       return true;
     } catch {
+      // degradation-audit: reported - blockManaged stops the use of the managed copy,
+      // so readiness shows it as missing and the user can install again.
       this.blockManaged();
       if (run.uncertain && run.child) {
         run.retained = true;
@@ -474,6 +476,7 @@ export class GhInstaller {
       signal.throwIfAborted();
       return await work(run);
     } catch (error) {
+      // degradation-audit: reported - the caller gets a failure reason and shows it.
       if (run.uncertain) return 'stop-failed';
       if (!run.committing && signal.aborted) return 'cancelled';
       if (

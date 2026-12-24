@@ -700,7 +700,10 @@ export class ElectronLayoutService implements MessageHandler {
       }
       this.persistLayout();
       return true;
-    } catch {
+    } catch (error) {
+      // degradation-audit: reported - logged here; the callers keep the last
+      // folder state and read it again after the next change.
+      console.warn('[ElectronLayout] Could not read the open folder:', error);
       return false;
     }
   }

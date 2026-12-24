@@ -464,6 +464,13 @@ function mapInstallOutcome(
   }
 }
 
+/** A stop that throws is not confirmed. */
+function confirmedStop(stop: Promise<boolean>): Promise<boolean> {
+  // degradation-audit: reported - false keeps the stop-failed state, so the
+  // window shows that the process may still run and offers the stop again.
+  return stop.catch(() => false);
+}
+
 export class GithubSetupService {
   private readonly platform: NodeJS.Platform;
   private readonly processes: GhProcessPort;
@@ -1520,6 +1527,7 @@ export class GithubSetupService {
         this.runner.getOperation(ownerWindowId, params.operationId)?.record
           .questionOpen === true;
       if (pendingCheck && !declinesOpenQuestion) {
+        // degradation-audit: reported - the caller of that request gets its error.
         await pendingCheck.catch(() => undefined);
       }
       if (this.shuttingDown || this.destroyedWindows.has(ownerWindowId)) {
@@ -1830,7 +1838,7 @@ export class GithubSetupService {
       this.activeInstall?.state === 'stop-failed' ||
       this.bootRecoveryStopFailed
     ) {
-      installConfirmed = await this.installer.retryStop().catch(() => false);
+      installConfirmed = await confirmedStop(this.installer.retryStop());
       if (installConfirmed) {
         this.activeInstall = null;
         this.bootRecoveryStopFailed = false;
@@ -1839,7 +1847,7 @@ export class GithubSetupService {
 
     let signInConfirmed = true;
     if (this.activeSignIn?.state === 'stop-failed') {
-      signInConfirmed = await this.signIn.retryStop().catch(() => false);
+      signInConfirmed = await confirmedStop(this.signIn.retryStop());
       if (signInConfirmed) this.activeSignIn = null;
     }
 
@@ -1847,9 +1855,7 @@ export class GithubSetupService {
       runnerPromise,
       processPromise,
     ]);
-    const commandsConfirmed = await this.commands
-      .retryStop()
-      .catch(() => false);
+    const commandsConfirmed = await confirmedStop(this.commands.retryStop());
     this.bumpAndEmit();
 
     return runnerResult === 'confirmed' &&
@@ -1868,6 +1874,7 @@ export class GithubSetupService {
     const accessKey = `${ownerWindowId}:${operationId}`;
     const pendingAnswer = this.inFlightAnswer.get(accessKey);
     if (pendingAnswer) {
+      // degradation-audit: reported - the caller of that request gets its error.
       await pendingAnswer.catch(() => undefined);
     }
     if (this.shuttingDown || this.destroyedWindows.has(ownerWindowId)) {
@@ -2144,6 +2151,8 @@ export class GithubSetupService {
       const res = await this.resolveReadyGh(signal);
       return res.kind === 'ready' ? res.path : undefined;
     } catch {
+      // degradation-audit: optional-capability - the path only makes the manual command
+      // complete; without it the command uses the plain name gh.
       return undefined;
     }
   }
@@ -2355,78 +2364,68 @@ export class GithubSetupService {
       if (this.activeInstall?.state === 'stop-failed') {
         const active = this.activeInstall;
         tasks.push(
-          this.installer
-            .retryStop()
-            .catch(() => false)
-            .then((confirmed) => {
-              if (confirmed) {
-                if (this.activeInstall === active) {
-                  this.activeInstall = null;
-                }
-                if (!this.destroyedWindows.has(active.ownerWindowId)) {
-                  this.lastInstall = {
-                    installId: active.installId,
-                    state: 'cancelled',
-                    stage: active.stage,
-                  };
-                }
-                changed = true;
+          confirmedStop(this.installer.retryStop()).then((confirmed) => {
+            if (confirmed) {
+              if (this.activeInstall === active) {
+                this.activeInstall = null;
               }
-              return confirmed;
-            }),
+              if (!this.destroyedWindows.has(active.ownerWindowId)) {
+                this.lastInstall = {
+                  installId: active.installId,
+                  state: 'cancelled',
+                  stage: active.stage,
+                };
+              }
+              changed = true;
+            }
+            return confirmed;
+          }),
         );
       } else if (this.bootRecoveryStopFailed) {
         tasks.push(
-          this.installer
-            .retryStop()
-            .catch(() => false)
-            .then((confirmed) => {
-              if (confirmed) {
-                this.bootRecoveryStopFailed = false;
-                changed = true;
-              }
-              return confirmed;
-            }),
+          confirmedStop(this.installer.retryStop()).then((confirmed) => {
+            if (confirmed) {
+              this.bootRecoveryStopFailed = false;
+              changed = true;
+            }
+            return confirmed;
+          }),
         );
       }
 
       if (this.activeSignIn?.state === 'stop-failed') {
         const active = this.activeSignIn;
         tasks.push(
-          this.signIn
-            .retryStop()
-            .catch(() => false)
-            .then((confirmed) => {
-              if (confirmed) {
-                if (this.activeSignIn === active) {
-                  this.activeSignIn = null;
-                }
-                if (!this.destroyedWindows.has(active.ownerWindowId)) {
-                  this.lastSignIn = {
-                    attemptId: active.attemptId,
-                    state: 'cancelled',
-                  };
-                }
-                changed = true;
+          confirmedStop(this.signIn.retryStop()).then((confirmed) => {
+            if (confirmed) {
+              if (this.activeSignIn === active) {
+                this.activeSignIn = null;
               }
-              return confirmed;
-            }),
+              if (!this.destroyedWindows.has(active.ownerWindowId)) {
+                this.lastSignIn = {
+                  attemptId: active.attemptId,
+                  state: 'cancelled',
+                };
+              }
+              changed = true;
+            }
+            return confirmed;
+          }),
         );
       }
 
       if (this.runner.hasStopFailed()) {
-        tasks.push(this.runner.retryStopFailed().catch(() => false));
+        tasks.push(confirmedStop(this.runner.retryStopFailed()));
       }
 
       if (this.commands.hasUnconfirmed()) {
-        tasks.push(this.commands.retryStop().catch(() => false));
+        tasks.push(confirmedStop(this.commands.retryStop()));
       }
 
       tasks.push(
-        this.processes
-          .retryFenced()
-          .then((res) => res === 'confirmed')
-          .catch(() => false),
+        confirmedStop(
+          this.processes.retryFenced().then((res) => res === 'confirmed'),
+        ),
       );
 
       const results = await Promise.all(tasks);
@@ -2473,10 +2472,9 @@ export class GithubSetupService {
     if (this.shuttingDown) return;
     if (!this.processes.hasFenced?.() && this.commands.hasUnconfirmed()) {
       // The children ended, so this only releases the records of their commands.
-      void this.commands
-        .retryStop()
-        .catch(() => false)
-        .then(() => this.pushBusyChange());
+      void confirmedStop(this.commands.retryStop()).then(() =>
+        this.pushBusyChange(),
+      );
       return;
     }
     this.pushBusyChange();

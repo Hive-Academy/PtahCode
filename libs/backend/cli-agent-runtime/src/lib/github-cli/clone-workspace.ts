@@ -284,6 +284,8 @@ async function verifyIdentityWithHooks(
       platform,
     );
   } catch {
+    // degradation-audit: reported - an unreadable folder fails the identity check; the
+    // caller stops with destination-expired or identity-changed.
     return false;
   }
 }
@@ -338,6 +340,8 @@ async function verifyPrivateStage(
         return false;
       }
     } catch {
+      // degradation-audit: reported - an unreadable stage is not proven private; the
+      // caller stops with identity-changed and deletes nothing.
       return false;
     }
   }
@@ -357,6 +361,8 @@ async function verifyGitDirectory(
     const realGitDir = realpathFn(gitDir);
     return sameRealPath(realGitDir, gitDir, platform);
   } catch {
+    // degradation-audit: reported - the caller stops with identity-changed and does not
+    // open the folder.
     return false;
   }
 }
@@ -436,6 +442,8 @@ export async function removePrivateStageSafely(
     await removeTreeNoFollow(staging.realPath, platform);
     return true;
   } catch {
+    // degradation-audit: reported - the caller reads the folder again and gives its
+    // path to the user as retainedPath.
     return false;
   }
 }
@@ -597,6 +605,13 @@ async function runOwnedChild(
     return stopPromise;
   };
 
+  // A stopped clone does not use its output, but a late rejection needs a handler.
+  const ignoreOutput = () => {
+    // degradation-audit: reported - the result is the stop itself, cancelled or
+    // stop-failed; the output of a killed process adds nothing to it.
+    void Promise.all([stdoutPromise, stderrPromise]).catch(() => undefined);
+  };
+
   let onAbort: (() => void) | undefined;
   const stopRace = new Promise<{
     readonly kind: 'stopped';
@@ -620,8 +635,7 @@ async function runOwnedChild(
 
     if (raced.kind === 'stopped') {
       if (raced.stop === 'unconfirmed') {
-        void stdoutPromise.catch(() => '');
-        void stderrPromise.catch(() => '');
+        ignoreOutput();
         return {
           kind: 'stop-failed',
           retryStop: async () => {
@@ -632,16 +646,14 @@ async function runOwnedChild(
         };
       }
       await confirmedEnd(child);
-      void stdoutPromise.catch(() => '');
-      void stderrPromise.catch(() => '');
+      ignoreOutput();
       return { kind: 'cancelled' };
     }
 
     if (aborted) {
       const stop = await triggerStop();
       if (stop === 'unconfirmed') {
-        void stdoutPromise.catch(() => '');
-        void stderrPromise.catch(() => '');
+        ignoreOutput();
         return {
           kind: 'stop-failed',
           retryStop: async () => {
@@ -651,8 +663,7 @@ async function runOwnedChild(
           },
         };
       }
-      void stdoutPromise.catch(() => '');
-      void stderrPromise.catch(() => '');
+      ignoreOutput();
       return { kind: 'cancelled' };
     }
 

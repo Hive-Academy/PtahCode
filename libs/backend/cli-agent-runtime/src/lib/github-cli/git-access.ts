@@ -46,6 +46,8 @@ function checkoutMatches(context: GitAccessContext) {
       info.ino === context.storedIdentity.ino
     );
   } catch {
+    // degradation-audit: reported - an unreadable checkout is not the cloned one, so
+    // the check ends without a change of the Git settings.
     return false;
   }
 }
@@ -107,6 +109,8 @@ function scopeFor(raw: string, host: string): Scope | null | undefined {
       user: scope.username,
     };
   } catch {
+    // degradation-audit: reported - undefined means ambiguous, and the caller then
+    // refuses to change the Git settings.
     return undefined;
   }
 }

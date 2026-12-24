@@ -109,6 +109,8 @@ export function parseRepositoryTarget(
     try {
       parsedUrl = new URL(raw);
     } catch {
+      // degradation-audit: reported - null means that the text is not a repository
+      // address, and the form tells the user.
       return null;
     }
     if (

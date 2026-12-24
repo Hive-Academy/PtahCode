@@ -752,7 +752,10 @@ export class WorkspaceActivationCoordinator {
       }
       const mainId = windowHost.mainWindowId();
       return typeof mainId === 'number' ? mainId : null;
-    } catch {
+    } catch (error) {
+      // degradation-audit: reported - logged here; without a main window the
+      // activation is refused.
+      this.logWindowHostError(error);
       return null;
     }
   }
@@ -778,11 +781,19 @@ export class WorkspaceActivationCoordinator {
     );
   }
 
+  private logWindowHostError(error: unknown): void {
+    this.deps.logger?.warn('Workspace activation: the window host failed', {
+      reason: error instanceof Error ? error.message : String(error),
+    });
+  }
+
   private ensureWindowWatch(windowId: number): boolean {
     let windowHost: WorkspaceActivationWindowHost | undefined;
     try {
       windowHost = this.deps.resolveWindowHost?.();
-    } catch {
+    } catch (error) {
+      // degradation-audit: reported - logged here, and the begin call returns an error.
+      this.logWindowHostError(error);
       return false;
     }
     if (!windowHost || typeof windowHost.onWindowDestroyed !== 'function') {
@@ -796,7 +807,9 @@ export class WorkspaceActivationCoordinator {
       if (subscribed !== true) return false;
       this.watchedWindows.add(windowId);
       return true;
-    } catch {
+    } catch (error) {
+      // degradation-audit: reported - logged here, and the begin call returns an error.
+      this.logWindowHostError(error);
       return false;
     }
   }

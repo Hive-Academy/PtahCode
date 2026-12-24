@@ -75,7 +75,8 @@ export class GhProcess implements GhProcessPort {
       lock: { retain(): { release(): void } };
     },
   ) {
-    // The reaper retries loading if preloading fails.
+    // degradation-audit: reported - this only preloads; the stop loads the module
+    // again and returns unconfirmed when that fails.
     void preloadProcessTreeKill().catch(() => undefined);
   }
 
@@ -233,6 +234,7 @@ export class GhProcess implements GhProcessPort {
         timer = setTimeout(() => resolve('unconfirmed'), limit);
       });
       attempt = Promise.race([
+        // degradation-audit: reported - unconfirmed keeps the process fenced and visible.
         confirm(performance.now() + limit).catch((): Stop => 'unconfirmed'),
         deadline,
       ])
@@ -264,6 +266,8 @@ export class GhProcess implements GhProcessPort {
       try {
         pid = await child.whenSpawned;
       } catch {
+        // degradation-audit: reported - the stop decides the end of a child without a
+        // known process ID, and a failed stop stays fenced.
         void stop();
         return;
       }

@@ -102,6 +102,8 @@ export async function verifyFolderIdentity(
       platform,
     );
   } catch {
+    // degradation-audit: reported - a folder that cannot be read is not the chosen
+    // folder; the caller returns destination-expired.
     return false;
   }
 }
@@ -119,6 +121,8 @@ export async function isDirectoryWritable(
     );
     return true;
   } catch {
+    // degradation-audit: reported - the caller returns destination-not-writable to the
+    // user.
     return false;
   }
 }
@@ -130,6 +134,8 @@ export async function checkTargetAbsent(
     await lstat(childPath, { bigint: true });
     return 'exists';
   } catch (error) {
+    // degradation-audit: reported - each code maps to a failure that the user sees; an
+    // unknown error counts as exists, so nothing is overwritten.
     const code = errorCode(error);
     if (code === 'ENOENT') return 'absent';
     if (code === 'ENAMETOOLONG') return 'path-too-long';
