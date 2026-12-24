@@ -42,6 +42,7 @@ function runtime(store: SessionMetadataStore) {
     streamTaps: new WeakMap(),
     pendingUserActivity: new Map(),
     phaseBySession: new Map(),
+    pendingUserLevels: new Map(),
     restoredLeases: new Map(),
     statsOwner: {
       startNew: () => ({ generation: 1 }),

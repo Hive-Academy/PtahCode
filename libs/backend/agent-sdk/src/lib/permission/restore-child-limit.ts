@@ -100,6 +100,8 @@ export interface RestoreChildLimitInput {
   readonly sessionId: string;
   /** The id the policy is read under: the tab id of the session. */
   readonly routingId: string;
+  /** A level the resume caller gives; it can narrow the level, never widen it. */
+  readonly callerLevel?: ChildSessionLevel;
 }
 
 /** The result for a child session that has a stored record. */

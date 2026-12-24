@@ -194,9 +194,13 @@ function createMockModelService(): jest.Mocked<
 }
 
 function createMockMetadataStore(): jest.Mocked<
-  Pick<SessionMetadataStore, 'create' | 'touch' | 'get' | 'updateProvider'>
+  Pick<
+    SessionMetadataStore,
+    'create' | 'touch' | 'get' | 'updateProvider' | 'setChildUserLevel'
+  >
 > {
   return {
+    setChildUserLevel: jest.fn().mockResolvedValue('not-a-child'),
     create: jest.fn().mockResolvedValue(undefined),
     touch: jest.fn().mockResolvedValue(undefined),
     get: jest.fn().mockResolvedValue(null),
@@ -2712,7 +2716,7 @@ describe('SdkAgentAdapter', () => {
         },
       );
 
-      it('registers nothing for an unlimited record and keeps the config level', async () => {
+      it('registers nothing for an unlimited record and resumes at yolo', async () => {
         const registry = new UnattendedSessionPolicyRegistry();
         const register = jest.spyOn(registry, 'register');
         const h = setup(childRecord(limitRecord('unlimited')), registry);
@@ -2720,7 +2724,7 @@ describe('SdkAgentAdapter', () => {
 
         await h.adapter.resumeSession(
           'sess-c' as SessionId,
-          { tabId: 'tab-c', permissionLevel: 'yolo' } as AISessionConfig & {
+          { tabId: 'tab-c' } as AISessionConfig & {
             tabId: string;
           },
         );
@@ -3282,7 +3286,7 @@ describe('SdkAgentAdapter', () => {
         expect(registry.get('sess-c')?.limitedByChild).toBe(true);
       });
 
-      it('keeps writable root, allowlist and limited flag in a real registry; config yolo lifts the level', async () => {
+      it('keeps writable root, allowlist and limited flag in a real registry; a wider caller level is ignored', async () => {
         const registry = new UnattendedSessionPolicyRegistry();
         const h = setup(childRecord(limitRecord('ask')), registry);
         await h.adapter.initialize();
@@ -3304,37 +3308,215 @@ describe('SdkAgentAdapter', () => {
             limitedByChild: true,
           }),
         );
-        expect(executedLevel(h)).toBe('yolo');
+        expect(executedLevel(h)).toBe('ask');
       });
 
-      it('takes a level from the caller only as a user mode change; a relaunch without config keeps the stored level', async () => {
-        // The only input that can change the level is `config.permissionLevel`.
-        // It carries the mode the user chose in that tab. A parent session or
-        // a tool call has no path to it: it sends a message to the live
-        // child and never reopens the session with a config. A relaunch with
-        // no config always takes the stored level, and the stored policy
-        // stays registered under the tab id.
-        const registry = new UnattendedSessionPolicyRegistry();
-        const h = setup(childRecord(limitRecord('ask')), registry);
-        await h.adapter.initialize();
+      describe('level of a resumed child', () => {
+        type Level = 'ask' | 'auto-edit' | 'yolo' | 'plan';
+        const registryWithParent = (parent: Level | undefined) => {
+          const registry = new UnattendedSessionPolicyRegistry();
+          registry.setParentLevelResolver((id) =>
+            id === 'tab-parent' ? parent : undefined,
+          );
+          return registry;
+        };
+        const resume = async (
+          stored: unknown,
+          registry: UnattendedSessionPolicyRegistry,
+          callerLevel?: Level,
+        ) => {
+          const h = setup(childRecord(stored), registry);
+          await h.adapter.initialize();
+          await h.adapter.resumeSession(
+            'sess-c' as SessionId,
+            {
+              tabId: 'tab-c',
+              ...(callerLevel ? { permissionLevel: callerLevel } : {}),
+            } as AISessionConfig & { tabId: string },
+          );
+          return h;
+        };
 
-        await h.adapter.resumeSession(
-          'sess-c' as SessionId,
-          { tabId: 'tab-c', permissionLevel: 'auto-edit' } as AISessionConfig & {
-            tabId: string;
+        it('resumes at yolo with no policy when the parent was raised to yolo', async () => {
+          const registry = registryWithParent('yolo');
+          const h = await resume(limitRecord('ask'), registry);
+          expect(executedLevel(h)).toBe('yolo');
+          expect(registry.get('tab-c')).toBeUndefined();
+        });
+
+        it.each(['unlimited', 'auto-edit'] as const)(
+          'resumes a %s child at ask with a policy when the parent was lowered',
+          async (start) => {
+            const registry = registryWithParent('ask');
+            const h = await resume(limitRecord(start), registry);
+            expect(executedLevel(h)).toBe('ask');
+            expect(registry.get('tab-c')).toEqual(
+              expect.objectContaining({
+                limitedByChild: true,
+                writableRoot: '/work/tree',
+              }),
+            );
           },
         );
-        expect(executedLevel(h)).toBe('auto-edit');
-        expect(registry.get('tab-c')?.limitedByChild).toBe(true);
 
-        h.sessionLifecycle.executeQuery.mockClear();
-        await h.adapter.resumeSession(
-          'sess-c' as SessionId,
-          { tabId: 'tab-c' } as AISessionConfig & { tabId: string },
+        it.each([
+          ['yolo', 'ask', false],
+          ['ask', 'yolo', true],
+        ] as const)(
+          'the stored user level %s wins over the parent level %s',
+          async (userLevel, parent, limited) => {
+            // The registry is empty, as it is after a restart.
+            const registry = registryWithParent(parent);
+            const h = await resume(
+              { ...limitRecord('auto-edit'), userLevel },
+              registry,
+            );
+            expect(executedLevel(h)).toBe(userLevel);
+            expect(registry.get('tab-c') !== undefined).toBe(limited);
+          },
         );
-        expect(executedLevel(h)).toBe('ask');
-        expect(registry.get('tab-c')?.limitedByChild).toBe(true);
-        expect(registry.get('sess-c')).toBeUndefined();
+
+        it.each([
+          ['auto-edit', 'auto-edit'],
+          ['unlimited', 'yolo'],
+        ] as const)(
+          'takes the stored level %s when the parent cannot be read',
+          async (start, expected) => {
+            const h = await resume(
+              limitRecord(start),
+              registryWithParent(undefined),
+            );
+            expect(executedLevel(h)).toBe(expected);
+          },
+        );
+
+        it('keeps a damaged record at ask below a yolo parent and logs it', async () => {
+          const registry = registryWithParent('yolo');
+          const h = await resume({ version: 99 }, registry, 'yolo');
+          expect(executedLevel(h)).toBe('ask');
+          expect(registry.get('tab-c')).toEqual(
+            expect.objectContaining({ limitedByChild: true, bashAllowlist: [] }),
+          );
+          expect(h.logger.warn).toHaveBeenCalledWith(
+            expect.stringContaining('Stored child limit is damaged'),
+            { sessionId: 'sess-c' },
+          );
+        });
+
+        it.each([
+          ['auto-edit', 'yolo', 'auto-edit'],
+          ['auto-edit', 'plan', 'plan'],
+          ['yolo', 'ask', 'ask'],
+        ] as const)(
+          'at parent level %s a caller level %s gives %s',
+          async (parent, caller, expected) => {
+            const registry = registryWithParent(parent);
+            const h = await resume(limitRecord('ask'), registry, caller);
+            expect(executedLevel(h)).toBe(expected);
+            expect(registry.get('tab-c')?.limitedByChild).toBe(true);
+          },
+        );
+
+        it('keeps the user change after a stop and a resume of the same adapter', async () => {
+          const registry = registryWithParent('ask');
+          let limit: Record<string, unknown> = { ...limitRecord('ask') };
+          const h = setup(null, registry);
+          h.metadataStore.get.mockImplementation(
+            async () => childRecord(limit) as never,
+          );
+          h.metadataStore.setChildUserLevel.mockImplementation(
+            async (_id, userLevel) => {
+              limit = { ...limit, userLevel };
+              return 'written';
+            },
+          );
+          await h.adapter.initialize();
+          const config = { tabId: 'tab-c' } as AISessionConfig & {
+            tabId: string;
+          };
+          await h.adapter.resumeSession('sess-c' as SessionId, config);
+          for (const level of ['yolo', 'plan'] as const) {
+            h.sessionLifecycle.find.mockReturnValue({
+              tabId: 'tab-c',
+              realSessionId: 'sess-c',
+            } as never);
+            await h.adapter.setSessionPermissionLevel(
+              'tab-c' as SessionId,
+              level,
+            );
+            await h.adapter.interruptSession('tab-c' as SessionId);
+            h.sessionLifecycle.executeQuery.mockClear();
+            await h.adapter.resumeSession('sess-c' as SessionId, config);
+            expect(executedLevel(h)).toBe(level);
+            expect(registry.get('tab-c') !== undefined).toBe(level !== 'yolo');
+          }
+        });
+
+        it('keeps the policy when a live restored child is resumed again', async () => {
+          // The lease of this adapter must not count as a spawner policy.
+          const registry = registryWithParent('ask');
+          const h = await resume(limitRecord('ask'), registry);
+          await h.adapter.resumeSession(
+            'sess-c' as SessionId,
+            { tabId: 'tab-c' } as AISessionConfig & { tabId: string },
+          );
+          expect(registry.get('tab-c')?.limitedByChild).toBe(true);
+        });
+
+        it('limits a child that the spawner started at yolo once the parent is lowered', async () => {
+          const registry = registryWithParent('ask');
+          registry.register('tab-c', {
+            bashAllowlist: [],
+            writableRoot: '/work/tree',
+            denyWindowMs: 0,
+            ownerLabel: 'spawner',
+            childLabel: 'child one',
+          });
+          const h = await resume(limitRecord('unlimited'), registry);
+          expect(executedLevel(h)).toBe('ask');
+          expect(registry.get('tab-c')?.limitedByChild).toBe(true);
+        });
+
+        it('installs the policy when the spawner releases its own during the start', async () => {
+          const registry = registryWithParent('ask');
+          const release = registry.register('tab-c', {
+            bashAllowlist: [],
+            writableRoot: '/work/tree',
+            denyWindowMs: 0,
+            ownerLabel: 'spawner',
+            childLabel: 'spawned',
+            limitedByChild: true,
+          });
+          const h = setup(childRecord(limitRecord('ask')), registry);
+          await h.adapter.initialize();
+          let reads = 0;
+          h.metadataStore.get.mockImplementation(async () => {
+            // The second read is the session name, after the limit was read.
+            if (++reads === 2) release();
+            return childRecord(limitRecord('ask')) as never;
+          });
+          await h.adapter.resumeSession(
+            'sess-c' as SessionId,
+            { tabId: 'tab-c' } as AISessionConfig & { tabId: string },
+          );
+          expect(registry.get('tab-c')?.childLabel).toBe('child one');
+        });
+
+        it('resumes a child with a spawner policy and no record at the parent level, not the caller level', async () => {
+          const registry = registryWithParent('auto-edit');
+          registry.register('tab-c', {
+            bashAllowlist: [],
+            writableRoot: '/work/tree',
+            denyWindowMs: 0,
+            ownerLabel: 'spawner',
+            parentRoutingId: 'tab-parent',
+            childLabel: 'spawned',
+            limitedByChild: true,
+          });
+          const h = await resume(undefined, registry, 'yolo');
+          expect(executedLevel(h)).toBe('auto-edit');
+          expect(registry.get('tab-c')?.childLabel).toBe('spawned');
+        });
       });
 
       it('does not replace a policy already registered under the id', async () => {
@@ -4018,6 +4200,108 @@ describe('SdkAgentAdapter', () => {
     });
   });
 
+  describe('setSessionPermissionLevel() stores the user level of a child', () => {
+    it.each([
+      ['default', 'ask'],
+      ['acceptEdits', 'auto-edit'],
+      ['bypassPermissions', 'yolo'],
+      ['plan', 'plan'],
+      ['yolo', 'yolo'],
+    ] as const)('stores %s as %s under the SDK id', async (given, stored) => {
+      const h = makeAdapter();
+      h.sessionLifecycle.find.mockReturnValue({
+        tabId: 'tab-c',
+        realSessionId: 'sess-c',
+      } as never);
+      h.metadataStore.setChildUserLevel.mockResolvedValue('written');
+
+      await h.adapter.setSessionPermissionLevel('tab-c' as SessionId, given);
+
+      expect(h.sessionLifecycle.setSessionPermissionLevel).toHaveBeenCalledWith(
+        'tab-c',
+        given,
+      );
+      expect(h.metadataStore.setChildUserLevel.mock.calls).toEqual([
+        ['sess-c', stored],
+      ]);
+    });
+
+    it('creates no record for a session that is not a child', async () => {
+      const h = makeAdapter();
+      await h.adapter.setSessionPermissionLevel('sess-o' as SessionId, 'ask');
+      expect(h.metadataStore.create).not.toHaveBeenCalled();
+      expect(h.logger.warn).not.toHaveBeenCalled();
+    });
+
+    it('logs a store error and does not reject', async () => {
+      const h = makeAdapter();
+      h.metadataStore.setChildUserLevel.mockRejectedValue(new Error('disk full'));
+      await expect(
+        h.adapter.setSessionPermissionLevel('sess-c' as SessionId, 'yolo'),
+      ).resolves.toBeUndefined();
+      expect(h.logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('Could not store the permission level'),
+        { sessionId: 'sess-c', error: 'disk full' },
+      );
+    });
+
+    it('stores nothing when the live change fails', async () => {
+      const h = makeAdapter();
+      h.sessionLifecycle.setSessionPermissionLevel.mockRejectedValue(
+        new Error('no session'),
+      );
+      await expect(
+        h.adapter.setSessionPermissionLevel('sess-c' as SessionId, 'yolo'),
+      ).rejects.toThrow('no session');
+      expect(h.metadataStore.setChildUserLevel).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['keeps', false, 'yolo'],
+      ['forgets after the tab closed', true, undefined],
+    ] as const)(
+      '%s a change made before the SDK id is known',
+      async (_name, removed, expected) => {
+        const registry = new UnattendedSessionPolicyRegistry();
+        registry.register('tab_1', {
+          bashAllowlist: [],
+          writableRoot: '/work/tree',
+          denyWindowMs: 0,
+          ownerLabel: 'spawner',
+          childLabel: 'child one',
+          limitedByChild: true,
+        });
+        const h = makeAdapter({ unattendedPolicies: registry });
+        await h.adapter.initialize();
+        h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
+          sdkQuery: createFakeQuery(),
+          initialModel: 'claude',
+          abortController: new AbortController(),
+        } as ExecuteQueryResult);
+        await h.adapter.startChatSession(makeSessionConfig({ tabId: 'tab_1' }));
+        const live = {
+          tabId: 'tab_1',
+          realSessionId: null,
+          permissionLevel: 'yolo',
+        } as never;
+        h.sessionLifecycle.find.mockReturnValue(live);
+        await h.adapter.setSessionPermissionLevel('tab_1' as SessionId, 'yolo');
+        expect(h.metadataStore.setChildUserLevel).not.toHaveBeenCalled();
+        if (removed) {
+          for (const [listener] of h.sessionLifecycle.onRecordRemoved.mock.calls)
+            listener(live);
+        }
+
+        const callback =
+          h.streamTransformer.transform.mock.calls[0][0].onSessionIdResolved;
+        if (!callback) throw new Error('Expected session ID callback');
+        await callback('tab_1', 'sess-c');
+
+        expect(h.metadataStore.create.mock.calls[0][8]?.userLevel).toBe(expected);
+      },
+    );
+  });
+
   describe('executeSlashCommand()', () => {
     it('restores a saved phase on slash relaunch', async () => {
       const h = makeAdapter();
@@ -4166,7 +4450,6 @@ describe('SdkAgentAdapter', () => {
       });
 
       it.each([
-        ['an unlimited record', record({ ...limitRecord('ask'), level: 'unlimited' })],
         ['an absent record', record()],
         ['no record', null],
       ])('registers nothing and passes no level for %s', async (_name, stored) => {
@@ -4190,6 +4473,48 @@ describe('SdkAgentAdapter', () => {
         const h = await relaunch(null, registry, undefined, 'tab-c');
         expect(slashConfig(h).permissionLevel).toBe('ask');
       });
+
+      it('passes yolo and registers nothing for an unlimited record', async () => {
+        const registry = new UnattendedSessionPolicyRegistry();
+        const h = await relaunch(
+          record({ ...limitRecord('ask'), level: 'unlimited' }),
+          registry,
+          undefined,
+          'tab-c',
+        );
+        expect(slashConfig(h).permissionLevel).toBe('yolo');
+        expect(registry.get('tab-c')).toBeUndefined();
+      });
+
+      it.each([
+        // user level, parent level, live level, expected level
+        ['plan', 'yolo', undefined, 'plan'],
+        ['yolo', 'ask', undefined, 'yolo'],
+        [undefined, 'yolo', undefined, 'yolo'],
+        [undefined, 'plan', undefined, 'plan'],
+        [undefined, undefined, undefined, 'auto-edit'],
+        [undefined, 'yolo', 'ask', 'ask'],
+        [undefined, 'ask', 'yolo', 'yolo'],
+      ] as const)(
+        'user %s, parent %s, live %s relaunches at %s with the policy of that level',
+        async (userLevel, parent, live, expected) => {
+          const registry = new UnattendedSessionPolicyRegistry();
+          registry.setParentLevelResolver(() => parent);
+          const h = await relaunch(
+            record({
+              ...limitRecord('auto-edit'),
+              ...(userLevel ? { userLevel } : {}),
+            }),
+            registry,
+            live ? { permissionLevel: live } : undefined,
+            'tab-c',
+          );
+          expect(slashConfig(h).permissionLevel).toBe(expected);
+          expect(registry.get('tab-c')?.limitedByChild).toBe(
+            expected === 'yolo' ? undefined : true,
+          );
+        },
+      );
 
       it('keys the policy by sessionConfig.tabId when no top-level tabId is given', async () => {
         const registry = new UnattendedSessionPolicyRegistry();

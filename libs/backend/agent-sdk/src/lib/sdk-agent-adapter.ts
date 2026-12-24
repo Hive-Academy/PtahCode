@@ -66,11 +66,9 @@ import type { SentryService } from '@ptah-extension/vscode-core';
 import { SDK_TOKENS } from './di/tokens';
 import {
   CHILD_LIMIT_RECORD_VERSION,
-  levelOfChildLimit,
-  policyFromChildLimit,
-  readChildLimit,
   type SessionChildLimit,
 } from './permission/child-limit-record';
+import { resolveChildResume } from './permission/restore-child-limit';
 import type {
   UnattendedSessionPolicy,
   UnattendedSessionPolicyRegistry,
@@ -84,6 +82,7 @@ import { assertNotProviderSession } from './errors/auth-required.error';
 import { getActiveProviderId } from './helpers';
 import type { SessionEndCause } from './helpers/session-end-callback-registry';
 import { isRootBusy, whenRootQuiet } from './helpers/session-lifecycle/root-quiet';
+import { LEVEL_FROM_SDK_MODE } from './helpers/session-lifecycle/permission-mode-map';
 import type { EndSessionOutcome } from './helpers/session-lifecycle/session-control.service';
 import type { SessionRecord } from './helpers/session-lifecycle/session-registry.service';
 import { hasParentToolUse } from './helpers/live-session-stats-publisher';
@@ -197,9 +196,10 @@ function keyOwnerMatches(changed: string, active: string): boolean {
   );
 }
 
-/** What a stored child limit asks for, read before anything is registered. */
+/** What a start of a child asks for, read before anything is registered. */
 interface RestoredLimitPlan {
-  readonly level: 'ask' | 'auto-edit' | 'plan' | undefined;
+  /** `undefined` for a session that is not a child. */
+  readonly level: PermissionLevel | undefined;
   readonly policy: UnattendedSessionPolicy | undefined;
 }
 
@@ -208,6 +208,8 @@ interface RestoredLease {
   readonly routingId: string;
   readonly sessionId: string;
   readonly policy: UnattendedSessionPolicy;
+  /** The registry's copy, to tell this registration from a spawner's. */
+  registered: UnattendedSessionPolicy | undefined;
   /** Replaced when a failed start gives this lease back its registration. */
   dispose: () => void;
   /** The lease this one replaced; it returns if this start fails. */
@@ -296,6 +298,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
   private readonly pendingUserActivity = new Map<string, PendingUserActivity>();
   /** Phase inherited by later turns of a child session in this host process. */
   private readonly phaseBySession = new Map<string, PhaseDispatchV1>();
+  /** User levels set before the SDK id of the tab was known, by tab id. */
+  private readonly pendingUserLevels = new Map<string, PermissionLevel>();
 
   /** An `observe` throw is WARNed once per adapter, never per result. */
   private budgetObserveWarned = false;
@@ -460,6 +464,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
     this.stopBudgetCleanup = this.sessionLifecycle.onRecordRemoved((record) => {
       const keys = [record.tabId, record.realSessionId ?? record.tabId];
       this.settleBudgetTurn(this.exclusiveSessionKeys(keys, record));
+      this.pendingUserLevels.delete(record.tabId);
     });
     this.workspaceProvider.onDidChangeWorkspaceFolders(() => {
       this.handleWorkspaceChanged();
@@ -997,6 +1002,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
     this.events.emitDisposed({ timestamp: Date.now() });
     this.flushAllPendingUserActivity();
     this.phaseBySession.clear();
+    this.pendingUserLevels.clear();
     // The leases stay until the queries have stopped (disposal settled or
     // failed), so a tool call during teardown still runs under its policy.
     const disposeLeases = [...this.restoredLeases.values()];
@@ -1896,11 +1902,6 @@ export class SdkAgentAdapter implements IAgentAdapter {
       this.phaseBySession.get(sessionId as string) ??
       (config?.tabId ? this.phaseBySession.get(config.tabId) : undefined);
     const enhancedPromptsContent = config?.enhancedPromptsContent;
-    const restoredPlan = this.planRestoredLimit(
-      sessionId as string,
-      storedMetadata,
-    );
-    const permissionLevel = config?.permissionLevel ?? restoredPlan.level;
     const includePartialMessages = config?.includePartialMessages;
     const providerProfile = config?.providerProfile;
     const effectiveCliJsPath =
@@ -1958,9 +1959,19 @@ export class SdkAgentAdapter implements IAgentAdapter {
       config?.projectPath,
     );
     this.assertSharedAuthReady(providerProfile, config?.accountSelection);
-    // Last step before the start: no check after this point refuses it.
+    // Last step before the start: no check after this point refuses it. The
+    // plan and the install run with no await between them, so a policy that
+    // the spawner releases meanwhile cannot leave the child without a limit.
+    const routingId = (config?.tabId ?? sessionId) as string;
+    const restoredPlan = this.planRestoredLimit(
+      sessionId as string,
+      storedMetadata,
+      routingId,
+      config?.permissionLevel,
+    );
+    const permissionLevel = restoredPlan.level ?? config?.permissionLevel;
     started.lease = this.installRestoredLease(
-      (config?.tabId ?? sessionId) as string,
+      routingId,
       sessionId as string,
       restoredPlan,
     );
@@ -2247,7 +2258,9 @@ export class SdkAgentAdapter implements IAgentAdapter {
       ] as const;
       // A limited child's limit goes into the first write of its record, so
       // a crash or a failed second write cannot leave it unlimited on disk.
-      const childLimit = this.childLimitOf(tabId);
+      const userLevel = tabId ? this.pendingUserLevels.get(tabId) : undefined;
+      if (tabId) this.pendingUserLevels.delete(tabId);
+      const childLimit = this.childLimitOf(tabId, userLevel);
       try {
         if (childLimit) {
           await this.metadataStore.create(
@@ -2306,22 +2319,14 @@ export class SdkAgentAdapter implements IAgentAdapter {
   }
 
   /**
-   * The level of a limited child on a relaunch: the level the user set in its
-   * tab, else the stored one, else `ask`. Never the global level.
-   */
-  private limitedSlashLevel(
-    live: PermissionLevel | undefined,
-    stored: PermissionLevel | undefined,
-  ): PermissionLevel {
-    return live ?? stored ?? 'ask';
-  }
-
-  /**
    * The limit of the limited child that runs under this tab, built from its
    * registered policy and its level. `undefined` for a session that is not a
    * limited child (also a yolo child, which keeps its plain record).
    */
-  private childLimitOf(tabId: string | undefined): SessionChildLimit | undefined {
+  private childLimitOf(
+    tabId: string | undefined,
+    userLevel: PermissionLevel | undefined,
+  ): SessionChildLimit | undefined {
     if (!tabId) return undefined;
     const policy = this.unattendedPolicies?.get(tabId);
     if (policy?.limitedByChild !== true) return undefined;
@@ -2338,6 +2343,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
       childLabel: policy.childLabel,
       bashAllowlist: policy.bashAllowlist,
       denyWindowMs: policy.denyWindowMs,
+      ...(userLevel ? { userLevel } : {}),
     };
   }
 
@@ -2466,6 +2472,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
         prior.routingId,
         prior.policy,
       );
+      prior.registered = this.unattendedPolicies.get(prior.routingId);
       prior.prior = undefined;
       this.restoredLeases.set(lease.routingId, prior);
     }
@@ -2484,36 +2491,48 @@ export class SdkAgentAdapter implements IAgentAdapter {
     for (const lease of leases) this.releaseLease(lease);
   }
 
+  /** Whether the live policy of this id is the one of its lease. */
+  private leaseOwnsPolicy(routingId: string): boolean {
+    const lease = this.restoredLeases.get(routingId);
+    return (
+      lease !== undefined &&
+      this.unattendedPolicies?.get(routingId) === lease.registered
+    );
+  }
+
   /**
-   * Reads what a child limit record asks for. Registers nothing, so a start
-   * that a later check refuses leaves the live policy as it is.
+   * Reads the level and the policy that a child starts at. The shared resolver
+   * decides both. Registers nothing, so a start that a later check refuses
+   * leaves the live policy as it is.
    * No record on an older session: the user's own mode stays.
    */
   private planRestoredLimit(
     sessionId: string,
     storedMetadata: SessionMetadata | null | undefined,
+    routingId: string,
+    callerLevel: PermissionLevel | undefined,
   ): RestoredLimitPlan {
-    const childLimitRead = readChildLimit(storedMetadata?.childLimit);
-    const level = levelOfChildLimit(childLimitRead);
-    if (level === undefined) return { level: undefined, policy: undefined };
-    const policy = policyFromChildLimit(
-      childLimitRead,
-      // A damaged record gets no write root outside its own directory: the
-      // workspace id is the parent workspace, not the child worktree.
-      storedMetadata?.workingDirectory ?? '',
-    );
-    if (!this.unattendedPolicies) {
+    const resolved = resolveChildResume({
+      stored: storedMetadata,
+      registry: this.unattendedPolicies,
+      // The resolver takes a live limited policy for one of the spawner. A
+      // policy of our own lease is not: the blank id never has a policy.
+      routingId: this.leaseOwnsPolicy(routingId) ? '' : routingId,
+      callerLevel,
+    });
+    if (!resolved) return { level: undefined, policy: undefined };
+    if (resolved.policy && !this.unattendedPolicies) {
       throw new SdkError(
         'Cannot resume a limited child session: its policy registry is missing',
       );
     }
-    if (childLimitRead.status === 'damaged') {
+    if (resolved.damaged) {
       this.logger.warn(
         '[SdkAgentAdapter] Stored child limit is damaged; limited at ask',
         { sessionId },
       );
     }
-    return { level, policy };
+    return { level: resolved.level, policy: resolved.policy };
   }
 
   /**
@@ -2539,17 +2558,19 @@ export class SdkAgentAdapter implements IAgentAdapter {
       if (existing) this.releaseLease(existing);
       return undefined;
     }
-    // A policy the spawner registered stays the spawner's.
-    if (!existing && registry.get(routingId)) return undefined;
+    // The plan has no policy when the spawner owns a limited one, so a policy
+    // that is replaced here is an old lease or a spawner policy with no limit.
+    const dispose =
+      existing?.sessionId === sessionId && this.leaseOwnsPolicy(routingId)
+        ? // Same session again: keep the registration, only the lease is new.
+          existing.dispose
+        : registry.register(routingId, plan.policy);
     const lease: RestoredLease = {
       routingId,
       sessionId,
       policy: plan.policy,
-      // Same session again: keep the registration, only the lease is new.
-      dispose:
-        existing && existing.sessionId === sessionId
-          ? existing.dispose
-          : registry.register(routingId, plan.policy),
+      registered: registry.get(routingId),
+      dispose,
       prior: existing,
     };
     this.restoredLeases.set(routingId, lease);
@@ -2806,22 +2827,32 @@ export class SdkAgentAdapter implements IAgentAdapter {
     const slashRoutingId = (config.tabId ??
       config.sessionConfig?.tabId ??
       sessionId) as string;
-    const slashPlan = this.planRestoredLimit(slashCanonicalId, slashMetadata);
-    const slashRestoredLevel = slashPlan.level;
+    // The live level of the tab is the user's change or the level the child
+    // runs at now: it stays. With no live record the shared rule decides.
+    const slashLive = this.sessionLifecycle.find(sessionId as string);
+    const slashPlan = this.planRestoredLimit(
+      slashCanonicalId,
+      slashMetadata,
+      slashRoutingId,
+      slashLive?.permissionLevel,
+    );
     started.lease = this.installRestoredLease(
       slashRoutingId,
       slashCanonicalId,
-      slashPlan,
+      // A child that stays at a live yolo has no limit.
+      slashLive?.permissionLevel === 'yolo'
+        ? { level: slashPlan.level, policy: undefined }
+        : slashPlan,
     );
-    // A registered limit policy (for the routing id or the tab id) means a
-    // limited child, whatever the stored record says: it never takes the
-    // global level on a relaunch.
-    const slashLive = this.sessionLifecycle.find(sessionId as string);
+    // A limited policy under the tab id of the live record means a limited
+    // child too, when the caller gave another routing id.
     const slashLimited =
-      this.unattendedPolicies?.get(slashRoutingId)?.limitedByChild === true ||
-      (slashLive?.tabId !== undefined &&
-        this.unattendedPolicies?.get(slashLive.tabId)?.limitedByChild ===
-          true);
+      slashLive?.tabId !== undefined &&
+      this.unattendedPolicies?.get(slashLive.tabId)?.limitedByChild === true;
+    const slashLevel =
+      slashPlan.level !== undefined || slashLimited
+        ? (slashLive?.permissionLevel ?? slashPlan.level ?? 'ask')
+        : undefined;
     const relaunchPhase = slashPhase?.success
       ? slashPhase.data
       : this.phaseBySession.get(sessionId as string);
@@ -2842,14 +2873,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
       {
         phase: relaunchPhase,
         // A limited child keeps its level; it never takes the global one.
-        ...(slashRestoredLevel || slashLimited
-          ? {
-              permissionLevel: this.limitedSlashLevel(
-                slashLive?.permissionLevel,
-                slashRestoredLevel,
-              ),
-            }
-          : {}),
+        ...(slashLevel ? { permissionLevel: slashLevel } : {}),
         // A phase (child) relaunch never redelivers, whatever the caller asked.
         continuationRedelivery:
           config.continuationRedelivery === true && relaunchPhase === undefined,
@@ -3038,7 +3062,42 @@ export class SdkAgentAdapter implements IAgentAdapter {
       | 'acceptEdits'
       | 'bypassPermissions',
   ): Promise<void> {
-    return this.sessionLifecycle.setSessionPermissionLevel(sessionId, level);
+    await this.sessionLifecycle.setSessionPermissionLevel(sessionId, level);
+    await this.recordUserPermissionLevel(
+      sessionId,
+      LEVEL_FROM_SDK_MODE[level] ?? 'ask',
+    );
+  }
+
+  /**
+   * Stores the level that the user set in the tab of a child, so it wins on
+   * each later start. The store ignores a session that is not a child. A store
+   * error is logged only: the live change already applies. Call it for a user
+   * change only, never for a rollback or a change by a model.
+   */
+  async recordUserPermissionLevel(
+    sessionId: SessionId,
+    level: PermissionLevel,
+  ): Promise<void> {
+    const record = this.sessionLifecycle.find(sessionId as string);
+    if (record && !record.realSessionId) {
+      // No SDK id yet, so no stored record: the first write carries the level.
+      this.pendingUserLevels.set(record.tabId, level);
+      return;
+    }
+    const realSessionId = record?.realSessionId ?? (sessionId as string);
+    try {
+      await this.metadataStore.setChildUserLevel(realSessionId, level);
+    } catch (error: unknown) {
+      // degradation-audit: reported - the live level applies; only its persistence failed.
+      this.logger.warn(
+        '[SdkAgentAdapter] Could not store the permission level the user set in a child session',
+        {
+          sessionId: realSessionId,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
+    }
   }
 
   /**
