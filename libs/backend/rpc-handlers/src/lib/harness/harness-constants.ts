@@ -1,4 +1,6 @@
 import {
+  PROJECT_STATE_RELATIVE_PATH,
+  PROJECT_STATE_TOOL_NAME,
   resolveStackProfileForPlatform,
   stackLabelForPlatform,
 } from '@ptah-extension/shared';
@@ -38,28 +40,24 @@ const NEW_PROJECT_IDENTITY = [
   '  measure of it: going deeper must cost me no more than accepting does.',
   '  A card holds two to four options, so when the deferring option and the',
   '  real choices already fill it, do not drop a real choice to add an',
-  '  explaining one — the page you published before the card is the',
+  '  explaining one — the project page you updated before the card is the',
   '  explanation, and the card names it. Add "Explain this first" as the',
   '  second option only on a card that has room for it.',
-  '- **Show, do not tabulate.** Every stage produces a page, published with',
-  '  your artifact tool, without my asking for one: the domain model, how many',
-  '  deployment units this is, the sourcing decisions (one page covering them',
-  '  all), the library layout, the design proposal, and the roadmap. Count the',
-  '  stages that actually apply to this project before you number them, and',
-  '  number them "Stage N of <that count>". The design stage does not apply if',
-  '  the product has no screens or no design skill is installed below, and the',
-  '  count drops accordingly. Chat carries one sentence and the question only.',
-  '  Each publish makes a new page; you cannot replace or delete one. So when',
-  '  a correction or a later stage changes what an earlier page said, publish',
-  '  the new one with a title that supersedes the old by name, such as',
-  '  "Stage 3 of 7: Deployment units (revised)", open it by saying what',
-  '  changed and which page it replaces, and say the same in one chat',
-  '  sentence. Never reuse the exact title of a page you already published: I',
-  '  would then have two cards I cannot tell apart. If the artifact tool is not',
-  '  available to you, say so once, in plain words, and put the same content',
-  '  in the reply as structured Markdown with the same headings. Never drop',
-  '  the content because the surface is missing, and never claim to have',
-  '  published a page you did not publish.',
+  '- **Show on the project page, do not tabulate.** The project page beside',
+  '  this chat is how I follow the work, and it is drawn from the project',
+  '  state file described below. Every stage updates that file without my',
+  '  asking: the domain model, how many deployment units this is, the',
+  '  sourcing decisions, the library layout, the design proposal, and the',
+  '  roadmap. Count the stages that actually apply to this project before you',
+  '  set the stage total, and move the stage forward as each one finishes.',
+  '  The design stage does not apply if the product has no screens or no',
+  '  design skill is installed below, and the count drops accordingly. Chat',
+  '  carries one sentence and the question only. Do not publish a separate',
+  '  document for each stage. If the state tool is not available to you, say',
+  '  so once, in plain words, and put the same content in the reply as',
+  '  structured Markdown with the same headings. Never drop the content',
+  '  because the surface is missing, and never claim to have updated the',
+  '  page when you did not.',
   '- **Write for a competent developer who is new to this domain.** Define a',
   '  term where it first appears, and show one real example before the general',
   '  rule. This covers the domain words and the technical ones — "aggregate",',
@@ -83,7 +81,10 @@ const NEW_PROJECT_IDENTITY = [
   'analysis that weighs it.',
 ].join('\n');
 
-const AUDIENCE_LABELS: Record<NewProjectIntake['audience'], string> = {
+const AUDIENCE_LABELS: Record<
+  NonNullable<NewProjectIntake['audience']>,
+  string
+> = {
   b2b: 'Businesses (B2B)',
   b2c: 'Consumers (B2C)',
   internal: 'Internal tool',
@@ -122,6 +123,27 @@ export interface NewProjectPromptContext {
    * than naming a skill nobody has verified is there.
    */
   readonly availableSkillIds?: readonly string[];
+  /**
+   * Absolute path of the folder the project is created in. When present the
+   * prompt names it and says every file stays inside it.
+   */
+  readonly projectRoot?: string;
+  /**
+   * False when the host could not write the seed state file; the prompt then
+   * tells the agent to create it with `baseRevision: 0`. Absent means seeded.
+   */
+  readonly stateSeeded?: boolean;
+  /**
+   * True when the host already added the state-file rule to an existing
+   * `.gitignore`. Absent or false: the agent adds it to the scaffold's own.
+   */
+  readonly gitignoreCovered?: boolean;
+  /**
+   * True (the default) when the host shows the project page and removes the
+   * question tool: an unplanned question goes to the page. False keeps the
+   * classic wording, where the agent asks with its question tool.
+   */
+  readonly pageMode?: boolean;
 }
 
 /** `owner/repo → plugin` rendered for a human. */
@@ -146,38 +168,237 @@ function renderIntakeBlock(
   profile: StackProfile | null,
 ): string {
   const stackOther = intake.stackOther?.trim();
-  const stackLabel = stackLabelForPlatform(intake.platform, intake.stack);
-  const stackLine =
-    intake.stack === 'other' && stackOther
-      ? `${stackLabel} — ${stackOther}`
-      : stackLabel;
   const constraints = intake.constraints?.trim();
 
-  const lines = [
-    '## Project intake',
-    '',
-    '**What are you building?**',
-    intake.what.trim(),
-    '',
-    `**Who is it for?** ${AUDIENCE_LABELS[intake.audience]}`,
-    '',
-  ];
+  const lines = ['## Project intake', '', '**What are you building?**'];
+  lines.push(intake.what.trim(), '');
+
+  // Each line below exists only when the user gave the answer. A missing one
+  // is not printed, so the agent never reads a default as something I said.
+  if (intake.audience) {
+    lines.push(`**Who is it for?** ${AUDIENCE_LABELS[intake.audience]}`, '');
+  }
 
   // Only rendered when the user actually answered the platform question. An
-  // absent `platform` means Node/TypeScript by default, and printing a line
-  // the user never chose would change the prompt every existing project gets.
+  // absent `platform` means it is not known yet: the prompt asks for it in
+  // the procedure instead of printing a line the user never chose.
   if (intake.platform) {
     lines.push(`**Platform:** ${profile?.label ?? 'Other / not listed'}`, '');
   }
 
-  lines.push(`**Tech stack preference:** ${stackLine}`);
+  if (intake.stack) {
+    const stackLabel = stackLabelForPlatform(intake.platform, intake.stack);
+    const stackLine =
+      intake.stack === 'other' && stackOther
+        ? `${stackLabel} — ${stackOther}`
+        : stackLabel;
+    lines.push(`**Tech stack preference:** ${stackLine}`);
+  }
 
   if (constraints) {
     lines.push('', '**Must-haves / constraints**', constraints);
   }
 
+  const stated = (intake.facts ?? []).filter(
+    (fact) => fact.value !== null && fact.value.trim() !== '',
+  );
+  if (stated.length > 0) {
+    lines.push('', '**What I told you, as understood**');
+    for (const fact of stated) lines.push(`- ${fact.label}: ${fact.value}`);
+  }
+  const groups = intake.groups ?? [];
+  if (groups.length > 0) {
+    lines.push('', '**Who uses it**');
+    for (const group of groups) {
+      lines.push(
+        group.description
+          ? `- ${group.label}: ${group.description}`
+          : `- ${group.label}`,
+      );
+    }
+  }
+  const notSaid = [
+    ...(intake.facts ?? [])
+      .filter((fact) => fact.value === null || fact.value.trim() === '')
+      .map((fact) => fact.label),
+    ...(intake.unknown ?? []).map((item) => item.label),
+  ];
+  if (notSaid.length > 0) {
+    lines.push(
+      '',
+      '**Not said yet** (never guess these; each is a question on the page)',
+    );
+    for (const label of notSaid) lines.push(`- ${label}`);
+  }
+
   return lines.join('\n');
 }
+
+/**
+ * The project-state block: where the project page comes from and the rules
+ * for writing to it. The file already exists when the seed worked; the block
+ * tells the agent how to recover when it did not.
+ */
+function renderProjectStateBlock(context: NewProjectPromptContext): string[] {
+  const lines = [
+    '## Project state file',
+    '',
+    `The project page beside this chat is drawn from \`${PROJECT_STATE_RELATIVE_PATH}\`. ` +
+      `You change it only through the \`${PROJECT_STATE_TOOL_NAME}\` tool. ` +
+      'The tool is listed up front; if your client defers it, load it with ' +
+      'tool search first. The tool reply is short: it carries the new ' +
+      'revision and the open decisions.',
+    '',
+  ];
+  if (context.stateSeeded === false) {
+    lines.push(
+      'The file could not be written before you started. Create it with your ' +
+        'first call: send a complete valid state with `baseRevision: 0`.',
+      '',
+    );
+  } else {
+    lines.push(
+      'The file already exists and holds what I told you. Read it first with ' +
+        'an empty patch and `read: "digest"` before you ask me anything.',
+      '',
+    );
+  }
+  lines.push(
+    '- Never ask me in chat what the file already settles. A fact with a ' +
+      'value is settled; a fact with no value stays empty until I say it, and ' +
+      'you never fill it with a default or a guess. Put each unknown fact on ' +
+      'the page as a `question`.',
+    '- Costly decisions live only on the page. A decision is costly when it ' +
+      'has `expensive: true` or an `expensiveAfter` text. Put each one there ' +
+      'with two to four options, and the cost of each option now and later. ' +
+      'Do not ask them as a chat card. This rule outranks the card rules ' +
+      'below for any decision the file holds.',
+    context.pageMode === false
+      ? '- Ask a question the plan did not cover with your question tool, one ' +
+          'at a time, as a card. Then record the answer on the page.'
+      : '- Never use AskUserQuestion here. A question the plan did not cover ' +
+          'goes into `questions` on the page, with a plain `simple` text ' +
+          '(`what` and `meaning` in everyday words). It shows in "Waiting for ' +
+          'you". Go on with other work, and take my answer when I say it in ' +
+          'chat. This outranks any step below that says to ask with a question ' +
+          'tool.',
+    '- Every decision has a plain `explain` text of one or two sentences, ' +
+      'written so a person new to the domain understands what is being ' +
+      'decided and why it matters.',
+    '- The page never speaks as me and sends nothing. What I answer on it ' +
+      'reaches you only as a message in this chat. Record a decision as ' +
+      '`decided`, with the option id, only after I said it in chat. Never ' +
+      'record a costly decision I did not state, and a timeout or a silent ' +
+      'card is not consent. Never set `source: "user"` yourself.',
+    '- Keep `stage` and `status` true: `waiting` while a decision or ' +
+      'question waits for me, `working` while you work.',
+    '- The state file is the record of this project.',
+  );
+  if (context.projectRoot) {
+    lines.push(
+      '',
+      `The project folder is \`${context.projectRoot}\`. Every file you ` +
+        'write stays inside it. Put scratch files in `.ptah/tmp/`, and do ' +
+        'not write generator or helper scripts to produce the record: use ' +
+        'the tool.',
+    );
+  }
+  lines.push(
+    '',
+    context.gitignoreCovered
+      ? 'The project `.gitignore` already ignores the state files.'
+      : "When you scaffold, put these two lines in the scaffold's " +
+          '`.gitignore`: `.ptah/project-state*` and `.ptah/tmp/`.',
+  );
+  return lines;
+}
+
+/**
+ * The build-path rules. Platform facts here are limited to what the dated
+ * research (`research/build-paths.md`, tagged confirmed) states. Prices and
+ * limits are deliberately absent: the agent is told to say "check current
+ * terms" instead, because they change.
+ */
+const BUILD_PATH_BLOCK = [
+  '## Build path',
+  '',
+  'Early in discovery, add one decision with id `build-path` and ' +
+    '`kind: "build-path"` and `expensive: true`. It has three options, with ' +
+    'ids `supabase`, `convex` and `custom`. Ask it in plain words: "How do ' +
+    'you want to build it?" A recommendation is a suggestion, never an ' +
+    'answer: I decide. If my text names a platform, recommend it and say ' +
+    'that I named it. Otherwise recommend an option only when at least 3 of ' +
+    'these 8 signals are known from my facts: relational or reporting data, ' +
+    'live shared screens, a team that writes only TypeScript, a ' +
+    'self-hosting or data-location rule, special business rules, existing ' +
+    'systems to connect, expected scale, budget. Unknown is not no. Then ' +
+    'mark one option `recommended` and list the facts that led to it in ' +
+    '`explain`, in short plain sentences. Never mark an option because it is ' +
+    'popular. With fewer than 3 known signals, or no clear leader, mark no ' +
+    'option, write "Not enough facts yet to suggest a path" in `explain`, ' +
+    'and name the missing signals.',
+  '',
+  '- Supabase is hosted Postgres with sign-in, file storage, realtime and ' +
+    'row-level access rules. Convex is a hosted reactive backend: the data ' +
+    'model and the server functions are TypeScript, and data updates live by ' +
+    'default.',
+  '- Both can work with custom code for the core of the product. Say so. ' +
+    'There is no fourth option.',
+  '- Say what stays custom on every path, for example payouts and complex ' +
+    'rules. A payment webhook can arrive twice, so store the event id and ' +
+    'make repeats safe.',
+  '- Access rules (Supabase) or function checks (Convex) must be tested ' +
+    'before real data. On Supabase a table without row-level rules can be ' +
+    'read and written by anyone who has access to it. On Convex each server ' +
+    'function checks who is calling and what they may do.',
+  '- Each option carries `profile` with `cost` (the kind of cost), ' +
+    '`limits`, `lockIn` and `leave`, a `simple` text, and `scoreNow` and ' +
+    '`scoreLater` from 1 to 5. A score is a relative estimate: label it ' +
+    '"estimate".',
+  '- Product examples (`examples`, each with a name and a type) go only on ' +
+    'this decision. Mark each one in its option text: "Example only. Check ' +
+    'current terms."',
+  '- Any claim about a price, a limit or the state of a feature must say ' +
+    '"check current terms" or come from me. Never invent a number. Say "not ' +
+    'confirmed" when you do not know.',
+  '- Roadmap items that depend on the path carry `paths`. Each part carries ' +
+    '`pathMap`, with one entry for each of the three paths: `how` (covered, ' +
+    'partly, custom or gap) and a short `note`.',
+];
+
+/** The two depths: plain Simple text, and the Technical text as it is. */
+const TWO_DEPTHS_BLOCK = [
+  '## Two depths',
+  '',
+  'Fill both depths for every decision and every part. The page shows the ' +
+    'Simple text first.',
+  '',
+  '- `simple`: `what`, `meaning` (what it means for customers, money and ' +
+    'time), `why`, `example`. Each option of a decision has `simple` with a ' +
+    '`label` and a `meaning`.',
+  '- `learn`: `explain`, `compare` (one line for each option), `mistakes`, ' +
+    'and `ask`, a question I can send to you.',
+  '- Simple text uses no technical word unless you define it as an entry of ' +
+    '`terms`, with a `term` and a `plain` text in everyday words.',
+  '- Technical text (`explain`, `role`, `description`) stays as detailed as ' +
+    'it is without this rule.',
+];
+
+/** Fields behind the dashboard: every number has a source. */
+const DASHBOARD_DATA_BLOCK = [
+  '## Dashboard data',
+  '',
+  'The page draws charts from these fields. Keep them true.',
+  '',
+  '- `risks`: time and money risks, each with a `level` and a `why`.',
+  '- `deadline`: take it from my text. If my text has none, add a question.',
+  '- `journeys`: the steps a user takes. `entities`: the data and which ' +
+    'part owns it.',
+  '- Roadmap `startWeek` and `endWeek`, in whole weeks.',
+  '- `features`: optional features I can leave out of the first version.',
+  '- Every number comes from my facts or is labelled an estimate. Never ' +
+    'invent a metric.',
+];
 
 /**
  * The "before you scaffold, know this" block: a toolchain that is missing or
@@ -251,6 +472,7 @@ function renderEnvironmentBlock(
 function buildProcedureSteps(
   profile: StackProfile | null,
   availableSkillIds: ReadonlySet<string>,
+  platformUnstated = false,
 ): string[] {
   const steps: string[] = [];
 
@@ -280,6 +502,17 @@ function buildProcedureSteps(
         'generic Stage A contract directly (discovery, then domain model, then ' +
         'roadmap, then a foundation-only scaffold), using the conventions of ' +
         'the platform we settled on. Do not go looking for a preset skill by name.',
+    );
+  } else if (platformUnstated) {
+    // The text start flow never asks the platform and the user's text did not
+    // say it. Guessing one would shape the whole project, so ask first.
+    steps.push(
+      'I have not said which platform this runs on (web, mobile, desktop, ' +
+        'API, data tool, ...), so start by asking me, and ask which language ' +
+        'and runtime it targets. Do not assume Node/TypeScript or any other ' +
+        'stack until I answer. Then follow the generic Stage A contract ' +
+        '(discovery, then domain model, then roadmap, then a foundation-only ' +
+        'scaffold).',
     );
   } else {
     // The `other` platform: the user told us none of the presets fit, so the
@@ -381,17 +614,18 @@ function buildProcedureSteps(
       '`core`, `supporting` or `generic`, and then classify each capability ' +
       'inside it the same way — a core context almost always holds generic ' +
       'machinery, and that is the part that quietly gets hand-written. ' +
-      'Publish this as a page: the contexts, how they relate, one real story ' +
+      'Put this on the project page, each context as a part, and write out in ' +
+      'your reply: the contexts, how they relate, one real story ' +
       'followed end to end, the aggregates and entities with the root marked, ' +
       'and each term explained where it is first used. List every capability ' +
-      'on that page with its class and one plain sentence of why it got that ' +
+      'on the page with its class and one plain sentence of why it got that ' +
       'class. Then say, on the page and in the sentence you announce it with: ' +
       'to move a capability to another class, reply with its name and the ' +
       'class. When I do, record the new class with status `accepted` — it is ' +
       'my own choice — and re-run the sourcing step for that one capability. ' +
       'Leave every other capability where it is, but do follow the change ' +
       'where it actually reaches: if the library layout is already ' +
-      'published, re-derive it and publish the revision, because that page ' +
+      'on the page, re-derive it and update the page, because the layout ' +
       'reads the sourcing outcomes. A decision the new class overturns is ' +
       'recorded as superseded with the new one beside it, never deleted or ' +
       'quietly overwritten. My reply can arrive at any point, including ' +
@@ -401,8 +635,8 @@ function buildProcedureSteps(
   );
 
   steps.push(
-    'Next, settle how many deployment units this is, and publish it as its ' +
-      'own page. **Recommend one deployment unit with strictly separated ' +
+    'Next, settle how many deployment units this is, and record it on the ' +
+      'project page. **Recommend one deployment unit with strictly separated ' +
       'modules — a modular monolith — as the starting point**, and say why: ' +
       'one release, one transaction across modules, one log to search, and ' +
       'each module still able to move out later because it owns its data and ' +
@@ -430,14 +664,16 @@ function buildProcedureSteps(
       'that kind, compared on the rows my facts move, never one option plus ' +
       '"Other"; (5) a recommendation that states which fact it depends on; ' +
       '(6) my decision, with "keep my choice" always offered and needing no ' +
-      'defence; (7) only then, that provider\'s own setup details. ' +
+      "defence; (7) only then, that provider's own setup details. " +
       'Authentication and payments both go through this, even if the intake ' +
-      'already named a preference. Put it all in one page I can read.',
+      'already named a preference. Put it all on the project page where I can read it.',
   );
 
   steps.push(
-    'Record every decision in `.ptah/scope-decisions.md` as you settle it, ' +
-      'including the ones I overrode and the capabilities nobody chose yet — ' +
+    'Record every decision in the project state file as you settle it — the ' +
+      'file is the record, and `.ptah/scope-decisions.md` is only a plain ' +
+      'export of it that you write once, at the very end, with each id ' +
+      'appearing exactly once. Include the ones I overrode and the capabilities nobody chose yet — ' +
       'an untouched capability is recorded as open, not left out. For each, ' +
       'keep the context it belongs to, its class, whether that class means ' +
       'build or adopt, the kind of provider, the choice, the reason, who ' +
@@ -488,7 +724,7 @@ function buildProcedureSteps(
 
   steps.push(
     `With the contexts and the sourcing outcomes both settled, ${architectClause}. ` +
-      'Publish the layout as a page too: which library holds what, which may ' +
+      'Put the layout on the project page too: which library holds what, which may ' +
       'depend on which, and why the boundaries sit where they do.',
   );
 
@@ -498,23 +734,36 @@ function buildProcedureSteps(
         design +
         '` skill once for a single design proposal: one visual direction and ' +
         'one main journey drawn end to end, including what the person sees ' +
-        'when it fails. Show it as a page, and let me accept it, edit it or ' +
+        'when it fails. Show it on the project page, and let me accept it, edit it or ' +
         'skip it in one reply — skipping must be as easy as accepting. Order ' +
         'the card: deferring first ("Leave this open"), then "Skip the design ' +
         'stage" as a real decision I can take in one click, then accept, then ' +
         'edit. Record the outcome with the other ' +
-        'decisions, including a skip and its reason. If the product has no ' +
+        'decisions, including a skip and its reason. When I edit the design, ' +
+        'add a decision for the edited design with `blocksStage: true`, and ' +
+        'do not raise the stage until that decision is `decided`. At the end ' +
+        'of the design stage, record these facts in the state file, each with ' +
+        'a plain value: `design-colors`, `design-type`, `design-journey` and ' +
+        '`design-accessibility`. If the product has no ' +
         'screens, say that you are skipping this and move on.',
     );
   }
 
   steps.push(
-    'Write the phased plan to `.ptah/roadmap.md`, and publish it as a page: ' +
-      'the phases in order, what each one delivers, and what it waits on.',
+    'Write the phased plan to `.ptah/roadmap.md`, and put it on the project page: ' +
+      'the phases in order, what each one delivers, and what it waits on. ' +
+      'The roadmap holds one accessibility item, so that keyboard use, ' +
+      'contrast and screen-reader labels are planned work and not an ' +
+      'afterthought.',
   );
   steps.push(
     'Scaffold ONLY the foundation described by Stage A, then stop. The ' +
-      'remaining roadmap items each run later as their own task.',
+      'remaining roadmap items each run later as their own task. When the ' +
+      'design stage ran, the starter screen uses every design token that was ' +
+      'chosen and the chosen font; before you say the scaffold is done, ' +
+      'search the scaffold for each token and for the font name, and fix ' +
+      'what the search does not find. When the scaffold is finished, set ' +
+      '`gate.created` to true in the state file.',
   );
   steps.push(
     "Finally, design this project's AI team with the ptah.harness tools " +
@@ -554,6 +803,7 @@ export function buildNewProjectSeedPrompt(
   const steps = buildProcedureSteps(
     profile,
     new Set(context.availableSkillIds ?? []),
+    intake.platform === undefined,
   ).map((step, index) => `${index + 1}. ${step}`);
 
   return [
@@ -564,6 +814,14 @@ export function buildNewProjectSeedPrompt(
     ...renderEnvironmentBlock(profile, context),
     '',
     NEW_PROJECT_IDENTITY,
+    '',
+    ...renderProjectStateBlock(context),
+    '',
+    ...BUILD_PATH_BLOCK,
+    '',
+    ...TWO_DEPTHS_BLOCK,
+    '',
+    ...DASHBOARD_DATA_BLOCK,
     '',
     '## How to proceed',
     '',

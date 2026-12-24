@@ -60,6 +60,8 @@ export const LIMITED_CHILD_PROMPTED_PTAH_TOOLS: ReadonlySet<string> = new Set(
     'ptah_task_cleanup_completed',
     'ptah_task_close_out',
     'ptah_json_validate',
+    // Writes the project state file of the workspace, like ptah_json_validate.
+    'ptah_project_state_update',
     'ptah_web_search',
     'ptah_lane_usage',
     // Steering tools take any lane id of the workspace and have no owner check

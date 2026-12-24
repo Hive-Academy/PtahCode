@@ -7,7 +7,10 @@ import type { SentryService } from '@ptah-extension/vscode-core';
 import { SDK_TOKENS } from '../di/tokens';
 import { readChildLimit } from '../permission/child-limit-record';
 import { SdkError, SessionNotActiveError } from '../errors';
-import { SessionMetadataStore } from '../session-metadata-store';
+import {
+  SessionMetadataStore,
+  sessionQuestionCards,
+} from '../session-metadata-store';
 import { MESSAGE_ID_NOT_FOUND_PHRASE } from '../session-history-reader.service';
 import type { SessionHistoryReaderService } from '../session-history-reader.service';
 import type {
@@ -153,7 +156,7 @@ export class SessionForkService {
       // the same write that creates the record, so no copy of a limited child
       // exists on disk without it, even after a crash or a failed write. A
       // damaged record never reaches here: it is refused above.
-      const forkArgs = [
+      await this.metadataStore.create(
         result.sessionId,
         workspaceId,
         forkName,
@@ -162,12 +165,11 @@ export class SessionForkService {
         undefined,
         undefined,
         sourceMetadata?.phase,
-      ] as const;
-      if (sourceMetadata?.childLimit !== undefined) {
-        await this.metadataStore.create(...forkArgs, sourceMetadata.childLimit);
-      } else {
-        await this.metadataStore.create(...forkArgs);
-      }
+        sourceMetadata?.childLimit,
+        // A fork of a wizard session is a wizard session: its resume keeps
+        // the questions on the project page.
+        sessionQuestionCards(sourceMetadata),
+      );
       // Both ids are SDK session UUIDs: the SDK-issued fork id and the source
       // id the SDK just forked from. The port never throws.
       this.recorder?.recordLineage({

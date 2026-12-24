@@ -1693,6 +1693,10 @@ describe('SdkAgentAdapter', () => {
           'created',
           undefined,
           undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
         );
       },
     );
@@ -1724,8 +1728,41 @@ describe('SdkAgentAdapter', () => {
         'created',
         undefined,
         'openrouter',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
       );
     });
+
+    it.each([
+      ['page', true],
+      ['cards', false],
+      [undefined, false],
+    ] as const)(
+      'stores the question mode only for a project-page session (%s)',
+      async (questionCards, stored) => {
+        const h = makeAdapter();
+        await h.adapter.initialize();
+        h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
+          sdkQuery: createFakeQuery(),
+          initialModel: 'claude-sonnet-4-20250514',
+          abortController: new AbortController(),
+        } as ExecuteQueryResult);
+        await h.adapter.startChatSession({
+          ...makeSessionConfig(),
+          ...(questionCards ? { questionCards } : {}),
+        });
+        const resolved =
+          h.streamTransformer.transform.mock.calls[0][0].onSessionIdResolved;
+        if (!resolved) throw new Error('Expected session ID callback');
+        await resolved('tab_1', 'resolved-session-id');
+        const created = h.metadataStore.create.mock.calls[0];
+        // Written with the record, as its last argument.
+        expect(created[8]).toBeUndefined();
+        expect(created[9]).toBe(stored ? 'page' : undefined);
+      },
+    );
 
     it('rejects a new session when creating metadata fails', async () => {
       const h = makeAdapter();
@@ -1749,7 +1786,7 @@ describe('SdkAgentAdapter', () => {
       expect(resolved).not.toHaveBeenCalled();
     });
 
-    it('creates the record of a limited child with its limit in the same write', async () => {
+    it.each([undefined, 'page'] as const)('creates the record of a limited child with its limit in the same write (question cards: %s)', async (questionCards) => {
       const registry = new UnattendedSessionPolicyRegistry();
       registry.register('tab_1', {
         bashAllowlist: ['git status'],
@@ -1767,7 +1804,10 @@ describe('SdkAgentAdapter', () => {
         initialModel: 'claude',
         abortController: new AbortController(),
       } as ExecuteQueryResult);
-      await h.adapter.startChatSession(makeSessionConfig());
+      await h.adapter.startChatSession({
+        ...makeSessionConfig(),
+        ...(questionCards ? { questionCards } : {}),
+      });
       h.sessionLifecycle.find.mockReturnValue({
         tabId: 'tab_1',
         realSessionId: null,
@@ -1787,6 +1827,7 @@ describe('SdkAgentAdapter', () => {
         bashAllowlist: ['git status'],
         denyWindowMs: 0,
       });
+      expect(h.metadataStore.create.mock.calls[0][9]).toBe(questionCards);
     });
 
     describe('policy shaped like the one the session spawner registers', () => {
@@ -1851,7 +1892,8 @@ describe('SdkAgentAdapter', () => {
       it('writes a plain record for a yolo child', async () => {
         const h = await firstCreate(false, 'yolo', 'tab_child');
         expect(h.metadataStore.create).toHaveBeenCalledTimes(1);
-        expect(h.metadataStore.create.mock.calls[0]).toHaveLength(6);
+        expect(h.metadataStore.create.mock.calls[0][8]).toBeUndefined();
+        expect(h.metadataStore.create.mock.calls[0][9]).toBeUndefined();
       });
     });
 
@@ -1908,6 +1950,10 @@ describe('SdkAgentAdapter', () => {
         'created',
         undefined,
         undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
       );
     });
 
@@ -1941,6 +1987,10 @@ describe('SdkAgentAdapter', () => {
         '/fake/workspace',
         userName,
         'created',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
         undefined,
         undefined,
       );
@@ -1985,6 +2035,10 @@ describe('SdkAgentAdapter', () => {
           'created',
           '/root/.claude-worktrees/x',
           undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
         );
       });
 
@@ -2013,6 +2067,10 @@ describe('SdkAgentAdapter', () => {
             '/fake/workspace',
             'Plain',
             'created',
+            undefined,
+            undefined,
+            undefined,
+            undefined,
             undefined,
             undefined,
           );

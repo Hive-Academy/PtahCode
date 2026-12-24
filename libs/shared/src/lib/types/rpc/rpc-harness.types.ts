@@ -8,6 +8,7 @@
 import type { FlatStreamEventUnion } from '../execution';
 import type { McpInstallTarget, McpServerConfig } from '../mcp-directory.types';
 import type { StackProfileId } from '../stack-profile.types';
+import type { ProjectFact, ProjectGroup } from '../project-state.types';
 import type {
   ExternalPluginRef,
   ToolchainProbeResult,
@@ -491,8 +492,11 @@ export function isNewProjectStack(value: string): value is NewProjectStack {
 export interface NewProjectIntake {
   /** "What are you building?" — required, freeform. */
   what: string;
-  /** "Who is it for?" */
-  audience: NewProjectAudience;
+  /**
+   * "Who is it for?" Optional: the start screen leaves it out when the user did
+   * not say, and the seed then records the fact as unknown instead of guessing.
+   */
+  audience?: NewProjectAudience;
   /** "Must-haves / constraints" — optional, freeform. */
   constraints?: string;
   /**
@@ -506,15 +510,37 @@ export interface NewProjectIntake {
    * field existed.
    */
   platform?: NewProjectPlatform;
-  /** Stack preference; `recommend` defers the choice to the agent. */
-  stack: NewProjectStack;
+  /**
+   * Stack preference; `recommend` defers the choice to the agent. Optional:
+   * absent means the user has not chosen, and no default is written in.
+   */
+  stack?: NewProjectStack;
   /** Free text captured when `stack === 'other'`. */
   stackOther?: string;
+  /** Facts the start screen understood from the text, after the user's edits. */
+  facts?: ProjectFact[];
+  /** User groups the start screen understood from the text. */
+  groups?: ProjectGroup[];
+  /** Things the text did not say. The seed records each as a fact with no value. */
+  unknown?: NewProjectUnknownFact[];
+}
+
+/** A fact the start screen could not fill from the text. */
+export interface NewProjectUnknownFact {
+  id: string;
+  label: string;
+  why?: string;
 }
 
 /** harness:start-new-project — hand the New Project flow off to the chat surface */
 export interface HarnessStartNewProjectParams {
   intake: NewProjectIntake;
+  /**
+   * The workspace folder the project is created in, pinned like
+   * `HarnessInitializeParams.workspaceRoot`. The host refuses a folder that is
+   * not open. The seed state file is written to this folder.
+   */
+  workspaceRoot?: string;
 }
 export type HarnessStartNewProjectResult =
   | {
@@ -527,6 +553,8 @@ export type HarnessStartNewProjectResult =
         availableSkillIds: string[];
       };
       toolchain?: ToolchainProbeResult;
+      /** False when the seed state file could not be written; the prompt then says to create it. */
+      stateSeeded: boolean;
     }
   | { success: false; error: string };
 
@@ -552,7 +580,8 @@ export type HarnessStreamOperation =
   | 'suggest-config'
   | 'design-agents'
   | 'generate-skills'
-  | 'generate-document';
+  | 'generate-document'
+  | 'extract-new-project-facts';
 
 /** Streaming event payload broadcast from backend during harness operations */
 export interface HarnessStreamPayload {

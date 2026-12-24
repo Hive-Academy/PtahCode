@@ -43,6 +43,7 @@ import {
   isCodexConnectionId,
   nativeSessionCredentialKind,
   resolveNativeSessionProvider,
+  type ChatQuestionCards,
   type NativeSessionRestoreInput,
   type PhaseDispatchV1,
   type SessionCredentialKind,
@@ -799,6 +800,26 @@ export interface SessionMetadata extends SessionEvidence {
    * A later save never replaces a value that is already stored.
    */
   readonly childLimit?: SessionChildLimit;
+
+  /**
+   * `page` for a session that started with its questions on the project page
+   * (the New Project wizard). Written only for such sessions, so a normal chat
+   * never carries it. Optional: older records and older readers ignore it. Read
+   * it through {@link sessionQuestionCards}, which drops any other value. The
+   * per-turn `cards` override is never stored.
+   */
+  readonly questionCards?: 'page';
+}
+
+/**
+ * The stored question-card mode of a session, or `undefined` when the record
+ * has none or holds a value this build does not know. An unknown value is
+ * dropped, never an error: the record stays readable.
+ */
+export function sessionQuestionCards(
+  metadata: Pick<SessionMetadata, 'questionCards'> | null | undefined,
+): 'page' | undefined {
+  return metadata?.questionCards === 'page' ? 'page' : undefined;
 }
 
 export type SessionPluginConfigAncestorRootsRead =
@@ -1767,12 +1788,15 @@ export class SessionMetadataStore {
    * A non-empty `title` (the caller's chat title, the way `create` receives the
    * Claude name) fills a missing name and replaces a name that is still the
    * session id; a stored name that differs from the session id always wins.
+   * `questionCards: 'page'` is stored in the same queued write as the identity,
+   * so a failed or concurrent write never leaves the mode out of the row.
    */
   async updateCodexExecution(
     sessionId: SessionId,
     updater: (current: CodexExecution | undefined) => CodexExecution,
     thread?: CodexThreadRecordUpdater,
     title?: string,
+    questionCards?: ChatQuestionCards,
   ): Promise<void> {
     const startLineage = this.codexStartLineage.getStore();
     let kind: SessionMetadataChangeKind = 'created';
@@ -1895,6 +1919,7 @@ export class SessionMetadataStore {
         workspaceId,
         providerId: existing?.providerId ?? stored?.providerId ?? execution.providerId,
         codexExecution: stored ?? execution,
+        ...(questionCards === 'page' ? { questionCards: 'page' as const } : {}),
         ...(!stored ? { credentialKind: nativeSessionCredentialKind(execution.providerId) } : {}),
         ...(existing?.codexUsageCheckpoint
           ? { codexUsageCheckpoint: existing.codexUsageCheckpoint }
@@ -2416,6 +2441,9 @@ export class SessionMetadataStore {
               childLevel,
             ),
           }
+        : {}),
+      ...(metadata.questionCards === undefined && sessionQuestionCards(existing)
+        ? { questionCards: sessionQuestionCards(existing) }
         : {}),
       ...(existing?.cliSessions && !metadata.cliSessions
         ? { cliSessions: existing.cliSessions }
@@ -3420,6 +3448,7 @@ export class SessionMetadataStore {
     pluginConfigAncestorRoots?: readonly string[],
     phase?: PhaseDispatchV1,
     childLimit?: SessionChildLimit,
+    questionCards?: ChatQuestionCards,
   ): Promise<SessionMetadata> {
     // Same invariant SessionRegistry.bindRealSessionId enforces on the same
     // value three lines away in SdkAgentAdapter. A record keyed by '' is not a
@@ -3447,6 +3476,9 @@ export class SessionMetadataStore {
           // A limit given with the create is kept only when none is stored.
           ...(childLimit !== undefined && existing.childLimit === undefined
             ? { childLimit }
+            : {}),
+          ...(questionCards === 'page'
+            ? { questionCards: 'page' as const }
             : {}),
           ...(phase ? { phase } : {}),
           phaseState:
@@ -3491,6 +3523,9 @@ export class SessionMetadataStore {
           : {}),
         // The limit goes into the first write, so no record exists without it.
         ...(childLimit !== undefined ? { childLimit } : {}),
+        // Written with the record itself, so a crash cannot leave a page
+        // session without its mode.
+        ...(questionCards === 'page' ? { questionCards: 'page' as const } : {}),
       };
       await this._saveInternal(metadata);
       this.logger.info(

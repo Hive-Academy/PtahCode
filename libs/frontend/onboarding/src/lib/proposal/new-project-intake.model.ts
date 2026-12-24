@@ -59,15 +59,18 @@ export function isNewProjectIntakeValid(
   const audience = value['audience'];
   const stack = value['stack'];
   const platform = value['platform'];
+  // `audience` and `stack` are optional: the start screen leaves them out when
+  // the user did not say, and the seed records them as unknown.
   return (
     typeof value['what'] === 'string' &&
     !!value['what'].trim() &&
-    (audience === 'b2b' ||
+    (audience === undefined ||
+      audience === 'b2b' ||
       audience === 'b2c' ||
       audience === 'internal' ||
       audience === 'unsure') &&
-    typeof stack === 'string' &&
-    isNewProjectStack(stack) &&
+    (stack === undefined ||
+      (typeof stack === 'string' && isNewProjectStack(stack))) &&
     (platform === undefined ||
       NEW_PROJECT_PLATFORM_OPTIONS.some(
         (option) => option.value === platform,
@@ -75,7 +78,8 @@ export function isNewProjectIntakeValid(
     (value['constraints'] === undefined ||
       typeof value['constraints'] === 'string') &&
     (stack !== 'other' ||
-      (typeof value['stackOther'] === 'string' && !!value['stackOther'].trim()))
+      (typeof value['stackOther'] === 'string' &&
+        !!value['stackOther'].trim()))
   );
 }
 
@@ -93,22 +97,27 @@ function labelFor(
  * transcript bubble while the full seed prompt stays in `firstMessagePreamble`.
  */
 export function formatIntakeSummary(intake: NewProjectIntake): string {
-  const stackLabel =
-    intake.stack === 'other' && intake.stackOther?.trim()
-      ? intake.stackOther.trim()
-      : stackLabelForPlatform(intake.platform, intake.stack);
+  const lines = [intake.what.trim()];
 
-  const lines = [
-    intake.what.trim(),
-    '',
-    `Who it's for: ${labelFor(NEW_PROJECT_AUDIENCE_OPTIONS, intake.audience)}`,
-  ];
+  // A value the user did not give is left out, never shown as a default.
+  if (intake.audience !== undefined) {
+    lines.push(
+      '',
+      `Who it's for: ${labelFor(NEW_PROJECT_AUDIENCE_OPTIONS, intake.audience)}`,
+    );
+  }
 
   if (intake.platform) {
     lines.push(`Platform: ${platformLabel(intake.platform)}`);
   }
 
-  lines.push(`Stack: ${stackLabel}`);
+  if (intake.stack !== undefined) {
+    const stackLabel =
+      intake.stack === 'other' && intake.stackOther?.trim()
+        ? intake.stackOther.trim()
+        : stackLabelForPlatform(intake.platform, intake.stack);
+    lines.push(`Stack: ${stackLabel}`);
+  }
 
   const constraints = intake.constraints?.trim();
   if (constraints) {

@@ -15,6 +15,7 @@ import {
 } from './ready/ready-settings-step.page';
 import { OnboardingShellComponent } from './shell/onboarding-shell.component';
 import { NewProjectIntakePage } from './proposal/new-project-intake.page';
+import { ProjectStartPage } from './proposal/project-start.page';
 import { TeamBuilderStartPage } from './proposal/team-builder-start.page';
 
 /**
@@ -94,9 +95,15 @@ export const ONBOARDING_ROUTES: Routes = [
         data: { crumb: 'Project guidance', standalone: true },
       },
       {
+        // The start screen is the default. The classic form stays reachable
+        // under "Advanced" for one release. Both live below one `new-project`
+        // path so the shell treats them as the same entry page.
         path: 'new-project',
-        component: NewProjectIntakePage,
         data: { crumb: 'New project' },
+        children: [
+          { path: '', pathMatch: 'full', component: ProjectStartPage },
+          { path: 'classic', component: NewProjectIntakePage },
+        ],
       },
       {
         path: 'team-builder',

@@ -673,6 +673,23 @@ describe('ChatSessionService — SDK launch identity (TASK_2026_584)', () => {
       expect(config['enhancedPromptsContent']).toBe('enhanced prompt body');
       expect('permissionLevel' in config).toBe(false);
     });
+    it('carries questionCards into the start config only when the request has it', async () => {
+      const withFlag = makeHarness();
+      await withFlag.service.startSession({
+        tabId: 'tab-1',
+        prompt: 'Hello',
+        workspacePath: ROOT,
+        questionCards: 'page',
+      });
+      expect(startConfig(withFlag)['questionCards']).toBe('page');
+      const without = makeHarness();
+      await without.service.startSession({
+        tabId: 'tab-1',
+        prompt: 'Hello',
+        workspacePath: ROOT,
+      });
+      expect('questionCards' in startConfig(without)).toBe(false);
+    });
     it('resolves prompts, provider profile and output style for the workspace path', async () => {
       const h = makeHarness();
       await h.service.startSession({

@@ -74,6 +74,10 @@ import {
   CRON_UNATTENDED_DENY_MESSAGE,
   isCronMutatingTool,
 } from './permission/cron-tool-policy';
+import {
+  PAGE_QUESTION_DENY_MESSAGE,
+  PageQuestionPolicy,
+} from './permission/page-question-policy';
 import type {
   UnattendedSessionPolicy,
   UnattendedSessionPolicyRegistry,
@@ -353,6 +357,8 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
    */
   private readonly unattendedRequestIds = new Set<string>();
 
+  private readonly pageQuestions = new PageQuestionPolicy();
+
   private readonly askUserQuestion: AskUserQuestionService;
   private readonly exitPlanMode: ExitPlanModeService;
 
@@ -424,6 +430,15 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     );
 
     this.initializePermissionEmitter();
+  }
+
+  /**
+   * Mark `tabId` as a session whose questions go to the project page:
+   * `AskUserQuestion` is denied there. Returns the release function; the
+   * query builder calls it when the query ends.
+   */
+  holdPageQuestions(tabId: string): () => void {
+    return this.pageQuestions.hold(tabId);
   }
 
   setPermissionLevel(level: PermissionLevel): void {
@@ -722,6 +737,11 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
      * prompt. Omitted by callers with no record; those behave as before.
      */
     sessionIdResolver?: () => string | undefined,
+    /**
+     * Raw tab id scoped exclusively to page-question hold checks when a
+     * non-UUID tab cannot pass `tabId` and must not feed `unattendedPolicies`.
+     */
+    pageQuestionHint?: string,
   ): CanUseTool {
     let prompted = false;
     const resolveSessionId = (): SessionId | undefined => {
@@ -927,6 +947,10 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       }
 
       if (toolName === 'AskUserQuestion') {
+        const denial = this.pageQuestionDenial(
+          pageQuestionHint ?? routingHint ?? tabId,
+        );
+        if (denial) return denial;
         this.logger.debug(
           `[SdkPermissionHandler] Handling AskUserQuestion tool request (bypasses all auto-approval)`,
         );
@@ -1191,6 +1215,8 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     if (toolName === 'AskUserQuestion') {
       const parentTabId = this.liveParentTabId(policy);
       if (parentTabId) {
+        const denial = this.pageQuestionDenial(parentTabId);
+        if (denial) return denial;
         this.logger.debug(
           `[SdkPermissionHandler] Routing child AskUserQuestion to its live parent tab`,
           { parentRoutingId: policy.parentRoutingId },
@@ -1353,6 +1379,20 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     return {
       behavior: 'deny' as const,
       message: `${policyDenyMessage}\n\nPrompt outcome: ${result.message}`,
+      interrupt: false,
+    };
+  }
+
+  private pageQuestionDenial(
+    tabId: string | undefined,
+  ): PermissionResult | undefined {
+    if (!this.pageQuestions.has(tabId)) return undefined;
+    this.logger.debug(
+      '[SdkPermissionHandler] Denied AskUserQuestion: this session asks on the project page',
+    );
+    return {
+      behavior: 'deny',
+      message: PAGE_QUESTION_DENY_MESSAGE,
       interrupt: false,
     };
   }

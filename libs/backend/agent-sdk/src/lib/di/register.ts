@@ -1399,15 +1399,41 @@ export function registerCodexChatServices(
           SDK_TOKENS.SESSION_RUNTIME_IDENTITY_LOOKUP,
         );
       if (!identities) return null;
+      const permissionHandler = c.isRegistered(
+        SDK_TOKENS.SDK_PERMISSION_HANDLER,
+        true,
+      )
+        ? c.resolve<SdkPermissionHandler>(SDK_TOKENS.SDK_PERMISSION_HANDLER)
+        : undefined;
       return new CodexChatAdapter(
         {
           ...ports,
+          ...(ports.holdPageQuestions
+            ? {}
+            : typeof permissionHandler?.holdPageQuestions === 'function'
+              ? {
+                  holdPageQuestions: (tabId: string) =>
+                    permissionHandler.holdPageQuestions(tabId),
+                }
+              : {}),
           logger: c.resolve<Logger>(TOKENS.LOGGER),
           approvals: c.resolve<SessionApprovalRouter>(
             SDK_TOKENS.SESSION_APPROVAL_ROUTER,
           ),
           metadata: {
             ...createCodexChatMetadataPort(identities),
+            // The host port stores the page-question mode with the session row.
+            ...(ports.metadata.readQuestionCards
+              ? { readQuestionCards: ports.metadata.readQuestionCards }
+              : {}),
+            // One queued write stores the identity, the title and the mode.
+            save: (sessionId, identity, title, questionCards) =>
+              createCodexChatMetadataPort(identities).save(
+                sessionId,
+                identity,
+                title,
+                questionCards,
+              ),
             readUsage: ports.metadata.readUsage,
             persistUsage: ports.metadata.persistUsage,
             persistDuration: ports.metadata.persistDuration,

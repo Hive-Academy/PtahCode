@@ -467,9 +467,7 @@ export class CanvasLaneViewComponent {
       () => {
         const target = this.opener?.isConnected
           ? this.opener
-          : ((this.host.nativeElement.querySelector(
-              'ptah-canvas-detail-transcript textarea, ptah-canvas-detail-transcript [contenteditable="true"]',
-            ) as HTMLElement | null) ??
+          : (this.chatInput() ??
             (this.host.nativeElement.querySelector(
               'ptah-canvas-detail-transcript',
             ) as HTMLElement | null));
@@ -478,6 +476,21 @@ export class CanvasLaneViewComponent {
       },
       { injector: this.injector },
     );
+  }
+
+  /**
+   * The first text box of the chat. A project page in the same transcript has
+   * its own fields (answers, search): they are not the chat box. The chat is
+   * projected into `ptah-project-page-host`, so the filter names the page.
+   */
+  private chatInput(): HTMLElement | null {
+    const fields = this.host.nativeElement.querySelectorAll<HTMLElement>(
+      'ptah-canvas-detail-transcript textarea, ptah-canvas-detail-transcript [contenteditable="true"]',
+    );
+    for (const field of Array.from(fields)) {
+      if (!field.closest('ptah-project-page')) return field;
+    }
+    return null;
   }
 
   onEscape(event: Event): void {

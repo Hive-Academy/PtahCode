@@ -1,0 +1,202 @@
+<div class="page" [attr.data-depth]="depth()" data-testid="project-page">
+  <header class="page-head">
+    <div class="page-head-text">
+      <h1 class="page-title np-title" data-testid="page-title">
+        {{ state()?.title ?? 'Project page' }}
+      </h1>
+      <p class="page-meta np-meta">
+        @if (state(); as s) {
+          <span data-testid="page-stage"
+            >Stage {{ s.stage.index }} of {{ s.stage.total }}</span
+          >
+        }
+        <span
+          ptahBadge
+          class="chip-contrast"
+          [tone]="status().tone"
+          data-testid="page-status"
+        >
+          {{ status().word }}
+        </span>
+        @if (updatedLabel(); as updated) {
+          <span class="page-updated">Updated {{ updated }}</span>
+        }
+      </p>
+    </div>
+    <div class="page-toolbar">
+      @if (view(); as v) {
+        <ptah-project-search [view]="v" (selected)="onSearch($event)" />
+      }
+      <ptah-depth-switch />
+    </div>
+  </header>
+
+  <ptah-project-banners
+    [stalled]="stalled()"
+    [resumed]="resumed()"
+    [rejection]="entry().rejection"
+    [readFailed]="readFailed()"
+    [invalid]="invalid()"
+    (retry)="retry()"
+    (askFix)="askFix()"
+    (catchUp)="catchUp()"
+    (stop)="stopWaiting()"
+    (dismissResumed)="dismissResumed()"
+  />
+
+  @if (view(); as v) {
+    <div class="page-body">
+      <nav class="page-nav" aria-label="Page sections">
+        <ul>
+          @for (item of nav(); track item.key) {
+            <li>
+              <button
+                type="button"
+                class="nav-button np-meta"
+                (click)="scrollTo(item.key)"
+              >
+                {{ item.label }}
+              </button>
+            </li>
+          }
+        </ul>
+      </nav>
+
+      <div class="page-main" role="region" aria-label="Project page content">
+        @if (decisionId(); as id) {
+          <div
+            #decisionRegion
+            tabindex="-1"
+            class="decision-region"
+            data-section="decision"
+            data-testid="decision-region"
+          >
+            <ptah-decision-view
+              [view]="v"
+              [decisionId]="id"
+              [rootKey]="rootKey()"
+              [tabId]="tabId()"
+              (back)="closeDecision()"
+              (composerFilled)="composerFilled()"
+            />
+          </div>
+        } @else {
+          <div data-section="overview" tabindex="-1">
+            <ptah-dashboard-header
+              [view]="v"
+              (navigate)="scrollTo($event)"
+              (openDecision)="openDecision($event)"
+            />
+          </div>
+
+          <div data-section="decisions" tabindex="-1">
+            <ptah-waiting-panel
+              [view]="v"
+              [rootKey]="rootKey()"
+              [tabId]="tabId()"
+              (openDecision)="openDecision($event)"
+            />
+          </div>
+
+          @if (present().map) {
+            <div data-section="map" tabindex="-1">
+              <ptah-system-map
+                [view]="v"
+                [rootKey]="rootKey()"
+                [tabId]="tabId()"
+                [startOpen]="startOpen().map"
+                (composerFilled)="composerFilled()"
+              />
+            </div>
+          }
+          @if (present().plan) {
+            <div data-section="plan" tabindex="-1">
+              <ptah-roadmap [view]="v" [startOpen]="startOpen().plan" />
+            </div>
+          }
+          <div class="pair">
+            @if (present().risks) {
+              <div data-section="risks" tabindex="-1">
+                <ptah-risks
+                  [view]="v"
+                  [startOpen]="startOpen().risks"
+                  (decisionRequested)="openDecision($event)"
+                />
+              </div>
+            }
+            @if (present().journeys) {
+              <div data-section="journeys" tabindex="-1">
+                <ptah-journeys
+                  [view]="v"
+                  [startOpen]="startOpen().journeys"
+                  (partRequested)="showPart($event)"
+                />
+              </div>
+            }
+          </div>
+          <div class="pair">
+            @if (present().data) {
+              <div data-section="data" tabindex="-1">
+                <ptah-entities [view]="v" [startOpen]="startOpen().data" />
+              </div>
+            }
+            @if (present().features) {
+              <div data-section="features" tabindex="-1">
+                <ptah-features [view]="v" [startOpen]="startOpen().features" />
+              </div>
+            }
+          </div>
+          <div data-section="settled" tabindex="-1">
+            <ptah-settled-facts [view]="v" />
+          </div>
+          <ptah-create-gate
+            [view]="v"
+            [tabId]="tabId()"
+            (composerFilled)="composerFilled()"
+            (blockerRequested)="gateBlocker($event)"
+          />
+          @if (present().words) {
+            <section
+              data-section="words"
+              tabindex="-1"
+              aria-labelledby="pp-words"
+            >
+              <h2 id="pp-words" class="words-title np-section">
+                Words used here
+              </h2>
+              <p class="words-note np-meta">
+                Dotted words open a short explanation.
+              </p>
+              <ul class="words">
+                @for (term of terms(); track term.id) {
+                  <li><ptah-term-button [term]="term" /></li>
+                }
+              </ul>
+            </section>
+          }
+        }
+        <ptah-answers-outbox
+          [view]="v"
+          [rootKey]="rootKey()"
+          [tabId]="tabId()"
+        />
+      </div>
+    </div>
+  } @else if (reading()) {
+    <section class="empty np-body" role="status" data-testid="page-empty">
+      <h2 class="empty-title np-section">Ptah is reading your brief</h2>
+      <p>
+        The page fills in as Ptah works. You do not need to do anything yet.
+      </p>
+    </section>
+  } @else if (loading()) {
+    <p class="empty np-body" role="status" data-testid="page-loading">
+      Loading the project page.
+    </p>
+  } @else if (entry().phase === 'missing') {
+    <section class="empty np-body" data-testid="page-missing">
+      <h2 class="empty-title np-section">There is no project page yet</h2>
+      <p>It appears here when Ptah starts writing it.</p>
+    </section>
+  }
+</div>

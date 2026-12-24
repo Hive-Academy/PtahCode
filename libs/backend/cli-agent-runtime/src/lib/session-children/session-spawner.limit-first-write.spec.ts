@@ -123,8 +123,10 @@ describe('SessionSpawnerService + SdkAgentAdapter — limit in the first write',
         await callbackFor(tabId)(tabId, 'resolved-session-id');
         expect(metadataStore.create).toHaveBeenCalledTimes(1);
         const args = metadataStore.create.mock.calls[0];
+        // A child is not a page session: the last argument stays empty.
+        expect(args[9]).toBeUndefined();
         if (level === 'yolo') {
-          expect(args).toHaveLength(6);
+          expect(args[8]).toBeUndefined();
         } else {
           expect(args[8]).toMatchObject({
             version: 1,

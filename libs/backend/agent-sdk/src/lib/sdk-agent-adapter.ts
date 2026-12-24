@@ -1,4 +1,5 @@
 import type {
+  ChatQuestionCards,
   ProviderAccountSelection,
   PhaseDispatchV1,
   PhaseSkillV1,
@@ -1435,6 +1436,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
       usageProviderId,
       config.pluginConfigAncestorRoots,
       config.phase,
+      config.questionCards,
     );
 
     if (config.prompt) {
@@ -2207,6 +2209,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
     providerId?: string,
     pluginConfigAncestorRoots?: readonly string[],
     phase?: PhaseDispatchV1,
+    questionCards?: ChatQuestionCards,
   ): (tabId: string | undefined, realSessionId: string) => void {
     return async (
       _tabIdFromCallback: string | undefined,
@@ -2262,28 +2265,17 @@ export class SdkAgentAdapter implements IAgentAdapter {
       const userLevel = tabId ? this.pendingUserLevels.get(tabId) : undefined;
       if (tabId) this.pendingUserLevels.delete(tabId);
       const childLimit = this.childLimitOf(tabId, userLevel);
+      // Only a `page` session is marked, so a normal chat never carries the
+      // flag. It is written with the record, not in a second write.
+      const pageQuestions = questionCards === 'page' ? questionCards : undefined;
       try {
-        if (childLimit) {
-          await this.metadataStore.create(
-            ...metadataArgs,
-            pluginConfigAncestorRoots,
-            phase,
-            childLimit,
-          );
-        } else if (phase) {
-          await this.metadataStore.create(
-            ...metadataArgs,
-            pluginConfigAncestorRoots,
-            phase,
-          );
-        } else if (pluginConfigAncestorRoots !== undefined) {
-          await this.metadataStore.create(
-            ...metadataArgs,
-            pluginConfigAncestorRoots,
-          );
-        } else {
-          await this.metadataStore.create(...metadataArgs);
-        }
+        await this.metadataStore.create(
+          ...metadataArgs,
+          pluginConfigAncestorRoots,
+          phase,
+          childLimit,
+          pageQuestions,
+        );
       } catch (error: unknown) {
         if (!childLimit || !tabId) throw error;
         // Fail closed: a limited child with no saved limit would read as an

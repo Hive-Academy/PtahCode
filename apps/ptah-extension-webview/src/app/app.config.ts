@@ -52,6 +52,7 @@ import { providePtahTitleTooltips, PTAH_CLOCK } from '@ptah-extension/ui';
 import type { SetupGenerationWorkflow } from '@ptah-extension/shared';
 import { appRoutes } from './app.routes';
 import { SurfaceUpdateInbox } from '@ptah-extension/chat-routing';
+import { ProjectStateMessageHandler } from '@ptah-extension/project-page';
 import {
   ChatMessageHandler,
   ArtifactMessageHandler,
@@ -284,6 +285,11 @@ export const appConfig: ApplicationConfig = {
     {
       provide: MESSAGE_HANDLERS,
       useExisting: ArtifactMessageHandler,
+      multi: true,
+    },
+    {
+      provide: MESSAGE_HANDLERS,
+      useExisting: ProjectStateMessageHandler,
       multi: true,
     },
     // Detached Display window (TASK_2026_853_3401): `displayWindow:closed`

@@ -1,0 +1,248 @@
+:host {
+  display: block;
+}
+.empty {
+  margin: 0;
+  color: var(--sec-muted);
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem var(--np-space-item, 1rem);
+  margin: 0 0 var(--np-space-group, 0.5rem);
+  padding: 0;
+  list-style: none;
+  color: var(--sec-muted);
+}
+.legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.swatch {
+  display: inline-block;
+  width: 1.25rem;
+  height: 0.75rem;
+  border: 1px solid var(--sec-text);
+}
+.swatch-build {
+  border-radius: 0.25rem;
+}
+.swatch-adopt {
+  border-radius: 999px;
+}
+.swatch-outside {
+  border-style: dashed;
+  border-radius: 0;
+}
+.swatch-optional {
+  border-style: dashed;
+  border-color: var(--sec-line);
+  border-radius: 0.25rem;
+}
+.overlay-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--np-space-group, 0.5rem) var(--np-space-item, 1rem);
+  margin-bottom: var(--np-space-group, 0.5rem);
+}
+.overlay-toggle,
+.overlay-path {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 1.75rem;
+  cursor: pointer;
+}
+.overlay-paths {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem var(--np-space-item, 1rem);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+/* The map and its side panel. Below ~1100px the panel sits under the map. */
+.map-wrap {
+  display: grid;
+  gap: var(--np-space-item, 1rem);
+  grid-template-columns: minmax(0, 1fr);
+}
+.map-wrap-side {
+  grid-template-columns: minmax(0, 1fr) 18rem;
+  align-items: start;
+}
+.map-wrap-side .map-side {
+  position: sticky;
+  top: 0.5rem;
+}
+.map-main,
+.map-side {
+  min-width: 0;
+}
+.side-hint {
+  margin: 0;
+  padding: var(--np-space-group, 0.5rem) var(--np-card-pad, 1rem);
+  border: 1px dashed var(--sec-line);
+  border-radius: 0.75rem;
+  color: var(--sec-muted);
+}
+
+/*
+ * Every zone is a heading and a grid of cards. No row or card has a fixed
+ * height: the grid rows follow the tallest card, so "Talks to" never hides
+ * behind the next card or crosses a border.
+ */
+.board {
+  display: grid;
+  gap: var(--np-space-item, 1rem);
+}
+.zone {
+  min-width: 0;
+}
+.zone-title,
+.zone-blurb,
+.zone-empty {
+  margin: 0;
+}
+.zone-blurb,
+.zone-empty {
+  color: var(--sec-muted);
+}
+.zone-nodes {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 12.5rem), 1fr));
+  gap: var(--np-space-group, 0.5rem);
+  margin: var(--np-space-group, 0.5rem) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* A part card. The whole card opens the part: the name button stretches over it. */
+.slot {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+  padding: var(--np-space-group, 0.5rem) 0.75rem;
+  background: var(--sec-surface);
+  border: 1px solid var(--sec-line);
+  border-left: 4px solid var(--pc);
+  border-radius: 0.5rem;
+  color: var(--sec-text);
+}
+.slot[data-class='adopt'] {
+  border-radius: 1.25rem;
+  padding-left: 1rem;
+}
+.slot[data-class='outside'] {
+  border-style: dashed;
+  border-left-style: solid;
+  border-radius: 0.15rem;
+}
+.slot-optional {
+  border-style: dashed;
+  border-left-style: solid;
+  background: var(--sec-surface-2);
+}
+.slot-removing {
+  border-style: dotted;
+  border-left-style: solid;
+}
+.slot:hover {
+  background: var(--sec-surface-2);
+}
+/* Connected to the selected part: a thicker line, not only a color. */
+.slot[data-linked='true'] {
+  border-color: var(--sec-text);
+  box-shadow: 0 0 0 1px var(--sec-text);
+}
+.slot-selected {
+  border-color: var(--sec-focus);
+  box-shadow: 0 0 0 2px var(--sec-focus);
+}
+.node {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas: 'glyph name' 'class class';
+  gap: 0.15rem 0.5rem;
+  align-items: center;
+  padding: 0;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: inherit;
+  cursor: pointer;
+}
+.node::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+.node:focus-visible {
+  outline: none;
+}
+.node:focus-visible::after {
+  outline: var(--ptah-focus-ring-width, 2px) solid var(--sec-focus);
+  outline-offset: 2px;
+}
+.glyph {
+  grid-area: glyph;
+  display: grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 50%;
+  background: var(--pc);
+  color: var(--proj-on-color);
+  font-weight: 700;
+}
+.node-name {
+  grid-area: name;
+  overflow-wrap: anywhere;
+}
+.node-class {
+  grid-area: class;
+  color: var(--sec-muted);
+}
+.node-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 0.5rem;
+  font-weight: 600;
+}
+.mark-need {
+  color: var(--sec-need);
+}
+.cover {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+}
+.cover-icon {
+  width: 0.85rem;
+  height: 0.85rem;
+}
+.cover[data-how='covered'] {
+  color: var(--sec-done);
+}
+.cover[data-how='partly'] {
+  color: var(--sec-need);
+}
+.cover[data-how='custom'] {
+  color: var(--sec-run);
+}
+.cover[data-how='gap'] {
+  color: var(--sec-err);
+}
+.node-talks {
+  margin: 0;
+  color: var(--sec-muted);
+  overflow-wrap: anywhere;
+}

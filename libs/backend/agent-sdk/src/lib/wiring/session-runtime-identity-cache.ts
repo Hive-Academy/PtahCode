@@ -138,7 +138,7 @@ export async function initializeSessionRuntimeIdentityLookup(
         ? { persisted, workspacePath: workspacePaths.get(id) }
         : undefined;
     },
-    updateCodexExecution: async (id, updater, thread, title) => {
+    updateCodexExecution: async (id, updater, thread, title, questionCards) => {
       if (disposed)
         throw new CodexRuntimeCompositionError('identity-lookup-disposed');
       const write = {};
@@ -154,6 +154,7 @@ export async function initializeSessionRuntimeIdentityLookup(
           },
           thread,
           title,
+          questionCards,
         );
         if (disposed || writes.get(id) !== write) return;
         // Commit only after persistence succeeds; prefer the normalized re-read when available.
