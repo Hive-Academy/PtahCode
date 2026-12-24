@@ -2945,6 +2945,48 @@ describe('SdkAgentAdapter', () => {
           expect(registry.get('tab-t')?.limitedByChild).toBe(true);
         });
 
+        it('keeps the policy of one session when a second session on the same tab fails before its start', async () => {
+          const registry = new UnattendedSessionPolicyRegistry();
+          const h = setup(recordFor('sess-c', limitRecord('ask')), registry);
+          await h.adapter.initialize();
+          await resumeOn(h, 'sess-c', 'tab-t');
+          expect(registry.get('tab-t')?.limitedByChild).toBe(true);
+
+          // A different session id on the same routing id fails in the
+          // checks that run before anything is installed.
+          h.metadataStore.get.mockRejectedValueOnce(new Error('pre-flight'));
+          await expect(resumeOn(h, 'sess-d', 'tab-t')).rejects.toThrow(
+            'pre-flight',
+          );
+
+          expect(registry.get('tab-t')?.limitedByChild).toBe(true);
+        });
+
+        it.each(['settles', 'rejects'] as const)(
+          'keeps the policy during adapter disposal until the queries stopped (%s)',
+          async (outcome) => {
+            const registry = new UnattendedSessionPolicyRegistry();
+            const h = setup(recordFor('sess-c', limitRecord('ask')), registry);
+            const stopped = deferred();
+            h.sessionLifecycle.disposeAllSessions.mockReturnValue(
+              stopped.promise,
+            );
+            await h.adapter.initialize();
+            await resumeOn(h, 'sess-c', 'tab-t');
+
+            const disposal = h.adapter.dispose();
+            await tick();
+            // The dying query may still run a tool call: its policy stays.
+            expect(registry.get('tab-t')?.limitedByChild).toBe(true);
+            if (outcome === 'settles') stopped.resolve();
+            else stopped.reject(new Error('teardown failed'));
+            await disposal;
+            await tick();
+
+            expect(registry.get('tab-t')).toBeUndefined();
+          },
+        );
+
         it('drops the policy only after the query stopped', async () => {
           const registry = new UnattendedSessionPolicyRegistry();
           const h = setup(recordFor('sess-c', limitRecord('ask')), registry);

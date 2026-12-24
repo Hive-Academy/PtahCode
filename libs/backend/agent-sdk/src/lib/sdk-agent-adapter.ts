@@ -993,7 +993,9 @@ export class SdkAgentAdapter implements IAgentAdapter {
     this.events.emitDisposed({ timestamp: Date.now() });
     this.flushAllPendingUserActivity();
     this.phaseBySession.clear();
-    this.releaseLeases([...this.restoredLeases.values()]);
+    // The leases stay until the queries have stopped (disposal settled or
+    // failed), so a tool call during teardown still runs under its policy.
+    const disposeLeases = [...this.restoredLeases.values()];
     const endedIds = this.sessionLifecycle
       .getLiveSessionIds()
       .flatMap((id) => this.sessionKeys(id as SessionId));
@@ -1007,6 +1009,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
         );
       })
       .finally(() => {
+        this.releaseLeases(disposeLeases);
         this.sessionLifecycle.dispose();
       });
     this.authManager.clearAuthentication();
