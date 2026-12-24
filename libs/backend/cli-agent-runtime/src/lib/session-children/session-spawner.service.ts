@@ -61,6 +61,7 @@ import {
   type UnattendedSessionPolicyRegistry,
   CHILD_LIMIT_RECORD_VERSION,
   levelOfChildLimit,
+  narrowerChildLevel,
   readChildLimit,
   type ChildLimitRead,
   type SessionChildLimit,
@@ -5102,6 +5103,28 @@ export class SessionSpawnerService implements ISessionSpawner {
         // degradation-audit: reported - missing handoff is explicitly described in successor prompt.
         this.log(`${child.childSessionId} handoff file absent: ${handoffPath}`);
       }
+      // The parent can go lower during the waits above. A level that the user
+      // set stays. No wait from here to the start on the host.
+      const startLevel = resolved.userLevel
+        ? successorLevel
+        : (narrowerChildLevel(
+            successorLevel,
+            this.policies.parentLevelOf(child.parentSessionId),
+          ) ?? successorLevel);
+      if (startLevel !== successorLevel) {
+        if (!this.metadataStore)
+          throw new Error(
+            'this host cannot save the limit of a limited child session',
+          );
+        nextRuntime.permissionLevel = startLevel;
+        if (!nextRuntime.policy.limitedByChild) {
+          nextRuntime.policy = { ...nextRuntime.policy, limitedByChild: true };
+          nextRuntime.releasePolicy = this.registerPolicy(
+            successorId,
+            nextRuntime,
+          );
+        }
+      }
       const contract = renderSessionChildContract({
         parentLabel: `session ${child.parentSessionId}`,
         label: successor.label,
@@ -5109,7 +5132,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         worktreePath: child.worktreePath,
         bashAllowlist: settings.bashAllowlist,
         denyWindowMs: settings.permissionDenyWindowMs,
-        permissionLevel: successorLevel,
+        permissionLevel: startLevel,
         ...(child.taskFolder ? { taskFolder: child.taskFolder } : {}),
         deliverables: child.deliverables,
       });
@@ -5144,7 +5167,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         ),
         descriptor: this.descriptorOf(successor),
         sessionName: successor.label,
-        permissionLevel: successorLevel,
+        permissionLevel: startLevel,
         ...(runtime.model ? { model: runtime.model } : {}),
         ...(runtime.effort ? { effort: runtime.effort } : {}),
       });

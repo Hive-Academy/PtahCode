@@ -3474,6 +3474,44 @@ describe('SessionMetadataStore', () => {
       });
     });
 
+    describe('when a queued write shares its flush', () => {
+      it.each([
+        ['setChildLimit', () => store.setChildLimit('new-c', limit, { workspaceId: WORKSPACE, name: 'child' })],
+        ['setChildUserLevel', () => store.setChildUserLevel('c', 'plan')],
+        ['narrowChildLevel', () => store.narrowChildLevel('c', 'plan')],
+      ] as const)('%s rejects when the level did not reach storage', async (_name, write) => {
+        await store.createChild('c', WORKSPACE, 'child');
+        await store.setChildLimit('c', limit);
+        storage.update.mockRejectedValue(new Error('storage busy'));
+
+        const [first, second] = await Promise.allSettled([
+          write(),
+          store.rename('c', 'renamed'),
+        ]);
+
+        expect(first).toMatchObject({ status: 'rejected', reason: { message: 'storage busy' } });
+        expect(second.status).toBe('rejected');
+      });
+
+      it('resolves both writes and stores both when the flush works', async () => {
+        await store.createChild('c', WORKSPACE, 'child');
+        await store.setChildLimit('c', limit);
+
+        const [outcome] = await Promise.all([
+          store.setChildUserLevel('c', 'plan'),
+          store.rename('c', 'renamed'),
+        ]);
+
+        expect(outcome).toBe('written');
+        expect(storage.__state.entries.get(METADATA_KEY)).toEqual([
+          expect.objectContaining({
+            name: 'renamed',
+            childLimit: { ...limit, userLevel: 'plan' },
+          }),
+        ]);
+      });
+    });
+
     it('returns missing and creates nothing without a record', async () => {
       expect(await store.setChildLimit('none', limit)).toBe('missing');
       expect(await store.get('none')).toBeNull();

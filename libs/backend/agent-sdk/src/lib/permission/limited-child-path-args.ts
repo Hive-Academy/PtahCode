@@ -25,6 +25,9 @@ export type PathArgCheck =
   | { readonly inside: true }
   | { readonly inside: false; readonly reason: string };
 
+/** On POSIX a backslash is a character of a file name, not a separator. */
+const FILE_SYSTEM_SEPARATORS = path.sep === '/' ? /\/+/ : /[\\/]+/;
+
 /**
  * Resolve a path the way the file system does. Each segment is followed
  * through symbolic links before the next `..` applies. A segment that does
@@ -39,7 +42,7 @@ function resolveThroughLinks(base: string, value: string): string {
     ? fs.realpathSync(start)
     : resolveThroughLinks(path.parse(base).root, base);
   let missing = false;
-  for (const segment of rest.split(/[\\/]+/)) {
+  for (const segment of rest.split(FILE_SYSTEM_SEPARATORS)) {
     if (segment === '' || segment === '.') {
       continue;
     }
@@ -151,9 +154,13 @@ export function checkLimitedChildPathArgs(
       }
       return outside(argName, 'is missing; give an absolute path inside the child worktree');
     }
-    const value = typeof raw === 'string' ? raw.trim() : '';
-    if (value.length === 0) {
+    const value = typeof raw === 'string' ? raw : '';
+    if (value.trim().length === 0) {
       return outside(argName, 'is not a usable path');
+    }
+    // The tools use the value as written, so a trimmed copy could name another place.
+    if (value !== value.trim()) {
+      return outside(argName, 'starts or ends with a blank; remove it');
     }
     if (hasParentSegment(value)) {
       return outside(argName, `${value} ${PARENT_SEGMENT_REASON}`);

@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { checkPhysicalWriteTarget } from './limited-child-path-args';
+import { checkLimitedChildPathArgs, checkPhysicalWriteTarget } from './limited-child-path-args';
 
 describe('checkPhysicalWriteTarget', () => {
   let base: string;
@@ -80,5 +80,62 @@ describe('checkPhysicalWriteTarget', () => {
 
   it('accepts an absolute target inside the root without ".."', () => {
     expect(checkPhysicalWriteTarget(root, path.join(root, 'src', 'a.ts'))).toEqual({ inside: true });
+  });
+});
+
+describe('path values that a consumer reads as written', () => {
+  const SPAWN = 'mcp__ptah__ptah_agent_spawn';
+  let base: string;
+  let root: string;
+
+  beforeEach(() => {
+    base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'path-args-')));
+    root = path.join(base, 'worktree');
+    fs.mkdirSync(path.join(root, 'safe', 'lane'), { recursive: true });
+  });
+
+  afterEach(() => fs.rmSync(base, { recursive: true, force: true }));
+
+  // On Windows a backslash is a separator, so no file name can hold one.
+  const itOnPosix = process.platform === 'win32' ? it.skip : it;
+
+  itOnPosix('follows a link with a backslash in its name for a lane directory', () => {
+    const outsideDir = path.join(base, 'elsewhere');
+    fs.mkdirSync(outsideDir);
+    fs.symlinkSync(outsideDir, `${root}/safe\\lane`);
+
+    expect(
+      checkLimitedChildPathArgs(SPAWN, { workingDirectory: `${root}/safe\\lane` }, root).inside,
+    ).toBe(false);
+    expect(
+      checkLimitedChildPathArgs(SPAWN, { workingDirectory: `${root}/safe/lane` }, root),
+    ).toEqual({ inside: true });
+  });
+
+  itOnPosix('follows a link with a backslash in its name for a write target', () => {
+    const outsideDir = path.join(base, 'elsewhere');
+    fs.mkdirSync(outsideDir);
+    fs.symlinkSync(outsideDir, `${root}/safe\\lane`);
+
+    expect(checkPhysicalWriteTarget(root, `${root}/safe\\lane/f`).inside).toBe(false);
+    expect(checkPhysicalWriteTarget(root, `${root}/safe/lane/f`)).toEqual({ inside: true });
+  });
+
+  it.each([
+    ['ptah_agent_spawn', 'workingDirectory'],
+    ['ptah_agent_spawn', 'taskFolder'],
+    ['ptah_task_create', 'worktreePath'],
+    ['ptah_task_update', 'worktreePath'],
+  ])('refuses a leading or trailing blank for %s %s', (tool, argName) => {
+    const check = (value: string) =>
+      checkLimitedChildPathArgs(
+        `mcp__ptah__${tool}`,
+        { workingDirectory: root, [argName]: value },
+        root,
+      );
+
+    expect(check(root)).toEqual({ inside: true });
+    expect(check(`${root} `).inside).toBe(false);
+    expect(check(` ${root}`).inside).toBe(false);
   });
 });

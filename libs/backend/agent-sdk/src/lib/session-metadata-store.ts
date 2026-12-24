@@ -3717,6 +3717,7 @@ export class SessionMetadataStore {
       created = metadata;
       outcome = 'written';
     });
+    await this.flushChildLevel(outcome);
     if (created) {
       const m = created as SessionMetadata;
       this.emitChange('created', m.sessionId, m.workspaceId);
@@ -3759,6 +3760,7 @@ export class SessionMetadataStore {
       await this._saveInternal(existing, undefined, false, level ?? null);
       outcome = 'written';
     });
+    await this.flushChildLevel(outcome);
     return outcome;
   }
 
@@ -3790,7 +3792,17 @@ export class SessionMetadataStore {
       await this._saveInternal(existing, undefined, false, undefined, level);
       outcome = 'written';
     });
+    await this.flushChildLevel(outcome);
     return outcome;
+  }
+
+  /**
+   * Report a child level as written only when it reached storage. A write with
+   * another one queued behind it returns before the shared flush. Call this
+   * after the queued step, not inside it.
+   */
+  private async flushChildLevel(outcome: string): Promise<void> {
+    if (outcome === 'written') await this.flush();
   }
 
   /**

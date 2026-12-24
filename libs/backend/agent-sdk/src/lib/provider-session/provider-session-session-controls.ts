@@ -249,7 +249,21 @@ export class ProviderSessionSessionControls {
     return this.changePermission(session, async () => {
       session.settings = { ...session.settings, permission };
       const live = this.deps.current(session);
-      if (live) await live.setPermission(permission);
+      if (!live) return;
+      try {
+        await live.setPermission(permission);
+      } catch (error) {
+        const failure = this.deps.failure(error, 'permission');
+        if (session.busy) {
+          // A running turn must not go on at the old level: drop the process.
+          await this.close(session, 'broken');
+          throw failure;
+        }
+        // A later attach must apply the restored level before it can reuse a process.
+        session.live = undefined;
+        session.approvals.cancelAll('superseded');
+        throw failure;
+      }
     });
   }
 

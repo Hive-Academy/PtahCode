@@ -283,8 +283,11 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
     );
     if (restored) {
       // The new registration replaces the old one; the old release is then a no-op.
-      session.releaseChildLimit?.();
-      session.releaseChildLimit = restored.release;
+      // Without a new one the current policy still applies, so its release stays.
+      if (restored.release) {
+        session.releaseChildLimit?.();
+        session.releaseChildLimit = restored.release;
+      }
       await this.controls.applyRestoredPermission(session, restored.level);
       config = { ...config, permissionLevel: undefined };
     }

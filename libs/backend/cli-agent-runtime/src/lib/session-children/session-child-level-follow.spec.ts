@@ -489,13 +489,26 @@ describe('a lowered child is stored at the lower level', () => {
     h.spawner.dispose();
   });
 
-  it('still lowers the child when the store fails', async () => {
+  it('stores the lower level again after a failed write', async () => {
     const h = followHarness('claude', 'yolo');
     const id = await h.startBound();
     h.metadataStore.narrowChildLevel.mockRejectedValueOnce(new Error('disk full'));
     h.changeParent('ask');
     await flush();
-    expect(h.metadataStore.narrowChildLevel).toHaveBeenCalledTimes(1);
+    expect(h.metadataStore.narrowChildLevel).toHaveBeenCalledTimes(2);
+    expect(h.live.get(id)).toBe('ask');
+    expect(resumeAfterRestart(h)?.level).toBe('ask');
+    h.spawner.dispose();
+  });
+
+  it('still lowers the child when the store keeps failing, after one retry', async () => {
+    const h = followHarness('claude', 'yolo');
+    const id = await h.startBound();
+    h.metadataStore.narrowChildLevel.mockRejectedValue(new Error('disk full'));
+    h.changeParent('ask');
+    await flush();
+    await flush();
+    expect(h.metadataStore.narrowChildLevel).toHaveBeenCalledTimes(2);
     expect(h.live.get(id)).toBe('ask');
     expect(h.policies.get(id)?.limitedByChild).toBe(true);
     h.spawner.dispose();
@@ -585,6 +598,37 @@ describe('a raise to yolo releases a policy that the runtime registered', () => 
     h.changeParent('yolo');
     await flush();
     expect(h.policies.get(id)?.ownerLabel).toBe('restored limit');
+    h.spawner.dispose();
+  });
+
+  it('keeps the limit when a newer lower waits behind the raise', async () => {
+    const h = followHarness('claude', 'ask');
+    const id = await h.startBound();
+    let raised: () => void = () => undefined;
+    h.setLevel.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => (raised = resolve));
+      h.live.set(id, 'yolo');
+    });
+    h.changeParent('yolo');
+    await flush();
+    // The lower step stops at its store write, before it calls `limit()`.
+    let stored: () => void = () => undefined;
+    h.metadataStore.narrowChildLevel.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => (stored = resolve));
+      return 'kept';
+    });
+    h.changeParent('ask');
+    raised();
+    await flush();
+
+    expect(h.metadataStore.narrowChildLevel).toHaveBeenCalledTimes(1);
+    expect(h.live.get(id)).toBe('yolo');
+    expect(h.policies.get(id)?.limitedByChild).toBe(true);
+
+    stored();
+    await flush();
+    expect(h.live.get(id)).toBe('ask');
+    expect(h.policies.get(id)?.limitedByChild).toBe(true);
     h.spawner.dispose();
   });
 

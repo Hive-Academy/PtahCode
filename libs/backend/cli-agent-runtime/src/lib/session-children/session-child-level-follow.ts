@@ -329,6 +329,7 @@ export class ChildLevelFollower {
       runtime.permissionLevel = level;
       this.ports.log(`${childId} follows its parent at "${level}"`);
       // The first record can be written, at the old level, while the child moves.
+      // A failed write gets this one retry.
       if (!hasRecord) await this.storeLower(childId, level);
     }
     // The user can decide while the level changes; the call can land last.
@@ -351,8 +352,8 @@ export class ChildLevelFollower {
       );
       return;
     }
-    // An unreadable user level keeps the limit.
-    if (level === 'yolo' && after.kind === 'follow')
+    // An unreadable user level keeps the limit, and so does a newer step.
+    if (current() && level === 'yolo' && after.kind === 'follow')
       this.release(childId, runtime, state, policyBefore);
   }
 
@@ -448,7 +449,8 @@ export class ChildLevelFollower {
 
   /**
    * Stores the lower level, best effort: the live child is lowered anyway.
-   * `false` when the child has no record yet, so a second try is useful.
+   * `false` when the child has no record yet or the write failed, so a second
+   * try is useful.
    */
   private async storeLower(
     childId: string,
@@ -469,7 +471,7 @@ export class ChildLevelFollower {
       this.ports.log(
         `the lower level "${level}" of ${childId} was not stored: ${messageOf(error)}`,
       );
-      return true;
+      return false;
     }
   }
 

@@ -554,7 +554,12 @@ export class ConfigRpcHandlers {
           },
           targetSessionId && (previousLive !== undefined || stored.restore)
             ? async () => {
-                const results = await Promise.allSettled([
+                // The stored level goes first: the live rollback makes a child
+                // read it again, and it must not see the failed choice.
+                const restored = await Promise.allSettled([
+                  stored.restore?.(),
+                ]);
+                const rolledBack = await Promise.allSettled([
                   previousLive === undefined
                     ? Promise.reject(
                         new Error('Previous live permission level unavailable'),
@@ -564,10 +569,10 @@ export class ConfigRpcHandlers {
                         previousLive,
                         'rollback',
                       ),
-                  stored.restore?.(),
                 ]);
-                const failures = results.flatMap((result) =>
-                  result.status === 'rejected' ? [result.reason] : [],
+                const failures = [...restored, ...rolledBack].flatMap(
+                  (result) =>
+                    result.status === 'rejected' ? [result.reason] : [],
                 );
                 if (failures.length)
                   throw new AggregateError(
@@ -578,11 +583,18 @@ export class ConfigRpcHandlers {
             : undefined,
         );
         // A stopped session has no live level; its next start reads this one.
-        if (targetSessionId && !source && !applied)
-          await this.sdkAdapter.recordUserPermissionLevel(
-            targetSessionId,
-            effectiveLevel,
-          );
+        if (targetSessionId && !source && !applied) {
+          if (stored.source)
+            this.logger.warn(
+              'The permission level of a stopped session was not stored: its record cannot be read',
+              { sessionId: targetSessionId },
+            );
+          else
+            await this.sdkAdapter.recordUserPermissionLevel(
+              targetSessionId,
+              effectiveLevel,
+            );
+        }
       }
       this.permissionHandler.setPermissionLevel(effectiveLevel);
 

@@ -2306,6 +2306,54 @@ describe('ConfigRpcHandlers', () => {
       },
     );
 
+    it.each(['resolves', 'rejects'])(
+      'rolls the live level back only after a late restore %s',
+      async (outcome) => {
+        const h = makeHarness();
+        h.handlers.register();
+        h.lifecycle.levels.set('live', 'ask');
+        h.configManager.set.mockRejectedValueOnce(new Error('save failed'));
+        let settle: () => void = () => undefined;
+        h.sdkAdapter.restoreUserPermissionLevel.mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve, reject) => {
+              settle = () =>
+                outcome === 'resolves'
+                  ? resolve()
+                  : reject(new Error('restore offline'));
+            }),
+        );
+        const pending = expect(toggle(h, 'live')).rejects.toThrow('save failed');
+        for (let i = 0; i < 50; i++) await Promise.resolve();
+        expect(h.sdkAdapter.restoreUserPermissionLevel).toHaveBeenCalledTimes(1);
+        expect(h.sdkAdapter.setSessionPermissionLevel.mock.calls).toEqual([
+          ['live', 'yolo'],
+        ]);
+
+        settle();
+        await pending;
+        expect(h.sdkAdapter.setSessionPermissionLevel.mock.calls).toEqual([
+          ['live', 'yolo'],
+          ['live', 'ask', 'rollback'],
+        ]);
+      },
+    );
+
+    it('does not store the level of a stopped session whose record cannot be read', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+      h.sdkAdapter.readUserPermissionLevel.mockRejectedValue(new Error('offline'));
+      h.sdkAdapter.setSessionPermissionLevel.mockRejectedValueOnce(
+        new SessionUnavailableError('stopped'),
+      );
+      await toggle(h, 'stopped');
+      expect(h.sdkAdapter.recordUserPermissionLevel).not.toHaveBeenCalled();
+      expect(h.logger.warn).toHaveBeenCalledWith(
+        'The permission level of a stopped session was not stored: its record cannot be read',
+        { sessionId: 'stopped' },
+      );
+    });
+
     it('applies without storing when the earlier level cannot be read', async () => {
       const h = makeHarness();
       h.handlers.register();

@@ -2028,6 +2028,94 @@ describe('provider child permission restoration', () => {
     expect(notify.mock.calls).toEqual([[id, 'plan', 'user']]);
   });
 
+  it('keeps the policy of an open restored child over a second and a third resume', async () => {
+    const registry = new UnattendedSessionPolicyRegistry();
+    const record = { version: 1, level: 'ask', parentRoutingId: 'parent', writableRoot: '/work/tree', childLabel: 'child', bashAllowlist: [], denyWindowMs: 0 };
+    const h = setup({
+      restoreChildLimit: (id, tabId) => restoreChildLimit({
+        store: { get: async () => ({ childLimit: record }) },
+        registry,
+        sessionId: id,
+        routingId: tabId ?? id,
+      }),
+    });
+    const id = SessionId.create();
+    await collect(await h.adapter.resumeSession(id, { tabId: 'child-tab' }));
+    const policy = registry.get('child-tab');
+    expect(policy?.limitedByChild).toBe(true);
+
+    for (let resume = 0; resume < 2; resume++) {
+      await collect(await h.adapter.resumeSession(id));
+      expect(registry.get('child-tab')?.limitedByChild).toBe(true);
+      expect(registry.get('child-tab')).toBe(policy);
+    }
+
+    // The release is kept: closing the session still removes the policy.
+    await h.adapter.closeSession(id);
+    expect(registry.get('child-tab')).toBeUndefined();
+  });
+
+  it('applies the restored level before the next turn after the resume could not apply it', async () => {
+    let level: ProviderSessionPermission = 'yolo';
+    const h = setup({ restoreChildLimit: async () => ({ level, release: undefined }) });
+    const id = SessionId.create();
+    await collect(await h.adapter.resumeSession(id, { tabId: 'child-tab' }));
+    const live = h.lives[0];
+    const decision = live.approvals.request(
+      { requestId: 'restore-approval', title: 'Edit file' },
+      new AbortController().signal,
+    );
+    level = 'plan';
+    live.setPermission.mockClear();
+    live.setPermission.mockRejectedValueOnce(new Error('Permission refused'));
+
+    await expect(h.adapter.resumeSession(id)).rejects.toThrow();
+    expect(live.setPermission.mock.calls).toEqual([['plan']]);
+
+    const sent = h.adapter.sendMessageToSession(id, 'continue');
+    await promptedTurn(live);
+    live.emit({ type: 'terminal', status: 'completed', disposition: 'reusable' });
+    await sent;
+    expect(h.lives).toHaveLength(1);
+    expect(live.setPermission.mock.calls).toEqual([['plan'], ['plan']]);
+    expect(live.setPermission.mock.invocationCallOrder[1]).toBeLessThan(
+      live.prompt.mock.invocationCallOrder[0],
+    );
+    expect(h.cancelled).toHaveBeenCalledWith(
+      expect.objectContaining({ requestId: 'restore-approval', reason: 'superseded' }),
+    );
+    await expect(decision).resolves.toBe('cancel');
+  });
+
+  it('reports a level that the resume could not apply as a permission failure', async () => {
+    const h = setup({ restoreChildLimit: async () => ({ level: 'plan', release: undefined }) });
+    const id = SessionId.create();
+    await collect(await h.adapter.resumeSession(id, { tabId: 'child-tab' }));
+    h.lives[0].setPermission.mockRejectedValueOnce(new Error('Permission refused'));
+
+    await expectCode(h.adapter.resumeSession(id), 'runtime-failed');
+  });
+
+  it.each([
+    ['closes a busy session', true],
+    ['keeps an idle session open', false],
+  ] as const)('%s when the resume could not apply the restored level', async (_name, busy) => {
+    const h = setup({ restoreChildLimit: async () => ({ level: 'plan', release: undefined }) });
+    const id = SessionId.create();
+    await collect(await h.adapter.resumeSession(id, { tabId: 'child-tab' }));
+    const live = h.lives[0];
+    const sent = busy ? h.adapter.sendMessageToSession(id, 'continue') : undefined;
+    if (busy) await promptedTurn(live);
+    live.setPermission.mockRejectedValueOnce(new Error('Permission refused'));
+
+    const failure = await expectCode(h.adapter.resumeSession(id), 'runtime-failed');
+
+    expect(failure.operation).toBe('permission');
+    expect(jest.mocked(h.ports.release).mock.calls).toEqual(busy ? [[id, 'broken']] : []);
+    expect(h.adapter.isSessionActive(id)).toBe(!busy);
+    await sent;
+  });
+
   it('refuses before prepare or acquire when restoration fails', async () => {
     const h = setup({ restoreChildLimit: async () => { throw new Error('store offline'); } });
     await expect(h.adapter.resumeSession(SessionId.create(), { tabId: 'child-tab' })).rejects.toThrow('restore child permission limit');
