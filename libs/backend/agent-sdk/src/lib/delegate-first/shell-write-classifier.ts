@@ -40,6 +40,8 @@ export interface ShellClassification {
 }
 
 const MAX_SHELL_DEPTH = 5;
+/** PATH_MAX on Linux. A longer path or folder is not parsed, which bounds the path work. */
+const MAX_PATH_LENGTH = 4096;
 const wordsSet = (s: string): ReadonlySet<string> => new Set(s.split(' '));
 
 interface ClassifyContext {
@@ -125,6 +127,8 @@ function expandTargetPath(
   rawValue: string,
   startsWithUnquotedTilde: boolean,
 ): { readonly ok: boolean; readonly value: string } {
+  // Checked before any path function: node normalizes a long path in square time.
+  if (rawValue.length > MAX_PATH_LENGTH) return { ok: false, value: rawValue };
   let value = rawValue;
   if (startsWithUnquotedTilde && value.startsWith('~')) {
     if (value === '~') {
@@ -251,6 +255,14 @@ function stripCommandPrefixes(words: readonly ShellWord[]): number {
   return i;
 }
 
+/** Charged, because each resolve reads the whole folder again. Null when the budget is exhausted. */
+function resolveInCwd(value: string, ctx: ClassifyContext): string | null {
+  const length = path.isAbsolute(value)
+    ? value.length
+    : ctx.cwd.length + value.length;
+  return chargeWork(ctx.budget, length) ? path.resolve(ctx.cwd, value) : null;
+}
+
 function handleCd(args: readonly ShellWord[], ctx: ClassifyContext): void {
   const targetArg = collectPositional(args, EMPTY_SET)[0] ?? null;
   if (
@@ -271,12 +283,14 @@ function handleCd(args: readonly ShellWord[], ctx: ClassifyContext): void {
     ctx.cwdUnparsed = true;
     return;
   }
-  if (path.isAbsolute(expanded.value)) {
-    ctx.cwd = path.normalize(expanded.value);
-    ctx.cwdUnparsed = false;
-  } else if (!ctx.cwdUnparsed) {
-    ctx.cwd = path.resolve(ctx.cwd, expanded.value);
-  }
+  const isAbsolute = path.isAbsolute(expanded.value);
+  if (!isAbsolute && ctx.cwdUnparsed) return;
+  const next = isAbsolute
+    ? path.normalize(expanded.value)
+    : resolveInCwd(expanded.value, ctx);
+  if (next === null) return;
+  ctx.cwdUnparsed = next.length > MAX_PATH_LENGTH;
+  if (!ctx.cwdUnparsed) ctx.cwd = next;
 }
 
 function inspectGit(
@@ -411,7 +425,8 @@ function handleCopyOrMove(
         expanded.ok &&
         (path.isAbsolute(expanded.value) || !ctx.cwdUnparsed)
       ) {
-        return { linesOfFile: path.resolve(ctx.cwd, expanded.value) };
+        const linesOfFile = resolveInCwd(expanded.value, ctx);
+        if (linesOfFile !== null) return { linesOfFile };
       }
     }
     return UNKNOWN_CONTENT_LINES;
@@ -427,6 +442,8 @@ function handleCopyOrMove(
       ctx.hasUncounted = true;
       return;
     }
+    // Charged, because each source joins the whole folder again.
+    if (!chargeWork(ctx.budget, dir.value.length + src.value.length)) return;
     const expandedDir = expandTargetPath(
       dir.value,
       dir.startsWithUnquotedTilde,

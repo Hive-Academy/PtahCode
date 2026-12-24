@@ -88,6 +88,8 @@ export class DelegateFirstService implements LaneTerminalPort {
   private readonly seenRunKeys = new Set<string>();
   private readonly unsubscribe: () => void;
   private persisted: Map<string, PersistedSessionEntry> | null = null;
+  private latestWrite = 0;
+  private lastWriteFailed = false;
   private availabilitySource: LaneAvailabilitySource | null = null;
 
   constructor(
@@ -575,6 +577,7 @@ export class DelegateFirstService implements LaneTerminalPort {
     const persisted = this.ensurePersistedLoaded();
     const existing = persisted.get(sessionId);
     if (
+      !this.lastWriteFailed &&
       existing !== undefined &&
       existing.kind === record.kind &&
       existing.override === record.override &&
@@ -594,19 +597,29 @@ export class DelegateFirstService implements LaneTerminalPort {
 
     if (!this.storage) return;
     const payload = buildPersistedPayload(persisted);
+    const write = ++this.latestWrite;
     try {
       void Promise.resolve(
         this.storage.update(DELEGATE_FIRST_STORAGE_KEY, payload),
-      ).catch((error: unknown) => {
-        this.logger.warn(`${LOG_TAG} Failed to persist sessions`, {
-          error: errorMessage(error),
-        });
-      });
+      ).then(
+        () => this.noteWriteResult(write, false),
+        (error: unknown) => this.reportWriteFailure(write, error),
+      );
     } catch (error: unknown) {
-      this.logger.warn(`${LOG_TAG} Failed to persist sessions`, {
-        error: errorMessage(error),
-      });
+      this.reportWriteFailure(write, error);
     }
+  }
+
+  private reportWriteFailure(write: number, error: unknown): void {
+    this.noteWriteResult(write, true);
+    this.logger.warn(`${LOG_TAG} Failed to persist sessions`, {
+      error: errorMessage(error),
+    });
+  }
+
+  /** Only the newest write counts, because each payload holds all sessions. */
+  private noteWriteResult(write: number, failed: boolean): void {
+    if (write === this.latestWrite) this.lastWriteFailed = failed;
   }
 }
 

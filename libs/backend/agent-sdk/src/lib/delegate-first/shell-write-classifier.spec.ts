@@ -425,6 +425,12 @@ describe('classifyShellCommand', () => {
   });
 
   describe('cd tracking, tilde expansion and relative targets', () => {
+    it('joins consecutive relative cd commands', () => {
+      const res = classifyShellCommand('cd a && cd b && touch c.ts', '/repo');
+      expect(res.uncounted).toBeNull();
+      expect(res.writes).toMatchObject([{ target: 'c.ts', cwd: '/repo/a/b' }]);
+    });
+
     it('tracks cd <literal> for later relative targets and cp sources', () => {
       const res = classifyShellCommand(
         'cd packages/app && cp src.ts dst.ts && echo hi > out.txt',
@@ -990,6 +996,20 @@ describe('classifyShellCommand', () => {
         name: '20k git commit && ... ; false',
         cmd: `${'git commit -m x && '.repeat(20_000)}echo ok; false`,
       },
+      { name: '1MB cd a;', cmd: 'cd a;'.repeat(209_715) },
+      { name: '1MB cd a;>b;', cmd: 'cd a;>b;'.repeat(131_072) },
+      {
+        name: 'a 100 KB absolute cd before many copies',
+        cmd: `cd /${'a'.repeat(100_000)};${'cp a b;'.repeat(130_000)}`,
+      },
+      {
+        name: '1MB cd with repeated /b/..',
+        cmd: `cd /${'a'.repeat(500_000)}${'/b/..'.repeat(100_000)}; touch c`,
+      },
+      {
+        name: 'a copy of many files to a 200 KB folder',
+        cmd: `cp ${'a '.repeat(400_000)}/${'b'.repeat(200_000)}`,
+      },
     ])('finishes $name in linear time without throwing', ({ cmd }) => {
       const start = Date.now();
       const res = classifyShellCommand(cmd, cwd);
@@ -998,6 +1018,34 @@ describe('classifyShellCommand', () => {
       // Quadratic time needs minutes for 1 MB; a slow CI runner with coverage needs about 2 s.
       expect(elapsedMs).toBeLessThan(5000);
       expect(res.commit).not.toBe('plain');
+    });
+
+    it('charges each copy source that resolves against a long folder', () => {
+      const folder = `/${'a'.repeat(4_000)}`;
+      const few = classifyShellCommand(`cd ${folder};cp a b`, cwd);
+      expect(few.uncounted).toBeNull();
+      expect(few.writes).toEqual([
+        { target: 'b', cwd: folder, lines: { linesOfFile: `${folder}/a` } },
+      ]);
+
+      const many = classifyShellCommand(
+        `cd ${folder};${'cp a b;'.repeat(5_000)}`,
+        cwd,
+      );
+      expect(many.uncounted).toBe('unparsed');
+      expect(many.writes).toEqual([]);
+    });
+
+    it.each([
+      { name: 'absolute', cmd: `cd /${'a'.repeat(4_096)}` },
+      { name: 'relative', cmd: `cd ${'a'.repeat(4_096)}` },
+    ])('does not track a folder over 4096 characters: $name', ({ cmd }) => {
+      const res = classifyShellCommand(`${cmd} && touch c.ts`, '/repo');
+      expect(res.uncounted).toBe('unparsed');
+      expect(res.writes).toEqual([]);
+
+      const back = classifyShellCommand(`${cmd}; cd /ok; touch c.ts`, '/repo');
+      expect(back.writes).toMatchObject([{ target: 'c.ts', cwd: '/ok' }]);
     });
 
     it('returns unparsed and masked commit when shared work budget is exhausted after a commit', () => {

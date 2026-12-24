@@ -635,6 +635,94 @@ describe('DelegateFirstService', () => {
       expect(logger.warn).toHaveBeenCalled();
     });
 
+    describe('retry after a failed write', () => {
+      const flush = async () => {
+        for (let i = 0; i < 5; i++) await Promise.resolve();
+      };
+      const setup = () => {
+        const storage = createMemoryStorage();
+        const harness = createHarness({ storage });
+        const resolve = (id: string) =>
+          harness.emitResolved({
+            tabId: `tab-${id}`,
+            realSessionId: `sdk-${id}`,
+            isNewSession: true,
+          });
+        const start = (id: string) => {
+          harness.service.begin(`tab-${id}`, 'child');
+          resolve(id);
+        };
+        return { ...harness, storage, resolve, start };
+      };
+
+      it.each([
+        {
+          name: 'a rejection',
+          fail: () => Promise.reject(new Error('write failure')),
+        },
+        {
+          name: 'a synchronous throw',
+          fail: () => {
+            throw new Error('write failure');
+          },
+        },
+      ])('writes an unchanged session again after $name', async ({ fail }) => {
+        const { storage, logger, start, resolve } = setup();
+        storage.updateMock.mockImplementationOnce(fail);
+
+        start('1');
+        await flush();
+        expect(storage.updateMock).toHaveBeenCalledTimes(1);
+        expect(logger.warn).toHaveBeenCalledTimes(1);
+
+        resolve('1');
+        await flush();
+        expect(storage.updateMock).toHaveBeenCalledTimes(2);
+        expect(storage.store.get(DELEGATE_FIRST_STORAGE_KEY)).toMatchObject({
+          sessions: { 'sdk-1': { kind: 'child' } },
+        });
+
+        resolve('1');
+        expect(storage.updateMock).toHaveBeenCalledTimes(2);
+      });
+
+      it.each([
+        {
+          name: 'ignores an older failure after a newer success',
+          olderFails: true,
+          expectedWrites: 2,
+        },
+        {
+          name: 'keeps a newer failure after an older success',
+          olderFails: false,
+          expectedWrites: 3,
+        },
+      ])('$name', async ({ olderFails, expectedWrites }) => {
+        const { storage, start, resolve } = setup();
+        const settle: Array<(fails: boolean) => void> = [];
+        const pendingWrite = () =>
+          new Promise<void>((done, reject) => {
+            settle.push((fails) =>
+              fails ? reject(new Error('write failure')) : done(),
+            );
+          });
+        storage.updateMock
+          .mockImplementationOnce(pendingWrite)
+          .mockImplementationOnce(pendingWrite);
+
+        start('1');
+        start('2');
+        expect(storage.updateMock).toHaveBeenCalledTimes(2);
+        settle[1](!olderFails);
+        await flush();
+        settle[0](olderFails);
+        await flush();
+
+        resolve('1');
+        expect(storage.updateMock).toHaveBeenCalledTimes(expectedWrites);
+      });
+    });
+
     it('bounds persisted storage to the newest 300 sessions', () => {
       const storage = createMemoryStorage();
       const { service, emitResolved } = createHarness({ storage });
