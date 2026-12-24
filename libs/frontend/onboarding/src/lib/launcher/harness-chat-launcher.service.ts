@@ -77,7 +77,9 @@ export class HarnessChatLauncherService {
       targetRoot ? { workspaceRoot: targetRoot } : {},
     );
     if (!result.isSuccess() || !result.data) {
-      throw new Error(result.error || 'Could not check this folder. Try again.');
+      throw new Error(
+        result.error || 'Could not check this folder. Try again.',
+      );
     }
     return result.data.workspaceEffectivelyEmpty;
   }
@@ -94,7 +96,10 @@ export class HarnessChatLauncherService {
     if (!isNewProjectIntakeValid(intake)) {
       throw new Error('Complete the project brief before starting.');
     }
-    const result = await this.rpc.call('harness:start-new-project', { intake });
+    const result = await this.rpc.call('harness:start-new-project', {
+      intake,
+      workspaceRoot: root,
+    });
     if (!result.isSuccess() || !result.data) {
       const error = new Error(
         result.error || 'Could not start New Project. Try again.',

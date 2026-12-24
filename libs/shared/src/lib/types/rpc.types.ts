@@ -206,6 +206,7 @@ export * from './rpc/rpc-decision-model-catalog.types';
 // RpcMethodRegistry through `extends`.
 export * from './rpc/rpc-machines.types';
 export * from './rpc/rpc-remote-access.types';
+export * from './rpc/rpc-github-setup.types';
 
 import type {
   AgentGetLanePlanLimitsParams,
@@ -213,6 +214,7 @@ import type {
 } from './rpc/rpc-lane-plan-limits.types';
 import type { ProviderAccountRpcMethodRegistry } from './rpc/rpc-provider-accounts.types';
 import type { BotsRpcMethods } from './rpc-bots.types';
+import type { GithubSetupRpcMethodRegistry } from './rpc/rpc-github-setup.types';
 import type { MachinesRpcMethodRegistry } from './rpc/rpc-machines.types';
 import type { RemoteAccessRpcMethodRegistry } from './rpc/rpc-remote-access.types';
 export type {
@@ -830,6 +832,12 @@ import type {
   HarnessGetProposalParams,
   HarnessGetProposalResult,
 } from './rpc/rpc-harness-proposal.types';
+import type {
+  HarnessExtractFactsParams,
+  HarnessExtractFactsResult,
+  HarnessGetProjectStateParams,
+  HarnessGetProjectStateResult,
+} from './rpc/rpc-project-state.types';
 
 // The reconciler's own surface (TASK_2026_278 Batch 4). It shares the
 // `harness:` namespace with the setup builder above but not its types: these
@@ -1237,6 +1245,7 @@ export interface RpcMethodRegistry
     ProviderAccountRpcMethodRegistry,
     MachinesRpcMethodRegistry,
     RemoteAccessRpcMethodRegistry,
+    GithubSetupRpcMethodRegistry,
     BotsRpcMethods,
     ReviewRpcMethodRegistry,
     ReviewP2RpcMethodRegistry,
@@ -2664,6 +2673,14 @@ export interface RpcMethodRegistry
   'harness:get-proposal': {
     params: HarnessGetProposalParams;
     result: HarnessGetProposalResult;
+  };
+  'harness:get-project-state': {
+    params: HarnessGetProjectStateParams;
+    result: HarnessGetProjectStateResult;
+  };
+  'harness:extract-facts': {
+    params: HarnessExtractFactsParams;
+    result: HarnessExtractFactsResult;
   };
   'harness:workflow-prompt': {
     params: HarnessWorkflowPromptParams;
@@ -4329,6 +4346,8 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'harness:analyze-intent': true,
   'harness:start-new-project': true,
   'harness:get-proposal': true,
+  'harness:get-project-state': true,
+  'harness:extract-facts': true,
   'harness:workflow-prompt': true,
   'harness:health': true,
   'harness:reconcile': true,
@@ -4587,6 +4606,24 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'remoteAccess:setManualOrigin': true,
   'remoteAccess:recheckManualMapping': true,
   'remoteAccess:confirmManualMappingTarget': true,
+  'github:getState': true,
+  'github:getReadiness': true,
+  'github:installCli': true,
+  'github:cancelInstall': true,
+  'github:startSignIn': true,
+  'github:cancelSignIn': true,
+  'github:signOut': true,
+  'github:openPage': true,
+  'github:listRepositories': true,
+  'github:listOwners': true,
+  'github:chooseDestination': true,
+  'github:startOperation': true,
+  'github:cancelOperation': true,
+  'github:dismissOperation': true,
+  'github:checkCreated': true,
+  'github:checkGitAccess': true,
+  'github:answerGitAccess': true,
+  'github:showFolder': true,
 };
 
 /**

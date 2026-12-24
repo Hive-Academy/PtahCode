@@ -50,6 +50,8 @@ const supportedKeys = new Set<string>([
  */
 const strippedKeys = new Set<string>([
   'sessionRole',
+  // AskUserQuestion is a Claude tool; other runtimes have no tool to remove.
+  'questionCards',
   'workflowsDisabled',
   'includePartialMessages',
   'thinking',

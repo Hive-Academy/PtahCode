@@ -74,6 +74,15 @@ export class WorkflowSessionIndexService {
     this.set(String(tab.claudeSessionId), workspacePath, tab.workflow);
   }
 
+  /** Marks a session that the host created for a tab's workflow, before any tab holds it. */
+  remember(
+    sessionId: string,
+    workspacePath: string,
+    kind: WorkflowKind,
+  ): void {
+    this.set(sessionId, workspacePath, kind);
+  }
+
   forget(sessionId: string, workspacePath: string): void {
     if (!isValidKey(workspacePath, sessionId)) return;
     if (this.entries.delete(this.key(workspacePath, sessionId))) this.persist();

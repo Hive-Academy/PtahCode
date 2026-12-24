@@ -1,0 +1,188 @@
+<ptah-section-frame
+  heading="System map"
+  description="The parts of the product, grouped by who builds them. Press a part to read what it does and what it talks to."
+  [headingId]="headingId"
+  [startOpen]="startOpen()"
+>
+  @if (count() === 0) {
+    <p class="empty np-body" data-testid="map-empty">
+      No parts yet. Ptah adds them as it reads your brief.
+    </p>
+  } @else {
+    <ul
+      class="legend np-meta"
+      aria-label="What the shapes mean"
+      data-testid="map-legend"
+    >
+      <li>
+        <span class="swatch swatch-build" aria-hidden="true"></span>Build:
+        rounded box
+      </li>
+      <li>
+        <span class="swatch swatch-adopt" aria-hidden="true"></span>Adopt: pill
+      </li>
+      <li>
+        <span class="swatch swatch-outside" aria-hidden="true"></span>Outside:
+        dashed box
+      </li>
+      <li>
+        <span class="swatch swatch-optional" aria-hidden="true"></span>Optional,
+        off: faint dashes
+      </li>
+    </ul>
+
+    @if (hasPathMap()) {
+      <div class="overlay-controls np-body" data-testid="map-overlay-controls">
+        <label class="overlay-toggle">
+          <input
+            type="checkbox"
+            data-testid="map-overlay-toggle"
+            [checked]="overlayOn()"
+            (change)="setOverlay($event)"
+          />
+          Show how each option covers a part
+        </label>
+        @if (overlayOn()) {
+          <fieldset class="overlay-paths">
+            <legend class="sr-only">Option to show on the map</legend>
+            @for (path of paths(); track path.id) {
+              <label class="overlay-path">
+                <input
+                  type="radio"
+                  name="map-overlay-path"
+                  [value]="path.id"
+                  [checked]="overlayPath() === path.id"
+                  (change)="setOverlayPath(path.id)"
+                />
+                {{ path.label }}
+              </label>
+            }
+          </fieldset>
+        }
+      </div>
+    }
+
+    <div class="map-wrap" #wrap [class.map-wrap-side]="sideBySide()">
+      <div class="map-main">
+        <div class="board" data-testid="map-board">
+          @for (zone of zones(); track zone.info.id) {
+            <div
+              class="zone"
+              role="group"
+              [attr.aria-labelledby]="detailId + '-' + zone.info.id"
+              [attr.data-zone]="zone.info.id"
+            >
+              <h3
+                class="zone-title np-item-title"
+                [id]="detailId + '-' + zone.info.id"
+              >
+                {{ zone.info.title }}{{ depth() === 'technical' ? ' (' + zone.info.id + ')' : '' }}
+              </h3>
+              <p class="zone-blurb np-meta">{{ zone.info.blurb }}</p>
+              @if (zone.nodes.length === 0) {
+                <p class="zone-empty np-meta">No parts here.</p>
+              }
+              <ul class="zone-nodes">
+                @for (item of zone.nodes; track item.part.id) {
+                  <li
+                    class="slot"
+                    [attr.data-part]="item.part.id"
+                    [attr.data-class]="item.part.class"
+                    [attr.data-linked]="isLinked(item) ? 'true' : null"
+                    [class.slot-optional]="item.optionalOff"
+                    [class.slot-removing]="item.removalEntry !== null"
+                    [class.slot-selected]="
+                      selected()?.part?.id === item.part.id
+                    "
+                    [style.--pc]="'var(--proj-' + item.part.color + ')'"
+                  >
+                    <button
+                      type="button"
+                      class="node"
+                      [attr.aria-pressed]="
+                        selected()?.part?.id === item.part.id
+                      "
+                      [attr.aria-controls]="detailId"
+                      (click)="select(item.part.id)"
+                    >
+                      <span class="glyph np-meta" aria-hidden="true">{{
+                        item.part.glyph
+                      }}</span>
+                      <span class="node-name np-item-title">{{
+                        item.part.name
+                      }}</span>
+                      <span class="node-class np-meta">
+                        {{ item.classLabel }}
+                        @if (item.optionalOff) {
+                          <span> - Optional, off</span>
+                        }
+                      </span>
+                    </button>
+                    @if (isLinked(item)) {
+                      <span class="sr-only"
+                        >Connected to the selected part.</span
+                      >
+                    }
+                    @if (
+                      overlayOn() || item.hasOpenDecision || item.removalEntry
+                    ) {
+                      <span class="node-status np-meta">
+                        @if (overlayOn() && coverageOf(item); as how) {
+                          <span class="cover" [attr.data-how]="how">
+                            <lucide-angular
+                              [img]="coverIcons[how]"
+                              class="cover-icon"
+                              aria-hidden="true"
+                            />
+                            {{ coverWords[how] }}
+                          </span>
+                        }
+                        @if (item.hasOpenDecision) {
+                          <span class="mark-need">Open decision</span>
+                        }
+                        @if (item.removalEntry) {
+                          <span class="mark-need">Removal not sent yet</span>
+                        }
+                      </span>
+                    }
+                    <p class="node-talks np-meta">
+                      Talks to: {{ talksToText(item) }}
+                    </p>
+                  </li>
+                }
+              </ul>
+            </div>
+          }
+        </div>
+      </div>
+
+      <aside class="map-side" [id]="detailId" aria-label="Part details">
+        <!-- Beside the map, choosing a part moves no focus: say that the panel changed. -->
+        <p class="sr-only" role="status" data-testid="map-selection-status">
+          @if (sideBySide() && selected(); as chosen) {
+            Showing details for {{ chosen.part.name }}.
+          }
+        </p>
+        @if (selected(); as chosen) {
+          <ptah-map-part-detail
+            [node]="chosen"
+            [paths]="paths()"
+            [showBack]="!sideBySide()"
+            [tabId]="tabId()"
+            [headingId]="detailTitleId"
+            [terms]="view().state.terms ?? []"
+            [undoBlock]="undoBlock()"
+            (removeRequested)="remove(chosen)"
+            (undoRequested)="undo(chosen)"
+            (backRequested)="backToMap()"
+            (composerFilled)="composerFilled.emit()"
+          />
+        } @else {
+          <p class="side-hint np-body" data-testid="map-hint">
+            Select a part to read its role.
+          </p>
+        }
+      </aside>
+    </div>
+  }
+</ptah-section-frame>

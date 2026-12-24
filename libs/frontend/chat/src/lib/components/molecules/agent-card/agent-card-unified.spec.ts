@@ -24,6 +24,7 @@ import {
   rpcError,
   rpcSuccess,
 } from '@ptah-extension/core/testing';
+import { MODEL_REFRESH_CONTROL } from '@ptah-extension/chat-state';
 import { AgentCardComponent } from './agent-card.component';
 import { CliAgentOutputComponent } from './cli-agent-output.component';
 import { AgentMonitorTreeBuilderService } from '../../../services/agent-monitor-tree-builder.service';
@@ -53,6 +54,8 @@ describe('agent card unified output regressions', () => {
     TestBed.configureTestingModule({
       imports: [AgentCardComponent, CliAgentOutputComponent],
       providers: [
+        // The message bubble reads the tab of a wizard turn through TabManagerService.
+        { provide: MODEL_REFRESH_CONTROL, useValue: { refreshModels: jest.fn() } },
         { provide: PermissionHandlerService, useValue: { questionRequests: signal([]) } },
         { provide: PTAH_CLOCK, useValue: { now: signal(Date.now()), acquire: () => () => undefined } },
         {

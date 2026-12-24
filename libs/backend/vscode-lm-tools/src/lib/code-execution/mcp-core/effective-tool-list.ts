@@ -83,6 +83,7 @@ import {
   buildSurfaceUpdateTool,
 } from './surface-tools';
 import { buildArtifactPublishTool } from './artifact-tools';
+import { buildProjectStateUpdateTool } from './project-state-tool';
 import { buildSessionLinkTaskTool } from './session-organization-tools';
 import {
   buildSessionClearFinishedTool,
@@ -183,6 +184,8 @@ export function buildToolDefinitions(
     buildSurfaceUpdateTool(),
     buildSurfaceGetStateTool(),
     buildArtifactPublishTool(),
+    // Always-on: the New Project wizard writes its page through it (TASK_2026_2581).
+    buildProjectStateUpdateTool(),
     ...(deps.hasIDECapabilities === true && !disabled.has('ide')
       ? [
           buildLspReferencesTool(),

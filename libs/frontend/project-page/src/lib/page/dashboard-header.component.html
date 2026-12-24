@@ -1,0 +1,114 @@
+<section
+  class="strip"
+  aria-label="Project overview"
+  data-testid="dashboard-header"
+>
+  <article class="cell cell-building" [attr.aria-labelledby]="buildingId">
+    <h2 [id]="buildingId" class="cell-label np-meta">Building</h2>
+    <p
+      class="np-body"
+      [class.clamp]="summaryLong() && !summaryOpen()"
+      data-testid="dh-title"
+    >
+      {{ state().summary ?? state().title ?? 'Your project' }}
+    </p>
+    @if (summaryLong()) {
+      <div>
+        <button
+          type="button"
+          class="link-button np-meta"
+          data-testid="dh-summary-toggle"
+          [attr.aria-expanded]="summaryOpen()"
+          (click)="summaryOpen.set(!summaryOpen())"
+        >
+          {{ summaryOpen() ? 'Show less' : 'Show the whole summary' }}
+        </button>
+      </div>
+    }
+    @if (state().deadline; as deadline) {
+      <p class="muted np-meta" data-testid="dh-deadline">
+        {{ deadline.label }}: {{ deadline.weeks }}
+        {{ deadline.weeks === 1 ? 'week' : 'weeks' }} (estimate)
+      </p>
+    } @else {
+      <p class="muted np-meta" data-testid="dh-no-deadline">No deadline set</p>
+    }
+  </article>
+
+  <article class="cell" [attr.aria-labelledby]="farId">
+    <h2 [id]="farId" class="cell-label np-meta">How far</h2>
+    <p class="np-number" data-testid="dh-stage">
+      {{ state().stage.index }}
+      <span class="of np-body">of {{ state().stage.total }}</span>
+    </p>
+    <div class="bars" aria-hidden="true">
+      @for (on of stageBars(); track $index) {
+        <span class="bar" [class.bar-on]="on"></span>
+      }
+    </div>
+    <p class="muted np-meta">{{ state().stage.label }}</p>
+  </article>
+
+  <article class="cell" [attr.aria-labelledby]="needsId">
+    <h2 [id]="needsId" class="cell-label np-meta">Needs you</h2>
+    <p class="np-item-title" data-testid="dh-waiting">
+      @if (waiting() > 0) {
+        {{ waitingText() }}
+      } @else {
+        Nothing needs you now.
+      }
+    </p>
+    @if (startHere(); as start) {
+      <p class="muted clamp-lines np-meta" [attr.title]="start.title">
+        Next: {{ start.title }}?
+        @if (start.costly) {
+          (costly to change later)
+        }
+      </p>
+      <div>
+        <button
+          ptahButton
+          type="button"
+          size="sm"
+          variant="secondary"
+          (click)="openDecision.emit(start.id)"
+        >
+          Open it
+        </button>
+      </div>
+    }
+  </article>
+
+  <article class="cell" [attr.aria-labelledby]="risksId">
+    <h2 [id]="risksId" class="cell-label np-meta">Risks (Ptah's estimate)</h2>
+    <ul class="gauges">
+      @for (gauge of gauges(); track gauge.title) {
+        <li class="gauge" [attr.data-level]="gauge.level">
+          <span class="gauge-title muted np-meta">{{ gauge.title }}</span>
+          <span class="gauge-word np-item-title">{{ gauge.word }}</span>
+          <span class="gauge-bars" aria-hidden="true">
+            @for (n of [1, 2, 3]; track n) {
+              <span
+                class="gauge-bar"
+                [class.gauge-bar-on]="n <= gauge.level"
+                [attr.data-band]="n"
+              ></span>
+            }
+          </span>
+          <span class="muted np-meta">{{ gauge.count }}</span>
+        </li>
+      }
+    </ul>
+    @if (riskCount() > 0) {
+      <div>
+        <button
+          type="button"
+          class="link-button np-meta"
+          (click)="navigate.emit('risks')"
+        >
+          See all {{ riskCount() }} {{ riskCount() === 1 ? 'risk' : 'risks' }}
+        </button>
+      </div>
+    }
+  </article>
+</section>

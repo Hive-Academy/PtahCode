@@ -48,6 +48,8 @@ export const EXPECTED_ABSENT_CAPABILITIES = [
   // Real browser profiles (`browserProfile:*`) need the desktop settings
   // screen to confirm rights and to answer approval prompts.
   'browserProfiles',
+  // The GitHub setup (`github:*`) serves the Project step of the desktop app.
+  'githubSetup',
 ] as const;
 
 /**

@@ -41,6 +41,7 @@ import type {
   PermissionRequest,
   PermissionResponse,
 } from '@ptah-extension/shared';
+import { TabManagerService } from '@ptah-extension/chat-state';
 import { ChatStore } from '../../../services/chat.store';
 import { MessageBubbleComponent } from '../message-bubble.component';
 import { ToolCallItemComponent } from '../../molecules/tool-execution/tool-call-item.component';
@@ -189,6 +190,13 @@ function configure({ isElectron, behavior, preB6 }: Setup): void {
       { provide: VSCodeService, useValue: vscodeStub },
       { provide: FILE_LINK_OPENER, useValue: { open: jest.fn() } },
       { provide: ChatStore, useValue: chatStoreStub },
+      {
+        provide: TabManagerService,
+        useValue: {
+          activeTabId: signal<string | null>(null).asReadonly(),
+          findTabByIdAcrossWorkspaces: () => null,
+        },
+      },
       { provide: AgentMonitorStore, useValue: { subagents: () => new Map() } },
       {
         provide: SubagentExecutionStore,

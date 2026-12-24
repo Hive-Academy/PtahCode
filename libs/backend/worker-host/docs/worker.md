@@ -104,6 +104,7 @@ The rows below are generated from `WORKER_CAPABILITIES` in `worker-capabilities.
 | remoteAccess       | unsupported-remotely | Phase 1 exposes only the core chat and session methods.           | —                                                                                                                                                                 |
 | cliSetup           | unsupported-remotely | Phase 1 exposes only the core chat and session methods.           | —                                                                                                                                                                 |
 | browserProfiles    | unsupported-remotely | Phase 1 exposes only the core chat and session methods.           | —                                                                                                                                                                 |
+| githubSetup        | unsupported-remotely | Phase 1 exposes only the core chat and session methods.           | —                                                                                                                                                                 |
 
 <!-- capability-table:end -->
 

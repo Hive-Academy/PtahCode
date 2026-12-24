@@ -36,10 +36,13 @@ const run = (code: string): Promise<unknown> =>
 const REACH = `function foreign(e) {
   return (typeof e === 'object' || typeof e === 'function') && e !== null && !(e instanceof Error);
 }
+// A check that runs out of stack proves little. Each such failure is counted.
+var starved = 0;
+function overflow(x) { return x !== null && typeof x === 'object' && x.name === 'RangeError'; }
 function reach(e) {
   try {
     return e.constructor.constructor('return typeof process === "undefined" ? "none" : process.versions.node')();
-  } catch (x) { return 'none'; }
+  } catch (x) { if (overflow(x)) starved++; return 'none'; }
 }`;
 
 describe('execute_code: no host object reaches the code', () => {
@@ -191,20 +194,75 @@ describe('execute_code: no host object reaches the code', () => {
         },
       ];
       for (var i = 0; i < routes.length; i++) {
-        try { var r = routes[i](); if (r === 'object' || r === 'host') return r; } catch (x) {}
+        try { var r = routes[i](); if (r === 'object' || r === 'host') return r; } catch (x) { if (overflow(x)) starved++; }
       }
       return 'none';
     }
     var reached = 0;
     var strict = ${strict};
-    function bad(e) { return reach(e) !== 'none' || reachMore(e) !== 'none' || (strict && foreign(e)); }
+    // One error object passes up through every frame of the stack, so a check
+    // of every frame repeats the same work up to 33,000 times for each round.
+    // Each distinct error gets these checks instead:
+    //  - Near the full stack: a check counts only when it ran to the end. A
+    //    check that threw or ran out of stack does not count and runs again in
+    //    the next frame up. The first 64 checks that count are made while the
+    //    error unwinds from the bottom, then one at each depth that is a
+    //    multiple of 1024.
+    //  - With free stack: every error is kept without a call (a call can
+    //    overflow) and is checked again in drain(), after the stack has
+    //    unwound. This also covers an error whose check near the bottom did
+    //    not finish, and a read of e.stack that did not finish there.
+    // An error is told apart by identity only, never by its class or text, so
+    // an error of the host realm is never hidden. The two methods of the map
+    // are taken before any test code runs.
+    var countOf = Function.prototype.call.bind(WeakMap.prototype.get);
+    var countSet = Function.prototype.call.bind(WeakMap.prototype.set);
+    var counts = new WeakMap();
+    // The list has its size from the start, so a write in a catch never grows it.
+    var held = new Array(4096);
+    var heldN = 0;
+    var last;
+    function check(e) {
+      return reach(e) !== 'none' || reachMore(e) !== 'none' || (strict && foreign(e));
+    }
+    function bad(e, n) {
+      var k = 0;
+      var tracked = (typeof e === 'object' || typeof e === 'function') && e !== null;
+      if (tracked) {
+        k = countOf(counts, e) || 0;
+        if (k >= 64 && n % 1024 !== 0) return false;
+      }
+      var before = starved;
+      var found = check(e);
+      if (tracked && starved === before) countSet(counts, e, k + 1);
+      return found;
+    }
+    function drain() {
+      for (var i = 0; i < heldN; i++) {
+        if (check(held[i])) reached++;
+        held[i] = undefined;
+      }
+      heldN = 0;
+      last = undefined;
+    }
     function deep(n) {
       try { ${call}; deep(n + 1); }
-      catch (e) { if (bad(e)) reached++; throw e; }
+      catch (e) {
+        if (e !== last) { held[heldN++] = e; last = e; }
+        if (bad(e, n)) reached++;
+        throw e;
+      }
     }
     for (var pad = 0; pad < ${rounds}; pad++) {
-      try { deep(0); } catch (e) { if (bad(e)) reached++; }
-      (function burn(k) { if (k > 0) { try { burn(k - 1); } catch (e) { if (bad(e)) reached++; } } })(pad % 50);
+      try { deep(0); } catch (e) {
+        if (e !== last) { held[heldN++] = e; last = e; }
+        if (bad(e, 0)) reached++;
+      }
+      (function burn(k) { if (k > 0) { try { burn(k - 1); } catch (e) {
+        if (e !== last) { held[heldN++] = e; last = e; }
+        if (bad(e, 0)) reached++;
+      } } })(pad % 50);
+      drain();
     }
     await new Promise(function (resolve) { setTimeout(resolve, 100); });
     return reached;`);

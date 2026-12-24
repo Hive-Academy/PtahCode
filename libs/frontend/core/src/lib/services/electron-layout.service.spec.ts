@@ -21,7 +21,12 @@
 
 import { TestBed, fakeAsync, tick } from '@angular/core/testing';
 import { signal } from '@angular/core';
-import { MESSAGE_TYPES } from '@ptah-extension/shared';
+import {
+  MESSAGE_TYPES,
+  type ActivationResult,
+  type WorkspaceActivationRequest,
+  type WorkspaceChangedPayload,
+} from '@ptah-extension/shared';
 import { ElectronLayoutService } from './electron-layout.service';
 import { VSCodeService } from './vscode.service';
 import { AppStateManager } from './app-state.service';
@@ -735,7 +740,9 @@ describe('ElectronLayoutService — workspaceResolved and pendingWorkspaceName',
     }));
 
     it('logs and still resolves when the cached switch fails', fakeAsync(() => {
-      const error = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+      const error = jest
+        .spyOn(console, 'error')
+        .mockImplementation(() => undefined);
       const service = create({
         storedState,
         getInfo: async () => {
@@ -755,7 +762,9 @@ describe('ElectronLayoutService — workspaceResolved and pendingWorkspaceName',
     }));
 
     it('still resolves when the cached switch throws', fakeAsync(() => {
-      const error = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+      const error = jest
+        .spyOn(console, 'error')
+        .mockImplementation(() => undefined);
       const service = create({
         storedState,
         getInfo: async () => new RpcResult<unknown>(false, undefined, 'no'),
@@ -1747,19 +1756,25 @@ describe('ElectronLayoutService — addFolder()', () => {
     });
 
     afterEach(() => {
-      expect(vscodeService.isAvailableRemotely).toHaveBeenCalledWith('workspace:addFolder');
+      expect(vscodeService.isAvailableRemotely).toHaveBeenCalledWith(
+        'workspace:addFolder',
+      );
       expect(rpc.call).toHaveBeenCalledWith('workspace:listRecent', {});
-      expect(rpc.call.mock.calls.map(([method]) => method)).not.toContain('workspace:addFolder');
+      expect(rpc.call.mock.calls.map(([method]) => method)).not.toContain(
+        'workspace:addFolder',
+      );
     });
 
     it('adds and switches to the first recent path that is not open', async () => {
-      rpc.call.mockResolvedValueOnce(rpcSuccess({
-        workspaces: [
-          { ...open, name: 'Other label', lastOpenedAt: 3 },
-          { ...recent, lastOpenedAt: 2 },
-          { path: '/older', name: 'Older', lastOpenedAt: 1 },
-        ],
-      }));
+      rpc.call.mockResolvedValueOnce(
+        rpcSuccess({
+          workspaces: [
+            { ...open, name: 'Other label', lastOpenedAt: 3 },
+            { ...recent, lastOpenedAt: 2 },
+            { path: '/older', name: 'Older', lastOpenedAt: 1 },
+          ],
+        }),
+      );
       const switchWorkspace = jest.spyOn(service, 'switchWorkspace');
 
       expect(await service.addFolder()).toBe('added');
@@ -1768,9 +1783,11 @@ describe('ElectronLayoutService — addFolder()', () => {
     });
 
     it('cancels when all recent paths are open', async () => {
-      rpc.call.mockResolvedValueOnce(rpcSuccess({
-        workspaces: [{ ...open, lastOpenedAt: 1 }],
-      }));
+      rpc.call.mockResolvedValueOnce(
+        rpcSuccess({
+          workspaces: [{ ...open, lastOpenedAt: 1 }],
+        }),
+      );
       const switchWorkspace = jest.spyOn(service, 'switchWorkspace');
 
       expect(await service.addFolder()).toBe('cancelled');
@@ -1779,7 +1796,9 @@ describe('ElectronLayoutService — addFolder()', () => {
     });
 
     it('reports a failed recent workspace result', async () => {
-      rpc.call.mockResolvedValueOnce(new RpcResult(false, undefined, undefined, undefined));
+      rpc.call.mockResolvedValueOnce(
+        new RpcResult(false, undefined, undefined, undefined),
+      );
       expect(await service.addFolder()).toBe('failed');
       expect(service.workspaceFolders()).toEqual([open]);
     });
@@ -1800,7 +1819,11 @@ describe('ElectronLayoutService — addFolder()', () => {
     setup(rpc);
 
     expect(await service.addFolder()).toBe('cancelled');
-    expect(rpc.call).toHaveBeenCalledWith('workspace:addFolder', {}, { timeout: 300_000 });
+    expect(rpc.call).toHaveBeenCalledWith(
+      'workspace:addFolder',
+      {},
+      { timeout: 300_000 },
+    );
     expect(service.workspaceFolders()).toHaveLength(0);
   });
 
@@ -1812,10 +1835,14 @@ describe('ElectronLayoutService — addFolder()', () => {
     expect(await service.addFolder('open')).toBe('cancelled');
     expect(await service.addFolder('create')).toBe('cancelled');
     expect(rpc.call).toHaveBeenCalledWith(
-      'workspace:addFolder', { mode: 'open' }, { timeout: 300_000 },
+      'workspace:addFolder',
+      { mode: 'open' },
+      { timeout: 300_000 },
     );
     expect(rpc.call).toHaveBeenCalledWith(
-      'workspace:addFolder', { mode: 'create' }, { timeout: 300_000 },
+      'workspace:addFolder',
+      { mode: 'create' },
+      { timeout: 300_000 },
     );
   });
 
@@ -2472,17 +2499,21 @@ describe('ElectronLayoutService — syncFromBackend fallback paths', () => {
 
   it('settles pending when backend sync supersedes an in-flight user switch', fakeAsync(() => {
     let finishUserSwitch!: (result: RpcResult<{ success: boolean }>) => void;
-    const userSwitch = new Promise<RpcResult<{ success: boolean }>>((resolve) => {
-      finishUserSwitch = resolve;
-    });
+    const userSwitch = new Promise<RpcResult<{ success: boolean }>>(
+      (resolve) => {
+        finishUserSwitch = resolve;
+      },
+    );
     const syncRpc = buildRpc();
-    syncRpc.call = jest.fn(async (method: string, params?: { path?: string }) => {
-      if (method === 'workspace:switch' && params?.path === '/two')
-        return userSwitch;
-      if (method === 'workspace:getInfo') return DEFAULT_GET_INFO_RESULT;
-      if (method === 'workspace:switch') return DEFAULT_SWITCH_RESULT;
-      return rpcSuccess(undefined);
-    });
+    syncRpc.call = jest.fn(
+      async (method: string, params?: { path?: string }) => {
+        if (method === 'workspace:switch' && params?.path === '/two')
+          return userSwitch;
+        if (method === 'workspace:getInfo') return DEFAULT_GET_INFO_RESULT;
+        if (method === 'workspace:switch') return DEFAULT_SWITCH_RESULT;
+        return rpcSuccess(undefined);
+      },
+    );
     setupWithRpc(syncRpc);
     const service = TestBed.inject(ElectronLayoutService);
     tick(0);
@@ -2990,5 +3021,1033 @@ describe('ElectronLayoutService — coordinateWorkspaceSwitch', () => {
 
     // Let the rejected promise resolve to confirm it is caught
     await Promise.resolve();
+  });
+});
+
+describe('ElectronLayoutService folder activation', () => {
+  type Params = {
+    path?: string;
+    activation?: WorkspaceActivationRequest;
+    pickOnly?: boolean;
+    origin?: string;
+  };
+  type Override = (
+    method: string,
+    params: Params,
+  ) => Promise<RpcResult<unknown>> | undefined;
+  let service: ElectronLayoutService;
+  let coordinator: ReturnType<typeof buildCoordinator>;
+  let vscode: ReturnType<typeof buildVscodeService>;
+  let folders: string[];
+  let activePath: string | null;
+  const connected = signal(false);
+  let generation: number;
+  let record: ActivationResult | undefined;
+  let override: Override | undefined;
+  let call: jest.Mock<Promise<RpcResult<unknown>>, [string, Params?]>;
+  /** How the fake host answers a commit. */
+  let commitFails: boolean;
+  /** False models a host that sends the pushes of a commit without its origin. */
+  let hostTagsPushes: boolean;
+  let sentPushes: WorkspaceChangedPayload[];
+
+  function push(origin: string | null) {
+    const payload: WorkspaceChangedPayload = {
+      workspaceInfo: activePath
+        ? { path: activePath, name: activePath, type: 'workspace' }
+        : null,
+      origin,
+    };
+    sentPushes.push(payload);
+    service.handleMessage({ type: MESSAGE_TYPES.WORKSPACE_CHANGED, payload });
+  }
+
+  /** Same steps and pushes as the desktop host: one push for each real change. */
+  function hostCommit(params: Params) {
+    const target = params.path ?? '';
+    const origin = params.origin ?? null;
+    const stepOrigin = hostTagsPushes ? origin : null;
+    const before = activePath;
+    const added = !folders.includes(target);
+    if (added) {
+      folders.push(target);
+      if (folders.length === 1) activePath = target;
+      push(stepOrigin);
+    }
+    if (activePath !== target) {
+      activePath = target;
+      push(origin);
+    }
+    if (!commitFails) return answer('active');
+    if (added) {
+      folders = folders.filter((folder) => folder !== target);
+      activePath = folders[0] ?? null;
+      push(stepOrigin);
+    }
+    if (activePath !== before) {
+      activePath = before;
+      push(stepOrigin);
+    }
+    return answer('failed', false);
+  }
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((done) => {
+      resolve = done;
+    });
+    return { promise, resolve };
+  }
+
+  async function flush() {
+    for (let i = 0; i < 30; i++) await Promise.resolve();
+  }
+
+  function answer(
+    state: ActivationResult['state'],
+    success = true,
+    path = activePath,
+  ) {
+    if (!record) throw new Error('Expected a begun activation');
+    record = { ...record, state, activePath: path };
+    return rpcSuccess({ success, activation: record });
+  }
+
+  function activationCalls(action: WorkspaceActivationRequest['action']) {
+    return call.mock.calls.filter(
+      ([method, params]) =>
+        method === 'workspace:switch' && params?.activation?.action === action,
+    );
+  }
+
+  beforeEach(async () => {
+    connected.set(false);
+    folders = [];
+    activePath = null;
+    generation = 0;
+    record = undefined;
+    override = undefined;
+    commitFails = false;
+    hostTagsPushes = true;
+    sentPushes = [];
+    coordinator = buildCoordinator();
+    vscode = buildVscodeService();
+    call = jest.fn(
+      async (
+        method: string,
+        params: Params = {},
+      ): Promise<RpcResult<unknown>> => {
+        const intercepted = override?.(method, params);
+        if (intercepted) return intercepted;
+        if (method === 'workspace:getInfo')
+          return rpcSuccess({
+            folders: [...folders],
+            activeFolder: activePath ?? undefined,
+            root: activePath ?? undefined,
+            name: '',
+          });
+        if (method === 'workspace:addFolder')
+          return rpcSuccess({ path: '/picked', name: 'picked' });
+        if (method === 'workspace:switch') {
+          const activation = params.activation;
+          if (!activation) {
+            activePath = params.path ?? null;
+            return rpcSuccess({ success: true });
+          }
+          if (activation.action === 'begin') {
+            record = {
+              activationId: activation.activationId,
+              generation: ++generation,
+              state: 'pending',
+              activePath,
+            };
+            return rpcSuccess({ success: true, activation: record });
+          }
+          if (
+            !record ||
+            activation.activationId !== record.activationId ||
+            activation.generation !== record.generation
+          )
+            return rpcSuccess({ success: false });
+          if (activation.action === 'commit') {
+            if (record.state !== 'pending')
+              return rpcSuccess({ success: false, activation: record });
+            return hostCommit(params);
+          }
+          if (activation.action === 'invalidate' && record.state === 'pending')
+            return answer('invalidated');
+          return rpcSuccess({ success: true, activation: record });
+        }
+        return rpcSuccess({ success: true });
+      },
+    );
+    TestBed.configureTestingModule({
+      providers: [
+        ElectronLayoutService,
+        {
+          provide: VSCodeService,
+          useValue: { ...vscode, isConnected: connected.asReadonly() },
+        },
+        {
+          provide: AppStateManager,
+          useValue: { ...buildAppState(), isConnected: connected.asReadonly() },
+        },
+        { provide: ClaudeRpcService, useValue: { call } },
+        { provide: WORKSPACE_COORDINATOR, useValue: coordinator },
+      ],
+    });
+    service = TestBed.inject(ElectronLayoutService);
+    await flush();
+    call.mockClear();
+    coordinator.switchWorkspace.mockClear();
+    coordinator.clearWorkspace.mockClear();
+  });
+
+  afterEach(() => TestBed.resetTestingModule());
+
+  it('activates the first folder only after commit confirmation and carries one key', async () => {
+    const commit = deferred<RpcResult<unknown>>();
+    override = (method, params) =>
+      method === 'workspace:switch' && params.activation?.action === 'commit'
+        ? commit.promise
+        : undefined;
+    const opening = service.pickAndActivateFolder('open', () => true);
+    await flush();
+    expect(call).toHaveBeenCalledWith(
+      'workspace:addFolder',
+      expect.objectContaining({
+        mode: 'open',
+        pickOnly: true,
+        activation: expect.objectContaining({
+          activationId: record?.activationId,
+          generation: record?.generation,
+        }),
+      }),
+      { timeout: 300_000 },
+    );
+    expect(service.workspaceFolders()).toEqual([]);
+    expect(coordinator.switchWorkspace).not.toHaveBeenCalled();
+    folders = ['/picked'];
+    activePath = '/picked';
+    commit.resolve(answer('active'));
+    expect(await opening).toEqual({ kind: 'active', path: '/picked' });
+    expect(service.activeWorkspace()?.path).toBe('/picked');
+    expect(activationCalls('commit')[0][1]?.activation).toEqual(
+      expect.objectContaining({
+        expectedActive: null,
+        register: true,
+        activationId: record?.activationId,
+        generation: record?.generation,
+      }),
+    );
+  });
+
+  it('does not begin when already departed', async () => {
+    expect(await service.activateFolder('/new', () => false)).toEqual({
+      kind: 'superseded',
+    });
+    expect(activationCalls('begin')).toHaveLength(0);
+  });
+
+  it('fences departure while begin is awaiting its answer', async () => {
+    let wanted = true;
+    const begun = deferred<RpcResult<unknown>>();
+    override = (method, params) => {
+      if (
+        method !== 'workspace:switch' ||
+        params.activation?.action !== 'begin'
+      )
+        return undefined;
+      record = {
+        activationId: params.activation.activationId,
+        generation: 1,
+        state: 'pending',
+        activePath: null,
+      };
+      return begun.promise;
+    };
+    const opening = service.activateFolder('/new', () => wanted);
+    await flush();
+    wanted = false;
+    begun.resolve(rpcSuccess({ success: true, activation: record }));
+    expect(await opening).toEqual({ kind: 'superseded' });
+    expect(activationCalls('commit')).toHaveLength(0);
+    expect(activationCalls('invalidate')).toHaveLength(1);
+  });
+
+  it('fences a late first-folder dialog after departure without registering or switching', async () => {
+    let wanted = true;
+    const picked = deferred<RpcResult<unknown>>();
+    override = (method) =>
+      method === 'workspace:addFolder' ? picked.promise : undefined;
+    const opening = service.pickAndActivateFolder('create', () => wanted);
+    await flush();
+    wanted = false;
+    await service.whenCommitSettled();
+    picked.resolve(rpcSuccess({ path: '/late', name: 'late' }));
+    expect(await opening).toEqual({ kind: 'superseded' });
+    expect(activationCalls('commit')).toHaveLength(0);
+    expect(service.workspaceFolders()).toEqual([]);
+    expect(coordinator.switchWorkspace).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ path: null, name: null }, 'cancelled'],
+    [{ path: null, name: null, error: 'synthetic failure' }, 'failed'],
+  ])('fences a cancelled or failed picker: %s', async (data, kind) => {
+    override = (method) =>
+      method === 'workspace:addFolder'
+        ? Promise.resolve(rpcSuccess(data))
+        : undefined;
+    expect((await service.pickAndActivateFolder('open', () => true)).kind).toBe(
+      kind,
+    );
+    expect(activationCalls('commit')).toHaveLength(0);
+    expect(activationCalls('invalidate')).toHaveLength(1);
+    await service.whenCommitSettled();
+  });
+
+  it('deduplicates a path already present in the real folder list', async () => {
+    folders = ['/same'];
+    service.setWorkspaceFolders([{ path: '/same', name: 'same' }]);
+    expect(await service.activateFolder('/same', () => true)).toEqual({
+      kind: 'active',
+      path: '/same',
+    });
+    expect(service.workspaceFolders()).toEqual([
+      { path: '/same', name: 'same' },
+    ]);
+  });
+
+  it('ignores invalid indices while an activation awaits the picker', async () => {
+    const picked = deferred<RpcResult<unknown>>();
+    override = (method) =>
+      method === 'workspace:addFolder' ? picked.promise : undefined;
+    const opening = service.pickAndActivateFolder('open', () => true);
+    await flush();
+    service.switchWorkspace(-1);
+    service.switchWorkspace(99);
+    service.switchWorkspace(Number.NaN);
+    service.switchWorkspace(0.5);
+    expect(await service.removeFolder(Number.NaN)).toBe(false);
+    expect(await service.removeFolder(0.5)).toBe(false);
+    picked.resolve(rpcSuccess({ path: '/picked', name: 'picked' }));
+    expect((await opening).kind).toBe('active');
+  });
+
+  it('honors data.success false and reads the real folder instead of a terminal historical path', async () => {
+    folders = ['/real'];
+    activePath = '/real';
+    override = (method, params) =>
+      method === 'workspace:switch' && params.activation?.action === 'commit'
+        ? Promise.resolve(answer('failed', false, '/historical'))
+        : undefined;
+    expect(await service.activateFolder('/new', () => true)).toEqual({
+      kind: 'failed',
+      stage: 'switch',
+      path: '/new',
+      activePath: '/real',
+    });
+    expect(service.activeWorkspace()?.path).toBe('/real');
+    expect(coordinator.switchWorkspace).not.toHaveBeenCalledWith('/new');
+    expect(coordinator.switchWorkspace).not.toHaveBeenCalledWith('/historical');
+  });
+
+  it('waits for a scheduled debounced ordinary switch before begin', fakeAsync(() => {
+    folders = ['/old', '/ordinary'];
+    activePath = '/old';
+    service.setWorkspaceFolders(folders.map((path) => ({ path, name: path })));
+    const ordinary = deferred<RpcResult<unknown>>();
+    override = (method, params) =>
+      method === 'workspace:switch' && !params.activation
+        ? ordinary.promise
+        : undefined;
+    service.switchWorkspace(1);
+    const opening = service.activateFolder('/new', () => true);
+    tick(99);
+    expect(activationCalls('begin')).toHaveLength(0);
+    tick(1);
+    expect(activationCalls('begin')).toHaveLength(0);
+    activePath = '/ordinary';
+    ordinary.resolve(rpcSuccess({ success: true }));
+    tick();
+    expect(activationCalls('begin')).toHaveLength(1);
+    expect(activationCalls('commit')[0][1]?.activation).toEqual(
+      expect.objectContaining({ expectedActive: '/ordinary' }),
+    );
+    let outcome: unknown;
+    void opening.then((value) => {
+      outcome = value;
+    });
+    tick();
+    expect(outcome).toEqual({ kind: 'active', path: '/new' });
+  }));
+
+  it('waits for every in-flight ordinary switch, including one already superseded', fakeAsync(() => {
+    folders = ['/a', '/b', '/c'];
+    activePath = '/a';
+    service.setWorkspaceFolders(folders.map((path) => ({ path, name: path })));
+    const first = deferred<RpcResult<unknown>>();
+    const second = deferred<RpcResult<unknown>>();
+    override = (method, params) =>
+      method === 'workspace:switch' && !params.activation
+        ? params.path === '/b'
+          ? first.promise
+          : second.promise
+        : undefined;
+    service.switchWorkspace(1);
+    tick(100);
+    service.switchWorkspace(2);
+    tick(100);
+    void service.activateFolder('/new', () => true);
+    second.resolve(rpcSuccess({ success: true }));
+    tick();
+    expect(activationCalls('begin')).toHaveLength(0);
+    first.resolve(rpcSuccess({ success: true }));
+    tick();
+    expect(activationCalls('begin')).toHaveLength(1);
+  }));
+
+  it('restores the previous folder when an ordinary switch has data.success false', fakeAsync(() => {
+    service.setWorkspaceFolders([
+      { path: '/old', name: 'old' },
+      { path: '/new', name: 'new' },
+    ]);
+    override = (method, params) =>
+      method === 'workspace:switch' && !params.activation
+        ? Promise.resolve(rpcSuccess({ success: false }))
+        : undefined;
+    service.switchWorkspace(1);
+    tick(100);
+    expect(service.activeWorkspace()?.path).toBe('/old');
+    expect(coordinator.switchWorkspace).not.toHaveBeenCalled();
+    expect(service.workspaceSwitchPending()).toBe(false);
+  }));
+
+  it('keeps a timeout unsettled through unknown and mismatched keys, then accepts acknowledged invalidation', fakeAsync(() => {
+    let known = false;
+    override = (method, params) => {
+      if (method !== 'workspace:switch') return undefined;
+      const action = params.activation?.action;
+      if (action === 'commit')
+        return Promise.resolve(
+          new RpcResult(false, undefined, 'synthetic timeout'),
+        );
+      if (!known && action === 'status')
+        return Promise.resolve(
+          rpcSuccess({
+            success: true,
+            activation: {
+              ...record,
+              generation: 999,
+              state: 'active',
+              activePath: '/wrong',
+            },
+          }),
+        );
+      if (!known && action === 'invalidate')
+        return Promise.resolve(
+          rpcSuccess({ success: false, error: 'Unknown activation key' }),
+        );
+      return undefined;
+    };
+    const opening = service.activateFolder('/new', () => true);
+    tick();
+    let settled = false;
+    void service.whenCommitSettled().then(() => {
+      settled = true;
+    });
+    tick();
+    expect(settled).toBe(false);
+    expect(coordinator.switchWorkspace).not.toHaveBeenCalledWith('/wrong');
+    known = true;
+    tick(1000);
+    expect(settled).toBe(true);
+    expect(activationCalls('commit')).toHaveLength(1);
+    let outcome: unknown;
+    void opening.then((value) => {
+      outcome = value;
+    });
+    tick();
+    expect(outcome).toEqual({ kind: 'superseded' });
+  }));
+
+  it('shows the committed effect if commit wins the timeout and departure race', async () => {
+    let wanted = true;
+    override = (method, params) => {
+      if (
+        method !== 'workspace:switch' ||
+        params.activation?.action !== 'commit'
+      )
+        return undefined;
+      folders = ['/won'];
+      activePath = '/won';
+      answer('active');
+      wanted = false;
+      return Promise.resolve(
+        new RpcResult(false, undefined, 'synthetic timeout'),
+      );
+    };
+    expect(await service.activateFolder('/won', () => wanted)).toEqual({
+      kind: 'superseded',
+    });
+    expect(service.activeWorkspace()?.path).toBe('/won');
+    expect(activationCalls('commit')).toHaveLength(1);
+    expect(activationCalls('invalidate')).toHaveLength(0);
+  });
+
+  it('does not infer an active outcome from getInfo alone after a lost reply', fakeAsync(() => {
+    let acknowledge = false;
+    override = (method, params) => {
+      if (method !== 'workspace:switch') return undefined;
+      if (params.activation?.action === 'commit') {
+        folders = ['/new'];
+        activePath = '/new';
+        return Promise.resolve(
+          new RpcResult(false, undefined, 'synthetic timeout'),
+        );
+      }
+      if (
+        !acknowledge &&
+        (params.activation?.action === 'status' ||
+          params.activation?.action === 'invalidate')
+      )
+        return Promise.resolve(
+          new RpcResult(false, undefined, 'synthetic offline'),
+        );
+      return undefined;
+    };
+    void service.activateFolder('/new', () => true);
+    tick();
+    let settled = false;
+    void service.whenCommitSettled().then(() => {
+      settled = true;
+    });
+    tick();
+    expect(settled).toBe(false);
+    acknowledge = true;
+    tick(1000);
+    expect(settled).toBe(true);
+    expect(activationCalls('commit')).toHaveLength(1);
+  }));
+
+  it('fences A to B to A while a dialog is pending despite the same final path', async () => {
+    folders = ['/a', '/b'];
+    activePath = '/a';
+    service.setWorkspaceFolders(folders.map((path) => ({ path, name: path })));
+    const picked = deferred<RpcResult<unknown>>();
+    override = (method) =>
+      method === 'workspace:addFolder' ? picked.promise : undefined;
+    const opening = service.pickAndActivateFolder('open', () => true);
+    await flush();
+    activePath = '/b';
+    service.handleMessage({
+      type: MESSAGE_TYPES.WORKSPACE_CHANGED,
+      payload: { workspaceInfo: { path: '/b' } },
+    });
+    activePath = '/a';
+    service.handleMessage({
+      type: MESSAGE_TYPES.WORKSPACE_CHANGED,
+      payload: { workspaceInfo: { path: '/a' } },
+    });
+    await flush();
+    picked.resolve(rpcSuccess({ path: '/late', name: 'late' }));
+    expect(await opening).toEqual({ kind: 'superseded' });
+    expect(activationCalls('commit')).toHaveLength(0);
+    expect(service.activeWorkspace()?.path).toBe('/a');
+  });
+
+  it('shows no late activation when invalidation wins a commit still preparing', async () => {
+    const commit = deferred<RpcResult<unknown>>();
+    override = (method, params) =>
+      method === 'workspace:switch' && params.activation?.action === 'commit'
+        ? commit.promise
+        : undefined;
+    const opening = service.activateFolder('/late', () => true);
+    await flush();
+    await service.whenCommitSettled();
+    expect(record?.state).toBe('invalidated');
+    expect(service.activeWorkspace()).toBeNull();
+    commit.resolve(rpcSuccess({ success: false, activation: record }));
+    expect((await opening).kind).toBe('superseded');
+    expect(coordinator.switchWorkspace).not.toHaveBeenCalled();
+    expect(activationCalls('commit')).toHaveLength(1);
+  });
+
+  it('does not commit after the departure gate fences an awaiting begin', fakeAsync(() => {
+    const begun = deferred<RpcResult<unknown>>();
+    override = (method, params) => {
+      if (
+        method !== 'workspace:switch' ||
+        params.activation?.action !== 'begin'
+      )
+        return undefined;
+      record = {
+        activationId: params.activation.activationId,
+        generation: 1,
+        state: 'pending',
+        activePath: null,
+      };
+      return begun.promise;
+    };
+    void service.activateFolder('/late', () => true);
+    tick();
+    let settled = false;
+    void service.whenCommitSettled().then(() => {
+      settled = true;
+    });
+    tick();
+    expect(settled).toBe(false);
+    begun.resolve(rpcSuccess({ success: true, activation: record }));
+    tick(1000);
+    expect(settled).toBe(true);
+    expect(activationCalls('commit')).toHaveLength(0);
+    expect(activationCalls('invalidate')).toHaveLength(1);
+  }));
+
+  it('reconciles a lost reply immediately on reconnect without resending commit', fakeAsync(() => {
+    let online = false;
+    override = (method, params) => {
+      if (method !== 'workspace:switch') return undefined;
+      if (params.activation?.action === 'commit')
+        return Promise.resolve(
+          new RpcResult(false, undefined, 'synthetic timeout'),
+        );
+      if (
+        !online &&
+        (params.activation?.action === 'status' ||
+          params.activation?.action === 'invalidate')
+      )
+        return Promise.resolve(
+          new RpcResult(false, undefined, 'synthetic offline'),
+        );
+      return undefined;
+    };
+    void service.activateFolder('/new', () => true);
+    tick();
+    TestBed.flushEffects();
+    let settled = false;
+    void service.whenCommitSettled().then(() => {
+      settled = true;
+    });
+    tick();
+    expect(settled).toBe(false);
+    online = true;
+    connected.set(true);
+    TestBed.flushEffects();
+    tick();
+    expect(settled).toBe(true);
+    expect(activationCalls('commit')).toHaveLength(1);
+  }));
+
+  it('discards a delayed real-state read after another workspace event', fakeAsync(() => {
+    const info = deferred<RpcResult<unknown>>();
+    let delayInfo = true;
+    override = (method) =>
+      method === 'workspace:getInfo' && delayInfo ? info.promise : undefined;
+    void service.activateFolder('/new', () => true);
+    tick();
+    folders = ['/new', '/actual'];
+    activePath = '/actual';
+    service.handleMessage({
+      type: MESSAGE_TYPES.WORKSPACE_CHANGED,
+      payload: { workspaceInfo: { path: '/actual' } },
+    });
+    delayInfo = false;
+    info.resolve(
+      rpcSuccess({
+        folders: ['/new'],
+        activeFolder: '/new',
+        root: '/new',
+        name: 'new',
+      }),
+    );
+    tick();
+    expect(coordinator.switchWorkspace).not.toHaveBeenCalledWith('/new');
+    tick(1000);
+    expect(service.activeWorkspace()?.path).toBe('/actual');
+    expect(coordinator.switchWorkspace).toHaveBeenLastCalledWith('/actual');
+  }));
+
+  it('preserves a newer activation when an older picker returns', async () => {
+    const picked = deferred<RpcResult<unknown>>();
+    override = (method) =>
+      method === 'workspace:addFolder' ? picked.promise : undefined;
+    const old = service.pickAndActivateFolder('open', () => true);
+    await flush();
+    expect(await service.activateFolder('/newer', () => true)).toEqual({
+      kind: 'active',
+      path: '/newer',
+    });
+    picked.resolve(rpcSuccess({ path: '/old', name: 'old' }));
+    expect(await old).toEqual({ kind: 'superseded' });
+    expect(service.activeWorkspace()?.path).toBe('/newer');
+    expect(activationCalls('commit')).toHaveLength(1);
+  });
+
+  it('never settles an unknown key from a successful real-state read', fakeAsync(() => {
+    let known = false;
+    override = (method, params) => {
+      if (method !== 'workspace:switch') return undefined;
+      if (params.activation?.action === 'commit')
+        return Promise.resolve(
+          new RpcResult(false, undefined, 'synthetic timeout'),
+        );
+      if (
+        !known &&
+        (params.activation?.action === 'status' ||
+          params.activation?.action === 'invalidate')
+      )
+        return Promise.resolve(
+          rpcSuccess({ success: false, error: 'Unknown activation key' }),
+        );
+      return undefined;
+    };
+    void service.activateFolder('/new', () => true);
+    tick();
+    let settled = false;
+    void service.whenCommitSettled().then(() => {
+      settled = true;
+    });
+    tick(1000);
+    expect(settled).toBe(false);
+    known = true;
+    tick(2000);
+    expect(settled).toBe(true);
+  }));
+
+  it('ignores its own commit push and waits for its matching active result', async () => {
+    const commit = deferred<RpcResult<unknown>>();
+    override = (method, params) =>
+      method === 'workspace:switch' && params.activation?.action === 'commit'
+        ? commit.promise
+        : undefined;
+    const opening = service.activateFolder('/own', () => true);
+    await flush();
+    const origin = activationCalls('commit')[0][1]?.origin;
+    service.handleMessage({
+      type: MESSAGE_TYPES.WORKSPACE_CHANGED,
+      payload: { origin, workspaceInfo: { path: '/own' } },
+    });
+    expect(activationCalls('invalidate')).toHaveLength(0);
+    folders = ['/own'];
+    activePath = '/own';
+    commit.resolve(answer('active'));
+    expect(await opening).toEqual({ kind: 'active', path: '/own' });
+  });
+
+  it('rechecks departure after the final real-state read while showing a committed effect', async () => {
+    let wanted = true;
+    const info = deferred<RpcResult<unknown>>();
+    override = (method) =>
+      method === 'workspace:getInfo' ? info.promise : undefined;
+    const opening = service.activateFolder('/confirmed', () => wanted);
+    await flush();
+    expect(activationCalls('commit')).toHaveLength(1);
+    wanted = false;
+    info.resolve(
+      rpcSuccess({
+        folders: ['/confirmed'],
+        activeFolder: '/confirmed',
+        root: '/confirmed',
+        name: 'confirmed',
+      }),
+    );
+    expect(await opening).toEqual({ kind: 'superseded' });
+    expect(service.activeWorkspace()?.path).toBe('/confirmed');
+    expect(coordinator.switchWorkspace).toHaveBeenLastCalledWith('/confirmed');
+  });
+
+  it('rechecks departure after waiting for an ordinary switch and never begins', fakeAsync(() => {
+    let wanted = true;
+    folders = ['/old', '/ordinary'];
+    activePath = '/old';
+    service.setWorkspaceFolders(folders.map((path) => ({ path, name: path })));
+    const ordinary = deferred<RpcResult<unknown>>();
+    override = (method, params) =>
+      method === 'workspace:switch' && !params.activation
+        ? ordinary.promise
+        : undefined;
+    service.switchWorkspace(1);
+    void service.activateFolder('/late', () => wanted);
+    tick(100);
+    wanted = false;
+    ordinary.resolve(rpcSuccess({ success: true }));
+    tick();
+    expect(activationCalls('begin')).toHaveLength(0);
+    expect(activationCalls('commit')).toHaveLength(0);
+  }));
+
+  function openFolders(...open: string[]) {
+    folders = open;
+    activePath = open[0];
+    service.setWorkspaceFolders(folders.map((path) => ({ path, name: path })));
+  }
+
+  it('opens a new folder beside an open one although the commit sends two pushes', async () => {
+    openFolders('/a', '/b');
+    expect(await service.activateFolder('/new', () => true)).toEqual({
+      kind: 'active',
+      path: '/new',
+    });
+    const origin = activationCalls('commit')[0][1]?.origin;
+    expect(
+      sentPushes.map((sent) => [sent.workspaceInfo?.path, sent.origin]),
+    ).toEqual([
+      ['/a', origin],
+      ['/new', origin],
+    ]);
+    expect(service.activeWorkspace()?.path).toBe('/new');
+    expect(activationCalls('commit')).toHaveLength(1);
+  });
+
+  it('still supersedes when a push during the commit has no origin', async () => {
+    openFolders('/a', '/b');
+    hostTagsPushes = false;
+    expect(await service.activateFolder('/new', () => true)).toEqual({
+      kind: 'superseded',
+    });
+    expect(service.activeWorkspace()?.path).toBe('/new');
+  });
+
+  it('still supersedes when a push during the commit has another origin', async () => {
+    openFolders('/a', '/b');
+    override = (method, params) => {
+      if (params.activation?.action === 'commit') push('other-origin');
+      return undefined;
+    };
+    expect(await service.activateFolder('/new', () => true)).toEqual({
+      kind: 'superseded',
+    });
+  });
+
+  it('reports failed, not superseded, for a commit that the host rolls back', async () => {
+    folders = ['/a', '/b'];
+    activePath = '/b';
+    service.setWorkspaceFolders(folders.map((path) => ({ path, name: path })));
+    commitFails = true;
+    expect(await service.activateFolder('/new', () => true)).toEqual({
+      kind: 'failed',
+      stage: 'switch',
+      path: '/new',
+      activePath: '/b',
+    });
+    expect(sentPushes.map((sent) => sent.workspaceInfo?.path)).toEqual([
+      '/b',
+      '/new',
+      '/a',
+      '/b',
+    ]);
+    expect(service.workspaceFolders().map((f) => f.path)).toEqual(['/a', '/b']);
+  });
+
+  it('ignores a push of its commit that arrives after the reply, also during the next activation', async () => {
+    openFolders('/a', '/b');
+    await service.activateFolder('/new', () => true);
+    const origin = activationCalls('commit')[0][1]?.origin ?? null;
+    call.mockClear();
+    activePath = '/a';
+    push(origin);
+    activePath = '/new';
+    await flush();
+    expect(call).not.toHaveBeenCalled();
+
+    const picked = deferred<RpcResult<unknown>>();
+    override = (method) =>
+      method === 'workspace:addFolder' ? picked.promise : undefined;
+    const next = service.pickAndActivateFolder('open', () => true);
+    await flush();
+    push(origin);
+    picked.resolve(rpcSuccess({ path: '/next', name: 'next' }));
+    expect(await next).toEqual({ kind: 'active', path: '/next' });
+  });
+
+  it('settles the departure gate while an ordinary folder dialog stays open', async () => {
+    const dialog = deferred<RpcResult<unknown>>();
+    const commit = deferred<RpcResult<unknown>>();
+    override = (method, params) => {
+      if (method === 'workspace:addFolder') return dialog.promise;
+      return params.activation?.action === 'commit'
+        ? commit.promise
+        : undefined;
+    };
+    const opening = service.activateFolder('/new', () => true);
+    await flush();
+    const adding = service.addFolder();
+    let settled = false;
+    void service.whenCommitSettled().then(() => {
+      settled = true;
+    });
+    await flush();
+    expect(settled).toBe(true);
+    commit.resolve(rpcSuccess({ success: false, activation: record }));
+    expect((await opening).kind).toBe('superseded');
+    dialog.resolve(rpcSuccess({ path: null, name: null }));
+    expect(await adding).toBe('cancelled');
+  });
+
+  it('continues settlement at once when the last ordinary operation ends', fakeAsync(() => {
+    openFolders('/a', '/b');
+    const commit = deferred<RpcResult<unknown>>();
+    const register = deferred<RpcResult<unknown>>();
+    override = (method, params) => {
+      if (method === 'workspace:registerFolder') return register.promise;
+      return params.activation?.action === 'commit'
+        ? commit.promise
+        : undefined;
+    };
+    void service.activateFolder('/new', () => true);
+    tick();
+    void service.addFolderByPath('/tree');
+    let settled = false;
+    void service.whenCommitSettled().then(() => {
+      settled = true;
+    });
+    tick(20_000);
+    expect(settled).toBe(false);
+    register.resolve(rpcSuccess({ success: false }));
+    tick(0);
+    expect(settled).toBe(true);
+  }));
+
+  it.each(['during the retry delay', 'during the real-state read'])(
+    'continues settlement at once when a foreign push arrives %s',
+    fakeAsync((moment: string) => {
+      openFolders('/a', '/b');
+      const info = deferred<RpcResult<unknown>>();
+      let blocked = true;
+      override = (method) => {
+        if (method !== 'workspace:getInfo' || !blocked) return undefined;
+        return moment === 'during the retry delay'
+          ? Promise.resolve(
+              new RpcResult<unknown>(false, undefined, 'synthetic offline'),
+            )
+          : info.promise;
+      };
+      void service.activateFolder('/new', () => true);
+      let settled = false;
+      tick();
+      void service.whenCommitSettled().then(() => {
+        settled = true;
+      });
+      tick();
+      expect(settled).toBe(false);
+      blocked = false;
+      activePath = '/b';
+      push(null);
+      info.resolve(rpcSuccess({ folders: ['/a'], activeFolder: '/a' }));
+      tick(0);
+      expect(settled).toBe(true);
+      expect(service.activeWorkspace()?.path).toBe('/b');
+    }),
+  );
+
+  it('returns to the confirmed folder when the second of two quick switches is refused', fakeAsync(() => {
+    openFolders('/a', '/b', '/c');
+    override = (method, params) =>
+      method === 'workspace:switch' && !params.activation
+        ? Promise.resolve(rpcSuccess({ success: false }))
+        : undefined;
+    service.switchWorkspace(1);
+    tick(50);
+    service.switchWorkspace(2);
+    tick(100);
+    expect(service.activeWorkspace()?.path).toBe('/a');
+    expect(coordinator.switchWorkspace).not.toHaveBeenCalled();
+    expect(service.workspaceSwitchPending()).toBe(false);
+  }));
+
+  it.each([
+    [true, '/b'],
+    [false, '/a'],
+  ])(
+    'reads the host when a switch is refused after an earlier one was sent (accepted: %s)',
+    fakeAsync((accepted: boolean, expected: string) => {
+      openFolders('/a', '/b', '/c');
+      const first = deferred<RpcResult<unknown>>();
+      override = (method, params) => {
+        if (method !== 'workspace:switch' || params.activation)
+          return undefined;
+        return params.path === '/b'
+          ? first.promise
+          : Promise.resolve(rpcSuccess({ success: false }));
+      };
+      service.switchWorkspace(1);
+      tick(100);
+      service.switchWorkspace(2);
+      tick(100);
+      expect(service.activeWorkspace()?.path).toBe('/a');
+      if (accepted) activePath = '/b';
+      first.resolve(rpcSuccess({ success: accepted }));
+      tick();
+      expect(service.activeWorkspace()?.path).toBe(expected);
+      expect(coordinator.switchWorkspace).toHaveBeenLastCalledWith(expected);
+      expect(service.workspaceSwitchPending()).toBe(false);
+    }),
+  );
+
+  it('does not settle on a real-state read that started before the terminal answer', fakeAsync(() => {
+    openFolders('/a', '/b');
+    const commit = deferred<RpcResult<unknown>>();
+    const info = deferred<RpcResult<unknown>>();
+    let stale = true;
+    override = (method, params) => {
+      if (method === 'workspace:getInfo' && stale) return info.promise;
+      const action = params.activation?.action;
+      if (action === 'commit') return commit.promise;
+      return action === 'status' || action === 'invalidate'
+        ? Promise.resolve(
+            new RpcResult<unknown>(false, undefined, 'synthetic offline'),
+          )
+        : undefined;
+    };
+    void service.activateFolder('/b', () => true);
+    tick();
+    void service.whenCommitSettled();
+    tick();
+    activePath = '/b';
+    commit.resolve(answer('active'));
+    tick();
+    stale = false;
+    info.resolve(rpcSuccess({ folders: ['/a', '/b'], activeFolder: '/a' }));
+    tick(1000);
+    expect(service.activeWorkspace()?.path).toBe('/b');
+  }));
+
+  it('settles a waiting departure when the service is destroyed', fakeAsync(() => {
+    const begun = deferred<RpcResult<unknown>>();
+    override = (method) =>
+      method === 'workspace:switch' ? begun.promise : undefined;
+    void service.activateFolder('/new', () => true);
+    tick();
+    let settled = false;
+    void service.whenCommitSettled().then(() => {
+      settled = true;
+    });
+    tick(1000);
+    expect(settled).toBe(false);
+    TestBed.resetTestingModule();
+    tick(0);
+    expect(settled).toBe(true);
+  }));
+
+  it('clears the workspace information when the real state has no folder', async () => {
+    const appState = TestBed.inject(AppStateManager);
+    folders = ['/gone'];
+    activePath = '/gone';
+    service.setWorkspaceFolders([{ path: '/gone', name: 'gone' }]);
+    const picked = deferred<RpcResult<unknown>>();
+    override = (method) =>
+      method === 'workspace:addFolder' ? picked.promise : undefined;
+    const opening = service.pickAndActivateFolder('open', () => true);
+    await flush();
+    jest.mocked(appState.setWorkspaceInfo).mockClear();
+    folders = [];
+    activePath = null;
+    push(null);
+    picked.resolve(rpcSuccess({ path: null, name: null }));
+    expect((await opening).kind).toBe('superseded');
+    expect(appState.setWorkspaceInfo).toHaveBeenLastCalledWith(null);
+    expect(coordinator.clearWorkspace).toHaveBeenCalled();
   });
 });

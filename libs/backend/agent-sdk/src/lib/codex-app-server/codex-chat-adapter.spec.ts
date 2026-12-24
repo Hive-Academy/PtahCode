@@ -14,7 +14,13 @@ import {
   type CodexRuntime,
   type CodexUserInputAnswer,
 } from '@ptah-extension/codex-runtime';
-import { SessionId, type FlatStreamEventUnion } from '@ptah-extension/shared';
+import {
+  MESSAGE_TYPES,
+  SessionId,
+  TabId,
+  type FlatStreamEventUnion,
+} from '@ptah-extension/shared';
+import { createMockStateStorage } from '@ptah-extension/platform-core/testing';
 import {
   CodexChatAdapter,
   type CodexChatAdapterPorts,
@@ -29,6 +35,14 @@ import { CodexChatApprovalSink } from './codex-chat-approval-sink';
 import { SessionTurnStateRegistry } from '../helpers/session-turn-state.registry';
 import { SessionIdResolvedCallbackRegistry } from '../helpers/session-id-resolved-callback-registry';
 import { SessionAdmissionRefusedError } from '../errors/session-admission-refused.error';
+import {
+  SessionMetadataStore,
+  flushSessionMetadataStores,
+  sessionQuestionCards,
+} from '../session-metadata-store';
+import { createCodexChatMetadataPort } from '../wiring/codex-chat-metadata-port';
+import { SdkPermissionHandler } from '../sdk-permission-handler';
+import { PAGE_QUESTION_DENY_MESSAGE } from '../permission/page-question-policy';
 
 const id = SessionId.from('11111111-1111-4111-8111-111111111111');
 const tabId = SessionId.from('22222222-2222-4222-8222-222222222222');
@@ -4127,4 +4141,595 @@ it('does not start an answer turn when Stop arrives before stream admission', as
 
   expect(context.startTurn).toHaveBeenCalledTimes(1);
   await adapter.closeSession(id);
+});
+
+it('holds page questions for the lifetime of a questionCards: "page" session and releases on close', async () => {
+  const release = jest.fn();
+  const holdPageQuestions = jest.fn(() => release);
+  const { adapter, ports } = setup();
+  Object.assign(ports, { holdPageQuestions });
+
+  const stream = await adapter.startChatSession({
+    tabId,
+    questionCards: 'page',
+    prompt: 'hello',
+  });
+  for await (const event of stream) void event;
+
+  expect(holdPageQuestions).toHaveBeenCalledTimes(1);
+  expect(holdPageQuestions).toHaveBeenCalledWith(tabId);
+  expect(release).not.toHaveBeenCalled();
+
+  await adapter.closeSession(id);
+  expect(release).toHaveBeenCalledTimes(1);
+});
+
+it('releases the page-question hold when opening a session fails', async () => {
+  const release = jest.fn();
+  const holdPageQuestions = jest.fn(() => release);
+  const { adapter, ports, open } = setup();
+  Object.assign(ports, { holdPageQuestions });
+  open.mockRejectedValueOnce(new Error('open failed'));
+
+  await expect(
+    adapter.startChatSession({ tabId, questionCards: 'page', prompt: 'hello' }),
+  ).rejects.toThrow();
+
+  expect(holdPageQuestions).toHaveBeenCalledWith(tabId);
+  expect(release).toHaveBeenCalledTimes(1);
+});
+
+it('does not hold page questions when questionCards is absent', async () => {
+  const holdPageQuestions = jest.fn(() => jest.fn());
+  const { adapter, ports } = setup();
+  Object.assign(ports, { holdPageQuestions });
+
+  const stream = await adapter.startChatSession({ tabId, prompt: 'hello' });
+  for await (const event of stream) void event;
+
+  expect(holdPageQuestions).not.toHaveBeenCalled();
+  await adapter.closeSession(id);
+});
+
+it('persists page-question mode and re-acquires the hold on metadata-only resume through the real permission handler', async () => {
+  const storage = createMockStateStorage();
+  const logger = mockLogger();
+  const store = new SessionMetadataStore(storage, logger);
+  const sent: Array<{ type: string; payload: unknown }> = [];
+  const subagentRegistry = {
+    getToolCallIdByAgentId: jest.fn(() => null),
+    get: jest.fn(() => undefined),
+  };
+  const webviewManager = {
+    sendMessage: jest.fn(
+      async (_view: string, type: string, payload: unknown) => {
+        sent.push({ type, payload });
+        return true;
+      },
+    ),
+  };
+  const permissionHandler = new SdkPermissionHandler(
+    logger,
+    subagentRegistry as unknown as ConstructorParameters<
+      typeof SdkPermissionHandler
+    >[1],
+    webviewManager as unknown as ConstructorParameters<
+      typeof SdkPermissionHandler
+    >[2],
+  );
+  const { adapter, ports } = setup();
+  Object.assign(ports, {
+    metadata: {
+      ...createCodexChatMetadataPort(store, store),
+      completedTurn: jest.fn(async () => undefined),
+    },
+    holdPageQuestions: (tab: string) =>
+      permissionHandler.holdPageQuestions(tab),
+  });
+
+  try {
+    const startStream = await adapter.startChatSession({
+      tabId,
+      questionCards: 'page',
+      prompt: 'start wizard',
+    });
+    for await (const event of startStream) void event;
+
+    expect(sessionQuestionCards(await store.get(id))).toBe('page');
+    const permissionTabId = TabId.from(tabId);
+    const ask = () =>
+      permissionHandler.createCallback(id, undefined, permissionTabId)(
+        'AskUserQuestion',
+        {
+          questions: [
+            {
+              question: 'Continue?',
+              header: 'Step',
+              options: [{ label: 'Yes' }],
+            },
+          ],
+        },
+        {
+          signal: new AbortController().signal,
+          toolUseID: 'tool-q',
+          requestId: 'tool-q',
+        },
+      );
+
+    await expect(ask()).resolves.toEqual({
+      behavior: 'deny',
+      message: PAGE_QUESTION_DENY_MESSAGE,
+      interrupt: false,
+    });
+    expect(sent).toEqual([]);
+
+    await adapter.closeSession(id);
+    const openAskAc = new AbortController();
+    const whileClosed = permissionHandler.createCallback(
+      id,
+      undefined,
+      permissionTabId,
+    )(
+      'AskUserQuestion',
+      {
+        questions: [
+          {
+            question: 'Continue?',
+            header: 'Step',
+            options: [{ label: 'Yes' }],
+          },
+        ],
+      },
+      {
+        signal: openAskAc.signal,
+        toolUseID: 'tool-q-closed',
+        requestId: 'tool-q-closed',
+      },
+    );
+    await Promise.resolve();
+    expect(
+      sent.filter((m) => m.type === MESSAGE_TYPES.ASK_USER_QUESTION_REQUEST),
+    ).toHaveLength(1);
+    openAskAc.abort();
+    await whileClosed;
+
+    sent.length = 0;
+    ports.createScope = setup().ports.createScope;
+    const resumedStream = await adapter.resumeSession(id, {
+      tabId,
+      prompt: 'recover without flag',
+    });
+    for await (const event of resumedStream) void event;
+
+    await expect(ask()).resolves.toEqual({
+      behavior: 'deny',
+      message: PAGE_QUESTION_DENY_MESSAGE,
+      interrupt: false,
+    });
+    expect(sent).toEqual([]);
+
+    await adapter.closeSession(id);
+  } finally {
+    await flushSessionMetadataStores();
+  }
+});
+
+it('keeps question cards on a cards resume of a stored page session without rewriting the store', async () => {
+  const store = new SessionMetadataStore(
+    createMockStateStorage(),
+    mockLogger(),
+  );
+  const release = jest.fn();
+  const holdPageQuestions = jest.fn(() => release);
+  const { adapter, ports } = setup();
+  Object.assign(ports, {
+    metadata: {
+      ...createCodexChatMetadataPort(store, store),
+      completedTurn: jest.fn(async () => undefined),
+    },
+    holdPageQuestions,
+  });
+  const drain = async (stream: AsyncIterable<unknown>) => {
+    for await (const event of stream) void event;
+  };
+
+  try {
+    await drain(
+      await adapter.startChatSession({
+        tabId,
+        questionCards: 'page',
+        prompt: 'start',
+      }),
+    );
+    await adapter.closeSession(id);
+    expect(holdPageQuestions).toHaveBeenCalledTimes(1);
+
+    ports.createScope = setup().ports.createScope;
+    await drain(
+      await adapter.resumeSession(id, {
+        tabId,
+        questionCards: 'cards',
+        prompt: 'remote',
+      }),
+    );
+    expect(holdPageQuestions).toHaveBeenCalledTimes(1);
+    expect(sessionQuestionCards(await store.get(id))).toBe('page');
+    await adapter.closeSession(id);
+
+    ports.createScope = setup().ports.createScope;
+    await drain(await adapter.resumeSession(id, { tabId, prompt: 'desktop' }));
+    expect(holdPageQuestions).toHaveBeenCalledTimes(2);
+    await adapter.closeSession(id);
+  } finally {
+    await flushSessionMetadataStores();
+  }
+});
+
+it.each(['send', 'resume'] as const)(
+  'moves the page-question hold of an open thread with each %s',
+  async (path) => {
+    const release = jest.fn();
+    const holdPageQuestions = jest.fn(() => release);
+    const { adapter, ports } = setup();
+    Object.assign(ports, { holdPageQuestions });
+    const turn = async (questionCards?: 'page' | 'cards') => {
+      if (path === 'send') {
+        await adapter.sendMessageToSession(id, 'next', {
+          ...(questionCards && { questionCards }),
+        });
+        await new Promise((resolve) => setImmediate(resolve));
+      } else {
+        const stream = await adapter.resumeSession(id, {
+          tabId,
+          prompt: 'next',
+          ...(questionCards && { questionCards }),
+        });
+        for await (const event of stream) void event;
+      }
+    };
+
+    const start = await adapter.startChatSession({
+      tabId,
+      questionCards: 'page',
+      prompt: 'one',
+    });
+    for await (const event of start) void event;
+
+    await turn();
+    expect(release).not.toHaveBeenCalled();
+    await turn('cards');
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(holdPageQuestions).toHaveBeenCalledTimes(1);
+    await turn('page');
+    expect(holdPageQuestions).toHaveBeenCalledTimes(2);
+    expect(release).toHaveBeenCalledTimes(1);
+
+    await adapter.closeSession(id);
+    expect(release).toHaveBeenCalledTimes(2);
+  },
+);
+
+it('rejects a live resume with mismatched tab binding before acquiring a page-question hold', async () => {
+  const otherTab = SessionId.from('33333333-3333-4333-8333-333333333333');
+  const release = jest.fn();
+  const holdPageQuestions = jest.fn(() => release);
+  const { adapter, ports, context } = setup();
+  Object.assign(ports, { holdPageQuestions });
+
+  const stream = await adapter.startChatSession({ tabId, prompt: 'ordinary' });
+  for await (const event of stream) void event;
+
+  await expect(
+    adapter.resumeSession(id, {
+      tabId: otherTab,
+      questionCards: 'page',
+      prompt: 'hijack',
+    }),
+  ).rejects.toMatchObject({ code: 'identity-mismatch' });
+
+  expect(holdPageQuestions).not.toHaveBeenCalled();
+  expect(release).not.toHaveBeenCalled();
+  expect(context.startTurn).toHaveBeenCalledTimes(1);
+
+  await adapter.closeSession(id);
+});
+
+it('rejects a busy live resume before acquiring a page-question hold', async () => {
+  const otherTab = SessionId.from('33333333-3333-4333-8333-333333333333');
+  const release = jest.fn();
+  const holdPageQuestions = jest.fn(() => release);
+  const { adapter, ports, context } = setup();
+  Object.assign(ports, { holdPageQuestions });
+  const finishTurn = deferred<void>();
+  context.events.mockImplementationOnce(() =>
+    (async function* () {
+      await finishTurn.promise;
+      yield terminal;
+    })(),
+  );
+
+  const stream = await adapter.startChatSession({ tabId, prompt: 'busy' });
+  const iterator = stream[Symbol.asyncIterator]();
+  const firstNext = iterator.next();
+  await Promise.resolve();
+
+  await expect(
+    adapter.resumeSession(id, {
+      tabId,
+      questionCards: 'page',
+      prompt: 'same-tab-while-busy',
+    }),
+  ).rejects.toMatchObject({ code: 'busy', operation: 'turn' });
+  await expect(
+    adapter.resumeSession(id, {
+      tabId: otherTab,
+      questionCards: 'page',
+      prompt: 'other-tab-while-busy',
+    }),
+  ).rejects.toMatchObject({ code: 'identity-mismatch' });
+
+  expect(holdPageQuestions).not.toHaveBeenCalled();
+  finishTurn.resolve();
+  await firstNext;
+  while (!(await iterator.next()).done) {
+    /* drain */
+  }
+  await adapter.closeSession(id);
+});
+
+it('unwinds a newly acquired page-question hold if a closed resume fails after hold acquisition', async () => {
+  const release = jest.fn();
+  const holdPageQuestions = jest.fn(() => release);
+  const { adapter, ports } = setup();
+  Object.assign(ports, { holdPageQuestions });
+  ports.metadata.save = jest
+    .fn()
+    .mockRejectedValueOnce(new Error('save failed'));
+
+  await expect(
+    adapter.resumeSession(id, {
+      tabId,
+      questionCards: 'page',
+      prompt: 'resume',
+    }),
+  ).rejects.toMatchObject({ code: 'runtime-failed' });
+
+  expect(holdPageQuestions).toHaveBeenCalledTimes(1);
+  expect(release).toHaveBeenCalledTimes(1);
+});
+
+it('does not acquire a hold when closed-session resume admission is refused', async () => {
+  const holdPageQuestions = jest.fn(() => jest.fn());
+  const { adapter, ports } = setup();
+  Object.assign(ports, { holdPageQuestions });
+  ports.driver.admit = jest.fn(async () => {
+    throw new CodexChatAdapterError('busy', 'admit');
+  });
+
+  await expect(
+    adapter.resumeSession(id, {
+      tabId,
+      questionCards: 'page',
+      prompt: 'resume',
+    }),
+  ).rejects.toMatchObject({ code: 'busy' });
+
+  expect(holdPageQuestions).not.toHaveBeenCalled();
+});
+
+it('reuses the page-question hold across repeated same-tab live resumes without double counting', async () => {
+  const release = jest.fn();
+  const holdPageQuestions = jest.fn(() => release);
+  const { adapter, ports } = setup();
+  Object.assign(ports, { holdPageQuestions });
+
+  const start = await adapter.startChatSession({
+    tabId,
+    questionCards: 'page',
+    prompt: 'one',
+  });
+  for await (const event of start) void event;
+
+  const second = await adapter.resumeSession(id, {
+    tabId,
+    questionCards: 'page',
+    prompt: 'two',
+  });
+  for await (const event of second) void event;
+
+  const third = await adapter.resumeSession(id, {
+    tabId,
+    questionCards: 'page',
+    prompt: 'three',
+  });
+  for await (const event of third) void event;
+
+  expect(holdPageQuestions).toHaveBeenCalledTimes(1);
+  expect(release).not.toHaveBeenCalled();
+
+  await adapter.closeSession(id);
+  expect(release).toHaveBeenCalledTimes(1);
+});
+
+it('does not skip hold release or runtime teardown when sessions.closed throws synchronously', async () => {
+  const release = jest.fn();
+  const holdPageQuestions = jest.fn(() => release);
+  const leaseRelease = jest.fn();
+  const hookError = new Error('closed hook failed');
+  const { adapter, ports, lifecycle, context, dispose } = setup();
+  Object.assign(ports, {
+    holdPageQuestions,
+    driver: { admit: jest.fn(async () => ({ release: leaseRelease })) },
+  });
+  lifecycle.closed.mockImplementation(() => {
+    throw hookError;
+  });
+
+  const stream = await adapter.startChatSession({
+    tabId,
+    questionCards: 'page',
+    prompt: 'hello',
+  });
+  for await (const event of stream) void event;
+
+  await expect(adapter.closeSession(id)).resolves.toBeUndefined();
+  await expect(adapter.closeSession(id)).resolves.toBeUndefined();
+
+  expect(lifecycle.closed).toHaveBeenCalledTimes(1);
+  expect(release).toHaveBeenCalledTimes(1);
+  expect(context.close).toHaveBeenCalledTimes(1);
+  expect(dispose).toHaveBeenCalledTimes(1);
+  expect(leaseRelease).toHaveBeenCalledTimes(1);
+  expect(ports.logger.error).toHaveBeenCalledWith(
+    '[CodexChatAdapter] runtime-failed: lifecycle cleanup.',
+    hookError,
+  );
+});
+
+it('releases page-question holds exactly once on reset, dispose, endSession, and live resume', async () => {
+  // 1. reset()
+  {
+    const release = jest.fn();
+    const { adapter, ports } = setup();
+    Object.assign(ports, { holdPageQuestions: jest.fn(() => release) });
+    const stream = await adapter.startChatSession({
+      tabId,
+      questionCards: 'page',
+      prompt: 'reset-case',
+    });
+    for await (const event of stream) void event;
+    await adapter.reset();
+    await adapter.reset();
+    expect(release).toHaveBeenCalledTimes(1);
+  }
+
+  // 2. dispose()
+  {
+    const release = jest.fn();
+    const { adapter, ports, context } = setup();
+    Object.assign(ports, { holdPageQuestions: jest.fn(() => release) });
+    const stream = await adapter.startChatSession({
+      tabId,
+      questionCards: 'page',
+      prompt: 'dispose-case',
+    });
+    for await (const event of stream) void event;
+    adapter.dispose();
+    await Promise.resolve();
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(context.close).toHaveBeenCalledTimes(1);
+  }
+
+  // 3. endSession()
+  {
+    const release = jest.fn();
+    const { adapter, ports, context } = setup();
+    Object.assign(ports, { holdPageQuestions: jest.fn(() => release) });
+    const stream = await adapter.startChatSession({
+      tabId,
+      questionCards: 'page',
+      prompt: 'end-case',
+    });
+    for await (const event of stream) void event;
+    adapter.endSession(id);
+    adapter.endSession(id);
+    await Promise.resolve();
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(context.close).toHaveBeenCalledTimes(1);
+  }
+
+  // 4. ordinary session upgraded via live resume with holds, repeated resume, then close
+  {
+    const release = jest.fn();
+    const holdPageQuestions = jest.fn(() => release);
+    const { adapter, ports } = setup();
+    Object.assign(ports, { holdPageQuestions });
+    const first = await adapter.startChatSession({ tabId, prompt: 'plain' });
+    for await (const event of first) void event;
+    expect(holdPageQuestions).not.toHaveBeenCalled();
+
+    const upgraded = await adapter.resumeSession(id, {
+      tabId,
+      questionCards: 'page',
+      prompt: 'upgrade',
+    });
+    for await (const event of upgraded) void event;
+    const repeated = await adapter.resumeSession(id, {
+      tabId,
+      questionCards: 'page',
+      prompt: 'repeat',
+    });
+    for await (const event of repeated) void event;
+    expect(holdPageQuestions).toHaveBeenCalledTimes(1);
+
+    await adapter.closeSession(id);
+    expect(release).toHaveBeenCalledTimes(1);
+  }
+});
+
+it('rejects an unreadable question mode and releases the open context and lease without a hold', async () => {
+  const { adapter, ports, context, dispose, lifecycle } = setup();
+  const release = jest.fn();
+  const holdPageQuestions = jest.fn(() => jest.fn());
+  ports.driver.admit = jest.fn(async () => ({ release }));
+  ports.metadata.readQuestionCards = jest.fn(async () => {
+    throw new Error('question mode unavailable');
+  });
+  Object.assign(ports, { holdPageQuestions });
+
+  await expect(adapter.resumeSession(id, { tabId })).rejects.toMatchObject({
+    code: 'runtime-failed',
+  });
+  expect(ports.metadata.readQuestionCards).toHaveBeenCalledWith(id);
+  expect(holdPageQuestions).not.toHaveBeenCalled();
+  expect(context.startTurn).not.toHaveBeenCalled();
+  expect(context.close).toHaveBeenCalledTimes(1);
+  expect(dispose).toHaveBeenCalledTimes(1);
+  expect(release).toHaveBeenCalledTimes(1);
+  expect(lifecycle.opened).not.toHaveBeenCalled();
+  expect(adapter.owns(id)).toBe(false);
+});
+
+it('rejects a live resume with a different consumer before acquiring a hold', async () => {
+  const { adapter, ports, context } = setup();
+  const holdPageQuestions = jest.fn(() => jest.fn());
+  Object.assign(ports, { holdPageQuestions });
+  const stream = await adapter.startChatSession({ tabId, prompt: 'ordinary' });
+  for await (const event of stream) void event;
+
+  await expect(
+    adapter.resumeSession(id, {
+      tabId,
+      consumer: 'gateway',
+      questionCards: 'page',
+      prompt: 'resume',
+    }),
+  ).rejects.toMatchObject({ code: 'identity-mismatch' });
+  expect(holdPageQuestions).not.toHaveBeenCalled();
+  expect(context.startTurn).toHaveBeenCalledTimes(1);
+  await adapter.closeSession(id);
+});
+
+it('unwinds a live-resume hold when re-entrant close makes the turn throw', async () => {
+  const { adapter, ports } = setup();
+  const stream = await adapter.startChatSession({ tabId, prompt: 'ordinary' });
+  for await (const event of stream) void event;
+  const release = jest.fn();
+  const holdPageQuestions = jest.fn(() => {
+    adapter.endSession(id);
+    return release;
+  });
+  Object.assign(ports, { holdPageQuestions });
+
+  await expect(
+    adapter.resumeSession(id, {
+      tabId,
+      questionCards: 'page',
+      prompt: 'outer',
+    }),
+  ).rejects.toMatchObject({ code: 'unavailable' });
+  expect(holdPageQuestions).toHaveBeenCalledTimes(1);
+  expect(release).toHaveBeenCalledTimes(1);
+  await adapter.closeSession(id);
+  expect(release).toHaveBeenCalledTimes(1);
 });

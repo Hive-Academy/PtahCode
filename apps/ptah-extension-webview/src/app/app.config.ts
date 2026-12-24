@@ -34,6 +34,7 @@ import {
   ProviderAccountsStateService,
   CodexSignInService,
   CliSetupService,
+  GithubSetupService,
   MemoryPlatformLocation,
   SESSION_DATA_PROVIDER,
   WORKSPACE_COORDINATOR,
@@ -52,6 +53,7 @@ import { providePtahTitleTooltips, PTAH_CLOCK } from '@ptah-extension/ui';
 import type { SetupGenerationWorkflow } from '@ptah-extension/shared';
 import { appRoutes } from './app.routes';
 import { SurfaceUpdateInbox } from '@ptah-extension/chat-routing';
+import { ProjectStateMessageHandler } from '@ptah-extension/project-page';
 import {
   ChatMessageHandler,
   ArtifactMessageHandler,
@@ -286,6 +288,11 @@ export const appConfig: ApplicationConfig = {
       useExisting: ArtifactMessageHandler,
       multi: true,
     },
+    {
+      provide: MESSAGE_HANDLERS,
+      useExisting: ProjectStateMessageHandler,
+      multi: true,
+    },
     // Detached Display window (TASK_2026_853_3401): `displayWindow:closed`
     // and child actions. It asks `displayWindow:status` on Electron at boot.
     { provide: MESSAGE_HANDLERS, useExisting: DisplayWindowSync, multi: true },
@@ -508,6 +515,7 @@ export const appConfig: ApplicationConfig = {
     { provide: MESSAGE_HANDLERS, useExisting: CodexSignInService, multi: true },
     // Guided CLI install (TASK_2026_2421): `agent:cliInstallProgress` snapshots.
     { provide: MESSAGE_HANDLERS, useExisting: CliSetupService, multi: true },
+    { provide: MESSAGE_HANDLERS, useExisting: GithubSetupService, multi: true },
     provideMarkdownRendering({ extensions: 'full' }),
     // Installs the document-level file-link listener. It acts only inside a
     // container carrying `data-ptah-file-links`, so non-agent markdown (task

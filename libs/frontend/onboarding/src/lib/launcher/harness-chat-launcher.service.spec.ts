@@ -56,7 +56,10 @@ describe('HarnessChatLauncherService', () => {
     setWorkflow: jest.Mock<void, [string, string]>;
     setFirstMessagePreamble: jest.Mock<void, [string, string]>;
     closeTab: jest.Mock<Promise<void>, [string, boolean?]>;
-    findTabByIdAcrossWorkspaces: jest.Mock<{ tab: { id: string } } | null, [string]>;
+    findTabByIdAcrossWorkspaces: jest.Mock<
+      { tab: { id: string } } | null,
+      [string]
+    >;
   };
   let config: ReturnType<typeof signal<{ workspaceRoot: string }>>;
   let appState: {
@@ -149,7 +152,10 @@ describe('HarnessChatLauncherService', () => {
         { provide: AppStateManager, useValue: appState },
         { provide: ChatStore, useValue: chatStore },
         { provide: ActionBannerService, useValue: { showError } },
-        { provide: ComposerRestoreService, useValue: { restore, restoreAttachments } },
+        {
+          provide: ComposerRestoreService,
+          useValue: { restore, restoreAttachments },
+        },
         { provide: VSCodeService, useValue: { config } },
         { provide: LoggingService, useValue: { error: loggerError } },
       ],
@@ -202,6 +208,7 @@ describe('HarnessChatLauncherService', () => {
       expect(result).toEqual({ tabId: 'tab-42' });
       expect(rpcCall).toHaveBeenCalledWith('harness:start-new-project', {
         intake: VALID_INTAKE,
+        workspaceRoot: '/ws',
       });
       expect(chatStore.sendOrQueueMessage).toHaveBeenCalledWith(
         formatIntakeSummary(VALID_INTAKE),
@@ -275,14 +282,27 @@ describe('HarnessChatLauncherService', () => {
     });
 
     it('shows a visible error and restores the draft when the tab is cancelled but still open (#1547)', async () => {
-      rpcCall.mockResolvedValueOnce(rpcSuccess({ success: true, seedPrompt: 'seed',
-        intake: VALID_INTAKE, plugins: { enabledBundled: [], missingExternal: [], availableSkillIds: [] } }));
-      chatStore.sendOrQueueMessage.mockResolvedValueOnce({ success: false, cancelled: true });
+      rpcCall.mockResolvedValueOnce(
+        rpcSuccess({
+          success: true,
+          seedPrompt: 'seed',
+          intake: VALID_INTAKE,
+          plugins: {
+            enabledBundled: [],
+            missingExternal: [],
+            availableSkillIds: [],
+          },
+        }),
+      );
+      chatStore.sendOrQueueMessage.mockResolvedValueOnce({
+        success: false,
+        cancelled: true,
+      });
       const snapshot = makeSnapshot();
 
-      await expect(service.launchNewProject(VALID_INTAKE, snapshot)).rejects.toThrow(
-        'Could not start the New Project chat. Try again.',
-      );
+      await expect(
+        service.launchNewProject(VALID_INTAKE, snapshot),
+      ).rejects.toThrow('Could not start the New Project chat. Try again.');
 
       expect(showError).toHaveBeenCalledWith(
         'Could not start the New Project chat. Try again.',
@@ -296,13 +316,28 @@ describe('HarnessChatLauncherService', () => {
     });
 
     it('shows a visible error when the tab closed before the first turn started (#1547)', async () => {
-      rpcCall.mockResolvedValueOnce(rpcSuccess({ success: true, seedPrompt: 'seed',
-        intake: VALID_INTAKE, plugins: { enabledBundled: [], missingExternal: [], availableSkillIds: [] } }));
-      chatStore.sendOrQueueMessage.mockResolvedValueOnce({ success: false, cancelled: true });
+      rpcCall.mockResolvedValueOnce(
+        rpcSuccess({
+          success: true,
+          seedPrompt: 'seed',
+          intake: VALID_INTAKE,
+          plugins: {
+            enabledBundled: [],
+            missingExternal: [],
+            availableSkillIds: [],
+          },
+        }),
+      );
+      chatStore.sendOrQueueMessage.mockResolvedValueOnce({
+        success: false,
+        cancelled: true,
+      });
       tabs.findTabByIdAcrossWorkspaces.mockReturnValueOnce(null);
       const snapshot = makeSnapshot();
 
-      await expect(service.launchNewProject(VALID_INTAKE, snapshot)).rejects.toThrow(
+      await expect(
+        service.launchNewProject(VALID_INTAKE, snapshot),
+      ).rejects.toThrow(
         'The New Project chat closed before it started. Try again.',
       );
 
@@ -332,12 +367,19 @@ describe('HarnessChatLauncherService', () => {
       );
       const snapshot = makeSnapshot();
       const file = {
-        path: '/ws/spec.md', name: 'spec.md', size: 10, type: 'text' as const,
-        isLarge: false, tokenEstimate: 3,
+        path: '/ws/spec.md',
+        name: 'spec.md',
+        size: 10,
+        type: 'text' as const,
+        isLarge: false,
+        tokenEstimate: 3,
       };
       const image = {
-        id: 'pasted-1', data: 'YWJj', mediaType: 'image/png',
-        dataUrl: 'data:image/png;base64,YWJj', name: 'pasted-image.png',
+        id: 'pasted-1',
+        data: 'YWJj',
+        mediaType: 'image/png',
+        dataUrl: 'data:image/png;base64,YWJj',
+        name: 'pasted-image.png',
       };
       snapshot.attachments.files.push(file);
       snapshot.attachments.images.push(image);
@@ -350,7 +392,11 @@ describe('HarnessChatLauncherService', () => {
       expect(restore).toHaveBeenCalledWith('tab-42', [
         formatIntakeSummary(VALID_INTAKE),
       ]);
-      expect(restoreAttachments).toHaveBeenCalledWith('tab-42', [file], [image]);
+      expect(restoreAttachments).toHaveBeenCalledWith(
+        'tab-42',
+        [file],
+        [image],
+      );
       expect(snapshot.removeSent).not.toHaveBeenCalled();
     });
 
@@ -407,7 +453,11 @@ describe('HarnessChatLauncherService', () => {
           success: true,
           seedPrompt: 'SYSTEM_SEED_PROMPT',
           intake: VALID_INTAKE,
-          plugins: { enabledBundled: [], missingExternal: [], availableSkillIds: [] },
+          plugins: {
+            enabledBundled: [],
+            missingExternal: [],
+            availableSkillIds: [],
+          },
         });
       });
       const snapshot = makeSnapshot();
@@ -433,14 +483,20 @@ describe('HarnessChatLauncherService', () => {
           success: true,
           seedPrompt: 'SYSTEM_SEED_PROMPT',
           intake: VALID_INTAKE,
-          plugins: { enabledBundled: [], missingExternal: [], availableSkillIds: [] },
+          plugins: {
+            enabledBundled: [],
+            missingExternal: [],
+            availableSkillIds: [],
+          },
         });
       });
       const snapshot = makeSnapshot();
 
       await expect(
         service.launchNewProject(VALID_INTAKE, snapshot),
-      ).rejects.toThrow('The workspace changed while the chat was being prepared.');
+      ).rejects.toThrow(
+        'The workspace changed while the chat was being prepared.',
+      );
 
       expect(tabs.createTab).not.toHaveBeenCalled();
       expect(appState.requestCanvasTab).not.toHaveBeenCalled();
@@ -460,7 +516,9 @@ describe('HarnessChatLauncherService', () => {
 
       await expect(
         service.launchTeamBuilder('Build a QA team', snapshot),
-      ).rejects.toThrow('Could not show the new chat on the canvas. Try again.');
+      ).rejects.toThrow(
+        'Could not show the new chat on the canvas. Try again.',
+      );
 
       expect(callOrder).toEqual([
         'createTab:AI Team Builder',

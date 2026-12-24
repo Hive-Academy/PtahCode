@@ -13,6 +13,15 @@ const remote = {
   clientId: 'client',
 } as const;
 
+it('exposes the local window only inside its desktop dispatch', async () => {
+  await runWithRpcSource({ kind: 'desktop', windowId: 12 }, async () => {
+    await runWithRpcSource(remote, async () => {
+      expect(currentRpcSource()).not.toHaveProperty('windowId');
+    });
+    expect(currentRpcSource()).toEqual({ kind: 'desktop', windowId: 12 });
+  });
+});
+
 it.each([
   [desktop, remote],
   [remote, desktop],

@@ -207,8 +207,15 @@ import {
   handleArtifactPublish,
   type ArtifactNotification,
 } from './artifact-tool-handlers';
+import { PROJECT_STATE_TOOL_NAME } from './project-state-tool';
+import {
+  handleProjectStateUpdate,
+  resolveProjectStateScope,
+  type ProjectStateNotification,
+} from './project-state-tool-handlers';
 import type {
   IArtifactStore,
+  IFileSystemProvider,
   LiveChatSessionResolver,
 } from '@ptah-extension/platform-core';
 import type { McpToolProfile } from '@ptah-extension/shared';
@@ -439,6 +446,10 @@ export interface ProtocolHandlerDependencies {
   artifactStore?: IArtifactStore;
   /** Host adapter sends a validated metadata-only webview message. */
   notifyArtifactPublished?: ArtifactNotification;
+  /** Host file system for `.ptah/project-state.json`; absent where the page is not shown. */
+  projectStateFileSystem?: IFileSystemProvider;
+  /** Host adapter sends a validated `project-state:changed` message. */
+  notifyProjectStateChanged?: ProjectStateNotification;
   /**
    * The registered workspace of one session or tab id, with no fallback to
    * another session or folder. Absent, or an unknown id: artifact publishing
@@ -777,6 +788,9 @@ const ALWAYS_EAGER_TOOLS: ReadonlySet<string> = new Set([
   'ptah_agent_read',
   'ptah_agent_status',
   'ptah_session_handoff_ack',
+  // The New Project wizard relies on it from the first turn; a deferred tool
+  // costs a tool-search round trip and the agent then asks in chat instead.
+  PROJECT_STATE_TOOL_NAME,
 ]);
 
 /** Eager only where VS Code IDE capabilities are present. */
@@ -3192,6 +3206,20 @@ async function handleIndividualTool(
           { workspaceRoot: callerWorkspace, sessionId },
           deps.artifactStore,
           deps.notifyArtifactPublished,
+          logger,
+        );
+        return reply.isError
+          ? toolErrorResponse(request, reply.text)
+          : await createToolSuccessResponse(request, reply.text, deps);
+      }
+
+      case PROJECT_STATE_TOOL_NAME: {
+        // Scope comes ONLY from the transport session; the arguments carry no path.
+        const reply = await handleProjectStateUpdate(
+          args,
+          resolveProjectStateScope(getCallerSessionId(), deps),
+          deps.projectStateFileSystem,
+          deps.notifyProjectStateChanged,
           logger,
         );
         return reply.isError

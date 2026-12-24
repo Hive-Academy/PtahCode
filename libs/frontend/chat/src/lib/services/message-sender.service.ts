@@ -62,7 +62,12 @@ import {
   StreamingHandlerService,
 } from '@ptah-extension/chat-streaming';
 import { MessageValidationService } from './message-validation.service';
+import { PromptDeliveryStore } from './prompt-delivery.store';
 import { UltracodeStateService } from './ultracode-state.service';
+import {
+  PROJECT_PAGE_HOST_AVAILABLE,
+  questionCardsFor,
+} from './project-question-cards';
 import { VoiceNarrationService } from './chat-voice/voice-narration.service';
 import type {
   SendMessageOptions,
@@ -253,7 +258,10 @@ export function mapChatSendFailureText(
 @Injectable({ providedIn: 'root' })
 export class MessageSenderService {
   /** A timed-out renderer call may still be running on the host. */
-  private readonly startingTabs = new Map<string, number>();
+  private readonly startingTabs = new Map<
+    string,
+    { readonly until: number; readonly messageId: string }
+  >();
   private readonly claudeRpcService = inject(ClaudeRpcService);
   private readonly vscodeService = inject(VSCodeService);
   private readonly tabManager = inject(TabManagerService);
@@ -268,10 +276,12 @@ export class MessageSenderService {
   private readonly authState = inject(AuthStateService);
   private readonly ultracode = inject(UltracodeStateService);
   private readonly narration = inject(VoiceNarrationService);
+  private readonly delivery = inject(PromptDeliveryStore);
   private readonly sendLock = inject(CommandCenterSendLockService);
   private readonly carryOver = inject(ProviderCarryOverService);
   private readonly resumeNotice = inject(ProviderSessionResumeNoticeService);
   private readonly folderUnavailable = inject(SessionFolderUnavailableStore);
+  private readonly pageHostAvailable = inject(PROJECT_PAGE_HOST_AVAILABLE);
 
   /** Grace-window expiry timers for timed-out starts, by tab. */
   private readonly startGraceTimers = new Map<
@@ -324,15 +334,26 @@ export class MessageSenderService {
     this.startGraceTimers.delete(tabId);
   }
 
-  private holdTimedOutStart(tabId: string, preamble: string | null): void {
+  private holdTimedOutStart(
+    tabId: string,
+    preamble: string | null,
+    messageId: string,
+  ): void {
     this.clearStartPending(tabId);
-    this.startingTabs.set(tabId, Date.now() + CHAT_ADMISSION_RPC_MARGIN_MS);
+    this.startingTabs.set(tabId, {
+      until: Date.now() + CHAT_ADMISSION_RPC_MARGIN_MS,
+      messageId,
+    });
     this.startGraceTimers.set(
       tabId,
       setTimeout(() => {
         this.clearStartPending(tabId);
         const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
-        if (!tab || tab.claudeSessionId) return; // closed, or admitted late
+        if (!tab) return; // closed
+        if (tab.claudeSessionId) {
+          this.delivery.markAccepted(messageId); // admitted late
+          return;
+        }
         // The host never admitted the turn: undo the optimistic streaming
         // state as the failure path does, so the tab can send again.
         if (preamble) this.tabManager.setFirstMessagePreamble(tabId, preamble);
@@ -350,15 +371,16 @@ export class MessageSenderService {
   }
 
   isStartPending(tabId: string): boolean {
-    const until = this.startingTabs.get(tabId);
-    if (until === undefined) return false;
+    const pending = this.startingTabs.get(tabId);
+    if (pending === undefined) return false;
     if (
       this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab.claudeSessionId
     ) {
       this.clearStartPending(tabId); // admitted late: no recovery needed
+      this.delivery.markAccepted(pending.messageId);
       return false;
     }
-    if (Date.now() < until) return true;
+    if (Date.now() < pending.until) return true;
     this.startingTabs.delete(tabId);
     return false;
   }
@@ -899,6 +921,7 @@ export class MessageSenderService {
         files,
         ...(images && images.length > 0 ? { imageCount: images.length } : {}),
       });
+      this.delivery.markSending(userMessage.id);
       this.tabManager.appendUserMessageAndResetStreaming(activeTabId, [
         ...(activeTab?.messages ?? []),
         userMessage,
@@ -921,6 +944,7 @@ export class MessageSenderService {
         'chat:start',
         {
           ...(sessionRole ? { sessionRole } : {}),
+          ...this.questionCardsField(activeTab),
           ...this.promptFields(
             content,
             narration.apply(backendPrompt),
@@ -958,7 +982,7 @@ export class MessageSenderService {
 
       if (result.error === 'RPC timeout: chat:start') {
         if (this.tabManager.findTabByIdAcrossWorkspaces(activeTabId))
-          this.holdTimedOutStart(activeTabId, consumedPreamble);
+          this.holdTimedOutStart(activeTabId, consumedPreamble, userMessage.id);
         return { success: false, error: 'Chat is still starting' };
       }
 
@@ -1032,6 +1056,7 @@ export class MessageSenderService {
           error: this.sendFailureMessage(result, 'Failed to start chat'),
         };
       }
+      this.delivery.markAccepted(userMessage.id);
       this.folderUnavailable.clear(activeTabId, folderKey);
       return { success: true };
     } catch (error) {
@@ -1137,6 +1162,7 @@ export class MessageSenderService {
     );
     const result = await this.claudeRpcService.call('chat:continue', {
       ...(sessionRole ? { sessionRole } : {}),
+      ...this.questionCardsField(tab),
       ...this.promptFields(content, narration.apply(content), tab, options),
       sessionId,
       tabId,
@@ -1192,6 +1218,18 @@ export class MessageSenderService {
     if (typeof enforced === 'boolean') {
       this.tabManager.setCommandCenterRoleUnenforced(tabId, !enforced);
     }
+  }
+
+  /**
+   * `questionCards` for a New Project wizard tab: `'page'` on a host with the
+   * project page, `'cards'` on a host without it. Sent on the start and on every continue, because the flag
+   * lives in the in-memory session config that a resume rebuilds.
+   */
+  private questionCardsField(
+    tab: Pick<TabState, 'workflow'> | null | undefined,
+  ): { questionCards?: 'page' | 'cards' } {
+    const questionCards = questionCardsFor(tab, this.pageHostAvailable());
+    return questionCards ? { questionCards } : {};
   }
 
   private promptFields(
@@ -1404,6 +1442,7 @@ export class MessageSenderService {
         ...(images && images.length > 0 ? { imageCount: images.length } : {}),
         sessionId,
       });
+      this.delivery.markSending(userMessage.id);
       this.tabManager.setMessages(activeTabId, [
         ...(activeTab?.messages ?? []),
         userMessage,
@@ -1425,6 +1464,7 @@ export class MessageSenderService {
         'chat:continue',
         {
           ...(sessionRole ? { sessionRole } : {}),
+          ...this.questionCardsField(activeTab),
           ...this.promptFields(
             content,
             narration.apply(content),
@@ -1553,6 +1593,7 @@ export class MessageSenderService {
           error: this.sendFailureMessage(result, 'Failed to continue chat'),
         };
       }
+      this.delivery.markAccepted(userMessage.id);
       this.folderUnavailable.clear(activeTabId, folderKey);
       if (result.data?.settled === true) {
         this.streamingHandler.removeUserPromptBoundary(

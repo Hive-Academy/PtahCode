@@ -66,6 +66,7 @@ export {
   ProviderSessionMetadataError,
   nativeExecutionOf,
   parseProviderSessionThreadRecord,
+  sessionQuestionCards,
 } from './lib/session-metadata-store';
 export {
   LegacySessionStoreMigrator,

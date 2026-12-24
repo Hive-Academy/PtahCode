@@ -17,11 +17,20 @@ import {
   computed,
   inject,
   DestroyRef,
+  effect,
+  untracked,
 } from '@angular/core';
-import { MESSAGE_TYPES, lastPathSegment } from '@ptah-extension/shared';
+import {
+  ActivationResultSchema,
+  MESSAGE_TYPES,
+  lastPathSegment,
+} from '@ptah-extension/shared';
 import type {
   SessionId,
   WorkspaceChangedPayload,
+  ActivationKey,
+  ActivationResult,
+  WorkspaceActivationRequest,
 } from '@ptah-extension/shared';
 import { VSCodeService } from './vscode.service';
 import { AppStateManager } from './app-state.service';
@@ -62,6 +71,36 @@ const MAX_EDITOR_WIDTH_RATIO = 0.5;
  * Prevents rapid-fire RPC when user clicks through workspaces quickly.
  */
 const SWITCH_DEBOUNCE_MS = 100;
+const HOST_READ_RETRY_DELAYS_MS = [1_000, 3_000] as const;
+
+export type FolderActivation =
+  | { kind: 'active'; path: string }
+  | { kind: 'cancelled' }
+  | { kind: 'superseded' }
+  | {
+      kind: 'failed';
+      stage: 'pick' | 'switch';
+      path?: string;
+      activePath: string | null;
+    };
+
+interface FolderActivationAttempt {
+  readonly activationId: string;
+  readonly settled: Promise<void>;
+  readonly resolve: () => void;
+  detached: boolean;
+  key?: ActivationKey;
+  terminal?: ActivationResult;
+  reconciliation?: Promise<void>;
+}
+
+/** The folder shown before a run of quick switches, i.e. the last one the host had. */
+interface SwitchBase {
+  readonly path: string | undefined;
+  readonly index: number;
+  /** False once an earlier switch of the run reached the host. */
+  certain: boolean;
+}
 
 export type FolderPickerOutcome = 'added' | 'cancelled' | 'failed';
 
@@ -104,6 +143,25 @@ export class ElectronLayoutService implements MessageHandler {
   /** Basename of the active folder in the restored layout cache, if any. */
   private readonly _cachedWorkspaceName = signal<string | null>(null);
   private _switchId = 0;
+  private readonly ordinarySwitches = new Set<Promise<unknown>>();
+  /** Ordinary folder dialogs: they change nothing on the host while open. */
+  private readonly openPickers = new Set<Promise<unknown>>();
+  private switchBase: SwitchBase = { path: undefined, index: 0, certain: true };
+  private debounceSettled: (() => void) | null = null;
+  private activation: FolderActivationAttempt | null = null;
+  private activationRetry: {
+    timer: ReturnType<typeof setTimeout>;
+    resume: () => void;
+  } | null = null;
+  /** A wake-up that arrived while the settlement loop was not asleep. */
+  private activationWake = false;
+  /**
+   * Origin of the newest activation commit. One commit can send several pushes,
+   * also after its reply, so a match does not clear it.
+   */
+  private activationOrigin: string | null = null;
+  private disposed = false;
+  private activationRequestId = 0;
   /**
    * The id of the newest {@link syncFromBackend} run. Kept apart from
    * `_switchId` because the cache fallback and user switches bump that one
@@ -165,6 +223,7 @@ export class ElectronLayoutService implements MessageHandler {
   handleMessage(message: { type: string; payload?: unknown }): void {
     if (!this.vscodeService.isElectron) return;
     const payload = message.payload as WorkspaceChangedPayload | undefined;
+    if (payload?.origin && payload.origin === this.activationOrigin) return;
     if (
       payload?.origin !== null &&
       payload?.origin !== undefined &&
@@ -173,15 +232,30 @@ export class ElectronLayoutService implements MessageHandler {
       this._pendingOriginRef.current = null;
       return;
     }
+    if (this.activation) {
+      this.supersedeWorkspaceSwitch();
+      this.resumeActivationRetry();
+      return;
+    }
     const incomingPath = payload?.workspaceInfo?.path;
     const currentPath = this.activeWorkspace()?.path;
     if (incomingPath && currentPath && incomingPath === currentPath) {
       return;
     }
-    void this.syncFromBackend(null);
+    void this.trackOrdinary(this.syncFromBackend(null));
   }
 
   constructor() {
+    effect(() => {
+      if (this.vscodeService.isConnected?.() && this.appState.isConnected?.()) {
+        untracked(() => this.resumeActivationRetry());
+      }
+    });
+    this.destroyRef.onDestroy(() => {
+      this.disposed = true;
+      this.supersedeWorkspaceSwitch();
+      if (this.activation) this.finishActivation(this.activation);
+    });
     if (this.vscodeService.isElectron) {
       if (!this.coordinator) {
         console.warn(
@@ -287,6 +361,353 @@ export class ElectronLayoutService implements MessageHandler {
     this.persistLayout();
   }
 
+  activateFolder(
+    path: string,
+    stillWanted: () => boolean,
+  ): Promise<FolderActivation> {
+    return this.openFolder(path, undefined, stillWanted);
+  }
+
+  pickAndActivateFolder(
+    mode: 'open' | 'create',
+    stillWanted: () => boolean,
+  ): Promise<FolderActivation> {
+    return this.openFolder(undefined, mode, stillWanted);
+  }
+
+  async whenCommitSettled(): Promise<void> {
+    const attempt = this.activation;
+    if (!attempt) return;
+    attempt.detached = true;
+    void this.reconcileActivation(attempt);
+    await attempt.settled;
+  }
+
+  private trackOrdinary<T>(
+    work: Promise<T>,
+    pending = this.ordinarySwitches,
+  ): Promise<T> {
+    pending.add(work);
+    const done = () => {
+      pending.delete(work);
+      if (this.activation && this.ordinarySwitches.size === 0)
+        this.resumeActivationRetry();
+    };
+    void work.then(done, done);
+    return work;
+  }
+
+  private async openFolder(
+    path: string | undefined,
+    mode: 'open' | 'create' | undefined,
+    stillWanted: () => boolean,
+  ): Promise<FolderActivation> {
+    if (!this.vscodeService.isElectron || this.vscodeService.isRemoteClient) {
+      return {
+        kind: 'failed',
+        stage: mode ? 'pick' : 'switch',
+        path,
+        activePath: this.activeWorkspace()?.path ?? null,
+      };
+    }
+    // Let scheduled ordinary switches finish before claiming the host generation.
+    const requestId = ++this.activationRequestId;
+    let id = this._switchId;
+    const wanted = () =>
+      !this.disposed &&
+      this._switchId === id &&
+      requestId === this.activationRequestId &&
+      stillWanted();
+    await this.whenCommitSettled();
+    if (!wanted()) return { kind: 'superseded' };
+    while (this.ordinarySwitches.size + this.openPickers.size > 0) {
+      await Promise.allSettled([...this.ordinarySwitches, ...this.openPickers]);
+      if (!wanted()) return { kind: 'superseded' };
+    }
+    id = ++this._switchId;
+    let resolve!: () => void;
+    const settled = new Promise<void>((done) => {
+      resolve = done;
+    });
+    const attempt: FolderActivationAttempt = {
+      activationId: crypto.randomUUID(),
+      settled,
+      resolve,
+      detached: false,
+    };
+    this.activation = attempt;
+    let stage: 'pick' | 'switch' = mode ? 'pick' : 'switch';
+    try {
+      const begin = await this.activationCall({
+        action: 'begin',
+        activationId: attempt.activationId,
+      });
+      if (begin.activation?.activationId === attempt.activationId) {
+        // The host schema is strict: a key with the other result fields is refused.
+        const { activationId, generation } = begin.activation;
+        attempt.key = { activationId, generation };
+      }
+      if (
+        !wanted() ||
+        attempt.detached ||
+        !begin.success ||
+        begin.activation?.state !== 'pending' ||
+        !attempt.key
+      ) {
+        if (attempt.key) await this.reconcileActivation(attempt);
+        else {
+          await this.readActualWorkspace();
+          this.finishActivation(attempt);
+        }
+        if (!wanted() || attempt.detached) return { kind: 'superseded' };
+        return {
+          kind: 'failed',
+          stage,
+          path,
+          activePath: this.activeWorkspace()?.path ?? null,
+        };
+      }
+      const expectedActive = begin.activation.activePath;
+      if (mode) {
+        const params = { mode, pickOnly: true, activation: attempt.key };
+        const picked = await this.rpcService.call(
+          'workspace:addFolder',
+          params,
+          { timeout: 300_000 },
+        );
+        if (!wanted() || attempt.detached || attempt.terminal) {
+          await this.reconcileActivation(attempt);
+          return { kind: 'superseded' };
+        }
+        if (
+          !picked.isSuccess() ||
+          !picked.data ||
+          picked.data.error ||
+          !picked.data.path
+        ) {
+          const cancelled =
+            picked.isSuccess() &&
+            picked.data &&
+            !picked.data.error &&
+            !picked.data.path;
+          await this.reconcileActivation(attempt);
+          if (!wanted()) return { kind: 'superseded' };
+          return cancelled
+            ? { kind: 'cancelled' }
+            : {
+                kind: 'failed',
+                stage,
+                activePath: this.activeWorkspace()?.path ?? null,
+              };
+        }
+        path = picked.data.path;
+      }
+      stage = 'switch';
+      if (!wanted() || attempt.detached || attempt.terminal || !path) {
+        await this.reconcileActivation(attempt);
+        return { kind: 'superseded' };
+      }
+      const origin = crypto.randomUUID();
+      this.activationOrigin = origin;
+      const committed = await this.activationCall(
+        { ...attempt.key, action: 'commit', expectedActive, register: true },
+        path,
+        origin,
+      );
+      if (!wanted()) attempt.detached = true;
+      const terminal = this.matchingTerminal(attempt, committed.activation);
+      if (terminal && (terminal.state !== 'active' || committed.success)) {
+        attempt.terminal = terminal;
+      }
+      // Even a terminal answer describes the past. Read the host before painting it.
+      await this.reconcileActivation(attempt);
+      if (!wanted() || attempt.detached) return { kind: 'superseded' };
+      if (
+        attempt.terminal?.state === 'active' &&
+        attempt.terminal.activePath !== null &&
+        this.activeWorkspace()?.path === attempt.terminal.activePath
+      ) {
+        return { kind: 'active', path: attempt.terminal.activePath };
+      }
+      if (
+        !wanted() ||
+        attempt.terminal?.state === 'superseded' ||
+        attempt.terminal?.state === 'invalidated'
+      ) {
+        return { kind: 'superseded' };
+      }
+      return {
+        kind: 'failed',
+        stage,
+        path,
+        activePath: this.activeWorkspace()?.path ?? null,
+      };
+    } catch {
+      // A lost commit reply is not evidence that the host stopped preparing.
+      if (attempt.key) await this.reconcileActivation(attempt);
+      else {
+        await this.readActualWorkspace();
+        this.finishActivation(attempt);
+      }
+      if (!wanted()) return { kind: 'superseded' };
+      return {
+        kind: 'failed',
+        stage,
+        path,
+        activePath: this.activeWorkspace()?.path ?? null,
+      };
+    }
+  }
+
+  private async activationCall(
+    activation: WorkspaceActivationRequest,
+    path = '',
+    origin?: string,
+  ): Promise<{ success: boolean; activation?: ActivationResult }> {
+    // The host ignores path for begin/status/invalidate; keep compatibility with ordinary callers' registry entry.
+    const params = { path, activation, origin };
+    const result = await this.rpcService.call('workspace:switch', params, {
+      timeout: 15_000,
+    });
+    const data = result.data;
+    const parsed = ActivationResultSchema.safeParse(
+      data && 'activation' in data ? data.activation : undefined,
+    );
+    return {
+      success: result.isSuccess() && data?.success === true,
+      activation: parsed.success ? parsed.data : undefined,
+    };
+  }
+
+  private matchingTerminal(
+    attempt: FolderActivationAttempt,
+    result?: ActivationResult,
+  ): ActivationResult | undefined {
+    return result &&
+      result.activationId === attempt.key?.activationId &&
+      result.generation === attempt.key.generation &&
+      result.state !== 'pending'
+      ? result
+      : undefined;
+  }
+
+  private reconcileActivation(attempt: FolderActivationAttempt): Promise<void> {
+    if (attempt.reconciliation) return attempt.reconciliation;
+    attempt.reconciliation = this.settleActivation(attempt);
+    return attempt.reconciliation;
+  }
+
+  private async settleActivation(
+    attempt: FolderActivationAttempt,
+  ): Promise<void> {
+    let retryDelay = 1_000;
+    while (!this.disposed && this.activation === attempt) {
+      this.activationWake = false;
+      if (!attempt.terminal && attempt.key) {
+        for (const action of ['status', 'invalidate'] as const) {
+          try {
+            const result = await this.activationCall({
+              ...attempt.key,
+              action,
+            });
+            attempt.terminal ??= result.success
+              ? this.matchingTerminal(attempt, result.activation)
+              : undefined;
+            if (attempt.terminal) break;
+          } catch {
+            // Keep the departure gate closed until the host answers for this key.
+          }
+        }
+      }
+      // Only a read that starts after the terminal answer proves the final state.
+      const terminal = attempt.terminal;
+      const refreshed = await this.readActualWorkspace();
+      if (this.activation !== attempt || this.disposed) return;
+      if (terminal && refreshed) {
+        this.finishActivation(attempt);
+        return;
+      }
+      if (this.activationWake) continue;
+      await new Promise<void>((resume) => {
+        this.activationRetry = {
+          timer: setTimeout(() => {
+            this.activationRetry = null;
+            resume();
+          }, retryDelay),
+          resume,
+        };
+      });
+      retryDelay = Math.min(retryDelay * 2, 15_000);
+    }
+  }
+
+  private finishActivation(attempt: FolderActivationAttempt): void {
+    if (this.activation === attempt) {
+      this.activation = null;
+      this.resumeActivationRetry();
+    }
+    attempt.resolve();
+  }
+
+  private resumeActivationRetry(): void {
+    if (!this.activationRetry) {
+      this.activationWake = true;
+      return;
+    }
+    const { timer, resume } = this.activationRetry;
+    clearTimeout(timer);
+    this.activationRetry = null;
+    resume();
+  }
+
+  /** Ordinary host changes still in flight, without the caller's own one. */
+  private otherSwitches(own?: Promise<unknown>): Promise<unknown>[] {
+    return [...this.ordinarySwitches].filter((work) => work !== own);
+  }
+
+  private async readActualWorkspace(own?: Promise<unknown>): Promise<boolean> {
+    if (this.otherSwitches(own).length > 0) return false;
+    const id = this._switchId;
+    try {
+      const result = await this.rpcService.call(
+        'workspace:getInfo',
+        {},
+        { timeout: 15_000 },
+      );
+      if (
+        this.disposed ||
+        this.otherSwitches(own).length > 0 ||
+        id !== this._switchId ||
+        !result.isSuccess() ||
+        !result.data
+      )
+        return false;
+      const info = result.data;
+      const folders = info.folders ?? [];
+      const activePath = info.activeFolder ?? info.root ?? null;
+      if (activePath && !folders.includes(activePath)) return false;
+      this._workspaceFolders.set(
+        folders.map((path) => ({ path, name: this.folderName(path) })),
+      );
+      const previousIndex = this._activeWorkspaceIndex();
+      this._activeWorkspaceIndex.set(
+        activePath ? folders.indexOf(activePath) : -1,
+      );
+      if (activePath) this.coordinateWorkspaceSwitch(activePath, previousIndex);
+      else {
+        this.appState.setWorkspaceInfo(null);
+        this.coordinateWorkspaceCleared();
+      }
+      this.persistLayout();
+      return true;
+    } catch (error) {
+      // degradation-audit: reported - logged here; the callers keep the last
+      // folder state and read it again after the next change.
+      console.warn('[ElectronLayout] Could not read the open folder:', error);
+      return false;
+    }
+  }
+
   /**
    * Programmatically add a workspace folder by its absolute path.
    * Used by WorktreeService to auto-register newly created worktrees.
@@ -296,6 +717,7 @@ export class ElectronLayoutService implements MessageHandler {
    * registers the given path as a workspace folder.
    */
   async addFolderByPath(folderPath: string): Promise<void> {
+    if (this.activation) this.supersedeWorkspaceSwitch();
     const existing = this._workspaceFolders();
     if (existing.some((f) => f.path === folderPath)) {
       const existingIndex = existing.findIndex((f) => f.path === folderPath);
@@ -305,9 +727,11 @@ export class ElectronLayoutService implements MessageHandler {
       return;
     }
     try {
-      const result = await this.rpcService.call('workspace:registerFolder', {
-        path: folderPath,
-      });
+      const result = await this.trackOrdinary(
+        this.rpcService.call('workspace:registerFolder', {
+          path: folderPath,
+        }),
+      );
       if (!result.isSuccess() || !result.data?.success) {
         console.error(
           '[ElectronLayout] Failed to register folder with backend:',
@@ -336,6 +760,7 @@ export class ElectronLayoutService implements MessageHandler {
   }
 
   async addFolder(mode?: 'open' | 'create'): Promise<FolderPickerOutcome> {
+    if (this.activation) this.supersedeWorkspaceSwitch();
     try {
       if (
         this.vscodeService.isRemoteClient &&
@@ -344,12 +769,11 @@ export class ElectronLayoutService implements MessageHandler {
         return await this.addFolderFromRecent();
       }
 
-      const result = await this.rpcService.call(
-        'workspace:addFolder',
-        mode ? { mode } : {},
-        {
+      const result = await this.trackOrdinary(
+        this.rpcService.call('workspace:addFolder', mode ? { mode } : {}, {
           timeout: 300_000,
-        },
+        }),
+        this.openPickers,
       );
       if (!result.isSuccess() || !result.data) return 'failed';
 
@@ -426,8 +850,10 @@ export class ElectronLayoutService implements MessageHandler {
    */
   async removeFolder(index: number): Promise<boolean> {
     const folders = this._workspaceFolders();
-    if (index < 0 || index >= folders.length) return false;
+    if (!Number.isInteger(index) || index < 0 || index >= folders.length)
+      return false;
 
+    if (this.activation) this.supersedeWorkspaceSwitch();
     const removedFolder = folders[index];
     let streamingSessionIds: readonly SessionId[] = [];
     if (this.coordinator) {
@@ -466,9 +892,11 @@ export class ElectronLayoutService implements MessageHandler {
       }
     }
     try {
-      const result = await this.rpcService.call('workspace:removeFolder', {
-        path: removedFolder.path,
-      });
+      const result = await this.trackOrdinary(
+        this.rpcService.call('workspace:removeFolder', {
+          path: removedFolder.path,
+        }),
+      );
       if (!result.isSuccess()) {
         console.error(
           '[ElectronLayout] Backend rejected folder removal:',
@@ -527,19 +955,29 @@ export class ElectronLayoutService implements MessageHandler {
    */
   switchWorkspace(index: number): void {
     const folders = this._workspaceFolders();
-    if (index < 0 || index >= folders.length) return;
+    if (!Number.isInteger(index) || index < 0 || index >= folders.length)
+      return;
     if (
       this._activeWorkspaceIndex() === index &&
       this.vscodeService.config().workspaceRoot === folders[index].path
     ) {
       return;
     }
-    const previousIndex = this._activeWorkspaceIndex();
+    if (!this._workspaceSwitchPending()) {
+      this.switchBase = {
+        path: this.activeWorkspace()?.path,
+        index: this._activeWorkspaceIndex(),
+        certain: true,
+      };
+    } else if (this._switchDebounceTimer === null) {
+      // The replaced switch was already sent, so the host can be on its folder.
+      this.switchBase.certain = false;
+    }
     this._workspaceSwitchPending.set(true);
     this._activeWorkspaceIndex.set(index);
     this.persistLayout();
     const folder = folders[index];
-    this.debouncedWorkspaceSwitch(folder.path, previousIndex);
+    this.debouncedWorkspaceSwitch(folder.path);
   }
 
   setWorkspaceFolders(folders: WorkspaceFolder[]): void {
@@ -551,57 +989,107 @@ export class ElectronLayoutService implements MessageHandler {
    * the previous pending switch is cancelled and replaced with the new one.
    * Uses a switchId counter to discard stale RPC responses.
    */
-  private debouncedWorkspaceSwitch(
-    newPath: string,
-    previousIndex: number,
-  ): void {
+  private debouncedWorkspaceSwitch(newPath: string): void {
     if (this._switchDebounceTimer !== null) {
       clearTimeout(this._switchDebounceTimer);
       this._switchDebounceTimer = null;
     }
+    this.debounceSettled?.();
+    const scheduled = new Promise<void>((resolve) => {
+      this.debounceSettled = resolve;
+    });
+    void this.trackOrdinary(scheduled);
+    this.supersedeActivation();
     const currentSwitchId = ++this._switchId;
 
     this._switchDebounceTimer = setTimeout(async () => {
       this._switchDebounceTimer = null;
+      const resolveDebounce = this.debounceSettled;
+      this.debounceSettled = null;
       const origin = crypto.randomUUID();
       this._pendingOriginRef.current = origin;
 
       try {
-        const result = await this.rpcService.call('workspace:switch', {
-          path: newPath,
-          origin,
-        });
+        const result = await this.trackOrdinary(
+          this.rpcService.call('workspace:switch', {
+            path: newPath,
+            origin,
+          }),
+        );
         if (this._switchId !== currentSwitchId) {
           return;
         }
 
-        if (!result.isSuccess()) {
+        if (!result.isSuccess() || !result.data?.success) {
           console.error(
             '[ElectronLayout] workspace:switch RPC failed:',
             result,
           );
           this._pendingOriginRef.current = null;
-          this._activeWorkspaceIndex.set(previousIndex);
-          this.persistLayout();
+          // A transport error does not say whether the host switched.
+          if (!result.isSuccess()) this.switchBase.certain = false;
+          await this.restoreHostFolder(scheduled, currentSwitchId);
           return;
         }
-        this.coordinateWorkspaceSwitch(newPath, previousIndex);
+        this.coordinateWorkspaceSwitch(newPath, this.switchBaseIndex());
       } catch (error) {
-        this._pendingOriginRef.current = null;
         if (this._switchId === currentSwitchId) {
           console.error('[ElectronLayout] Failed to switch workspace:', error);
-          this._activeWorkspaceIndex.set(previousIndex);
-          this.persistLayout();
+          this._pendingOriginRef.current = null;
+          this.switchBase.certain = false;
+          await this.restoreHostFolder(scheduled, currentSwitchId);
         }
       } finally {
+        resolveDebounce?.();
         if (this._switchId === currentSwitchId)
           this._workspaceSwitchPending.set(false);
       }
     }, SWITCH_DEBOUNCE_MS);
   }
 
+  private switchBaseIndex(): number {
+    const { path, index } = this.switchBase;
+    const current = this._workspaceFolders().findIndex((f) => f.path === path);
+    return current >= 0 ? current : index;
+  }
+
+  /**
+   * Undo an optimistic selection that the host did not take. Goes back to the
+   * folder from before the run of switches, then reads the host when a switch
+   * of the run can still have changed it.
+   */
+  private async restoreHostFolder(
+    own: Promise<unknown>,
+    switchId: number,
+  ): Promise<void> {
+    this._activeWorkspaceIndex.set(this.switchBaseIndex());
+    this.persistLayout();
+    if (this.switchBase.certain) return;
+    while (this.otherSwitches(own).length > 0) {
+      await Promise.allSettled(this.otherSwitches(own));
+      if (this._switchId !== switchId) return;
+    }
+    // Two failures in a row would leave the base folder on screen, so read again.
+    for (const delay of HOST_READ_RETRY_DELAYS_MS) {
+      if (await this.readActualWorkspace(own)) return;
+      await new Promise<void>((resume) => setTimeout(resume, delay));
+      if (this.disposed || this._switchId !== switchId) return;
+    }
+    await this.readActualWorkspace(own);
+  }
+
+  private supersedeActivation(): void {
+    if (this.activation) {
+      this.activation.detached = true;
+      void this.reconcileActivation(this.activation);
+    }
+  }
+
   /** Invalidate a user switch when a backend sync, restore, or removal takes over. */
   private supersedeWorkspaceSwitch(): number {
+    this.supersedeActivation();
+    this.debounceSettled?.();
+    this.debounceSettled = null;
     if (this._switchDebounceTimer !== null) {
       clearTimeout(this._switchDebounceTimer);
       this._switchDebounceTimer = null;
@@ -864,7 +1352,7 @@ export class ElectronLayoutService implements MessageHandler {
       // A non-number (or NaN/Infinity) keeps the `null` default.
       this._cachedWorkspaceName.set(persistedActiveFolderName(state));
     }
-    void this.syncFromBackend(state ?? null);
+    void this.trackOrdinary(this.syncFromBackend(state ?? null));
   }
 
   /**

@@ -1,0 +1,90 @@
+:host {
+  display: block;
+}
+.gate {
+  display: grid;
+  gap: var(--np-space-group, 0.5rem);
+  padding: var(--np-card-pad, 1rem);
+  border: 1px solid var(--sec-line);
+  border-radius: 0.75rem;
+  background: var(--sec-surface);
+  font-size: var(--np-text-body, 0.8125rem);
+  line-height: var(--np-leading-body, 1.55);
+}
+.gate-title {
+  margin: 0;
+  font-size: var(--np-text-body, 0.8125rem);
+  font-weight: 600;
+}
+.checks {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.check {
+  /* Icon beside the text; the badge sits under the text, so a long label never pushes it away. */
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 0.25rem var(--np-space-group, 0.5rem);
+  min-height: 1.75rem;
+}
+.check-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.check-badge {
+  grid-column: 2;
+  justify-self: start;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+}
+.gate-icon {
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+}
+/* Centre the icon on the first text line. */
+.check .gate-icon {
+  margin-top: calc((var(--np-text-body, 0.8125rem) * var(--np-leading-body, 1.55) - 1rem) / 2);
+}
+.gate-icon-done {
+  color: var(--sec-done);
+}
+.gate-note,
+.gate-why,
+.gate-status,
+.gate-created {
+  margin: 0;
+}
+.gate-note,
+.gate-status {
+  font-size: var(--np-text-meta, 0.75rem);
+}
+.gate-note {
+  color: var(--sec-muted);
+}
+.gate-created {
+  display: flex;
+  align-items: center;
+  gap: var(--np-space-group, 0.5rem);
+  font-weight: 600;
+}
+.gate-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--np-space-group, 0.5rem);
+}
+.gate-button {
+  min-height: 2rem;
+}
+/* Warn chips: pull the ink toward the text colour so the label keeps 4.5:1. */
+.chip-contrast[data-ptah-badge][data-tone='info'] {
+  --_ink: color-mix(in oklch, var(--ptah-state-info) 70%, oklch(var(--bc)));
+}
+.chip-contrast[data-ptah-badge][data-tone='warn'] {
+  --_ink: color-mix(in oklch, var(--ptah-state-warn) 70%, oklch(var(--bc)));
+}

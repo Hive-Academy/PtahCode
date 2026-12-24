@@ -11,6 +11,7 @@ import type {
   EffortLevel,
   McpToolProfile,
   ChatSessionRole,
+  ChatQuestionCards,
 } from '../ai-provider.types';
 import type { FlatStreamEventUnion } from '../execution';
 import type { AskUserQuestionRequest } from '../permission.types';
@@ -117,6 +118,12 @@ export interface ChatStartParams extends ChatPromptProvenance {
   mcpToolProfile?: McpToolProfile;
   /** Session role. Absent means an ordinary chat session. */
   sessionRole?: ChatSessionRole;
+  /**
+   * `page`: the project page shows this session's questions, so the host
+   * removes the `AskUserQuestion` tool. `cards`: keep the question cards, even
+   * if the session stored `page`. Absent uses the stored mode, else the cards.
+   */
+  questionCards?: ChatQuestionCards;
   /** Whether the Electron chat client can render `ptah-ui` blocks. */
   ptahUiFence?: boolean;
   /** Additional options */
@@ -243,6 +250,8 @@ export interface ChatContinueParams extends ChatPromptProvenance {
    * that differs from the role of the live session restarts it (Hands-on).
    */
   sessionRole?: ChatSessionRole;
+  /** Same contract as `ChatStartParams.questionCards`; re-sent each turn so a resumed session keeps it. */
+  questionCards?: ChatQuestionCards;
   /** Whether the Electron chat client can render `ptah-ui` blocks. */
   ptahUiFence?: boolean;
   /** Account route for this turn; same contract as `ChatStartParams.accountSelection`. */
@@ -542,6 +551,8 @@ export interface ChatResumeParams {
   activate?: boolean;
   /** Session role for an activating resume; same contract as `ChatContinueParams.sessionRole`. Applies only with activate: true. */
   sessionRole?: ChatSessionRole;
+  /** Same contract as `ChatStartParams.questionCards`. Applies only with activate: true. */
+  questionCards?: ChatQuestionCards;
   /** Whether the Electron chat client can render `ptah-ui` blocks. */
   ptahUiFence?: boolean;
   /**

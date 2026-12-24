@@ -132,10 +132,12 @@ describe('intake vocabulary parity', () => {
 });
 
 describe('platform → profile resolution', () => {
-  it('treats an absent platform as node-ts', () => {
-    // Absence is what every client that predates the platform question sends.
-    expect(resolveStackProfileForPlatform(undefined)).toBe(
-      getStackProfile('node-ts'),
+  it('resolves an absent platform to no profile, not to node-ts', () => {
+    // The text start flow never asks the platform. Guessing Node/TypeScript
+    // would enable its plugins and probe its toolchain for any project.
+    expect(resolveStackProfileForPlatform(undefined)).toBeNull();
+    expect(stackOptionsForPlatform(undefined)).toBe(
+      stackOptionsForPlatform('other'),
     );
   });
 
@@ -177,7 +179,7 @@ describe('platform → stack chip derivation', () => {
     expect(stackLabelForPlatform('dotnet', 'aspnetcore-api')).toBe(
       'ASP.NET Core API only',
     );
-    expect(stackLabelForPlatform(undefined, 'angular-nestjs')).toBe(
+    expect(stackLabelForPlatform('node-ts', 'angular-nestjs')).toBe(
       'Angular + NestJS',
     );
   });

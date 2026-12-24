@@ -86,6 +86,11 @@ import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
 import type { IHostAttentionIngress } from '@ptah-extension/platform-core';
 import { MESSAGE_TYPES } from '@ptah-extension/shared';
 import { ElectronBootReadinessProvider } from '../services/platform/electron-boot-readiness';
+import {
+  bindElectronGithubWindow,
+  pushElectronGithubSetup,
+  recoverElectronGithubSetup,
+} from '../di/github-setup-composition';
 import { wireRemoteAccess } from '../remote-access/register-remote-access';
 import type { BootCoordinator } from './boot-coordinator';
 import { bootStep } from './boot-trace';
@@ -282,7 +287,7 @@ export function attachElectronHostAttention(
  */
 export async function bootstrapElectron(
   getMainWindow: () => BrowserWindow | null,
-  coordinator: Pick<BootCoordinator, 'snapshot'>,
+  coordinator: Pick<BootCoordinator, 'snapshot' | 'refs'>,
 ): Promise<BootstrapResult> {
   const bootProgress = openBootProgress(getMainWindow);
   bootProgress.step('verify', 'active');
@@ -296,7 +301,7 @@ export async function bootstrapElectron(
 
 async function runBootstrap(
   getMainWindow: () => BrowserWindow | null,
-  coordinator: Pick<BootCoordinator, 'snapshot'>,
+  coordinator: Pick<BootCoordinator, 'snapshot' | 'refs'>,
   bootProgress: BootProgressPublisher,
 ): Promise<BootstrapResult> {
   fixPath();
@@ -564,6 +569,15 @@ async function runBootstrap(
       error instanceof Error ? error.message : String(error),
     );
   }
+  const githubLogger = container.resolve<Logger>(TOKENS.LOGGER);
+  bindElectronGithubWindow(container, getMainWindow, ipcBridge);
+  pushElectronGithubSetup(container, ipcBridge, githubLogger);
+  await recoverElectronGithubSetup(
+    container,
+    githubLogger,
+    undefined,
+    coordinator.refs,
+  );
   wireRemoteAccess(container, ipcBridge);
 
   const webviewManagerAdapter = new ElectronWebviewManagerAdapter(

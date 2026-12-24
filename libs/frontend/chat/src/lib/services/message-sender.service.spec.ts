@@ -45,6 +45,7 @@ import {
   CARRY_OVER_CHECK_TIMEOUT_MS,
   ProviderCarryOverService,
 } from './provider-carry-over.service';
+import { PromptDeliveryStore } from './prompt-delivery.store';
 import { ProviderSessionResumeNoticeService } from './provider-session-resume-notice.service';
 import { SessionAgentRosterService } from './session-agents/session-agent-roster.service';
 import { UltracodeStateService } from './ultracode-state.service';
@@ -1311,6 +1312,33 @@ describe('MessageSenderService', () => {
         jest.useRealTimers();
       }
     });
+
+    it.each(['poll', 'grace timer'])(
+      'counts a timed-out start as delivered only once it binds late (%s)',
+      async (via) => {
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+        try {
+          const delivery = TestBed.inject(PromptDeliveryStore);
+          rpcCall.mockResolvedValueOnce({
+            success: false,
+            error: 'RPC timeout: chat:start',
+          });
+          await service.send('first');
+          const sent = tabsSignal()[0].messages[0].id;
+          expect(service.isStartPending('tab-1')).toBe(true);
+          expect(delivery.isDelivered(sent)).toBe(false);
+
+          tabsSignal.update((tabs) =>
+            tabs.map((tab) => ({ ...tab, claudeSessionId: 'sess-late' })),
+          );
+          if (via === 'poll') service.isStartPending('tab-1');
+          else jest.advanceTimersByTime(CHAT_ADMISSION_RPC_MARGIN_MS);
+          expect(delivery.isDelivered(sent)).toBe(true);
+        } finally {
+          jest.useRealTimers();
+        }
+      },
+    );
 
     it('leaves no tab in the streaming set when chat:start throws', async () => {
       // AuthRequiredError raised inside sdkAdapter.startChatSession, before

@@ -103,6 +103,8 @@ const READ_TOOLS: ReadonlySet<string> = new Set([
  */
 const FILE_MUTATION_TOOLS: ReadonlySet<string> = new Set([
   'ptah_json_validate',
+  // Writes `.ptah/project-state.json` in the caller session's own workspace.
+  'ptah_project_state_update',
 ]);
 
 /**

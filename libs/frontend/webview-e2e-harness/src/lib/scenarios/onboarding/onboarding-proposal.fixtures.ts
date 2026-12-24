@@ -147,8 +147,36 @@ export function proposalRpcFixtures(
       existingPresets: [],
       workspaceRoot: WORKSPACE,
     },
+    // The start screen reads the text for facts before it starts the project.
+    'harness:extract-facts': {
+      success: true,
+      facts: [
+        {
+          id: 'what',
+          label: 'What it is',
+          value: INTAKE.what,
+          source: 'text',
+        },
+        {
+          id: 'platform',
+          label: 'Platform',
+          value: null,
+          source: 'unknown',
+          why: 'Not stated. Ptah will offer options with their cost when this matters.',
+        },
+      ],
+      groups: [
+        {
+          id: 'operations',
+          label: 'Operations lead',
+          description: 'Coordinates incident response',
+          source: 'text',
+        },
+      ],
+    },
     'harness:start-new-project': {
       success: true,
+      stateSeeded: true,
       seedPrompt: 'Propose a complete incident response harness.',
       intake: INTAKE,
       plugins: {
@@ -182,7 +210,8 @@ export function proposalRpcFixtures(
     'wizard:list-analyses': {
       analyses: [],
     } satisfies RpcMethodRegistry['wizard:list-analyses']['result'],
-    'wizard:load-analysis': COMPLETED_ANALYSIS as unknown as RpcMethodRegistry['wizard:load-analysis']['result'],
+    'wizard:load-analysis':
+      COMPLETED_ANALYSIS as unknown as RpcMethodRegistry['wizard:load-analysis']['result'],
     'wizard:recommend-skills': SKILL_RECOMMENDATIONS,
     'wizard:get-project-guidance': PROJECT_GUIDANCE,
     'wizard:search-skills': {

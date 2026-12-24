@@ -1104,6 +1104,15 @@ export class TabManagerService {
     return this.workflowIndex.get(sessionId, workspacePath);
   }
 
+  /** A session that was created from a workflow tab (a branch) keeps that workflow when it opens. */
+  rememberWorkflowSession(
+    sessionId: string,
+    workspacePath: string,
+    kind: WorkflowKind,
+  ): void {
+    this.workflowIndex.remember(sessionId, workspacePath, kind);
+  }
+
   forgetWorkflowSession(sessionId: string, workspacePath: string): void {
     this.workflowIndex.forget(sessionId, workspacePath);
   }
@@ -1470,8 +1479,15 @@ export class TabManagerService {
             : {}),
         }
       : {};
+    // The backend keeps the wizard's page-only questions on the successor, so
+    // the tab must keep the wizard workflow and mount the project page.
+    const workflow: Partial<TabState> =
+      sourceTab?.workflow === 'harness-new-project'
+        ? { workflow: sourceTab.workflow }
+        : {};
     return {
       ...commandCenter,
+      ...workflow,
       id: tabId,
       // Bound when the backend resolves the new session's SDK id.
       claudeSessionId: null,

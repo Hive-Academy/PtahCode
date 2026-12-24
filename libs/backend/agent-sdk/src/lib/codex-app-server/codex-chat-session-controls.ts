@@ -21,6 +21,8 @@ export type TrackedSession = Session & {
   settings: Pick<CodexExecutionProfile, 'model' | 'effort' | 'permissionLevel'>;
   /** Chat tab that opened the session; the Ptah MCP URL routes by it. */
   tabId?: string;
+  /** Releases the page-questions hold acquired for this session, if any. */
+  releasePageQuestions?: () => void;
 };
 
 interface SessionControlsDependencies {
@@ -110,27 +112,44 @@ export class CodexChatSessionControls {
   }
   close(session: Session): Promise<void> {
     if (session.closing) return session.closing;
-    if (this.deps.sessions.get(session.id) === session) {
-      this.deps.sessions.delete(session.id);
-      this.deps.ports.sessions?.closed(session.id);
-    }
+    const tracked = session as TrackedSession;
+    const releasePageQuestions = tracked.releasePageQuestions;
+    tracked.releasePageQuestions = undefined;
     session.busy = false;
     session.blocked = false;
-    session.closing = this.deps.safe('close', async () => {
-      try {
-        if (session.turnId) session.sink.endTurn(session.id, session.turnId);
-        session.abort.abort();
-        session.sink.dispose();
-        session.context.setUserInputAnswerHandler?.(undefined);
-        await session.context.close();
-      } finally {
+    // Set closing before hooks so re-entrant closes share one teardown.
+    session.closing = Promise.resolve().then(() =>
+      this.deps.safe('close', async () => {
         try {
-          await session.scope.dispose();
+          if (session.turnId) session.sink.endTurn(session.id, session.turnId);
+          session.abort.abort();
+          session.sink.dispose();
+          session.context.setUserInputAnswerHandler?.(undefined);
+          await session.context.close();
         } finally {
-          (session as TrackedSession).lease.release();
+          try {
+            await session.scope.dispose();
+          } finally {
+            tracked.lease.release();
+          }
         }
+      }),
+    );
+    if (this.deps.sessions.get(session.id) === session) {
+      this.deps.sessions.delete(session.id);
+      try {
+        this.deps.ports.sessions?.closed(session.id);
+      } catch (error) {
+        this.deps.failure(error, 'lifecycle cleanup');
       }
-    });
+    }
+    if (releasePageQuestions) {
+      try {
+        releasePageQuestions();
+      } catch (error) {
+        this.deps.failure(error, 'page question cleanup');
+      }
+    }
     return session.closing;
   }
   async interruptCurrentTurn(id: SessionId): Promise<boolean> {

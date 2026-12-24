@@ -1122,7 +1122,7 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                             @if (
                               guide.phase === 'signed-out' &&
                               !selectedEntry()?.providerSession &&
-                              !cliSetupAvailable
+                              !cliSetupAvailable()
                             ) {
                               <button
                                 type="button"
@@ -2427,7 +2427,10 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   );
 
   /** Install and sign-in terminals run only where the host offers them (Electron). */
-  protected readonly cliSetupAvailable = inject(CliSetupService).available;
+  private readonly cliSetup = inject(CliSetupService);
+  protected readonly cliSetupAvailable = computed(
+    () => this.cliSetup.available,
+  );
 
   /** The setup-guide catalog id of the selected provider; null when the catalog has none. */
   private readonly cliGuideProviderId = computed<CliSetupProviderId | null>(
