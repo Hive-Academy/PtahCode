@@ -102,6 +102,7 @@ describe('SessionSpawnerService + SdkAgentAdapter — limit in the first write',
     async (level) => {
       const h = makeHarness({
         metadataStore: {
+          get: jest.fn().mockResolvedValue(null),
           setChildLimit: jest.fn().mockResolvedValue('written'),
         },
       });

@@ -2,7 +2,6 @@ import { denySessionSpawnerHandoffAccess } from './__fixtures__/session-spawner-
 import { SDK_TOKENS, SessionAdmissionRefusedError } from '@ptah-extension/agent-sdk';
 import { PLATFORM_TOKENS, type LiveChatSessionResolver } from '@ptah-extension/platform-core';
 import { makeHarness, PARENT } from './session-spawner.service.spec';
-import { stricterPermissionLevel } from './session-spawner.service';
 
 // The spawner looks for the handoff file with real file I/O, which fake timers
 // and a microtask flush cannot settle. The file is absent in every case here.
@@ -132,7 +131,7 @@ describe('SessionSpawnerService succession', () => {
   });
 
   it('writes the limit of a successor under the successor session id', async () => {
-    const metadataStore = { setChildLimit: jest.fn().mockResolvedValue('written') };
+    const metadataStore = { get: jest.fn().mockResolvedValue(null), setChildLimit: jest.fn().mockResolvedValue('written') };
     const h = makeHarness({ metadataStore });
     h.parentLevel.value = 'ask';
     const child = await h.startChild();
@@ -1262,8 +1261,9 @@ describe('SessionSpawnerService succession level', () => {
     const h = makeHarness(options);
     h.parentLevel.value = startLevel;
     const child = await h.startChild();
-    // The parent stays at a third level: a read of it gives a wrong answer.
-    h.parentLevel.value = decoy(startLevel, liveLevel);
+    // A changed child has a parent at a third level: a read of it gives a wrong answer.
+    if (startLevel !== liveLevel)
+      h.parentLevel.value = decoy(startLevel, liveLevel);
     withChildLevels(h).set(child.childSessionId, liveLevel);
     const result = await requestHandoff(h, child.childSessionId);
     return { h, result, child };
@@ -1278,7 +1278,7 @@ describe('SessionSpawnerService succession level', () => {
   it.each([
     ['auto-edit', 'ask', 'ask'],
     ['auto-edit', 'plan', 'plan'],
-    ['ask', 'yolo', 'ask'],
+    ['ask', 'yolo', 'yolo'],
     ['yolo', 'plan', 'plan'],
   ] as const)('starts at %s, live %s: successor is %s', async (start, live, want) => {
     const { input } = await succeeded(start, live);
@@ -1308,33 +1308,5 @@ describe('SessionSpawnerService succession level', () => {
       const { result } = await succeedAt('yolo', 'yolo', { metadataStore: null });
       expect(result.ok).toBe(true);
     });
-  });
-});
-
-describe('stricterPermissionLevel', () => {
-  const known = ['plan', 'ask', 'auto-edit', 'yolo'] as const;
-  const unknown = ['', 'bogus', 'toString', 'constructor', '__proto__'];
-  const asLevel = (value: string | undefined) => value as never;
-
-  it.each(known)('a missing start counts as ask: live %s', (live) => {
-    const want = live === 'plan' ? 'plan' : undefined;
-    expect(stricterPermissionLevel(undefined, live)).toBe(want);
-  });
-
-  it.each(unknown)('an unknown start %j counts as ask', (start) => {
-    expect(stricterPermissionLevel(asLevel(start), 'plan')).toBe('plan');
-    expect(stricterPermissionLevel(asLevel(start), 'auto-edit')).toBe(start);
-    expect(stricterPermissionLevel(asLevel(start), 'yolo')).toBe(start);
-  });
-
-  it.each(unknown)('an unknown live %j is ignored', (live) => {
-    expect(stricterPermissionLevel('auto-edit', asLevel(live))).toBe('auto-edit');
-    expect(stricterPermissionLevel(undefined, asLevel(live))).toBeUndefined();
-  });
-
-  it('keeps the stricter known level of the two', () => {
-    expect(stricterPermissionLevel('yolo', 'ask')).toBe('ask');
-    expect(stricterPermissionLevel('plan', 'yolo')).toBe('plan');
-    expect(stricterPermissionLevel('ask', 'ask')).toBe('ask');
   });
 });
