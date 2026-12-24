@@ -303,6 +303,39 @@ describe.each(['claude', 'codex', 'provider-session'] as const)(
       expect(h.policies.get(second.childSessionId)?.limitedByChild).toBe(true);
       h.spawner.dispose();
     });
+
+    it('stops when the parent records of two children form a cycle', async () => {
+      const h = followHarness(kind, 'yolo');
+      const first = await h.startBound();
+      const second = (await h.startChild({ branch: 'feat/child-2' }))
+        .childSessionId;
+      await h.bind(second, GRANDCHILD);
+      h.registry.reparent(second, first, CHILD_SDK);
+      h.registry.reparent(first, second, GRANDCHILD);
+      await flush();
+      expect(h.registry.get(first)?.parentSessionId).toBe(second);
+      expect(h.registry.get(second)?.parentSessionId).toBe(first);
+      // An endless loop here never yields to the Jest timeout, so the fake
+      // runtime goes silent after ten calls and the count below fails instead.
+      const setLevel = h.setLevel.getMockImplementation();
+      h.setLevel.mockClear();
+      h.setLevel.mockImplementation(async (...args) => {
+        if (h.setLevel.mock.calls.length <= 10) await setLevel?.(...args);
+      });
+
+      // Not a `user` change: that one would pin the first child to its level.
+      h.live.set(first, 'plan');
+      h.policies.notifyLevelChange(first, 'plan', 'live-only');
+      for (let i = 0; i < 10; i++) await flush();
+
+      // Only the second child moves; the first one is at the level already.
+      expect(h.setLevel).toHaveBeenCalledTimes(1);
+      for (const id of [first, second]) {
+        expect(h.live.get(id)).toBe('plan');
+        expect(h.policies.get(id)?.limitedByChild).toBe(true);
+      }
+      h.spawner.dispose();
+    });
   },
 );
 

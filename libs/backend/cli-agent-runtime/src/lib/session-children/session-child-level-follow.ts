@@ -150,7 +150,9 @@ export class ChildLevelFollower {
           : this.ports.ownerIds(child.parentSessionId)),
       ];
       if (parentIds.some((id) => changedIds.has(id)))
-        this.schedule(childId, runtime, level, false);
+        // A follow of a follow stops when its level does not change, so a
+        // damaged parent record that forms a cycle cannot loop.
+        this.schedule(childId, runtime, level, source === 'parent-follow');
     }
   }
 
