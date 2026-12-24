@@ -3406,6 +3406,9 @@ export class SessionMetadataStore {
    * to its parent's workspace (TASK_2026_584). Omitted, it defaults to
    * `workspaceId`, so every existing caller's record is unchanged. It applies
    * to a NEW record only; an existing record keeps its own value.
+   *
+   * `childLimit` never sets `isChildSession`: a limited child, and a fork of
+   * one, stay in the default workspace list.
    */
   async create(
     sessionId: string,
@@ -3443,7 +3446,7 @@ export class SessionMetadataStore {
           ...existing,
           // A limit given with the create is kept only when none is stored.
           ...(childLimit !== undefined && existing.childLimit === undefined
-            ? { childLimit, isChildSession: true }
+            ? { childLimit }
             : {}),
           ...(phase ? { phase } : {}),
           phaseState:
@@ -3487,9 +3490,7 @@ export class SessionMetadataStore {
           ? { providerId: blankToUndefined(providerId) }
           : {}),
         // The limit goes into the first write, so no record exists without it.
-        ...(childLimit !== undefined
-          ? { childLimit, isChildSession: true }
-          : {}),
+        ...(childLimit !== undefined ? { childLimit } : {}),
       };
       await this._saveInternal(metadata);
       this.logger.info(

@@ -3505,7 +3505,34 @@ describe('SessionMetadataStore', () => {
         undefined, undefined, undefined, limit);
       const record = await store.get('fresh');
       expect(record?.childLimit).toEqual(limit);
-      expect(record?.isChildSession).toBe(true);
+    });
+
+    it.each(['ask', 'unlimited'] as const)(
+      'create with a limit (%s) keeps a new and an existing record in the default list',
+      async (level) => {
+        const stored = { ...limit, level };
+        await store.create('known', WORKSPACE, 'chat');
+        for (const id of ['fresh', 'known']) {
+          await store.create(id, WORKSPACE, 'child', 'created', undefined,
+            undefined, undefined, undefined, stored);
+          const record = await store.get(id);
+          expect(record?.childLimit).toEqual(stored);
+          expect(record?.isChildSession).toBeUndefined();
+        }
+        const listed = await store.getForWorkspace(WORKSPACE);
+        expect(listed.map((m) => m.sessionId).sort()).toEqual(['fresh', 'known']);
+      },
+    );
+
+    it('create with a limit does not list a record that is marked as a child', async () => {
+      await store.createChild('lane', WORKSPACE, 'lane');
+      await store.create('lane', WORKSPACE, 'lane', 'created', undefined,
+        undefined, undefined, undefined, limit);
+
+      expect((await store.get('lane'))?.childLimit).toEqual(limit);
+      expect(await store.getForWorkspace(WORKSPACE)).toEqual([]);
+      const all = await store.getForWorkspace(WORKSPACE, true);
+      expect(all.map((m) => m.sessionId)).toEqual(['lane']);
     });
 
     it('keeps the limit when a plain create runs at the same time as setChildLimit', async () => {

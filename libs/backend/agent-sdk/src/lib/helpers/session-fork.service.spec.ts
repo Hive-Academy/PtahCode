@@ -23,10 +23,12 @@ import {
   type MockLogger,
 } from '@ptah-extension/shared/testing';
 import type { ISessionOrganizationRecorder } from '@ptah-extension/platform-core';
+import { createMockStateStorage } from '@ptah-extension/platform-core/testing';
 
 import { SessionForkService } from './session-fork.service';
 import { SdkError, SessionNotActiveError } from '../errors';
-import type { SessionMetadataStore } from '../session-metadata-store';
+import type { SessionChildLimit } from '../permission/child-limit-record';
+import { SessionMetadataStore } from '../session-metadata-store';
 import type { SessionHistoryReaderService } from '../session-history-reader.service';
 import type { SessionLifecycleManager, Query } from './index';
 import type { SDKMessage } from '../types/sdk-types/claude-sdk.types';
@@ -409,6 +411,32 @@ describe('SessionForkService', () => {
         expect(h.metadataStore.create.mock.calls[0][8]).toEqual(limit);
         expect(h.metadataStore.setChildLimit).not.toHaveBeenCalled();
       });
+
+      it.each(['ask', 'unlimited'] as const)(
+        'keeps the limit (%s) on the fork and lists it with the previous sessions',
+        async (level) => {
+          const stored = { ...limit, level } as SessionChildLimit;
+          const logger = asLogger(createMockLogger());
+          const store = new SessionMetadataStore(createMockStateStorage(), logger);
+          await store.create('src', SOURCE_PROJECT, 'Source', 'created',
+            undefined, undefined, undefined, undefined, stored);
+          const service = new SessionForkService(
+            logger,
+            store,
+            createMockHistoryReader() as unknown as SessionHistoryReaderService,
+            createMockSessionLifecycle() as unknown as SessionLifecycleManager,
+            createMockSentry() as unknown as SentryService,
+            null,
+          );
+          getMockedForkSession().mockResolvedValueOnce({ sessionId: 'fork-1' });
+
+          await service.forkSession({ sessionId: 'src' as SessionId });
+
+          expect((await store.get('fork-1'))?.childLimit).toEqual(stored);
+          const listed = await store.getForWorkspace(SOURCE_PROJECT);
+          expect(listed.map((m) => m.sessionId).sort()).toEqual(['fork-1', 'src']);
+        },
+      );
 
       it('refuses the fork of a child with a damaged limit record', async () => {
         const h = makeService();
