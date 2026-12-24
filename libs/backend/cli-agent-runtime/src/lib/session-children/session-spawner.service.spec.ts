@@ -161,6 +161,7 @@ export function makeHarness(
       setChildLimit: jest.Mock;
       get: jest.Mock;
       setChildUserLevel?: jest.Mock;
+      narrowChildLevel?: jest.Mock;
     } | null;
   } = {},
 ) {
@@ -442,7 +443,7 @@ export function makeHarness(
         ? { globalStoragePath: options.globalStoragePath }
         : null,
       (options.metadataStore === undefined
-        ? { get: jest.fn().mockResolvedValue(null), setChildUserLevel: jest.fn().mockResolvedValue('written'), setChildLimit: jest.fn().mockResolvedValue('written') }
+        ? { get: jest.fn().mockResolvedValue(null), setChildUserLevel: jest.fn().mockResolvedValue('written'), narrowChildLevel: jest.fn().mockResolvedValue('written'), setChildLimit: jest.fn().mockResolvedValue('written') }
         : options.metadataStore) as never,
     );
   const scope = containerWith(host);
@@ -5455,6 +5456,7 @@ describe('SessionSpawnerService — child limit record', () => {
   const makeStore = (outcome: 'written' | 'kept' | 'missing' = 'written') => ({
     get: jest.fn().mockResolvedValue(null),
     setChildUserLevel: jest.fn().mockResolvedValue('written'),
+    narrowChildLevel: jest.fn().mockResolvedValue('written'),
     setChildLimit: jest.fn().mockResolvedValue(outcome),
   });
   const resolve = (h: ReturnType<typeof makeHarness>, tabId: string) =>
@@ -5764,6 +5766,7 @@ describe('SessionSpawnerService — level of a successor', () => {
     get,
     setChildLimit: jest.fn().mockResolvedValue('written'),
     setChildUserLevel: jest.fn().mockResolvedValue('written'),
+    narrowChildLevel: jest.fn().mockResolvedValue('written'),
   });
   const handOff = async (
     metadataStore: ReturnType<typeof storeWith>,

@@ -1,5 +1,15 @@
+import {
+  narrowerChildLevel,
+  resolveChildResume,
+  UnattendedSessionPolicyRegistry,
+  type SessionChildLimit,
+  type UnattendedSessionPolicy,
+} from '@ptah-extension/agent-sdk';
 import type { PermissionLevel } from '@ptah-extension/shared';
-import { CHILD_LEVEL_SET_TIMEOUT_MS } from './session-child-level-follow';
+import {
+  CHILD_LEVEL_SET_TIMEOUT_MS,
+  CHILD_LEVEL_STORE_TIMEOUT_MS,
+} from './session-child-level-follow';
 import { makeHarness, PARENT } from './session-spawner.service.spec';
 
 const CHILD_SDK = '66666666-6666-4777-8888-999999999999';
@@ -28,11 +38,22 @@ function followHarness(kind: RuntimeKind, parentStart: PermissionLevel) {
       return 'written';
     }),
     setChildUserLevel: jest.fn().mockResolvedValue('written'),
+    // The rule of the real store: only a narrower level is written.
+    narrowChildLevel: jest.fn(async (id: string, level: PermissionLevel) => {
+      const row = records.get(id) as { childLimit: SessionChildLimit } | undefined;
+      if (!row) return 'missing';
+      const { childLimit } = row;
+      const stored = childLimit.level === 'unlimited' ? 'yolo' : childLimit.level;
+      if (narrowerChildLevel(stored, level) === stored) return 'kept';
+      records.set(id, { childLimit: { ...childLimit, level } });
+      steps.push(`store ${level}`);
+      return 'written';
+    }),
   };
+  const steps: string[] = [];
   const h = makeHarness({ metadataStore });
   /** Live level by tab id for Claude, by session id for a native runtime. */
   const live = new Map<string, PermissionLevel>([[PARENT, parentStart]]);
-  const steps: string[] = [];
   let childId = '';
   const keyOf = (id: string) => h.registry.get(id)?.childSessionId ?? id;
   const find = h.lifecycle.find.getMockImplementation();
@@ -129,7 +150,7 @@ describe.each(['claude', 'codex', 'provider-session'] as const)(
       h.changeParent('plan');
       await flush();
 
-      expect(h.steps).toEqual(['set plan with a policy']);
+      expect(h.steps).toEqual(['store plan', 'set plan with a policy']);
       expect(h.live.get(id)).toBe('plan');
       expect(h.policies.get(id)?.limitedByChild).toBe(true);
       expect(h.metadataStore.setChildUserLevel).not.toHaveBeenCalled();
@@ -193,7 +214,7 @@ describe.each(['claude', 'codex', 'provider-session'] as const)(
       h.changeParent('plan');
       await flush();
 
-      expect(h.steps).toEqual(['set plan with a policy']);
+      expect(h.steps).toEqual(['store plan', 'set plan with a policy']);
       expect(h.live.get(id)).toBe('plan');
       h.spawner.dispose();
     });
@@ -375,5 +396,184 @@ describe('a child follows its parent: edge cases', () => {
     h.changeParent('yolo');
     await flush();
     expect(h.setLevel).not.toHaveBeenCalled();
+  });
+});
+
+/** The level and policy of a resume after a restart: no parent is live. */
+function resumeAfterRestart(h: ReturnType<typeof followHarness>, id = CHILD_SDK) {
+  return resolveChildResume({
+    stored: h.records.get(id) as { childLimit?: unknown } | undefined,
+    registry: new UnattendedSessionPolicyRegistry(),
+    routingId: 'tab-after-restart',
+  });
+}
+
+describe('a lowered child is stored at the lower level', () => {
+  it('resumes at the lower level with a limit when no parent can be read', async () => {
+    const h = followHarness('claude', 'yolo');
+    await h.startBound();
+    expect(resumeAfterRestart(h)?.level).toBe('yolo');
+
+    h.changeParent('ask');
+    await flush();
+
+    expect(h.steps).toEqual(['store ask', 'set ask with a policy']);
+    expect(resumeAfterRestart(h)).toMatchObject({
+      level: 'ask',
+      policy: { limitedByChild: true },
+    });
+    expect(h.metadataStore.setChildUserLevel).not.toHaveBeenCalled();
+    h.spawner.dispose();
+  });
+
+  it('keeps the stored level on a raise', async () => {
+    const h = followHarness('claude', 'yolo');
+    const id = await h.startBound();
+    h.changeParent('plan');
+    await flush();
+    h.metadataStore.narrowChildLevel.mockClear();
+
+    for (const level of ['ask', 'yolo'] as const) {
+      h.changeParent(level);
+      await flush();
+      expect(h.live.get(id)).toBe(level);
+    }
+
+    expect(h.metadataStore.narrowChildLevel).not.toHaveBeenCalled();
+    expect(resumeAfterRestart(h)?.level).toBe('plan');
+    expect(h.metadataStore.setChildUserLevel).not.toHaveBeenCalled();
+    h.spawner.dispose();
+  });
+
+  it('stores the lower level of a child that ends because it cannot be lowered', async () => {
+    const h = followHarness('codex', 'yolo');
+    const id = await h.startBound();
+    h.setLevel.mockRejectedValueOnce(new Error('runtime offline'));
+    h.changeParent('ask');
+    await flush();
+    expect(h.active.has(id)).toBe(false);
+    expect(resumeAfterRestart(h)?.level).toBe('ask');
+    h.spawner.dispose();
+  });
+
+  it('still lowers the child when the store fails', async () => {
+    const h = followHarness('claude', 'yolo');
+    const id = await h.startBound();
+    h.metadataStore.narrowChildLevel.mockRejectedValueOnce(new Error('disk full'));
+    h.changeParent('ask');
+    await flush();
+    expect(h.metadataStore.narrowChildLevel).toHaveBeenCalledTimes(1);
+    expect(h.live.get(id)).toBe('ask');
+    expect(h.policies.get(id)?.limitedByChild).toBe(true);
+    h.spawner.dispose();
+  });
+
+  it('still lowers the child when the store does not answer', async () => {
+    const h = followHarness('claude', 'yolo');
+    const id = await h.startBound();
+    h.metadataStore.narrowChildLevel.mockImplementationOnce(
+      () => new Promise<never>(() => undefined),
+    );
+    h.changeParent('ask');
+    await flush();
+    jest.advanceTimersByTime(CHILD_LEVEL_STORE_TIMEOUT_MS);
+    await flush();
+    expect(h.live.get(id)).toBe('ask');
+    h.spawner.dispose();
+  });
+
+  it('stores the level when the record appears while the child is lowered', async () => {
+    const h = followHarness('claude', 'yolo');
+    const child = await h.startChild();
+    const id = child.childSessionId;
+    let done: () => void = () => undefined;
+    h.setLevel.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (done = resolve)),
+    );
+    h.changeParent('ask');
+    await flush();
+    await h.bind(id);
+    h.live.set(id, 'ask');
+    done();
+    await flush();
+    expect(resumeAfterRestart(h)?.level).toBe('ask');
+    h.spawner.dispose();
+  });
+
+  it('leaves the child to a user level set while the level is stored', async () => {
+    const h = followHarness('claude', 'yolo');
+    const id = await h.startBound();
+    h.metadataStore.narrowChildLevel.mockImplementationOnce(async () => {
+      h.policies.notifyLevelChange(id, 'yolo', 'user');
+      return 'written';
+    });
+    h.changeParent('plan');
+    await flush();
+    expect(h.setLevel).not.toHaveBeenCalled();
+    expect(h.policies.get(id)).toBeUndefined();
+    h.spawner.dispose();
+  });
+});
+
+describe('a raise to yolo releases a policy that the runtime registered', () => {
+  const adapterPolicy: UnattendedSessionPolicy = {
+    bashAllowlist: [],
+    writableRoot: '/work/tree',
+    denyWindowMs: 0,
+    ownerLabel: 'restored limit',
+    childLabel: 'child',
+    limitedByChild: true,
+  };
+
+  /** A live child at `ask` whose policy the runtime registered at its resume. */
+  async function resumedAtAsk() {
+    const h = followHarness('claude', 'yolo');
+    const id = await h.startBound();
+    h.policies.register(id, adapterPolicy);
+    h.changeParent('ask');
+    await flush();
+    expect(h.policies.get(id)?.ownerLabel).toBe('restored limit');
+    return { h, id };
+  }
+
+  it('releases it after the level changed', async () => {
+    const { h, id } = await resumedAtAsk();
+    h.steps.length = 0;
+    h.changeParent('yolo');
+    await flush();
+    expect(h.steps).toEqual(['set yolo with a policy']);
+    expect(h.policies.get(id)).toBeUndefined();
+    h.spawner.dispose();
+  });
+
+  it('keeps it when the raise fails', async () => {
+    const { h, id } = await resumedAtAsk();
+    h.setLevel.mockRejectedValueOnce(new Error('runtime offline'));
+    h.changeParent('yolo');
+    await flush();
+    expect(h.policies.get(id)?.ownerLabel).toBe('restored limit');
+    h.spawner.dispose();
+  });
+
+  it('does not release a policy that a newer start registered', async () => {
+    const { h, id } = await resumedAtAsk();
+    h.setLevel.mockImplementationOnce(async () => {
+      h.live.set(id, 'yolo');
+      h.policies.register(id, { ...adapterPolicy, ownerLabel: 'newer start' });
+    });
+    h.changeParent('yolo');
+    await flush();
+    expect(h.policies.get(id)?.ownerLabel).toBe('newer start');
+    h.spawner.dispose();
+  });
+
+  it('releases a policy that a child at yolo still has when it is compared', async () => {
+    const h = followHarness('claude', 'yolo');
+    const id = await h.startBound();
+    h.policies.register(id, adapterPolicy);
+    await h.bind(id, RESUMED_SDK);
+    expect(h.setLevel).not.toHaveBeenCalled();
+    expect(h.policies.get(id)).toBeUndefined();
+    h.spawner.dispose();
   });
 });

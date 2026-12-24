@@ -2778,6 +2778,23 @@ describe('SdkAgentAdapter', () => {
           expect(registry.get('tab-t')?.childLabel).toBe('child two');
         });
 
+        it('registers again after its policy was released by a raise', async () => {
+          const registry = new UnattendedSessionPolicyRegistry();
+          const h = setup(recordFor('sess-c', limitRecord('ask')), registry);
+          await h.adapter.initialize();
+          await resumeOn(h, 'sess-c', 'tab-t');
+          const first = registry.get('tab-t');
+          if (!first) throw new Error('no policy');
+
+          expect(registry.releaseIfCurrent('tab-t', first)).toBe(true);
+          await resumeOn(h, 'sess-c', 'tab-t');
+
+          const second = registry.get('tab-t');
+          expect(second?.limitedByChild).toBe(true);
+          expect(registry.releaseIfCurrent('tab-t', first)).toBe(false);
+          expect(registry.get('tab-t')).toBe(second);
+        });
+
         it('keeps one policy when the same session is restored twice', async () => {
           const registry = new UnattendedSessionPolicyRegistry();
           const register = jest.spyOn(registry, 'register');

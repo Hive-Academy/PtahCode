@@ -5,7 +5,8 @@
  * known. After an app restart, a resumed child reads it and takes the same
  * limit again. The record lives in the session metadata store, which is
  * outside the writable root of the child. The store keeps the first record
- * it holds: a later save cannot replace it.
+ * it holds: a later save cannot replace it. Only the level of the user is
+ * added, and `level` gets narrower when the child is lowered with its parent.
  *
  * Three states on read:
  * - `absent`: the session is older than this record. Nothing is limited.
@@ -26,6 +27,7 @@ const SESSION_LEVELS: readonly string[] = ['ask', 'auto-edit', 'yolo', 'plan'];
 
 export interface SessionChildLimit {
   readonly version: typeof CHILD_LIMIT_RECORD_VERSION;
+  /** The level of the start, or a narrower one that the parent gave later. */
   readonly level: ChildLimitLevel;
   /** Directory where the child can write without a prompt (its worktree). */
   readonly writableRoot: string;

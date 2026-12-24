@@ -607,7 +607,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     @inject(SDK_TOKENS.SDK_SESSION_METADATA_STORE, { isOptional: true })
     private readonly metadataStore: Pick<
       SessionMetadataStore,
-      'get' | 'setChildLimit' | 'setChildUserLevel'
+      'get' | 'setChildLimit' | 'setChildUserLevel' | 'narrowChildLevel'
     > | null = null,
   ) {
     const admissionSettings = () => readSessionChildSettings(this.workspace);

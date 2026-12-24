@@ -167,4 +167,31 @@ describe('UnattendedSessionPolicyRegistry', () => {
       expect(logger.error).toHaveBeenCalledTimes(1);
     });
   });
+
+  describe('releaseIfCurrent', () => {
+    const policy = {
+      bashAllowlist: [], writableRoot: '/w', denyWindowMs: 0,
+      ownerLabel: 'o', childLabel: 'c', limitedByChild: true,
+    };
+
+    it('releases the registration that the caller read', () => {
+      const own = new UnattendedSessionPolicyRegistry();
+      own.register(TAB_ID, policy);
+      const read = own.get(TAB_ID);
+      if (!read) throw new Error('no policy');
+      expect(own.releaseIfCurrent(TAB_ID, read)).toBe(true);
+      expect(own.get(TAB_ID)).toBeUndefined();
+      expect(own.releaseIfCurrent(TAB_ID, read)).toBe(false);
+    });
+
+    it('does not release a newer registration with the same content', () => {
+      const own = new UnattendedSessionPolicyRegistry();
+      own.register(TAB_ID, policy);
+      const read = own.get(TAB_ID);
+      if (!read) throw new Error('no policy');
+      own.register(TAB_ID, policy);
+      expect(own.releaseIfCurrent(TAB_ID, read)).toBe(false);
+      expect(own.get(TAB_ID)?.limitedByChild).toBe(true);
+    });
+  });
 });

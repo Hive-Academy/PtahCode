@@ -166,6 +166,16 @@ export class UnattendedSessionPolicyRegistry {
     };
   }
 
+  /**
+   * Removes the registration that the caller read with `get`, no matter who
+   * registered it. Each registration has its own policy object, so a newer
+   * registration of the id stays, also one with the same content.
+   */
+  releaseIfCurrent(routingId: string, policy: UnattendedSessionPolicy): boolean {
+    if (this.entries.get(routingId)?.policy !== policy) return false;
+    return this.entries.delete(routingId);
+  }
+
   get(routingId: string | undefined): UnattendedSessionPolicy | undefined {
     if (routingId === undefined) {
       return undefined;

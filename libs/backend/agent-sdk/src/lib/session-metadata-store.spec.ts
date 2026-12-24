@@ -25,6 +25,7 @@
 import 'reflect-metadata';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import type { SessionChildLimit } from './permission/child-limit-record';
 import {
   AgentOutputCursorStaleError,
   CodexSessionMetadataError,
@@ -3373,6 +3374,78 @@ describe('SessionMetadataStore', () => {
         const stored = (await store.get('c'))?.childLimit;
         expect(stored).toEqual(limit);
         expect(stored).not.toHaveProperty('userLevel');
+      });
+    });
+
+    describe('narrowChildLevel', () => {
+      const stored = async () => (await store.get('c'))?.childLimit;
+      const child = async (level: SessionChildLimit['level']) => {
+        await store.createChild('c', WORKSPACE, 'child');
+        await store.setChildLimit('c', { ...limit, level });
+      };
+
+      it.each([
+        ['unlimited', 'ask', 'written', 'ask'],
+        ['auto-edit', 'plan', 'written', 'plan'],
+        ['unlimited', 'yolo', 'kept', 'unlimited'],
+        ['ask', 'yolo', 'kept', 'ask'],
+        ['ask', 'auto-edit', 'kept', 'ask'],
+        ['plan', 'plan', 'kept', 'plan'],
+      ] as const)('from %s to %s is %s', async (from, to, outcome, level) => {
+        await child(from);
+        expect(await store.narrowChildLevel('c', to)).toBe(outcome);
+        expect(await stored()).toEqual({ ...limit, level });
+      });
+
+      it('keeps the level of the user, and the user level keeps it', async () => {
+        await child('unlimited');
+        await store.setChildUserLevel('c', 'yolo');
+        await store.narrowChildLevel('c', 'plan');
+        expect(await stored()).toEqual({ ...limit, level: 'plan', userLevel: 'yolo' });
+        await store.setChildUserLevel('c', undefined);
+        expect(await stored()).toEqual({ ...limit, level: 'plan' });
+      });
+
+      it('changes only a session with a usable limit', async () => {
+        await store.create('plain', WORKSPACE, 'plain');
+        expect(await store.narrowChildLevel('plain', 'plan')).toBe('not-a-child');
+        expect((await store.get('plain'))?.childLimit).toBeUndefined();
+        expect(await store.narrowChildLevel('none', 'plan')).toBe('missing');
+
+        const damaged = { ...limit, denyWindowMs: -1 };
+        await store.createChild('c', WORKSPACE, 'child');
+        await store.setChildLimit('c', damaged);
+        expect(await store.narrowChildLevel('c', 'plan')).toBe('kept');
+        expect(await stored()).toEqual(damaged);
+      });
+
+      it('is the only way to change the stored level', async () => {
+        await child('auto-edit');
+        const row = await store.get('c');
+        if (!row) throw new Error('no record');
+        for (const level of ['unlimited', 'plan'] as const) {
+          await store.save({ ...row, childLimit: { ...limit, level } });
+          expect(await store.setChildLimit('c', { ...limit, level })).toBe('kept');
+          await store.createChild('c', WORKSPACE, 'child');
+        }
+        await store.rename('c', 'renamed');
+        await store.touch('c');
+        await store.setChildUserLevel('c', 'yolo');
+        expect(await stored()).toEqual({
+          ...limit, level: 'auto-edit', userLevel: 'yolo',
+        });
+      });
+
+      it('runs in the write queue, so two quick changes keep the narrowest', async () => {
+        await child('unlimited');
+        await Promise.all([
+          store.narrowChildLevel('c', 'plan'),
+          store.narrowChildLevel('c', 'ask'),
+          store.setChildUserLevel('c', 'auto-edit'),
+        ]);
+        expect(await stored()).toEqual({
+          ...limit, level: 'plan', userLevel: 'auto-edit',
+        });
       });
     });
 

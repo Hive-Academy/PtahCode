@@ -52,7 +52,10 @@ import {
 
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import {
+  levelOfChildLimit,
+  narrowerChildLevel,
   readChildLimit,
+  type ChildSessionLevel,
   type SessionChildLimit,
 } from './permission/child-limit-record';
 import {
@@ -341,6 +344,16 @@ function withUserLevel(
 ): SessionChildLimit {
   const { userLevel: _replaced, ...rest } = limit;
   return level ? { ...rest, userLevel: level } : rest;
+}
+
+function changedChildLimit(
+  limit: SessionChildLimit,
+  userLevel: SessionChildLimit['userLevel'] | null,
+  level: SessionChildLimit['level'] | undefined,
+): SessionChildLimit {
+  if (typeof limit !== 'object' || limit === null) return limit;
+  const next = level ? { ...limit, level } : limit;
+  return userLevel === undefined ? next : withUserLevel(next, userLevel);
 }
 
 function sessionView(row: SessionMetadata): SessionMetadata {
@@ -2263,6 +2276,8 @@ export class SessionMetadataStore {
     allowLineageUpgrade = false,
     /** `null` clears the stored level of the user; `undefined` keeps it. */
     childUserLevel?: SessionChildLimit['userLevel'] | null,
+    /** Only `narrowChildLevel` gives it; the caller checked that it is narrower. */
+    childLevel?: SessionChildLimit['level'],
   ): Promise<void> {
     metadata = validateAccountLinkage(metadata);
     const existing = await this.storedDetail(metadata.sessionId);
@@ -2391,15 +2406,15 @@ export class SessionMetadataStore {
       ...(existing?.isChildSession && !metadata.isChildSession
         ? { isChildSession: true }
         : {}),
-      // The limit is write-once. Only `setChildUserLevel` adds the level of the user.
+      // The limit is write-once. Only `setChildUserLevel` adds the level of the
+      // user, and only `narrowChildLevel` makes the level narrower.
       ...(existing?.childLimit !== undefined
         ? {
-            childLimit:
-              childUserLevel !== undefined &&
-              typeof existing.childLimit === 'object' &&
-              existing.childLimit !== null
-                ? withUserLevel(existing.childLimit, childUserLevel)
-                : existing.childLimit,
+            childLimit: changedChildLimit(
+              existing.childLimit,
+              childUserLevel,
+              childLevel,
+            ),
           }
         : {}),
       ...(existing?.cliSessions && !metadata.cliSessions
@@ -3706,6 +3721,37 @@ export class SessionMetadataStore {
         return;
       }
       await this._saveInternal(existing, undefined, false, level ?? null);
+      outcome = 'written';
+    });
+    return outcome;
+  }
+
+  /**
+   * Lower the stored level of a child that was lowered with its parent, so a
+   * later resume without a live parent does not start it wider again. A level
+   * that is not narrower changes nothing (`'kept'`), and so does a damaged
+   * record, which has its own limit. The level of the user stays as it is.
+   */
+  async narrowChildLevel(
+    sessionId: string,
+    level: ChildSessionLevel,
+  ): Promise<'written' | 'kept' | 'not-a-child' | 'missing'> {
+    let outcome: 'written' | 'kept' | 'not-a-child' | 'missing' = 'missing';
+    await this.enqueueWrite(async () => {
+      const existing = await this.get(sessionId);
+      if (!existing) return;
+      const read = readChildLimit(existing.childLimit);
+      if (read.status !== 'valid') {
+        outcome = read.status === 'absent' ? 'not-a-child' : 'kept';
+        return;
+      }
+      const { userLevel: _user, ...start } = read.limit;
+      const stored = levelOfChildLimit({ status: 'valid', limit: start });
+      if (level === 'yolo' || narrowerChildLevel(stored, level) === stored) {
+        outcome = 'kept';
+        return;
+      }
+      await this._saveInternal(existing, undefined, false, undefined, level);
       outcome = 'written';
     });
     return outcome;

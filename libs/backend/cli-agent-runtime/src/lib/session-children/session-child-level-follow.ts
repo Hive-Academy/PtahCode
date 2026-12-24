@@ -2,9 +2,10 @@
  * Moves live child sessions when the permission level of their parent changes.
  *
  * A child matches its parent unless the user set a level in the tab of the
- * child. A lower level is applied fail closed: the policy first, then the
- * level, and a child that cannot be lowered ends. A wider level is applied
- * first and the policy goes away afterwards, so a failure keeps the old limit.
+ * child. A lower level is applied fail closed: the stored level first, so a
+ * later resume is not wider, then the policy, then the live level. A child that
+ * cannot be lowered ends. A wider level is applied first and the policy goes
+ * away afterwards, so a failure keeps the old limit. It is never stored.
  */
 import {
   narrowerChildLevel,
@@ -26,6 +27,8 @@ import type {
 
 /** A level change that did not settle in this time counts as failed. */
 export const CHILD_LEVEL_SET_TIMEOUT_MS = 30_000;
+/** A lower level does not wait longer than this for its stored record. */
+export const CHILD_LEVEL_STORE_TIMEOUT_MS = 2_000;
 
 /** The part of the runtime of one child that a level change touches. */
 export interface FollowedChildRuntime {
@@ -41,8 +44,11 @@ export interface FollowedChildRuntime {
 export interface ChildLevelFollowPorts {
   readonly registry: Pick<SessionChildRegistry, 'get'>;
   readonly runtimes: ReadonlyMap<string, FollowedChildRuntime>;
-  readonly policies: Pick<UnattendedSessionPolicyRegistry, 'get' | 'register'>;
-  readonly store: Pick<SessionMetadataStore, 'get'> | null;
+  readonly policies: Pick<
+    UnattendedSessionPolicyRegistry,
+    'get' | 'register' | 'releaseIfCurrent'
+  >;
+  readonly store: Pick<SessionMetadataStore, 'get' | 'narrowChildLevel'> | null;
   readonly adapter: Pick<IAgentAdapter, 'setSessionPermissionLevel'> | null;
   /** Every id of a session: tab id and SDK id. */
   ownerIds(sessionOrTabId: string): readonly string[];
@@ -73,6 +79,28 @@ const isNarrower = (a: PermissionLevel, b: PermissionLevel): boolean =>
 
 const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
+
+async function answerInTime<T>(
+  answer: Promise<T>,
+  timeoutMs: number,
+  who: string,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      answer,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`${who} did not answer in time`)),
+          timeoutMs,
+        );
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export class ChildLevelFollower {
   private readonly states = new WeakMap<FollowedChildRuntime, FollowState>();
@@ -227,10 +255,22 @@ export class ChildLevelFollower {
     )
       return;
 
+    const hasRecord = !lowering || (await this.storeLower(childId, level));
+    // The user or a newer step can decide while the record is written.
+    if (state.tabLevel || !current()) return;
+    const policyBefore = this.ports.policies.get(childId);
     try {
       if (level !== 'yolo') this.limit(childId, runtime);
       if (!onlyWhenDifferent || live !== level)
-        await this.setLevel(this.ports.adapter, activeId, level);
+        await answerInTime(
+          this.ports.adapter.setSessionPermissionLevel(
+            activeId,
+            level,
+            'parent-follow',
+          ),
+          CHILD_LEVEL_SET_TIMEOUT_MS,
+          'the runtime',
+        );
     } catch (error: unknown) {
       // degradation-audit: reported - logged, and a child that stays too wide ends with a notice.
       const reason = messageOf(error);
@@ -247,6 +287,8 @@ export class ChildLevelFollower {
     }
     runtime.permissionLevel = level;
     this.ports.log(`${childId} follows its parent at "${level}"`);
+    // The first record can be written, at the old level, while the child moves.
+    if (!hasRecord) await this.storeLower(childId, level);
     if (
       level === 'yolo' &&
       !state.tabLevel &&
@@ -254,6 +296,37 @@ export class ChildLevelFollower {
     ) {
       runtime.releasePolicy?.();
       runtime.releasePolicy = undefined;
+      // The runtime registers the policy of a resume itself. One that a newer
+      // start registered since the raise began stays.
+      if (policyBefore?.limitedByChild)
+        this.ports.policies.releaseIfCurrent(childId, policyBefore);
+    }
+  }
+
+  /**
+   * Stores the lower level, best effort: the live child is lowered anyway.
+   * `false` when the child has no record yet, so a second try is useful.
+   */
+  private async storeLower(
+    childId: string,
+    level: PermissionLevel,
+  ): Promise<boolean> {
+    if (!this.ports.store) return true;
+    const sessionId = this.ports.registry.get(childId)?.sdkSessionId;
+    if (!sessionId) return false;
+    try {
+      const outcome = await answerInTime(
+        this.ports.store.narrowChildLevel(sessionId, level),
+        CHILD_LEVEL_STORE_TIMEOUT_MS,
+        'the session store',
+      );
+      return outcome === 'written' || outcome === 'kept';
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged; the live child still gets the lower level.
+      this.ports.log(
+        `the lower level "${level}" of ${childId} was not stored: ${messageOf(error)}`,
+      );
+      return true;
     }
   }
 
@@ -265,9 +338,8 @@ export class ChildLevelFollower {
   ): boolean {
     if ((live ?? level) !== level) return false;
     if ((runtime.permissionLevel ?? 'ask') !== level) return false;
-    return level === 'yolo'
-      ? !runtime.releasePolicy
-      : this.ports.policies.get(childId)?.limitedByChild === true;
+    const limited = this.ports.policies.get(childId)?.limitedByChild === true;
+    return limited === (level !== 'yolo');
   }
 
   /** The level of the user wins. An unusable record can only get stricter. */
@@ -301,27 +373,5 @@ export class ChildLevelFollower {
     const policy = { ...runtime.policy, limitedByChild: true };
     runtime.releasePolicy = this.ports.policies.register(childId, policy);
     runtime.policy = policy;
-  }
-
-  private async setLevel(
-    adapter: Pick<IAgentAdapter, 'setSessionPermissionLevel'>,
-    id: SessionId,
-    level: PermissionLevel,
-  ): Promise<void> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await Promise.race([
-        adapter.setSessionPermissionLevel(id, level, 'parent-follow'),
-        new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(
-            () => reject(new Error('the runtime did not answer in time')),
-            CHILD_LEVEL_SET_TIMEOUT_MS,
-          );
-          timer.unref?.();
-        }),
-      ]);
-    } finally {
-      clearTimeout(timer);
-    }
   }
 }
