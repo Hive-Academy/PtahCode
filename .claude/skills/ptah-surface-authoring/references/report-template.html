@@ -163,15 +163,28 @@ const CHANNEL_VARS = new Set(['--b1', '--b2', '--b3', '--bc', '--bcm']);
 const BARE_OKLCH = /^(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none)\s+(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none)\s+(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:deg|rad|grad|turn)?|none)(?:\s*\/\s*(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none))?$/i;
 let nonce = null;
 let pendingUrl = null;
+let lastSent = '';
 const contentHeight = () => {
   const body = document.body;
-  const style = getComputedStyle(body);
-  const margins = (parseFloat(style.marginTop) || 0) + (parseFloat(style.marginBottom) || 0);
-  return Math.ceil(Math.max(body.getBoundingClientRect().height, body.scrollHeight) + margins);
+  const own = getComputedStyle(body);
+  let bottom = 0;
+  for (const child of body.children) {
+    const style = getComputedStyle(child);
+    if (style.display === 'none' || style.position === 'fixed') continue;
+    const box = child.getBoundingClientRect();
+    const top = box.top + scrollY;
+    bottom = Math.max(bottom, top + Math.max(box.height, child.scrollHeight) + (parseFloat(style.marginBottom) || 0));
+  }
+  const tail = ['paddingBottom', 'borderBottomWidth', 'marginBottom']
+    .reduce((sum, key) => sum + (parseFloat(own[key]) || 0), 0);
+  return Math.ceil(bottom + tail);
 };
 const sendHeight = () => {
   if (!nonce) return;
   const px = Math.max(160, Math.min(1600, contentHeight()));
+  const key = nonce + ':' + px;
+  if (key === lastSent) return;
+  lastSent = key;
   parent.postMessage({ type: 'height', px, nonce }, '*');
 };
 addEventListener('message', (event) => {

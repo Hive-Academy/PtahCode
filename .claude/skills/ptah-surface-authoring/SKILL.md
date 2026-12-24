@@ -37,7 +37,7 @@ Keep `ptah-ui` as the default for short host-verified summaries. When the user a
 
 Use semantic HTML and keyboard-operable controls. Make the layout responsive from 360 px and respond to the host's light/dark theme message. Keep CSS and JavaScript inline. CSP blocks network requests, CDNs, remote fonts and remote images; use data: images and prefer inline SVG or canvas charts with your own small chart code instead of a library. After publishing, describe the artifact in one sentence without pasting its HTML. Visually check it only when a browser tool can load the page; otherwise say no visual check ran. Never claim a screenshot you did not take.
 
-The host sends `{ type: 'theme', mode: 'light' | 'dark', vars, nonce }` after frame load and on theme changes. Only these CSS variables are sent: `--b1`, `--b2`, `--b3`, `--bc`, `--bcm`, `--ptah-gold`, `--ptah-accent-ink`, `--ptah-link`, `--state-ink-err`, `--state-ink-done`, `--surface-highlight`. `--b1`, `--b2`, `--b3`, `--bc`, and `--bcm` arrive as bare OKLCH channels (for example `100% 0 0` or `0.62 0.2 250 / 0.5`), so wrap a value in `oklch(...)` only when it matches a bare channel triple (three number/percent/`none` tokens with optional `/ alpha`), preserving named colours, color functions, `#` hex, and `var(...)`. Echo the current nonce in each page-to-host message. The host checks the frame source, schema and nonce; height must be an integer from 160 to 1600 px, and links must be HTTP(S). Report the full content height: the body box plus its margins and any overflow, and send it again when the content changes, so the frame can shrink. Links into the same page (`#section`) stay native; only other HTTP(S) links go to the host. This minimal bridge belongs in the page's inline script:
+The host sends `{ type: 'theme', mode: 'light' | 'dark', vars, nonce }` after frame load and on theme changes. Only these CSS variables are sent: `--b1`, `--b2`, `--b3`, `--bc`, `--bcm`, `--ptah-gold`, `--ptah-accent-ink`, `--ptah-link`, `--state-ink-err`, `--state-ink-done`, `--surface-highlight`. `--b1`, `--b2`, `--b3`, `--bc`, and `--bcm` arrive as bare OKLCH channels (for example `100% 0 0` or `0.62 0.2 250 / 0.5`), so wrap a value in `oklch(...)` only when it matches a bare channel triple (three number/percent/`none` tokens with optional `/ alpha`), preserving named colours, color functions, `#` hex, and `var(...)`. Echo the current nonce in each page-to-host message. The host checks the frame source, schema and nonce; height must be an integer from 160 to 1600 px, and links must be HTTP(S). Report the full content height from the bottom of the body's content (the last child's box, its bottom margin, and the body's own bottom padding, border and margin), not from the viewport, and send it again when the content changes, so the frame can shrink. Never size the body with `vh` units or `height: 100%`: a viewport-sized body makes the frame and the report grow each other. Links into the same page (`#section`) stay native; only other HTTP(S) links go to the host. This minimal bridge belongs in the page's inline script:
 
 ```html
 <script>
@@ -45,15 +45,28 @@ const CHANNEL_VARS = new Set(['--b1', '--b2', '--b3', '--bc', '--bcm']);
 const BARE_OKLCH = /^(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none)\s+(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none)\s+(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:deg|rad|grad|turn)?|none)(?:\s*\/\s*(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none))?$/i;
 let nonce = null;
 let pendingUrl = null;
+let lastSent = '';
 const contentHeight = () => {
   const body = document.body;
-  const style = getComputedStyle(body);
-  const margins = (parseFloat(style.marginTop) || 0) + (parseFloat(style.marginBottom) || 0);
-  return Math.ceil(Math.max(body.getBoundingClientRect().height, body.scrollHeight) + margins);
+  const own = getComputedStyle(body);
+  let bottom = 0;
+  for (const child of body.children) {
+    const style = getComputedStyle(child);
+    if (style.display === 'none' || style.position === 'fixed') continue;
+    const box = child.getBoundingClientRect();
+    const top = box.top + scrollY;
+    bottom = Math.max(bottom, top + Math.max(box.height, child.scrollHeight) + (parseFloat(style.marginBottom) || 0));
+  }
+  const tail = ['paddingBottom', 'borderBottomWidth', 'marginBottom']
+    .reduce((sum, key) => sum + (parseFloat(own[key]) || 0), 0);
+  return Math.ceil(bottom + tail);
 };
 const sendHeight = () => {
   if (!nonce) return;
   const px = Math.max(160, Math.min(1600, contentHeight()));
+  const key = nonce + ':' + px;
+  if (key === lastSent) return;
+  lastSent = key;
   parent.postMessage({ type: 'height', px, nonce }, '*');
 };
 addEventListener('message', (event) => {

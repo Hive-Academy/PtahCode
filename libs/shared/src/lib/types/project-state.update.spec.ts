@@ -644,16 +644,15 @@ describe('applyProjectStateUpdate stage guard', () => {
       expect(messages(result)).toContain('cannot be removed');
     });
 
-    it('refuses the clear in the first of two calls, so the second raise stays refused', () => {
-      const state = waiting();
-      const first = run(
-        ok(state),
-        parse({ upsert: { decisions: [{ id: 'after-edit', blocksStage: false }] } }),
+    it('refuses a clear that comes alone, before any stage raise', () => {
+      const result = run(
+        ok(waiting()),
+        parse({
+          upsert: { decisions: [{ id: 'after-edit', blocksStage: false }] },
+        }),
       );
-      expect(first.kind).toBe('rejected');
-      const second = run(ok(state), parse(forward));
-      expect(second.kind).toBe('rejected');
-      expect(messages(second)).toContain('after-edit');
+      expect(result.kind).toBe('rejected');
+      expect(messages(result)).toContain('"blocksStage" cannot be cleared');
     });
 
     it('refuses to remove it with no stage change', () => {
