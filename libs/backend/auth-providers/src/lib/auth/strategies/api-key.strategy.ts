@@ -34,7 +34,10 @@ import type {
   AuthConfigureContext,
 } from '../auth-strategy.types';
 import { AUTH_PROVIDERS_TOKENS } from '../../di/tokens';
-import { unavailableProviderMessage } from '../provider-auth.error';
+import {
+  missingProviderKeyMessage,
+  unavailableProviderMessage,
+} from '../provider-auth.error';
 import { nativeRuntimeOwnedDetail } from '../codex-native-runtime-refusal';
 import { API_KEY_RECOVERY_HINT } from '../auth-method.utils';
 import type { ProviderModelsService } from '../../provider-models.service';
@@ -114,7 +117,11 @@ export class ApiKeyStrategy implements IAuthStrategy {
       return { configured: false, details: [nativeRuntimeOwnedDetail(id)] };
     }
     if (providerId === CLAUDE_CLI_PROVIDER_ID) {
-      return { configured: false, details: [], errorMessage: 'Claude CLI login does not use an API key.' };
+      return {
+        configured: false,
+        details: [],
+        errorMessage: 'Claude CLI login does not use an API key.',
+      };
     }
     if (
       providerId === ANTHROPIC_DIRECT_PROVIDER_ID ||
@@ -483,9 +490,9 @@ export class ApiKeyStrategy implements IAuthStrategy {
    * Configure direct Anthropic API key authentication.
    * Reads from SecretStorage (primary) or process.env snapshot (fallback).
    */
-  private async configureDirectApiKey(
-    envSnapshot?: { ANTHROPIC_API_KEY?: string },
-  ): Promise<AuthConfigureResult> {
+  private async configureDirectApiKey(envSnapshot?: {
+    ANTHROPIC_API_KEY?: string;
+  }): Promise<AuthConfigureResult> {
     const envApiKey = envSnapshot?.ANTHROPIC_API_KEY;
 
     const apiKey = await this.authSecrets.getCredential('apiKey');
@@ -589,6 +596,9 @@ export class ApiKeyStrategy implements IAuthStrategy {
       };
     }
     const providerName = provider.name;
+    // The key before the address: the secrets service checks a bound key
+    // against the address at the end of this read.
+    const providerKey = await this.authSecrets.getProviderKey(providerId);
     // The Claude Agent SDK always appends `/v1/messages` to ANTHROPIC_BASE_URL
     // itself. Only a user-defined entry's base URL is free text the user may
     // have typed WITH a trailing `/v1` (copied from a local server's
@@ -599,7 +609,20 @@ export class ApiKeyStrategy implements IAuthStrategy {
       : this.resolveProviderBaseUrl(providerId);
     const authEnvVar = getProviderAuthEnvVar(providerId);
 
-    const providerKey = await this.authSecrets.getProviderKey(providerId);
+    if (
+      !providerKey?.trim() &&
+      (await this.authSecrets.providerKeyNeedsReentry?.(providerId))
+    ) {
+      return {
+        configured: false,
+        details: [],
+        errorMessage: await missingProviderKeyMessage(
+          this.authSecrets,
+          providerId,
+          `No API key configured for ${providerName}.`,
+        ),
+      };
+    }
 
     if (!providerKey?.trim() && authEnvVar === 'ANTHROPIC_API_KEY') {
       // No env fallback for a provider whose key lives in ANTHROPIC_API_KEY.
