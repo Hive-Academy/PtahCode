@@ -10,6 +10,7 @@
  * `acquire`. agent-sdk depends only on the neutral contract
  * (`@ptah-extension/provider-session-contracts`), never on a runtime library.
  */
+import type { RestoredChildLimit } from '../permission/restore-child-limit';
 import type {
   ProviderApprovalRequest,
   ProviderApprovalSink,
@@ -167,6 +168,22 @@ export interface ProviderSessionChatPorts {
     config: AgentSessionStartConfig | AgentSessionResumeConfig,
     sessionId?: SessionId,
   ): Promise<ProviderSessionChatPrepared>;
+  /**
+   * Restores the stored limit of a child session on resume, before the profile
+   * is built and the resume is admitted. Returns the resolved level and the
+   * release of the registered limit, or `undefined` for a session without a
+   * limit. A rejection refuses the resume (fail closed).
+   */
+  restoreChildLimit?(
+    sessionId: SessionId,
+    tabId: string | undefined,
+    callerLevel?: RestoredChildLimit['level'],
+  ): Promise<RestoredChildLimit | undefined>;
+  /** Stores the level the user chose in a child tab; a failure is logged only. */
+  setChildUserLevel?(
+    sessionId: SessionId,
+    level: RestoredChildLimit['level'],
+  ): Promise<void>;
   /** Read the workspace default when continuing a retained chat session. */
   readSavedPermissionLevel?(workspacePath: string): PermissionLevel;
   /**

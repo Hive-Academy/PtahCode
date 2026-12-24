@@ -1,4 +1,6 @@
 import 'reflect-metadata';
+import { restoreChildLimit } from '../permission/restore-child-limit';
+import { UnattendedSessionPolicyRegistry } from '../permission/unattended-session-policy.registry';
 import { resolve } from 'node:path';
 import { Logger } from '@ptah-extension/vscode-core';
 import { createMockLogger } from '@ptah-extension/shared/testing';
@@ -196,7 +198,7 @@ async function promptedTurn(
 function setup(
   extra: Pick<
     ProviderSessionChatAdapterDependencies,
-    'usageSink' | 'pricing' | 'readSavedPermissionLevel'
+    'usageSink' | 'pricing' | 'readSavedPermissionLevel' | 'restoreChildLimit' | 'setChildUserLevel'
   > = {},
 ) {
   const logger: Logger = Object.assign(
@@ -1939,5 +1941,64 @@ describe('ProviderSessionChatAdapter durable usage', () => {
     );
     expect(h.stats.mock.calls[0][0].turnCost).not.toBeNull();
     expect(ensureHydrated).toHaveBeenCalledTimes(1);
+  });
+});
+
+
+describe('provider child permission restoration', () => {
+  it.each([
+    ['parent raised', 'ask', undefined, 'yolo', undefined, 'yolo'],
+    ['parent lowered', 'unlimited', undefined, 'plan', undefined, 'plan'],
+    ['user raised', 'ask', 'yolo', 'plan', undefined, 'yolo'],
+    ['user lowered', 'unlimited', 'plan', 'yolo', undefined, 'plan'],
+    ['parent unavailable', 'auto-edit', undefined, undefined, undefined, 'auto-edit'],
+    ['wider caller', 'ask', undefined, 'ask', 'yolo', 'ask'],
+    ['narrower caller', 'unlimited', undefined, 'yolo', 'plan', 'plan'],
+  ] as const)('%s after restart and retained resume', async (_name, level, userLevel, parent, caller, expected) => {
+    const registry = new UnattendedSessionPolicyRegistry();
+    registry.setParentLevelResolver(() => parent);
+    const record = { version: 1, level, userLevel, parentRoutingId: 'parent', writableRoot: '/work/tree', childLabel: 'child', bashAllowlist: [], denyWindowMs: 0 };
+    const restore = jest.fn((id: SessionId, _tab: string | undefined, callerLevel?: ProviderSessionPermission) => restoreChildLimit({ store: { get: async () => ({ childLimit: record }) }, registry, sessionId: id, routingId: id, callerLevel }));
+    const h = setup({ restoreChildLimit: restore });
+    const id = SessionId.create();
+    await collect(await h.adapter.resumeSession(id, { tabId: 'child-tab', permissionLevel: caller }));
+    expect(h.acquire.mock.calls[0][0].permission).toBe(expected);
+    expect(registry.get(id)?.limitedByChild).toBe(expected === 'yolo' ? undefined : true);
+    expect(restore.mock.invocationCallOrder[0]).toBeLessThan(jest.mocked(h.ports.prepare).mock.invocationCallOrder[0]);
+    await h.adapter.interruptSession(id);
+    await collect(await h.adapter.resumeSession(id, { permissionLevel: caller }));
+    expect(restore).toHaveBeenCalledTimes(2);
+    expect(h.lives[0].setPermission).toHaveBeenLastCalledWith(expected);
+    await h.adapter.closeSession(id);
+    expect(registry.get(id)).toBeUndefined();
+  });
+
+  it.each(['plan', 'yolo'] as const)('persists the user choice %s across Stop and resume', async (level) => {
+    let saved: ProviderSessionPermission = 'ask';
+    const persist = jest.fn(async (_id: SessionId, value: ProviderSessionPermission) => { saved = value; });
+    const h = setup({ setChildUserLevel: persist, restoreChildLimit: async () => ({ level: saved, release: undefined }) });
+    const id = SessionId.create();
+    await collect(await h.adapter.resumeSession(id, { tabId: 'child-tab' }));
+    await h.adapter.setSessionPermissionLevel(id, level);
+    expect(persist).toHaveBeenCalledWith(id, level);
+    await h.adapter.interruptSession(id);
+    await collect(await h.adapter.resumeSession(id));
+    expect(h.lives[0].setPermission).toHaveBeenLastCalledWith(level);
+  });
+
+  it('refuses before prepare or acquire when restoration fails', async () => {
+    const h = setup({ restoreChildLimit: async () => { throw new Error('store offline'); } });
+    await expect(h.adapter.resumeSession(SessionId.create(), { tabId: 'child-tab' })).rejects.toThrow('restore child permission limit');
+    expect(h.ports.prepare).not.toHaveBeenCalled();
+    expect(h.acquire).not.toHaveBeenCalled();
+  });
+
+  it('fails closed for a damaged child record', async () => {
+    const registry = new UnattendedSessionPolicyRegistry();
+    const h = setup({ restoreChildLimit: (id) => restoreChildLimit({ store: { get: async () => ({ childLimit: { version: 99 }, workingDirectory: '/work/tree' }) }, registry, sessionId: id, routingId: id }) });
+    const id = SessionId.create();
+    await collect(await h.adapter.resumeSession(id, { tabId: 'child-tab' }));
+    expect(h.acquire.mock.calls[0][0].permission).toBe('ask');
+    expect(registry.get(id)).toMatchObject({ writableRoot: '/work/tree', bashAllowlist: [], limitedByChild: true });
   });
 });

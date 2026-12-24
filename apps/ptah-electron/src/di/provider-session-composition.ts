@@ -45,6 +45,8 @@ import {
   type SessionApprovalRouter,
   type SessionMetadataStore,
   type NativeSessionControls,
+  restoreChildLimit,
+  type UnattendedSessionPolicyRegistry,
 } from '@ptah-extension/agent-sdk';
 import {
   AUTH_PROVIDERS_TOKENS,
@@ -727,7 +729,7 @@ export function bindElectronProviderSessionChat(
         )
         .streamEventsToWebview(...args),
   };
-  const ports: ProviderSessionChatHostPorts =
+  const hostPorts: ProviderSessionChatHostPorts =
     createProviderSessionChatHostPorts({
       bindNativeSession: (tabId, sessionId, nativeId) =>
         container.resolve(UserLaneSubmissionRecorder).bind(tabId, sessionId, nativeId),
@@ -762,6 +764,31 @@ export function bindElectronProviderSessionChat(
       >(SDK_TOKENS.HOST_ATTENTION_COORDINATOR),
       ...createProviderSessionContextDeps(container),
     });
+  const ports: ProviderSessionChatHostPorts = {
+    ...hostPorts,
+    // After a restart the registry is empty. A resumed child takes its level
+    // and limit again before the profile is built and the resume is admitted;
+    // a failure refuses the resume. The Ptah MCP of a provider session routes
+    // by the session id, so the limit is registered under it.
+    restoreChildLimit: (sessionId, _tab, callerLevel) =>
+      restoreChildLimit({
+        store: metadataStore,
+        registry: container.isRegistered(
+          SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
+          true,
+        )
+          ? container.resolve<UnattendedSessionPolicyRegistry>(
+              SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
+            )
+          : undefined,
+        sessionId,
+        routingId: sessionId,
+        callerLevel,
+      }),
+    setChildUserLevel: async (sessionId, level) => {
+      await metadataStore.setChildUserLevel(sessionId, level);
+    },
+  };
   const historyPort: ProviderSessionHistoryPort =
     createProviderSessionHistoryPort({
       metadata: metadataStore,

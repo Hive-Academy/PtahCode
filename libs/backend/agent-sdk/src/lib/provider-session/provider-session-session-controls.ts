@@ -28,7 +28,7 @@ interface SessionControlsDependencies {
   readonly opening: Map<string, ProviderSessionOpening>;
   readonly ports: Pick<
     ProviderSessionChatPorts,
-    'release' | 'readSavedPermissionLevel'
+    'release' | 'readSavedPermissionLevel' | 'setChildUserLevel'
   >;
   readonly logger: Logger;
   session(id: SessionId): Session;
@@ -119,6 +119,9 @@ export class ProviderSessionSessionControls {
     session.approvals.dispose();
     if (this.deps.sessions.get(session.id) === session)
       this.deps.sessions.delete(session.id);
+    const releaseLimit = session.releaseChildLimit;
+    session.releaseChildLimit = undefined;
+    releaseLimit?.();
     session.abort.abort();
     this.deps.rejectQueued(session);
     session.live = undefined;
@@ -222,6 +225,27 @@ export class ProviderSessionSessionControls {
         live.setPermission(permission),
       );
       session.settings = { ...session.settings, permission };
+    });
+    try {
+      await this.deps.ports.setChildUserLevel?.(session.id, permission);
+    } catch (error) {
+      // degradation-audit: reported - the live level applies; only its persistence failed.
+      this.deps.logger.warn(
+        'Could not store the child permission level of the user.',
+        { sessionId: session.id, error: error instanceof Error ? error.message : String(error) },
+      );
+    }
+  }
+
+  /** Applies the level a resume restored to a retained session and its process. */
+  applyRestoredPermission(
+    session: Session,
+    permission: ProviderSessionPermission,
+  ): Promise<void> {
+    return this.changePermission(session, async () => {
+      session.settings = { ...session.settings, permission };
+      const live = this.deps.current(session);
+      if (live) await live.setPermission(permission);
     });
   }
 
