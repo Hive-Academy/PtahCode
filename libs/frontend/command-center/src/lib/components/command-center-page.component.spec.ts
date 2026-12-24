@@ -887,6 +887,69 @@ describe('CommandCenterPageComponent', () => {
     fixture.destroy();
   });
 
+  it('starts and releases two consecutive keyboard holds', () => {
+    store.setMicMode('ptt');
+    const fixture = TestBed.createComponent(CommandCenterPageComponent);
+    fixture.detectChanges();
+    const host = fixture.nativeElement as HTMLElement;
+    for (const count of [1, 2]) {
+      for (const type of ['keydown', 'keyup']) {
+        host.dispatchEvent(
+          new KeyboardEvent(type, {
+            key: ' ',
+            code: 'Space',
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      }
+      expect(controller.voice.startPtt).toHaveBeenCalledTimes(count);
+      expect(controller.voice.releasePtt).toHaveBeenCalledTimes(count);
+    }
+    fixture.destroy();
+  });
+
+  it('accepts the next orb hold after a start that failed', async () => {
+    store.setMicMode('ptt');
+    controller.voice.startPtt.mockResolvedValueOnce(false);
+    const fixture = TestBed.createComponent(CommandCenterPageComponent);
+    fixture.detectChanges();
+    const dock = fixture.debugElement.query(By.directive(CommandDockComponent))
+      .componentInstance as CommandDockComponent;
+    dock.pttStart.emit();
+    await Promise.resolve();
+    await Promise.resolve();
+    // The orb cleared its hold without an end event: the page must not keep it.
+    dock.pttStart.emit();
+    expect(controller.voice.startPtt).toHaveBeenCalledTimes(2);
+    fixture.destroy();
+  });
+
+  it('keeps the orb hold when an overlapping keyboard shortcut is released', () => {
+    store.setMicMode('ptt');
+    const fixture = TestBed.createComponent(CommandCenterPageComponent);
+    fixture.detectChanges();
+    const dock = fixture.debugElement.query(By.directive(CommandDockComponent))
+      .componentInstance as CommandDockComponent;
+    const host = fixture.nativeElement as HTMLElement;
+    dock.pttStart.emit();
+    for (const type of ['keydown', 'keyup']) {
+      host.dispatchEvent(
+        new KeyboardEvent(type, {
+          key: ' ',
+          code: 'Space',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    }
+    expect(controller.voice.startPtt).toHaveBeenCalledTimes(1);
+    expect(controller.voice.releasePtt).not.toHaveBeenCalled();
+    dock.pttEnd.emit();
+    expect(controller.voice.releasePtt).toHaveBeenCalledTimes(1);
+    fixture.destroy();
+  });
+
   it.each([
     ['window blur', () => window.dispatchEvent(new Event('blur'))],
     [

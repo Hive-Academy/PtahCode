@@ -195,6 +195,7 @@ export function buildRouteCandidateSource(
     const listed = await agent.limits?.(rows, {
       ...readOptions,
       allowCliFallback: true,
+      background: true,
       includeLocalEvidence: true,
     });
     if (listed === undefined) return null;
@@ -246,6 +247,7 @@ export function buildRouteCandidateSource(
     const listed = await agent.limits?.(rows, {
       ...options,
       allowCliFallback: true,
+      background: true,
       includeLocalEvidence: true,
       // Health reads its own lookback: ask for the longer of the two.
       recentWindowMs: Math.max(windowMs, DEFAULT_LANE_HEALTH_POLICY.lookbackMs),

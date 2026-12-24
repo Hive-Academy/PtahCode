@@ -65,6 +65,20 @@ export class SceneStubComponent {
   });
 }
 
+/** The host's answer to the provider check: both engines are local and ready. */
+export const LOCAL_PROVIDER_CONFIG_ANSWER = {
+  success: true,
+  data: {
+    ok: true,
+    config: {
+      sttProvider: 'local',
+      ttsProvider: 'local',
+      local: { sttDownloaded: true, ttsDownloaded: true },
+      elevenlabs: { apiKeyConfigured: false },
+    },
+  },
+};
+
 export function createHarness(
   options: { realProjectionSource?: boolean; realSender?: boolean } = {},
 ) {

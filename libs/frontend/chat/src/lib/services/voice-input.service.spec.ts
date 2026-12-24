@@ -8,7 +8,10 @@ import {
 } from './voice-input.service';
 
 const noop = () => undefined;
-const toLocal = async () => ({ providerId: 'local' as const });
+const toLocal = async () => ({
+  valid: () => true,
+  providerId: 'local' as const,
+});
 
 class FakeMediaStreamTrack {
   stopped = false;
@@ -194,30 +197,44 @@ describe('VoiceInputService', () => {
       success: true,
       data: { ok: false, code: 'VOICE_PROVIDER_CHANGED', error: 'changed' },
     });
-    const approve = jest
+    const ask = jest
       .fn()
-      .mockResolvedValueOnce({ providerId: 'local' })
-      .mockResolvedValueOnce({ refused: 'Not sent.' });
+      .mockResolvedValueOnce({ valid: () => true, providerId: 'local' })
+      .mockResolvedValueOnce('declined');
     await service.startRecording(noop);
-    const result = await service.stopRecording(approve);
-    expect(result).toEqual({ ok: false, error: 'Not sent.' });
-    expect(approve).toHaveBeenCalledTimes(2);
+    const result = await service.stopRecording(ask);
+    expect(result).toEqual({
+      ok: false,
+      error: 'The recording was not sent for transcription.',
+    });
+    expect(ask).toHaveBeenCalledTimes(2);
     expect(rpcCall).toHaveBeenCalledTimes(1);
     expect(rpcCall.mock.calls[0][1]).toMatchObject({
       expectedProviderId: 'local',
     });
   });
 
-  it('uploads nothing when the check before the upload refuses', async () => {
-    configure();
-    await service.startRecording(noop);
-    const result = await service.stopRecording(async () => ({
-      refused: 'Not sent.',
-    }));
-    expect(result).toEqual({ ok: false, error: 'Not sent.' });
-    expect(service.state()).toBe('idle');
-    expect(rpcCall).not.toHaveBeenCalled();
-  });
+  it.each([
+    ['declined', 'The recording was not sent for transcription.'],
+    [
+      'unknown',
+      'Could not read the voice settings. The recording was not sent.',
+    ],
+    [
+      'cancelled',
+      'The recording was not sent, because this composer is no longer in use.',
+    ],
+  ] as const)(
+    'uploads nothing when consent returns %s',
+    async (answer, error) => {
+      configure();
+      await service.startRecording(noop);
+      const result = await service.stopRecording(async () => answer);
+      expect(result).toEqual({ ok: false, error });
+      expect(service.state()).toBe('idle');
+      expect(rpcCall).not.toHaveBeenCalled();
+    },
+  );
 
   it('stops all media stream tracks after stop', async () => {
     configure();

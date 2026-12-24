@@ -1,5 +1,6 @@
 import { execFile as execFileCallback } from 'node:child_process';
 import { promisify } from 'node:util';
+import { withGitHostOptions } from '@ptah-extension/platform-core';
 
 const execFile = promisify(execFileCallback);
 
@@ -41,7 +42,7 @@ export function canTurnOffFilters(gitVersion: string): boolean {
 }
 
 async function requireFilterControl(): Promise<void> {
-  version ??= execFile('git', ['--version'], {
+  version ??= execFile('git', withGitHostOptions(['--version']), {
     timeout: 10_000,
     windowsHide: true,
   }).then((result) => result.stdout);
@@ -67,7 +68,7 @@ async function withoutRepositoryFilters(
   await requireFilterControl();
   let listed = '';
   try {
-    const args = [
+    const args = withGitHostOptions([
       ...SAFE_GIT,
       'config',
       '--show-scope',
@@ -75,7 +76,7 @@ async function withoutRepositoryFilters(
       '-z',
       '--get-regexp',
       '^filter\\.',
-    ];
+    ]);
     listed = (
       await execFile('git', args, {
         cwd,
@@ -116,12 +117,16 @@ export async function runSafeGit(
 ): Promise<string> {
   // Only these two compare file content and so can run a filter.
   const compares = args.includes('status') || args.includes('diff');
-  const result = await execFile('git', [...SAFE_GIT, ...args], {
-    cwd,
-    env: compares ? await withoutRepositoryFilters(cwd) : safeGitEnv(),
-    timeout: 10_000,
-    maxBuffer: 1_000_000,
-    windowsHide: true,
-  });
+  const result = await execFile(
+    'git',
+    withGitHostOptions([...SAFE_GIT, ...args]),
+    {
+      cwd,
+      env: compares ? await withoutRepositoryFilters(cwd) : safeGitEnv(),
+      timeout: 10_000,
+      maxBuffer: 1_000_000,
+      windowsHide: true,
+    },
+  );
   return result.stdout.trimEnd();
 }

@@ -249,11 +249,14 @@ jobs:
         include:
           - os: windows-latest
             build-args: --win
+            sandbox-runtime-target: win-x64
           - os: macos-latest
             build-args: --mac
             environment: mac-release
+            sandbox-runtime-target: darwin-arm64
           - os: ubuntu-latest
             build-args: --linux
+            sandbox-runtime-target: linux-x64
 
     steps:
       - uses: actions/checkout@v4
@@ -390,6 +393,9 @@ jobs:
       - name: Prune renderer-only deps from the packaged manifest (pre-pack)
         run: node apps/ptah-electron/scripts/prune-dist-deps.js
 
+      - name: Fetch sandbox Node runtime (pre-pack)
+        run: node apps/ptah-electron/scripts/fetch-sandbox-runtime.js --target ${{ matrix.sandbox-runtime-target }}
+
       # macOS Developer ID signing + notarization (outside the Mac App Store).
       # All five secrets set -> electron-builder signs the .app with the
       # Developer ID Application certificate (hardened runtime, its default
@@ -475,6 +481,10 @@ jobs:
         if: runner.os != 'Windows'
         run: node apps/ptah-electron/scripts/verify-packed-run-as-node.js
 
+      - name: Verify packed sandbox Node runtime (macOS/Linux)
+        if: runner.os != 'Windows'
+        run: node apps/ptah-electron/scripts/verify-packed-sandbox-runtime.js
+
       - name: Verify packed tree-sitter WASM (macOS/Linux)
         if: runner.os != 'Windows'
         run: node apps/ptah-electron/scripts/verify-packed-wasm.js
@@ -535,6 +545,10 @@ jobs:
       - name: Verify packed run-as-node start (win-unpacked)
         if: runner.os == 'Windows'
         run: node apps/ptah-electron/scripts/verify-packed-run-as-node.js
+
+      - name: Verify packed sandbox Node runtime (win-unpacked)
+        if: runner.os == 'Windows'
+        run: node apps/ptah-electron/scripts/verify-packed-sandbox-runtime.js
 
       - name: Verify packed tree-sitter WASM (win-unpacked)
         if: runner.os == 'Windows'

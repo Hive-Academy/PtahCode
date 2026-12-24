@@ -6,7 +6,10 @@ import {
   HISTORY_MESSAGE,
   LIVE_MESSAGE,
 } from '../services/testing/machines-fixtures';
-import { buildRemoteTranscript } from './remote-transcript';
+import {
+  buildRemoteTranscript,
+  remoteTranscriptRows,
+} from './remote-transcript';
 
 const TOOL_TURN: readonly FlatStreamEventUnion[] = [
   {
@@ -196,5 +199,13 @@ describe('buildRemoteTranscript (plan A7 fallback)', () => {
 
   it('an empty list gives no items', () => {
     expect(buildRemoteTranscript([], stats)).toEqual([]);
+  });
+});
+
+describe('remoteTranscriptRows', () => {
+  it('gives history and complete events the same row identities and text', () => {
+    expect(remoteTranscriptRows(toTranscriptEvents(LIVE_MESSAGE))).toEqual(
+      remoteTranscriptRows(toTranscriptEvents(HISTORY_MESSAGE)),
+    );
   });
 });

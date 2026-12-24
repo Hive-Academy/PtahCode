@@ -262,6 +262,14 @@ export { isUnsafeWorkspacePath } from './utils/workspace-path-guards';
 export type { WorkspacePathSafety } from './utils/workspace-path-guards';
 export { isPathWithinRoots } from './utils/path-containment';
 export {
+  GIT_HOST_BASE_OPTION_ARGS,
+  GIT_HOST_OPTION_ARGS,
+  gitHostOptionArgs,
+  parseGitCommand,
+  withGitHostOptions,
+} from './utils/git-host-options';
+export type { ParsedGitCommand } from './utils/git-host-options';
+export {
   JSON_PATH_WILDCARD,
   jsonUtf8Bytes,
   omitJsonPaths,

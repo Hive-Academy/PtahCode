@@ -1,3 +1,15 @@
+import type {
+  Profile,
+  Ref,
+  Session,
+  Receipt,
+  Failure,
+  Command,
+} from '@ptah-extension/worker-protocol';
+import type { AdmissionTurn } from './engine-admission';
+import type { ProfileContext } from './profile-dispatch';
+import type { WorkRegistry } from './work-registry';
+import { computeCommandFingerprint, type OwnerRecord } from './work-journal';
 import { randomUUID } from 'node:crypto';
 import type { RpcMethodResult, SessionId } from '@ptah-extension/shared';
 import { IN_PROCESS_SPECS, InProcessRpc, type RpcSpec } from './in-process-rpc';
@@ -659,4 +671,154 @@ export class SessionDriver {
         return admission;
     return undefined;
   }
+}
+
+/** Serialize a session's control commits without holding the worker admission lock. */
+export class SessionExecutor {
+  private readonly tails = new Map<string, Promise<void>>();
+
+  async run<T>(key: string, action: () => Promise<T>): Promise<T> {
+    const previous = this.tails.get(key);
+    const result = (previous ?? Promise.resolve()).then(action);
+    const tail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.tails.set(key, tail);
+    try {
+      return await result;
+    } finally {
+      if (this.tails.get(key) === tail) this.tails.delete(key);
+    }
+  }
+}
+/** One transaction across the final grant check, session exclusion, capacity and journal. */
+export function reserveEngineTurn(
+  registry: WorkRegistry,
+  turn: AdmissionTurn,
+  profile: Profile,
+  context: ProfileContext,
+  displayName: string,
+  validate: () => Promise<Failure | undefined>,
+) {
+  const cmd: Command = {
+    controllerId: turn.controllerId,
+    operationId: turn.operationId,
+  };
+  const scope = { workspaceId: turn.workspaceId };
+  const fingerprint = computeCommandFingerprint(
+    turn.sessionId ? 'session.continue' : 'session.start',
+    scope,
+    turn,
+  );
+  return registry.journal.withLock(async (tx) => {
+    await context.check();
+    if (tx.inspectCommand(cmd).kind !== 'missing')
+      return tx.claim(cmd, fingerprint, scope);
+    const blocker = await validate();
+    await context.check();
+    if (blocker) return tx.recordRefused(cmd, fingerprint, scope, blocker);
+    if (
+      turn.sessionId &&
+      tx
+        .listWorkEntries()
+        .some(
+          (e) =>
+            e.work.sessionId === turn.sessionId &&
+            (e.stage !== 'terminal' || e.work.workspaceId !== turn.workspaceId),
+        )
+    )
+      return tx.recordRefused(cmd, fingerprint, scope, {
+        code: 'TURN_IN_FLIGHT',
+        reason: 'Session already has unresolved work',
+      });
+    const ref = tx.allocateRef(turn.workspaceId);
+    const held = registry.capacity.reserveStart(ref, 0);
+    if (!held.ok) return tx.recordRefused(cmd, fingerprint, scope, held.error);
+    try {
+      const reserved = await tx.reserve({
+        command: cmd,
+        scope,
+        ref,
+        fingerprint,
+        sessionId: turn.sessionId,
+        wait: turn.wait,
+        lock: { state: 'free' },
+        origin: profile === 1 ? 'legacy' : 'chat',
+        actorKey: context.actorKey,
+        displayName,
+      });
+      if (reserved.status === 'reserved') return reserved;
+      registry.capacity.rollbackReservation(ref, 0);
+      return reserved.receipt;
+    } catch (error) {
+      registry.capacity.rollbackReservation(ref, 0);
+      throw error;
+    }
+  });
+}
+/** Scoped tx.claim would create a turn. The first write fences a crash
+ * before dispatch. Only a synced unknown intent authorizes an effect.
+ * Force has its own atomic journal record and must retain a fresh key. */
+export function reserveEngineControl(
+  registry: WorkRegistry,
+  context: ProfileContext,
+  cmd: Command,
+  target: Ref | Session,
+  fingerprint: string,
+  force = false,
+): Promise<Receipt | undefined> {
+  return registry.journal.withLock(async (tx) => {
+    await context.check();
+    const scope = { workspaceId: target.workspaceId };
+    if (tx.inspectCommand(cmd).kind !== 'missing')
+      return tx.claim(cmd, fingerprint, scope);
+    if ('workId' in target && !tx.getWorkEntry(target))
+      return tx.recordRefused(cmd, fingerprint, scope, {
+        code: 'STALE',
+        reason: 'Unknown work generation',
+      });
+    if (force) {
+      if (
+        !('workId' in target) ||
+        context.grant ||
+        context.tokenId ||
+        context.actorKey ||
+        registry.getWork(target)?.state !== 'unknown'
+      )
+        return tx.recordRefused(cmd, fingerprint, scope, {
+          code: 'STOP_FAILED',
+          reason: 'Operator force requires unknown work',
+        });
+      return undefined;
+    }
+    await tx.recordRefused(
+      cmd,
+      fingerprint,
+      { workspaceId: target.workspaceId },
+      { code: 'STORAGE', reason: 'Control intent was not committed' },
+    );
+    await tx.recordApplied(cmd, {
+      state: 'unknown',
+      operationId: cmd.operationId,
+      work: 'workId' in target ? target : null,
+    });
+    return undefined;
+  });
+}
+
+export function exactWorkRef({ workspaceId, workId, generation }: Ref): Ref {
+  return { workspaceId, workId, generation };
+}
+
+export function provedEngineEnd(
+  owner: OwnerRecord,
+  proof: 'ended' | 'unknown',
+): boolean {
+  return (
+    proof === 'ended' &&
+    (owner.form === 'systemd' ||
+      owner.form === 'windows-job' ||
+      (owner.form === 'tree' && owner.records.length > 0))
+  );
 }

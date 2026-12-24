@@ -83,6 +83,30 @@ export const agentSetConfigRule: RemoteParamRule = (params) =>
     ? { allow: true, params }
     : { allow: false, error: 'This action is unavailable remotely.' };
 
+/**
+ * The only `settings:get` keys a remote caller may read. The method stays
+ * host-only for every other key, because settings values can hold secrets.
+ * Each key here is a plain, non-secret preference that the remote renderer
+ * needs to behave like the desktop one.
+ */
+export const REMOTE_READABLE_SETTING_KEYS: readonly string[] = [
+  'canvas.maxRunningSessions',
+];
+
+export const settingsGetRule: RemoteParamRule = (params) => {
+  const refused = {
+    allow: false,
+    error: 'This action is unavailable remotely.',
+  } as const;
+  // Read the key once, from an own property, so a getter or an inherited
+  // value cannot change between the check and the value that is passed on.
+  if (!isParamsObject(params) || !Object.hasOwn(params, 'key')) return refused;
+  const key = params['key'];
+  return typeof key === 'string' && REMOTE_READABLE_SETTING_KEYS.includes(key)
+    ? { allow: true, params: { key } }
+    : refused;
+};
+
 export function isSafeRemoteId(value: unknown): value is string {
   return typeof value === 'string' && SAFE_ID_PATTERN.test(value);
 }

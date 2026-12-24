@@ -8,6 +8,7 @@ import {
   type ExecGitResult,
   type Logger,
 } from '@ptah-extension/vscode-core';
+import { withGitHostOptions } from '@ptah-extension/platform-core';
 
 export interface GitResult { readonly stdout: string; readonly exitCode: number }
 export type GitRunner = (args: readonly string[], cwd: string) => Promise<GitResult>;
@@ -24,7 +25,7 @@ const MAX_BUFFER = 1024 * 1024;
 
 /** Argument-vector runner; never invokes a shell. */
 export const runCleanupGit: GitRunner = (args, cwd) => new Promise((resolve, reject) => {
-  execFile('git', [...args], { cwd, timeout: TIMEOUT_MS, maxBuffer: MAX_BUFFER, windowsHide: true }, (error, stdout) => {
+  execFile('git', withGitHostOptions(args), { cwd, timeout: TIMEOUT_MS, maxBuffer: MAX_BUFFER, windowsHide: true }, (error, stdout) => {
     if (error && typeof error.code !== 'number') { reject(error); return; }
     resolve({ stdout, exitCode: error && typeof error.code === 'number' ? error.code : 0 });
   });

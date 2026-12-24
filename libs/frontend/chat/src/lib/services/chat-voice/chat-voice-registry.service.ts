@@ -22,6 +22,7 @@ import {
   summarizeVoiceProviders,
   voicePrivacyOf,
   type VoiceProviderReadiness,
+  scopeAnd,
   voiceReplySource,
 } from '@ptah-extension/live-voice';
 import { stripSpokenBlock } from '@ptah-extension/shared';
@@ -278,7 +279,12 @@ export class ChatVoiceRegistry {
     const ready = await this.refreshProvider();
     if (request !== this.startRequest) return 'cancelled';
     if (!ready) return 'no-provider';
-    if (!(await this.consent.allows(this._provider()))) return 'cancelled';
+    if (
+      !(await this.consent.allows(this._provider(), {
+        valid: () => request === this.startRequest,
+      }))
+    )
+      return 'cancelled';
     if (request !== this.startRequest) return 'cancelled';
     if (!this.tabs.findTabByIdAcrossWorkspaces(tabId)) return 'cancelled';
     if (this.sendLock.isHeld(tabId)) return 'send-locked';
@@ -330,11 +336,37 @@ export class ChatVoiceRegistry {
       (session) => ({
         submitDraft: (content, source) => this.submit(session, content, source),
         // The provider can change to a cloud one while live voice is on.
-        beforeOpenCapture: async () =>
-          (await this.consent.allows(session.store.provider())) &&
-          this.claim(session),
-        // It can also change while the microphone is open or a clip waits for Retry.
-        beforeSendClip: () => this.consent.check(),
+        beforeOpenCapture: async (scope) => {
+          // A first capture belongs to the selected session until claim binds its token.
+          const ownsSelected = () =>
+            this.current() === session &&
+            (session.ownerToken === null || this.owns(session));
+          // The question outlives a release of push-to-talk; the claim does not.
+          const question = scopeAnd(scope.session, ownsSelected);
+          const capture = scopeAnd(scope, ownsSelected);
+          return (
+            (await this.consent.allows(session.store.provider(), question)) &&
+            capture.valid() &&
+            this.claim(session)
+          );
+        },
+        beforeSendClip: async (scope) => {
+          const consent = await this.consent.check(
+            scopeAnd(scope, () => this.owns(session)),
+          );
+          if (
+            consent === 'cancelled' &&
+            this.current() !== session &&
+            this.tabs.findTabByIdAcrossWorkspaces(session.tabId)
+          ) {
+            const composer = this.composers.get(session.tabId)?.at(-1);
+            if (composer) composer.reportLostWords();
+            else this.lostWords.add(session.tabId);
+          }
+          return consent;
+        },
+        beforeSynthesis: (scope) =>
+          this.consent.checkSpeech(scopeAnd(scope, () => this.owns(session))),
         isStillOwner: () => this.owns(session),
         onStartAbandoned: () => this.abandonClaim(session),
         onCaptureOpened: (justActivated) => {

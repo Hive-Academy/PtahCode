@@ -61,7 +61,9 @@ import { CanvasLayoutService } from '../canvas-layout.service';
 import { CanvasLayoutPersistenceService } from '../canvas-layout-persistence.service';
 import { CanvasRenderMetricsService } from '../canvas-render-metrics.service';
 import { CanvasDetailService } from '../canvas-detail/canvas-detail.service';
-import { RUNNING_CAP_MESSAGE } from '../canvas-running-cap';
+import { runningCapMessage } from '../canvas-running-cap';
+
+const RUNNING_CAP_MESSAGE = runningCapMessage(15);
 import { CanvasInspectorDockComponent } from './canvas-inspector-dock.component';
 import { CanvasRailBoardComponent } from './canvas-rail-board.component';
 import { CanvasRailCardComponent } from './canvas-rail-card.component';
@@ -401,6 +403,9 @@ describe('CanvasRailBoardComponent actions', () => {
     Object.assign(instance, {
       store: {
         canStartRunningSession: () => true,
+        showsStartBlock: () => false,
+        runningLimit: () => 15,
+        runningCapMessage: () => RUNNING_CAP_MESSAGE,
         canAddTile: () => true,
         addTile,
         focusTile: (id: string) => {
@@ -466,6 +471,9 @@ describe('CanvasRailBoardComponent actions', () => {
       Object.assign(instance, {
         store: {
           canStartRunningSession: () => canStart,
+          showsStartBlock: () => !canStart,
+          runningLimit: () => 15,
+          runningCapMessage: () => RUNNING_CAP_MESSAGE,
           canAddTile: () => canAdd,
           addTile,
         },
@@ -528,6 +536,8 @@ describe('CanvasRailBoardComponent rendering', () => {
       ),
     );
     const canStart = signal(true);
+    // True while the passive text waits for its short delay.
+    const holdBlock = signal(false);
     const focused = signal<string | null>(initialFocus);
     const needsYou = signal<Record<string, number>>({});
     const board = signal<{
@@ -579,6 +589,9 @@ describe('CanvasRailBoardComponent rendering', () => {
       boardFor: () => board(),
       runningSessionCount: () => 0,
       canStartRunningSession: () => canStart(),
+      showsStartBlock: () => !canStart() && !holdBlock(),
+      runningLimit: () => 15,
+      runningCapMessage: () => RUNNING_CAP_MESSAGE,
       canAddTile: () => true,
       revealRequest: signal<RailRevealRequest | null>(null),
       focusTile: jest.fn((id: string, _options?: { reveal?: boolean }) => focused.set(id)),
@@ -732,6 +745,7 @@ describe('CanvasRailBoardComponent rendering', () => {
       writeFailed,
       store,
       canStart,
+      holdBlock,
       dialogOpen,
       metrics: TestBed.inject(CanvasRenderMetricsService),
     };
@@ -2159,6 +2173,21 @@ describe('CanvasRailBoardComponent rendering', () => {
     expect(rail.autoCollapsed()).toBe(true);
     fixture.componentInstance.toggleCollapse();
     expect(store.setRailCollapsed).not.toHaveBeenCalled();
+  });
+
+  it('0 tiles: the hero shows no reason while the passive text waits for its delay', async () => {
+    const { fixture, canStart, holdBlock } = mount(true, 0);
+    await completeDeferBlocks(fixture);
+    const hero = () =>
+      fixture.debugElement.query(By.directive(EmptyBoardStub))
+        .componentInstance as EmptyBoardStub;
+    canStart.set(false);
+    holdBlock.set(true);
+    fixture.detectChanges();
+    expect(hero().newSessionBlockReason()).toBeNull();
+    holdBlock.set(false);
+    fixture.detectChanges();
+    expect(hero().newSessionBlockReason()).toBe(RUNNING_CAP_MESSAGE);
   });
 
   it('0 tiles: the deferred hero gets the running-cap reason and the workspace', async () => {

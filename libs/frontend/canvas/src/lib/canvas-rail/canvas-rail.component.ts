@@ -29,8 +29,9 @@ import type { CanvasTile } from '../canvas.store';
 import type { CanvasRailSort } from '../canvas-board-mode';
 import { MAX_CANVAS_TILES } from '../canvas-layout-intent';
 import {
-  MAX_RUNNING_SESSIONS,
-  RUNNING_CAP_MESSAGE,
+  DEFAULT_MAX_RUNNING_SESSIONS,
+  runningCapMessage,
+  runningCountLabel,
 } from '../canvas-running-cap';
 import {
   CanvasRailCardComponent,
@@ -304,7 +305,7 @@ const CHIP_STATES = [
           @if (!collapsed()) {
             <strong id="rail-sessions-heading" tabindex="-1" class="min-w-0 flex-1 truncate text-sm">Sessions</strong>
             <span class="text-xs text-base-content-muted"
-              >{{ runningCount() }} / {{ maxRunning }} running</span
+              >{{ runningLabel() }}</span
             >
             <button
               type="button"
@@ -723,6 +724,8 @@ export class CanvasRailComponent implements CanvasRailView {
   readonly band = input<'xl' | 'lg' | 'md' | 'sm'>('lg');
   readonly runningCount = input(0);
   readonly canStart = input(true);
+  /** Why a start is refused; the board passes the store's message. */
+  readonly capMessage = input(runningCapMessage(DEFAULT_MAX_RUNNING_SESSIONS));
   readonly canAdd = input(true);
   readonly holdTabId = input<string | null>(null);
   readonly surfaceActive = input(true);
@@ -749,7 +752,11 @@ export class CanvasRailComponent implements CanvasRailView {
   readonly closeRequested = output<string>();
   readonly moveUpRequested = output<string>();
   readonly moveDownRequested = output<string>();
-  readonly maxRunning = MAX_RUNNING_SESSIONS;
+  /** The running limit; 0 means no limit. */
+  readonly runningLimit = input(DEFAULT_MAX_RUNNING_SESSIONS);
+  readonly runningLabel = computed(() =>
+    runningCountLabel(this.runningCount(), this.runningLimit()),
+  );
   readonly chips = CHIP_STATES;
   readonly autoCollapseReason = AUTO_COLLAPSE_REASON;
   protected readonly HistoryIcon = History;
@@ -1067,7 +1074,7 @@ export class CanvasRailComponent implements CanvasRailView {
     !this.canAdd()
       ? TILE_BOUND_MESSAGE
       : !this.canStart()
-        ? RUNNING_CAP_MESSAGE
+        ? this.capMessage()
         : null,
   );
   /** The board's reason wins; otherwise only the focused card cannot open beside. */

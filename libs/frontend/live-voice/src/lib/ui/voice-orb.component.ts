@@ -197,7 +197,6 @@ type HoldSource = 'pointer' | 'key' | null;
       opacity: 0.35;
       transform: scale(1.18);
       border-width: 1px;
-      animation: orb-breathe 4s ease-in-out infinite;
     }
     .orb[data-state='listening'] .ring {
       --reach: calc(1.25 + var(--lvl) * 0.5);
@@ -276,12 +275,6 @@ type HoldSource = 'pointer' | 'key' | null;
       100% {
         opacity: 0;
         transform: scale(var(--reach, 1.4));
-      }
-    }
-    @keyframes orb-breathe {
-      50% {
-        transform: scale(1.26);
-        opacity: 0.15;
       }
     }
     @keyframes orb-spin {

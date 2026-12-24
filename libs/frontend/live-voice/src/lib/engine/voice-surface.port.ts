@@ -8,7 +8,6 @@ import type {
   VoiceError,
   VoiceOutputState,
   DraftSendError,
-  VoiceProviderDirection,
 } from '../state/voice-state.types';
 import type {
   DraftSource,
@@ -77,32 +76,45 @@ export interface VoiceLoopOptions {
   readonly now?: () => number;
 }
 
-/**
- * The provider that the speech may go to, or why it may not go.
- * `unknown`: the voice settings could not be read, so nothing was asked.
- */
-export type ClipConsent =
-  | { readonly providerId: VoiceProviderDirection['providerId'] }
-  | 'declined'
-  | 'unknown';
+import type { SpeechScope, SpeechConsent } from './speech-send';
+export type { SpeechScope, SpeechGrant, SpeechConsent } from './speech-send';
+export type ClipConsent = SpeechConsent;
 
 /** What a surface (Command Center, a chat session) gives the voice loop that runs for it. */
+/** The scope of one capture start: the press itself, and the voice session around it. */
+export interface CaptureScope extends SpeechScope {
+  /** True until the voice session ends. A release of the press does not end it. */
+  readonly session: SpeechScope;
+}
+
 export interface VoiceSurfacePort extends VoiceLoopOptions {
   readonly state: VoiceSurfaceState;
   /**
    * Claims the app-wide voice. Runs before every microphone access, reopens
    * included, so it must be idempotent for a surface that already owns the
    * voice. `false` means the claim was lost: the loop opens nothing and
-   * changes no state. Must not reject.
+   * changes no state. Must not reject. `scope.valid()` turns false when the
+   * pending start was cancelled, for example by a release of push-to-talk
+   * while a question was open: the surface must then claim nothing. The
+   * question about a cloud provider uses `scope.session` instead: a release
+   * does not close it, so the user can still answer it and the answer is kept.
    */
-  readonly beforeOpenCapture: () => Promise<boolean>;
+  readonly beforeOpenCapture: (scope: CaptureScope) => Promise<boolean>;
   /**
    * Runs before each clip leaves the renderer, retries included, and again if
    * the host has another provider by then. `declined` and `unknown` keep the
    * clip as a failed one; `declined` also closes the microphone. Absent: every
    * clip is sent.
    */
-  readonly beforeSendClip?: () => Promise<ClipConsent>;
+  readonly beforeSendClip: (scope: SpeechScope) => Promise<ClipConsent>;
+  /**
+   * Runs before each sentence is sent to text-to-speech, and again if the host
+   * has another provider by then. Replies and status messages both pass here.
+   * `declined` and `unknown` send nothing, turn the output off and keep the
+   * text on screen; turning the output on asks again. Absent: every sentence
+   * is sent.
+   */
+  readonly beforeSynthesis: (scope: SpeechScope) => Promise<SpeechConsent>;
   /** False once another surface took the voice; checked after every await of a capture start. */
   readonly isStillOwner: () => boolean;
   /** A start failed or was cancelled while voice is not on: give up the claim, if any. */

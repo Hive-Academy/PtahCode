@@ -23,6 +23,7 @@ import type {
   MachinesSshAliasesResult,
   MachinesWorkspacesResult,
 } from '@ptah-extension/shared';
+import type { UITransport } from './remote-chat-adapter';
 
 /**
  * Typed wrapper over {@link ClaudeRpcService} for the `machines:*` methods
@@ -208,6 +209,17 @@ export class MachinesApi {
     params: MachinesProfileApplyParams,
   ): Promise<RpcResult<MachinesProfileApplyResult>> {
     return this.securityCall('machines:profile.apply', params);
+  }
+
+  /**
+   * Dormant transport seam for view-scoped {@link RemoteChatAdapter} instances.
+   * Stays blocked until profile 2 chat IPC is connected.
+   */
+  public createChatTransport(): UITransport {
+    return async () => ({
+      state: 'blocked',
+      reason: 'Remote chat transport is unavailable.',
+    });
   }
 
   private securityCall<M extends keyof typeof MACHINES_RPC_PARAMS_SCHEMAS>(

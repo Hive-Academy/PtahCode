@@ -10,22 +10,25 @@ import {
 import { PERSISTENCE_TOKENS } from '@ptah-extension/persistence-sqlite';
 import {
   KNOWLEDGE_CHAT_MODEL_DISCLOSURE,
+  KNOWLEDGE_CONTRACT_TOKENS,
   KNOWLEDGE_SEARCH_TOKEN,
   KNOWLEDGE_DECISION_AREAS,
   isKnowledgeDecisionArea,
-  mergeDecisionState,
+  type IKnowledgeDecisionResolver,
   type IKnowledgeSearch,
   type KnowledgeCitation,
   type KnowledgeConceptCard,
-  type KnowledgeDecisionContext,
   type KnowledgeDecisionState,
   type KnowledgeInjectedPayload,
 } from '@ptah-extension/knowledge-contracts';
 import {
   FsKnowledgeSourceReader,
+  KnowledgeDecisionGate,
+  KnowledgeDecisionResolver,
   KnowledgeEmbedderUnavailableError,
   KnowledgePipeline,
   KnowledgeStore,
+  KnowledgeStoreDecisionReader,
   KnowledgeVectorIndexUnavailableError,
   ScopeDecisionsAdapter,
   redactPath,
@@ -56,6 +59,9 @@ import {
   type RpcMethodName,
 } from '@ptah-extension/shared';
 import * as schemas from './knowledge-rpc.schema';
+
+/** The tool name the resolver's gate recognises for an explicit search. */
+const SEARCH_TOOL_NAME = 'ptah_knowledge_search';
 
 function scopeKey({
   workspaceRoot,
@@ -167,6 +173,7 @@ export class KnowledgeRpcHandlers {
     KNOWLEDGE_RPC_METHOD_NAMES satisfies readonly RpcMethodName[];
 
   private readonly runs = new Map<string, { cancelled: boolean }>();
+  private readonly decisionResolver: IKnowledgeDecisionResolver;
 
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
@@ -181,7 +188,22 @@ export class KnowledgeRpcHandlers {
     private readonly decisions: ScopeDecisionsAdapter,
     @inject(PERSISTENCE_TOKENS.SQLITE_CONNECTION)
     private readonly connection: KnowledgeDbProvider,
-  ) {}
+    // The resolver that host injection and `ptah_knowledge_search` use. A host
+    // that did not compose one gets the same classes over the same store and
+    // adapter, so the rules are the same either way.
+    @inject(KNOWLEDGE_CONTRACT_TOKENS.KNOWLEDGE_DECISION_RESOLVER, {
+      isOptional: true,
+    })
+    decisionResolver?: IKnowledgeDecisionResolver | null,
+  ) {
+    this.decisionResolver =
+      decisionResolver ??
+      new KnowledgeDecisionResolver(
+        new KnowledgeDecisionGate(),
+        this.decisions,
+        new KnowledgeStoreDecisionReader(this.store),
+      );
+  }
 
   private method<M extends KnowledgeRpcMethodName>(
     name: M,
@@ -571,31 +593,20 @@ export class KnowledgeRpcHandlers {
         decisionProvenance: 'fallback',
       };
     this.requireBase(baseId);
-    // The wire has no separate decision area. Never infer a release from free text.
-    let decision: KnowledgeDecisionContext = {
-      branch: 'open',
-      tenancyModel: null,
-      choice: null,
-      classes: {},
-      conditions: [],
-      resolvedByFallback: true,
-      provenance: 'fallback',
-    };
-    if (p.workspaceRoot && isKnowledgeDecisionArea(p.query)) {
-      decision = (await this.decisions.resolve(p.workspaceRoot, p.query))
-        .context;
-      // The user's own setting wins over the record, the same order the
-      // resolver uses on the host-injection path. Both paths must gate
-      // identically, or `ptah_knowledge_search` would see passages the
-      // injector withheld.
-      // The SAME merge the host injector uses, imported rather than copied:
-      // two gates that merged differently would let the agent tool see
-      // passages the injector withheld.
-      decision = mergeDecisionState(
-        decision,
-        this.store.decisionState(scopeKey(p), p.query),
-      );
-    }
+    // The same resolver, with the same rules, as host injection and
+    // `ptah_knowledge_search`: the project's stored decision state applies to
+    // free text too, and the agent tool would otherwise see passages that this
+    // search withholds, or the reverse. The text only picks the AREA to look
+    // up (one keyword match, else none). A release is never read from the
+    // text: with no single area the answer is `open`. An exact area name is
+    // the named capability, as it is for the agent tool.
+    const decision = await this.decisionResolver.resolveForTool({
+      toolName: SEARCH_TOOL_NAME,
+      toolInput: isKnowledgeDecisionArea(p.query)
+        ? { query: p.query, capability: p.query }
+        : { query: p.query },
+      workspaceRoot: p.workspaceRoot ?? null,
+    });
     const result = await this.searchService.search({
       baseId,
       query: p.query,

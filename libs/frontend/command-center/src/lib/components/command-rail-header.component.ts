@@ -309,17 +309,16 @@ const HERO_STATES: Readonly<
             [attr.title]="metric.detail ?? null"
             [attr.data-test]="'header-metric-' + metric.key"
           >
+            <!-- prettier-ignore -->
             <span
               class="metric-value max-w-full truncate text-base-content"
               aria-hidden="true"
-              >{{ metric.value }}
-              @if (metric.unit) {
-                <small
+              >{{ metric.value
+              }}@if (metric.unit) {<small
                   class="text-ptah-caption font-medium text-base-content-muted"
                   >{{ metric.unit }}</small
-                >
-              }
-            </span>
+                >}</span
+            >
             <span
               class="metric-label max-w-full truncate text-base-content-muted"
               aria-hidden="true"

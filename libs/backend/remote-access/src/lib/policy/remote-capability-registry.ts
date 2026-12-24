@@ -6,6 +6,7 @@ import type {
 import {
   agentSetConfigRule,
   permissionResponseRule,
+  settingsGetRule,
   type RemoteParamRule,
 } from './remote-param-rules';
 import {
@@ -107,8 +108,7 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'workspace:registerFolder': HOST_ONLY,
   'workspace:removeFolder': HOST_ONLY,
 
-  /** Secrets: readable settings values, or redirecting a stored key to a new endpoint. */
-  'settings:get': HOST_ONLY,
+  /** Secrets: redirecting a stored key to a new endpoint. */
   'llm:setProviderBaseUrl': HOST_ONLY,
 
   /**
@@ -589,6 +589,14 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'session:status': SHARED,
   'session:unlinkTask': SHARED,
   'session:validate': SHARED,
+  /**
+   * Settings values can hold secrets, so a remote caller may read only the keys
+   * in `REMOTE_READABLE_SETTING_KEYS`; any other key is refused.
+   */
+  'settings:get': Object.freeze({
+    policy: 'shared',
+    params: settingsGetRule,
+  } as const),
   'settings:getMotion': SHARED,
   'settings:setMotion': SHARED,
   'setup-status:get-status': SHARED,

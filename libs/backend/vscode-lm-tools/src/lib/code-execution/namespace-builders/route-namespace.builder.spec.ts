@@ -289,6 +289,7 @@ describe('buildRouteNamespace', () => {
     );
     expect(rows.limits).toHaveBeenCalledWith([codex, glm, bare], {
       allowCliFallback: true,
+      background: true,
       includeLocalEvidence: true,
     });
   });
@@ -301,8 +302,8 @@ describe('buildRouteNamespace', () => {
     await source.limitEvidence?.([row], options);
     await source.limits([row], options);
     expect(limits.mock.calls).toEqual([
-      [[row], { ...options, allowCliFallback: true, includeLocalEvidence: true }],
-      [[row], { ...options, allowCliFallback: true, includeLocalEvidence: true }],
+      [[row], { ...options, allowCliFallback: true, background: true, includeLocalEvidence: true }],
+      [[row], { ...options, allowCliFallback: true, background: true, includeLocalEvidence: true }],
     ]);
   });
 
@@ -337,7 +338,7 @@ describe('buildRouteNamespace', () => {
       ['glm', { state: 'unknown', lookup: 'failed', status: null, readAt: null }],
     ]));
     expect(lookup).toHaveBeenCalledTimes(1);
-    expect(lookup).toHaveBeenCalledWith([codex, glm], { allowCliFallback: true, includeLocalEvidence: true });
+    expect(lookup).toHaveBeenCalledWith([codex, glm], { allowCliFallback: true, background: true, includeLocalEvidence: true });
   });
 
   it('forwards separate unofficial Antigravity pool summaries and lookup status', async () => {
@@ -732,7 +733,7 @@ describe('spawn routing namespace', () => {
     const source = sourceOf(rankForSpawn);
     await expect(source.rows()).resolves.toEqual(rows);
     await source.limits(rows);
-    expect(host.limits).toHaveBeenCalledWith(rows, { allowCliFallback: true, includeLocalEvidence: true });
+    expect(host.limits).toHaveBeenCalledWith(rows, { allowCliFallback: true, background: true, includeLocalEvidence: true });
   });
 
   it('passes owner, phase and exact selectors to the dispatch and fallback methods', () => {
@@ -803,7 +804,7 @@ describe('route candidate recent usage-limit inputs (R21)', () => {
 
     const inputs = await source.recentLimitInputs?.([grok, glm], { windowMs: 21_600_000, deadlineMs: 500 });
     expect(limits).toHaveBeenCalledWith([grok, glm], {
-      deadlineMs: 500, allowCliFallback: true, includeLocalEvidence: true, recentWindowMs: 21_600_000,
+      deadlineMs: 500, allowCliFallback: true, background: true, includeLocalEvidence: true, recentWindowMs: 21_600_000,
     });
     expect(inputs?.get('grok')).toEqual({ outcomes: [outcome], stops: [blocking] });
     expect(inputs?.has('glm')).toBe(false);

@@ -25,6 +25,7 @@ import {
 import {
   agentSetConfigRule,
   permissionResponseRule,
+  settingsGetRule,
 } from './remote-param-rules';
 import {
   redactApiKeyStatus,
@@ -162,6 +163,20 @@ describe('remote capability registry', () => {
       policy: 'shared',
       params: permissionResponseRule,
     });
+    expect(remotePolicyOf('settings:get')).toEqual({
+      policy: 'shared',
+      params: settingsGetRule,
+    });
+  });
+
+  it('keeps every other settings write and bulk read on the desktop', () => {
+    for (const method of [
+      'settings:set',
+      'settings:export',
+      'settings:import',
+    ] as const) {
+      expect(remotePolicyOf(method)).toEqual({ policy: 'host-only' });
+    }
   });
 
   it.each(['missing:method', 'constructor', '__proto__', 'toString'])(

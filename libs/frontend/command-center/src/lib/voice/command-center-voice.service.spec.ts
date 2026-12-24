@@ -4,7 +4,11 @@ import {
   COMMAND_CENTER_ENDPOINT_MS_KEY,
   COMMAND_CENTER_SEND_WAIT_MS_KEY,
 } from '@ptah-extension/core';
-import { VoiceOwnerService } from '@ptah-extension/chat-state';
+import {
+  ConfirmationDialogService,
+  VoiceOwnerService,
+} from '@ptah-extension/chat-state';
+import { CloudSpeechConsentService } from '@ptah-extension/chat';
 import { CommandCenterPageComponent } from '../components/command-center-page.component';
 import { CommandCenterProjectionSource } from '../components/command-center-projection.source';
 import { createHarness } from '../integration/integration-harness.testing';
@@ -12,6 +16,7 @@ import { CommandCenterVoiceService } from './command-center-voice.service';
 import {
   CaptureError,
   PcmCapture,
+  summarizeVoiceProviders,
   VoiceSessionLoop,
 } from '@ptah-extension/live-voice';
 
@@ -41,25 +46,56 @@ describe('CommandCenterVoiceService', () => {
     URL.revokeObjectURL = revoke;
   });
 
-  async function prepare() {
-    const h = createHarness();
-    const page = h.fixture.componentInstance.page;
-    const service = TestBed.inject(CommandCenterVoiceService);
-    const port = TestBed.inject(VoiceOwnerService);
-    h.rpc.call.mockImplementation(async (method) => ({
+  /**
+   * Answers the next call of one method. Every other call, such as the
+   * consent check that runs before a clip or a sentence, keeps its answer.
+   */
+  function answerOnce(
+    rpc: { call: jest.Mock },
+    method: string,
+    answer: () => unknown,
+  ): void {
+    const previous = rpc.call.getMockImplementation();
+    let used = false;
+    rpc.call.mockImplementation((called: string, ...rest: unknown[]) => {
+      if (!used && called === method) {
+        used = true;
+        return answer();
+      }
+      return previous?.(called, ...rest);
+    });
+  }
+
+  type Provider = 'local' | 'elevenlabs';
+
+  /** What the host answers: the provider setup, a transcript and speech. */
+  function answerWith(
+    rpc: { call: jest.Mock },
+    stt: Provider = 'local',
+    tts: Provider = 'local',
+  ): void {
+    rpc.call.mockImplementation(async (method: string) => ({
       success: true,
       data: {
         ok: true,
         config: {
-          sttProvider: 'local',
-          ttsProvider: 'local',
+          sttProvider: stt,
+          ttsProvider: tts,
           local: { sttDownloaded: true, ttsDownloaded: true },
-          elevenlabs: { apiKeyConfigured: false },
+          elevenlabs: { apiKeyConfigured: true, sttModelId: 'm', voiceId: 'v' },
         },
         transcript: 'Check the build.',
         ...(method === 'voice:synthesize' ? clip : {}),
       },
     }));
+  }
+
+  async function prepare(stt: Provider = 'local', tts: Provider = 'local') {
+    const h = createHarness();
+    const page = h.fixture.componentInstance.page;
+    const service = TestBed.inject(CommandCenterVoiceService);
+    const port = TestBed.inject(VoiceOwnerService);
+    answerWith(h.rpc, stt, tts);
     await page.open();
     page.coordinator.chooseCurrentTab();
     const tabId = page.store.markedTabId() ?? '';
@@ -220,7 +256,7 @@ describe('CommandCenterVoiceService', () => {
       const pending = new Promise<void>((resolve) => {
         finishTranscription = resolve;
       });
-      rpc.call.mockImplementationOnce(async () => {
+      answerOnce(rpc, 'voice:transcribe', async () => {
         await pending;
         return {
           success: true,
@@ -450,7 +486,7 @@ describe('CommandCenterVoiceService', () => {
       }>((resolve) => {
         resolvePeerSynth = resolve;
       });
-      rpc.call.mockImplementationOnce(() => peerSynth);
+      answerOnce(rpc, 'voice:synthesize', () => peerSynth);
       pulses.set([
         {
           tabId,
@@ -840,6 +876,237 @@ describe('CommandCenterVoiceService', () => {
       TestBed.tick();
 
       expect(setContinueWindowMs).toHaveBeenCalledWith(6700);
+    });
+  });
+
+  describe('cloud speech consent', () => {
+    function dialog(answer: boolean) {
+      return jest
+        .spyOn(TestBed.inject(ConfirmationDialogService), 'confirm')
+        .mockResolvedValue(answer);
+    }
+    const calls = (rpc: { call: jest.Mock }, method: string) =>
+      rpc.call.mock.calls.filter(([called]) => called === method);
+
+    it('asks nothing when all speech is local', async () => {
+      const { h, page } = await prepare();
+      const confirm = dialog(false);
+      expect(await page.startVoice()).toBe(true);
+      expect(confirm).not.toHaveBeenCalled();
+      expect(calls(h.rpc, 'voice:synthesize')).toHaveLength(0);
+    });
+
+    it('asks before the microphone opens when only text-to-speech is cloud', async () => {
+      const { h, page } = await prepare('local', 'elevenlabs');
+      const confirm = dialog(false);
+
+      expect(await page.startVoice()).toBe(false);
+
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(confirm.mock.calls[0][0].message).toContain(
+        'will be sent to ElevenLabs to be spoken',
+      );
+      // A refusal opens nothing and sends nothing; typing still works.
+      expect(PcmCapture.prototype.start).not.toHaveBeenCalled();
+      expect(page.store.voiceActive()).toBe(false);
+      expect(calls(h.rpc, 'voice:synthesize')).toHaveLength(0);
+      expect(calls(h.rpc, 'voice:transcribe')).toHaveLength(0);
+    });
+
+    it('asks before the microphone opens when only speech-to-text is cloud', async () => {
+      const { page } = await prepare('elevenlabs', 'local');
+      const confirm = dialog(false);
+
+      expect(await page.startVoice()).toBe(false);
+
+      expect(confirm.mock.calls[0][0].message).toContain(
+        'Your voice will be sent to ElevenLabs',
+      );
+      expect(PcmCapture.prototype.start).not.toHaveBeenCalled();
+    });
+
+    it('asks once for a provider set, and again when the set changes', async () => {
+      const { h, page, service } = await prepare('local', 'elevenlabs');
+      const confirm = dialog(true);
+      expect(await page.startVoice()).toBe(true);
+      await service.endVoice();
+      // The next microphone opening is covered by the same answer.
+      expect(await page.startVoice()).toBe(true);
+      expect(confirm).toHaveBeenCalledTimes(1);
+
+      await service.endVoice();
+      answerWith(h.rpc, 'elevenlabs', 'elevenlabs');
+      expect(await page.startVoice()).toBe(true);
+      expect(confirm).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not take the voice from chat when voice ended while the question was open', async () => {
+      const { page, service, port } = await prepare('local', 'elevenlabs');
+      let answer: (value: boolean) => void = () => undefined;
+      jest
+        .spyOn(TestBed.inject(ConfirmationDialogService), 'confirm')
+        .mockReturnValue(new Promise<boolean>((resolve) => (answer = resolve)));
+      const chat = { toggleMute: jest.fn(), release: jest.fn(async () => {}) };
+      await port.claim('chat', 'chat-tab', chat);
+
+      const starting = page.startVoice();
+      await new Promise((r) => setTimeout(r, 0));
+      await service.endVoice();
+      answer(true);
+
+      expect(await starting).toBe(false);
+      expect(chat.release).not.toHaveBeenCalled();
+      expect(port.owner()?.surface).toBe('chat');
+    });
+
+    it('does not take the voice from chat when push-to-talk is released while the question is open', async () => {
+      const { page, port } = await prepare('local', 'elevenlabs');
+      let answer: (value: boolean) => void = () => undefined;
+      jest
+        .spyOn(TestBed.inject(ConfirmationDialogService), 'confirm')
+        .mockReturnValue(new Promise<boolean>((resolve) => (answer = resolve)));
+      const chat = { toggleMute: jest.fn(), release: jest.fn(async () => {}) };
+      await port.claim('chat', 'chat-tab', chat);
+      await page.voice.setMicMode('ptt');
+
+      const pressed = page.voice.startPtt();
+      await new Promise((r) => setTimeout(r, 0));
+      await page.voice.releasePtt();
+      answer(true);
+
+      expect(await pressed).toBe(false);
+      expect(chat.release).not.toHaveBeenCalled();
+      expect(port.owner()?.surface).toBe('chat');
+    });
+
+    it('keeps the question open after a push-to-talk release and stores the answer', async () => {
+      const { page } = await prepare('local', 'elevenlabs');
+      let answer: (value: boolean) => void = () => undefined;
+      const confirm = jest
+        .spyOn(TestBed.inject(ConfirmationDialogService), 'confirm')
+        .mockReturnValue(new Promise<boolean>((resolve) => (answer = resolve)));
+      await page.voice.setMicMode('ptt');
+
+      const pressed = page.voice.startPtt();
+      await new Promise((r) => setTimeout(r, 400));
+      await page.voice.releasePtt();
+      // The question is still there after the release and after the poll interval.
+      await new Promise((r) => setTimeout(r, 400));
+      const signal = confirm.mock.calls[0]?.[0].signal;
+      expect(signal?.aborted).toBe(false);
+      answer(true);
+      expect(await pressed).toBe(false);
+
+      // The answer was kept: the next press asks nothing.
+      const again = page.voice.startPtt();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(confirm).toHaveBeenCalledTimes(1);
+      await page.voice.releasePtt();
+      await again;
+    });
+
+    it('shares the answer with live voice in chat', async () => {
+      const { page } = await prepare('local', 'elevenlabs');
+      const confirm = dialog(true);
+      const chatAsk = TestBed.inject(CloudSpeechConsentService);
+      expect(
+        await chatAsk.allows(
+          summarizeVoiceProviders({
+            sttProvider: 'local',
+            ttsProvider: 'elevenlabs',
+            local: { sttDownloaded: true, ttsDownloaded: true },
+            elevenlabs: { apiKeyConfigured: true },
+          } as never),
+          { valid: () => true },
+        ),
+      ).toBe(true);
+
+      expect(await page.startVoice()).toBe(true);
+
+      expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends no reply text to a provider that became cloud, until the user agrees', async () => {
+      const { rpc, page, tabId, pulses } = await start();
+      const confirm = dialog(false);
+      // The user changes the provider while voice is on.
+      answerWith(rpc, 'local', 'elevenlabs');
+      const reply = async (seq: number, text: string) => {
+        pulses.set([
+          {
+            tabId,
+            seq,
+            classification: 'success',
+            lastAssistantMessage: text,
+          },
+        ]);
+        TestBed.tick();
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        TestBed.tick();
+      };
+
+      await reply(1, 'The build passed.');
+
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(calls(rpc, 'voice:synthesize')).toHaveLength(0);
+      expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+      // The output is off and says why; the reply stays readable.
+      expect(page.store.muted()).toBe(true);
+      expect(page.store.toast()?.message).toContain('declined');
+
+      // Turning the sound on asks again, and an answer of yes sends the text.
+      confirm.mockResolvedValue(true);
+      page.voice.toggleOutputMute();
+      await reply(2, 'The tests passed.');
+      expect(confirm).toHaveBeenCalledTimes(2);
+      expect(calls(rpc, 'voice:synthesize')).toHaveLength(1);
+      expect(calls(rpc, 'voice:synthesize')[0][1]).toMatchObject({
+        expectedProviderId: 'elevenlabs',
+      });
+    });
+
+    it('closes a clip question on preemption and keeps the typed draft with a notice', async () => {
+      const { rpc, page, port } = await start();
+      page.voice.editDraft('typed first');
+      answerWith(rpc, 'elevenlabs', 'local');
+      const pending = page.voice['onClip'](clip);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const dialogs = TestBed.inject(ConfirmationDialogService);
+      expect(dialogs.isOpen()).toBe(true);
+      await port.claim('chat', 'next', {
+        release: async () => undefined,
+        toggleMute: jest.fn(),
+      });
+      await pending;
+      expect(dialogs.isOpen()).toBe(false);
+      dialogs.handleConfirm();
+      expect(calls(rpc, 'voice:transcribe')).toHaveLength(0);
+      expect(page.store.draft().text).toBe('typed first');
+      expect(page.store.toast()?.message).toContain('recording was dropped');
+    });
+
+    it('keeps a clip when speech-to-text became cloud and the user refuses', async () => {
+      const { rpc, page } = await start();
+      const confirm = dialog(false);
+      answerWith(rpc, 'elevenlabs', 'local');
+
+      await page.voice['onClip'](clip);
+
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(calls(rpc, 'voice:transcribe')).toHaveLength(0);
+
+      // The clip is still in the draft. After the user agrees, a retry sends it.
+      const slot = page.store
+        .draft()
+        .segments.find((segment) => segment.kind === 'clip');
+      if (slot?.kind !== 'clip') throw new Error('the clip was dropped');
+      confirm.mockResolvedValue(true);
+      await page.voice.retryClip(slot.id);
+      expect(calls(rpc, 'voice:transcribe')).toHaveLength(1);
+      expect(calls(rpc, 'voice:transcribe')[0][1]).toMatchObject({
+        audioBase64: clip.audioBase64,
+        expectedProviderId: 'elevenlabs',
+      });
     });
   });
 });
