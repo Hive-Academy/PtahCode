@@ -50,6 +50,7 @@ const settings: Record<string, unknown> = {
   'llm.defaultProvider': providerId,
   'provider.openrouter.baseUrl': 'https://example.invalid/v1',
   'webSearch.providers': ['tavily'], 'webSearch.maxResults': 7,
+  'canvas.maxRunningSessions': 15,
 };
 const read = (key: string, fallback?: unknown) => settings[key] ?? fallback;
 const scopeResolver = {
@@ -888,6 +889,7 @@ export const REMOTE_LEAK_FIXTURES: Record<RemoteReachableMethod, LeakFixture> = 
     pushUrl: 'https://example.invalid/r.git' }] }),
   'chat:queued-list': drive(queued, { items: [{ ...message, files: ['(host file)'],
     images: [{ mediaType: 'image/png', data: '' }] }] }, { sessionId: id, tabId: id }),
+  'settings:get': drive(motion, { success: true, value: 15 }, { key: 'canvas.maxRunningSessions' }),
   'settings:getMotion': drive(motion, { success: true, preference: 'always' }),
   'settings:setMotion': drive(motion, success, { preference: 'always' }),
   'gateway:status': drive(gateway, { enabled: true, adapters: [{ platform, running: true }] }),
