@@ -8,6 +8,10 @@
 
 export const REDACTED = '[REDACTED]';
 
+/** Matches each letter in either case, so the rules run without the `i` flag. */
+const anyCase = (name: string): string =>
+  name.replace(/[a-z]/g, (c) => `[${c}${c.toUpperCase()}]`);
+
 const KEY_NAMES = [
   'api[_-]?key',
   'x-api-key',
@@ -23,15 +27,36 @@ const KEY_NAMES = [
   'passwd',
   'pwd',
   'private[_-]?key',
-].join('|');
+]
+  .map(anyCase)
+  .join('|');
 
 /**
  * A credential name inside a longer identifier: `GITHUB_TOKEN`,
- * `OPENAI_API_KEY`, `client_secret_value`. Extra segments are allowed only
- * when `_` or `-` separates them, so `author` and `tokens` stay ordinary
- * words. The look-around keeps the match linear, and the suffix is bounded.
+ * `OPENAI_API_KEY`, `client_secret_value`, `dbPassword`. The name starts at a
+ * non-alphanumeric character or at a camelCase boundary (a lower-case letter
+ * or digit, then an upper-case letter). Extra segments after it are allowed
+ * only when `_` or `-` separates them, so `author`, `tokens`, `tokenizer`,
+ * `passwordField` and `secretary` stay ordinary words. The look-around keeps
+ * the match linear, and the suffix is bounded.
  */
-const KEY_PATTERN = `(?<![A-Za-z0-9])(?:${KEY_NAMES})(?:[_-][A-Za-z0-9_-]{0,64})?(?![A-Za-z0-9])`;
+const KEY_PATTERN = `(?:(?<![A-Za-z0-9])|(?<=[a-z0-9])(?=[A-Z]))(?:${KEY_NAMES})(?:[_-][A-Za-z0-9_-]{0,64})?(?![A-Za-z0-9])`;
+
+/**
+ * An optional type annotation before the assignment sign:
+ * `password: string = 'x'`. It counts only when `=` follows it (after a space,
+ * or directly before a quote), so `password: abc==` keeps its value shape.
+ * Every repetition is bounded.
+ */
+const TYPE_NAME = '[A-Za-z_][A-Za-z0-9_.<>\\[\\]]{0,32}';
+const TYPE_UNION = `${TYPE_NAME}(?:\\s?\\|\\s?${TYPE_NAME}){0,3}`;
+const TYPE_ANNOTATION = `(?:\\s{0,8}:\\s{0,8}${TYPE_UNION}(?=\\s+=|=["']))?`;
+
+/** The assignment sign: `:`, `=` or `:=`. */
+const ASSIGN = '\\s*(?::=|:(?!=)|=(?!=))\\s*';
+
+/** The key, its optional quote and type annotation, and the sign. */
+const KEY_PREFIX = `${KEY_PATTERN}["']?${TYPE_ANNOTATION}${ASSIGN}`;
 
 /** Ordered: the structural rules run before the token-shape rules. */
 const RULES: ReadonlyArray<{
@@ -61,16 +86,17 @@ const RULES: ReadonlyArray<{
   // the repetition is linear.
   {
     pattern: new RegExp(
-      `(${KEY_PATTERN}["']?\\s*[:=]\\s*)(["'])(?:(?!\\2)[^\\\\]|\\\\[\\s\\S])*\\2?`,
-      'gi',
+      `(${KEY_PREFIX})(["'])(?:(?!\\2)[^\\\\]|\\\\[\\s\\S])*\\2?`,
+      'g',
     ),
     replace: `$1$2${REDACTED}$2`,
   },
-  // An unquoted value: `api_key=abc`, `token: abc`.
+  // An unquoted value: `api_key=abc`, `token: abc`. A word before ` =` is a
+  // type annotation (`password: string = 'x'`), not the value.
   {
     pattern: new RegExp(
-      `(${KEY_PATTERN}["']?\\s*[:=]\\s*)(?!["'])[^\\s&,;'"]+`,
-      'gi',
+      `(${KEY_PREFIX})(?!["'])(?!${TYPE_UNION}\\s+=(?!=))[^\\s&,;'"]+`,
+      'g',
     ),
     replace: `$1${REDACTED}`,
   },
