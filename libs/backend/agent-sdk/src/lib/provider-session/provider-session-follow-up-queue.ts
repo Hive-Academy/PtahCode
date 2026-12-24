@@ -165,9 +165,10 @@ export class ProviderSessionFollowUpQueue {
 
   /**
    * The provider refused a new permission level. A turn that was already held
-   * must not start by itself in the old level.
+   * must not start by itself in the old level. True when a follow-up of the
+   * user failed, because its state shows the reason.
    */
-  refuseHeld(session: Session, error: unknown): void {
+  refuseHeld(session: Session, error: unknown): boolean {
     const held = [...(this.queues.get(session) ?? [])];
     this.queues.delete(session);
     // A steer that still prepares its text is held too.
@@ -188,6 +189,7 @@ export class ProviderSessionFollowUpQueue {
         );
       item.waiter?.reject(this.deps.failure(error, 'permission'));
     }
+    return held.some((item) => item.followUp !== undefined);
   }
 
   /** The session closed: every held turn fails. */

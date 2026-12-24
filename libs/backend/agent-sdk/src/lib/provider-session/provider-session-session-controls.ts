@@ -47,14 +47,41 @@ interface SessionControlsDependencies {
   /** The cached process while the pool still holds it (else forgotten). */
   current(session: Session): ProviderSession | undefined;
   failure(error: unknown, operation: string): ProviderSessionChatAdapterError;
-  /** Fail the held turns after the provider refused a permission level. */
-  onPermissionRefused?(session: Session, error: unknown): void;
+  /**
+   * Fail the held turns after the provider refused a permission level. True
+   * when the user was told that a queued message was not sent.
+   */
+  onPermissionRefused?(session: Session, error: unknown): boolean;
   /** Fail the follow-ups and peer turns still queued for a closing session. */
   rejectQueued(session: Session): void;
 }
 
-const PERMISSION_LEVELS: ReadonlySet<string> =
-  new Set<ProviderSessionPermission>(['plan', 'ask', 'auto-edit', 'yolo']);
+/** From the lowest level to the highest. */
+const PERMISSION_ORDER: readonly ProviderSessionPermission[] = [
+  'plan',
+  'ask',
+  'auto-edit',
+  'yolo',
+];
+const PERMISSION_LEVELS: ReadonlySet<string> = new Set(PERMISSION_ORDER);
+
+const PERMISSION_REFUSED_NOTICE =
+  'The new permission level was not applied, so this message was not sent. ' +
+  'The chat can still use its previous level. Set the level again, or send the message again to continue.';
+
+/** An unknown current level counts as the highest one. */
+function isLower(
+  next: ProviderSessionPermission,
+  current: ProviderSessionPermission = 'yolo',
+): boolean {
+  return PERMISSION_ORDER.indexOf(next) < PERMISSION_ORDER.indexOf(current);
+}
+
+interface RequestedPermission {
+  readonly level: ProviderSessionPermission;
+  /** This change, or one still pending before it, lowers the level. */
+  readonly lowers: boolean;
+}
 
 function isProviderSessionPermission(
   level: string,
@@ -69,8 +96,16 @@ function isProviderSessionPermission(
  */
 export class ProviderSessionSessionControls {
   private readonly permissionChanges = new WeakMap<Session, Promise<void>>();
+  /** The last permission level the user requested, until it is answered. */
+  private readonly requestedPermissions = new WeakMap<
+    Session,
+    RequestedPermission
+  >();
   /** The last permission change, if the process refused it. */
-  private readonly refusedPermissions = new WeakMap<Session, unknown>();
+  private readonly refusedPermissions = new WeakMap<
+    Session,
+    { readonly error: unknown; readonly lowers: boolean }
+  >();
   /** What the last process said about its model, for a chat without one. */
   private readonly effortSupport = new WeakMap<
     Session,
@@ -332,18 +367,40 @@ export class ProviderSessionSessionControls {
       );
     const permission = level;
     const session = this.deps.session(id);
+    const pending = this.requestedPermissions.get(session);
+    const current =
+      session.settings.permission ??
+      session.inheritedPermission ??
+      session.live?.getPermission?.();
+    const lowers =
+      isLower(permission, current) ||
+      (pending !== undefined &&
+        (pending.lowers || isLower(permission, pending.level)));
+    const requested: RequestedPermission = { level: permission, lowers };
+    this.requestedPermissions.set(session, requested);
     await this.changePermission(session, async () => {
       try {
         await this.apply(session, 'permission', (live) =>
           live.setPermission(permission),
         );
+        this.refusedPermissions.delete(session);
+        session.settings = { ...session.settings, permission };
       } catch (error) {
-        this.refusedPermissions.set(session, error);
-        this.deps.onPermissionRefused?.(session, error);
+        const starting = session.busy && session.turnId === undefined;
+        const told = this.deps.onPermissionRefused?.(session, error) === true;
+        // The user already knows, and no other turn waits for this change.
+        if (told && !starting) this.refusedPermissions.delete(session);
+        else
+          this.refusedPermissions.set(session, {
+            error,
+            lowers:
+              lowers || this.refusedPermissions.get(session)?.lowers === true,
+          });
         throw error;
+      } finally {
+        if (this.requestedPermissions.get(session) === requested)
+          this.requestedPermissions.delete(session);
       }
-      this.refusedPermissions.delete(session);
-      session.settings = { ...session.settings, permission };
     });
   }
 
@@ -407,7 +464,9 @@ export class ProviderSessionSessionControls {
 
   /** The attached process has the level of the session and its model. */
   noteAttached(session: Session, live: ProviderSession): void {
-    this.refusedPermissions.delete(session);
+    // A refused lower level stays: the new process has the old, higher level.
+    if (!this.refusedPermissions.get(session)?.lowers)
+      this.refusedPermissions.delete(session);
     this.effortSupport.set(session, {
       model: session.settings.model,
       supported: live.capabilities().setEffort !== false,
@@ -416,7 +475,8 @@ export class ProviderSessionSessionControls {
 
   /**
    * Wait for changes queued while a replacement process was attaching. A turn
-   * must not start in the old mode after one of them was refused.
+   * must not start in the old mode after one of them was refused. A refusal
+   * stops one turn, with a notice, so it cannot block the chat for good.
    */
   async waitForPermissionChanges(session: Session): Promise<void> {
     for (;;) {
@@ -427,8 +487,33 @@ export class ProviderSessionSessionControls {
       });
       if (this.permissionChanges.get(session) === pending) break;
     }
-    if (this.refusedPermissions.has(session))
-      throw this.refusedPermissions.get(session);
+    const refused = this.refusedPermissions.get(session);
+    if (!refused) return;
+    this.refusedPermissions.delete(session);
+    void this.deps.ports
+      .publishNotice(
+        session.id,
+        providerSessionNotice(
+          session.id,
+          'permission',
+          PERMISSION_REFUSED_NOTICE,
+        ),
+      )
+      .catch(() => {
+        // degradation-audit: reported - the notice is best effort; the refused
+        // turn also rejects with the error.
+        this.deps.logger.warn('PROVIDER_PERMISSION_NOTICE_FAILED');
+      });
+    throw refused.error;
+  }
+
+  /** Hold a turn only for a lower level; a higher one applies when it can. */
+  async waitForLowerPermission(session: Session): Promise<void> {
+    if (
+      this.requestedPermissions.get(session)?.lowers ||
+      this.refusedPermissions.get(session)?.lowers
+    )
+      await this.waitForPermissionChanges(session);
   }
 
   async setSessionModel(

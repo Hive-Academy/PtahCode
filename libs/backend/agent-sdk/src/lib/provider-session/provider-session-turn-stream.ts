@@ -137,6 +137,8 @@ export interface ProviderSessionTurnDependencies {
     refreshInheritedPermission?: boolean,
     tabId?: string,
   ): Promise<ProviderSession>;
+  /** Resolves when no lower permission level is pending; rejects if refused. */
+  waitForLowerPermission(session: ProviderSessionChatSession): Promise<void>;
   stats(payload: ResultStatsPayload): void;
   /** Durable usage; absent on a host without a usage sink. */
   readonly usage?: Pick<ProviderSessionUsagePersistence, 'record'>;
@@ -216,6 +218,8 @@ export async function* streamProviderSessionTurn(
         }),
         ...(options.inboundPeer && { inboundPeer: options.inboundPeer }),
       };
+      // Last wait before the prompt: the level can change during those above.
+      await deps.waitForLowerPermission(session);
       if (session.closing || session.stopRequested || session.pendingInterrupt)
         throw new ProviderSessionChatAdapterError('cancelled', 'turn');
       events = live.events(subscription.signal)[Symbol.asyncIterator]();

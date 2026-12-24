@@ -1332,6 +1332,169 @@ describe('ProviderSessionChatAdapter', () => {
     await events;
   });
 
+  describe('permission change on an idle chat', () => {
+    async function idleYolo() {
+      const h = setup();
+      const { id, live } = await startCompleted(h);
+      await h.adapter.setSessionPermissionLevel(id, 'yolo');
+      live.setPermission.mockClear();
+      return { h, id, live };
+    }
+    /** Hold the next change until the spec answers it. */
+    function holdChange(live: FakeProviderSession) {
+      let accept!: () => void;
+      let refuse!: (error: Error) => void;
+      const answer = new Promise<void>((resolve, reject) => {
+        accept = resolve;
+        refuse = reject;
+      });
+      live.setPermission.mockImplementationOnce(async () => {
+        await answer;
+        return applied;
+      });
+      return { accept, refuse };
+    }
+    const refusalNotice = expect.arrayContaining([
+      expect.objectContaining({
+        delta: expect.stringContaining('permission level was not applied'),
+      }),
+    ]);
+
+    it('holds a message until a pending lower level is applied', async () => {
+      const { h, id, live } = await idleYolo();
+      const change = holdChange(live);
+      const lower = h.adapter.setSessionPermissionLevel(id, 'ask');
+      const send = h.adapter.sendMessageToSession(id, 'next');
+      await flush();
+      expect(live.prompt).toHaveBeenCalledTimes(1);
+      change.accept();
+      await Promise.all([lower, send]);
+      expect(live.prompt).toHaveBeenCalledTimes(2);
+      expect(h.adapter.getPermissionLevel(id)).toBe('ask');
+    });
+
+    it('holds a message when the level is lowered while its files resolve', async () => {
+      const { h, id, live } = await idleYolo();
+      let finishPath!: () => void;
+      const resolving = new Promise<void>((resolve) => (finishPath = resolve));
+      h.realpath.mockImplementationOnce(async (path) => {
+        await resolving;
+        return path;
+      });
+      const send = h.adapter.sendMessageToSession(id, 'next', {
+        files: [`${seed.workspacePath}/a.ts`],
+      });
+      await flush();
+      expect(h.realpath).toHaveBeenCalled();
+      const change = holdChange(live);
+      const lower = h.adapter.setSessionPermissionLevel(id, 'ask');
+      finishPath();
+      await flush();
+      expect(live.prompt).toHaveBeenCalledTimes(1);
+      change.accept();
+      await Promise.all([lower, send]);
+      expect(live.prompt).toHaveBeenCalledTimes(2);
+    });
+
+    it('refuses the waiting message with a notice when the lower level fails', async () => {
+      const { h, id, live } = await idleYolo();
+      const change = holdChange(live);
+      const lower = expect(
+        h.adapter.setSessionPermissionLevel(id, 'ask'),
+      ).rejects.toThrow();
+      const send = expectCode(
+        h.adapter.sendMessageToSession(id, 'next'),
+        'runtime-failed',
+      );
+      await flush();
+      change.refuse(new Error('refused'));
+      await Promise.all([lower, send]);
+      expect(live.prompt).toHaveBeenCalledTimes(1);
+      expect(h.ports.publishNotice).toHaveBeenCalledWith(id, refusalNotice);
+    });
+
+    it.each([{ replaced: false }, { replaced: true }])(
+      'refuses one message after a failed lower level, then works (process replaced: $replaced)',
+      async ({ replaced }) => {
+        const { h, id, live } = await idleYolo();
+        live.setPermission.mockRejectedValueOnce(new Error('refused'));
+        await expect(
+          h.adapter.setSessionPermissionLevel(id, 'ask'),
+        ).rejects.toThrow();
+        if (replaced) h.pool.delete(id);
+        await expectCode(
+          h.adapter.sendMessageToSession(id, 'next'),
+          'runtime-failed',
+        );
+        const current = h.lives[h.lives.length - 1];
+        const before = replaced ? 0 : 1;
+        expect(current.prompt).toHaveBeenCalledTimes(before);
+        expect(h.ports.publishNotice).toHaveBeenCalledTimes(1);
+        expect(h.ports.publishNotice).toHaveBeenCalledWith(id, refusalNotice);
+
+        await h.adapter.sendMessageToSession(id, 'again');
+        expect(current.prompt).toHaveBeenCalledTimes(before + 1);
+      },
+    );
+
+    it('starts the message at the last of several requested levels', async () => {
+      const { h, id, live } = await idleYolo();
+      const change = holdChange(live);
+      const first = expect(
+        h.adapter.setSessionPermissionLevel(id, 'ask'),
+      ).rejects.toThrow();
+      const last = holdChange(live);
+      const second = h.adapter.setSessionPermissionLevel(id, 'auto-edit');
+      const send = h.adapter.sendMessageToSession(id, 'next');
+      change.refuse(new Error('refused'));
+      await first;
+      await flush();
+      expect(live.prompt).toHaveBeenCalledTimes(1);
+      last.accept();
+      await Promise.all([second, send]);
+      expect(live.prompt).toHaveBeenCalledTimes(2);
+      expect(h.adapter.getPermissionLevel(id)).toBe('auto-edit');
+      expect(h.ports.publishNotice).not.toHaveBeenCalled();
+    });
+
+    it('does not hold or refuse a message for a higher level', async () => {
+      const h = setup();
+      const { id, live } = await startCompleted(h);
+      await h.adapter.setSessionPermissionLevel(id, 'ask');
+      const change = holdChange(live);
+      const raise = expect(
+        h.adapter.setSessionPermissionLevel(id, 'yolo'),
+      ).rejects.toThrow();
+      await h.adapter.sendMessageToSession(id, 'next');
+      expect(live.prompt).toHaveBeenCalledTimes(2);
+      live.emit({
+        type: 'terminal',
+        status: 'completed',
+        disposition: 'reusable',
+      });
+      change.refuse(new Error('refused'));
+      await raise;
+      await flush();
+      await h.adapter.sendMessageToSession(id, 'again');
+      expect(live.prompt).toHaveBeenCalledTimes(3);
+    });
+
+    it('cancels the waiting message when the chat closes', async () => {
+      const { h, id, live } = await idleYolo();
+      const change = holdChange(live);
+      const lower = h.adapter.setSessionPermissionLevel(id, 'ask');
+      const send = expectCode(
+        h.adapter.sendMessageToSession(id, 'next'),
+        'cancelled',
+      );
+      await flush();
+      await h.adapter.closeSession(id);
+      change.accept();
+      await Promise.all([lower, send]);
+      expect(live.prompt).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('does not start the waiting turn after a refused permission change', async () => {
     const h = setup({ readSavedPermissionLevel: () => 'yolo' });
     jest.mocked(h.ports.prepare).mockResolvedValue({

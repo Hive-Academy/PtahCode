@@ -152,6 +152,8 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
       realpath,
       live: (session, refreshInheritedPermission, tabId) =>
         this.live(session, refreshInheritedPermission, tabId),
+      waitForLowerPermission: (session) =>
+        this.controls.waitForLowerPermission(session),
       stats: (payload) => this.stats?.(payload),
       usage: this.usage,
       pricingReady,
