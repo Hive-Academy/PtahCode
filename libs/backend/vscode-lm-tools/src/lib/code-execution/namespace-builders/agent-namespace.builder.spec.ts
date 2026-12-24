@@ -525,7 +525,7 @@ describe('buildAgentNamespace — spawn (non-ptahCli)', () => {
     expect(mocks.processManager.spawn).toHaveBeenCalledTimes(1);
   });
 
-  it('tells a limited child that its lane loads no project instructions', async () => {
+  it('tells a limited child that project settings are not loaded and a Claude lane gets the project CLAUDE.md as text', async () => {
     const { deps, mocks } = makeDeps();
     (mocks.processManager as unknown as { findAgentInfo: jest.Mock }).findAgentInfo = jest.fn(() => ({
       limitedByChild: true,
@@ -535,7 +535,7 @@ describe('buildAgentNamespace — spawn (non-ptahCli)', () => {
     const result = await runWithMcpRequestContext({ callerAgentId: 'lane-1' }, () =>
       buildAgentNamespace(deps).spawn({ workingDirectory: '/work/tree', task: 't', cli: 'claude', pinReason: 'test pin' } as never),
     );
-    expect((result as { notice?: string }).notice).toContain('project settings are not loaded. A Claude lane gets the project CLAUDE.md as plain text');
+    expect((result as { notice?: string }).notice).toContain('project settings are not loaded. A Claude lane gets the project CLAUDE.md, when the lane directory has one, as plain text');
     const { deps: freeDeps, mocks: freeMocks } = makeDeps();
     freeMocks.processManager.spawn.mockResolvedValue({ agentId: 'a2', status: 'running' });
     const free = await buildAgentNamespace(freeDeps).spawn({ task: 't', cli: 'claude', pinReason: 'test pin' } as never);
