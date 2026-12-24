@@ -164,17 +164,26 @@ const BARE_OKLCH = /^(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none)\s+(?:[+-]?(?:\d+(?:
 let nonce = null;
 let pendingUrl = null;
 let lastSent = '';
+const textRange = document.createRange();
+const bottomOf = (node) => {
+  if (node.nodeType === Node.TEXT_NODE) {
+    if (!node.nodeValue.trim()) return 0;
+    textRange.selectNodeContents(node);
+    return textRange.getBoundingClientRect().bottom + scrollY;
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) return 0;
+  const style = getComputedStyle(node);
+  if (style.display === 'none' || style.position === 'fixed') return 0;
+  if (style.display === 'contents') {
+    return Math.max(0, ...Array.from(node.childNodes, bottomOf));
+  }
+  const box = node.getBoundingClientRect();
+  return box.top + scrollY + Math.max(box.height, node.scrollHeight) + (parseFloat(style.marginBottom) || 0);
+};
 const contentHeight = () => {
   const body = document.body;
   const own = getComputedStyle(body);
-  let bottom = 0;
-  for (const child of body.children) {
-    const style = getComputedStyle(child);
-    if (style.display === 'none' || style.position === 'fixed') continue;
-    const box = child.getBoundingClientRect();
-    const top = box.top + scrollY;
-    bottom = Math.max(bottom, top + Math.max(box.height, child.scrollHeight) + (parseFloat(style.marginBottom) || 0));
-  }
+  const bottom = Math.max(0, ...Array.from(body.childNodes, bottomOf));
   const tail = ['paddingBottom', 'borderBottomWidth', 'marginBottom']
     .reduce((sum, key) => sum + (parseFloat(own[key]) || 0), 0);
   return Math.ceil(bottom + tail);

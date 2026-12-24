@@ -1,8 +1,8 @@
 {
   "$schema": "https://ptah.live/schemas/content-manifest.json",
   "version": "1.0.0",
-  "contentHash": "sha256:bcb17d579bdea6df0ea578b1e8d65c5bef9e822d74dc1f98ccfa245a4ae7b0ba",
-  "generatedAt": "2026-12-24T13:25:47.171Z",
+  "contentHash": "sha256:75670af864535c7c9dc497e13d7858022cc8a4c98182c20e4651ff79f8b706b0",
+  "generatedAt": "2026-12-24T13:32:15.566Z",
   "baseUrl": "https://raw.githubusercontent.com/Hive-Academy/PtahCode/main",
   "plugins": {
     "basePath": "plugins",
