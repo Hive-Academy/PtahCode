@@ -170,7 +170,11 @@ const lowest = (nodes) => {
   for (const node of nodes) max = Math.max(max, bottomOf(node));
   return max;
 };
-const halfLeading = (style) => Math.max(0, ((parseFloat(style.lineHeight) || 0) - (parseFloat(style.fontSize) || 0)) / 2);
+const halfLeading = (style) => {
+  const lineHeight = parseFloat(style.lineHeight);
+  if (!lineHeight) return 1;
+  return Math.max(0, (lineHeight - (parseFloat(style.fontSize) || 0)) / 2);
+};
 const bottomOf = (node) => {
   if (node.nodeType === Node.TEXT_NODE) {
     if (!node.nodeValue.trim()) return 0;
