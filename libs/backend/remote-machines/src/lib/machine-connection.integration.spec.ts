@@ -8,10 +8,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connect as netConnect } from 'node:net';
 import WebSocket from 'ws';
+import { NullSessionDriverLock } from '@ptah-extension/platform-core';
+import type { EventFrame, WorkerClient } from '@ptah-extension/worker-protocol';
 import {
   createWorkerServer,
   PairingWindow,
+  SessionEventLog,
+  SessionFanOut,
+  SessionLogWriter,
   TokenStore,
+  Transcript,
   WorkspaceRegistry,
   workerPaths,
   type WorkerServer,
@@ -217,4 +223,94 @@ it('revokes on the live exchange client before reconnecting with the prior grant
   } finally {
     pairing.close();
   }
+}, 15000);
+
+it('restarts from the log start when the real Transcript answers a cursor past the head of the same epoch', async () => {
+  directory = await mkdtemp(join(tmpdir(), 'ptah-machine-replay-'));
+  const log = await SessionEventLog.open(workerPaths(directory), 's');
+  const writer = new SessionLogWriter(log, new SessionFanOut(), {
+    onAppendFailed: jest.fn(),
+  });
+  const transcript = new Transcript(
+    { readForResume: async () => ({ events: [] }) },
+    new NullSessionDriverLock(),
+    {
+      kind: 'worker',
+      hostname: 'host',
+      pid: 1,
+      label: 'worker',
+      acquiredAt: '',
+      responding: true,
+    },
+  );
+  await transcript.baseline('s', writer);
+  const head = log.head;
+  const attaches: Array<{ afterSeq: number; epoch?: string }> = [];
+  const wires: Array<{
+    onEvent(frame: EventFrame): void;
+    onClose(code: number): void;
+  }> = [];
+  connection = new MachineConnection({
+    machineId: 'local',
+    alias: 'host',
+    token: 'secret',
+    workerMachineId: 'worker',
+    ptahVersion: '1',
+    random: () => 0.5,
+    setTimer: () => 0 as unknown as ReturnType<typeof setTimeout>,
+    clearTimer: () => undefined,
+    createClient: (callbacks) => {
+      wires.push(callbacks);
+      return {
+        connect: async () => undefined,
+        close: () => callbacks.onClose(1000),
+        call: async (method: string, params: unknown) => {
+          if (method === 'hello')
+            return {
+              protocol: 1,
+              worker: {
+                machineId: 'worker',
+                displayName: 'host',
+                ptahVersion: '1',
+              },
+            };
+          if (method === 'auth')
+            return {
+              role: 'client',
+              tokenId: 't',
+              grant: { machineId: 'worker', workspaceIds: [] },
+            };
+          const attach = params as { afterSeq: number; epoch?: string };
+          attaches.push(attach);
+          return transcript.attach('s', log, writer, attach.afterSeq, true);
+        },
+      } as unknown as WorkerClient;
+    },
+  });
+  await connection.connect();
+  await connection.attach('s');
+  // The controller applied events beyond the head the worker still has: the
+  // worker kept its epoch but lost the tail of its log.
+  wires[0].onEvent({
+    v: 1,
+    kind: 'evt',
+    sessionId: 's',
+    epoch: log.epoch,
+    seq: head + 5,
+    type: 'chat:chunk',
+    ts: Date.now(),
+    payload: {},
+  } as EventFrame);
+  wires[0].onClose(1006);
+  await connection.retry();
+  // The next reconnect resumes from the cursor that the restart set.
+  wires[1].onClose(1006);
+  await connection.retry();
+  expect(attaches.map((attach) => attach.afterSeq)).toEqual([
+    0,
+    head + 5,
+    0,
+    0,
+  ]);
+  await log.close();
 }, 15000);
