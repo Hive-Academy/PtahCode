@@ -15,6 +15,8 @@ The knowledge library lets agents search documents that you choose. It is on the
 6. Click **Review**. Exclude the documents that you do not want.
 7. Store the documents that you keep.
 
+If extraction did not finish, for example after **Stop**, Ptah does not store the documents. Prepare the source again, review all documents, and then store them.
+
 ## Turn on the base for a project
 
 Agents do not search a base until you turn it on for the project.

@@ -1,10 +1,9 @@
 # PtahCode v2.1.5 release notes
 
 <!--
-Draft, not published. Checked against main c28b156795. These PRs were not merged:
-1985 (head a5b71f08c9), 2000 (eb1c42ab4e), 1974 (0805f8b752). PR 2015 is now in main
-(78b1f539a3).
-The blueprint pull request is 2017 (head 52190352f7).
+Draft, not published. First check: main c28b156795 and the PR branches. PRs 1985, 2000,
+2015 and 2017 are now in main. PR 1974 and PR 2020 (head 825929c12a) are not merged, and
+more fix PRs can follow. Check the lines of the merged PRs again before the last push.
 Check their lines again after the merge. Remove the lines of a PR that does not ship.
 The release workflow writes the Windows notice and the generated PR list.
 Put the text below between the two. Start at "Ptah Desktop v2.1.5".
@@ -56,6 +55,9 @@ Ptah Desktop v2.1.5. These notes cover changes since v2.1.4.
 - Adding a remote machine that uses `sudo-rs` works. (#1988)
 - Documents with an empty source field no longer show `null` as their source. (#2009)
 - On macOS, if you close the window during a clone, a create or a GitHub CLI installation, the next window shows that work. (#2015)
+- Secret redaction also covers camelCase names and typed assignments. (#2020)
+- Knowledge library: if extraction did not finish, Ptah asks you to prepare the source again before it stores documents, so that only reviewed documents are stored. (#2020)
+- The New Project decision window keeps the chosen option when the page refreshes. (#2020)
 
 ## Please read
 

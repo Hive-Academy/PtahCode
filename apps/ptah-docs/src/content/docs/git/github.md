@@ -7,7 +7,7 @@ The **Project** step of Setup uses GitHub CLI (`gh`) to sign you in, to list you
 
 ## Install GitHub CLI
 
-If Ptah does not find GitHub CLI, the step shows **Install GitHub CLI**. Ptah installs its own copy in your user folder. A GitHub CLI that you installed yourself is used as it is.
+If Ptah does not find GitHub CLI, the step shows **Install GitHub CLI**. Ptah installs its own copy in your user folder. Ptah uses a GitHub CLI that you installed yourself, if its version is recent enough. If it is too old, the step shows **Update GitHub CLI**. Ptah then adds a newer copy and keeps yours.
 
 If Ptah cannot install it on your computer, install GitHub CLI yourself.
 
