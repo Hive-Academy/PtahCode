@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -270,15 +271,38 @@ describe('local-production packaging guard', () => {
         },
       );
 
-    /** A link can need a right that the host does not give. */
-    const link = (target: string, path: string, type?: 'junction'): boolean => {
+    /**
+     * A link can need a right that the host does not give, and some hosts
+     * ignore case in file names. A test that cannot run on the host is
+     * skipped, so that the report shows it and it never passes by default.
+     */
+    const probe = (run: (dir: string) => boolean): boolean => {
+      const dir = mkdtempSync(join(tmpdir(), 'ptah-host-probe-'));
       try {
-        symlinkSync(target, path, type);
-        return true;
+        return run(dir);
       } catch {
         return false;
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
       }
     };
+    const canLinkFiles = probe((dir) => {
+      writeFileSync(join(dir, 'file'), 'x');
+      symlinkSync(join(dir, 'file'), join(dir, 'link'));
+      return true;
+    });
+    const canLinkFolders = probe((dir) => {
+      mkdirSync(join(dir, 'folder'));
+      symlinkSync(join(dir, 'folder'), join(dir, 'link'), 'junction');
+      return true;
+    });
+    const isCaseSensitive = probe((dir) => {
+      writeFileSync(join(dir, 'file'), 'x');
+      return !existsSync(join(dir, 'FILE'));
+    });
+    const fileLinkIt = canLinkFiles ? it : it.skip;
+    const folderLinkIt = canLinkFolders ? it : it.skip;
+    const caseSensitiveIt = isCaseSensitive ? it : it.skip;
 
     it('accepts a valid signature at the exact path with an equal hash', () => {
       expect(() => check(packed)).not.toThrow();
@@ -340,49 +364,48 @@ describe('local-production packaging guard', () => {
       ).toThrow('Expected unsigned');
     });
 
-    it('checks the file itself, not a twin with another case', () => {
-      const twin = join(
-        unpackedRoot,
-        'resources',
-        'sandbox-runtime',
-        'NODE.EXE',
-      );
-      writeFileSync(twin, 'tampered binary');
-      // On a system that ignores case, the twin is the same file as `packed`.
-      if (readFileSync(packed, 'utf8') !== 'runtime binary') return;
-      expect(() => check(twin)).toThrow('Expected unsigned');
-    });
+    caseSensitiveIt(
+      'checks the file itself, not a twin with another case',
+      () => {
+        const twin = join(
+          unpackedRoot,
+          'resources',
+          'sandbox-runtime',
+          'NODE.EXE',
+        );
+        writeFileSync(twin, 'tampered binary');
+        expect(readFileSync(packed, 'utf8')).toBe('runtime binary');
+        expect(() => check(twin)).toThrow('Expected unsigned');
+      },
+    );
 
-    it('rejects a link in place of the runtime file', () => {
+    fileLinkIt('rejects a link in place of the runtime file', () => {
       rmSync(packed);
-      if (!link(source, packed)) return;
+      symlinkSync(source, packed);
       expect(() => check(packed)).toThrow('Expected unsigned');
     });
 
-    it('rejects a linked folder on the packed path', () => {
+    folderLinkIt('rejects a linked folder on the packed path', () => {
       const outside = join(root, 'outside');
       mkdirSync(outside);
       writeFileSync(join(outside, 'node.exe'), 'runtime binary');
       rmSync(join(unpackedRoot, 'resources', 'sandbox-runtime'), {
         recursive: true,
       });
-      if (
-        !link(
-          outside,
-          join(unpackedRoot, 'resources', 'sandbox-runtime'),
-          'junction',
-        )
-      )
-        return;
+      symlinkSync(
+        outside,
+        join(unpackedRoot, 'resources', 'sandbox-runtime'),
+        'junction',
+      );
       expect(() => check(packed)).toThrow('Expected unsigned');
     });
 
-    it('rejects a linked folder on the source path', () => {
+    folderLinkIt('rejects a linked folder on the source path', () => {
       const outside = join(root, 'outside-source');
       mkdirSync(outside);
       writeFileSync(join(outside, 'node.exe'), 'runtime binary');
       rmSync(join(sourceRoot, 'win-x64'), { recursive: true });
-      if (!link(outside, join(sourceRoot, 'win-x64'), 'junction')) return;
+      symlinkSync(outside, join(sourceRoot, 'win-x64'), 'junction');
       expect(() => check(packed)).toThrow('Expected unsigned');
     });
   });
