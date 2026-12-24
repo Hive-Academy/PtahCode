@@ -165,7 +165,6 @@ const more = (rows: Awaited<ReturnType<typeof compare>>) =>
 describe('limited child vs top-level session at the same level', () => {
   it('ask: lists the calls where the child is looser than the top-level session', async () => {
     const rows = await compare('ask');
-    console.log('ask', JSON.stringify(rows));
     expect(more(rows)).toEqual([
       'Write inside root',
       'Bash git status',
@@ -177,7 +176,6 @@ describe('limited child vs top-level session at the same level', () => {
 
   it('auto-edit: lists the calls where the child is looser than the top-level session', async () => {
     const rows = await compare('auto-edit');
-    console.log('auto-edit', JSON.stringify(rows));
     expect(more(rows)).toEqual([
       'Bash git status',
       'Ptah ptah_read_symbol',
@@ -188,7 +186,6 @@ describe('limited child vs top-level session at the same level', () => {
 
   it('plan: lists the calls where the child is looser than the top-level session', async () => {
     const rows = await compare('plan');
-    console.log('plan', JSON.stringify(rows));
     expect(more(rows)).toEqual(['Ptah ptah_read_symbol']);
   });
 
