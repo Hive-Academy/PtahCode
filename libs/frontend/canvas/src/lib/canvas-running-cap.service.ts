@@ -8,6 +8,8 @@ import {
 
 /** One read gives up after this long, so a hung host never holds a start. */
 export const SETTING_READ_DEADLINE_MS = 3000;
+/** The RPC call keeps its own, later timeout as a backstop for the read deadline. */
+const RPC_BACKSTOP_MS = 500;
 /** Waits before the first and the second retry of a failed read. */
 export const SETTING_RETRY_DELAYS_MS: readonly number[] = [2000, 5000];
 /**
@@ -108,10 +110,12 @@ export class CanvasRunningCapService {
   }
 
   private fetch(): Promise<ReadOutcome> {
-    // A newer read replaces the open one, and its deadline timer goes with it.
+    // A newer read replaces the open one: its deadline timer goes with it and
+    // its RPC call is aborted, so no call or timer stays pending.
     this.activeRead?.finish({ kind: 'failed' });
     return new Promise<ReadOutcome>((resolve) => {
       let done = false;
+      const abort = new AbortController();
       const read: ActiveRead = {
         finish: (outcome) => {
           if (done) return;
@@ -119,6 +123,8 @@ export class CanvasRunningCapService {
           clearTimeout(deadline);
           if (this.activeRead === read) this.activeRead = null;
           resolve(outcome);
+          // A call that already answered has no listener left, so this is a no-op then.
+          abort.abort();
         },
       };
       const deadline = setTimeout(
@@ -130,7 +136,12 @@ export class CanvasRunningCapService {
         .call(
           'settings:get',
           { key: RUNNING_CAP_SETTING_KEY },
-          { timeout: SETTING_READ_DEADLINE_MS },
+          // The RPC timeout is a backstop only: the read deadline above fires
+          // first and aborts the call, so the RPC service never logs a timeout.
+          {
+            timeout: SETTING_READ_DEADLINE_MS + RPC_BACKSTOP_MS,
+            signal: abort.signal,
+          },
         )
         .then(
           (result) =>
