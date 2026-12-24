@@ -7,6 +7,7 @@ import {
   input,
   output,
 } from '@angular/core';
+import { BrandMarkComponent } from '@ptah-extension/ui';
 import {
   ArrowRight,
   FolderGit2,
@@ -20,7 +21,7 @@ export type ProjectChoice = 'folder' | 'clone' | 'create';
 @Component({
   selector: 'ptah-project-choice-row',
   standalone: true,
-  imports: [LucideAngularModule],
+  imports: [BrandMarkComponent, LucideAngularModule],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <button
@@ -32,8 +33,11 @@ export type ProjectChoice = 'folder' | 'clone' | 'create';
       (click)="choose()"
     >
       <span class="icon" data-glass-surface="tile"
-        ><lucide-angular [img]="content().icon" aria-hidden="true"
-      /></span>
+        ><lucide-angular [img]="content().icon" aria-hidden="true" />
+        @if (choice() !== 'folder') {
+          <ptah-brand-mark brandSlug="github" label="GitHub" size="sm" />
+        }
+      </span>
       <span class="copy"
         ><strong>{{ content().title }}</strong
         ><span>{{ content().hint }}</span></span
@@ -51,6 +55,7 @@ export type ProjectChoice = 'folder' | 'clone' | 'create';
       align-items: center;
       gap: var(--ptah-space-3);
       width: 100%;
+      height: 100%;
       padding: var(--ptah-space-3);
       text-align: start;
       color: inherit;
@@ -71,8 +76,9 @@ export type ProjectChoice = 'folder' | 'clone' | 'create';
       border-color: oklch(var(--p));
     }
     .icon {
-      display: grid;
-      place-items: center;
+      display: flex;
+      align-items: center;
+      gap: var(--ptah-space-1);
       padding: var(--ptah-space-2);
       border-radius: var(--ptah-radius-control);
     }

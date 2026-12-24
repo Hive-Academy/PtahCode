@@ -17,6 +17,7 @@ import {
 import { GithubApi } from './github-api';
 import type {
   AccountGeneration,
+  CloneProgress,
   ExternalPagePort,
   FolderIdentity,
   FolderPickerPort,
@@ -189,6 +190,8 @@ export interface GithubOperationSnapshot {
   readonly stage: 'resolve' | 'create' | 'clone';
   readonly repository: GithubRepositoryRef;
   readonly childPath: string;
+  readonly cloneStartedAt?: number;
+  readonly cloneProgress?: CloneProgress;
   readonly remote?: { readonly url: string; readonly createdByPtah: boolean };
   readonly retainedPath?: string;
   readonly failure?: GithubFailure;
@@ -359,6 +362,14 @@ function projectOperation(view: RunnerOperationView): GithubOperationSnapshot {
       name: record.repository.name,
     },
     childPath: record.childPath,
+    ...(record.state === 'running' && record.cloneStartedAt !== undefined
+      ? {
+          cloneStartedAt: record.cloneStartedAt,
+          ...(record.cloneProgress
+            ? { cloneProgress: { ...record.cloneProgress } }
+            : {}),
+        }
+      : {}),
     ...(record.remote
       ? {
           remote: {

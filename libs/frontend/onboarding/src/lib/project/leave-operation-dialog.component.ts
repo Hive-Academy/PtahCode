@@ -51,6 +51,7 @@ const KEEP: DialogButton = {
               #choice
               type="button"
               ptahButton
+              shape="pill"
               [variant]="button.primary ? 'primary' : 'ghost'"
               (click)="chosen.emit(button.choice)"
             >

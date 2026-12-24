@@ -24,7 +24,8 @@ import { LucideAngularModule, RotateCw } from 'lucide-angular';
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
-    class: 'block min-w-0',
+    // The embedded lanes card has no inner space of its own.
+    class: 'block min-w-0 [&_[data-testid=settings-cli-matrix]]:p-4',
     tabindex: '-1',
     'data-focus-key': 'cli-tools',
     'data-testid': 'ready-cli-tools',

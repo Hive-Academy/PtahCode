@@ -59,7 +59,7 @@ import { WorkspaceHeaderComponent } from './workspace-header.component';
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     class:
-      'h-full min-h-0 w-full scroll-pb-24 overflow-y-auto overflow-x-hidden',
+      '[--ptah-radius-control:9999px] [--rounded-badge:9999px] [--rounded-btn:9999px] h-full min-h-0 w-full scroll-pb-24 overflow-y-auto overflow-x-hidden',
     '[class.block]': '!setupBar()',
     '[class.flex]': 'setupBar()',
     '[class.flex-col]': 'setupBar()',
@@ -199,7 +199,7 @@ import { WorkspaceHeaderComponent } from './workspace-header.component';
     </div>
     <div
       class="mx-auto w-full pb-16 text-base-content"
-      [class.px-5]="!onReady()"
+      [class.px-5]="!setupBar()"
       [class.my-auto]="setupBar()"
       [class.max-w-[1120px]]="layout() === null"
       [class.max-w-[1440px]]="layout() === 'wide'"
@@ -212,7 +212,7 @@ import { WorkspaceHeaderComponent } from './workspace-header.component';
       @if (progress.failure()) {
         <div
           role="alert"
-          class="mx-auto mb-2 flex max-w-[50rem] items-center justify-between gap-2 p-2 text-sm"
+          class="mx-auto mb-2 flex max-w-[69rem] items-center justify-between gap-2 p-2 text-sm"
           data-glass-surface="tile"
         >
           Couldn't open this step.

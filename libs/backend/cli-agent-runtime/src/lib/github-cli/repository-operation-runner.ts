@@ -1917,6 +1917,8 @@ export class RepositoryOperationRunner {
     preparedStage?: PreparedStage,
   ): Promise<void> {
     op.record.stage = 'clone';
+    op.record.cloneStartedAt = Date.now();
+    op.record.cloneProgress = undefined;
     this.emitChange();
 
     const result = await cloneWorkspace({
@@ -1936,6 +1938,11 @@ export class RepositoryOperationRunner {
       fsHooks: this.options.fsHooks,
       onStagingCreated: (staging: FolderIdentity) => {
         op.record.staging = staging;
+        this.emitChange();
+      },
+      onProgress: (progress) => {
+        if (op.record.state !== 'running') return;
+        op.record.cloneProgress = progress;
         this.emitChange();
       },
     });

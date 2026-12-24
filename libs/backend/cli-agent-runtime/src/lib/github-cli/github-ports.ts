@@ -263,6 +263,12 @@ export interface OwnerNameBlock extends RepositoryName {
 
 type CreateRefusal = Extract<GhCreateOutcome, { kind: 'refused' }>['code'];
 
+export interface CloneProgress {
+  readonly phase: 'receiving' | 'resolving' | 'checkout';
+  readonly percent: number;
+  readonly received?: string;
+}
+
 export interface OperationRecord {
   readonly operationId: string;
   readonly requestId: string;
@@ -316,6 +322,9 @@ export interface OperationRecord {
     childPath?: string;
     operationId?: string;
   };
+  /** Set at the start of the clone stage. */
+  cloneStartedAt?: number;
+  cloneProgress?: CloneProgress;
   readonly createAttempts: CreateAttempt[];
   createCheck?: 'created' | 'namesake' | 'retry-allowed' | 'unknown';
   opened: boolean;

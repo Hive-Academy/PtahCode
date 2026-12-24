@@ -146,6 +146,14 @@ export type GitAccessState =
   | 'foreign-helper'
   | 'inconclusive';
 
+/** The last progress line of Git. Each phase counts from 0 to 100 on its own. */
+export interface GithubCloneProgress {
+  readonly phase: 'receiving' | 'resolving' | 'checkout';
+  readonly percent: number;
+  /** Size that Git received, for example "12.30 MiB". Only for `receiving`. */
+  readonly received?: string;
+}
+
 export interface GithubOperationSnapshot {
   readonly operationId: string;
   readonly kind: GithubStartOperationParams['kind'];
@@ -153,6 +161,10 @@ export interface GithubOperationSnapshot {
   readonly stage: 'resolve' | 'create' | 'clone';
   readonly repository: GithubRepositoryRef;
   readonly childPath: string;
+  /** Host time in milliseconds. Only while the clone runs. */
+  readonly cloneStartedAt?: number;
+  /** Only while the clone runs, and only after Git reported a number. */
+  readonly cloneProgress?: GithubCloneProgress;
   /** Set when the host proved that the repository exists on GitHub. */
   readonly remote?: { readonly url: string; readonly createdByPtah: boolean };
   readonly retainedPath?: string;

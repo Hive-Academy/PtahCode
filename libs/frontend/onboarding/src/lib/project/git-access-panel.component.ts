@@ -11,13 +11,14 @@ import {
 } from '@angular/core';
 import type { GitAccessState } from '@ptah-extension/shared';
 import { PtahButtonDirective } from '@ptah-extension/ui';
+import { StepActionDirective, findStepControl } from '../ready/step-actions';
 
 export type GitAccessAction = 'allow' | 'decline' | 'check' | 'copy';
 
 @Component({
   selector: 'ptah-git-access-panel',
   standalone: true,
-  imports: [PtahButtonDirective],
+  imports: [PtahButtonDirective, StepActionDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <section [attr.aria-labelledby]="headingId">
@@ -53,7 +54,9 @@ export type GitAccessAction = 'allow' | 'decline' | 'check' | 'copy';
           </p>
           <div class="actions">
             <button
+              *ptahStepAction="'primary'"
               ptahButton
+              variant="primary"
               type="button"
               [busy]="busy()"
               [attr.aria-label]="'Allow Git access for ' + repository()"
@@ -62,6 +65,7 @@ export type GitAccessAction = 'allow' | 'decline' | 'check' | 'copy';
               Allow
             </button>
             <button
+              *ptahStepAction="'secondary'"
               ptahButton
               variant="ghost"
               type="button"
@@ -94,6 +98,7 @@ export type GitAccessAction = 'allow' | 'decline' | 'check' | 'copy';
         state() === 'not-checked'
       ) {
         <button
+          *ptahStepAction="'secondary'"
           ptahButton
           variant="ghost"
           type="button"
@@ -143,6 +148,9 @@ export type GitAccessAction = 'allow' | 'decline' | 'check' | 'copy';
       background: oklch(var(--b2));
       border: 1px solid oklch(var(--b3));
       border-radius: var(--ptah-radius-control);
+    }
+    .actions:empty {
+      display: none;
     }
     .actions,
     .command {
@@ -218,8 +226,7 @@ export class GitAccessPanelComponent {
     afterNextRender(
       () => {
         for (const selector of selectors) {
-          const target =
-            this.host.nativeElement.querySelector<HTMLElement>(selector);
+          const target = findStepControl(this.host.nativeElement, selector);
           if (target) return target.focus();
         }
       },

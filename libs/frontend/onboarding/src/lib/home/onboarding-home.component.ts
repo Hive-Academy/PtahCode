@@ -32,6 +32,7 @@ import {
   DeferredOperationsComponent,
   type DeferredOperationAction,
 } from '../project/deferred-operations.component';
+import { FolderRepositoryComponent } from '../project/folder-repository.component';
 import { isOpenOperation } from '../project/project-step.store';
 import { ConnectionLiveStore } from '../ready/connection-live.store';
 import { STEP_URL } from '../ready/ready-steps';
@@ -62,6 +63,7 @@ const NO_WORKSPACE_REASON = 'Open a folder to use this path.';
     LucideAngularModule,
     OnboardingPathTileComponent,
     SetupStripComponent,
+    FolderRepositoryComponent,
     DeferredOperationsComponent,
     ConnectionReadinessBannerComponent,
     SetupRunsListComponent,
@@ -75,7 +77,9 @@ const NO_WORKSPACE_REASON = 'Open a folder to use this path.';
     <section
       aria-labelledby="onboarding-home-title"
       [class]="
-        readyAvailable ? 'mx-auto max-w-[56rem] p-4 max-[720px]:p-3' : ''
+        readyAvailable
+          ? 'mx-auto w-[min(69rem,calc(100%-1rem))] p-4 max-[720px]:p-3'
+          : ''
       "
       [attr.data-glass-surface]="readyAvailable ? 'bar' : null"
     >
@@ -144,6 +148,7 @@ const NO_WORKSPACE_REASON = 'Open a folder to use this path.';
             (click)="progress.follow($event, 'project')"
             >{{ workspace.active() ? 'Change' : 'Open a folder' }}</a
           >
+          <ptah-folder-repository />
         </div>
         <ptah-deferred-operations
           class="mt-3"

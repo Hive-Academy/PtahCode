@@ -464,3 +464,15 @@ The 8 lint errors "Static imports of lazy-loaded libraries" came from an old Nx 
 | AN4 | Defect from the trial: a folder never opened after a clone, because the window sent the activation key with two extra fields and the strict host schema refused it. The window now sends only the two key fields |
 | AN5 | The user asked the coordinator to test all flows with the GitHub account of the user and to open the pull request |
 | AN6 | Defects from that test, corrected: the page that the shell builds again after a folder change now continues the Git access check (hand-over through `reviewOperationId`). The access check compared the web address with the clone address that ends in `.git`, so it was always inconclusive |
+
+### Second trial result, 2026-12-24
+
+| # | Ruling |
+| - | ------ |
+| AO1 | The user asked for more room: the setup card is up to 69rem wide on each step, and the three project choices are in one row when the card has the space |
+| AO2 | The user asked for round buttons in the onboarding. The shell sets `--ptah-radius-control`, `--rounded-btn` and `--rounded-badge` to a pill radius for each theme |
+| AO3 | The user asked for all actions near Skip and Back. The panels register their buttons in `StepActionsSlot`, and the step footer shows them. This replaces the part of AN1 that names only Clone and Create. Back in a form goes to the choices, so the "All choices" row is removed |
+| AO4 | The user asked for a loading counter: the host reads the progress of `git clone`. The panel shows the phase, the percent, the received size and the time |
+| AO5 | The user asked for GitHub marks and repository facts. The folder card and the Home line show the repository, the branch and the last commit. They come from a local Git read, with no GitHub request |
+| AO6 | The Git access panel exists only while the operation panel shows it. Without this rule, its "Check again" button was in the footer during a clone |
+| AO7 | CI corrections: the identity tests keep the old directory, because Linux can use its inode number again. The activation test waits for time and not for a count of event-loop turns. The capture scenarios use the texts of the new Connect step |

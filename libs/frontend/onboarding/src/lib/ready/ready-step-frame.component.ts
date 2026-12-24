@@ -5,12 +5,15 @@ import {
   effect,
   inject,
   input,
+  output,
 } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
 import type { OnboardingReadyStep } from '@ptah-extension/core';
 import { PtahButtonDirective } from '@ptah-extension/ui';
 import { ArrowLeft, ArrowRight, LucideAngularModule } from 'lucide-angular';
 import { OnboardingAnnouncerService } from '../shell/onboarding-announcer.service';
 import { READY_STEP_ORDER } from './ready-steps';
+import { StepActionsSlot } from './step-actions';
 import { SetupProgressStore } from './setup-progress.store';
 import {
   SetupStripComponent,
@@ -21,7 +24,12 @@ import {
 @Component({
   selector: 'ptah-ready-step-frame',
   standalone: true,
-  imports: [SetupStripComponent, LucideAngularModule, PtahButtonDirective],
+  imports: [
+    NgTemplateOutlet,
+    SetupStripComponent,
+    LucideAngularModule,
+    PtahButtonDirective,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: [
     `
@@ -30,7 +38,7 @@ import {
         container: ready-step-frame / inline-size;
       }
       .pane {
-        width: min(50rem, calc(100% - 1rem));
+        width: min(69rem, calc(100% - 1rem));
         padding: 16px;
       }
       footer[data-glass-surface] {
@@ -44,9 +52,6 @@ import {
         }
       }
       @container ready-step-frame (max-width: 560px) {
-        footer {
-          flex-wrap: wrap;
-        }
         .reason {
           order: -1;
           flex-basis: 100%;
@@ -85,7 +90,7 @@ import {
     <div class="mt-3 grid min-w-0 gap-2"><ng-content /></div>
     <footer
       data-glass-surface="overlay"
-      class="sticky bottom-2 z-10 mt-3 flex items-center justify-end gap-2 p-2"
+      class="sticky bottom-2 z-10 mt-3 flex flex-wrap items-center justify-end gap-2 p-2"
     >
       @if (back(); as previous) {
         <button
@@ -93,7 +98,7 @@ import {
           ptahButton
           variant="ghost"
           class="mr-auto"
-          (click)="progress.goToStep(previous)"
+          (click)="goBack(previous)"
         >
           <lucide-angular
             [img]="left"
@@ -106,6 +111,9 @@ import {
         class="reason min-w-0 flex-1 text-right text-xs leading-4 text-base-content-muted"
         >{{ canContinue() ? '' : reason() }}</span
       >
+      @for (action of actions?.secondary(); track action) {
+        <ng-container [ngTemplateOutlet]="action" />
+      }
       <button
         type="button"
         ptahButton
@@ -115,6 +123,9 @@ import {
         Skip
       </button>
       <ng-content select="[stepAction]" />
+      @for (action of actions?.primary(); track action) {
+        <ng-container [ngTemplateOutlet]="action" />
+      }
       @if (canContinue()) {
         <button
           type="button"
@@ -141,6 +152,10 @@ export class ReadyStepFrameComponent {
   public readonly folder = input<string | null>(null);
   public readonly reason = input('');
   public readonly canContinue = input(false);
+  /** Back stays on this step: the page shows its first view again. */
+  public readonly backInside = input(false);
+  public readonly backed = output<void>();
+  protected readonly actions = inject(StepActionsSlot, { optional: true });
   protected readonly progress = inject(SetupProgressStore);
   protected readonly info = STEP_INFO;
   protected readonly left = ArrowLeft;
@@ -159,6 +174,11 @@ export class ReadyStepFrameComponent {
           `Step ${index + 1} of ${READY_STEP_ORDER.length + 1}: ${STEP_INFO[step].label}`,
         );
     });
+  }
+
+  protected goBack(previous: OnboardingReadyStep): void {
+    if (this.backInside()) this.backed.emit();
+    else void this.progress.goToStep(previous);
   }
 
   protected advance(outcome: 'done' | 'skipped'): void {

@@ -20,7 +20,6 @@ import {
   SetupFieldDirective,
 } from '@ptah-extension/ui';
 import {
-  ArrowLeft,
   FolderOpen,
   FolderPlus,
   LoaderCircle,
@@ -31,6 +30,7 @@ import { ConnectionLiveStore } from '../ready/connection-live.store';
 import { ConnectionReadinessBannerComponent } from '../ready/connection-readiness-banner.component';
 import { ProviderReadinessStore } from '../ready/provider-readiness.store';
 import { ReadyStepFrameComponent } from '../ready/ready-step-frame.component';
+import { StepActionsSlot } from '../ready/step-actions';
 import { SetupProgressStore } from '../ready/setup-progress.store';
 import { OnboardingAnnouncerService } from '../shell/onboarding-announcer.service';
 import { OnboardingWorkspaceStore } from '../shell/onboarding-workspace.store';
@@ -49,6 +49,7 @@ import {
   GithubSetupPanelComponent,
   type GithubSetupAction,
 } from './github-setup-panel.component';
+import { FolderRepositoryComponent } from './folder-repository.component';
 import { LeaveOperationDialogComponent } from './leave-operation-dialog.component';
 import { LeaveOperationGate } from './leave-operation.guard';
 import {
@@ -72,6 +73,7 @@ const COPY_FAILED = "Couldn't copy. Select the text and copy it yourself.";
     ConnectionReadinessBannerComponent,
     CreatePanelComponent,
     DeferredOperationsComponent,
+    FolderRepositoryComponent,
     GitAccessPanelComponent,
     GithubSetupPanelComponent,
     LeaveOperationDialogComponent,
@@ -85,7 +87,7 @@ const COPY_FAILED = "Couldn't copy. Select the text and copy it yourself.";
     SetupFieldDirective,
     WorkspaceHeaderComponent,
   ],
-  providers: [ProjectStepStore, LeaveOperationGate],
+  providers: [ProjectStepStore, LeaveOperationGate, StepActionsSlot],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block', 'data-testid': 'ready-project-step' },
   template: `
@@ -98,6 +100,8 @@ const COPY_FAILED = "Couldn't copy. Select the text and copy it yourself.";
       [folder]="workspace.active()?.name ?? null"
       [canContinue]="canContinue()"
       [reason]="reason()"
+      [backInside]="backInside()"
+      (backed)="backToChoices()"
     >
       <ptah-connection-readiness-banner
         placement="project"
@@ -134,6 +138,7 @@ const COPY_FAILED = "Couldn't copy. Select the text and copy it yourself.";
                     class="block font-mono text-xs leading-4 text-base-content-muted"
                     >{{ folder.path }}</span
                   >
+                  <ptah-folder-repository class="mt-1" />
                 </span>
                 <span ptahBadge tone="ok">Open</span>
               } @else {
@@ -244,23 +249,34 @@ const COPY_FAILED = "Couldn't copy. Select the text and copy it yourself.";
             Or use another project
           </h2>
         }
-        <ptah-project-choice-row
-          choice="folder"
-          [primary]="!workspace.active() && !workspace.opening()"
-          [busy]="choicesBusy()"
-          (chosen)="choose($event)"
-        />
+        <div
+          class="grid gap-2"
+          [class]="
+            store.github.available()
+              ? '[@container(min-width:800px)]:grid-cols-3'
+              : ''
+          "
+        >
+          <ptah-project-choice-row
+            choice="folder"
+            [primary]="!workspace.active() && !workspace.opening()"
+            [busy]="choicesBusy()"
+            (chosen)="choose($event)"
+          />
+          @if (store.github.available()) {
+            <ptah-project-choice-row
+              choice="clone"
+              [busy]="choicesBusy() || store.working()"
+              (chosen)="choose($event)"
+            />
+            <ptah-project-choice-row
+              choice="create"
+              [busy]="choicesBusy() || store.working()"
+              (chosen)="choose($event)"
+            />
+          }
+        </div>
         @if (store.github.available()) {
-          <ptah-project-choice-row
-            choice="clone"
-            [busy]="choicesBusy() || store.working()"
-            (chosen)="choose($event)"
-          />
-          <ptah-project-choice-row
-            choice="create"
-            [busy]="choicesBusy() || store.working()"
-            (chosen)="choose($event)"
-          />
           @if (store.working()) {
             <p class="text-sm leading-5 text-base-content-muted">
               {{ busyText }}
@@ -268,26 +284,9 @@ const COPY_FAILED = "Couldn't copy. Select the text and copy it yourself.";
           }
         }
       } @else {
-        @if (!store.attachedWork() && !opened() && !store.operationOpening()) {
-          <div>
-            <button
-              type="button"
-              ptahButton
-              variant="ghost"
-              size="xs"
-              data-testid="project-all-choices"
-              (click)="backToChoices()"
-            >
-              <lucide-angular
-                [img]="icons.back"
-                class="size-3.5"
-                aria-hidden="true"
-              />All choices
-            </button>
-          </div>
-        }
         @if (store.operation(); as operation) {
           <ptah-operation-panel
+            #panel
             [operation]="operation"
             [opening]="store.operationOpening()"
             [openFailed]="store.openFailed(operation)"
@@ -298,17 +297,19 @@ const COPY_FAILED = "Couldn't copy. Select the text and copy it yourself.";
             [refusal]="store.operationRefusal()"
             (action)="onOperation($event, operation)"
           >
-            <ptah-git-access-panel
-              [state]="operation.access"
-              [repository]="
-                operation.repository.owner + '/' + operation.repository.name
-              "
-              [path]="operation.childPath"
-              [manualCommand]="operation.manualGitCommand"
-              [busy]="store.accessBusy()"
-              [refusal]="store.accessRefusal()"
-              (action)="onAccess($event, operation)"
-            />
+            @if (panel.showsAccess()) {
+              <ptah-git-access-panel
+                [state]="operation.access"
+                [repository]="
+                  operation.repository.owner + '/' + operation.repository.name
+                "
+                [path]="operation.childPath"
+                [manualCommand]="operation.manualGitCommand"
+                [busy]="store.accessBusy()"
+                [refusal]="store.accessRefusal()"
+                (action)="onAccess($event, operation)"
+              />
+            }
           </ptah-operation-panel>
         } @else {
           <ptah-github-setup-panel
@@ -408,7 +409,6 @@ export class ReadyProjectStepPage {
   protected readonly busyText = BUSY_TEXT;
   protected readonly formId = 'project-step-form';
   protected readonly icons = {
-    back: ArrowLeft,
     busy: LoaderCircle,
     folder: FolderOpen,
     newFolder: FolderPlus,
@@ -428,6 +428,15 @@ export class ReadyProjectStepPage {
   );
   protected readonly opened = computed(
     () => this.store.operation()?.opened === true,
+  );
+  /** Back leaves the form first. A running or open copy keeps the step Back. */
+  protected readonly backInside = computed(
+    () =>
+      this.workspace.hasProjectStep &&
+      this.store.view() !== 'choices' &&
+      !this.store.attachedWork() &&
+      !this.opened() &&
+      !this.store.operationOpening(),
   );
   protected readonly title = computed(() =>
     this.store.view() === 'create'

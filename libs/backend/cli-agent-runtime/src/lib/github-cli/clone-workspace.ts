@@ -18,6 +18,7 @@ import { ghEnvironment } from './gh-environment';
 import { pathRules } from './gh-paths';
 import { confirmedEnd } from './gh-process';
 import type {
+  CloneProgress,
   FolderIdentity,
   GhProcessPort,
   GhResolverPort,
@@ -91,6 +92,7 @@ export interface CloneWorkspaceOptions {
   readonly platform?: NodeJS.Platform;
   readonly preparedStage?: PreparedStage;
   readonly onStagingCreated?: (staging: FolderIdentity) => void;
+  readonly onProgress?: (progress: CloneProgress) => void;
   readonly fsHooks?: CloneWorkspaceFsHooks;
 }
 
@@ -141,6 +143,46 @@ function mapFsError(
   }
   if (code === 'ENOENT' || code === 'ENOTDIR') return 'destination-expired';
   return fallback;
+}
+
+const PROGRESS_INTERVAL_MS = 300;
+const PROGRESS_LINE =
+  /(Receiving objects|Resolving deltas|Updating files|Checking out files):\s+(\d{1,3})%[^\r\n]*[\r\n]/g;
+
+/** The last complete progress line in this text of `git clone --progress`. */
+export function parseCloneProgress(text: string): CloneProgress | null {
+  const last = [...text.matchAll(PROGRESS_LINE)].at(-1);
+  if (!last) return null;
+  const percent = Math.min(100, Number(last[2]));
+  if (last[1] === 'Receiving objects') {
+    const received = /, (\d+(?:\.\d+)? (?:bytes|[KMGT]iB))/.exec(last[0])?.[1];
+    return { phase: 'receiving', percent, ...(received ? { received } : {}) };
+  }
+  return {
+    phase: last[1] === 'Resolving deltas' ? 'resolving' : 'checkout',
+    percent,
+  };
+}
+
+/** Reports the progress of Git while the bytes go on to the reader. */
+async function* withProgress(
+  stream: AsyncIterable<Uint8Array>,
+  report: (progress: CloneProgress) => void,
+): AsyncGenerator<Uint8Array> {
+  let tail = '';
+  let shown = '';
+  let next = 0;
+  for await (const chunk of stream) {
+    tail = (tail + Buffer.from(chunk).toString('latin1')).slice(-4096);
+    const progress = parseCloneProgress(tail);
+    const key = progress ? `${progress.phase}:${progress.percent}` : '';
+    if (progress && key !== shown && performance.now() >= next) {
+      shown = key;
+      next = performance.now() + PROGRESS_INTERVAL_MS;
+      report(progress);
+    }
+    yield chunk;
+  }
 }
 
 async function collectBounded(
@@ -538,9 +580,14 @@ type ChildRunResult =
 async function runOwnedChild(
   child: OwnedProcess,
   signal: AbortSignal,
+  onProgress?: (progress: CloneProgress) => void,
 ): Promise<ChildRunResult> {
   const stdoutPromise = collectBounded(child.stdout, OUTPUT_LIMIT, false);
-  const stderrPromise = collectBounded(child.stderr, OUTPUT_LIMIT, true);
+  const stderrPromise = collectBounded(
+    onProgress ? withProgress(child.stderr, onProgress) : child.stderr,
+    OUTPUT_LIMIT,
+    true,
+  );
   let aborted = signal.aborted;
   let stopPromise: Promise<'confirmed' | 'unconfirmed'> | undefined;
 
@@ -744,6 +791,8 @@ export async function publishStage(input: {
         return { ok: false, code: 'identity-changed' };
       }
       try {
+        // Windows refuses a directory here, but it can replace a file that
+        // another program made after the check above. Node has no safer call.
         await fsHooks.rename(staging.realPath, childPath);
         renamed = true;
         break;
@@ -1023,7 +1072,11 @@ export async function cloneWorkspace(
           signal: options.signal,
         });
 
-        const run = await runOwnedChild(child, options.signal);
+        const run = await runOwnedChild(
+          child,
+          options.signal,
+          gitArgs[0] === 'clone' ? options.onProgress : undefined,
+        );
         if (run.kind === 'stop-failed') {
           const activeLease = lease;
           lease = undefined;

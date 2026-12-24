@@ -15,7 +15,8 @@ import type {
   GithubSetupPush,
   GithubSignInState,
 } from '@ptah-extension/shared';
-import { PtahButtonDirective } from '@ptah-extension/ui';
+import { BrandMarkComponent, PtahButtonDirective } from '@ptah-extension/ui';
+import { StepActionDirective, findStepControl } from '../ready/step-actions';
 import {
   Copy,
   Download,
@@ -76,7 +77,12 @@ const NO_AUTO_INSTALL =
 @Component({
   selector: 'ptah-github-setup-panel',
   standalone: true,
-  imports: [PtahButtonDirective, LucideAngularModule],
+  imports: [
+    BrandMarkComponent,
+    LucideAngularModule,
+    PtahButtonDirective,
+    StepActionDirective,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <section
@@ -84,7 +90,10 @@ const NO_AUTO_INSTALL =
       data-glass-surface="content"
       [attr.aria-labelledby]="headingId"
     >
-      <h2 [id]="headingId" tabindex="-1">{{ title() }}</h2>
+      <h2 [id]="headingId" tabindex="-1">
+        <ptah-brand-mark brandSlug="github" label="GitHub" size="sm" />
+        {{ title() }}
+      </h2>
       <!-- Git and GitHub CLI change in one readiness reply, so one region says both. -->
       <p
         class="sr-only"
@@ -105,6 +114,9 @@ const NO_AUTO_INSTALL =
             <div class="actions">
               @if (ready.git.state !== 'check-failed') {
                 <button
+                  *ptahStepAction="
+                    view().actions.length ? 'secondary' : 'primary'
+                  "
                   ptahButton
                   type="button"
                   data-action="get-git"
@@ -116,6 +128,7 @@ const NO_AUTO_INSTALL =
                 </button>
               }
               <button
+                *ptahStepAction="'secondary'"
                 ptahButton
                 variant="ghost"
                 type="button"
@@ -176,6 +189,7 @@ const NO_AUTO_INSTALL =
         </p>
         @if (signedIn.storage !== 'system') {
           <button
+            *ptahStepAction="'secondary'"
             ptahButton
             variant="ghost"
             type="button"
@@ -191,10 +205,11 @@ const NO_AUTO_INSTALL =
       <div class="actions">
         @for (item of view().actions; track item.action; let first = $first) {
           <button
+            *ptahStepAction="first ? 'primary' : 'secondary'"
             ptahButton
             type="button"
             [attr.data-action]="item.action"
-            [variant]="first ? 'primary' : 'ghost'"
+            [variant]="first && !view().busy ? 'primary' : 'ghost'"
             [busy]="busy() && blockedWhileBusy.has(item.action)"
             [attr.aria-label]="(item.name ?? item.label) + ' for ' + title()"
             (click)="action.emit(item.action)"
@@ -310,7 +325,13 @@ const NO_AUTO_INSTALL =
       overflow-wrap: anywhere;
     }
     h2 {
+      display: flex;
+      align-items: center;
+      gap: var(--ptah-space-2);
       font-weight: 600;
+    }
+    .actions:empty {
+      display: none;
     }
     .actions,
     .command {
@@ -622,6 +643,7 @@ export class GithubSetupPanelComponent {
     this.focusAfterRender(
       ...(action ? [`[data-action="${action}"]`] : []),
       '.actions [data-action]',
+      '[data-action]',
       'h2',
     );
   }
@@ -630,8 +652,7 @@ export class GithubSetupPanelComponent {
     afterNextRender(
       () => {
         for (const selector of selectors) {
-          const target =
-            this.host.nativeElement.querySelector<HTMLElement>(selector);
+          const target = findStepControl(this.host.nativeElement, selector);
           if (target) return target.focus();
         }
       },

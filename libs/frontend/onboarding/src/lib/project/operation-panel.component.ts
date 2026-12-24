@@ -3,18 +3,21 @@ import {
   ChangeDetectionStrategy,
   Component,
   computed,
+  effect,
   ElementRef,
   inject,
   Injector,
   input,
   output,
+  signal,
 } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
 import type {
   GithubFailureCode,
   GithubOperationSnapshot,
   GithubRepositorySummary,
 } from '@ptah-extension/shared';
-import { PtahButtonDirective } from '@ptah-extension/ui';
+import { BrandMarkComponent, PtahButtonDirective } from '@ptah-extension/ui';
 import {
   CircleCheck,
   CircleDashed,
@@ -27,6 +30,8 @@ import {
   Pencil,
   RefreshCw,
 } from 'lucide-angular';
+
+import { StepActionDirective, findStepControl } from '../ready/step-actions';
 
 export type OperationAction =
   | 'cancel'
@@ -135,7 +140,13 @@ const RETRY_CODES: ReadonlySet<GithubFailureCode | undefined> = new Set([
 @Component({
   selector: 'ptah-operation-panel',
   standalone: true,
-  imports: [PtahButtonDirective, LucideAngularModule],
+  imports: [
+    BrandMarkComponent,
+    LucideAngularModule,
+    NgTemplateOutlet,
+    PtahButtonDirective,
+    StepActionDirective,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <section
@@ -148,6 +159,7 @@ const RETRY_CODES: ReadonlySet<GithubFailureCode | undefined> = new Set([
       </h2>
       @if (!view().compact) {
         <p class="context">
+          <ptah-brand-mark brandSlug="github" label="GitHub" size="sm" />
           {{ repository() }} in
           <code [title]="operation().childPath">{{
             operation().childPath
@@ -204,9 +216,22 @@ const RETRY_CODES: ReadonlySet<GithubFailureCode | undefined> = new Set([
           class="progress"
           role="progressbar"
           [attr.aria-label]="view().heading"
+          [attr.aria-valuenow]="progress()?.percent"
+          [attr.aria-valuemin]="progress() ? 0 : null"
+          [attr.aria-valuemax]="progress() ? 100 : null"
         >
-          <span></span>
+          <span
+            [class.known]="progress()"
+            [style.width.%]="progress()?.percent"
+          ></span>
         </div>
+        @if (elapsed(); as time) {
+          <!-- Changes each second, so no live region. -->
+          <p class="counter" data-testid="clone-counter">
+            <span>{{ progressText() }}</span
+            ><span>{{ time }}</span>
+          </p>
+        }
       }
       @if (view().saveIn) {
         <div class="save-in">
@@ -242,29 +267,44 @@ const RETRY_CODES: ReadonlySet<GithubFailureCode | undefined> = new Set([
         </div>
       }
       @if (view().actions.length) {
+        <ng-template #button let-item let-first="first">
+          <button
+            ptahButton
+            type="button"
+            [attr.data-action]="item.action"
+            [variant]="first && !view().busy ? 'primary' : 'ghost'"
+            [busy]="busy() && blockedWhileBusy.has(item.action)"
+            [attr.aria-label]="item.name ?? item.label + ' for ' + repository()"
+            (click)="action.emit(item.action)"
+          >
+            @if (actionIcon(item.action); as icon) {
+              <lucide-angular [img]="icon" aria-hidden="true" />
+            }
+            {{ item.label }}
+          </button>
+        </ng-template>
         <div class="actions">
-          @for (item of view().actions; track item.action; let first = $first) {
-            <button
-              ptahButton
-              type="button"
-              [attr.data-action]="item.action"
-              [variant]="first ? 'primary' : 'ghost'"
-              [busy]="busy() && blockedWhileBusy.has(item.action)"
-              [attr.aria-label]="
-                item.name ?? item.label + ' for ' + repository()
-              "
-              (click)="action.emit(item.action)"
-            >
-              @if (actionIcon(item.action); as icon) {
-                <lucide-angular [img]="icon" aria-hidden="true" />
-              }
-              {{ item.label }}
-            </button>
-          }
+          <ng-container *ptahStepAction="'primary'; inline: deferred()">
+            <ng-container
+              [ngTemplateOutlet]="button"
+              [ngTemplateOutletContext]="{
+                $implicit: view().actions[0],
+                first: true,
+              }"
+            />
+          </ng-container>
+          <ng-container *ptahStepAction="'secondary'; inline: deferred()">
+            @for (item of view().actions.slice(1); track item.action) {
+              <ng-container
+                [ngTemplateOutlet]="button"
+                [ngTemplateOutletContext]="{ $implicit: item, first: false }"
+              />
+            }
+          </ng-container>
         </div>
       }
       <!-- Only the opened repository has a Git access state, so only one panel announces. -->
-      @if (view().opened) {
+      @if (showsAccess()) {
         <ng-content />
       }
     </section>
@@ -294,6 +334,12 @@ const RETRY_CODES: ReadonlySet<GithubFailureCode | undefined> = new Set([
       font-weight: 600;
     }
     .status,
+    .context {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--ptah-space-1);
+    }
     .context,
     code {
       font-size: var(--ptah-text-label-size);
@@ -346,6 +392,22 @@ const RETRY_CODES: ReadonlySet<GithubFailureCode | undefined> = new Set([
       height: var(--ptah-space-1);
       background: oklch(var(--b3));
       border-radius: var(--ptah-radius-pill);
+    }
+    .counter {
+      display: flex;
+      justify-content: space-between;
+      gap: var(--ptah-space-3);
+      font-size: var(--ptah-text-label-size);
+      line-height: var(--ptah-text-label-leading);
+      font-variant-numeric: tabular-nums;
+      color: oklch(var(--bcm));
+    }
+    .actions:empty {
+      display: none;
+    }
+    .progress .known {
+      animation: none;
+      transition: width 0.3s ease-out;
     }
     .progress span {
       display: block;
@@ -415,6 +477,42 @@ export class OperationPanelComponent {
       default:
         return null;
     }
+  }
+
+  private readonly now = signal(Date.now());
+  /** The page makes the Git access panel only when this is true. Its buttons are in the footer. */
+  public readonly showsAccess = computed(() => !!this.view().opened);
+  protected readonly progress = computed(
+    () => (!this.opening() && this.operation().cloneProgress) || null,
+  );
+  protected readonly progressText = computed(() => {
+    const progress = this.progress();
+    if (!progress) return 'Starting the download';
+    const phase = {
+      receiving: 'Downloading',
+      resolving: 'Processing',
+      checkout: 'Writing files',
+    }[progress.phase];
+    return `${phase} ${progress.percent}%${progress.received ? ` (${progress.received})` : ''}`;
+  });
+  private readonly counting = computed(
+    () => this.operation().cloneStartedAt !== undefined,
+  );
+  /** Time since the clone started, as m:ss. */
+  protected readonly elapsed = computed(() => {
+    const start = this.operation().cloneStartedAt;
+    if (start === undefined) return null;
+    const seconds = Math.max(0, Math.floor((this.now() - start) / 1000));
+    return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  });
+
+  public constructor() {
+    effect((onCleanup) => {
+      if (!this.counting()) return;
+      this.now.set(Date.now());
+      const timer = setInterval(() => this.now.set(Date.now()), 1000);
+      onCleanup(() => clearInterval(timer));
+    });
   }
 
   protected readonly repository = computed(
@@ -499,6 +597,7 @@ export class OperationPanelComponent {
     this.focusAfterRender(
       ...(action ? [`[data-action="${action}"]`] : []),
       '.actions [data-action]',
+      '[data-action]',
       'h2',
     );
   }
@@ -507,8 +606,7 @@ export class OperationPanelComponent {
     afterNextRender(
       () => {
         for (const selector of selectors) {
-          const target =
-            this.host.nativeElement.querySelector<HTMLElement>(selector);
+          const target = findStepControl(this.host.nativeElement, selector);
           if (target) return target.focus();
         }
       },
