@@ -1,8 +1,5 @@
 import { z } from 'zod';
 
-// The GitHub setup contracts have no RPC names yet, so this exported file publishes them.
-export * from './rpc-github-setup.types';
-
 /** Most-recently-used workspaces the host remembers (newest first). */
 export const RECENT_WORKSPACES_MAX = 8;
 

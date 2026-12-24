@@ -94,6 +94,7 @@ const ALL_DISABLED: HostCapabilities = {
   remoteAccess: false,
   cliSetup: false,
   browserProfiles: false,
+  githubSetup: false,
 };
 
 /**

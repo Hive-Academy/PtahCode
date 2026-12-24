@@ -4,6 +4,7 @@ import { BrowserWindow, dialog, net, shell, webContents } from 'electron';
 import { instanceCachingFactory, type DependencyContainer } from 'tsyringe';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
 import {
+  CLI_AGENT_RUNTIME_TOKENS,
   GhExecutableResolver,
   GhProcess,
   GhUseLock,
@@ -22,6 +23,7 @@ import {
   type IWorkspaceProvider,
   type SpawnLaunchGuard,
 } from '@ptah-extension/platform-core';
+import { MESSAGE_TYPES } from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { IpcBridge } from '../ipc/ipc-bridge';
 import type { BootRefs } from '../activation/boot-coordinator';
@@ -33,9 +35,9 @@ const WORKSPACE_ACTIVATION_WINDOW_HOST = Symbol.for(
 
 export const GITHUB_SETUP_TOKENS = {
   GH_RESOLVER: Symbol.for('GhResolver'),
-  GITHUB_SETUP_SERVICE: Symbol.for('GithubSetupService'),
+  GITHUB_SETUP_SERVICE: CLI_AGENT_RUNTIME_TOKENS.GITHUB_SETUP_SERVICE,
   USE_LOCK: Symbol.for('GithubUseLock'),
-  MAIN_WINDOW: Symbol.for('GithubMainWindow'),
+  MAIN_WINDOW: CLI_AGENT_RUNTIME_TOKENS.GITHUB_MAIN_WINDOW,
 } as const;
 
 /** Electron's redirect event precedes a response; never follow it here. */
@@ -201,7 +203,7 @@ export function electronGithubWindow(
   };
 }
 
-/** Called after the IPC bridge exists; does not register a renderer method. */
+/** Called after the IPC bridge exists. */
 export function bindElectronGithubWindow(
   container: DependencyContainer,
   getWindow: () => BrowserWindow | null,
@@ -217,6 +219,29 @@ export function bindElectronGithubWindow(
         bridge.onWindowDestroyed(id, callback),
     },
   });
+}
+
+/**
+ * Send each state change to the document that owns it. The bridge sends at once
+ * and only to that document: no queue, child window, remote client or recording.
+ */
+export function pushElectronGithubSetup(
+  container: DependencyContainer,
+  bridge: Pick<IpcBridge, 'captureWindowSender'>,
+  logger: Pick<Logger, 'warn'>,
+): void {
+  try {
+    container
+      .resolve<GithubSetupService>(GITHUB_SETUP_TOKENS.GITHUB_SETUP_SERVICE)
+      .onChange((ownerWindowId, payload) => {
+        bridge.captureWindowSender(ownerWindowId)?.({
+          type: MESSAGE_TYPES.GITHUB_SETUP_CHANGED,
+          payload,
+        });
+      });
+  } catch {
+    logger.warn('[Ptah Electron] GitHub setup push failed to bind (non-fatal)');
+  }
 }
 
 export interface ElectronGithubSetupPorts {

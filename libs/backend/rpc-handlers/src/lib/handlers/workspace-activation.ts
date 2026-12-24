@@ -75,66 +75,46 @@ interface ActivationRecord {
 
 const MAX_RETAINED_ACTIVATIONS = 64;
 
-/**
- * Plain bounded insertion-ordered store for activation records (holds no
- * settings or permission data). Batch B5c changes this to a Map together with
- * its reviewed row in permission-write-sites.spec.ts.
- */
+/** Bounded store for activation records, in insertion order. */
 class BoundedActivationRecords {
-  private readonly byId: Record<string, ActivationRecord> = Object.create(
-    null,
-  ) as Record<string, ActivationRecord>;
-  private readonly order: string[] = [];
+  private readonly records = new Map<string, ActivationRecord>();
 
   constructor(private readonly maxEntries: number) {}
 
   get(activationId: string): ActivationRecord | undefined {
-    return Object.prototype.hasOwnProperty.call(this.byId, activationId)
-      ? this.byId[activationId]
-      : undefined;
+    return this.records.get(activationId);
   }
 
-  private isEvictable(id: string): boolean {
-    const candidate = this.byId[id];
-    return (
-      candidate !== undefined &&
-      candidate.state !== 'pending' &&
-      candidate.inFlightCommit === undefined
-    );
+  private oldestEvictable(): string | undefined {
+    for (const [id, record] of this.records) {
+      if (record.state !== 'pending' && record.inFlightCommit === undefined) {
+        return id;
+      }
+    }
+    return undefined;
   }
 
   hasCapacityForNew(): boolean {
     return (
-      this.order.length < this.maxEntries ||
-      this.order.some((id) => this.isEvictable(id))
+      this.records.size < this.maxEntries ||
+      this.oldestEvictable() !== undefined
     );
   }
 
   put(activationId: string, record: ActivationRecord): void {
-    if (!Object.prototype.hasOwnProperty.call(this.byId, activationId)) {
-      this.order.push(activationId);
-    }
-    this.byId[activationId] = record;
-
-    while (this.order.length > this.maxEntries) {
-      const evictIndex = this.order.findIndex((id) => this.isEvictable(id));
-      if (evictIndex < 0) break;
-      const [evictedId] = this.order.splice(evictIndex, 1);
-      if (evictedId !== undefined) delete this.byId[evictedId];
+    this.records.set(activationId, record);
+    while (this.records.size > this.maxEntries) {
+      const evictedId = this.oldestEvictable();
+      if (evictedId === undefined) break;
+      this.records.delete(evictedId);
     }
   }
 
   deleteByWindow(windowId: number): ActivationRecord[] {
-    const removed: ActivationRecord[] = [];
-    for (let i = this.order.length - 1; i >= 0; i -= 1) {
-      const id = this.order[i];
-      const record = id !== undefined ? this.byId[id] : undefined;
-      if (record && record.ownerWindowId === windowId) {
-        removed.push(record);
-        this.order.splice(i, 1);
-        delete this.byId[id];
-      }
-    }
+    const removed = [...this.records.values()].filter(
+      (record) => record.ownerWindowId === windowId,
+    );
+    for (const record of removed) this.records.delete(record.activationId);
     return removed;
   }
 }

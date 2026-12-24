@@ -553,6 +553,7 @@ export class GithubSetupService {
       this.api,
       this.account,
       options.installSupported,
+      this.platform,
     );
     this.signIn = new GithubSignIn(this.commands, this.api, this.account);
     this.gitAccess = new GitAccess(this.commands);

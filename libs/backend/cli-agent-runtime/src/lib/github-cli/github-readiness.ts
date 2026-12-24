@@ -314,7 +314,14 @@ export class GithubReadiness {
     private readonly api: Pick<GithubApiPort, 'identity'>,
     readonly account: GithubAccount,
     private readonly installSupported: boolean,
+    private readonly platform: NodeJS.Platform = process.platform,
   ) {}
+
+  /** Only the command that works in the terminal of this computer. */
+  private platformSignIn(path: string) {
+    const { posix, powershell } = manualSignIn(path);
+    return this.platform === 'win32' ? { powershell } : { posix };
+  }
 
   async check(signal: AbortSignal) {
     const generation = this.account.generation;
@@ -367,7 +374,7 @@ export class GithubReadiness {
         ...toolState(gh),
         installSupported: this.installSupported,
         ...(gh.kind === 'ready'
-          ? { origin: gh.origin, manualSignIn: manualSignIn(gh.path) }
+          ? { origin: gh.origin, manualSignIn: this.platformSignIn(gh.path) }
           : {}),
       },
       account: state,
