@@ -86,6 +86,9 @@ type FollowRule =
 const isNarrower = (a: PermissionLevel, b: PermissionLevel): boolean =>
   a !== b && narrowerChildLevel(a, b) === a;
 
+const widerOf = (a: PermissionLevel, b: PermissionLevel): PermissionLevel =>
+  isNarrower(a, b) ? b : a;
+
 const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
@@ -206,8 +209,9 @@ export class ChildLevelFollower {
       this.matchLimit(child.childSessionId, runtime, state, level);
       return;
     }
-    // A rollback undoes the change before it. Only a change by the user set the
-    // tab level; the rollback of a `live-only` change leaves it alone.
+    // A `live-only` change leaves the tab level alone. It ends the pairing with
+    // the user change before it, so its own rollback changes no tab level. A
+    // rollback restores the earlier tab level only for a paired user change.
     const undone = state.userChange;
     state.userChange = undefined;
     if (source === 'live-only') return;
@@ -237,7 +241,8 @@ export class ChildLevelFollower {
     this.enqueue(childId, state, async () => {
       if (state.tabLevel)
         await this.keepUserLevel(childId, runtime, state, state.tabLevel, {
-          widest: state.tabLevel,
+          // Applied without the limit, the level can allow more than with it.
+          widest: 'yolo',
         });
     });
   }
@@ -331,7 +336,8 @@ export class ChildLevelFollower {
     if (after.kind === 'user-level') {
       runtime.permissionLevel = recordedBefore;
       await this.keepUserLevel(childId, runtime, state, after.level, {
-        widest: level,
+        // A failed change can leave the child at the level it had before.
+        widest: failure ? widerOf(widerOf(level, known), live ?? level) : level,
         policyBefore,
       });
       return;
@@ -402,12 +408,9 @@ export class ChildLevelFollower {
     const failure = await this.setLive(childId, activeId, userLevel);
     const latest = await this.ruleFor(childId, runtime, state);
     if (latest.kind === 'user-level' && latest.level !== userLevel) {
-      const widest = isNarrower(since.widest, userLevel)
-        ? userLevel
-        : since.widest;
       await this.keepUserLevel(childId, runtime, state, latest.level, {
         ...since,
-        widest,
+        widest: widerOf(since.widest, userLevel),
       });
       return;
     }

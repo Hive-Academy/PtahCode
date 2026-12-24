@@ -767,6 +767,38 @@ describe.each(['claude', 'codex', 'provider-session'] as const)(
       h.spawner.dispose();
     });
 
+    it('ends the child when a lower fails and the user level cannot be set either', async () => {
+      const h = followHarness(kind, 'yolo');
+      const id = await h.startBound();
+      const call = holdNextCall(h);
+      h.changeParent('plan');
+      await flush();
+      // The runtime is down: the notice arrives, but the live level stays yolo.
+      h.policies.notifyLevelChange(id, 'auto-edit', 'user');
+      h.setUserLevel(CHILD_SDK, 'auto-edit');
+      h.setLevel.mockRejectedValueOnce(new Error('runtime offline'));
+      call.fail(new Error('runtime offline'));
+      await flush();
+      expect(h.setLevel).toHaveBeenCalledTimes(2);
+      expect(h.live.get(id)).toBe('yolo');
+      expect(h.active.has(id)).toBe(false);
+      expect(h.policies.get(id)?.limitedByChild).toBe(true);
+      h.spawner.dispose();
+    });
+
+    it('ends the child when its level cannot be set again with the limit', async () => {
+      const h = followHarness(kind, 'ask');
+      const id = await h.startBound();
+      h.changeParent('yolo');
+      await flush();
+      h.setLevel.mockRejectedValueOnce(new Error('runtime offline'));
+      userSets(h, id, 'auto-edit');
+      await flush();
+      expect(h.active.has(id)).toBe(false);
+      expect(h.policies.get(id)?.limitedByChild).toBe(true);
+      h.spawner.dispose();
+    });
+
     it('keeps the child, stricter, when the yolo of the user cannot be restored', async () => {
       const h = followHarness(kind, 'yolo');
       const id = await h.startBound();
