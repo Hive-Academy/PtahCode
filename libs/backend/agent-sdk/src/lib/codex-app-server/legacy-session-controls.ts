@@ -1,6 +1,7 @@
 import type {
   AppliedSettings,
   EffortLevel,
+  PermissionChangeSource,
   PermissionLevel,
   SessionId,
   SessionRuntimeControls,
@@ -10,12 +11,13 @@ import type { IModelResolver } from '../auth-env.port';
 import type { Query } from '../helpers/session-lifecycle-manager';
 import type { SessionRecord } from '../helpers/session-lifecycle/session-registry.service';
 import type { SessionControl } from '../helpers/session-lifecycle/session-control.service';
-import { PERMISSION_MODE_MAP } from '../helpers/session-lifecycle/permission-mode-map';
+import { resolveSdkPermissionMode } from '../permission/sdk-permission-mode';
 
 export interface LegacyControlledSession extends Pick<
   SessionRecord,
   'currentModel' | 'permissionLevel' | 'config'
 > {
+  readonly tabId?: string;
   readonly query: Pick<
     Query,
     'setPermissionMode' | 'setModel' | 'applyFlagSettings'
@@ -75,6 +77,25 @@ export class LegacySessionControls implements SessionRuntimeControls {
     private readonly modelResolver: Pick<IModelResolver, 'resolve'>,
     private readonly lifecycle: Pick<SessionControl, 'interruptCurrentTurn'>,
     private readonly slash: LegacySlashCommands,
+    /** True for a limited child session or a lane of one (by session id and tab id). */
+    private readonly isLimitedSession?: (
+      sessionId: string,
+      tabId: string | undefined,
+    ) => boolean,
+    /**
+     * Stores the level the user set in the tab of a child session. Called only
+     * after the settings save succeeded; it reports its own store errors.
+     */
+    private readonly recordUserLevel?: (
+      sessionId: SessionId,
+      level: PermissionLevel,
+    ) => Promise<void>,
+    /** Told about each live level change, also the return after a failed save. */
+    private readonly notifyLevelChange?: (
+      sessionId: SessionId,
+      level: PermissionLevel,
+      source: PermissionChangeSource,
+    ) => void,
   ) {}
 
   setPermission(
@@ -82,24 +103,39 @@ export class LegacySessionControls implements SessionRuntimeControls {
     level: PermissionLevel,
     options?: SessionRuntimeControlOptions,
   ): Promise<AppliedSettings> {
+    const source = options?.source ?? 'user';
+    const record = async () => {
+      if (source === 'user')
+        await this.recordUserLevel?.(sessionId, level);
+    };
     return this.serialize(sessionId, async () => {
       if (options && !this.sessions.find(sessionId)?.query) {
         await this.persistence.savePermission(sessionId, level, options);
+        await record();
         return { timing: 'nextTurn', revision: 0 };
       }
       const { session, query, state } = this.live(sessionId);
       const previous = session.permissionLevel;
-      const apply = async (value: PermissionLevel) => {
+      const apply = async (
+        value: PermissionLevel,
+        cause: PermissionChangeSource,
+      ) => {
         // YOLO keeps SDK callbacks active; the frontend level auto-approves tools.
-        await query.setPermissionMode(PERMISSION_MODE_MAP[value]);
+        await query.setPermissionMode(
+          resolveSdkPermissionMode(value, {
+            limited: this.isLimitedSession?.(sessionId, session.tabId) ?? false,
+          }),
+        );
         session.permissionLevel = value;
+        this.notifyLevelChange?.(sessionId, value, cause);
       };
       await this.commit(
         sessionId,
-        () => apply(level),
+        () => apply(level, source),
         () => options ? this.persistence.savePermission(sessionId, level, options) : this.persistence.savePermission(sessionId, level),
-        () => apply(previous),
+        () => apply(previous, 'rollback'),
       );
+      await record();
       return { timing: 'effectiveNow', revision: ++state.revision };
     });
   }

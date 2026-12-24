@@ -1,23 +1,38 @@
 import 'reflect-metadata';
 import { deriveLaneBurn } from '@ptah-extension/shared';
-import type { LaneLimitResult } from '@ptah-extension/cli-agent-runtime';
+import type {
+  AgentProcessManager,
+  CliDetectionService,
+  LaneLimitResult,
+} from '@ptah-extension/cli-agent-runtime';
 import type { AgentLimitWithEvidence } from '../agent-limit-evidence.types';
 import {
+  DecisionGuard,
+  DecisionModelConfig,
   gatePinAttestationKey,
   LANE_ROUTING_TOKENS,
+  RouteDecideService,
   UserLanePinRegistry,
   userLaneInventory,
   type RouteCandidateSource,
   type RouteDecideArgs,
   type RouteDecideResult,
-  type RouteDecideService,
 } from '@ptah-extension/lane-routing';
+import {
+  createMockSecretStorage,
+  createMockStateStorage,
+  createMockWorkspaceProvider,
+} from '@ptah-extension/platform-core/testing';
+import type { Logger } from '@ptah-extension/vscode-core';
 import type {
   CliDetectionResult,
   LaneLimitState,
   PlanLimitWindow,
 } from '@ptah-extension/shared';
+import { runWithMcpRequestContext } from '../mcp-core/mcp-request-context';
+import { resolveSpawnRoute } from '../mcp-core/spawn-route-resolver';
 import type { AgentNamespace } from '../types';
+import { buildAgentNamespace } from './agent-namespace.builder';
 import {
   ROUTING_UNAVAILABLE_MESSAGE,
   RoutingUnavailableError,
@@ -734,6 +749,248 @@ describe('spawn routing namespace', () => {
     await expect(source.rows()).resolves.toEqual(rows);
     await source.limits(rows);
     expect(host.limits).toHaveBeenCalledWith(rows, { allowCliFallback: true, background: true, includeLocalEvidence: true });
+  });
+
+  function limitedCallerRoutingFixture(claudeLimitState: LaneLimitState = 'confirmed-room') {
+    const routingLogger = { info: jest.fn(), debug: jest.fn(), warn: jest.fn(), error: jest.fn() };
+    const service = new RouteDecideService({
+      logger: routingLogger,
+      guard: new DecisionGuard(routingLogger, { fetch: () => Promise.reject(new Error('unexpected guard probe')) }),
+      config: new DecisionModelConfig(
+        createMockWorkspaceProvider(),
+        createMockSecretStorage(),
+        createMockStateStorage(),
+        routingLogger,
+      ),
+      rotationSetting: { isEnabled: () => false },
+      rotation: {
+        load: () => ({ state: { version: 1, entries: [] }, reason: null }),
+        save: async () => ({ persisted: true }),
+      },
+      matrix: {
+        load: async () => ({
+          outcomeFigures: () => null,
+          reasons: [],
+          resolve: (family, model, taskKind) => {
+            const score = family === 'codex' ? 90 : 60;
+            return {
+              family,
+              model,
+              profileModel: '*',
+              taskKind,
+              cell: { kind: 'value' as const, score, source: 'seed' as const, asOf: '2026-10-04', stale: false },
+              score,
+              noProfile: false,
+            };
+          },
+        }),
+      },
+    });
+    const installedRows = [cliRow('codex'), cliRow('claude')];
+    const agentProcessManager = {
+      getStatus: jest.fn(() => []),
+    } as unknown as AgentProcessManager;
+    const cliDetectionService = {
+      detectAll: jest.fn().mockResolvedValue(installedRows),
+    } as unknown as CliDetectionService;
+    const agentNamespace = buildAgentNamespace({
+      agentProcessManager,
+      cliDetectionService,
+      getWorkspaceRoot: () => '/ws',
+      logger: routingLogger as unknown as Logger,
+      getParentLevel: (id) => (id === 'child-ask' ? 'ask' : 'yolo'),
+      isChildCaller: (id) => id === 'child-ask' || id === 'child-yolo',
+      getLaneLimits: async (rows) =>
+        rows.map((row) => ({
+          row,
+          lookup: 'ok' as const,
+          state: {
+            state: row.cli === 'claude' ? claudeLimitState : ('confirmed-room' as const),
+            reasons: [],
+            windows: [],
+          },
+        })),
+    });
+    const routeNamespace = buildRouteNamespace({
+      agent: agentNamespace,
+      hasIDECapabilities: false,
+      readSpawnRoutingPolicy: () => 'enforce',
+      container: locator({ registered: true, service }).container,
+    });
+    return { agentNamespace, routeNamespace };
+  }
+
+  const singlePhaseGateArgs: RouteDecideArgs = {
+    stage: 'gate-0.1',
+    request: 'implement parser changes',
+    taskType: 'FEATURE',
+    depth: 'Partial',
+    phases: [{ id: 'build', kind: 'implement' }],
+  };
+
+  it('(a) ranks only a Claude lane for a limited caller even when Codex is installed and better ranked', async () => {
+    const { routeNamespace } = limitedCallerRoutingFixture();
+
+    const limitedBrief = await runWithMcpRequestContext({ callerSessionId: 'child-ask' }, () =>
+      routeNamespace.decide(singlePhaseGateArgs, { sessionKey: 'child-ask' }),
+    );
+    expect(limitedBrief.stage).toBe('gate-0.1');
+    if (limitedBrief.stage !== 'gate-0.1') throw new Error('expected gate brief');
+    expect(limitedBrief.lanes.map((entry) => entry.lane)).toEqual(['claude']);
+    expect(limitedBrief.phases[0]).toMatchObject({
+      phase: 'build',
+      status: 'chosen',
+      do: { tool: 'ptah_agent_spawn', args: { cli: 'claude' } },
+    });
+
+    const unlimitedBrief = await runWithMcpRequestContext({ callerSessionId: 'child-yolo' }, () =>
+      routeNamespace.decide(singlePhaseGateArgs, { sessionKey: 'child-yolo' }),
+    );
+    if (unlimitedBrief.stage !== 'gate-0.1') throw new Error('expected gate brief');
+    expect(unlimitedBrief.phases[0]).toMatchObject({
+      phase: 'build',
+      status: 'chosen',
+      do: { tool: 'ptah_agent_spawn', args: { cli: 'codex' } },
+    });
+  });
+
+  it('(b) routes a Claude pin for a limited caller', async () => {
+    const { agentNamespace, routeNamespace } = limitedCallerRoutingFixture();
+
+    await runWithMcpRequestContext({ callerSessionId: 'child-ask' }, async () => {
+      const brief = await routeNamespace.decide({
+        ...singlePhaseGateArgs,
+        pins: [{ phaseId: 'build', executor: 'claude', pinReason: 'user requested claude' }],
+      }, { sessionKey: 'child-ask' });
+      if (brief.stage !== 'gate-0.1') throw new Error('expected gate brief');
+      expect(brief.phases[0]).toMatchObject({
+        phase: 'build',
+        status: 'chosen',
+        source: 'pin',
+        do: { tool: 'ptah_agent_spawn', args: { cli: 'claude' } },
+      });
+
+      const resolved = await resolveSpawnRoute(
+        { task: 'implement parser changes', cli: 'claude', pinReason: 'user requested claude' },
+        {
+          route: routeNamespace,
+          callerSessionId: 'child-ask',
+          limitedByChild: agentNamespace.isLimitedChildCaller?.(),
+          transport: 'http',
+        },
+      );
+      expect(resolved.refusal).toBeUndefined();
+      expect(resolved.spawnArgs.cli).toBe('claude');
+      expect(resolved.routing?.facts.laneId).toBe('claude');
+    });
+  });
+
+  it('(c) refuses a Codex pin for a limited caller while routing it for an unlimited caller', async () => {
+    const { agentNamespace, routeNamespace } = limitedCallerRoutingFixture();
+
+    await runWithMcpRequestContext({ callerSessionId: 'child-ask' }, async () => {
+      const brief = await routeNamespace.decide({
+        ...singlePhaseGateArgs,
+        pins: [{ phaseId: 'build', executor: 'codex', pinReason: 'user requested codex' }],
+      }, { sessionKey: 'child-ask' });
+      if (brief.stage !== 'gate-0.1') throw new Error('expected gate brief');
+      expect(brief.phases[0]).toMatchObject({
+        phase: 'build',
+        status: 'unavailable',
+        do: null,
+        exclusion: expect.objectContaining({ reason: 'pin-unavailable' }),
+      });
+
+      const resolved = await resolveSpawnRoute(
+        { task: 'implement parser changes', cli: 'codex', pinReason: 'user requested codex' },
+        {
+          route: routeNamespace,
+          callerSessionId: 'child-ask',
+          limitedByChild: agentNamespace.isLimitedChildCaller?.(),
+          transport: 'http',
+        },
+      );
+      expect(resolved.refusal).toEqual({
+        code: 'unknown-lane',
+        message: '[limited-child-lane-refused] unknown lane codex',
+      });
+    });
+
+    await runWithMcpRequestContext({ callerSessionId: 'child-yolo' }, async () => {
+      const brief = await routeNamespace.decide({
+        ...singlePhaseGateArgs,
+        pins: [{ phaseId: 'build', executor: 'codex', pinReason: 'user requested codex' }],
+      }, { sessionKey: 'child-yolo' });
+      if (brief.stage !== 'gate-0.1') throw new Error('expected gate brief');
+      expect(brief.phases[0]).toMatchObject({
+        phase: 'build',
+        status: 'chosen',
+        source: 'pin',
+        do: { tool: 'ptah_agent_spawn', args: { cli: 'codex' } },
+      });
+
+      const resolved = await resolveSpawnRoute(
+        { task: 'implement parser changes', cli: 'codex', pinReason: 'user requested codex' },
+        {
+          route: routeNamespace,
+          callerSessionId: 'child-yolo',
+          limitedByChild: agentNamespace.isLimitedChildCaller?.(),
+          transport: 'http',
+        },
+      );
+      expect(resolved.refusal).toBeUndefined();
+      expect(resolved.spawnArgs.cli).toBe('codex');
+    });
+  });
+
+  it('(d) refuses rather than picking a non-Claude lane when Claude is at its limit', async () => {
+    const { agentNamespace, routeNamespace } = limitedCallerRoutingFixture('at-limit');
+
+    await runWithMcpRequestContext({ callerSessionId: 'child-ask' }, async () => {
+      const brief = await routeNamespace.decide(singlePhaseGateArgs, { sessionKey: 'child-ask' });
+      if (brief.stage !== 'gate-0.1') throw new Error('expected gate brief');
+      expect(brief.lanes).toEqual([]);
+      expect(brief.unavailable).toEqual([{ executor: 'claude', state: 'at-limit' }]);
+      expect(brief.phases[0]?.do?.tool).not.toBe('ptah_agent_spawn');
+
+      const ranked = await routeNamespace.rankForSpawn?.({ task: 'implement parser changes' });
+      expect(ranked).toMatchObject({ kind: 'unavailable', cause: 'no-ranking' });
+
+      const resolved = await resolveSpawnRoute(
+        { task: 'implement parser changes' },
+        {
+          route: routeNamespace,
+          callerSessionId: 'child-ask',
+          limitedByChild: agentNamespace.isLimitedChildCaller?.(),
+          transport: 'http',
+        },
+      );
+      expect(resolved.refusal?.code).toBe('ranking-unavailable');
+      expect(resolved.refusal?.message).toMatch(/^\[limited-child-lane-refused\] /);
+      expect(resolved.spawnArgs.cli).toBeUndefined();
+    });
+
+    await runWithMcpRequestContext({ callerSessionId: 'child-yolo' }, async () => {
+      const brief = await routeNamespace.decide(singlePhaseGateArgs, { sessionKey: 'child-yolo' });
+      if (brief.stage !== 'gate-0.1') throw new Error('expected gate brief');
+      expect(brief.phases[0]).toMatchObject({
+        phase: 'build',
+        status: 'chosen',
+        do: { tool: 'ptah_agent_spawn', args: { cli: 'codex' } },
+      });
+
+      const resolved = await resolveSpawnRoute(
+        { task: 'implement parser changes' },
+        {
+          route: routeNamespace,
+          callerSessionId: 'child-yolo',
+          limitedByChild: agentNamespace.isLimitedChildCaller?.(),
+          transport: 'http',
+        },
+      );
+      expect(resolved.refusal).toBeUndefined();
+      expect(resolved.spawnArgs.cli).toBe('codex');
+    });
   });
 
   it('passes owner, phase and exact selectors to the dispatch and fallback methods', () => {

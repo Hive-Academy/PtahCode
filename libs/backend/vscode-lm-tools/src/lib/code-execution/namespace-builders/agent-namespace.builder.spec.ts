@@ -26,6 +26,9 @@ jest.mock('@ptah-extension/cli-agent-runtime', () => ({
   AgentMessageError: class extends Error {
     constructor(readonly code: string, message: string) { super(message); }
   },
+  limitedChildLaneRefusal: jest.requireActual<
+    typeof import('@ptah-extension/cli-agent-runtime')
+  >('@ptah-extension/cli-agent-runtime').limitedChildLaneRefusal,
   MAX_AGENT_WAIT_MS: 900_000,
   PTAH_CLI_ROLE_DELIVERY: {
     roleDelivery: 'native',
@@ -54,6 +57,7 @@ import {
   OUTCOME_ROUTING_SOURCES,
   OUTCOME_TASK_KINDS,
 } from '@ptah-extension/shared';
+import { LANE_ROUTING_TOKENS } from '@ptah-extension/lane-routing';
 import { Logger } from '@ptah-extension/vscode-core';
 import type { PtahAPI } from '../types';
 import { bindSpawnRouteToAgent, SpawnRouteRefusal, spawnRouteContext } from '../mcp-core/spawn-route-resolver';
@@ -372,6 +376,271 @@ describe('buildAgentNamespace — spawn (non-ptahCli)', () => {
     );
     expect(mocks.processManager.spawn).toHaveBeenCalledWith(expect.objectContaining({ parentLevel: 'plan' }));
     expect(mocks.processManager.spawn.mock.calls[0][0].resumePolicy).toBeUndefined();
+  });
+
+  it.each([
+    ['ask', true, true],
+    ['auto-edit', true, true],
+    ['plan', true, true],
+    ['yolo', true, false],
+    ['ask', false, false],
+  ] as const)('marks a lane of a %s caller (child %s) as limited: %s', async (level, isChild, marked) => {
+    const { deps, mocks } = makeDeps();
+    deps.getParentLevel = () => level;
+    deps.isChildCaller = () => isChild;
+    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
+    await runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
+      buildAgentNamespace(deps).spawn({ workingDirectory: '/work/tree', task: 't', limitedByChild: false } as never),
+    );
+    const sent = mocks.processManager.spawn.mock.calls[0][0];
+    expect(sent.limitedByChild).toBe(marked ? true : undefined);
+  });
+
+  it('fails closed at plan for a recognized child caller with an unknown parent level', async () => {
+    const { deps, mocks } = makeDeps();
+    deps.getParentLevel = () => undefined;
+    deps.isChildCaller = () => true;
+    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
+    await expect(
+      runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
+        buildAgentNamespace(deps).spawn({ task: 't', cli: 'codex', pinReason: 'test pin' } as never),
+      ),
+    ).rejects.toThrow('limited child session');
+    expect(mocks.processManager.spawn).not.toHaveBeenCalled();
+    await runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
+      buildAgentNamespace(deps).spawn({ workingDirectory: '/work/tree', task: 't', cli: 'claude', pinReason: 'test pin' } as never),
+    );
+    const sent = mocks.processManager.spawn.mock.calls[0][0];
+    expect(sent.limitedByChild).toBe(true);
+    expect(sent.parentLevel).toBe('plan');
+  });
+
+  it.each([
+    ['ptahCliId', { ptahCliId: 'agent-a' }],
+    ['pi', { cli: 'pi' }],
+    ['codex', { cli: 'codex' }],
+    ['kimi at plan', { cli: 'kimi', permission: 'plan' }],
+    ['cursor at ask', { cli: 'cursor', permission: 'ask' }],
+  ] as const)('refuses a %s lane for a limited child before any spawn', async (_name, lane) => {
+    const { deps, mocks } = makeDeps();
+    deps.getParentLevel = () => 'auto-edit';
+    deps.isChildCaller = () => true;
+    await expect(
+      runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
+        buildAgentNamespace(deps).spawn({ task: 't', pinReason: 'test pin', ...lane } as never),
+      ),
+    ).rejects.toThrow('limited child session');
+    expect(mocks.processManager.spawn).not.toHaveBeenCalled();
+    expect(mocks.processManager.spawnFromSdkHandle).not.toHaveBeenCalled();
+    expect(mocks.registry?.spawnAgent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['unrestricted parent', 'yolo', true],
+    ['top-level caller', 'ask', false],
+  ] as const)('does not refuse a Pi lane for a %s', async (_name, level, isChild) => {
+    const { deps, mocks } = makeDeps();
+    deps.getParentLevel = () => level;
+    deps.isChildCaller = () => isChild;
+    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
+    await runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
+      buildAgentNamespace(deps).spawn({ task: 't', cli: 'pi', pinReason: 'test pin' } as never),
+    );
+    expect(mocks.processManager.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['ask', 'auto-edit', 'plan'] as const)('allows a Claude lane for a limited child at %s', async (level) => {
+    const { deps, mocks } = makeDeps();
+    deps.getParentLevel = () => level;
+    deps.isChildCaller = () => true;
+    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
+    await runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
+      buildAgentNamespace(deps).spawn({ workingDirectory: '/work/tree', task: 't', cli: 'claude', pinReason: 'test pin' } as never),
+    );
+    expect(mocks.processManager.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['codex', 'kimi', 'cursor'] as const)('does not refuse a %s lane for a parent with no limit', async (cli) => {
+    const { deps, mocks } = makeDeps();
+    deps.getParentLevel = () => 'yolo';
+    deps.isChildCaller = () => true;
+    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
+    await runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
+      buildAgentNamespace(deps).spawn({ task: 't', cli, pinReason: 'test pin' } as never),
+    );
+    expect(mocks.processManager.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the limit and caps the level for a lane of a limited child that starts a lane', async () => {
+    const { deps, mocks } = makeDeps();
+    (mocks.processManager as unknown as { findAgentInfo: jest.Mock }).findAgentInfo = jest.fn(() => ({
+      limitedByChild: true,
+      effectivePolicy: { permission: 'auto-edit' },
+    }));
+    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
+    await runWithMcpRequestContext({ callerAgentId: 'lane-1' }, () =>
+      buildAgentNamespace(deps).spawn({ workingDirectory: '/work/tree', task: 't', cli: 'claude', pinReason: 'test pin' } as never),
+    );
+    expect(mocks.processManager.spawn).toHaveBeenCalledWith(
+      expect.objectContaining({ limitedByChild: true, parentLevel: 'auto-edit' }),
+    );
+  });
+
+  it('refuses a lane of a limited child that gives no workingDirectory', async () => {
+    const { deps, mocks } = makeDeps();
+    (mocks.processManager as unknown as { findAgentInfo: jest.Mock }).findAgentInfo = jest.fn(() => ({
+      limitedByChild: true,
+      effectivePolicy: { permission: 'ask' },
+    }));
+    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
+    const run = runWithMcpRequestContext({ callerAgentId: 'lane-1' }, () =>
+      buildAgentNamespace(deps).spawn({ task: 't', cli: 'claude', pinReason: 'test pin' } as never),
+    );
+    await expect(run).rejects.toThrow('[limited-child-lane-refused]');
+    await expect(run).rejects.toThrow('workingDirectory');
+    expect(mocks.processManager.spawn).not.toHaveBeenCalled();
+  });
+
+  it('lets a lane of a limited child start when it gives a workingDirectory', async () => {
+    const { deps, mocks } = makeDeps();
+    (mocks.processManager as unknown as { findAgentInfo: jest.Mock }).findAgentInfo = jest.fn(() => ({
+      limitedByChild: true,
+      effectivePolicy: { permission: 'ask' },
+    }));
+    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
+    await runWithMcpRequestContext({ callerAgentId: 'lane-1' }, () =>
+      buildAgentNamespace(deps).spawn({
+        task: 't', cli: 'claude', pinReason: 'test pin', workingDirectory: '/work/tree',
+      } as never),
+    );
+    expect(mocks.processManager.spawn).toHaveBeenCalledWith(
+      expect.objectContaining({ limitedByChild: true }),
+    );
+  });
+
+  it('does not require a workingDirectory from an unlimited caller', async () => {
+    const { deps, mocks } = makeDeps();
+    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
+    await buildAgentNamespace(deps).spawn({ task: 't', cli: 'claude', pinReason: 'test pin' } as never);
+    expect(mocks.processManager.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it('tells a limited child that project settings are not loaded and a Claude lane gets the project CLAUDE.md as text', async () => {
+    const { deps, mocks } = makeDeps();
+    (mocks.processManager as unknown as { findAgentInfo: jest.Mock }).findAgentInfo = jest.fn(() => ({
+      limitedByChild: true,
+      effectivePolicy: { permission: 'ask' },
+    }));
+    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1', status: 'running' });
+    const result = await runWithMcpRequestContext({ callerAgentId: 'lane-1' }, () =>
+      buildAgentNamespace(deps).spawn({ workingDirectory: '/work/tree', task: 't', cli: 'claude', pinReason: 'test pin' } as never),
+    );
+    expect((result as { notice?: string }).notice).toContain('project settings are not loaded. A Claude lane gets the project CLAUDE.md, when the lane directory has one, as plain text');
+    const { deps: freeDeps, mocks: freeMocks } = makeDeps();
+    freeMocks.processManager.spawn.mockResolvedValue({ agentId: 'a2', status: 'running' });
+    const free = await buildAgentNamespace(freeDeps).spawn({ task: 't', cli: 'claude', pinReason: 'test pin' } as never);
+    expect((free as { notice?: string }).notice ?? '').not.toContain('project settings');
+  });
+
+  it('refuses a Ptah CLI lane started by a lane of a limited child', async () => {
+    const { deps, mocks } = makeDeps();
+    (mocks.processManager as unknown as { findAgentInfo: jest.Mock }).findAgentInfo = jest.fn(() => ({ limitedByChild: true }));
+    await expect(
+      runWithMcpRequestContext({ callerAgentId: 'lane-1' }, () =>
+        buildAgentNamespace(deps).spawn({ task: 't', ptahCliId: 'agent-a', pinReason: 'test pin' } as never),
+      ),
+    ).rejects.toThrow('limited child session');
+  });
+
+  const LANE_ROWS = [
+    { cli: 'claude', installed: true, messagingMode: 'queue' },
+    { cli: 'codex', installed: true, messagingMode: 'steer' },
+    { cli: 'kimi', installed: true, messagingMode: 'interrupt' },
+  ];
+
+  it.each([
+    ['ask', true, ['claude']],
+    ['auto-edit', true, ['claude']],
+    ['plan', true, ['claude']],
+    ['yolo', true, ['claude', 'codex', 'kimi']],
+    ['ask', false, ['claude', 'codex', 'kimi']],
+  ] as const)('lists for a %s caller (child %s) the lanes %j', async (level, isChild, expected) => {
+    const { deps, mocks } = makeDeps();
+    deps.getParentLevel = () => level;
+    deps.isChildCaller = () => isChild;
+    mocks.detection.detectAll.mockResolvedValue(LANE_ROWS);
+    const rows = await runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
+      buildAgentNamespace(deps).list(),
+    );
+    expect(rows.map((row) => row.cli)).toEqual(expected);
+  });
+
+  it('lists every lane outside a request and for a lane of an unlimited parent', async () => {
+    const { deps, mocks } = makeDeps();
+    mocks.detection.detectAll.mockResolvedValue(LANE_ROWS);
+    expect((await buildAgentNamespace(deps).list()).map((row) => row.cli)).toEqual(['claude', 'codex', 'kimi']);
+    (mocks.processManager as unknown as { findAgentInfo: jest.Mock }).findAgentInfo = jest.fn(() => ({ effectivePolicy: { permission: 'yolo' } }));
+    const rows = await runWithMcpRequestContext({ callerAgentId: 'lane-1' }, () => buildAgentNamespace(deps).list());
+    expect(rows).toHaveLength(3);
+  });
+
+  it('treats a nested call with no lane record as limited, at plan', async () => {
+    const { deps, mocks } = makeDeps();
+    (mocks.processManager as unknown as { findAgentInfo: jest.Mock }).findAgentInfo = jest.fn(() => undefined);
+    mocks.detection.detectAll.mockResolvedValue(LANE_ROWS);
+    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
+    const namespace = buildAgentNamespace(deps);
+    await expect(
+      runWithMcpRequestContext({ callerAgentId: 'lane-gone' }, () =>
+        namespace.spawn({ task: 't', cli: 'codex', pinReason: 'test pin' } as never),
+      ),
+    ).rejects.toThrow('[limited-child-lane-refused]');
+    await runWithMcpRequestContext({ callerAgentId: 'lane-gone' }, () =>
+      namespace.spawn({ workingDirectory: '/work/tree', task: 't', cli: 'claude', pinReason: 'test pin' } as never),
+    );
+    expect(mocks.processManager.spawn).toHaveBeenCalledWith(
+      expect.objectContaining({ limitedByChild: true, parentLevel: 'plan' }),
+    );
+    expect(
+      (await runWithMcpRequestContext({ callerAgentId: 'lane-gone' }, () => namespace.list())).map((row) => row.cli),
+    ).toEqual(['claude']);
+  });
+
+  it('does not limit a lane that a lane of an unlimited parent starts', async () => {
+    const { deps, mocks } = makeDeps();
+    (mocks.processManager as unknown as { findAgentInfo: jest.Mock }).findAgentInfo = jest.fn(() => ({ effectivePolicy: { permission: 'yolo' } }));
+    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
+    await runWithMcpRequestContext({ callerAgentId: 'lane-1' }, () =>
+      buildAgentNamespace(deps).spawn({ task: 't', cli: 'claude', pinReason: 'test pin' } as never),
+    );
+    const sent = mocks.processManager.spawn.mock.calls[0][0];
+    expect(sent.limitedByChild).toBeUndefined();
+    expect(sent.parentLevel).toBeUndefined();
+  });
+
+  it('ignores a caller-supplied limitedByChild marker', async () => {
+    const { deps, mocks } = makeDeps();
+    deps.getParentLevel = () => 'ask';
+    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
+    await runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
+      buildAgentNamespace(deps).spawn({ task: 't', limitedByChild: true } as never),
+    );
+    expect(mocks.processManager.spawn.mock.calls[0][0].limitedByChild).toBeUndefined();
+  });
+
+  it.each([
+    ['yolo', true, true],
+    ['yolo', false, false],
+    ['ask', true, false],
+  ] as const)('marks a lane of a %s caller (child %s) as unrestricted: %s', async (level, isChild, marked) => {
+    const { deps, mocks } = makeDeps();
+    deps.getParentLevel = () => level;
+    deps.isChildCaller = () => isChild;
+    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
+    await runWithMcpRequestContext({ callerSessionId: 'verified' }, () =>
+      buildAgentNamespace(deps).spawn({ workingDirectory: '/work/tree', task: 't', unrestrictedByChild: true } as never),
+    );
+    expect(mocks.processManager.spawn.mock.calls[0][0].unrestrictedByChild).toBe(marked ? true : undefined);
   });
 
   it('uses the verified execute_code caller and reports an ownerless spawn', async () => {
@@ -2853,5 +3122,60 @@ describe('buildAgentNamespace — Code Mode spawn routing enforcement (PR4 S2)',
     const allowed = await namespace.spawn({ task: 'direct pin', cli: 'codex' });
     expect(allowed.status).toBe('running');
     expect(mocks.processManager.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it('prefixes [limited-child-lane-refused] on Code Mode route refusal once and keeps unlimited refusal exact', async () => {
+    const { deps, mocks } = makeDeps();
+    mocks.detection.detectAll.mockResolvedValue([
+      { cli: 'claude', installed: true, messagingMode: 'queue' },
+      { cli: 'codex', installed: true, messagingMode: 'steer' },
+    ]);
+    deps.getParentLevel = (id) => (id === 'child-ask' ? 'ask' : 'yolo');
+    deps.isChildCaller = () => true;
+    const namespace = buildAgentNamespace(deps);
+    const rankForSpawn = jest
+      .fn()
+      .mockResolvedValueOnce({
+        kind: 'unavailable',
+        cause: 'unknown-lane',
+        reason: 'unknown lane codex',
+      })
+      .mockResolvedValueOnce({
+        kind: 'unavailable',
+        cause: 'unknown-lane',
+        reason: 'unknown lane kimi',
+      });
+    buildRouteNamespace({
+      agent: namespace,
+      container: {
+        isRegistered: (token, recursive) => recursive === true && token === LANE_ROUTING_TOKENS.ROUTE_DECIDE_SERVICE,
+        resolve: <T>() => ({ rankForSpawn }) as T,
+      },
+      hasIDECapabilities: false,
+      readSpawnRoutingPolicy: () => 'enforce',
+    });
+
+    await expect(
+      runWithMcpRequestContext({ callerSessionId: 'child-ask' }, () =>
+        namespace.spawn({ task: 'pin codex', cli: 'codex', pinReason: 'user requested' } as SpawnAgentRequest),
+      ),
+    ).rejects.toMatchObject({
+      refusal: {
+        code: 'unknown-lane',
+        message: '[limited-child-lane-refused] unknown lane codex',
+      },
+    });
+    expect(mocks.processManager.spawn).not.toHaveBeenCalled();
+
+    await expect(
+      runWithMcpRequestContext({ callerSessionId: 'child-yolo' }, () =>
+        namespace.spawn({ task: 'pin kimi', cli: 'kimi', pinReason: 'user requested' } as SpawnAgentRequest),
+      ),
+    ).rejects.toMatchObject({
+      refusal: {
+        code: 'unknown-lane',
+        message: 'unknown lane kimi',
+      },
+    });
   });
 });

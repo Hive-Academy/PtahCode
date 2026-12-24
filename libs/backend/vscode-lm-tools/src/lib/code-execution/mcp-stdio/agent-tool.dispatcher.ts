@@ -513,6 +513,7 @@ export class AgentToolDispatcher {
             route: this.ptahAPI.route ?? {},
             resumeRecord: this.ptahAPI.agent.resumeRecord,
             spawnLimitModel: this.ptahAPI.agent.spawnLimitModel,
+            limitedByChild: this.ptahAPI.agent.isLimitedChildCaller?.(callerSessionId),
             callerSessionId: routeOwner,
             transport: 'stdio',
             debug: (message) => this.logger.debug(message),
