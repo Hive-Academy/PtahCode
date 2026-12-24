@@ -84,6 +84,7 @@ import { assertNotProviderSession } from './errors/auth-required.error';
 import { getActiveProviderId } from './helpers';
 import type { SessionEndCause } from './helpers/session-end-callback-registry';
 import { isRootBusy, whenRootQuiet } from './helpers/session-lifecycle/root-quiet';
+import type { EndSessionOutcome } from './helpers/session-lifecycle/session-control.service';
 import type { SessionRecord } from './helpers/session-lifecycle/session-registry.service';
 import { hasParentToolUse } from './helpers/live-session-stats-publisher';
 import {
@@ -207,9 +208,12 @@ interface RestoredLease {
   readonly routingId: string;
   readonly sessionId: string;
   readonly policy: UnattendedSessionPolicy;
-  readonly dispose: () => void;
+  /** Replaced when a failed start gives this lease back its registration. */
+  dispose: () => void;
   /** The lease this one replaced; it returns if this start fails. */
-  readonly prior: RestoredLease | undefined;
+  prior: RestoredLease | undefined;
+  /** Set once the session of this lease has ended; it never returns as a prior. */
+  ended?: boolean;
 }
 
 /** Filled by a start once its lease is installed, read by its failure path. */
@@ -1486,9 +1490,15 @@ export class SdkAgentAdapter implements IAgentAdapter {
     const restoredLeases = this.leasesFor(budgetKeys);
     const statsLeases = this.captureStatsLeases(budgetKeys);
     for (const key of budgetKeys) this.clearPendingBudgetCompaction(key);
+    // Only a teardown this call ran stops a query. With no record, or a
+    // teardown that another call runs, a start may be in flight and its lease
+    // stays with it. A rejected teardown still aborts and deregisters the
+    // record, so the lease goes in that case too.
+    let releaseLeasesAfter = true;
     this.sessionLifecycle
       .endSession(sessionId, cause)
-      .then(() => {
+      .then((outcome) => {
+        releaseLeasesAfter = outcome !== 'already-ended';
         for (const id of budgetKeys) this.statsOwner.requestFinalization(id);
         this.releaseStatsOwners(statsLeases);
         this.releaseBudget(budgetKeys);
@@ -1499,9 +1509,9 @@ export class SdkAgentAdapter implements IAgentAdapter {
           err instanceof Error ? err : new Error(String(err)),
         );
       })
-      // The teardown aborts and deregisters the record even when it rejects,
-      // so the lease goes in both cases.
-      .finally(() => this.releaseLeases(restoredLeases));
+      .finally(() => {
+        if (releaseLeasesAfter) this.releaseLeases(restoredLeases);
+      });
   }
 
   /**
@@ -2432,6 +2442,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
 
   /** Drops one lease. A lease that a later one replaced is left alone. */
   private releaseLease(lease: RestoredLease): void {
+    // A newer lease owns the slot: this one only stops being a fallback.
+    lease.ended = true;
     if (this.restoredLeases.get(lease.routingId) !== lease) return;
     this.restoredLeases.delete(lease.routingId);
     lease.dispose();
@@ -2447,15 +2459,15 @@ export class SdkAgentAdapter implements IAgentAdapter {
     const prior = lease.prior;
     this.restoredLeases.delete(lease.routingId);
     lease.dispose();
-    if (prior && this.unattendedPolicies) {
-      this.restoredLeases.set(lease.routingId, {
-        ...prior,
-        dispose: this.unattendedPolicies.register(
-          prior.routingId,
-          prior.policy,
-        ),
-        prior: undefined,
-      });
+    // The prior returns only while its session lives and the adapter runs.
+    if (prior && !prior.ended && this.initialized && this.unattendedPolicies) {
+      // Same object: an end that captured it before can still release it.
+      prior.dispose = this.unattendedPolicies.register(
+        prior.routingId,
+        prior.policy,
+      );
+      prior.prior = undefined;
+      this.restoredLeases.set(lease.routingId, prior);
     }
   }
 
@@ -2486,7 +2498,9 @@ export class SdkAgentAdapter implements IAgentAdapter {
     if (level === undefined) return { level: undefined, policy: undefined };
     const policy = policyFromChildLimit(
       childLimitRead,
-      storedMetadata?.workingDirectory ?? storedMetadata?.workspaceId ?? '',
+      // A damaged record gets no write root outside its own directory: the
+      // workspace id is the parent workspace, not the child worktree.
+      storedMetadata?.workingDirectory ?? '',
     );
     if (!this.unattendedPolicies) {
       throw new SdkError(
@@ -2967,8 +2981,13 @@ export class SdkAgentAdapter implements IAgentAdapter {
     const statsLeases = this.captureStatsLeases(keys);
     const restoredLeases = this.leasesFor(keys);
     this.settleBudgetTurn(keys);
-    await this.sessionLifecycle.endSession(sessionId, cause);
-    this.releaseLeases(restoredLeases);
+    // The lease stays when this call ran no teardown (see `endSession`).
+    let outcome: EndSessionOutcome | undefined;
+    try {
+      outcome = await this.sessionLifecycle.endSession(sessionId, cause);
+    } finally {
+      if (outcome !== 'already-ended') this.releaseLeases(restoredLeases);
+    }
     this.releaseStatsOwners(statsLeases);
   }
 

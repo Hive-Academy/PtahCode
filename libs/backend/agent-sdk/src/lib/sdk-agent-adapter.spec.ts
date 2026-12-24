@@ -2957,6 +2957,102 @@ describe('SdkAgentAdapter', () => {
           expect(registry.get('tab-t')?.limitedByChild).toBe(true);
         });
 
+        it('keeps the policy of a start in flight when an end finds no record', async () => {
+          const registry = new UnattendedSessionPolicyRegistry();
+          const h = setup(recordFor('sess-c', limitRecord('ask')), registry);
+          const first = deferred<ExecuteQueryResult>();
+          h.sessionLifecycle.executeQuery.mockReturnValueOnce(first.promise);
+          h.sessionLifecycle.endSession.mockResolvedValue('already-ended');
+          await h.adapter.initialize();
+
+          const starting = resumeOn(h, 'sess-c', 'tab-t');
+          await tick();
+          h.adapter.endSession('tab-t' as SessionId);
+          await tick();
+          expect(registry.get('tab-t')?.limitedByChild).toBe(true);
+          await h.adapter.interruptSession('tab-t' as SessionId);
+          expect(registry.get('tab-t')?.limitedByChild).toBe(true);
+
+          first.resolve(started());
+          await starting;
+          expect(registry.get('tab-t')?.limitedByChild).toBe(true);
+        });
+
+        it('drops the policy when an interrupt ran the teardown', async () => {
+          const registry = new UnattendedSessionPolicyRegistry();
+          const h = setup(recordFor('sess-c', limitRecord('ask')), registry);
+          h.sessionLifecycle.endSession.mockResolvedValue('ended');
+          await h.adapter.initialize();
+          await resumeOn(h, 'sess-c', 'tab-t');
+
+          await h.adapter.interruptSession('tab-t' as SessionId);
+
+          expect(registry.get('tab-t')).toBeUndefined();
+        });
+
+        it('drops the policy when an interrupt rejects', async () => {
+          const registry = new UnattendedSessionPolicyRegistry();
+          const h = setup(recordFor('sess-c', limitRecord('ask')), registry);
+          h.sessionLifecycle.endSession.mockRejectedValue(new Error('end'));
+          await h.adapter.initialize();
+          await resumeOn(h, 'sess-c', 'tab-t');
+
+          await expect(
+            h.adapter.interruptSession('tab-t' as SessionId),
+          ).rejects.toThrow('end');
+
+          expect(registry.get('tab-t')).toBeUndefined();
+        });
+
+        it('does not bring back the policy of an ended session when a newer start fails', async () => {
+          const registry = new UnattendedSessionPolicyRegistry();
+          const h = setup(recordFor('sess-c', limitRecord('ask')), registry);
+          const stopped = deferred<'ended'>();
+          h.sessionLifecycle.endSession.mockReturnValue(stopped.promise);
+          await h.adapter.initialize();
+          await resumeOn(h, 'sess-c', 'tab-t');
+          h.adapter.endSession('tab-t' as SessionId);
+          await tick();
+
+          const second = deferred<ExecuteQueryResult>();
+          h.sessionLifecycle.executeQuery.mockReturnValueOnce(second.promise);
+          const newer = resumeOn(h, 'sess-c', 'tab-t');
+          const newerSettled = newer.catch((err: unknown) => err);
+          await tick();
+          stopped.resolve('ended'); // the end settles first, the newer start fails after
+          await tick();
+          second.reject(new Error('boom'));
+          expect(await newerSettled).toBeInstanceOf(Error);
+
+          expect(registry.get('tab-t')).toBeUndefined();
+        });
+
+        it('gives the policy back to a live session when a newer start fails', async () => {
+          const registry = new UnattendedSessionPolicyRegistry();
+          const h = setup(recordFor('sess-c', limitRecord('ask')), registry);
+          await h.adapter.initialize();
+          await resumeOn(h, 'sess-c', 'tab-t');
+
+          h.sessionLifecycle.executeQuery.mockRejectedValueOnce(
+            new Error('boom'),
+          );
+          await expect(resumeOn(h, 'sess-c', 'tab-t')).rejects.toThrow('boom');
+
+          expect(registry.get('tab-t')?.limitedByChild).toBe(true);
+        });
+
+        it('gives no write root outside its directory for a damaged record', async () => {
+          const registry = new UnattendedSessionPolicyRegistry();
+          const h = setup(
+            { ...recordFor('sess-c', { version: 99 }), workingDirectory: undefined },
+            registry,
+          );
+          await h.adapter.initialize();
+          await resumeOn(h, 'sess-c', 'tab-t');
+
+          expect(registry.get('tab-t')?.writableRoot).toBe('');
+        });
+
         it('lets an older failing start leave the newer lease alone', async () => {
           const registry = new UnattendedSessionPolicyRegistry();
           const h = setup(recordFor('sess-c', limitRecord('ask')), registry);
