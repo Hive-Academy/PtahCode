@@ -37,38 +37,98 @@ Keep `ptah-ui` as the default for short host-verified summaries. When the user a
 
 Use semantic HTML and keyboard-operable controls. Make the layout responsive from 360 px and respond to the host's light/dark theme message. Keep CSS and JavaScript inline. CSP blocks network requests, CDNs, remote fonts and remote images; use data: images and prefer inline SVG or canvas charts with your own small chart code instead of a library. After publishing, describe the artifact in one sentence without pasting its HTML. Visually check it only when a browser tool can load the page; otherwise say no visual check ran. Never claim a screenshot you did not take.
 
-The host sends `{ type: 'theme', mode: 'light' | 'dark', vars, nonce }` after frame load and on theme changes. Only these CSS variables are sent: `--b1`, `--b2`, `--b3`, `--bc`, `--bcm`, `--ptah-gold`, `--ptah-accent-ink`, `--ptah-link`, `--state-ink-err`, `--state-ink-done`, `--surface-highlight`. Echo the current nonce in each page-to-host message. The host checks the frame source, schema and nonce; height must be an integer from 160 to 1600 px, and links must be HTTP(S). This minimal bridge belongs in the page's inline script:
+The host sends `{ type: 'theme', mode: 'light' | 'dark', vars, nonce }` after frame load and on theme changes. Only these CSS variables are sent: `--b1`, `--b2`, `--b3`, `--bc`, `--bcm`, `--ptah-gold`, `--ptah-accent-ink`, `--ptah-link`, `--state-ink-err`, `--state-ink-done`, `--surface-highlight`. `--b1`, `--b2`, `--b3`, `--bc`, and `--bcm` arrive as bare OKLCH channels (for example `100% 0 0` or `0.62 0.2 250 / 0.5`), so wrap a value in `oklch(...)` only when it matches a bare channel triple (three number/percent/`none` tokens with optional `/ alpha`), preserving named colours, color functions, `#` hex, and `var(...)`. Echo the current nonce in each page-to-host message. The host checks the frame source, schema and nonce; height must be an integer from 160 to 1600 px, and links must be HTTP(S). Report the full content height from the bottom of the body's content (the last child's box, its bottom margin, and the body's own bottom padding, border and margin), not from the viewport, and send it again when the content changes, so the frame can shrink. Never size the body or any other element with `vh` units or `height: 100%` of the page: a viewport-sized box makes the frame and the report grow each other. Links into the same page (`#section`) stay native; only other HTTP(S) links go to the host. This minimal bridge belongs in the page's inline script:
 
 ```html
 <script>
+const CHANNEL_VARS = new Set(['--b1', '--b2', '--b3', '--bc', '--bcm']);
+const BARE_OKLCH = /^(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none)\s+(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none)\s+(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:deg|rad|grad|turn)?|none)(?:\s*\/\s*(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none))?$/i;
 let nonce = null;
+let pendingUrl = null;
+let lastSent = '';
+const textRange = document.createRange();
+const lowest = (nodes) => {
+  let max = 0;
+  for (const node of nodes) max = Math.max(max, bottomOf(node));
+  return max;
+};
+const halfLeading = (style) => {
+  const lineHeight = parseFloat(style.lineHeight);
+  if (!lineHeight) return 1;
+  return Math.max(0, (lineHeight - (parseFloat(style.fontSize) || 0)) / 2);
+};
+const bottomOf = (node) => {
+  if (node.nodeType === Node.TEXT_NODE) {
+    if (!node.nodeValue.trim()) return 0;
+    textRange.selectNodeContents(node);
+    return textRange.getBoundingClientRect().bottom + scrollY + halfLeading(getComputedStyle(node.parentElement));
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) return 0;
+  const style = getComputedStyle(node);
+  if (style.display === 'none' || style.position === 'fixed') return 0;
+  if (style.display === 'contents') return lowest(node.childNodes);
+  const box = node.getBoundingClientRect();
+  const end = box.top + scrollY + Math.max(box.height, node.scrollHeight);
+  if (style.display === 'inline') return end + halfLeading(style);
+  return end + (parseFloat(style.marginBottom) || 0);
+};
+const contentHeight = () => {
+  const body = document.body;
+  const own = getComputedStyle(body);
+  const bottom = lowest(body.childNodes);
+  const tail = ['paddingBottom', 'borderBottomWidth', 'marginBottom']
+    .reduce((sum, key) => sum + (parseFloat(own[key]) || 0), 0);
+  return Math.ceil(bottom + tail);
+};
 const sendHeight = () => {
   if (!nonce) return;
-  const px = Math.max(160, Math.min(1600,
-    Math.ceil(document.documentElement.scrollHeight)));
+  const px = Math.max(160, Math.min(1600, contentHeight()));
+  const key = nonce + ':' + px;
+  if (key === lastSent) return;
+  lastSent = key;
   parent.postMessage({ type: 'height', px, nonce }, '*');
 };
 addEventListener('message', (event) => {
   if (event.source !== parent) return;
   const data = event.data;
   if (data?.type !== 'theme' || !['light', 'dark'].includes(data.mode) ||
-      typeof data.nonce !== 'string' || !data.vars ||
+      typeof data.nonce !== 'string' || !data.nonce || !data.vars ||
       typeof data.vars !== 'object') return;
   nonce = data.nonce;
   document.documentElement.dataset.theme = data.mode;
   for (const [name, value] of Object.entries(data.vars)) {
-    if (typeof value === 'string') document.documentElement.style.setProperty(name, value);
+    if (typeof value !== 'string') continue;
+    const trimmed = value.trim();
+    const resolved = CHANNEL_VARS.has(name) && BARE_OKLCH.test(trimmed)
+      ? `oklch(${trimmed})`
+      : value;
+    document.documentElement.style.setProperty(name, resolved);
   }
   sendHeight();
+  if (pendingUrl) {
+    parent.postMessage({ type: 'open-link', url: pendingUrl, nonce }, '*');
+    pendingUrl = null;
+  }
 });
-new ResizeObserver(sendHeight).observe(document.documentElement);
+new ResizeObserver(sendHeight).observe(document.body);
+new MutationObserver(sendHeight).observe(document.body, {
+  subtree: true, childList: true, characterData: true, attributes: true,
+});
 addEventListener('click', (event) => {
+  if (parent === window) return;
   const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
   if (!link) return;
   const url = new URL(link.href, location.href);
   if (!['http:', 'https:'].includes(url.protocol)) return;
+  if (url.href.split('#')[0] === location.href.split('#')[0]) return;
   event.preventDefault();
-  if (nonce) parent.postMessage({ type: 'open-link', url: url.href, nonce }, '*');
+  if (nonce) {
+    parent.postMessage({ type: 'open-link', url: url.href, nonce }, '*');
+  } else {
+    pendingUrl = url.href;
+  }
 });
 </script>
 ```
+
+For a status or progress report, start from [references/report-template.html](references/report-template.html) (control-deck layout: summary cards, then sections). Replace the sample text with verified data; keep the theme bridge.

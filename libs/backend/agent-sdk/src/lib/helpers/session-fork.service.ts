@@ -6,7 +6,10 @@ import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import type { SentryService } from '@ptah-extension/vscode-core';
 import { SDK_TOKENS } from '../di/tokens';
 import { SdkError, SessionNotActiveError } from '../errors';
-import { SessionMetadataStore } from '../session-metadata-store';
+import {
+  SessionMetadataStore,
+  sessionQuestionCards,
+} from '../session-metadata-store';
 import { MESSAGE_ID_NOT_FOUND_PHRASE } from '../session-history-reader.service';
 import type { SessionHistoryReaderService } from '../session-history-reader.service';
 import type {
@@ -143,6 +146,9 @@ export class SessionForkService {
         undefined,
         undefined,
         sourceMetadata?.phase,
+        // A fork of a wizard session is a wizard session: its resume keeps
+        // the questions on the project page.
+        sessionQuestionCards(sourceMetadata),
       );
       // Both ids are SDK session UUIDs: the SDK-issued fork id and the source
       // id the SDK just forked from. The port never throws.

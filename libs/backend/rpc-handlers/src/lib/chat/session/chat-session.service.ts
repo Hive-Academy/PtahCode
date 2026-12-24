@@ -55,6 +55,7 @@ import {
 import { CodeExecutionMCP } from '@ptah-extension/vscode-lm-tools';
 import {
   SessionMetadataStore,
+  sessionQuestionCards,
   SDK_TOKENS,
   type SdkModelService,
   SlashCommandInterceptor,
@@ -184,6 +185,7 @@ interface AutoResumePreflight extends MainSessionAccountSelection {
   effort?: ChatContinueParams['effort'];
   surfaceMode?: ChatContinueParams['surfaceMode'];
   sessionRole?: ChatSessionRole;
+  questionCards?: ChatContinueParams['questionCards'];
   mcpToolProfile?: ChatContinueParams['mcpToolProfile'];
   ptahUiFence?: ChatContinueParams['ptahUiFence'];
   /** Attachments for a Codex resume turn. Claude resume does not receive them. */
@@ -280,6 +282,7 @@ interface SdkSessionLaunch {
   readonly surfaceMode: ChatStartParams['surfaceMode'];
   /** Only the Apps page sets `apps`; absent means the coding tool profile. */
   readonly sessionRole?: ChatSessionRole;
+  readonly questionCards?: ChatStartParams['questionCards'];
   readonly mcpToolProfile?: ChatStartParams['mcpToolProfile'];
   readonly ptahUiFence?: ChatStartParams['ptahUiFence'];
   /** The gate's resolved named selection; absent on the ambient path. */
@@ -562,6 +565,21 @@ export class ChatSessionService {
       !record.awaitingEcho && !record.promotingFollowUpId &&
       !(hold && 'isTurnOpen' in hold && hold.isTurnOpen === true) &&
       this.handoffTurns?.get(sessionId)?.phase !== 'generating';
+  }
+
+  /**
+   * True when a turn asks for its questions in another place than the live
+   * query was built for. The query keeps its tool list for life, so only a new
+   * query can add or remove `AskUserQuestion`. A turn that names no mode
+   * accepts the live one.
+   */
+  private needsOtherQuestionCards(
+    sessionId: SessionId,
+    requested: ChatContinueParams['questionCards'],
+  ): boolean {
+    const record = this.handoffLifecycle?.find(sessionId);
+    if (!requested || !record) return false;
+    return (requested === 'page') !== (record.config?.questionCards === 'page');
   }
 
   private readonly pendingLineage = new Map<
@@ -1477,6 +1495,7 @@ export class ChatSessionService {
         mcpServersOverride: params.mcpServersOverride,
         surfaceMode: params.surfaceMode,
         ...(params.sessionRole ? { sessionRole: params.sessionRole } : {}),
+        ...(params.questionCards ? { questionCards: params.questionCards } : {}),
         mcpToolProfile: params.mcpToolProfile,
         ptahUiFence: params.ptahUiFence,
         accountSelection,
@@ -1907,6 +1926,12 @@ export class ChatSessionService {
         workspaceRoot,
         cwd,
       );
+      // The successor keeps the source's question mode (project-page sessions).
+      const questionCards = sessionQuestionCards(
+        params.sourceSessionId
+          ? await this.sessionMetadataStore.get(params.sourceSessionId)
+          : undefined,
+      );
       const mcpServerRunning = this.codeExecutionMcp.getPort() !== null;
       this.logger.info('[ptah.main] handoff session - session config', {
         tabId,
@@ -1933,6 +1958,7 @@ export class ChatSessionService {
         surfaceMode: undefined,
         accountSelection,
         ...(sessionRole ? { sessionRole } : {}),
+        ...(questionCards ? { questionCards } : {}),
       });
 
       return { success: true };
@@ -2084,6 +2110,9 @@ export class ChatSessionService {
             : {}),
           ...outputStyle,
           ...(input.sessionRole ? { sessionRole: input.sessionRole } : {}),
+          ...(input.questionCards
+            ? { questionCards: input.questionCards }
+            : {}),
           ...(input.mcpToolProfile
             ? { mcpToolProfile: input.mcpToolProfile }
             : {}),
@@ -2718,6 +2747,9 @@ export class ChatSessionService {
             files,
             images,
             clientMessageId: params.clientMessageId,
+            ...(params.questionCards
+              ? { questionCards: params.questionCards }
+              : {}),
             ...(followUp ? { queueIntent: 'next-turn' as const } : {}),
             ...(requireIdle ? { admission: 'require-idle' as const } : {}),
           },
@@ -3123,6 +3155,9 @@ export class ChatSessionService {
               workspacePath: resolvedWorkspacePath,
               systemPrompt: params.systemPrompt,
               ...(params.sessionRole ? { sessionRole: params.sessionRole } : {}),
+              ...(params.questionCards
+                ? { questionCards: params.questionCards }
+                : {}),
               ptahUiFence: params.ptahUiFence,
               accountSelection: params.accountSelection,
               admissionDeadline,
@@ -4106,8 +4141,8 @@ export class ChatSessionService {
     if (
       live &&
       (!options.deliversFollowUp ||
-        role === 'unsupported' ||
-        role === params.sessionRole ||
+        ((role === 'unsupported' || role === params.sessionRole) &&
+          !this.needsOtherQuestionCards(sessionId, params.questionCards)) ||
         !this.canRestartQuery(sessionId))
     ) {
       return { justResumed: false };
@@ -4130,7 +4165,7 @@ export class ChatSessionService {
     // the real teardown closes that window (judge round 2).
     if (this.sdkAdapter.isSessionActive(sessionId)) {
       this.logger.warn(
-        live ? '[RPC] Restarting idle query after session role change'
+        live ? '[RPC] Restarting idle query after session role or question mode change'
           : '[RPC] Session is registered but has no attached stream — ending the dead record before resume',
         { sessionId, tabId },
       );
@@ -4235,6 +4270,11 @@ export class ChatSessionService {
               workspaceRoot: workspacePath,
             });
           const metadata = await this.sessionMetadataStore.get(sessionId);
+          // The stored mode survives recovery, rewind and restart, which
+          // re-send no questionCards. An explicit `cards` wins for this turn: a
+          // client without the project page must get the question cards.
+          const questionCards =
+            params.questionCards ?? sessionQuestionCards(metadata);
           const knownSessionChild =
             !!this.sessionChildren?.get(sessionId) || metadata?.isChildSession === true;
           const identity = this.runtimeProfile
@@ -4266,6 +4306,7 @@ export class ChatSessionService {
               ? { systemPrompt: params.systemPrompt }
               : {}),
             ...(params.sessionRole ? { sessionRole: params.sessionRole } : {}),
+            ...(questionCards ? { questionCards } : {}),
             ...(params.mcpToolProfile
               ? { mcpToolProfile: params.mcpToolProfile }
               : {}),

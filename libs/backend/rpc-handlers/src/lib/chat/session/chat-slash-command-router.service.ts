@@ -21,6 +21,7 @@ import {
   CodexChatAdapter,
   isCodexChatAdapterError,
   SDK_TOKENS,
+  sessionQuestionCards,
   SlashCommandInterceptor,
   type ManualCompactAdmission,
   type SdkAgentAdapter,
@@ -334,6 +335,10 @@ export class ChatSlashCommandRouterService {
       let reservationId: string | undefined;
       try {
         const metadata = await this.metadata?.get(sessionId);
+        // The stored mode survives a tab that sends no flag (restart, recovery).
+        // An explicit `cards` wins: that client cannot show the project page.
+        const questionCards =
+          params.questionCards ?? sessionQuestionCards(metadata);
         const identity = this.runtimeProfile
           ? storedChatRuntimeIdentity(
               sessionId,
@@ -353,6 +358,7 @@ export class ChatSlashCommandRouterService {
           enhancedPromptsContent,
           tabId,
           ...(params.sessionRole ? { sessionRole: params.sessionRole } : {}),
+          ...(questionCards ? { questionCards } : {}),
           ...(params.mcpToolProfile
             ? { mcpToolProfile: params.mcpToolProfile }
             : {}),
@@ -489,6 +495,7 @@ export class ChatSlashCommandRouterService {
                 ? { pluginConfigAncestorRoots: params.pluginConfigAncestorRoots }
                 : {}),
               ...(params.sessionRole ? { sessionRole: params.sessionRole } : {}),
+              ...(questionCards ? { questionCards } : {}),
               ...(params.mcpToolProfile
                 ? { mcpToolProfile: params.mcpToolProfile }
                 : {}),

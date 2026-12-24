@@ -43,6 +43,7 @@ import {
   isCodexConnectionId,
   nativeSessionCredentialKind,
   resolveNativeSessionProvider,
+  type ChatQuestionCards,
   type NativeSessionRestoreInput,
   type PhaseDispatchV1,
   type SessionCredentialKind,
@@ -764,6 +765,26 @@ export interface SessionMetadata extends SessionEvidence {
   /** When true, this session is a child/subagent session (e.g., Ptah CLI agent spawned
    *  by a parent orchestrator). Child sessions are hidden from the sidebar session list. */
   readonly isChildSession?: boolean;
+
+  /**
+   * `page` for a session that started with its questions on the project page
+   * (the New Project wizard). Written only for such sessions, so a normal chat
+   * never carries it. Optional: older records and older readers ignore it. Read
+   * it through {@link sessionQuestionCards}, which drops any other value. The
+   * per-turn `cards` override is never stored.
+   */
+  readonly questionCards?: 'page';
+}
+
+/**
+ * The stored question-card mode of a session, or `undefined` when the record
+ * has none or holds a value this build does not know. An unknown value is
+ * dropped, never an error: the record stays readable.
+ */
+export function sessionQuestionCards(
+  metadata: Pick<SessionMetadata, 'questionCards'> | null | undefined,
+): 'page' | undefined {
+  return metadata?.questionCards === 'page' ? 'page' : undefined;
 }
 
 export type SessionPluginConfigAncestorRootsRead =
@@ -1732,12 +1753,15 @@ export class SessionMetadataStore {
    * A non-empty `title` (the caller's chat title, the way `create` receives the
    * Claude name) fills a missing name and replaces a name that is still the
    * session id; a stored name that differs from the session id always wins.
+   * `questionCards: 'page'` is stored in the same queued write as the identity,
+   * so a failed or concurrent write never leaves the mode out of the row.
    */
   async updateCodexExecution(
     sessionId: SessionId,
     updater: (current: CodexExecution | undefined) => CodexExecution,
     thread?: CodexThreadRecordUpdater,
     title?: string,
+    questionCards?: ChatQuestionCards,
   ): Promise<void> {
     const startLineage = this.codexStartLineage.getStore();
     let kind: SessionMetadataChangeKind = 'created';
@@ -1860,6 +1884,7 @@ export class SessionMetadataStore {
         workspaceId,
         providerId: existing?.providerId ?? stored?.providerId ?? execution.providerId,
         codexExecution: stored ?? execution,
+        ...(questionCards === 'page' ? { questionCards: 'page' as const } : {}),
         ...(!stored ? { credentialKind: nativeSessionCredentialKind(execution.providerId) } : {}),
         ...(existing?.codexUsageCheckpoint
           ? { codexUsageCheckpoint: existing.codexUsageCheckpoint }
@@ -2366,6 +2391,9 @@ export class SessionMetadataStore {
         : {}),
       ...(existing?.isChildSession && !metadata.isChildSession
         ? { isChildSession: true }
+        : {}),
+      ...(metadata.questionCards === undefined && sessionQuestionCards(existing)
+        ? { questionCards: sessionQuestionCards(existing) }
         : {}),
       ...(existing?.cliSessions && !metadata.cliSessions
         ? { cliSessions: existing.cliSessions }
@@ -3366,6 +3394,7 @@ export class SessionMetadataStore {
     providerId?: string,
     pluginConfigAncestorRoots?: readonly string[],
     phase?: PhaseDispatchV1,
+    questionCards?: ChatQuestionCards,
   ): Promise<SessionMetadata> {
     // Same invariant SessionRegistry.bindRealSessionId enforces on the same
     // value three lines away in SdkAgentAdapter. A record keyed by '' is not a
@@ -3386,6 +3415,7 @@ export class SessionMetadataStore {
       const updated = {
         ...existing,
         ...(phase ? { phase } : {}),
+        ...(questionCards === 'page' ? { questionCards: 'page' as const } : {}),
         phaseState: phase || existing.phase ? 'present' as const : existing.phaseState ?? 'none' as const,
         lastActiveAt: Date.now(),
         ...(knownProviderId ? { providerId: knownProviderId } : {}),
@@ -3420,6 +3450,9 @@ export class SessionMetadataStore {
         ? { pluginConfigAncestorRoots }
         : {}),
       ...(phase ? { phase } : {}),
+      // Written with the record itself, so a crash cannot leave a page
+      // session without its mode.
+      ...(questionCards === 'page' ? { questionCards: 'page' as const } : {}),
       phaseState: phase ? 'present' : 'none',
       ...(blankToUndefined(providerId)
         ? { providerId: blankToUndefined(providerId) }

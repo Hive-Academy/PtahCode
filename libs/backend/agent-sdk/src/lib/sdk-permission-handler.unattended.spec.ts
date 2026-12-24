@@ -23,6 +23,7 @@ import {
   UnattendedSessionPolicyRegistry,
   type UnattendedSessionPolicy,
 } from './permission/unattended-session-policy.registry';
+import { PAGE_QUESTION_DENY_MESSAGE } from './permission/page-question-policy';
 import { SDK_TOKENS } from './di/tokens';
 import type {
   CanUseTool,
@@ -602,6 +603,29 @@ describe('SdkPermissionHandler — unattended session policy', () => {
       });
     });
 
+    it('denies the child question before broadcasting to a page-mode parent', async () => {
+      jest.useFakeTimers();
+      const h = makeHarness({ liveSessions: new Set([PARENT_TAB]) });
+      h.handler.holdPageQuestions(PARENT_TAB);
+      h.registry.register(
+        CHILD_TAB,
+        makePolicy({ parentRoutingId: PARENT_TAB }),
+      );
+
+      const pending = invoke(h.callbackFor(CHILD_TAB), 'AskUserQuestion', {
+        questions: [{ question: 'Continue?', options: [{ label: 'Yes' }] }],
+      });
+      await flushMicrotasks();
+      expect(h.sent.map((message) => message.type)).not.toContain(
+        MESSAGE_TYPES.ASK_USER_QUESTION_REQUEST,
+      );
+      await expect(pending).resolves.toEqual({
+        behavior: 'deny',
+        message: PAGE_QUESTION_DENY_MESSAGE,
+        interrupt: false,
+      });
+    });
+
     it('ExitPlanMode: routed to the live parent, named with childLabel and bounded by the question idle timeout', async () => {
       const h = makeHarness({ liveSessions: new Set([PARENT_TAB]) });
       h.registry.register(
@@ -913,6 +937,62 @@ describe('SdkPermissionHandler — unattended session policy', () => {
       expect(() =>
         child.resolve(SDK_TOKENS.SDK_PERMISSION_HANDLER),
       ).not.toThrow();
+    });
+
+    it('keeps ordinary non-UUID pageQuestionHint isolated from unattended-policy lookup', async () => {
+      const NON_UUID_TAB = 'ordinary-non-uuid-tab';
+      const h = makeHarness();
+      h.registry.register(NON_UUID_TAB, makePolicy());
+
+      const ordinary = h.handler.createCallback(
+        OTHER_TAB as SessionIdParam,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        NON_UUID_TAB,
+      );
+      const ac = new AbortController();
+      const pendingCard = invoke(
+        ordinary,
+        'AskUserQuestion',
+        { questions: [{ question: 'Proceed?', options: [{ label: 'Yes' }] }] },
+        ac.signal,
+      );
+      await flushMicrotasks();
+      expect(
+        h.sent.filter((m) => m.type === MESSAGE_TYPES.ASK_USER_QUESTION_REQUEST),
+      ).toHaveLength(1);
+      ac.abort();
+      await pendingCard;
+
+      const release = h.handler.holdPageQuestions(NON_UUID_TAB);
+      await expect(
+        invoke(ordinary, 'AskUserQuestion', {
+          questions: [{ question: 'Proceed?', options: [{ label: 'Yes' }] }],
+        }),
+      ).resolves.toEqual({
+        behavior: 'deny',
+        message: PAGE_QUESTION_DENY_MESSAGE,
+        interrupt: false,
+      });
+      release();
+
+      // Unattended routingHint still hits the registry as before.
+      const unattended = h.handler.createCallback(
+        OTHER_TAB as SessionIdParam,
+        undefined,
+        undefined,
+        undefined,
+        NON_UUID_TAB,
+      );
+      const unattendedResult = await invoke(unattended, 'AskUserQuestion', {
+        questions: [{ question: 'Proceed?', options: [{ label: 'Yes' }] }],
+      });
+      expect(denyMessage(unattendedResult)).toContain(
+        'nobody is watching this unattended agent session',
+      );
     });
   });
 });

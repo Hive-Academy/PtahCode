@@ -4350,3 +4350,72 @@ ptah-chat-transcript .cs-own-user-bubble,
 ptah-lane-transcript .cs-own-user-bubble {
   box-shadow: none;
 }
+
+/* ============================================================================
+   New Project flow: one type scale and one spacing scale (TASK_2026_2581_3947).
+   Measured on Settings, Setup Hub and Memory: page title 18-20px, section title
+   16px, item title 14px/600, body 12-14px, meta 11-12px. The flow uses five
+   text roles and three space steps. Use these tokens and classes in
+   libs/frontend/project-page and libs/frontend/onboarding/src/lib/proposal.
+   No raw font-size, no text-xl and larger classes there (a spec enforces it).
+   ============================================================================ */
+:root {
+  --np-text-title: 1.25rem; /* 20px  page title, weight 600 */
+  --np-text-section: 1rem; /* 16px  section title, weight 600 */
+  --np-text-body: var(--sidebar-font-size, 0.8125rem); /* 13px body; item title is body at 600 */
+  --np-text-meta: var(--compact-font-size, 0.75rem); /* 12px  label, meta, chip text */
+  --np-text-number: 1.5rem; /* 24px  the one key number, weight 700, rare */
+  --np-leading-title: 1.4;
+  --np-leading-section: 1.5;
+  --np-leading-body: 1.55;
+  --np-leading-meta: 1.45;
+  --np-space-group: 0.5rem; /* 8px  inside a group */
+  --np-space-item: 1rem; /* 16px between items */
+  --np-space-section: 1.75rem; /* 28px between sections */
+  --np-card-pad: 1rem; /* 16px, every card */
+  --np-measure: 70ch; /* text line length */
+}
+@layer components {
+  .np-title {
+    font-size: var(--np-text-title);
+    font-weight: 600;
+    line-height: var(--np-leading-title);
+  }
+  .np-section {
+    font-size: var(--np-text-section);
+    font-weight: 600;
+    line-height: var(--np-leading-section);
+  }
+  .np-body {
+    font-size: var(--np-text-body);
+    line-height: var(--np-leading-body);
+  }
+  .np-item-title {
+    font-size: var(--np-text-body);
+    font-weight: 600;
+    line-height: var(--np-leading-body);
+  }
+  .np-meta {
+    font-size: var(--np-text-meta);
+    line-height: var(--np-leading-meta);
+  }
+  .np-number {
+    font-size: var(--np-text-number);
+    font-weight: 700;
+    line-height: 1.2;
+  }
+  .np-measure {
+    max-inline-size: var(--np-measure);
+  }
+}
+
+/*
+ * A grid with no column list has one automatic column. That column grows to
+ * the widest unbreakable word inside it and pushes the page wider than its
+ * pane. On the project page every such grid gets one shrinkable column.
+ */
+@layer components {
+  ptah-project-page .grid:not([class*='grid-cols']) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

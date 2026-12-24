@@ -3282,6 +3282,11 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
   interface BuiltinBuildInput {
     tabId?: string;
     sessionRole?: 'command-center';
+    questionCards?: 'page' | 'cards';
+    /** Builds a resume of this SDK session instead of a new session. */
+    resumeSessionId?: string;
+    abortController?: AbortController;
+    holdPageQuestions?: jest.Mock;
     phase?: PhaseDispatchV1;
     issue?: jest.Mock;
     settings?: Record<string, unknown>;
@@ -3469,6 +3474,7 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
         createCallback: jest
           .fn()
           .mockReturnValue(() => ({ behavior: 'allow' })),
+        holdPageQuestions: input.holdPageQuestions ?? jest.fn(() => jest.fn()),
       },
       noopHooks,
       {
@@ -3524,11 +3530,15 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
       userMessageStream: (async function* () {
         // Intentionally empty — build() attaches the stream, it does not iterate.
       })(),
-      abortController: new AbortController(),
+      abortController: input.abortController ?? new AbortController(),
+      ...(input.resumeSessionId
+        ? { resumeSessionId: input.resumeSessionId as never }
+        : {}),
       sessionConfig: {
         model: 'claude-sonnet-4-5',
         projectPath: input.projectPath ?? PROJECT,
         ...(input.sessionRole ? { sessionRole: input.sessionRole } : {}),
+        ...(input.questionCards ? { questionCards: input.questionCards } : {}),
         tabId: input.tabId ?? 'tab-fixture',
         ...(styleResources
           ? { preset: 'enhanced', outputStyleName: 'Example' }
@@ -3616,6 +3626,78 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
     expect(
       merged.options.disallowedTools?.filter((name) => name === 'Edit'),
     ).toHaveLength(1);
+  });
+
+  describe('page questions', () => {
+    it('removes AskUserQuestion only with the flag, on a start and on a resume', async () => {
+      const normal = await buildWith();
+      const start = await buildWith({ questionCards: 'page' });
+      const resume = await buildWith({
+        questionCards: 'page',
+        resumeSessionId: '11111111-1111-4111-8111-111111111111',
+      });
+      const plainResume = await buildWith({
+        resumeSessionId: '11111111-1111-4111-8111-111111111111',
+      });
+      expect(normal.options.disallowedTools).not.toContain('AskUserQuestion');
+      expect(plainResume.options.disallowedTools).not.toContain(
+        'AskUserQuestion',
+      );
+      for (const built of [start, resume]) {
+        expect(built.options.disallowedTools).toEqual([
+          ...DEFAULT_TOOLS,
+          'AskUserQuestion',
+        ]);
+      }
+      expect(resume.options.resume).toBe(
+        '11111111-1111-4111-8111-111111111111',
+      );
+    });
+
+    it('merges with the other denials without a duplicate', async () => {
+      const merged = await buildWith({
+        questionCards: 'page',
+        sessionRole: 'command-center',
+        phase: phaseFixture(['AskUserQuestion', 'mcp__firecrawl']),
+      });
+      expect(
+        merged.options.disallowedTools?.filter(
+          (name) => name === 'AskUserQuestion',
+        ),
+      ).toHaveLength(1);
+      expect(merged.options.disallowedTools).toEqual(
+        expect.arrayContaining(['Edit', 'mcp__firecrawl', ...DEFAULT_TOOLS]),
+      );
+    });
+
+    it('registers the tab with the permission handler until the query aborts', async () => {
+      const release = jest.fn();
+      const hold = jest.fn(() => release);
+      const controller = new AbortController();
+      await buildWith({
+        questionCards: 'page',
+        tabId: 'tab-page',
+        holdPageQuestions: hold,
+        abortController: controller,
+      });
+      expect(hold).toHaveBeenCalledWith('tab-page');
+      expect(release).not.toHaveBeenCalled();
+      controller.abort();
+      expect(release).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps AskUserQuestion and registers no tab without the flag or with cards', async () => {
+      const hold = jest.fn(() => jest.fn());
+      await buildWith({ holdPageQuestions: hold });
+      const cards = await buildWith({
+        questionCards: 'cards',
+        tabId: 'tab-page',
+        holdPageQuestions: hold,
+        resumeSessionId: '11111111-1111-4111-8111-111111111111',
+      });
+      expect(cards.options.disallowedTools).toEqual(DEFAULT_TOOLS);
+      expect(hold).not.toHaveBeenCalled();
+    });
   });
 
   it('denies the six tools and hides the seven terminal skills by default', async () => {

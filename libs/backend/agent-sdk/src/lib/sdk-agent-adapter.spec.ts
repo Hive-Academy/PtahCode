@@ -192,7 +192,10 @@ function createMockModelService(): jest.Mocked<
 }
 
 function createMockMetadataStore(): jest.Mocked<
-  Pick<SessionMetadataStore, 'create' | 'touch' | 'get' | 'updateProvider'>
+  Pick<
+    SessionMetadataStore,
+    'create' | 'touch' | 'get' | 'updateProvider'
+  >
 > {
   return {
     create: jest.fn().mockResolvedValue(undefined),
@@ -1717,6 +1720,34 @@ describe('SdkAgentAdapter', () => {
         'openrouter',
       );
     });
+
+    it.each([
+      ['page', true],
+      ['cards', false],
+      [undefined, false],
+    ] as const)(
+      'stores the question mode only for a project-page session (%s)',
+      async (questionCards, stored) => {
+        const h = makeAdapter();
+        await h.adapter.initialize();
+        h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
+          sdkQuery: createFakeQuery(),
+          initialModel: 'claude-sonnet-4-20250514',
+          abortController: new AbortController(),
+        } as ExecuteQueryResult);
+        await h.adapter.startChatSession({
+          ...makeSessionConfig(),
+          ...(questionCards ? { questionCards } : {}),
+        });
+        const resolved =
+          h.streamTransformer.transform.mock.calls[0][0].onSessionIdResolved;
+        if (!resolved) throw new Error('Expected session ID callback');
+        await resolved('tab_1', 'resolved-session-id');
+        const created = h.metadataStore.create.mock.calls[0];
+        // Written with the record, as its last argument.
+        expect(created[8]).toBe(stored ? 'page' : undefined);
+      },
+    );
 
     it('rejects a new session when creating metadata fails', async () => {
       const h = makeAdapter();

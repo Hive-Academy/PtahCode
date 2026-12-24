@@ -61,6 +61,10 @@ import { HistoryPagingService } from './history-paging.service';
 import { mapChatSendFailureText } from '../message-sender.service';
 import { ProviderSessionResumeNoticeService } from '../provider-session-resume-notice.service';
 import {
+  PROJECT_PAGE_HOST_AVAILABLE,
+  questionCardsFor,
+} from '../project-question-cards';
+import {
   createEmptyStreamingState,
   type TabState,
 } from '@ptah-extension/chat-types';
@@ -366,6 +370,7 @@ function readSessionListPage(
 export class SessionLoaderService {
   private readonly claudeRpcService = inject(ClaudeRpcService);
   private readonly vscodeService = inject(VSCodeService);
+  private readonly pageHostAvailable = inject(PROJECT_PAGE_HOST_AVAILABLE);
   private readonly tabManager = inject(TabManagerService);
   private readonly sessionManager = inject(SessionManager);
   private readonly streamingHandler = inject(StreamingHandlerService);
@@ -1264,6 +1269,11 @@ export class SessionLoaderService {
         : undefined;
       const systemPrompt = resumeTab && commandCenterPersonaFor(resumeTab);
       const sessionRole = resumeTab && commandCenterSessionRoleFor(resumeTab);
+      // A resumed New Project wizard tab keeps its questions on the page.
+      const questionCards = questionCardsFor(
+        resumeTab,
+        this.pageHostAvailable(),
+      );
       const resumeStartedAt = performance.now();
       const resumeResult = await this.claudeRpcService.call(
         'chat:resume',
@@ -1273,6 +1283,7 @@ export class SessionLoaderService {
           ...(activate ? { activate: true } : {}),
           ...(systemPrompt ? { systemPrompt } : {}),
           ...(sessionRole ? { sessionRole } : {}),
+          ...(questionCards ? { questionCards } : {}),
           workspacePath,
           historyPage: this.historyPaging.tailRequest(),
           ...(replayClaim && (isResync || opts?.reason === 'compaction')

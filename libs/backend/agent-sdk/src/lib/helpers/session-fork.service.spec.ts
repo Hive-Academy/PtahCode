@@ -155,8 +155,41 @@ describe('SessionForkService', () => {
 
       expect(h.metadataStore.create).toHaveBeenCalledWith(
         'fork-phase', SOURCE_PROJECT, 'Source (fork)', 'forked',
-        undefined, undefined, undefined, phase,
+        undefined, undefined, undefined, phase, undefined,
       );
+    });
+
+    it('marks the fork of a project-page session as a project-page session', async () => {
+      const h = makeService();
+      h.metadataStore.get.mockResolvedValueOnce({
+        sessionId: 'src', workspaceId: SOURCE_PROJECT, name: 'Wizard',
+        questionCards: 'page',
+      } as never);
+      getMockedForkSession().mockResolvedValueOnce({ sessionId: 'fork-page' });
+
+      await h.service.forkSession({
+        sessionId: 'src' as SessionId,
+        kind: 'rewind',
+      });
+
+      expect(h.metadataStore.create).toHaveBeenCalledWith(
+        'fork-page', SOURCE_PROJECT, 'Wizard (rewind)', 'forked',
+        undefined, undefined, undefined, undefined, 'page',
+      );
+    });
+
+    it('does not mark the fork of a normal chat', async () => {
+      const h = makeService();
+      h.metadataStore.get.mockResolvedValueOnce({
+        sessionId: 'src', workspaceId: SOURCE_PROJECT, name: 'Chat',
+        questionCards: 'sidebar',
+      } as never);
+      getMockedForkSession().mockResolvedValueOnce({ sessionId: 'fork-chat' });
+
+      await h.service.forkSession({ sessionId: 'src' as SessionId });
+
+      const args = h.metadataStore.create.mock.calls[0];
+      expect(args[8]).toBeUndefined();
     });
     beforeEach(() => {
       getMockedForkSession().mockReset();
@@ -337,7 +370,7 @@ describe('SessionForkService', () => {
         '/ws',
         'Original Session (rewind)',
         'forked',
-        undefined, undefined, undefined, undefined,
+        undefined, undefined, undefined, undefined, undefined,
       );
     });
 
@@ -365,7 +398,7 @@ describe('SessionForkService', () => {
         '/ws',
         'Original Session (fork)',
         'forked',
-        undefined, undefined, undefined, undefined,
+        undefined, undefined, undefined, undefined, undefined,
       );
     });
 
@@ -432,7 +465,7 @@ describe('SessionForkService', () => {
           SOURCE_PROJECT,
           'Source (fork)',
           'forked',
-          undefined, undefined, undefined, undefined,
+          undefined, undefined, undefined, undefined, undefined,
         );
       });
 

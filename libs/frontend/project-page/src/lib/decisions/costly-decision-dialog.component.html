@@ -1,0 +1,49 @@
+<ptah-native-modal
+  [isOpen]="isOpen()"
+  [ariaLabelledby]="titleId"
+  layout="shell"
+  size="md"
+  (closed)="close()"
+>
+  <h2 modal-header [id]="titleId" class="np-section m-0">
+    {{ isOpen() ? decision()?.title : '' }}
+  </h2>
+  <div class="grid gap-3">
+    @if (isOpen() ? decision() : null; as d) {
+      <p class="np-body np-measure m-0 [overflow-wrap:anywhere]">
+        {{ lede() }}
+      </p>
+      <p class="np-meta m-0 text-base-content-muted">
+        {{ costly() ?? 'This one is costly to change later' }}, so Ptah asks
+        twice. There is no timer. If you close this, the decision stays open.
+      </p>
+      <ptah-decision-options
+        [decision]="d"
+        name="costly-decision-option"
+        [selectedId]="selected()"
+        [legend]="'Options for ' + d.title"
+        (picked)="pick($event)"
+      />
+      @if (showError()) {
+        <p role="alert" class="np-body m-0 font-semibold text-state-err">
+          Pick one option, or choose Decide later.
+        </p>
+      }
+    }
+  </div>
+  <div modal-footer class="flex flex-wrap justify-end gap-2">
+    <button ptahButton type="button" size="sm" (click)="later.emit()">
+      Decide later
+    </button>
+    <button
+      ptahButton
+      type="button"
+      size="sm"
+      variant="primary"
+      [attr.aria-disabled]="selected() === null ? 'true' : null"
+      (click)="save()"
+    >
+      Save answer
+    </button>
+  </div>
+</ptah-native-modal>
