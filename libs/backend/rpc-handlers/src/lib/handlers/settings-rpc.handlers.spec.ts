@@ -83,6 +83,7 @@ import {
   type MockLogger,
 } from '@ptah-extension/shared/testing';
 
+import { runWithRpcSource } from '../remote-access';
 import { SettingsRpcHandlers } from './settings-rpc.handlers';
 import { CURRENT_SETTINGS_EXPORT_VERSION } from './settings-export.schema';
 
@@ -362,6 +363,82 @@ describe('SettingsRpcHandlers', () => {
         'ptah',
         'diff.renderSideBySide',
       );
+    });
+
+    describe('for a remote caller', () => {
+      const KEY = 'canvas.maxRunningSessions';
+      const remote = <T>(h: Harness, key: string) =>
+        runWithRpcSource({ kind: 'remote', deviceId: 'd', clientId: 'c' }, () =>
+          call<T>(h, 'settings:get', { key }),
+        );
+
+      it.each([0, 1, 15, 50])('answers the valid whole number %d', async (n) => {
+        const h = makeHarness();
+        h.workspaceProvider.getConfiguration.mockReturnValue(n);
+        h.handlers.register();
+        expect(await remote(h, KEY)).toEqual({ success: true, value: n });
+      });
+
+      it.each([-1, 51, 1.5, Number.NaN, '15', null, undefined, {}, [3], true])(
+        'answers no value for the stored value %p',
+        async (stored) => {
+          const h = makeHarness();
+          h.workspaceProvider.getConfiguration.mockReturnValue(stored);
+          h.handlers.register();
+          const result = await remote<{ success: boolean; value?: unknown }>(
+            h,
+            KEY,
+          );
+          expect(result).toEqual({ success: true });
+          expect('value' in result).toBe(false);
+        },
+      );
+
+      it('never returns the raw error text, which can hold a local path', async () => {
+        const h = makeHarness();
+        h.workspaceProvider.getConfiguration.mockImplementation(() => {
+          throw new Error('EACCES: /home/someone/.ptah/settings.json');
+        });
+        h.handlers.register();
+        const result = await remote<{ success: boolean; error?: string }>(
+          h,
+          KEY,
+        );
+        expect(result).toEqual({
+          success: false,
+          error: 'Could not read setting',
+        });
+        expect(JSON.stringify(result)).not.toContain('/home/');
+      });
+
+      it('answers no value for a key that has no descriptor', async () => {
+        const h = makeHarness();
+        h.workspaceProvider.getConfiguration.mockReturnValue('secret');
+        h.handlers.register();
+        expect(await remote(h, 'apiKey')).toEqual({
+          success: false,
+          error: 'Could not read setting',
+        });
+      });
+    });
+
+    it('keeps the full answer and the raw error text for a host caller', async () => {
+      const h = makeHarness();
+      h.workspaceProvider.getConfiguration.mockReturnValueOnce('abc');
+      h.handlers.register();
+      expect(
+        await call(h, 'settings:get', { key: 'canvas.maxRunningSessions' }),
+      ).toEqual({ success: true, value: 'abc' });
+
+      h.workspaceProvider.getConfiguration.mockImplementationOnce(() => {
+        throw new Error('EACCES: /home/someone/.ptah/settings.json');
+      });
+      expect(
+        await call(h, 'settings:get', { key: 'canvas.maxRunningSessions' }),
+      ).toEqual({
+        success: false,
+        error: 'EACCES: /home/someone/.ptah/settings.json',
+      });
     });
 
     it('rejects a missing key without touching the provider', async () => {

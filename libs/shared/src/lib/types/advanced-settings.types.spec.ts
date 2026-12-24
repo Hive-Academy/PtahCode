@@ -38,9 +38,9 @@ describe('ADVANCED_SETTINGS table', () => {
     expect(numberSetting('compaction.idleCompactionMinTokens').default).toBe(750_000);
   });
 
-  it('describes the 27 surfaced keys, each once', () => {
+  it('describes the 28 surfaced keys, each once', () => {
     const keys = ADVANCED_SETTINGS.map((setting) => setting.key);
-    expect(keys).toHaveLength(27);
+    expect(keys).toHaveLength(28);
     expect(new Set(keys).size).toBe(keys.length);
   });
 
@@ -112,6 +112,7 @@ describe('ADVANCED_SETTINGS table', () => {
     ['cron.maxConcurrentJobs', 1, 16, true],
     ['cron.catchupWindowMs', 0, 86_400_000, true],
     ['harness.preflightTimeoutMs', 100, 60_000, true],
+    ['canvas.maxRunningSessions', 0, 50, true],
   ] as const)('%s is bounded %d-%d (integer: %s)', (key, min, max, integer) => {
     const setting = numberSetting(key);
     expect(setting.min).toBe(min);
@@ -164,6 +165,31 @@ describe('ADVANCED_SETTINGS table', () => {
     expect(ADVANCED_SETTING_GROUPS.map((group) => group.id)).toContain(
       'display',
     );
+  });
+});
+
+describe('canvas.maxRunningSessions', () => {
+  it('is a live whole-number setting in the canvas group, 15 by default', () => {
+    const setting = numberSetting('canvas.maxRunningSessions');
+    expect(setting.group).toBe('canvas');
+    expect(setting.default).toBe(15);
+    expect(setting.apply).toBe('live');
+    expect(ADVANCED_SETTING_GROUPS.map((group) => group.id)).toContain(
+      'canvas',
+    );
+  });
+
+  it.each([0, 1, 15, 50])('accepts %d', (value) => {
+    const setting = numberSetting('canvas.maxRunningSessions');
+    expect(validateAdvancedSettingValue(setting, value)).toEqual({
+      ok: true,
+      value,
+    });
+  });
+
+  it.each([-1, 51, 1.5, Number.NaN, '15', null])('rejects %p', (value) => {
+    const setting = numberSetting('canvas.maxRunningSessions');
+    expect(validateAdvancedSettingValue(setting, value).ok).toBe(false);
   });
 });
 
