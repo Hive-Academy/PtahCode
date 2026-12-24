@@ -22,7 +22,10 @@ import type {
   UnattendedSessionPolicy,
   UnattendedSessionPolicyRegistry,
 } from '@ptah-extension/agent-sdk';
-import { readLimitedChildInstructions } from '@ptah-extension/agent-sdk';
+import {
+  limitSdkPermissionMode,
+  readLimitedChildInstructions,
+} from '@ptah-extension/agent-sdk';
 import {
   buildClaudeLaneBootstrapOptions,
   buildClaudeSdkLaneOptions,
@@ -351,7 +354,12 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
         laneToolGate: input.laneToolGate,
       });
       if (lanePolicy.cli === 'claude' && lanePolicy.permissionMode) {
-        options.permissionMode = lanePolicy.permissionMode;
+        // The translated mode is not limited-aware: `acceptEdits` would let
+        // the CLI approve an in-root edit before `canUseTool` runs.
+        options.permissionMode = limitSdkPermissionMode(
+          lanePolicy.permissionMode,
+          input.limitedByChild === true,
+        );
         delete options.allowDangerouslySkipPermissions;
         if (lanePolicy.requested.permission === 'yolo') {
           options.allowDangerouslySkipPermissions = true;

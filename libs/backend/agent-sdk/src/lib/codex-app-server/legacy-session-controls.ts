@@ -10,12 +10,13 @@ import type { IModelResolver } from '../auth-env.port';
 import type { Query } from '../helpers/session-lifecycle-manager';
 import type { SessionRecord } from '../helpers/session-lifecycle/session-registry.service';
 import type { SessionControl } from '../helpers/session-lifecycle/session-control.service';
-import { PERMISSION_MODE_MAP } from '../helpers/session-lifecycle/permission-mode-map';
+import { resolveSdkPermissionMode } from '../permission/sdk-permission-mode';
 
 export interface LegacyControlledSession extends Pick<
   SessionRecord,
   'currentModel' | 'permissionLevel' | 'config'
 > {
+  readonly tabId?: string;
   readonly query: Pick<
     Query,
     'setPermissionMode' | 'setModel' | 'applyFlagSettings'
@@ -75,6 +76,11 @@ export class LegacySessionControls implements SessionRuntimeControls {
     private readonly modelResolver: Pick<IModelResolver, 'resolve'>,
     private readonly lifecycle: Pick<SessionControl, 'interruptCurrentTurn'>,
     private readonly slash: LegacySlashCommands,
+    /** True for a limited child session or a lane of one (by session id and tab id). */
+    private readonly isLimitedSession?: (
+      sessionId: string,
+      tabId: string | undefined,
+    ) => boolean,
   ) {}
 
   setPermission(
@@ -91,7 +97,11 @@ export class LegacySessionControls implements SessionRuntimeControls {
       const previous = session.permissionLevel;
       const apply = async (value: PermissionLevel) => {
         // YOLO keeps SDK callbacks active; the frontend level auto-approves tools.
-        await query.setPermissionMode(PERMISSION_MODE_MAP[value]);
+        await query.setPermissionMode(
+          resolveSdkPermissionMode(value, {
+            limited: this.isLimitedSession?.(sessionId, session.tabId) ?? false,
+          }),
+        );
         session.permissionLevel = value;
       };
       await this.commit(

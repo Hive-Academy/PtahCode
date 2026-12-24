@@ -1916,6 +1916,26 @@ describe('lane of a limited child: real adapter and real permission handler', ()
       expect(f.registry.get(hint)).toBeUndefined();
     });
 
+    it('hands the SDK mode default with a callback, never acceptEdits, at auto-edit', async () => {
+      const f = fixture();
+      const { run } = start(f, 'auto-edit', owner);
+      const handle = await run;
+      const options = f.run.mock.calls[0][0].options;
+      expect(options.permissionMode).toBe('default');
+      expect(options.canUseTool).toBeDefined();
+      f.finish(0);
+      await handle.done;
+    });
+
+    it('hands acceptEdits to a lane that no child session limits', async () => {
+      const f = fixture();
+      const { run } = start(f, 'auto-edit', owner, false);
+      const handle = await run;
+      expect(f.run.mock.calls[0][0].options.permissionMode).toBe('acceptEdits');
+      f.finish(0);
+      await handle.done;
+    });
+
     it('a stored Always Allow rule from another session grants nothing', async () => {
       const f = fixture();
       const { run, handler, sendMessage } = start(f, 'ask', owner);

@@ -14,6 +14,7 @@
  * eagerly by the facade.
  */
 
+import { resolveSdkPermissionMode } from '../../permission/sdk-permission-mode';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { SubagentRegistryService } from '@ptah-extension/vscode-core';
 import { normalizeWorkspaceRoot } from '@ptah-extension/platform-core';
@@ -36,7 +37,6 @@ import type {
 import { recordAbortSafely, type AbortDiagnostic } from './false-cancellation-guard';
 import { isRootBusy } from './root-quiet';
 import {
-  PERMISSION_MODE_MAP,
   LEVEL_FROM_SDK_MODE,
 } from './permission-mode-map';
 import type { SessionEndCallbackRegistry } from '../session-end-callback-registry';
@@ -92,6 +92,12 @@ export class SessionControl {
       ((sessionId: SessionId, preserveStopCause?: boolean) => void) | null = null,
     private readonly revokeMcpSubject: ((tabId: string) => void) | null = null,
     private readonly adapterEvents: SdkAdapterEvents | null = null,
+    /**
+     * True when the session is a limited child (or a lane of one) in the
+     * unattended policy registry. Such a session never runs in `acceptEdits`.
+     */
+    private readonly isLimitedSession:
+      ((tabId: string, sessionId: string) => boolean) | null = null,
   ) {}
 
   /**
@@ -792,7 +798,9 @@ export class SessionControl {
     this.logger.info(
       `[SessionLifecycle] Setting permission level for ${sessionId}: ${level}`,
     );
-    const sdkMode = PERMISSION_MODE_MAP[level] || level;
+    const sdkMode = resolveSdkPermissionMode(level, {
+      limited: this.isLimitedSession?.(session.tabId, sessionId as string) ?? false,
+    });
     // Update the per-session level the canUseTool callback reads (normalized
     // to the frontend naming) so a live toggle re-gates THIS session only.
     session.permissionLevel = LEVEL_FROM_SDK_MODE[level] ?? 'ask';

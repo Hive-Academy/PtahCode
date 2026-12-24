@@ -12,6 +12,10 @@
  * Single Responsibility: Build SDK query options from session config
  */
 
+import {
+  isLimitedChildPolicy,
+  limitSdkPermissionMode,
+} from '../permission/sdk-permission-mode';
 import { injectable, inject } from 'tsyringe';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -2033,18 +2037,16 @@ export class SdkQueryOptionsBuilder {
     // servers from project or local files: the child can write those files.
     const childPolicy = this.unattendedPolicies?.get(routingId);
     const limitedChild =
-      childPolicy !== undefined &&
-      (childPolicy.parentRoutingId !== undefined ||
-        childPolicy.limitedByChild === true) &&
+      isLimitedChildPolicy(childPolicy) &&
       (permissionLevelResolver?.() ?? 'ask') !== 'yolo';
     // `acceptEdits` approves an edit inside the working directory in the CLI's
     // own check, before `canUseTool` runs, so a limited child could write a
     // protected settings file without a prompt. `default` hands every call to
     // the permission handler, which already allows the in-root edits.
-    const effectivePermissionMode =
-      limitedChild && permissionMode === 'acceptEdits'
-        ? 'default'
-        : permissionMode;
+    const effectivePermissionMode = limitSdkPermissionMode(
+      permissionMode,
+      limitedChild,
+    );
     if (limitedChild && named) {
       // A certified launch fixes its setting sources. Fail closed.
       throw new Error(

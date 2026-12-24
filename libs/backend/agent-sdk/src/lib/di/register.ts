@@ -84,6 +84,7 @@ import { SessionStatsReaderService } from '../session-stats';
 import { SessionStatsOwnerService } from '../session-stats/session-stats-owner.service';
 import { SdkPermissionHandler } from '../sdk-permission-handler';
 import { UnattendedSessionPolicyRegistry } from '../permission/unattended-session-policy.registry';
+import { isLimitedChildPolicy } from '../permission/sdk-permission-mode';
 import { SessionToolDispositionRegistry } from '../helpers/session-tool-disposition.port';
 import { HostAttentionCoordinator } from '../permission/host-attention-coordinator';
 import { SdkMessageTransformer } from '../sdk-message-transformer';
@@ -1239,7 +1240,20 @@ export function registerCodexChatServices(
       const ports = c.resolve<LegacySessionControlPorts | null>(
         SDK_TOKENS.LEGACY_SESSION_CONTROL_PORTS,
       );
-      return ports ? createLegacySessionControls(ports) : null;
+      const policies = c.isRegistered(
+        SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
+        true,
+      )
+        ? c.resolve<UnattendedSessionPolicyRegistry>(
+            SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
+          )
+        : undefined;
+      return ports
+        ? createLegacySessionControls(ports, (sessionId, tabId) =>
+            isLimitedChildPolicy(policies?.get(sessionId)) ||
+            isLimitedChildPolicy(policies?.get(tabId)),
+          )
+        : null;
     }),
   });
   container.register(SDK_TOKENS.SESSION_RUNTIME_ROUTER, {

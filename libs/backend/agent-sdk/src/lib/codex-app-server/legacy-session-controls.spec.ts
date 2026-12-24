@@ -6,7 +6,10 @@ import {
 
 const id = 'session' as SessionId;
 
-function setup(effort: EffortLevel = 'high') {
+function setup(
+  effort: EffortLevel = 'high',
+  isLimitedSession?: (sessionId: string, tabId: string | undefined) => boolean,
+) {
   const query = {
     setPermissionMode: jest.fn().mockResolvedValue(undefined),
     setModel: jest.fn().mockResolvedValue(undefined),
@@ -39,6 +42,7 @@ function setup(effort: EffortLevel = 'high') {
     resolver,
     lifecycle,
     slash,
+    isLimitedSession,
   );
   return {
     controls,
@@ -277,4 +281,33 @@ describe('LegacySessionControls', () => {
     }
   });
 
+});
+
+describe('LegacySessionControls and a limited child', () => {
+  it('keeps a limited child out of acceptEdits and records auto-edit', async () => {
+    const { controls, query, session } = setup('high', () => true);
+    await controls.setPermission(id, 'auto-edit');
+    expect(query.setPermissionMode).toHaveBeenCalledWith('default');
+    expect(session.permissionLevel).toBe('auto-edit');
+  });
+
+  it('asks the predicate with the session id and tab id', async () => {
+    const isLimited = jest.fn(() => true);
+    const { controls, session } = setup('high', isLimited);
+    (session as { tabId?: string }).tabId = 'tab-1';
+    await controls.setPermission(id, 'auto-edit');
+    expect(isLimited).toHaveBeenCalledWith(id, 'tab-1');
+  });
+
+  it('gives an ordinary session acceptEdits at auto-edit', async () => {
+    const { controls, query } = setup('high', () => false);
+    await controls.setPermission(id, 'auto-edit');
+    expect(query.setPermissionMode).toHaveBeenCalledWith('acceptEdits');
+  });
+
+  it('keeps plan of a limited child as plan', async () => {
+    const { controls, query } = setup('high', () => true);
+    await controls.setPermission(id, 'plan');
+    expect(query.setPermissionMode).toHaveBeenCalledWith('plan');
+  });
 });

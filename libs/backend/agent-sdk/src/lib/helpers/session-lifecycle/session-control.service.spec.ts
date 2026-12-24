@@ -32,6 +32,8 @@ import { SessionControl } from './session-control.service';
 import { NoActivityWatchdog, ProviderTurnEndError } from '../no-activity-watchdog';
 import { SdkAdapterEvents } from '../sdk-adapter-events.service';
 import { SessionRegistry } from './session-registry.service';
+import { UnattendedSessionPolicyRegistry } from '../../permission/unattended-session-policy.registry';
+import { isLimitedChildPolicy } from '../../permission/sdk-permission-mode';
 import { SdkQueryOptionsBuilder } from '../sdk-query-options-builder';
 import type { IModelResolver } from '../../auth-env.port';
 import type { SessionEndCallbackRegistry } from '../session-end-callback-registry';
@@ -1724,5 +1726,68 @@ describe('SessionControl.setSessionEffort', () => {
       'down',
     );
     expect(rec.currentEffort).toBe('low');
+  });
+});
+
+describe('SessionControl.setSessionPermissionLevel and a limited child', () => {
+  function build(limitedTab: boolean) {
+    const h = makeHarness();
+    const policies = new UnattendedSessionPolicyRegistry();
+    if (limitedTab) {
+      policies.register(KEY, {
+        bashAllowlist: [],
+        writableRoot: '/tmp/test',
+        denyWindowMs: 0,
+        ownerLabel: 'parent',
+        parentRoutingId: 'parent-tab',
+        childLabel: 'child',
+      });
+    }
+    const control = new SessionControl(
+      h.logger,
+      h.registry,
+      { cleanupPendingPermissions: jest.fn(), getPermissionLevel: jest.fn(() => 'ask') } as unknown as ISdkPermissionHandler,
+      { beginSessionTeardown: jest.fn(), endSessionTeardown: jest.fn(), markAllInterrupted: jest.fn() } as unknown as SubagentRegistryService,
+      { resolve: (m: string) => m } as unknown as IModelResolver,
+      { notifyAll: jest.fn() } as unknown as SessionEndCallbackRegistry,
+      null,
+      null,
+      null,
+      h.events,
+      (tabId, sessionId) =>
+        isLimitedChildPolicy(policies.get(tabId)) ||
+        isLimitedChildPolicy(policies.get(sessionId)),
+    );
+    const rec = h.registry.register(KEY, makeConfig(), new AbortController());
+    const setPermissionMode = jest.fn().mockResolvedValue(undefined);
+    rec.query = { setPermissionMode } as never;
+    return { control, rec, setPermissionMode };
+  }
+
+  it('keeps a limited child out of acceptEdits and records auto-edit', async () => {
+    const { control, rec, setPermissionMode } = build(true);
+    await control.setSessionPermissionLevel(KEY_ID, 'auto-edit');
+    expect(setPermissionMode).toHaveBeenCalledWith('default');
+    expect(rec.permissionLevel).toBe('auto-edit');
+  });
+
+  it('keeps a limited child out of acceptEdits for the SDK alias too', async () => {
+    const { control, rec, setPermissionMode } = build(true);
+    await control.setSessionPermissionLevel(KEY_ID, 'acceptEdits');
+    expect(setPermissionMode).toHaveBeenCalledWith('default');
+    expect(rec.permissionLevel).toBe('auto-edit');
+  });
+
+  it('leaves plan of a limited child as plan', async () => {
+    const { control, setPermissionMode } = build(true);
+    await control.setSessionPermissionLevel(KEY_ID, 'plan');
+    expect(setPermissionMode).toHaveBeenCalledWith('plan');
+  });
+
+  it('gives an ordinary session acceptEdits at auto-edit', async () => {
+    const { control, rec, setPermissionMode } = build(false);
+    await control.setSessionPermissionLevel(KEY_ID, 'auto-edit');
+    expect(setPermissionMode).toHaveBeenCalledWith('acceptEdits');
+    expect(rec.permissionLevel).toBe('auto-edit');
   });
 });

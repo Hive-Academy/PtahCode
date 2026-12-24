@@ -96,6 +96,8 @@ import type { SdkQueryRunner } from './sdk-query-runner.service';
 import type { NoActivityWatchdog } from './no-activity-watchdog';
 import { SESSION_USAGE_SINK, type SessionUsageSink } from '../session-stats/session-usage-sink';
 import type { UsageCostSource } from '../session-stats/session-stats-owner.service';
+import { isLimitedChildPolicy } from '../permission/sdk-permission-mode';
+import type { UnattendedSessionPolicyRegistry } from '../permission/unattended-session-policy.registry';
 import type { HarnessPolicySync } from '../harness/harness-policy-sync';
 import type { CompactionConfigProvider } from './compaction-config-provider';
 import {
@@ -497,6 +499,8 @@ export class SessionLifecycleManager {
     private readonly noticeWebview: Pick<WebviewManager, 'broadcastMessage'> | null = null,
     @inject(SESSION_USAGE_SINK, { isOptional: true })
     usageSink: SessionUsageSink | null = null,
+    @inject(SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY, { isOptional: true })
+    private readonly unattendedPolicies: UnattendedSessionPolicyRegistry | null = null,
   ) {
     this._registry = new SessionRegistry(this.logger, (id) => this.adapterEvents?.clearStopCause(id));
     this._streamPump = new SessionStreamPump(
@@ -542,6 +546,9 @@ export class SessionLifecycleManager {
       (sessionId, preserveStopCause) => this.onTurnTerminal(sessionId, preserveStopCause),
       (tabId) => this.queryOptionsBuilder.revokeMcpSubject(tabId),
       this.adapterEvents,
+      (tabId, sessionId) =>
+        isLimitedChildPolicy(this.unattendedPolicies?.get(tabId) ?? undefined) ||
+        isLimitedChildPolicy(this.unattendedPolicies?.get(sessionId) ?? undefined),
     );
     this._registry.startEvictionSweep();
     this.watchCompactionThreshold();

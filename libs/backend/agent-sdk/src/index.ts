@@ -175,6 +175,13 @@ export {
   type UnattendedSessionPolicy,
 } from './lib/permission/unattended-session-policy.registry';
 export {
+  resolveSdkPermissionMode,
+  limitSdkPermissionMode,
+  isLimitedChildPolicy,
+  type SdkPermissionMode,
+  type SdkPermissionModeOptions,
+} from './lib/permission/sdk-permission-mode';
+export {
   SessionToolDispositionRegistry,
   type SessionToolDisposition,
   type SessionToolDispositionIds,

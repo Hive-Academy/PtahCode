@@ -17,6 +17,7 @@ export interface LegacySessionControlPorts {
 
 export function createLegacySessionControls(
   ports: LegacySessionControlPorts,
+  isLimitedSession?: (sessionId: string, tabId: string | undefined) => boolean,
 ): LegacySessionControls {
   return new LegacySessionControls(
     ports.sessions,
@@ -24,5 +25,6 @@ export function createLegacySessionControls(
     ports.modelResolver,
     ports.lifecycle,
     ports.slash,
+    isLimitedSession,
   );
 }
