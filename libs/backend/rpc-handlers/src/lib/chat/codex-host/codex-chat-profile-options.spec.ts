@@ -37,9 +37,9 @@ describe('classifyCodexChatOptions', () => {
     expect(classifyCodexChatOptions(config).supported).not.toBe(config);
   });
 
-  it('preserves questionCards: "page" as a supported option', () => {
-    expect(classifyCodexChatOptions({ tabId: 'tab', questionCards: 'page' })).toEqual({
-      supported: { tabId: 'tab', questionCards: 'page' }, stripped: [], rejected: [],
+  it.each(['page', 'cards'] as const)('preserves questionCards: "%s" as a supported option', (questionCards) => {
+    expect(classifyCodexChatOptions({ tabId: 'tab', questionCards })).toEqual({
+      supported: { tabId: 'tab', questionCards }, stripped: [], rejected: [],
     });
   });
 

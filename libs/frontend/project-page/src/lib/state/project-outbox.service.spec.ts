@@ -572,6 +572,26 @@ describe('ProjectOutboxService', () => {
       expect(record().confirmations).toEqual({});
     });
 
+    it('does not count a message from another session that holds the exact text', () => {
+      outbox.draftDecision(ROOT, auth(), 'sso');
+      outbox.composeDrafted(ROOT, 'tab-1');
+      tabList.set([
+        {
+          id: 'tab-1',
+          messages: [
+            {
+              ...userMessage('How do people sign in: Single sign-on.', 2_000),
+              inboundPeer: { label: 'lane' },
+            },
+          ],
+        },
+      ]);
+      TestBed.tick();
+      expect(record().entries[0].phase).toBe('in-composer');
+      expect(record().confirmations).toEqual({});
+      expect(stored()?.confirmations).toEqual({});
+    });
+
     it('finds the tab across workspaces when it is not in the active set', () => {
       outbox.draftDecision(ROOT, auth(), 'sso');
       outbox.composeDrafted(ROOT, 'tab-1');

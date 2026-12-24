@@ -7,7 +7,10 @@ import {
   untracked,
   type Signal,
 } from '@angular/core';
-import { ComposerRestoreService } from '@ptah-extension/chat';
+import {
+  ComposerRestoreService,
+  PromptDeliveryStore,
+} from '@ptah-extension/chat';
 import { TabManagerService } from '@ptah-extension/chat-state';
 import type {
   ProjectDecision,
@@ -89,8 +92,9 @@ let entrySequence = 0;
 /**
  * The answers a user has put on the page, kept locally. The page never
  * speaks as the user: an answer becomes text for the chat box, the user
- * presses Send, and the renderer sees that user message (`sent-seen`). The
- * file records a decision only when the agent writes it.
+ * presses Send, and the renderer sees that user message once the backend
+ * accepted it (`sent-seen`). The file records a decision only when the
+ * agent writes it.
  *
  * Call `recordFor` and `viewFor` from an injection context (a component
  * constructor or field initialiser), not from inside a `computed`: the first
@@ -101,6 +105,7 @@ export class ProjectOutboxService {
   private readonly store = inject(ProjectStateStore);
   private readonly tabs = inject(TabManagerService);
   private readonly composer = inject(ComposerRestoreService);
+  private readonly delivery = inject(PromptDeliveryStore);
 
   private readonly records = signal<ReadonlyMap<string, OutboxRecord>>(
     new Map(),
@@ -133,7 +138,9 @@ export class ProjectOutboxService {
       }
     });
 
-    // A user message that holds the text means the user pressed Send.
+    // The user's own message that holds the text means the user pressed Send.
+    // It counts once the backend accepted it: the bubble is written before the
+    // send, and a failed send leaves it there. A peer message is not the user.
     effect(() => {
       const waiting = this.waitingRoots();
       if (waiting.length === 0) return;
@@ -147,11 +154,13 @@ export class ProjectOutboxService {
           tab.messages.some(
             (message) =>
               message.role === 'user' &&
+              !message.inboundPeer &&
               message.timestamp >= (entry.composedAt ?? entry.createdAt) &&
               findWholeLines(
                 normalizeSentLines(message.rawContent ?? ''),
                 normalizeSentLines(entry.text).trim(),
-              ) >= 0,
+              ) >= 0 &&
+              this.delivery.isDelivered(message.id),
           ),
         );
         if (seen.length > 0) {

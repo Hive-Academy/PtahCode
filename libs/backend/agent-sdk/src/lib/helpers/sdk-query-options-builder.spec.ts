@@ -3282,7 +3282,7 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
   interface BuiltinBuildInput {
     tabId?: string;
     sessionRole?: 'command-center';
-    questionCards?: 'page';
+    questionCards?: 'page' | 'cards';
     /** Builds a resume of this SDK session instead of a new session. */
     resumeSessionId?: string;
     abortController?: AbortController;
@@ -3686,9 +3686,16 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
       expect(release).toHaveBeenCalledTimes(1);
     });
 
-    it('does not register a tab without the flag', async () => {
+    it('keeps AskUserQuestion and registers no tab without the flag or with cards', async () => {
       const hold = jest.fn(() => jest.fn());
       await buildWith({ holdPageQuestions: hold });
+      const cards = await buildWith({
+        questionCards: 'cards',
+        tabId: 'tab-page',
+        holdPageQuestions: hold,
+        resumeSessionId: '11111111-1111-4111-8111-111111111111',
+      });
+      expect(cards.options.disallowedTools).toEqual(DEFAULT_TOOLS);
       expect(hold).not.toHaveBeenCalled();
     });
   });

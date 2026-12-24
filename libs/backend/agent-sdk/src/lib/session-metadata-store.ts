@@ -770,9 +770,10 @@ export interface SessionMetadata extends SessionEvidence {
    * `page` for a session that started with its questions on the project page
    * (the New Project wizard). Written only for such sessions, so a normal chat
    * never carries it. Optional: older records and older readers ignore it. Read
-   * it through {@link sessionQuestionCards}, which drops any other value.
+   * it through {@link sessionQuestionCards}, which drops any other value. The
+   * per-turn `cards` override is never stored.
    */
-  readonly questionCards?: ChatQuestionCards;
+  readonly questionCards?: 'page';
 }
 
 /**
@@ -782,7 +783,7 @@ export interface SessionMetadata extends SessionEvidence {
  */
 export function sessionQuestionCards(
   metadata: Pick<SessionMetadata, 'questionCards'> | null | undefined,
-): ChatQuestionCards | undefined {
+): 'page' | undefined {
   return metadata?.questionCards === 'page' ? 'page' : undefined;
 }
 

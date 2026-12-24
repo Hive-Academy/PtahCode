@@ -126,12 +126,13 @@ describe('New Project resume question cards', () => {
     expect(resumeParams()).toHaveProperty('questionCards', 'page');
   });
 
-  it('omits questionCards when the host has no project page', async () => {
+  it('sends cards when the host has no project page', async () => {
     pageHost = false;
     await loader.switchSession(SessionId.from(marked.claudeSessionId), {
       activate: true,
     });
-    expect(resumeParams()).not.toHaveProperty('questionCards');
+    // An explicit `cards` beats a stored `page` on the host.
+    expect(resumeParams()).toHaveProperty('questionCards', 'cards');
   });
 
   it('omits questionCards for another tab or a passive resume', async () => {

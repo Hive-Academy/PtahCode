@@ -4045,6 +4045,75 @@ it('persists page-question mode and re-acquires the hold on metadata-only resume
   }
 });
 
+it('keeps question cards on a cards resume of a stored page session without rewriting the store', async () => {
+  const store = new SessionMetadataStore(createMockStateStorage(), mockLogger());
+  const release = jest.fn();
+  const holdPageQuestions = jest.fn(() => release);
+  const { adapter, ports } = setup();
+  Object.assign(ports, {
+    metadata: {
+      ...createCodexChatMetadataPort(store, store),
+      completedTurn: jest.fn(async () => undefined),
+    },
+    holdPageQuestions,
+  });
+  const drain = async (stream: AsyncIterable<unknown>) => {
+    for await (const event of stream) void event;
+  };
+
+  try {
+    await drain(await adapter.startChatSession({ tabId, questionCards: 'page', prompt: 'start' }));
+    await adapter.closeSession(id);
+    expect(holdPageQuestions).toHaveBeenCalledTimes(1);
+
+    ports.createScope = setup().ports.createScope;
+    await drain(await adapter.resumeSession(id, { tabId, questionCards: 'cards', prompt: 'remote' }));
+    expect(holdPageQuestions).toHaveBeenCalledTimes(1);
+    expect(sessionQuestionCards(await store.get(id))).toBe('page');
+    await adapter.closeSession(id);
+
+    ports.createScope = setup().ports.createScope;
+    await drain(await adapter.resumeSession(id, { tabId, prompt: 'desktop' }));
+    expect(holdPageQuestions).toHaveBeenCalledTimes(2);
+    await adapter.closeSession(id);
+  } finally {
+    await flushSessionMetadataStores();
+  }
+});
+
+it.each(['send', 'resume'] as const)('moves the page-question hold of an open thread with each %s', async (path) => {
+  const release = jest.fn();
+  const holdPageQuestions = jest.fn(() => release);
+  const { adapter, ports } = setup();
+  Object.assign(ports, { holdPageQuestions });
+  const turn = async (questionCards?: 'page' | 'cards') => {
+    if (path === 'send') {
+      await adapter.sendMessageToSession(id, 'next', { ...(questionCards && { questionCards }) });
+      await new Promise((resolve) => setImmediate(resolve));
+    } else {
+      const stream = await adapter.resumeSession(id, {
+        tabId, prompt: 'next', ...(questionCards && { questionCards }),
+      });
+      for await (const event of stream) void event;
+    }
+  };
+
+  const start = await adapter.startChatSession({ tabId, questionCards: 'page', prompt: 'one' });
+  for await (const event of start) void event;
+
+  await turn();
+  expect(release).not.toHaveBeenCalled();
+  await turn('cards');
+  expect(release).toHaveBeenCalledTimes(1);
+  expect(holdPageQuestions).toHaveBeenCalledTimes(1);
+  await turn('page');
+  expect(holdPageQuestions).toHaveBeenCalledTimes(2);
+  expect(release).toHaveBeenCalledTimes(1);
+
+  await adapter.closeSession(id);
+  expect(release).toHaveBeenCalledTimes(2);
+});
+
 it('rejects a live resume with mismatched tab binding before acquiring a page-question hold', async () => {
   const otherTab = SessionId.from('33333333-3333-4333-8333-333333333333');
   const release = jest.fn();

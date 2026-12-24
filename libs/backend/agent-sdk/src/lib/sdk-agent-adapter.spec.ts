@@ -1723,6 +1723,7 @@ describe('SdkAgentAdapter', () => {
 
     it.each([
       ['page', true],
+      ['cards', false],
       [undefined, false],
     ] as const)(
       'stores the question mode only for a project-page session (%s)',

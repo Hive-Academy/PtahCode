@@ -336,6 +336,7 @@ export class ChatSlashCommandRouterService {
       try {
         const metadata = await this.metadata?.get(sessionId);
         // The stored mode survives a tab that sends no flag (restart, recovery).
+        // An explicit `cards` wins: that client cannot show the project page.
         const questionCards =
           params.questionCards ?? sessionQuestionCards(metadata);
         const identity = this.runtimeProfile

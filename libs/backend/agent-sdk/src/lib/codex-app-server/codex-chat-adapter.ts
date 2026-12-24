@@ -402,6 +402,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
       if (session.blocked || session.closing) {
         throw new CodexChatAdapterError('unavailable', 'turn');
       }
+      if (config.questionCards === 'cards') this.releasePageQuestions(session);
       let acquiredRelease: (() => void) | undefined;
       if (!session.releasePageQuestions && config.questionCards === 'page') {
         const pageQuestionsTab = requestedTab || sessionTab;
@@ -589,9 +590,10 @@ export class CodexChatAdapter implements NativeChatAdapter {
         }
       }
       this.checkOpening(opening, generation);
+      // An explicit mode wins over the stored one, which only fills a gap.
       const effectiveQuestionCards: ChatQuestionCards | undefined =
-        config.questionCards === 'page'
-          ? 'page'
+        config.questionCards
+          ? config.questionCards
           : resumeId
             ? await this.readStoredQuestionCards(resumeId)
             : undefined;
@@ -868,6 +870,16 @@ export class CodexChatAdapter implements NativeChatAdapter {
     return this.ports.resolveRuntime
       ? this.ports.resolveRuntime(scope.container, consumer)
       : scope.container.resolve<CodexRuntime>(CODEX_RUNTIME_TOKENS.Runtime);
+  }
+
+  private releasePageQuestions(session: TrackedSession): void {
+    const release = session.releasePageQuestions;
+    session.releasePageQuestions = undefined;
+    try {
+      release?.();
+    } catch (error) {
+      this.failure(error, 'page question cleanup');
+    }
   }
 
   private async readStoredQuestionCards(
@@ -1424,6 +1436,19 @@ export class CodexChatAdapter implements NativeChatAdapter {
         throw new SessionAdmissionRefusedError('busy', id);
     }
     const session = this.session(id);
+    // The hold is per tab, not part of the thread, so an open session follows
+    // the surface that sent this message.
+    if (options?.questionCards === 'cards') {
+      this.releasePageQuestions(session);
+    } else if (
+      options?.questionCards === 'page' &&
+      !session.releasePageQuestions &&
+      session.tabId
+    ) {
+      session.releasePageQuestions = this.ports.holdPageQuestions?.(
+        session.tabId,
+      );
+    }
     if (options?.queueIntent === 'next-turn' && !inboundPeer && !requireIdle) {
       if (!clientMessageId)
         throw this.failure(
