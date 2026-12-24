@@ -103,6 +103,7 @@ If Git uses your sign-in through that copy, the Git sign-in fails until you inst
 - Live voice was not tested with a real microphone or a real speech provider.
 - New Project rejects a whole agent change if the change touches an item that you set.
 - Files that you attach on the New Project start screen are lost if you go to the blueprints.
+- With Pi, the questions of New Project can show in the chat and not only on the project page.
 - A Pi rewind does not undo shell commands. After a rewind or a fork, the **Worked for** time can be too long.
 - The full app with Pi chat was not tested on macOS or Windows.
 

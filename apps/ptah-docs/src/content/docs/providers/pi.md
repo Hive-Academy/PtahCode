@@ -31,6 +31,7 @@ In Auto-edit mode, a change in a configuration folder still shows a card, for ex
 
 ## Limits
 
+- With Pi, the question cards of **New project** can show in the chat and not only on the project page.
 - A rewind restores the files that Pi changed with its edit and write tools. It does not undo shell commands.
 - After a rewind or a fork, the **Worked for** time of an older turn can be too long.
 - If a Pi child session stops while Ptah creates its copy of the repository, start it again with a new branch name.
