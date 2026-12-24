@@ -8,6 +8,7 @@ import {
   appendTranscriptEvent,
   parseFlatStreamEvent,
   parseFlatStreamEvents,
+  parseTranscriptRecord,
   toTranscriptEvents,
   type TranscriptEvents,
 } from './transcript-events';
@@ -227,9 +228,13 @@ function attachSucceeded(
   const base: SessionEventState = continues
     ? { ...state, mode: 'log', drivenBy: null }
     : restartLog(state, result.epoch, firstSeq - 1);
+  const maxHeldSeq = base.held.reduce(
+    (max, held) => (held.epoch === base.epoch ? Math.max(max, held.seq) : max),
+    0,
+  );
   const drained = drainHeld({
     ...base,
-    target: Math.max(base.target, result.headSeq, base.last),
+    target: Math.max(base.target, result.headSeq, base.last, maxHeldSeq),
   });
   return { ...drained, recovery: isCaughtUp(drained) ? 'none' : 'streaming' };
 }
@@ -317,7 +322,11 @@ function applyEvent(
   state: SessionEventState,
   event: MachinesEventPayload,
 ): SessionEventState {
-  const advanced: SessionEventState = { ...state, last: event.seq };
+  const advanced: SessionEventState = {
+    ...state,
+    last: event.seq,
+    target: Math.max(state.target, event.seq),
+  };
   const payload = asRecord(event.payload);
   switch (event.type) {
     case 'worker:baseline': {
@@ -436,7 +445,9 @@ function parsePermissionRequest(
   return {
     id,
     toolName: displayBlockText(toolName),
-    toolInput: displayBlockValue(toolInput) as Readonly<Record<string, unknown>>,
+    toolInput: displayBlockValue(toolInput) as Readonly<
+      Record<string, unknown>
+    >,
     timestamp,
     description: displayBlockText(description),
     timeoutAt,
@@ -452,4 +463,20 @@ function isFiniteNumber(value: unknown): value is number {
 
 function optionalString(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined;
+}
+
+/** Apply a record to the caller's projection cursor without starting replay I/O. */
+export function reduceTranscriptRecord(
+  state: SessionEventState,
+  machineId: string,
+  value: unknown,
+): SessionEventState {
+  let event: MachinesEventPayload | null;
+  try {
+    event = parseTranscriptRecord(value, machineId, state.sessionId);
+  } catch {
+    // Exotic objects such as revoked proxies can throw even on inspection.
+    return state;
+  }
+  return event === null ? state : onEvent(state, event).state;
 }

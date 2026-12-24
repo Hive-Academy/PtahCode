@@ -30,7 +30,21 @@ const defaultIo: CommandIo = {
 };
 
 const WORKER_USAGE =
-  'Usage: ptah-worker serve|status|pair|workspace|grants|locks';
+  'Usage: ptah-worker serve|status|pair|workspace|grants|locks|work';
+
+const WORK_USAGE =
+  'Usage: work list [--json] or work stop --workspace <id> --work <id> --generation <n> [--force] [--json]';
+const WORK_STOP_USAGE =
+  'Usage: work stop --workspace <id> --work <id> --generation <n> [--force] [--json]';
+
+function nonNegativeIntegerOption(value: string, name: string): number {
+  if (!/^(?:0|[1-9]\d*)$/.test(value))
+    throw new Error(`${name} must be a non-negative integer`);
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed))
+    throw new Error(`${name} must be a non-negative integer`);
+  return parsed;
+}
 
 function numberOption(
   value: string | undefined,
@@ -63,17 +77,29 @@ export async function runWorkerCommand(
         port: { type: 'string' },
         'max-active-turns': { type: 'string' },
         'auto-approve': { type: 'boolean' },
+        work: { type: 'string' },
+        generation: { type: 'string' },
+        force: { type: 'boolean' },
       },
     });
     const [command, action, ...rest] = positionals;
     // A bare run (no command) fails before any engine import; the ptah-electron
     // ESM bundle gate relies on this fast entry guard.
     if (!command) throw new Error(WORKER_USAGE);
+    if (command !== 'work') {
+      if (values.work !== undefined)
+        throw new Error(`Unknown option '--work' for ${command}`);
+      if (values.generation !== undefined)
+        throw new Error(`Unknown option '--generation' for ${command}`);
+      if (values.force !== undefined)
+        throw new Error(`Unknown option '--force' for ${command}`);
+    }
     const json = values.json === true;
     await import('@ptah-extension/platform-core');
     const resolvePaths = async (): Promise<WorkerPaths> =>
       paths ?? (await import('@ptah-extension/worker-runtime')).workerPaths();
     let result: unknown;
+    let exitCode = 0;
     switch (command) {
       case 'status':
         if (action) throw new Error('status takes no arguments');
@@ -148,6 +174,51 @@ export async function runWorkerCommand(
             'Usage: locks [--json|--self-test] or locks release <sessionId> [--yes]',
           );
         break;
+      case 'work':
+        if (action === 'list') {
+          if (
+            rest.length > 0 ||
+            values.work !== undefined ||
+            values.generation !== undefined ||
+            values.force === true ||
+            (values.workspace && values.workspace.length > 0)
+          )
+            throw new Error('Usage: work list [--json]');
+          result = await (
+            await import('./commands/work')
+          ).workListCommand(await resolvePaths());
+        } else if (action === 'stop') {
+          if (
+            rest.length > 0 ||
+            !values.workspace ||
+            values.workspace.length !== 1 ||
+            !values.work ||
+            values.generation === undefined
+          )
+            throw new Error(WORK_STOP_USAGE);
+          const generation = nonNegativeIntegerOption(
+            values.generation,
+            'generation',
+          );
+          const receipt = await (
+            await import('./commands/work')
+          ).workStopCommand(await resolvePaths(), {
+            workspaceId: values.workspace[0],
+            workId: values.work,
+            generation,
+            ...(values.force === true ? { force: true } : {}),
+          });
+          result = receipt;
+          if (receipt.state === 'refused') {
+            io.stderr(
+              `Worker command refused: ${receipt.error.code} (${receipt.error.reason})`,
+            );
+            exitCode = 1;
+          }
+        } else {
+          throw new Error(WORK_USAGE);
+        }
+        break;
       case 'serve':
         if (action) throw new Error('serve takes no positional arguments');
         await (
@@ -176,7 +247,7 @@ export async function runWorkerCommand(
           ? result
           : JSON.stringify(result, null, 2),
     );
-    return 0;
+    return exitCode;
   } catch (error) {
     io.stderr(error instanceof Error ? error.message : 'Worker command failed');
     return 1;
