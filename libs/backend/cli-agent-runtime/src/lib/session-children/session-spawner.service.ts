@@ -460,18 +460,27 @@ const LEVEL_RANK: Record<PermissionLevel, number> = {
   yolo: 3,
 };
 
+/** Rank of a level; `undefined` for anything that is not a known level. */
+function rankOfLevel(level: unknown): number | undefined {
+  return typeof level === 'string' && Object.hasOwn(LEVEL_RANK, level)
+    ? LEVEL_RANK[level as PermissionLevel]
+    : undefined;
+}
+
 /**
  * The stricter of the level a child started with and its live level. An
- * unknown live level keeps the start level. A missing start level counts as
- * limited, so a live level above `ask` does not lift it.
+ * unknown or missing live level is ignored. An unknown or missing start level
+ * counts as `ask`, so a live level above `ask` never lifts it and a stricter
+ * known live level always wins over it.
  */
-function stricterPermissionLevel(
+export function stricterPermissionLevel(
   start: PermissionLevel | undefined,
   live: PermissionLevel | undefined,
 ): PermissionLevel | undefined {
-  if (!live) return start;
-  const startRank = start ? LEVEL_RANK[start] : LEVEL_RANK.ask;
-  return LEVEL_RANK[live] < startRank ? live : start;
+  const liveRank = rankOfLevel(live);
+  if (liveRank === undefined) return start;
+  const startRank = rankOfLevel(start) ?? LEVEL_RANK.ask;
+  return liveRank < startRank ? live : start;
 }
 
 @injectable()
@@ -4811,6 +4820,20 @@ export class SessionSpawnerService implements ISessionSpawner {
         detail: 'chat runtime unavailable',
       };
     const settings = readSessionChildSettings(this.workspace);
+    // The user can lower the live level of the child after it started. The
+    // successor keeps the stricter of the two; a raise never widens it.
+    const successorLevel = stricterPermissionLevel(
+      runtime.permissionLevel,
+      this.lifecycle.find(child.childSessionId)?.permissionLevel,
+    );
+    // A limit that cannot be saved would give a restart the user's mode, so
+    // a level below yolo without a store is refused, as at the start.
+    if (!this.metadataStore && successorLevel !== 'yolo') {
+      const detail =
+        'this host cannot save the limit of a limited child session';
+      this.log(`succession refused (session-start-failed): ${detail}`);
+      return { ok: false, refusal: 'session-start-failed', detail };
+    }
     const successorId = SessionId.create();
     if (cause === 'child-handoff') {
       const caller = this.readChildHandoff(child.childSessionId);
@@ -4853,12 +4876,6 @@ export class SessionSpawnerService implements ISessionSpawner {
         : {}),
       ...(child.toolProfileApplied ? { toolProfileApplied: true } : {}),
     };
-    // The user can lower the live level of the child after it started. The
-    // successor keeps the stricter of the two; a raise never widens it.
-    const successorLevel = stricterPermissionLevel(
-      runtime.permissionLevel,
-      this.lifecycle.find(child.childSessionId)?.permissionLevel,
-    );
     const nextRuntime: ChildRuntime = {
       lineageId: runtime.lineageId,
       worktree: runtime.worktree,

@@ -2804,8 +2804,202 @@ describe('SdkAgentAdapter', () => {
           await resumeOn(h, 'sess-c', 'tab-t');
 
           h.adapter.endSession('tab-t' as SessionId);
+          await new Promise((resolve) => setImmediate(resolve));
 
           expect(registry.get('tab-t')).toBeUndefined();
+        });
+
+        // Controlled order: each promise below is settled by the test.
+        const deferred = <T = void>() => {
+          let resolve!: (value: T) => void;
+          let reject!: (error: unknown) => void;
+          const promise = new Promise<T>((res, rej) => {
+            resolve = res;
+            reject = rej;
+          });
+          return { promise, resolve, reject };
+        };
+        const tick = () => new Promise((resolve) => setImmediate(resolve));
+        const started = () =>
+          ({
+            sdkQuery: createFakeQuery(),
+            initialModel: 'claude-sonnet-4-20250514',
+            abortController: new AbortController(),
+          }) as ExecuteQueryResult;
+        const spawnerPolicy = (childLabel: string) =>
+          ({
+            bashAllowlist: [],
+            writableRoot: '/w',
+            denyWindowMs: 0,
+            ownerLabel: 'spawner',
+            childLabel,
+            limitedByChild: true,
+          }) as never;
+        const badPhaseRecord = (id: string) =>
+          ({
+            ...recordFor(id, limitRecord('ask')),
+            phaseState: 'present',
+          }) as never;
+
+        it('keeps a live policy when a resume is refused before its start', async () => {
+          const registry = new UnattendedSessionPolicyRegistry();
+          const h = setup(recordFor('sess-c', limitRecord('ask')), registry);
+          await h.adapter.initialize();
+          await resumeOn(h, 'sess-c', 'tab-t');
+          h.metadataStore.get.mockResolvedValue(badPhaseRecord('sess-c'));
+
+          await expect(resumeOn(h, 'sess-c', 'tab-t')).rejects.toThrow();
+
+          expect(registry.get('tab-t')?.limitedByChild).toBe(true);
+        });
+
+        it('keeps a live policy when a slash relaunch is refused before its start', async () => {
+          const registry = new UnattendedSessionPolicyRegistry();
+          const h = setup(recordFor('sess-c', limitRecord('ask')), registry);
+          await h.adapter.initialize();
+          await resumeOn(h, 'sess-c', 'tab-t');
+          h.metadataStore.get.mockResolvedValue(badPhaseRecord('sess-c'));
+
+          await expect(
+            h.adapter.executeSlashCommand('sess-c' as SessionId, '/compact', {
+              tabId: 'tab-t',
+            } as never),
+          ).rejects.toThrow();
+
+          expect(registry.get('tab-t')?.limitedByChild).toBe(true);
+        });
+
+        it('releases a slash policy when its start fails under the tab id', async () => {
+          const registry = new UnattendedSessionPolicyRegistry();
+          const h = setup(recordFor('sess-c', limitRecord('ask')), registry);
+          h.sessionLifecycle.find.mockReturnValue({
+            tabId: 'tab-t',
+            realSessionId: 'sess-c',
+          } as never);
+          h.sessionLifecycle.executeSlashCommandQuery.mockRejectedValue(
+            new Error('boom'),
+          );
+          await h.adapter.initialize();
+
+          await expect(
+            h.adapter.executeSlashCommand('tab-t' as SessionId, '/compact', {
+              tabId: 'tab-t',
+            } as never),
+          ).rejects.toThrow('boom');
+
+          expect(registry.get('tab-t')).toBeUndefined();
+        });
+
+        it('gives a live policy back when the relaunch that replaced it fails', async () => {
+          const registry = new UnattendedSessionPolicyRegistry();
+          const h = setup(recordFor('sess-c', limitRecord('ask')), registry);
+          await h.adapter.initialize();
+          await resumeOn(h, 'sess-c', 'tab-t');
+          h.sessionLifecycle.executeSlashCommandQuery.mockRejectedValue(
+            new Error('boom'),
+          );
+
+          await expect(
+            h.adapter.executeSlashCommand('sess-c' as SessionId, '/compact', {
+              tabId: 'tab-t',
+            } as never),
+          ).rejects.toThrow('boom');
+
+          expect(registry.get('tab-t')?.limitedByChild).toBe(true);
+        });
+
+        it('lets an older failing start leave the newer lease alone', async () => {
+          const registry = new UnattendedSessionPolicyRegistry();
+          const h = setup(recordFor('sess-c', limitRecord('ask')), registry);
+          const first = deferred<ExecuteQueryResult>();
+          h.sessionLifecycle.executeQuery
+            .mockReturnValueOnce(first.promise)
+            .mockResolvedValueOnce(started());
+          await h.adapter.initialize();
+
+          const older = resumeOn(h, 'sess-c', 'tab-t');
+          const olderSettled = older.catch(() => undefined);
+          await tick();
+          await resumeOn(h, 'sess-c', 'tab-t');
+          first.reject(new Error('late failure'));
+          await olderSettled;
+
+          expect(registry.get('tab-t')?.limitedByChild).toBe(true);
+        });
+
+        it('keeps the policy of a start that races the end of the same session', async () => {
+          const registry = new UnattendedSessionPolicyRegistry();
+          const h = setup(recordFor('sess-c', limitRecord('ask')), registry);
+          const stopped = deferred();
+          h.sessionLifecycle.endSession.mockReturnValue(stopped.promise);
+          await h.adapter.initialize();
+          await resumeOn(h, 'sess-c', 'tab-t');
+
+          h.adapter.endSession('tab-t' as SessionId);
+          await tick();
+          expect(registry.get('tab-t')).toBeDefined(); // not before the stop
+          await resumeOn(h, 'sess-c', 'tab-t'); // the new start installs its lease
+          stopped.resolve();
+          await tick();
+
+          expect(registry.get('tab-t')?.limitedByChild).toBe(true);
+        });
+
+        it('drops the policy only after the query stopped', async () => {
+          const registry = new UnattendedSessionPolicyRegistry();
+          const h = setup(recordFor('sess-c', limitRecord('ask')), registry);
+          const stopped = deferred();
+          h.sessionLifecycle.endSession.mockReturnValue(stopped.promise);
+          await h.adapter.initialize();
+          await resumeOn(h, 'sess-c', 'tab-t');
+
+          h.adapter.endSession('tab-t' as SessionId);
+          await tick();
+          expect(registry.get('tab-t')).toBeDefined();
+          stopped.resolve();
+          await tick();
+
+          expect(registry.get('tab-t')).toBeUndefined();
+        });
+
+        it('drops the policy when the session is interrupted, after the stop', async () => {
+          const registry = new UnattendedSessionPolicyRegistry();
+          const h = setup(recordFor('sess-c', limitRecord('ask')), registry);
+          const stopped = deferred();
+          h.sessionLifecycle.endSession.mockReturnValue(stopped.promise);
+          await h.adapter.initialize();
+          await resumeOn(h, 'sess-c', 'tab-t');
+
+          const interrupted = h.adapter.interruptSession('tab-t' as SessionId);
+          await tick();
+          expect(registry.get('tab-t')).toBeDefined();
+          stopped.resolve();
+          await interrupted;
+
+          expect(registry.get('tab-t')).toBeUndefined();
+        });
+
+        it('never lets a restored policy reach a new ordinary chat on the tab', async () => {
+          const registry = new UnattendedSessionPolicyRegistry();
+          const h = setup(recordFor('sess-c', limitRecord('ask')), registry);
+          await h.adapter.initialize();
+          await resumeOn(h, 'sess-c', 'tab-t');
+
+          await h.adapter.startChatSession({ tabId: 'tab-t' } as never);
+
+          expect(registry.get('tab-t')).toBeUndefined();
+        });
+
+        it('leaves a policy the spawner registered for a new chat on the tab', async () => {
+          const registry = new UnattendedSessionPolicyRegistry();
+          const h = setup(recordFor('sess-c', limitRecord('ask')), registry);
+          await h.adapter.initialize();
+          await resumeOn(h, 'sess-c', 'tab-t');
+          registry.register('tab-t', spawnerPolicy('spawned'));
+
+          await h.adapter.startChatSession({ tabId: 'tab-t' } as never);
+
+          expect(registry.get('tab-t')?.childLabel).toBe('spawned');
         });
 
         it('never drops a policy the spawner registered', async () => {

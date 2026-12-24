@@ -2,6 +2,7 @@ import { denySessionSpawnerHandoffAccess } from './__fixtures__/session-spawner-
 import { SDK_TOKENS, SessionAdmissionRefusedError } from '@ptah-extension/agent-sdk';
 import { PLATFORM_TOKENS, type LiveChatSessionResolver } from '@ptah-extension/platform-core';
 import { makeHarness, PARENT } from './session-spawner.service.spec';
+import { stricterPermissionLevel } from './session-spawner.service';
 
 // The spawner looks for the handoff file with real file I/O, which fake timers
 // and a microtask flush cannot settle. The file is absent in every case here.
@@ -1234,15 +1235,41 @@ it('keeps reminders advisory when the succession allowance is exhausted', async 
 });
 
 describe('SessionSpawnerService succession level', () => {
+  type Level = 'plan' | 'ask' | 'auto-edit' | 'yolo';
+  /** A parent level that differs from both levels under test. */
+  const decoy = (a: Level, b: Level): Level =>
+    (['yolo', 'plan', 'ask', 'auto-edit'] as const).find(
+      (l) => l !== a && l !== b,
+    ) as Level;
+  /** The child's live level lives in its own holder, apart from the parent's. */
+  const withChildLevels = (h: ReturnType<typeof makeHarness>) => {
+    const levels = new Map<string, Level>();
+    const base = h.lifecycle.find.getMockImplementation();
+    if (!base) throw new Error('lifecycle.find has no implementation');
+    h.lifecycle.find.mockImplementation((id: string) => {
+      const record = base(id);
+      const own = levels.get(id);
+      if (record && own) Object.assign(record, { permissionLevel: own });
+      return record;
+    });
+    return levels;
+  };
   const succeedAt = async (
-    startLevel: 'plan' | 'ask' | 'auto-edit' | 'yolo',
-    liveLevel: 'plan' | 'ask' | 'auto-edit' | 'yolo',
+    startLevel: Level,
+    liveLevel: Level,
+    options: Parameters<typeof makeHarness>[0] = {},
   ) => {
-    const h = makeHarness();
+    const h = makeHarness(options);
     h.parentLevel.value = startLevel;
     const child = await h.startChild();
-    h.parentLevel.value = liveLevel;
+    // The parent stays at a third level: a read of it gives a wrong answer.
+    h.parentLevel.value = decoy(startLevel, liveLevel);
+    withChildLevels(h).set(child.childSessionId, liveLevel);
     const result = await requestHandoff(h, child.childSessionId);
+    return { h, result, child };
+  };
+  const succeeded = async (start: Level, live: Level) => {
+    const { h, result } = await succeedAt(start, live);
     if (!result.ok) throw new Error('handoff should start');
     const input = h.host.startChildSession.mock.calls.at(-1)?.[0];
     return { h, input, successorId: result.successor.childSessionId };
@@ -1254,12 +1281,60 @@ describe('SessionSpawnerService succession level', () => {
     ['ask', 'yolo', 'ask'],
     ['yolo', 'plan', 'plan'],
   ] as const)('starts at %s, live %s: successor is %s', async (start, live, want) => {
-    const { input } = await succeedAt(start, live);
+    const { input } = await succeeded(start, live);
     expect(input?.permissionLevel).toBe(want);
   });
 
   it('marks the policy of a successor lowered from yolo as limited', async () => {
-    const { h, successorId } = await succeedAt('yolo', 'plan');
+    const { h, successorId } = await succeeded('yolo', 'plan');
     expect(h.policies.get(successorId)?.limitedByChild).toBe(true);
+  });
+
+  describe('without a metadata store', () => {
+    it('refuses a yolo child that was lowered to plan', async () => {
+      const { h, result, child } = await succeedAt('yolo', 'plan', {
+        metadataStore: null,
+      });
+      expect(result).toEqual({
+        ok: false,
+        refusal: 'session-start-failed',
+        detail: 'this host cannot save the limit of a limited child session',
+      });
+      expect(h.host.startChildSession).toHaveBeenCalledTimes(1);
+      expect(h.registry.get(child.childSessionId)?.terminalStatus).toBeUndefined();
+    });
+
+    it('still hands off a yolo child that stays yolo', async () => {
+      const { result } = await succeedAt('yolo', 'yolo', { metadataStore: null });
+      expect(result.ok).toBe(true);
+    });
+  });
+});
+
+describe('stricterPermissionLevel', () => {
+  const known = ['plan', 'ask', 'auto-edit', 'yolo'] as const;
+  const unknown = ['', 'bogus', 'toString', 'constructor', '__proto__'];
+  const asLevel = (value: string | undefined) => value as never;
+
+  it.each(known)('a missing start counts as ask: live %s', (live) => {
+    const want = live === 'plan' ? 'plan' : undefined;
+    expect(stricterPermissionLevel(undefined, live)).toBe(want);
+  });
+
+  it.each(unknown)('an unknown start %j counts as ask', (start) => {
+    expect(stricterPermissionLevel(asLevel(start), 'plan')).toBe('plan');
+    expect(stricterPermissionLevel(asLevel(start), 'auto-edit')).toBe(start);
+    expect(stricterPermissionLevel(asLevel(start), 'yolo')).toBe(start);
+  });
+
+  it.each(unknown)('an unknown live %j is ignored', (live) => {
+    expect(stricterPermissionLevel('auto-edit', asLevel(live))).toBe('auto-edit');
+    expect(stricterPermissionLevel(undefined, asLevel(live))).toBeUndefined();
+  });
+
+  it('keeps the stricter known level of the two', () => {
+    expect(stricterPermissionLevel('yolo', 'ask')).toBe('ask');
+    expect(stricterPermissionLevel('plan', 'yolo')).toBe('plan');
+    expect(stricterPermissionLevel('ask', 'ask')).toBe('ask');
   });
 });

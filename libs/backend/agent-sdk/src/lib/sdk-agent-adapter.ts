@@ -71,7 +71,10 @@ import {
   readChildLimit,
   type SessionChildLimit,
 } from './permission/child-limit-record';
-import type { UnattendedSessionPolicyRegistry } from './permission/unattended-session-policy.registry';
+import type {
+  UnattendedSessionPolicy,
+  UnattendedSessionPolicyRegistry,
+} from './permission/unattended-session-policy.registry';
 import {
   AUTH_PROVIDERS_TOKENS,
   type ActiveAuthEnvView,
@@ -191,6 +194,27 @@ function keyOwnerMatches(changed: string, active: string): boolean {
     changed === active ||
     (isClaudeConnectionProviderId(changed) && isClaudeConnectionProviderId(active))
   );
+}
+
+/** What a stored child limit asks for, read before anything is registered. */
+interface RestoredLimitPlan {
+  readonly level: 'ask' | 'auto-edit' | 'plan' | undefined;
+  readonly policy: UnattendedSessionPolicy | undefined;
+}
+
+/** One registration this adapter made on restore (see `restoredLeases`). */
+interface RestoredLease {
+  readonly routingId: string;
+  readonly sessionId: string;
+  readonly policy: UnattendedSessionPolicy;
+  readonly dispose: () => void;
+  /** The lease this one replaced; it returns if this start fails. */
+  readonly prior: RestoredLease | undefined;
+}
+
+/** Filled by a start once its lease is installed, read by its failure path. */
+interface LeaseHolder {
+  lease?: RestoredLease;
 }
 
 @injectable()
@@ -969,7 +993,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
     this.events.emitDisposed({ timestamp: Date.now() });
     this.flushAllPendingUserActivity();
     this.phaseBySession.clear();
-    this.releaseRestoredLimitsFor([...this.restoredLimits.keys()]);
+    this.releaseLeases([...this.restoredLeases.values()]);
     const endedIds = this.sessionLifecycle
       .getLiveSessionIds()
       .flatMap((id) => this.sessionKeys(id as SessionId));
@@ -1316,6 +1340,12 @@ export class SdkAgentAdapter implements IAgentAdapter {
       { mcpServerRunning, providerId: providerProfile?.providerId },
     );
 
+    // A new ordinary start has no child limit record: a lease an earlier
+    // restored child left on this tab must not reach it. A policy the spawner
+    // registered for a child it starts here has no lease and stays.
+    const staleLease = this.restoredLeases.get(tabId);
+    if (staleLease) this.releaseLease(staleLease);
+
     const {
       sdkQuery,
       initialModel,
@@ -1448,12 +1478,15 @@ export class SdkAgentAdapter implements IAgentAdapter {
   endSession(sessionId: SessionId, cause: SessionEndCause = 'unknown'): void {
     this.flushPendingUserActivityFor(sessionId);
     const budgetKeys = this.sessionKeys(sessionId);
-    this.releaseRestoredLimitsFor(budgetKeys);
+    // Captured now, released once the query has stopped: a start that races
+    // this end holds a newer lease, which the release then leaves alone.
+    const restoredLeases = this.leasesFor(budgetKeys);
     const statsLeases = this.captureStatsLeases(budgetKeys);
     for (const key of budgetKeys) this.clearPendingBudgetCompaction(key);
     this.sessionLifecycle
       .endSession(sessionId, cause)
       .then(() => {
+        this.releaseLeases(restoredLeases);
         for (const id of budgetKeys) this.statsOwner.requestFinalization(id);
         this.releaseStatsOwners(statsLeases);
         this.releaseBudget(budgetKeys);
@@ -1701,13 +1734,13 @@ export class SdkAgentAdapter implements IAgentAdapter {
   ): Promise<
     AsyncIterable<FlatStreamEventUnion> & { readonly toolProfileApplied?: true }
   > {
+    const started: LeaseHolder = {};
     try {
-      return await this.resumeSessionStarting(sessionId, config);
+      return await this.resumeSessionStarting(sessionId, config, started);
     } catch (error) {
-      this.releaseRestoredLimit(
-        (config?.tabId ?? sessionId) as string,
-        sessionId as string,
-      );
+      // Only the lease this start installed; a refusal before that touches
+      // nothing.
+      this.failLease(started.lease);
       throw error;
     }
   }
@@ -1730,6 +1763,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
       /** See `ExecuteQueryConfig.continuationRedelivery`. */
       continuationRedelivery?: boolean;
     },
+    started: LeaseHolder = {},
   ): Promise<
     AsyncIterable<FlatStreamEventUnion> & { readonly toolProfileApplied?: true }
   > {
@@ -1847,12 +1881,11 @@ export class SdkAgentAdapter implements IAgentAdapter {
       this.phaseBySession.get(sessionId as string) ??
       (config?.tabId ? this.phaseBySession.get(config.tabId) : undefined);
     const enhancedPromptsContent = config?.enhancedPromptsContent;
-    const restoredLevel = this.restoreChildLimit(
+    const restoredPlan = this.planRestoredLimit(
       sessionId as string,
-      (config?.tabId ?? sessionId) as string,
       storedMetadata,
     );
-    const permissionLevel = config?.permissionLevel ?? restoredLevel;
+    const permissionLevel = config?.permissionLevel ?? restoredPlan.level;
     const includePartialMessages = config?.includePartialMessages;
     const providerProfile = config?.providerProfile;
     const effectiveCliJsPath =
@@ -1910,6 +1943,12 @@ export class SdkAgentAdapter implements IAgentAdapter {
       config?.projectPath,
     );
     this.assertSharedAuthReady(providerProfile, config?.accountSelection);
+    // Last step before the start: no check after this point refuses it.
+    started.lease = this.installRestoredLease(
+      (config?.tabId ?? sessionId) as string,
+      sessionId as string,
+      restoredPlan,
+    );
 
     const {
       sdkQuery,
@@ -2109,13 +2148,14 @@ export class SdkAgentAdapter implements IAgentAdapter {
     }
     const budgetKeys = this.sessionKeys(sessionId);
     const statsLeases = this.captureStatsLeases(budgetKeys);
+    const restoredLeases = this.leasesFor(budgetKeys);
     const ended = await this.sessionLifecycle.endSessionIfTokenMatches(
       sessionId,
       token,
       cause,
     );
     if (ended) {
-      this.releaseRestoredLimitsFor(budgetKeys);
+      this.releaseLeases(restoredLeases);
       for (const id of budgetKeys) this.statsOwner.requestFinalization(id);
       this.releaseStatsOwners(statsLeases);
       this.releaseBudget(budgetKeys);
@@ -2371,61 +2411,68 @@ export class SdkAgentAdapter implements IAgentAdapter {
     this.callbacks.setCompactionStart(callback);
   }
 
-  /** Policies this adapter registered itself on restore, by routing id. */
-  private readonly restoredLimits = new Map<
-    string,
-    { sessionId: string; dispose: () => void }
-  >();
-
   /**
-   * Drops this adapter's own restored policy for a routing id. A policy the
-   * spawner registered is never in the map, so it is never touched.
-   * `anySession` drops it whichever session owns it; otherwise only when the
-   * entry belongs to `sessionId`.
+   * Restored-policy leases by routing id: one lease per registration this
+   * adapter made itself on restore. A policy the spawner registered never has
+   * a lease, so no release here touches it.
    */
-  private releaseRestoredLimit(
-    routingId: string,
-    sessionId: string,
-    anySession = false,
-  ): void {
-    const own = this.restoredLimits.get(routingId);
-    if (!own) return;
-    if (!anySession && own.sessionId !== sessionId) return;
-    this.restoredLimits.delete(routingId);
-    own.dispose();
+  private readonly restoredLeases = new Map<string, RestoredLease>();
+
+  /** Drops one lease. A lease that a later one replaced is left alone. */
+  private releaseLease(lease: RestoredLease): void {
+    if (this.restoredLeases.get(lease.routingId) !== lease) return;
+    this.restoredLeases.delete(lease.routingId);
+    lease.dispose();
   }
 
-  /** Session end: drop own restored policies tied to any key of this session. */
-  private releaseRestoredLimitsFor(keys: readonly string[]): void {
-    for (const [routingId, own] of [...this.restoredLimits]) {
-      if (keys.includes(routingId) || keys.includes(own.sessionId)) {
-        this.releaseRestoredLimit(routingId, own.sessionId, true);
-      }
+  /**
+   * A start that failed gives back only the lease it installed. A lease it
+   * replaced comes back with its own policy, so a query that still runs under
+   * it keeps the limit.
+   */
+  private failLease(lease: RestoredLease | undefined): void {
+    if (!lease || this.restoredLeases.get(lease.routingId) !== lease) return;
+    const prior = lease.prior;
+    this.restoredLeases.delete(lease.routingId);
+    lease.dispose();
+    if (prior && this.unattendedPolicies) {
+      this.restoredLeases.set(lease.routingId, {
+        ...prior,
+        dispose: this.unattendedPolicies.register(
+          prior.routingId,
+          prior.policy,
+        ),
+        prior: undefined,
+      });
     }
   }
 
+  /** Leases tied to any key of a session, captured before an await. */
+  private leasesFor(keys: readonly string[]): RestoredLease[] {
+    return [...this.restoredLeases.values()].filter(
+      (lease) =>
+        keys.includes(lease.routingId) || keys.includes(lease.sessionId),
+    );
+  }
+
+  /** Release the captured leases once the query has stopped. */
+  private releaseLeases(leases: readonly RestoredLease[]): void {
+    for (const lease of leases) this.releaseLease(lease);
+  }
+
   /**
-   * A child that was limited when it started stays limited after a restart.
-   * The policy is registered under the tab id BEFORE the options are built,
-   * because the builder and the permission handler read it by that id. Every
-   * path that starts a query again calls this: resume and slash relaunch.
+   * Reads what a child limit record asks for. Registers nothing, so a start
+   * that a later check refuses leaves the live policy as it is.
    * No record on an older session: the user's own mode stays.
-   *
-   * @returns the stored level of a limited child, else `undefined`.
    */
-  private restoreChildLimit(
+  private planRestoredLimit(
     sessionId: string,
-    routingId: string,
     storedMetadata: SessionMetadata | null | undefined,
-  ): 'ask' | 'auto-edit' | 'plan' | undefined {
+  ): RestoredLimitPlan {
     const childLimitRead = readChildLimit(storedMetadata?.childLimit);
-    const restoredLevel = levelOfChildLimit(childLimitRead);
-    if (restoredLevel === undefined) {
-      // An ordinary session on a tab that held a restored limited child.
-      this.releaseRestoredLimit(routingId, sessionId, true);
-      return undefined;
-    }
-    const restoredPolicy = policyFromChildLimit(
+    const level = levelOfChildLimit(childLimitRead);
+    if (level === undefined) return { level: undefined, policy: undefined };
+    const policy = policyFromChildLimit(
       childLimitRead,
       storedMetadata?.workingDirectory ?? storedMetadata?.workspaceId ?? '',
     );
@@ -2434,27 +2481,48 @@ export class SdkAgentAdapter implements IAgentAdapter {
         'Cannot resume a limited child session: its policy registry is missing',
       );
     }
-    const ownRestored = this.restoredLimits.get(routingId);
-    if (ownRestored && ownRestored.sessionId !== sessionId) {
-      this.releaseRestoredLimit(routingId, sessionId, true);
-    }
-    if (
-      restoredPolicy &&
-      !this.restoredLimits.has(routingId) &&
-      !this.unattendedPolicies.get(routingId)
-    ) {
-      this.restoredLimits.set(routingId, {
-        sessionId,
-        dispose: this.unattendedPolicies.register(routingId, restoredPolicy),
-      });
-    }
     if (childLimitRead.status === 'damaged') {
       this.logger.warn(
         '[SdkAgentAdapter] Stored child limit is damaged; limited at ask',
         { sessionId },
       );
     }
-    return restoredLevel;
+    return { level, policy };
+  }
+
+  /**
+   * Installs the lease for a start. The policy is registered under the tab id
+   * BEFORE the options are built, because the builder and the permission
+   * handler read it by that id. Call it only once every check that can refuse
+   * the start has passed. An ordinary session (no limit record) drops an old
+   * lease on its tab, so a policy never reaches it.
+   */
+  private installRestoredLease(
+    routingId: string,
+    sessionId: string,
+    plan: RestoredLimitPlan,
+  ): RestoredLease | undefined {
+    const existing = this.restoredLeases.get(routingId);
+    const registry = this.unattendedPolicies;
+    if (!plan.policy || !registry) {
+      if (existing) this.releaseLease(existing);
+      return undefined;
+    }
+    // A policy the spawner registered stays the spawner's.
+    if (!existing && registry.get(routingId)) return undefined;
+    const lease: RestoredLease = {
+      routingId,
+      sessionId,
+      policy: plan.policy,
+      // Same session again: keep the registration, only the lease is new.
+      dispose:
+        existing && existing.sessionId === sessionId
+          ? existing.dispose
+          : registry.register(routingId, plan.policy),
+      prior: existing,
+    };
+    this.restoredLeases.set(routingId, lease);
+    return lease;
   }
 
   /** Single slot: a later call replaces the earlier subscription. */
@@ -2556,17 +2624,16 @@ export class SdkAgentAdapter implements IAgentAdapter {
       knownSessionChild?: boolean;
     },
   ): Promise<AsyncIterable<FlatStreamEventUnion>> {
+    const started: LeaseHolder = {};
     try {
       return await this.executeSlashCommandStarting(
         sessionId,
         command,
         config,
+        started,
       );
     } catch (error) {
-      this.releaseRestoredLimit(
-        (config.tabId ?? config.sessionConfig?.tabId ?? sessionId) as string,
-        sessionId as string,
-      );
+      this.failLease(started.lease);
       throw error;
     }
   }
@@ -2580,6 +2647,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
       providerProfile?: ProviderProfile;
       knownSessionChild?: boolean;
     },
+    started: LeaseHolder = {},
   ): Promise<AsyncIterable<FlatStreamEventUnion>> {
     if (!this.initialized) {
       throw this.notInitializedError();
@@ -2707,10 +2775,12 @@ export class SdkAgentAdapter implements IAgentAdapter {
     const slashRoutingId = (config.tabId ??
       config.sessionConfig?.tabId ??
       sessionId) as string;
-    const slashRestoredLevel = this.restoreChildLimit(
-      slashCanonicalId,
+    const slashPlan = this.planRestoredLimit(slashCanonicalId, slashMetadata);
+    const slashRestoredLevel = slashPlan.level;
+    started.lease = this.installRestoredLease(
       slashRoutingId,
-      slashMetadata,
+      slashCanonicalId,
+      slashPlan,
     );
     // A registered limit policy (for the routing id or the tab id) means a
     // limited child, whatever the stored record says: it never takes the
@@ -2878,8 +2948,10 @@ export class SdkAgentAdapter implements IAgentAdapter {
       this.sessionLifecycle.find(sessionId),
     );
     const statsLeases = this.captureStatsLeases(keys);
+    const restoredLeases = this.leasesFor(keys);
     this.settleBudgetTurn(keys);
     await this.sessionLifecycle.endSession(sessionId, cause);
+    this.releaseLeases(restoredLeases);
     this.releaseStatsOwners(statsLeases);
   }
 
