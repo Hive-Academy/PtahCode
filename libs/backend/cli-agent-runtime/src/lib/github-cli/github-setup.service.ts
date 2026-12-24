@@ -283,7 +283,7 @@ export interface GithubSetupServiceOptions {
 
 interface ActiveInstall {
   readonly installId: string;
-  readonly ownerWindowId: OwnerWindowId;
+  ownerWindowId: OwnerWindowId;
   state: GithubCliInstallState['state'];
   stage: GithubCliInstallState['stage'];
   readonly controller: AbortController;
@@ -292,7 +292,7 @@ interface ActiveInstall {
 
 interface ActiveSignIn {
   readonly attemptId: string;
-  readonly ownerWindowId: OwnerWindowId;
+  ownerWindowId: OwnerWindowId;
   state: GithubSignInState['state'];
   promptAllowed: boolean;
   readonly controller: AbortController;
@@ -670,6 +670,7 @@ export class GithubSetupService {
   }
 
   getState(ownerWindowId: OwnerWindowId): GithubSetupState {
+    this.adoptOwnerlessWork(ownerWindowId);
     const alive = !this.destroyedWindows.has(ownerWindowId);
     const readiness =
       alive && this.readiness && this.readinessOwnerWindowId === ownerWindowId
@@ -929,6 +930,20 @@ export class GithubSetupService {
     this.lastSignInOwnerWindowId = ownerWindowId;
     this.bumpAndEmit();
 
+    const finishStopped = (): GithubResult<GithubSignInState> | null => {
+      const destroyed = this.destroyedWindows.has(ownerWindowId);
+      if (!this.shuttingDown && !destroyed && !controller.signal.aborted) {
+        return null;
+      }
+      if (this.activeSignIn === active) this.activeSignIn = null;
+      // Keep the recorded owner: the next window can have adopted this attempt.
+      this.lastSignIn = { attemptId, state: 'cancelled' };
+      this.bumpAndEmit();
+      return destroyed
+        ? { ok: false, failure: { code: 'unexpected' } }
+        : { ok: true, value: { attemptId, state: 'cancelled' } };
+    };
+
     let ghPath: string;
     let markResolved!: () => void;
     active.resolvePromise = new Promise<void>((resolve) => {
@@ -936,22 +951,8 @@ export class GithubSetupService {
     });
     try {
       const resolved = await this.resolveReadyGh(controller.signal);
-      if (
-        this.shuttingDown ||
-        this.destroyedWindows.has(ownerWindowId) ||
-        controller.signal.aborted
-      ) {
-        if (this.activeSignIn === active) this.activeSignIn = null;
-        if (!this.destroyedWindows.has(ownerWindowId)) {
-          this.lastSignIn = { attemptId, state: 'cancelled' };
-          this.bumpAndEmit();
-          return { ok: true, value: { attemptId, state: 'cancelled' } };
-        }
-        this.lastSignIn = null;
-        this.lastSignInOwnerWindowId = null;
-        this.bumpAndEmit();
-        return { ok: false, failure: { code: 'unexpected' } };
-      }
+      const stopped = finishStopped();
+      if (stopped) return stopped;
       if (resolved.kind !== 'ready') {
         if (this.activeSignIn === active) this.activeSignIn = null;
         this.lastSignIn = null;
@@ -961,6 +962,8 @@ export class GithubSetupService {
       }
       ghPath = resolved.path;
     } catch {
+      const stopped = finishStopped();
+      if (stopped) return stopped;
       if (this.activeSignIn === active) this.activeSignIn = null;
       this.lastSignIn = null;
       this.lastSignInOwnerWindowId = null;
@@ -2186,14 +2189,11 @@ export class GithubSetupService {
     }
     if (nextState.state === 'stop-failed') {
       active.state = 'stop-failed';
-      if (!this.destroyedWindows.has(active.ownerWindowId)) {
-        this.lastInstall = nextState;
-      }
+      this.lastInstall = nextState;
+      // Read before the change event, which can give the install to the next window.
+      const ownerless = this.destroyedWindows.has(active.ownerWindowId);
       this.bumpAndEmit();
-      if (
-        this.destroyedWindows.has(active.ownerWindowId) &&
-        !this.shuttingDown
-      ) {
+      if (ownerless && !this.shuttingDown) {
         void this.retryUnconfirmedStops(true);
       }
       return;
@@ -2201,9 +2201,7 @@ export class GithubSetupService {
     if (this.activeInstall === active) {
       this.activeInstall = null;
     }
-    if (!this.destroyedWindows.has(active.ownerWindowId)) {
-      this.lastInstall = nextState;
-    }
+    this.lastInstall = nextState;
     this.bumpAndEmit();
   }
 
@@ -2262,14 +2260,11 @@ export class GithubSetupService {
     active.promptAllowed = false;
     if (end.kind === 'stop-failed') {
       active.state = 'stop-failed';
-      if (!this.destroyedWindows.has(active.ownerWindowId)) {
-        this.lastSignIn = { attemptId: active.attemptId, state: 'stop-failed' };
-      }
+      this.lastSignIn = { attemptId: active.attemptId, state: 'stop-failed' };
+      // Read before the change event, which can give the sign-in to the next window.
+      const ownerless = this.destroyedWindows.has(active.ownerWindowId);
       this.bumpAndEmit();
-      if (
-        this.destroyedWindows.has(active.ownerWindowId) &&
-        !this.shuttingDown
-      ) {
+      if (ownerless && !this.shuttingDown) {
         void this.retryUnconfirmedStops(true);
       }
       return;
@@ -2284,9 +2279,7 @@ export class GithubSetupService {
     }
     const mappedState: GithubSignInState['state'] =
       end.kind === 'busy' ? 'failed' : end.kind;
-    if (!this.destroyedWindows.has(active.ownerWindowId)) {
-      this.lastSignIn = { attemptId: active.attemptId, state: mappedState };
-    }
+    this.lastSignIn = { attemptId: active.attemptId, state: mappedState };
     this.bumpAndEmit();
   }
 
@@ -2315,23 +2308,57 @@ export class GithubSetupService {
     if (this.inFlightReadiness?.ownerWindowId === windowId) {
       this.inFlightReadiness = null;
     }
-    if (this.lastInstallOwnerWindowId === windowId) {
-      this.lastInstall = null;
-      this.lastInstallOwnerWindowId = null;
-    }
-    if (this.activeSignIn?.ownerWindowId === windowId) {
-      this.activeSignIn.promptAllowed = false;
-      this.activeSignIn.controller.abort();
+    const signIn = this.activeSignIn;
+    if (signIn?.ownerWindowId === windowId) {
+      signIn.promptAllowed = false;
+      if (
+        signIn.state === 'starting' ||
+        signIn.state === 'waiting' ||
+        signIn.state === 'verifying'
+      ) {
+        signIn.state = 'cancelling';
+        this.lastSignIn = { attemptId: signIn.attemptId, state: 'cancelling' };
+      }
+      signIn.controller.abort();
       this.signIn.cancel();
-    }
-    if (this.lastSignInOwnerWindowId === windowId) {
-      this.lastSignIn = null;
-      this.lastSignInOwnerWindowId = null;
     }
     this.runner.handleWindowDestroyed(windowId);
     if (!this.shuttingDown && this.hasPendingUnconfirmedStops()) {
       void this.retryUnconfirmedStops();
     }
+  }
+
+  /**
+   * The app can stay open without a window, and the next window has another id. Only the
+   * main window takes over the work and the results of the windows that closed.
+   */
+  private adoptOwnerlessWork(windowId: OwnerWindowId): void {
+    if (
+      this.mainWindow.mainWindowId() !== windowId ||
+      this.destroyedWindows.has(windowId)
+    ) {
+      return;
+    }
+    const ownerless = (id: OwnerWindowId | null): boolean =>
+      id !== null && this.destroyedWindows.has(id);
+    let moved = this.runner.adoptOwnerless(windowId);
+    if (this.activeInstall && ownerless(this.activeInstall.ownerWindowId)) {
+      this.activeInstall.ownerWindowId = windowId;
+      moved = true;
+    }
+    if (ownerless(this.lastInstallOwnerWindowId)) {
+      this.lastInstallOwnerWindowId = windowId;
+      moved = true;
+    }
+    if (this.activeSignIn && ownerless(this.activeSignIn.ownerWindowId)) {
+      this.activeSignIn.ownerWindowId = windowId;
+      moved = true;
+    }
+    if (ownerless(this.lastSignInOwnerWindowId)) {
+      this.lastSignInOwnerWindowId = windowId;
+      moved = true;
+    }
+    if (moved) this.revision++;
   }
 
   private hasPendingUnconfirmedStops(): boolean {
@@ -2379,13 +2406,11 @@ export class GithubSetupService {
               if (this.activeInstall === active) {
                 this.activeInstall = null;
               }
-              if (!this.destroyedWindows.has(active.ownerWindowId)) {
-                this.lastInstall = {
-                  installId: active.installId,
-                  state: 'cancelled',
-                  stage: active.stage,
-                };
-              }
+              this.lastInstall = {
+                installId: active.installId,
+                state: 'cancelled',
+                stage: active.stage,
+              };
               changed = true;
             }
             return confirmed;
@@ -2411,12 +2436,10 @@ export class GithubSetupService {
               if (this.activeSignIn === active) {
                 this.activeSignIn = null;
               }
-              if (!this.destroyedWindows.has(active.ownerWindowId)) {
-                this.lastSignIn = {
-                  attemptId: active.attemptId,
-                  state: 'cancelled',
-                };
-              }
+              this.lastSignIn = {
+                attemptId: active.attemptId,
+                state: 'cancelled',
+              };
               changed = true;
             }
             return confirmed;

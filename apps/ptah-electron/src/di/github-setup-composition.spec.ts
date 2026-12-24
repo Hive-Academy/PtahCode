@@ -304,12 +304,54 @@ describe('Recovery shutdown ownership', () => {
 });
 
 describe('Electron window lifetime', () => {
+  it('names a destroyed window without reading the destroyed contents', () => {
+    let gone = false;
+    const contents = Object.assign(new EventEmitter(), {
+      isDestroyed: () => gone,
+    });
+    Object.defineProperty(contents, 'id', {
+      get: () => {
+        if (gone) throw new TypeError('Object has been destroyed');
+        return 11;
+      },
+    });
+    const port = electronGithubWindow(
+      () =>
+        ({
+          isDestroyed: () => false,
+          webContents: contents,
+        }) as unknown as BrowserWindow,
+    );
+    const destroyed = jest.fn();
+    port.onDestroyed(destroyed);
+    expect(port.mainWindowId()).toBe(11);
+    gone = true;
+    contents.emit('destroyed');
+    expect(destroyed).toHaveBeenCalledWith(11);
+  });
+
+  it('has no main window while the closed window is still referenced', () => {
+    const closed = {
+      isDestroyed: () => true,
+      get webContents(): never {
+        throw new TypeError('Object has been destroyed');
+      },
+    } as unknown as BrowserWindow;
+    const port = electronGithubWindow(() => closed);
+    const deliver = jest.fn();
+
+    expect(port.mainWindowId()).toBeNull();
+    port.captureDelivery(7)(deliver);
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
   it('invalidates queued delivery on reload or successor and unsubscribes on shutdown', () => {
     const contents = Object.assign(new EventEmitter(), {
       id: 7,
       isDestroyed: () => false,
     });
     let current: BrowserWindow | null = {
+      isDestroyed: () => false,
       webContents: contents,
     } as unknown as BrowserWindow;
     const port = electronGithubWindow(() => current);
