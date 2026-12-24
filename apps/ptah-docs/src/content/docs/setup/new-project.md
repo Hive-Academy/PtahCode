@@ -7,6 +7,8 @@ description: Describe a new project, check what Ptah understood, and work on a l
 
 ## Start a new project
 
+![The New project start screen with a text box and the link to the blueprints](/screenshots/new-project-start.webp)
+
 1. Open an empty folder as a workspace.
 2. Click **Setup** in the tab bar.
 3. On the **New project** card, click **Start a project**.
@@ -22,11 +24,36 @@ The provider and model are under **Advanced**. The same section has the classic 
 
 If the folder is not empty, Ptah shows **Folder is not empty**. Click **Continue in this folder** only if you accept that existing files can be used. For an existing codebase, use [Analyze current project](/workspace/project-analysis/) instead.
 
+## Start from a blueprint
+
+A blueprint is a ready plan for a common kind of product. Ptah includes three blueprints:
+
+- Paid community or membership platform
+- B2B SaaS workspace
+- Online store
+
+The content of each blueprint is a draft. Weeks and costs are estimates, not promises.
+
+1. On the start screen, click **start from a blueprint**.
+2. Click **Look at this blueprint**.
+3. Examine the plan. It shows the parts, the decisions, the optional features and the roadmap.
+4. Click **Use this blueprint**.
+5. On **Fill in the gaps**, enter the project name. The other answers are optional.
+6. Click **Create project**.
+
+An answer that you leave empty stays **Unknown**. Optional features are off until you turn them on.
+
+Files that you attached on the start screen are lost when you go to the blueprints.
+
 ## The project page
 
 The project page shows a summary, a system map, the plan, risks, user journeys, data, features and the progress of each stage. Ptah keeps the page data in `.ptah/project-state.json`.
 
-Each open decision has a short explanation, a suggestion, and the cost now and later. Select an option, or select **Decide later**. A decision that is expensive to change asks you to confirm it in two steps.
+Each open decision has a short explanation and the cost now and later. Most decisions also have a suggestion. Select an option, or select **Decide later**. A decision that is expensive to change asks you to confirm it in two steps.
+
+The decision **How do you want to build it?** offers Supabase, Convex or a custom application. Ptah does not mark an option as suggested. You select one.
+
+The page labels content that comes from a blueprint with **From blueprint**.
 
 - **Simple** view uses plain words and explains technical terms.
 - **Technical** view shows the exact names and text.

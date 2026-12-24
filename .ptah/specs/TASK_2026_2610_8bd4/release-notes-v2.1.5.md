@@ -3,6 +3,8 @@
 <!--
 Draft, not published. Checked against main c28b156795. These PRs were not merged:
 1985 (head 94674e6e76), 2000 (6329e8541b), 2015 (e1ee35d3c0), 1974 (75fdc1b540).
+The blueprint pull request has no number yet (branch feat/new-project-flow-blueprints-nopi,
+head 36f11c289c). Replace BLUEPRINT_PR with its number.
 Check their lines again after the merge. Remove the lines of a PR that does not ship.
 The release workflow writes the Windows notice and the generated PR list.
 Put the text below between the two. Start at "Ptah Desktop v2.1.5".
@@ -15,6 +17,7 @@ Ptah Desktop v2.1.5. These notes cover changes since v2.1.4.
 - Add your own documents or a local repository as knowledge that agents can search. (#1976)
 - Set up a project from a new **Project** step. Open a folder, clone a GitHub repository, or create one. (#2011)
 - Describe a new project in your own words and work on a living project page. (#1985)
+- Start a new project from a blueprint for a common kind of product. (#BLUEPRINT_PR)
 - Chat through the Pi coding agent with a model that you connect. (#1974)
 - Talk to a chat session with live voice. (#1979)
 - See all plan limits on a full-width Analytics page. (#1947, #1941)
@@ -24,6 +27,8 @@ Ptah Desktop v2.1.5. These notes cover changes since v2.1.4.
 - **Knowledge library.** Add a folder of Markdown or HTML, or a local repository. You review the documents before Ptah stores them. (#1976)
 - **GitHub in the app.** The **Project** step can install GitHub CLI, sign you in and sign you out. It can clone or create a repository. (#2011)
 - **New Project.** Ptah shows what it understood as facts that you can edit. The project page shows a system map, plan, risks, journeys, data, features and progress. The classic form stays available. (#1973, #1985)
+- **Blueprints.** Start from a paid community, a B2B SaaS workspace or an online store. Look at the plan first, then fill the gaps. The content is a draft estimate. (#BLUEPRINT_PR)
+- **Build path.** You select Supabase, Convex or a custom application. Ptah does not mark an option as suggested. (#BLUEPRINT_PR)
 - **Pi chat.** There is no switch to turn Pi on. It is ready after you save a model for it. The installer is larger. (#1974)
 - **Unsloth.** Unsloth Studio is a built-in provider with an API key. (#1974)
 - **Live voice.** A microphone button in the chat box turns voice on for one session. Ptah asks before it uses a cloud speech provider. (#1979, #1999)
@@ -87,6 +92,7 @@ If Git uses your sign-in through that copy, the Git sign-in fails until you inst
 
 - Live voice was not tested with a real microphone or a real speech provider.
 - New Project rejects a whole agent change if the change touches an item that you set.
+- Files that you attach on the New Project start screen are lost if you go to the blueprints.
 - A Pi rewind does not undo shell commands. After a rewind or a fork, the **Worked for** time can be too long.
 - The full app with Pi chat was not tested on macOS or Windows.
 

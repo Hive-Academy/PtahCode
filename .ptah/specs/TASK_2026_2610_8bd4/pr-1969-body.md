@@ -2,6 +2,8 @@
 
 Publishes main at `<FINAL_MAIN_SHA>` as Electron v2.1.5. Merge with "Create a merge commit".
 
+The release includes #1985, #2000, #2015, #1974 and the New Project blueprints (#BLUEPRINT_PR).
+
 A push to `release/electron` starts a public publish:
 
 1. `prepare` raises 2.1.4 to 2.1.5 during the run and refuses an existing or lower tag.
@@ -19,7 +21,7 @@ The database upgrades from schema 102 to 104. This is one way. See the release n
 - Publish dry run on main (`dry-run=true`): `<RESULT>`. The macOS job cannot start on `main`.
 - Packaged script runtime check (Node 26.15.1) for Linux and Windows: `<RESULT>`
 - Pi worker check of the packaged apps: `<RESULT>`
-- Linux user checklist: `<RESULT>`
+- Linux user checklist, with the blueprint steps: `<RESULT>`
 - Not tested: macOS before the publish, `<OTHER>`
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
