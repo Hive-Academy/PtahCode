@@ -57,7 +57,8 @@ import { LEDGER_SEGMENTS, type InspectorLimitProvider } from './inspector-limit-
                shows the full text on hover and on keyboard focus, so a row with
                that text takes focus; a row without it is plain text. -->
           <div class="stat-row owner" data-testid="limit-detail-owner"
-            [ptahTooltip]="row.full ?? ''" [attr.tabindex]="row.full ? 0 : null">
+            #tooltip="ptahTooltip" [ptahTooltip]="row.full ?? ''" [attr.tabindex]="row.full ? 0 : null"
+            (keydown.escape)="dismissTooltip($event, tooltip)">
             @if (row.full) {
               <span class="sr-only">{{ row.full }}</span>
             }
@@ -194,6 +195,16 @@ export class InspectorLimitsDetailsComponent {
   readonly showBars = input(false);
   /** The host names the one source of all rows, so no row repeats it. */
   readonly hideSource = input(false);
+
+  /**
+   * The first Escape on a row closes its tooltip only. A closed tooltip lets
+   * the key reach the panel, which the next press closes.
+   */
+  protected dismissTooltip(event: Event, tooltip: PtahTooltipDirective): void {
+    if (!tooltip.dismiss()) return;
+    event.stopPropagation();
+    event.preventDefault();
+  }
 
   protected readonly segments = Array.from({ length: LEDGER_SEGMENTS }, (_, i) => i + 1);
 
