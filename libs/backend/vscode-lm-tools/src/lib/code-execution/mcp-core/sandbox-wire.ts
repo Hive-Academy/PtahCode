@@ -33,8 +33,8 @@ export const MAX_CALL_FRAME_BYTES = 8 * 1024 * 1024;
 export const MAX_DONE_FRAME_BYTES = 64 * 1024 * 1024;
 /**
  * Longest single line the host buffers before it ends the run, counted in
- * characters (a character is at most 3 bytes; the total byte limit below is
- * exact).
+ * UTF-8 bytes. The extra 1024 bytes leave room for the `D` prefix of a frame
+ * whose payload is at most `MAX_DONE_FRAME_BYTES`.
  */
 export const MAX_LINE_BYTES = MAX_DONE_FRAME_BYTES + 1024;
 /** Bytes of all process output the host accepts in one run. */
@@ -235,6 +235,10 @@ export function parseProcessFrame(line: string): ProcessFrame {
     };
   }
   if (type === FRAME_DONE) {
+    // The payload is checked in UTF-8 bytes before it is parsed.
+    if (Buffer.byteLength(line, 'utf8') - 2 > MAX_DONE_FRAME_BYTES) {
+      throw new SandboxProtocolError('result too large');
+    }
     return { type: 'done', outcome: parseOutcome(line.slice(2)) };
   }
   throw new SandboxProtocolError('unknown frame');

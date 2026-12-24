@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { promisify } from 'node:util';
 import picomatch from 'picomatch';
 import { z } from 'zod';
-import { walkGlobMatches } from '@ptah-extension/platform-core';
+import { walkGlobMatches, withGitHostOptions } from '@ptah-extension/platform-core';
 import { DEFAULT_WORKSPACE_EXCLUDES } from '@ptah-extension/workspace-intelligence';
 import { canonicalPathInsideRoot } from '../../namespace-builders/browser-file-url';
 import { describeZodIssues } from '../route-tool-handlers';
@@ -42,7 +42,7 @@ export interface InspectDeps extends GrepDeps, ReadSymbolDeps {
 export interface InspectReply { readonly isError: boolean; readonly text: string; }
 
 async function runGit(args: readonly string[], cwd: string): Promise<string> {
-  const result = await execFile('git', [...args], { cwd, timeout: 10_000, maxBuffer: 1_000_000, windowsHide: true });
+  const result = await execFile('git', withGitHostOptions(args), { cwd, timeout: 10_000, maxBuffer: 1_000_000, windowsHide: true });
   return result.stdout.trimEnd();
 }
 

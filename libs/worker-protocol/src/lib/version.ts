@@ -8,6 +8,7 @@
  */
 
 import { z } from 'zod';
+import type { Profile } from './chat-profile';
 
 /** The wire protocol version this build speaks. Phase 1 is version 1. */
 export const PROTOCOL_VERSION = 1;
@@ -29,6 +30,18 @@ export const SUPPORTED_PROTOCOL_RANGE: Readonly<ProtocolRange> = Object.freeze({
   min: PROTOCOL_VERSION,
   max: PROTOCOL_VERSION,
 });
+
+/** Opt-in range for callers enabling profile 2 negotiation alongside v1 fallback. */
+export const PROFILE2_PROTOCOL_RANGE: Readonly<ProtocolRange> = Object.freeze({
+  min: 1,
+  max: 2,
+});
+
+export type Negotiate = (range: ProtocolRange) => Profile | null;
+
+export function isProfile(version: number): version is Profile {
+  return version === 1 || version === 2;
+}
 
 export type ProtocolNegotiation =
   | { readonly ok: true; readonly version: number }
@@ -57,6 +70,30 @@ export function negotiateProtocol(
     return { ok: false, local, remote };
   }
   return { ok: true, version: high };
+}
+
+/**
+ * Select the highest known {@link Profile} in the intersection of `local` and
+ * `remote`, defaulting `local` to the production 1..1 range.
+ */
+export function negotiateProfile(
+  remote: ProtocolRange,
+  local: ProtocolRange = SUPPORTED_PROTOCOL_RANGE,
+): Profile | null {
+  if (!isValidRange(local) || !isProfile(local.min) || !isProfile(local.max)) {
+    return null;
+  }
+  const negotiated = negotiateProtocol(local, remote);
+  return negotiated.ok && isProfile(negotiated.version)
+    ? negotiated.version
+    : null;
+}
+
+/** Build a {@link Negotiate} predicate pinned to a local protocol range. */
+export function createProfileNegotiator(
+  local: ProtocolRange = SUPPORTED_PROTOCOL_RANGE,
+): Negotiate {
+  return (remote) => negotiateProfile(remote, local);
 }
 
 function isValidRange(range: ProtocolRange): boolean {

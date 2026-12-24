@@ -343,6 +343,8 @@ export class MachinesStore {
   );
   /** Latest attach/replay request per session; older answers are ignored. */
   private readonly requestTokens = new Map<string, number>();
+  /** In-flight detach calls per session; a replacement open waits before attach. */
+  private readonly pendingDetaches = new Map<string, Promise<void>>();
   private nextToken = 1;
   private listRequest = 0;
   private readonly workspaceRequests = new Map<string, number>();
@@ -1691,6 +1693,13 @@ export class MachinesStore {
     });
     this.dispatch(key, { kind: 'attach-started' });
     const token = this.issueToken(key);
+    const pendingDetach = this.pendingDetaches.get(key);
+    if (pendingDetach !== undefined) {
+      await pendingDetach;
+      if (this.requestTokens.get(key) !== token) {
+        return { ok: true, value: undefined };
+      }
+    }
     const result = await this.api.attach(machineId, sessionId);
     if (this.requestTokens.get(key) !== token)
       return { ok: true, value: undefined };
@@ -1704,10 +1713,22 @@ export class MachinesStore {
     const key = sessionKey(machineId, sessionId);
     this._views.update((views) => without(views, key));
     this.requestTokens.delete(key);
-    const result = await this.api.detach(machineId, sessionId);
-    return result.isSuccess()
-      ? { ok: true, value: undefined }
-      : { ok: false, error: toError(result) };
+    const detachCall = this.api.detach(machineId, sessionId);
+    const tracked = detachCall.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.pendingDetaches.set(key, tracked);
+    try {
+      const result = await detachCall;
+      return result.isSuccess()
+        ? { ok: true, value: undefined }
+        : { ok: false, error: toError(result) };
+    } finally {
+      if (this.pendingDetaches.get(key) === tracked) {
+        this.pendingDetaches.delete(key);
+      }
+    }
   }
 
   /** Start a session on a workspace and open it. */
@@ -1885,10 +1906,14 @@ export class MachinesStore {
     if (!reconnected && !reattachFailed) return;
     for (const [key, entry] of this._views()) {
       if (entry.machineId !== push.machineId) continue;
-      if (entry.reducer.mode === 'detached') {
-        // The last attach failed (often: opened while offline). Attach once
-        // per reconnect; a failed attach while connected waits for Refresh
-        // or the next reconnect, so no push can start a retry loop.
+      if (
+        entry.reducer.mode === 'detached' ||
+        entry.reducer.mode === 'attaching'
+      ) {
+        // The last attach failed or was still in flight before reconnect
+        // (often: opened while offline). Attach once per reconnect; a failed
+        // attach while connected waits for Refresh or the next reconnect, so no
+        // push can start a retry loop.
         if (reconnected) {
           void this.openSession(entry.machineId, entry.reducer.sessionId);
         }
@@ -1900,7 +1925,7 @@ export class MachinesStore {
 
   private onEvent(event: MachinesEventPayload): void {
     const key = sessionKey(event.machineId, event.sessionId);
-    if (!this._views().has(key)) return;
+    if (!this._views().has(key) || this.pendingDetaches.has(key)) return;
     this.dispatch(key, { kind: 'event', event });
   }
 

@@ -132,6 +132,9 @@ export function buildSandboxFlags(): string[] {
     // the process (no file system, no child process).
     '--allow-worker',
     '--no-warnings',
+    // Lets the worker give a dynamic import() its own refusal (see the worker
+    // source). The flag adds no module loader for agent code.
+    '--experimental-vm-modules',
     `--max-old-space-size=${WORKER_HEAP_MB}`,
   ];
 }
@@ -159,8 +162,13 @@ export function liveSandboxProcessCount(): number {
 }
 
 /** Start the real execution process. Throws {@link SandboxUnavailableError}. */
-export function launchSandboxProcess(): SandboxProcess {
-  if (!nodeSupportsPermissionFlag(process.versions.node)) {
+export function launchSandboxProcess(
+  executable: string = process.execPath,
+): SandboxProcess {
+  if (
+    executable === process.execPath &&
+    !nodeSupportsPermissionFlag(process.versions.node)
+  ) {
     throw new SandboxUnavailableError(
       `it needs Node ${MIN_NODE.join('.')} or newer (this host runs Node ${process.versions.node})`,
     );
@@ -168,7 +176,7 @@ export function launchSandboxProcess(): SandboxProcess {
   let child: ChildProcess;
   try {
     child = spawn(
-      process.execPath,
+      executable,
       [...buildSandboxFlags(), '-e', buildSandboxMainSource()],
       {
         env: buildSandboxEnv(),
@@ -320,6 +328,15 @@ export interface SandboxRunOptions {
   readonly invoke: (path: string, args: unknown[]) => Promise<string>;
   readonly onLog: (level: SandboxLogLevel, message: string) => void;
   readonly onDiagnostic?: (text: string) => void;
+  /**
+   * Called once when the process failed before it sent a valid frame: the
+   * launch threw, the process reported an error, the output was not valid, or
+   * the process ended without a result. A stop by the host (result, abort,
+   * time limit) after a valid frame never calls it. The process guard that
+   * ends the process before the first frame counts as a failed start: the
+   * cost is one more probe, and a broken runtime is not kept.
+   */
+  readonly onStartupFailure?: () => void;
   /** Lower limits than the defaults (for tests). */
   readonly limits?: Partial<SandboxRunLimits>;
 }
@@ -422,15 +439,27 @@ function failureEnvelope(message: string): string {
  */
 export function runInSandbox(
   options: SandboxRunOptions,
-  launcher: SandboxLauncher = launchSandboxProcess,
+  launcher: SandboxLauncher = () => launchSandboxProcess(),
 ): Promise<SandboxOutcome> {
   return new Promise<SandboxOutcome>((resolve, reject) => {
+    let sawFrame = false;
+    let startupReported = false;
+    const startupFailed = (): void => {
+      if (sawFrame || startupReported) return;
+      startupReported = true;
+      try {
+        options.onStartupFailure?.();
+      } catch {
+        /* a failing callback must not change the result of the run */
+      }
+    };
     let child: SandboxProcess;
     try {
       child = launcher();
     } catch (error) {
       // degradation-audit: reported - the run rejects with a clear
       // "unavailable" error; the code never runs in the host process.
+      startupFailed();
       reject(
         error instanceof SandboxUnavailableError
           ? error
@@ -572,6 +601,7 @@ export function runInSandbox(
 
     const onLine = (line: string): void => {
       const frame = parseProcessFrame(line);
+      sawFrame = true;
       if (frame.type === 'call') {
         onCall(frame);
       } else if (frame.type === 'log') {
@@ -590,7 +620,10 @@ export function runInSandbox(
 
     const onData = (chunk: Buffer | string): void => {
       if (settled) return;
-      totalBytes += typeof chunk === 'string' ? chunk.length : chunk.length;
+      totalBytes +=
+        typeof chunk === 'string'
+          ? Buffer.byteLength(chunk, 'utf8')
+          : chunk.length;
       if (totalBytes > limits.maxTotalOutputBytes) {
         fail(new SandboxProtocolError('too much output'));
         return;
@@ -601,9 +634,16 @@ export function runInSandbox(
       try {
         let at = text.indexOf('\n');
         while (at >= 0 && !settled) {
-          const line = parts.length
-            ? parts.join('') + text.slice(0, at)
-            : text.slice(0, at);
+          const head = text.slice(0, at);
+          // The limit counts UTF-8 bytes, also for a line that ends in this
+          // chunk. The text is not joined before the check.
+          if (
+            partsLength + Buffer.byteLength(head, 'utf8') >
+            limits.maxLineBytes
+          ) {
+            throw new SandboxProtocolError('line too long');
+          }
+          const line = parts.length ? parts.join('') + head : head;
           parts = [];
           partsLength = 0;
           text = text.slice(at + 1);
@@ -612,12 +652,13 @@ export function runInSandbox(
         }
         if (!settled && text.length > 0) {
           parts.push(text);
-          partsLength += text.length;
+          partsLength += Buffer.byteLength(text, 'utf8');
           if (partsLength > limits.maxLineBytes) {
             throw new SandboxProtocolError('line too long');
           }
         }
       } catch (error) {
+        if (!settled) startupFailed();
         fail(
           error instanceof Error
             ? error
@@ -633,19 +674,25 @@ export function runInSandbox(
       }
     });
     child.stdin?.on('error', () => undefined);
-    child.on('error', (error: Error) =>
+    child.on('error', (error: Error) => {
+      if (!settled) startupFailed();
       fail(
         new SandboxUnavailableError(
           `the execution process could not start (${error.message})`,
         ),
-      ),
-    );
+      );
+    });
     // The outcome frame can still be in the pipe when `exit` fires, so the
     // run only counts as lost once the pipes are closed (`close`). `exit`
     // arms a bound for a pipe that never closes.
     const ended = (code: number | null, signal: string | null): void => {
       if (settled) return;
-      if (stderrTail) options.onDiagnostic?.(stderrTail);
+      startupFailed();
+      try {
+        if (stderrTail) options.onDiagnostic?.(stderrTail);
+      } catch {
+        /* a failing logger must not stop the run from ending */
+      }
       fail(
         new Error(
           `Execution ended: the execution process stopped unexpectedly (${

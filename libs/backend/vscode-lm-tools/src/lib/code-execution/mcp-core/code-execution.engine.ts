@@ -27,10 +27,14 @@ import { GatePinPolicyRefusal } from './gate-pin-policy-refusal';
 import { SpawnRouteRefusal } from './spawn-route-resolver';
 import {
   acquireSandboxSlot,
+  launchSandboxProcess,
   runAsSandboxCall,
   runInSandbox,
 } from './sandbox-process';
+import { isUnavailableNamespace } from '../unavailable-namespace';
+import { resolveSandboxRuntimeWithin } from './sandbox-runtime';
 import {
+  MAX_PATH_CHARS,
   MAX_SHAPE_CHARS,
   MAX_SOURCE_CHARS,
   isApiKey,
@@ -89,18 +93,51 @@ const MAX_API_SHAPE_DEPTH = 6;
 const MAX_API_SHAPE_NODES = 20_000;
 
 /** Description of the ptah API: a JSON tree and the set of callable paths. */
-interface ApiDescription {
+export interface ApiDescription {
   readonly shapeJson: string;
   readonly scope: ReadonlySet<string>;
 }
 
+/** True for an object literal or a null-prototype object (a namespace). */
+function isPlainObject(node: object): boolean {
+  const proto: unknown = Object.getPrototypeOf(node);
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * The public members of one node of the ptah API. This is the single rule for
+ * both the description and the call path, so they cannot differ.
+ *
+ * The public surface is explicit: a namespace is an object literal, and its
+ * own enumerable data properties are its members. An instance of a class has
+ * no public members, because a class has no way to mark a method as private
+ * at run time (its fields, its private methods and its dependencies would all
+ * be public). A service that must be callable is wrapped in an object literal
+ * that names its methods. A getter never runs on behalf of the code.
+ */
+function publicMembers(node: object): Map<string, unknown> {
+  const members = new Map<string, unknown>();
+  if (!isPlainObject(node)) return members;
+  for (const key of Object.keys(node)) {
+    if (!isApiKey(key)) continue;
+    const descriptor = Object.getOwnPropertyDescriptor(node, key);
+    if (descriptor && 'value' in descriptor) {
+      members.set(key, descriptor.value);
+    }
+  }
+  return members;
+}
+
 /**
  * Describe the ptah API surface: `1` marks a callable method, a nested object
- * marks a sub-namespace. Only own enumerable plain identifiers are listed.
+ * marks a sub-namespace, `2` a namespace that could not start. Only the public members of each node are listed (see
+ * `publicMembers`), and a namespace without a callable method is left out.
  * Only this description (never the API itself) is sent to the execution
  * process, and its set of callable paths is the exact scope of the run.
+ *
+ * @internal Exported for the contract tests.
  */
-function describeApi(api: unknown): ApiDescription {
+export function describeApi(api: unknown): ApiDescription {
   const scope = new Set<string>();
   let nodes = 0;
   const walk = (
@@ -113,31 +150,37 @@ function describeApi(api: unknown): ApiDescription {
     if (
       node === null ||
       typeof node !== 'object' ||
-      depth >= MAX_API_SHAPE_DEPTH
+      depth >= MAX_API_SHAPE_DEPTH ||
+      seen.has(node)
     ) {
       return shape;
     }
-    if (seen.has(node)) return shape;
     seen.add(node);
-    for (const key of Object.keys(node)) {
-      if (!isApiKey(key)) continue;
-      // Data properties only: a getter never runs on behalf of the code.
-      const descriptor = Object.getOwnPropertyDescriptor(node, key);
-      if (!descriptor || !('value' in descriptor)) continue;
-      const value: unknown = descriptor.value;
+    for (const [key, value] of publicMembers(node)) {
       if (++nodes > MAX_API_SHAPE_NODES) {
         throw new Error(
           'The ptah API description is too large to execute code',
         );
       }
       const path = prefix ? `${prefix}.${key}` : key;
+      // A path the wire format refuses is not listed.
+      if (path.length > MAX_PATH_CHARS) continue;
       if (typeof value === 'function') {
         shape[key] = 1;
         scope.add(path);
+      } else if (isUnavailableNamespace(value)) {
+        // `2` marks a namespace that could not start: each member of it
+        // reports that failure through its `unavailable` method.
+        shape[key] = 2;
+        scope.add(`${path}.unavailable`);
       } else if (value !== null && typeof value === 'object') {
-        shape[key] = walk(value, path, depth + 1, seen);
+        const child = walk(value, path, depth + 1, seen);
+        if (Object.keys(child).length > 0) shape[key] = child;
       }
     }
+    // Only the ancestors of a node count as visited: a second name for the
+    // same namespace is listed too.
+    seen.delete(node);
     return shape;
   };
   const shapeJson = JSON.stringify(walk(api, '', 0, new WeakSet()));
@@ -148,9 +191,9 @@ function describeApi(api: unknown): ApiDescription {
 }
 
 /**
- * Resolve a dotted path against the real ptah API through own properties only
- * (data properties only) and return [receiver, method]. Returns [null, null] when the path does not
- * resolve to a callable.
+ * Resolve a dotted path against the real ptah API through the same public
+ * members as `describeApi` and return [receiver, method]. Returns [null, null]
+ * when the path does not resolve to a callable.
  */
 function resolvePtahMethod(
   api: PtahAPI,
@@ -159,17 +202,11 @@ function resolvePtahMethod(
   let receiver: unknown = null;
   let current: unknown = api;
   for (const part of dottedPath.split('.')) {
-    if (
-      current === null ||
-      typeof current !== 'object' ||
-      !Object.prototype.hasOwnProperty.call(current, part)
-    ) {
-      return [null, null];
-    }
-    const descriptor = Object.getOwnPropertyDescriptor(current, part);
-    if (!descriptor || !('value' in descriptor)) return [null, null];
+    if (current === null || typeof current !== 'object') return [null, null];
+    const members = publicMembers(current);
+    if (!members.has(part)) return [null, null];
     receiver = current;
-    current = descriptor.value;
+    current = members.get(part);
   }
   return [
     receiver,
@@ -328,31 +365,59 @@ export async function executeCode(
   const api = describeApi(ptahAPI);
   const ended = new AbortController();
   const invoke = createBridge(ptahAPI, signal, ended.signal);
+  // The first choice can take time. It runs before the slot is taken and
+  // ends with the signal or the time limit of this run.
+  const startedAt = Date.now();
+  const runtime = await resolveSandboxRuntimeWithin({
+    signal,
+    timeoutMs: timeout,
+    cancelledMessage: EXECUTION_CANCELLED_MESSAGE,
+    timeoutMessage: `Execution timeout (${timeout}ms)`,
+  });
+  // A host without a warning callback gets the warning through this logger.
+  const runtimeWarning = runtime.takeWarning();
+  if (runtimeWarning) {
+    try {
+      logger.warn(runtimeWarning, 'CodeExecutionMCP');
+    } catch {
+      // degradation-audit: reported - the warning is a notice; a failing
+      // logger must not stop the run.
+    }
+  }
+  // One time limit covers the choice and the run: the run gets the time that is left.
+  const remainingMs = timeout - (Date.now() - startedAt);
+  if (remainingMs <= 0) {
+    throw new Error(`Execution timeout (${timeout}ms)`);
+  }
   const release = await acquireSandboxSlot(signal, EXECUTION_CANCELLED_MESSAGE);
 
   try {
-    const outcome = await runInSandbox({
-      source: wrappedCode,
-      shapeJson: api.shapeJson,
-      scope: api.scope,
-      timeoutMs: timeout,
-      ...(signal ? { signal } : {}),
-      timeoutMessage: `Execution timeout (${timeout}ms)`,
-      cancelledMessage: EXECUTION_CANCELLED_MESSAGE,
-      invoke,
-      onLog: (level, message) => {
-        logger.debug(
-          `[sandbox console.${level}] ${message}`,
-          'CodeExecutionMCP',
-        );
+    const outcome = await runInSandbox(
+      {
+        source: wrappedCode,
+        shapeJson: api.shapeJson,
+        scope: api.scope,
+        timeoutMs: remainingMs,
+        ...(signal ? { signal } : {}),
+        timeoutMessage: `Execution timeout (${timeout}ms)`,
+        cancelledMessage: EXECUTION_CANCELLED_MESSAGE,
+        invoke,
+        onLog: (level, message) => {
+          logger.debug(
+            `[sandbox console.${level}] ${message}`,
+            'CodeExecutionMCP',
+          );
+        },
+        onStartupFailure: runtime.forget,
+        onDiagnostic: (text) => {
+          logger.warn(
+            `Execution process reported: ${text.slice(0, 500)}`,
+            'CodeExecutionMCP',
+          );
+        },
       },
-      onDiagnostic: (text) => {
-        logger.warn(
-          `Execution process reported: ${text.slice(0, 500)}`,
-          'CodeExecutionMCP',
-        );
-      },
-    });
+      () => launchSandboxProcess(runtime.executable),
+    );
     const result = outcomeToValue(outcome);
 
     logger.info('Code execution successful', 'CodeExecutionMCP', {

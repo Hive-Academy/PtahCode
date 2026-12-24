@@ -1,5 +1,6 @@
 import {
   MAX_CALL_FRAME_BYTES,
+  MAX_DONE_FRAME_BYTES,
   MAX_ERROR_CHARS,
   MAX_LOG_CHARS,
   MAX_PATH_CHARS,
@@ -194,5 +195,20 @@ describe('sandbox wire format', () => {
         expect(isApiKey(key)).toBe(false);
       },
     );
+  });
+  describe('result frame size', () => {
+    it('refuses a result frame over the byte limit before parsing it', () => {
+      // 2 bytes per character: fewer characters than the limit, more bytes.
+      const text = '\u00e9'.repeat(Math.floor(MAX_DONE_FRAME_BYTES / 2) + 1);
+      expect(text.length).toBeLessThan(MAX_DONE_FRAME_BYTES);
+      expect(() => parseProcessFrame(`D\t${text}`)).toThrow(/result too large/);
+    });
+
+    it('accepts a result frame that is small', () => {
+      expect(parseProcessFrame('D\t{"k":"u"}')).toEqual({
+        type: 'done',
+        outcome: { k: 'u' },
+      });
+    });
   });
 });
