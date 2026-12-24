@@ -6,7 +6,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 
 import { configureSandboxRuntime } from '@ptah-extension/vscode-lm-tools';
 
@@ -77,6 +77,45 @@ describe('findHostScriptRuntime', () => {
     ).toEqual({ packaged: false });
   });
 
+  it('does not look for a runtime in a development run of electron', () => {
+    expect(
+      findHostScriptRuntime({
+        resourcesPath: resources,
+        defaultApp: true,
+        platform: 'linux',
+        exists: () => true,
+      }),
+    ).toEqual({ packaged: false });
+  });
+
+  it('makes a relative entry path absolute', () => {
+    const found = findHostScriptRuntime({
+      resourcesPath: undefined,
+      entry: join('app.asar', 'worker-host.mjs'),
+      platform: 'linux',
+      exists: () => true,
+    });
+    expect(isAbsolute(found.bundledPath ?? '')).toBe(true);
+  });
+
+  it('reads process.resourcesPath and process.argv[1] by default', () => {
+    const info = process as NodeJS.Process & { resourcesPath?: string };
+    const before = { r: info.resourcesPath, a: process.argv[1] };
+    try {
+      info.resourcesPath = undefined;
+      process.argv[1] = entry;
+      expect(
+        findHostScriptRuntime({ platform: 'linux', exists: () => true }),
+      ).toEqual({
+        bundledPath: join(resources, 'sandbox-runtime', 'node'),
+        packaged: true,
+      });
+    } finally {
+      info.resourcesPath = before.r;
+      process.argv[1] = before.a;
+    }
+  });
+
   it('uses node.exe on Windows', () => {
     expect(
       findHostScriptRuntime({
@@ -115,10 +154,15 @@ describe('findHostScriptRuntime', () => {
     it('rejects a symbolic link', () => {
       const target = join(root, 'target');
       writeFileSync(target, 'x');
+      let linked = true;
       try {
         symlinkSync(target, join(root, 'sandbox-runtime', 'node'));
       } catch {
-        return; // this host does not allow a link
+        linked = false; // this host does not allow a link
+      }
+      if (!linked) {
+        console.warn('symbolic link test skipped: this host refuses links');
+        return;
       }
       expect(
         findHostScriptRuntime({ resourcesPath: root, platform: 'linux' })

@@ -8,7 +8,7 @@
  */
 
 import { lstatSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 
 import { configureSandboxRuntime } from '@ptah-extension/vscode-lm-tools';
 
@@ -42,6 +42,8 @@ export interface HostScriptRuntimeInput {
   readonly resourcesPath?: string | undefined;
   /** Path of the entry script (`process.argv[1]`). */
   readonly entry?: string | undefined;
+  /** `process.defaultApp`: true for `electron .` in development. */
+  readonly defaultApp?: boolean | undefined;
   readonly platform?: NodeJS.Platform;
   readonly exists?: (path: string) => boolean;
 }
@@ -57,17 +59,25 @@ export interface HostScriptRuntime {
 export function findHostScriptRuntime(
   input: HostScriptRuntimeInput = {},
 ): HostScriptRuntime {
+  const info = process as NodeJS.Process & {
+    resourcesPath?: string;
+    defaultApp?: boolean;
+  };
   const {
-    resourcesPath = (process as NodeJS.Process & { resourcesPath?: string })
-      .resourcesPath,
+    resourcesPath = info.resourcesPath,
     entry = process.argv[1],
+    defaultApp = info.defaultApp,
     platform = process.platform,
     exists = isRegularFile,
   } = input;
-  const folder = resourcesPath || archiveParent(entry);
+  // `electron .` in development has a resources folder without the runtime.
+  const folder = defaultApp
+    ? undefined
+    : resourcesPath || archiveParent(entry && resolve(entry));
   if (!folder) return { packaged: false };
+  // The probe starts the runtime from another folder: the path must be absolute.
   const candidate = join(
-    folder,
+    resolve(folder),
     'sandbox-runtime',
     platform === 'win32' ? 'node.exe' : 'node',
   );
