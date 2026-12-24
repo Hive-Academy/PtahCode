@@ -22,6 +22,7 @@ const KEY_NAMES = [
   'id[_-]?token',
   'token',
   'client[_-]?secret',
+  'secret[_-]?access[_-]?key',
   'secret',
   'password',
   'passwd',
@@ -33,14 +34,15 @@ const KEY_NAMES = [
 
 /**
  * A credential name inside a longer identifier: `GITHUB_TOKEN`,
- * `OPENAI_API_KEY`, `client_secret_value`, `dbPassword`. The name starts at a
- * non-alphanumeric character or at a camelCase boundary (a lower-case letter
- * or digit, then an upper-case letter). Extra segments after it are allowed
+ * `OPENAI_API_KEY`, `client_secret_value`, `dbPassword`, `DBPassword`. The name
+ * starts at a non-alphanumeric character, at a camelCase boundary (a
+ * lower-case letter or digit, then an upper-case letter) or after an
+ * upper-case abbreviation (an upper-case letter, then a capitalized word). Extra segments after it are allowed
  * only when `_` or `-` separates them, so `author`, `tokens`, `tokenizer`,
  * `passwordField` and `secretary` stay ordinary words. The look-around keeps
  * the match linear, and the suffix is bounded.
  */
-const KEY_PATTERN = `(?:(?<![A-Za-z0-9])|(?<=[a-z0-9])(?=[A-Z]))(?:${KEY_NAMES})(?:[_-][A-Za-z0-9_-]{0,64})?(?![A-Za-z0-9])`;
+const KEY_PATTERN = `(?:(?<![A-Za-z0-9])|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z]))(?:${KEY_NAMES})(?:[_-][A-Za-z0-9_-]{0,64})?(?![A-Za-z0-9])`;
 
 /**
  * An optional type annotation before the assignment sign:

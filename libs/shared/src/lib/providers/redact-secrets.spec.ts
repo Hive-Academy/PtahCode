@@ -16,6 +16,16 @@ describe('redactSecrets', () => {
       ],
       ['githubToken=abc123xyz', `githubToken=${REDACTED}`],
       ['GITHUB_TOKEN=abc123xyz', `GITHUB_TOKEN=${REDACTED}`],
+      [
+        "awsSecretAccessKey = 'abc123xyz'",
+        `awsSecretAccessKey = '${REDACTED}'`,
+      ],
+      ['AWS_SECRET_ACCESS_KEY=abc123xyz', `AWS_SECRET_ACCESS_KEY=${REDACTED}`],
+      ["DBPassword = 'hunter2abc'", `DBPassword = '${REDACTED}'`],
+      [
+        'const APIToken: string = "abc123xyz"',
+        `const APIToken: string = "${REDACTED}"`,
+      ],
     ])('redacts only the value in %s', (input, expected) => {
       expect(redactSecrets(input)).toBe(expected);
     });
@@ -33,6 +43,9 @@ describe('redactSecrets', () => {
       'maxTokens = 4096',
       'const passwordField = "x"',
       'secretary: "Ada"',
+      'const TheSecretary = "Ada"',
+      'DBPasswordField = "x"',
+      'MAXTOKENS = 4096',
     ])('keeps %s unchanged', (input) => {
       expect(redactSecrets(input)).toBe(input);
     });
@@ -45,6 +58,8 @@ describe('redactSecrets', () => {
       `token${'a'.repeat(100_000)}`,
       `x${'Password:'.repeat(20_000)}`,
       `password: ${'a|'.repeat(50_000)}`,
+      `${'AB'.repeat(50_000)}Password`,
+      `x${'Secret_'.repeat(20_000)}`,
     ];
     const start = Date.now();
     for (const input of inputs) {
