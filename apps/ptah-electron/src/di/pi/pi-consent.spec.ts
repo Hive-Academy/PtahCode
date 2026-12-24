@@ -594,6 +594,234 @@ describe('host authenticated inference', () => {
     await expect(f.call()).rejects.toMatchObject({ code: 'response-invalid' });
     expect(f.chunks).toEqual(frames);
   });
+  const sse = (value: unknown) => 'data: ' + JSON.stringify(value) + '\n\n';
+  const choice = (delta: Record<string, unknown>, index = 0) =>
+    sse({ choices: [{ index, delta }] });
+  const block = (index: number, delta: Record<string, string>) =>
+    sse({ type: 'content_block_delta', index, delta });
+  function respond(f: ReturnType<typeof fixture>, frames: string[]) {
+    f.transport.mockResolvedValue(
+      new Response(frames.join(''), {
+        headers: { 'content-type': 'text/event-stream' },
+      }),
+    );
+  }
+  it.each([
+    [
+      'text after reasoning ends in the first key character',
+      [
+        choice({ reasoning_content: 'half' }),
+        ...Array.from({ length: 1200 }, () =>
+          choice({ content: '!'.repeat(1024) }),
+        ),
+      ],
+    ],
+    [
+      'text that only repeats the first key character',
+      Array.from({ length: 30_000 }, () => choice({ content: key[0] })),
+    ],
+    [
+      'a large frame that ends in the first key character',
+      [
+        choice({ content: '!'.repeat(1_048_000) + key[0] }),
+        choice({}),
+        openFrame,
+      ],
+    ],
+    [
+      'frames without text after a possible key start',
+      [
+        choice({ content: key[0] }),
+        ...Array.from({ length: 1200 }, () =>
+          choice({ unknown: '!'.repeat(1024) }),
+        ),
+      ],
+    ],
+  ])('streams over 1 MiB before the end: %s', async (_name, frames) => {
+    const f = fixture();
+    respond(f, [...frames, done]);
+    let beforeEnd = 0;
+    await f.call(payload, 'chat', (chunk) => {
+      if (chunk === done) beforeEnd = f.chunks.length;
+      f.chunks.push(chunk);
+    });
+    expect(f.chunks.join('') === [...frames, done].join('')).toBe(true);
+    expect(beforeEnd).toBe(frames.length);
+  });
+  it('delivers each frame as soon as its text cannot start the key', async () => {
+    const f = fixture();
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    f.transport.mockResolvedValue(
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start: (controller) => {
+            stream = controller;
+          },
+        }),
+        { headers: { 'content-type': 'text/event-stream' } },
+      ),
+    );
+    const frames = [
+      choice({ reasoning_content: 'half' }),
+      choice({ content: 'Hello' }),
+    ];
+    let arrived!: () => void;
+    const delivered = new Promise<void>((resolve) => (arrived = resolve));
+    const call = f.call(payload, 'chat', (chunk) => {
+      f.chunks.push(chunk);
+      if (f.chunks.length === frames.length) arrived();
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    stream.enqueue(Buffer.from(frames.join('')));
+    const timer = setTimeout(arrived, 1000);
+    await delivered;
+    clearTimeout(timer);
+    const early = [...f.chunks];
+    stream.enqueue(Buffer.from(done));
+    stream.close();
+    await call;
+    expect(early).toEqual(frames);
+  });
+  it.each<[string, PiSourceId, string[]]>([
+    [
+      'one character per frame',
+      'unsloth-local',
+      [...key].map((content) => choice({ content })),
+    ],
+    [
+      'reasoning followed by content',
+      'unsloth-local',
+      [
+        choice({ reasoning: key.slice(0, 8) }),
+        choice({ content: key.slice(8) }),
+      ],
+    ],
+    [
+      'content followed by tool arguments',
+      'unsloth-local',
+      [
+        choice({ content: key.slice(0, 8) }),
+        choice({
+          tool_calls: [{ index: 0, function: { arguments: key.slice(8) } }],
+        }),
+      ],
+    ],
+  ])(
+    'withholds every frame of a key split over %s',
+    async (_n, source, frames) => {
+      const f = fixture(source);
+      respond(f, [...frames, done]);
+      await expect(f.call()).rejects.toMatchObject({ code: 'key-echo' });
+      expect(f.chunks).toEqual([]);
+    },
+  );
+  it.each<[string, PiSourceId, string[]]>([
+    [
+      'reasoning with content between the parts',
+      'unsloth-local',
+      [
+        choice({ reasoning: key.slice(0, 8) }),
+        choice({ content: '!'.repeat(20_000) }),
+        choice({ reasoning: key.slice(8) }),
+      ],
+    ],
+    [
+      'two interleaved choices',
+      'unsloth-local',
+      [...key].flatMap((content) => [
+        choice({ content }),
+        choice({ content: '!' }, 1),
+      ]),
+    ],
+    [
+      'mirrored reasoning fields',
+      'unsloth-local',
+      [key.slice(0, 4), key.slice(4, 8), key.slice(8)].map((part) =>
+        choice({ reasoning_content: part, reasoning: part }),
+      ),
+    ],
+    [
+      'interleaved Anthropic blocks',
+      'anthropic',
+      [
+        block(0, { text: key.slice(0, 8) }),
+        block(1, { text: '!' }),
+        block(0, { text: key.slice(8) }),
+      ],
+    ],
+    [
+      'more than 1 MiB of frames without text',
+      'unsloth-local',
+      [
+        choice({ content: key.slice(0, 8) }),
+        ...Array.from({ length: 1200 }, () =>
+          choice({ unknown: '!'.repeat(1024) }),
+        ),
+        choice({ content: key.slice(8) }),
+      ],
+    ],
+  ])(
+    'never delivers the frame that completes a key in %s',
+    async (_n, source, frames) => {
+      const f = fixture(source);
+      respond(f, [...frames, done]);
+      await expect(f.call()).rejects.toMatchObject({ code: 'key-echo' });
+      expect(f.chunks).toEqual(frames.slice(0, f.chunks.length));
+      expect(f.chunks.length).toBeLessThan(frames.length);
+    },
+  );
+  it.each([
+    [key, 8],
+    ['fake-long-key-0123456789-abcdefghijklmno', 16],
+  ])('delivers less than a long partial of %s', async (secret, long) => {
+    const intro = choice({ content: '?' });
+    const interrupted = (size: number) => [
+      intro,
+      choice({ reasoning: secret.slice(0, size) }),
+      choice({ content: '?' }),
+      choice({ reasoning: secret.slice(size) }),
+    ];
+    const interleaved = [...secret].flatMap((reasoning) => [
+      choice({ reasoning }),
+      choice({ content: '?' }),
+    ]);
+    for (const [frames, delivered] of [
+      [interrupted(secret.length - 1), 1],
+      [interrupted(long), 1],
+      [interrupted(long - 1), 3],
+      [interleaved, 2 * (long - 1)],
+    ] as const) {
+      const f = fixture();
+      f.keys.getProviderKey.mockResolvedValue(secret);
+      respond(f, [...frames, done]);
+      await expect(f.call()).rejects.toMatchObject({ code: 'key-echo' });
+      expect(f.chunks).toEqual(frames.slice(0, delivered));
+    }
+  });
+  it('releases a long partial before the end once its channel breaks it', async () => {
+    const f = fixture();
+    const frames = [
+      choice({ reasoning: key.slice(0, -1) }),
+      choice({ content: '?' }),
+      choice({ reasoning: '.' }),
+    ];
+    // The missing end marker proves that the frames did not wait for it.
+    respond(f, frames);
+    await expect(f.call()).rejects.toMatchObject({ code: 'response-invalid' });
+    expect(f.chunks).toEqual(frames);
+  });
+  it('streams on after a long partial has held 1 MiB', async () => {
+    const f = fixture();
+    const frames = [
+      choice({ reasoning: key.slice(0, -1) }),
+      ...Array.from({ length: 1200 }, () =>
+        choice({ content: '?'.repeat(1024) }),
+      ),
+    ];
+    respond(f, frames);
+    await expect(f.call()).rejects.toMatchObject({ code: 'response-invalid' });
+    expect(f.chunks).toHaveLength(frames.length);
+  });
   it('releases benign reasoning frames intact', async () => {
     const f = fixture('anthropic');
     const frames = [

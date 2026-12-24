@@ -75,28 +75,58 @@ function object(value: unknown): Record<string, unknown> {
     : {};
 }
 
-/** A provider can divide an echo across model deltas as well as TCP reads. */
+// All fragments in the order the consumer receives them, whatever their channel.
+const ARRIVAL = 'arrival';
+
+/**
+ * A provider can divide an echo across model deltas as well as TCP reads.
+ * The arrival tail holds frames. A channel tail holds them only when it is long,
+ * because interrupted normal text can leave a short one that never resolves.
+ * Tails outlive the release of their frames, so the completing frame is always refused.
+ */
 class EchoGuard {
-  private readonly tails = new Map<string, string>();
-  private readonly held: string[] = [];
+  /** `at` has the position in `observed` of each character of `text`. */
+  private readonly tails = new Map<string, { text: string; at: number[] }>();
+  /** First position that each holding tail covers. */
+  private readonly holds = new Map<string, number>();
+  private readonly held: { frame: string; bytes: number; end: number }[] = [];
   private heldBytes = 0;
+  private observed = 0;
   constructor(private readonly key: string | undefined) {}
-  private delta(channel: string, value: unknown) {
+  private delta(value: unknown, ...channels: string[]) {
     if (!this.key || typeof value !== 'string' || !value) return;
-    const joined = (this.tails.get(channel) ?? '') + value;
-    if (joined.includes(this.key)) throw new PiInferenceError('key-echo');
+    for (const channel of [ARRIVAL, ...channels])
+      this.append(this.key, channel, value);
+    this.observed += value.length;
+  }
+  private append(key: string, channel: string, value: string) {
+    const previous = this.tails.get(channel) ?? { text: '', at: [] };
+    const joined = previous.text + value;
+    if (joined.includes(key)) throw new PiInferenceError('key-echo');
     // Only a suffix starting with the first key byte can complete a later echo.
-    const tail = joined.slice(-this.key.length + 1);
-    let start = tail.indexOf(this.key[0]);
+    const tail = joined.slice(-key.length + 1);
+    let start = tail.indexOf(key[0]);
     while (start !== -1) {
       const candidate = tail.slice(start);
-      if (this.key.startsWith(candidate)) {
-        this.tails.set(channel, candidate);
+      if (key.startsWith(candidate)) {
+        const first = joined.length - candidate.length;
+        const at = Array.from(
+          candidate,
+          (_, i) =>
+            previous.at[first + i] ??
+            this.observed + first + i - previous.text.length,
+        );
+        this.tails.set(channel, { text: candidate, at });
+        const long = Math.min(16, Math.ceil(key.length / 2));
+        if (channel === ARRIVAL || candidate.length >= long)
+          this.holds.set(channel, at[0]);
+        else this.holds.delete(channel);
         return;
       }
-      start = tail.indexOf(this.key[0], start + 1);
+      start = tail.indexOf(key[0], start + 1);
     }
     this.tails.delete(channel);
+    this.holds.delete(channel);
   }
   observe(value: unknown) {
     const event = object(value);
@@ -105,20 +135,21 @@ class EchoGuard {
         const choice = object(item),
           d = object(choice['delta']);
         const index = typeof choice['index'] === 'number' ? choice['index'] : 0;
-        this.delta('content' + index, d['content']);
+        this.delta(d['content'], 'content' + index);
         for (const field of [
           'reasoning_content',
           'reasoning',
           'reasoning_text',
         ])
-          this.delta('reasoning' + index, d[field]);
+          // Some servers mirror one text in two of these fields.
+          this.delta(d[field], 'reasoning' + index, field + '/' + index);
         if (Array.isArray(d['tool_calls']))
           for (const tool of d['tool_calls']) {
             const call = object(tool),
               fn = object(call['function']);
             this.delta(
-              'arguments' + index + '/' + call['index'],
               fn['arguments'],
+              'arguments' + index + '/' + call['index'],
             );
           }
       }
@@ -134,8 +165,7 @@ class EchoGuard {
       'signature',
       'data',
     ]) {
-      const fragment = block[field];
-      this.delta('stream', fragment);
+      this.delta(block[field], 'stream', field + '/' + event['index']);
     }
   }
   async release(
@@ -144,21 +174,28 @@ class EchoGuard {
     signal: AbortSignal,
     sink: (chunk: string) => void | Promise<void>,
   ) {
-    this.held.push(frame);
-    this.heldBytes += Buffer.byteLength(frame);
-    if (this.heldBytes > MAX_EVENT + 2)
-      throw new PiInferenceError('response-too-large');
-    if (this.tails.size && !complete) return;
-    for (const safe of this.held) {
+    const bytes = Buffer.byteLength(frame);
+    if (bytes > MAX_EVENT + 2) throw new PiInferenceError('response-too-large');
+    this.held.push({ frame, bytes, end: this.observed });
+    this.heldBytes += bytes;
+    // Past the memory limit, deliver a partial match instead of failing the answer.
+    if (complete || this.heldBytes > MAX_EVENT + 2) this.holds.clear();
+    let safeEnd = this.observed;
+    for (const start of this.holds.values()) safeEnd = Math.min(safeEnd, start);
+    const pending = this.held.findIndex((entry) => entry.end > safeEnd);
+    const safe = this.held.splice(
+      0,
+      pending === -1 ? this.held.length : pending,
+    );
+    for (const entry of safe) {
+      this.heldBytes -= entry.bytes;
       signal.throwIfAborted();
       try {
-        await sink(safe);
+        await sink(entry.frame);
       } catch {
         throw new PiInferenceError('aborted');
       }
     }
-    this.held.length = 0;
-    this.heldBytes = 0;
   }
 }
 
