@@ -824,6 +824,7 @@ export function bindElectronProviderSessionChat(
       setSessionEffort: (...args) => liveAdapter().setSessionEffort(...args),
       setSessionPermissionLevel: (...args) =>
         liveAdapter().setSessionPermissionLevel(...args),
+      configuredPermissionLevel: (id) => liveAdapter().getPermissionLevel(id),
       // A provider session has one interrupt; the stop cause is not forwarded.
       interruptCurrentTurn: (id) => liveAdapter().interruptCurrentTurn(id),
       executeSlashCommand: (...args) =>

@@ -229,7 +229,35 @@ describe('native session controls', () => {
       [id, 'ask', 'rollback'],
     ]);
   });
+  it('rolls back to the level that a parent change set, not to the cached one', async () => {
+    const h = harness();
+    let live: 'ask' | 'auto-edit' | 'yolo' | 'plan' = 'yolo';
+    h.adapter.setSessionPermissionLevel.mockImplementation(
+      async (_id: string, level: typeof live) => {
+        live = level;
+      },
+    );
+    const controls = createNativeSessionControls({
+      ...h.deps,
+      adapter: { ...h.adapter, configuredPermissionLevel: () => live },
+    });
+    await controls.setPermission(id, 'yolo');
+    // The parent went to plan and the child followed, past these controls.
+    live = 'plan';
+    h.writeGlobal.mockRejectedValueOnce(new Error('disk'));
+    await expect(controls.setPermission(id, 'auto-edit')).rejects.toThrow('disk');
+    expect(h.adapter.setSessionPermissionLevel).toHaveBeenLastCalledWith(id, 'plan', 'rollback');
+    expect(live).toBe('plan');
+  });
   describe('the stored level of the user', () => {
+    it('restores the stored level before the live rollback is announced', async () => {
+      const h = harness();
+      h.writeGlobal.mockRejectedValueOnce(new Error('disk'));
+      await expect(h.controls.setPermission(id, 'yolo')).rejects.toThrow('disk');
+      expect(
+        h.childLevels.store.setChildUserLevel.mock.invocationCallOrder[0],
+      ).toBeLessThan(h.adapter.setSessionPermissionLevel.mock.invocationCallOrder[1]);
+    });
     it.each(['plan', undefined] as const)(
       'restores the earlier stored level %s after a failed save',
       async (earlier) => {

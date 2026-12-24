@@ -39,6 +39,7 @@ import { isRootBusy } from './root-quiet';
 import {
   LEVEL_FROM_SDK_MODE,
 } from './permission-mode-map';
+import { narrowerChildLevel } from '../../permission/child-limit-record';
 import type { SessionEndCallbackRegistry } from '../session-end-callback-registry';
 import type { SessionEndCause, SessionEndPayload } from '../session-end-callback-registry';
 import type { SdkAdapterEvents } from '../sdk-adapter-events.service';
@@ -803,7 +804,9 @@ export class SessionControl {
     });
     // Update the per-session level the canUseTool callback reads (normalized
     // to the frontend naming) so a live toggle re-gates THIS session only.
-    session.permissionLevel = LEVEL_FROM_SDK_MODE[level] ?? 'ask';
+    const previous = session.permissionLevel;
+    const applied = LEVEL_FROM_SDK_MODE[level] ?? 'ask';
+    session.permissionLevel = applied;
 
     try {
       await session.query.setPermissionMode(sdkMode);
@@ -811,6 +814,10 @@ export class SessionControl {
         `[SessionLifecycle] Permission level set for ${sessionId}`,
       );
     } catch (error) {
+      // A failed raise must not leave the wider level on the record. A failed
+      // lower keeps the stricter one, and a newer change keeps its own.
+      if (session.permissionLevel === applied)
+        session.permissionLevel = narrowerChildLevel(previous, applied) ?? 'ask';
       this.logger.error(
         `[SessionLifecycle] Failed to set permission for ${sessionId}`,
         error instanceof Error ? error : new Error(String(error)),

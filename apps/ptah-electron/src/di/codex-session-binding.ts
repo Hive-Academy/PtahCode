@@ -78,6 +78,7 @@ export function createElectronCodexControls(
       setSessionEffort: (...args) => native().setSessionEffort(...args),
       setSessionPermissionLevel: (...args) =>
         native().setSessionPermissionLevel(...args),
+      configuredPermissionLevel: (id) => native().configuredPermissionLevel?.(id),
       interruptCurrentTurn: (...args) =>
         native().interruptCurrentTurn(...args),
       executeSlashCommand: (...args) => native().executeSlashCommand(...args),

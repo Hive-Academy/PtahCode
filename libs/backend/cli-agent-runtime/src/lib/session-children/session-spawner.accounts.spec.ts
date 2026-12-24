@@ -24,6 +24,7 @@ function harness(refusal?: ProviderAccountPortRefusal) {
     register: jest.fn().mockReturnValue(releasePolicy),
     get: jest.fn(),
     setParentLevelResolver: jest.fn(),
+    setLevelChangeListener: jest.fn(),
     parentLevelOf: jest.fn(),
   };
   const provisioner = {

@@ -816,7 +816,9 @@ describe('CodexChatAdapter', () => {
       await expect(h.adapter.setSessionPermissionLevel(id, 'yolo')).rejects.toThrow();
       await expect(h.adapter.setSessionPermissionLevel(id, 'bypassPermissions')).rejects.toThrow();
       expect(notify).not.toHaveBeenCalled();
+      expect(h.adapter.configuredPermissionLevel(id)).toBe('ask');
       await h.adapter.setSessionPermissionLevel(id, 'plan');
+      expect(h.adapter.configuredPermissionLevel(id)).toBe('plan');
       expect(notify.mock.calls).toEqual([[id, 'plan', 'user']]);
       await h.adapter.closeSession(id);
     });

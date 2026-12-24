@@ -283,6 +283,15 @@ export class CodexChatAdapter implements NativeChatAdapter {
       : undefined;
   }
 
+  /** The latest level that was set, also when a running turn keeps an older one. */
+  configuredPermissionLevel(
+    sessionId: string,
+  ): 'ask' | 'auto-edit' | 'yolo' | 'plan' | undefined {
+    return SessionId.validate(sessionId)
+      ? this.sessions.get(sessionId)?.settings.permissionLevel
+      : undefined;
+  }
+
   /**
    * Live native session id for a Ptah MCP caller id. The Codex MCP URL
    * carries the chat tab id when one exists, else the session id

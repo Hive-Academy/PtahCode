@@ -50,6 +50,13 @@ export interface NativeSessionControlsDeps extends SessionControlPersistenceDeps
     | 'getSessionToken'
   > & {
     canSendFollowUp(sessionId: SessionId): boolean;
+    /**
+     * The latest level of a live session. A child also follows its parent past
+     * these controls, so the level cached here can be older and wider.
+     */
+    configuredPermissionLevel?(
+      sessionId: SessionId,
+    ): PermissionLevel | undefined;
   };
   broadcaster: Pick<ChatStreamBroadcaster, 'streamEventsToWebview'>;
   tabId(sessionId: SessionId): string;
@@ -293,6 +300,14 @@ export function createNativeSessionControls(
         await save();
       } catch (saveError) {
         const failures: unknown[] = [];
+        let restoreFailure: { error: unknown } | undefined;
+        // First, so a listener of the live rollback reads the restored level.
+        try {
+          await stored?.failed();
+        } catch (error) {
+          // degradation-audit: reported - joined to the failures below.
+          restoreFailure = { error };
+        }
         try {
           if (deps.adapter.getSessionToken(id) !== token)
             throw new Error('Session changed during settings save', {
@@ -304,11 +319,7 @@ export function createNativeSessionControls(
         } catch (rollbackError) {
           failures.push(rollbackError);
         }
-        try {
-          await stored?.failed();
-        } catch (restoreError) {
-          failures.push(restoreError);
-        }
+        if (restoreFailure) failures.push(restoreFailure.error);
         if (failures.length)
           throw new AggregateError(
             [saveError, ...failures],
@@ -355,7 +366,8 @@ export function createNativeSessionControls(
       return change(
         id,
         level,
-        (s) => s.permissionLevel,
+        (s) =>
+          deps.adapter.configuredPermissionLevel?.(id) ?? s.permissionLevel,
         (s, value) => ({ ...s, permissionLevel: value }),
         async (value) => apply(value, await userLevel.begin()),
         () => saves.savePermission(id, level, options),

@@ -1790,4 +1790,31 @@ describe('SessionControl.setSessionPermissionLevel and a limited child', () => {
     expect(setPermissionMode).toHaveBeenCalledWith('acceptEdits');
     expect(rec.permissionLevel).toBe('auto-edit');
   });
+
+  it.each([
+    ['a failed raise puts the old limit back', 'ask', 'yolo', 'ask'],
+    ['a failed lower keeps the stricter level', 'yolo', 'plan', 'plan'],
+  ] as const)('%s', async (_name, before, target, after) => {
+    const { control, rec, setPermissionMode } = build(true);
+    rec.permissionLevel = before;
+    setPermissionMode.mockRejectedValueOnce(new Error('sdk offline'));
+    await expect(
+      control.setSessionPermissionLevel(KEY_ID, target),
+    ).rejects.toThrow('sdk offline');
+    expect(rec.permissionLevel).toBe(after);
+  });
+
+  it('does not undo a newer change when an older raise fails', async () => {
+    const { control, rec, setPermissionMode } = build(true);
+    rec.permissionLevel = 'auto-edit';
+    let fail: (error: Error) => void = () => undefined;
+    setPermissionMode.mockImplementationOnce(
+      () => new Promise<void>((_resolve, reject) => (fail = reject)),
+    );
+    const raise = control.setSessionPermissionLevel(KEY_ID, 'yolo');
+    await control.setSessionPermissionLevel(KEY_ID, 'plan');
+    fail(new Error('sdk offline'));
+    await expect(raise).rejects.toThrow('sdk offline');
+    expect(rec.permissionLevel).toBe('plan');
+  });
 });

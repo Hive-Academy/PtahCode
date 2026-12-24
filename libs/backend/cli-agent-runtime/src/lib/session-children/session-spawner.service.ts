@@ -29,6 +29,7 @@ import {
   SESSION_CHILD_START_LIMIT,
   SessionChildStartStore,
 } from './session-child-start.store';
+import { ChildLevelFollower } from './session-child-level-follow';
 import { waitForChildStart } from './session-start-stop-wait';
 import type { ProviderAccountPortRefusal } from '@ptah-extension/auth-providers-tokens';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
@@ -258,11 +259,14 @@ const LANE_STOP_WAIT_MS = 10_000;
 /** Per-child state that is not part of the serialisable record. */
 interface ChildRuntime {
   readonly worktree: ChildWorktree;
-  readonly policy: UnattendedSessionPolicy;
+  policy: UnattendedSessionPolicy;
   readonly settings: SessionChildSettings;
-  readonly permissionLevel?: PermissionLevel;
+  /** The level of the start, then the level the child follows its parent to. */
+  permissionLevel?: PermissionLevel;
   /** The level the user set in the tab of a predecessor. It wins over the parent. */
   readonly userLevel?: PermissionLevel;
+  /** The record of the predecessor was unusable: never follow to a wider level. */
+  readonly narrowOnly?: boolean;
   readonly model?: string;
   readonly effort?: SessionChildStartRequest['effort'];
   releasePolicy?: () => void;
@@ -312,6 +316,12 @@ interface ChildRuntime {
   /** Set while the spawner itself ends the child; events are then ignored. */
   stopping: boolean;
   pendingRequestId?: string;
+}
+
+interface SuccessorLevel {
+  readonly level: PermissionLevel;
+  readonly userLevel?: PermissionLevel;
+  readonly narrowOnly?: boolean;
 }
 
 interface ChildHandoffOwner {
@@ -501,6 +511,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     if (this.admissions.get(childSessionId)?.returnedQueued)
       this.queuedStartListeners.set(childSessionId, listener);
   }
+  private readonly levelFollower: ChildLevelFollower;
   private readonly memoryAdmission: SessionMemoryAdmission;
   private readonly slotAdmission: SessionSlotAdmission;
   private disposed = false;
@@ -618,11 +629,31 @@ export class SessionSpawnerService implements ISessionSpawner {
       );
       this.restoreStartupHistory();
     }
+    this.levelFollower = new ChildLevelFollower({
+      registry: this.registry,
+      runtimes: this.runtimes,
+      policies: this.policies,
+      store: this.metadataStore,
+      adapter: this.adapter,
+      ownerIds: (id) => this.ownerIds(id),
+      activeIdOf: (child) => this.activeIdOf(child),
+      reportsTurnLevel: (id) => !this.lifecycle.find(id),
+      liveLevelOf: (id) => this.callerPermissionLevel(id),
+      isLimitUnsaved: (child) =>
+        !!child.sdkSessionId && this.unsavedLimitIds.has(child.sdkSessionId),
+      endChild: (child, reason) => this.endChildAboveParent(child, reason),
+      log: (message) => this.log(message),
+    });
     // Every runtime reads the current level of a parent through the registry.
     this.policies.setParentLevelResolver((id) =>
-      this.callerPermissionLevel(id),
+      this.levelFollower.parentLevelOf(id),
+    );
+    // Every runtime announces a live level change; live children follow it.
+    this.policies.setLevelChangeListener((id, level, source) =>
+      this.levelFollower.onLevelChange(id, level, source),
     );
     this.disposers.push(
+      () => this.policies.setLevelChangeListener(undefined),
       this.registry.onSlotReleased(() => this.slotAdmission.wake()),
       this.registry.onRemoved((id) => this.removeStartup(id)),
       adapterEvents.onTurnEnded((event) => this.onTurnEnded(event)),
@@ -1667,6 +1698,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         this.registry.update(childTabId, { toolProfileApplied: true });
       }
 
+      this.levelFollower.reconcile(childTabId, 'new');
       this.armRuntimeCap(runtime, childTabId);
       this.armFirstTurnWatchdog(runtime, childTabId);
       if (worktree.childStartId) {
@@ -2891,6 +2923,7 @@ export class SessionSpawnerService implements ISessionSpawner {
 
   private onSessionIdResolved(payload: SessionIdResolvedPayload): void {
     const tabId = payload.tabId;
+    this.levelFollower.forgetAnnounced(tabId, payload.realSessionId);
     if (!tabId) return;
     const child = this.registry.get(tabId);
     if (child?.childSessionId !== tabId) return;
@@ -2938,6 +2971,8 @@ export class SessionSpawnerService implements ISessionSpawner {
         child.workspaceRoot,
         child.worktreePath,
       );
+      // The parent can change its level while a start or a resume runs.
+      this.levelFollower.reconcile(tabId, 'resumed');
     }
     this.recordOrganization(child, payload.realSessionId);
     if (
@@ -2996,7 +3031,7 @@ export class SessionSpawnerService implements ISessionSpawner {
   private async successorLevelOf(
     child: SessionChildRecord,
     runtime: ChildRuntime,
-  ): Promise<{ level: PermissionLevel; userLevel?: PermissionLevel }> {
+  ): Promise<SuccessorLevel> {
     const parentLevel = this.policies.parentLevelOf(child.parentSessionId);
     let read: ChildLimitRead;
     try {
@@ -3027,6 +3062,9 @@ export class SessionSpawnerService implements ISessionSpawner {
     return {
       level: levelOfChildLimit(read, parentLevel) ?? 'ask',
       ...(userLevel ? { userLevel } : {}),
+      ...(read.status === 'damaged' || runtime.narrowOnly
+        ? { narrowOnly: true }
+        : {}),
     };
   }
 
@@ -3122,6 +3160,7 @@ export class SessionSpawnerService implements ISessionSpawner {
   }
 
   private onSessionEnd(payload: SessionEndPayload): void {
+    this.levelFollower.forgetAnnounced(payload.sessionId);
     this.sessionCloser?.onTurnSettled(payload.sessionId);
     for (const [id, admission] of this.admissions) {
       const record = this.startupRecords.get(id);
@@ -4382,7 +4421,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     return isPermissionLevel(level) ? level : undefined;
   }
 
-  private ownerIds(caller: SessionId): string[] {
+  private ownerIds(caller: string): string[] {
     const record = this.lifecycle.find(caller);
     return [
       ...new Set(
@@ -4746,6 +4785,25 @@ export class SessionSpawnerService implements ISessionSpawner {
     );
   }
 
+  /** Ends a child that would keep a wider level than its parent. */
+  private async endChildAboveParent(
+    child: SessionChildRecord,
+    reason: string,
+  ): Promise<void> {
+    // No origin: an automatic stop would wait for a quiet child.
+    const stopped = await this.interruptInBackground(
+      child.childSessionId,
+      undefined,
+      true,
+    );
+    const outcome = stopped
+      ? 'was stopped'
+      : 'could not be stopped and may still run; stop it from its tab';
+    const text = `Child session ${child.childSessionId} ${outcome}, because ${reason}. Its worktree and branch are kept.`;
+    this.log(text);
+    void this.sendParentNotice(child, text);
+  }
+
   private async sendParentNotice(
     child: SessionChildRecord,
     message: string,
@@ -4911,7 +4969,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     const settings = readSessionChildSettings(this.workspace);
     // Held during the read, so a second succession cannot start meanwhile.
     runtime.succeeding = true;
-    let resolved: { level: PermissionLevel; userLevel?: PermissionLevel };
+    let resolved: SuccessorLevel;
     try {
       resolved = await this.successorLevelOf(child, runtime);
     } finally {
@@ -4987,6 +5045,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       settings,
       permissionLevel: successorLevel,
       ...(resolved.userLevel ? { userLevel: resolved.userLevel } : {}),
+      ...(resolved.narrowOnly ? { narrowOnly: true } : {}),
       model: runtime.model,
       effort: runtime.effort,
       policy: this.policyFor(
@@ -5090,6 +5149,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         ...(runtime.effort ? { effort: runtime.effort } : {}),
       });
       if (!outcome.started) throw new Error(outcome.error);
+      this.levelFollower.reconcile(successorId, 'new');
       const undelivered = await transferHeldPeerMessages(
         this.adapter,
         child.childSessionId as SessionId,
