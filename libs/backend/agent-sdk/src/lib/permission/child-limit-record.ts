@@ -133,3 +133,20 @@ export function levelOfChildLimit(
   if (parentLevel) return parentLevel;
   return read.limit.level === 'unlimited' ? 'yolo' : read.limit.level;
 }
+
+const LEVEL_RANK: Record<ChildSessionLevel, number> = {
+  plan: 0,
+  ask: 1,
+  'auto-edit': 2,
+  yolo: 3,
+};
+
+/** The stricter of two levels. A missing level is ignored. */
+export function narrowerChildLevel(
+  a: ChildSessionLevel | undefined,
+  b: ChildSessionLevel | undefined,
+): ChildSessionLevel | undefined {
+  if (a === undefined) return b;
+  if (b === undefined) return a;
+  return LEVEL_RANK[a] <= LEVEL_RANK[b] ? a : b;
+}

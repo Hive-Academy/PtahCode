@@ -202,6 +202,7 @@ export {
   readChildLimit,
   policyFromChildLimit,
   levelOfChildLimit,
+  narrowerChildLevel,
 } from './lib/permission/child-limit-record';
 export type {
   SessionChildLimit,
@@ -209,11 +210,16 @@ export type {
   ChildSessionLevel,
   ChildLimitRead,
 } from './lib/permission/child-limit-record';
-export { restoreChildLimit } from './lib/permission/restore-child-limit';
+export {
+  restoreChildLimit,
+  resolveChildResume,
+} from './lib/permission/restore-child-limit';
 export type {
   ChildLimitMetadataReader,
   RestoreChildLimitInput,
   RestoredChildLimit,
+  ResolveChildResumeInput,
+  ResolvedChildResume,
 } from './lib/permission/restore-child-limit';
 export {
   LIMITED_CHILD_FREE_PTAH_TOOLS,

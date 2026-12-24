@@ -2,6 +2,7 @@ import {
   CHILD_LIMIT_OWNER_LABEL,
   CHILD_LIMIT_RECORD_VERSION,
   levelOfChildLimit,
+  narrowerChildLevel,
   policyFromChildLimit,
   readChildLimit,
   type SessionChildLimit,
@@ -125,5 +126,16 @@ describe('child limit record', () => {
   it('names the limit and how to lift it in the deny text', () => {
     expect(CHILD_LIMIT_OWNER_LABEL).toContain('This child session is limited');
     expect(CHILD_LIMIT_OWNER_LABEL).toContain('change the permission mode');
+  });
+});
+
+describe('narrowerChildLevel', () => {
+  it('returns the stricter of two levels and ignores a missing one', () => {
+    expect(narrowerChildLevel('yolo', 'plan')).toBe('plan');
+    expect(narrowerChildLevel('ask', 'auto-edit')).toBe('ask');
+    expect(narrowerChildLevel('yolo', 'yolo')).toBe('yolo');
+    expect(narrowerChildLevel(undefined, 'ask')).toBe('ask');
+    expect(narrowerChildLevel('plan', undefined)).toBe('plan');
+    expect(narrowerChildLevel(undefined, undefined)).toBeUndefined();
   });
 });

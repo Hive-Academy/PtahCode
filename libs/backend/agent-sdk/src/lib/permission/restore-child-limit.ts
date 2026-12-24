@@ -12,10 +12,14 @@
 import {
   readChildLimit,
   levelOfChildLimit,
+  narrowerChildLevel,
   policyFromChildLimit,
   type ChildSessionLevel,
 } from './child-limit-record';
-import type { UnattendedSessionPolicyRegistry } from './unattended-session-policy.registry';
+import type {
+  UnattendedSessionPolicy,
+  UnattendedSessionPolicyRegistry,
+} from './unattended-session-policy.registry';
 
 /** What this function needs from the session metadata store. */
 export interface ChildLimitMetadataReader {
@@ -27,6 +31,66 @@ export interface ChildLimitMetadataReader {
     | null
     | undefined
   >;
+}
+
+export interface ResolveChildResumeInput {
+  readonly stored:
+    | { readonly childLimit?: unknown; readonly workingDirectory?: string }
+    | null
+    | undefined;
+  /** `undefined` when the host has no registry. */
+  readonly registry: UnattendedSessionPolicyRegistry | undefined;
+  /** The id the policy is read under: the tab id of the session. */
+  readonly routingId: string;
+  /**
+   * A level that the resume caller gives. It may narrow the resolved level and
+   * never widens it. The level that the user chose in the tab is stored as
+   * `userLevel` and does not come this way.
+   */
+  readonly callerLevel?: ChildSessionLevel;
+}
+
+export interface ResolvedChildResume {
+  readonly level: ChildSessionLevel;
+  /**
+   * The policy to register for the level. `undefined` at yolo, and when the
+   * spawner registered a policy in this run and still owns it.
+   */
+  readonly policy: UnattendedSessionPolicy | undefined;
+  readonly damaged: boolean;
+}
+
+/**
+ * The one place that decides the level of a resumed child, for every runtime.
+ * First match wins: the level that the user set in the child tab, the current
+ * level of the parent, the stored start level, `ask` (also for a damaged
+ * record). A caller level can only narrow the result. A session with no child
+ * record and no spawner policy is not a child: `undefined`.
+ */
+export function resolveChildResume(
+  input: ResolveChildResumeInput,
+): ResolvedChildResume | undefined {
+  const read = readChildLimit(input.stored?.childLimit);
+  const live = input.registry?.get(input.routingId);
+  const spawnerOwned = live?.limitedByChild === true;
+  let resolved: ChildSessionLevel | undefined;
+  if (read.status === 'absent') {
+    // A spawner policy with no stored record (a failed write): the rules
+    // still apply. The saved level of the user is never used.
+    if (!spawnerOwned) return undefined;
+    resolved = input.registry?.parentLevelOf(live?.parentRoutingId) ?? 'ask';
+  } else {
+    const parentLevel =
+      read.status === 'valid'
+        ? input.registry?.parentLevelOf(read.limit.parentRoutingId)
+        : undefined;
+    resolved = levelOfChildLimit(read, parentLevel);
+  }
+  const level = narrowerChildLevel(resolved, input.callerLevel) ?? 'ask';
+  const policy = spawnerOwned
+    ? undefined
+    : policyFromChildLimit(read, input.stored?.workingDirectory ?? '', level);
+  return { level, policy, damaged: read.status === 'damaged' };
 }
 
 export interface RestoreChildLimitInput {
@@ -59,25 +123,19 @@ export async function restoreChildLimit(
   input: RestoreChildLimitInput,
 ): Promise<RestoredChildLimit | undefined> {
   const stored = await input.store.get(input.sessionId);
-  const read = readChildLimit(stored?.childLimit);
-  const parentLevel =
-    read.status === 'valid'
-      ? input.registry?.parentLevelOf(read.limit.parentRoutingId)
-      : undefined;
-  const level = levelOfChildLimit(read, parentLevel);
-  if (level === undefined) return undefined;
-  // A yolo child has no limit table: nothing to register, nothing to release.
-  if (level === 'yolo') return { release: undefined, level };
+  const resolved = resolveChildResume({
+    stored,
+    registry: input.registry,
+    routingId: input.routingId,
+    callerLevel: input.callerLevel,
+  });
+  if (!resolved) return undefined;
+  if (!resolved.policy) return { release: undefined, level: resolved.level };
   if (!input.registry) {
     throw new Error('the policy registry of this host is missing');
   }
-  // A policy that the spawner registered in this run stays the spawner's.
-  if (input.registry.get(input.routingId)?.limitedByChild === true) {
-    return { release: undefined, level };
-  }
-  // A damaged record gets the most restricted policy; its write root is the
-  // child directory or none, never the parent workspace.
-  const policy = policyFromChildLimit(read, stored?.workingDirectory ?? '', level);
-  if (!policy) return { release: undefined, level };
-  return { release: input.registry.register(input.routingId, policy), level };
+  return {
+    release: input.registry.register(input.routingId, resolved.policy),
+    level: resolved.level,
+  };
 }

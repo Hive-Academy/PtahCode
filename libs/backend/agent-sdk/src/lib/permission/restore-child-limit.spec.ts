@@ -1,6 +1,10 @@
 import 'reflect-metadata';
 import { UnattendedSessionPolicyRegistry } from './unattended-session-policy.registry';
-import { restoreChildLimit, type ChildLimitMetadataReader } from './restore-child-limit';
+import {
+  restoreChildLimit,
+  resolveChildResume,
+  type ChildLimitMetadataReader,
+} from './restore-child-limit';
 
 const limit = (level: string) => ({
   version: 1,
@@ -197,5 +201,78 @@ describe('restoreChildLimit (app restart)', () => {
       });
       expect(restored).toEqual({ release: undefined, level: 'yolo' });
     });
+  });
+});
+
+describe('resolveChildResume (shared order)', () => {
+  const stored = (childLimit: unknown) => ({ childLimit, workingDirectory: '/work/tree' });
+
+  it('returns nothing for an older session with no spawner policy', () => {
+    const registry = new UnattendedSessionPolicyRegistry();
+    expect(
+      resolveChildResume({ stored: stored(undefined), registry, routingId: 'tab-c' }),
+    ).toBeUndefined();
+  });
+
+  it('uses the parent level, not the saved level, when a spawner policy has no record', () => {
+    const registry = new UnattendedSessionPolicyRegistry();
+    registry.register('tab-c', {
+      bashAllowlist: [],
+      writableRoot: '/w',
+      denyWindowMs: 0,
+      ownerLabel: 'o',
+      childLabel: 'live',
+      parentRoutingId: 'tab-parent',
+      limitedByChild: true,
+    });
+    registry.setParentLevelResolver(() => 'auto-edit');
+    expect(
+      resolveChildResume({ stored: stored(undefined), registry, routingId: 'tab-c' }),
+    ).toMatchObject({ level: 'auto-edit', policy: undefined });
+    registry.setParentLevelResolver(() => undefined);
+    expect(
+      resolveChildResume({ stored: stored(undefined), registry, routingId: 'tab-c' })?.level,
+    ).toBe('ask');
+  });
+
+  it('lets a caller level narrow the resolved level and never widen it', () => {
+    const registry = new UnattendedSessionPolicyRegistry();
+    registry.setParentLevelResolver(() => 'auto-edit');
+    const narrow = resolveChildResume({
+      stored: stored(limit('ask')),
+      registry,
+      routingId: 'tab-c',
+      callerLevel: 'plan',
+    });
+    expect(narrow?.level).toBe('plan');
+    expect(narrow?.policy?.limitedByChild).toBe(true);
+    const widen = resolveChildResume({
+      stored: stored({ ...limit('ask'), userLevel: 'plan' }),
+      registry,
+      routingId: 'tab-c',
+      callerLevel: 'yolo',
+    });
+    expect(widen?.level).toBe('plan');
+    // a narrower caller level also limits a yolo child
+    const yoloNarrowed = resolveChildResume({
+      stored: stored(limit('unlimited')),
+      registry: new UnattendedSessionPolicyRegistry(),
+      routingId: 'tab-d',
+      callerLevel: 'ask',
+    });
+    expect(yoloNarrowed?.level).toBe('ask');
+    expect(yoloNarrowed?.policy?.writableRoot).toBe('/work/tree');
+  });
+
+  it('does not follow the parent with a damaged record', () => {
+    const registry = new UnattendedSessionPolicyRegistry();
+    registry.setParentLevelResolver(() => 'yolo');
+    const resolved = resolveChildResume({
+      stored: stored({ version: 99 }),
+      registry,
+      routingId: 'tab-c',
+    });
+    expect(resolved?.level).toBe('ask');
+    expect(resolved?.policy?.bashAllowlist).toEqual([]);
   });
 });
