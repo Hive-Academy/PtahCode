@@ -1,23 +1,41 @@
 ---
 title: New project
-description: Start a new project from an empty folder with a phased roadmap and a proposed AI team.
+description: Describe a new project, check what Ptah understood, and work on a living project page.
 ---
 
-**New project** is the Setup path for an empty folder. You answer short questions about what you want to build. Then the agent plans the project, writes a phased roadmap, scaffolds the foundation, and proposes an AI team for it.
-
-![New project](/screenshots/setup-new-project.webp)
+**New project** is the Setup path for an empty folder. You describe your project in your own words. Ptah shows what it understood, and then builds a project page that you can work on.
 
 ## Start a new project
 
 1. Open an empty folder as a workspace.
 2. Click **Setup** in the tab bar.
 3. On the **New project** card, click **Start a project**.
-4. Answer the questions, starting with **What are you building?**
-5. Under **Check your answers:**, examine your answers and continue.
+4. In the text box, describe your project. You can also select an example and change it.
+5. Click **Continue with my text**.
+6. Examine the facts that Ptah understood. Correct the facts that are wrong. Then confirm them.
 
-If the folder is not empty, Ptah shows **Folder is not empty. Starting a new project here may use existing files.** Click **Continue in this folder** only if you accept this. For an existing codebase, use [Analyze current project](/workspace/project-analysis/) instead.
+A fact that Ptah does not know stays marked **Unknown**. Ptah does not fill it for you.
 
-## What the agent does
+You can add files with **Add files**. Ptah does not read attached files to find facts. It looks at them after you start. Attachments are not saved if you leave the page.
+
+The provider and model are under **Advanced**. The same section has the classic form, which asks short questions instead.
+
+If the folder is not empty, Ptah shows **Folder is not empty**. Click **Continue in this folder** only if you accept that existing files can be used. For an existing codebase, use [Analyze current project](/workspace/project-analysis/) instead.
+
+## The project page
+
+The project page shows a summary, a system map, the plan, risks, user journeys, data, features and the progress of each stage. Ptah keeps the page data in `.ptah/project-state.json`.
+
+Each open decision has a short explanation, a suggestion, and the cost now and later. Select an option, or select **Decide later**. A decision that is expensive to change asks you to confirm it in two steps.
+
+- **Simple** view uses plain words and explains technical terms.
+- **Technical** view shows the exact names and text.
+
+The chat stays at the side. The page does not send a chat message for you. An answer that you save on the page waits in the chat box until you send it.
+
+## The classic form
+
+To use the classic form, open **Advanced** and select **Use the classic form instead**. After you answer the questions, the agent does this:
 
 1. **Discovery and roadmap** — the agent asks about your stack and scope. Then it writes a phased plan to `.ptah/roadmap.md`.
 2. **Foundation** — the agent scaffolds only the foundation, then stops. Each other roadmap item runs later as its own task.
@@ -32,7 +50,8 @@ Build each roadmap item as its own task. See [Agent orchestration](/agents/agent
 ```
 <workspace-root>/
   .ptah/
-    roadmap.md          # phased plan
+    project-state.json  # data of the project page
+    roadmap.md          # phased plan (classic form)
   .claude/
     agents/             # the AI team of the project
   CLAUDE.md             # project conventions

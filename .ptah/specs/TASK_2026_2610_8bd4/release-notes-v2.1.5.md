@@ -1,0 +1,97 @@
+# PtahCode v2.1.5 release notes
+
+<!--
+Draft, not published. Checked against main c28b156795. These PRs were not merged:
+1985 (head 94674e6e76), 2000 (6329e8541b), 2015 (e1ee35d3c0), 1974 (75fdc1b540).
+Check their lines again after the merge. Remove the lines of a PR that does not ship.
+The release workflow writes the Windows notice and the generated PR list.
+Put the text below between the two. Start at "Ptah Desktop v2.1.5".
+-->
+
+Ptah Desktop v2.1.5. These notes cover changes since v2.1.4.
+
+## Highlights
+
+- Add your own documents or a local repository as knowledge that agents can search. (#1976)
+- Set up a project from a new **Project** step. Open a folder, clone a GitHub repository, or create one. (#2011)
+- Describe a new project in your own words and work on a living project page. (#1985)
+- Chat through the Pi coding agent with a model that you connect. (#1974)
+- Talk to a chat session with live voice. (#1979)
+- See all plan limits on a full-width Analytics page. (#1947, #1941)
+
+## New features
+
+- **Knowledge library.** Add a folder of Markdown or HTML, or a local repository. You review the documents before Ptah stores them. (#1976)
+- **GitHub in the app.** The **Project** step can install GitHub CLI, sign you in and sign you out. It can clone or create a repository. (#2011)
+- **New Project.** Ptah shows what it understood as facts that you can edit. The project page shows a system map, plan, risks, journeys, data, features and progress. The classic form stays available. (#1973, #1985)
+- **Pi chat.** There is no switch to turn Pi on. It is ready after you save a model for it. The installer is larger. (#1974)
+- **Unsloth.** Unsloth Studio is a built-in provider with an API key. (#1974)
+- **Live voice.** A microphone button in the chat box turns voice on for one session. Ptah asks before it uses a cloud speech provider. (#1979, #1999)
+- **Browser.** A persistent profile of real Chrome, with controls. (#1946)
+- **Canvas limit.** You can set the number of running sessions, from 0 to 50. The default is 15. The value 0 means no limit. (#2007)
+
+## Improvements
+
+- **Child sessions** follow the permission mode of their parent, unless you set a mode in the tab of the child. (#2000)
+- **Script execution** runs in a separate process, with a Node.js 26 runtime that ships with Ptah. (#1989, #1994, #1995, #2001, #2002, #2013)
+- **Voice.** Ptah listens before the orchestrator answers, waits longer for you, and does not pile up spoken replies. (#1940, #1961, #1972)
+- **Command Center** uses less graphics power when nothing works. (#1997, #2004)
+- **Agent lanes.** Ollama Cloud lanes run without a local Ollama. Ptah reads Antigravity limits and slow limit sources better. (#1991, #1993)
+- **Lane routing** records real run results and fallback causes. It follows a lane that you name only when you named it in your latest message. (#1949, #1955, #1958, #1968)
+- **Tooltips** draw inside the window. This corrects tooltips that opened at a window corner on Linux with Wayland. (#1978, #2010)
+
+## Bug fixes
+
+- Recalled memories are added to a chat above a score that they can reach. (#1975)
+- Memory curation uses less CPU, recovers the backlog of ended sessions, and no longer drops waiting work. (#1960, #1963, #1982)
+- Skill synthesis records skill use and no longer deletes valid grades. (#1957, #1967)
+- Child sessions no longer send old or double completion signals. (#1953, #1956, #1959)
+- A slow provider gets one more wait period before Ptah stops it. (#1970)
+- Reviews give every attempt a final state. (#1950, #1952, #1971)
+- Adding a remote machine that uses `sudo-rs` works. (#1988)
+- Documents with an empty source field no longer show `null` as their source. (#2009)
+- On macOS, a clone, a create or a GitHub CLI installation stays visible after you close the window. (#2015)
+
+## Please read
+
+### The database upgrade is one way
+
+This version upgrades the local database from schema 102 to 104. It only adds columns and tables, and Ptah makes a backup first. Ptah 2.1.4 does not open an upgraded database.
+
+If you go back to 2.1.4, it may tell you to remove `~/.ptah/state`. **Do not do this.** It deletes your memories and other data. Install 2.1.5 again. Or close Ptah and copy `ptah.pre-migration-<date>.sqlite` over `ptah.sqlite` in `~/.ptah/state`. Before you copy, move `ptah.sqlite-wal` and `ptah.sqlite-shm` away, if they exist. Changes after the upgrade are not in the backup.
+
+### Git and your GitHub sign-in
+
+If you select **Allow** for Git access, Ptah writes the location of its GitHub CLI into your global Git settings. Ptah does not undo this. To undo it, remove the `credential` entries for GitHub from your global Git settings.
+
+### A damaged GitHub CLI installation
+
+A crash or a power loss during the installation can damage the private copy of GitHub CLI. Ptah then refuses a new installation. A GitHub CLI that you installed yourself is not affected.
+
+1. Quit Ptah.
+2. Delete the folder of the private copy. Your GitHub sign-in is not in it.
+   - Windows: `%LOCALAPPDATA%\Ptah\tools\gh`
+   - macOS: `~/Library/Application Support/Ptah/tools/gh`
+   - Linux: `~/.local/share/ptah/tools/gh`, or `$XDG_DATA_HOME/ptah/tools/gh` if that variable is set
+3. Start Ptah and install GitHub CLI again.
+
+If Git uses your sign-in through that copy, the Git sign-in fails until you install it again.
+
+### Other notes
+
+- Documents that you imported with an earlier build can still show `null` as their source. A new import of an unchanged file does not correct this. Delete the source, then add it again.
+- If you change the Unsloth address, enter the key again.
+- If a Pi child session stops while Ptah creates its copy of the repository, start it again with a new branch name.
+
+## Known limits
+
+- Live voice was not tested with a real microphone or a real speech provider.
+- New Project rejects a whole agent change if the change touches an item that you set.
+- A Pi rewind does not undo shell commands. After a rewind or a fork, the **Worked for** time can be too long.
+- The full app with Pi chat was not tested on macOS or Windows.
+
+## Platforms and install
+
+- **Windows.** Install from the [Microsoft Store](https://apps.microsoft.com/detail/9N80K3HFX0JT).
+- **macOS (Apple Silicon).** Download the `.dmg` or the `.zip`.
+- **Linux.** Download the AppImage or the `.deb` package.

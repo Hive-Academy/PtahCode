@@ -1,0 +1,25 @@
+## Summary
+
+Publishes main at `<FINAL_MAIN_SHA>` as Electron v2.1.5. Merge with "Create a merge commit".
+
+A push to `release/electron` starts a public publish:
+
+1. `prepare` raises 2.1.4 to 2.1.5 during the run and refuses an existing or lower tag.
+2. Windows, macOS and Linux build. If one build fails, nothing is published.
+3. `release` pushes the tag `electron-v2.1.5`, opens the version pull request and publishes the GitHub Release.
+4. `store` submits the Windows package to Microsoft Store certification.
+
+Steps 3 and 4 cannot be undone. Merge `chore/bump-electron-v2.1.5` after the run.
+
+The database upgrades from schema 102 to 104. This is one way. See the release notes.
+
+## Test plan
+
+- CI of the final main SHA: `<RESULT>`
+- Publish dry run on main (`dry-run=true`): `<RESULT>`. The macOS job cannot start on `main`.
+- Packaged script runtime check (Node 26.15.1) for Linux and Windows: `<RESULT>`
+- Pi worker check of the packaged apps: `<RESULT>`
+- Linux user checklist: `<RESULT>`
+- Not tested: macOS before the publish, `<OTHER>`
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
