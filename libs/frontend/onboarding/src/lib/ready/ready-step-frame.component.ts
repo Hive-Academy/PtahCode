@@ -114,6 +114,7 @@ import {
       >
         Skip
       </button>
+      <ng-content select="[stepAction]" />
       @if (canContinue()) {
         <button
           type="button"

@@ -49,7 +49,10 @@ import { WorkspaceHeaderComponent } from './workspace-header.component';
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     class:
-      'block h-full min-h-0 w-full scroll-pb-24 overflow-y-auto overflow-x-hidden',
+      'h-full min-h-0 w-full scroll-pb-24 overflow-y-auto overflow-x-hidden',
+    '[class.block]': '!setupBar()',
+    '[class.flex]': 'setupBar()',
+    '[class.flex-col]': 'setupBar()',
     'data-testid': 'onboarding-shell',
   },
   template: `
@@ -57,7 +60,7 @@ import { WorkspaceHeaderComponent } from './workspace-header.component';
       [attr.data-glass-surface]="setupBar() ? 'bar' : null"
       [class]="
         setupBar()
-          ? 'm-2 flex min-h-10 items-center gap-2 px-2 pl-4'
+          ? 'm-2 flex min-h-10 shrink-0 items-center gap-2 px-2 pl-4'
           : 'mx-auto mb-6 flex w-full flex-wrap items-center gap-3 px-5 pt-5'
       "
       [class.max-w-[1120px]]="!setupBar() && layout() === null"
@@ -187,6 +190,7 @@ import { WorkspaceHeaderComponent } from './workspace-header.component';
     <div
       class="mx-auto w-full pb-16 text-base-content"
       [class.px-5]="!onReady()"
+      [class.my-auto]="setupBar()"
       [class.max-w-[1120px]]="layout() === null"
       [class.max-w-[1440px]]="layout() === 'wide'"
       data-testid="onboarding-column"

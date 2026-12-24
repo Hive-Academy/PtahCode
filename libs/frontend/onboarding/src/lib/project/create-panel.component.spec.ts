@@ -22,14 +22,24 @@ const draft: CreateRepositoryDraft = {
 };
 
 describe('CreatePanelComponent', () => {
+  let nextForm = 0;
+
   beforeEach(() => {
     TestBed.configureTestingModule({
       providers: [provideZonelessChangeDetection()],
     });
   });
 
+  /** The button that submits is in the footer of the step. */
+  function submitForm(host: HTMLElement): void {
+    host
+      .querySelector('form')
+      ?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  }
+
   function render() {
     const fixture = TestBed.createComponent(CreatePanelComponent);
+    fixture.componentRef.setInput('formId', `create-form-${nextForm++}`);
     fixture.componentRef.setInput('owners', owners);
     fixture.detectChanges();
     return { fixture, host: fixture.nativeElement as HTMLElement };
@@ -232,44 +242,29 @@ describe('CreatePanelComponent', () => {
     expect(host.querySelector('[title]')?.getAttribute('title')).toBe(
       childPath,
     );
-    host.querySelector<HTMLButtonElement>('button[type="submit"]')?.click();
+    submitForm(host);
     expect(submitted).toHaveBeenCalledTimes(1);
   });
 
-  it('submits once for a click and once for a form submit, and not while busy', () => {
+  it('submits its form once, and not while busy', () => {
     const { fixture, host } = render();
     const submitted = jest.fn();
     fixture.componentInstance.submitted.subscribe(submitted);
-    // Enter in a field makes the browser press the only submit button of the form.
-    const buttons = host.querySelectorAll<HTMLButtonElement>(
-      'form button[type="submit"]',
-    );
-    expect(buttons).toHaveLength(1);
-    const formSubmit = () =>
-      host
-        .querySelector('form')
-        ?.dispatchEvent(
-          new Event('submit', { bubbles: true, cancelable: true }),
-        );
-    buttons[0].click();
+    submitForm(host);
     expect(submitted).toHaveBeenCalledTimes(1);
-    formSubmit();
-    expect(submitted).toHaveBeenCalledTimes(2);
     fixture.componentRef.setInput('busy', true);
     fixture.detectChanges();
-    buttons[0].click();
-    formSubmit();
-    expect(submitted).toHaveBeenCalledTimes(2);
+    submitForm(host);
+    expect(submitted).toHaveBeenCalledTimes(1);
   });
 
-  it('shows the reason of a refused request once and keeps the submit button', () => {
+  it('shows the reason of a refused request once', () => {
     const { fixture, host } = render();
     fixture.componentRef.setInput('refusal', 'Another copy is running.');
     fixture.detectChanges();
     const alerts = host.querySelectorAll('[role="alert"]');
     expect(alerts).toHaveLength(1);
     expect(alerts[0].textContent?.trim()).toBe('Another copy is running.');
-    expect(host.querySelector('button[type="submit"]')).not.toBeNull();
   });
 
   it('gives two instances independent IDs and radio groups', () => {
@@ -327,6 +322,7 @@ describe('CreatePanelComponent', () => {
     'shows the owner of the draft in the select and the review line: %s',
     (_order, ...steps) => {
       const fixture = TestBed.createComponent(CreatePanelComponent);
+      fixture.componentRef.setInput('formId', `create-form-${nextForm++}`);
       const host = fixture.nativeElement as HTMLElement;
       fixture.componentRef.setInput('childPath', '/projects/notes');
       for (const step of steps) {
@@ -377,20 +373,6 @@ describe('CreatePanelComponent', () => {
     expect(select.value).toBe(owners[1].ownerChoiceId);
   });
 
-  it.each(['private', 'public'])(
-    'names the %s visibility in the submit button, also after an error',
-    (visibility) => {
-      const { fixture, host } = render();
-      fixture.componentRef.setInput('draft', { ...draft, visibility });
-      fixture.componentRef.setInput('errors', { name: 'Enter a name.' });
-      fixture.componentRef.setInput('refusal', 'Another copy is running.');
-      fixture.detectChanges();
-      expect(
-        host.querySelector('button[type="submit"]')?.textContent?.trim(),
-      ).toBe(`Create ${visibility} repository`);
-    },
-  );
-
   it('keeps the focus and refuses each change while busy', () => {
     const { fixture, host } = render();
     fixture.componentRef.setInput('draft', draft);
@@ -409,7 +391,7 @@ describe('CreatePanelComponent', () => {
         HTMLInputElement | HTMLButtonElement | HTMLSelectElement
       >('input, select, button:not([aria-expanded])'),
     );
-    expect(controls).toHaveLength(8);
+    expect(controls).toHaveLength(7);
     for (const control of controls) {
       fixture.componentRef.setInput('busy', false);
       fixture.detectChanges();
@@ -477,7 +459,7 @@ describe('CreatePanelComponent', () => {
     ]);
   });
 
-  it('focuses the owner, the destination and the submit button on request', () => {
+  it('focuses the owner and the destination on request', () => {
     const { fixture, host } = render();
     document.body.appendChild(host);
     fixture.componentInstance.focusOwner();
@@ -485,8 +467,6 @@ describe('CreatePanelComponent', () => {
     expect(document.activeElement?.closest('[hidden]')).toBeNull();
     fixture.componentInstance.focusDestination();
     expect(document.activeElement?.textContent?.trim()).toBe('Choose folder');
-    fixture.componentInstance.focusSubmit();
-    expect(document.activeElement?.getAttribute('type')).toBe('submit');
     host.remove();
   });
 });

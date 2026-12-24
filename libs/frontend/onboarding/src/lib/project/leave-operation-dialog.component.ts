@@ -34,12 +34,15 @@ const KEEP: DialogButton = {
     <ptah-native-modal
       size="sm"
       [isOpen]="operation() !== null"
-      [ariaLabel]="view().title"
+      [ariaLabel]="view().title || 'Leave setup'"
       (closed)="chosen.emit('stay')"
     >
       <div class="grid gap-3 [overflow-wrap:anywhere]">
         <h2 class="text-sm font-semibold leading-5">{{ view().title }}</h2>
-        <p class="text-sm leading-5" [attr.role]="view().alert ? 'alert' : 'status'">
+        <p
+          class="text-sm leading-5"
+          [attr.role]="view().alert ? 'alert' : 'status'"
+        >
           {{ view().text }}
         </p>
         <div class="flex flex-wrap justify-end gap-2">

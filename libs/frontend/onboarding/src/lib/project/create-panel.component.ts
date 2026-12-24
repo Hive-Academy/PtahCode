@@ -50,7 +50,12 @@ let nextCreateId = 0;
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <form class="grid min-w-0 gap-3" novalidate (submit)="submit($event)">
+    <form
+      [id]="formId()"
+      class="grid min-w-0 gap-3"
+      novalidate
+      (submit)="submit($event)"
+    >
       <label class="grid gap-1 text-xs leading-4" [for]="id + '-name'"
         >Name
         <input
@@ -282,15 +287,12 @@ let nextCreateId = 0;
           {{ refusal() }}
         </p>
       }
-      <div>
-        <button type="submit" ptahButton variant="primary" [busy]="busy()">
-          Create {{ draft().visibility }} repository
-        </button>
-      </div>
     </form>
   `,
 })
 export class CreatePanelComponent {
+  /** The submit button is in the footer of the step and names this form. */
+  public readonly formId = input.required<string>();
   public readonly draft = input<CreateRepositoryDraft>({
     ownerChoiceId: '',
     name: '',
@@ -407,12 +409,6 @@ export class CreatePanelComponent {
 
   public focusDestination(): void {
     this.destination().focus();
-  }
-
-  public focusSubmit(): void {
-    this.host.nativeElement
-      .querySelector<HTMLButtonElement>('button[type="submit"]')
-      ?.focus();
   }
 
   private focusInOptions(element: HTMLElement | null): void {

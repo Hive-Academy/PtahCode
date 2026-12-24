@@ -453,3 +453,12 @@ The 8 lint errors "Static imports of lazy-loaded libraries" came from an old Nx 
 | AM3 | No clean branch: the user approved a push of this branch as it is |
 | AM4 | The user wants no further review and no test work for this pull request. The coordinator runs only the type and template checks and the build that the dev instance needs. The push hook and CI stay active. The final security review of C8 does not run; the pull request says so |
 | AM5 | No separate task for the test that writes to the real settings folder |
+
+### Trial result, 2026-12-24
+
+| - | ------ |
+| - | ------ |
+| AN1 | The user asked for one main action in the footer: Clone and Create move from the form to the footer, at the place of Continue. The form names the button with the `form` attribute |
+| AN2 | The user asked for a centered card: the setup card is in the middle of the free height. A card that is higher than the window starts at the top |
+| AN3 | Coordinator decision that follows from AN1: the repository list has its own scroll area, so "Save in" stays near the footer |
+| AN4 | Defect from the trial: a folder never opened after a clone, because the window sent the activation key with two extra fields and the strict host schema refused it. The window now sends only the two key fields |

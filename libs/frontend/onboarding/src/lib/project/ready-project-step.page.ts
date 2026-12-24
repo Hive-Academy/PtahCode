@@ -151,7 +151,9 @@ const COPY_FAILED = "Couldn't copy. Select the text and copy it yourself.";
                   (change)="switchFolder($event)"
                 >
                   @if (workspace.activeIndex() < 0) {
-                    <option value="-1" selected disabled>Choose a folder</option>
+                    <option value="-1" selected disabled>
+                      Choose a folder
+                    </option>
                   }
                   @for (
                     folder of workspace.folders();
@@ -232,7 +234,9 @@ const COPY_FAILED = "Couldn't copy. Select the text and copy it yourself.";
           (chosen)="onDeferred($event)"
         />
         @if (store.operationRefusal(); as text) {
-          <p class="text-sm leading-5 text-state-err" role="alert">{{ text }}</p>
+          <p class="text-sm leading-5 text-state-err" role="alert">
+            {{ text }}
+          </p>
         }
 
         @if (workspace.active() && store.github.available()) {
@@ -320,9 +324,14 @@ const COPY_FAILED = "Couldn't copy. Select the text and copy it yourself.";
             (action)="onSetup($event)"
           />
           @if (store.formReady()) {
-            <section class="p-4" data-glass-surface="content" [attr.aria-label]="title()">
+            <section
+              class="p-4"
+              data-glass-surface="content"
+              [attr.aria-label]="title()"
+            >
               @if (store.view() === 'clone') {
                 <ptah-clone-panel
+                  [formId]="formId"
                   [search]="store.search()"
                   [repositories]="store.repositories()"
                   [pastedRepository]="store.pasted()"
@@ -345,6 +354,7 @@ const COPY_FAILED = "Couldn't copy. Select the text and copy it yourself.";
                 />
               } @else {
                 <ptah-create-panel
+                  [formId]="formId"
                   [draft]="store.draft()"
                   [owners]="store.owners()"
                   [organizationsFailed]="store.organizationsFailed()"
@@ -362,6 +372,19 @@ const COPY_FAILED = "Couldn't copy. Select the text and copy it yourself.";
             </section>
           }
         }
+      }
+      @if (submitAction(); as action) {
+        <button
+          stepAction
+          type="submit"
+          ptahButton
+          variant="primary"
+          [attr.form]="formId"
+          [attr.aria-label]="action.name"
+          [busy]="store.formBusy()"
+        >
+          {{ action.label }}
+        </button>
       }
     </ptah-ready-step-frame>
     <ptah-leave-operation-dialog
@@ -383,6 +406,7 @@ export class ReadyProjectStepPage {
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly injector = inject(Injector);
   protected readonly busyText = BUSY_TEXT;
+  protected readonly formId = 'project-step-form';
   protected readonly icons = {
     back: ArrowLeft,
     busy: LoaderCircle,
@@ -406,14 +430,44 @@ export class ReadyProjectStepPage {
     () => this.store.operation()?.opened === true,
   );
   protected readonly title = computed(() =>
-    this.store.view() === 'create' ? 'Create a repository' : 'Clone from GitHub',
+    this.store.view() === 'create'
+      ? 'Create a repository'
+      : 'Clone from GitHub',
   );
   protected readonly canContinue = computed(() => {
     if (!this.workspace.active() || this.workspace.opening()) return false;
     if (this.store.view() === 'choices') return true;
     return this.opened() && this.store.accessBlock() === null;
   });
+  private readonly formShown = computed(
+    () =>
+      this.workspace.hasProjectStep &&
+      this.store.view() !== 'choices' &&
+      !this.store.operation() &&
+      this.store.formReady(),
+  );
+  /** The one primary action of the form. It sits in the footer, where Continue shows later. */
+  protected readonly submitAction = computed<{
+    readonly label: string;
+    readonly name: string;
+  } | null>(() => {
+    if (!this.formShown()) return null;
+    if (this.store.view() === 'create') {
+      const label = `Create ${this.store.draft().visibility} repository`;
+      return { label, name: label };
+    }
+    const repository =
+      this.store.targetChanged()?.repository ?? this.store.selected();
+    return repository
+      ? {
+          label: 'Clone',
+          name: `Clone ${repository.owner}/${repository.name}`,
+        }
+      : null;
+  });
   protected readonly reason = computed(() => {
+    if (this.formShown())
+      return this.submitAction() ? '' : 'Choose a repository.';
     const block = this.store.accessBlock();
     if (block === 'question') return 'Answer the Git access question.';
     if (block === 'checking') return 'Checking Git access.';
@@ -687,9 +741,10 @@ export class ReadyProjectStepPage {
     await this.store.chooseDestination();
     this.afterRender(() => {
       if (this.clonePanel() && !this.store.destinationError())
-        this.clonePanel()?.focusSubmit();
-      else
-        (this.clonePanel() ?? this.createPanel())?.focusDestination();
+        this.host.nativeElement
+          .querySelector<HTMLButtonElement>('footer button[type="submit"]')
+          ?.focus();
+      else (this.clonePanel() ?? this.createPanel())?.focusDestination();
     });
   }
 

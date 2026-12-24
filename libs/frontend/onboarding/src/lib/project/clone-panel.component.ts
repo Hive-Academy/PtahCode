@@ -38,6 +38,7 @@ function sameRepository(a: GithubRepositoryRef, b: GithubRepositoryRef) {
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <form
+      [id]="formId()"
       class="grid min-w-0 gap-3"
       novalidate
       (submit)="submit($event)"
@@ -117,7 +118,8 @@ function sameRepository(a: GithubRepositoryRef, b: GithubRepositoryRef) {
         </div>
         <fieldset [id]="id + '-repositories'">
           <legend class="sr-only">Your repositories</legend>
-          <div class="grid gap-2">
+          <!-- Its own scroll area, so the folder field stays near the footer. -->
+          <div class="grid max-h-60 gap-2 overflow-y-auto p-1">
             @for (
               repository of repositories();
               track repository.owner + '/' + repository.name
@@ -247,24 +249,13 @@ function sameRepository(a: GithubRepositoryRef, b: GithubRepositoryRef) {
             {{ refusal() }}
           </p>
         }
-        <div>
-          <button
-            type="submit"
-            ptahButton
-            variant="primary"
-            [attr.aria-label]="
-              'Clone ' + repository.owner + '/' + repository.name
-            "
-            [busy]="busy()"
-          >
-            Clone
-          </button>
-        </div>
       }
     </form>
   `,
 })
 export class ClonePanelComponent {
+  /** The submit button is in the footer of the step and names this form. */
+  public readonly formId = input.required<string>();
   public readonly search = input('');
   public readonly repositories = input<readonly GithubRepositorySummary[]>([]);
   public readonly pastedRepository = input<GithubRepositoryRef | null>(null);
@@ -386,12 +377,6 @@ export class ClonePanelComponent {
 
   public focusDestination(): void {
     this.destination()?.focus();
-  }
-
-  public focusSubmit(): void {
-    this.host.nativeElement
-      .querySelector<HTMLButtonElement>('button[type="submit"]')
-      ?.focus();
   }
 
   /** Index in the repository list. The row from the search text does not count. */

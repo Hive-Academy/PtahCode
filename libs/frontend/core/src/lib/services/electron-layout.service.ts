@@ -443,7 +443,9 @@ export class ElectronLayoutService implements MessageHandler {
         activationId: attempt.activationId,
       });
       if (begin.activation?.activationId === attempt.activationId) {
-        attempt.key = begin.activation;
+        // The host schema is strict: a key with the other result fields is refused.
+        const { activationId, generation } = begin.activation;
+        attempt.key = { activationId, generation };
       }
       if (
         !wanted() ||
