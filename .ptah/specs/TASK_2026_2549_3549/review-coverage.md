@@ -149,7 +149,7 @@ T/areas/*.review.md and *.security.md (12-22 area reviews) are checked in sectio
 | round1-final B1: local chat fails with skills | CLOSED | S/review-lastfix.md answer 3 (fixed for 32,768 windows; 8,192 case stays a minor) |
 | round1-final M1: slash command raises mode | CLOSED | S/review-lastfix.md answer 2 |
 | round1-final M2: card omits resolved values | CLOSED | through lastfix 1 and 2 |
-| round1-final M3: mode change misses running lanes/children | OPEN | accepted by decisions.md row 45 (running lanes keep their mode); behavior not changed |
+| round1-final M3: mode change misses running lanes/children | ACCEPTED | accepted, same as main, follow-up (decisions.md row 45) |
 | round1-child2 M1: registry update refuses stop | CLOSED | S/review-round1-final.md answer 1 (generation per tab ID) |
 | whole B1: enforce routing drops Pi lane | CLOSED | S/review-wholefix.md:7 |
 | whole M1: failed inference loses cost/coverage | CLOSED | S/review-wholefix-2.md "Fixed" item 2; wholefix-3 |
@@ -264,5 +264,5 @@ No Critical or High finding. Permissions review and security 2-5-8 have Minor fi
 
 ## D. Totals (section B findings)
 
-CLOSED 146, OPEN 1, NOT PROVEN 0, of which area reviews 24. The count includes the Critical of section C. Overlapping findings from two reports count twice.
+CLOSED 146, ACCEPTED 1, OPEN 0, NOT PROVEN 0, of which area reviews 24. The count includes the Critical of section C. Overlapping findings from two reports count twice.
 The fixes after the review are summarized in review-fix-batches.md.
