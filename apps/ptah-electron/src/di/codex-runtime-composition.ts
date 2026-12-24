@@ -1122,7 +1122,7 @@ function createElectronCodexAdapterPorts(
     // After a restart the registry is empty. A resumed limited child takes its
     // stored limit again before any turn or lane can start; a failure refuses
     // the resume.
-    restoreChildLimit: (sessionId, tab) =>
+    restoreChildLimit: (sessionId, tab, callerLevel) =>
       restoreChildLimit({
         store: metadataStore,
         registry: container.isRegistered(
@@ -1135,7 +1135,11 @@ function createElectronCodexAdapterPorts(
           : undefined,
         sessionId,
         routingId: tab ?? sessionId,
+        callerLevel,
       }),
+    persistChildUserLevel: async (sessionId, level) => {
+      await metadataStore.setChildUserLevel(sessionId, level);
+    },
     resolveRuntime: (scope, _consumer) => {
       return billingAuth.guardChatRuntime(
         scope.resolve<CodexRuntime>(CODEX_RUNTIME_TOKENS.Runtime),

@@ -29,6 +29,9 @@ import { CodexChatApprovalSink } from './codex-chat-approval-sink';
 import { SessionTurnStateRegistry } from '../helpers/session-turn-state.registry';
 import { SessionIdResolvedCallbackRegistry } from '../helpers/session-id-resolved-callback-registry';
 import { SessionAdmissionRefusedError } from '../errors/session-admission-refused.error';
+import { restoreChildLimit } from '../permission/restore-child-limit';
+import { UnattendedSessionPolicyRegistry } from '../permission/unattended-session-policy.registry';
+import type { ChildSessionLevel } from '../permission/child-limit-record';
 
 const id = SessionId.from('11111111-1111-4111-8111-111111111111');
 const tabId = SessionId.from('22222222-2222-4222-8222-222222222222');
@@ -596,7 +599,7 @@ describe('CodexChatAdapter', () => {
         return undefined as never;
       });
       await h.adapter.resumeSession(id, { tabId });
-      expect(h.ports.restoreChildLimit).toHaveBeenCalledWith(id, tabId);
+      expect(h.ports.restoreChildLimit).toHaveBeenCalledWith(id, tabId, undefined);
       expect(order[0]).toBe('restore');
       expect(order.indexOf('restore')).toBeLessThan(order.indexOf('admit'));
       if (order.includes('turn')) {
@@ -656,18 +659,146 @@ describe('CodexChatAdapter', () => {
       await h.adapter.closeSession(id);
     });
 
-    it('keeps a level that the caller gives for the resume', async () => {
+    function childHarness(
+      row: { childLimit?: unknown; workingDirectory: string },
+      parent: { level?: ChildSessionLevel },
+      registry = new UnattendedSessionPolicyRegistry(),
+    ) {
       const h = setup();
-      h.ports.restoreChildLimit = jest.fn(async () => ({
-        release: jest.fn(),
-        level: 'plan' as const,
-      }));
-      await h.adapter.resumeSession(id, { tabId, permissionLevel: 'ask' });
-      expect((h.ports.profile as jest.Mock).mock.calls[0]?.[0]).toEqual(
-        expect.objectContaining({ permissionLevel: 'ask' }),
+      const store = { get: jest.fn(async () => row) };
+      registry.setParentLevelResolver((routingId) =>
+        routingId === 'parent-tab' ? parent.level : undefined,
       );
+      h.ports.restoreChildLimit = jest.fn((sessionId, tab, callerLevel) =>
+        restoreChildLimit({ store, registry, sessionId, routingId: tab ?? sessionId, callerLevel }),
+      );
+      h.ports.persistChildUserLevel = jest.fn(async (_sessionId, level) => {
+        if (row.childLimit) row.childLimit = { ...row.childLimit as object, userLevel: level };
+      });
+      return { ...h, store, registry };
+    }
+
+    const childRow = (level: string) => ({
+      workingDirectory: '/work/tree',
+      childLimit: {
+        version: 1, level, writableRoot: '/work/tree', parentRoutingId: 'parent-tab',
+        childLabel: 'child', bashAllowlist: ['git status'], denyWindowMs: 0,
+      },
+    });
+
+    it.each([
+      ['plan', 'yolo', 'plan'],
+      ['auto-edit', 'ask', 'ask'],
+      ['yolo', 'plan', 'plan'],
+    ] as const)('clamps caller %s / %s to %s through the shared resolver', async (parentLevel, callerLevel, expected) => {
+      const h = childHarness(childRow('ask'), { level: parentLevel });
+      await h.adapter.resumeSession(id, { tabId, permissionLevel: callerLevel });
+      expect(h.ports.restoreChildLimit).toHaveBeenCalledWith(id, tabId, callerLevel);
+      expect(h.ports.profile).toHaveBeenCalledWith(expect.objectContaining({ permissionLevel: expected }), id);
+      expect(h.registry.get(tabId)?.limitedByChild).toBe(true);
       await h.adapter.closeSession(id);
     });
+
+    it.each([
+      ['ask', 'yolo'],
+      ['yolo', 'plan'],
+    ] as const)('follows a parent changed from %s to %s after Stop', async (initial, changed) => {
+      const parent: { level: ChildSessionLevel } = { level: initial };
+      const h = childHarness(childRow(initial === 'yolo' ? 'unlimited' : initial), parent);
+      await h.adapter.resumeSession(id, { tabId });
+      expect(h.ports.profile).toHaveBeenLastCalledWith(expect.objectContaining({ permissionLevel: initial }), id);
+      await h.adapter.closeSession(id);
+      parent.level = changed;
+      h.ports.createScope = setup().ports.createScope;
+      await h.adapter.resumeSession(id, { tabId });
+      expect(h.ports.profile).toHaveBeenLastCalledWith(expect.objectContaining({ permissionLevel: changed }), id);
+      if (changed === 'yolo') {
+        expect(h.registry.get(tabId)).toBeUndefined();
+        expect(await (h.ports.restoreChildLimit as jest.Mock).mock.results.at(-1)?.value).toEqual({ release: undefined, level: 'yolo' });
+        expect(h.ports.presentation.present).not.toHaveBeenCalled();
+      } else {
+        expect(h.registry.get(tabId)).toMatchObject({ limitedByChild: true, writableRoot: '/work/tree', bashAllowlist: ['git status'] });
+      }
+      await h.adapter.closeSession(id);
+    });
+
+    it.each([false, true])('persists user changes in both directions over Stop (restart=%s)', async (restart) => {
+      for (const [parentLevel, userLevel] of [['plan', 'yolo'], ['yolo', 'plan']] as const) {
+        const row = childRow('ask');
+        const parent = { level: parentLevel };
+        const first = childHarness(row, parent);
+        await first.adapter.resumeSession(id, { tabId });
+        await first.adapter.setSessionPermissionLevel(id, userLevel);
+        expect(first.ports.persistChildUserLevel).toHaveBeenCalledWith(id, userLevel);
+        expect(first.store.get).toHaveBeenCalledWith(id);
+        expect(first.ports.persistChildUserLevel).not.toHaveBeenCalledWith(tabId, userLevel);
+        await first.adapter.closeSession(id);
+        const resumed = restart ? childHarness(row, parent) : first;
+        if (!restart) resumed.ports.createScope = setup().ports.createScope;
+        expect(resumed.registry.get(tabId)).toBeUndefined();
+        await resumed.adapter.resumeSession(id, { tabId });
+        expect(resumed.ports.profile).toHaveBeenLastCalledWith(expect.objectContaining({ permissionLevel: userLevel }), id);
+        expect(resumed.registry.get(tabId)?.limitedByChild).toBe(userLevel === 'plan' ? true : undefined);
+        await resumed.adapter.closeSession(id);
+      }
+    });
+
+    it.each(['ask', 'auto-edit', 'plan', 'unlimited'])('uses the stored %s level when the parent is unreadable after restart', async (level) => {
+      const h = childHarness(childRow(level), {});
+      await h.adapter.resumeSession(id, { tabId });
+      expect(h.ports.profile).toHaveBeenCalledWith(expect.objectContaining({ permissionLevel: level === 'unlimited' ? 'yolo' : level }), id);
+      expect(h.registry.get(tabId)?.limitedByChild).toBe(level === 'unlimited' ? undefined : true);
+      await h.adapter.closeSession(id);
+    });
+
+    it('limits a damaged record to ask even with a yolo parent and caller', async () => {
+      const h = childHarness({ childLimit: { version: 99 }, workingDirectory: '/work/tree' }, { level: 'yolo' });
+      await h.adapter.resumeSession(id, { tabId, permissionLevel: 'yolo' });
+      expect(h.ports.profile).toHaveBeenCalledWith(expect.objectContaining({ permissionLevel: 'ask' }), id);
+      expect(h.registry.get(tabId)).toMatchObject({ limitedByChild: true, writableRoot: '/work/tree', bashAllowlist: [] });
+      await h.adapter.closeSession(id);
+    });
+
+    it('keeps the caller level for a session without a child record', async () => {
+      const h = childHarness({ workingDirectory: '/work/tree' }, { level: 'plan' });
+      await h.adapter.resumeSession(id, { tabId, permissionLevel: 'yolo' });
+      expect(h.ports.profile).toHaveBeenCalledWith(expect.objectContaining({ permissionLevel: 'yolo' }), id);
+      expect(h.registry.get(tabId)).toBeUndefined();
+      await h.adapter.closeSession(id);
+    });
+
+    it('logs a failed user-level write without failing the native change', async () => {
+      const h = childHarness(childRow('ask'), { level: 'ask' });
+      const error = new Error('write unavailable');
+      h.ports.persistChildUserLevel = jest.fn(async () => { throw error; });
+      await h.adapter.resumeSession(id, { tabId });
+      await expect(h.adapter.setSessionPermissionLevel(id, 'yolo')).resolves.toBeUndefined();
+      expect(h.context.updateNextTurn).toHaveBeenCalledWith({ permissionLevel: 'yolo' });
+      expect(h.ports.logger.warn).toHaveBeenCalledWith(expect.stringContaining('child'), error);
+      await h.adapter.closeSession(id);
+    });
+
+    it('does not persist a user level when the native change fails', async () => {
+      const h = childHarness(childRow('ask'), { level: 'ask' });
+      await h.adapter.resumeSession(id, { tabId });
+      h.context.updateNextTurn.mockRejectedValueOnce(new Error('closed'));
+      await expect(h.adapter.setSessionPermissionLevel(id, 'yolo')).rejects.toThrow();
+      expect(h.ports.persistChildUserLevel).not.toHaveBeenCalled();
+      await h.adapter.closeSession(id);
+    });
+
+    it.each(['default', 'acceptEdits', 'bypassPermissions'] as const)(
+      'still refuses the SDK alias %s and stores nothing',
+      async (alias) => {
+        const h = childHarness(childRow('ask'), { level: 'ask' });
+        await h.adapter.resumeSession(id, { tabId });
+        await expect(h.adapter.setSessionPermissionLevel(id, alias)).rejects.toMatchObject({
+          code: 'unsupported',
+        });
+        expect(h.ports.persistChildUserLevel).not.toHaveBeenCalled();
+        await h.adapter.closeSession(id);
+      },
+    );
 
     it('does not read a limit for a new session', async () => {
       const h = setup();

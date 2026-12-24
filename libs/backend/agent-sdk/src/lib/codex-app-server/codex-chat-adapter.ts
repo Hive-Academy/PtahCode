@@ -131,14 +131,20 @@ export interface CodexChatAdapterPorts {
   checkOptions(config: AgentSessionResumeConfig): void;
   /**
    * Restores the stored limit of a child session on resume, before the profile
-   * is built and the resume is admitted. Returns the stored level and the
+   * is built and the resume is admitted. Returns the resolved level and the
    * release of the registered limit, or `undefined` when the session has no
    * limit. A rejection refuses the resume (fail closed).
    */
   restoreChildLimit?(
     sessionId: SessionId,
     tabId: string | undefined,
+    callerLevel?: RestoredChildLimit['level'],
   ): Promise<RestoredChildLimit | undefined>;
+  /** Persist the user's child-tab choice under the native thread id. */
+  persistChildUserLevel?(
+    sessionId: SessionId,
+    level: RestoredChildLimit['level'],
+  ): Promise<void>;
   /** Build a validated profile from this session (never focused provider state).
    * Load native resume identity, enforce immutable home/workspace/provider, and
    * reject unsupported caller options rather than dropping them. */
@@ -472,7 +478,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
       // the saved level of the user, and before the admission, so no turn and
       // no lane can start without the limit.
       const restoredLimit = resumeId
-        ? await this.restoreChildLimit(resumeId, config.tabId)
+        ? await this.restoreChildLimit(resumeId, config.tabId, config.permissionLevel)
         : undefined;
       releaseChildLimit = restoredLimit?.release;
       this.checkOpening(opening, generation);
@@ -481,7 +487,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
           ? (({ clientMessageId: _clientMessageId, ...rest }) => rest)(config)
           : config;
       const profileConfig =
-        restoredLimit && baseConfig.permissionLevel === undefined
+        restoredLimit
           ? { ...baseConfig, permissionLevel: restoredLimit.level }
           : baseConfig;
       const resolved = await this.prepareProfile(profileConfig, resumeId);
@@ -697,10 +703,11 @@ export class CodexChatAdapter implements NativeChatAdapter {
   private async restoreChildLimit(
     sessionId: SessionId,
     tabId: string | undefined,
+    callerLevel?: RestoredChildLimit['level'],
   ): Promise<RestoredChildLimit | undefined> {
     if (!this.ports.restoreChildLimit) return undefined;
     try {
-      return await this.ports.restoreChildLimit(sessionId, tabId);
+      return await this.ports.restoreChildLimit(sessionId, tabId, callerLevel);
     } catch (error) {
       throw Object.assign(
         new CodexChatAdapterError('unavailable', 'child limit', { cause: error }),
