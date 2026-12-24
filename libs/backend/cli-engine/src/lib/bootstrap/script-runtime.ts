@@ -88,21 +88,18 @@ export function findHostScriptRuntime(
 
 /**
  * Tell the code execution engine which runtime to try first. It does nothing
- * for a run from a checkout. A packaged run without the runtime logs one
- * warning and keeps the host runtime.
+ * for a run from a checkout. A packaged run without the runtime states this
+ * fact to the engine, which warns once and keeps the host runtime.
  */
 export function configureHostScriptRuntime(
   warn: (message: string) => void,
   input?: HostScriptRuntimeInput,
 ): void {
   const { bundledPath, packaged } = findHostScriptRuntime(input);
-  if (!bundledPath) {
-    if (packaged) {
-      warn(
-        'The bundled script runtime is missing from this app. The host runtime is used for execute_code.',
-      );
-    }
-    return;
-  }
-  configureSandboxRuntime({ bundledPath, warn });
+  if (!bundledPath && !packaged) return;
+  configureSandboxRuntime({
+    bundledPath,
+    bundledMissing: !bundledPath,
+    warn,
+  });
 }

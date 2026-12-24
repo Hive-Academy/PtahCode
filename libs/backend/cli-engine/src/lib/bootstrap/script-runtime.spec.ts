@@ -188,11 +188,12 @@ describe('configureHostScriptRuntime', () => {
     expect(configure).toHaveBeenCalledTimes(1);
     const config = configure.mock.calls[0][0];
     expect(config.bundledPath).toBe(join(resources, 'sandbox-runtime', 'node'));
+    expect(config.bundledMissing).toBe(false);
     config.warn?.('later');
     expect(warn).toHaveBeenCalledWith('later');
   });
 
-  it('warns once and keeps the host runtime when a packaged run has no file', () => {
+  it('states the missing file to the engine when a packaged run has none', () => {
     const warn = jest.fn();
     configureHostScriptRuntime(warn, {
       resourcesPath: undefined,
@@ -200,9 +201,14 @@ describe('configureHostScriptRuntime', () => {
       platform: 'linux',
       exists: () => false,
     });
+    expect(configure).toHaveBeenCalledTimes(1);
+    const config = configure.mock.calls[0][0];
+    expect(config.bundledPath).toBeUndefined();
+    expect(config.bundledMissing).toBe(true);
+    config.warn?.('later');
+    expect(warn).toHaveBeenCalledWith('later');
+    // The engine owns the warning text: this host warns only through it.
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0][0]).toContain('missing');
-    expect(configure).not.toHaveBeenCalled();
   });
 
   it('stays silent for a run from a checkout', () => {
