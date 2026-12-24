@@ -1,22 +1,24 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   ElementRef,
   Injector,
   afterNextRender,
   computed,
   effect,
   inject,
-  viewChild,
+  signal,
+  untracked,
 } from '@angular/core';
-import { Router } from '@angular/router';
+
 import {
   CodexSignInService,
   VSCodeService,
-  onboardingReadyTarget,
+  CliSetupService,
 } from '@ptah-extension/core';
-import { LucideAngularModule, PlugZap, RefreshCw } from 'lucide-angular';
-import { OnboardingFlagService } from '../first-run/onboarding-flag.service';
+import { CliInstallStateStore } from '@ptah-extension/chat/settings-embed';
+import { LucideAngularModule, RefreshCw } from 'lucide-angular';
 import { OnboardingAnnouncerService } from '../shell/onboarding-announcer.service';
 import { ConnectionChoiceComponent } from './connection-choice.component';
 import {
@@ -31,8 +33,8 @@ import type {
   ProviderReadinessView,
 } from './provider-readiness.derive';
 import { ProviderReadinessStore } from './provider-readiness.store';
-import { ReadyStripComponent } from './ready-strip.component';
-import { readyStripSettingsWord } from './ready-strip-state';
+import { ReadyStepFrameComponent } from './ready-step-frame.component';
+import { ConnectionLiveStore } from './connection-live.store';
 import { PtahButtonDirective } from '@ptah-extension/ui';
 
 @Component({
@@ -42,145 +44,98 @@ import { PtahButtonDirective } from '@ptah-extension/ui';
     LucideAngularModule,
     ConnectionChoiceComponent,
     ProviderPanelComponent,
-    ReadyStripComponent,
+    ReadyStepFrameComponent,
     PtahButtonDirective,
   ],
   providers: [ConnectionChoiceStore],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block', 'data-testid': 'ready-connection-step' },
   template: `
-    <section aria-labelledby="ready-connection-title">
-      <ptah-ready-strip
-        class="mb-5"
-        [current]="1"
-        [connection]="store.chosen()"
-        [settings]="settingsWord()"
-      />
-      <div class="flex items-center gap-[var(--ptah-gap-heading)]">
-        <span
-          class="grid size-11 flex-none place-items-center rounded-xl border border-base-300 bg-base-200 max-[480px]:size-[38px]"
-          data-glass-surface="tile"
-          aria-hidden="true"
-        >
-          <lucide-angular
-            [img]="icons.plug"
-            class="size-[1.35rem]"
-            aria-hidden="true"
-          />
-        </span>
-        <h1
-          id="ready-connection-title"
-          tabindex="-1"
-          class="text-[1.7rem] font-semibold leading-tight tracking-tight outline-none max-[720px]:text-[1.35rem]"
-        >
-          Main connection
-        </h1>
-      </div>
-      <p
-        class="mt-2 max-w-[72ch] text-base-content-muted"
-        data-testid="ready-connection-intro"
+    <ptah-ready-step-frame
+      step="connect"
+      heading="Connect your AI"
+      lead="Pick one main connection for chat and agents."
+      [connectionName]="connectionName()"
+      [connectionState]="liveState()"
+      [canContinue]="chosenReady()"
+      [reason]="reason()"
+    >
+      <button
+        headingAction
+        ptahButton
+        variant="ghost"
+        type="button"
+        title="Check all"
+        aria-label="Check all connections again"
+        [attr.aria-disabled]="recheckBusy() || store.rechecking()"
+        (click)="recheck()"
       >
-        Ptah uses your main connection for chat and agents. Pick
-        {{ optionNames() }}, and make sure it is installed and signed in. The
-        others are optional, and you can change this later in Providers. If you
-        skip this step, you can fix it later.
-      </p>
-      <ptah-connection-choice class="mt-5">
+        <lucide-angular [img]="refreshIcon" class="size-4" aria-hidden="true" />
+      </button>
+      <ptah-connection-choice>
         <ng-template #card let-option>
           @let panel = panelOf(option);
           <ptah-provider-panel
-            [embedded]="true"
             [option]="panel.option"
             [view]="panel.view"
             [role]="panel.role"
+            [primary]="panel.role === 'main' && !choice.changed()"
+            [manual]="manual()[panel.option.id] === true"
+            (toggleManual)="toggleManual(panel.option.id)"
             [platform]="platform"
             [signInCheck]="panel.signInCheck"
             [rechecking]="store.rechecking()"
-            (recheck)="recheck()"
-            (recheckProvider)="recheckProvider(panel.option.id, panel.option.name)"
+            (recheck)="recheckProvider(panel.option.id, panel.option.name)"
+            (recheckProvider)="
+              recheckProvider(panel.option.id, panel.option.name)
+            "
+            (settledFocus)="onPanelSettledFocus(panel.option.id)"
           />
         </ng-template>
       </ptah-connection-choice>
-      @if (!chosenReady()) {
-        <p class="mt-5 text-sm text-base-content-muted">
-          You can continue without it. A warning stays on the next screens until
-          {{
-            store.chosen().provider ? store.chosen().name : 'a connection'
-          }}
-          is ready.
-        </p>
-      }
-      <div class="mt-5 flex flex-wrap items-center justify-between gap-[var(--ptah-gap-heading)]">
-        <div class="flex items-center gap-[var(--ptah-gap-controls)]">
-          <button
-            type="button"
-            ptahButton
-            [variant]="chosenReady() || choice.changed() ? 'ghost' : 'outline'"
-            [attr.aria-disabled]="store.rechecking() ? 'true' : null"
-            (click)="recheck()"
-          >
-            <lucide-angular
-              [img]="icons.refresh"
-              class="size-4"
-              aria-hidden="true"
-            />{{ store.rechecking() ? 'Checking...' : 'Re-check' }}
-          </button>
-          @if (mountReading()) {
-            <span class="text-sm text-base-content-muted"
-              >Checking your computer...</span
-            >
-          }
-        </div>
-        @if (chosenReady()) {
-          <button
-            #continueButton
-            type="button"
-            ptahButton
-            [variant]="choice.changed() ? 'ghost' : 'primary'"
-            (click)="continue()"
-          >
-            Continue
-          </button>
-        } @else {
-          <button
-            ptahButton
-            variant="ghost"
-            type="button"
-            data-testid="ready-continue-anyway"
-            (click)="continueAnyway()"
-          >
-            Continue anyway
-          </button>
-        }
-      </div>
-    </section>
+    </ptah-ready-step-frame>
   `,
 })
 export class ReadyConnectionStepPage {
   protected readonly store = inject(ProviderReadinessStore);
   protected readonly choice = inject(ConnectionChoiceStore);
-  private readonly flags = inject(OnboardingFlagService);
-  private readonly router = inject(Router);
   private readonly announcer = inject(OnboardingAnnouncerService);
   private readonly signIn = inject(CodexSignInService);
   private readonly injector = inject(Injector);
-  private readonly continueButton =
-    viewChild<ElementRef<HTMLButtonElement>>('continueButton');
-  protected readonly icons = { plug: PlugZap, refresh: RefreshCw } as const;
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly setup = inject(CliSetupService);
+  private readonly stops = inject(CliInstallStateStore);
+  private readonly destroyRef = inject(DestroyRef);
+  protected readonly refreshIcon = RefreshCw;
   protected readonly platform = inject(VSCodeService).config().platform ?? '';
-  protected readonly settingsWord = computed(() =>
-    readyStripSettingsWord(this.flags.flag().ready, false),
+  protected readonly manual = signal<Partial<Record<ProviderKind, boolean>>>(
+    {},
   );
+  protected toggleManual(id: ProviderKind): void {
+    this.manual.update((open) => ({ ...open, [id]: !open[id] }));
+  }
+  private readonly live = inject(ConnectionLiveStore);
+  protected readonly connectionName = this.live.name;
+  protected readonly liveState = this.live.state;
   protected readonly chosenReady = computed(() => {
-    const readiness = this.store.chosen().readiness;
-    // ACP checks sign-in at session open, including after onboarding.
-    return readiness?.state === 'ready' || readiness?.authenticationCheckedOnOpen === true;
+    if (this.choice.changed()) return false;
+    const state = this.liveState();
+    return (
+      state === 'Ready' ||
+      (state === 'Not verified' &&
+        this.store.chosen().readiness?.authenticationCheckedOnOpen === true)
+    );
+  });
+  protected readonly reason = computed(() => {
+    if (this.choice.changed()) return 'Confirm or cancel your choice.';
+    const chosen = this.store.chosen();
+    if (chosen.provider) return this.connectionName() + ' is not ready yet.';
+    if (chosen.selection.kind === 'other') {
+      return `You can manage ${chosen.name} in Providers.`;
+    }
+    return '';
   });
   private readonly options = inject(CONNECTION_OPTION_LIST);
-  /** "Claude Code or Codex", from the option list. */
-  protected readonly optionNames = computed(() =>
-    joinOr(this.options().map((option) => option.name)),
-  );
   /** One detail card per option, in list order. */
   protected readonly panels = computed(() => {
     const main = this.store.chosen().provider;
@@ -197,48 +152,168 @@ export class ReadyConnectionStepPage {
     if (!panel) throw new Error(`No panel for ${option.id}`);
     return panel;
   }
-  private readonly signInChecks = new Map<ProviderKind, () => Promise<boolean>>();
-  protected readonly mountReading = computed(() =>
-    this.panels().some((panel) => panel.view.state === 'checking'),
-  );
+  private readonly signInChecks = new Map<
+    ProviderKind,
+    () => Promise<boolean>
+  >();
+  private readonly queuedRechecks = new Map<ProviderKind, string>();
+  private readonly recheckBusy = signal(false);
   private focusWhenReady = false;
+  private focusFromCodex = false;
   private previousSignInStatus: string | null = null;
 
-  constructor() {
+  public constructor() {
+    this.destroyRef.onDestroy(() => this.queuedRechecks.clear());
+    effect(() => {
+      if (
+        !this.destroyRef.destroyed &&
+        !this.recheckBusy() &&
+        !this.store.rechecking() &&
+        this.queuedRechecks.size > 0
+      ) {
+        untracked(() => void this.drainNextQueuedRecheck());
+      }
+    });
     effect(() => {
       const status = this.signIn.state()?.status ?? null;
       if (status === 'succeeded' && this.previousSignInStatus !== 'succeeded') {
         this.focusWhenReady = true;
+        this.focusFromCodex = true;
         void this.store.recheckCodex();
       }
       this.previousSignInStatus = status;
     });
     effect(() => {
       if (this.focusWhenReady && this.chosenReady()) {
+        const fromCodex = this.focusFromCodex;
         this.focusWhenReady = false;
-        this.focusContinue();
+        this.focusFromCodex = false;
+        this.focusContinue(fromCodex);
       }
     });
     void this.store.refresh('mount');
   }
 
   protected async recheck(): Promise<void> {
-    if (this.store.rechecking()) return;
+    if (this.recheckBusy() || this.store.rechecking()) return;
+    this.recheckBusy.set(true);
     this.focusWhenReady = !this.chosenReady();
-    await this.store.refresh('recheck');
-    for (const panel of this.panels())
-      this.announce(panel.option.name, panel.view);
-    if (this.focusWhenReady && this.chosenReady()) {
-      this.focusWhenReady = false;
-      this.focusContinue();
-    } else this.focusWhenReady = false;
+    this.focusFromCodex = false;
+    try {
+      await Promise.all(
+        this.panels().map((panel) => {
+          const run = this.setup.installState(panel.option.id)();
+          return run?.status === 'running' || run?.errorCode === 'kill-failed'
+            ? this.setup.refreshState(panel.option.id)
+            : Promise.resolve();
+        }),
+      );
+      if (this.destroyRef.destroyed) return;
+      await this.store.refresh('recheck');
+      if (this.destroyRef.destroyed) return;
+      for (const panel of this.panels()) {
+        this.recordKillFailedIfMissing(panel.option.id, panel.view);
+        this.announce(panel.option.name, panel.view);
+      }
+      if (this.focusWhenReady && this.chosenReady()) {
+        this.focusWhenReady = false;
+        this.focusContinue(false);
+      } else this.focusWhenReady = false;
+    } finally {
+      this.recheckBusy.set(false);
+    }
+    if (!this.destroyRef.destroyed) {
+      await this.drainNextQueuedRecheck();
+    }
   }
 
   /** A card's own Re-check: re-reads that provider only, then reports it. */
-  protected async recheckProvider(kind: ProviderKind, name: string): Promise<void> {
-    if (this.store.rechecking()) return;
-    await this.store.recheckProvider(kind);
-    this.announce(name, this.store.readiness(kind));
+  protected async recheckProvider(
+    kind: ProviderKind,
+    name: string,
+  ): Promise<void> {
+    if (this.recheckBusy() || this.store.rechecking()) {
+      this.queuedRechecks.set(kind, name);
+      return;
+    }
+    await this.runProviderRecheck(kind, name);
+  }
+
+  private async drainNextQueuedRecheck(): Promise<void> {
+    if (
+      this.destroyRef.destroyed ||
+      this.recheckBusy() ||
+      this.store.rechecking()
+    ) {
+      return;
+    }
+    const first = this.queuedRechecks.entries().next();
+    if (first.done) return;
+    const [kind, name] = first.value;
+    this.queuedRechecks.delete(kind);
+    await this.runProviderRecheck(kind, name);
+  }
+
+  private async runProviderRecheck(
+    kind: ProviderKind,
+    name: string,
+  ): Promise<void> {
+    this.recheckBusy.set(true);
+    try {
+      let next: [ProviderKind, string] | undefined = [kind, name];
+      while (next) {
+        const [currentKind, currentName] = next;
+        await this.store.recheckProvider(currentKind);
+        if (this.destroyRef.destroyed) return;
+        const view = this.store.readiness(currentKind);
+        this.recordKillFailedIfMissing(currentKind, view);
+        this.announce(currentName, view);
+        const first = this.queuedRechecks.entries().next();
+        if (first.done) {
+          next = undefined;
+        } else {
+          next = first.value;
+          this.queuedRechecks.delete(next[0]);
+        }
+      }
+    } finally {
+      this.recheckBusy.set(false);
+    }
+  }
+
+  private recordKillFailedIfMissing(
+    kind: ProviderKind,
+    view: ProviderReadinessView,
+  ): void {
+    const run = this.setup.installState(kind)();
+    if (
+      view.state === 'missing' &&
+      run &&
+      run.status !== 'running' &&
+      run.errorCode === 'kill-failed'
+    ) {
+      this.stops.markKillFailedChecked(run.runId);
+    }
+  }
+
+  protected onPanelSettledFocus(kind: ProviderKind): void {
+    afterNextRender(
+      () => {
+        const doc = this.host.nativeElement.ownerDocument;
+        const active = doc.activeElement;
+        if (active && active !== doc.body) return;
+        if (this.chosenReady() && this.store.chosen().provider === kind) {
+          this.host.nativeElement
+            .querySelector<HTMLButtonElement>('footer button[variant="primary"]')
+            ?.focus();
+          return;
+        }
+        this.host.nativeElement
+          .querySelector<HTMLInputElement>(`#connect-radio-${kind}`)
+          ?.focus();
+      },
+      { injector: this.injector },
+    );
   }
 
   /** The guide's sign-in watch check for one card: re-reads that provider only. */
@@ -265,34 +340,26 @@ export class ReadyConnectionStepPage {
     this.announcer.announce(message);
   }
 
-  private focusContinue(): void {
-    afterNextRender(() => this.continueButton()?.nativeElement.focus(), {
-      injector: this.injector,
-    });
+  private focusContinue(fromBackgroundCodex = false): void {
+    afterNextRender(
+      () => {
+        const doc = this.host.nativeElement.ownerDocument;
+        const active = doc.activeElement;
+        if (
+          fromBackgroundCodex &&
+          active &&
+          active !== doc.body &&
+          !active.closest('[data-testid="ready-codex-panel"]')
+        ) {
+          return;
+        }
+        this.host.nativeElement
+          .querySelector<HTMLButtonElement>('footer button[variant="primary"]')
+          ?.focus();
+      },
+      {
+        injector: this.injector,
+      },
+    );
   }
-
-  protected continue(): void {
-    if (!this.chosenReady()) return;
-    this.flags.markReady('connectionAt');
-    this.toSettings();
-  }
-
-  protected continueAnyway(): void {
-    this.flags.markReady('skippedAt');
-    this.toSettings();
-  }
-
-  private toSettings(): void {
-    void this.router.navigate([
-      '/onboarding',
-      ...onboardingReadyTarget('settings').subPath,
-    ]);
-  }
-}
-
-/** "A", "A or B", "A, B or C". */
-function joinOr(names: readonly string[]): string {
-  return names.length < 2
-    ? (names[0] ?? '')
-    : `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}`;
 }

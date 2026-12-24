@@ -32,6 +32,7 @@ import {
   type ProvidersConnectionDraft,
   type ProvidersEditContext,
   type ProvidersExternalAuthAction,
+  type RequestedDrawerSettled,
 } from '@ptah-extension/core';
 import { isProviderSessionProviderId } from '@ptah-extension/shared';
 import type {
@@ -890,6 +891,12 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
   /** Opens the requested connection drawer once the connection list is ready (Electron only: Accounts is D34). */
   readonly requestedDrawer = input<ProvidersSettingsDrawerRequest | null>(null);
   readonly requestedDrawerConsumed = output<void>();
+  /**
+   * The outcome of a drawer request: `opened`, or `unavailable` when the list
+   * failed or has no such connection. A request that waits on a failed list can
+   * still report `opened` after the list loads.
+   */
+  readonly requestedDrawerSettled = output<RequestedDrawerSettled>();
   protected readonly codexConnectionPresent = computed(
     () =>
       this.state
@@ -1554,21 +1561,24 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
     // Drawer deep link (onboarding named-account link): open the Claude drawer on the requested tab once the
     // connections are ready. Same per-request guard as above: closing the drawer while the request stays bound does
     // not reopen it; clearing the input and setting it again does. Not Electron: the Accounts tab does not exist.
-    let drawerOpenedFor = '';
+    let drawerOpenedFor: ProvidersSettingsDrawerRequest | null = null;
+    let drawerFailedFor: ProvidersSettingsDrawerRequest | null = null;
     effect(() => {
       if (!this.accountsAvailable) return;
       const request = this.requestedDrawer();
       if (!request) {
-        drawerOpenedFor = '';
+        drawerOpenedFor = null;
+        drawerFailedFor = null;
         return;
       }
-      const key = `${'providerId' in request ? request.providerId : request.connection}:${request.tab}`;
-      if (
-        key === drawerOpenedFor ||
-        this.state.connections().status !== 'ready'
-      )
-        return;
-      drawerOpenedFor = key;
+      const status = this.state.connections().status;
+      if (request === drawerOpenedFor) return;
+      if (status === 'error' && request !== drawerFailedFor) {
+        drawerFailedFor = request;
+        untracked(() => this.requestedDrawerSettled.emit('unavailable'));
+      }
+      if (status !== 'ready') return;
+      drawerOpenedFor = request;
       untracked(() => {
         const connection = (this.state.connections().data ?? []).find(
           (entry) =>
@@ -1585,6 +1595,7 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
           this.focusConnectionsSection();
           this.requestedDrawerConsumed.emit();
         }
+        this.requestedDrawerSettled.emit(connection ? 'opened' : 'unavailable');
       });
     });
     afterRenderEffect(() => {

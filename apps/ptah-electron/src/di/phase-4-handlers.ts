@@ -16,6 +16,7 @@
 import { instanceCachingFactory, type DependencyContainer } from 'tsyringe';
 import { app } from 'electron';
 import { registerBotsComposition } from './register-bots-composition';
+import { resolveForPr } from './github-setup-composition';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -166,7 +167,12 @@ export function registerPhase4Handlers(
   const gitSpawner = container.isRegistered(SDK_TOKENS.SDK_PROCESS_SPAWNER)
     ? container.resolve<IProcessSpawner>(SDK_TOKENS.SDK_PROCESS_SPAWNER)
     : undefined;
-  const gitInfoService = new GitInfoService(logger, gitSpawner);
+  const gitInfoService = new GitInfoService(
+    logger,
+    gitSpawner,
+    undefined,
+    () => resolveForPr(container),
+  );
   container.register(TOKENS.GIT_INFO_SERVICE, {
     useValue: gitInfoService,
   });

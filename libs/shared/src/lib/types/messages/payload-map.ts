@@ -12,6 +12,7 @@ import type { SetupGenerationWorkflow } from '../rpc/rpc-setup.types';
 import type { ChatQueuedMessageStateEvent } from '../rpc/rpc-chat.types';
 import type { CodexLoginState } from '../rpc/rpc-auth.types';
 import type { CliInstallState } from '../rpc/rpc-cli-setup.types';
+import type { GithubSetupPush } from '../rpc/rpc-github-setup.types';
 
 import type {
   ChatAgentActivityPayload,
@@ -513,6 +514,7 @@ export interface MessagePayloadMap {
   'library:changed': LibraryChangedPayload;
   'machines:event': MachinesEventPayload;
   'machines:state': MachinesStatePayload;
+  'github:setupChanged': GithubSetupPush;
   'chat:sendMessage:response': MessageResponse;
   'chat:newSession:response': MessageResponse;
   'chat:switchSession:response': MessageResponse;

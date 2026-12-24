@@ -497,6 +497,8 @@ const reviewed: Record<string, Review> = {
       reviewedSafe:
         'ReviewLaneSettingsStore.update writes only review.lanes.v1 (review-lane-settings.store.ts:28,70). The lanes object is the value, never a permission key.',
     },
+  'handlers/workspace-activation.ts › BoundedActivationRecords.put › set:dynamic':
+    { count: 1, nonRpcCaller: 'BoundedActivationRecords.put' },
   'handlers/workspace-rpc.handlers.ts › WorkspaceRpcHandlers.deferSessionImport › set:dynamic':
     { count: 2, nonRpcCaller: 'WorkspaceRpcHandlers.deferSessionImport' },
   'handlers/agent-config/cli-lane-defaults-config.ts › saveCliLaneDefaults › setConfiguration:dynamic':

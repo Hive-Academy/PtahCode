@@ -1,7 +1,7 @@
-import { ChangeDetectionStrategy, Component } from '@angular/core';
+import { ChangeDetectionStrategy, Component, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
-import { AppStateManager, VSCodeService } from '@ptah-extension/core';
+import { AppStateManager, GithubSetupService, VSCodeService } from '@ptah-extension/core';
 import { OnboardingFlagService } from './first-run/onboarding-flag.service';
 import { ONBOARDING_ROUTES } from './onboarding.routes';
 
@@ -20,6 +20,9 @@ jest.mock('./home/onboarding-home.component', () => ({
 }));
 jest.mock('./ready/ready-connection-step.page', () => ({
   ReadyConnectionStepPage: stubPage('ptah-ready-connection-step'),
+}));
+jest.mock('./project/ready-project-step.page', () => ({
+  ReadyProjectStepPage: stubPage('ptah-ready-project-step'),
 }));
 jest.mock('./ready/ready-settings-step.page', () => ({
   READY_SETTINGS_PROVIDERS: [],
@@ -60,6 +63,7 @@ describe('ONBOARDING_ROUTES', () => {
           provide: OnboardingFlagService,
           useValue: { markDismissed: jest.fn() },
         },
+        { provide: GithubSetupService, useValue: { state: signal(null) } },
         { provide: AppStateManager, useValue: { setCurrentView: jest.fn() } },
       ],
     });

@@ -3,10 +3,16 @@
  */
 
 export const REMOTE_ACCESS_PUSH_PREFIX = 'remoteAccess:';
+/** Common prefix of the GitHub setup RPC methods and their push. */
+export const GITHUB_SETUP_PREFIX = 'github:';
 
-/** Exclude the entire desktop admin namespace from remote pushes and replay. */
-export function isRemoteAccessMessageType(type: unknown): boolean {
-  return typeof type === 'string' && type.startsWith(REMOTE_ACCESS_PUSH_PREFIX);
+/** Exclude the namespaces of the desktop window from remote pushes and replay. */
+export function isDesktopOnlyMessageType(type: unknown): boolean {
+  return (
+    typeof type === 'string' &&
+    (type.startsWith(REMOTE_ACCESS_PUSH_PREFIX) ||
+      type.startsWith(GITHUB_SETUP_PREFIX))
+  );
 }
 
 /**
@@ -453,6 +459,11 @@ export const MESSAGE_TYPES = {
   REMOTE_ACCESS_STATUS_CHANGED: 'remoteAccess:statusChanged',
   REMOTE_ACCESS_DEVICE_PAIRED: 'remoteAccess:devicePaired',
   REMOTE_ACCESS_PAIRING_CODE_ENDED: 'remoteAccess:pairingCodeEnded',
+  /**
+   * Backend → Frontend (Electron main window only): GitHub setup state with a
+   * higher revision. Carries `GithubSetupPush`.
+   */
+  GITHUB_SETUP_CHANGED: 'github:setupChanged',
 } as const;
 
 /**

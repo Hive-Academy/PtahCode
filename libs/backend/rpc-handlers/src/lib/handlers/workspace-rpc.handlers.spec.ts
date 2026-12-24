@@ -13,22 +13,37 @@
 
 import 'reflect-metadata';
 
-import type { Logger, RpcHandler } from '@ptah-extension/vscode-core';
-import type { WorkspaceContextManager } from '@ptah-extension/vscode-core';
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import {
+  WorkspaceAwareStateStorage,
+  WorkspaceContextManager,
+  type Logger,
+  type RpcHandler,
+} from '@ptah-extension/vscode-core';
 import {
   createMockRpcHandler,
   type MockRpcHandler,
 } from '@ptah-extension/vscode-core/testing';
 import { createMockLogger } from '@ptah-extension/shared/testing';
-import type {
-  IWorkspaceProvider,
-  IWorkspaceLifecycleProvider,
-  IUserInteraction,
+import {
+  createEvent,
+  type IStateStorageReadiness,
+  type IUserInteraction,
+  type IWorkspaceLifecycleProvider,
+  type IWorkspaceProvider,
+  type StateStorageReadinessState,
 } from '@ptah-extension/platform-core';
 import type { SessionImporterService } from '@ptah-extension/agent-sdk';
 import type { DependencyContainer } from 'tsyringe';
 
-import type { RecentWorkspace } from '@ptah-extension/shared';
+import type { ActivationResult, RecentWorkspace } from '@ptah-extension/shared';
+import { runWithRpcSource, type RpcSource } from '../remote-access';
+import {
+  WORKSPACE_ACTIVATION_WINDOW_HOST,
+  type WorkspaceActivationWindowHost,
+} from './workspace-activation';
 import { WorkspaceRpcHandlers } from './workspace-rpc.handlers';
 import type { RecentWorkspacesService } from '../services/recent-workspaces.service';
 
@@ -578,5 +593,583 @@ describe('WorkspaceRpcHandlers — recent workspaces', () => {
 
     expect(result.success).toBe(true);
     expect(s.recentWorkspaces.record).not.toHaveBeenCalled();
+  });
+});
+
+class ReadyTestStorage implements IStateStorageReadiness {
+  private readonly data = new Map<string, unknown>();
+
+  get<T>(key: string, defaultValue?: T): T | undefined {
+    return this.data.has(key) ? (this.data.get(key) as T) : defaultValue;
+  }
+
+  async update(key: string, value: unknown): Promise<void> {
+    if (value === undefined) this.data.delete(key);
+    else this.data.set(key, value);
+  }
+
+  keys(): readonly string[] {
+    return [...this.data.keys()];
+  }
+
+  getReadinessState(): StateStorageReadinessState {
+    return { status: 'ready' };
+  }
+
+  async whenReady(): Promise<void> {
+    return undefined;
+  }
+}
+
+describe('WorkspaceRpcHandlers — activation protocol and pickOnly', () => {
+  const tmpDirs: string[] = [];
+
+  afterEach(async () => {
+    while (tmpDirs.length > 0) {
+      const dir = tmpDirs.pop();
+      if (dir) await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  async function buildRealSuite(options?: {
+    mainWindowId?: number | null;
+    bindWindowHost?: boolean;
+    mainWindowIdThrows?: boolean;
+    onWindowDestroyedReturns?: boolean;
+  }) {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'ptah-ws-rpc-act-'));
+    tmpDirs.push(root);
+    const alpha = path.join(root, 'alpha');
+    const beta = path.join(root, 'beta');
+    await fs.mkdir(alpha, { recursive: true });
+    await fs.mkdir(beta, { recursive: true });
+
+    const logger = createMockLogger();
+    const rpc = createMockRpcHandler();
+    let folders: string[] = [];
+    let activeFolder: string | undefined;
+    const [folderEvent, fireFolders] = createEvent<void>();
+    const [configEvent] = createEvent<{
+      affectsConfiguration(s: string): boolean;
+    }>();
+
+    const provider: IWorkspaceProvider & IWorkspaceLifecycleProvider = {
+      getWorkspaceFolders: () => [...folders],
+      getWorkspaceRoot: () => activeFolder ?? folders[0],
+      getConfiguration: (_s, _k, d) => d,
+      setConfiguration: async () => undefined,
+      onDidChangeConfiguration: configEvent,
+      onDidChangeWorkspaceFolders: folderEvent,
+      addFolder: (folderPath) => {
+        const resolved = path.resolve(folderPath);
+        if (folders.some((f) => path.resolve(f) === resolved)) return;
+        folders.push(resolved);
+        if (folders.length === 1) activeFolder = resolved;
+        fireFolders(undefined as unknown as void);
+      },
+      removeFolder: (folderPath) => {
+        const resolved = path.resolve(folderPath);
+        folders = folders.filter((f) => path.resolve(f) !== resolved);
+        if (activeFolder && path.resolve(activeFolder) === resolved) {
+          activeFolder = folders[0];
+        }
+        fireFolders(undefined as unknown as void);
+      },
+      setActiveFolder: (folderPath) => {
+        const resolved = path.resolve(folderPath);
+        if (!folders.some((f) => path.resolve(f) === resolved)) return;
+        if (activeFolder === resolved) return;
+        activeFolder = resolved;
+        fireFolders(undefined as unknown as void);
+      },
+      getActiveFolder: () => activeFolder,
+    };
+
+    const showOpenDialog = jest.fn().mockResolvedValue([]);
+    const userInteraction = {
+      showOpenDialog,
+    } as unknown as Mocked<IUserInteraction>;
+
+    const proxy = new WorkspaceAwareStateStorage(
+      path.join(root, 'default-storage'),
+      () => new ReadyTestStorage(),
+    );
+    const contextManager = new WorkspaceContextManager(root, proxy);
+    const sessionImporter = {
+      scanAndImport: jest.fn().mockResolvedValue(0),
+    } as unknown as Mocked<SessionImporterService>;
+    const providerProxyPool = {
+      disposeForScope: jest.fn().mockResolvedValue(undefined),
+    } as unknown as import('@ptah-extension/auth-providers').ProviderProxyPool;
+    const recentWorkspaces = {
+      record: jest.fn().mockResolvedValue(undefined),
+      list: jest.fn().mockResolvedValue([]),
+    } as Mocked<Pick<RecentWorkspacesService, 'record' | 'list'>>;
+
+    let mainWinId: number | null =
+      options?.mainWindowId === undefined ? 1 : options.mainWindowId;
+    const destroyCallbacks = new Map<number, Array<() => void>>();
+    const windowHost: WorkspaceActivationWindowHost = {
+      mainWindowId: () => {
+        if (options?.mainWindowIdThrows) {
+          throw new Error('window host failure');
+        }
+        return mainWinId;
+      },
+      onWindowDestroyed: (windowId, cb) => {
+        if (options?.onWindowDestroyedReturns === false) {
+          return false;
+        }
+        const list = destroyCallbacks.get(windowId) ?? [];
+        list.push(cb);
+        destroyCallbacks.set(windowId, list);
+        return true;
+      },
+    };
+
+    const container = {
+      isRegistered: jest.fn(
+        (token: symbol) =>
+          options?.bindWindowHost !== false &&
+          token === WORKSPACE_ACTIVATION_WINDOW_HOST,
+      ),
+      resolve: jest.fn(() => windowHost),
+    } as unknown as DependencyContainer;
+
+    const handlers = new WorkspaceRpcHandlers(
+      logger as unknown as Logger,
+      rpc as unknown as RpcHandler,
+      provider,
+      provider,
+      userInteraction,
+      contextManager,
+      sessionImporter,
+      providerProxyPool,
+      container,
+      recentWorkspaces as unknown as RecentWorkspacesService,
+    );
+    handlers.register();
+
+    const addFolder = rpc.__handlers().get('workspace:addFolder') as (
+      params: unknown,
+    ) => Promise<{
+      path: string | null;
+      name: string | null;
+      error?: string;
+      activation?: ActivationResult;
+    }>;
+    const switchRpc = rpc.__handlers().get('workspace:switch') as (
+      params: unknown,
+    ) => Promise<SwitchResult & { activation?: ActivationResult }>;
+
+    return {
+      alpha,
+      beta,
+      provider,
+      contextManager,
+      showOpenDialog,
+      recentWorkspaces,
+      sessionImporter,
+      addFolder,
+      switchRpc,
+      setMainWindowId: (id: number | null) => {
+        mainWinId = id;
+      },
+      handlers,
+    };
+  }
+
+  it('workspace:addFolder with pickOnly: true returns picked path or null without registering context or folder', async () => {
+    const s = await buildRealSuite();
+    s.showOpenDialog.mockResolvedValueOnce([]);
+    await expect(
+      s.addFolder({ mode: 'open', pickOnly: true }),
+    ).resolves.toEqual({ path: null, name: null });
+
+    s.showOpenDialog.mockResolvedValueOnce([s.alpha]);
+    await expect(
+      s.addFolder({ mode: 'create', pickOnly: true }),
+    ).resolves.toEqual({
+      path: s.alpha,
+      name: 'alpha',
+    });
+
+    expect(s.provider.getWorkspaceFolders()).toEqual([]);
+    expect(s.contextManager.getAllWorkspacePaths()).toEqual([]);
+    expect(s.contextManager.getActiveWorkspacePath()).toBeNull();
+  });
+
+  it('runs begin -> pickOnly -> commit end-to-end and deduplicates already registered folders', async () => {
+    const s = await buildRealSuite();
+    const desktop: RpcSource = { kind: 'desktop', windowId: 1 };
+
+    const began = await runWithRpcSource(desktop, () =>
+      s.switchRpc({ activation: { action: 'begin', activationId: 'e2e-1' } }),
+    );
+    expect(began.success).toBe(true);
+    const key = began.activation;
+    if (!key) throw new Error('Expected activation key');
+    expect(key.state).toBe('pending');
+    expect(key.activePath).toBeNull();
+
+    s.showOpenDialog.mockResolvedValueOnce([s.alpha]);
+    const picked = await runWithRpcSource(desktop, () =>
+      s.addFolder({
+        mode: 'open',
+        pickOnly: true,
+        activation: {
+          activationId: key.activationId,
+          generation: key.generation,
+        },
+      }),
+    );
+    expect(picked).toEqual({ path: s.alpha, name: 'alpha' });
+    expect(s.provider.getWorkspaceFolders()).toEqual([]);
+
+    const committed = await runWithRpcSource(desktop, () =>
+      s.switchRpc({
+        path: s.alpha,
+        activation: {
+          action: 'commit',
+          activationId: key.activationId,
+          generation: key.generation,
+          expectedActive: null,
+          register: true,
+        },
+      }),
+    );
+    expect(committed.success).toBe(true);
+    expect(committed.activation?.state).toBe('active');
+    expect(s.provider.getWorkspaceFolders()).toEqual([path.resolve(s.alpha)]);
+    expect(s.contextManager.getActiveWorkspacePath()).toBe(
+      path.resolve(s.alpha),
+    );
+    expect(s.recentWorkspaces.record).toHaveBeenCalledWith(s.alpha);
+
+    // Second commit to an already registered folder does not duplicate workspaceFolders.
+    const began2 = await runWithRpcSource(desktop, () =>
+      s.switchRpc({ activation: { action: 'begin', activationId: 'e2e-2' } }),
+    );
+    if (!began2.activation) throw new Error('Expected activation key');
+    const began2Gen = began2.activation.generation;
+    const committed2 = await runWithRpcSource(desktop, () =>
+      s.switchRpc({
+        path: s.alpha,
+        activation: {
+          action: 'commit',
+          activationId: 'e2e-2',
+          generation: began2Gen,
+          expectedActive: path.resolve(s.alpha),
+          register: true,
+        },
+      }),
+    );
+    expect(committed2.success).toBe(true);
+    expect(s.provider.getWorkspaceFolders()).toEqual([path.resolve(s.alpha)]);
+  });
+
+  it('refuses activation from remote, other-window, or internal sources and rejects invalid params', async () => {
+    const s = await buildRealSuite();
+
+    await expect(
+      runWithRpcSource({ kind: 'remote', deviceId: 'd1', clientId: 'c1' }, () =>
+        s.switchRpc({
+          activation: { action: 'begin', activationId: 'rem-1' },
+        }),
+      ),
+    ).rejects.toMatchObject({ errorCode: 'REMOTE_FORBIDDEN' });
+
+    await expect(
+      runWithRpcSource({ kind: 'desktop', windowId: 2 }, () =>
+        s.addFolder({
+          mode: 'open',
+          pickOnly: true,
+          activation: { activationId: 'w2', generation: 1 },
+        }),
+      ),
+    ).rejects.toMatchObject({ errorCode: 'REMOTE_FORBIDDEN' });
+    expect(s.showOpenDialog).not.toHaveBeenCalled();
+
+    await expect(
+      s.switchRpc({
+        activation: { action: 'begin', activationId: 'internal-1' },
+      }),
+    ).rejects.toMatchObject({ errorCode: 'REMOTE_FORBIDDEN' });
+
+    await expect(
+      runWithRpcSource({ kind: 'desktop', windowId: 1 }, () =>
+        s.switchRpc({ activation: { action: 'begin', activationId: '' } }),
+      ),
+    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
+  });
+
+  it('supersedes pending activation when ordinary workspace:switch runs and blocks reentrant switch during commit', async () => {
+    const s = await buildRealSuite();
+    const desktop: RpcSource = { kind: 'desktop', windowId: 1 };
+
+    const began = await runWithRpcSource(desktop, () =>
+      s.switchRpc({ activation: { action: 'begin', activationId: 'sup-1' } }),
+    );
+    if (!began.activation) throw new Error('Expected activation key');
+    const generation = began.activation.generation;
+
+    // Ordinary switch supersedes pending activation.
+    const ordinary = await s.switchRpc({ path: s.beta });
+    expect(ordinary.success).toBe(true);
+
+    const lateCommit = await runWithRpcSource(desktop, () =>
+      s.switchRpc({
+        path: s.alpha,
+        activation: {
+          action: 'commit',
+          activationId: 'sup-1',
+          generation,
+          expectedActive: null,
+          register: true,
+        },
+      }),
+    );
+    expect(lateCommit.success).toBe(false);
+    expect(lateCommit.activation?.state).toBe('superseded');
+
+    // Reentrant ordinary workspace:switch inside synchronous folder-change listener is refused.
+    const began2 = await runWithRpcSource(desktop, () =>
+      s.switchRpc({ activation: { action: 'begin', activationId: 'reent-1' } }),
+    );
+    if (!began2.activation) throw new Error('Expected activation key');
+    const began2Gen = began2.activation.generation;
+    let reentrantResult: SwitchResult | undefined;
+    s.provider.onDidChangeWorkspaceFolders(() => {
+      if (!reentrantResult) {
+        void s.switchRpc({ path: s.beta }).then((r) => {
+          reentrantResult = r;
+        });
+      }
+    });
+
+    const committed = await runWithRpcSource(desktop, () =>
+      s.switchRpc({
+        path: s.alpha,
+        activation: {
+          action: 'commit',
+          activationId: 'reent-1',
+          generation: began2Gen,
+          expectedActive: path.resolve(s.beta),
+          register: true,
+        },
+      }),
+    );
+    await flushMicrotasks();
+    expect(committed.success).toBe(true);
+    expect(reentrantResult?.success).toBe(false);
+  });
+
+  it('skips picker dialog when activation key was already invalidated', async () => {
+    const s = await buildRealSuite();
+    const desktop: RpcSource = { kind: 'desktop', windowId: 1 };
+
+    const began = await runWithRpcSource(desktop, () =>
+      s.switchRpc({
+        activation: { action: 'begin', activationId: 'inv-pick' },
+      }),
+    );
+    if (!began.activation) throw new Error('Expected activation key');
+    const generation = began.activation.generation;
+
+    await runWithRpcSource(desktop, () =>
+      s.switchRpc({
+        activation: {
+          action: 'invalidate',
+          activationId: 'inv-pick',
+          generation,
+        },
+      }),
+    );
+
+    const pickRes = await runWithRpcSource(desktop, () =>
+      s.addFolder({
+        mode: 'open',
+        pickOnly: true,
+        activation: { activationId: 'inv-pick', generation },
+      }),
+    );
+    expect(pickRes.path).toBeNull();
+    expect(pickRes.activation?.state).toBe('invalidated');
+    expect(s.showOpenDialog).not.toHaveBeenCalled();
+  });
+
+  it('fails closed with REMOTE_FORBIDDEN for activation when window host is unbound, throws, or mainWindowId is null, while legacy and pickOnly without activation succeed', async () => {
+    const desktop: RpcSource = { kind: 'desktop', windowId: 1 };
+
+    // 1. No WORKSPACE_ACTIVATION_WINDOW_HOST bound
+    const unbound = await buildRealSuite({ bindWindowHost: false });
+    await expect(
+      runWithRpcSource(desktop, () =>
+        unbound.switchRpc({
+          activation: { action: 'begin', activationId: 'no-host-1' },
+        }),
+      ),
+    ).rejects.toMatchObject({ errorCode: 'REMOTE_FORBIDDEN' });
+    await expect(
+      runWithRpcSource(desktop, () =>
+        unbound.addFolder({
+          mode: 'open',
+          pickOnly: true,
+          activation: { activationId: 'no-host-1', generation: 1 },
+        }),
+      ),
+    ).rejects.toMatchObject({ errorCode: 'REMOTE_FORBIDDEN' });
+    expect(unbound.showOpenDialog).not.toHaveBeenCalled();
+
+    // Requests without activation (including pickOnly) still work without a bound host.
+    unbound.showOpenDialog.mockResolvedValueOnce([unbound.alpha]);
+    await expect(
+      unbound.addFolder({ mode: 'open', pickOnly: true }),
+    ).resolves.toEqual({ path: unbound.alpha, name: 'alpha' });
+    await expect(
+      unbound.switchRpc({ path: unbound.alpha }),
+    ).resolves.toMatchObject({ success: true, path: unbound.alpha });
+
+    // 2. Host throws
+    const hostThrows = await buildRealSuite({ mainWindowIdThrows: true });
+    await expect(
+      runWithRpcSource(desktop, () =>
+        hostThrows.switchRpc({
+          activation: { action: 'begin', activationId: 'throw-host-1' },
+        }),
+      ),
+    ).rejects.toMatchObject({ errorCode: 'REMOTE_FORBIDDEN' });
+    await expect(
+      runWithRpcSource(desktop, () =>
+        hostThrows.addFolder({
+          mode: 'open',
+          activation: { activationId: 'throw-host-1', generation: 1 },
+        }),
+      ),
+    ).rejects.toMatchObject({ errorCode: 'REMOTE_FORBIDDEN' });
+    expect(hostThrows.showOpenDialog).not.toHaveBeenCalled();
+
+    // 3. mainWindowId() is null
+    const nullMain = await buildRealSuite({ mainWindowId: null });
+    await expect(
+      runWithRpcSource(desktop, () =>
+        nullMain.switchRpc({
+          activation: { action: 'begin', activationId: 'null-main-1' },
+        }),
+      ),
+    ).rejects.toMatchObject({ errorCode: 'REMOTE_FORBIDDEN' });
+    await expect(
+      runWithRpcSource(desktop, () =>
+        nullMain.addFolder({
+          mode: 'open',
+          pickOnly: true,
+          activation: { activationId: 'null-main-1', generation: 1 },
+        }),
+      ),
+    ).rejects.toMatchObject({ errorCode: 'REMOTE_FORBIDDEN' });
+    expect(nullMain.showOpenDialog).not.toHaveBeenCalled();
+
+    // Requests without activation still keep today's result when mainWindowId is null.
+    nullMain.showOpenDialog.mockResolvedValueOnce([nullMain.alpha]);
+    await expect(
+      nullMain.addFolder({ mode: 'open', pickOnly: true }),
+    ).resolves.toEqual({ path: nullMain.alpha, name: 'alpha' });
+
+    // 4. Host cannot watch window destruction (onWindowDestroyed returns false)
+    const unwatchable = await buildRealSuite({
+      onWindowDestroyedReturns: false,
+    });
+    const refusedBegin = await runWithRpcSource(desktop, () =>
+      unwatchable.switchRpc({
+        activation: { action: 'begin', activationId: 'no-watch-1' },
+      }),
+    );
+    expect(refusedBegin.success).toBe(false);
+    expect(refusedBegin.activation).toBeUndefined();
+    const statusAfterRefusal = await runWithRpcSource(desktop, () =>
+      unwatchable.switchRpc({
+        activation: {
+          action: 'status',
+          activationId: 'no-watch-1',
+          generation: 1,
+        },
+      }),
+    );
+    expect(statusAfterRefusal).toEqual({
+      success: false,
+      error: 'Unknown activation key',
+    });
+  });
+
+  it('M5: rejects activation on workspace:addFolder without pickOnly: true as INVALID_PARAMS before opening the dialog', async () => {
+    const s = await buildRealSuite();
+    const desktop: RpcSource = { kind: 'desktop', windowId: 1 };
+
+    const began = await runWithRpcSource(desktop, () =>
+      s.switchRpc({ activation: { action: 'begin', activationId: 'm5-1' } }),
+    );
+    const key = began.activation;
+    if (!key) throw new Error('Expected activation key');
+
+    await expect(
+      runWithRpcSource(desktop, () =>
+        s.addFolder({
+          mode: 'open',
+          activation: {
+            activationId: key.activationId,
+            generation: key.generation,
+          },
+        }),
+      ),
+    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
+
+    await expect(
+      runWithRpcSource(desktop, () =>
+        s.addFolder({
+          mode: 'open',
+          pickOnly: false,
+          activation: {
+            activationId: key.activationId,
+            generation: key.generation,
+          },
+        }),
+      ),
+    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
+
+    expect(s.showOpenDialog).not.toHaveBeenCalled();
+  });
+
+  it('Minor 3: keeps REMOTE_FORBIDDEN as a coded error when the main window changes while the picker dialog is open', async () => {
+    const s = await buildRealSuite();
+    const desktop: RpcSource = { kind: 'desktop', windowId: 1 };
+
+    const began = await runWithRpcSource(desktop, () =>
+      s.switchRpc({ activation: { action: 'begin', activationId: 'm3-dlg' } }),
+    );
+    const key = began.activation;
+    if (!key) throw new Error('Expected activation key');
+
+    s.showOpenDialog.mockImplementationOnce(async () => {
+      s.setMainWindowId(2);
+      return [s.alpha];
+    });
+
+    await expect(
+      runWithRpcSource(desktop, () =>
+        s.addFolder({
+          mode: 'open',
+          pickOnly: true,
+          activation: {
+            activationId: key.activationId,
+            generation: key.generation,
+          },
+        }),
+      ),
+    ).rejects.toMatchObject({ errorCode: 'REMOTE_FORBIDDEN' });
+  });
+
+  it('Minor 6: does not expose invalidateActivationForWindow on WorkspaceRpcHandlers', async () => {
+    const s = await buildRealSuite();
+    expect('invalidateActivationForWindow' in s.handlers).toBe(false);
   });
 });

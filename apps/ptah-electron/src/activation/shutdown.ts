@@ -70,6 +70,9 @@ import { ElectronDIContainer } from '../di/container';
  */
 export const BOOT_DRAIN_BUDGET_MS = 2000;
 
+/** Bound host quit without declaring an uncertain GitHub process stopped. */
+export const GITHUB_SETUP_STOP_BUDGET_MS = 12_000;
+
 /**
  * How long the disposal chain may wait for `GatewayService.stop()` before it
  * closes SQLite anyway.
@@ -258,6 +261,8 @@ export interface QuitSequenceDeps {
   deferQuit: () => void;
   /** `app.quit()` — only called after a deferred quit has finished draining. */
   quit: () => void;
+  /** Override for tests. Defaults to {@link GITHUB_SETUP_STOP_BUDGET_MS}. */
+  githubSetupStopBudgetMs?: number;
   /** Override for tests. Defaults to {@link BOOT_DRAIN_BUDGET_MS}. */
   drainBudgetMs?: number;
   /** Override for tests. Defaults to {@link GATEWAY_STOP_BUDGET_MS}. */
@@ -288,6 +293,7 @@ export type DisposalDeps = Pick<
   | 'disposeVoiceWorker'
   | 'disposeMcpGateway'
   | 'flushSessionMetadataStores'
+  | 'githubSetupStopBudgetMs'
   | 'gatewayStopBudgetMs'
   | 'mcpGatewayDisposeBudgetMs'
   | 'agentReapBudgetMs'
@@ -358,6 +364,7 @@ function disposeBeforePersistence(deps: DisposalDeps): {
   searchWorkerExited: Promise<void> | null;
   /** `null` when no usage import was started: nothing to wait for. */
   usageImportWorkerExited: Promise<void> | null;
+  githubStopped: Promise<void>;
 } {
   const { refs } = deps;
 
@@ -412,6 +419,16 @@ function disposeBeforePersistence(deps: DisposalDeps): {
   nonFatal('CLI install runner terminate', () =>
     refs.cliInstallRunner?.terminateAll(),
   );
+  const githubStopped = withBudget(
+    'GitHub setup stop',
+    async () => {
+      const outcome = await refs.githubSetup?.terminateAll();
+      if (outcome === 'unconfirmed')
+        console.warn('[Ptah Electron] GitHub shutdown remains unconfirmed');
+    },
+    deps.githubSetupStopBudgetMs ?? GITHUB_SETUP_STOP_BUDGET_MS,
+    'quitting with GitHub work possibly unconfirmed.',
+  );
   let codexSignInStopped: Promise<void> = Promise.resolve();
   nonFatal('Codex sign-in stop', () => {
     codexSignInStopped = deps.codexSignIn.stop();
@@ -432,6 +449,7 @@ function disposeBeforePersistence(deps: DisposalDeps): {
   nonFatal('Host routing dispose', () => refs.hostRouting?.dispose());
   return {
     checksKilled,
+    githubStopped,
     codexSignInStopped,
     searchWorkerExited,
     usageImportWorkerExited,
@@ -815,6 +833,7 @@ export function requiresDeferredDisposal(refs: BootRefs): boolean {
     refs.searchWorker !== null ||
     refs.usageImportWorker !== null ||
     refs.chatSessions !== null ||
+    refs.githubSetup !== null ||
     browserProfiles()?.hasLiveBrowser() === true ||
     runningCheckPids().length > 0
   );
@@ -852,6 +871,7 @@ export async function disposeBootRefs(deps: DisposalDeps): Promise<void> {
       )
     : null;
   const {
+    githubStopped,
     checksKilled: killStarted,
     codexSignInStopped: stopStarted,
     searchWorkerExited: exitStarted,
@@ -923,6 +943,7 @@ export async function disposeBootRefs(deps: DisposalDeps): Promise<void> {
   if (remoteStopped) await remoteStopped;
   await checksKilled;
   await codexSignInStopped;
+  await githubStopped;
   if (profilesClosed) await profilesClosed;
 
   // LAST, and AWAITED. The early flush in `handleWillQuit` drained what was
