@@ -27,9 +27,12 @@ import { GatePinPolicyRefusal } from './gate-pin-policy-refusal';
 import { SpawnRouteRefusal } from './spawn-route-resolver';
 import {
   acquireSandboxSlot,
+  launchSandboxProcess,
   runAsSandboxCall,
   runInSandbox,
 } from './sandbox-process';
+import { isUnavailableNamespace } from '../unavailable-namespace';
+import { resolveSandboxRuntimeWithin } from './sandbox-runtime';
 import {
   MAX_PATH_CHARS,
   MAX_SHAPE_CHARS,
@@ -127,7 +130,7 @@ function publicMembers(node: object): Map<string, unknown> {
 
 /**
  * Describe the ptah API surface: `1` marks a callable method, a nested object
- * marks a sub-namespace. Only the public members of each node are listed (see
+ * marks a sub-namespace, `2` a namespace that could not start. Only the public members of each node are listed (see
  * `publicMembers`), and a namespace without a callable method is left out.
  * Only this description (never the API itself) is sent to the execution
  * process, and its set of callable paths is the exact scope of the run.
@@ -165,6 +168,11 @@ export function describeApi(api: unknown): ApiDescription {
       if (typeof value === 'function') {
         shape[key] = 1;
         scope.add(path);
+      } else if (isUnavailableNamespace(value)) {
+        // `2` marks a namespace that could not start: each member of it
+        // reports that failure through its `unavailable` method.
+        shape[key] = 2;
+        scope.add(`${path}.unavailable`);
       } else if (value !== null && typeof value === 'object') {
         const child = walk(value, path, depth + 1, seen);
         if (Object.keys(child).length > 0) shape[key] = child;
@@ -357,31 +365,59 @@ export async function executeCode(
   const api = describeApi(ptahAPI);
   const ended = new AbortController();
   const invoke = createBridge(ptahAPI, signal, ended.signal);
+  // The first choice can take time. It runs before the slot is taken and
+  // ends with the signal or the time limit of this run.
+  const startedAt = Date.now();
+  const runtime = await resolveSandboxRuntimeWithin({
+    signal,
+    timeoutMs: timeout,
+    cancelledMessage: EXECUTION_CANCELLED_MESSAGE,
+    timeoutMessage: `Execution timeout (${timeout}ms)`,
+  });
+  // A host without a warning callback gets the warning through this logger.
+  const runtimeWarning = runtime.takeWarning();
+  if (runtimeWarning) {
+    try {
+      logger.warn(runtimeWarning, 'CodeExecutionMCP');
+    } catch {
+      // degradation-audit: reported - the warning is a notice; a failing
+      // logger must not stop the run.
+    }
+  }
+  // One time limit covers the choice and the run: the run gets the time that is left.
+  const remainingMs = timeout - (Date.now() - startedAt);
+  if (remainingMs <= 0) {
+    throw new Error(`Execution timeout (${timeout}ms)`);
+  }
   const release = await acquireSandboxSlot(signal, EXECUTION_CANCELLED_MESSAGE);
 
   try {
-    const outcome = await runInSandbox({
-      source: wrappedCode,
-      shapeJson: api.shapeJson,
-      scope: api.scope,
-      timeoutMs: timeout,
-      ...(signal ? { signal } : {}),
-      timeoutMessage: `Execution timeout (${timeout}ms)`,
-      cancelledMessage: EXECUTION_CANCELLED_MESSAGE,
-      invoke,
-      onLog: (level, message) => {
-        logger.debug(
-          `[sandbox console.${level}] ${message}`,
-          'CodeExecutionMCP',
-        );
+    const outcome = await runInSandbox(
+      {
+        source: wrappedCode,
+        shapeJson: api.shapeJson,
+        scope: api.scope,
+        timeoutMs: remainingMs,
+        ...(signal ? { signal } : {}),
+        timeoutMessage: `Execution timeout (${timeout}ms)`,
+        cancelledMessage: EXECUTION_CANCELLED_MESSAGE,
+        invoke,
+        onLog: (level, message) => {
+          logger.debug(
+            `[sandbox console.${level}] ${message}`,
+            'CodeExecutionMCP',
+          );
+        },
+        onStartupFailure: runtime.forget,
+        onDiagnostic: (text) => {
+          logger.warn(
+            `Execution process reported: ${text.slice(0, 500)}`,
+            'CodeExecutionMCP',
+          );
+        },
       },
-      onDiagnostic: (text) => {
-        logger.warn(
-          `Execution process reported: ${text.slice(0, 500)}`,
-          'CodeExecutionMCP',
-        );
-      },
-    });
+      () => launchSandboxProcess(runtime.executable),
+    );
     const result = outcomeToValue(outcome);
 
     logger.info('Code execution successful', 'CodeExecutionMCP', {

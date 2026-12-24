@@ -135,6 +135,9 @@ icon: assets/icons/icon.png
 # Drops ~80-100 MB from each platform installer by excluding other-OS
 # prebuilds, ripgrep binaries, and Codex native executables.
 mac:
+  extraResources:
+    - from: '../../../apps/ptah-electron/resources/sandbox-runtime/darwin-arm64'
+      to: 'sandbox-runtime'
   category: public.app-category.developer-tools
   hardenedRuntime: true
   gatekeeperAssess: false
@@ -169,6 +172,8 @@ win:
   extraResources:
     - from: '../../../libs/backend/windows-job-native/build/Release/windows_job.node'
       to: 'windows-job/windows_job.node'
+    - from: '../../../apps/ptah-electron/resources/sandbox-runtime/win-x64'
+      to: 'sandbox-runtime'
   target:
     - nsis
   files:
@@ -216,6 +221,11 @@ linux:
         - 'ptah-worker.service'
         - 'ptah-tunnel-key'
         - 'tunnel-key-core.cjs'
+    - from: '../../../apps/ptah-electron/resources/sandbox-runtime/linux-x64'
+      to: 'sandbox-runtime'
+      filter:
+        - 'node'
+        - 'LICENSE'
   category: Development
   desktop:
     entry:

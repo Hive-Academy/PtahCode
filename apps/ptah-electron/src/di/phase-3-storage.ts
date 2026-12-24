@@ -31,6 +31,7 @@ import {
   PROJECT_STATE_NOTIFICATION_TOKEN,
   type ProjectStateNotification,
 } from '@ptah-extension/vscode-lm-tools';
+import { configureScriptRuntime } from '../services/script-runtime';
 import type { ArtifactPublishedNotification } from '@ptah-extension/shared/mcp-apps-contracts';
 import type { ICodeSymbolReader } from '@ptah-extension/memory-contracts';
 import type {
@@ -112,6 +113,7 @@ export function registerPhase3Storage(
   // stays first in the phase. The adapter and the pass-through both belong to
   // `vscode-core`, which owns STORAGE_SERVICE and GLOBAL_STATE.
   registerStateStorageAdapters(container);
+  configureScriptRuntime(logger);
   const platformAbstractions: Array<{
     token: symbol;
     impl: new (...args: unknown[]) => unknown;

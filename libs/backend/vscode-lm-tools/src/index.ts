@@ -26,6 +26,14 @@ export {
   composeEffectiveToolList,
   type EffectiveToolListDependencies,
 } from './lib/code-execution/mcp-core/effective-tool-list';
+// Choice of the runtime that executes `execute_code` runs. Hosts that ship a
+// dedicated runtime pass its path at start.
+export {
+  configureSandboxRuntime,
+  type SandboxRuntimeConfig,
+} from './lib/code-execution/mcp-core/sandbox-runtime';
+// The flags of the execution process, for the packed-app check of a host.
+export { buildSandboxFlags } from './lib/code-execution/mcp-core/sandbox-process';
 // The per-call MCP caller context (session, workspace, tool profile). Hosts
 // and composition tests use it to run `ptah.*` calls as a given caller.
 export { runWithMcpRequestContext } from './lib/code-execution/mcp-core/mcp-request-context';

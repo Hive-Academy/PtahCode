@@ -226,6 +226,42 @@ describe('InspectorLimitsLedgerComponent', () => {
     expect(document.activeElement).toBe(button);
   });
 
+  it('closes the tooltip of a focused account row on the first Escape and the panel on the second', () => {
+    Object.defineProperty(HTMLElement.prototype, 'showPopover', { configurable: true, value: jest.fn() });
+    Object.defineProperty(HTMLElement.prototype, 'hidePopover', { configurable: true, value: jest.fn() });
+    const full = 'Weekly, 40% used, resets in 2h on Monday at 09:00, Official API, Local log';
+    const row = { owner: 'work', group: '', label: 'Weekly', value: '40% used', reset: '2h', source: 'Official API', note: '', full };
+    const { fixture, root } = render([{ ...claude, ownerDetails: [row] }]);
+    document.body.appendChild(root);
+    try {
+      const button = root.querySelector('button') as HTMLButtonElement;
+      button.click();
+      fixture.detectChanges();
+      const panel = root.querySelector<HTMLElement>('[data-testid="limit-detail"]') as HTMLElement;
+      const account = root.querySelector<HTMLElement>('[data-testid="limit-detail-owner"]') as HTMLElement;
+      const press = () => {
+        const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+        account.dispatchEvent(event);
+        fixture.detectChanges();
+        return event;
+      };
+      account.focus();
+      expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(full);
+      expect(press().defaultPrevented).toBe(true);
+      expect(document.querySelector('[role="tooltip"]')).toBeNull();
+      expect(panel.hidden).toBe(false);
+      expect(button.getAttribute('aria-expanded')).toBe('true');
+      press();
+      expect(panel.hidden).toBe(true);
+      expect(document.activeElement).toBe(button);
+    } finally {
+      root.remove();
+      document.querySelectorAll('.cdk-overlay-container').forEach((element) => element.remove());
+      Reflect.deleteProperty(HTMLElement.prototype, 'showPopover');
+      Reflect.deleteProperty(HTMLElement.prototype, 'hidePopover');
+    }
+  });
+
   it('keys the shared expansion state by session and provider', () => {
     TestBed.configureTestingModule({ providers: [StatsTileExpansionState] });
     const { fixture, root } = render([claude]);
