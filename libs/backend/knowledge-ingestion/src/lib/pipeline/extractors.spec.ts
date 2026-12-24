@@ -77,6 +77,35 @@ describe('markdown extraction', () => {
     expect(body).toBe('body');
     expect(parseFrontMatter('no front matter').body).toBe('no front matter');
   });
+
+  it('treats unquoted null front-matter values as absent, not as the text "null"', () => {
+    const { data } = parseFrontMatter(
+      '---\nsource_url: null\nurl: NULL\nversion: ~\ndoc_version:\ntitle: Nullable\n---\nbody',
+    );
+    expect(data['source_url']).toBeUndefined();
+    expect(data['url']).toBeUndefined();
+    expect(data['version']).toBeUndefined();
+    expect(data['doc_version']).toBeUndefined();
+    // Only the null spellings are absent: other text that starts with them is kept.
+    expect(data['title']).toBe('Nullable');
+    // A quoted value is a string, even when it spells null.
+    expect(parseFrontMatter('---\nsource_url: "null"\n---\nb').data['source_url']).toBe('null');
+  });
+
+  it('gives a null source_url no citation URL, and falls back to url', () => {
+    const encode = (text: string) => new TextEncoder().encode(text);
+    const none = extractMarkdown(
+      encode('---\nsource_url: null\nversion: null\n---\n# T\nbody'),
+      'a.md',
+    );
+    expect(none.sourceUrl).toBeNull();
+    expect(none.docVersion).toBeNull();
+    const fallback = extractMarkdown(
+      encode('---\nsource_url: null\nurl: https://example.com/doc\n---\n# T\nbody'),
+      'b.md',
+    );
+    expect(fallback.sourceUrl).toBe('https://example.com/doc');
+  });
 });
 
 describe('html extraction', () => {
