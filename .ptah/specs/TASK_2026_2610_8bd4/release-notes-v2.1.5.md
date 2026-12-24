@@ -24,8 +24,8 @@ Ptah Desktop v2.1.5. These notes cover changes since v2.1.4.
 
 ## New features
 
-- **Knowledge library.** Add a folder of Markdown or HTML, or a local repository. You review the documents before Ptah stores them. (#1976)
-- **GitHub in the app.** The **Project** step can install GitHub CLI, sign you in and sign you out. It can clone or create a repository. (#2011)
+- **Knowledge library.** Add a folder of Markdown or HTML, or a local repository. You review the documents before Ptah stores them. Then turn the base on for a project in **Setup**. (#1976)
+- **GitHub in the app.** The **Project** step can install GitHub CLI and sign you in. It shows **Sign out** unless your sign-in is in your system credential store. It can clone or create a repository. (#2011)
 - **New Project.** Ptah shows what it understood as facts that you can edit. The project page shows a system map, plan, risks, journeys, data, features and progress. The classic form stays available. (#1973, #1985)
 - **Blueprints.** Start from a paid community, a B2B SaaS workspace or an online store. Look at the plan first, then fill the gaps. The content is a draft estimate. (#2017)
 - **Build path.** You select Supabase, Convex or a custom application. Ptah does not mark an option as suggested. (#2017)
@@ -61,13 +61,26 @@ Ptah Desktop v2.1.5. These notes cover changes since v2.1.4.
 
 ### The database upgrade is one way
 
-This version upgrades the local database from schema 102 to 104. It only adds columns and tables, and Ptah makes a backup first. Ptah 2.1.4 does not open an upgraded database.
+This version upgrades the local database from schema 102 to 104. It only adds columns and tables. Ptah tries to make a backup first, but the upgrade continues if the backup fails. Ptah 2.1.4 does not open an upgraded database.
 
-If you go back to 2.1.4, it may tell you to remove `~/.ptah/state`. **Do not do this.** It deletes your memories and other data. Install 2.1.5 again. Or close Ptah and copy `ptah.pre-migration-<date>.sqlite` over `ptah.sqlite` in `~/.ptah/state`. Before you copy, move `ptah.sqlite-wal` and `ptah.sqlite-shm` away, if they exist. Changes after the upgrade are not in the backup.
+**Before you upgrade, quit Ptah and copy the Ptah state folder.** The folder is `~/.ptah/state`. On Windows, it is `%USERPROFILE%\.ptah\state`.
+
+If you go back to 2.1.4, it may tell you to remove `~/.ptah/state`. **Do not do this.** It deletes your memories and other data. Install 2.1.5 again. Or close Ptah and restore your copy of the state folder.
+
+If you have no copy, look for `ptah.pre-migration-<date>.sqlite` in the state folder, with the date of your upgrade. Close Ptah. Move `ptah.sqlite-wal` and `ptah.sqlite-shm` away, if they exist. Then copy the backup file over `ptah.sqlite`. Changes after the upgrade are not in the backup.
 
 ### Git and your GitHub sign-in
 
-If you select **Allow** for Git access, Ptah writes the location of its GitHub CLI into your global Git settings. Ptah does not undo this. To undo it, remove the `credential` entries for GitHub from your global Git settings.
+If you select **Allow** for Git access, Ptah writes Git credential entries for `github.com` and `gist.github.com` into your global Git settings. They run the GitHub CLI that Ptah uses. Ptah does not undo this.
+
+To undo it, remove only these keys, and only if their value points to that GitHub CLI:
+
+```bash
+git config --global --unset-all credential.https://github.com.helper
+git config --global --unset-all credential.https://gist.github.com.helper
+```
+
+Leave the entries of other Git hosts.
 
 ### Child sessions below Full Auto
 
@@ -87,7 +100,7 @@ A crash or a power loss during the installation can damage the private copy of G
 2. Delete the folder of the private copy. Your GitHub sign-in is not in it.
    - Windows: `%LOCALAPPDATA%\Ptah\tools\gh`
    - macOS: `~/Library/Application Support/Ptah/tools/gh`
-   - Linux: `~/.local/share/ptah/tools/gh`, or `$XDG_DATA_HOME/ptah/tools/gh` if that variable is set
+   - Linux: `~/.local/share/ptah/tools/gh`, or `$XDG_DATA_HOME/ptah/tools/gh` if that variable holds an absolute path
 3. Start Ptah and install GitHub CLI again.
 
 If Git uses your sign-in through that copy, the Git sign-in fails until you install it again.

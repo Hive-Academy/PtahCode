@@ -13,7 +13,7 @@ A push to `release/electron` starts a public publish:
 
 Steps 3 and 4 cannot be undone. Merge `chore/bump-electron-v2.1.5` after the run.
 
-The database upgrades from schema 102 to 104. This is one way. See the release notes.
+The database upgrades from schema 102 to 104. This is one way. Ptah tries to make a backup first, but the upgrade continues if the backup fails. Copy the Ptah state folder before the upgrade. See the release notes.
 
 ## Test plan
 

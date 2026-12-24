@@ -46,6 +46,8 @@ To bring back an earlier session, open **Previous sessions** from the rail foote
 The canvas holds a maximum of 20 sessions. By default, a maximum of 15 sessions can run at the same time. When the limit is reached, PtahCode asks you to wait for one session to finish.
 
 To change the limit, open **Settings → Context Management**. Under **Canvas sessions**, change **Running sessions on the canvas**. Enter a number from 0 to 50. The value 0 means no limit.
+
+If you set a limit below the number of running sessions, those sessions continue to run. You can start a new session when fewer sessions run than the limit.
 :::
 
 ## Card actions

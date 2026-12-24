@@ -7,12 +7,23 @@ The knowledge library lets agents search documents that you choose. It is on the
 
 ## Add a source
 
-1. Create or select a knowledge base.
-2. Under **Sources**, set **Kind** to **Markdown folder**, **HTML folder** or **Local repository**.
-3. Enter a **Name** and the **Full path to the folder**, then click **Add source**.
-4. Click **Prepare**. Ptah reads the folder and extracts the text.
-5. Click **Review**. Exclude the documents that you do not want.
-6. Store the documents that you keep.
+1. Open **Thoth**, select the **Memory** tab, then select **Knowledge library**.
+2. Create or select a knowledge base.
+3. Under **Sources**, set **Kind** to **Markdown folder**, **HTML folder** or **Local repository**.
+4. Enter a **Name** and the **Full path to the folder**, then click **Add source**.
+5. Click **Prepare**. Ptah reads the folder and extracts the text.
+6. Click **Review**. Exclude the documents that you do not want.
+7. Store the documents that you keep.
+
+## Turn on the base for a project
+
+Agents do not search a base until you turn it on for the project.
+
+1. Open the folder of the project.
+2. Click **Setup** in the tab bar.
+3. Under **Your own knowledge**, select the knowledge base.
+4. Select **I understand that matching passages are sent to my chat model.**
+5. Click **Turn on for this project**.
 
 Version 1 reads English Markdown, HTML and local code. Ptah reads the folder and does not change it.
 
