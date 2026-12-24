@@ -180,9 +180,18 @@ function classifyContact(stdout: string, stderr: string, code: number | null) {
     : 'inconclusive';
 }
 
+/** Why an allowed change of the Git settings did not help. It has no command output. */
+export interface GitSetupOutcome {
+  readonly result: string;
+  readonly settings: 'unchanged' | 'changed' | 'unknown';
+}
+
 export class GitAccess {
   private readonly pending = new Set<string>();
-  constructor(private readonly commands: Pick<GithubCommands, 'run'>) {}
+  constructor(
+    private readonly commands: Pick<GithubCommands, 'run'>,
+    private readonly report?: (outcome: GitSetupOutcome) => void,
+  ) {}
 
   private run<T>(
     args: readonly string[],
@@ -353,13 +362,23 @@ export class GitAccess {
         },
         (_out, _err, code) => code === 0,
       );
-      const after = await this.chain(context, bounded);
-      if (!after) return 'inconclusive';
-      if (setup.kind !== 'ok' || !setup.value)
-        return after.fingerprint === initial.fingerprint
-          ? 'needs-setup'
-          : 'inconclusive';
-      return this.check(context, bounded);
+      // The checkout or the account changed before gh started, so nothing ran.
+      if (setup.kind === 'stale') return 'inconclusive';
+      if (setup.kind !== 'ok' || !setup.value) {
+        const after = await this.chain(context, bounded);
+        const unchanged = after?.fingerprint === initial.fingerprint;
+        this.report?.({
+          result: setup.kind === 'ok' ? 'refused' : setup.kind,
+          settings: unchanged ? 'unchanged' : after ? 'changed' : 'unknown',
+        });
+        return unchanged ? 'setup-failed' : 'setup-incomplete';
+      }
+      const access = await this.check(context, bounded);
+      if (access !== 'needs-setup' && access !== 'foreign-helper')
+        return access;
+      // gh changed the settings, but Git still does not get the sign-in.
+      this.report?.({ result: 'ok', settings: 'changed' });
+      return 'setup-incomplete';
     } finally {
       this.pending.delete(key);
     }

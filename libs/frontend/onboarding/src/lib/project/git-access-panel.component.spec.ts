@@ -39,6 +39,16 @@ describe('GitAccessPanelComponent', () => {
     ],
     ['foreign-helper', 'Git settings were not changed.', ['Check again']],
     ['inconclusive', 'Ptah could not check push access.', ['Check again']],
+    [
+      'setup-failed',
+      'Ptah could not change your Git settings. Nothing was changed.',
+      ['Copy', 'Allow', 'Not now'],
+    ],
+    [
+      'setup-incomplete',
+      'Your Git settings may have changed',
+      ['Copy', 'Check again'],
+    ],
   ])('renders %s without a Continue control', (state, text, actions) => {
     const { element } = render(state);
     expect(element.textContent).toContain(text);

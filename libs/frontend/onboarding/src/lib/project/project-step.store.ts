@@ -286,7 +286,11 @@ export class ProjectStepStore {
   public readonly accessBlock = computed<'checking' | 'question' | null>(() => {
     const operation = this.operation();
     if (!operation?.opened) return null;
-    if (operation.access === 'needs-setup') return 'question';
+    if (
+      operation.access === 'needs-setup' ||
+      operation.access === 'setup-failed'
+    )
+      return 'question';
     return this.accessPending() || operation.access === 'checking'
       ? 'checking'
       : null;

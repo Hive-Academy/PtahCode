@@ -42,7 +42,20 @@ export type GitAccessAction = 'allow' | 'decline' | 'check' | 'copy';
       @if (refusal(); as text) {
         <p class="warn" role="alert">{{ text }}</p>
       }
-      @if (state() === 'needs-setup') {
+      @if (showsCommand() && manualCommand()) {
+        <div class="command">
+          <code>{{ manualCommand() }}</code>
+          <button
+            ptahButton
+            type="button"
+            [attr.aria-label]="'Copy the Git setup command for ' + repository()"
+            (click)="action.emit('copy')"
+          >
+            Copy
+          </button>
+        </div>
+      }
+      @if (asks()) {
         <div class="question" role="group" [attr.aria-labelledby]="questionId">
           <h3 [id]="questionId" tabindex="-1">
             Let Git use your GitHub sign-in?
@@ -78,23 +91,11 @@ export type GitAccessAction = 'allow' | 'decline' | 'check' | 'copy';
           </div>
         </div>
       }
-      @if (state() === 'declined' && manualCommand()) {
-        <div class="command">
-          <code>{{ manualCommand() }}</code>
-          <button
-            ptahButton
-            type="button"
-            [attr.aria-label]="'Copy the Git setup command for ' + repository()"
-            (click)="action.emit('copy')"
-          >
-            Copy
-          </button>
-        </div>
-      }
       @if (
         state() === 'declined' ||
         state() === 'foreign-helper' ||
         state() === 'inconclusive' ||
+        state() === 'setup-incomplete' ||
         state() === 'not-checked'
       ) {
         <button
@@ -194,6 +195,12 @@ export class GitAccessPanelComponent {
   protected readonly small = computed(() =>
     ['not-checked', 'checking', 'verified', 'read-only'].includes(this.state()),
   );
+  protected readonly asks = computed(
+    () => this.state() === 'needs-setup' || this.state() === 'setup-failed',
+  );
+  protected readonly showsCommand = computed(() =>
+    ['declined', 'setup-failed', 'setup-incomplete'].includes(this.state()),
+  );
   protected readonly message = computed(() => {
     const texts: Record<GitAccessState, string> = {
       'not-checked': 'Git access is not settled.',
@@ -202,6 +209,8 @@ export class GitAccessPanelComponent {
       'read-only': 'Git can fetch. You have read-only access.',
       empty: 'Empty repository. Git worktrees need a first commit.',
       'needs-setup': 'Let Git use your GitHub sign-in?',
+      'setup-failed': `Ptah could not change your Git settings. Nothing was changed. ${this.manualCommand() ? 'Try again, or run this command yourself:' : 'Try again.'}`,
+      'setup-incomplete': `Your Git settings may have changed, but Git still cannot use your GitHub sign-in. ${this.manualCommand() ? 'To set it up yourself:' : 'Check again.'}`,
       declined: this.manualCommand()
         ? 'Git settings were not changed. To set it up yourself:'
         : 'Git settings were not changed.',

@@ -254,7 +254,7 @@ export interface ElectronGithubSetupPorts {
 
 export function registerElectronGithubSetup(
   container: DependencyContainer,
-  _logger: Logger,
+  logger: Logger,
   ports: ElectronGithubSetupPorts = {},
 ): void {
   container.register(GITHUB_SETUP_TOKENS.USE_LOCK, {
@@ -328,6 +328,10 @@ export function registerElectronGithubSetup(
             .resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
             // The active folder, not the first one in the list.
             .getWorkspaceRoot() ?? null,
+        onGitSetupFailed: (outcome) =>
+          logger.warn('[Ptah Electron] Git access setup did not finish', {
+            ...outcome,
+          }),
         installSupported:
           ghRelease(process.platform, process.arch) !== undefined,
       });

@@ -198,6 +198,7 @@ describe('GitAccess with isolated real Git', () => {
     networkCalls = [];
     failAuth = false;
     failGh = false;
+    setupReport.mockClear();
     ghMutation = undefined;
     windowId = 41;
     currentLogin = 'tester';
@@ -230,7 +231,8 @@ describe('GitAccess with isolated real Git', () => {
     ...overrides,
   });
 
-  const sut = () => new GitAccess(commands);
+  const setupReport = jest.fn();
+  const sut = () => new GitAccess(commands, setupReport);
   const check = (ctx = context()) =>
     sut().check(ctx, new AbortController().signal);
 
@@ -517,7 +519,10 @@ describe('GitAccess with isolated real Git', () => {
     expect(ghCalls).toEqual([
       ['auth', 'setup-git', '--hostname', 'github.com'],
     ]);
-    expect(result).toBe('needs-setup');
+    expect(result).toBe('setup-failed');
+    expect(setupReport.mock.calls).toEqual([
+      [{ result: 'refused', settings: 'unchanged' }],
+    ]);
     expect(await readFile(globalConfig).catch(() => Buffer.alloc(0))).toEqual(
       before,
     );
@@ -596,7 +601,7 @@ describe('GitAccess with isolated real Git', () => {
     ).toBe('verified');
   });
 
-  it('returns inconclusive when failed synthetic gh changes helper configuration', async () => {
+  it('returns setup-incomplete when failed synthetic gh changes helper configuration', async () => {
     failAuth = true;
     failGh = true;
     ghMutation = async () => config(globalConfig, 'credential.helper', 'cache');
@@ -605,7 +610,27 @@ describe('GitAccess with isolated real Git', () => {
       'allow',
       new AbortController().signal,
     );
-    expect(result).toBe('inconclusive');
+    expect(result).toBe('setup-incomplete');
+    // The report never has the output of the command.
+    expect(setupReport.mock.calls).toEqual([
+      [{ result: 'refused', settings: 'changed' }],
+    ]);
+  });
+
+  it('returns setup-incomplete when gh succeeds and Git still gets no sign-in', async () => {
+    failAuth = true;
+    ghMutation = async () =>
+      config(
+        globalConfig,
+        'credential.https://github.com.helper',
+        '!gh auth git-credential',
+      );
+    expect(
+      await sut().answer(context(), 'allow', new AbortController().signal),
+    ).toBe('setup-incomplete');
+    expect(setupReport.mock.calls).toEqual([
+      [{ result: 'ok', settings: 'changed' }],
+    ]);
   });
 
   it('decline requires only the owner window and open question regardless of account generation or inactive checkout (N2)', async () => {

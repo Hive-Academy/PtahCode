@@ -453,7 +453,8 @@ export class GhInstaller {
       return true;
     } catch {
       // degradation-audit: reported - blockManaged stops the use of the managed copy,
-      // so readiness shows it as missing and the user can install again.
+      // so readiness shows it as missing. A new install runs the same recovery first and
+      // stays refused while the file state is uncertain (ruling X1).
       this.blockManaged();
       if (run.uncertain && run.child) {
         run.retained = true;

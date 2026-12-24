@@ -476,3 +476,12 @@ The 8 lint errors "Static imports of lazy-loaded libraries" came from an old Nx 
 | AO5 | The user asked for GitHub marks and repository facts. The folder card and the Home line show the repository, the branch and the last commit. They come from a local Git read, with no GitHub request |
 | AO6 | The Git access panel exists only while the operation panel shows it. Without this rule, its "Check again" button was in the footer during a clone |
 | AO7 | CI corrections: the identity tests keep the old directory, because Linux can use its inode number again. The activation test waits for time and not for a count of event-loop turns. The capture scenarios use the texts of the new Connect step |
+
+### Final review corrections, 2026-12-24
+
+| # | Ruling |
+| - | ------ |
+| AP1 (M1) | Accepted. A failed "Allow" no longer looks like a finished answer. `setup-failed`: Git settings did not change, the question stays open and a second Allow works. `setup-incomplete`: the settings may have changed, but Git still gets no sign-in; the panel shows the manual command and Check again. The host logs the outcome without command output |
+| AP2 (Minor 5) | Accepted. The page clears `reviewOperationId` only after the refresh, and only if it still lives, so the page that replaces it can continue the check |
+| AP3 (part 2, Minor 1) | Follow-up, not in this pull request. X1 keeps all uncertain file states blocked, and a test protects a partial marker. A crash during the marker write, or a damaged private copy without a marker, still needs a manual repair. The audit comment now says so |
+| AP4 | Follow-ups: refused dismiss (Minor 4), stale folder after a lost reply and three failed reads, Install buttons after four failed probes |

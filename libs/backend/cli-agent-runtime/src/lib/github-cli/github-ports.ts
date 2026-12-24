@@ -335,6 +335,10 @@ export interface OperationRecord {
     | 'read-only'
     | 'empty'
     | 'needs-setup'
+    /** The user allowed the change, and nothing changed. The question stays open. */
+    | 'setup-failed'
+    /** The user allowed the change. Git settings may have changed, and access is not proven. */
+    | 'setup-incomplete'
     | 'declined'
     | 'foreign-helper'
     | 'inconclusive';

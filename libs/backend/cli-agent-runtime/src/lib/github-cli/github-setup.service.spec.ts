@@ -2486,6 +2486,64 @@ describe('GithubSetupService', () => {
     expect(signInStopCalls).toBe(callsAtShutdown);
   });
 
+  it('keeps the question open after a failed Allow and accepts a second Allow', async () => {
+    const h = createTrackedHarness();
+    let setupWorks = false;
+    let gitAuthFail = true;
+    h.setProcessHandler((input) => {
+      if (
+        basename(input.path) === 'gh' &&
+        input.args[0] === 'auth' &&
+        input.args[1] === 'setup-git'
+      ) {
+        if (setupWorks) gitAuthFail = false;
+        return {
+          stdout: asyncBytes(['']),
+          stderr: asyncBytes([setupWorks ? '' : 'could not lock config file']),
+          end: Promise.resolve({ kind: 'closed', code: setupWorks ? 0 : 1 }),
+          stop: async () => 'confirmed',
+        };
+      }
+      return makeFakeRepoHandler({
+        login: 'alice',
+        nodeId: 'USR_A',
+        gitAuthFail,
+      })(input);
+    });
+    const ready = await h.service.getReadiness(1);
+    const dest = await h.service.chooseDestination(1);
+    if (!dest.ok || !dest.value) throw new Error('Expected dest');
+    const checkout = join(dest.value.parentPath, 'demo');
+    const op = await h.service.startOperation(1, {
+      requestId: 'failed-allow',
+      expectedLogin: 'alice',
+      accountGeneration: ready.accountGeneration,
+      destinationId: dest.value.destinationId,
+      expectedChildPath: checkout,
+      kind: 'clone',
+      repository: 'alice/demo',
+    });
+    if (!op.ok) throw new Error('Expected op');
+    const operationId = op.value.operationId;
+    await waitForOperationSettlement(h.service, 1, operationId);
+    h.setActiveWorkspacePath(checkout);
+    await h.service.checkGitAccess(1, operationId);
+
+    expect(
+      await h.service.answerGitAccess(1, { operationId, answer: 'allow' }),
+    ).toMatchObject({
+      ok: true,
+      value: {
+        access: 'setup-failed',
+        manualGitCommand: expect.stringContaining('auth setup-git'),
+      },
+    });
+    setupWorks = true;
+    expect(
+      await h.service.answerGitAccess(1, { operationId, answer: 'allow' }),
+    ).toMatchObject({ ok: true, value: { access: 'verified' } });
+  });
+
   it('allows or declines Git access after an offline generation bump for the same login (N2)', async () => {
     const h = createTrackedHarness();
     let offline = false;

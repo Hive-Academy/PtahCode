@@ -2,6 +2,7 @@ import { Clipboard } from '@angular/cdk/clipboard';
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   ElementRef,
   Injector,
   afterNextRender,
@@ -406,6 +407,7 @@ export class ReadyProjectStepPage {
   private readonly clipboard = inject(Clipboard);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly injector = inject(Injector);
+  private readonly destroyRef = inject(DestroyRef);
   protected readonly busyText = BUSY_TEXT;
   protected readonly formId = 'project-step-form';
   protected readonly icons = {
@@ -543,8 +545,11 @@ export class ReadyProjectStepPage {
   /** Reads the retained work. This starts no Git or GitHub check of its own. */
   private async start(): Promise<void> {
     const reviewId = this.progress.reviewOperationId();
-    this.progress.reviewOperationId.set(null);
     await this.store.github.refresh();
+    // This page left before the answer, so the next page still needs the value.
+    if (this.destroyRef.destroyed) return;
+    if (this.progress.reviewOperationId() === reviewId)
+      this.progress.reviewOperationId.set(null);
     if (this.returned() || this.store.view() !== 'choices') return;
     this.returned.set(true);
     const operations = this.store.operations();
@@ -555,7 +560,7 @@ export class ReadyProjectStepPage {
         (entry) =>
           entry.opened &&
           entry.childPath === this.workspace.activePath() &&
-          entry.access === 'needs-setup',
+          (entry.access === 'needs-setup' || entry.access === 'setup-failed'),
       );
     if (wanted) await this.store.review(wanted);
   }

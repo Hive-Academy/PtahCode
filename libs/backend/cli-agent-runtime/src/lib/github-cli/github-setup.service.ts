@@ -13,6 +13,7 @@ import {
   GitAccess,
   type GitAccessContext,
   type GitAccessState,
+  type GitSetupOutcome,
 } from './git-access';
 import { GithubApi } from './github-api';
 import type {
@@ -268,6 +269,8 @@ export interface GithubSetupServiceOptions {
   readonly externalPage: ExternalPagePort;
   readonly getActiveWorkspacePath: () => string | null;
   readonly cwd: string;
+  /** For the log of the host. The outcome has no command output, path or account. */
+  readonly onGitSetupFailed?: (outcome: GitSetupOutcome) => void;
   readonly installSupported: boolean;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly platform?: NodeJS.Platform;
@@ -574,7 +577,7 @@ export class GithubSetupService {
       this.platform,
     );
     this.signIn = new GithubSignIn(this.commands, this.api, this.account);
-    this.gitAccess = new GitAccess(this.commands);
+    this.gitAccess = new GitAccess(this.commands, options.onGitSetupFailed);
     this.destinations = new CloneDestinationStore(this.platform);
     this.installer = new GhInstaller({
       processes: options.processes,
@@ -1565,7 +1568,10 @@ export class GithubSetupService {
           failure: { code: 'unexpected', operationId: params.operationId },
         };
       }
-      if (!record.questionOpen || record.access !== 'needs-setup') {
+      if (
+        !record.questionOpen ||
+        (record.access !== 'needs-setup' && record.access !== 'setup-failed')
+      ) {
         return {
           ok: false,
           failure: { code: 'unexpected', operationId: params.operationId },
@@ -2020,12 +2026,16 @@ export class GithubSetupService {
     if (access === 'verified' || access === 'read-only' || access === 'empty') {
       this.declinedOperations.delete(operationId);
     }
-    if (access === 'needs-setup') {
+    if (
+      access === 'needs-setup' ||
+      access === 'setup-failed' ||
+      access === 'setup-incomplete'
+    ) {
       this.runner.updateAccess(
         ownerWindowId,
         operationId,
-        'needs-setup',
-        true,
+        access,
+        access !== 'setup-incomplete',
         manualCmd,
       );
       return;
