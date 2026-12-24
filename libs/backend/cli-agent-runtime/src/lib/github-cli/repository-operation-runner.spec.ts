@@ -122,6 +122,26 @@ function makeGitProcesses(options?: {
   return Object.assign(state, { processes });
 }
 
+/** Waits for a condition. A fixed time alone is too short on a slow CI runner. */
+async function until(condition: () => boolean, minimumMs: number) {
+  await new Promise((r) => setTimeout(r, minimumMs));
+  const limit = Date.now() + 3000;
+  while (!condition()) {
+    if (Date.now() > limit) throw new Error('Condition not reached in time');
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+const settled = (
+  runner: RepositoryOperationRunner,
+  operationId: string,
+  minimumMs: number,
+) =>
+  until(() => {
+    const state = runner.getOperation(1, operationId)?.record.state;
+    return state !== 'running' && state !== 'cancelling';
+  }, minimumMs);
+
 describe('RepositoryOperationRunner', () => {
   let root: string;
   let parentDir: string;
@@ -329,7 +349,7 @@ describe('RepositoryOperationRunner', () => {
     if (!op2.ok) throw new Error('Expected op2');
     op2Id = op2.value.operationId;
     // Wait for op2 to settle.
-    await new Promise((r) => setTimeout(r, 20));
+    await settled(r2, op2.value.operationId, 20);
     expect(r2.getOperation(1, op2.value.operationId)?.record.state).toBe(
       'cancelled',
     );
@@ -434,7 +454,7 @@ describe('RepositoryOperationRunner', () => {
       visibility: 'private',
     });
     if (!op1.ok) throw new Error('Expected op1');
-    await new Promise((r) => setTimeout(r, 20));
+    await settled(f1.runner, op1.value.operationId, 20);
     expect(
       f1.runner.getOperation(1, op1.value.operationId)?.record.failure?.code,
     ).toBe('identity-changed');
@@ -488,7 +508,7 @@ describe('RepositoryOperationRunner', () => {
       visibility: 'private',
     });
     if (!op3.ok) throw new Error('Expected op3');
-    await new Promise((r) => setTimeout(r, 20));
+    await settled(f3.runner, op3.value.operationId, 20);
     expect(
       f3.runner.getOperation(1, op3.value.operationId)?.record.failure?.code,
     ).toBe('owner-denied');
@@ -533,7 +553,7 @@ describe('RepositoryOperationRunner', () => {
       visibility: 'private',
     });
     if (!first.ok) throw new Error('Expected start');
-    await new Promise((r) => setTimeout(r, 20));
+    await settled(runner, first.value.operationId, 20);
     expect(runner.getOperation(1, first.value.operationId)?.record.state).toBe(
       'unconfirmed',
     );
@@ -707,7 +727,7 @@ describe('RepositoryOperationRunner', () => {
       visibility: 'private',
     });
     if (!op1.ok) throw new Error('Expected op1');
-    await new Promise((r) => setTimeout(r, 20));
+    await settled(f1.runner, op1.value.operationId, 20);
     repoRes = {
       kind: 'ok',
       value: {
@@ -765,7 +785,7 @@ describe('RepositoryOperationRunner', () => {
       visibility: 'private',
     });
     if (!first.ok) throw new Error('Expected first');
-    await new Promise((r) => setTimeout(r, 20));
+    await settled(f2.runner, first.value.operationId, 20);
     const check404 = await f2.runner.checkCreated(1, first.value.operationId);
     expect(check404.ok).toBe(true);
     const view = f2.runner.getOperation(1, first.value.operationId);
@@ -802,7 +822,7 @@ describe('RepositoryOperationRunner', () => {
       visibility: 'private',
     });
     if (!retryDelayed.ok) throw new Error('Expected retry start');
-    await new Promise((r) => setTimeout(r, 20));
+    await settled(f2.runner, retryDelayed.value.operationId, 20);
     expect(create2).toHaveBeenCalledTimes(1);
     expect(
       f2.runner.getOperation(1, retryDelayed.value.operationId)?.record.failure
@@ -848,7 +868,7 @@ describe('RepositoryOperationRunner', () => {
       visibility: 'private',
     });
     if (!raceLoss.ok) throw new Error('Expected raceLoss');
-    await new Promise((r) => setTimeout(r, 20));
+    await settled(f2.runner, raceLoss.value.operationId, 20);
     expect(create2).toHaveBeenCalledTimes(2);
     expect(
       f2.runner.getOperation(1, raceLoss.value.operationId)?.record.failure
@@ -880,7 +900,7 @@ describe('RepositoryOperationRunner', () => {
       visibility: 'private',
     });
     if (!started.ok) throw new Error('Expected start');
-    await new Promise((r) => setTimeout(r, 30));
+    await until(() => !!gitState.resolveEnd, 30);
 
     const firstCancel = await runner.cancelOperation(
       1,
@@ -923,7 +943,7 @@ describe('RepositoryOperationRunner', () => {
       visibility: 'private',
     });
     if (!op2.ok) throw new Error('Expected op2');
-    await new Promise((r) => setTimeout(r, 30));
+    await until(() => !!gitHang.resolveEnd, 30);
 
     const termPromise = f2.runner.terminateAll();
     await new Promise((r) => setTimeout(r, 10));
@@ -966,7 +986,7 @@ describe('RepositoryOperationRunner', () => {
       repository: 'octo/my-repo',
     });
     if (!cloneOp.ok) throw new Error('Expected cloneOp');
-    await new Promise((r) => setTimeout(r, 20));
+    await settled(fClone.runner, cloneOp.value.operationId, 20);
     expect(
       fClone.runner.getOperation(1, cloneOp.value.operationId)?.record.failure,
     ).toMatchObject({
@@ -1032,7 +1052,7 @@ describe('RepositoryOperationRunner', () => {
       visibility: 'private',
     });
     if (!orgOp.ok) throw new Error('Expected orgOp');
-    await new Promise((r) => setTimeout(r, 20));
+    await settled(fOrg.runner, orgOp.value.operationId, 20);
     const orgAfter = fOrg.runner.getOperation(
       1,
       orgOp.value.operationId,
@@ -1137,7 +1157,7 @@ describe('RepositoryOperationRunner', () => {
       visibility: 'private',
     });
     if (!op2.ok) throw new Error('Expected op2');
-    await new Promise((r) => setTimeout(r, 20));
+    await settled(f2.runner, op2.value.operationId, 20);
     expect(f2.runner.getOperation(1, op2.value.operationId)?.record.state).toBe(
       'stop-failed',
     );
@@ -1298,7 +1318,7 @@ describe('RepositoryOperationRunner', () => {
       visibility: 'private',
     });
     if (!op.ok) throw new Error('Expected op');
-    await new Promise((r) => setTimeout(r, 20));
+    await until(() => events.length > 0, 20);
 
     const termPromise = runner.terminateAll();
     expect(processes.terminateAll).toHaveBeenCalledTimes(1);
@@ -1333,7 +1353,7 @@ describe('RepositoryOperationRunner', () => {
       visibility: 'private',
     });
     if (!opFail.ok) throw new Error('Expected opFail');
-    await new Promise((r) => setTimeout(r, 30));
+    await settled(fFail.runner, opFail.value.operationId, 30);
     expect(fFail.api.createRepository).not.toHaveBeenCalled();
     expect(
       fFail.runner.getOperation(1, opFail.value.operationId)?.record,
@@ -1372,7 +1392,7 @@ describe('RepositoryOperationRunner', () => {
       visibility: 'private',
     });
     if (!opOk.ok) throw new Error('Expected opOk');
-    await new Promise((r) => setTimeout(r, 40));
+    await settled(fNoChmod.runner, opOk.value.operationId, 40);
     expect(
       fNoChmod.runner.getOperation(1, opOk.value.operationId)?.record.state,
     ).toBe('succeeded');
@@ -1407,7 +1427,7 @@ describe('RepositoryOperationRunner', () => {
       visibility: 'private',
     });
     if (!opM2.ok) throw new Error('Expected opM2');
-    await new Promise((r) => setTimeout(r, 30));
+    await settled(fM2.runner, opM2.value.operationId, 30);
     expect(
       fM2.runner.getOperation(1, opM2.value.operationId)?.record,
     ).toMatchObject({
@@ -1471,7 +1491,7 @@ describe('RepositoryOperationRunner', () => {
       visibility: 'private',
     });
     if (!opM7.ok) throw new Error('Expected opM7');
-    await new Promise((r) => setTimeout(r, 30));
+    await until(() => !!gitM7.resolveEnd, 30);
     await fM7.runner.cancelOperation(1, opM7.value.operationId);
     expect(
       fM7.runner.getOperation(1, opM7.value.operationId)?.record.state,
@@ -1519,7 +1539,7 @@ describe('RepositoryOperationRunner', () => {
       visibility: 'private',
     });
     if (!opMin1.ok) throw new Error('Expected opMin1');
-    await new Promise((r) => setTimeout(r, 30));
+    await settled(fMin1.runner, opMin1.value.operationId, 30);
     expect(
       fMin1.runner.getOperation(1, opMin1.value.operationId)?.record,
     ).toMatchObject({
@@ -1546,7 +1566,7 @@ describe('RepositoryOperationRunner', () => {
       visibility: 'private',
     });
     if (!opMin2.ok) throw new Error('Expected opMin2');
-    await new Promise((r) => setTimeout(r, 40));
+    await settled(fMin2.runner, opMin2.value.operationId, 40);
     expect(
       fMin2.runner.getOperation(1, opMin2.value.operationId)?.record.state,
     ).toBe('succeeded');
@@ -1605,7 +1625,7 @@ describe('RepositoryOperationRunner', () => {
       visibility: 'private',
     });
     if (!opMin2.ok) throw new Error('Expected opMin2');
-    await new Promise((r) => setTimeout(r, 30));
+    await settled(fMin2.runner, opMin2.value.operationId, 30);
 
     const firstCheck = await fMin2.runner.checkCreated(
       1,
