@@ -392,7 +392,7 @@ export class ChatFollowUpQueueService {
     this.unbind(
       sessionId,
       clientMessageId,
-      state === 'delivered' || state === 'steered',
+      state === 'delivered' || state === 'steered' ? true : undefined,
     );
     this.markTerminal(sessionId, clientMessageId);
   }
@@ -402,7 +402,6 @@ export class ChatFollowUpQueueService {
     if (this.committed.get(sessionId)?.size === 0) this.committed.delete(sessionId);
     const receipt = this.receipt(sessionId, tabId, clientMessageId);
     if (receipt === 'delivered' || receipt === 'steered' || receipt === 'queued') return;
-    this.userLaneSubmissions?.settleFollowUp(sessionId, clientMessageId, false);
     const owners = this.receiptOwners.get(sessionId) ?? new Map<string, string>();
     owners.set(clientMessageId, tabId);
     this.receiptOwners.set(sessionId, owners);
@@ -445,9 +444,14 @@ export class ChatFollowUpQueueService {
     items.set(clientMessageId, tabId);
   }
 
-  /** Drop a binding whose send failed or whose item left the queue. */
-  unbind(sessionId: string, clientMessageId: string, claimed = false): void {
-    this.userLaneSubmissions?.settleFollowUp(sessionId, clientMessageId, claimed);
+  /**
+   * Drop a binding whose send failed or whose item left the queue. `claimed`
+   * says how the item left. Without it the pending reset stays, because an
+   * overlapping call with the same id can own it; the failed call undoes its own.
+   */
+  unbind(sessionId: string, clientMessageId: string, claimed?: boolean): void {
+    if (claimed !== undefined)
+      this.userLaneSubmissions?.settleFollowUp(sessionId, clientMessageId, claimed);
     const items = this.bindings.get(sessionId);
     if (!items) return;
     items.delete(clientMessageId);
@@ -492,7 +496,7 @@ export class ChatFollowUpQueueService {
       sessionId as SessionId,
       clientMessageId,
     );
-    if (removed) this.unbind(sessionId, clientMessageId);
+    if (removed) this.unbind(sessionId, clientMessageId, false);
     return removed;
   }
 
@@ -513,7 +517,7 @@ export class ChatFollowUpQueueService {
       sessionId as SessionId,
       clientMessageId,
     );
-    if (result.ok && !result.mode) this.unbind(sessionId, clientMessageId);
+    if (result.ok && !result.mode) this.unbind(sessionId, clientMessageId, false);
     return result;
   }
 
@@ -536,7 +540,7 @@ export class ChatFollowUpQueueService {
           item.clientMessageId,
         );
         if (!removed) continue;
-        this.unbind(sessionId, item.clientMessageId);
+        this.unbind(sessionId, item.clientMessageId, false);
         withdrawn.push({ ...item, tabId });
       } catch (error: unknown) {
         // degradation-audit: reported - Stop must still interrupt; an item that could not be withdrawn stays held and the session end fails it.

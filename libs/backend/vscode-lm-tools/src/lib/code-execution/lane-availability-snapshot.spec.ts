@@ -141,7 +141,7 @@ describe('LaneAvailabilitySnapshotStore', () => {
       string,
       CliDetectionResult[],
       AgentLimitWithEvidence[],
-      'available' | 'none',
+      'available' | 'none' | 'unknown',
     ]
   >([
     ['all lanes full', [CODEX], [limitOf(CODEX, 100)], 'none'],
@@ -156,7 +156,42 @@ describe('LaneAvailabilitySnapshotStore', () => {
     ['no lane installed', [{ ...CODEX, installed: false }], [], 'none'],
     ['an empty list', [], [], 'none'],
     ['one lane at 97%', [CODEX], [limitOf(CODEX, 97)], 'available'],
-    ['an unknown limit', [CODEX], [unknownLimit(CODEX)], 'available'],
+    ['a timed-out lookup', [CODEX], [unknownLimit(CODEX)], 'unknown'],
+    [
+      'a failed lookup',
+      [CODEX],
+      [{ ...unknownLimit(CODEX), lookup: 'failed' }],
+      'unknown',
+    ],
+    [
+      'a failed lookup beside a full lane',
+      [CODEX, COPILOT],
+      [unknownLimit(CODEX), limitOf(COPILOT, 100)],
+      'unknown',
+    ],
+    [
+      'a failed lookup beside a free lane',
+      [CODEX, COPILOT],
+      [unknownLimit(CODEX), limitOf(COPILOT, 10)],
+      'available',
+    ],
+    [
+      'a failed lookup of an unhealthy lane',
+      [CODEX],
+      [
+        {
+          ...unknownLimit(CODEX),
+          localEvidence: unhealthyLimit(CODEX).localEvidence,
+        },
+      ],
+      'none',
+    ],
+    [
+      'a lane whose limits are never tracked',
+      [CODEX],
+      [{ ...unknownLimit(CODEX), lookup: 'no-owner' }],
+      'available',
+    ],
     [
       'one free lane beside a full one',
       [CODEX, COPILOT],
@@ -204,7 +239,7 @@ describe('LaneAvailabilitySnapshotStore', () => {
   });
 
   it('caches missing limits as a fresh unknown until a later refresh', async () => {
-    const goodLimits = [unknownLimit(CODEX)];
+    const goodLimits = [limitOf(CODEX, 10)];
     const { store, list, readLimits } = setup([CODEX], goodLimits);
     expect((await store.whenFresh(2_000)).status).toBe('available');
 
@@ -337,7 +372,7 @@ describe('LaneAvailabilitySnapshotStore', () => {
 
   it('reads the limits again at the next refresh after a lookup timed out', async () => {
     const { store, readLimits } = setup([CODEX], [unknownLimit(CODEX)]);
-    expect((await store.whenFresh(2_000)).status).toBe('available');
+    expect((await store.whenFresh(2_000)).status).toBe('unknown');
     readLimits.mockResolvedValue([limitOf(CODEX, 100)]);
     jest.setSystemTime(START + SNAPSHOT_REFRESH_MS + 1);
     store.read();

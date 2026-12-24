@@ -265,8 +265,13 @@ export class DelegateFirstService implements LaneTerminalPort {
 
   private applyToRecord(record: SessionRecord, event: GateEvent): void {
     record.gate = reduceGate(record.gate, event);
-    if (event.type === 'user-message') record.noticeTaken = false;
     this.touch(record);
+    if (event.type !== 'user-message') return;
+    record.noticeTaken = false;
+    // A session in normal use gets no session id event that repeats the write.
+    if (this.lastWriteFailed && record.sessionId !== undefined) {
+      this.persistIfChanged(record.sessionId, record);
+    }
   }
 
   request(ref: SessionRef, toolUseId: string, edit: EditRequest): EditDecision {

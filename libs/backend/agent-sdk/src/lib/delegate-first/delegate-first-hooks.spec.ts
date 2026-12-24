@@ -467,6 +467,35 @@ describe('delegate-first hooks', () => {
     });
 
     it.each([
+      ['Write', { file_path: `/${'a/../'.repeat(52_428)}b`, content: 'a' }],
+      ['Bash', bash(`python3 -c "open('${'a/../'.repeat(52_428)}b', 'w')"`)],
+    ])('allows a %s path of 262,142 characters at once', async (name, input) => {
+      const t = setup();
+      await t.run('Write', write('a.ts', 1));
+      expect(isDenied(await t.pre('Write', write('b.ts', 600)))).toBe(true);
+      t.request.mockClear();
+
+      const start = Date.now();
+      expect(await t.run(name, input, { id: 'long' })).toEqual({});
+      // Square time needs about 4 s for each resolve.
+      expect(Date.now() - start).toBeLessThan(1000);
+      expect(t.request).not.toHaveBeenCalled();
+      expect(t.apply).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ type: 'edit-done', toolUseId: 'long' }),
+      );
+    });
+
+    it('still counts a path at the length limit', async () => {
+      const t = setup();
+      const target = `${'./'.repeat(2_044)}src/a.ts`;
+      expect(target).toHaveLength(4_096);
+      await t.pre('Write', { file_path: target, content: 'a' });
+      await t.pre('Write', { file_path: `./${target}`, content: 'a' });
+      expect(requested(t)).toEqual([{ files: [file('a.ts')], lines: 1 }]);
+    });
+
+    it.each([
       ['Edit', {}],
       ['Write', null],
       ['Bash', { command: 5 }],

@@ -104,7 +104,7 @@ export class LaneAvailabilitySnapshotStore implements LaneAvailabilitySource {
     const rows = await this.agent.list();
     if (signal.aborted) return;
     const usable = rows.filter((row) => row.installed && !row.disabled);
-    let status: 'available' | 'none' = 'none';
+    let status: LaneAvailabilitySnapshot['status'] = 'none';
     if (usable.length > 0) {
       const limits = await this.limitsOf(usable, signal);
       if (signal.aborted) return;
@@ -114,13 +114,15 @@ export class LaneAvailabilitySnapshotStore implements LaneAvailabilitySource {
         return;
       }
       const now = this.now();
-      const hasRoom = usable.some((row) => {
-        const limit = findAgentLimit(limits, row);
-        return (
-          !limit || (!laneBlock(limit, now) && !laneHealthBlock(limit, now))
+      const open = usable
+        .map((row) => findAgentLimit(limits, row))
+        .filter(
+          (limit) =>
+            !limit || (!laneBlock(limit, now) && !laneHealthBlock(limit, now)),
         );
-      });
-      if (hasRoom) status = 'available';
+      // A lookup without an answer is not room, so it cannot refuse an edit.
+      if (open.some((limit) => !lookupMissed(limit))) status = 'available';
+      else if (open.length > 0) status = 'unknown';
     }
     this.value = { status, checkedAt: this.now() };
   }
@@ -161,6 +163,10 @@ export class LaneAvailabilitySnapshotStore implements LaneAvailabilitySource {
       reason,
     });
   }
+}
+
+function lookupMissed(limit: AgentLimitWithEvidence | undefined): boolean {
+  return limit?.lookup === 'failed' || limit?.lookup === 'timeout';
 }
 
 /** True when `work` settles within `ms`. The timer never holds the process. */

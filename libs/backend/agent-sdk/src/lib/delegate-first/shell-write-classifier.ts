@@ -22,7 +22,7 @@ import {
   type ShellWord,
   type WorkBudget,
 } from './shell-parser';
-import { normalizeGitBashPath } from './write-target';
+import { MAX_PATH_LENGTH, normalizeGitBashPath } from './write-target';
 
 export type { ShellFlavor } from './shell-parser';
 
@@ -40,8 +40,6 @@ export interface ShellClassification {
 }
 
 const MAX_SHELL_DEPTH = 5;
-/** PATH_MAX on Linux. A longer path or folder is not parsed, which bounds the path work. */
-const MAX_PATH_LENGTH = 4096;
 const wordsSet = (s: string): ReadonlySet<string> => new Set(s.split(' '));
 
 interface ClassifyContext {

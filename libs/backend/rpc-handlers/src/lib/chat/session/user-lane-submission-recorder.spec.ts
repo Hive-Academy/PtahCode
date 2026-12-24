@@ -199,6 +199,27 @@ describe('UserLaneSubmissionRecorder', () => {
       expect(noteUserMessage).not.toHaveBeenCalled();
     });
 
+    it('discards a shared pending follow-up when its last call is undone', () => {
+      const { recorder, edit } = makeGatedRecorder();
+      const note = () =>
+        recorder.note(
+          {
+            tabId: 'tab',
+            sessionId: 'old',
+            text: 'go',
+            clientMessageId: 'm1',
+          },
+          true,
+        );
+      const first = note();
+      const second = note();
+      second?.undo();
+      second?.undo();
+      first?.undo();
+      recorder.settleFollowUp('old', 'm1', true);
+      expect(edit('old', 'second.ts')).toBe(false);
+    });
+
     it('evicts the oldest pending follow-up when the recorder reaches its limit', () => {
       const { recorder, noteUserMessage } = makeRecorder();
       for (let id = 0; id <= 256; id++) {

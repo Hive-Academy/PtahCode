@@ -29,10 +29,17 @@ export interface UserLaneSubmission {
   undo(): void;
 }
 
+/** A deferred reset. Overlapping calls with one follow-up id share it. */
+interface PendingFollowUp {
+  readonly accept: () => void;
+  readonly undo: () => void;
+  owners: number;
+}
+
 @injectable()
 export class UserLaneSubmissionRecorder {
   private readonly tabs = new Map<string, TabSubmissions>();
-  private readonly pendingFollowUps = new Map<string, () => void>();
+  private readonly pendingFollowUps = new Map<string, PendingFollowUp>();
 
   constructor(
     @inject(LANE_ROUTING_TOKENS.USER_LANE_PIN_REGISTRY, { isOptional: true })
@@ -83,8 +90,11 @@ export class UserLaneSubmissionRecorder {
       deferToQueue && sessionId && clientMessageId
         ? followUpKey(sessionId, clientMessageId)
         : undefined;
-    if (pendingKey !== undefined && this.pendingFollowUps.has(pendingKey))
-      return;
+    const shared =
+      pendingKey !== undefined
+        ? this.pendingFollowUps.get(pendingKey)
+        : undefined;
+    if (shared) return joinFollowUp(shared);
     let tab = this.tabs.get(tabId);
     if (
       tab &&
@@ -125,40 +135,33 @@ export class UserLaneSubmissionRecorder {
         this.reportResetFailure(error);
       }
     };
-    if (pendingKey !== undefined) {
-      this.pendingFollowUps.set(pendingKey, accept);
-      if (this.pendingFollowUps.size > MAX_PENDING_FOLLOW_UPS) {
-        const oldest = this.pendingFollowUps.keys().next().value;
-        if (oldest !== undefined) this.pendingFollowUps.delete(oldest);
+    const undo = () => {
+      if (!open) return;
+      open = false;
+      if (
+        pendingKey !== undefined &&
+        this.pendingFollowUps.get(pendingKey)?.accept === accept
+      )
+        this.pendingFollowUps.delete(pendingKey);
+      if (clientMessageId) messageIds.delete(clientMessageId);
+      try {
+        pin?.undo();
+      } catch (error: unknown) {
+        // degradation-audit: reported - an undo failure must not change the send result.
+        this.logger?.warn('[chat] user-named lane record could not be undone', {
+          errorName: error instanceof Error ? error.name : typeof error,
+        });
       }
-    }
-
-    return {
-      accept: () => {
-        if (pendingKey === undefined) accept();
-      },
-      undo: () => {
-        if (!open) return;
-        open = false;
-        if (
-          pendingKey !== undefined &&
-          this.pendingFollowUps.get(pendingKey) === accept
-        )
-          this.pendingFollowUps.delete(pendingKey);
-        if (clientMessageId) messageIds.delete(clientMessageId);
-        try {
-          pin?.undo();
-        } catch (error: unknown) {
-          // degradation-audit: reported - an undo failure must not change the send result.
-          this.logger?.warn(
-            '[chat] user-named lane record could not be undone',
-            {
-              errorName: error instanceof Error ? error.name : typeof error,
-            },
-          );
-        }
-      },
     };
+    if (pendingKey === undefined) return { accept, undo };
+
+    const pending: PendingFollowUp = { accept, undo, owners: 0 };
+    this.pendingFollowUps.set(pendingKey, pending);
+    if (this.pendingFollowUps.size > MAX_PENDING_FOLLOW_UPS) {
+      const oldest = this.pendingFollowUps.keys().next().value;
+      if (oldest !== undefined) this.pendingFollowUps.delete(oldest);
+    }
+    return joinFollowUp(pending);
   }
 
   settleFollowUp(
@@ -168,9 +171,9 @@ export class UserLaneSubmissionRecorder {
   ): void {
     // The adapter reports the session id that was on the item when it was queued.
     const key = followUpKey(sessionId, clientMessageId);
-    const accept = this.pendingFollowUps.get(key);
+    const pending = this.pendingFollowUps.get(key);
     this.pendingFollowUps.delete(key);
-    if (accepted) accept?.();
+    if (accepted) pending?.accept();
   }
 
   private recordPin(
@@ -276,6 +279,20 @@ export class UserLaneSubmissionRecorder {
       });
     }
   }
+}
+
+/** Each call undoes only its own part; the last one discards the reset. */
+function joinFollowUp(pending: PendingFollowUp): UserLaneSubmission {
+  let joined = true;
+  pending.owners += 1;
+  return {
+    undo: () => {
+      if (!joined) return;
+      joined = false;
+      pending.owners -= 1;
+      if (pending.owners === 0) pending.undo();
+    },
+  };
 }
 
 function followUpKey(sessionId: string, clientMessageId: string): string {

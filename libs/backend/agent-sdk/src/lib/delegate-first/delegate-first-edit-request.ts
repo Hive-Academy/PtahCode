@@ -6,6 +6,7 @@ import {
 } from './shell-write-classifier';
 import {
   countFileLines,
+  MAX_PATH_LENGTH,
   resolveWriteTarget,
   type ResolvedWriteTarget,
 } from './write-target';
@@ -52,14 +53,13 @@ export function toolWritesOf(
   call: ToolCall,
   shell: ShellCall | null,
 ): ToolWrites | null {
-  if (shell !== null) {
-    const uncounted = shell.uncounted !== null;
-    return shell.writes.length > 0 || uncounted
-      ? { writes: shell.writes, uncounted }
-      : null;
-  }
-  const write = fileToolWrite(call);
-  return write === null ? null : { writes: [write], uncounted: false };
+  const write = shell === null ? fileToolWrite(call) : null;
+  const all = shell?.writes ?? (write === null ? [] : [write]);
+  // A path that is too long to resolve is an unparsed write, never a refusal.
+  const writes = all.filter(({ target }) => target.length <= MAX_PATH_LENGTH);
+  const uncounted =
+    (shell !== null && shell.uncounted !== null) || writes.length < all.length;
+  return writes.length > 0 || uncounted ? { writes, uncounted } : null;
 }
 
 /** Sequential, because one shell command can name many files. */

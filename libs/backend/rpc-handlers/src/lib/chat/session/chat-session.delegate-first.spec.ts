@@ -461,6 +461,51 @@ describe('ChatSessionService and delegate-first', () => {
     expect(h.resetUserMessage).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['the second send fails', 1, () => Promise.reject(new Error('refused'))],
+    ['the second send has no queue entry yet', 1, () => Promise.resolve()],
+    ['the first send fails', 0, () => Promise.reject(new Error('refused'))],
+  ])(
+    'resets once for two overlapping calls when %s',
+    async (_label, failing, outcome) => {
+      const h = await gatedChild({ busy: true });
+      const hold = h.adapter.sendMessageToSession.getMockImplementation();
+      const releases: Array<() => void> = [];
+      h.adapter.sendMessageToSession.mockImplementation(async (...args) => {
+        const index = releases.length;
+        await new Promise<void>((resolve) => releases.push(resolve));
+        return index === failing ? outcome() : hold?.(...args);
+      });
+      const send = () =>
+        h.service.continueSession({
+          tabId: TAB,
+          sessionId: SESSION,
+          prompt: 'also fix the test',
+          clientMessageId: MESSAGE,
+          queueIntent: 'next-turn',
+        });
+      const calls = [send(), send()];
+      while (releases.length < 2) await new Promise(setImmediate);
+
+      releases[failing]();
+      expect((await calls[failing]).success).toBe(false);
+      releases[1 - failing]();
+      expect(await calls[1 - failing]).toMatchObject({
+        success: true,
+        queueState: 'queued',
+      });
+      expect(h.editsNewFile()).toBe(false);
+
+      h.emitFollowUp({
+        sessionId: SESSION,
+        clientMessageId: MESSAGE,
+        state: 'delivered',
+      });
+      expect(h.editsNewFile()).toBe(true);
+      expect(h.resetUserMessage).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('keeps the small edit used after a generated message', async () => {
     const h = await gatedChild();
     const result = await h.service.continueSession({

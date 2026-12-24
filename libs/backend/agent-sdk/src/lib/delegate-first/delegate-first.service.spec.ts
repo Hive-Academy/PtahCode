@@ -686,6 +686,29 @@ describe('DelegateFirstService', () => {
         expect(storage.updateMock).toHaveBeenCalledTimes(2);
       });
 
+      it('writes an unsaved session again at a user message, and only then', async () => {
+        const { service, storage, start } = setup();
+        const send = async () => {
+          service.noteUserMessage({ sessionId: 'sdk-1' });
+          await flush();
+        };
+        storage.updateMock.mockImplementationOnce(() =>
+          Promise.reject(new Error('write failure')),
+        );
+        start('1');
+        await flush();
+        expect(storage.updateMock).toHaveBeenCalledTimes(1);
+
+        await send();
+        expect(storage.updateMock).toHaveBeenCalledTimes(2);
+        expect(storage.store.get(DELEGATE_FIRST_STORAGE_KEY)).toMatchObject({
+          sessions: { 'sdk-1': { kind: 'child' } },
+        });
+
+        await send();
+        expect(storage.updateMock).toHaveBeenCalledTimes(2);
+      });
+
       it.each([
         {
           name: 'ignores an older failure after a newer success',

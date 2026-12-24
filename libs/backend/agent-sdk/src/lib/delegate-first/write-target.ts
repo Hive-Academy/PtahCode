@@ -9,6 +9,11 @@ export interface ResolvedWriteTarget {
   readonly exemption: WriteExemption | null;
 }
 
+/**
+ * PATH_MAX on Linux. A longer path is not parsed or resolved, because node
+ * normalizes a long path in square time.
+ */
+export const MAX_PATH_LENGTH = 4096;
 const MAX_CONFLICT_BYTES = 2 * 1024 * 1024;
 const MAX_LINE_COUNT_BYTES = 1024 * 1024;
 const MAX_SYMLINK_HOPS = 40;
