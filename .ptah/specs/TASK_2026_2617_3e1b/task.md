@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2617_3e1b
-status: backlog
+status: in_progress
 type: FEATURE
 title: Make the renderer work on phones and at narrow widths (epic)
 depends_on: []

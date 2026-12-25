@@ -10,6 +10,17 @@ module.exports = {
   ],
   theme: {
     extend: {
+      // Single source of truth: libs/frontend/core/src/lib/layout/layout-breakpoints.ts
+      // Pinned by apps/ptah-extension-webview/src/app/layout-breakpoints.parity.spec.ts
+      screens: {
+        compact: {
+          raw: '(max-width: 639.98px), (max-height: 499.98px) and (max-width: 1023.98px)',
+        },
+        medium: {
+          raw: '(min-width: 640px) and (max-width: 1023.98px) and (min-height: 500px)',
+        },
+        expanded: { raw: '(min-width: 1024px)' },
+      },
       colors: {
         /**
          * `base-content-muted` — the secondary tier of the text ladder.
@@ -163,6 +174,8 @@ module.exports = {
     // a row stays stacked, so a long label and a compact control do not collide.
     plugin(({ addVariant }) => {
       addVariant('row-split', '@container (min-width: 26rem)');
+      addVariant('cq-narrow', '@container (max-width: 479.98px)');
+      addVariant('cq-wide', '@container (min-width: 720px)');
     }),
   ],
   daisyui: {

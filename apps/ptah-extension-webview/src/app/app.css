@@ -1,6 +1,7 @@
 :host {
   display: block;
   height: 100vh;
+  height: 100dvh;
   width: 100%;
   background-color: var(--vscode-editor-background);
   color: var(--vscode-editor-foreground);
@@ -8,6 +9,7 @@
 
 .vscode-main-container {
   height: 100vh;
+  height: 100dvh;
   width: 100%;
   overflow: hidden;
   background-color: var(--vscode-editor-background);

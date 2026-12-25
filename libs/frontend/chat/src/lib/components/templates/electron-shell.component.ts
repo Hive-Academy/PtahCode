@@ -224,7 +224,7 @@ import {
   `,
   template: `
     <div
-      class="electron-shell-root flex flex-col h-screen w-screen bg-surface-0"
+      class="electron-shell-root flex flex-col h-full w-screen bg-surface-0"
     >
       <!-- Global Navbar (spans full width, draggable on macOS).
            One surface-1 plane and a single bottom edge. The canvas behind
