@@ -1025,18 +1025,25 @@ describe('VoiceSessionLoop', () => {
     it('stops waiting for an onset the VAD never confirms', async () => {
       const h = createHarness('hands-free', { continueWindowMs: 10 });
       await h.loop.start();
-      say(h, 'a');
-      await h.transcribe('a', 'Check the build');
-      Object.defineProperty(h.loop['vad'], 'isOnsetPending', {
-        configurable: true,
-        get: () => true,
-      });
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      expect(h.submitDraft).not.toHaveBeenCalled();
-      // Frames stopped: after the defer limit the draft goes out anyway.
-      h.advance(2000);
-      await new Promise((resolve) => setTimeout(resolve, 200));
-      expect(h.submitDraft).toHaveBeenCalledWith('Check the build', 'voice');
+      jest.useFakeTimers();
+      try {
+        say(h, 'a');
+        // Set the onset before the transcript's timer turns can expire the window.
+        Object.defineProperty(h.loop['vad'], 'isOnsetPending', {
+          configurable: true,
+          get: () => true,
+        });
+        const transcript = h.transcribe('a', 'Check the build');
+        await jest.advanceTimersByTimeAsync(100);
+        await transcript;
+        expect(h.submitDraft).not.toHaveBeenCalled();
+        // Frames stopped: after the defer limit the draft goes out anyway.
+        h.advance(2000);
+        await jest.advanceTimersByTimeAsync(200);
+        expect(h.submitDraft).toHaveBeenCalledWith('Check the build', 'voice');
+      } finally {
+        jest.useRealTimers();
+      }
     });
 
     it('does not hold the send for an echo clip that ends in and', async () => {
