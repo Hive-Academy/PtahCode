@@ -117,6 +117,57 @@ describe('reduceSessionEvent', () => {
     expect(attached.mode).toBe('log');
   });
 
+  it('keeps the rows of the restarted log when the answer of an own replay comes after them', () => {
+    const applied = run(attachedLog(), events(referenceLog())).state;
+    expect(applied.last).toBe(10);
+    // A flagged frame that is not the start of the replay: held, replay asked.
+    const gapped = reduceSessionEvent(applied, {
+      kind: 'event',
+      event: { ...chunk(4, textDelta('d4', 'm1', 'a', 'stream')), restart: true },
+    });
+    expect(gapped.replay).not.toBeNull();
+    // The replay brings its rows 1 and 2, then its answer, then rows 3 and 5.
+    const rows = run(
+      gapped.state,
+      events([baseline(1, []), chunk(2, textDelta('d2', 'm1', 'b', 'stream'))]),
+    ).state;
+    expect(rows.last).toBe(2);
+    const answered = reduceSessionEvent(rows, {
+      kind: 'attach-succeeded',
+      result: { mode: 'log', epoch: 'e1', fromSeq: 0, headSeq: 5 },
+    }).state;
+    expect(answered.last).toBe(2);
+    expect(answered.held).toHaveLength(1);
+    const done = run(
+      answered,
+      events([
+        chunk(3, textDelta('d3', 'm1', 'c', 'stream')),
+        chunk(5, textDelta('d5', 'm1', 'e', 'stream')),
+      ]),
+    ).state;
+    expect(done.last).toBe(5);
+    expect(done.held).toEqual([]);
+  });
+
+  it('keeps the rows of the restarted log when a flagged baseline comes before the answer', () => {
+    const applied = run(attachedLog(), events(referenceLog())).state;
+    const restarted = run(
+      applied,
+      events([
+        { ...baseline(1, []), restart: true },
+        chunk(2, textDelta('d2', 'm1', 'b', 'stream')),
+      ]),
+    );
+    expect(restarted.steps.every((step) => step.replay === null)).toBe(true);
+    // The answer of an attach that the view sent comes after the rows.
+    const answered = reduceSessionEvent(restarted.state, {
+      kind: 'attach-succeeded',
+      result: { mode: 'log', epoch: 'e1', fromSeq: 0, headSeq: 2 },
+    }).state;
+    expect(answered.last).toBe(2);
+    expect(answered.events).toEqual(restarted.state.events);
+  });
+
   it('keeps a healthy view when a late replay result reports a lower head and no frame is flagged', () => {
     const applied = run(attachedLog(), events(referenceLog())).state;
     // Live frames moved the cursor to 10 after the worker made this result.

@@ -42,12 +42,17 @@ afterEach(async () => {
 
 // A socket read can hold the answer and the replay frames after it: ws emits
 // them in one loop, before the awaiting caller of the answer continues.
+// A row can also reach the first subscription between the two answers: the
+// worker unsubscribes it only when it handles the restart attach, and the
+// replay of that attach sends the same row again.
 it.each([
-  ['after the answer', false],
-  ['in the same read as the answer', true],
-])(
+  ['after the answer', false, 'none'],
+  ['in the same read as the answer', true, 'none'],
+  ['after a live row between the two answers', false, 'row'],
+  ['after a new baseline between the two answers', false, 'baseline'],
+] as const)(
   'shows new output in the renderer reducer after the worker lost its log tail and kept its epoch (replay %s)',
-  async (_label, sameRead) => {
+  async (_label, sameRead, liveBetween) => {
     directory = await mkdtemp(join(tmpdir(), 'ptah-machine-reducer-'));
     const paths = workerPaths(directory);
     const owner = {
@@ -95,6 +100,7 @@ it.each([
     }> = [];
     let state: SessionEventState = initialSessionEventState('s');
     let restarting = false;
+    const replays: unknown[] = [];
     const flush = async () => {
       await new Promise((resolve) => setImmediate(resolve));
       await new Promise((resolve) => setImmediate(resolve));
@@ -112,7 +118,9 @@ it.each([
         // The push crosses IPC and `MachinesFeed` before the store sees it.
         const event = parseMachinesEvent(JSON.parse(JSON.stringify(forwarded)));
         if (event === null) throw new Error('machines:event was rejected');
-        state = reduceSessionEvent(state, { kind: 'event', event }).state;
+        const step = reduceSessionEvent(state, { kind: 'event', event });
+        state = step.state;
+        if (step.replay) replays.push(step.replay);
       },
       createClient: (callbacks) => {
         wires.push(callbacks);
@@ -136,6 +144,15 @@ it.each([
                 grant: { machineId: 'worker', workspaceIds: [] },
               };
             const { afterSeq } = params as { afterSeq: number };
+            if (restarting && liveBetween !== 'none' && afterSeq === 0) {
+              // A live row of the first subscription, before the answer. The
+              // baseline is the refresh that another client caused.
+              if (liveBetween === 'row')
+                await worker.writer.enqueue('chat:chunk', delta(30));
+              else await worker.transcript.baseline('s', worker.writer);
+              for (const frame of worker.log.replay(worker.log.head - 1))
+                callbacks.onEvent(frame);
+            }
             const result = await worker.transcript.attach(
               's',
               worker.log,
@@ -192,14 +209,17 @@ it.each([
     }
     await flush();
     expect(state.epoch).toBe(epoch);
-    expect(state.last).toBe(5);
-    // The replayed rows 2 and 3 and the new rows 4 and 5, with no gap.
+    expect(state.last).toBe(liveBetween === 'none' ? 5 : 6);
+    // The replayed rows 2 and 3 and the new rows, with no gap. A new baseline
+    // replaces the older rows.
     expect(state.events.map((event) => event.id)).toEqual([
-      'd2',
-      'd3',
+      ...(liveBetween === 'baseline' ? [] : ['d2', 'd3']),
+      ...(liveBetween === 'row' ? ['d30'] : []),
       'd40',
       'd50',
     ]);
+    // The view needs no replay request of its own.
+    expect(replays).toEqual([]);
     await worker.log.close();
   },
   15000,

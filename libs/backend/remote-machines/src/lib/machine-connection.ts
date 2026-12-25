@@ -742,6 +742,18 @@ export class MachineConnection {
     if (!track.attached) {
       return;
     }
+    // A restart attach is pending: only the start of its replay may come
+    // first. The worker puts every row that it appended before it handled the
+    // attach into the replay, and sends later rows after the replay. So a
+    // frame that comes first and is not a baseline is a live row of the
+    // earlier subscription, and the replay sends it again. Drop it: if it took
+    // the flag, the replay rows below it would be dropped as duplicates.
+    if (
+      track.restartEpoch === frame.epoch &&
+      frame.type !== 'worker:baseline'
+    ) {
+      return;
+    }
     const previous = track.applied;
     if (previous && previous.epoch === frame.epoch && frame.seq <= previous.seq)
       return;
@@ -1205,6 +1217,8 @@ export class MachineConnection {
     track: SessionTrack,
     attachGen: number,
   ): Promise<WorkerMethodResult<'session.attach'>> {
+    // A new attach replaces a restart that is still pending.
+    track.restartEpoch = undefined;
     const result = await this.callCurrent(attempt, 'session.attach', {
       sessionId,
       afterSeq: cursor.seq,
@@ -1256,6 +1270,9 @@ export class MachineConnection {
         track.applied = { epoch: restart.epoch, seq: restart.fromSeq };
         track.appliedGeneration = attachGen;
         track.restartEpoch = restart.epoch;
+      } else if (restart.mode !== 'log' && track.generation === attachGen) {
+        // A snapshot has no replay start to wait for.
+        track.restartEpoch = undefined;
       }
       return restart;
     }

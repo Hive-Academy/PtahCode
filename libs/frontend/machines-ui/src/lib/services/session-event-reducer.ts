@@ -221,18 +221,18 @@ function attachSucceeded(
   }
 
   const firstSeq = Math.max(1, result.fromSeq);
-  // A held frame that the connection flagged as a restart: the log went back.
-  // Events are held while an attach is in flight, so the cursor of an
-  // `attaching` view is stable: a head below it, in the same epoch, means the
-  // worker lost the tail of its log. A replay result (`log` mode) can be late,
-  // so there a lower head proves nothing.
+  // The cursor of an `attaching` view is stable: events are held while the
+  // attach is in flight. A held frame that the connection flagged as a
+  // restart, or a head below the cursor in the same epoch, means that the
+  // worker lost the tail of its log. A `log` view needs no such rule. A
+  // flagged frame restarted it when it arrived, and a replay result can be
+  // late, so a lower head or a held flag there proves nothing.
   const restarted =
-    state.held.some(
+    state.mode === 'attaching' &&
+    (state.held.some(
       (held) => held.restart === true && held.epoch === result.epoch,
     ) ||
-    (state.mode === 'attaching' &&
-      state.epoch === result.epoch &&
-      result.headSeq < state.last);
+      (state.epoch === result.epoch && result.headSeq < state.last));
   const continues =
     state.epoch === result.epoch &&
     (state.mode === 'log' || state.mode === 'attaching') &&
