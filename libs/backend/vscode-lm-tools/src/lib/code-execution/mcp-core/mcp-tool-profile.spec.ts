@@ -10,6 +10,10 @@ import {
   SURFACE_UPDATE_TOOL_NAME,
   SURFACE_GET_STATE_TOOL_NAME,
 } from './surface-tools';
+import {
+  SPACE_GET_STATE_TOOL_NAME,
+  SPACE_NAVIGATE_TOOL_NAME,
+} from './space-tools';
 
 describe('MCP tool profiles', () => {
   it('resolves apps explicitly', () => {
@@ -21,12 +25,14 @@ describe('MCP tool profiles', () => {
       expect(resolveMcpToolProfile({ _callerToolProfile })).toBe('coding');
     },
   );
-  it('restricts exactly the three Apps tools', () => {
+  it('restricts exactly the Apps and Space tools', () => {
     expect(APPS_ONLY_TOOL_NAMES).toEqual(
       new Set([
         DASHBOARD_PROPOSE_SPEC_TOOL_NAME,
         SURFACE_UPDATE_TOOL_NAME,
         SURFACE_GET_STATE_TOOL_NAME,
+        SPACE_GET_STATE_TOOL_NAME,
+        SPACE_NAVIGATE_TOOL_NAME,
       ]),
     );
   });

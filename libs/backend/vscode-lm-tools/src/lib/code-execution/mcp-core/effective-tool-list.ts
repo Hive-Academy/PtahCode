@@ -82,6 +82,11 @@ import {
   buildSurfaceGetStateTool,
   buildSurfaceUpdateTool,
 } from './surface-tools';
+import {
+  buildSpaceGetStateTool,
+  buildSpaceNavigateTool,
+  isSpaceTool,
+} from './space-tools';
 import { buildArtifactPublishTool } from './artifact-tools';
 import { buildProjectStateUpdateTool } from './project-state-tool';
 import { buildSessionLinkTaskTool } from './session-organization-tools';
@@ -118,7 +123,12 @@ export function composeEffectiveToolList(
       (tool) =>
         isToolPermitted(tool.name, capability) &&
         // Listed means callable: `tools/call` rejects these with the same test.
-        !isCronWriteDenied(tool.name, binding),
+        !isCronWriteDenied(tool.name, binding) &&
+        (!isSpaceTool(tool.name) ||
+          (profile === 'apps' &&
+            binding?.kind === 'session' &&
+            binding.capability === 'privileged' &&
+            Boolean(binding.sessionId))),
     ),
     binding,
   );
@@ -179,10 +189,12 @@ export function buildToolDefinitions(
     // Listed on every tools/list, not eager (TASK_2026_646): markEagerTools
     // leaves it deferred, the same way as execute_code.
     buildOutcomeReportTool(),
-    // Listed only under the apps profile (TASK_2026_595), filtered in buildToolSet.
+    // Listed only under the apps profile (TASK_2026_595 / issue 2016), filtered in buildToolSet.
     buildDashboardProposeSpecTool(),
     buildSurfaceUpdateTool(),
     buildSurfaceGetStateTool(),
+    buildSpaceGetStateTool(),
+    buildSpaceNavigateTool(),
     buildArtifactPublishTool(),
     // Always-on: the New Project wizard writes its page through it (TASK_2026_2581).
     buildProjectStateUpdateTool(),

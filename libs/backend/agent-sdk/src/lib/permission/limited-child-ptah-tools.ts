@@ -54,6 +54,8 @@ export const LIMITED_CHILD_PROMPTED_PTAH_TOOLS: ReadonlySet<string> = new Set(
     'ptah_artifact_publish',
     'ptah_dashboard_propose_spec',
     'ptah_surface_update',
+    'ptah_space_get_state',
+    'ptah_space_navigate',
     'ptah_code_reindex',
     'ptah_git_worktree_add',
     'ptah_git_worktree_remove',

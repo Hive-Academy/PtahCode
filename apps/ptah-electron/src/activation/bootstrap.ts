@@ -98,6 +98,7 @@ import {
   openBootProgress,
   type BootProgressPublisher,
 } from './boot-progress-publisher';
+import { resolveBootstrapSafeStorage } from './e2e-safe-storage';
 
 export interface BootstrapResult {
   container: DependencyContainer;
@@ -370,15 +371,20 @@ async function runBootstrap(
     appPath: app.getAppPath(),
     userDataPath: app.getPath('userData'),
     logsPath: app.getPath('logs'),
-    safeStorage: {
-      isEncryptionAvailable: () => safeStorage.isEncryptionAvailable(),
-      getSelectedStorageBackend: () =>
-        safeStorage.getSelectedStorageBackend?.() ?? 'unknown',
-      encryptString: (plainText: string) =>
-        safeStorage.encryptString(plainText),
-      decryptString: (encrypted: Buffer) =>
-        safeStorage.decryptString(encrypted),
-    },
+    safeStorage: resolveBootstrapSafeStorage({
+      isPackaged: app.isPackaged,
+      env: process.env,
+      platform: process.platform,
+      nativeSafeStorage: {
+        isEncryptionAvailable: () => safeStorage.isEncryptionAvailable(),
+        getSelectedStorageBackend: () =>
+          safeStorage.getSelectedStorageBackend?.() ?? 'unknown',
+        encryptString: (plainText: string) =>
+          safeStorage.encryptString(plainText),
+        decryptString: (encrypted: Buffer) =>
+          safeStorage.decryptString(encrypted),
+      },
+    }),
     dialog: {
       showMessageBox: (win: unknown, options: unknown) => {
         const opts = options as Electron.MessageBoxOptions;

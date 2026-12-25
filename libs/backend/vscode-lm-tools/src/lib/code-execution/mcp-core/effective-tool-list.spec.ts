@@ -65,6 +65,9 @@ async function listed(
     id: 1,
     method: 'tools/list',
     ...(binding ? { _callerBinding: binding } : {}),
+    ...(binding?.toolProfile
+      ? { _callerToolProfile: binding.toolProfile }
+      : {}),
     ...(binding?.kind === 'session' && binding.sessionId
       ? { _callerSessionId: binding.sessionId }
       : {}),
@@ -76,44 +79,150 @@ async function listed(
 import { MCP_CRON_WRITE_DENIED_MESSAGE } from './mcp-caller-policy';
 import { SpaceStateService } from '../../space/space-state.service';
 import {
+  isSpaceTool,
   SPACE_GET_STATE_TOOL_NAME,
   SPACE_NAVIGATE_TOOL_NAME,
 } from './space-tools';
 
-it('keeps Space tools unlisted and uncallable until profile enrollment', async () => {
-  const push = jest.fn(async () => true);
-  const spaceState = new SpaceStateService(push);
-  spaceState.bindSession('space-dock', 'space-instance');
-  const binding: McpCallerBinding = {
-    kind: 'session',
-    sessionId: 'space-dock',
-    capability: 'privileged',
-    toolProfile: 'apps',
-  };
-  const host = { ...deps, spaceState };
-  const tools = await listed(binding, host);
-  for (const name of [SPACE_GET_STATE_TOOL_NAME, SPACE_NAVIGATE_TOOL_NAME]) {
-    expect(tools.some((tool) => tool.name === name)).toBe(false);
-    const response = await handleMCPRequest(
+describe('Space tool profile enrollment (issue 2016)', () => {
+  it('lists and calls both Space tools only for a bound desktop Space session with apps profile', async () => {
+    const push = jest.fn(
+      async (payload: { requestId: string; path: string }) => {
+        spaceState.resolveNavigateResult(payload.requestId, {
+          result: { path: payload.path },
+        });
+        return true;
+      },
+    );
+    const spaceState = new SpaceStateService(push);
+    spaceState.bindSession('space-dock', 'space-instance', {
+      space: { title: 'Sample dashboard', origin: 'http://127.0.0.1:4123' },
+      path: '/overview',
+      title: 'Overview',
+      selection: [],
+    });
+    const boundApps: McpCallerBinding = {
+      kind: 'session',
+      sessionId: 'space-dock',
+      capability: 'privileged',
+      toolProfile: 'apps',
+    };
+    const host = { ...deps, spaceState };
+
+    const boundTools = await listed(boundApps, host);
+    const spaceTools = boundTools.filter((tool) => isSpaceTool(tool.name));
+    expect(spaceTools.map((tool) => tool.name)).toEqual([
+      SPACE_GET_STATE_TOOL_NAME,
+      SPACE_NAVIGATE_TOOL_NAME,
+    ]);
+    expect(nameAndSchemaHashes(spaceTools)).toMatchSnapshot();
+
+    const stateReply = await handleMCPRequest(
       {
         jsonrpc: '2.0',
         id: 2,
         method: 'tools/call',
-        params: {
-          name,
-          arguments: name === SPACE_NAVIGATE_TOOL_NAME ? { path: '/next' } : {},
-        },
-        _callerBinding: binding,
-        _callerSessionId: binding.sessionId,
+        params: { name: SPACE_GET_STATE_TOOL_NAME, arguments: {} },
+        _callerToolProfile: 'apps',
+        _callerBinding: boundApps,
+        _callerSessionId: boundApps.sessionId,
       },
       host,
     );
-    expect(response.error).toMatchObject({
-      code: -32602,
-      message: `Unknown tool: ${name}`,
-    });
-  }
-  expect(push).not.toHaveBeenCalled();
+    expect(stateReply.error).toBeUndefined();
+    const stateContent = stateReply.result as {
+      content: Array<{ text: string }>;
+      isError?: boolean;
+    };
+    expect(stateContent.isError).not.toBe(true);
+    expect(stateContent.content[0].text).toContain('Sample dashboard');
+
+    const navReply = await handleMCPRequest(
+      {
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: {
+          name: SPACE_NAVIGATE_TOOL_NAME,
+          arguments: { path: '/records' },
+        },
+        _callerToolProfile: 'apps',
+        _callerBinding: boundApps,
+        _callerSessionId: boundApps.sessionId,
+      },
+      host,
+    );
+    expect(navReply.error).toBeUndefined();
+    expect(push).toHaveBeenCalledTimes(1);
+
+    // Never listed for coding sessions (even if bound), unbound apps sessions,
+    // CLI lanes, external clients, or one-shot queries.
+    const hiddenCallers: Array<{
+      readonly binding?: McpCallerBinding;
+      readonly toolProfile?: 'coding' | 'apps';
+      readonly sessionId?: string;
+    }> = [
+      {
+        binding: {
+          kind: 'session',
+          sessionId: 'space-dock',
+          capability: 'privileged',
+          toolProfile: 'coding',
+        },
+        toolProfile: 'coding',
+        sessionId: 'space-dock',
+      },
+      {
+        binding: {
+          kind: 'session',
+          sessionId: 'unbound-apps',
+          capability: 'privileged',
+          toolProfile: 'apps',
+        },
+        toolProfile: 'apps',
+        sessionId: 'unbound-apps',
+      },
+      {
+        binding: {
+          kind: 'agent',
+          agentId: 'cli-lane',
+          capability: 'privileged',
+        },
+        toolProfile: 'apps',
+        sessionId: 'space-dock',
+      },
+      {
+        binding: { kind: 'workspace', capability: 'privileged' },
+        toolProfile: 'apps',
+        sessionId: 'space-dock',
+      },
+      {
+        binding: { kind: 'internal-query', capability: 'privileged' },
+        toolProfile: 'apps',
+        sessionId: 'space-dock',
+      },
+    ];
+    for (const caller of hiddenCallers) {
+      const response = await handleMCPRequest(
+        {
+          jsonrpc: '2.0',
+          id: 4,
+          method: 'tools/list',
+          ...(caller.binding ? { _callerBinding: caller.binding } : {}),
+          ...(caller.toolProfile
+            ? { _callerToolProfile: caller.toolProfile }
+            : {}),
+          ...(caller.sessionId ? { _callerSessionId: caller.sessionId } : {}),
+        },
+        host,
+      );
+      const names = (response.result as { tools: ListedTool[] }).tools.map(
+        (tool) => tool.name,
+      );
+      expect(names).not.toContain(SPACE_GET_STATE_TOOL_NAME);
+      expect(names).not.toContain(SPACE_NAVIGATE_TOOL_NAME);
+    }
+  });
 });
 
 describe('effective tool list characterization', () => {
