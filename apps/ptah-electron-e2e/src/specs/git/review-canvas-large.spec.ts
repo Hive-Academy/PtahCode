@@ -20,6 +20,13 @@ import { gitDiffFileMock } from '../../support/git-diff-mock';
  * Budgets (implementation-plan Component 22, Quality requirements): >= 50 fps
  * and no long task longer than 200 ms. The numbers are printed so the run can
  * be recorded in `bundle-measurements.md`.
+ *
+ * CI threshold: the same 50 fps applies on the GPU-less runner (xvfb, software
+ * compositing). There the app's guard turns glass backdrop filters off, as it
+ * does for a user without GPU compositing, so the log line prints the GPU
+ * status that Electron reports and the `data-gpu-compositing` mode the renderer
+ * applied. Issue 1787: the UI driver used to drop that mode, and the runner
+ * measured the blur path at 18-39 fps.
  */
 
 const FILE_COUNT = 200;
@@ -210,6 +217,12 @@ test.describe('review canvas — 200 files / 10,000 modified lines (A9)', () => 
     const maxLongTask = sweep.longTasks.length
       ? Math.max(...sweep.longTasks)
       : 0;
+    const gpuStatus = await electronApp.evaluate(
+      ({ app }) => app.getGPUFeatureStatus().gpu_compositing,
+    );
+    const compositingMode = await ui.page.evaluate(() =>
+      document.documentElement.getAttribute('data-gpu-compositing'),
+    );
     console.log(
       `[review-canvas-large] fixture=${FILE_COUNT} files x ${
         CHANGED_TO - CHANGED_FROM + 1
@@ -217,7 +230,8 @@ test.describe('review canvas — 200 files / 10,000 modified lines (A9)', () => 
         `speed=${SCROLL_SPEED_PX_PER_S}px/s idleFps=${sweep.baselineFps.toFixed(1)} frames=${sweep.frames} duration=${sweep.durationMs.toFixed(0)}ms ` +
         `fps=${sweep.fps.toFixed(1)} worstFrame=${sweep.worstFrameMs.toFixed(1)}ms ` +
         `longTasks=${sweep.longTasks.length} maxLongTask=${maxLongTask.toFixed(1)}ms ` +
-        `scrollHeight=${sweep.scrollHeight} scrolled=${sweep.scrolled}`,
+        `scrollHeight=${sweep.scrollHeight} scrolled=${sweep.scrolled} ` +
+        `gpuCompositing=${gpuStatus} renderMode=${compositingMode}`,
     );
 
     // The sweep really crossed the list rather than stopping early.

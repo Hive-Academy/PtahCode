@@ -1,5 +1,6 @@
 import type { ElectronApplication } from '@playwright/test';
 import { test, expect } from '../support/fixtures';
+import { UiDriver } from '../support/ui-driver';
 
 /**
  * IPC contract specs for `get-startup-config`.
@@ -13,6 +14,7 @@ import { test, expect } from '../support/fixtures';
  *     initialView:    string | null,
  *     workspaceRoot:  string,    // '' when no workspace is set
  *     workspaceName:  string,    // basename(workspaceRoot) or ''
+ *     gpuCompositing: 'hardware' | 'software' | 'disabled',
  *   }
  */
 
@@ -20,6 +22,7 @@ interface StartupConfig {
   initialView: string | null;
   workspaceRoot: string;
   workspaceName: string;
+  gpuCompositing?: string;
 }
 
 async function readStartupConfig(
@@ -98,5 +101,31 @@ test.describe('get-startup-config IPC', () => {
     // workspace change mid-test.
     expect(typeof a.initialView).toBe(typeof b.initialView);
     expect(typeof a.workspaceRoot).toBe(typeof b.workspaceRoot);
+  });
+
+  // The UI driver replaces this responder with a seeded one. The seed must keep
+  // the app's own gpuCompositing, or every UI spec runs with 'hardware' and the
+  // software-compositing glass guard never engages on a GPU-less CI runner
+  // (issue 1787: review-canvas-large measured the blur path, not the app).
+  test('a seeded startup config keeps the app gpuCompositing', async ({
+    electronApp,
+    mainWindow,
+  }) => {
+    await mainWindow.waitForLoadState('domcontentloaded');
+    const real = await readStartupConfig(electronApp);
+    expect(['hardware', 'software', 'disabled']).toContain(real.gpuCompositing);
+
+    const driver = new UiDriver(electronApp, mainWindow);
+    await driver.prepare();
+    const seeded = await readStartupConfig(electronApp);
+    expect(seeded.gpuCompositing).toBe(real.gpuCompositing);
+
+    await expect
+      .poll(() =>
+        mainWindow.evaluate(() =>
+          document.documentElement.getAttribute('data-gpu-compositing'),
+        ),
+      )
+      .toBe(real.gpuCompositing);
   });
 });

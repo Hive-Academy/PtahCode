@@ -345,12 +345,37 @@ export class UiDriver {
     config: StartupConfigSeed = DEFAULT_STARTUP_CONFIG,
   ): Promise<void> {
     await this.app.evaluate(({ ipcMain }, cfg) => {
+      type Listener = (event: Electron.IpcMainEvent) => void;
+      // The app's own responder, kept from the first seed so a re-seed does
+      // not chain seeded listeners.
+      const g = globalThis as { __ptahAppStartupConfig?: Listener };
+      g.__ptahAppStartupConfig ??= ipcMain.listeners(
+        'get-startup-config',
+      )[0] as Listener | undefined;
+      const appResponder = g.__ptahAppStartupConfig;
+      // The workspace fields are seeded, but gpuCompositing stays the app's:
+      // without it the preload falls back to 'hardware' and the glass guard
+      // for software compositing never runs in a UI spec (issue 1787).
+      const appGpuCompositing = (): unknown => {
+        if (!appResponder) return undefined;
+        let reply: unknown;
+        appResponder({
+          set returnValue(value: unknown) {
+            reply = value;
+          },
+        } as unknown as Electron.IpcMainEvent);
+        return typeof reply === 'object' && reply !== null
+          ? (reply as { gpuCompositing?: unknown }).gpuCompositing
+          : undefined;
+      };
       ipcMain.removeAllListeners('get-startup-config');
       ipcMain.on('get-startup-config', (event: Electron.IpcMainEvent) => {
+        const gpuCompositing = appGpuCompositing();
         event.returnValue = {
           initialView: cfg.initialView,
           workspaceRoot: cfg.workspaceRoot,
           workspaceName: cfg.workspaceName,
+          ...(gpuCompositing === undefined ? {} : { gpuCompositing }),
         };
       });
     }, config);
