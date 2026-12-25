@@ -271,9 +271,11 @@ export class SpaceChatDockComponent {
     );
     this.router.onSurfaceCreated(this.surfaceId);
     this.destroy.onDestroy(() => {
+      const shouldStop = this.isProcessing();
+      const activeSessionId = this.sessionId();
       this.claims.release(this.routingId);
       this.router.onSurfaceClosed(this.surfaceId);
-      if (this.isProcessing()) void this.stop();
+      if (shouldStop && activeSessionId) void this.stop(activeSessionId);
     });
     afterRenderEffect(() => {
       // A complete turn can pass through streaming and return to the same
