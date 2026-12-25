@@ -625,8 +625,9 @@ the user's files and other secrets; the model context; the user's trust in what 
    `clipboardWrite`, a task must evaluate a `WebContentsView` with its own partition for each
    connection (Gemini finding 9).
 2. The live attack run covered Linux only. macOS and Windows are not tested.
-3. Cross-origin ES modules from a `ptah-space:` origin are not proved until B3. If Chromium
-   refuses them, the fallback is to serve the app's static files through the protocol handler.
+3. Cross-origin ES modules from a `ptah-space:` origin are not proved until B3. B3 tests the
+   scheme with `corsEnabled: false` and with `corsEnabled: true` (Gemini review, unverified
+   item) and keeps the narrower value that works. If Chromium refuses them in both cases, the fallback is to serve the app's static files through the protocol handler.
    That needs a new contract point, so it goes to the parent first.
 
 ## 11. Contract points that cannot work or are unclear
