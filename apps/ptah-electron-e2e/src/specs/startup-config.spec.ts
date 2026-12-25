@@ -7,7 +7,7 @@ import { UiDriver } from '../support/ui-driver';
  *
  * The preload script issues `ipcRenderer.sendSync('get-startup-config')` once
  * during page load to obtain the initial view and workspace bootstrap state. The main
- * handler is registered in apps/ptah-electron/src/activation/post-window.ts
+ * handler is registered in apps/ptah-electron/src/activation/startup-config-ipc.ts
  * and synchronously returns:
  *
  *   {
@@ -115,17 +115,23 @@ test.describe('get-startup-config IPC', () => {
     const real = await readStartupConfig(electronApp);
     expect(['hardware', 'software', 'disabled']).toContain(real.gpuCompositing);
 
+    // The first document already carries the app's own mode. Mark it, so the
+    // wait below can only pass on the document that loaded the seeded config.
+    await mainWindow.evaluate(() => {
+      (globalThis as { __ptahPreSeed?: boolean }).__ptahPreSeed = true;
+    });
+
     const driver = new UiDriver(electronApp, mainWindow);
     await driver.prepare();
     const seeded = await readStartupConfig(electronApp);
     expect(seeded.gpuCompositing).toBe(real.gpuCompositing);
 
-    await expect
-      .poll(() =>
-        mainWindow.evaluate(() =>
-          document.documentElement.getAttribute('data-gpu-compositing'),
-        ),
-      )
-      .toBe(real.gpuCompositing);
+    // waitForFunction survives the reload; an evaluate in a poll does not.
+    await mainWindow.waitForFunction(
+      (mode) =>
+        !(globalThis as { __ptahPreSeed?: boolean }).__ptahPreSeed &&
+        document.documentElement.getAttribute('data-gpu-compositing') === mode,
+      real.gpuCompositing,
+    );
   });
 });
